@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
 
 use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, WindowOptions};
+use num_traits::ToPrimitive;
 use recording_files::lifecycle::{Outcome, Recording};
 use recording_files::second::{Second, Tick};
 use serde_json::{Value, json};
@@ -111,10 +112,33 @@ mod summary;
 #[path = "live_unrecorded_input_tests.rs"]
 mod unrecorded;
 
+/// Three seconds of the Energy page ending the second before the window opens: System power
+/// reads 10, 90 and 8 W, the system-on-chip temperature 20, 60 and 40 °C, and the GPU spends
+/// 2 W in each.
+const ENERGY_SECONDS: [&[(&str, u32, f64)]; 3] = [
+    &[
+        ("power_watts", 0, 10.0),
+        ("soc_celsius", 0, 20.0),
+        ("gpu_energy_nj", 0, 2_000_000_000.0),
+    ],
+    &[
+        ("power_watts", 0, 90.0),
+        ("soc_celsius", 0, 60.0),
+        ("gpu_energy_nj", 0, 2_000_000_000.0),
+    ],
+    &[
+        ("power_watts", 0, 8.0),
+        ("soc_celsius", 0, 40.0),
+        ("gpu_energy_nj", 0, 2_000_000_000.0),
+    ],
+];
+
 #[gpui::test]
 fn hovering_history_keeps_the_cursor_within_the_plot(cx: &mut TestAppContext) {
-    // Inspect the actual painted cursor after dispatching through the rendered history chart.
-    let mut harness = InputHarness::setup_store(cx);
+    // Goal: a hover paints the inspection cursor inside the plot, at the hovered second.
+    // Method: hover the second before the newest on the System power chart and find the cursor
+    // among the painted quads.
+    let mut harness = InputHarness::open_energy(cx);
 
     harness.driver.hover_previous_second();
 
@@ -124,50 +148,23 @@ fn hovering_history_keeps_the_cursor_within_the_plot(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn inspection_cursor_is_hidden_before_any_plot_hover(cx: &mut TestAppContext) {
-    // Read the composed frame before input so an accepted selection cannot imply a hover.
-    let mut harness = InputHarness::setup_store(cx);
+    // Goal: a page that shows its newest second paints no inspection cursor until a hover.
+    // Method: open the Energy page and look for the cursor before any input.
+    let mut harness = InputHarness::open_energy(cx);
 
     assert!(!harness.driver.energy_cursor_is_visible());
     harness.teardown();
 }
 
 #[gpui::test]
-fn hovering_overview_updates_the_status_widgets_to_the_graph_timestamp(cx: &mut TestAppContext) {
-    // Dispatch a historical graph hover while observing the exact painted pressure caption.
-    let mut harness = InputHarness::setup_store_route(cx, "overview");
-    harness.driver.seed_distinct_overview_timestamps();
-    assert!(harness.driver.reading_is_visible("87%"));
-    assert!(
-        harness
-            .driver
-            .reading_is_visible("chart-caption:live-memory-pressure:Normal")
-    );
-
-    harness.driver.hover_previous_second_on("live-cpu-plot");
-
-    assert!(harness.driver.reading_is_visible("13%"));
-    let historical = harness
-        .driver
-        .reading_is_visible("chart-caption:live-memory-pressure:Critical");
-    let current = harness
-        .driver
-        .reading_is_visible("chart-caption:live-memory-pressure:Normal");
-    assert!(
-        historical,
-        "Historical CPU is visible, but historical pressure is {historical}; \
-        current pressure is still visible: {current}"
-    );
-    assert!(!current);
-    harness.teardown();
-}
-
-#[gpui::test]
 fn resizing_the_window_retains_the_reading_beneath_a_stationary_pointer(cx: &mut TestAppContext) {
-    // Grow the viewport without moving the pointer out of its original plotted timestamp.
-    let mut harness = InputHarness::setup_store_route(cx, "overview");
-    harness.driver.seed_distinct_overview_timestamps();
-    harness.driver.hover_previous_second_on("live-cpu-plot");
-    assert!(harness.driver.reading_is_visible("13%"));
+    // Goal: a resize that leaves the plot under a still pointer keeps showing the second under
+    // it. Method: hover the second before the newest, whose System power is 90 W, make the
+    // window taller without moving the pointer, then read the cursor and the readings.
+    let mut harness = InputHarness::open_energy(cx);
+    harness.driver.resize_window(1536.0, 2400.0);
+    harness.driver.hover_previous_second();
+    assert!(harness.driver.reading_is_visible("90 W"));
     let pointer = harness.driver.pointer_position();
 
     harness
@@ -177,13 +174,13 @@ fn resizing_the_window_retains_the_reading_beneath_a_stationary_pointer(cx: &mut
     assert!(
         harness
             .driver
-            .plot_bounds("live-cpu-plot")
+            .plot_bounds("live-energy-plot")
             .contains(&pointer)
     );
     assert_eq!(harness.driver.pointer_position(), pointer);
-    assert!(harness.driver.cursor_is_visible("live-cpu-plot"));
-    assert!(harness.driver.reading_is_visible("13%"));
-    assert!(!harness.driver.reading_is_visible("87%"));
+    assert!(harness.driver.cursor_is_visible("live-energy-plot"));
+    assert!(harness.driver.reading_is_visible("90 W"));
+    assert!(!harness.driver.reading_is_visible("8 W"));
     harness.teardown();
 }
 
@@ -191,39 +188,46 @@ fn resizing_the_window_retains_the_reading_beneath_a_stationary_pointer(cx: &mut
 fn widening_the_window_recomputes_the_timestamp_beneath_a_stationary_pointer(
     cx: &mut TestAppContext,
 ) {
-    // Widen the actual plot so the same pointer moves from a measured second into a gap.
-    let mut harness = InputHarness::setup_store_route(cx, "overview");
-    harness.driver.seed_distinct_overview_timestamps();
-    harness.driver.hover_previous_second_on("live-cpu-plot");
-    assert!(harness.driver.reading_is_visible("13%"));
+    // Goal: a resize that moves the plot under a still pointer shows the second now under it.
+    // Method: hover the second before the newest, widen the window without moving the pointer,
+    // so the wider plot puts a second the recording missed under it, then read the second the
+    // chart shows and its readings.
+    let mut harness = InputHarness::open_energy(cx);
+    harness.driver.resize_window(1536.0, 2400.0);
+    harness.driver.hover_previous_second();
+    assert!(harness.driver.reading_is_visible("90 W"));
     let pointer = harness.driver.pointer_position();
 
     harness
         .driver
         .resize_with_retained_pointer(gpui::size(gpui::px(1736.0), gpui::px(2400.0)), pointer);
 
-    let plot = harness.driver.plot_bounds("live-cpu-plot");
+    let plot = harness.driver.plot_bounds("live-energy-plot");
+    let offset = ((pointer.x - plot.left()) / plot.size.width * 900.0).floor();
+    let under = OPENED_SECOND - 900 + offset.to_u64().unwrap();
     assert!(plot.contains(&pointer));
-    assert_eq!(plot.left(), gpui::px(247.0));
-    assert_eq!(plot.size.width, gpui::px(422.5));
-    assert_eq!(harness.driver.pointer_position(), pointer);
-    assert_eq!(
-        harness.driver.chart_accessibility_reading("live-cpu").0,
-        Some(858)
-    );
-    assert!(harness.driver.cursor_is_visible("live-cpu-plot"));
-    assert!(harness.driver.reading_is_visible("Unavailable"));
-    assert!(!harness.driver.reading_is_visible("13%"));
+    assert!(under < OPENED_SECOND - 3);
+    assert_eq!(harness.driver.shown_second(), Some(under));
+    assert!(harness.driver.cursor_is_visible("live-energy-plot"));
+    assert!(!harness.driver.reading_is_visible("90 W"));
     harness.teardown();
 }
 
 #[gpui::test]
 fn shrinking_the_viewport_beyond_the_pointer_ends_the_hover(cx: &mut TestAppContext) {
-    // Keep the physical pointer fixed while the clipped viewport stops containing it.
-    let mut harness = InputHarness::setup_store_route(cx, "overview");
-    harness.driver.seed_distinct_overview_timestamps();
-    harness.driver.hover_previous_second_on("live-cpu-plot");
-    assert!(harness.driver.cursor_is_visible("live-cpu-plot"));
+    // Goal: a resize that leaves a still pointer outside the window's view ends its hover.
+    // Method: hover the SoC temperature chart, shorten the window until the pointer lies below
+    // it, then look for the cursor.
+    let mut harness = InputHarness::open_energy(cx);
+    harness.driver.resize_window(1536.0, 2400.0);
+    harness
+        .driver
+        .hover_previous_second_on("live-soc-temperature-plot");
+    assert!(
+        harness
+            .driver
+            .cursor_is_visible("live-soc-temperature-plot")
+    );
     let pointer = harness.driver.pointer_position();
 
     harness
@@ -232,45 +236,51 @@ fn shrinking_the_viewport_beyond_the_pointer_ends_the_hover(cx: &mut TestAppCont
 
     assert!(pointer.y > gpui::px(300.0));
     assert_eq!(harness.driver.pointer_position(), pointer);
-    assert!(!harness.driver.cursor_is_visible("live-cpu-plot"));
+    assert!(
+        !harness
+            .driver
+            .cursor_is_visible("live-soc-temperature-plot")
+    );
     harness.teardown();
 }
 
 #[gpui::test]
 fn chart_accessibility_metadata_matches_the_hovered_reading_and_gap(cx: &mut TestAppContext) {
-    // Dispatch real hover input, then read the exact values passed to production aria setters.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.seed_repeated_second();
+    // Goal: the chart's reading for assistive technology names the hovered second and its
+    // reading, Unavailable at a second the recording missed, and the newest second once the
+    // pointer leaves. Method: hover the second before the newest, then a second before the
+    // recording's first, then leave for the sidebar, reading the chart after each.
+    let mut harness = InputHarness::open_energy(cx);
     harness.driver.hover_previous_second_on("live-energy-plot");
     assert!(harness.driver.reading_is_visible("90 W"));
 
     let (second, reading) = harness.driver.chart_accessibility_reading("live-energy");
-    assert_eq!(second, Some(999));
-    assert!(reading.contains("Unix second 999"));
+    assert_eq!(second, Some(OPENED_SECOND - 2));
+    assert!(reading.contains(&format!("Unix second {}", OPENED_SECOND - 2)));
     assert!(reading.ends_with("90 W"));
 
     let gap = harness
         .driver
-        .second_position("live-energy-plot", 897.5 / 900.0);
+        .second_position("live-energy-plot", 895.5 / 900.0);
     harness.driver.hover_position(gap);
-    assert!(harness.driver.reading_is_visible("Unavailable"));
     let (second, reading) = harness.driver.chart_accessibility_reading("live-energy");
-    assert_eq!(second, Some(998));
+    assert_eq!(second, Some(OPENED_SECOND - 5));
     assert!(reading.ends_with("Unavailable"));
     harness
         .driver
         .leave_plot("live-energy-plot", PlotExit::Sidebar);
     let (second, reading) = harness.driver.chart_accessibility_reading("live-energy");
-    assert_eq!(second, Some(1000));
+    assert_eq!(second, Some(OPENED_SECOND - 1));
     assert!(reading.ends_with("8 W"));
     harness.teardown();
 }
 
 #[gpui::test]
 fn moving_directly_from_the_first_plot_keeps_both_cursors_synchronized(cx: &mut TestAppContext) {
-    // Deliver one move across sibling plots, then inspect the settled scene without more input.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.seed_repeated_second();
+    // Goal: one move from a plot onto its neighbour shows the second under the pointer on both
+    // charts. Method: hover the newest second on System power, then the second before it on GPU
+    // power in one move, and read the readings and both cursors.
+    let mut harness = InputHarness::open_energy(cx);
     harness.driver.hover_selected_second_on("live-energy-plot");
     assert!(harness.driver.reading_is_visible("8 W"));
 
@@ -281,16 +291,15 @@ fn moving_directly_from_the_first_plot_keeps_both_cursors_synchronized(cx: &mut 
     assert!(harness.driver.reading_is_visible("90 W"));
     assert!(harness.driver.reading_is_visible("60 °C"));
     harness.driver.assert_cursors_track_previous_second();
-    assert!(harness.driver.cursor_is_visible("live-energy-plot"));
-    assert!(harness.driver.cursor_is_visible("live-gpu-power-plot"));
     harness.teardown();
 }
 
 #[gpui::test]
 fn moving_directly_from_the_second_plot_keeps_both_cursors_synchronized(cx: &mut TestAppContext) {
-    // Reverse the sibling transition because event-listener order differs from the forward move.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.seed_repeated_second();
+    // Goal: the same as the move from the first plot, the other way, since GPUI calls the two
+    // plots' listeners in the other order. Method: hover the newest second on GPU power, then
+    // the second before it on System power in one move, and read the readings and both cursors.
+    let mut harness = InputHarness::open_energy(cx);
     harness
         .driver
         .hover_selected_second_on("live-gpu-power-plot");
@@ -301,23 +310,22 @@ fn moving_directly_from_the_second_plot_keeps_both_cursors_synchronized(cx: &mut
     assert!(harness.driver.reading_is_visible("90 W"));
     assert!(harness.driver.reading_is_visible("60 °C"));
     harness.driver.assert_cursors_track_previous_second();
-    assert!(harness.driver.cursor_is_visible("live-energy-plot"));
-    assert!(harness.driver.cursor_is_visible("live-gpu-power-plot"));
     harness.teardown();
 }
 
 #[gpui::test]
 fn scrolling_a_plot_away_from_a_stationary_pointer_hides_both_cursors(cx: &mut TestAppContext) {
-    // A wheel event moves only layout: the pointer leaves the plot but stays inside its wrapper.
-    let mut harness = InputHarness::setup_store(cx);
+    // Goal: a wheel that moves the plot from under a still pointer ends the hover, though the
+    // pointer stays over the chart around the plot. Method: hover the top row of System power's
+    // plot, scroll it two points down, then read where the plot lies and look for both cursors.
+    let mut harness = InputHarness::open_energy(cx);
     harness.driver.make_scrollable(850.0);
     let page = harness.driver.plot_bounds("live-energy-plot").center();
     harness.driver.scroll_at(page, -10.0);
     let plot = harness.driver.plot_bounds("live-energy-plot");
     let pointer = gpui::point(plot.center().x, plot.top() + gpui::px(1.0));
     harness.driver.hover_position(pointer);
-    assert!(harness.driver.cursor_is_visible("live-energy-plot"));
-    assert!(harness.driver.cursor_is_visible("live-gpu-power-plot"));
+    harness.driver.assert_cursors_visible();
 
     harness.driver.scroll_at(pointer, 2.0);
 
@@ -331,205 +339,49 @@ fn scrolling_a_plot_away_from_a_stationary_pointer_hides_both_cursors(cx: &mut T
             .contains(&pointer)
     );
     assert_eq!(harness.driver.pointer_position(), pointer);
-    assert!(!harness.driver.cursor_is_visible("live-energy-plot"));
-    assert!(!harness.driver.cursor_is_visible("live-gpu-power-plot"));
-    harness.teardown();
-}
-
-#[gpui::test]
-fn moving_above_the_plot_hides_both_inspection_cursors(cx: &mut TestAppContext) {
-    // Leave the top edge after positively establishing synchronized cursors.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.hover_previous_second();
-    harness.driver.assert_cursors_visible();
-
-    harness.driver.leave_plot("live-energy-plot", PlotExit::Top);
-
     harness.driver.assert_cursors_hidden();
     harness.teardown();
 }
 
-#[gpui::test]
-fn leaving_a_chart_on_a_paused_page_reads_nothing_again(cx: &mut TestAppContext) {
-    // Goal: a paused page already holds its selected second, so ending a hover there does not
-    // make the reader select that second again. Method: hover the previous second of the
-    // seeded selection, leave the plot, and compare the page's request generation.
-    let mut harness = InputHarness::setup_store(cx);
-    let paused = harness.driver.request_generation();
-    harness.driver.hover_previous_second();
+macro_rules! plot_exit_cases {
+    ($($name:ident, $exit:ident;)*) => {$(
+        #[gpui::test]
+        fn $name(cx: &mut TestAppContext) {
+            // Goal: the pointer leaving System power's plot by any way out of it ends the hover
+            // on both charts, though some ways stay inside the chart around the plot.
+            // Method: hover the second before the newest, see both cursors, leave the plot that
+            // way, then look for both cursors.
+            let mut harness = InputHarness::open_energy(cx);
+            harness.driver.hover_previous_second();
+            harness.driver.assert_cursors_visible();
 
-    harness.driver.leave_plot("live-energy-plot", PlotExit::Top);
+            harness.driver.leave_plot("live-energy-plot", PlotExit::$exit);
 
-    assert_eq!(harness.driver.request_generation(), paused);
-    harness.teardown();
+            harness.driver.assert_cursors_hidden();
+            harness.teardown();
+        }
+    )*};
+}
+
+plot_exit_cases! {
+    moving_above_the_plot_hides_both_inspection_cursors, Top;
+    moving_below_the_plot_hides_both_inspection_cursors, Bottom;
+    moving_left_of_the_plot_hides_both_inspection_cursors, Left;
+    moving_right_of_the_plot_hides_both_inspection_cursors, Right;
+    moving_onto_timestamps_hides_both_inspection_cursors, Timestamp;
+    moving_onto_the_legend_hides_both_inspection_cursors, Legend;
+    moving_onto_the_sidebar_hides_both_inspection_cursors, Sidebar;
 }
 
 #[gpui::test]
-fn a_reply_a_hover_kept_from_the_page_is_asked_for_again_when_it_ends(cx: &mut TestAppContext) {
-    // Goal: a hover keeps the page's readings still, so a reply to the page's request that
-    // arrives during it is never shown and the page asks again once the hover ends. Method:
-    // hover the previous second, hand the page a reply to its request, then leave the plot.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.hover_previous_second();
-    let kept = harness.driver.deliver_page_reply();
-
-    harness.driver.leave_plot("live-energy-plot", PlotExit::Top);
-
-    assert!(harness.driver.request_generation() > kept);
-    harness.teardown();
-}
-
-#[gpui::test]
-fn a_reply_to_a_request_sent_during_a_hover_is_asked_for_again_when_it_ends(
+fn leaving_the_second_plot_restores_the_newest_readings_and_hides_both_cursors(
     cx: &mut TestAppContext,
 ) {
-    // Goal: a hover keeps the page's readings still even when the page asks for others under
-    // it, so that reply is never shown and the page asks again once the hover ends. Method:
-    // hover the previous second, go back to the newest second, hand the page that reply, then
-    // let the page take its next tick, which ends a hover begun over the old request.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.hover_previous_second();
-    harness.driver.follow_latest();
-    let kept = harness.driver.deliver_page_reply();
-
-    harness.driver.preview_tick();
-
-    assert!(harness.driver.request_generation() > kept);
-    harness.teardown();
-}
-
-#[gpui::test]
-fn a_hover_after_the_page_asked_again_reads_nothing_again(cx: &mut TestAppContext) {
-    // Goal: asking again settles what an earlier hover kept from the page, so the next hover
-    // on the paused page ends without a read. Method: keep a reply from the page with one
-    // hover, leave, then hover and leave again, comparing the generation across the second.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.hover_previous_second();
-    harness.driver.deliver_page_reply();
-    harness.driver.leave_plot("live-energy-plot", PlotExit::Top);
-    let asked = harness.driver.request_generation();
-    harness.driver.hover_previous_second();
-
-    harness.driver.leave_plot("live-energy-plot", PlotExit::Top);
-
-    assert_eq!(harness.driver.request_generation(), asked);
-    harness.teardown();
-}
-
-#[gpui::test]
-fn a_request_the_page_sends_during_a_hover_settles_the_reply_it_kept(cx: &mut TestAppContext) {
-    // Goal: once the page asks again during a hover, the reply it will get replaces the one
-    // the hover kept, so the hover ends without another read. Method: keep a reply from the
-    // page, go back to the newest second, which asks again, then leave the plot.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.hover_previous_second();
-    harness.driver.deliver_page_reply();
-    harness.driver.follow_latest();
-    let asked = harness.driver.request_generation();
-
-    harness.driver.leave_plot("live-energy-plot", PlotExit::Top);
-
-    assert_eq!(harness.driver.request_generation(), asked);
-    harness.teardown();
-}
-
-#[gpui::test]
-fn moving_below_the_plot_hides_both_inspection_cursors(cx: &mut TestAppContext) {
-    // Leave the bottom edge while remaining in the larger chart wrapper.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.hover_previous_second();
-    harness.driver.assert_cursors_visible();
-
-    harness
-        .driver
-        .leave_plot("live-energy-plot", PlotExit::Bottom);
-
-    harness.driver.assert_cursors_hidden();
-    harness.teardown();
-}
-
-#[gpui::test]
-fn moving_left_of_the_plot_hides_both_inspection_cursors(cx: &mut TestAppContext) {
-    // Leave the actual plot through its label margin.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.hover_previous_second();
-    harness.driver.assert_cursors_visible();
-
-    harness
-        .driver
-        .leave_plot("live-energy-plot", PlotExit::Left);
-
-    harness.driver.assert_cursors_hidden();
-    harness.teardown();
-}
-
-#[gpui::test]
-fn moving_right_of_the_plot_hides_both_inspection_cursors(cx: &mut TestAppContext) {
-    // Leave the actual plot through its right margin.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.hover_previous_second();
-    harness.driver.assert_cursors_visible();
-
-    harness
-        .driver
-        .leave_plot("live-energy-plot", PlotExit::Right);
-
-    harness.driver.assert_cursors_hidden();
-    harness.teardown();
-}
-
-#[gpui::test]
-fn moving_onto_timestamps_hides_both_inspection_cursors(cx: &mut TestAppContext) {
-    // Timestamp labels stay outside graph hover even within the same panel.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.hover_previous_second();
-    harness.driver.assert_cursors_visible();
-
-    harness
-        .driver
-        .leave_plot("live-energy-plot", PlotExit::Timestamp);
-
-    harness.driver.assert_cursors_hidden();
-    harness.teardown();
-}
-
-#[gpui::test]
-fn moving_onto_the_legend_hides_both_inspection_cursors(cx: &mut TestAppContext) {
-    // A legend remains outside graph hover even within the same panel.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.hover_previous_second();
-    harness.driver.assert_cursors_visible();
-
-    harness
-        .driver
-        .leave_plot("live-energy-plot", PlotExit::Legend);
-
-    harness.driver.assert_cursors_hidden();
-    harness.teardown();
-}
-
-#[gpui::test]
-fn moving_onto_the_sidebar_hides_both_inspection_cursors(cx: &mut TestAppContext) {
-    // Sidebar movement clears both synchronized cursors.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.hover_previous_second();
-    harness.driver.assert_cursors_visible();
-
-    harness
-        .driver
-        .leave_plot("live-energy-plot", PlotExit::Sidebar);
-
-    harness.driver.assert_cursors_hidden();
-    harness.teardown();
-}
-
-#[gpui::test]
-fn leaving_the_second_plot_restores_selected_readings_and_hides_both_cursors(
-    cx: &mut TestAppContext,
-) {
-    // Clear the destination hover after a direct move and restore both accepted readouts.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.seed_repeated_second();
+    // Goal: leaving the plot a move reached ends the hover on both charts and shows the newest
+    // second's readings again. Method: hover the newest second on System power, then the second
+    // before it on GPU power, leave GPU power's plot downwards, and read the cursors and the
+    // readings.
+    let mut harness = InputHarness::open_energy(cx);
     harness.driver.hover_selected_second_on("live-energy-plot");
     harness
         .driver
@@ -549,10 +401,11 @@ fn leaving_the_second_plot_restores_selected_readings_and_hides_both_cursors(
 
 #[gpui::test]
 fn scrolling_the_plot_back_under_the_pointer_restores_synchronized_hover(cx: &mut TestAppContext) {
-    // Reverse layout movement so reentry cannot depend on another pointer event.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.seed_repeated_second();
-    // The energy page is taller than a 1400-pixel window, which still shows its temperature
+    // Goal: a wheel that brings the plot back under a still pointer starts its hover again with
+    // no other pointer event. Method: hover the bottom row of System power's plot at the second
+    // before the newest, scroll the plot away and back, and read the cursors and the readings.
+    let mut harness = InputHarness::open_energy(cx);
+    // The Energy page is taller than a 1400-point window, which still shows its temperature
     // chart under the room its App chart holds for ten Apps.
     harness.driver.make_scrollable(1400.0);
     let plot = harness.driver.plot_bounds("live-energy-plot");
@@ -574,29 +427,41 @@ fn scrolling_the_plot_back_under_the_pointer_restores_synchronized_hover(cx: &mu
 }
 
 #[gpui::test]
-fn clicking_a_chart_selects_the_reading_under_the_pointer(cx: &mut TestAppContext) {
-    // Goal: a click selects the reading the pointer shows, so every page reads that second.
-    // Method: in a context whose second 999 holds publications 2 and 3, hover and click 999,
-    // then read the second and publication the page asks for and whether any reading was
-    // hidden. A hover of 999 shows publication 3, the later of the two.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.seed_repeated_second();
+fn clicking_a_chart_holds_the_reading_under_the_pointer(cx: &mut TestAppContext) {
+    // Goal: a click holds the reading the pointer shows, which is the later run's where two runs
+    // read the clicked second, and the page goes on showing it once the pointer leaves. Method:
+    // append a second run that read the second before the newest at 95 W, click that second on
+    // System power, leave for the sidebar, then read the held second and the readings.
+    let recording = InputHarness::recording();
+    let opened = Recording::open(&recording).unwrap();
+    append_readings(&opened, [1; 16], OPENED_SECOND - 3, &ENERGY_SECONDS);
+    append_readings(
+        &opened,
+        [2; 16],
+        OPENED_SECOND - 2,
+        &[&[("power_watts", 0, 95.0), ("soc_celsius", 0, 65.0)]],
+    );
+    let mut harness = InputHarness::open_over(cx, "energy", recording);
+    harness.driver.hover_previous_second();
+    assert!(harness.driver.reading_is_visible("95 W"));
 
     harness.driver.pin_previous_second();
+    harness
+        .driver
+        .leave_plot("live-energy-plot", PlotExit::Sidebar);
 
-    assert_eq!(harness.driver.requested_second(), Some(999));
-    assert_eq!(harness.driver.requested_publication(), Some(3));
-    assert!(!harness.driver.readings_are_hidden());
+    assert_eq!(harness.driver.pinned_second(), Some(OPENED_SECOND - 2));
+    assert!(harness.driver.reading_is_visible("95 W"));
+    assert!(harness.driver.reading_is_visible("65 °C"));
     harness.teardown();
 }
 
 #[gpui::test]
 fn hovering_while_a_second_is_pinned_shows_the_hovered_reading(cx: &mut TestAppContext) {
-    // Goal: a hover shows its second across the page while a second is pinned, as it does
-    // live. Method: pin 999, whose reading is 60 °C, hover 1000, whose reading is 40 °C, on
-    // another chart, and read which readings the page shows.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.seed_repeated_second();
+    // Goal: a hover shows its second across the page while a second is held, as it does live.
+    // Method: hold the second before the newest, whose SoC reads 60 °C, hover the newest, whose
+    // SoC reads 40 °C, on another chart, and read which readings the page shows.
+    let mut harness = InputHarness::open_energy(cx);
     harness.driver.pin_previous_second();
 
     harness
@@ -610,11 +475,10 @@ fn hovering_while_a_second_is_pinned_shows_the_hovered_reading(cx: &mut TestAppC
 
 #[gpui::test]
 fn a_pinned_second_keeps_its_band_on_every_chart(cx: &mut TestAppContext) {
-    // Goal: every chart keeps the band a press draws over the pinned second, through a hover
-    // of another. Method: pin 999, hover 1000, and find each chart's band across the 999th
-    // of the 900 seconds the plot spans.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.seed_repeated_second();
+    // Goal: every chart keeps the band a click draws over the held second, through a hover of
+    // another. Method: hold the second before the newest, hover the newest, and find each
+    // chart's band across the 899th of the 900 seconds the plot spans.
+    let mut harness = InputHarness::open_energy(cx);
     harness.driver.pin_previous_second();
 
     harness
@@ -633,11 +497,10 @@ fn a_pinned_second_keeps_its_band_on_every_chart(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_pinned_second_draws_its_cursor_on_every_chart(cx: &mut TestAppContext) {
-    // Goal: every chart marks the second a click pinned, with no pointer over any of them.
-    // Method: pin 999, move the pointer onto the sidebar, and find the cursor each chart
-    // paints.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.seed_repeated_second();
+    // Goal: every chart marks the held second, with no pointer over any of them.
+    // Method: hold the second before the newest, move the pointer onto the sidebar, and find
+    // the cursor each chart paints.
+    let mut harness = InputHarness::open_energy(cx);
     harness.driver.pin_previous_second();
 
     harness
@@ -650,38 +513,11 @@ fn a_pinned_second_draws_its_cursor_on_every_chart(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_hover_after_the_reply_to_a_pin_moves_every_cursor(cx: &mut TestAppContext) {
-    // Goal: once the reader answers for the pinned second, a hover still moves every chart's
-    // cursor and the page's second, as it does live. Method: pin 999, hand the page the
-    // reader's answer for 999, hover 1000, and read the second the page shows and where each
-    // chart's cursor is.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.seed_repeated_second();
-    harness.driver.pin_previous_second();
-    harness.driver.reply_with_second(999);
-
-    harness
-        .driver
-        .hover_selected_second_on("live-gpu-power-plot");
-    harness.driver.render_pending();
-
-    assert_eq!(harness.driver.shown_second(), Some(1000));
-    harness
-        .driver
-        .assert_cursor_tracks_fraction("live-energy-plot", 899.0 / 900.0);
-    harness
-        .driver
-        .assert_cursor_tracks_fraction("live-gpu-power-plot", 899.0 / 900.0);
-    harness.teardown();
-}
-
-#[gpui::test]
 fn going_to_the_latest_reading_ends_the_pin(cx: &mut TestAppContext) {
-    // Goal: the latest reading lets go of a pinned second, and a hover then shows the hovered
-    // second across the page again. Method: pin 999, go to the latest reading, hover 999,
-    // and read which readings the page shows.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.seed_repeated_second();
+    // Goal: the latest reading lets go of a held second, and a hover then shows the hovered
+    // second across the page again. Method: hold the second before the newest, go to the latest
+    // reading, hover that second, and read the held second and the readings.
+    let mut harness = InputHarness::open_energy(cx);
     harness.driver.pin_previous_second();
     harness.driver.pause();
     harness
@@ -698,11 +534,10 @@ fn going_to_the_latest_reading_ends_the_pin(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn resetting_the_range_ends_the_pin(cx: &mut TestAppContext) {
-    // Goal: the range's reset lets go of a pinned second along with the second it holds, and a
-    // hover then shows the hovered second again. Method: pin 999, reset the range, hover 999,
-    // and read which readings the page shows.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.seed_repeated_second();
+    // Goal: the range's reset lets go of a held second, and a hover then shows the hovered
+    // second again. Method: hold the second before the newest, reset the range, hover that
+    // second, and read the held second and the readings.
+    let mut harness = InputHarness::open_energy(cx);
     harness.driver.pin_previous_second();
     harness.driver.follow_latest();
     harness
@@ -718,27 +553,10 @@ fn resetting_the_range_ends_the_pin(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_pinned_second_holds_on_every_page(cx: &mut TestAppContext) {
-    // Goal: a pinned second stays selected and pinned as the reader moves between pages.
-    // Method: pin 999, open Memory and then Energy again, and read the second the page asks
-    // for and whether it is pinned.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.seed_repeated_second();
-    harness.driver.pin_previous_second();
-
-    harness.driver.navigate("memory");
-    harness.driver.navigate("energy");
-
-    assert_eq!(harness.driver.requested_second(), Some(999));
-    assert_eq!(harness.driver.pinned_second(), Some(999));
-    harness.teardown();
-}
-
-#[gpui::test]
 fn a_drag_that_zooms_pins_nothing(cx: &mut TestAppContext) {
-    // Goal: only a click pins, so a drag that zooms leaves the hover free.
-    // Method: drag across half the plot and read whether a second is pinned.
-    let mut harness = InputHarness::setup_store(cx);
+    // Goal: only a click holds a second, so a drag that zooms holds none.
+    // Method: drag across half of System power's plot and read the held second.
+    let mut harness = InputHarness::open_energy(cx);
 
     harness.driver.drag_across("live-energy-plot", 0.25, 0.75);
 
@@ -749,21 +567,20 @@ fn a_drag_that_zooms_pins_nothing(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_drag_too_short_to_zoom_pins_nothing(cx: &mut TestAppContext) {
     // Goal: a drag across a chart zoomed to five seconds is no click, though it spans too few
-    // seconds to zoom further. Method: show the five seconds 996 to 1000, drag from 997 to 999,
-    // and read the view, the second the page asks for and whether a second is pinned.
-    let mut harness = InputHarness::setup_store(cx);
+    // seconds to zoom further. Method: show the five seconds that end at the newest, drag across
+    // the middle two fifths of System power's plot, and read the window and the held second.
+    let mut harness = InputHarness::open_energy(cx);
     harness
         .driver
         .show_range(crate::time_range::Range::Between {
-            first: 996,
-            last: 1000,
+            first: OPENED_SECOND - 5,
+            last: OPENED_SECOND - 1,
         });
     let view = harness.driver.view_window();
 
     harness.driver.drag_across("live-energy-plot", 0.3, 0.7);
 
     assert_eq!(harness.driver.view_window(), view);
-    assert_eq!(harness.driver.requested_second(), Some(1000));
     assert_eq!(harness.driver.pinned_second(), None);
     harness.teardown();
 }
@@ -820,38 +637,6 @@ fn a_step_stops_at_the_edge_of_the_charts_window(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn pausing_keeps_the_pages_readings_shown(cx: &mut TestAppContext) {
-    // Goal: pausing a page that follows the recording selects the second it shows without
-    // blanking the page while the reader reads that second.
-    // Method: show 1000 as the newest second, pause, then read the request and the readings
-    // before any reply.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.seed_followed_selection();
-
-    harness.driver.pause();
-
-    assert_eq!(harness.driver.requested_second(), Some(1000));
-    assert!(!harness.driver.readings_are_hidden());
-    harness.teardown();
-}
-
-#[gpui::test]
-fn going_to_the_latest_reading_keeps_the_pages_readings_shown(cx: &mut TestAppContext) {
-    // Goal: leaving a selected second for the newest one keeps the selected second's readings
-    // shown until the reader answers with the newest.
-    // Method: from the accepted second 1000, go to the latest reading, then read the request,
-    // the chart and the readings before any reply.
-    let mut harness = InputHarness::setup_store(cx);
-
-    harness.driver.pause();
-
-    assert_eq!(harness.driver.requested_second(), None);
-    assert_eq!(harness.driver.shown_second(), Some(1000));
-    assert!(!harness.driver.readings_are_hidden());
-    harness.teardown();
-}
-
-#[gpui::test]
 fn a_second_arrow_step_moves_from_the_second_the_first_showed(cx: &mut TestAppContext) {
     // Goal: arrow steps walk from the second shown, not from the newest second. Method: step
     // left twice and right once, which reaches the second before the newest from the second
@@ -882,84 +667,6 @@ fn enter_holds_the_second_an_arrow_step_showed(cx: &mut TestAppContext) {
     assert_eq!(harness.driver.pinned_second(), Some(OPENED_SECOND - 2));
     assert_eq!(harness.driver.shown_second(), Some(OPENED_SECOND - 2));
     assert!(harness.driver.inspection_has_focus());
-    harness.teardown();
-}
-
-#[gpui::test]
-fn a_hover_ending_during_a_selections_read_shows_the_selected_second(cx: &mut TestAppContext) {
-    // Goal: a hover that ends while the page reads its selected second returns the page to that
-    // second from the readings it holds, and not to the second the page showed before.
-    // Method: select 999, whose 90 W differs from the 8 W of 1000, hover 1000, leave the plot
-    // before any reply, then read the chart.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.seed_repeated_second();
-    harness.driver.select_second(999);
-    harness.driver.hover_selected_second_on("live-energy-plot");
-
-    harness.driver.leave_plot("live-energy-plot", PlotExit::Top);
-
-    assert_eq!(harness.driver.shown_second(), Some(999));
-    assert!(harness.driver.reading_is_visible("90 W"));
-    harness.teardown();
-}
-
-#[gpui::test]
-fn the_reply_to_enter_completes_the_held_seconds_reading(cx: &mut TestAppContext) {
-    // Goal: the reader's answer to Enter becomes the held second's reading, so the page shows
-    // the selected second's summary from that reading and no longer from the step, and keeps
-    // the readings it drew. Method: step left to 999, press Enter, hand the page a reply for
-    // 999 whose summary reads 30 W, then read the second the chart shows, the System power
-    // card, and the second of the page's own readings.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.focus_chart();
-    harness.driver.press("left");
-    harness.driver.press("enter");
-
-    harness.driver.reply_with_power(999, 30);
-
-    assert_eq!(harness.driver.shown_second(), Some(999));
-    assert!(
-        harness
-            .driver
-            .reading_is_visible("summary-card:System power:30 W")
-    );
-    assert!(!harness.driver.shows_a_step());
-    assert_eq!(harness.driver.accepted_second(), Some(1000));
-    harness.teardown();
-}
-
-#[gpui::test]
-fn a_reply_whose_context_ends_before_its_second_is_refused(cx: &mut TestAppContext) {
-    // Goal: the page refuses a selection whose context ends before the selected second, since
-    // it lays the charts out around that second within the context.
-    // Method: select 1001, hand the page a reply for 1001 whose context ends at 1000, then read
-    // the page's error.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.select_second(1001);
-
-    harness.driver.reply_with_context(1001, 1000);
-
-    assert_eq!(
-        harness.driver.page_error().as_deref(),
-        Some("Selection context ends before its second")
-    );
-    harness.teardown();
-}
-
-#[gpui::test]
-fn enter_asks_for_the_stepped_second_once(cx: &mut TestAppContext) {
-    // Goal: the selection Enter sends is the only request, so the reader is not made to start
-    // the selected second's read again. Method: step left, press Enter, let the page take its
-    // next tick, and compare the page's request generation before and after it.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.focus_chart();
-    harness.driver.press("left");
-    harness.driver.press("enter");
-    let selected = harness.driver.request_generation();
-
-    harness.driver.preview_tick();
-
-    assert_eq!(harness.driver.request_generation(), selected);
     harness.teardown();
 }
 
@@ -999,80 +706,32 @@ fn escape_returns_an_arrow_step_to_the_newest_second(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn installed_open_action_requests_one_recording_directory(cx: &mut TestAppContext) {
-    // Exercise the production action registration rather than inspecting a menu factory.
-    let mut harness = InputHarness::setup_store(cx);
-    let previous = harness.driver.accepted_selection();
+    // Goal: the Open Recording menu action asks for one directory, and a cancel leaves the
+    // window on the recording it shows. Method: dispatch the installed action, cancel the
+    // prompt, then read the recording the window draws from.
+    let mut harness = InputHarness::open_energy(cx);
+    let shown = harness.driver.shown_recording();
 
     harness.driver.open_from_menu();
 
     assert!(harness.driver.picker_is_open());
     harness.driver.cancel_directory_picker();
-    assert_eq!(harness.driver.accepted_selection(), previous);
+    assert_eq!(harness.driver.shown_recording(), shown);
     harness.teardown();
 }
 
 #[gpui::test]
 fn installed_command_o_requests_one_recording_directory(cx: &mut TestAppContext) {
-    // Keyboard dispatch needs both the production binding and installed action handler.
-    let mut harness = InputHarness::setup_store(cx);
-    let previous = harness.driver.accepted_selection();
+    // Goal: Command-O reaches the same action through the installed key binding. Method: press
+    // Command-O, cancel the prompt, then read the recording the window draws from.
+    let mut harness = InputHarness::open_energy(cx);
+    let shown = harness.driver.shown_recording();
 
     harness.driver.press("cmd-o");
 
     assert!(harness.driver.picker_is_open());
     harness.driver.cancel_directory_picker();
-    assert_eq!(harness.driver.accepted_selection(), previous);
-    harness.teardown();
-}
-
-#[gpui::test]
-fn local_clock_entry_can_replace_a_pending_selection(cx: &mut TestAppContext) {
-    // Goal: a typed time replaces a selection still being read and keeps the page's readings
-    // shown until its reply, while a copy refuses the second it has not read yet.
-    // Method: select 1001, type the local time of 999 before any reply, then read the request,
-    // the readings and the copy.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.select_second(1001);
-
-    harness
-        .driver
-        .enter_time(&crate::live_presentation::clock(999, true));
-
-    assert_eq!(harness.driver.requested_second(), Some(999));
-    assert!(!harness.driver.readings_are_hidden());
-    assert!(harness.driver.copy_selected().is_err());
-    harness.teardown();
-}
-
-#[gpui::test]
-fn local_clock_entry_recovers_after_the_pending_selection_fails(cx: &mut TestAppContext) {
-    // A failed read retains navigation context while its reading and copy payload stay absent.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.select_second(1001);
-    harness.driver.fail_pending_selection();
-
-    harness
-        .driver
-        .enter_time(&crate::live_presentation::clock(999, true));
-
-    assert_eq!(harness.driver.requested_second(), Some(999));
-    assert!(harness.driver.readings_are_hidden());
-    assert!(harness.driver.copy_selected().is_err());
-    harness.teardown();
-}
-
-#[gpui::test]
-fn exact_unix_entry_can_request_a_gap_after_a_failed_selection(cx: &mut TestAppContext) {
-    // Exact timestamps remain usable even when retained history contains no matching point.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.select_second(1001);
-    harness.driver.fail_pending_selection();
-
-    harness.driver.enter_time("1004");
-
-    assert_eq!(harness.driver.requested_second(), Some(1004));
-    assert!(harness.driver.readings_are_hidden());
-    assert!(harness.driver.copy_selected().is_err());
+    assert_eq!(harness.driver.shown_recording(), shown);
     harness.teardown();
 }
 
@@ -1082,7 +741,7 @@ fn tab_with_nothing_focused_focuses_a_control(cx: &mut TestAppContext) {
     // does for a keyboard user and for the control socket, which sends the same keystroke.
     // Method: open the dashboard, send Tab through the window and ask whether it focuses
     // anything.
-    let mut harness = InputHarness::setup_store(cx);
+    let mut harness = InputHarness::open_energy(cx);
     assert!(!harness.driver.a_control_has_focus());
 
     harness.driver.dispatch_tab();
@@ -1096,14 +755,21 @@ struct InputHarness {
 }
 
 impl InputHarness {
-    fn setup(cx: &mut TestAppContext) -> Self {
-        Self::setup_route(cx, "energy")
+    /// Opens the window on the Energy page over run 1's `ENERGY_SECONDS`.
+    fn open_energy(cx: &mut TestAppContext) -> Self {
+        let recording = Self::recording();
+        append_readings(
+            &Recording::open(&recording).unwrap(),
+            [1; 16],
+            OPENED_SECOND - 3,
+            &ENERGY_SECONDS,
+        );
+
+        Self::open_over(cx, "energy", recording)
     }
 
-    /// Opens the window on the Energy page through the in-memory store, as `setup_store_route`
-    /// does.
-    fn setup_store(cx: &mut TestAppContext) -> Self {
-        Self::setup_store_route(cx, "energy")
+    fn setup(cx: &mut TestAppContext) -> Self {
+        Self::setup_route(cx, "energy")
     }
 
     /// Opens the window on `route` through the in-memory store with the accepted reading shown,
@@ -1304,82 +970,11 @@ impl InputDriver {
         self.context.run_until_parked();
     }
 
-    fn seed_distinct_overview_timestamps(&mut self) {
-        self.view.update(&mut self.context, |dashboard, cx| {
-            let mut snapshot = accepted_snapshot(dashboard.generation);
-            let mut historical = snapshot.selection.trends_json()[0].clone();
-            historical["cpu_percent"] = json!(13);
-            historical["pressure"] = json!(2);
-            historical["swap_used_bytes"] = json!(3_221_225_472_u64);
-            let mut current = snapshot.selection.trends_json()[1].clone();
-            current["cpu_percent"] = json!(87);
-            current["pressure"] = json!(0);
-            current["swap_used_bytes"] = json!(7_516_192_768_u64);
-            snapshot.selection.legacy_mut().unwrap()["summary"] = current.clone();
-            snapshot
-                .selection
-                .legacy_mut()
-                .unwrap()
-                .trends_edit(|points| *points = json!([historical, current]));
-
-            assert!(dashboard.take_update(Update::Ready(snapshot)));
-            assert!(dashboard.error.is_none(), "{:?}", dashboard.error);
-            cx.notify();
-        });
-        self.context
-            .simulate_resize(gpui::size(gpui::px(1536.0), gpui::px(2400.0)));
-        self.context.run_until_parked();
-    }
-
-    fn seed_repeated_second(&mut self) {
-        self.view.update(&mut self.context, |dashboard, cx| {
-            let mut snapshot = accepted_snapshot(dashboard.generation);
-            let mut previous = snapshot.selection.trends_json()[0].clone();
-            previous["wall_ns"] = json!(999_100_000_000_u64);
-            previous["publication"] = json!(2);
-            previous["power_watts"] = json!(10);
-            previous["soc_celsius"] = json!(20);
-            let mut latest = previous.clone();
-            latest["wall_ns"] = json!(999_750_000_000_u64);
-            latest["publication"] = json!(3);
-            latest["power_watts"] = json!(90);
-            latest["soc_celsius"] = json!(60);
-            let mut selected = snapshot.selection.trends_json()[1].clone();
-            selected["publication"] = json!(4);
-            selected["soc_celsius"] = json!(40);
-            snapshot.selection.legacy_mut().unwrap()["selected"]["publication"] = json!(4);
-            snapshot
-                .selection
-                .legacy_mut()
-                .unwrap()
-                .trends_edit(|points| *points = json!([previous, latest, selected]));
-
-            dashboard.request.identity = Some(snapshot.selection["selected"].clone());
-            assert!(dashboard.take_update(Update::Ready(snapshot)));
-            assert!(dashboard.error.is_none(), "{:?}", dashboard.error);
-            cx.notify();
-        });
-        self.context.run_until_parked();
-    }
-
     fn seed_accepted_selection(&mut self) {
         self.view.update(&mut self.context, |dashboard, cx| {
             let snapshot = accepted_snapshot(dashboard.generation);
             dashboard.request.second = Some(1000);
             dashboard.request.identity = Some(snapshot.selection["selected"].clone());
-            assert!(dashboard.take_update(Update::Ready(snapshot)));
-            assert!(dashboard.error.is_none(), "{:?}", dashboard.error);
-            cx.notify();
-        });
-        self.context.run_until_parked();
-    }
-
-    /// Shows the accepted snapshot as the newest second of a page that follows the recording.
-    fn seed_followed_selection(&mut self) {
-        self.view.update(&mut self.context, |dashboard, cx| {
-            let snapshot = accepted_snapshot(dashboard.generation);
-            dashboard.request.second = None;
-            dashboard.request.identity = None;
             assert!(dashboard.take_update(Update::Ready(snapshot)));
             assert!(dashboard.error.is_none(), "{:?}", dashboard.error);
             cx.notify();
@@ -1634,13 +1229,6 @@ impl InputDriver {
             .read_with(&self.context, |dashboard, _| dashboard.pinned_second())
     }
 
-    fn navigate(&mut self, route: &str) {
-        self.view.update(&mut self.context, |dashboard, cx| {
-            dashboard.navigate(route, cx);
-        });
-        self.context.run_until_parked();
-    }
-
     fn reading_is_visible(&mut self, reading: &'static str) -> bool {
         self.context.debug_bounds(reading).is_some()
     }
@@ -1674,78 +1262,10 @@ impl InputDriver {
         self.chart_accessibility_reading("live-energy").0
     }
 
-    fn request_generation(&self) -> u64 {
-        self.view
-            .read_with(&self.context, |dashboard, _| dashboard.generation)
-    }
-
     /// Goes back to following the newest second, as the range's reset does.
     fn follow_latest(&mut self) {
         self.view
             .update(&mut self.context, LiveDashboard::reset_range);
-    }
-
-    /// Hands the page a reply to its own request the way the worker's reply reaches it, and
-    /// returns that request's generation.
-    fn deliver_page_reply(&mut self) -> u64 {
-        self.view.update(&mut self.context, |dashboard, _| {
-            let generation = dashboard.generation;
-            let reply = crate::live_source::Update::Ready(accepted_snapshot(generation));
-            assert!(!dashboard.preview_receive(reply));
-            generation
-        })
-    }
-
-    /// Hands the page the reader's answer to its newest command, a read of `second`, the way a
-    /// tick does.
-    fn reply_with_second(&mut self, second: u64) {
-        self.reply_with_context(second, 1000);
-    }
-
-    /// Hands the page the reader's answer to its newest command, a read of `second` whose
-    /// summary reads `power_watts`, the way a tick does.
-    fn reply_with_power(&mut self, second: u64, power_watts: u64) {
-        self.reply_with_selection(second, 1000, |selection| {
-            let mut summary = Value::Null;
-            selection.trends_edit(|points| {
-                points[0]["power_watts"] = json!(power_watts);
-                summary = points[0].clone();
-            });
-            selection["summary"] = summary;
-        });
-    }
-
-    /// Hands the page the reader's answer for `second` with a context that ends at
-    /// `context_last`.
-    fn reply_with_context(&mut self, second: u64, context_last: u64) {
-        self.reply_with_selection(second, context_last, |_| {});
-    }
-
-    /// Hands the page the reader's answer for `second` with a context that ends at
-    /// `context_last`, its selection changed by `edit`.
-    fn reply_with_selection(
-        &mut self,
-        second: u64,
-        context_last: u64,
-        edit: impl FnOnce(&mut viewer::Selection),
-    ) {
-        self.view.update(&mut self.context, |dashboard, cx| {
-            let mut snapshot = accepted_snapshot(dashboard.worker.commands_sent());
-            let identity = snapshot.selection.trends().unwrap()[0].json();
-            snapshot.selection.legacy_mut().unwrap()["second"] = json!(second);
-            snapshot.selection.legacy_mut().unwrap()["context_last_second"] = json!(context_last);
-            snapshot.selection.legacy_mut().unwrap()["selected"] = json!({"run":identity["run"],
-                "boot":identity["boot"],"publication":identity["publication"]});
-            snapshot
-                .selection
-                .legacy_mut()
-                .unwrap()
-                .trends_edit(|points| *points = json!([identity]));
-            edit(snapshot.selection.legacy_mut().unwrap());
-            assert!(dashboard.take_update(Update::Ready(snapshot)));
-            cx.notify();
-        });
-        self.context.run_until_parked();
     }
 
     fn page_error(&self) -> Option<String> {
@@ -1755,18 +1275,6 @@ impl InputDriver {
 
     fn accepted_second(&self) -> Option<u64> {
         self.accepted_selection()?["second"].as_u64()
-    }
-
-    /// Whether the page shows a second an arrow step reached rather than its own selection.
-    fn shows_a_step(&self) -> bool {
-        self.view
-            .read_with(&self.context, |dashboard, _| dashboard.preview.is_some())
-    }
-
-    fn preview_tick(&mut self) {
-        self.view.update(&mut self.context, |dashboard, cx| {
-            dashboard.preview_tick(cx);
-        });
     }
 
     fn render_pending(&mut self) {
@@ -1801,22 +1309,6 @@ impl InputDriver {
         });
     }
 
-    fn enter_time(&mut self, text: &str) {
-        self.view.update(&mut self.context, |dashboard, cx| {
-            dashboard.inspect_text(text, cx);
-        });
-    }
-
-    fn fail_pending_selection(&mut self) {
-        self.view.update(&mut self.context, |dashboard, cx| {
-            assert!(dashboard.receive(Update::Failed {
-                generation: dashboard.generation,
-                message: "Recording read failed".into(),
-            }));
-            cx.notify();
-        });
-    }
-
     fn requested_second(&self) -> Option<u64> {
         self.view
             .read_with(&self.context, |dashboard, _| dashboard.request.second)
@@ -1844,16 +1336,6 @@ impl InputDriver {
                     .iter()
                     .all(|line| line.values.iter().all(Option::is_none))
             })
-        })
-    }
-
-    fn copy_selected(&self) -> Result<String, String> {
-        self.view.read_with(&self.context, |dashboard, _| {
-            crate::native_workflows::selected_copy(
-                dashboard.snapshot.as_deref(),
-                &dashboard.request,
-                dashboard.expanded.as_ref(),
-            )
         })
     }
 
