@@ -76,7 +76,15 @@ macro_rules! store_idle_cases {
 }
 
 store_idle_cases! {
+    an_overview_the_files_draw_lets_the_store_take_in_nothing, "overview";
     a_cpu_page_the_files_draw_lets_the_store_take_in_nothing, "cpu";
+    a_memory_page_the_files_draw_lets_the_store_take_in_nothing, "memory";
+    a_gpu_page_the_files_draw_lets_the_store_take_in_nothing, "gpu";
+    a_storage_page_the_files_draw_lets_the_store_take_in_nothing, "storage";
+    an_energy_page_the_files_draw_lets_the_store_take_in_nothing, "energy";
+    a_network_page_the_files_draw_lets_the_store_take_in_nothing, "network";
+    a_battery_page_the_files_draw_lets_the_store_take_in_nothing, "battery";
+    an_apps_page_the_files_draw_lets_the_store_take_in_nothing, "apps";
     a_computer_page_the_files_draw_lets_the_store_take_in_nothing, "computer";
     a_self_page_the_files_draw_lets_the_store_take_in_nothing, "self";
 }
