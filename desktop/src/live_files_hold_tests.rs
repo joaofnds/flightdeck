@@ -260,16 +260,14 @@ fn a_span_s_highest_picked_in_the_data_table_holds_the_reading_the_files_named(
     // Goal: where the charts read spans, picking a line's highest in the Data table holds the
     // second and run the files named for it and shows its value, even where another run read
     // the same second (GLOSSARY Peak; TASK-224.7 scenario 6).
-    // Method: append run 3's reading 3,000 seconds back, so the files reach that far, run 1's
-    // three seconds ending at a span's end at 50, 90 and 50 degrees, and run 2's reading of the
-    // middle second at 60 degrees, which sorts after run 1's. Open the CPU page over the files
-    // with the range at an hour in a window 450 points wide, which reads ten-second spans, pick
-    // the CPU line's highest in the temperature chart's Data table, and read the second shown and
-    // its temperature.
+    // Method: append run 1's three seconds ending at a span's end at 50, 90 and 50 degrees, and
+    // run 2's reading of the middle second at 60 degrees, which sorts after run 1's. Open the CPU
+    // page over the files with the range at an hour in a window 450 points wide, which reads
+    // ten-second spans, pick the CPU line's highest in the temperature chart's Data table, and
+    // read the second shown and its temperature.
     let recording = recording_path("files-hold-span-highest");
     let opened = Recording::open(&recording).unwrap();
     let clock = now_second() / 10 * 10;
-    append_run_readouts(&opened, [3; 16], clock - 3_000, [(40.0, 0)]);
     append_readouts(&opened, clock - 3, [(50.0, 0), (90.0, 1), (50.0, 2)]);
     append_run_readouts(&opened, [2; 16], clock - 2, [(60.0, 0)]);
     let (page, mut context) = window_from_files_on(cx, "cpu", recording, clock);
@@ -351,11 +349,10 @@ fn a_held_second_is_the_span_the_chart_shows(cx: &mut TestAppContext) {
     // Goal: where the charts read spans, a held second shows the point of the span that holds
     // it, so the chart shows the mean of the held second's span (GLOSSARY Point; TASK-224.7
     // scenario 2).
-    // Method: append one reading 3,000 seconds back, so the files reach that far, and three
-    // seconds ending at a span's end, open the CPU page over the files with the range at an hour
-    // in a window 450 points wide, which reads ten-second spans, so its CPU chart draws two
-    // points, hold a second inside the older reading's span, and read which point the chart
-    // shows.
+    // Method: append one reading 3,000 seconds back, in a span of its own, and three seconds
+    // ending at a span's end, open the CPU page over the files with the range at an hour in a
+    // window 450 points wide, which reads ten-second spans, so its CPU chart draws two points,
+    // hold a second inside the older reading's span, and read which point the chart shows.
     let recording = recording_path("files-hold-span-point");
     let opened = Recording::open(&recording).unwrap();
     let clock = now_second() / 10 * 10;
@@ -949,15 +946,13 @@ fn a_held_second_s_heatmap_draws_every_second_the_charts_show_where_they_read_sp
     // Goal: where the charts read spans, the CPU page's heatmap keeps drawing the seconds up to
     // the newest the charts show while a second is held, though the page reads the held second
     // apart from them (GLOSSARY Hold).
-    // Method: append one reading 3,000 seconds back, so the files reach that far, and three
-    // seconds ending a second ago, whose two logical CPUs grow busier each tick, open the CPU
-    // page over the files with the range at an hour in a window 450 points wide, which reads
-    // ten-second spans, hold the middle second, and read each CPU's busy share in the heatmap's
-    // rows.
+    // Method: append three seconds ending a second ago, whose two logical CPUs grow busier each
+    // tick, open the CPU page over the files with the range at an hour in a window 450 points
+    // wide, which reads ten-second spans, hold the middle second, and read each CPU's busy share
+    // in the heatmap's rows.
     let recording = recording_path("files-hold-heatmap-spans");
     let opened = Recording::open(&recording).unwrap();
     let clock = now_second();
-    append_run_readouts(&opened, [3; 16], clock - 3_000, [(40.0, 0)]);
     append_readouts(&opened, clock - 3, [(50.0, 0); 3]);
     let (page, mut context) = window_from_files_on(cx, "cpu", recording, clock);
     page.update(&mut context, |page, cx| {
