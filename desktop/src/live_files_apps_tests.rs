@@ -653,6 +653,46 @@ fn a_files_page_s_top_apps_open_an_app_at_the_newest_reading(cx: &mut TestAppCon
     );
 }
 
+#[test]
+fn the_overview_titles_its_charts_by_app_as_the_prototype_does() {
+    // Goal: the Overview names its memory, disk and energy charts by App as the prototype does,
+    // while the pages that own them keep their own titles.
+    // Method: append six ticks of Steady and Surge, read the Overview and each page that owns a
+    // chart by App, and read the title of each chart by App they draw.
+    let path = recording_of_apps(("overview_titles_its_charts_by_app", 6), USER_NS, [1, 1]);
+    let mut chart = FilesChart::new(path);
+    let now = wall_second(MORNING + 6);
+    let charts_by_app = [
+        "live-cpu-apps",
+        "live-memory-app-resident",
+        "live-disk-apps",
+        "live-power-apps",
+    ];
+
+    let mut titles = Vec::new();
+    for route in ["overview", "cpu", "memory", "storage", "energy"] {
+        chart
+            .read(route, Laid::Newest(Range::Last(4)), now, &app_chosen(None))
+            .unwrap();
+        let by_app = chart.panels.iter();
+        let by_app = by_app.filter(|panel| charts_by_app.contains(&panel.id.as_str()));
+        titles.extend(by_app.map(|panel| (route, panel.title.clone())));
+    }
+
+    let expected = [
+        ("overview", "CPU by app"),
+        ("overview", "Memory by app"),
+        ("overview", "Disk by app"),
+        ("overview", "Energy by app"),
+        ("cpu", "CPU by app"),
+        ("memory", "Resident memory by app"),
+        ("storage", "Disk I/O by app"),
+        ("energy", "Process power by app"),
+    ];
+    let expected = expected.map(|(route, title)| (route, title.to_owned()));
+    assert_eq!(titles, expected);
+}
+
 #[gpui::test]
 fn overview_s_chart_by_app_draws_the_apps_that_led_the_range_picked(cx: &mut TestAppContext) {
     // Goal: Overview's CPU chart by App draws on a line of its own an App that ran only in the

@@ -31,6 +31,8 @@ struct AppChart {
     route: &'static str,
     id: &'static str,
     title: &'static str,
+    /// The title the Overview gives the chart, as the prototype names it.
+    overview_title: &'static str,
     unit: &'static str,
     /// What one of `unit` is in the measure's own unit per second, or for a gauge in its own unit.
     divisor: f32,
@@ -56,6 +58,7 @@ const CHARTS: [AppChart; 4] = [
         route: "cpu",
         id: "live-cpu-apps",
         title: "CPU by app",
+        overview_title: "CPU by app",
         unit: "%",
         // Nanoseconds of CPU time per second, of which one core's 1e9 is 100%.
         divisor: 1e7,
@@ -75,6 +78,7 @@ const CHARTS: [AppChart; 4] = [
         route: "energy",
         id: "live-power-apps",
         title: "Process power by app",
+        overview_title: "Energy by app",
         unit: "W",
         // Nanojoules per second.
         divisor: 1e9,
@@ -87,6 +91,7 @@ const CHARTS: [AppChart; 4] = [
         route: "memory",
         id: "live-memory-app-resident",
         title: "Resident memory by app",
+        overview_title: "Memory by app",
         unit: "GiB",
         divisor: GIBIBYTE,
         measure: "resident_bytes",
@@ -98,6 +103,7 @@ const CHARTS: [AppChart; 4] = [
         route: "storage",
         id: "live-disk-apps",
         title: "Disk I/O by app",
+        overview_title: "Disk by app",
         unit: "MB/s",
         // Bytes per second.
         divisor: 1e6,
@@ -240,6 +246,15 @@ impl AppChart {
             .collect();
         charts.sort_by_key(|chart| chart.measure_index());
         charts.into_iter()
+    }
+
+    /// The chart's title on page `route`.
+    fn title_on(&self, route: &str) -> &'static str {
+        if route == EVERY_CHART_ROUTE {
+            self.overview_title
+        } else {
+            self.title
+        }
     }
 
     /// The place in `MEASURES` of the measure the chart draws.
@@ -406,22 +421,25 @@ pub fn page_apps(
     shown: &Range<u64>,
 ) -> Result<Vec<OwnersDrawn>, ReadError> {
     AppChart::of(route)
-        .map(|chart| page_apps_chart(chart, points, shown))
+        .map(|chart| page_apps_chart(chart, route, points, shown))
         .collect()
 }
 
-/// The chart by App `chart` of the Apps `points` rank over the whole spans of wall seconds `shown`
-/// the chart draws. The Apps that led them draw on lines of their own, highest first, after
-/// Other, though the read may take in more, such as the heatmap's 15 minutes.
+/// The chart by App `chart` of page `route`, of the Apps `points` rank over the whole spans of
+/// wall seconds `shown` the chart draws. The Apps that led them draw on lines of their own,
+/// highest first, after Other, though the read may take in more, such as the heatmap's 15
+/// minutes.
 fn page_apps_chart(
     chart: &'static AppChart,
+    route: &str,
     points: &Points,
     shown: &Range<u64>,
 ) -> Result<OwnersDrawn, ReadError> {
+    let title = chart.title_on(route);
     let mut lines = vec![chart.reading(OwnerLine::Other, Cow::Borrowed("Other"))];
     let measure = chart.measure_index();
     if !points.app_measures().contains(&measure) {
-        return Ok(OwnersDrawn::of(chart, lines, Vec::new()));
+        return Ok(OwnersDrawn::of(chart, title, lines, Vec::new()));
     }
 
     let ranked = points.ranked_apps_in(measure, files_whole_spans(points, shown))?;
@@ -436,12 +454,19 @@ fn page_apps_chart(
         lines.push(chart.reading(OwnerLine::Drawn(index), Cow::Owned(app_name(*kind, key))));
     }
     let app_points = points.app_points(measure, &drawn)?;
-    Ok(OwnersDrawn::of(chart, lines, vec![(measure, app_points)]))
+    Ok(OwnersDrawn::of(
+        chart,
+        title,
+        lines,
+        vec![(measure, app_points)],
+    ))
 }
 
 impl OwnersDrawn {
+    /// The chart by App `chart`, titled `title`, drawing `lines` from `points`.
     fn of(
         chart: &'static AppChart,
+        title: &'static str,
         mut lines: Vec<Reading>,
         points: Vec<(usize, OwnerPoints)>,
     ) -> Self {
@@ -449,7 +474,7 @@ impl OwnersDrawn {
         Self {
             specification: Specification {
                 id: chart.id,
-                title: chart.title,
+                title,
                 unit: chart.unit,
                 lines,
                 maximum: None,
