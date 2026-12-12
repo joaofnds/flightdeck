@@ -105,7 +105,7 @@ macro_rules! measured_plot_cases {
             let (page, mut context) = window_from_files_on(cx, $route, recording, clock_second);
 
             let read_for = page.read_with(&context, |page, _| {
-                page.files_chart.as_ref().map(|chart| chart.window.plot_pixels)
+                page.files_chart.as_ref().map(|chart| chart.read_pixels)
             });
 
             let widest = widest_plot_drawn(&page, &mut context).map(f32::from);
