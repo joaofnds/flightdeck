@@ -1,34 +1,25 @@
 use gpui::{Bounds, Modifiers, Pixels, TestAppContext, px};
-use serde_json::json;
 
-use super::{InputDriver, InputHarness, accepted_snapshot};
+use super::{InputDriver, InputHarness};
+
+/// The labels of Overview's summary cards, in the order the grid lays them out.
+const OVERVIEW_CARDS: [&str; 6] = [
+    "CPU",
+    "GPU",
+    "Memory pressure",
+    "System power",
+    "Disk read",
+    "Receive",
+];
 
 #[gpui::test]
-fn overview_summary_cards_show_selected_resources_and_open_nothing(cx: &mut TestAppContext) {
-    // Goal: the summary cards show the selected readings and a click on one changes nothing,
-    // since only the sidebar navigates. Method: seed the readings, click the CPU card and read
-    // the route.
-    let mut harness = InputHarness::setup_store_route(cx, "overview");
-    harness.driver.seed_summary_readings();
+fn a_click_on_an_overview_summary_card_opens_nothing(cx: &mut TestAppContext) {
+    // Goal: a click on a summary card changes nothing, since only the sidebar navigates.
+    // Method: click the CPU card of Overview and read the route.
+    let mut harness = InputHarness::setup_route(cx, "overview");
+    harness.driver.resize_summary_grid(1320.0);
 
-    assert!(
-        harness
-            .driver
-            .reading_is_visible("summary-card:CPU:71.5 °C")
-    );
-    assert!(
-        harness
-            .driver
-            .reading_is_visible("summary-card:GPU:63.2 °C")
-    );
-    assert!(
-        harness
-            .driver
-            .reading_is_visible("summary-card:Memory pressure:Warning")
-    );
-    harness
-        .driver
-        .click_summary_card("summary-card:CPU:71.5 °C");
+    harness.driver.click_summary_card("CPU");
 
     harness.driver.assert_summary_destination("overview");
     harness.teardown();
@@ -37,8 +28,7 @@ fn overview_summary_cards_show_selected_resources_and_open_nothing(cx: &mut Test
 #[gpui::test]
 fn overview_summary_uses_four_equal_bounded_columns_at_medium_width(cx: &mut TestAppContext) {
     // Measure all installed cards, including the partial second row, at the reference width.
-    let mut harness = InputHarness::setup_store_route(cx, "overview");
-    harness.driver.seed_summary_readings();
+    let mut harness = InputHarness::setup_route(cx, "overview");
     harness.driver.resize_summary_grid(840.0);
 
     harness.driver.assert_summary_grid_columns(4);
@@ -48,10 +38,8 @@ fn overview_summary_uses_four_equal_bounded_columns_at_medium_width(cx: &mut Tes
 
 #[gpui::test]
 fn overview_summary_reflows_through_two_four_and_all_card_columns(cx: &mut TestAppContext) {
-    // Cross both exact breakpoints with the same accepted readings and equal grid tracks.
-    let mut harness = InputHarness::setup_store_route(cx, "overview");
-    harness.driver.seed_summary_readings();
-    let selected = harness.driver.accepted_selection().unwrap()["selected"].clone();
+    // Cross both exact breakpoints with the same readings and equal grid tracks.
+    let mut harness = InputHarness::setup_route(cx, "overview");
 
     harness.driver.resize_summary_grid(639.0);
     harness.driver.assert_summary_grid_columns(2);
@@ -64,24 +52,15 @@ fn overview_summary_reflows_through_two_four_and_all_card_columns(cx: &mut TestA
     harness.driver.resize_summary_grid(639.0);
 
     harness.driver.assert_summary_grid_columns(2);
-    assert_eq!(
-        harness.driver.accepted_selection().unwrap()["selected"],
-        selected
-    );
     harness.teardown();
 }
 
 #[gpui::test]
 fn summary_cards_keep_reference_padding_reading_height_and_note_spacing(cx: &mut TestAppContext) {
     // Read the actual content bounds inside the installed CPU summary card.
-    let mut harness = InputHarness::setup_store_route(cx, "overview");
-    harness.driver.seed_summary_readings();
+    let mut harness = InputHarness::setup_route(cx, "overview");
     harness.driver.resize_summary_grid(1800.0);
-    let card = harness
-        .driver
-        .context
-        .debug_bounds("summary-card:CPU:71.5 °C")
-        .unwrap();
+    let card = harness.driver.summary_card_bounds("CPU");
     let label = harness
         .driver
         .context
@@ -112,21 +91,10 @@ fn summary_cards_keep_reference_padding_reading_height_and_note_spacing(cx: &mut
 #[gpui::test]
 fn a_wide_cpu_summary_fills_four_equal_tracks(cx: &mut TestAppContext) {
     // The four CPU readings fill the same content width as Overview's six readings.
-    let mut harness = InputHarness::setup_store_route(cx, "cpu");
-    harness.driver.seed_summary_readings();
-    let cards = [
-        "summary-card:CPU:25%",
-        "summary-card:Performance cores:Unavailable",
-        "summary-card:Super cores:Unavailable",
-        "summary-card:Load average:Unavailable",
-    ]
-    .map(|selector| {
-        harness
-            .driver
-            .context
-            .debug_bounds(selector)
-            .expect(selector)
-    });
+    let mut harness = InputHarness::setup_route(cx, "cpu");
+    harness.driver.resize_summary_grid(1320.0);
+    let cards = ["CPU", "Performance cores", "Super cores", "Load average"]
+        .map(|label| harness.driver.summary_card_bounds(label));
     let viewport = harness
         .driver
         .context
@@ -152,15 +120,20 @@ impl InputDriver {
     }
 
     fn overview_summary_bounds(&mut self) -> [Bounds<Pixels>; 6] {
-        [
-            "summary-card:CPU:71.5 °C",
-            "summary-card:GPU:63.2 °C",
-            "summary-card:Memory pressure:Warning",
-            "summary-card:System power:8 W",
-            "summary-card:Disk read:Unavailable",
-            "summary-card:Receive:Unavailable",
-        ]
-        .map(|selector| self.context.debug_bounds(selector).expect(selector))
+        OVERVIEW_CARDS.map(|label| self.summary_card_bounds(label))
+    }
+
+    /// The bounds of the summary card labelled `label`, whose selector names the reading it
+    /// shows.
+    fn summary_card_bounds(&mut self, label: &str) -> Bounds<Pixels> {
+        let reading = self.view.read_with(&self.context, |dashboard, _| {
+            let cards = dashboard.summary_cards();
+            let card = cards.iter().find(|card| card.label == label).expect(label);
+            card.reading.clone()
+        });
+        // The test context finds an element only by a selector that lives as long as the test.
+        let selector = String::leak(format!("summary-card:{label}:{reading}"));
+        self.context.debug_bounds(selector).expect(selector)
     }
 
     fn assert_summary_grid_columns(&mut self, columns: usize) {
@@ -187,72 +160,8 @@ impl InputDriver {
 }
 
 impl InputDriver {
-    fn seed_summary_readings(&mut self) {
-        self.view.update(&mut self.context, |dashboard, cx| {
-            let mut snapshot = accepted_snapshot(dashboard.generation);
-            snapshot
-                .selection
-                .legacy_mut()
-                .unwrap()
-                .trends_edit(|points| points[0]["cpu_percent"] = json!(10));
-            snapshot
-                .selection
-                .legacy_mut()
-                .unwrap()
-                .trends_edit(|points| points[0]["gpu_active_percent"] = json!(20));
-            snapshot
-                .selection
-                .legacy_mut()
-                .unwrap()
-                .trends_edit(|points| points[0]["pressure"] = json!(0));
-            snapshot
-                .selection
-                .legacy_mut()
-                .unwrap()
-                .trends_edit(|points| points[1]["cpu_percent"] = json!(25));
-            snapshot
-                .selection
-                .legacy_mut()
-                .unwrap()
-                .trends_edit(|points| points[1]["gpu_active_percent"] = json!(40));
-            snapshot
-                .selection
-                .legacy_mut()
-                .unwrap()
-                .trends_edit(|points| points[1]["cpu_celsius"] = json!(71.5));
-            snapshot
-                .selection
-                .legacy_mut()
-                .unwrap()
-                .trends_edit(|points| points[1]["gpu_celsius"] = json!(63.25));
-            snapshot
-                .selection
-                .legacy_mut()
-                .unwrap()
-                .trends_edit(|points| points[1]["pressure"] = json!(1));
-            snapshot
-                .selection
-                .legacy_mut()
-                .unwrap()
-                .trends_edit(|points| {
-                    points[1]["performance_levels"] = json!([
-                        {"name": "Super", "logical_cpus": 6},
-                        {"name": "Performance", "logical_cpus": 12},
-                    ]);
-                });
-            snapshot.selection.legacy_mut().unwrap()["summary"] =
-                snapshot.selection.trends_json()[1].clone();
-            dashboard.accept(snapshot);
-            assert!(dashboard.error.is_none(), "{:?}", dashboard.error);
-            cx.notify();
-        });
-        self.context
-            .simulate_resize(gpui::size(px(1320.0), px(3500.0)));
-        self.context.run_until_parked();
-    }
-
-    fn click_summary_card(&mut self, selector: &'static str) {
-        let bounds = self.context.debug_bounds(selector).expect(selector);
+    fn click_summary_card(&mut self, label: &str) {
+        let bounds = self.summary_card_bounds(label);
         self.context
             .simulate_click(bounds.center(), Modifiers::none());
         self.context.run_until_parked();

@@ -1542,7 +1542,7 @@ fn a_page_moved_to_reads_every_chart_of_its_own() {
     // activity charts, then read the GPU page, which draws GPU activity too, before any frame
     // drew it.
     let path = recording_path("files-chart-moved-every");
-    append_every_reading(&Recording::open(&path).unwrap(), MORNING);
+    append_every_reading(&Recording::open(&path).unwrap(), [1; 16], MORNING);
     let mut chart = FilesChart::new(path);
     let now = wall_second(MORNING + 2 + NEWEST_TRAIL_SECONDS);
     chart.window.shown = Some(DrawnCharts {
@@ -2150,7 +2150,7 @@ pub(super) fn recording_of_a_morning_run(label: &str) -> (PathBuf, u64) {
 /// reading a page draws.
 pub(super) fn recording_of_every_reading(label: &str) -> PathBuf {
     let path = recording_path(label);
-    append_every_reading(&Recording::open(&path).unwrap(), now_second() - 3);
+    append_every_reading(&Recording::open(&path).unwrap(), [1; 16], now_second() - 3);
     path
 }
 

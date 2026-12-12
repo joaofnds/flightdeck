@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use collector::recording::{Registration, identity_text, random_identity};
 use collector::ring::{ObservationTimes, Place, Readings, Shape, Writer};
-use gpui::{Modifiers, TestAppContext, VisualTestContext, WindowOptions};
+use gpui::{Modifiers, TestAppContext};
 use serde_json::Value;
 
 use super::{InputDriver, InputHarness};
@@ -158,18 +158,7 @@ fn computer_navigation_preserves_the_accepted_diagnostic_inspection(cx: &mut Tes
 
 impl InputHarness {
     fn setup_source(cx: &mut TestAppContext, root: &Path) -> Self {
-        let worker = Worker::start(root.to_owned()).unwrap();
-        let window = cx.update(|cx| {
-            cx.open_window(WindowOptions::default(), |_, cx| {
-                crate::native_workflows::create_dashboard(worker, "energy".into(), None, cx)
-            })
-            .unwrap()
-        });
-        let view = window.root(cx).unwrap();
-        let context = VisualTestContext::from_window(window.into(), cx);
-        Self {
-            driver: InputDriver { view, context },
-        }
+        Self::open_route_through(cx, "energy", Worker::start(root.to_owned()).unwrap())
     }
 }
 

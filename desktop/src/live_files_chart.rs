@@ -72,7 +72,7 @@ mod app_list_tests;
 mod apps_tests;
 #[cfg(test)]
 #[path = "live_files_computer_tests.rs"]
-mod computer_tests;
+pub(crate) mod computer_tests;
 #[path = "live_files_cores.rs"]
 mod cores;
 #[path = "live_files_executables.rs"]

@@ -290,7 +290,7 @@ macro_rules! page_cases {
             // name each chart that holds no reading.
             let path = recording_path(concat!("files-page-", $route));
             let recording = Recording::open(&path).unwrap();
-            append_every_reading(&recording, MORNING);
+            append_every_reading(&recording, [1; 16], MORNING);
             let minutes = MORNING + 3 - 960..MORNING + 3;
             let mut points = Points::new(&page_lines($route, Shown::Every));
             Reader::new()
@@ -479,11 +479,11 @@ pub(crate) fn append_run(recording: &Recording, run: [u8; 16], first: u64) {
     appender.close();
 }
 
-/// Appends ticks 0 to 2 of run 1 at each wall second from `first`, each holding every reading of
-/// `files_second`, of a chip of six Super and twelve Performance CPUs, and a process of Every.app
-/// whose every reading grows a million a tick, so each chart by App draws it.
-pub(crate) fn append_every_reading(recording: &Recording, first: u64) {
-    let mut appender = appender_start_of_levels(recording, [1; 16], [6, 12]);
+/// Appends ticks 0 to 2 of run `run` at each wall second from `first`, each holding every reading
+/// of `files_second`, of a chip of six Super and twelve Performance CPUs, and a process of
+/// Every.app whose every reading grows a million a tick, so each chart by App draws it.
+pub(crate) fn append_every_reading(recording: &Recording, run: [u8; 16], first: u64) {
+    let mut appender = appender_start_of_levels(recording, run, [6, 12]);
     let (_, machine, labels) = files_second();
     let mut second = Second::new();
 

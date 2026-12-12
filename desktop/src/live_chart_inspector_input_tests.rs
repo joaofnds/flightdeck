@@ -1,13 +1,42 @@
 use gpui::{Modifiers, TestAppContext};
-use serde_json::json;
+use recording_files::lifecycle::Recording;
 
-use super::{InputDriver, InputHarness, PlotExit};
+use super::{InputDriver, InputHarness, OPENED_SECOND, PlotExit, append_readings};
+
+/// The nanojoules in a joule, the energy a watt spends in a second.
+const NANOJOULES_A_JOULE: f64 = 1e9;
+
+impl InputHarness {
+    /// Opens the Energy page over three seconds ending the second before the window's clock:
+    /// the first, in which the Mac read no power, then 90 W of the whole Mac and 100 W of its GPU,
+    /// and then 8 W of the whole Mac and 40 W of its GPU.
+    fn setup_power_gap(cx: &mut TestAppContext) -> Self {
+        let recording = Self::recording();
+        append_readings(
+            &Recording::open(&recording).unwrap(),
+            [1; 16],
+            OPENED_SECOND - 3,
+            &[
+                &[],
+                &[
+                    ("power_watts", 0, 90.0),
+                    ("gpu_energy_nj", 0, 100.0 * NANOJOULES_A_JOULE),
+                ],
+                &[
+                    ("power_watts", 0, 8.0),
+                    ("gpu_energy_nj", 0, 40.0 * NANOJOULES_A_JOULE),
+                ],
+            ],
+        );
+
+        Self::open_over(cx, "energy", recording)
+    }
+}
 
 #[gpui::test]
 fn chart_data_opens_the_visible_series_statistics_and_closes(cx: &mut TestAppContext) {
     // Open the production Data control and read the composed sample statistics, then dismiss it.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.seed_chart_sample_gaps();
+    let mut harness = InputHarness::setup_power_gap(cx);
 
     harness.driver.chart_control("chart-data:live-energy");
 
@@ -25,8 +54,7 @@ fn chart_data_opens_the_visible_series_statistics_and_closes(cx: &mut TestAppCon
 #[gpui::test]
 fn separate_power_plots_share_inspection_and_remove_the_tooltip_on_exit(cx: &mut TestAppContext) {
     // GPU inspection drives the separate system plot at the same timestamp, then clears on exit.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.seed_chart_sample_gaps();
+    let mut harness = InputHarness::setup_power_gap(cx);
 
     harness
         .driver
@@ -70,8 +98,7 @@ fn the_tooltip_follows_the_pointer_and_never_covers_it(cx: &mut TestAppContext) 
     // Goal: the tooltip sits beside the pointer, as Grafana and Datadog place theirs, so the
     // lines under the pointer stay visible. Method: move the pointer down within one second and
     // measure the tooltip against the pointer at both heights.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.seed_chart_sample_gaps();
+    let mut harness = InputHarness::setup_power_gap(cx);
     let upper = harness
         .driver
         .second_position("live-gpu-power-plot", 898.5 / 900.0);
@@ -99,33 +126,6 @@ fn the_tooltip_follows_the_pointer_and_never_covers_it(cx: &mut TestAppContext) 
 }
 
 impl InputDriver {
-    fn seed_chart_sample_gaps(&mut self) {
-        self.view.update(&mut self.context, |dashboard, cx| {
-            let mut snapshot = super::accepted_snapshot(dashboard.generation);
-            let mut missing = snapshot.selection.trends_json()[0].clone();
-            missing["wall_ns"] = json!(998_000_000_000_u64);
-            missing["publication"] = json!(1);
-            missing["power_watts"] = serde_json::Value::Null;
-            let mut previous = snapshot.selection.trends_json()[0].clone();
-            previous["publication"] = json!(2);
-            previous["power_watts"] = json!(90);
-            previous["gpu_watts"] = json!(100);
-            let mut selected = snapshot.selection.trends_json()[1].clone();
-            selected["publication"] = json!(3);
-            snapshot.selection.legacy_mut().unwrap()["selected"]["publication"] = json!(3);
-            snapshot
-                .selection
-                .legacy_mut()
-                .unwrap()
-                .trends_edit(|points| *points = json!([missing, previous, selected]));
-            dashboard.request.identity = Some(snapshot.selection["selected"].clone());
-            dashboard.accept(snapshot);
-            assert!(dashboard.error.is_none(), "{:?}", dashboard.error);
-            cx.notify();
-        });
-        self.context.run_until_parked();
-    }
-
     fn tooltip_bounds(&mut self) -> gpui::Bounds<gpui::Pixels> {
         self.context
             .debug_bounds("chart-tooltip:live-gpu-power")

@@ -134,7 +134,7 @@ measured_plot_cases! {
 /// draws, and its newest second.
 fn recording_of_every_reading_in_a_morning(label: &str) -> (PathBuf, u64) {
     let path = recording_path(label);
-    append_every_reading(&Recording::open(&path).unwrap(), MORNING);
+    append_every_reading(&Recording::open(&path).unwrap(), [1; 16], MORNING);
     (path, MORNING + 2)
 }
 

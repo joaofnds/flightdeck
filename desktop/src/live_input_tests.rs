@@ -1,17 +1,58 @@
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
 
 use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, WindowOptions};
-use recording_files::lifecycle::Recording;
+use recording_files::lifecycle::{Outcome, Recording};
+use recording_files::second::{Second, Tick};
 use serde_json::{Value, json};
 
 use super::LiveDashboard;
-use crate::live_projection::files_projection::tests::{append_every_reading, recording_path};
+use crate::live_projection::files_projection::tests::{
+    append_every_reading, appender_start, files_value, recording_path,
+};
 use crate::live_source::{Snapshot, Update, Worker};
 
 /// The wall second at which the windows the harness opens over the files read their clock.
 const OPENED_SECOND: u64 = 1_796_119_200;
+
+/// The nanoseconds in a second.
+const SECOND_NS: u64 = 1_000_000_000;
+
+/// Appends a tick of run `run` at each wall second from `first`, each holding the whole-Mac
+/// readings its entry of `seconds` names, each with its instance and value, so a reading an entry
+/// leaves out is one the Mac did not read that second.
+fn append_readings(
+    recording: &Recording,
+    run: [u8; 16],
+    first: u64,
+    seconds: &[&[(&str, u32, f64)]],
+) {
+    let mut appender = appender_start(recording, run);
+    let mut second = Second::new();
+
+    for (tick, readings) in (0..).zip(seconds) {
+        second.clear();
+        second.tick = Tick {
+            tick,
+            wall_ns: (first + tick) * SECOND_NS,
+            continuous_ns: (tick + 1) * SECOND_NS,
+            awake_ns: (tick + 1) * SECOND_NS,
+            elapsed_ns: (tick > 0).then_some(SECOND_NS),
+            sources: 0,
+        };
+        let values = readings.iter();
+        second
+            .machine
+            .extend(values.map(|&(name, instance, value)| files_value(name, instance, value)));
+        second.machine.sort_by_key(|value| value.series);
+        let outcome = appender.append(&second, |_| unreachable!("no process is appended"));
+        assert_eq!(outcome, Outcome::Written);
+    }
+    appender.close();
+}
 
 /// Opens the time menu when `selector` names a control inside it, and returns the control's
 /// bounds, so tests reach those controls the way a person does.
@@ -1186,23 +1227,36 @@ impl InputHarness {
     /// Opens the window on page `route` over a recording of three seconds of every reading that
     /// ends the second before the window's clock.
     fn setup_route(cx: &mut TestAppContext, route: &str) -> Self {
-        static RECORDINGS: AtomicU32 = AtomicU32::new(0);
-        let label = format!("input-{}", RECORDINGS.fetch_add(1, Ordering::Relaxed));
-        let recording = recording_path(&label);
-        append_every_reading(&Recording::open(&recording).unwrap(), OPENED_SECOND - 3);
+        let recording = Self::recording();
+        append_every_reading(
+            &Recording::open(&recording).unwrap(),
+            [1; 16],
+            OPENED_SECOND - 3,
+        );
 
         Self::open_over(cx, route, recording)
     }
 
+    /// The path of a recording no other input test opens.
+    fn recording() -> PathBuf {
+        static RECORDINGS: AtomicU32 = AtomicU32::new(0);
+        recording_path(&format!(
+            "input-{}",
+            RECORDINGS.fetch_add(1, Ordering::Relaxed)
+        ))
+    }
+
     /// Opens the window on page `route` as a launch given `--files` opens it over `recording`.
-    /// Its clock stays at `OPENED_SECOND`, so no second passing while the test runs moves its
-    /// range.
+    /// Its clock stays at `OPENED_SECOND` until the test moves it, so no second passing while
+    /// the test runs moves its range.
     fn open_over(cx: &mut TestAppContext, route: &str, recording: PathBuf) -> Self {
+        let clock_second = Rc::new(Cell::new(OPENED_SECOND));
         let window = cx.update(|cx| {
             cx.open_window(WindowOptions::default(), |_, cx| {
                 let route = route.into();
                 let worker = Worker::live_unstarted();
-                let clock = Box::new(|| UNIX_EPOCH + Duration::from_secs(OPENED_SECOND));
+                let second = Rc::clone(&clock_second);
+                let clock = Box::new(move || UNIX_EPOCH + Duration::from_secs(second.get()));
                 crate::native_workflows::create_dashboard_from_files(
                     worker, route, None, recording, clock, cx,
                 )
@@ -1216,7 +1270,11 @@ impl InputHarness {
         view.update(&mut context, |_, cx| cx.notify());
         context.run_until_parked();
         Self {
-            driver: InputDriver { view, context },
+            driver: InputDriver {
+                view,
+                context,
+                clock_second,
+            },
         }
     }
 
@@ -1246,7 +1304,11 @@ impl InputHarness {
         let view = window.root(cx).unwrap();
         let context = VisualTestContext::from_window(window.into(), cx);
         Self {
-            driver: InputDriver { view, context },
+            driver: InputDriver {
+                view,
+                context,
+                clock_second: Rc::new(Cell::new(OPENED_SECOND)),
+            },
         }
     }
 
@@ -1280,6 +1342,8 @@ pub(crate) fn close_dashboard_window(
 struct InputDriver {
     view: Entity<LiveDashboard>,
     context: VisualTestContext,
+    /// The wall second the window's clock gives, which only the test moves.
+    clock_second: Rc<Cell<u64>>,
 }
 
 #[derive(Clone, Copy)]
@@ -1294,6 +1358,15 @@ enum PlotExit {
 }
 
 impl InputDriver {
+    /// Moves the window's clock `seconds` on and reads the files again, as the watch's wake
+    /// does once the collector writes a second.
+    fn pass_seconds(&mut self, seconds: u64) {
+        self.clock_second.set(self.clock_second.get() + seconds);
+        self.view
+            .update(&mut self.context, LiveDashboard::files_chart_read);
+        self.context.run_until_parked();
+    }
+
     fn resize_with_retained_pointer(
         &mut self,
         size: gpui::Size<gpui::Pixels>,
