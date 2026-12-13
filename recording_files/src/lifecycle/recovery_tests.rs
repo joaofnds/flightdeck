@@ -218,6 +218,11 @@ fn an_unverified_minute_cannot_advance_the_retention_clock_through_an_hour_file(
     crate::directory::FAIL_SYNC.set(4);
     let process = Process::start(&seal.path, &seal.mac, [2; 16], &mut no_steps).unwrap();
     assert_eq!(process.sealer.seals_dropped(), 1);
+    assert!(
+        files(&seal.path)
+            .iter()
+            .any(|(_, file)| file.ends_with(".hour"))
+    );
     drop(process);
 
     let process = Process::start(&seal.path, &seal.mac, [3; 16], &mut no_steps).unwrap();

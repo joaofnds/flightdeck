@@ -1195,13 +1195,16 @@ impl<Builder: Build> Sealer<Builder> {
         period: Period,
         start: u64,
     ) -> io::Result<(u64, u64)> {
+        if !self.opens.complete {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+
         let date = date_name(period_day(period, start));
         self.inputs_kept.clear();
         let kept = &mut self.inputs_kept;
         let room = period.inputs_max();
         let mut stamp_max = 0;
         let mut past_bound = 0_u64;
-        let mut unverified = !self.opens.complete;
         let listed = self.listing.list(day, DAY_ENTRIES_MAX, |name| {
             let Ok(parsed) = name_parse(date.as_str(), name) else {
                 return;
@@ -1223,7 +1226,6 @@ impl<Builder: Build> Sealer<Builder> {
                 _ => return,
             };
             if retention_stamp(&parsed, &self.opens.entries).is_none() {
-                unverified = true;
                 return;
             }
             stamp_max = stamp_max.max(stamp);
@@ -1232,10 +1234,6 @@ impl<Builder: Build> Sealer<Builder> {
             }
         })?;
         self.listed(Ok(listed));
-        if unverified {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-
         self.inputs_kept.sort_unstable_by_key(|&(key, _)| key);
         self.inputs.clear();
         self.inputs
