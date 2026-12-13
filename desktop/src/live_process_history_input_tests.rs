@@ -8,6 +8,176 @@ use super::{InputDriver, OPENED_SECOND, PlotExit};
 use crate::live_projection::files_projection::tests::{appender_start, tick_at};
 
 #[gpui::test]
+fn the_group_keeps_both_workers_after_the_last_second_they_ran(cx: &mut TestAppContext) {
+    // Replace both workers with a helper, then find the workers in the
+    // selected group and inspect one by PID without returning to an old tick.
+    let mut harness = open_example_groups(cx);
+    let driver = &mut harness.driver;
+    driver.name_group("worker");
+    driver.collect_helper_alone(2);
+
+    driver.click("Find process");
+    assert!(driver.reading_is_visible("process-member:worker:10:1:10"));
+    assert!(driver.reading_is_visible("process-member:worker:11:1:11"));
+    assert!(!driver.reading_is_visible("process-member:helper:12:1:12"));
+
+    driver.context.simulate_input("11");
+    driver.context.run_until_parked();
+    assert!(!driver.reading_is_visible("process-member:worker:10:1:10"));
+    driver.click("process-member:worker:11:1:11");
+    assert!(driver.reading_is_visible("process-detail:worker:11:1:11"));
+    assert!(driver.reading_is_visible("process-coverage:2:2"));
+    driver.click("Back to Apps");
+    driver.expect_readings(&["process-group-picker:Selected group is not on this process page"]);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_new_search_includes_a_program_change_since_the_previous_list(cx: &mut TestAppContext) {
+    // The same creation exits as a helper after the worker list is on screen.
+    // The card reads the exit, and returning searches the recording again.
+    use recording_files::second::{EventKind, ExitNoticed, SecondEvent};
+    let mut harness = open_example_groups(cx);
+    let driver = &mut harness.driver;
+    let recording = Recording::open(&driver.shown_recording()).unwrap();
+    driver.click("Find process");
+    driver.context.simulate_input("10");
+    driver.context.run_until_parked();
+    assert!(!driver.reading_is_visible("process-member:helper:10:1:10"));
+
+    let mut writer = appender_start(&recording, [2; 16]);
+    let mut tick = Second::new();
+    tick_at(&mut tick, OPENED_SECOND - 1, 0);
+    let mut identity = example_process(10, 1, [0; PROCESS_READINGS]).identity;
+    identity.pid_version = 1;
+    tick.events.push(SecondEvent {
+        number: 1,
+        identity,
+        program: 1,
+        kind: EventKind::Exit(ExitNoticed::OnExit),
+        exit: None,
+    });
+    assert_eq!(writer.append(&tick, example_program), Outcome::Written);
+    writer.close();
+
+    driver.click("process-member:worker:10:1:10");
+    driver.expect_readings(&["process-detail:worker:10:1:10", "process-exit:Exited"]);
+    assert!(!driver.reading_is_visible("process-member:worker:10:1:10"));
+    driver.click("Back to results");
+    driver.expect_readings(&[
+        "process-member:worker:10:1:10",
+        "process-member:helper:10:1:10",
+    ]);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn process_search_keeps_the_run_of_the_pinned_reading(cx: &mut TestAppContext) {
+    // At one wall second the first run saw the worker and the second
+    // saw a helper and a new worker with the same PID. Expand the exact
+    // selection to inspect the later creation independently.
+    let path = super::InputHarness::recording();
+    let recording = Recording::open(&path).unwrap();
+    let second = OPENED_SECOND - 1;
+    for (run, pid, program) in [(1, 10, 0), (2, 12, 1)] {
+        let mut writer = appender_start(&recording, [run; 16]);
+        let mut tick = Second::new();
+        tick_at(&mut tick, second, 0);
+        tick.processes
+            .push(example_process(pid, program, [0; PROCESS_READINGS]));
+        if run == 2 {
+            let mut reused = example_process(10, 0, [0; PROCESS_READINGS]);
+            reused.identity.unique_id = 17;
+            tick.processes.push(reused);
+        }
+        assert_eq!(writer.append(&tick, example_program), Outcome::Written);
+        writer.close();
+    }
+    let mut harness = super::InputHarness::open_over(cx, "apps", path);
+    let driver = &mut harness.driver;
+    let selected = crate::live_hover::Target::of_name(recording_files::read::ReadingName {
+        wall_second: second,
+        run: [1; 16],
+        part: 0,
+        tick: 0,
+    });
+    driver.view.update(&mut driver.context, |page, cx| {
+        page.pin_target(selected, cx);
+    });
+    driver.context.run_until_parked();
+
+    driver.click("Find process");
+    assert!(driver.reading_is_visible("process-member:worker:10:1:10"));
+    assert!(!driver.reading_is_visible("process-member:helper:12:1:12"));
+    driver.click("Whole range");
+    assert!(driver.reading_is_visible("process-member:helper:12:1:12"));
+    driver.click("process-member:worker:10:1:17");
+    assert!(driver.reading_is_visible("process-detail:worker:10:1:17"));
+    driver.press("escape");
+    assert!(driver.reading_is_visible("Find process"));
+    harness.teardown();
+}
+
+#[gpui::test]
+fn an_exit_between_samples_has_exact_cpu_and_no_invented_rate(cx: &mut TestAppContext) {
+    // Record a worker that exited without a sample, then search all groups
+    // by name. Its final CPU must remain separate from any sampled rate.
+    use recording_files::exit::{ExitEvidence, FinalCPU, Image};
+    use recording_files::second::{EventKind, ExitNoticed, SecondEvent};
+    let path = super::InputHarness::recording();
+    let recording = Recording::open(&path).unwrap();
+    let mut writer = appender_start(&recording, [1; 16]);
+    let mut tick = Second::new();
+    tick_at(&mut tick, OPENED_SECOND - 3, 0);
+    assert_eq!(writer.append(&tick, example_program), Outcome::Written);
+    tick_at(&mut tick, OPENED_SECOND - 2, 1);
+    let mut identity = example_process(42, 0, [0; PROCESS_READINGS]).identity;
+    identity.start_awake_ns = 1_100_000_000;
+    tick.events.push(SecondEvent {
+        number: 1,
+        identity,
+        program: 0,
+        kind: EventKind::Exit(ExitNoticed::OnExit),
+        exit: Some(ExitEvidence {
+            watched_unique_id: std::num::NonZeroU64::new(identity.unique_id),
+            pid_version: Some(identity.pid_version),
+            parent: None,
+            exit_awake_ns: Ok(1_900_000_000),
+            cpu: Ok(FinalCPU {
+                user_ns: Some(280_000_001),
+                system_ns: Some(20_000_002),
+                start_awake_ns: Some(identity.start_awake_ns),
+            }),
+            image: Ok(Image {
+                first_tick: 1,
+                last_tick: 1,
+            }),
+        }),
+    });
+    assert_eq!(writer.append(&tick, example_program), Outcome::Written);
+    tick_at(&mut tick, OPENED_SECOND - 1, 2);
+    assert_eq!(writer.append(&tick, example_program), Outcome::Written);
+    writer.close();
+    let mut harness = super::InputHarness::open_over(cx, "apps", path);
+    let driver = &mut harness.driver;
+    driver.click("Find process");
+    driver.context.simulate_input("WORK");
+    driver.context.run_until_parked();
+    driver.click("process-member:worker:42:1:42");
+
+    driver.expect_readings(&[
+        "process-detail:worker:42:1:42",
+        "process-coverage:0:0",
+        "process-rate:Exited · No sampled rate · 0 measured · 0 unavailable",
+        "process-split:0 ns:300000003 ns",
+        "process-total:300000003 ns",
+        "process-counter:User:280000001 ns:Unavailable:280000001 ns",
+        "process-counter:System:20000002 ns:Unavailable:20000002 ns",
+    ]);
+    harness.teardown();
+}
+
+#[gpui::test]
 fn rapid_group_previews_publish_the_reading_and_coverage_together(cx: &mut TestAppContext) {
     // Draw twice without yielding to the worker. The complete window stays
     // visible until the second hover wins, even if the first reply arrives.
@@ -94,6 +264,34 @@ fn the_next_preview_keeps_the_pin_adopted_from_a_completed_hover(cx: &mut TestAp
         assert!(drawn.displayed_pause());
     });
     driver.context.run_until_parked();
+    harness.teardown();
+}
+
+#[gpui::test]
+fn process_search_uses_the_visible_pin_during_a_new_preview(cx: &mut TestAppContext) {
+    // The preview has replaced the decoder's second, but its coverage has
+    // not arrived. Open search before the window can publish that preview.
+    let mut harness = open_example_groups(cx);
+    let driver = &mut harness.driver;
+    driver.name_group("worker");
+    let second = OPENED_SECOND - 2;
+    driver
+        .view
+        .update(&mut driver.context, |page, cx| page.pin_second(second, cx));
+    driver.context.run_until_parked();
+
+    driver.context.update(|window, cx| {
+        draw_group_hover(&driver.view, OPENED_SECOND - 3, window, cx);
+        assert!(driver.view.read(cx).group_updating());
+        assert_eq!(driver.view.read(cx).shown_second(), Some(second));
+        driver
+            .view
+            .update(cx, |page, cx| page.find_processes(window, cx));
+    });
+    driver.context.run_until_parked();
+
+    driver.click("process-member:worker:10:1:10");
+    assert!(driver.reading_is_visible("process-coverage:1:0"));
     harness.teardown();
 }
 

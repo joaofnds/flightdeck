@@ -107,6 +107,7 @@ impl LiveDashboard {
                     .debug_selector(move || selector.clone())
                     .child(context),
             )
+            .child(self.find_process_button(cx))
     }
 
     /// The prototype's line beside the App picker: how many process groups the selected

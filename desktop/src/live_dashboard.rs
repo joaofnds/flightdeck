@@ -464,6 +464,7 @@ impl LiveDashboard {
     }
 
     pub fn submit(&mut self) {
+        self.leave_processes();
         self.native.alternative_page = 0;
         self.clear_readings();
         self.install_loading_panels();
@@ -687,6 +688,7 @@ impl LiveDashboard {
 
     /// Shows `range`, which a menu choice or a drag picked, without asking for another reading.
     pub(crate) fn set_range(&mut self, range: crate::time_range::Range, cx: &mut Context<Self>) {
+        self.leave_processes();
         self.range = range;
         self.drag = None;
         if let Some(hold) = &mut self.hold {
@@ -874,6 +876,12 @@ impl LiveDashboard {
             .text_size(px(13.0))
             .line_height(gpui::relative(1.5))
             .on_key_down(crate::live_controls::keyboard_navigation)
+            .on_key_down(cx.listener(|page, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && page.inspecting_processes() {
+                    page.process_back(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .on_mouse_move(cx.listener(|this, _: &gpui::MouseMoveEvent, _, _| {
                 this.pointer = crate::live_hover::controller::PointerPlace::InsideWindow;
             }))
@@ -938,7 +946,9 @@ impl Render for LiveDashboard {
                 && self.chart_inspector.is_none()
                 && self.chart_hover.is_none(),
         );
-        self.files_chart_measure(window, cx);
+        if !self.inspecting_processes() {
+            self.files_chart_measure(window, cx);
+        }
         self.incident_request(cx);
         // After the files are read, so a frame that reads them is timed as the one that draws
         // them.
@@ -959,6 +969,8 @@ impl Render for LiveDashboard {
 
         let body = if self.settings.open {
             self.settings_view(cx).into_any_element()
+        } else if let Some(processes) = self.process_view(cx) {
+            processes
         } else {
             self.resource_view(window, cx).into_any_element()
         };

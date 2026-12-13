@@ -1,5 +1,5 @@
 //! Coverage beside the selected process group. Only the worker touches incident files.
-//! The window keeps the latest selection and a fixed-size answer, never decoded rows.
+//! The window keeps the latest selection and a bounded answer, never decoded rows.
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -18,12 +18,15 @@ use super::{
     files_app_key,
 };
 
+#[path = "live_process_inspection.rs"]
+mod inspection;
+
 #[cfg(test)]
 #[path = "live_incident_tests.rs"]
 mod tests;
 
 // One decoder, no cross-request cache, the active and latest selections, one
-// incoming selection during replacement and a fixed-size completion and view.
+// incoming selection during replacement and the group completion and view.
 const PATH_BYTES_MAX: usize = 1_024;
 const _: () = {
     const KEY: usize = crate::live_request::APP_KEY_BYTES_MAX;
@@ -31,13 +34,19 @@ const _: () = {
     let view = size_of::<IncidentReads>() + size_of::<Job>() + size_of::<Completion>();
     assert!(requests + view <= 32 * 1_024);
     // The Apps chart and its readouts each have a separate open-file cache.
-    let payload = INCIDENT_BYTES_MAX + 32 * 1_024 + 2 * OPEN_CACHE_BYTES_MAX;
-    assert!(payload <= 849 * 1_024 * 1_024);
+    // A search result is either in flight or shown. Changing the search
+    // releases the previous list before starting a replacement.
+    let payload = INCIDENT_BYTES_MAX
+        + 32 * 1_024
+        + 2 * OPEN_CACHE_BYTES_MAX
+        + inspection::INSPECTION_BYTES_MAX;
+    assert!(payload <= 851 * 1_024 * 1_024);
 };
 
 #[derive(Default)]
 pub(in crate::live_dashboard) struct IncidentReads {
     view: Option<gpui::WeakEntity<LiveDashboard>>,
+    inspection: Option<Box<inspection::Inspection>>,
     generation: u64,
     sequence: u64,
     wanted: Option<Arc<Query>>,
@@ -109,6 +118,7 @@ pub(super) struct Pending {
     name: Option<ReadingName>,
     executable: Option<String>,
     displayed: Option<Target>,
+    shown: Option<ReadingName>,
     samples: Option<SampledCPU>,
     controls: GroupControls,
 }
@@ -124,6 +134,7 @@ impl Pending {
 /// Move the old projection out of the reader for the duration of a read.
 /// Never duplicate decoders or accumulate results over a series of previews.
 pub(super) struct GroupFrame {
+    shown: Option<ReadingName>,
     controls: GroupControls,
     samples: Option<SampledCPU>,
     second: Option<u64>,
@@ -148,6 +159,9 @@ impl FilesChart {
         reads: &IncidentReads,
     ) -> Option<GroupFrame> {
         let previous = self.controls.replace(controls);
+        // The next read reuses the second decoder even while the old frame
+        // is on screen. Preserve its resolved identity, including a real gap.
+        let shown = self.displayed_reading();
         let pending = self.pending.take();
         if route != APP_LIST_ROUTE
             || self.route != route
@@ -166,6 +180,7 @@ impl FilesChart {
             None => (previous?, Some(reads.result?.ok()?)),
         };
         Some(GroupFrame {
+            shown,
             controls,
             samples,
             second: self.read_second,
@@ -182,6 +197,12 @@ impl FilesChart {
         })
     }
 
+    fn displayed_reading(&self) -> Option<ReadingName> {
+        self.pending
+            .as_ref()
+            .map_or_else(|| self.shown(), |pending| pending.shown)
+    }
+
     fn keep_group(&mut self, prior: GroupFrame) {
         let displayed = prior.second.map(|second| {
             prior
@@ -193,6 +214,7 @@ impl FilesChart {
             name: self.read_name,
             executable: self.read_executable.take(),
             displayed,
+            shown: prior.shown,
             samples: prior.samples,
             controls: prior.controls,
         });
@@ -303,6 +325,10 @@ impl LiveDashboard {
     }
 
     pub(in crate::live_dashboard) fn incident_request(&mut self, cx: &mut Context<Self>) {
+        if self.inspecting_processes() {
+            self.process_request(cx);
+            return;
+        }
         if !self.group_updating() {
             let selection = self.incident_selection();
             self.incident.borrow_mut().select(selection);
@@ -435,6 +461,7 @@ impl LiveDashboard {
 
 impl IncidentReads {
     pub(super) fn invalidate(&mut self) {
+        self.cancel_inspection();
         self.generation = self.generation.strict_add(1);
         self.select(None);
     }
@@ -500,7 +527,9 @@ impl IncidentReads {
         } else {
             self.discarded_pages = self.discarded_pages.strict_add(completion.pages);
         }
-        self.wanted.as_ref()?;
+        if self.inspection.is_none() {
+            self.wanted.as_ref()?;
+        }
         self.view.as_ref()?.upgrade()
     }
 }

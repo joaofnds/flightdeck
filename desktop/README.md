@@ -149,6 +149,22 @@ the filter and explain why named history is unavailable. Computer
 reads current host inventory on entry and Refresh. Self-monitoring charts the CPU and memory
 footprint the recording process spent. The schematic is below Overview.
 
+In the files view, choose **Apps → Find process** to search the displayed interval
+by executable name or exact PID. Selecting a named group first limits the search to
+that group. Use **Search all groups** if the job is missing from the current table.
+A pin limits the search to one reading. **Whole range** restores the plotted interval.
+The interval stays fixed while you search. The list shows up to 128 matches, eight
+at a time. Narrow the search to find a job beyond the limit. The boot and kernel ID
+distinguish processes that reused a PID.
+
+Select a result to inspect its CPU evidence. **Located** is time attributed by samples.
+**Unplaced** is the remaining verified CPU time that cannot be assigned to a second or
+App. The rate uses only measured changes. A job that ran between ticks can have
+lifetime CPU and no sampled rate. Ordinary recordings lack verified final counters,
+so those totals remain unavailable. **Back to results** reads the interval again.
+**Back to Apps** or Escape returns to the charts. Search and inspection share the
+group reader's background worker.
+
 Hovering a plot temporarily shows that exact observation across the page, including
 Memory quantities, CPU and App details, Storage/Battery summaries, the schematic
 and Copy. Leaving the plot

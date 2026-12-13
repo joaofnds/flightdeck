@@ -716,7 +716,7 @@ impl LiveDashboard {
     /// a window macOS shows, from the moment macOS reports it shown until it reports it hidden.
     /// The files are the live Mac of a window given `--files`.
     fn files_chart_route(&self) -> Option<&'static str> {
-        if !self.presence.visible() {
+        if !self.presence.visible() || self.inspecting_processes() {
             return None;
         }
 
