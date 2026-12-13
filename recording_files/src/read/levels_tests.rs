@@ -332,6 +332,33 @@ fn the_newest_span_grows_with_the_seconds_of_the_open_file() {
 }
 
 #[test]
+fn spans_of_minutes_no_seal_has_passed_come_from_every_open_file_of_their_run() {
+    // Goal: a chart that reads spans draws every second the open files hold, so the minutes a
+    // run recorded since its last seal pass, before the one it appends to, are no gap until a
+    // seal renames them (GLOSSARY.md Point). Method: record 10:00 to 10:02:10 with no seal pass,
+    // which leaves the run three open files, and read 10:00 to 10:02 at the ten-second level.
+    let scratch = Scratch::new("read-open-parts");
+    let path = recording_path(&scratch.0);
+    let mut mac = mac_at(MORNING);
+    let mut written = Vec::new();
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record(&mut process, &mut mac, 0..130, &mut written);
+    parts_named(&path, &mut written);
+    assert_eq!(names(&path.join("open")).len(), 3);
+    let range = MORNING..MORNING + 2 * MINUTE;
+    let mut points = Points::new(&[Line::CpuBusy]);
+
+    Reader::new()
+        .read_at(&path, range.clone(), Level::TenSeconds, &mut points)
+        .unwrap();
+
+    assert_eq!(
+        spans_drawn(&points, Line::CpuBusy),
+        spans_of(&written, Level::TenSeconds, range)
+    );
+}
+
+#[test]
 fn a_read_takes_the_level_its_range_and_plot_width_give() {
     // Goal: a chart names its plot's width rather than a level, so no read at the second level
     // covers ten times its plot's pixels or more, which bounds the minute files a read decodes

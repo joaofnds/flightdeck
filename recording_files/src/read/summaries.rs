@@ -229,7 +229,12 @@ impl Reader {
             spans.gap(0..spans.lines.len(), seconds);
         }
 
-        for (minute, file) in &opens {
+        let closed = self.closed.iter().map(|part| (&part.minute, &part.points));
+        for (minute, file) in opens
+            .iter()
+            .map(|(minute, file)| (minute, file))
+            .chain(closed)
+        {
             // A minute file replaces the open file of its minute, run and part whether or not
             // the read took it, since an hour or a day file the read took in its place holds
             // its seconds, which the open file would add again.
