@@ -493,3 +493,35 @@ fn a_pending_retirement_checks_both_files_controls_before_collection() {
     assert!(Upgrade::begin(&fixture.old, &fixture.files).is_err());
     assert!(target.join("identity").exists());
 }
+
+#[test]
+fn a_receipt_before_rename_prevents_reimport_of_a_lost_policy() {
+    // When the previous attempt reached publication, the destination setting must still exist.
+    let fixture = Fixture::new(4);
+    fixture.begin();
+    private::atomic_write(&fixture.files, "period", b"600").unwrap();
+    fixture.interrupt(Step::Recorded);
+    fs::remove_file(fixture.files.join("period")).unwrap();
+
+    assert!(Upgrade::begin(&fixture.old, &fixture.files).is_err());
+    assert!(!fixture.files.join("period").exists());
+    assert!(fixture.old.join("identity").exists());
+}
+
+#[test]
+fn a_replacement_files_directory_cannot_shorten_the_original_policy() {
+    // Give the replacement a valid clock and a shorter saved period after handoff.
+    let fixture = Fixture::new(4);
+    fixture.begin();
+    private::atomic_write(&fixture.files, "period", b"86400").unwrap();
+    let mut launch = fixture.begin();
+    let other = Fixture::new(4);
+    other.begin();
+    let saved = fixture.files.with_extension("prior");
+    fs::rename(&fixture.files, &saved).unwrap();
+    fs::rename(&other.files, &fixture.files).unwrap();
+
+    assert!(launch.check(&fixture.now).is_err());
+    assert!(fixture.old.join("identity").exists());
+    assert_eq!(fs::read(saved.join("period")).unwrap(), b"86400");
+}

@@ -258,7 +258,7 @@ ring keeps the recording. The app never unlinks rings by name. Errors stop check
 the next launch. See [Inspect an older recording](legacy-inspection.md) for private viewing.
 
 Only an expired tree can receive a retirement receipt in the files directory. It records
-the old recording identity, device, inode and creation time, plus 20 bytes per entry for
+the recording identity and both roots’ devices, inodes and creation times, plus 20 bytes per entry for
 the inode, birth time and path checksum, up to 1,048,576 entries. The app syncs the receipt
 before renaming the directory to `flightdeck.retiring.<identity>` without overwriting.
 A restart checks the receipt and reacquires both protocols' locks. While the directory

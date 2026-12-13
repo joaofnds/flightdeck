@@ -14,7 +14,7 @@ use super::{Identity, private, tree};
 
 pub(super) const NAME: &str = "legacy-retirement";
 const MAGIC: &[u8; 8] = b"FDRETIR1";
-const HEADER: usize = 56;
+const HEADER: usize = 80;
 const ENTRY: usize = 20;
 const LIMIT: usize = HEADER + ENTRY * (1 << 20) + 4;
 
@@ -24,7 +24,7 @@ pub(super) struct Receipt {
 }
 
 impl Receipt {
-    pub fn capture(root: &Path, source: Source) -> io::Result<Self> {
+    pub fn capture(root: &Path, source: Source, destination: &[u8; 24]) -> io::Result<Self> {
         let mut bytes = MAGIC.to_vec();
         for word in [
             source.identity.0[0],
@@ -35,6 +35,7 @@ impl Receipt {
             bytes.extend(word.to_be_bytes());
         }
         bytes.extend(source.created_ns.to_be_bytes());
+        bytes.extend(destination);
         assert_eq!(bytes.len(), HEADER);
         tree::verify(root, source.identity, |name, metadata| {
             if !LOCKS.contains(&name) {
@@ -52,7 +53,7 @@ impl Receipt {
         Ok(Self { source, bytes })
     }
 
-    pub fn read(files: &Path) -> io::Result<Self> {
+    pub fn read(files: &Path, destination: &[u8; 24]) -> io::Result<Self> {
         let directory = private::PrivateDirectory::open(files)?;
         single_file(&files.join(NAME))?;
         let mut bytes = Vec::new();
@@ -66,6 +67,7 @@ impl Receipt {
         let (body, crc) = bytes.split_at(bytes.len() - 4);
         let (entries, rest) = body[HEADER..].as_chunks::<ENTRY>();
         if &body[..8] != MAGIC
+            || &body[56..HEADER] != destination
             || crc32c(body).to_be_bytes() != crc
             || !rest.is_empty()
             || !entries.is_sorted()
@@ -81,7 +83,7 @@ impl Receipt {
             identity: Identity([word(8)?, word(16)?]),
             device: word(24)?,
             inode: word(32)?,
-            created_ns: u128::from_be_bytes(body[40..HEADER].try_into().map_err(|_| invalid())?),
+            created_ns: u128::from_be_bytes(body[40..56].try_into().map_err(|_| invalid())?),
         };
         if source.identity == Identity([0, 0]) {
             return Err(invalid());

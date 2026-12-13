@@ -14,6 +14,7 @@ pub struct Upgrade {
     pub(super) older: PathBuf,
     pub(super) files: PathBuf,
     pub(super) source: Option<Source>,
+    pub(super) destination: Option<[u8; 24]>,
     pub(super) checked: Option<(RetentionPeriod, std::time::Instant)>,
 }
 
@@ -37,28 +38,46 @@ impl Upgrade {
 
         let older = std::path::absolute(older)?;
         let files = std::path::absolute(files)?;
-        let source = if exists(&older)? {
-            Some(migrate(&older, &files)?)
-        } else {
-            None
-        };
-
-        if source.is_none() && exists(&files.join(super::receipt::NAME))? {
+        let (source, destination) = if exists(&older)? {
+            let (source, destination) = migrate(&older, &files)?;
+            (Some(source), Some(destination))
+        } else if exists(&files.join(super::receipt::NAME))? {
             let root = Directory::open(&files)?;
             files_clock(&files, &root)?;
             saved_period(&files, &root)?.ok_or_else(invalid)?;
-        }
+            (None, Some(destination_id(&root)?))
+        } else {
+            (None, None)
+        };
 
         Ok(Self {
             older,
             files,
             source,
+            destination,
             checked: None,
         })
     }
 }
 
-fn migrate(older: &Path, files: &Path) -> io::Result<Source> {
+pub(super) fn destination_id(directory: &Directory) -> io::Result<[u8; 24]> {
+    let metadata = directory.file().metadata()?;
+    let created = metadata
+        .created()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| invalid())?;
+    let mut id = [0; 24];
+    id[..8].copy_from_slice(&metadata.dev().to_be_bytes());
+    id[8..16].copy_from_slice(&metadata.ino().to_be_bytes());
+    id[16..].copy_from_slice(
+        &u64::try_from(created.as_nanos())
+            .map_err(|_| invalid())?
+            .to_be_bytes(),
+    );
+    Ok(id)
+}
+
+fn migrate(older: &Path, files: &Path) -> io::Result<(Source, [u8; 24])> {
     let source = Source::read(older)?;
     let period = previous_period(older)?;
     if exists(&older.join("recorder.control"))? {
@@ -74,7 +93,14 @@ fn migrate(older: &Path, files: &Path) -> io::Result<Source> {
     super::tree::controls(older, source.identity)?;
     let root = lifecycle::root_open(files).map_err(io::Error::other)?;
     root.file().try_lock()?;
+    let destination = destination_id(&root)?;
     let saved = saved_period(files, &root)?;
+    // A receipt can predate the rename. Its existence proves a clock
+    // and period were already saved, even with both roots present.
+    if exists(&files.join(super::receipt::NAME))? {
+        saved.ok_or_else(invalid)?;
+        files_clock(files, &root)?;
+    }
     let chosen = saved.unwrap_or(period);
     let _writer = if saved.is_none() || !exists(&files.join("clock"))? {
         Some(root.lock(&Name::text("lock"))?)
@@ -90,10 +116,11 @@ fn migrate(older: &Path, files: &Path) -> io::Result<Source> {
     private::sync_parent(files)?;
 
     let reopened = Directory::open(files)?;
-    if saved_period(files, &reopened)? != Some(chosen) {
+    if destination_id(&reopened)? != destination || saved_period(files, &reopened)? != Some(chosen)
+    {
         return Err(invalid());
     }
-    Ok(source)
+    Ok((source, destination))
 }
 
 // The first append precedes the first seal. Leave a durable time origin

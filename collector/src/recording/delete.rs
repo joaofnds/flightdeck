@@ -80,7 +80,7 @@ impl Upgrade {
             self.checked = Some((period, Instant::now()));
             return Ok(false);
         }
-        let receipt = Receipt::capture(&self.older, source)?;
+        let receipt = Receipt::capture(&self.older, source, self.destination()?)?;
         after(Step::Verified)?;
         let target = self.detach(&receipt, period, &mut after)?;
         finish(&target, &receipt, &mut after)?;
@@ -98,8 +98,20 @@ impl Upgrade {
         Ok(())
     }
 
+    fn destination(&self) -> io::Result<&[u8; 24]> {
+        self.destination.as_ref().ok_or_else(invalid)
+    }
+
+    fn files_directory(&self) -> io::Result<Directory> {
+        let root = Directory::open(&self.files)?;
+        if &super::upgrade::destination_id(&root)? != self.destination()? {
+            return Err(invalid());
+        }
+        Ok(root)
+    }
+
     fn period(&self) -> io::Result<RetentionPeriod> {
-        let files = Directory::open(&self.files)?;
+        let files = self.files_directory()?;
         super::upgrade::files_clock(&self.files, &files)?;
         saved_period(&self.files, &files)?.ok_or_else(invalid)
     }
@@ -119,7 +131,7 @@ impl Upgrade {
     ) -> io::Result<PathBuf> {
         let source = receipt.source;
         let target = self.target(source);
-        let files = Directory::open(&self.files)?;
+        let files = self.files_directory()?;
         files.file().try_lock()?;
         if exists(&target)? || exists(&self.files.join(RECEIPT))? || self.period()? != period {
             return Err(invalid());
@@ -127,9 +139,15 @@ impl Upgrade {
         self.verify_source(source)?;
         private::atomic_write(&self.files, RECEIPT, &receipt.bytes)?;
         after(Step::Recorded)?;
+        if self.period()? != period {
+            return Err(invalid());
+        }
         self.verify_source(source)?;
         rename_exclusive(&self.older, &target)?;
         after(Step::Renamed)?;
+        if self.period()? != period {
+            return Err(invalid());
+        }
         seal(&target, source, after)?;
         Ok(target)
     }
@@ -139,7 +157,7 @@ impl Upgrade {
         now: &ClockReading,
         after: &mut impl FnMut(Step) -> io::Result<()>,
     ) -> io::Result<()> {
-        let receipt = Receipt::read(&self.files)?;
+        let receipt = Receipt::read(&self.files, self.destination()?)?;
         let source = receipt.source;
         let target = self.target(source);
         if exists(&target)? {
@@ -156,7 +174,7 @@ impl Upgrade {
                         "Detached recording is still within retention",
                     ));
                 }
-                let files = Directory::open(&self.files)?;
+                let files = self.files_directory()?;
                 files.file().try_lock()?;
                 if self.period()? != period {
                     return Err(invalid());
@@ -171,10 +189,10 @@ impl Upgrade {
     }
 
     fn clear(&self, receipt: &Receipt) -> io::Result<()> {
-        let files = Directory::open(&self.files)?;
+        let files = self.files_directory()?;
         files.file().try_lock()?;
         let path = self.files.join(RECEIPT);
-        if Receipt::read(&self.files)?.bytes != receipt.bytes
+        if Receipt::read(&self.files, self.destination()?)?.bytes != receipt.bytes
             || exists(&self.target(receipt.source))?
         {
             return Err(invalid());
