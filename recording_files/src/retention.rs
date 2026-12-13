@@ -189,6 +189,18 @@ pub fn stamp_of(offset_ns: i64, continuous_ns: u64) -> u64 {
     place / NANOSECONDS_PER_SECOND
 }
 
+/// Recovery can raise a minute's stamp after the run wrote its original offset.
+/// Never move the last tick back within the whole second represented by the stamp.
+pub(crate) fn sealed_offset_ns(
+    recorded: i64,
+    last_continuous_ns: u64,
+    stamp: u64,
+) -> Result<i64, crate::Refusal> {
+    let newest = i128::from(stamp).strict_mul(i128::from(NANOSECONDS_PER_SECOND));
+    let offset = newest.strict_sub(i128::from(last_continuous_ns));
+    i64::try_from(offset.max(i128::from(recorded))).map_err(|_| crate::Refusal)
+}
+
 /// How long the recording keeps each reading, in seconds, from a minute to ten years.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RetentionPeriod {

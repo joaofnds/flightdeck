@@ -72,6 +72,7 @@ pub trait Input {
     /// Its start: its wall minute, or wall hour.
     fn start(&self) -> u64;
     fn stamp(&self) -> u64;
+    fn oldest_stamp(&mut self, source: &(impl ReadAt + ?Sized)) -> Result<u64, ReadError>;
     /// What tells it from another input of its place: a minute file's run and part, none for
     /// an hour file, of which a day takes one an hour.
     fn identity(&self) -> ([u8; 16], u32);
@@ -141,6 +142,10 @@ impl Input for MinuteFile {
 
     fn stamp(&self) -> u64 {
         self.header().stamp
+    }
+
+    fn oldest_stamp(&mut self, source: &(impl ReadAt + ?Sized)) -> Result<u64, ReadError> {
+        MinuteFile::oldest_stamp(self, source)
     }
 
     fn identity(&self) -> ([u8; 16], u32) {
@@ -229,6 +234,10 @@ impl Input for PeriodFile {
 
     fn stamp(&self) -> u64 {
         self.header.stamp
+    }
+
+    fn oldest_stamp(&mut self, source: &(impl ReadAt + ?Sized)) -> Result<u64, ReadError> {
+        PeriodFile::oldest_stamp(self, source)
     }
 
     fn identity(&self) -> ([u8; 16], u32) {
@@ -434,6 +443,7 @@ struct OwnerSpan {
 
 /// Builds the files of one period, through room taken once.
 pub struct PeriodBuilder<I: Input> {
+    oldest_stamp: u64,
     period: Period,
     input: Inputs<I>,
     writer: ColumnFileWriter,
@@ -511,6 +521,7 @@ impl<I: Input> PeriodBuilder<I> {
         let maps = inputs.strict_mul(I::OWNERS_MAX);
         Self {
             period,
+            oldest_stamp: 0,
             input: Inputs {
                 reader: I::with_room(),
                 unreadable: None,
@@ -760,6 +771,7 @@ impl<I: Input> PeriodBuilder<I> {
         self.run_map.clear();
         self.summarized.clear();
         let mut places = 0_u64;
+        self.oldest_stamp = u64::MAX;
         for kept in &mut self.kept {
             if !kept.live {
                 continue;
@@ -783,6 +795,10 @@ impl<I: Input> PeriodBuilder<I> {
                 left_out.inputs = left_out.inputs.strict_add(1);
                 continue;
             }
+            // A damaged time column makes the coverage unknown. Its summaries
+            // remain useful to a reader that has no retention cutoff.
+            let oldest = self.input.reader.oldest_stamp(sources[kept.source]);
+            self.oldest_stamp = self.oldest_stamp.min(self.input.noted(oldest).unwrap_or(0));
             kept.runs = start..self.run_map.len();
             places |= 1_u64.strict_shl(u32_from_usize(kept.place));
             // An input's totals lie within its sum bound, and a period takes at most its inputs'
@@ -833,7 +849,20 @@ impl<I: Input> PeriodBuilder<I> {
                 table_name_encode(app, groups.text(&key.name), values)?;
             }
             Ok(groups.len())
-        })
+        })?;
+        writer.column(
+            out,
+            ids::OLDEST_STAMP,
+            crate::column::FORM_UNSIGNED,
+            |values| {
+                values.unsigned(if self.oldest_stamp == u64::MAX {
+                    0
+                } else {
+                    self.oldest_stamp
+                })?;
+                Ok(1)
+            },
+        )
     }
 
     /// Checks each owner column of each kept input once, the whole column, so the merges that

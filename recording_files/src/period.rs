@@ -206,7 +206,7 @@ impl Part {
 
 /// The tables every hour or day file holds whatever its levels: its runs, Apps and process
 /// groups.
-pub(crate) const TABLE_IDS: [u64; 3] = [ids::RUNS, ids::APPS, ids::GROUPS];
+pub(crate) const TABLE_IDS: [u64; 4] = [ids::RUNS, ids::APPS, ids::GROUPS, ids::OLDEST_STAMP];
 /// The owners a file keeps each measure of: its Apps, then its process groups.
 pub(crate) const OWNER_GROUPS: [bool; 2] = [false, true];
 
@@ -222,6 +222,7 @@ pub mod ids {
     pub const RUNS: u64 = 1 << 56;
     pub const APPS: u64 = 2 << 56;
     pub const GROUPS: u64 = (2 << 56) | 1;
+    pub const OLDEST_STAMP: u64 = 3 << 56;
 
     /// The first byte of every id of `level`'s columns, the coarsest level's the smallest, so
     /// the coarser level's columns lie nearer the header.
@@ -707,6 +708,26 @@ impl PeriodFile {
             &mut self.output,
         )?;
         Ok((entry, &self.output))
+    }
+
+    /// Zero for a legacy file or an input with no proven lower bound. Readers
+    /// must fall back to the source files when the cutoff exceeds this stamp.
+    pub fn oldest_stamp(&mut self, source: &(impl ReadAt + ?Sized)) -> Result<u64, ReadError> {
+        if self.columns.entry(ids::OLDEST_STAMP).is_none() {
+            return Ok(0);
+        }
+        let newest = self.header.stamp;
+        let (entry, bytes) = self.column(source, ids::OLDEST_STAMP)?;
+        let mut cursor = Cursor::new(bytes);
+        let stamp = cursor.unsigned()?;
+        if entry.form != crate::column::FORM_UNSIGNED
+            || entry.value_count != 1
+            || stamp > newest
+            || !cursor.is_empty()
+        {
+            return Err(ReadError::Refused);
+        }
+        Ok(stamp)
     }
 
     /// The period's runs, in the order their indices name them.

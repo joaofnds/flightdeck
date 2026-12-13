@@ -159,6 +159,43 @@ impl MinuteFile {
         source: &(impl ReadAt + ?Sized),
         file: &mut DecodedFile,
     ) -> Result<(), ReadError> {
+        self.seconds_each(source, |tick| {
+            file.tables.ticks.push(tick);
+            file.seconds.push(DecodedSecond {
+                machine: 0..0,
+                processes: 0..0,
+                coalitions: 0..0,
+                events: 0..0,
+            });
+        })
+    }
+
+    /// A sleep and a wall clock correction can put distant samples in one wall minute.
+    /// Check the entire tick column without allocating space for processes or machines.
+    pub(crate) fn oldest_stamp(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+    ) -> Result<u64, ReadError> {
+        let mut first = u64::MAX;
+        let mut last = None;
+        self.seconds_each(source, |tick| {
+            first = first.min(tick.continuous_ns);
+            last = Some(tick.continuous_ns);
+        })?;
+        let offset = crate::retention::sealed_offset_ns(
+            self.header.retention_offset_ns,
+            last.ok_or(Refusal)?,
+            self.header.stamp,
+        )?;
+        Ok(crate::retention::stamp_of(offset, first))
+    }
+
+    fn seconds_each(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        mut each: impl FnMut(Tick),
+    ) -> Result<(), ReadError> {
+        let mut previous: Option<Tick> = None;
         let seconds = self.header.seconds;
         let wall_minute = self.header.wall_minute;
         let stated = self.header.spans.map(|span| span.seconds);
@@ -181,22 +218,16 @@ impl MinuteFile {
             let in_minute = tick.wall_ns / MINUTE_NS == wall_minute;
             // The appender splits on a backwards wall second. A correction inside
             // that second leaves both readings in tick order in the same part.
-            let later =
-                file.tables.ticks.last().is_none_or(|last| {
-                    tick.tick > last.tick && offset >= minute_offset(last.wall_ns)
-                });
+            let later = previous
+                .as_ref()
+                .is_none_or(|last| tick.tick > last.tick && offset >= minute_offset(last.wall_ns));
             if !in_minute || !later || offset != minute_offset(tick.wall_ns) {
                 return Err(ReadError::Refused);
             }
             let span = &mut spans[usize::try_from(offset / 10).map_err(|_| Refusal)?];
             *span = span.strict_add(1);
-            file.tables.ticks.push(tick);
-            file.seconds.push(DecodedSecond {
-                machine: 0..0,
-                processes: 0..0,
-                coalitions: 0..0,
-                events: 0..0,
-            });
+            previous = Some(tick);
+            each(tick);
         }
         if !cursor.is_empty() || spans[..] != stated[..SPANS] {
             return Err(ReadError::Refused);

@@ -382,3 +382,48 @@ fn each_owner_column_id_names_its_level_measure_and_part() {
         None
     );
 }
+
+#[test]
+fn the_oldest_input_tick_bounds_the_life_of_both_summaries() {
+    // Goal: a reader can prove all inputs are still live without opening every minute.
+    // Method: seal ticks 59 ns apart ending at second 3, then aggregate twice.
+    let bytes = hour_file();
+    let mut hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
+    let mut day_bytes = Vec::new();
+    let day_name = PeriodName {
+        start: HOUR / 24,
+        stamp: 5,
+    };
+    super::DayBuilder::day()
+        .build(&[bytes.as_slice()], day_name, &mut day_bytes)
+        .unwrap();
+    let mut day = PeriodFile::read(day_bytes.as_slice(), Period::Day).unwrap();
+
+    assert_eq!(hour.oldest_stamp(bytes.as_slice()).unwrap(), 2);
+    assert_eq!(day.oldest_stamp(day_bytes.as_slice()).unwrap(), 2);
+}
+
+#[test]
+fn an_hour_with_no_valid_lower_bound_cannot_prove_all_rows_are_kept() {
+    // Goal: a reader never treats missing or inconsistent retention metadata as a fresh hour.
+    // Method: remove the column for the legacy case and write a bound above the newest tick.
+    let magic = Period::Hour.magic();
+    let mut parts = columns_of(&hour_file(), magic);
+    let stamp = parts
+        .0
+        .iter_mut()
+        .find(|column| column.id == ids::OLDEST_STAMP)
+        .unwrap();
+    stamp.bytes = vec![6];
+    let invalid = columns_written(&parts, magic).unwrap();
+    parts.0.retain(|column| column.id != ids::OLDEST_STAMP);
+    let legacy = columns_written(&parts, magic).unwrap();
+
+    let read = |bytes: &[u8]| {
+        PeriodFile::read(bytes, Period::Hour)
+            .unwrap()
+            .oldest_stamp(bytes)
+    };
+    assert_eq!(read(&invalid), Err(ReadError::Refused));
+    assert_eq!(read(&legacy), Ok(0));
+}
