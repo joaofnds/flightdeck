@@ -683,6 +683,36 @@ fn an_opened_recording_draws_the_minutes_its_own_period_and_clock_keep(cx: &mut 
     close_dashboard_window(&mut context, &page);
 }
 
+#[gpui::test]
+fn a_shorter_period_wakes_a_held_page_without_an_append(cx: &mut TestAppContext) {
+    // Goal: a held reading disappears when it expires, even while the recorder is idle.
+    // Method: hold an older minute, shorten retention, then service only the file watch.
+    let path = recording_path("files-held-period");
+    let recording = Recording::open(&path).unwrap();
+    append_each_minute(&recording, [50.0, 60.0, 70.0]);
+    process_started(&recording, MORNING + 4 * 60);
+    let stamp = stamp_of(&minute_file(&path, [1; 16], MORNING + 60));
+    retention_saved(&path, 6 * 60, stamp + 3 * 60);
+    let (page, mut context) = window_from_files_on(cx, "cpu", path.clone(), MORNING + 121);
+    show_every_chart(&mut context);
+    let (signal, signaled) = signal_channel();
+    page.update(&mut context, |page, _| page.files_chart_wake_with(signal));
+    hold_second(&page, &mut context, MORNING);
+    assert_eq!(celsius_shown(&page, &context), Some(50.0));
+
+    RetentionPeriod::from_seconds(3 * 60)
+        .unwrap()
+        .write(&Directory::open(&path).unwrap())
+        .unwrap();
+    assert_eq!(signaled.recv_timeout(WAIT), Ok(()));
+    page.update(&mut context, LiveDashboard::files_chart_wake);
+    context.run_until_parked();
+
+    assert_eq!(celsius_shown(&page, &context), None);
+    assert_eq!(temperatures_drawn(&page, &context), [60.0, 70.0]);
+    close_dashboard_window(&mut context, &page);
+}
+
 /// Appends a tick of run 1 at the start of each minute from `MORNING`, as `minute_tick_at` makes
 /// it, one for each of `celsius`.
 fn append_each_minute<const MINUTES: usize>(recording: &Recording, celsius: [f64; MINUTES]) {

@@ -24,8 +24,8 @@ pub(crate) mod tests;
 /// many runs in a row ended without one.
 const WATCHED_FILES_MAX: usize = 16;
 /// The events one wait takes at most, since the queue keeps one for each file it watches, one
-/// for the directory and one for the stop.
-const EVENTS_MAX: usize = WATCHED_FILES_MAX + 2;
+/// for each of the two directories and one for the stop.
+const EVENTS_MAX: usize = WATCHED_FILES_MAX + 3;
 /// The identity of the event that stops the watch's thread.
 const STOP: usize = 0;
 /// The interruptions one wait goes on through, since a signal to the app interrupts a wait
@@ -39,6 +39,9 @@ pub(super) type Signal = Arc<dyn Fn() + Send + Sync>;
 /// fails.
 pub(super) struct FilesWatch {
     queue: Arc<OwnedFd>,
+    /// Replacing the period or the saved clock changes the recording directory
+    /// even when the recorder has stopped appending to `open/`.
+    _root: OwnedFd,
     /// Why the thread ended before the watch was let go of, set before it signals.
     failure: Arc<OnceLock<io::Error>>,
     /// When the thread last saw the files change, in nanoseconds since the epoch, set before it
@@ -53,9 +56,10 @@ impl FilesWatch {
     pub(super) fn start(recording: &Path, signal: Signal) -> io::Result<Self> {
         let open_path = recording.join("open");
         let open = event_only_open(&open_path)?;
+        let root = event_only_open(recording)?;
         let queue = Arc::new(queue_new()?);
         queue_change(&queue, &[stop_add()])?;
-        queue_change(&queue, &[vnode_event(&open)?])?;
+        queue_change(&queue, &[vnode_event(&open)?, vnode_event(&root)?])?;
         let files = files_watch(&queue, &open_path)?;
 
         let failure = Arc::new(OnceLock::new());
@@ -81,6 +85,7 @@ impl FilesWatch {
             })?;
         Ok(Self {
             queue,
+            _root: root,
             failure,
             changed_ns,
             thread: Some(thread),
