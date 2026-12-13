@@ -155,33 +155,7 @@ impl Points {
     /// Charge the complete result before retaining a part. Exceeding the budget
     /// refuses the whole read, never a successful prefix with missing Apps.
     pub(super) fn charge_open(&self, left: &mut usize) -> Result<(), ReadError> {
-        let facts = self.facts.as_ref().map_or(0, |(_, facts)| {
-            let text = [&facts.model, &facts.chip, &facts.architecture]
-                .into_iter()
-                .flatten()
-                .map(String::capacity)
-                .sum::<usize>();
-            text.strict_add(
-                facts
-                    .levels
-                    .iter()
-                    .flatten()
-                    .map(|level| level.name.capacity())
-                    .sum::<usize>(),
-            )
-        });
-        let app = self
-            .apps
-            .alone
-            .as_ref()
-            .map_or(0, |(_, key)| key.capacity());
-        let group = self.groups.as_ref().map_or(0, |groups| {
-            groups
-                .app
-                .1
-                .capacity()
-                .strict_add(allocated(&groups.measures))
-        });
+        let selection = selection_bytes(self.asked(), self.facts.as_ref());
         let bytes = [
             size_of::<Self>(),
             allocated(&self.lines),
@@ -191,18 +165,49 @@ impl Points {
             allocated(&self.values),
             allocated(&self.highs),
             allocated(&self.gaps),
-            allocated(&self.apps.measures),
             allocated(&self.owners),
             self.owners
                 .iter()
                 .map(|owners| owners.kept_bytes())
                 .sum::<usize>(),
-            facts,
-            app,
-            group,
+            selection,
         ]
         .into_iter()
         .fold(0, usize::strict_add);
         charge(left, bytes)
     }
+}
+
+/// Selections and machine facts are owned by both open and sealed results.
+pub(super) fn selection_bytes(
+    (_, apps, groups): super::Asked<'_>,
+    facts: Option<&(Minute, super::FileFacts)>,
+) -> usize {
+    let facts = facts.map_or(0, |(_, facts)| {
+        let text = [&facts.model, &facts.chip, &facts.architecture]
+            .into_iter()
+            .flatten()
+            .map(String::capacity)
+            .sum::<usize>();
+        text.strict_add(
+            facts
+                .levels
+                .iter()
+                .flatten()
+                .map(|level| level.name.capacity())
+                .sum::<usize>(),
+        )
+    });
+    let app = apps.alone.as_ref().map_or(0, |(_, key)| key.capacity());
+    let group = groups.map_or(0, |groups| {
+        groups
+            .app
+            .1
+            .capacity()
+            .strict_add(allocated(&groups.measures))
+    });
+    facts
+        .strict_add(app)
+        .strict_add(group)
+        .strict_add(allocated(&apps.measures))
 }

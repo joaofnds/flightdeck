@@ -376,11 +376,7 @@ impl Reader {
         }
         let mut kept = Vec::new();
         let mut left = super::open_cache::POINT_BYTES_MAX;
-        let mut remaining: BTreeSet<_> = opens
-            .iter()
-            .map(|(minute, _)| *minute)
-            .chain(self.closed.iter().map(|part| part.minute))
-            .collect();
+        let mut remaining = self.open_minutes(&opens);
         let refused = self.days_listed(root, plan, |reader, listing| {
             let mut attempt = left;
             let Some(mut day) =

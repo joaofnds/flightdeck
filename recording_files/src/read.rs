@@ -1363,11 +1363,7 @@ impl Reader {
         // A seal renames a minute file in before it deletes its open file, so reading the open
         // files before listing the days finds each minute in at least one of the two.
         let (opens, parts) = self.read_opens(&root, &plan, points)?;
-        let available: BTreeSet<_> = opens
-            .iter()
-            .map(|(minute, _)| *minute)
-            .chain(self.closed.iter().map(|part| part.minute))
-            .collect();
+        let available = self.open_minutes(&opens);
         self.read_sealed(&root, &plan, points, &available)?;
         // An open file the listing left out may hold any minute of the plan, of any day.
         if parts.past_bound {
@@ -1389,6 +1385,15 @@ impl Reader {
         self.sealed.retain(|entry| parts.stable(entry.name));
         points.sort();
         Ok(())
+    }
+
+    /// The same open parts are candidates at every chart level.
+    fn open_minutes(&self, opens: &[(Minute, Points)]) -> BTreeSet<Minute> {
+        opens
+            .iter()
+            .map(|(minute, _)| *minute)
+            .chain(self.closed.iter().map(|part| part.minute))
+            .collect()
     }
 
     /// The minute and the points of each open file whose minute falls within `seconds`, of the
