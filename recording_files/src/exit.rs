@@ -237,6 +237,13 @@ impl ExitEvidence {
             return Err(Refusal);
         }
 
+        if self
+            .exit_awake_ns
+            .is_ok_and(|exit| exit < identity.start_awake_ns)
+        {
+            return Err(Refusal);
+        }
+
         if let Ok(cpu) = &self.cpu
             && cpu
                 .start_awake_ns

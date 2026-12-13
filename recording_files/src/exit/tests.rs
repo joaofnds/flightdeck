@@ -285,3 +285,21 @@ fn a_failed_final_read_cannot_have_a_native_exit_clock() {
 
     assert_eq!(ExitEvidence::read(&mut Cursor::new(&bytes)), Err(Refusal));
 }
+
+#[test]
+fn start_overflow_cannot_hide_a_contradictory_live_start() {
+    // Goal: a start observed while alive still bounds the measured exit.
+    // Method: omit the final start and put the known start past the exit.
+    let mut exit = EXIT;
+    exit.cpu.as_mut().unwrap().start_awake_ns = None;
+    let identity = crate::second::ProcessIdentity {
+        pid: 3,
+        unique_id: 9,
+        pid_version: 2,
+        start_awake_ns: 17,
+    };
+
+    let result = exit.check_event(&identity, true, 1, 1);
+
+    assert_eq!(result, Err(Refusal));
+}

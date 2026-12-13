@@ -2031,7 +2031,28 @@ macro_rules! changed_between_passes_cases {
     };
 }
 
+/// Both versions take twelve bytes. The column length cannot distinguish them.
+fn equal_length_exit(extended: bool) -> DecodedFile {
+    let mut file = open_minute(1, 1);
+    file.tables.processes[0].identity.unique_id = 0;
+    file.tables.processes[0].program = None;
+    file.seconds[0].events = 0..1;
+    let bytes = [5, 0, 0, 1, 11, 2];
+    let mut cursor = crate::varint::Cursor::new(&bytes);
+    file.events.push(crate::open_file::DecodedEvent {
+        exit: extended.then(|| crate::exit::ExitEvidence::read(&mut cursor).unwrap()),
+        number: if extended { 1 } else { 1 << 42 },
+        process: 0,
+        kind: 3,
+        coalition: 0,
+        noticed: 1,
+    });
+    file
+}
+
 changed_between_passes_cases! {
+    the_last_pass_cannot_put_exit_evidence_in_a_legacy_column:
+        equal_length_exit(false), equal_length_exit(true), 1;
     a_pass_naming_a_whole_mac_series_the_census_did_not_list_fails:
         open_minute(4, 3),
         open_minute_changed(|file| file.machine[0].series = Series { reading: 77, instance: 1 }),

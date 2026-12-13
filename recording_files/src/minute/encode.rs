@@ -1313,6 +1313,7 @@ impl MinuteEncoder {
         self.writer
             .column(out, ids::EVENTS, form, measured, |segments| {
                 let mut write = EventsWrite {
+                    extended: false,
                     second: None,
                     before: EventBefore::default(),
                     segments,
@@ -1323,6 +1324,9 @@ impl MinuteEncoder {
                 // that no longer reads, so the write's own error goes up in its place.
                 match write.failed {
                     Some(error) => Err(error),
+                    None if write.extended != self.extended_events => {
+                        Err(io::ErrorKind::InvalidData.into())
+                    }
                     None => passed,
                 }
             })
@@ -1396,6 +1400,7 @@ fn attributions_segments(
 /// The last pass's visitor, which writes each event as it comes, and keeps the error of a write
 /// that failed.
 struct EventsWrite<'pass, Events: Segments> {
+    extended: bool,
     second: Option<usize>,
     before: EventBefore,
     segments: &'pass mut Events,
@@ -1410,6 +1415,7 @@ impl<Events: Segments> Visit for EventsWrite<'_, Events> {
 
     fn event(&mut self, event: &DecodedEvent) -> Result<(), Refusal> {
         let second = second_of(self.second);
+        self.extended |= event.exit.is_some();
         event_segment(second, event, &mut self.before, self.segments).map_err(|error| {
             self.failed = Some(error);
             Refusal
