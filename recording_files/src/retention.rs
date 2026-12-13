@@ -203,8 +203,8 @@ pub fn stamp_of(offset_ns: i64, continuous_ns: u64) -> u64 {
     place / NANOSECONDS_PER_SECOND
 }
 
-/// Recovery can raise a minute's stamp after the run wrote its original offset.
-/// Never move the last tick back within the whole second represented by the stamp.
+/// A prior boot's last tick is dated at recovery. Preserve subsecond precision
+/// when its original offset already puts it in the stamped second.
 pub(crate) fn sealed_offset_ns(
     recorded: i64,
     last_continuous_ns: u64,
@@ -212,7 +212,10 @@ pub(crate) fn sealed_offset_ns(
 ) -> Result<i64, crate::Refusal> {
     let newest = i128::from(stamp).strict_mul(i128::from(NANOSECONDS_PER_SECOND));
     let offset = newest.strict_sub(i128::from(last_continuous_ns));
-    i64::try_from(offset.max(i128::from(recorded))).map_err(|_| crate::Refusal)
+    if stamp_of(recorded, last_continuous_ns) == stamp {
+        return Ok(recorded);
+    }
+    i64::try_from(offset).map_err(|_| crate::Refusal)
 }
 
 /// How long the recording keeps each reading, in seconds, from a minute to ten years.

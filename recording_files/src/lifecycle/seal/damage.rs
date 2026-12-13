@@ -108,6 +108,9 @@ impl<Builder: Build> Sealer<Builder> {
         let FileName::Minute { run, part, .. } = *target else {
             return Err(io::ErrorKind::InvalidInput.into());
         };
+        if !self.isolation_complete {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
         let mut found = None;
         for saved in &self.saved_inodes {
             if saved.run != run || saved.part != part {
@@ -211,7 +214,10 @@ impl<Builder: Build> Sealer<Builder> {
     /// leaves the repair pending rather than expiring evidence prematurely.
     pub(super) fn correct_clock(&mut self, newest: u64) -> io::Result<()> {
         let before = self.clock.stamp();
-        if newest <= before {
+        // Once this boot has recorded at a given offset, lifting it can expire
+        // already sealed fresh minutes. A late prior-boot part takes today's
+        // stamp and the reader places its ticks relative to the final one.
+        if self.recovered_at.is_some() || self.saved_boot == Some(self.boot) || newest <= before {
             return Ok(());
         }
         let delta = newest.strict_sub(before);
@@ -236,9 +242,6 @@ impl<Builder: Build> Sealer<Builder> {
             sync_noted(&directory, &mut self.notices)?;
         }
         self.clock = self.clock.raised_to(newest);
-        if let Some(at) = &mut self.recovered_at {
-            *at = at.strict_add(delta);
-        }
         Ok(())
     }
 
@@ -282,9 +285,11 @@ impl<Builder: Build> Sealer<Builder> {
 
     /// Count saved evidence before recovery and expire it independently of day listings.
     pub(super) fn damaged_list(&mut self, period: Option<RetentionPeriod>, room: usize) -> usize {
+        self.isolation_complete = true;
         match self.damaged_visit(period, room) {
             Ok(deleted) => deleted,
             Err(error) => {
+                self.isolation_complete = false;
                 self.saved = SAVED_MAX;
                 self.notice(Notice::Failed {
                     step: PassStep::Listing,
@@ -308,7 +313,6 @@ impl<Builder: Build> Sealer<Builder> {
         if !owned_private(directory.file())? {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        self.deletions.clear();
         let mut count = 0_usize;
         let mut saved = 0_usize;
         let listed = self.listing.list(&directory, SAVED_MAX, |name| {
@@ -322,6 +326,7 @@ impl<Builder: Build> Sealer<Builder> {
                         return;
                     }
                     Err(error) => {
+                        self.isolation_complete = false;
                         super::notice_push(
                             &mut self.notices,
                             Notice::Failed {
@@ -333,42 +338,41 @@ impl<Builder: Build> Sealer<Builder> {
                     }
                 }
                 saved = saved.strict_add(1);
-                // Even if recovery could not date the link, it already existed at
-                // startup. A full period in this run is enough to release its slot.
-                let stamp = if entry.stamp == STAMP_MAX {
-                    self.recovered_at.unwrap_or(STAMP_MAX)
-                } else {
-                    entry.stamp
-                };
-                if period.is_some_and(|period| self.clock.expired(stamp, period))
-                    && self.deletions.len() < room
-                {
-                    self.deletions.push(file);
-                }
                 self.saved_inodes.push(entry);
             }
         })?;
+        self.isolation_complete &= !listed.past_bound;
         self.saved = if listed.past_bound { SAVED_MAX } else { count };
         self.listed(Ok(listed));
         if period.is_none() && saved > 0 {
             self.notice(Notice::IsolatedFiles { count: saved });
         }
-        Ok(self.remove_evidence(&directory))
+        Ok(self.remove_evidence(&directory, period, room))
     }
 
-    fn remove_evidence(&mut self, directory: &Directory) -> usize {
-        // The two lists have the same order. Keep failed unlinks available for repair.
-        let mut pending = self.deletions.iter().peekable();
+    fn remove_evidence(
+        &mut self,
+        directory: &Directory,
+        period: Option<RetentionPeriod>,
+        room: usize,
+    ) -> usize {
+        let Some(period) = period else {
+            return 0;
+        };
         let mut removed = 0_usize;
         self.saved_inodes.retain(|entry| {
-            if let Some(name) = pending.peek()
-                && entry.name().as_str() == name.as_str()
+            // An undated link already existed at startup.
+            let stamp = if entry.stamp == STAMP_MAX {
+                self.recovered_at.unwrap_or(STAMP_MAX)
+            } else {
+                entry.stamp
+            };
+            if removed < room
+                && self.clock.expired(stamp, period)
+                && remove_noted(&self.root, directory, &entry.name(), &mut self.notices)
             {
-                pending.next();
-                if remove_noted(&self.root, directory, &entry.name(), &mut self.notices) {
-                    removed = removed.strict_add(1);
-                    return false;
-                }
+                removed = removed.strict_add(1);
+                return false;
             }
             true
         });

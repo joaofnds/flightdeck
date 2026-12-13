@@ -95,23 +95,29 @@ fn a_dropped_repair_cannot_hold_isolation_slots_forever() {
 }
 
 #[test]
-fn a_clock_correction_during_a_retry_keeps_fresh_evidence_and_readings() {
-    // Goal: a repair advances the clock without aging evidence or this boot's ticks.
-    // Method: restore a previous boot's part after a fresh append, without restarting.
-    let (seal, path, held) = blocked_recovery();
+fn a_delayed_repair_keeps_fresh_evidence_and_both_open_and_sealed_readings() {
+    // Goal: a previous boot cannot age this boot's ticks out of the recording.
+    // Method: seal one fresh minute before restoring the blocked part, then retry.
+    let (mut seal, path, held) = blocked_recovery();
     let mut process = Process::start(&seal.path, &seal.mac, [2; 16], &mut no_steps).unwrap();
     let mut second = Second::new();
-    reading(&mut second, &seal.mac, 0);
-    assert_eq!(process.append(&second), Outcome::Written);
+    let now = seal.mac.wall_ns / SECOND_NS;
+    for tick in 0..2 {
+        reading(&mut second, &seal.mac, tick);
+        assert_eq!(process.append(&second), Outcome::Written);
+        seal.mac.wait(60);
+    }
+    process
+        .sealer
+        .pass(&seal.mac.reading(), &mut no_steps)
+        .unwrap();
     std::fs::remove_dir(&path).unwrap();
     std::fs::rename(held, &path).unwrap();
 
-    for _ in 0..2 {
-        process
-            .sealer
-            .pass(&seal.mac.reading(), &mut no_steps)
-            .unwrap();
-    }
+    process
+        .sealer
+        .pass(&seal.mac.reading(), &mut no_steps)
+        .unwrap();
 
     assert!(!path.exists());
     assert_eq!(
@@ -121,11 +127,10 @@ fn a_clock_correction_during_a_retry_keeps_fresh_evidence_and_readings() {
         2
     );
     let mut points = Points::new(&[Line::MemoryWired]);
-    let now = seal.mac.wall_ns / SECOND_NS;
     Reader::new()
-        .read_seconds(&seal.path, now..now + 1, &mut points)
+        .read_seconds(&seal.path, now..now + 61, &mut points)
         .unwrap();
-    assert_eq!(points.count(), 1);
+    assert_eq!(points.count(), 2);
 }
 
 #[test]
@@ -364,6 +369,40 @@ fn a_second_interrupted_rename_recovers_the_suffix_from_isolation() {
 
     interrupt_repair(&seal);
 
+    seal.check_restarts();
+}
+
+#[test]
+fn a_temporarily_unreadable_suffix_cannot_be_discarded() {
+    // Goal: an incomplete list of isolated copies cannot prove a shorter prefix is safe.
+    // Method: refuse only the isolated full minute until after recovery and a retry.
+    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::fs::PermissionsExt;
+
+    let seal = InterruptedSeal::new();
+    restamp(&seal, 0);
+    truncate(&seal.source, length(&seal.source) - 1);
+    interrupt_repair(&seal);
+    let source = seal.source.metadata().unwrap().ino();
+    let full = std::fs::read_dir(seal.path.join("damaged"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.metadata().unwrap().ino() != source)
+        .unwrap();
+    let mode =
+        |value| std::fs::set_permissions(&full, std::fs::Permissions::from_mode(value)).unwrap();
+    mode(0);
+
+    let mut process = Process::start(&seal.path, &seal.mac, [5; 16], &mut no_steps).unwrap();
+    for _pass in 0..2 {
+        process
+            .sealer
+            .pass(&seal.mac.reading(), &mut no_steps)
+            .unwrap();
+    }
+    drop(process);
+
+    mode(0o600);
     seal.check_restarts();
 }
 

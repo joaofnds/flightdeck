@@ -163,6 +163,7 @@ impl<Builder: Build> Sealer<Builder> {
         }
         let mut count = 0_usize;
         let mut oldest = self.clock.stamp();
+        let mut untried = None;
         let closed_below = self.shared.closed_below();
         for &listed in &self.opens.entries {
             if listed.run == self.run && listed.part >= closed_below {
@@ -173,8 +174,19 @@ impl<Builder: Build> Sealer<Builder> {
                     continue;
                 }
                 oldest = oldest.min(retry.newest.unwrap_or(retry.since));
+            } else if untried.is_none() {
+                untried = Some(listed);
             }
             count = count.strict_add(1);
+        }
+        // Only this run can have unattempted parts. Its part numbers increase
+        // with continuous time, so one input is sufficient even after a long sleep.
+        if let Some(listed) = untried
+            && let Ok(file) = self.open.open_regular(&listed.name)
+            && self.reader.read_tables(&file, &mut self.tables).header
+            && let Ok(stamp) = self.newest_place(&self.tables)
+        {
+            oldest = oldest.min(stamp);
         }
         self.backlog = (count > 0).then_some(Notice::SealBacklog {
             count,

@@ -232,6 +232,8 @@ pub struct Sealer<Builder: Build> {
     root: Directory,
     day_sync_pending: bool,
     saved: usize,
+    isolation_complete: bool,
+    saved_boot: Option<u128>,
     saved_inodes: Vec<crate::names::Isolated>,
     /// End of startup on the settled retention clock, absent while recovering.
     recovered_at: Option<u64>,
@@ -342,14 +344,20 @@ impl<Builder: Build> Sealer<Builder> {
             root,
             day_sync_pending: false,
             saved: 0,
+            isolation_complete: false,
+            saved_boot: None,
             saved_inodes: Vec::with_capacity(damage::SAVED_MAX),
             recovered_at: None,
         };
         sealer.temporaries_delete();
         sealer.opens_list();
         let newest_stamp = sealer.newest_stamp();
-        sealer.clock = match Clock::read(&sealer.root, now, newest_stamp) {
-            Ok(clock) => clock,
+        sealer.clock = match Clock::saved(&sealer.root) {
+            Ok(Some(saved)) => {
+                sealer.saved_boot = Some(saved.boot());
+                saved.advanced_to(now)
+            }
+            Ok(None) => Clock::lost(now, newest_stamp),
             Err(error) => {
                 sealer.notice(Notice::Failed {
                     step: PassStep::ClockRead,
@@ -451,18 +459,14 @@ impl<Builder: Build> Sealer<Builder> {
         self.opens_list();
         self.build_pending_hour(now, steps)?;
         self.build_pending_day(now, steps)?;
-        let saved = self.clock.write(&self.root);
-        self.retention(steps)?;
-        self.backlog_report();
-        // A full disk can block the clock replacement until retention makes room.
-        if saved.is_err()
-            && let Err(error) = self.clock.write(&self.root)
-        {
-            self.notice(Notice::Failed {
+        match self.publish_clock() {
+            Ok(()) => self.retention(steps)?,
+            Err(error) => self.notice(Notice::Failed {
                 step: PassStep::ClockWrite,
                 error: error.kind(),
-            });
+            }),
         }
+        self.backlog_report();
         self.reserve_keep();
         Ok(())
     }
@@ -500,7 +504,7 @@ impl<Builder: Build> Sealer<Builder> {
             let listed = self.opens.entries[index];
             self.seal_listed(listed, steps)?;
         }
-        if self.opens.complete && self.days.complete {
+        if self.opens.complete && self.days.complete && self.isolation_complete {
             self.isolation_dates_finish();
         }
         self.opens_list();
@@ -592,10 +596,8 @@ impl<Builder: Build> Sealer<Builder> {
         if self.tables.boot == self.boot {
             return Ok(place);
         }
-        // A recovery in another boot can only count the newest second as taken now. A wall
-        // clock set back before the reboot leaves the clock where the last pass saved it,
-        // behind the seconds the run placed after that pass, so the clock is first raised to
-        // the newest one's place, and no file is stamped older than a second it holds.
+        // A prior boot has no continuous time in this one. Place its last
+        // reading at recovery, after settling any still-unpublished clock.
         self.correct_clock(place)?;
         Ok(self.clock.stamp())
     }
@@ -1261,15 +1263,7 @@ impl<Builder: Build> Sealer<Builder> {
                     continue;
                 }
             };
-            let room = DELETIONS_PER_PASS_MAX.saturating_sub(deleted);
-            let kept = self.retention_listed(&day, &date, period, room);
-            for deletion in 0..self.deletions.len() {
-                let name = self.deletions[deletion];
-                if remove_noted(&self.root, &day, &name, &mut self.notices) {
-                    deleted = deleted.strict_add(1);
-                    steps(Step::RetentionDeleted)?;
-                }
-            }
+            let kept = self.expire_day(&day, &date, period, &mut deleted, steps)?;
             if deleted >= DELETIONS_PER_PASS_MAX {
                 self.notice(Notice::DeletionLimit);
                 return Ok(());
@@ -1293,19 +1287,50 @@ impl<Builder: Build> Sealer<Builder> {
         Ok(())
     }
 
-    /// Lists into `deletions` the files of `day`, named `date`, whose stamps `period` no longer
-    /// keeps, at most `room` of them, giving whether the day keeps a file of the recording.
+    /// Reuse the deletion buffer even when a full batch of unlinks fails.
+    /// A new listing omits successes, so skip just the failures already tried.
+    fn expire_day(
+        &mut self,
+        day: &Directory,
+        date: &Name,
+        period: RetentionPeriod,
+        deleted: &mut usize,
+        steps: Steps<'_>,
+    ) -> Result<bool, Crash> {
+        let mut failed = 0_usize;
+        for _ in 0..DAY_ENTRIES_MAX.div_ceil(DELETIONS_PER_PASS_MAX) {
+            let (kept, more) = self.retention_listed(day, date, period, failed);
+            for name in &self.deletions {
+                if *deleted == DELETIONS_PER_PASS_MAX {
+                    return Ok(true);
+                }
+                if remove_noted(&self.root, day, name, &mut self.notices) {
+                    *deleted = deleted.strict_add(1);
+                    steps(Step::RetentionDeleted)?;
+                } else {
+                    failed = failed.strict_add(1);
+                }
+            }
+            if !more || *deleted == DELETIONS_PER_PASS_MAX {
+                return Ok(kept || failed > 0);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Whether this day keeps any files and whether another batch is needed.
     fn retention_listed(
         &mut self,
         day: &Directory,
         date: &Name,
         period: RetentionPeriod,
-        room: usize,
-    ) -> bool {
+        mut skip: usize,
+    ) -> (bool, bool) {
         self.deletions.clear();
         let deletions = &mut self.deletions;
         let clock = self.clock;
         let mut kept = false;
+        let mut more = false;
         let listed = self.listing.list(day, DAY_ENTRIES_MAX, |name| {
             let Ok(parsed) = name_parse(date.as_str(), name) else {
                 return;
@@ -1313,14 +1338,18 @@ impl<Builder: Build> Sealer<Builder> {
             let Some(stamp) = retention_stamp(&parsed, &self.opens.entries) else {
                 return;
             };
-            if clock.expired(stamp, period) && deletions.len() < room {
+            if !clock.expired(stamp, period) {
+                kept = true;
+            } else if skip > 0 {
+                skip = skip.strict_sub(1);
+            } else if deletions.len() < DELETIONS_PER_PASS_MAX {
                 deletions.push(parsed.name());
             } else {
-                kept = true;
+                more = true;
             }
         });
         self.listed(listed);
-        kept
+        (kept, more)
     }
 
     /// Lists the day directories of the recording into `days`.

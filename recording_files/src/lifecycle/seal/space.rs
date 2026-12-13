@@ -39,6 +39,24 @@ impl<Builder: Build> Sealer<Builder> {
         }
     }
 
+    /// Never unlink history on a cutoff that the next reader cannot see.
+    pub(super) fn publish_clock(&self) -> io::Result<()> {
+        match self.clock.write(&self.root) {
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
+                ) =>
+            {
+                self.shared.reserve.report(Some(error.kind()));
+                self.shared.reserve.release()?;
+                self.root.remove(&Name::text("reserve"))?;
+                self.clock.write(&self.root)
+            }
+            result => result,
+        }
+    }
+
     pub(super) fn reserve_keep(&mut self) {
         let error = self.reserve_ensure().err().map(|error| error.kind());
         self.shared.reserve.report(error);

@@ -6,6 +6,62 @@ use crate::lifecycle::Notice;
 use crate::lifecycle::harness::read_seconds;
 
 #[test]
+fn an_unpublished_cutoff_never_authorizes_cleanup() {
+    // Goal: a reader and the remover use the same published clock after sleep.
+    // Method: block clock replacement and unblock it on the next pass.
+    let scratch = Scratch::new("expiry-unpublished");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
+    seconds(&mut process, &mut mac, 0, 3, 60);
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let before = super::files(&path);
+    assert_eq!(before.len(), 2);
+    std::fs::create_dir(path.join(".clock.tmp")).unwrap();
+    mac.wait(86_401);
+
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+
+    assert!(
+        before
+            .iter()
+            .all(|(date, name)| path.join(date).join(name).exists())
+    );
+    assert!(notices_of(&mut process).iter().any(|notice| matches!(
+        notice,
+        Notice::Failed {
+            step: crate::lifecycle::PassStep::ClockWrite,
+            ..
+        }
+    )));
+    std::fs::remove_dir(path.join(".clock.tmp")).unwrap();
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    assert!(
+        before
+            .iter()
+            .all(|(date, name)| !path.join(date).join(name).exists())
+    );
+}
+
+#[test]
+fn the_oldest_unattempted_part_has_an_age() {
+    // Goal: report the time waiting even when all attempted seals succeeded.
+    // Method: close one part beyond the pass limit, then wait a further minute.
+    let scratch = Scratch::new("backlog-age");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
+    seconds(&mut process, &mut mac, 0, 63, 60);
+
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+
+    assert!(notices_of(&mut process).contains(&Notice::SealBacklog {
+        count: 1,
+        oldest_seconds: 120,
+    }));
+}
+
+#[test]
 fn interrupted_cleanup_leaves_the_new_cutoff_visible() {
     // Goal: a reader arriving between unlinks sees no expired sample.
     // Method: stop the first pass after a long sleep at the first deletion.
@@ -113,6 +169,35 @@ fn an_expired_closed_part_leaves_even_while_its_day_refuses_renames() {
     mode_set(&day, 0o700);
     assert!(!closed.exists());
     assert!(current.exists());
+}
+
+#[test]
+fn a_full_batch_of_refused_names_cannot_hide_a_later_file_in_the_same_day() {
+    // Goal: a repeated listing of the same refused names must still make progress.
+    // Method: directories refuse unlink. Leave just the final listed name a regular file.
+    let scratch = Scratch::new("expiry-blocked");
+    let path = recording_path(&scratch.0);
+    let mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
+    let day = path.join("2026-12-01");
+    std::fs::create_dir(&day).unwrap();
+    for part in 0..4_097 {
+        let name = crate::names::minute_name(MORNING / 60, run(2), part, 1);
+        std::fs::create_dir(day.join(name.as_str())).unwrap();
+    }
+    let last = std::fs::read_dir(&day)
+        .unwrap()
+        .last()
+        .unwrap()
+        .unwrap()
+        .path();
+    std::fs::remove_dir(&last).unwrap();
+    std::fs::write(&last, []).unwrap();
+
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+
+    assert!(!last.exists());
+    assert_eq!(super::names(&day).len(), 4_096);
 }
 
 #[test]
