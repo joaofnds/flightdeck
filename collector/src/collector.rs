@@ -114,6 +114,11 @@ impl Collector {
     }
 
     #[must_use]
+    pub(crate) fn listed_pids(&self) -> &[i32] {
+        &self.listing
+    }
+
+    #[must_use]
     pub fn event_identities(&self) -> &[EventIdentity] {
         assert_eq!(self.event_identities.len(), self.events.len());
         assert!(self.event_identities.capacity() >= EVENTS_PER_TICK_MAX);

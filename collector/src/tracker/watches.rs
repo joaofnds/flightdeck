@@ -110,7 +110,7 @@ impl Watch {
     fn verify(&mut self, creation: Option<ProcessCreation>) {
         if self.verified {
             self.verified = match creation {
-                Some(creation) => creation.unique_id == self.unique_id,
+                Some(creation) => creation.unique_id != 0 && creation.unique_id == self.unique_id,
                 None => false,
             };
         }
@@ -194,6 +194,44 @@ mod tests {
     }
 
     #[test]
+    fn refuses_a_watch_with_zero_ids_on_both_sides_of_registration() {
+        // Bracket a successful registration with two unavailable unique IDs.
+        let mut watch = Watch {
+            unique_id: 0,
+            ..verified_watch()
+        };
+
+        watch.verify(Some(ProcessCreation {
+            unique_id: 0,
+            pid_version: 3,
+        }));
+
+        assert!(!watch.verified);
+    }
+
+    #[test]
+    fn refuses_zero_as_an_exec_watch_match() {
+        // Two missing unique IDs cannot tie a newly read program to the old notice.
+        let mut acquired = ProcessIdentity::Unavailable {
+            creation: Some(ProcessCreation {
+                unique_id: 0,
+                pid_version: 3,
+            }),
+            reason: IdentityUnavailable::Exhausted,
+        };
+
+        exec_identity(Some(0), &mut acquired);
+
+        assert_eq!(
+            ProcessIdentity::Unavailable {
+                creation: None,
+                reason: IdentityUnavailable::Changed,
+            },
+            acquired
+        );
+    }
+
+    #[test]
     fn excludes_a_readable_replacement_creation_through_actual_follow_and_drain() {
         // Goal: the production follow path cannot bypass rejection of a different watched creation.
         // Method: seed an older association, then exec a readable held child and drain its notice.
@@ -213,10 +251,13 @@ mod tests {
             observation.event
         );
         assert_eq!(
-            EventCreation::Program(ProcessIdentity::Unavailable {
-                creation: None,
-                reason: IdentityUnavailable::Changed,
-            }),
+            EventCreation::Program(
+                ProcessIdentity::Unavailable {
+                    creation: None,
+                    reason: IdentityUnavailable::Changed,
+                },
+                None
+            ),
             observation.identity.creation
         );
     }

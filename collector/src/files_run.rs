@@ -290,8 +290,8 @@ struct Acquisition {
     children_start_ns: u64,
     /// The last tick that ran.
     last_tick: u64,
-    /// The wall minute of the last second appended.
-    wall_minute_last: Option<u64>,
+    /// Only a new part can release the previous file's program slots.
+    part_last: Option<u32>,
 }
 
 /// What recording a tick did: the number it gave the tick, what appending its second did, and
@@ -318,7 +318,7 @@ impl Acquisition {
             warm_up_starts: 0,
             children_start_ns: 0,
             last_tick: 0,
-            wall_minute_last: None,
+            part_last: None,
         }
     }
 
@@ -412,18 +412,18 @@ impl Acquisition {
             dictionary,
             second,
             meter,
-            wall_minute_last,
+            part_last,
             ..
         } = self;
         meter.measure(Source::Appending, || {
             fill.fill(second, collector, tick, times, record_entry);
             let outcome = appender.append(second, |entry| dictionary.program(entry));
-            // A new wall minute begins a new open file, whose program table names only this
-            // second's programs, so the dictionary may give back what the run no longer names.
-            let wall_minute = second.tick.wall_ns / 1_000_000_000 / 60;
-            if *wall_minute_last != Some(wall_minute) {
-                dictionary.reclaim(second);
-                *wall_minute_last = Some(wall_minute);
+            let position = appender.position(tick);
+            assert_eq!(position.part.is_some(), outcome == Outcome::Written);
+            fill.locate(position);
+            if position.part.is_some() && *part_last != position.part {
+                dictionary.reclaim(second, fill);
+                *part_last = position.part;
             }
             Ok(outcome)
         })

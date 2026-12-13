@@ -14,16 +14,15 @@ mod fill;
 pub use crate::tracker::FinalCPUUnavailable;
 pub use exit::{ExitCPU, FinalCPU, TimeOverflow};
 pub mod told;
-pub use fill::{Room, SecondFill, facts_encode_of};
+pub use fill::{Image, Lifetime, Observation, Room, SecondFill, Source, facts_encode_of};
 
 #[cfg(test)]
 mod differential_tests;
 #[cfg(test)]
 mod tests;
 
-/// The bytes of program names the dictionary holds at once. A reclaim at each new open file
-/// keeps only the programs of the minute before and of the file's first second, so the bound is
-/// what one minute names, which past it leaves a process's program unread for want of room.
+/// The run keeps recently named programs and those still needed by a pending exit.
+/// When they fill the arena, new names are explicitly unavailable.
 const ARENA_BYTES: usize = 16 * 1024 * 1024;
 /// The slots of the dictionary's table, twice its entries, so a probe ends within a few.
 const SLOTS: usize = 2 * RUN_PROGRAMS_MAX;
@@ -106,14 +105,12 @@ impl FilesDictionary {
         }
     }
 
-    /// Frees every program no read named since the last reclaim and `second` does not name, and
-    /// moves the names of the rest together. The caller reclaims when a new open file begins,
-    /// after `second`, the file's first, is appended, since the file's program table then names
-    /// only `second`'s programs, so a freed number taken again names no program the file holds.
-    /// A process the run reads names its program at every tick, so no live process loses its.
-    pub fn reclaim(&mut self, second: &Second) {
+    /// Called only after draining all notices and changing open files. The new file
+    /// and any outstanding process history can still refer to dictionary entries.
+    pub fn reclaim(&mut self, second: &Second, fill: &SecondFill) {
         let programs = second.processes.iter().map(|process| process.program);
         let programs = programs.chain(second.events.iter().map(|event| event.program));
+        let programs = programs.chain(fill.retained_programs());
         for program in programs.filter(|&program| program != PROGRAM_UNREAD) {
             let entry = &mut self.entries[crate::usize_from_u32(program)];
             assert!(entry.held);

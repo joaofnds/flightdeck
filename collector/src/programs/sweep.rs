@@ -9,13 +9,14 @@ use crate::ring::{
     UsageAvailability,
 };
 
-use super::{Acquisition, acquire, split_program};
+use super::{Acquisition, Parent, acquire, split_program};
 
 mod availability;
-use availability::{failure_reason, stable_creation};
+use availability::failure_reason;
 
 pub struct Sweep {
     observations: Vec<IdentityObservation>,
+    parents: Vec<Option<Parent>>,
     scratch: [u8; 4096],
     diagnostics: Diagnostics,
 }
@@ -49,6 +50,7 @@ impl Sweep {
 
         Self {
             observations: Vec::with_capacity(process_limit),
+            parents: Vec::with_capacity(process_limit),
             scratch: [0; 4096],
             diagnostics: Diagnostics::default(),
         }
@@ -80,7 +82,7 @@ impl Sweep {
         observation: &mut IdentityObservation,
         dictionary: &mut dyn ProgramDictionary,
         reading: impl FnOnce(),
-    ) {
+    ) -> Option<Parent> {
         let mut acquired = Acquisition::EMPTY;
         acquire(
             observation.pid,
@@ -91,7 +93,10 @@ impl Sweep {
         );
 
         self.diagnostics.readiness_unavailable += u64::from(acquired.readiness.is_err());
+        let parent = acquired.parent;
         self.observe(observation, &mut acquired, dictionary);
+
+        parent
     }
 
     fn run_with(
@@ -106,6 +111,7 @@ impl Sweep {
         ) -> io::Result<Result<Process, Unreadable>>,
     ) -> io::Result<()> {
         assert!(pids.len() <= self.observations.capacity());
+        assert!(pids.len() <= self.parents.capacity());
         assert!(pids.len() <= numeric.readings.capacity());
 
         pids.sort_unstable();
@@ -131,11 +137,13 @@ impl Sweep {
                 usage,
                 ..IdentityObservation::EMPTY
             };
+            push_without_growing(&mut self.parents, acquired.parent);
             self.observe(&mut observation, &mut acquired, dictionary);
             push_without_growing(&mut self.observations, observation);
         }
 
         assert_eq!(self.observations.len(), pids.len());
+        assert_eq!(self.parents.len(), self.observations.len());
         assert_eq!(self.diagnostics.count(), crate::u64_from_usize(pids.len()));
         assert_eq!(
             numeric.readings.len() + crate::usize_from_u32(numeric.refused + numeric.gone),
@@ -151,7 +159,7 @@ impl Sweep {
         acquired: &mut Acquisition,
         dictionary: &mut dyn ProgramDictionary,
     ) {
-        let creation = stable_creation(acquired);
+        let creation = acquired.stable_creation();
         let mut refusal = None;
         if acquired.candidate {
             assert!(creation.is_some());
@@ -201,6 +209,7 @@ impl Sweep {
 
     pub(crate) fn clear(&mut self) {
         self.observations.clear();
+        self.parents.clear();
         self.diagnostics = Diagnostics::default();
     }
 
@@ -212,6 +221,11 @@ impl Sweep {
     #[must_use]
     pub fn observations(&self) -> &[IdentityObservation] {
         &self.observations
+    }
+
+    #[must_use]
+    pub fn parents(&self) -> &[Option<Parent>] {
+        &self.parents
     }
 
     #[must_use]

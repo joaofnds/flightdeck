@@ -1,3 +1,4 @@
+use super::Image;
 use crate::processes::{Unreadable, Usage};
 use crate::tracker::{ExitSource, FinalCPUUnavailable, Noticed};
 
@@ -9,8 +10,8 @@ pub struct ExitCPU {
     pub pid: i32,
     pub noticed: Noticed,
     pub source: ExitSource,
-    /// A program observed in this tick for the same creation and image version.
-    pub program: Result<u32, model::apps::ProgramUnavailable>,
+    /// Bounds of actual name readings. The exit itself need not have read a path.
+    pub image: Result<Image, model::apps::ProgramUnavailable>,
     counters: Result<[u64; 3], FinalCPUUnavailable>,
 }
 
@@ -31,7 +32,7 @@ impl TimeOverflow {
     }
 }
 
-const _: () = assert!(size_of::<ExitCPU>() <= 128);
+const _: () = assert!(size_of::<ExitCPU>() <= 160);
 
 impl ExitCPU {
     pub(super) fn new(
@@ -40,7 +41,7 @@ impl ExitCPU {
         noticed: Noticed,
         source: &ExitSource,
         last: &Result<Usage, Unreadable>,
-        program: Result<u32, model::apps::ProgramUnavailable>,
+        image: Result<Image, model::apps::ProgramUnavailable>,
     ) -> Self {
         let counters = match last {
             Err(reason) => Err(FinalCPUUnavailable::Usage(*reason)),
@@ -54,9 +55,13 @@ impl ExitCPU {
             pid,
             noticed,
             source: *source,
-            program,
+            image,
             counters,
         }
+    }
+
+    pub fn program(&self) -> Result<u32, model::apps::ProgramUnavailable> {
+        self.image.map(|image| image.program)
     }
 
     pub fn cpu(&self) -> Result<FinalCPU, FinalCPUUnavailable> {

@@ -148,7 +148,7 @@ fn captures_program_for_a_start_in_the_last_available_slot() {
     assert_eq!(1, retained.len());
     assert_eq!(Event::Start { pid, coalition }, retained[0].event);
     assert!(matches!(retained[0].identity.creation,
-        EventCreation::Program(ProcessIdentity::Measured { creation: found, .. })
+        EventCreation::Program(ProcessIdentity::Measured { creation: found, .. }, Some(_))
         if found == creation.unwrap()));
     assert_eq!(1, sweep.diagnostics().measured);
     assert_eq!(1, dictionary_after.unwrap().entries);
@@ -203,7 +203,7 @@ fn retains_exec_and_exit_after_dropping_the_start_and_draining() {
     child.0.wait().unwrap();
 
     assert_eq!(Event::Exec { pid }, exec.as_ref().unwrap().event);
-    let EventCreation::Program(ProcessIdentity::Measured { creation, .. }) =
+    let EventCreation::Program(ProcessIdentity::Measured { creation, .. }, Some(_)) =
         exec.unwrap().identity.creation
     else {
         panic!("missing captured program after draining");
@@ -264,10 +264,13 @@ fn preserves_the_start_and_coalition_when_its_new_program_exhausts_the_dictionar
     assert_eq!(0, allocations);
     assert_eq!(Event::Start { pid, coalition }, observation.event);
     assert_eq!(
-        EventCreation::Program(ProcessIdentity::Unavailable {
-            creation: Some(creation.unwrap()),
-            reason: IdentityUnavailable::Exhausted,
-        }),
+        EventCreation::Program(
+            ProcessIdentity::Unavailable {
+                creation: Some(creation.unwrap()),
+                reason: IdentityUnavailable::Exhausted,
+            },
+            Some(programs::parent_of_owned_child())
+        ),
         observation.identity.creation
     );
     assert_eq!(1, sweep.diagnostics().exhausted);
@@ -314,7 +317,7 @@ fn preserves_a_known_start_reference_after_the_dictionary_is_full() {
         Err(crate::ring::IdentityAvailability::Exhausted),
         exhaustion
     );
-    let EventCreation::Program(ProcessIdentity::Measured { program, .. }) =
+    let EventCreation::Program(ProcessIdentity::Measured { program, .. }, _) =
         observation.identity.creation
     else {
         panic!("missing known program");
@@ -400,10 +403,13 @@ fn retains_discovered_program_after_the_child_has_exited_without_allocating() {
 
     assert_eq!(0, allocations);
     assert_eq!(
-        EventCreation::Program(ProcessIdentity::Measured {
-            creation: expected,
-            program: program.unwrap(),
-        }),
+        EventCreation::Program(
+            ProcessIdentity::Measured {
+                creation: expected,
+                program: program.unwrap(),
+            },
+            Some(programs::parent_of_owned_child())
+        ),
         observation.identity.creation
     );
     assert_eq!(1, sweep.diagnostics().measured);
@@ -454,7 +460,7 @@ fn captures_program_during_the_wait_that_discovers_a_start() {
 
     assert!(matches!(
         observation.identity.creation,
-        EventCreation::Program(ProcessIdentity::Measured { program: found, .. })
+        EventCreation::Program(ProcessIdentity::Measured { program: found, .. }, _)
             if found == program.unwrap()
     ));
     assert!(cost.ms_per_second(Source::StartReads) > 0.0);
@@ -526,12 +532,13 @@ fn captures_the_program_during_the_wait_that_observes_exec() {
     child.0.wait().unwrap();
 
     assert_eq!(Event::Exec { pid }, observation.event);
-    let EventCreation::Program(ProcessIdentity::Measured { creation, program }) =
+    let EventCreation::Program(ProcessIdentity::Measured { creation, program }, parent) =
         observation.identity.creation
     else {
         panic!("missing captured Exec program: {:?}", observation.identity);
     };
     assert_eq!(expected.unwrap(), creation);
+    assert_eq!(Some(programs::parent_of_owned_child()), parent);
     assert_eq!(0, allocations);
     let mut bytes = None;
     programs::split_program(b"/bin/cat", &mut bytes).unwrap();
@@ -654,7 +661,7 @@ fn preserves_a_queued_exec_registration_across_a_temporarily_missing_listing() {
     assert!(!registration.is_null());
     assert!(matches!(
         observation.identity.creation,
-        EventCreation::Program(ProcessIdentity::Measured { .. })
+        EventCreation::Program(ProcessIdentity::Measured { .. }, _)
     ));
 }
 
@@ -752,7 +759,7 @@ fn accepts_an_exec_between_watch_installation_and_identity_verification() {
 
     assert!(matches!(
         observation.identity.creation,
-        EventCreation::Program(ProcessIdentity::Measured { .. })
+        EventCreation::Program(ProcessIdentity::Measured { .. }, _)
     ));
 }
 
@@ -792,10 +799,13 @@ fn retains_numeric_exec_when_the_process_is_reaped_before_handling() {
 
     assert_eq!(Event::Exec { pid }, observation.event);
     assert_eq!(
-        EventCreation::Program(ProcessIdentity::Unavailable {
-            creation: None,
-            reason: IdentityUnavailable::Gone,
-        }),
+        EventCreation::Program(
+            ProcessIdentity::Unavailable {
+                creation: None,
+                reason: IdentityUnavailable::Gone,
+            },
+            None
+        ),
         observation.identity.creation
     );
 }

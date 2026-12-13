@@ -35,6 +35,7 @@ impl IdentityReport {
                 pid: failure.pid,
                 dictionary: failure.dictionary,
                 acquired: Acquisition {
+                    parent: failure.acquired.parent,
                     creation_before: failure.acquired.creation_before,
                     creation_after: failure.acquired.creation_after,
                     readiness: failure.acquired.readiness,

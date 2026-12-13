@@ -6,6 +6,7 @@ use super::{CreationError, PathError, Readiness, ReadinessError, split_program};
 pub struct Acquisition {
     pub creation_before: Result<ProcessCreation, CreationError>,
     pub creation_after: Result<ProcessCreation, CreationError>,
+    pub parent: Option<super::Parent>,
     pub readiness: Result<(), ReadinessError>,
     pub path: Option<Result<usize, PathError>>,
     pub candidate: bool,
@@ -15,10 +16,21 @@ impl Acquisition {
     pub const EMPTY: Self = Self {
         creation_before: Err(CreationError::NotRead),
         creation_after: Err(CreationError::NotRead),
+        parent: None,
         readiness: Err(ReadinessError::NotRead),
         path: None,
         candidate: false,
     };
+
+    pub(super) fn stable_creation(&self) -> Option<ProcessCreation> {
+        if let (Ok(before), Ok(after)) = (self.creation_before, self.creation_after) {
+            if before == after {
+                return Some(before);
+            }
+        }
+
+        None
+    }
 }
 
 /// Makes one bounded attempt. The numeric callback always runs, even if identity fails.
@@ -39,7 +51,7 @@ pub(super) trait ReadCalls {
         pid: i32,
         include_exited: bool,
         output: &mut Result<ProcessCreation, CreationError>,
-    );
+    ) -> Option<super::Parent>;
     fn readiness(&mut self, pid: i32, output: &mut Option<Readiness>)
     -> Result<(), ReadinessError>;
     fn path(&mut self, pid: i32, scratch: &mut [u8; 4096]) -> Result<usize, PathError>;
@@ -54,7 +66,7 @@ pub(super) fn acquire_using(
     numeric: impl FnOnce(),
 ) {
     *output = Acquisition::EMPTY;
-    calls.creation(pid, include_exited, &mut output.creation_before);
+    let before = calls.creation(pid, include_exited, &mut output.creation_before);
 
     let mut readiness = None;
     output.readiness = calls.readiness(pid, &mut readiness);
@@ -63,13 +75,12 @@ pub(super) fn acquire_using(
     if output.readiness.is_ok() {
         output.path = Some(acquire_path(calls, pid, scratch));
     }
-    calls.creation(pid, include_exited, &mut output.creation_after);
+    let after = calls.creation(pid, include_exited, &mut output.creation_after);
 
     drop(readiness);
-    if matches!(output.path, Some(Ok(_))) {
-        if let (Ok(before), Ok(after)) = (&output.creation_before, &output.creation_after) {
-            output.candidate = before == after;
-        }
+    if let Some(creation) = output.stable_creation() {
+        output.parent = super::Parent::stable(creation, before, after);
+        output.candidate = matches!(output.path, Some(Ok(_)));
     }
 }
 
@@ -93,8 +104,8 @@ impl ReadCalls for Native {
         pid: i32,
         include_exited: bool,
         output: &mut Result<ProcessCreation, CreationError>,
-    ) {
-        super::read_creation(pid, include_exited, output);
+    ) -> Option<super::Parent> {
+        super::native::read_creation_and_parent(pid, include_exited, output)
     }
 
     fn readiness(

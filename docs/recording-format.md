@@ -178,9 +178,10 @@ and filling it into a second (`collector/src/files/differential_tests.rs`):
   read live: its usage readings as changes where the same creation was read the tick before,
   its task readings (faults, context switches, system calls, threads) absent as gone, since an
   exit reads no task, and every reading absent as exit unknown where its final usage was gone,
-  or as refused. Its program is the one its exec or start of the same tick named, or else the one
-  the run last read the process run, or else the one an earlier start or exec named, as the App
-  rule's exit program reads them, and unread as gone where none did. The ring names no program
+  or as refused. Only a matching watch and verified final read can supply the row's
+  identity and usage. A program needs a matching creation and PID version, with no
+  conflicting start time. A measurement in the current tick takes precedence over a
+  retained name. A missing match leaves the program unknown. The ring names no program
   for an exit. Where macOS gives an exited process's pid to a new one within a tick, the exit's
   change is taken from the old process's read, which the new one's live read does not replace.
 - **The tracker's dropped events** are the tick's counts, which are their own changes.
@@ -222,16 +223,18 @@ an absent reading is a gap on the chart.
 
 ### Identity, written once a file
 
-A process's identity (pid, the kernel's unique id, pid version, the awake clock when it started,
-and program) is written once in
-each file, in the first second that names the process, ahead of that second's process rows. Each
-second names it by its index in the file's table. The same holds for programs (executable name and
-the path of the outermost `.app` bundle), coalitions, network interfaces, physical disks and
-frequency states. The machine's facts (model, chip, architecture, core counts, memory size, the
-names of its core clusters and the boot's wall time) are written once, in the header. An exec
-changes the pid version, so the process after an exec is a new entry. A process whose creation
-the collector could not read has a unique id of zero, and only its pid tells it apart, so each
-such pid is an entry of its own.
+Within a boot, the kernel's nonzero unique ID identifies a lifetime. Check the PID and
+the awake clock at process start before joining readings. An exec changes the PID version
+within that lifetime. Each distinct combination of PID, unique ID, PID version, start and
+program gets a file entry ahead of its first row. If a later observation recovers a missing
+name or start, the earlier evidence remains unchanged. Each observation with a zero unique
+ID gets its own entry. Older files may share such an entry by PID or keep the first program
+through later lookups. A shared table index alone cannot establish continuity.
+
+Each second references entries by their index. Programs (executable name and the path of
+the outermost `.app` bundle), coalitions, network interfaces, physical disks and frequency
+states also have tables. Machine facts (model, chip, architecture, core counts, memory
+size, core clusters and the boot's wall time) appear once in the header.
 
 ### Two ticks in one wall second
 
@@ -1473,13 +1476,13 @@ of a heavy build). The cap is made to hold at any load together with the user's 
 needs the same sizing (the owner's ruling of 2026-12-03). Forks, not the processes alive, fill the
 largest of those buffers, the open file's tables by a file's rows: a process that lived a moment
 takes a row as a long-lived one does.
-The run's program dictionary does not grow with the run: when a new open file begins, after its
-first second, it frees each program no read named since the one before and that second does not
-name, as the open file's program table starts empty, so it holds what about a minute names. A
-process the run reads names its program every tick, so none it still runs loses it, and a long run
-that names many paths, such as test binaries with hashed names, never runs out. A minute that names
-more than its 16 MiB or 65,536 programs leaves the rest's programs unread for want of room, which
-their rows keep as their reason.
+
+After the first successful append to each new part, the run's program dictionary frees
+unused entries. It keeps names read since the previous rollover, names referenced by that
+first second and names still needed by live history or exits. A listed process can refuse
+reads for several minutes. Its last known image must retain its dictionary slot for as long
+as a later exit could use it. If the 16 MiB arena or 65,536 entries fill, new names remain
+unavailable and the rows record the reason.
 
 **zstd's contexts are static.** A context zstd makes itself frees and allocates its working space
 again when an input needs more, and after 128 calls with three times what they need (zstd 1.5.7,

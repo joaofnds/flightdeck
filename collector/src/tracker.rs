@@ -10,7 +10,7 @@ use crate::coalitions;
 use crate::cost::{Meter, Source};
 use crate::kernel::{EPERM, ESRCH, Timespec};
 use crate::processes::{self, ExitTimeUnavailable, Unreadable, Usage};
-use crate::programs::{ExitAcquisition, acquire_exit};
+use crate::programs::{ExitAcquisition, Parent, acquire_exit};
 use crate::push_without_growing;
 use crate::ring::{IdentityObservation, IdentityUnavailable, ProcessCreation, ProcessIdentity};
 
@@ -77,7 +77,7 @@ pub enum EventCreation {
     NotApplicable,
     /// The program observed while handling Start or Exec, not an exact exec target or time.
     /// An Exec observation is associated with the watched process creation before publication.
-    Program(ProcessIdentity),
+    Program(ProcessIdentity, Option<Parent>),
     Exit(ExitSource),
 }
 
@@ -85,6 +85,7 @@ pub enum EventCreation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExitSource {
     pub creation: Result<ProcessCreation, IdentityUnavailable>,
+    pub parent: Option<Parent>,
     pub watched_unique_id: Option<u64>,
     pub exit_awake_ns: Result<u64, ExitTimeUnavailable>,
     pub overflow: processes::UsageOverflow,
@@ -146,6 +147,7 @@ impl ExitSource {
     pub fn unwatched(creation: Result<ProcessCreation, IdentityUnavailable>) -> Self {
         Self {
             creation,
+            parent: None,
             watched_unique_id: None,
             exit_awake_ns: Err(ExitTimeUnavailable::Unread),
             overflow: processes::UsageOverflow::default(),
@@ -181,8 +183,8 @@ pub struct WatchFailure {
 }
 
 const _: () = {
-    assert!(size_of::<EventObservation>() == 232);
-    assert!(size_of::<EventIdentity>() == 104);
+    assert!(size_of::<EventObservation>() == 248);
+    assert!(size_of::<EventIdentity>() == 120);
     assert!(size_of::<EventObservation>() == size_of::<Event>() + size_of::<EventIdentity>());
     assert!(size_of::<WatchFailure>() <= 16);
     assert!(size_of::<WatchDiagnostics>() == 32);
@@ -1091,13 +1093,16 @@ fn follow_until_read_execs_capture(
             pid: observation.identity.pid,
             ..IdentityObservation::EMPTY
         };
-        if watched.is_some() {
+        let parent = if watched.is_some() {
             capture
                 .identities
-                .capture(&mut identity, capture.dictionary, || {});
-        }
+                .capture(&mut identity, capture.dictionary, || {})
+        } else {
+            None
+        };
         exec_identity(watched, &mut identity.identity);
-        observation.identity.creation = EventCreation::Program(identity.identity);
+        observation.identity.creation =
+            EventCreation::Program(identity.identity, identity.creation().and(parent));
     }
 
     Ok(())
@@ -1108,7 +1113,7 @@ fn exec_identity(watched: Option<u64>, identity: &mut ProcessIdentity) {
         ProcessIdentity::Measured { creation, .. } => Some(*creation),
         ProcessIdentity::Unavailable { creation, .. } => *creation,
     };
-    if let Some(watched) = watched {
+    if let Some(watched) = watched.filter(|id| *id != 0) {
         if let Some(creation) = creation {
             if creation.unique_id == watched {
                 return;
@@ -1259,7 +1264,7 @@ fn record_assert_alignment(observation: &EventObservation) {
         Event::Start { pid, .. } | Event::Exec { pid } => {
             assert!(matches!(
                 observation.identity.creation,
-                EventCreation::NotApplicable | EventCreation::Program(_)
+                EventCreation::NotApplicable | EventCreation::Program(..)
             ));
             *pid
         }
@@ -1287,7 +1292,7 @@ fn read_start(
             ..IdentityObservation::EMPTY
         };
         let mut coalition = None;
-        capture
+        let parent = capture
             .identities
             .capture(&mut identity, capture.dictionary, || {
                 coalition = Some(coalitions::coalition_of(pid));
@@ -1298,7 +1303,7 @@ fn read_start(
         };
 
         observation.event = Event::Start { pid, coalition };
-        observation.identity.creation = EventCreation::Program(identity.identity);
+        observation.identity.creation = EventCreation::Program(identity.identity, parent);
     } else {
         observation.event = Event::Start {
             pid,
@@ -1336,12 +1341,17 @@ fn read_exits_acquire(
         Some(reading) => reading?,
         None => unreachable!("acquire_exit always reads numeric data once"),
     };
-    let source = ExitSource {
+    let mut source = ExitSource {
         creation: acquired.bracket(),
+        parent: None,
         watched_unique_id: watched,
         exit_awake_ns,
         overflow,
     };
+    if source.watched_creation().is_ok() {
+        source.parent = acquired.parent;
+    }
+
     diagnostics.attempted += 1;
     if source.verified().is_ok() {
         diagnostics.verified += 1;
@@ -2222,6 +2232,10 @@ mod tests {
             panic!("missing exit");
         };
         assert_eq!(Ok(expected), source.creation);
+        assert_eq!(
+            Some(crate::programs::parent_of_owned_child()),
+            source.parent
+        );
         assert_eq!(Some(expected.unique_id), source.watched_unique_id);
         assert!(source.exit_awake_ns.unwrap() > 0);
         assert!(matches!(exited.event, Event::Exit { last: Ok(_), .. }));
@@ -2279,10 +2293,10 @@ mod tests {
             added_startup_bytes={}",
             (envelope - event + metadata) * EVENTS_PER_TICK_MAX
         );
-        assert_eq!(232, envelope);
-        assert_eq!(104, metadata);
+        assert_eq!(248, envelope);
+        assert_eq!(120, metadata);
         assert_eq!(
-            3_407_872,
+            3_932_160,
             (envelope - event + metadata) * EVENTS_PER_TICK_MAX
         );
     }
@@ -2405,6 +2419,7 @@ mod tests {
             panic!("missing exit");
         };
         assert_eq!(source.watched_unique_id, None);
+        assert_eq!(source.parent, None);
         assert!(source.verified().is_err());
     }
 

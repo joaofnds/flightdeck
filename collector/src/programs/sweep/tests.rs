@@ -47,6 +47,26 @@ fn associates_each_unique_pid_with_its_numeric_reading() {
 }
 
 #[test]
+fn retains_the_parent_with_its_child_when_the_path_is_unavailable() {
+    // Sweep repeated, unordered PIDs and deny the path of the child with a known parent.
+    let mut harness = Harness::new(4);
+    let parent = Parent {
+        unique_id: std::num::NonZeroU64::new(9).unwrap(),
+        original_pid_version: 3,
+    };
+    harness.run(&[2], Ok(fixture::process()));
+
+    harness.run_amended(&[4, 2, 4], Ok(fixture::process()), |pid, acquired, _| {
+        acquired.parent = (pid == 4).then_some(parent);
+        acquired.path = Some(Err(super::super::PathError::Refused(1)));
+        acquired.candidate = false;
+    });
+
+    assert_eq!(harness.sweep.observations()[1].pid, 4);
+    assert_eq!(harness.sweep.parents(), [None, Some(parent)]);
+}
+
+#[test]
 fn preserves_identity_when_numeric_usage_is_refused() {
     // Goal: refusal of task usage does not discard readable executable identity.
     // Method: pass refused numeric data beside a stable creation and raw path.

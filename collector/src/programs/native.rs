@@ -98,6 +98,14 @@ pub fn read_creation(
     include_exited: bool,
     output: &mut Result<crate::ring::ProcessCreation, super::CreationError>,
 ) {
+    read_creation_and_parent(pid, include_exited, output);
+}
+
+pub(super) fn read_creation_and_parent(
+    pid: i32,
+    include_exited: bool,
+    output: &mut Result<crate::ring::ProcessCreation, super::CreationError>,
+) -> Option<super::Parent> {
     let mut raw = ProcUniqidentifierinfo::EMPTY;
     let call = unsafe {
         *__error() = 0;
@@ -114,4 +122,13 @@ pub fn read_creation(
         }
     };
     read_creation_result(&raw, call, output);
+
+    if output.is_err() {
+        return None;
+    }
+
+    Some(super::Parent {
+        unique_id: std::num::NonZeroU64::new(raw.p_puniqueid)?,
+        original_pid_version: raw.p_orig_ppidversion,
+    })
 }

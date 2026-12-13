@@ -290,7 +290,7 @@ impl Publication {
             let (pid, usage, identity) = match event {
                 Event::Start { pid, .. } | Event::Exec { pid } => {
                     let identity = match source.creation {
-                        EventCreation::Program(identity) => identity,
+                        EventCreation::Program(identity, _) => identity,
                         EventCreation::NotApplicable => IdentityObservation::EMPTY.identity,
                         EventCreation::Exit(_) => unreachable!("program notice carries no Exit"),
                     };

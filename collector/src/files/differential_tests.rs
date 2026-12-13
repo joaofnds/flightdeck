@@ -8,7 +8,7 @@ use recording_files::facts::facts_decode;
 use recording_files::second::{
     Absence, COALITION_READINGS, EventKind, ExitNoticed, PROCESS_GAUGE_FIRST, PROGRAM_UNREAD,
     SOURCE_BATTERY, SOURCE_DISKS, SOURCE_IOREPORT, SOURCE_SMC, SOURCE_SYSTEM, Second, SecondEvent,
-    SecondProcess, Series,
+    SecondProcess, Series, THREADS,
 };
 
 use super::{FilesDictionary, SecondFill, facts_encode_of};
@@ -726,12 +726,11 @@ fn creation_of(identity: &ProcessIdentity) -> (u64, i32) {
 
 /// The live rows of `second`, those that are not the final usage of an exit.
 fn live_rows(second: &Second) -> &[SecondProcess] {
-    let exits = second
-        .events
-        .iter()
-        .filter(|event| matches!(event.kind, EventKind::Exit(_)))
-        .count();
-    &second.processes[..second.processes.len() - exits]
+    // An exit may share a live row. Only live samples include the task's threads.
+    let count = second
+        .processes
+        .partition_point(|row| row.usage.has(THREADS));
+    &second.processes[..count]
 }
 
 fn processes_gauges_check(
@@ -946,6 +945,16 @@ fn exit_row_check(
         .find(|row| row.identity == event.identity)
         .unwrap();
     match last {
+        Ok(_) if event.identity.unique_id == 0 => {
+            // The ring retains the unverified numeric read. The file cannot
+            // attach a possible replacement's start or gauges to this notice.
+            assert_eq!(row.identity.start_awake_ns, 0);
+            assert_eq!(row.usage.present, 0);
+        }
+        Ok(_) if row.usage.has(THREADS) => {
+            // The live row's gauges were checked against the sweep above.
+            assert_ne!(event.identity.unique_id, 0);
+        }
         Ok(usage) => {
             assert_eq!(row.identity.start_awake_ns, usage.awake_ns_at_start);
             assert_eq!(

@@ -187,6 +187,35 @@ fn a_tick_read_long_after_its_deadline_takes_the_number_of_the_tick_it_was_read_
     assert_eq!(recorded.following, 3_602);
 }
 
+#[test]
+fn the_sweep_names_the_part_that_took_the_tick() {
+    // Goal: a user can locate a sample after the wall clock rolls back within a minute.
+    // Method: append two real sweeps to the same minute in reverse wall order.
+    let mut run = AcquisitionRun::open("identity-part");
+    let boot = super::reading(run.timebase).unwrap().boot;
+    for (tick, wall_ns, part) in [(1, 2_000_000_000, 0), (2, 1_000_000_000, 1)] {
+        let acquired = &mut run.acquisition;
+        let mut times = acquired
+            .record_read(&mut run.collector, run.timebase)
+            .unwrap();
+        times.wall_ns = wall_ns;
+        let outcome = acquired
+            .record_append(&run.collector, &mut run.appender, tick, &times)
+            .unwrap();
+        assert_eq!(outcome, super::Outcome::Written);
+        let sample = acquired
+            .fill
+            .observations(&acquired.second, &run.collector)
+            .next()
+            .unwrap();
+        assert_eq!(sample.position.tick, tick);
+        assert_eq!(sample.position.part, Some(part));
+        assert_eq!(sample.position.boot, boot);
+        assert_eq!(sample.position.run, [1; 16]);
+        assert_eq!(sample.observed.wall_ns, wall_ns);
+    }
+}
+
 /// An acquisition appending to a recording of its own, which it removes when dropped.
 struct AcquisitionRun {
     acquisition: super::Acquisition,

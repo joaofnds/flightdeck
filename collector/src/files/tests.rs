@@ -19,6 +19,7 @@ use crate::ring::{
 use crate::tracker::{Event, EventCreation, EventIdentity, Noticed};
 
 mod exits;
+mod identity;
 
 fn intern(dictionary: &mut FilesDictionary, name: &[u8], app: Option<&[u8]>) -> u32 {
     let mut reference = None;
@@ -134,7 +135,7 @@ impl TickRead {
         self.events.push(Event::Exec { pid });
         self.event_identities.push(EventIdentity {
             pid,
-            creation: EventCreation::Program(identity),
+            creation: EventCreation::Program(identity, None),
         });
         self
     }
@@ -150,6 +151,7 @@ impl TickRead {
             creation: EventCreation::Exit(crate::tracker::ExitSource {
                 creation: Ok(ended),
                 watched_unique_id: Some(ended.unique_id),
+                parent: None,
                 overflow: crate::processes::UsageOverflow::default(),
                 exit_awake_ns: Ok(900_000_000),
             }),
@@ -386,7 +388,14 @@ fn a_verified_exit_between_sweeps_has_no_sampled_rate() {
     };
     assert_eq!(single.event_number, alone.events[1].number);
     assert_eq!(single.cpu().unwrap().user_ns, Ok(300_000_000));
-    assert_eq!(sampled.exit_cpu(), unsampled.exit_cpu());
+    let [with_baseline] = sampled.exit_cpu() else {
+        panic!("expected exactly one lifetime reading");
+    };
+    assert_eq!(single.cpu(), with_baseline.cpu());
+    assert_eq!(single.source, with_baseline.source);
+    assert_eq!(single.program(), with_baseline.program());
+    assert_eq!(single.image.unwrap().first_tick, 2);
+    assert_eq!(with_baseline.image.unwrap().first_tick, 1);
 }
 
 #[test]
@@ -440,10 +449,10 @@ fn a_reclaim_frees_the_programs_no_read_named_since_the_last_and_keeps_the_rest(
     let mut dictionary = FilesDictionary::new();
     let kept = intern(&mut dictionary, b"kept", Some(b"/Applications/Kept.app"));
     intern(&mut dictionary, b"gone", None);
-    dictionary.reclaim(&Second::new());
+    dictionary.reclaim(&Second::new(), &fill());
 
     intern(&mut dictionary, b"kept", Some(b"/Applications/Kept.app"));
-    dictionary.reclaim(&Second::new());
+    dictionary.reclaim(&Second::new(), &fill());
     let kept_name = dictionary.program(kept).executable_name.to_vec();
     let gone_again = intern(&mut dictionary, b"gone", None);
     let kept_again = intern(&mut dictionary, b"kept", Some(b"/Applications/Kept.app"));
@@ -462,7 +471,7 @@ fn a_reclaim_keeps_the_programs_the_new_file_s_first_second_names() {
     // Method: intern a program, reclaim with a second whose row names it, and intern another.
     let mut dictionary = FilesDictionary::new();
     let named = intern(&mut dictionary, b"exited", None);
-    dictionary.reclaim(&Second::new());
+    dictionary.reclaim(&Second::new(), &fill());
     let mut second = Second::new();
     second.processes.push(SecondProcess {
         identity: recording_files::second::ProcessIdentity {
@@ -476,7 +485,7 @@ fn a_reclaim_keeps_the_programs_the_new_file_s_first_second_names() {
         attribution: Attribution::App,
     });
 
-    dictionary.reclaim(&second);
+    dictionary.reclaim(&second, &fill());
     let other = intern(&mut dictionary, b"other", None);
 
     assert_ne!(other, named);
@@ -492,6 +501,7 @@ fn a_run_naming_many_more_programs_than_the_bound_over_time_never_runs_out() {
     // reclaim at each, and one program that runs throughout.
     let mut dictionary = FilesDictionary::new();
     let arena = dictionary.arena_capacity();
+    let fill = fill();
     let throughout = intern(&mut dictionary, b"launchd", None);
 
     for minute in 0..3 * RUN_PROGRAMS_MAX / 1_000 {
@@ -499,7 +509,7 @@ fn a_run_naming_many_more_programs_than_the_bound_over_time_never_runs_out() {
             intern_result(&mut dictionary, &tool(minute * 1_000 + index)).unwrap();
         }
         assert_eq!(intern(&mut dictionary, b"launchd", None), throughout);
-        dictionary.reclaim(&Second::new());
+        dictionary.reclaim(&Second::new(), &fill);
     }
 
     assert_eq!(dictionary.arena_capacity(), arena);
@@ -667,6 +677,7 @@ fn interning_and_a_reclaim_allocate_nothing() {
     // again, and a reclaim.
     let mut dictionary = FilesDictionary::new();
     let second = Second::new();
+    let fill = fill();
     intern(&mut dictionary, b"first", None);
 
     let calls = crate::allocator_count::allocator_calls_in(|| {
@@ -676,7 +687,7 @@ fn interning_and_a_reclaim_allocate_nothing() {
             Some(b"/Applications/Second.app"),
         );
         intern(&mut dictionary, b"first", None);
-        dictionary.reclaim(&second);
+        dictionary.reclaim(&second, &fill);
     });
 
     assert_eq!(calls, 0);

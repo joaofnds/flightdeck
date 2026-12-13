@@ -46,7 +46,7 @@ fn a_refused_exec_name_keeps_the_program_measured_during_the_sweep() {
 
     second_of(&mut fill, &read, 2);
 
-    assert_eq!(fill.exit_cpu()[0].program, Ok(2));
+    assert_eq!(fill.exit_cpu()[0].program(), Ok(2));
 }
 
 #[test]
@@ -67,7 +67,7 @@ fn a_second_name_read_cannot_erase_a_measured_program_for_the_same_image() {
 
         second_of(&mut fill, &read, tick);
 
-        assert_eq!(fill.exit_cpu()[0].program, expected);
+        assert_eq!(fill.exit_cpu()[0].program(), expected);
     }
 }
 
@@ -89,7 +89,7 @@ fn a_replacement_does_not_change_the_reason_the_exited_program_was_unavailable()
     second_of(&mut fill, &read, 1);
 
     assert_eq!(
-        fill.exit_cpu()[0].program,
+        fill.exit_cpu()[0].program(),
         Err(ProgramUnavailable::Unsupported)
     );
 }
@@ -118,7 +118,7 @@ fn a_live_row_and_an_exit_keep_one_change_and_one_lifetime() {
     assert_eq!(exit.source.creation, Ok(id));
     assert_eq!(exit.source.watched_unique_id, Some(7));
     assert_eq!(exit.source.exit_awake_ns, Ok(900_000_000));
-    assert_eq!(exit.program, Ok(2));
+    assert_eq!(exit.program(), Ok(2));
     assert_eq!(
         exit.cpu(),
         Ok(FinalCPU {
@@ -151,7 +151,7 @@ fn a_refused_program_and_overflowing_exit_clock_keep_both_counters() {
 
     let exit = &fill.exit_cpu()[0];
     assert_eq!(exit.event_number, second.events[1].number);
-    assert_eq!(exit.program, Err(ProgramUnavailable::Refused));
+    assert_eq!(exit.program(), Err(ProgramUnavailable::Refused));
     assert_eq!(
         user_time(&second.processes[0]),
         Err(Some(Absence::Overflow))
@@ -280,7 +280,7 @@ fn a_refused_usage_read_keeps_the_independent_program_evidence() {
     second_of(&mut fill, &read, 1);
 
     let exit = &fill.exit_cpu()[0];
-    assert_eq!(exit.program, Ok(2));
+    assert_eq!(exit.program(), Ok(2));
     assert_eq!(
         exit.cpu(),
         Err(FinalCPUUnavailable::Usage(Unreadable::Refused))

@@ -269,6 +269,7 @@ macro_rules! exit_source_cases {
                 pid: 4,
                 creation: EventCreation::Exit(crate::tracker::ExitSource {
                     creation: $creation,
+                    parent: None,
                     watched_unique_id: Some(EXIT_CREATION.unique_id),
                     overflow: crate::processes::UsageOverflow::default(),
                     exit_awake_ns: Ok(123),
@@ -315,10 +316,13 @@ fn publishes_the_program_captured_at_start_discovery() {
     };
     let source = EventIdentity {
         pid: 4,
-        creation: EventCreation::Program(ProcessIdentity::Measured {
-            creation: EXIT_CREATION,
-            program: program.unwrap(),
-        }),
+        creation: EventCreation::Program(
+            ProcessIdentity::Measured {
+                creation: EXIT_CREATION,
+                program: program.unwrap(),
+            },
+            None,
+        ),
     };
     let memory = crate::machine::Memory::default();
     let mut reader = RingReader::open_generation(harness.writer.name()).unwrap();
@@ -371,10 +375,13 @@ fn publishes_the_program_captured_at_exec_notice() {
         .unwrap();
     let source = EventIdentity {
         pid: 4,
-        creation: EventCreation::Program(ProcessIdentity::Measured {
-            creation: EXIT_CREATION,
-            program: program.unwrap(),
-        }),
+        creation: EventCreation::Program(
+            ProcessIdentity::Measured {
+                creation: EXIT_CREATION,
+                program: program.unwrap(),
+            },
+            None,
+        ),
     };
     let memory = crate::machine::Memory::default();
     let mut reader = RingReader::open_generation(harness.writer.name()).unwrap();
@@ -432,10 +439,13 @@ fn preserves_an_unassociated_exec_without_a_replacement_creation() {
     let mut publication = Publication::new(&harness.writer).unwrap();
     let source = EventIdentity {
         pid: 4,
-        creation: EventCreation::Program(ProcessIdentity::Unavailable {
-            creation: None,
-            reason: IdentityUnavailable::Changed,
-        }),
+        creation: EventCreation::Program(
+            ProcessIdentity::Unavailable {
+                creation: None,
+                reason: IdentityUnavailable::Changed,
+            },
+            None,
+        ),
     };
     let memory = crate::machine::Memory::default();
     let mut reader = RingReader::open_generation(harness.writer.name()).unwrap();
@@ -498,10 +508,13 @@ fn publishes_scheduled_start_identity_from_collection() {
         .unwrap();
     assert!(collector.event_identities().contains(&EventIdentity {
         pid,
-        creation: EventCreation::Program(ProcessIdentity::Measured {
-            creation: expected,
-            program: program.unwrap(),
-        }),
+        creation: EventCreation::Program(
+            ProcessIdentity::Measured {
+                creation: expected,
+                program: program.unwrap(),
+            },
+            Some(crate::programs::parent_of_owned_child())
+        ),
     }));
     publication
         .publish(&mut harness.writer, &collector, 7, None)
@@ -793,7 +806,9 @@ macro_rules! start_source_cases {
             let mut harness = Harness::new();
             let mut publication = Publication::new(&harness.writer).unwrap();
             let source = EventIdentity { pid: 4, creation: EventCreation::Program(
-                ProcessIdentity::Unavailable { creation: Some(EXIT_CREATION), reason: $reason }) };
+                ProcessIdentity::Unavailable { creation: Some(EXIT_CREATION), reason: $reason },
+                None,
+            ) };
             let memory = crate::machine::Memory::default();
             let mut reader = RingReader::open_generation(harness.writer.name()).unwrap();
 

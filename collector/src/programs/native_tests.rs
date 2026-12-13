@@ -43,6 +43,38 @@ fn acquires_this_process_with_real_numeric_data_without_allocating() {
     );
 }
 
+pub(crate) fn parent_of_owned_child() -> super::Parent {
+    let mut creation = Err(CreationError::NotRead);
+    read_creation(crate::processes::own_pid().unwrap(), false, &mut creation);
+    let creation = creation.unwrap();
+
+    super::Parent {
+        unique_id: std::num::NonZeroU64::new(creation.unique_id).unwrap(),
+        original_pid_version: creation.pid_version,
+    }
+}
+
+#[test]
+fn identifies_the_parent_of_a_live_and_unreaped_child() {
+    // Compare both parent fields with an independent read of the spawning process.
+    let expected = parent_of_owned_child();
+    let mut child = OwnedChild {
+        child: Command::new("/bin/sleep").arg("30").spawn().unwrap(),
+    };
+    let pid = i32::try_from(child.child.id()).unwrap();
+
+    let mut alive = Acquisition::EMPTY;
+    acquire(pid, false, &mut [0; 4096], &mut alive, || {});
+    child.child.kill().unwrap();
+    wait_exited_unreaped(child.child.id());
+    let mut exited = super::ExitAcquisition::EMPTY;
+    super::acquire_exit(pid, &mut exited, || Some(true));
+    child.child.wait().unwrap();
+
+    assert_eq!(Some(expected), alive.parent);
+    assert_eq!(Some(expected), exited.parent);
+}
+
 #[test]
 fn reads_owned_child_creation_alive_exited_unreaped_and_reaped() {
     // Goal: the native flavor17 nonzero argument retains a zombie's real creation only.

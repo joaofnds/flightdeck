@@ -1,16 +1,6 @@
-use crate::ring::{IdentityAvailability, IdentityUnavailable, ProcessCreation};
+use crate::ring::{IdentityAvailability, IdentityUnavailable};
 
 use super::super::{Acquisition, CreationError, PathError, creation_reason};
-
-pub(super) fn stable_creation(acquired: &Acquisition) -> Option<ProcessCreation> {
-    if let (Ok(before), Ok(after)) = (acquired.creation_before, acquired.creation_after) {
-        if before == after {
-            return Some(before);
-        }
-    }
-
-    None
-}
 
 pub(super) fn failure_reason(acquired: &Acquisition) -> IdentityUnavailable {
     match acquired.creation_before {

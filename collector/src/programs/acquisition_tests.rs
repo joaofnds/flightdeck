@@ -5,10 +5,11 @@ use crate::ring::ProcessCreation;
 use super::acquisition::{ReadCalls, acquire_using};
 use super::readiness::acquire_readiness_result;
 use super::readiness_tests::{release, releases, reset_releases};
-use super::{Acquisition, CreationError, PathError, Readiness, ReadinessError};
+use super::{Acquisition, CreationError, Parent, PathError, Readiness, ReadinessError};
 
 struct Calls<'log> {
     creations: [Result<ProcessCreation, CreationError>; 2],
+    parents: [Option<Parent>; 2],
     creation_index: usize,
     gate_status: i32,
     path: Result<usize, PathError>,
@@ -21,12 +22,15 @@ impl ReadCalls for Calls<'_> {
         pid: i32,
         include_exited: bool,
         output: &mut Result<ProcessCreation, CreationError>,
-    ) {
+    ) -> Option<Parent> {
         assert_eq!(pid, 42);
         assert!(include_exited);
         self.log.set(self.log.get() * 10 + 1);
         *output = self.creations[self.creation_index];
+        let parent = self.parents[self.creation_index];
         self.creation_index += 1;
+
+        parent
     }
 
     fn readiness(
@@ -52,6 +56,38 @@ const CREATION: ProcessCreation = ProcessCreation {
     pid_version: 9,
 };
 
+const PARENT: Parent = Parent {
+    unique_id: std::num::NonZeroU64::MIN,
+    original_pid_version: 11,
+};
+
+#[test]
+fn keeps_the_child_creation_across_a_parent_change() {
+    // Change only the parent between reads and require independent child attribution.
+    reset_releases();
+    let log = Cell::new(0);
+    let mut calls = Calls {
+        creations: [Ok(CREATION); 2],
+        parents: [
+            Some(PARENT),
+            Some(Parent {
+                unique_id: std::num::NonZeroU64::new(2).unwrap(),
+                ..PARENT
+            }),
+        ],
+        creation_index: 0,
+        gate_status: 0,
+        path: Ok(3),
+        log: &log,
+    };
+    let mut output = Acquisition::EMPTY;
+
+    acquire_using(&mut calls, 42, true, &mut [0; 4096], &mut output, || {});
+
+    assert!(output.candidate);
+    assert_eq!(None, output.parent);
+}
+
 #[test]
 fn rejects_a_changed_unique_id_after_the_path_read() {
     // Goal: a PID reuse bracket mismatch cannot yield an executable candidate.
@@ -66,6 +102,7 @@ fn rejects_a_changed_unique_id_after_the_path_read() {
                 ..CREATION
             }),
         ],
+        parents: [Some(PARENT); 2],
         creation_index: 0,
         gate_status: 0,
         path: Ok(3),
@@ -81,6 +118,7 @@ fn rejects_a_changed_unique_id_after_the_path_read() {
     });
 
     assert!(!output.candidate);
+    assert_eq!(None, output.parent);
     assert_eq!(99, numeric);
     assert_eq!(12341, log.get());
     assert_eq!(1, releases());
@@ -96,6 +134,7 @@ macro_rules! attempts {
             reset_releases();
             let log = Cell::new(0);
             let mut calls = Calls { creations: [$before, $after], creation_index: 0,
+                parents: [None; 2],
                 gate_status: $gate, path: $path, log: &log };
             let mut scratch = [0; 4096];
             let mut output = Acquisition::EMPTY;
@@ -148,6 +187,7 @@ fn acquisition_reuses_only_caller_owned_storage() {
             log.set(0);
             let mut calls = Calls {
                 creations: [Ok(CREATION), Ok(CREATION)],
+                parents: [Some(PARENT); 2],
                 creation_index: 0,
                 gate_status,
                 path: Ok(3),

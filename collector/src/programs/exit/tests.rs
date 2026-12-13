@@ -21,6 +21,7 @@ fn retains_creation_that_brackets_final_usage() {
             assert_eq!(42, pid);
             assert!(include_exited);
             *creation = Ok(CREATION);
+            None
         },
         || {
             numeric.set(99);
@@ -45,6 +46,7 @@ macro_rules! bracket_cases {
                 assert_eq!(42, pid);
                 assert!(include_exited);
                 *creation = if numeric.get() == 0 { $before } else { $after };
+                None
             }, || { numeric.set(99); Some(true) });
 
             assert_eq!(99, numeric.get());
@@ -88,7 +90,10 @@ fn brackets_final_numeric_reads_without_heap_activity() {
             acquire_exit_using(
                 42,
                 &mut output,
-                |_, _, creation| *creation = source,
+                |_, _, creation| {
+                    *creation = source;
+                    None
+                },
                 || {
                     numeric += 1;
                     Some(true)
@@ -110,7 +115,10 @@ fn rejects_a_live_replacement_with_stable_creation_brackets() {
     acquire_exit_using(
         42,
         &mut output,
-        |_, _, creation| *creation = Ok(CREATION),
+        |_, _, creation| {
+            *creation = Ok(CREATION);
+            None
+        },
         || Some(false),
     );
 
@@ -122,14 +130,22 @@ fn leaves_creation_unavailable_when_final_usage_cannot_witness_exit() {
     // Goal: unreadable final counters cannot establish the current PID is the exited process.
     // Method: keep both creation reads stable while the numeric read has no exit witness.
     let mut output = ExitAcquisition::EMPTY;
+    let parent = crate::programs::Parent {
+        unique_id: std::num::NonZeroU64::MIN,
+        original_pid_version: 3,
+    };
 
     acquire_exit_using(
         42,
         &mut output,
-        |_, _, creation| *creation = Ok(CREATION),
+        |_, _, creation| {
+            *creation = Ok(CREATION);
+            Some(parent)
+        },
         || None,
     );
 
     assert_eq!(Ok(CREATION), output.bracket());
+    assert_eq!(Some(parent), output.parent);
     assert_eq!(Err(IdentityUnavailable::Unsupported), output.creation());
 }

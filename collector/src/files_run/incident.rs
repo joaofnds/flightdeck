@@ -359,6 +359,7 @@ mod tests {
                     pid_version: 1,
                 }),
                 watched_unique_id: Some(123),
+                parent: None,
                 exit_awake_ns: Ok(100),
                 overflow: UsageOverflow {
                     user: true,

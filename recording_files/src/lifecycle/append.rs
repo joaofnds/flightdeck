@@ -50,6 +50,16 @@ pub enum Outcome {
     },
 }
 
+/// The run and boot were known at acquisition. A tick has a file part only after
+/// the append succeeds, including any rollover needed to fit the second.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AppendPosition {
+    pub boot: u128,
+    pub run: [u8; 16],
+    pub part: Option<u32>,
+    pub tick: u64,
+}
+
 /// Appends a run's seconds to its open files, through a writer taken at start.
 pub struct Appender {
     open: Directory,
@@ -97,6 +107,21 @@ impl Appender {
             paused_at: None,
             tick_last: None,
         })
+    }
+
+    /// Called immediately after an append. A gap can leave an earlier part open.
+    #[must_use]
+    pub fn position(&self, tick: u64) -> AppendPosition {
+        AppendPosition {
+            boot: self.boot,
+            run: self.run,
+            part: self
+                .current
+                .as_ref()
+                .filter(|_| self.tick_last == Some(tick))
+                .map(|current| current.part),
+            tick,
+        }
     }
 
     /// Whether the recording is paused for a full disk.

@@ -515,7 +515,9 @@ fn a_write_error_other_than_a_full_disk_is_a_gap_and_appending_goes_on() {
     mac.wait(1);
 
     writes_refused(&open);
+    assert_eq!(process.appender.position(1).part, Some(0));
     let refused = process.appender.append(&second, super::harness::programs);
+    assert_eq!(process.appender.position(2).part, None);
     seconds(&mut process, &mut mac, 3, 2, 1);
 
     let read = read_seconds(&path, &|_| false);

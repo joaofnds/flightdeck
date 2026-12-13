@@ -1,5 +1,6 @@
 //! Bounded acquisition primitives; callers publish only verified source observations.
 use crate::ring::IdentityUnavailable;
+use std::num::NonZeroU64;
 
 mod acquisition;
 mod exit;
@@ -37,10 +38,37 @@ pub use native::{read_creation, read_path};
 pub use path::{PathError, split_program};
 pub use readiness::{Readiness, ReadinessError, acquire_readiness};
 
+/// The parent's unique ID and the original parent's PID version are separate
+/// evidence. A child can be reparented without changing its own creation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Parent {
+    pub unique_id: NonZeroU64,
+    pub original_pid_version: i32,
+}
+
+const _: () = assert!(size_of::<Option<Parent>>() == 16);
+
+impl Parent {
+    fn stable(
+        child: crate::ring::ProcessCreation,
+        before: Option<Self>,
+        after: Option<Self>,
+    ) -> Option<Self> {
+        let parent = before?;
+        if child.unique_id == 0 || child.unique_id == parent.unique_id.get() {
+            return None;
+        }
+
+        after.filter(|value| *value == parent)
+    }
+}
+
 #[cfg(test)]
 mod acquisition_tests;
 #[cfg(test)]
 mod native_tests;
+#[cfg(test)]
+pub(crate) use native_tests::parent_of_owned_child;
 #[cfg(test)]
 mod path_tests;
 #[cfg(test)]
