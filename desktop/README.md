@@ -51,7 +51,11 @@ target/debug/flightdeck-control --socket /tmp/flightdeck.sock \
 
 `state` reports the route, the selected and hovered seconds, the live status, recording
 health and retry availability as shown in the window, the
-viewport, the scroll position, Settings state and animation counters. `show` shows and
+viewport, the scroll position, Settings state and animation counters. Under `incident`,
+`sequence` identifies the latest selection, `active` and `pending` describe the worker and
+`status` gives its display text. `replaced` counts pending selections superseded before
+they ran. `discarded_pages` counts pages completed for obsolete requests.
+`show` shows and
 focuses this window as a click on the menu bar icon does, so once `profile-resume` has run it
 starts a measurement epoch; `minimize` minimizes it. `rows` lists the page's rows, which
 `reveal ROW_KEY` scrolls to the top. `hovers` reports the latest 64 chart hovers, oldest
@@ -131,8 +135,11 @@ through App and process results, and
 select an App to inspect its observed histories and process instances. Executable
 rows group the loaded process page. Selecting a captured name loads its CPU,
 resident memory, footprint, process power, disk, wakeup, page-in and thread histories
-above the App totals;
-those histories include captured members outside the loaded page. All process groups
+above the App totals. Those histories include captured members outside the loaded page.
+In the files view, the picker reports how many recorded process samples supplied an
+attributable CPU change and how many could not. The counts cover the displayed interval
+or the exact reading under inspection. A process that ran entirely between samples can
+be absent from both counts. All process groups
 is the default and shows those eight histories with the seven highest mean-CPU names
 over the context plus Other. It includes captured members outside the loaded page
 and clears the named selection and instance filter. Executable and process-instance

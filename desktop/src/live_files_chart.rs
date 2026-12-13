@@ -76,6 +76,9 @@ mod apps_tests;
 pub(crate) mod computer_tests;
 #[path = "live_files_cores.rs"]
 mod cores;
+#[path = "live_incident.rs"]
+mod incident;
+pub(super) use incident::IncidentReads;
 #[path = "live_files_executables.rs"]
 mod executables;
 #[cfg(test)]
@@ -142,6 +145,7 @@ impl LiveDashboard {
     /// What the files drew the pages with, which a window the user closes keeps for the window
     /// opened again: none where the page draws none from the files.
     pub(super) fn files_window_state(&mut self) -> Option<FilesChart> {
+        self.incident.borrow_mut().invalidate();
         self.files_chart.take().map(FilesChart::closed)
     }
 
@@ -168,6 +172,7 @@ impl LiveDashboard {
         };
 
         recording_check(&recording).map_err(files_open_refusal)?;
+        self.incident.borrow_mut().invalidate();
         chart.reopen(recording);
         Ok(())
     }
@@ -179,6 +184,7 @@ impl LiveDashboard {
             unreachable!("only a window the files draw opens their live recording again");
         };
 
+        self.incident.borrow_mut().invalidate();
         chart.reopen(chart.window.live.clone());
     }
 
@@ -213,7 +219,14 @@ impl LiveDashboard {
         let current = self
             .files_chart_shown()
             .is_some_and(|chart| chart.watch_follows() && chart.read_for_frame(&chosen));
+        let retry = self
+            .incident
+            .borrow_mut()
+            .retry_failed(std::time::Instant::now());
         if current {
+            if retry {
+                self.incident_request(cx);
+            }
             return;
         }
 
@@ -237,6 +250,7 @@ impl LiveDashboard {
         };
 
         let changed = self.files_chart_read_page(route);
+        self.incident_request(cx);
         if changed {
             cx.notify();
         }
@@ -295,6 +309,7 @@ impl LiveDashboard {
     /// Takes macOS's report that it hid the window, after which the charts hold the seconds of
     /// the files before the hide until the files are read again.
     pub(crate) fn files_chart_hidden(&mut self) {
+        self.incident.borrow_mut().invalidate();
         if let Some(chart) = &mut self.files_chart {
             chart.read_since_hidden = false;
         }
@@ -867,6 +882,9 @@ impl fmt::Display for FilesError {
             Self::Read(ReadError::Refused) => {
                 formatter.write_str("The recording's files hold bytes that fail their checks")
             }
+            Self::Read(ReadError::Unreadable(io::ErrorKind::OutOfMemory)) => {
+                formatter.write_str("The chart needs more memory. Try a shorter range.")
+            }
             Self::Read(ReadError::Unreadable(kind)) => {
                 write!(formatter, "The recording's files could not be read: {kind}")
             }
@@ -1316,9 +1334,19 @@ impl FilesChart {
         } else {
             first..seconds.end
         };
-        self.reader
-            .read_at(&self.recording, read, level, &mut self.points)
-            .map_err(FilesError::Read)?;
+        let result = if self.route == APP_LIST_ROUTE && self.read_executable.is_some() {
+            self.reader.read_at_tracking(
+                &self.recording,
+                read,
+                level,
+                &mut self.points,
+                seconds.clone(),
+            )
+        } else {
+            self.reader
+                .read_at(&self.recording, read, level, &mut self.points)
+        };
+        result.map_err(FilesError::Read)?;
         Ok(first)
     }
 

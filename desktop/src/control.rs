@@ -869,6 +869,7 @@ fn state(dashboard: &LiveDashboard, window: &Window, cx: &App) -> Value {
 
     json!({
         "route": dashboard.request.route,
+        "incident": dashboard.incident_report(),
         "resume": dashboard.resume_metrics.result(),
         "settings_open": dashboard.settings.open,
         "animate_fans": dashboard.settings.animate_fans,

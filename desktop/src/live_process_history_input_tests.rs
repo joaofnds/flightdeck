@@ -8,6 +8,118 @@ use super::{InputDriver, OPENED_SECOND, PlotExit};
 use crate::live_projection::files_projection::tests::{appender_start, tick_at};
 
 #[gpui::test]
+fn a_drag_before_the_held_second_counts_the_dragged_interval(cx: &mut TestAppContext) {
+    let mut harness = open_example_groups(cx);
+    harness.driver.name_group("worker");
+
+    harness.driver.drag_across(NAMED_CPU_PLOT, 0.25, 0.75);
+
+    let driver = &harness.driver;
+    let status = driver
+        .view
+        .read_with(&driver.context, |page, _| page.incident_status());
+    assert_eq!(
+        status.as_deref(),
+        Some("CPU samples · 0 measured · 0 unavailable")
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_drag_ending_at_the_newest_tick_counts_the_entire_stretch(cx: &mut TestAppContext) {
+    let mut harness = open_example_groups(cx);
+    harness.driver.name_group("worker");
+    let driver = &mut harness.driver;
+    driver.view.update(&mut driver.context, |page, cx| {
+        page.select_range(
+            crate::time_range::Range::Between {
+                first: OPENED_SECOND - 20,
+                last: OPENED_SECOND - 1,
+            },
+            cx,
+        );
+    });
+    driver.context.run_until_parked();
+
+    let status = driver
+        .view
+        .read_with(&driver.context, |page, _| page.incident_status());
+    assert_eq!(
+        status.as_deref(),
+        Some("CPU samples · 4 measured · 4 unavailable")
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn inspecting_a_second_before_the_visible_minute_counts_that_second(cx: &mut TestAppContext) {
+    let mut harness = open_example_groups(cx);
+    let driver = &mut harness.driver;
+    driver.name_group("worker");
+    driver.collect_helper_alone(70);
+    driver.show_range(crate::time_range::Range::Last(60));
+
+    driver.select_second(OPENED_SECOND - 2);
+    driver.context.run_until_parked();
+
+    let status = driver
+        .view
+        .read_with(&driver.context, |page, _| page.incident_status());
+    assert_eq!(
+        status.as_deref(),
+        Some("CPU samples · 2 measured · 0 unavailable")
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn inspecting_after_a_drag_counts_the_chosen_reading(cx: &mut TestAppContext) {
+    let mut harness = open_example_groups(cx);
+    let driver = &mut harness.driver;
+    driver.name_group("worker");
+    driver.drag_across(NAMED_CPU_PLOT, 0.25, 0.75);
+
+    driver.select_second(OPENED_SECOND - 2);
+    driver.context.run_until_parked();
+
+    let status = driver
+        .view
+        .read_with(&driver.context, |page, _| page.incident_status());
+    assert_eq!(
+        status.as_deref(),
+        Some("CPU samples · 2 measured · 0 unavailable")
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn the_selected_group_counts_only_cpu_samples_in_the_selected_interval(cx: &mut TestAppContext) {
+    // Two workers miss a tick. Inspect one good second, then change to the single helper.
+    let mut harness = open_example_groups(cx);
+    harness.driver.name_group("worker");
+    let range = harness
+        .driver
+        .reading_is_visible("process-history-state:CPU samples · 4 measured · 4 unavailable");
+
+    harness
+        .driver
+        .hover_second_on(NAMED_CPU_PLOT, OPENED_SECOND - 2);
+    let held = harness
+        .driver
+        .reading_is_visible("process-history-state:CPU samples · 2 measured · 0 unavailable");
+    harness.driver.leave_plot(NAMED_CPU_PLOT, PlotExit::Sidebar);
+    harness.driver.name_group("helper");
+    let helper = harness
+        .driver
+        .reading_is_visible("process-history-state:CPU samples · 2 measured · 2 unavailable");
+
+    assert!(range);
+    assert!(held);
+    assert!(helper);
+    harness.teardown();
+}
+
+#[gpui::test]
 fn a_named_process_group_reads_its_charts_and_the_app_s_at_the_hovered_second(
     cx: &mut TestAppContext,
 ) {

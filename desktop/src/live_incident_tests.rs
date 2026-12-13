@@ -1,0 +1,205 @@
+use std::path::Path;
+
+use recording_files::lifecycle::Recording;
+
+use super::{APP_LIST_ROUTE, IncidentReads, KeyKind, Level, Query, ReadingName};
+use crate::live_projection::files_projection::tests::{append_every_reading, recording_path};
+
+const FIRST: u64 = 1_796_119_200;
+
+fn query(path: &Path) -> Query {
+    Query {
+        recording: path.to_owned(),
+        generation: 0,
+        route: APP_LIST_ROUTE,
+        seconds: FIRST..FIRST + 120,
+        level: Level::Second,
+        pixels: 900,
+        newest_wall_ns: None,
+        open_revision: 0,
+        kind: KeyKind::Bundle,
+        app: b"/Applications/Every.app".to_vec(),
+        executable: b"every".to_vec(),
+        held: None,
+    }
+}
+
+#[test]
+fn a_delayed_reply_cannot_win_even_after_returning_to_the_same_selection() {
+    let path = recording_path("delayed-incident");
+    let recording = Recording::open(&path).unwrap();
+    append_every_reading(&recording, [1; 16], FIRST);
+    let mut reads = IncidentReads::default();
+    reads.select(Some(query(&path)));
+    let late = reads.start().unwrap().run();
+    assert!(late.result.unwrap().is_ok());
+    reads.select(Some(query(&path)));
+    assert_eq!(reads.sequence, late.sequence);
+
+    for selection in [
+        Query {
+            pixels: 600,
+            ..query(&path)
+        },
+        Query {
+            level: Level::TenSeconds,
+            ..query(&path)
+        },
+        Query {
+            seconds: FIRST..FIRST + 60,
+            ..query(&path)
+        },
+        Query {
+            executable: b"helper".to_vec(),
+            ..query(&path)
+        },
+        query(&path),
+    ] {
+        reads.select(Some(selection));
+        assert!(reads.start().is_none());
+    }
+    reads.finish(&late);
+
+    assert!(reads.result.is_none());
+    assert_eq!(reads.replaced, 4);
+    assert_eq!(reads.discarded_pages, 1);
+    let newest = reads.start().unwrap().run();
+    reads.finish(&newest);
+    assert_eq!(reads.result.unwrap().unwrap().measured, 2);
+    assert!(reads.start().is_none());
+}
+
+#[test]
+fn changing_the_hold_after_one_page_stops_before_the_second_run() {
+    let path = recording_path("incident-two-runs");
+    let recording = Recording::open(&path).unwrap();
+    append_every_reading(&recording, [1; 16], FIRST);
+    append_every_reading(&recording, [2; 16], FIRST + 60);
+    let mut reads = IncidentReads::default();
+    reads.select(Some(query(&path)));
+    let job = reads.start().unwrap();
+    let mut pages = 0;
+    let answer = job
+        .read(&mut pages, |done| {
+            if done == 1 {
+                let held = ReadingName {
+                    wall_second: FIRST + 61,
+                    run: [2; 16],
+                    part: 0,
+                    tick: 1,
+                };
+                reads.select(Some(Query {
+                    held: Some(held),
+                    ..query(&path)
+                }));
+            }
+            job.cancelled.load(std::sync::atomic::Ordering::Relaxed)
+        })
+        .unwrap();
+
+    assert!(answer.is_none());
+    assert_eq!(pages, 1);
+    reads.finish(&super::Completion {
+        sequence: job.sequence,
+        pages,
+        result: None,
+    });
+    let newest = reads.start().unwrap().run();
+    reads.finish(&newest);
+    assert_eq!(reads.result.unwrap().unwrap().measured, 1);
+}
+
+#[test]
+fn reopening_discards_a_failure_and_closing_cancels_before_open() {
+    let path = recording_path("missing-incident");
+    let mut reads = IncidentReads::default();
+    reads.select(Some(query(&path)));
+    let failed = reads.start().unwrap().run();
+    assert!(failed.result.unwrap().is_err());
+
+    reads.invalidate();
+    reads.select(Some(Query {
+        generation: reads.generation,
+        ..query(&path)
+    }));
+    reads.finish(&failed);
+    assert!(reads.result.is_none());
+    let retry = reads.start().unwrap();
+    drop(reads);
+
+    assert!(retry.run().result.is_none());
+}
+
+#[test]
+fn closing_and_reopening_keeps_the_worker_slot_until_the_old_read_returns() {
+    use crate::live_dashboard::LiveDashboard;
+    use crate::live_request::Request;
+
+    let path = recording_path("incident-reopen");
+    let request = Request::of_route(APP_LIST_ROUTE.to_owned());
+    let mut before = LiveDashboard::new_idle(request, None);
+    before.incident.borrow_mut().select(Some(query(&path)));
+    let old = before.incident.borrow_mut().start().unwrap();
+
+    let after = LiveDashboard::restore(before.window_state());
+    after.incident.borrow_mut().select(Some(query(&path)));
+    assert!(after.incident.borrow_mut().start().is_none());
+
+    let cancelled = old.run();
+    assert!(cancelled.result.is_none());
+    after.incident.borrow_mut().finish(&cancelled);
+    assert!(after.incident.borrow_mut().start().is_some());
+}
+
+#[test]
+fn the_same_selection_recovers_from_a_read_error_without_a_watch_event() {
+    let path = recording_path("incident-retry");
+    let mut reads = IncidentReads::default();
+    reads.select(Some(query(&path)));
+    let failed = reads.start().unwrap().run();
+    reads.finish(&failed);
+    assert!(reads.result.unwrap().is_err());
+    let now = reads.failed_at.unwrap();
+    assert!(!reads.retry_failed(now));
+    assert!(reads.start().is_none());
+
+    let recording = Recording::open(&path).unwrap();
+    append_every_reading(&recording, [1; 16], FIRST);
+    assert!(reads.retry_failed(now + std::time::Duration::from_secs(2)));
+    reads.select(Some(query(&path)));
+    let retried = reads.start().unwrap().run();
+    reads.finish(&retried);
+
+    assert_eq!(reads.result.unwrap().unwrap().measured, 2);
+}
+
+#[test]
+fn a_new_run_in_the_same_span_replaces_a_range_read() {
+    let path = recording_path("incident-watch");
+    let mut reads = IncidentReads::default();
+    reads.select(Some(query(&path)));
+    let range = reads.start().unwrap();
+    reads.select(Some(Query {
+        open_revision: 1,
+        ..query(&path)
+    }));
+    let cancelled = range.run();
+    assert!(cancelled.result.is_none());
+    reads.finish(&cancelled);
+    assert_eq!(reads.start().unwrap().query.open_revision, 1);
+}
+
+#[test]
+fn a_permanent_error_gets_only_one_timer_retry() {
+    let path = recording_path("incident-permanent");
+    let mut reads = IncidentReads::default();
+    reads.select(Some(query(&path)));
+    for _ in 0..2 {
+        let failed = reads.start().unwrap().run();
+        reads.finish(&failed);
+        reads.retry_failed(std::time::Instant::now() + std::time::Duration::from_secs(3));
+    }
+
+    assert!(reads.start().is_none());
+    assert!(reads.result.unwrap().is_err());
+}

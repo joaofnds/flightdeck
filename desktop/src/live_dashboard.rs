@@ -117,6 +117,7 @@ pub struct LiveDashboard {
     pub request: Request,
     /// The charts of each of `FILES_ROUTES` drawn from the recording's files.
     files_chart: Option<files_chart::FilesChart>,
+    incident: Rc<std::cell::RefCell<files_chart::IncidentReads>>,
     pub panels: Vec<Rc<Panel>>,
     presence: Presence,
     /// Why the window cannot follow the files, as when its timers failed to start, shown above
@@ -182,6 +183,8 @@ pub(crate) struct WindowState {
     /// What the files drew the pages with, which the window opened again draws them with
     /// before its first frame.
     files: Option<files_chart::FilesChart>,
+    /// A cancelled read can still own the decoder when this window opens again.
+    incident: Rc<std::cell::RefCell<files_chart::IncidentReads>>,
 }
 
 /// Whether macOS presents the window, and whether the page's tick has caught up with that, since
@@ -323,6 +326,7 @@ impl LiveDashboard {
             resume_metrics: crate::live_resume_metrics::ResumeMetrics::default(),
             request,
             files_chart: None,
+            incident: Rc::default(),
             panels: Vec::with_capacity(8),
             presence: Presence::Shown,
             error: None,
@@ -374,12 +378,14 @@ impl LiveDashboard {
             hidden: self.hidden.clone(),
             hold: self.hold.take(),
             files: self.files_window_state(),
+            incident: std::mem::take(&mut self.incident),
         }
     }
 
     pub(crate) fn restore(state: WindowState) -> Self {
         let mut dashboard = Self::new_idle(state.request, None);
         dashboard.files_restore(state.files);
+        dashboard.incident = state.incident;
         dashboard.range = state.range;
         dashboard.pinning = state.pinning;
         dashboard.hidden = state.hidden;
@@ -930,6 +936,7 @@ impl Render for LiveDashboard {
                 && self.chart_hover.is_none(),
         );
         self.files_chart_measure(window, cx);
+        self.incident_request(cx);
         // After the files are read, so a frame that reads them is timed as the one that draws
         // them.
         #[cfg(feature = "automation")]

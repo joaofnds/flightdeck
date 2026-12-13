@@ -104,9 +104,11 @@ impl LiveDashboard {
         options
     }
 
-    /// Why the process histories of the chosen group show nothing, none where they show it.
+    /// CPU sample coverage for a named group, or the reason its history is unavailable.
     fn process_history_state(&self) -> Option<String> {
         let filter = self.request.executable.as_deref();
-        crate::live_process_history::filter_reason(filter).map(Into::into)
+        crate::live_process_history::filter_reason(filter)
+            .map(Into::into)
+            .or_else(|| self.incident_status())
     }
 }
