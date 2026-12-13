@@ -125,6 +125,27 @@ diff "$trial/snapshot.tsv" "$trial/files.tsv"
 The measured harness started the workload first and wrote one byte to its stdin on the collector’s `recording` line. The compact recipe starts it on that line, adding executable setup to the offset. Verify crossings against actual timestamps. A smoke run of the recipe returned 16 children, 24 probe observations and identical sorted reports. Snapshot while the collector is between writes. Reject a torn or duplicate part. A two-second restart can finish sealing a leftover open part. Confirm that the original parts are sealed and keep the empty `open` directory. After checking the reports, remove the private trial directory and disposable copies.
 
 - Join [parent rows](../collector/src/bin/incident_workload.rs) to [probe rows](../collector/src/files_run/incident.rs) by PID, unique ID and PID version. The first eight probe fields are kind, tick, PID, unique ID, PID version, identity status, user ns and system ns. The ninth is bytes written for `live` and `exit`. The [P1 probe](implementation-plan.md#p1-verification) adds `lifetime` rows with the start instant in awake nanoseconds in that column. Match each to its exit and compare the counters separately. Exclude lifetime rows from differences and sums. Never attribute a number by PID alone. Compare each live sample with the next live or exit sample. Check the [reader’s output schema](../recording_files/src/bin/incident_read.rs) for absences and drops. Query ranks cover the whole named executable. Keep unrelated copies of the same name out of the recording.
+
+### Checking process detail
+
+For [P4](implementation-plan.md#p4-verification), build the collector, workload, builder and reader from the same P4 revision. Run the recipe above for `early`, `swapped` and `pair`, each in a fresh directory. Before removing each trial, compare the named probes from the raw decoder with the paged query. Keep duplicate rows in the comparison.
+
+```sh
+for stage in snapshot files
+do
+  awk '$1 == "row" || $1 == "lifetime"' "$trial/$stage.tsv" >"$trial/$stage.raw"
+  sed -n 's/^detail-//p' "$trial/$stage.tsv" | LC_ALL=C sort >"$trial/$stage.detail"
+  test -s "$trial/$stage.detail"
+  diff "$trial/$stage.raw" "$trial/$stage.detail"
+done
+```
+
+For each selected exit, call [`Incident::for_process`](../recording_files/src/read/incident.rs) with the same selection, the row's boot and its process identity. Follow every continuation, including on an empty page. Discard the whole result on error. On the final page compare the user and system lifetime counters with the probe's `exit` fields, then compare each located subtotal with the saved changes. For a complete lifetime, located plus unplaced must equal the corresponding final counter. Keep an absent sampled rate unavailable even when the lifetime is known.
+
+The diagnostic command compares ranks too, so it refuses repeated wall seconds. Run `cargo test --locked -p recording_files --lib read::incident` for the [exact holds and reconciliation fixtures](../recording_files/src/read/incident/tests.rs), including the repeated second in both file layouts.
+
+### Desktop and cost controls
+
 - Use [desktop automation](../desktop/README.md) with `--files` on a disposable copy and a private `--control` socket. Set `resize 1320 900`, `range 15` and `navigate apps`. Send `inspect SECOND` for ticks 2–10, open the App picker, search for `fd` and check settled screenshots. Quit that instance.
 - For cost, use fresh directories, the plain collector and `navigate overview`. Send `profile-resume` and only for the visible run send `show`. Confirm visibility with `state`. Start the workload three seconds after the first `tick 1 records` message. Sample the desktop and its collector every 250 ms with [proc_pid_rusage v6](../collector/src/processes.rs). Convert CPU ticks with the Mach timebase, divide by elapsed time and sum footprints before taking the maximum. Recheck the recording for actual crossings. An earlier unsynchronized trial missed every sweep in both modes.
 - The probe is opt-in. It reserves 32,768 observations, filters against the completed private `jobs.tsv` at shutdown and rejects ambiguous identities. A preliminary probe stopped early during churn. The revised probe let all 16 ticks finish and explicitly rejected one overfull pair trial. A fresh pair supplied the valid readings above. For the delayed runs, mean tick lateness was 2.5 and 2.5 ms with instrumentation, 3.4 and 4.6 ms without. There were no slipped ticks. Both delayed controls retained the same pattern with and without instrumentation. Attribution of timing differences remains open.

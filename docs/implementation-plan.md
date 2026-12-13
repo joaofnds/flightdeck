@@ -2,7 +2,7 @@
 
 **Proceed with the existing architecture. Hold the switch to files until the recording and display checks below pass.** The first demonstration should answer a question a user can ask ten minutes after a stall. Which of two identically named processes did the work, how much CPU did it use, and what evidence is missing?
 
-**P1 through P3 complete for private trials. R7 is required before switching the default to files.** The [baseline](phase-0.md) reproduced three failures. [P1](#p1-verification) preserves verified final CPU at conversion. [P2](#p2-verification) keeps identity and program evidence separate. [P3](#p3-verification) persists that evidence in isolated trials. Ordinary recordings still lack lifetime totals. The files transition keeps its existing owners. No installation or release follows from this decision. See the [execution index](#execution-index).
+**P1 through P4 complete for private trials. R7 is required before switching the default to files.** The [baseline](phase-0.md) reproduced three failures. [P1](#p1-verification) preserves verified final CPU at conversion. [P2](#p2-verification) keeps identity and program evidence separate. [P3](#p3-verification) persists that evidence in isolated trials. [P4](#p4-verification) reconciles one process against its saved rows. Ordinary recordings still lack lifetime totals. The files transition keeps its existing owners. No installation or release follows from this decision. See the [execution index](#execution-index).
 
 The [incident experiments](incident-reconstruction.md) define the first demonstration. The [architecture audit](architecture-audit.md) supplies additional failure cases. Both examined `19c21d03`. Reproduce the cases on the revision to be changed. If a case already passes, keep the regression test and record which revision and result retired the proposed fix.
 
@@ -107,6 +107,24 @@ Re-encoding each extended minute reproduced its bytes. Removing only the optiona
 
 At capacity, the collector's event buffer reserves 1.875 MiB more (56 to 176 bytes per event). Whole-file inspection reserves 15 MiB more (24 to 144 bytes per event). The live chart cache validates the tick without retaining events, saving its previous 3 MiB reservation. The [capacity test](../recording_files/src/minute/tests/capacity.rs) filled 131,072 maximum-width exits in eight ticks, required a new part on the next append and recovered every exit. Append and streaming seal counted zero heap calls. The capacity test process peaked at 72.2 MiB including synthetic files and full decode. The second probe collector peaked at 29.0 MiB. Both short runs reported zero slips. Neither run establishes R7.
 
+### P4 verification
+
+The [incident reader](../recording_files/src/read/incident.rs) at `fa30531d` returns the exact observations for one App and executable. Select a process by boot and kernel identity to [reconcile its counters](../recording_files/src/read/incident/lifetime.rs). In the [collision fixture](../recording_files/src/read/incident/tests.rs), two holds in one wall second returned **100% and 0%** of one core, both open and sealed. Combining the two equal intervals returned 50%. The overview still combines ticks by wall second. R5 covers those consumers.
+
+A page covers at most one part and 256 observations. A selection spans at most one hour and 4,096 parts. The continuation owns the decoder and checks the current file. Publish only after the final page rechecks the full file list, versions, root and retention cutoff. Restart on error. A hold can inspect the preceding part of the same run within an hour of the tick to verify its baseline across sleep or a clock adjustment. Without a usable predecessor the rate stays unavailable. The [collector](../collector/src/files/fill.rs) now clears just the counter that overflowed. The [minute decoder](../recording_files/src/minute/whole.rs) accepts a backwards clock correction within the same wall second.
+
+Three private 16-second [trials](phase-0.md#checking-process-detail) on Mac17,8, macOS 27.2.1, matched 66 sample rows and 34 extended exits between raw and paged reads. All 34 focused queries matched the probe's final user and system counters, both in the stationary open snapshot and after restart and sealing. Each counter equaled the sum of its located changes and the remainder. The latter cannot be assigned to a tick or App.
+
+| Workload | Jobs | Final CPU (ns) | Located (ns) | Unplaced (ns) |
+| --- | ---: | ---: | ---: | ---: |
+| Early and late | 16 | 745,021,073 | 356,757,582 | 388,263,491 |
+| Executables swapped | 16 | 922,273,532 | 418,799,126 | 503,474,406 |
+| Overlapping pair | 2 | 323,403,998 | 270,884,291 | 52,519,707 |
+
+All 16 jobs between sweeps kept their totals with no sampled rate. The 16 that crossed one sweep each had one measured change. The pair shared an executable but used 34,950,457 and 288,453,541 ns individually. The independent parent's `wait4` readings have microsecond precision. Two system counters at the exit probe were 77,959 and 636,250 ns lower than the parent's readings at reap. The cause remains open. The other 66 differences were 0 to 958 ns. Host discovery missed 249 of 2,051 starts, 2 of 1,823 and 0 of 285 respectively, with zero drops from full event lists. These short trials establish agreement on the selected jobs only.
+
+The 257-process fixture retained 4,083,336 heap bytes for the first page and continuation, down from 77,600,174 with whole-file reservations. Across the six short release replays, mean read time per focused query ranged from 0.74 to 1.44 ms with a previously read recording. The largest peak footprint of the process running the group and focused queries was 11.34 MiB. A full part can cost more. Q1 still needs to bound worker memory and measure cancellation and presentation under load. P5 covers the visible inspection. R7 remains open.
+
 ### How to count the work
 
 | Evidence for one lifetime | Answer the user can rely on |
@@ -197,7 +215,7 @@ Keep the native renderer, independent collector, append path and immutable files
 
 ## Execution index
 
-**Next decision.** Authorize P4 separately to reconcile one selected lifetime with raw rows, including two ticks in the same wall second. Keep trial writes isolated. Desktop inspection follows in P5. R7 remains a condition of release.
+**Next decision.** Authorize Q1 separately to run the incident query off the UI thread and reject stale results. Q2 keeps the displayed view consistent through read failures before P5 demonstrates inspection in the desktop. Keep trial writes isolated. R7 remains a condition of release.
 
 **Coordinate before assigning work.** Confirm the active owner and revision for the files switch, retention, lifecycle, App totals and resource measurements in the current project tracker. Reuse verified work. Do not reassign existing work or change the release sequence from this index. The switch brings the files pages to users. Ranges beyond one hour follow it. Per-process byte counters and the build discovery check remain v1 work. The wider inventory follows v1. Coordinate the proof with the active recording work before implementation. Keep implementation evidence on the corresponding authorized work item, with a safe reference here.
 
@@ -209,8 +227,8 @@ Keep the native renderer, independent collector, append path and immutable files
 | P1 | E3 | Codex | Verified in memory | [053f2d95, d6a08193, reviewed](#p1-verification) | Repeat on the recording candidate. |
 | P2 | P1 | Codex | Verified at conversion and on existing file fields | [a7f95767, 97a347ca, 699fae62](#p2-verification) | Repeat with the extended record. |
 | P3 | P2 | Codex | Verified in private recordings | [b662e291, fc09751f, d90a4ca5, review findings fixed](#p3-verification) | Keep ordinary writes compatible until rollout and rollback are safe. |
-| P4 | P3 | Reader | Awaiting authorization | Pending | Compare a selected lifetime with raw rows. |
-| Q1 | P4 | Desktop | Proposed | Pending | Delay one request and supersede it. |
+| P4 | P3 | Codex | Verified in private recordings | [6d346061, 1a8c231a, fa30531d, review findings fixed](#p4-verification) | Use the final page for publication in Q1. |
+| Q1 | P4 | Desktop | Awaiting authorization | Pending | Delay one request and supersede it. |
 | Q2 | Q1 | Desktop | Proposed | Pending | Open an unreadable day during a hold. |
 | P5 | Q1–Q2 | Lead | Proposed | Pending | Follow both jobs through a visible reopen. |
 | R1 | E3, P3 for downgrade | Recording | Proposed | Pending | Create two disposable migration roots and a sentinel. |
@@ -243,4 +261,4 @@ At each handoff update the row with the actual owner, status, revision, evidence
 
 ### Handoff prompt
 
-> Read `docs/implementation-plan.md` and `docs/phase-0.md`. Check the current authorization and active owners. P1 through P3 are complete for private trials. R7 blocks switching the default to files. If P4 is authorized, start with a bounded query for one lifetime and verify its answer against individual tick rows. Keep tests on private recordings. Installation and release need separate authorization.
+> Read `docs/implementation-plan.md` and `docs/phase-0.md`. Check the current authorization and active owners. P1 through P4 are complete for private trials. R7 blocks switching the default to files. If Q1 is authorized, delay one incident request and supersede it. Verify the newest result wins and report discarded work, memory and latency. Keep tests on private recordings. Installation and release need separate authorization.
