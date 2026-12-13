@@ -192,6 +192,14 @@ The [retirement cases](../collector/src/recording/delete_tests.rs) reverse the s
 
 **D1, previous files writer.** Interrupt the candidate after a complete ordinary tick and an extended exit with 200 ms user and 100 ms system CPU. Repeat with a third tick missing its last byte. Start `258a4e15` for one second in normal files mode and reopen twice with the candidate. On the same path the second exit disappeared in both trials. The compatible control retained both records. On sibling roots, the older writer used `recording` and left the trial's digest unchanged. Each reopen returned both complete records exactly once, including the 300 ms exit. This proves default path isolation for the trial. R7 still requires a release candidate rehearsal.
 
+### R2 verification
+
+**B2 remains in review.** On `1c80b670` the [interrupted seal](../recording_files/src/lifecycle/recovery_tests.rs) returned 30 of 90 ticks after truncation to 64 bytes. On `16fcc94f` a standalone replay recovered all 90 original identities and values once on each of two restarts. The recovery cases cover damaged copies, stale reader caches, interrupted repairs and failed syncs. Independent reviews identified failures in those paths and in checkpoint accounting. Recheck the fixes on the integrated revision.
+
+The [checkpoint tests](../collector/src/files_run/checkpoint/tests.rs) model all 60 phase offsets with no progress from the sealer. They measure awake time. A 65-second development run during local checks confirmed all 65 appends with four file and three directory syncs and a maximum delay of 30.015 seconds. Workloads varied. Repeat costs on the release candidate. Process interruption and operating system flush confirmations cannot certify physical power-loss behavior.
+
+Both capacity cases passed. The last full check reached the desktop tests after 1,881 passing root test executions and ended without a final desktop result. Run `just check` and `just test-recording-capacity` against the same snapshot. Keep the switch blocked.
+
 ### Reading and recording health
 
 - **R4. Make coverage independent of width (B3, I3).** Give [exact and summary reads](../recording_files/src/read/plan.rs) one definition of covered run, part, tick and generation. A summary replaces only the inputs it proves it covers. Merge earlier open parts and use intact children for omitted or corrupt inputs. Bound fallback memory and signal incomplete answers. Compare against a separately reduced exact scan with the same span edges. The 44-tick case at 300 and 600 pixels must cover all five buckets. The 90-tick case at 360 and 568 pixels must cover all nine. Force 125 parts with the sole peak in part 121. Before and after seal, rebuild, same-name replacement and restart, verify membership, first values, maxima, counts, App totals and gaps with both a warm and a fresh reader. Evict stale generations, including for a paused reader.
@@ -273,7 +281,7 @@ Keep the native renderer, independent collector, append path and immutable files
 
 ## Execution index
 
-**Next decision.** R2 needs separate authorization. Start with the interrupted 90-tick seal on a disposable recording. R7 remains a condition of release.
+**Next decision.** R2 is authorized and in review. Finish the full check on the integrated revision before closing R2. R3 needs separate authorization. R7 remains a condition of release.
 
 **Coordinate before assigning work.** Confirm the active owner and revision for the files switch, retention, lifecycle, App totals and resource measurements in the current project tracker. Reuse verified work. Do not reassign existing work or change the release sequence from this index. The switch brings the files pages to users. Ranges beyond one hour follow it. Per-process byte counters and the build discovery check remain v1 work. The wider inventory follows v1. Coordinate the proof with the active recording work before implementation. Keep implementation evidence on the corresponding authorized work item, with a safe reference here.
 
@@ -290,7 +298,7 @@ Keep the native renderer, independent collector, append path and immutable files
 | Q2 | Q1 | Codex | Verified in private recordings | [bbdc51c5, 97a89fc8, review findings fixed](#q2-verification) | Repeat with the agent under R7. |
 | P5 | Q1–Q2 | Codex | Verified in private recordings | [ac441d0c, 11e0171a, 5d531a0c, review findings fixed](#p5-verification) | Repeat on a release candidate with ordinary writes. |
 | R1 | E3, P3 for downgrade | Codex | Verified in private recordings | [963ed52c, b5a88eb0, 71942819, review findings fixed](#r1-verification) | Keep extended exits isolated and repeat on the R7 candidate. |
-| R2 | E3 | Recording | Proposed | Pending | Interrupt the seal and truncate the duplicate. |
+| R2 | E3 | Codex | In review | [16fcc94f, review fixes and partial verification](#r2-verification) | Complete the desktop and bundle checks on the final revision. |
 | R3 | E3 | Recording | Proposed | Pending | Force four failed seals and shorten retention. |
 | R4 | E3 | Reader | Proposed | Pending | Reproduce the missing buckets before seal. |
 | R5 | E3, P4 | Reader and desktop | Proposed | Pending | Compare refusal, measured zero and exact holds on every consumer. |
@@ -319,4 +327,4 @@ At each handoff update the row with the actual owner, status, revision, evidence
 
 ### Handoff prompt
 
-> Read `docs/implementation-plan.md` and `docs/phase-0.md`. Check the current authorization and active owners. P1 through P5, Q1, Q2 and R1 are complete for private trials. R7 blocks switching the default to files. If R2 is authorized, coordinate with the recording owner and reproduce interrupted sealing at 90 ticks. Keep the prior reader available and extended exits isolated. Installation and release need separate authorization.
+> Read `docs/implementation-plan.md` and `docs/phase-0.md`. Check the current authorization and active owners. P1 through P5, Q1, Q2 and R1 are complete for private trials. R7 blocks switching the default to files. Resume authorized R2 at the [verification record](#r2-verification). Keep its review open until the integrated checks finish. Keep the prior reader available and extended exits isolated. Installation and release need separate authorization.
