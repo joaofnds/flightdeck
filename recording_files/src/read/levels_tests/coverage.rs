@@ -1,0 +1,224 @@
+use std::ops::Range;
+use std::path::PathBuf;
+
+use super::{
+    FileName, HOUR, Level, Line, MIDNIGHT, MORNING, Mac, Outcome, Path, Points, Process, Reader,
+    ReadingName, SECOND_NS, Scratch, Second, files, mac_at, name_parse, no_steps, recording_path,
+    spans_drawn, spans_of,
+};
+use crate::lifecycle::harness::second_at;
+use crate::machine::code;
+use crate::period::{LeftOut, Period, PeriodFile};
+use crate::read::apps_tests::CPU;
+use crate::second::USER_NS;
+
+const LINE: Line = Line::MemoryWired;
+const START: u64 = MORNING + 5;
+const RANGE: Range<u64> = MORNING..MORNING + HOUR;
+
+#[test]
+fn the_peak_in_part_121_survives_partial_hour_and_day_builds() {
+    // Goal: a build that leaves out five parts cannot lose their spike or change App totals.
+    // Method: close every tick, put the only spike in part 121 and group an exact scan
+    // independently. Compare warm and fresh reads through sealing, building and recovery.
+    let scratch = Scratch::new("coverage");
+    let path = recording_path(&scratch.0);
+    let mut mac = mac_at(START);
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    let values = (1..=125).map(|value| if value == 122 { 999 } else { value });
+    record_parts(&mut process, &mut mac, values);
+    let mut reader = Reader::new();
+    let exact = scan(&mut reader, &path, Level::Second);
+    assert_eq!(exact.count(), 125);
+    assert_eq!(exact.value(121, LINE), Some(999.0));
+    // Tick zero has no prior reading from which to take a CPU change.
+    let cpu_ms = (2..=125).sum::<i64>() - 122 + 999;
+    assert_eq!(
+        app_totals(&exact, RANGE),
+        (cpu_ms * 1_000_000, 124 * SECOND_NS)
+    );
+    let check = |reader: &mut Reader| compare_readers(reader, &path, &exact);
+    check(&mut reader);
+
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    assert!((1..125).contains(&files(&path).len()));
+    check(&mut reader);
+    for _ in 0..2 {
+        process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    }
+    assert_eq!(files(&path).len(), 125);
+    check(&mut reader);
+
+    mac.wait(HOUR);
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let hour = period_file(&path, Period::Hour, 120, 5);
+    check(&mut reader);
+    mac.wait(MIDNIGHT - mac.wall_ns / SECOND_NS);
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    // The day took its only hour, so its own input count cannot reveal the missing parts.
+    let day = period_file(&path, Period::Day, 120, 0);
+    check(&mut reader);
+
+    drop(process);
+    std::fs::remove_file(day).unwrap();
+    std::fs::remove_file(hour).unwrap();
+    check(&mut reader);
+    let _restarted = Process::start(&path, &mac, [2; 16], &mut no_steps).unwrap();
+    period_file(&path, Period::Hour, 120, 5);
+    period_file(&path, Period::Day, 120, 0);
+    check(&mut reader);
+}
+
+#[test]
+fn replacing_a_minute_under_its_name_invalidates_both_builds() {
+    // Goal: neither a cached result nor an older complete hour or day can hide a new minute.
+    // Method: seal two recordings that differ only at the first tick of the second bucket.
+    // Warm every level, then rename that minute over its twin and compare with the new scan.
+    let old = Scratch::new("old-minute");
+    let new = Scratch::new("new-minute");
+    let path = recording_path(&old.0);
+    let twin = recording_path(&new.0);
+    for (root, sixth) in [(&path, 6), (&twin, 999)] {
+        let mut mac = mac_at(START);
+        let mut process = Process::start(root, &mac, [1; 16], &mut no_steps).unwrap();
+        let values = (1..=15).map(|value| if value == 6 { sixth } else { value });
+        record_parts(&mut process, &mut mac, values);
+        process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+        mac.wait(MIDNIGHT - mac.wall_ns / SECOND_NS);
+        process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    }
+    let hour = period_file(&path, Period::Hour, 15, 0);
+    let day = period_file(&path, Period::Day, 15, 0);
+    let mut warm = Reader::new();
+    let before = scan(&mut warm, &path, Level::Second);
+    let after = scan(&mut Reader::new(), &twin, Level::Second);
+    assert_eq!(before.count(), 15);
+    assert_eq!(after.count(), 15);
+    assert_eq!(before.value(5, LINE), Some(6.0));
+    assert_eq!(after.value(5, LINE), Some(999.0));
+    let cpu_ms = (2..=15).sum::<i64>() - 6 + 999;
+    assert_eq!(
+        app_totals(&after, RANGE),
+        (cpu_ms * 1_000_000, 14 * SECOND_NS)
+    );
+    compare_readers(&mut warm, &path, &before);
+    let (date, name) = files(&path)
+        .into_iter()
+        .find(|(date, name)| matches!(name_parse(date, name), Ok(FileName::Minute { part: 5, .. })))
+        .unwrap();
+
+    std::fs::rename(twin.join(&date).join(&name), path.join(date).join(name)).unwrap();
+
+    assert!(hour.is_file());
+    assert!(day.is_file());
+    compare_readers(&mut warm, &path, &after);
+}
+
+fn period_file(path: &Path, period: Period, ticks: u64, omitted_inputs: u64) -> PathBuf {
+    let (date, name) = files(path)
+        .into_iter()
+        .find(|(date, name)| {
+            matches!(
+                (period, name_parse(date, name)),
+                (Period::Hour, Ok(FileName::Hour { .. })) | (Period::Day, Ok(FileName::Day { .. }))
+            )
+        })
+        .unwrap();
+    let path = path.join(date).join(name);
+    let file = std::fs::File::open(&path).unwrap();
+    let built = PeriodFile::read(&file, period).unwrap();
+    let omitted = LeftOut {
+        inputs: omitted_inputs,
+        ..LeftOut::default()
+    };
+    assert_eq!(built.header().left_out, omitted);
+    let totals = built.header().totals(period, period.levels()[0]);
+    assert_eq!(totals.iter().map(|span| span.seconds).sum::<u64>(), ticks);
+    path
+}
+
+fn record_parts(process: &mut Process, mac: &mut Mac, values: impl Iterator<Item = i64>) {
+    let mut second = Second::new();
+    for (tick, value) in values.enumerate() {
+        second_at(&mut second, mac, u64::try_from(tick).unwrap(), 1);
+        second.machine[0].series.reading = code("memory_wired_bytes");
+        second.machine[0].value = value;
+        second.processes[0].usage.values[USER_NS] = value * 1_000_000;
+        assert_eq!(process.append(&second), Outcome::Written);
+        process.appender.close();
+        mac.wait(1);
+    }
+}
+
+fn scan(reader: &mut Reader, path: &Path, level: Level) -> Points {
+    let mut points = Points::with_apps(&[LINE], &[CPU]);
+    reader.read_at(path, RANGE, level, &mut points).unwrap();
+    assert!(points.gaps().is_empty());
+    points
+}
+
+fn exact_readings(points: &Points) -> Vec<(ReadingName, f64)> {
+    (0..points.count())
+        .map(|index| {
+            let name = points.place(index).name();
+            let part = u32::try_from(index).unwrap();
+            assert_eq!(
+                name,
+                ReadingName {
+                    wall_second: START + u64::from(part),
+                    run: [1; 16],
+                    part,
+                    tick: u64::from(part)
+                }
+            );
+            assert_eq!(points.ticks(index), 1);
+            (name, points.value(index, LINE).unwrap())
+        })
+        .collect()
+}
+
+fn compare_readers(reader: &mut Reader, path: &Path, exact: &Points) {
+    let readings = exact_readings(exact);
+    compare(|level| scan(reader, path, level), exact, &readings);
+    compare(
+        |level| scan(&mut Reader::new(), path, level),
+        exact,
+        &readings,
+    );
+}
+
+fn compare(mut read: impl FnMut(Level) -> Points, exact: &Points, readings: &[(ReadingName, f64)]) {
+    for level in [
+        Level::TenSeconds,
+        Level::Minute,
+        Level::TenMinutes,
+        Level::Hour,
+    ] {
+        let expected = spans_of(readings, level, RANGE);
+        let points = read(level);
+        let drawn = spans_drawn(&points, LINE);
+        assert_eq!(drawn.len(), expected.len());
+        for (index, bucket) in expected.into_iter().enumerate() {
+            assert_eq!(drawn[index], bucket, "{level:?} at {}", bucket.0);
+            let span = bucket.0..bucket.0 + level.span_seconds();
+            let count = readings
+                .iter()
+                .filter(|(name, _)| span.contains(&name.wall_second))
+                .count();
+            assert_eq!(points.ticks(index), u64::try_from(count).unwrap());
+            assert_eq!(app_totals(&points, span.clone()), app_totals(exact, span));
+        }
+    }
+    let seconds = read(Level::Second);
+    assert_eq!(exact_readings(&seconds), readings);
+    assert_eq!(app_totals(&seconds, RANGE), app_totals(exact, RANGE));
+}
+
+fn app_totals(points: &Points, span: Range<u64>) -> (i64, u64) {
+    let apps = points.ranked_apps_in(CPU, span).unwrap();
+    let [tool] = apps.ranked() else {
+        panic!("one App recorded")
+    };
+    assert_eq!(tool.key, b"/Applications/Tool.app");
+    (apps.reading(tool).sum, apps.elapsed_ns())
+}

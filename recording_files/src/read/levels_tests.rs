@@ -12,6 +12,8 @@ use crate::lines::{CpuLevel, Line, SecondReadings, line_value};
 use crate::names::{FileName, name_parse};
 use crate::second::Second;
 
+mod coverage;
+
 const MINUTE: u64 = 60;
 const HOUR: u64 = 3_600;
 const DAY: u64 = 86_400;
