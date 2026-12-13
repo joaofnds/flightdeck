@@ -136,7 +136,8 @@ Each tick reads what the collector reads (docs/collector.md, One tick). One seco
 - **Each resource coalition the tick read:** its index in the file's coalition table and its
   totals, with presence and reasons as for processes.
 - **The tick's events:** each fork, exec and exit, with its number in the run, kind, process,
-  coalition and how it was noticed, and the events the tracker dropped, by kind.
+  coalition and how it was noticed, and the events the tracker dropped, by kind. A trial can
+  also carry [evidence at exit](#optional-exit-evidence).
 - **The counts** of processes refused and gone, and of the whole-Mac values, interfaces, disks
   and process rows left out at their bounds.
 
@@ -169,16 +170,16 @@ source into a second and checks it against that read:
 - **The events** take the tracker's numbers, from 1 in a run. Kind 1 is a start, 2 an exec and 3 an
   exit. An exit was noticed as it happened (1) or after the process had exited (2), and a start
   or an exec holds 0. A start's coalition is 0 where the tracker read none.
-- **An exit's final usage** is a row of its process in the same second, after the rows the tick
-  read live: its usage readings as changes where the same creation was read the tick before,
-  its task readings (faults, context switches, system calls, threads) absent as gone, since an
-  exit reads no task, and every reading absent as exit unknown where its final usage was gone,
-  or as refused. Only a matching watch and verified final read can supply the row's
-  identity and usage. A program needs a matching creation and PID version, with no
-  conflicting start time. A measurement in the current tick takes precedence over a retained name. A
-  missing match leaves the program unknown. Where macOS gives an exited process's pid to a new one
-  within a tick, the exit's change is taken from the old process's read, which the new one's live
-  read does not replace.
+- **The sampled change at exit** stays on the process row. If the tick already has a live row
+  for this creation, that row wins. Otherwise a final row after the live rows can supply changes
+  against a reading of the same creation on the preceding tick. Its task readings (faults,
+  context switches, system calls, threads) are absent as gone because an exit reads no task.
+  Missing final usage leaves the readings absent as exit unknown or refused. Only a matching
+  watch and verified final read can supply the row's identity and usage. A program needs a
+  matching creation and PID version, with no conflicting start time. A measurement in the
+  current tick takes precedence over a retained name. A missing match leaves the program
+  unknown. If macOS reuses a PID within a tick, the new process's live reading cannot replace
+  the old process's reading when computing the change at exit.
 - **The tracker's dropped events** are the tick's counts, which are their own changes.
 - **Per-process GPU time** stays out, as above.
 
@@ -285,6 +286,41 @@ payload      one zstd frame of raw_length bytes, made with ZSTD_compress2
   `raw_length` over 256 KiB; a payload that does not decompress to exactly `raw_length` bytes; or
   one that does not decode. Everything before it is whole.
 
+### Optional exit evidence
+
+Only a collector built with `incident-probe` and given `FLIGHTDECK_INCIDENT_JOBS` writes this
+extension. Use a fresh directory named `files` under a private [trial](phase-0.md#reproduction).
+An existing directory, another final name or an ACL on the new directory fails startup. Never
+open the trial with an older collector. Its recovery can discard everything from the first
+extended tick onward. A current ordinary collector can recover the trial and writes the old
+layout on subsequent ticks.
+
+An open event with item tag 9 has no lifetime evidence. An absent total is unavailable, even
+if the process has sampled changes. Item 10 has the same number, kind (3), process index,
+coalition (0) and notice, followed by one length byte and at most 94 payload bytes.
+The [decoder](../recording_files/src/exit.rs) requires these fields in order and consumes
+exactly that length within the same checksummed piece. A short or invalid item loses the whole
+tick. Tags and flags are single bytes. Other numbers are unsigned varints except for the
+zigzagged versions.
+
+1. Flags and watched kernel ID (0 if unknown). Bit 0 adds the matching PID version. Bit 1
+   adds the parent's nonzero kernel ID and original PID version. Other bits are reserved.
+2. Exit clock on the awake timebase. Tag 0 precedes nanoseconds. Tags 1, 2 and 3 mean
+   unread, still live and overflow. A nonzero native clock can witness exit even if its
+   conversion overflowed.
+3. Final usage. Tags 0 through 7 are overflow masks for cumulative user CPU, system CPU and
+   awake start time, in that order from the low bit. Each clear bit contributes a value in
+   nanoseconds, including measured zero. Tags 8 through 12 mean refused, gone, no exit witness,
+   unverified watch and changed creation. Tag 13 adds a creation failure reason.
+4. Image. Tag 0 precedes the inclusive first and last ticks of observations of the program
+   named by the process entry. These ticks do not date the exec. Otherwise the tag is the
+   failure reason. Both reason fields use the program codes 2 through 7 for refused, gone,
+   unsupported, changed, invalid and exhausted.
+
+The enclosing file and tick identify the boot, run, part and observation time. A measured
+total needs a matching watch and an exit witness. Never add it to sampled changes or use it
+as a rate. A missing parent makes no claim about the parent process.
+
 ### When a write fails
 
 - **A short write or a failed write** of any kind leaves a torn record. The process truncates the
@@ -336,7 +372,11 @@ columns one page reads next to each other, so a reader merges them into one read
 - The same for coalitions, without attributions.
 - The events, each its second's index, its number and its process's table index as their change
   from the event before it, then its kind, its coalition and how it was noticed, so the events of
-  a burst of forks, numbered one after another, take a few small values each.
+  a burst of forks, numbered one after another, take a few small values each. Form 0 uses
+  these six signed fields alone. Form 3 permits kind 4, an exit followed after its notice
+  by the same [length and payload](#optional-exit-evidence) as item 10. The reader returns
+  kind 3 with evidence. The column checksum covers the payload. Its directory still counts
+  six fields per event, with a bound of 155 bytes per event in form 3.
 - **Each process group's seconds**, one column for each measure: for each group in its table's
   order, a bitmap of the file's seconds it had a member in, as two varints, low bits first, then for
   each of those seconds its known members, its unknown members, and, where any member is known, the

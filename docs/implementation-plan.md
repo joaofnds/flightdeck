@@ -2,7 +2,7 @@
 
 **Proceed with the existing architecture. Hold the switch to files until the recording and display checks below pass.** The first demonstration should answer a question a user can ask ten minutes after a stall. Which of two identically named processes did the work, how much CPU did it use, and what evidence is missing?
 
-**P1 and P2 complete. R7 is required before switching the default to files.** The [baseline](phase-0.md) reproduced three failures. [P1](#p1-verification) preserves verified final CPU at conversion. [P2](#p2-verification) keeps identity and program evidence separate. Persisting and recovering the new evidence requires P3. The files transition keeps its existing owners. No installation or release follows from this decision. See the [execution index](#execution-index).
+**P1 through P3 complete for private trials. R7 is required before switching the default to files.** The [baseline](phase-0.md) reproduced three failures. [P1](#p1-verification) preserves verified final CPU at conversion. [P2](#p2-verification) keeps identity and program evidence separate. [P3](#p3-verification) persists that evidence in isolated trials. Ordinary recordings still lack lifetime totals. The files transition keeps its existing owners. No installation or release follows from this decision. See the [execution index](#execution-index).
 
 The [incident experiments](incident-reconstruction.md) define the first demonstration. The [architecture audit](architecture-audit.md) supplies additional failure cases. Both examined `19c21d03`. Reproduce the cases on the revision to be changed. If a case already passes, keep the regression test and record which revision and result retired the proposed fix.
 
@@ -73,7 +73,7 @@ Timestamp event, observation, append, watch, query, frame construction and actua
 
 ### P1 verification
 
-[Conversion](../collector/src/files/fill.rs) retains one [lifetime observation](../collector/src/files/exit.rs) per admitted exit until the next fill. It requires a matching watch generation, the same process creation before and after the read, and a native exit timestamp for numeric CPU. Program evidence must match the creation and image version. [P2](#p2-verification) protects earlier names across dictionary reuse. The file and ring layouts are unchanged. Reopening a recording still cannot recover these totals.
+[Conversion](../collector/src/files/fill.rs) retains one [lifetime observation](../collector/src/files/exit.rs) per admitted exit until the next fill. It requires a matching watch generation, the same process creation before and after the read, and a native exit timestamp for numeric CPU. Program evidence must match the creation and image version. [P2](#p2-verification) protects earlier names across dictionary reuse. P1 left both layouts unchanged, so its recordings lack these totals.
 
 The [fixture](../collector/src/files/tests.rs) keeps the 300 ms total with no baseline or with a 40 ms baseline. The sampled change is unavailable or 260 ms respectively. With 220 ms at a live read in the exit tick, the [same-tick test](../collector/src/files/tests/exits.rs) keeps one 180 ms change and the separate 300 ms total.
 
@@ -87,13 +87,25 @@ The [collector](../collector/src/files/fill/observations.rs) distinguishes the l
 
 The [native reads](../collector/src/programs/native.rs) retain matching parent evidence from the same calls that check the child. A parent change alone leaves the child intact. The [conversion](../collector/src/files/fill.rs) resolves queued exits before replacing name history. It checks the watched creation and any known start, including the previous occupant's start when a PID changes hands during the tick. The [dictionary](../collector/src/files.rs) pins referenced entries until rollover can safely free them. When a numeric sweep loses creation evidence, the old name cannot outlive its start check.
 
-The [writer](../recording_files/src/open_file.rs) uses the existing file layout. It gives each unverified observation its own entry. A recovered name or start gets a new entry without changing earlier rows. In the [lookup test](../collector/src/files/tests/identity.rs), tick 2 has a name. The existing App rule withholds the change across the unnamed baseline. Tick 3 contributes 300 ms to the App in both [open and sealed reads](../recording_files/src/read/apps_tests.rs). Tests also cover a refused minute, dictionary reuse, conflicting starts, an older queued exec, a simulated reboot and [wall time moving backward](../collector/src/files_run/tests.rs).
+P2 used the existing [file layout](../recording_files/src/open_file.rs). It gives each unverified observation its own entry. A recovered name or start gets a new entry without changing earlier rows. In the [lookup test](../collector/src/files/tests/identity.rs), tick 2 has a name. The existing App rule withholds the change across the unnamed baseline. Tick 3 contributes 300 ms to the App in both [open and sealed reads](../recording_files/src/read/apps_tests.rs). Tests also cover a refused minute, dictionary reuse, conflicting starts, an older queued exec, a simulated reboot and [wall time moving backward](../collector/src/files_run/tests.rs).
 
-On `97a347ca`, the [delayed short-job run](phase-0.md#short-jobs) produced identical sorted reports for the open snapshot and the reopened sealed minute. All 32 notices and 24 process rows matched the 16 children's reported IDs, versions and names. For eight children the start time first became available at exit. For all 16 exits, the recorded process start time matched the probe and the converted CPU counters matched the source readings. The new parent, interval and lifetime CPU evidence remains in memory. Older recordings cannot reveal names already lost.
+On `97a347ca`, the [delayed short-job run](phase-0.md#short-jobs) produced identical sorted reports for the open snapshot and the reopened sealed minute. All 32 notices and 24 process rows matched the 16 children's reported IDs, versions and names. For eight children the start time first became available at exit. For all 16 exits, the recorded process start time matched the probe and the converted CPU counters matched the source readings. Parent, interval and lifetime CPU evidence stayed in memory at that revision. Older recordings cannot reveal names already lost.
 
 At 12,000 process slots the main additional buffer reservations total about 4.07 MiB. The writer accounts for 2 MiB (131,072 keys growing from 16 to 32 bytes). The two notice buffers and the sweep add 716,288 bytes, the 16,384 exits add 655,360 bytes and the 56,768 history entries add 14 bytes each. The full exit conversion test counted zero heap calls. Unknown identities can fill a part sooner.
 
 Two private 16-second release runs on `97a347ca` used 2.07% and 1.99% of one core with 3,023 and 3,553 forks. Peak footprints were 30.9 and 30.0 MiB. Both reported zero slips. Two baseline runs on `fc35b384` used 1.84% and 2.68% with 1,253 and 4,927 forks. Concurrent work varied substantially. These short runs establish neither the incremental cost nor R7 compliance.
+
+### P3 verification
+
+**Keep extended writes isolated.** The reader at `46c636d1` reported an incomplete open part and refused the extended sealed minute. Old recovery can discard complete ticks. [Trial writes](recording-format.md#optional-exit-evidence) require the probe feature, a jobs manifest variable and a fresh private directory named `files`. The current reader accepts both layouts. In a separate ordinary recording, the previous collector ran for two ticks, the current one for three and the previous one again for two. Both readers agreed on the seven ticks and the earlier sealed files kept their checksums.
+
+On `d90a4ca5`, two 16-second [delayed runs](phase-0.md#reproduction) on Mac17,8, macOS 27.2.1, matched all 32 children's final user and system counters, starts, watch IDs, PID versions and names. Each exit carried parent evidence and an ordered image interval. Each sorted incident report matched across the live snapshot, stop and recovery by the ordinary collector. The [recovery test](../recording_files/src/lifecycle/tests/exits.rs) tears the following tick and interrupts sealing before rename. After a second restart, the complete 300 ms exit appears once and the older exit still has no lifetime total.
+
+The same runs captured 469 and 1,506 host exits, including the children. Only 56 and 762 had both counters. In the first run, 371 lacked a verified watch, 38 had lost the usage read, three were refused and one had lost creation evidence. Preserving a reason cannot recover missed CPU. P4 must show coverage alongside each total.
+
+Re-encoding each extended minute reproduced its bytes. Removing only the optional payloads from those same events reduced sealed size by 1,936 and 16,514 bytes, or 4.13 and 10.97 bytes per exit. The uncompressed event deltas were 5,107 and 38,489 bytes. These figures exclude any changes to process and program entries. A [payload](../recording_files/src/exit.rs) costs at most 95 bytes including its length.
+
+At capacity, the collector's event buffer reserves 1.875 MiB more (56 to 176 bytes per event). Whole-file inspection reserves 15 MiB more (24 to 144 bytes per event). The live chart cache validates the tick without retaining events, saving its previous 3 MiB reservation. The [capacity test](../recording_files/src/minute/tests/capacity.rs) filled 131,072 maximum-width exits in eight ticks, required a new part on the next append and recovered every exit. Append and streaming seal counted zero heap calls. The capacity test process peaked at 72.2 MiB including synthetic files and full decode. The second probe collector peaked at 29.0 MiB. Both short runs reported zero slips. Neither run establishes R7.
 
 ### How to count the work
 
@@ -185,7 +197,7 @@ Keep the native renderer, independent collector, append path and immutable files
 
 ## Execution index
 
-**Next decision.** Authorize P3 separately to persist the verified evidence. Start with old and new reader fixtures and prove rollback before enabling new writes. The inspection query and desktop still need P4 and P5. R7 remains a condition of release.
+**Next decision.** Authorize P4 separately to reconcile one selected lifetime with raw rows, including two ticks in the same wall second. Keep trial writes isolated. Desktop inspection follows in P5. R7 remains a condition of release.
 
 **Coordinate before assigning work.** Confirm the active owner and revision for the files switch, retention, lifecycle, App totals and resource measurements in the current project tracker. Reuse verified work. Do not reassign existing work or change the release sequence from this index. The switch brings the files pages to users. Ranges beyond one hour follow it. Per-process byte counters and the build discovery check remain v1 work. The wider inventory follows v1. Coordinate the proof with the active recording work before implementation. Keep implementation evidence on the corresponding authorized work item, with a safe reference here.
 
@@ -196,8 +208,8 @@ Keep the native renderer, independent collector, append path and immutable files
 | E3 | E1, E2 | Codex | Measured | [b159f492, automation proxy](phase-0.md#cost-comparison) | Pair with a candidate under controlled load. |
 | P1 | E3 | Codex | Verified in memory | [053f2d95, d6a08193, reviewed](#p1-verification) | Repeat on the recording candidate. |
 | P2 | P1 | Codex | Verified at conversion and on existing file fields | [a7f95767, 97a347ca, 699fae62](#p2-verification) | Repeat with the extended record. |
-| P3 | P2 | Lead | Awaiting authorization | Pending | Build old and new fixtures and check recovery. |
-| P4 | P3 | Reader | Proposed | Pending | Compare a selected lifetime with raw rows. |
+| P3 | P2 | Codex | Verified in private recordings | [b662e291, fc09751f, d90a4ca5, review findings fixed](#p3-verification) | Keep ordinary writes compatible until rollout and rollback are safe. |
+| P4 | P3 | Reader | Awaiting authorization | Pending | Compare a selected lifetime with raw rows. |
 | Q1 | P4 | Desktop | Proposed | Pending | Delay one request and supersede it. |
 | Q2 | Q1 | Desktop | Proposed | Pending | Open an unreadable day during a hold. |
 | P5 | Q1–Q2 | Lead | Proposed | Pending | Follow both jobs through a visible reopen. |
@@ -231,4 +243,4 @@ At each handoff update the row with the actual owner, status, revision, evidence
 
 ### Handoff prompt
 
-> Read `docs/implementation-plan.md` and `docs/phase-0.md`. Check the current authorization and active owners. P1 and P2 are complete. R7 blocks switching the default to files. If P3 is authorized, start with the mixed-version reader and recovery fixtures. Keep tests on private recordings. Installation and release need separate authorization.
+> Read `docs/implementation-plan.md` and `docs/phase-0.md`. Check the current authorization and active owners. P1 through P3 are complete for private trials. R7 blocks switching the default to files. If P4 is authorized, start with a bounded query for one lifetime and verify its answer against individual tick rows. Keep tests on private recordings. Installation and release need separate authorization.
