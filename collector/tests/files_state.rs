@@ -89,7 +89,7 @@ mod tests {
 
     #[test]
     fn a_process_that_cannot_seal_a_minute_says_it_is_unsaved() {
-        // Goal: the app learns that a minute is left unsealed until the next start, so the
+        // Goal: the app learns that a minute is left unsealed awaiting a retry, so the
         // window does not say all is well while that minute is out of the recording's reach.
         // Method: leave an open file the process cannot read, record two seconds, and read what
         // the process wrote on its standard output.
@@ -111,7 +111,7 @@ mod tests {
     #[test]
     fn a_process_says_nothing_of_a_copy_of_an_open_file() {
         // Goal: a copy of an open file under another part's name holds no minute a run failed
-        // to save, so the app is not told one is unsaved, nor that the next start tries again,
+        // to save, so the app is not told one is unsaved, nor that it will be tried again,
         // which it would at every start without end.
         // Method: leave an open file and a copy of it under another part's name, which no seal
         // takes, record two seconds, and read what the process wrote on its standard output.

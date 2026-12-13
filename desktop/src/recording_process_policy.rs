@@ -58,7 +58,7 @@ enum State {
         greeted: bool,
         /// What it wrote last of its state.
         told: Told,
-        /// Whether it said a minute is left unsealed, which only a new start tries again.
+        /// Whether a minute still awaits a retry, independent of any pause.
         unsaved: bool,
         /// The reason it gave for the exit to come, where it wrote one.
         stopping: Option<String>,
@@ -110,9 +110,9 @@ impl Policy {
     }
 
     /// The running process wrote `line`: first the protocol it speaks, then that it records,
-    /// that it paused and why, that a minute is unsaved, or why it is about to stop. A first line
-    /// of another protocol asks for the process to end, and a later line of no known form changes
-    /// nothing.
+    /// that it paused and why, whether a minute is unsaved, or why it is about to stop.
+    /// A first line of another protocol asks for the process to end, and a later line of
+    /// no known form changes nothing.
     pub fn told(&mut self, line: &str) -> Action {
         let State::Running {
             greeted,
@@ -141,6 +141,8 @@ impl Policy {
             *told = Told::Paused(reason_bounded(why));
         } else if line == told::UNSAVED {
             *unsaved = true;
+        } else if line == told::SAVED {
+            *unsaved = false;
         } else if let Some(why) = line.strip_prefix(told::STOPPED) {
             *stopping = Some(reason_bounded(why));
         }
@@ -222,9 +224,7 @@ impl Policy {
                 unsaved: true,
                 ..
             } => Some((
-                "Recording, but a minute could not be saved. The next start of the recording \
-                 tries again."
-                    .to_owned(),
+                "Recording, but a minute could not be saved. Flightdeck will try again.".to_owned(),
                 false,
             )),
             State::Running {

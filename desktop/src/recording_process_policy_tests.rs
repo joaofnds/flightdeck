@@ -286,9 +286,29 @@ fn a_full_disk_shows_the_recording_paused_until_the_process_says_it_records_agai
 }
 
 #[test]
-fn an_unsaved_minute_shows_until_the_process_exits_and_a_pause_comes_first() {
-    // Goal: the user sees that a minute could not be saved while the process records, behind a
-    // pause's notice, until a new start tries that minute again.
+fn a_repaired_minute_clears_the_warning_without_resuming_a_pause() {
+    // Goal: a repair clears the unsaved warning while the disk can still be full.
+    // Method: repair during a pause, then resume without restarting the recording.
+    let mut policy = running_since(Duration::ZERO);
+    policy.told("recording");
+    policy.told("unsaved");
+    assert!(policy.status(SECOND).is_some());
+    policy.told("paused: the disk is full");
+
+    policy.told("saved");
+    let paused = policy.status(SECOND);
+    policy.told("recording");
+
+    assert_eq!(
+        paused,
+        Some(("Recording paused: the disk is full".to_owned(), false))
+    );
+    assert_eq!(policy.status(SECOND), None);
+}
+
+#[test]
+fn an_unrepaired_minute_shows_until_exit_and_a_pause_comes_first() {
+    // Goal: a resume alone cannot clear an unsaved warning.
     // Method: let a recording process write that a minute is unsaved, that it records, that it
     // paused and that it records again, then exit and start again.
     let mut policy = running_since(Duration::ZERO);
@@ -305,8 +325,7 @@ fn an_unsaved_minute_shows_until_the_process_exits_and_a_pause_comes_first() {
     policy.told("recording");
     let started_again = policy.status(now);
 
-    let notice = "Recording, but a minute could not be saved. The next start of the recording \
-                  tries again.";
+    let notice = "Recording, but a minute could not be saved. Flightdeck will try again.";
     assert_eq!(unsaved, Some((notice.to_owned(), false)));
     assert_eq!(
         paused,

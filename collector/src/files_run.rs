@@ -66,12 +66,12 @@ pub fn run(options: &FilesOptions) -> io::Result<()> {
         mut collector,
         live_at_first_scan,
         sealer,
-        dropped_told,
+        unsaved_told,
         mut appender,
         mut acquisition,
     } = run_start(path, timebase, run_builder)?;
     let sealing = Arc::new(AtomicBool::new(true));
-    let seal_thread = run_seal_thread(sealer, timebase, dropped_told, &sealing)?;
+    let seal_thread = run_seal_thread(sealer, timebase, unsaved_told, &sealing)?;
     let checkpoints = checkpoint::Checkpoints::start(&appender, timebase, recording.startup_sync());
     let recorded = checkpoints.and_then(|checkpoints| {
         let run = acquisition.record(
@@ -118,7 +118,7 @@ struct Started {
     collector: Collector,
     live_at_first_scan: Vec<i32>,
     sealer: Sealer<ChildBuild>,
-    dropped_told: u64,
+    unsaved_told: bool,
     appender: Appender,
     acquisition: Acquisition,
 }
@@ -161,7 +161,8 @@ fn run_start(
     let builder = builder(path)?;
     let mut sealer = Sealer::start(&recording, run.clone(), builder, &now, &mut no_steps)
         .map_err(start_error)?;
-    let dropped_told = sealer_reported(&mut sealer, 0);
+    let mut unsaved_told = false;
+    sealer_reported(&mut sealer, &mut unsaved_told);
     let start = AppenderStart {
         retention_offset_ns: sealer.clock().offset_ns(),
         facts: &facts[..facts_length],
@@ -176,7 +177,7 @@ fn run_start(
         collector,
         live_at_first_scan,
         sealer,
-        dropped_told,
+        unsaved_told,
         appender,
         acquisition,
     })
@@ -191,13 +192,12 @@ struct Marks<'live> {
     live_at_first_scan: &'live [i32],
 }
 
-/// Starts the thread that passes `sealer` once a minute until its run ends, whose start told
-/// the app of `dropped_told` dropped seals, which clears `sealing` when it ends and gives how
-/// its passes ended and the meter they were charged to.
+/// Starts the thread that passes `sealer` once a minute, carrying over any warning from startup.
+/// It clears `sealing` when it ends and gives how its passes ended and the meter they used.
 fn run_seal_thread(
     mut sealer: Sealer<ChildBuild>,
     timebase: Timebase,
-    dropped_told: u64,
+    unsaved_told: bool,
     sealing: &Arc<AtomicBool>,
 ) -> io::Result<std::thread::JoinHandle<(io::Result<()>, Meter)>> {
     let sealing = Arc::clone(sealing);
@@ -206,7 +206,7 @@ fn run_seal_thread(
         .spawn(move || {
             let _sealing = Sealing(&sealing);
             let mut meter = Meter::default();
-            let passes = seal_loop(&mut sealer, timebase, dropped_told, &mut meter);
+            let passes = seal_loop(&mut sealer, timebase, unsaved_told, &mut meter);
             (passes, meter)
         })
 }
@@ -744,7 +744,7 @@ fn record_stopped(waited: &io::Result<()>) -> bool {
 fn seal_loop(
     sealer: &mut Sealer<ChildBuild>,
     timebase: Timebase,
-    mut dropped_told: u64,
+    mut unsaved_told: bool,
     meter: &mut Meter,
 ) -> io::Result<()> {
     let looks = PASS_PERIOD.as_millis() / STOP_LOOK.as_millis();
@@ -770,7 +770,7 @@ fn seal_loop(
                 sealer.pass(&now, &mut no_steps)
             };
             assert!(passed.is_ok(), "only a test's steps crash a pass");
-            dropped_told = sealer_reported(sealer, dropped_told);
+            sealer_reported(sealer, &mut unsaved_told);
             Ok(())
         })?;
         if last {
@@ -780,19 +780,24 @@ fn seal_loop(
     unreachable!("the seal thread ran past its pass bound");
 }
 
-/// Reports the notices of `sealer` to the diagnostics, and tells the app where it has dropped
-/// more seals than the `dropped_told` the app has heard of, each leaving a minute awaiting a
-/// later retry, giving the dropped seals the app has now heard of. The sealer counts them
-/// apart from its notices, whose list has a bound, so the app hears of every one.
-fn sealer_reported(sealer: &mut Sealer<ChildBuild>, dropped_told: u64) -> u64 {
+/// The notice buffer can fill and the dropped count never decreases. Only the retry
+/// list tells us whether a minute still awaits repair after this pass.
+fn sealer_reported(sealer: &mut Sealer<ChildBuild>, unsaved_told: &mut bool) {
     sealer.notices(|notice| {
         diagnostics::error(format_args!("collector: recording files: {notice:?}"));
     });
-    let dropped = sealer.seals_dropped();
-    if dropped > dropped_told {
-        tell(&[told::UNSAVED]);
+    if let Some(line) = seal_change(unsaved_told, sealer.has_deferred_seals()) {
+        tell(&[line]);
     }
-    dropped
+}
+
+fn seal_change(unsaved_told: &mut bool, unsaved: bool) -> Option<&'static str> {
+    if *unsaved_told == unsaved {
+        return None;
+    }
+
+    *unsaved_told = unsaved;
+    Some(if unsaved { told::UNSAVED } else { told::SAVED })
 }
 
 /// 128 random bits naming the run.

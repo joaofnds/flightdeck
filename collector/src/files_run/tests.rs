@@ -110,6 +110,20 @@ fn a_stopped_line_past_a_pipe_s_atomic_write_is_cut_to_one() {
 }
 
 #[test]
+fn a_repair_reports_the_end_of_a_backlog_only_once() {
+    // Goal: a repair clears a previous warning and another failure can raise it again.
+    // Method: pass through two failures with a quiet pass on either side of the repair.
+    let mut unsaved = false;
+
+    assert_eq!(super::seal_change(&mut unsaved, false), None);
+    assert_eq!(super::seal_change(&mut unsaved, true), Some("unsaved"));
+    assert_eq!(super::seal_change(&mut unsaved, true), None);
+    assert_eq!(super::seal_change(&mut unsaved, false), Some("saved"));
+    assert_eq!(super::seal_change(&mut unsaved, false), None);
+    assert_eq!(super::seal_change(&mut unsaved, true), Some("unsaved"));
+}
+
+#[test]
 fn a_start_that_fails_for_want_of_space_says_the_disk_is_full() {
     // Goal: a recovery that fails at start for a full disk tells the app the disk is full, not
     // the debug text of the failure.
