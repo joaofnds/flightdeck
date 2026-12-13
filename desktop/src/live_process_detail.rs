@@ -336,6 +336,10 @@ fn note(text: impl Into<gpui::SharedString>) -> Div {
 }
 
 fn process_detail(member: &Member, detail: Option<&Detail>) -> Div {
+    let Some(detail) = detail else {
+        // A refresh may find that even the selected identity has expired.
+        return div().child(note("Reading CPU counters…"));
+    };
     let name = group_name(&member.group);
     let pid = member.identity.pid;
     let selector = format!(
@@ -344,7 +348,7 @@ fn process_detail(member: &Member, detail: Option<&Detail>) -> Div {
     );
     let title = format!("{name} · PID {pid}");
     let owner = owner_name(&member.group);
-    let mut card = div()
+    div()
         .flex()
         .flex_col()
         .flex_shrink_0()
@@ -357,17 +361,12 @@ fn process_detail(member: &Member, detail: Option<&Detail>) -> Div {
         .child(note(format!(
             "Kernel ID {} · Boot {:032x}",
             member.identity.unique_id, member.boot
-        )));
-    let Some(detail) = detail else {
-        return card.child(note("Reading CPU counters…"));
-    };
-    card = card
+        )))
         .debug_selector(move || selector.clone())
         .child(process_summary(detail))
         .child(counter_row("CPU time", "Lifetime", "Located", "Unplaced"))
         .child(counter_values("User", &detail.cpu.user))
-        .child(counter_values("System", &detail.cpu.system));
-    card
+        .child(counter_values("System", &detail.cpu.system))
 }
 
 fn process_summary(detail: &Detail) -> Div {

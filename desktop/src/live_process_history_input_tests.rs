@@ -5,7 +5,80 @@ use recording_files::second::{PROCESS_READINGS, RESIDENT_BYTES, Second, USER_NS}
 use super::all_groups::{GROUPS_CPU_PLOT, open_example_groups};
 use super::apps_layout::{example_process, example_program};
 use super::{InputDriver, OPENED_SECOND, PlotExit};
+use crate::live_dashboard::LiveDashboard;
 use crate::live_projection::files_projection::tests::{appender_start, tick_at};
+
+#[gpui::test]
+fn expired_group_totals_are_hidden_before_the_worker_returns(cx: &mut TestAppContext) {
+    // Goal: a previous group cannot lend expired samples to a pending selection.
+    // Method: expire every tick and inspect the first read before the worker can answer.
+    let mut harness = open_example_groups(cx);
+    let driver = &mut harness.driver;
+    driver.name_group("worker");
+    driver.expect_readings(&["process-history-state:CPU samples · 4 measured · 4 unavailable"]);
+
+    keep_examples_from(driver, 6);
+    driver.view.update(&mut driver.context, |page, cx| {
+        page.files_chart_read(cx);
+        assert!(!page.group_updating());
+        assert!(
+            !page
+                .incident_status()
+                .is_some_and(|text| text.contains("4 measured"))
+        );
+    });
+    driver.context.run_until_parked();
+
+    assert!(
+        !driver
+            .reading_is_visible("process-history-state:CPU samples · 4 measured · 4 unavailable")
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_process_detail_stops_showing_an_expired_process(cx: &mut TestAppContext) {
+    // Goal: a process search freezes its time window but respects retention.
+    // Method: expire one sample, then the whole run, ticking the same open detail.
+    let mut harness = open_example_groups(cx);
+    let driver = &mut harness.driver;
+    driver.click("Find process");
+    driver.click("process-member:worker:10:1:10");
+    driver.expect_readings(&["process-detail:worker:10:1:10", "process-coverage:2:2"]);
+
+    keep_examples_from(driver, 3);
+    driver.view.update(&mut driver.context, LiveDashboard::tick);
+    driver.context.run_until_parked();
+    driver.expect_readings(&["process-detail:worker:10:1:10", "process-coverage:2:1"]);
+
+    keep_examples_from(driver, 6);
+    driver.view.update(&mut driver.context, LiveDashboard::tick);
+    driver.context.run_until_parked();
+
+    assert!(!driver.reading_is_visible("process-detail:worker:10:1:10"));
+    assert!(!driver.reading_is_visible("process-member:worker:10:1:10"));
+    harness.teardown();
+}
+
+fn keep_examples_from(driver: &InputDriver, first: u64) {
+    use recording_files::directory::Directory;
+    use recording_files::retention::{Clock, ClockReading, RetentionPeriod};
+
+    let directory = Directory::open(&driver.shown_recording()).unwrap();
+    RetentionPeriod::from_seconds(60)
+        .unwrap()
+        .write(&directory)
+        .unwrap();
+    // The example run starts at stamp one and ends at five.
+    let now = (60 + first) * 1_000_000_000;
+    Clock::started_at(&ClockReading {
+        boot: 1,
+        continuous_ns: now,
+        wall_ns: now,
+    })
+    .write(&directory)
+    .unwrap();
+}
 
 #[gpui::test]
 fn the_group_keeps_both_workers_after_the_last_second_they_ran(cx: &mut TestAppContext) {

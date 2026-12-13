@@ -14,7 +14,7 @@ use recording_files::ReadError;
 use recording_files::apps::KeyKind;
 use recording_files::level::{Level, level_for};
 use recording_files::lines::Line;
-use recording_files::read::{Points, Reader, ReadingName, kept_seconds, recording_check};
+use recording_files::read::{Points, Reader, ReadingName, recording_check, retained_window};
 use serde_json::Value;
 
 use super::hold::Hold;
@@ -237,6 +237,9 @@ impl LiveDashboard {
             if let Some(chart) = &mut self.files_chart {
                 chart.watch_let_go();
             }
+            if self.presence.visible() && self.inspection_retention_changed() {
+                cx.notify();
+            }
             return;
         }
         let chosen = Chosen::of(&self.request, self.preview.as_ref(), self.hold.as_ref());
@@ -302,12 +305,21 @@ impl LiveDashboard {
             return false;
         };
 
-        let prior = chart.group_before_read(route, &chosen, controls, &self.incident.borrow());
+        let mut prior = chart.group_before_read(route, &chosen, controls, &self.incident.borrow());
         let watched = chart.watch_keep();
         let now = (chart.window.clock)();
         let previous = chart.last_read;
+        let cutoff = chart.kept_from;
         let read = chart.read(route, laid, now, &chosen);
-        let drawn_changed = read == Ok(true) || chart.last_read != previous || prior.is_some();
+        let cutoff_changed = cutoff != chart.kept_from;
+        if cutoff_changed {
+            // Even if the selection and latest sample stayed the same, the old
+            // frame and its coverage may include rows the new cutoff excludes.
+            self.incident.borrow_mut().invalidate();
+            prior = None;
+        }
+        let drawn_changed =
+            cutoff_changed || read == Ok(true) || chart.last_read != previous || prior.is_some();
         let failure = read.as_ref().err().map(ToString::to_string);
         // A read that failed leaves the charts older than a watch that failed does, so its error
         // shows first.
@@ -802,6 +814,8 @@ pub(super) struct FilesChart {
     /// How far back the files keep readings, as their retention period read before `points`,
     /// none before the first read and where the recording had no directory.
     retention_seconds: Option<u64>,
+    /// Oldest eligible stamp when this frame's reads began.
+    kept_from: Option<u64>,
     /// What the charts read of the files at the level their range and plot give, and where that
     /// is the second level, the seconds `seconds` would hold too.
     points: Points,
@@ -1004,6 +1018,7 @@ impl FilesChart {
             reader: Reader::new(),
             route: "overview",
             retention_seconds: None,
+            kept_from: None,
             points: Points::new(&page_lines("overview", Shown::Every)),
             read_pixels: OVERVIEW_PLOT_PIXELS,
             read_shown: None,
@@ -1218,7 +1233,9 @@ impl FilesChart {
         self.read_second = chosen.second;
         self.read_name = chosen.name;
         self.read_since_hidden = true;
-        self.retention_seconds = kept_seconds(&self.recording).map_err(FilesError::Read)?;
+        (self.retention_seconds, self.kept_from) = retained_window(&self.recording)
+            .map_err(FilesError::Read)?
+            .unzip();
 
         Ok(())
     }

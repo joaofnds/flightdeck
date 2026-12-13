@@ -38,6 +38,7 @@ const SEARCH: Field = Field {
 };
 
 pub(super) struct Inspection {
+    kept_from: Result<Option<u64>, ReadError>,
     seconds: Range<u64>,
     held: Option<ReadingName>,
     window: Option<Range<u64>>,
@@ -97,6 +98,7 @@ impl LiveDashboard {
             .as_ref()
             .map_or_else(|| GroupControls::of(self), |pending| pending.controls);
         let mut seconds = chart.panels_seconds.clone();
+        let kept_from = Ok(chart.kept_from);
         let mut whole = None;
         let mut held = None;
         if let Some(second) = controls.exact_second(chart) {
@@ -124,6 +126,7 @@ impl LiveDashboard {
         });
         window.focus(&field.focus_handle(cx), cx);
         self.incident.borrow_mut().inspection = Some(Box::new(Inspection {
+            kept_from,
             seconds,
             held,
             window: whole,
@@ -138,6 +141,29 @@ impl LiveDashboard {
             error: None,
         }));
         cx.notify();
+    }
+
+    /// The search freezes its window and releases the chart watch. Check the
+    /// recording's own clock on a visible tick and before publishing a result.
+    pub(in crate::live_dashboard::files_chart) fn inspection_retention_changed(&self) -> bool {
+        let mut reads = self.incident.borrow_mut();
+        let Some(panel) = &mut reads.inspection else {
+            return false;
+        };
+        let Some(path) = self.files_shown_recording() else {
+            return false;
+        };
+        let cutoff = recording_files::read::kept_from(path);
+        if panel.kept_from == cutoff {
+            return false;
+        }
+        panel.kept_from = cutoff;
+        panel.matches = None;
+        panel.first = 0;
+        panel.detail = None;
+        panel.error = cutoff.err();
+        reads.stop_inspection_work();
+        true
     }
 
     fn process_search_changed(&mut self, field: &Entity<TextInput>, cx: &mut Context<Self>) {
@@ -204,7 +230,10 @@ impl LiveDashboard {
             let Some(slot) = slot.upgrade() else { return };
             let view = slot.borrow_mut().finish_inspection(result);
             if let Some(view) = view {
-                view.update(cx, |_, cx| cx.notify());
+                view.update(cx, |page, cx| {
+                    page.inspection_retention_changed();
+                    cx.notify();
+                });
             }
         })
         .detach();

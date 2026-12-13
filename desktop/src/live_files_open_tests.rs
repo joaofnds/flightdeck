@@ -684,6 +684,29 @@ fn an_opened_recording_draws_the_minutes_its_own_period_and_clock_keep(cx: &mut 
 }
 
 #[gpui::test]
+fn returning_from_settings_uses_the_shorter_period_before_a_watch_wake(cx: &mut TestAppContext) {
+    // Goal: saving a shorter period cannot return to a stale held temperature.
+    // Method: shorten three minutes to two, then return to the same page without ticking.
+    let path = recording_at("files-settings-period", 50.0);
+    retention_saved(&path, 3 * 60, 2 + 2 * 60);
+    let (page, mut context) = window_from_files_on(cx, "cpu", path, MORNING + 3);
+    show_every_chart(&mut context);
+    hold_second(&page, &mut context, MORNING);
+    assert_eq!(celsius_shown(&page, &context), Some(50.0));
+
+    page.update(&mut context, LiveDashboard::open_settings);
+    context.run_until_parked();
+    let button = context.debug_bounds("retention-decrease").unwrap();
+    context.simulate_click(button.center(), Modifiers::none());
+    context.run_until_parked();
+    assert!(context.debug_bounds("retention:2:Minutes").is_some());
+    navigate(&page, &mut context, "cpu");
+
+    assert_eq!(celsius_shown(&page, &context), None);
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn a_shorter_period_wakes_a_held_page_without_an_append(cx: &mut TestAppContext) {
     // Goal: a held reading disappears when it expires, even while the recorder is idle.
     // Method: hold an older minute, shorten retention, then service only the file watch.
