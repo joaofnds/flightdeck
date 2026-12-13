@@ -1,0 +1,270 @@
+//! The generation a detail page belongs to. An append changes an open file in place.
+//! A seal or expiry can change which files supply the same seconds.
+use std::fs::File;
+use std::ops::Range;
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
+
+use crate::directory::{Directory, Listing};
+use crate::level::Level;
+use crate::lifecycle::{DAY_ENTRIES_MAX, OPEN_ENTRIES_MAX};
+use crate::minute::MinuteFile;
+use crate::names::{FileName, Name, WALL_DAY_END, date_name, name_parse};
+use crate::open_file::{DecodedFile, OpenFileReader};
+use crate::read::{MINUTE_SECONDS, Plan, day_opened, read_stamp_kept_min, regular_file_opened};
+use crate::{ReadError, Refusal};
+
+#[cfg(test)]
+mod tests;
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Parts {
+    root: (u64, u64),
+    held: Option<([u8; 16], u32)>,
+    kept_from: u64,
+    files: Vec<Part>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Part {
+    name: FileName,
+    version: Version,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Version {
+    device: u64,
+    inode: u64,
+    bytes: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
+const HOUR_SECONDS: u64 = 3_600;
+const DAY_SECONDS: u64 = 86_400;
+// Even a new part each second of the hour fits. Beyond this bound refuse the read
+// rather than returning a prefix that looks like the whole incident.
+const PARTS_MAX: usize = 4_096;
+const _: () = assert!(size_of::<Part>() * PARTS_MAX <= 512 * 1_024);
+
+impl Parts {
+    pub(super) fn read(
+        path: &Path,
+        seconds: &Range<u64>,
+        held: Option<&super::ReadingName>,
+    ) -> Result<Self, ReadError> {
+        if seconds.is_empty()
+            || seconds.end > WALL_DAY_END * DAY_SECONDS
+            || seconds.end.strict_sub(seconds.start) > HOUR_SECONDS
+        {
+            return Err(ReadError::Refused);
+        }
+
+        let root = Directory::open(path).map_err(|error| ReadError::of(&error))?;
+        let mut parts = Self {
+            root: location(&root)?,
+            held: held.map(|name| (name.run, name.part)),
+            kept_from: read_stamp_kept_min(&root),
+            files: Vec::new(),
+        };
+        // A change on a part boundary may follow an overflow in the previous part.
+        let range = held.map_or_else(
+            || seconds.start.saturating_sub(1)..seconds.end,
+            // Across sleep or a clock correction, the preceding tick can be in a
+            // different minute. Still select only the named part and its predecessor.
+            |name| {
+                name.wall_second.saturating_sub(HOUR_SECONDS)
+                    ..name
+                        .wall_second
+                        .strict_add(HOUR_SECONDS)
+                        .min(WALL_DAY_END * DAY_SECONDS)
+            },
+        );
+        let plan = Plan::new(&range, Level::Second, parts.kept_from);
+        let mut listing = Listing::new();
+        let open = root
+            .open_real_directory(&Name::text("open"))
+            .map_err(|error| ReadError::of(&error))?;
+        parts.read_directory(&mut listing, &open, "open", OPEN_ENTRIES_MAX, &plan)?;
+        for day in plan.days() {
+            if let Some(directory) = day_opened(&root, day)? {
+                parts.read_directory(
+                    &mut listing,
+                    &directory,
+                    date_name(day).as_str(),
+                    DAY_ENTRIES_MAX,
+                    &plan,
+                )?;
+            }
+        }
+
+        // A run advances its part even when the wall clock goes back. Two copies of a
+        // part during a seal cannot safely supply separate pages of one incident.
+        parts
+            .files
+            .sort_unstable_by_key(|part| identity(&part.name));
+        if parts
+            .files
+            .windows(2)
+            .any(|pair| identity(&pair[0].name) == identity(&pair[1].name))
+        {
+            return Err(ReadError::Refused);
+        }
+
+        Ok(parts)
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.files.len()
+    }
+
+    pub(super) fn is_predecessor(&self, index: usize) -> bool {
+        self.held
+            .is_some_and(|(_, part)| identity(&self.files[index].name).1 < part)
+    }
+
+    pub(super) fn kept_from(&self) -> u64 {
+        self.kept_from
+    }
+
+    pub(super) fn checked_file(&self, path: &Path, index: usize) -> Result<File, ReadError> {
+        let part = self.files.get(index).ok_or(Refusal)?;
+        let root = Directory::open(path).map_err(|error| ReadError::of(&error))?;
+        if location(&root)? != self.root || read_stamp_kept_min(&root) != self.kept_from {
+            return Err(ReadError::Refused);
+        }
+
+        let directory = match part.name {
+            FileName::Open { .. } => Name::text("open"),
+            FileName::Minute { wall_minute, .. } => {
+                date_name(wall_minute / (DAY_SECONDS / MINUTE_SECONDS)) // floors to the day
+            }
+            _ => unreachable!("only open and minute files hold process rows"),
+        };
+        let directory = root
+            .open_real_directory(&directory)
+            .map_err(|error| ReadError::of(&error))?;
+        let file = regular_file_opened(&directory, &part.name)?;
+        part.version.check(&file)?;
+        Ok(file)
+    }
+
+    pub(super) fn decode(
+        &self,
+        path: &Path,
+        index: usize,
+        reader: &mut OpenFileReader,
+        decoded: &mut DecodedFile,
+    ) -> Result<(), ReadError> {
+        let file = self.checked_file(path, index)?;
+        let part = &self.files[index];
+        if matches!(part.name, FileName::Open { .. }) {
+            let recovered = reader.read(&file, decoded);
+            if let Some(kind) = recovered.unreadable {
+                return Err(ReadError::Unreadable(kind));
+            }
+
+            if !recovered.header
+                || recovered.stopped_early
+                || recovered.whole_length != part.version.bytes
+            {
+                return Err(ReadError::Refused);
+            }
+
+            part.name.open_check(&decoded.tables)?;
+        } else {
+            let mut minute = MinuteFile::read(&file)?;
+            part.name.minute_check(minute.header())?;
+            minute.decode_processes(&file, decoded)?;
+        }
+
+        part.version.check(&file)
+    }
+
+    fn read_directory(
+        &mut self,
+        listing: &mut Listing,
+        directory: &Directory,
+        name: &str,
+        bound: usize,
+        plan: &Plan,
+    ) -> Result<(), ReadError> {
+        let seconds = plan.seconds();
+        let first = seconds.start / MINUTE_SECONDS; // floors to the containing minute
+        let minutes = first..seconds.end.div_ceil(MINUTE_SECONDS);
+        let mut names = Vec::new();
+        let listed = listing
+            .list(directory, bound, |entry| {
+                let Ok(file) = name_parse(name, entry) else {
+                    return;
+                };
+
+                let selected = match file {
+                    FileName::Open { minute_of_day, .. } => plan.takes_open(minute_of_day),
+                    FileName::Minute {
+                        wall_minute, stamp, ..
+                    } => minutes.contains(&wall_minute) && stamp >= self.kept_from,
+                    FileName::Day { .. } | FileName::Hour { .. } => false,
+                };
+                if selected
+                    && self.held.is_none_or(|(run, part)| {
+                        let (candidate, number) = identity(&file);
+                        run == candidate && (part == number || part.checked_sub(1) == Some(number))
+                    })
+                    && names.len() <= PARTS_MAX
+                {
+                    names.push(file);
+                }
+            })
+            .map_err(|error| ReadError::of(&error))?;
+        if listed.past_bound || self.files.len().strict_add(names.len()) > PARTS_MAX {
+            return Err(ReadError::Refused);
+        }
+
+        for name in names {
+            let file = regular_file_opened(directory, &name)?;
+            self.files.push(Part {
+                name,
+                version: Version::read(&file)?,
+            });
+        }
+
+        Ok(())
+    }
+}
+
+fn identity(name: &FileName) -> ([u8; 16], u32) {
+    match *name {
+        FileName::Open { run, part, .. } | FileName::Minute { run, part, .. } => (run, part),
+        _ => unreachable!("only open and minute files hold process rows"),
+    }
+}
+
+fn location(root: &Directory) -> Result<(u64, u64), ReadError> {
+    let metadata = root
+        .file()
+        .metadata()
+        .map_err(|error| ReadError::of(&error))?;
+    Ok((metadata.dev(), metadata.ino()))
+}
+
+impl Version {
+    fn check(&self, file: &File) -> Result<(), ReadError> {
+        if Self::read(file)? == *self {
+            Ok(())
+        } else {
+            Err(ReadError::Refused)
+        }
+    }
+
+    fn read(file: &File) -> Result<Self, ReadError> {
+        let metadata = file.metadata().map_err(|error| ReadError::of(&error))?;
+        Ok(Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            bytes: metadata.len(),
+            modified: (metadata.mtime(), metadata.mtime_nsec()),
+            changed: (metadata.ctime(), metadata.ctime_nsec()),
+        })
+    }
+}

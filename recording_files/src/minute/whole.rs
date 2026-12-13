@@ -52,6 +52,32 @@ impl MinuteFile {
         self.events_read(source, file)
     }
 
+    /// Exact process detail uses no machine, coalition or summary columns.
+    pub(crate) fn decode_processes(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        file: &mut DecodedFile,
+    ) -> Result<(), ReadError> {
+        let values = std::array::from_fn::<_, PROCESS_READINGS, _>(ids::process_values);
+        self.columns.load_where(source, |id| {
+            matches!(
+                id,
+                ids::SECONDS
+                    | ids::PROGRAMS
+                    | ids::PROCESSES
+                    | ids::PROCESS_PRESENCE
+                    | ids::PROCESS_ABSENCES
+                    | ids::PROCESS_ATTRIBUTION
+                    | ids::EVENTS
+            ) || values.contains(&id)
+        })?;
+        self.header_and_seconds_read(source, file)?;
+        self.programs_read(source, file)?;
+        self.processes_read(source, file)?;
+        self.process_rows_read(source, file)?;
+        self.events_read(source, file)
+    }
+
     /// Reads the file's header and seconds, and the whole-Mac values of `readings` in each
     /// second, into `file`, which it clears first, for a chart that draws only those readings.
     /// Returns the readings of `readings` a column of which failed its checks. `file` holds no

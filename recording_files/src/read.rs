@@ -23,6 +23,7 @@ use crate::retention::{Clock, RetentionPeriod};
 
 mod apps;
 mod decoder;
+pub mod incident;
 mod plan;
 mod summaries;
 

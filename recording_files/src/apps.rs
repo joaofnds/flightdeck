@@ -200,7 +200,7 @@ impl Default for AppGrouping {
 }
 
 /// The program `program` names in the file's program text, as the App rule takes it.
-fn program_of<'text>(text: &'text [u8], program: &FileProgram) -> Program<'text> {
+pub(crate) fn program_of<'text>(text: &'text [u8], program: &FileProgram) -> Program<'text> {
     Program {
         executable_name: slice(text, &program.executable_name),
         app_path: program.app_path.as_ref().map(|path| slice(text, path)),

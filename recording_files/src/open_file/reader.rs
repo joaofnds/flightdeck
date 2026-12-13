@@ -159,20 +159,24 @@ pub struct Recovered {
 impl OpenTables {
     #[must_use]
     pub fn new() -> Self {
+        Self::with_capacity(std::convert::identity)
+    }
+
+    fn with_capacity(capacity: fn(usize) -> usize) -> Self {
         Self {
             run: [0; 16],
             part: 0,
             wall_minute: 0,
             boot: 0,
             retention_offset_ns: 0,
-            facts: Vec::with_capacity(FACTS_BYTES_MAX),
-            programs: Vec::with_capacity(PROGRAMS_MAX),
-            program_text: Vec::with_capacity(PROGRAM_TEXT_BYTES_MAX),
-            processes: Vec::with_capacity(PROCESS_ROWS_MAX),
-            coalitions: Vec::with_capacity(COALITION_ROWS_MAX),
-            labels: Vec::with_capacity(LABELS_MAX),
-            label_text: Vec::with_capacity(LABEL_TEXT_BYTES_MAX),
-            ticks: Vec::with_capacity(SECONDS_MAX),
+            facts: Vec::with_capacity(capacity(FACTS_BYTES_MAX)),
+            programs: Vec::with_capacity(capacity(PROGRAMS_MAX)),
+            program_text: Vec::with_capacity(capacity(PROGRAM_TEXT_BYTES_MAX)),
+            processes: Vec::with_capacity(capacity(PROCESS_ROWS_MAX)),
+            coalitions: Vec::with_capacity(capacity(COALITION_ROWS_MAX)),
+            labels: Vec::with_capacity(capacity(LABELS_MAX)),
+            label_text: Vec::with_capacity(capacity(LABEL_TEXT_BYTES_MAX)),
+            ticks: Vec::with_capacity(capacity(SECONDS_MAX)),
             whole_length: 0,
             whole: TableLengths::default(),
         }
@@ -229,6 +233,21 @@ impl DecodedFile {
             events: Vec::with_capacity(EVENTS_MAX),
             keep_events: true,
             ..Self::for_readings()
+        }
+    }
+
+    /// A detail query keeps a decoder across pages. Grow its lists on demand up
+    /// to the same checked bounds, leaving the collector's preallocation intact.
+    pub(crate) fn for_detail() -> Self {
+        Self {
+            tables: OpenTables::with_capacity(|_| 0),
+            seconds: Vec::new(),
+            machine: Vec::new(),
+            process_rows: Vec::new(),
+            coalition_rows: Vec::new(),
+            events: Vec::new(),
+            keep_events: true,
+            whole: RowLengths::default(),
         }
     }
 

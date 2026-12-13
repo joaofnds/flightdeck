@@ -15,6 +15,8 @@
 //! sum, known, unknown and mean per second, with "-" for an unavailable field.
 //! Ranks come from the production query for the entire executable named by a selected
 //! process. The pid filter applies to individual rows and events only.
+//! Compare row and lifetime lines for named probes with detail-row and detail-lifetime
+//! lines from the paged process query. Both use the same fields and pid filter.
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -27,8 +29,11 @@ use recording_files::directory::{Directory, Listing};
 use recording_files::minute::MinuteFile;
 use recording_files::names::{FileName, Name, WALL_DAY_END, date_name, name_parse};
 use recording_files::open_file::{DecodedFile, OpenFileReader, OpenTables};
+use recording_files::read::incident::{Incident, Record, Selection};
 use recording_files::read::{Points, RankedOwners, Reader};
-use recording_files::second::{DISK_WRITTEN_BYTES, PROCESS_READINGS, SYSTEM_NS, USER_NS, Usage};
+use recording_files::second::{
+    Attribution, DISK_WRITTEN_BYTES, PROCESS_READINGS, ProcessIdentity, SYSTEM_NS, USER_NS, Usage,
+};
 use recording_files::summary::MEASURES;
 
 #[cfg(test)]
@@ -103,9 +108,67 @@ fn inspect(
 ) -> io::Result<()> {
     // Release the whole-file decoder before the query reserves its own buffers.
     for probe in inspect_files(path, pids, &seconds, output)? {
+        inspect_detail(path, pids, &seconds, probe, output)?;
         inspect_ranks(path, seconds.clone(), probe, output)?;
     }
     Ok(())
+}
+
+fn inspect_detail(
+    path: &Path,
+    pids: &[i32],
+    seconds: &Range<u64>,
+    probe: &str,
+    output: &mut impl Write,
+) -> io::Result<()> {
+    let selection = Selection {
+        kind: KeyKind::Executable,
+        app: probe.as_bytes(),
+        executable: probe.as_bytes(),
+        seconds: seconds.clone(),
+        held: None,
+    };
+    let mut incident = Incident::open(path, selection).map_err(read_error)?;
+    for _page in 0..incident.pages_max() {
+        let page = incident.page().map_err(read_error)?;
+        for row in page.rows {
+            if !pids.contains(&row.identity.pid) {
+                continue;
+            }
+
+            let place = row.place;
+            let run = u128::from_be_bytes(place.run);
+            let process = inspect_identity(&row.identity, probe);
+            let place = format!(
+                "{}\t{run:032x}\t{}\t{}",
+                place.wall_ns, place.part, place.tick
+            );
+            match row.record {
+                Record::Sample {
+                    usage, attribution, ..
+                } => {
+                    write!(output, "detail-row\t{place}\t{process}")?;
+                    inspect_sample(&usage, attribution, output)?;
+                }
+                Record::Exit {
+                    number,
+                    evidence: Some(exit),
+                    ..
+                } => {
+                    write!(output, "detail-lifetime\t{place}\t{process}\t{number}")?;
+                    inspect_exit(&exit, output)?;
+                }
+                Record::Exit { evidence: None, .. } => {}
+            }
+        }
+
+        let Some(next) = page.continuation else {
+            return Ok(());
+        };
+        incident = next;
+    }
+
+    Err(io::Error::other("incident query exceeded its page bound"))
 }
 
 fn inspect_files(
@@ -234,18 +297,26 @@ fn inspect_ticks(
         for index in second.processes.clone() {
             let row = &file.process_rows[position(index)?];
             if let Some(process) = inspect_process(tables, row.process, pids, probes)? {
-                writeln!(
-                    output,
-                    "row\t{place}\t{process}\t{}\t{}\t{}\t{:?}",
-                    reading(&row.usage, USER_NS),
-                    reading(&row.usage, SYSTEM_NS),
-                    reading(&row.usage, DISK_WRITTEN_BYTES),
-                    row.attribution
-                )?;
+                write!(output, "row\t{place}\t{process}")?;
+                inspect_sample(&row.usage, row.attribution, output)?;
             }
         }
     }
     Ok(())
+}
+
+fn inspect_sample(
+    usage: &Usage<PROCESS_READINGS>,
+    attribution: Attribution,
+    output: &mut impl Write,
+) -> io::Result<()> {
+    writeln!(
+        output,
+        "\t{}\t{}\t{}\t{attribution:?}",
+        reading(usage, USER_NS),
+        reading(usage, SYSTEM_NS),
+        reading(usage, DISK_WRITTEN_BYTES),
+    )
 }
 
 fn inspect_events(
@@ -341,10 +412,14 @@ fn inspect_process(
             }
         }
     }
-    Ok(Some(format!(
+    Ok(Some(inspect_identity(identity, name)))
+}
+
+fn inspect_identity(identity: &ProcessIdentity, name: &str) -> String {
+    format!(
         "{}\t{}\t{}\t{}\t{name}",
         identity.pid, identity.unique_id, identity.pid_version, identity.start_awake_ns
-    )))
+    )
 }
 
 fn reading(usage: &Usage<PROCESS_READINGS>, index: usize) -> String {

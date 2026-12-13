@@ -37,6 +37,7 @@ fn the_same_incident_reads_from_open_and_sealed_files() {
     assert!(report.contains("\t42\t102\t1\t0\tfd_probe_pair\t3\t1\t1\n"));
     assert!(!report.contains("bystander"));
     assert!(!report.contains("\t43\t"));
+    assert_detail_matches_raw(&report);
     for owner in ["app", "group"] {
         assert!(report.contains(&format!(
             "rank\trange\t-\t{owner}\tfd_probe_pair\tcpu_ns\t7\t1\t1\t7\n"
@@ -290,12 +291,33 @@ fn the_incident_report_distinguishes_final_counters_from_a_rate() {
     let open = directory.join(open_name(START / 60, RUN, 0).as_str());
     fs::write(open, recording(&[second])).unwrap();
 
-    let report = read(&path);
+    let mut output = Vec::new();
+    inspect(&path, &[42], START..START + 1, &mut output).unwrap();
+    let report = String::from_utf8(output).unwrap();
 
+    assert!(!report.contains("\t41\t"));
     assert!(report.contains(&format!(
         "lifetime\t{START}000000000\t{}\t0\t1\t42\t102\t1\t0\tfd_probe_pair\
          \t1\t300\t0\t0\t1\t-\t-\t1\t1\t102\n",
         "ab".repeat(16)
     )));
     assert!(report.contains("fd_probe_pair\t7\t0\t3\tApp\n"));
+    assert_detail_matches_raw(&report);
+}
+
+fn assert_detail_matches_raw(report: &str) {
+    let mut raw: Vec<_> = report
+        .lines()
+        .filter(|line| line.starts_with("row\t") || line.starts_with("lifetime\t"))
+        .collect();
+    let mut detail: Vec<_> = report
+        .lines()
+        .filter_map(|line| line.strip_prefix("detail-"))
+        .collect();
+
+    raw.sort_unstable();
+    detail.sort_unstable();
+
+    assert!(!raw.is_empty());
+    assert_eq!(detail, raw);
 }
