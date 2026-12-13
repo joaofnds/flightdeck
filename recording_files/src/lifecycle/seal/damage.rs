@@ -71,7 +71,7 @@ impl<Builder: Build> Sealer<Builder> {
                     self.verification
                         .check(&file, &target, &self.tables, Some(&expected))?;
                 if valid == super::MinuteCopy::Matches
-                    && self.plausible(stamp, super::newest_place(&full.tables)?)
+                    && self.plausible(stamp, self.newest_place(&full.tables)?)
                 {
                     self.sync_file(&file)?;
                 } else {

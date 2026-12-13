@@ -445,8 +445,34 @@ impl<Builder: Build> Sealer<Builder> {
         Ok(())
     }
 
+    /// A retry from an earlier boot can raise the clock after a failed start has
+    /// already recorded new samples. Settle that floor before dating this boot's parts.
+    /// The normal single-run startup needs no extra header reads.
+    fn earlier_boot_first(&mut self) {
+        let entries = &mut self.opens.entries;
+        if entries.first().map(|e| e.run) == entries.last().map(|e| e.run) {
+            return;
+        }
+        let mut earlier = 0;
+        for index in 0..entries.len() {
+            let current = self
+                .open
+                .open_regular(&entries[index].name)
+                .is_ok_and(|file| {
+                    self.reader.read_header(&file, &mut self.tables) == Ok(true)
+                        && self.tables.boot == self.boot
+                });
+            if !current {
+                entries.swap(index, earlier);
+                earlier = earlier.strict_add(1);
+            }
+        }
+        // Recovery lists the survivors again in run order before any binary search.
+    }
+
     fn recover(&mut self, now: &ClockReading, steps: Steps<'_>) -> Result<(), Failure> {
         self.damaged_list(None);
+        self.earlier_boot_first();
         let opens_count = self.opens.entries.len();
         for index in 0..opens_count {
             let listed = self.opens.entries[index];
@@ -604,6 +630,21 @@ impl<Builder: Build> Sealer<Builder> {
         self.notice(Notice::SealDropped { part });
     }
 
+    /// Preserve the recorded position. Within this boot the continuous clock also
+    /// gives the sample's actual age if another run has since raised the clock.
+    fn newest_place(&self, tables: &OpenTables) -> io::Result<u64> {
+        let tick = tables.ticks.last().ok_or(io::ErrorKind::InvalidData)?;
+        let mut offset = tables.retention_offset_ns;
+        if tables.boot == self.boot {
+            offset = offset.max(self.clock.offset_ns());
+        }
+        let place = stamp_of(offset, tick.continuous_ns);
+        if place > STAMP_MAX {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(place)
+    }
+
     /// The stamp of the minute the open file whose tables were read last seals into, whose
     /// newest second's place is `place`: that place in the same boot, and the clock now in
     /// another.
@@ -641,13 +682,15 @@ impl<Builder: Build> Sealer<Builder> {
             parsed.open_check(&self.tables)?;
             Ok(parsed)
         });
-        let place = self.tables.ticks.last().map_or(0, |tick| {
-            stamp_of(self.tables.retention_offset_ns, tick.continuous_ns)
-        });
-        if named.is_err() || place > STAMP_MAX {
+        let place = if self.tables.ticks.is_empty() {
+            Ok(0)
+        } else {
+            self.newest_place(&self.tables)
+        };
+        let (Ok(_), Ok(place)) = (named, place) else {
             self.notice(Notice::OpenFileMisnamed);
             return Ok(SealEnd::LeftAlone);
-        }
+        };
         let (wall_minute, run, part) = (self.tables.wall_minute, self.tables.run, self.tables.part);
         let day = self.day_directory(wall_minute / MINUTES_PER_DAY)?;
         let previous = self.minute_stamp(&day, wall_minute, run, part)?;
@@ -704,7 +747,7 @@ impl<Builder: Build> Sealer<Builder> {
             // crash before the atomic replacement still leaves the suffix accessible.
             Input::Joined(full) => {
                 let prior = previous.ok_or(io::Error::from(io::ErrorKind::InvalidData))?;
-                let newest = newest_place(&full.tables)?;
+                let newest = self.newest_place(&full.tables)?;
                 if self.plausible(prior, newest) {
                     prior
                 } else {
@@ -755,7 +798,7 @@ impl<Builder: Build> Sealer<Builder> {
         let copy = self
             .verification
             .check(&existing, target, &self.tables, expected.as_ref())?;
-        if copy == MinuteCopy::Matches && self.plausible(stamp, newest_place(&self.tables)?) {
+        if copy == MinuteCopy::Matches && self.plausible(stamp, self.newest_place(&self.tables)?) {
             self.sync_file(&existing)?;
             return Ok(Recovery::Ready);
         }
@@ -776,7 +819,7 @@ impl<Builder: Build> Sealer<Builder> {
                     .verification
                     .check(&existing, target, &self.tables, Some(&merged))?
                     == MinuteCopy::Matches
-                    && self.plausible(stamp, newest_place(&full.tables)?)
+                    && self.plausible(stamp, self.newest_place(&full.tables)?)
                 {
                     self.sync_file(&existing)?;
                     return Ok(Recovery::Ready);
@@ -1601,15 +1644,6 @@ impl<Builder: Build> Sealer<Builder> {
             });
         }
     }
-}
-
-fn newest_place(tables: &OpenTables) -> io::Result<u64> {
-    let tick = tables.ticks.last().ok_or(io::ErrorKind::InvalidData)?;
-    let place = stamp_of(tables.retention_offset_ns, tick.continuous_ns);
-    if place > STAMP_MAX {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    Ok(place)
 }
 
 fn notice_push(notices: &mut Vec<Notice>, notice: Notice) {

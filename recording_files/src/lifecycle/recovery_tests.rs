@@ -70,6 +70,12 @@ fn an_existing_summary_reader_drops_a_replaced_peak() {
 fn an_unreadable_part_defers_dating_evidence_until_the_clock_recovers() {
     // Goal: a dropped repair can still raise the clock on the next start.
     // Method: temporarily make the second part unreadable after a backward reboot.
+    for run in [[0; 16], [2; 16]] {
+        check_delayed_recovery(run);
+    }
+}
+
+fn check_delayed_recovery(run: [u8; 16]) {
     let mut seal = InterruptedSeal::new();
     flip_byte(&seal.source, 0);
     flip_byte(&seal.minute, 0);
@@ -83,8 +89,11 @@ fn an_unreadable_part_defers_dating_evidence_until_the_clock_recovers() {
     let held = seal.path.join("held");
     std::fs::rename(&path, &held).unwrap();
     std::fs::create_dir(&path).unwrap();
-    let failed = Process::start(&seal.path, &seal.mac, [2; 16], &mut no_steps).unwrap();
+    let mut failed = Process::start(&seal.path, &seal.mac, run, &mut no_steps).unwrap();
     assert_eq!(failed.sealer.seals_dropped(), 1);
+    let mut sample = Second::new();
+    second_at(&mut sample, &seal.mac, 0, 1);
+    assert_eq!(failed.append(&sample), Outcome::Written);
     drop(failed);
     std::fs::remove_dir(&path).unwrap();
     std::fs::rename(&held, &path).unwrap();
@@ -95,6 +104,8 @@ fn an_unreadable_part_defers_dating_evidence_until_the_clock_recovers() {
         .pass(&seal.mac.reading(), &mut no_steps)
         .unwrap();
 
+    let seconds = super::harness::read_seconds(&seal.path, &|_| false);
+    assert_eq!(seconds.get(&(run, 0, 0)), Some(&1));
     assert_eq!(
         std::fs::read_dir(seal.path.join("damaged"))
             .unwrap()
