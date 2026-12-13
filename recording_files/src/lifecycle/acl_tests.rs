@@ -157,18 +157,35 @@ impl DirBuilderPrivate for std::fs::DirBuilder {
 }
 
 #[test]
-fn a_fresh_trial_clears_inherited_access_and_cannot_reuse_the_root() {
-    // Goal: a private trial cannot append to an existing recording.
-    // Method: create under an inherited ACL, release the lock and repeat the claim.
+fn a_trial_refuses_an_acl_without_changing_permissions() {
+    // Goal: a directory substituted after creation must keep its access controls.
+    // Method: pass an empty directory with an explicit grant to the post-create check.
     let scratch = Scratch::new("trial-acl");
-    acl_add(&scratch.0, true);
-    let path = recording_path(&scratch.0);
+    let path = scratch.0.join("files");
+    std::fs::DirBuilder::new().mode_700().create(&path).unwrap();
+    acl_add(&path, false);
+    let root = crate::directory::Directory::open(&path).unwrap();
 
-    drop(Recording::create(&path).unwrap());
-    let reopened = Recording::create(&path);
+    let opened = Recording::create_empty(&path, root);
 
-    assert_eq!(acl_entries(&path), 0);
-    assert_eq!(acl_entries(&path.join("open")), 0);
+    assert_eq!(acl_entries(&path), 1);
+    assert!(matches!(opened, Err(StartRefusal::DirectoryRefused)));
+}
+
+#[test]
+fn a_trial_cannot_claim_the_default_recording_or_reuse_a_directory() {
+    // Goal: rollback cannot discover a probe's ticks on a first launch.
+    // Method: try both the absent default name and the trial name, then repeat.
+    let scratch = Scratch::new("trial-root");
+    let default = recording_path(&scratch.0);
+    let path = scratch.0.join("files");
+
+    let opened = Recording::create_trial(&default);
+    drop(Recording::create_trial(&path).unwrap());
+    let reopened = Recording::create_trial(&path);
+
+    assert!(matches!(opened, Err(StartRefusal::DirectoryRefused)));
+    assert!(!default.exists());
     let Err(StartRefusal::Io(error)) = reopened else {
         panic!("expected an existing directory");
     };

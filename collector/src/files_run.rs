@@ -126,7 +126,7 @@ fn run_start(
     let probe = incident::Probe::configured();
     #[cfg(any(test, feature = "incident-probe"))]
     let opened = match probe {
-        Some(_) => Recording::create(path),
+        Some(_) => Recording::create_trial(path),
         None => Recording::open(path),
     };
     #[cfg(not(any(test, feature = "incident-probe")))]

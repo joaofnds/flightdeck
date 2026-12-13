@@ -133,16 +133,21 @@ impl Recording {
     }
 
     /// An older collector would treat the first extended tick as a torn write.
-    /// Trials must start in a fresh directory, even if an existing lock is free.
-    pub fn create(path: &Path) -> Result<Self, StartRefusal> {
+    /// Trials must use a fresh, private `files` directory. The desktop discovers
+    /// `recording` automatically, even if it did not exist before the trial.
+    pub fn create_trial(path: &Path) -> Result<Self, StartRefusal> {
+        if path.file_name() != Some(std::ffi::OsStr::new("files")) {
+            return Err(StartRefusal::DirectoryRefused);
+        }
+
         std::fs::DirBuilder::new().mode(0o700).create(path)?;
         let root = Directory::open(path).map_err(|_| StartRefusal::DirectoryRefused)?;
         Self::create_empty(path, root)
     }
 
     fn create_empty(path: &Path, root: Directory) -> Result<Self, StartRefusal> {
-        // Check the opened directory before clearing inherited permissions. The path
-        // could have been replaced between creation and opening the descriptor.
+        // A directory substituted between mkdir and open must keep its permissions.
+        // Refuse even inherited ACLs on the trial path.
         if Listing::new()
             .list(&root, 0, |_| unreachable!())?
             .past_bound
@@ -150,7 +155,7 @@ impl Recording {
             return Err(StartRefusal::DirectoryRefused);
         }
 
-        Self::open_root(path, private_root(root, true)?)
+        Self::open_root(path, private_root(root, false)?)
     }
 
     fn open_root(path: &Path, root: Directory) -> Result<Self, StartRefusal> {
