@@ -307,14 +307,14 @@ impl LiveDashboard {
 
         let mut prior = chart.group_before_read(route, &chosen, controls, &self.incident.borrow());
         let watched = chart.watch_keep();
-        let days_changed = chart
+        let directories_changed = chart
             .watch
             .as_mut()
-            .is_some_and(FilesWatch::take_days_changed);
+            .is_some_and(FilesWatch::take_directories_changed);
         let previous = chart.last_read;
         let cutoff = chart.kept_from;
         let read = chart.read(route, laid, (chart.window.clock)(), &chosen);
-        let inputs_changed = days_changed || cutoff != chart.kept_from;
+        let inputs_changed = directories_changed || cutoff != chart.kept_from;
         if inputs_changed {
             // A replacement or expiry can change a held query's rows without
             // changing the selection or latest sample.

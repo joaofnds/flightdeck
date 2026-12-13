@@ -177,30 +177,55 @@ fn the_same_selection_recovers_from_a_read_error_without_a_watch_event() {
 fn a_replaced_minute_refreshes_coverage_for_the_same_held_tick(cx: &mut gpui::TestAppContext) {
     // Goal: a pin keeps its tick but drops the coverage of the old minute.
     // Method: replace only the minute, with the selected process absent at the pin.
+    use super::super::hold_tests::{minute_file, process_started};
+    use super::super::tests::MORNING;
+
+    coverage_after_replacement(cx, "sealed", |path| {
+        process_started(&Recording::open(path).unwrap(), MORNING + 60);
+        minute_file(path, [1; 16], MORNING)
+    });
+}
+
+#[gpui::test]
+fn a_replaced_open_part_refreshes_coverage_for_the_same_held_tick(cx: &mut gpui::TestAppContext) {
+    // Goal: a pinned process group follows a repaired part before it seals.
+    // Method: rename a different open file onto the same run, minute and part.
+    use super::super::tests::MORNING;
+    use recording_files::names::open_name;
+
+    coverage_after_replacement(cx, "open", |path| {
+        path.join("open")
+            .join(open_name(MORNING / 60, [1; 16], 0).as_str())
+    });
+}
+
+fn coverage_after_replacement(
+    cx: &mut gpui::TestAppContext,
+    label: &str,
+    part: fn(&Path) -> std::path::PathBuf,
+) {
     use super::super::app_list_tests::bundle_key;
     use super::super::apps_tests::STEADY;
     use super::super::groups_tests::{
         executable_filter, recording_of_programs_running, steady_groups,
     };
-    use super::super::hold_tests::{minute_file, process_started};
     use super::super::tests::{MORNING, hold_second, window_from_files_after};
     use super::super::watch::tests::{WAIT, signal_channel};
     use crate::live_dashboard::LiveDashboard;
     use recording_files::second::PROCESS_READINGS;
 
-    let sealed = |label, ticks| {
+    let recording = |stage, ticks| {
         let readings = [0; PROCESS_READINGS];
         let path = recording_of_programs_running(
-            label,
+            &format!("coverage-{label}-{stage}"),
             steady_groups,
             &[(0, readings, ticks), (1, readings, 0..6)],
         );
-        process_started(&Recording::open(&path).unwrap(), MORNING + 60);
-        let minute = minute_file(&path, [1; 16], MORNING);
-        (path, minute)
+        let file = part(&path);
+        (path, file)
     };
-    let (path, old) = sealed("coverage-before", 0..6);
-    let (_, new) = sealed("coverage-after", 0..2);
+    let (path, old) = recording("before", 0..6);
+    let (_, new) = recording("after", 0..2);
     assert_eq!(old.file_name(), new.file_name());
     let (signal, signaled) = signal_channel();
     let (page, mut context) = window_from_files_after(cx, "apps", path, MORNING + 6, |page| {

@@ -394,6 +394,8 @@ impl LiveDashboard {
             ),
             level: chart.points.level(),
             pixels: chart.read_pixels,
+            // Appends leave a held tick alone. Replacing a part changes the
+            // directory and invalidates the query through its generation.
             open_revision: if held.is_some() {
                 0
             } else {

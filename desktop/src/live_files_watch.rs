@@ -44,7 +44,7 @@ pub(super) struct FilesWatch {
     /// even when the recorder has stopped appending to `open/`.
     _root: OwnedFd,
     days: Vec<(u64, OwnedFd)>,
-    days_changed: Arc<AtomicBool>,
+    directories_changed: Arc<AtomicBool>,
     /// The first failure to watch a day or to follow the files on the thread.
     failure: Arc<OnceLock<io::Error>>,
     /// When the thread last saw the files change, in nanoseconds since the epoch, set before it
@@ -67,8 +67,8 @@ impl FilesWatch {
 
         let failure = Arc::new(OnceLock::new());
         let changed_ns = Arc::new(AtomicU64::new(0));
-        let days_changed = Arc::new(AtomicBool::new(false));
-        let thread_days_changed = Arc::clone(&days_changed);
+        let directories_changed = Arc::new(AtomicBool::new(false));
+        let thread_directories_changed = Arc::clone(&directories_changed);
         let thread_queue = Arc::clone(&queue);
         let thread_failure = Arc::clone(&failure);
         let thread_changed_ns = Arc::clone(&changed_ns);
@@ -80,7 +80,7 @@ impl FilesWatch {
                     open: &open,
                     open_path,
                     changed_ns: &thread_changed_ns,
-                    days_changed: &thread_days_changed,
+                    directories_changed: &thread_directories_changed,
                 };
                 if let Err(error) = watch.run(files, &*signal) {
                     thread_failure.get_or_init(|| error);
@@ -91,7 +91,7 @@ impl FilesWatch {
             queue,
             _root: root,
             days: Vec::with_capacity(WATCHED_DAYS_MAX),
-            days_changed,
+            directories_changed,
             failure,
             changed_ns,
             thread: Some(thread),
@@ -151,8 +151,8 @@ impl FilesWatch {
     }
 
     /// Reopen the directories by name on the next read in case a day itself moved.
-    pub(super) fn take_days_changed(&mut self) -> bool {
-        let changed = self.days_changed.swap(false, Ordering::AcqRel);
+    pub(super) fn take_directories_changed(&mut self) -> bool {
+        let changed = self.directories_changed.swap(false, Ordering::AcqRel);
         if changed {
             self.days.clear();
         }
@@ -201,7 +201,7 @@ struct Watch<'watch> {
     open: &'watch OwnedFd,
     open_path: PathBuf,
     changed_ns: &'watch AtomicU64,
-    days_changed: &'watch AtomicBool,
+    directories_changed: &'watch AtomicBool,
 }
 
 impl Watch<'_> {
@@ -217,14 +217,16 @@ impl Watch<'_> {
             if taken.iter().any(|event| event.filter == libc::EVFILT_USER) {
                 return Ok(());
             }
-            // Only the root and day directories can change sealed inputs.
-            if taken.iter().any(|event| {
-                event.ident != open
-                    && !files
-                        .iter()
-                        .any(|file| descriptor_ident(file).ok() == Some(event.ident))
-            }) {
-                self.days_changed.store(true, Ordering::Release);
+            // A replacement may first signal on the old file or on its directory.
+            // Only growth of an existing open file leaves held coverage unchanged.
+            for event in taken {
+                let descriptor = c_int::try_from(event.ident).map_err(io::Error::other)?;
+                if event.fflags & (libc::NOTE_DELETE | libc::NOTE_RENAME) != 0
+                    || !files.iter().any(|file| file.as_raw_fd() == descriptor)
+                {
+                    self.directories_changed.store(true, Ordering::Release);
+                    break;
+                }
             }
             if taken.iter().any(|event| event.ident == open) {
                 // Closing a file's descriptor removes its event from the queue, and the files

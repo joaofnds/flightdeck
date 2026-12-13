@@ -33,11 +33,12 @@ fn an_append_to_a_file_the_recording_appends_to_signals() {
     let mut appender = appender_start(&recording, [1; 16]);
     append(&mut appender, 0);
     let (signal, signaled) = signal_channel();
-    let _watch = FilesWatch::start(&path, signal).unwrap();
+    let mut watch = FilesWatch::start(&path, signal).unwrap();
 
     append(&mut appender, 1);
 
     assert_eq!(signaled.recv_timeout(WAIT), Ok(()));
+    assert!(!watch.take_directories_changed());
 }
 
 #[test]
@@ -147,7 +148,7 @@ fn a_chart_and_a_separate_selection_can_both_cross_midnight() {
         );
         std::fs::write(day.join("minute"), []).unwrap();
         assert_eq!(signaled.recv_timeout(WAIT), Ok(()));
-        assert!(watch.take_days_changed());
+        assert!(watch.take_directories_changed());
         assert!(watch.failure().is_none());
     }
 }
