@@ -262,6 +262,46 @@ fn fail_isolation_and_run_retention(seal: &InterruptedSeal) {
 }
 
 #[test]
+fn a_second_interrupted_rename_recovers_the_suffix_from_isolation() {
+    // Goal: a damaged new publication cannot hide intact rows in the previous minute.
+    // Method: leave the final tick only in a misdated minute and interrupt the repair.
+    let seal = InterruptedSeal::new();
+    restamp(&seal, 0);
+    truncate(&seal.source, length(&seal.source) - 1);
+
+    interrupt_repair(&seal);
+
+    seal.check_restarts();
+}
+
+#[test]
+fn a_second_interrupted_rename_recovers_an_isolated_minute_without_the_open_header() {
+    // Goal: a damaged open header still identifies a unique isolated minute by name.
+    // Method: interrupt the repair of a misdated minute after it displaces the intact rows.
+    let seal = InterruptedSeal::new();
+    restamp(&seal, 0);
+    flip_byte(&seal.source, 0);
+
+    interrupt_repair(&seal);
+
+    seal.check_restarts();
+}
+
+fn interrupt_repair(seal: &InterruptedSeal) {
+    let mut damage = |step| {
+        if step == Step::MinuteRenamed {
+            truncate(&seal.minute, 64);
+            return Err(Crash);
+        }
+        Ok(())
+    };
+
+    let attempt = Process::start(&seal.path, &seal.mac, [2; 16], &mut damage);
+
+    assert!(matches!(attempt, Err(super::Failure::Crash)));
+}
+
+#[test]
 fn a_torn_repair_never_replaces_the_only_copy_of_the_final_tick() {
     // Goal: a damaged repair cannot replace rows that only the longer minute holds.
     // Method: shorten the source, force a rewrite and truncate the temporary output.

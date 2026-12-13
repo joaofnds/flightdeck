@@ -1,4 +1,5 @@
 //! Isolate damaged originals outside the names readers take, under the same retention clock.
+use std::fs::File;
 use std::io;
 use std::os::unix::fs::MetadataExt;
 
@@ -52,7 +53,11 @@ impl<Builder: Build> Sealer<Builder> {
                 stamp,
             };
             let file = day.open_regular(&target.name())?;
-            if let Some(full) = super::Verification::standalone(&file, &target)? {
+            let rows = match super::Verification::standalone(&file, &target)? {
+                Some(full) => Some(full),
+                None => self.isolated_minute(&target, None)?,
+            };
+            if let Some(full) = rows {
                 self.tables.clear();
                 self.tables.run = run;
                 self.tables.part = part;
@@ -81,6 +86,46 @@ impl<Builder: Build> Sealer<Builder> {
             self.minute_sealed(&day, wall_minute / 60)?;
         }
         Ok(())
+    }
+
+    /// An interrupted repair can leave the earlier minute as the only copy of a suffix.
+    /// Never pick between competing histories or trust an isolation name on its own.
+    pub(super) fn isolated_minute(
+        &mut self,
+        target: &FileName,
+        source: Option<&File>,
+    ) -> io::Result<Option<Box<super::DecodedFile>>> {
+        let FileName::Minute { run, part, .. } = *target else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        let mut found = None;
+        for saved in &self.saved_inodes {
+            if saved.run != run || saved.part != part {
+                continue;
+            }
+            let directory = self.root.open_real_directory(&Name::text("damaged"))?;
+            let file = directory.open_regular(&saved.name())?;
+            if file.metadata()?.ino() != saved.inode {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            let rows = match source {
+                None => super::Verification::standalone(&file, target)?,
+                Some(open) => {
+                    super::Verification::joined(open, &file, &mut self.reader, &self.tables)?
+                }
+            };
+            let Some(rows) = rows else {
+                continue;
+            };
+            if source.is_some() && rows.seconds.len() <= self.tables.ticks.len() {
+                continue;
+            }
+            if found.is_some() {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            found = Some(rows);
+        }
+        Ok(found)
     }
 
     pub(super) fn damage(&mut self, name: &Name) -> io::Result<()> {

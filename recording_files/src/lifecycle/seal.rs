@@ -784,6 +784,12 @@ impl<Builder: Build> Sealer<Builder> {
                 recovery = Recovery::Join(full);
             }
         }
+        if self.recovering
+            && matches!(recovery, Recovery::Replace)
+            && let Some(full) = self.isolated_minute(target, Some(source))?
+        {
+            recovery = Recovery::Join(full);
+        }
         if !damaged && copy == MinuteCopy::Different {
             self.notice(Notice::DamageExtentUnknown {
                 run: self.tables.run,
