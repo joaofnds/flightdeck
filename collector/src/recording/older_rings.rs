@@ -1,13 +1,11 @@
 //! The shared-memory rings an older version's recording kept, which hold their memory until the
 //! Mac restarts unless someone removes them. Its run list, `runs`, names them.
 use std::ffi::{CStr, c_char, c_int};
-use std::fs::File;
 use std::io::{self, Read};
 use std::os::fd::{FromRawFd, OwnedFd};
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use super::{parse_identity, private};
+use super::{Identity, parse_identity, private};
 
 /// The run list plus one byte, which tells a full list from an oversized one.
 const RUNS_BYTES_MAX: usize = 4096;
@@ -15,22 +13,17 @@ const RUNS_BYTES_MAX: usize = 4096;
 const RUNS_MAX: usize = 2;
 /// The longest name macOS gives a shared-memory object, `PSHMNAMLEN` in `sys/posix_shm.h`.
 const PSHMNAMLEN: usize = 31;
-/// The mode an older version's writer gave each ring.
-const RING_MODE: u32 = 0o400;
 const O_RDONLY: c_int = 0;
 
 unsafe extern "C" {
     fn shm_open(name: *const c_char, oflag: c_int, ...) -> c_int;
-    fn shm_unlink(name: *const c_char) -> c_int;
-    fn getuid() -> u32;
 }
 
-/// The names of the rings the run list of the recording at `root` holds, none where it has no
-/// list. A list that does not read as one is `InvalidData`.
-pub(super) fn names(root: &Path) -> io::Result<Vec<String>> {
-    let mut file = match private::open_private_file(&root.join("runs"), false) {
+/// Require every registered ring to have gone away before removing a recording.
+pub(super) fn verify(root: &Path, identity: Identity) -> io::Result<()> {
+    let mut file = match private::PrivateDirectory::open(root)?.open_file("runs") {
         Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
     };
     let mut bytes = [0; RUNS_BYTES_MAX + 1];
@@ -47,12 +40,31 @@ pub(super) fn names(root: &Path) -> io::Result<Vec<String>> {
     }
     let text = std::str::from_utf8(&bytes[..length]).map_err(|_| invalid())?;
 
-    names_of(text)
+    for name in names_of(text, identity)? {
+        absent(&name)?;
+    }
+    Ok(())
+}
+
+pub(super) fn receipt(path: &Path, ring: &str, identity: Identity) -> io::Result<()> {
+    super::upgrade::single_file(path)?;
+    let mut text = String::new();
+    private::open_private_file(path, false)?
+        .take(257)
+        .read_to_string(&mut text)?;
+    let run = text
+        .strip_prefix("flightdeck-retired-1\n")
+        .and_then(|line| line.strip_suffix('\n'))
+        .ok_or_else(invalid)?;
+    if text.len() > 256 || names_of_run(run, identity)?.strip_prefix('/') != Some(ring) {
+        return Err(invalid());
+    }
+    Ok(())
 }
 
 /// The ring names of the run list `text`: a header, a count of evictions and a line for each run,
 /// which names the recording, the run and the boot, the collector's pid and the ring last.
-fn names_of(text: &str) -> io::Result<Vec<String>> {
+fn names_of(text: &str, identity: Identity) -> io::Result<Vec<String>> {
     let mut lines = text.lines();
     if lines.next() != Some("flightdeck-runs-1") {
         return Err(invalid());
@@ -68,16 +80,19 @@ fn names_of(text: &str) -> io::Result<Vec<String>> {
         if index == RUNS_MAX {
             return Err(invalid());
         }
-        names.push(names_of_run(line)?.to_owned());
+        names.push(names_of_run(line, identity)?.to_owned());
     }
     Ok(names)
 }
 
 /// The ring name of the run line `line`.
-fn names_of_run(line: &str) -> io::Result<&str> {
+fn names_of_run(line: &str, identity: Identity) -> io::Result<&str> {
     let mut fields = line.split(' ');
     let mut next = || fields.next().ok_or_else(invalid);
-    for _identity in 0..3 {
+    if parse_identity(next()?)? != identity {
+        return Err(invalid());
+    }
+    for _identity in 0..2 {
         parse_identity(next()?)?;
     }
     next()?.parse::<u32>().map_err(|_| invalid())?;
@@ -97,9 +112,9 @@ fn names_of_run(line: &str) -> io::Result<&str> {
     Ok(ring_name)
 }
 
-/// Removes the ring `name`, which must belong to this user and have the mode an older version's
-/// writer gave it, so a name in a list never removes another program's object.
-pub(super) fn unlink(name: &str) -> io::Result<()> {
+/// A name can be reused. It grants no right to unlink shared memory and
+/// a surviving ring could still contain unpersisted readings.
+fn absent(name: &str) -> io::Result<()> {
     let mut buffer = [0; PSHMNAMLEN + 1];
     if name.len() > PSHMNAMLEN {
         return Err(io::Error::from(io::ErrorKind::InvalidInput));
@@ -109,18 +124,14 @@ pub(super) fn unlink(name: &str) -> io::Result<()> {
         .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
     let object = unsafe { shm_open(name.as_ptr(), O_RDONLY) };
     if object < 0 {
-        return Err(io::Error::last_os_error());
+        let error = io::Error::last_os_error();
+        return match error.kind() {
+            io::ErrorKind::NotFound => Ok(()),
+            _ => Err(error),
+        };
     }
-    let object = File::from(unsafe { OwnedFd::from_raw_fd(object) });
-
-    let metadata = object.metadata()?;
-    if metadata.uid() != unsafe { getuid() } || metadata.mode() & 0o777 != RING_MODE {
-        return Err(io::Error::from(io::ErrorKind::PermissionDenied));
-    }
-    if unsafe { shm_unlink(name.as_ptr()) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
+    drop(unsafe { OwnedFd::from_raw_fd(object) });
+    Err(io::Error::other("A prior shared-memory ring still exists"))
 }
 
 fn invalid() -> io::Error {
@@ -136,11 +147,11 @@ mod tests {
 
     #[test]
     fn names_the_ring_of_each_run_a_list_holds() {
-        // Goal: every ring an older recording's list names is found, so none outlives it.
+        // Goal: find both rings because either can prevent retirement.
         // Method: read a list of two runs.
         let text = format!("flightdeck-runs-1\n0\n{RUN} /fd.a.1\n{RUN} /fd.b.2\n");
 
-        let names = names_of(&text).unwrap();
+        let names = names_of(&text, Identity([1, 2])).unwrap();
 
         assert_eq!(names, ["/fd.a.1", "/fd.b.2"]);
     }
@@ -159,7 +170,7 @@ mod tests {
 
         for text in texts {
             assert_eq!(
-                names_of(&text).unwrap_err().kind(),
+                names_of(&text, Identity([1, 2])).unwrap_err().kind(),
                 io::ErrorKind::InvalidData,
                 "{text}"
             );

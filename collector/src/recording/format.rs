@@ -25,6 +25,14 @@ pub(super) fn read_identity(root: &Path) -> io::Result<Identity> {
     Ok(read(root)?.identity)
 }
 
+pub(super) fn migration_protocol(root: &Path) -> io::Result<u32> {
+    let format = read(root)?;
+    if format.reader != format.writer || !matches!(format.writer, 3 | 4) {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    Ok(format.writer)
+}
+
 /// Whether a root requires a writer newer than this one.
 pub(super) fn requires_newer_writer(root: &Path) -> io::Result<bool> {
     Ok(read(root)?.writer > WRITER_PROTOCOL)
@@ -43,8 +51,16 @@ pub(super) fn create(root: &Path, identity: Identity) -> io::Result<()> {
 }
 
 fn read(root: &Path) -> io::Result<Format> {
+    read_named(root, "identity")
+}
+
+pub(super) fn retired_identity(root: &Path) -> io::Result<Identity> {
+    Ok(read_named(root, "retiring.identity")?.identity)
+}
+
+fn read_named(root: &Path, name: &str) -> io::Result<Format> {
     let directory = private::PrivateDirectory::open(root)?;
-    let mut file = directory.open_file("identity")?;
+    let mut file = directory.open_file(name)?;
     let mut bytes = [0; BYTES + 1];
     let mut length = 0;
     while length < bytes.len() {

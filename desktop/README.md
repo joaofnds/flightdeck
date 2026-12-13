@@ -77,14 +77,13 @@ what it saw, with the `hovers` report under that name, so a build without the `a
 feature also shows how long the hovers made in it took. A timed window and a window under the
 control socket each need `--files`, so neither records into the user's own recording.
 
-A default launch ends the recording an older version kept at
-`~/Library/Application Support/Flightdeck/flightdeck.recording`, so one collector reads the Mac.
-It never reads that recording's readings. It asks the older version's recorder to stop through
-the recording's control file and carries the retention period the user saved to it over to the
-new recording. While the app runs it deletes the older recording once its newest file is older
-than the retention period, so the user keeps what they chose to keep, and leaves it while a
-process of the older version still holds it
-([How the collector works](../docs/collector.md#the-recording-an-older-version-kept)).
+A default launch asks the previous recorder in
+`~/Library/Application Support/Flightdeck/flightdeck.recording` to stop. Quit that
+recorder and retry if it is still busy. The app verifies the previous preference and
+keeps any explicit period already saved in Settings. It reads legacy metadata only.
+Both recordings use the chosen period, each on its own clock. Uncertain age or ownership
+keeps the older directory. See [how retirement works](../docs/collector.md#the-recording-an-older-version-kept)
+and [how to inspect a private copy with the matching reader](../docs/legacy-inspection.md).
 
 A default launch keeps running once its window closes, with no Dock icon, so collection goes on
 and no reading is missed. Its item in the menu bar brings the window back, as does opening the

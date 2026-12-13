@@ -232,29 +232,41 @@ runs the recording process). Each start recovers what the run before it left uns
 
 ### The recording an older version kept
 
-Versions before the files recorded into `flightdeck.recording` in the user's Flightdeck folder,
-through a recorder, a collector and a persister of their own. The user's own window never reads
-that recording's readings. At each launch it asks that version's recorder to stop through the
-recording's control file, `recorder.control`, since that recorder outlives an app killed without
-a Quit, and carries the retention period the user saved there, `retention/period`, over to the
-files recording where the files recording holds none (`desktop/src/older_recording.rs`).
+Earlier releases recorded into `flightdeck.recording`. A default launch asks that recorder
+to stop, checks the recording identity and idle controls, and takes the registration,
+recorder, collector, persister and files writer locks on the old directory. A busy writer
+or an unreadable preference stops the handoff. Quit the old recorder and retry. Preserve
+a private backup if the error persists. Explicit `--files` launches skip this handoff.
 
-The older recording stays until its newest second leaves the files recording's retention period, so
-the user keeps what they chose to keep. The app checks once a minute while it runs. A check reads
-the files recording's period, and walks the older recording's files for the newest modification
-time, at the first check and again only once the last walk's newest second has left the period and
-an hour has passed since that walk, since a walk of its 116,000 files takes about two seconds of
-CPU. The newest second is the newest modification of any file, the root's `recorder.control` left
-out, since a stop request writes it and adds no reading. A walk that finds the newest second older
-than the period deletes the recording, so a file written since the last walk keeps it. The deletion
-(`collector::recording::delete`) refuses while any process of the older version holds its lifetime
-lock, `recorder.lock`, `collector.lock` or `persister.lock`, or its registration lock, and the app
-tries again at its next walk, an hour later. Otherwise it renames the recording to
-`flightdeck.deleting` in one step, removes the shared-memory rings its run list names, which hold
-their memory until the Mac restarts, and removes the directory. An interruption leaves the whole
-recording or a directory whose deletion a later check finishes. A files recording whose period does
-not read keeps the older recording, since nothing then says how long the user meant. A check that
-fails is reported and ends the checks until the next launch.
+An explicit period in `recording` wins. Otherwise the app imports `retention/period` from
+the older recording, using its one-day default when absent. Import requires the destination
+writer lock. The app syncs and reopens the setting before starting collection. It saves
+the first files clock before any append can leave an open part. During handoff, an
+existing day directory or an open part without a clock, or a damaged clock, stops
+startup so a wall correction cannot age existing history. The files writer applies
+the period on its own clock. Settings saves and the decision to retire the older
+directory share a lock on the files directory.
+
+The background check reads Settings once a minute and verifies legacy history at most
+hourly unless the period shortens. It checks each writer 3 or 4 window against the order
+link, boot offset and saved clock. The newest verified reading must exceed the period
+plus 60 seconds of reader grace. Within a boot only continuous time advances age. After
+a restart of the Mac, elapsed wall time is capped at current uptime because the legacy
+clock's wall time has no checksum. This can delay removal. A missing clock, an event
+without verifiable time bounds, an incomplete publication or a surviving shared-memory
+ring keeps the recording. The app never unlinks rings by name. Errors stop checks until
+the next launch. See [Inspect an older recording](legacy-inspection.md) for private viewing.
+
+Only an expired tree can receive a retirement receipt in the files directory. It records
+the old recording identity, device, inode and creation time, plus 20 bytes per entry for
+the inode, birth time and path checksum, up to 1,048,576 entries. The app syncs the receipt
+before renaming the directory to `flightdeck.retiring.<identity>` without overwriting.
+A restart checks the receipt and reacquires both protocols' locks. While the directory
+still has its original identity file, it must pass the age and idle checks again.
+Renaming that file to `retiring.identity` and syncing the directory commits retirement.
+A partial cleanup may retain only entries from the receipt, apart from empty locks.
+The app removes the receipt after syncing removal of the directory. It leaves an
+unidentified `flightdeck.deleting` sibling untouched.
 
 ## Why it is built this way
 

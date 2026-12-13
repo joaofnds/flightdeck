@@ -105,7 +105,7 @@ fn run_install(installed: Installed, cx: &mut App) {
     cx.set_global(app_nap::AppNapExemption::begin());
     collection::install(collector, cx);
     if let Some(older_expiry) = older_expiry {
-        older_recording::expiry_keep(older_expiry, Box::new(std::time::SystemTime::now), cx);
+        older_recording::expiry_keep(older_expiry, cx);
     }
     if let Some(preferences_path) = preferences_path {
         preferences::install(preferences_path, cx);
@@ -343,28 +343,9 @@ fn older_recording_switch(
     }
 
     let older = older_recording_root()?;
-    older_recording_end(&older, files);
-    Ok(Some(older_recording::Expiry::new(&older, files)))
-}
-
-/// Ends the recording an older version kept at `root`, so the Mac is read by one collector and
-/// the user's own window records into `files` alone: asks its recorder to stop and carries the
-/// retention period the user saved to it over to `files`. It stays until its newest second leaves
-/// the retention period, which `older_recording::Expiry` checks as the app runs.
-fn older_recording_end(root: &std::path::Path, files: &std::path::Path) {
-    if let Err(error) = older_recording::recorder_stop(root) {
-        eprintln!(
-            "Could not ask the recorder of {} to stop: {error}",
-            root.display()
-        );
-    }
-    if let Err(error) = older_recording::period_carry(root, files) {
-        eprintln!(
-            "Could not carry the retention period of {} to {}: {error}",
-            root.display(),
-            files.display()
-        );
-    }
+    let expiry = older_recording::Expiry::begin(&older, files)
+        .map_err(|error| format!("Could not verify prior recording and retention. {error}"))?;
+    Ok(Some(expiry))
 }
 
 /// The directory Flightdeck keeps the user's files in.

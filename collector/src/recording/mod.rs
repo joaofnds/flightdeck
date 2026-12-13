@@ -3,14 +3,18 @@
 //! and its deletion. Beside them are the build's fingerprint and the clocks and boot a tick of
 //! the files recording is read at.
 
+mod age;
 pub mod child;
 pub mod control;
 mod delete;
 mod format;
 mod older_rings;
 pub mod private;
+mod receipt;
+mod tree;
+mod upgrade;
 
-pub use delete::delete;
+pub use upgrade::Upgrade;
 
 /// The fingerprint of the code this collector is built from.
 pub const BUILD: u64 = include!(concat!(env!("OUT_DIR"), "/build"));

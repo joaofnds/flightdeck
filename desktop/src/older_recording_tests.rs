@@ -1,7 +1,6 @@
 use std::fs;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
 
 use recording_files::directory::Directory;
 use recording_files::lifecycle::Recording;
@@ -9,10 +8,25 @@ use recording_files::retention::RetentionPeriod;
 
 use collector::recording::control::Control;
 
-use super::{Expiry, Older, newest_modification, period_carry, recorder_stop};
+use collector::recording::{Upgrade, private};
 
 const WEEK_SECONDS: u64 = 7 * 86_400;
 const HOUR_SECONDS: u64 = 3_600;
+
+#[test]
+fn an_unidentified_root_cannot_set_the_new_recordings_period() {
+    // Give an unrelated directory a period but no recording identity.
+    let (older, files) = recordings("unidentified");
+    private::create_private_dir(&older).unwrap();
+    let retention = older.join("retention");
+    private::create_private_dir(&retention).unwrap();
+    private::atomic_write(&retention, "period", b"604800").unwrap();
+
+    let result = Upgrade::begin(&older, &files);
+
+    assert!(result.is_err());
+    assert!(!files.exists());
+}
 
 #[test]
 fn a_new_files_recording_takes_the_period_the_older_recording_deletes_by() {
@@ -23,7 +37,7 @@ fn a_new_files_recording_takes_the_period_the_older_recording_deletes_by() {
     let (older, files) = recordings("carried");
     older_period_save(&older, b"604800");
 
-    period_carry(&older, &files).unwrap();
+    Upgrade::begin(&older, &files).unwrap();
 
     assert_eq!(files_period_seconds(&files), WEEK_SECONDS);
 }
@@ -37,7 +51,7 @@ fn a_files_recording_the_carry_makes_opens_for_recording() {
     let (older, files) = recordings("carried-opens");
     older_period_save(&older, b"604800");
 
-    period_carry(&older, &files).unwrap();
+    Upgrade::begin(&older, &files).unwrap();
 
     assert!(Recording::open(&files).is_ok());
 }
@@ -56,7 +70,7 @@ fn a_files_recording_that_holds_a_period_keeps_it() {
         .write(&Directory::open(&files).unwrap())
         .unwrap();
 
-    period_carry(&older, &files).unwrap();
+    Upgrade::begin(&older, &files).unwrap();
 
     assert_eq!(files_period_seconds(&files), HOUR_SECONDS);
 }
@@ -69,7 +83,7 @@ fn without_an_older_recording_the_files_recording_deletes_by_a_day() {
     // recording's period.
     let (older, files) = recordings("no-older");
 
-    period_carry(&older, &files).unwrap();
+    Upgrade::begin(&older, &files).unwrap();
 
     assert_eq!(
         files_period_seconds(&files),
@@ -86,7 +100,7 @@ fn a_damaged_older_period_is_an_error_and_carries_nothing() {
     let (older, files) = recordings("damaged");
     older_period_save(&older, b"a week");
 
-    let carried = period_carry(&older, &files);
+    let carried = Upgrade::begin(&older, &files);
 
     assert!(carried.is_err());
     assert_eq!(
@@ -102,11 +116,11 @@ fn the_switch_asks_the_older_recording_to_stop() {
     // older recording ages out.
     // Method: make the older recording's control file as its recorder does, ask the stop, and
     // read the file.
-    let (older, _files) = recordings("stopped");
+    let (older, files) = recordings("stopped");
     collector::recording::private::create_private_dir(&older).unwrap();
-    drop(Control::create(&older).unwrap());
+    prior_recorder(&older);
 
-    recorder_stop(&older).unwrap();
+    Upgrade::begin(&older, &files).unwrap();
 
     assert!(Control::open(&older).unwrap().stopping());
 }
@@ -115,170 +129,63 @@ fn the_switch_asks_the_older_recording_to_stop() {
 fn without_an_older_recording_the_switch_asks_nothing_to_stop() {
     // Goal: a Mac that never ran the older recording starts the switched app without an error.
     // Method: ask the stop of an older recording that does not exist.
-    let (older, _files) = recordings("no-recorder");
+    let (older, files) = recordings("no-recorder");
 
-    let stopped = recorder_stop(&older);
+    let stopped = Upgrade::begin(&older, &files);
 
     assert!(stopped.is_ok());
 }
 
 #[test]
-fn the_newest_modification_is_the_latest_time_any_file_of_the_recording_was_written() {
-    // Goal: no second the older recording kept was written after the file that holds it, so a
-    // deletion by the newest time any of its files was written never comes before its newest
-    // second leaves the retention period.
-    // Method: write files at three depths, the latest the deepest, and read the newest
-    // modification.
-    let (older, _files) = recordings("newest-deep");
-    older_file_write(&older, "foreground", morning());
-    older_file_write(&older, "data/7a54/part", after_morning(60));
-    older_file_write(&older, "data/7a54/minutes/a/b", after_morning(120));
+fn the_effective_period_survives_restart_in_both_preference_orders() {
+    // Save conflicting periods, then reopen the actual files writer twice.
+    for (old, new) in [(HOUR_SECONDS, WEEK_SECONDS), (WEEK_SECONDS, HOUR_SECONDS)] {
+        let (older, files) = recordings(&format!("conflict-{old}"));
+        older_period_save(&older, old.to_string().as_bytes());
+        files_period_save(&files, new);
 
-    let newest = newest_modification(&older).unwrap();
-
-    assert_eq!(newest, Some(after_morning(120)));
+        for _launch in 0..2 {
+            Upgrade::begin(&older, &files).unwrap();
+            let recording = Recording::open(&files).unwrap();
+            assert_eq!(files_period_seconds(recording.path()), new);
+        }
+        assert_eq!(
+            fs::read(older.join("retention/period")).unwrap(),
+            old.to_string().as_bytes()
+        );
+    }
 }
 
 #[test]
-fn the_stop_request_leaves_the_newest_modification_as_it_was() {
-    // Goal: the switch asks the older recording's recorder to stop through its control file at
-    // every launch, which records no second, so the request never keeps the recording past its
-    // period.
-    // Method: make the recording as its recorder does, set its files' times long past, ask the
-    // stop, and read the newest modification.
-    let (older, _files) = recordings("newest-stop");
-    collector::recording::private::create_private_dir(&older).unwrap();
+fn a_link_to_another_retention_directory_carries_nothing() {
+    // A linked retention directory cannot make an unrelated period authoritative.
+    let (older, files) = recordings("linked-period");
+    private::create_private_dir(&older).unwrap();
     drop(Control::create(&older).unwrap());
-    readings_modified_set(&older, morning());
+    let other = older.with_extension("other");
+    private::create_private_dir(&other).unwrap();
+    private::atomic_write(&other, "period", b"60").unwrap();
+    std::os::unix::fs::symlink(&other, older.join("retention")).unwrap();
 
-    recorder_stop(&older).unwrap();
+    let result = Upgrade::begin(&older, &files);
 
-    assert_eq!(newest_modification(&older).unwrap(), Some(morning()));
+    assert!(result.is_err());
+    assert!(!files.exists());
 }
 
 #[test]
-fn a_directory_s_time_is_not_a_modification() {
-    // Goal: a directory's time moves when its recorder deletes a file from it, which records no
-    // second, so only the files' times bound the newest second.
-    // Method: write a file at a time long past into a directory made now, and read the newest
-    // modification.
-    let (older, _files) = recordings("newest-directory");
-    older_file_write(&older, "data/7a54/part", morning());
+fn a_damaged_new_period_is_never_replaced_on_upgrade() {
+    // Damage the explicit setting and check both copies after a refused launch.
+    let (older, files) = recordings("bad-new");
+    older_period_save(&older, b"3600");
+    Recording::open(&files).unwrap();
+    private::atomic_write(&files, "period", b"broken").unwrap();
 
-    let newest = newest_modification(&older).unwrap();
+    let result = Upgrade::begin(&older, &files);
 
-    assert_eq!(newest, Some(morning()));
-}
-
-#[test]
-fn without_an_older_recording_there_is_no_newest_modification() {
-    // Goal: a Mac that never ran the older recording has nothing to delete.
-    // Method: read the newest modification of an older recording that does not exist.
-    let (older, _files) = recordings("newest-none");
-
-    let newest = newest_modification(&older).unwrap();
-
-    assert_eq!(newest, None);
-}
-
-#[test]
-fn an_older_recording_whose_newest_file_left_the_period_is_deleted() {
-    // Goal: the switched app deletes the older recording once its newest second is older than
-    // the period the user chose, since the files recording keeps the readings from then on.
-    // Method: write a file an hour and a second before the check, keep an hour in the files
-    // recording, and check.
-    let (older, files) = recordings("expired");
-    older_file_write(&older, "foreground", morning());
-    files_period_save(&files, HOUR_SECONDS);
-
-    let older_state = Expiry::new(&older, &files).check(after_morning(HOUR_SECONDS + 1));
-
-    assert_eq!(older_state.unwrap(), Older::Gone);
-    assert!(!older.exists());
-}
-
-#[test]
-fn an_older_recording_whose_newest_file_is_within_the_period_is_kept() {
-    // Goal: the older recording keeps every second the period still covers, so the user can
-    // return to it until the period passes.
-    // Method: write a file exactly an hour before the check, keep an hour, and check.
-    let (older, files) = recordings("within");
-    older_file_write(&older, "foreground", morning());
-    files_period_save(&files, HOUR_SECONDS);
-
-    let older_state = Expiry::new(&older, &files).check(after_morning(HOUR_SECONDS));
-
-    assert_eq!(older_state.unwrap(), Older::Kept);
-    assert!(older.exists());
-}
-
-#[test]
-fn a_period_shortened_since_the_last_check_deletes_at_the_next() {
-    // Goal: a period the user shortens in Settings deletes the older recording at the next
-    // check, as it deletes the files recording's minutes, without the app restarting.
-    // Method: check two hours after the file was written under a day, shorten the period to an
-    // hour, and check once the walk interval has passed.
-    let (older, files) = recordings("shortened");
-    older_file_write(&older, "foreground", morning());
-    files_period_save(&files, RetentionPeriod::DEFAULT.seconds());
-    let mut expiry = Expiry::new(&older, &files);
-    expiry.check(after_morning(2 * HOUR_SECONDS)).unwrap();
-    files_period_save(&files, HOUR_SECONDS);
-
-    let older_state = expiry.check(after_morning(3 * HOUR_SECONDS));
-
-    assert_eq!(older_state.unwrap(), Older::Gone);
-}
-
-#[test]
-fn a_file_written_since_the_last_walk_keeps_the_older_recording() {
-    // Goal: a recorder that wrote after the last walk keeps the seconds it wrote, so the
-    // deletion reads the files' times again before it deletes rather than trust an old walk.
-    // Method: check under an hour half an hour after the first file, write a second file fifty
-    // minutes after it, and check once the first file has left the period and the walk is due.
-    let (older, files) = recordings("rewritten");
-    older_file_write(&older, "foreground", morning());
-    files_period_save(&files, HOUR_SECONDS);
-    let mut expiry = Expiry::new(&older, &files);
-    expiry.check(after_morning(HOUR_SECONDS / 2)).unwrap();
-    older_file_write(&older, "data/7a54/part", after_morning(50 * 60));
-
-    let older_state = expiry.check(after_morning(3 * HOUR_SECONDS / 2));
-
-    assert_eq!(older_state.unwrap(), Older::Kept);
-    assert!(older.exists());
-}
-
-#[test]
-fn a_walk_waits_an_hour_after_the_last_one() {
-    // Goal: a walk reads the times of every file the older recording holds, two seconds of CPU
-    // time on a month of it, so the app walks it at most once an hour however short the period.
-    // Method: walk half an hour after the file under an hour, check just after the file leaves
-    // the period, and check again an hour after the walk.
-    let (older, files) = recordings("walk-interval");
-    older_file_write(&older, "foreground", morning());
-    files_period_save(&files, HOUR_SECONDS);
-    let mut expiry = Expiry::new(&older, &files);
-    expiry.check(after_morning(HOUR_SECONDS / 2)).unwrap();
-
-    let early = expiry.check(after_morning(HOUR_SECONDS + 1)).unwrap();
-    let due = expiry.check(after_morning(3 * HOUR_SECONDS / 2)).unwrap();
-
-    assert_eq!(early, Older::Kept);
-    assert_eq!(due, Older::Gone);
-}
-
-#[test]
-fn without_an_older_recording_nothing_is_left_to_delete() {
-    // Goal: a Mac that never ran the older recording, or whose older recording is deleted, has
-    // no check left to make.
-    // Method: check an older recording that does not exist.
-    let (older, files) = recordings("expiry-none");
-    files_period_save(&files, HOUR_SECONDS);
-
-    let older_state = Expiry::new(&older, &files).check(morning());
-
-    assert_eq!(older_state.unwrap(), Older::Gone);
+    assert!(result.is_err());
+    assert_eq!(fs::read(files.join("period")).unwrap(), b"broken");
+    assert_eq!(fs::read(older.join("retention/period")).unwrap(), b"3600");
 }
 
 /// The older recording and the files recording of the test `label`, neither made yet.
@@ -301,7 +208,38 @@ fn older_period_save(older: &Path, digits: &[u8]) {
         .create(&retention)
         .unwrap();
 
-    fs::write(retention.join("period"), digits).unwrap();
+    prior_recorder(older);
+    private::atomic_write(&retention, "period", digits).unwrap();
+}
+
+fn prior_recorder(older: &Path) {
+    drop(Control::create(older).unwrap());
+    for name in [
+        "data",
+        "recovery-data",
+        "ordinary",
+        "observations-known",
+        "observations-unknown",
+        "terminal",
+        "event-fragments",
+        "retention",
+    ] {
+        private::create_private_dir(&older.join(name)).unwrap();
+    }
+    let identity = collector::recording::read_identity(older).unwrap();
+    for (name, kind) in [
+        ("foreground", 1_u32),
+        ("maintenance", 2),
+        ("namespace-state", 0),
+    ] {
+        let mut bytes = vec![0; if kind == 0 { 256 } else { 4096 }];
+        bytes[..8].copy_from_slice(if kind == 0 { b"FDNSP002" } else { b"FDTXN002" });
+        bytes[8..12].copy_from_slice(&1_u32.to_be_bytes());
+        bytes[12..16].copy_from_slice(&kind.to_be_bytes());
+        bytes[16..24].copy_from_slice(&identity.0[0].to_be_bytes());
+        bytes[24..32].copy_from_slice(&identity.0[1].to_be_bytes());
+        private::atomic_write(older, name, &bytes).unwrap();
+    }
 }
 
 /// The period the files recording at `files` deletes by, the default where it does not exist.
@@ -315,59 +253,6 @@ fn files_period_seconds(files: &Path) -> u64 {
     }
 }
 
-/// Writes the file at `relative` inside the older recording at `older`, making its directories,
-/// and sets its modification time to `modified`.
-fn older_file_write(older: &Path, relative: &str, modified: SystemTime) {
-    let path = older.join(relative);
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(path.parent().unwrap())
-        .unwrap();
-    fs::write(&path, b"reading").unwrap();
-
-    modified_set(&path, modified);
-}
-
-/// Sets the modification time of every file the older recording at `older` holds but its control
-/// file to `modified`, as if its recorder wrote them then.
-fn readings_modified_set(older: &Path, modified: SystemTime) {
-    let mut directories = vec![older.to_owned()];
-    while let Some(directory) = directories.pop() {
-        for entry in fs::read_dir(&directory).unwrap() {
-            let entry = entry.unwrap();
-            if entry.file_type().unwrap().is_dir() {
-                directories.push(entry.path());
-            } else if entry.file_name() != "recorder.control" {
-                modified_set(&entry.path(), modified);
-            }
-        }
-    }
-}
-
-/// Sets the modification time of the file at `path` to `modified`.
-fn modified_set(path: &Path, modified: SystemTime) {
-    fs::File::options()
-        .write(true)
-        .open(path)
-        .unwrap()
-        .set_modified(modified)
-        .unwrap();
-}
-
-/// A time the tests write files at, long past, so no file the test writes at the clock's time
-/// matches it.
-fn morning() -> SystemTime {
-    SystemTime::UNIX_EPOCH + Duration::from_hours(498_922)
-}
-
-/// The time `seconds` after `morning`.
-fn after_morning(seconds: u64) -> SystemTime {
-    morning() + Duration::from_secs(seconds)
-}
-
-/// Saves `seconds` as the period of the files recording at `files`, making it where it is new,
-/// as the app's Settings save it.
 fn files_period_save(files: &Path, seconds: u64) {
     Recording::open(files).unwrap();
 

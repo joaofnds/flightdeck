@@ -368,7 +368,9 @@ fn open_settings_retention_files_period(recording: &Path) -> io::Result<u64> {
 /// Saves `period` to the files recording at `recording`, which its process applies at its next
 /// seal.
 fn set_retention_save_files(recording: &Path, period: RetentionPeriod) -> io::Result<()> {
-    period.write(&Directory::open(recording)?)
+    let root = Directory::open(recording)?;
+    root.file().try_lock()?;
+    period.write(&root)
 }
 
 fn settings_retention_control(id: &'static str, label: &'static str) -> Stateful<gpui::Div> {
