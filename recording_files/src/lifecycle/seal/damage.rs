@@ -163,13 +163,24 @@ impl<Builder: Build> Sealer<Builder> {
         let listed = self.listing.list(&directory, SAVED_MAX, |name| {
             count = count.strict_add(1);
             if let Some((file, inode, stamp)) = Name::damaged_parse(name) {
-                if directory
-                    .open_regular(&file)
-                    .and_then(|f| f.metadata())
-                    .is_ok_and(|metadata| metadata.ino() == inode)
-                {
-                    self.saved_inodes.push((inode, stamp));
+                match directory.open_regular(&file).and_then(|f| f.metadata()) {
+                    Ok(metadata) if metadata.ino() == inode => {}
+                    Ok(_) => {
+                        self.foreign = self.foreign.strict_add(1);
+                        return;
+                    }
+                    Err(error) => {
+                        super::notice_push(
+                            &mut self.notices,
+                            Notice::Failed {
+                                step: PassStep::Listing,
+                                error: error.kind(),
+                            },
+                        );
+                        return;
+                    }
                 }
+                self.saved_inodes.push((inode, stamp));
                 saved = saved.strict_add(1);
                 if period.is_some_and(|period| self.clock.expired(stamp, period))
                     && self.deletions.len() < DELETIONS_PER_PASS_MAX

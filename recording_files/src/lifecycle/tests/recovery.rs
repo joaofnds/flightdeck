@@ -199,6 +199,10 @@ fn an_unrelated_filename_cannot_set_the_expiry_of_damaged_history() {
     let mut process = Process::start(&path, &mac, run(2), &mut no_steps).unwrap();
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
 
+    assert_eq!(
+        std::fs::read(folder.join(name.as_str())).unwrap(),
+        b"foreign"
+    );
     assert!(
         std::fs::read_dir(folder)
             .unwrap()
