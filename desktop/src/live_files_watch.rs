@@ -1,19 +1,19 @@
-//! A watch on the files a recording appends to, which signals each time one of them grows and
-//! each time the recording opens or removes one, so the chart can draw a second as it lands
-//! rather than at the page's next tick.
+//! Wake the page on an append, a change to the recording's open files or a replacement
+//! in a directory of sealed minutes the page reads.
 use std::ffi::{CString, c_int};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{fs, ptr};
 
 use recording_files::lifecycle::OPEN_ENTRIES_MAX;
-use recording_files::names::{FileName, name_parse};
+use recording_files::names::{FileName, WALL_DAY_END, date_name, name_parse};
+use recording_files::period::Period;
 
 #[cfg(test)]
 #[path = "live_files_watch_tests.rs"]
@@ -23,9 +23,10 @@ pub(crate) mod tests;
 /// run left unsealed waits for the next run's recovery, so a recording holds more only after
 /// many runs in a row ended without one.
 const WATCHED_FILES_MAX: usize = 16;
-/// The events one wait takes at most, since the queue keeps one for each file it watches, one
-/// for each of the two directories and one for the stop.
-const EVENTS_MAX: usize = WATCHED_FILES_MAX + 3;
+/// Both the chart's hour and the held reading with its preceding tick can cross midnight.
+const WATCHED_DAYS_MAX: usize = 4;
+/// One event per watched file and day, plus the root, the open directory and the stop.
+const EVENTS_MAX: usize = WATCHED_FILES_MAX + WATCHED_DAYS_MAX + 3;
 /// The identity of the event that stops the watch's thread.
 const STOP: usize = 0;
 /// The interruptions one wait goes on through, since a signal to the app interrupts a wait
@@ -42,7 +43,9 @@ pub(super) struct FilesWatch {
     /// Replacing the period or the saved clock changes the recording directory
     /// even when the recorder has stopped appending to `open/`.
     _root: OwnedFd,
-    /// Why the thread ended before the watch was let go of, set before it signals.
+    days: Vec<(u64, OwnedFd)>,
+    days_changed: Arc<AtomicBool>,
+    /// The first failure to watch a day or to follow the files on the thread.
     failure: Arc<OnceLock<io::Error>>,
     /// When the thread last saw the files change, in nanoseconds since the epoch, set before it
     /// signals, and zero before it has.
@@ -64,6 +67,8 @@ impl FilesWatch {
 
         let failure = Arc::new(OnceLock::new());
         let changed_ns = Arc::new(AtomicU64::new(0));
+        let days_changed = Arc::new(AtomicBool::new(false));
+        let thread_days_changed = Arc::clone(&days_changed);
         let thread_queue = Arc::clone(&queue);
         let thread_failure = Arc::clone(&failure);
         let thread_changed_ns = Arc::clone(&changed_ns);
@@ -75,21 +80,83 @@ impl FilesWatch {
                     open: &open,
                     open_path,
                     changed_ns: &thread_changed_ns,
+                    days_changed: &thread_days_changed,
                 };
                 if let Err(error) = watch.run(files, &*signal) {
-                    if thread_failure.set(error).is_err() {
-                        unreachable!("the watch's one thread fails once");
-                    }
+                    thread_failure.get_or_init(|| error);
                     signal();
                 }
             })?;
         Ok(Self {
             queue,
             _root: root,
+            days: Vec::with_capacity(WATCHED_DAYS_MAX),
+            days_changed,
             failure,
             changed_ns,
             thread: Some(thread),
         })
+    }
+
+    /// A rename in a day directory can replace a minute without touching the root
+    /// or any open file. Arm the watch before reading, even while the chart is held.
+    pub(super) fn follow_days(
+        &mut self,
+        recording: &Path,
+        chart: std::ops::Range<u64>,
+        chosen: Option<std::ops::Range<u64>>,
+    ) {
+        let ranges = std::iter::once(chart).chain(chosen).map(|seconds| {
+            let first = seconds.start / Period::Day.seconds();
+            let end = seconds
+                .end
+                .div_ceil(Period::Day.seconds())
+                .min(WALL_DAY_END);
+            first..end
+        });
+        if ranges
+            .clone()
+            .any(|days| days.end.saturating_sub(days.start) > 2)
+        {
+            self.failure
+                .get_or_init(|| io::Error::other("the chart exceeds the day watch limit"));
+            return;
+        }
+        self.days
+            .retain(|(day, _)| ranges.clone().any(|days| days.contains(day)));
+        for day in ranges.flatten() {
+            if self.days.iter().any(|(watched, _)| *watched == day) {
+                continue;
+            }
+            if let Err(error) = self.follow_day(recording, day) {
+                // A failed watch leaves the page reading at its ticks.
+                self.failure.get_or_init(|| error);
+                break;
+            }
+        }
+    }
+
+    fn follow_day(&mut self, recording: &Path, day: u64) -> io::Result<()> {
+        assert!(self.days.len() < WATCHED_DAYS_MAX);
+        match event_only_open(&recording.join(date_name(day).as_str())) {
+            Ok(directory) => {
+                queue_change(&self.queue, &[vnode_event(&directory)?])?;
+                self.days.push((day, directory));
+            }
+            // The root watch reports a new directory.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        Ok(())
+    }
+
+    /// Reopen the directories by name on the next read in case a day itself moved.
+    pub(super) fn take_days_changed(&mut self) -> bool {
+        let changed = self.days_changed.swap(false, Ordering::AcqRel);
+        if changed {
+            self.days.clear();
+        }
+        changed
     }
 
     /// When the watch last saw the files change, in nanoseconds since the epoch, none before it
@@ -134,6 +201,7 @@ struct Watch<'watch> {
     open: &'watch OwnedFd,
     open_path: PathBuf,
     changed_ns: &'watch AtomicU64,
+    days_changed: &'watch AtomicBool,
 }
 
 impl Watch<'_> {
@@ -148,6 +216,15 @@ impl Watch<'_> {
             let taken = queue_wait(self.queue, &mut events)?;
             if taken.iter().any(|event| event.filter == libc::EVFILT_USER) {
                 return Ok(());
+            }
+            // Only the root and day directories can change sealed inputs.
+            if taken.iter().any(|event| {
+                event.ident != open
+                    && !files
+                        .iter()
+                        .any(|file| descriptor_ident(file).ok() == Some(event.ident))
+            }) {
+                self.days_changed.store(true, Ordering::Release);
             }
             if taken.iter().any(|event| event.ident == open) {
                 // Closing a file's descriptor removes its event from the queue, and the files

@@ -307,19 +307,22 @@ impl LiveDashboard {
 
         let mut prior = chart.group_before_read(route, &chosen, controls, &self.incident.borrow());
         let watched = chart.watch_keep();
-        let now = (chart.window.clock)();
+        let days_changed = chart
+            .watch
+            .as_mut()
+            .is_some_and(FilesWatch::take_days_changed);
         let previous = chart.last_read;
         let cutoff = chart.kept_from;
-        let read = chart.read(route, laid, now, &chosen);
-        let cutoff_changed = cutoff != chart.kept_from;
-        if cutoff_changed {
-            // Even if the selection and latest sample stayed the same, the old
-            // frame and its coverage may include rows the new cutoff excludes.
+        let read = chart.read(route, laid, (chart.window.clock)(), &chosen);
+        let inputs_changed = days_changed || cutoff != chart.kept_from;
+        if inputs_changed {
+            // A replacement or expiry can change a held query's rows without
+            // changing the selection or latest sample.
             self.incident.borrow_mut().invalidate();
             prior = None;
         }
         let drawn_changed =
-            cutoff_changed || read == Ok(true) || chart.last_read != previous || prior.is_some();
+            inputs_changed || read == Ok(true) || chart.last_read != previous || prior.is_some();
         let failure = read.as_ref().err().map(ToString::to_string);
         // A read that failed leaves the charts older than a watch that failed does, so its error
         // shows first.
@@ -1347,6 +1350,14 @@ impl FilesChart {
         now_second: u64,
         groups: &GroupsRead<'_>,
     ) -> Result<u64, FilesError> {
+        let first = seconds.start.saturating_sub(NEWEST_TRAIL_SECONDS);
+        let chart = self.seconds_read(first, seconds.end);
+        let chosen = self
+            .read_second
+            .map(|second| self.read_chosen_second_seconds(second));
+        if let Some(watch) = &mut self.watch {
+            watch.follow_days(&self.recording, chart, chosen);
+        }
         let mut level = level_for(seconds.end - seconds.start, self.read_pixels);
         let mut first = self.read_files_at(level, seconds, groups)?;
         // Each reading of a second is a point, and runs whose clocks overlap, as after the Mac's

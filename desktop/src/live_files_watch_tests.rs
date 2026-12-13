@@ -124,6 +124,35 @@ fn a_watch_whose_files_are_gone_signals_why_it_stopped() {
 }
 
 #[test]
+fn a_chart_and_a_separate_selection_can_both_cross_midnight() {
+    // Goal: a correction on either side of either midnight wakes the page.
+    // Method: change one day at a time, consuming the watch signal before the next.
+    use recording_files::names::date_name;
+    use recording_files::period::Period;
+
+    let path = recording_path("watch-midnights");
+    let _recording = Recording::open(&path).unwrap();
+    let directories = [0, 1, 2, 3].map(|day| path.join(date_name(day).as_str()));
+    for day in &directories {
+        std::fs::create_dir(day).unwrap();
+    }
+    let (signal, signaled) = signal_channel();
+    let mut watch = FilesWatch::start(&path, signal).unwrap();
+    let midnight = Period::Day.seconds();
+    for day in directories {
+        watch.follow_days(
+            &path,
+            3 * midnight - 60..3 * midnight + 60,
+            Some(midnight - 1..midnight + 1),
+        );
+        std::fs::write(day.join("minute"), []).unwrap();
+        assert_eq!(signaled.recv_timeout(WAIT), Ok(()));
+        assert!(watch.take_days_changed());
+        assert!(watch.failure().is_none());
+    }
+}
+
+#[test]
 fn a_recording_with_as_many_open_files_as_the_watch_follows_is_watched() {
     // Goal: the watch follows every open file up to its bound.
     // Method: append a second of each of sixteen runs, which leaves sixteen open files, and

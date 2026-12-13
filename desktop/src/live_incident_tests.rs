@@ -174,6 +174,57 @@ fn the_same_selection_recovers_from_a_read_error_without_a_watch_event() {
 }
 
 #[gpui::test]
+fn a_replaced_minute_refreshes_coverage_for_the_same_held_tick(cx: &mut gpui::TestAppContext) {
+    // Goal: a pin keeps its tick but drops the coverage of the old minute.
+    // Method: replace only the minute, with the selected process absent at the pin.
+    use super::super::app_list_tests::bundle_key;
+    use super::super::apps_tests::STEADY;
+    use super::super::groups_tests::{
+        executable_filter, recording_of_programs_running, steady_groups,
+    };
+    use super::super::hold_tests::{minute_file, process_started};
+    use super::super::tests::{MORNING, hold_second, window_from_files_after};
+    use super::super::watch::tests::{WAIT, signal_channel};
+    use crate::live_dashboard::LiveDashboard;
+    use recording_files::second::PROCESS_READINGS;
+
+    let sealed = |label, ticks| {
+        let readings = [0; PROCESS_READINGS];
+        let path = recording_of_programs_running(
+            label,
+            steady_groups,
+            &[(0, readings, ticks), (1, readings, 0..6)],
+        );
+        process_started(&Recording::open(&path).unwrap(), MORNING + 60);
+        let minute = minute_file(&path, [1; 16], MORNING);
+        (path, minute)
+    };
+    let (path, old) = sealed("coverage-before", 0..6);
+    let (_, new) = sealed("coverage-after", 0..2);
+    assert_eq!(old.file_name(), new.file_name());
+    let (signal, signaled) = signal_channel();
+    let (page, mut context) = window_from_files_after(cx, "apps", path, MORNING + 6, |page| {
+        page.request.app = Some(bundle_key(STEADY));
+        page.request.executable = Some(executable_filter(b"steady"));
+        page.files_chart_wake_with(signal);
+    });
+    hold_second(&page, &mut context, MORNING + 3);
+    let measured = |page: &LiveDashboard| page.incident.borrow().result.unwrap().unwrap().measured;
+    assert_eq!(page.read_with(&context, |page, _| measured(page)), 1);
+
+    std::fs::rename(new, old).unwrap();
+    assert_eq!(signaled.recv_timeout(WAIT), Ok(()));
+    page.update(&mut context, LiveDashboard::files_chart_wake);
+    context.run_until_parked();
+
+    page.read_with(&context, |page, _| {
+        assert_eq!(page.displayed_pin(), Some(MORNING + 3));
+        assert_eq!(measured(page), 0);
+    });
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn failed_coverage_keeps_the_previous_frame_until_the_retry_succeeds(
     cx: &mut gpui::TestAppContext,
 ) {
