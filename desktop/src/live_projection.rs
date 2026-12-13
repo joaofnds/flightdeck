@@ -1122,8 +1122,8 @@ fn pressure_cells<O: Observations + ?Sized>(
     timeline_cells(panel, domain, points, coordinates, pressure_state)?;
     panel.states = Some(vec!["Normal".into(), "Warning".into(), "Critical".into()]);
     panel.help = Some(format!(
-        "macOS memory pressure by observed second. The chosen same-second \
-        publication takes priority; otherwise the latest reading is shown. Blank means \
+        "macOS memory pressure by observed second. The chosen reading of a second takes \
+        priority; otherwise the latest reading is shown. Blank means \
         unavailable or unrecognized, including gaps. {STATE_STATISTICS_HELP}"
     ));
 

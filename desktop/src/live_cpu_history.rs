@@ -37,9 +37,6 @@ struct CPUHistoryWire {
 struct CPUObservation {
     run: String,
     boot: String,
-    /// The old recording's number for the reading, none for a reading of the files, which name
-    /// it by its run, part and tick.
-    publication: Option<u64>,
     run_tick: u64,
     wall_ns: u64,
 }
@@ -341,7 +338,7 @@ fn intervals_remove_occluded(intervals: &mut Vec<CPUInterval>, first_ns: u64) {
 }
 
 fn activity_observation(observation: &CPUObservation) -> Value {
-    json!({"run":observation.run,"boot":observation.boot,"publication":observation.publication,
+    json!({"run":observation.run,"boot":observation.boot,
         "run_tick":observation.run_tick,"wall_ns":observation.wall_ns})
 }
 

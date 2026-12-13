@@ -87,7 +87,7 @@ fn readings(cards: &[super::Card]) -> Vec<(&str, String)> {
 }
 
 fn selection(resources: &Value) -> Value {
-    let selected = json!({"run": "run", "boot": "boot", "publication": 9,
+    let selected = json!({"run": "run", "boot": "boot",
         "wall_ns": 1_000_000_000_000_u64});
     let mut summary = selected.clone();
     for (key, value) in resources.as_object().unwrap() {

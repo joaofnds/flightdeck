@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::charts::{PANEL, TEXT};
 use crate::live_dashboard::LiveDashboard;
-use crate::live_request::{identity_publication, identity_run_boot};
+use crate::live_request::identity_run_boot;
 
 #[derive(Debug, Deserialize)]
 #[cfg_attr(test, derive(serde::Serialize))]
@@ -190,8 +190,8 @@ impl CPUActivity {
             }
         }
         if let Some(previous) = &self.previous_observation {
-            let before = observation_signature(previous)?;
-            let after = observation_signature(&self.observation)?;
+            let before = identity_run_boot(previous)?;
+            let after = identity_run_boot(&self.observation)?;
             if before.0 != after.0 {
                 return Err("Logical CPU interval crosses runs".into());
             }
@@ -226,19 +226,6 @@ impl CPUActivity {
         );
         if !consecutive(ticks.0, ticks.1) {
             return Err("Logical CPU interval is not consecutive".into());
-        }
-        let publications = (
-            observation_signature(previous)?.2,
-            observation_signature(&self.observation)?.2,
-        );
-        match publications {
-            (Some(before), Some(after)) => {
-                if !consecutive(before, after) {
-                    return Err("Logical CPU interval is not consecutive".into());
-                }
-            }
-            (None, None) => {}
-            _ => return Err("Logical CPU interval crosses recordings".into()),
         }
         let before = observation_number(previous, "wall_ns")?;
         let after = observation_number(&self.observation, "wall_ns")?;
@@ -496,24 +483,11 @@ fn segment_fill(value: Option<f32>, segment: u8) -> gpui::Rgba {
 
 /// Refuses `observation` where it names another reading than `selected`.
 fn observation_validate(observation: &Value, selected: &Value) -> Result<(), String> {
-    if observation_signature(observation)? != observation_signature(selected)? {
+    if identity_run_boot(observation)? != identity_run_boot(selected)? {
         return Err("Live payload does not match the selected observation".to_owned());
     }
 
     Ok(())
-}
-
-/// The run, boot and publication `observation` names: the old recording's publication, none for
-/// a reading of the files, which name it by its run, boot and tick alone.
-fn observation_signature(observation: &Value) -> Result<(String, String, Option<u64>), String> {
-    let (run, boot) = identity_run_boot(observation)?;
-    let stamp = observation.get("stamp").unwrap_or(observation);
-    let publication = match &stamp["publication"] {
-        Value::Null => None,
-        _ => Some(identity_publication(observation)?),
-    };
-
-    Ok((run, boot, publication))
 }
 
 fn observation_number(observation: &Value, field: &str) -> Result<u64, String> {
@@ -530,11 +504,11 @@ mod tests {
     fn activity() -> Value {
         json!({"observation":{
             "run":"00000000000000010000000000000002",
-            "boot":"00000000000000030000000000000004", "publication":2,
+            "boot":"00000000000000030000000000000004",
             "run_tick":2,"wall_ns":2_000_000_000},
             "previous_observation":{
                 "run":"00000000000000010000000000000002",
-                "boot":"00000000000000030000000000000004", "publication":1,
+                "boot":"00000000000000030000000000000004",
                 "run_tick":1,"wall_ns":1_000_000_000},
             "interval_available":true,"unavailable_reason":null,
             "cpus":[{"cpu":0,"busy_percent":25.0}]})
@@ -626,32 +600,14 @@ mod tests {
     }
 
     #[test]
-    fn rejects_a_payload_from_another_selected_publication() {
-        // Goal: activity cannot silently use a sibling observation.
-        // Method: compare a valid payload with a selected identity at another publication.
+    fn rejects_a_payload_from_another_selected_run() {
+        // Goal: activity cannot silently use a reading of another run.
+        // Method: compare a valid payload with a selected identity of another run.
         let payload = activity();
         let mut selected = payload["observation"].clone();
-        selected["publication"] = json!(3);
+        selected["run"] = json!("00000000000000050000000000000006");
 
         assert!(CPUActivity::decode(payload, &selected).is_err());
-    }
-
-    #[test]
-    fn refuses_an_interval_from_a_reading_of_the_files_to_one_of_the_worker() {
-        // Goal: an interval whose newer reading comes from the files, which name no publication,
-        // and whose older one names a publication, as the old recording's readings did, never
-        // draws, since its two readings are counted from different places.
-        // Method: decode an interval whose newer reading has no publication.
-        let mut payload = activity();
-        payload["observation"]["publication"] = Value::Null;
-        let selected = payload["observation"].clone();
-
-        let refusal = CPUActivity::decode(payload, &selected).err();
-
-        assert_eq!(
-            refusal.as_deref(),
-            Some("Logical CPU interval crosses recordings")
-        );
     }
 
     #[test]
@@ -712,7 +668,7 @@ mod tests {
 
     #[test]
     fn rejects_a_counter_interval_crossing_a_missing_second() {
-        // Goal: consecutive publication numbers alone cannot bridge a missing wall second.
+        // Goal: consecutive ticks alone cannot bridge a missing wall second.
         // Method: move the current observation two seconds past its predecessor.
         let mut payload = activity();
         payload["observation"]["wall_ns"] = json!(3_000_000_000_u64);

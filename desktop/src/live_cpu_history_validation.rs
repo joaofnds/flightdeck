@@ -188,14 +188,6 @@ impl CPUHistoryWire {
     }
 }
 
-/// What names a reading within its run and boot: the old recording's publication, or the tick
-/// of a reading of the files, which have no publication.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum ReadingNumber {
-    Publication(u64),
-    Tick(u64),
-}
-
 impl CPUObservation {
     fn validate(&self) -> Result<(), String> {
         for text in [&self.run, &self.boot] {
@@ -211,15 +203,12 @@ impl CPUObservation {
         Ok(())
     }
 
-    fn identity(&self) -> (&str, &str, ReadingNumber) {
-        let numbered = match self.publication {
-            Some(publication) => ReadingNumber::Publication(publication),
-            None => ReadingNumber::Tick(self.run_tick),
-        };
-        (&self.run, &self.boot, numbered)
+    /// What names the reading: its run, its boot and its tick within the run.
+    fn identity(&self) -> (&str, &str, u64) {
+        (&self.run, &self.boot, self.run_tick)
     }
 
-    fn order(&self) -> (u64, (&str, &str, ReadingNumber)) {
+    fn order(&self) -> (u64, (&str, &str, u64)) {
         (self.wall_ns, self.identity())
     }
 }
@@ -241,16 +230,6 @@ impl CPUSample {
 
         if before.boot != after.boot {
             return Err("CPU history interval crosses boots".into());
-        }
-
-        match (before.publication, after.publication) {
-            (Some(before), Some(after)) => {
-                if before.checked_add(1) != Some(after) {
-                    return Err("CPU history interval has nonconsecutive publications".into());
-                }
-            }
-            (None, None) => {}
-            _ => return Err("CPU history interval crosses recordings".into()),
         }
 
         if before.run_tick.checked_add(1) != Some(after.run_tick) {

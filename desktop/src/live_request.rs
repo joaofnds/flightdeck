@@ -100,8 +100,7 @@ pub(crate) fn app_key_bytes(text: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-/// The run and boot `value` names, which an identity of a reading of the files names too, though
-/// it names no publication.
+/// The run and boot `value` names.
 pub(crate) fn identity_run_boot(value: &Value) -> Result<(String, String), String> {
     let stamp = match value.get("stamp") {
         Some(stamp) => stamp,
@@ -112,20 +111,6 @@ pub(crate) fn identity_run_boot(value: &Value) -> Result<(String, String), Strin
         identity_text(&stamp["run"])?,
         identity_text(&stamp["boot"])?,
     ))
-}
-
-pub(crate) fn identity_publication(value: &Value) -> Result<u64, String> {
-    let stamp = match value.get("stamp") {
-        Some(stamp) => stamp,
-        None => value,
-    };
-
-    match &stamp["publication"] {
-        Value::String(text) => text.parse::<u64>().map_err(|error| error.to_string()),
-        value => value
-            .as_u64()
-            .ok_or_else(|| "Missing observation publication".to_owned()),
-    }
 }
 
 fn identity_text(value: &Value) -> Result<String, String> {

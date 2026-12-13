@@ -220,12 +220,11 @@ fn files_rows(
         .collect()
 }
 
-/// The identity of the reading that stands at `place`, which names no publication.
+/// The identity of the reading that stands at `place`.
 fn observation_of(place: &Place) -> CPUObservation {
     CPUObservation {
         run: format!("{:032x}", u128::from_be_bytes(place.run)),
         boot: format!("{:032x}", place.boot),
-        publication: None,
         run_tick: place.tick,
         wall_ns: place.wall_ns,
     }

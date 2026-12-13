@@ -598,17 +598,13 @@ fn cpu_history_reading(history: &CPUHistory, inspection: Option<CPUInspection>) 
         Some(value) => format!("{value:.0}%"),
         None => "Unavailable".into(),
     };
-    let label = format!(
+    format!(
         "Logical CPU {} · {} · {}.{:03}",
         cpu.cpu(),
         reading,
         crate::live_presentation::clock(sample.observation.wall_ns / super::NS, true),
         sample.observation.wall_ns % super::NS / 1_000_000,
-    );
-    match sample.observation.publication {
-        Some(publication) => format!("{label} · publication {publication}"),
-        None => label,
-    }
+    )
 }
 
 fn cpu_history_paint(
