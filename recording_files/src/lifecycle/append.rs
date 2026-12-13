@@ -342,14 +342,14 @@ impl Checkpoint {
 
     /// Release the descriptors only after both the files and their names have reached disk.
     /// Count file syncs as they succeed, even when a later file or the directory fails.
-    pub fn sync(&mut self, files: &mut u64) -> io::Result<Synced> {
-        self.sync_with(files, file_sync)
+    pub fn sync(&mut self, file_synced: impl FnMut() -> io::Result<()>) -> io::Result<Synced> {
+        self.sync_with(file_sync, file_synced)
     }
 
     fn sync_with(
         &mut self,
-        files: &mut u64,
         mut sync: impl FnMut(&File) -> io::Result<Synced>,
+        mut file_synced: impl FnMut() -> io::Result<()>,
     ) -> io::Result<Synced> {
         assert!(!self.files.is_empty());
         let mut result = Synced::Full;
@@ -357,7 +357,7 @@ impl Checkpoint {
             if sync(file)? == Synced::Plain {
                 result = Synced::Plain;
             }
-            *files = files.strict_add(1);
+            file_synced()?;
         }
         if sync(self.open.file())? == Synced::Plain {
             result = Synced::Plain;

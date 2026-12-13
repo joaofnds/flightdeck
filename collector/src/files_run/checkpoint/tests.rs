@@ -1,4 +1,5 @@
 use std::io;
+use std::sync::Mutex;
 
 use recording_files::bounds::FACTS_BYTES_MAX;
 use recording_files::facts::{Facts, facts_encode};
@@ -20,17 +21,17 @@ fn every_wall_minute_offset_meets_the_allowance_even_if_the_builder_misses_two_p
         for second in 0..180 {
             let now = second * TICK_PERIOD_NS;
             if now == next {
-                if let Some((through, files)) = syncing.take() {
-                    state
-                        .confirmed(through, files, now, Ok(Synced::Full))
-                        .unwrap();
+                if let Some(through) = syncing.take() {
+                    state.confirmed(through, now, Ok(Synced::Full)).unwrap();
                 }
                 let mut batch = Checkpoint::new(&run.appender).unwrap();
                 next = match state.next(now, &mut batch).unwrap() {
                     Step::Wait(duration) => now + u64::try_from(duration.as_nanos()).unwrap(),
                     Step::Sync(through) => {
-                        let files = u64::try_from(batch.file_count()).unwrap();
-                        syncing = Some((through, files));
+                        for _ in 0..batch.file_count() {
+                            state.progress.file_synced();
+                        }
+                        syncing = Some(through);
                         now + TICK_PERIOD_NS
                     }
                     Step::End => panic!("a live run stopped"),
@@ -58,15 +59,71 @@ fn a_stalled_flush_reports_the_oldest_unconfirmed_append_and_all_its_successors(
     assert!(matches!(step, Step::Sync(1)));
     run.append(&mut state, 60, 119);
 
-    state.sampled(LIMIT_NS + 1);
+    state.sampled(LIMIT_NS + 1).unwrap();
     state.observe(&run.appender, &run.second.tick, Outcome::Paused);
-    let result = state.check(LIMIT_NS + 1);
+    let result = state.finish_append(LIMIT_NS + 1);
 
     assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
     assert_eq!(state.progress.sampled, 3);
     assert_eq!(state.progress.appended, 2);
     assert_eq!(state.progress.durable, 0);
     assert_eq!(state.progress.age_ns(LIMIT_NS + 1), LIMIT_NS + 1);
+}
+
+#[test]
+fn a_failed_watchdog_clock_stops_recording() {
+    // Fail the independent clock between ticks. Stop before a new write can block.
+    let run = Trial::new("clock-failure");
+    let shared = Mutex::new(State::new(&run.appender).unwrap());
+
+    let failed = Err(io::Error::from(io::ErrorKind::InvalidData));
+    let deadline = super::watchdog::check(&shared, failed);
+    let append = shared.lock().unwrap().sampled(0);
+
+    assert_eq!(deadline.unwrap_err().kind(), io::ErrorKind::InvalidData);
+    assert_eq!(append.unwrap_err().kind(), io::ErrorKind::InvalidData);
+}
+
+#[test]
+fn a_pause_after_a_watchdog_timeout_keeps_the_longest_delay() {
+    // Let the watchdog see a stalled append before a full disk turns it into a pause.
+    let run = Trial::new("late-pause");
+    let mut state = State::new(&run.appender).unwrap();
+    state.sampled(0).unwrap();
+    let shared = Mutex::new(state);
+
+    let deadline = super::watchdog::check(&shared, Ok(61 * TICK_PERIOD_NS));
+    let mut state = shared.lock().unwrap();
+    let at_timeout = state.progress.longest_ns;
+    state.observe(&run.appender, &run.second.tick, Outcome::Paused);
+    let append = state.finish_append(62 * TICK_PERIOD_NS);
+
+    assert_eq!(deadline.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    assert_eq!(at_timeout, 61 * TICK_PERIOD_NS);
+    assert_eq!(append.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    assert_eq!(state.progress.longest_ns, 62 * TICK_PERIOD_NS);
+    assert_eq!(state.progress.age_ns(63 * TICK_PERIOD_NS), 0);
+}
+
+#[test]
+fn a_gap_after_a_stalled_first_append_keeps_the_missed_deadline() {
+    // Detect a late append even if it returns before the watchdog runs. Fail the first
+    // write after 61 awake seconds, leaving no file to confirm.
+    let run = Trial::new("late-gap");
+    let mut state = State::new(&run.appender).unwrap();
+    let gap = Outcome::Gap {
+        error: io::ErrorKind::Other,
+        cleanup: None,
+    };
+    state.sampled(0).unwrap();
+
+    state.observe(&run.appender, &run.second.tick, gap);
+    let result = state.finish_append(61 * TICK_PERIOD_NS);
+
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    assert_eq!(state.progress.longest_ns, 61 * TICK_PERIOD_NS);
+    assert_eq!(state.progress.age_ns(62 * TICK_PERIOD_NS), 0);
+    assert_eq!(state.progress.appended, 0);
 }
 
 #[test]
@@ -83,7 +140,7 @@ fn an_append_during_a_sync_needs_its_own_confirmation() {
     run.append(&mut state, 31, 61);
 
     state
-        .confirmed(1, 1, 32 * TICK_PERIOD_NS, Ok(Synced::Full))
+        .confirmed(1, 32 * TICK_PERIOD_NS, Ok(Synced::Full))
         .unwrap();
 
     assert_eq!(state.progress.durable, 1);
@@ -95,7 +152,7 @@ fn an_append_during_a_sync_needs_its_own_confirmation() {
     let mut last = Checkpoint::new(&run.appender).unwrap();
     let step = state.next(33 * TICK_PERIOD_NS, &mut last).unwrap();
     assert!(matches!(step, Step::Sync(2)));
-    let result = state.confirmed(2, 1, 34 * TICK_PERIOD_NS, Ok(Synced::Plain));
+    let result = state.confirmed(2, 34 * TICK_PERIOD_NS, Ok(Synced::Plain));
     assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Unsupported);
     assert_eq!(state.progress.durable, 1);
     assert_eq!(state.progress.plain, 1);
@@ -134,6 +191,25 @@ fn a_minute_asleep_does_not_age_an_unconfirmed_sample() {
 }
 
 #[test]
+fn a_batch_awaiting_confirmation_reports_its_completed_file_syncs() {
+    // Count work even if shutdown stops waiting. Flush two parts and withhold confirmation.
+    let mut run = Trial::new("awaiting-confirmation");
+    let mut state = State::new(&run.appender).unwrap();
+    let mut batch = Checkpoint::new(&run.appender).unwrap();
+    run.append(&mut state, 0, 59);
+    run.append(&mut state, 1, 60);
+    let step = state.next(30 * TICK_PERIOD_NS, &mut batch).unwrap();
+    assert!(matches!(step, Step::Sync(2)));
+
+    let shared = Mutex::new(state);
+    super::flush_batch(&shared, &mut batch).unwrap();
+
+    let state = shared.lock().unwrap();
+    assert_eq!(state.progress.files, 2);
+    assert_eq!(state.progress.durable, 0);
+}
+
+#[test]
 fn a_failed_directory_sync_charges_completed_files_and_confirms_nothing() {
     // Goal: a partial checkpoint exposes the actual backlog and what it already cost.
     // Method: take a two-part batch, complete both files and fail its directory.
@@ -146,7 +222,9 @@ fn a_failed_directory_sync_charges_completed_files_and_confirms_nothing() {
     assert!(matches!(step, Step::Sync(2)));
 
     let failed = Err(io::Error::from(io::ErrorKind::StorageFull));
-    let result = state.confirmed(2, 2, 31 * TICK_PERIOD_NS, failed);
+    state.progress.file_synced();
+    state.progress.file_synced();
+    let result = state.confirmed(2, 31 * TICK_PERIOD_NS, failed);
 
     assert_eq!(result.unwrap_err().kind(), io::ErrorKind::StorageFull);
     assert_eq!(state.progress.files, 2);
@@ -167,7 +245,7 @@ fn a_late_confirmation_keeps_the_timeout_and_only_the_newer_backlog() {
     assert!(matches!(step, Step::Sync(1)));
     run.append(&mut state, 31, 31);
 
-    let result = state.confirmed(1, 1, 61 * TICK_PERIOD_NS, Ok(Synced::Full));
+    let result = state.confirmed(1, 61 * TICK_PERIOD_NS, Ok(Synced::Full));
 
     assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
     assert_eq!(state.progress.durable, 1);
@@ -210,10 +288,10 @@ impl Trial {
         tick.wall_ns = (1_796_119_200 + wall_second) * TICK_PERIOD_NS;
         tick.continuous_ns = tick.tick * TICK_PERIOD_NS;
         tick.awake_ns = second * TICK_PERIOD_NS;
-        state.sampled(tick.awake_ns);
+        state.sampled(tick.awake_ns).unwrap();
         let outcome = self.appender.append(&self.second, |_| unreachable!());
         assert_eq!(outcome, Outcome::Written);
         state.observe(&self.appender, &self.second.tick, outcome);
-        state.check(self.second.tick.awake_ns).unwrap();
+        state.finish_append(self.second.tick.awake_ns).unwrap();
     }
 }

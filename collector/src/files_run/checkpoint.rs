@@ -82,7 +82,7 @@ impl Checkpoints {
 
     pub(super) fn sampled(&self, awake_ns: u64) -> io::Result<()> {
         let mut state = self.state.lock().map_err(|_| io::ErrorKind::Other)?;
-        state.sampled(awake_ns);
+        state.sampled(awake_ns)?;
         if state.progress.oldest_ns.is_none() {
             self.watchdog.wake();
         }
@@ -101,7 +101,7 @@ impl Checkpoints {
         if was_empty && state.pending_since_ns.is_some() {
             self.worker.thread().unpark();
         }
-        let observed = state.check(observation_times(self.timebase)?.awake_ns);
+        let observed = state.finish_append(observation_times(self.timebase)?.awake_ns);
         drop(state);
         if observed.is_err() || self.worker.is_finished() {
             tell(&[told::PAUSED, "waiting for a recording checkpoint"]);
@@ -175,13 +175,15 @@ impl State {
         })
     }
 
-    fn sampled(&mut self, awake_ns: u64) {
-        self.progress.appending_ns = Some(awake_ns);
+    fn sampled(&mut self, awake_ns: u64) -> io::Result<()> {
         self.progress.sampled = self.progress.sampled.strict_add(1);
+        self.health()?;
+        self.progress.appending_ns = Some(awake_ns);
+
+        Ok(())
     }
 
     fn observe(&mut self, appender: &Appender, tick: &Tick, outcome: Outcome) {
-        self.progress.appending_ns = None;
         if outcome == Outcome::Written {
             self.progress.appended = self.progress.appended.strict_add(1);
             assert!(self.progress.appended <= self.progress.sampled);
@@ -194,10 +196,17 @@ impl State {
         }
     }
 
-    fn check(&mut self, now_ns: u64) -> io::Result<()> {
-        if self.progress.age_ns(now_ns) > LIMIT_NS {
+    fn finish_append(&mut self, now_ns: u64) -> io::Result<()> {
+        let age_ns = self.progress.record_age_ns(now_ns);
+        self.progress.appending_ns = None;
+        if age_ns > LIMIT_NS {
             self.failed.get_or_insert(io::ErrorKind::TimedOut);
         }
+
+        self.health()
+    }
+
+    fn health(&self) -> io::Result<()> {
         match self.failed {
             None => Ok(()),
             Some(error) => Err(error.into()),
@@ -205,9 +214,7 @@ impl State {
     }
 
     fn next(&mut self, now_ns: u64, batch: &mut Checkpoint) -> io::Result<Step> {
-        if let Some(error) = self.failed {
-            return Err(error.into());
-        }
+        self.health()?;
         let Some(oldest) = self.pending_since_ns else {
             return Ok(if self.stopping {
                 Step::End
@@ -228,16 +235,13 @@ impl State {
     fn confirmed(
         &mut self,
         through: u64,
-        files: u64,
         now_ns: u64,
         synced: io::Result<Synced>,
     ) -> io::Result<()> {
         let progress = &mut self.progress;
         assert!(through > progress.durable);
         assert!(through <= progress.appended);
-        let age_ns = progress.age_ns(now_ns);
-        progress.longest_ns = progress.longest_ns.max(age_ns);
-        progress.files = progress.files.strict_add(files);
+        let age_ns = progress.record_age_ns(now_ns);
         let synced = synced.inspect_err(|error| {
             self.failed = Some(error.kind());
         })?;
@@ -258,6 +262,17 @@ impl State {
 }
 
 impl Progress {
+    fn file_synced(&mut self) {
+        self.files = self.files.strict_add(1);
+    }
+
+    fn record_age_ns(&mut self, now_ns: u64) -> u64 {
+        let age_ns = self.age_ns(now_ns);
+        self.longest_ns = self.longest_ns.max(age_ns);
+
+        age_ns
+    }
+
     fn age_ns(&self, now_ns: u64) -> u64 {
         self.oldest_ns
             .or(self.appending_ns)
@@ -283,10 +298,9 @@ fn flush(state: &Mutex<State>, mut batch: Checkpoint, timebase: Timebase) -> io:
             Step::End => return Ok(meter),
             Step::Wait(duration) => thread::park_timeout(duration),
             Step::Sync(through) => {
-                let mut files = 0;
                 let mut result = None;
                 let metered = meter.measure(Source::Appending, || {
-                    result = Some(batch.sync(&mut files));
+                    result = Some(flush_batch(state, &mut batch));
                     Ok(())
                 });
                 if let Some(synced) = result {
@@ -294,11 +308,19 @@ fn flush(state: &Mutex<State>, mut batch: Checkpoint, timebase: Timebase) -> io:
                     state
                         .lock()
                         .map_err(|_| io::ErrorKind::Other)?
-                        .confirmed(through, files, now_ns, synced)?;
+                        .confirmed(through, now_ns, synced)?;
                 }
                 metered?;
             }
         }
     }
     unreachable!("the checkpoint thread ran past its step bound");
+}
+
+fn flush_batch(state: &Mutex<State>, batch: &mut Checkpoint) -> io::Result<Synced> {
+    batch.sync(|| {
+        let mut state = state.lock().map_err(|_| io::ErrorKind::Other)?;
+        state.progress.file_synced();
+        Ok(())
+    })
 }

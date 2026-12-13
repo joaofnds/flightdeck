@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::io;
 
 use super::Checkpoint;
@@ -19,17 +20,26 @@ fn a_failed_file_or_directory_sync_preserves_both_parts_across_restarts() {
         let mut batch = two_parts(&mut process, &mut mac);
 
         let mut index = 0;
-        let mut files = 0;
-        let result = batch.sync_with(&mut files, |file| {
-            if index == failed {
-                return Err(io::ErrorKind::StorageFull.into());
-            }
-            index += 1;
-            file_sync(file)
-        });
+        let mut completed_before_failure = 0;
+        let files = Cell::new(0);
+        let result = batch.sync_with(
+            |file| {
+                if index == failed {
+                    completed_before_failure = files.get();
+                    return Err(io::ErrorKind::StorageFull.into());
+                }
+                index += 1;
+                file_sync(file)
+            },
+            || {
+                files.set(files.get() + 1);
+                Ok(())
+            },
+        );
 
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::StorageFull);
-        assert_eq!(files, failed);
+        assert_eq!(completed_before_failure, failed);
+        assert_eq!(files.get(), failed);
         assert_eq!(batch.file_count(), 2);
         drop(batch);
         drop(process);
@@ -56,13 +66,19 @@ fn a_single_plain_flush_marks_the_entire_batch_as_plain() {
     let mut first = true;
 
     let mut files = 0;
-    let result = batch.sync_with(&mut files, |file| {
-        if std::mem::take(&mut first) {
-            file.sync_all()?;
-            return Ok(Synced::Plain);
-        }
-        file_sync(file)
-    });
+    let result = batch.sync_with(
+        |file| {
+            if std::mem::take(&mut first) {
+                file.sync_all()?;
+                return Ok(Synced::Plain);
+            }
+            file_sync(file)
+        },
+        || {
+            files += 1;
+            Ok(())
+        },
+    );
 
     assert_eq!(result.unwrap(), Synced::Plain);
     assert_eq!(files, 2);

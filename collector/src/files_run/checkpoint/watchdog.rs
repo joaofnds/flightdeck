@@ -31,10 +31,16 @@ impl Watchdog {
                     if stopped.load(Ordering::Acquire) {
                         return;
                     }
-                    match check(&state, timebase) {
+                    let now = observation_times(timebase).map(|times| times.awake_ns);
+                    match check(&state, now) {
                         Ok(delay) => thread::park_timeout(delay),
                         Err(error) => {
-                            tell(&[told::PAUSED, "recording checkpoint overdue"]);
+                            let reason = if error.kind() == io::ErrorKind::TimedOut {
+                                "recording checkpoint overdue"
+                            } else {
+                                "recording checkpoint deadline check failed"
+                            };
+                            tell(&[told::PAUSED, reason]);
                             diagnostics::error(format_args!(
                                 "collector: lost checkpoint confirmation: {error}"
                             ));
@@ -62,15 +68,18 @@ impl Drop for Watchdog {
     }
 }
 
-fn check(state: &Mutex<State>, timebase: Timebase) -> io::Result<Duration> {
-    let now = observation_times(timebase)?.awake_ns;
+pub(super) fn check(state: &Mutex<State>, now: io::Result<u64>) -> io::Result<Duration> {
     let mut state = state.lock().map_err(|_| io::ErrorKind::Other)?;
-    let progress = &state.progress;
+    let now = now.inspect_err(|error| {
+        state.failed.get_or_insert(error.kind());
+    })?;
+
+    let progress = &mut state.progress;
     let Some(delay) = remaining(progress, now) else {
         let pending = progress.appended.strict_sub(progress.durable);
-        let age = progress.age_ns(now);
+        let age = progress.record_age_ns(now);
         let writing = usize::from(progress.appending_ns.is_some());
-        state.failed = Some(io::ErrorKind::TimedOut);
+        state.failed.get_or_insert(io::ErrorKind::TimedOut);
         drop(state);
         diagnostics::error(format_args!(
             "collector: checkpoint overdue, {pending} pending, {writing} appending, oldest {age} ns"
