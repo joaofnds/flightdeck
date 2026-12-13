@@ -763,8 +763,9 @@ fn retention_saved(path: &Path, period_seconds: u64, clock_seconds: u64) {
         .unwrap()
         .write(&root)
         .unwrap();
+    // The earlier appender ran on boot one. A clock restarting from zero is a later boot.
     let now = ClockReading {
-        boot: 1,
+        boot: 2,
         continuous_ns: 0,
         wall_ns: clock_seconds * SECOND_NS,
     };
