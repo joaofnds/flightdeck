@@ -267,6 +267,10 @@ macro_rules! reads_back_cases {
 }
 
 reads_back_cases! {
+    keeps_both_ticks_when_the_wall_clock_moves_back_within_a_second:
+        open_minute_with(2, 1, |offset, second| {
+            second.tick.wall_ns = MINUTE_NS + if offset == 0 { 900_000_000 } else { 100_000_000 };
+        });
     a_sealed_minute_of_twelve_processes_reads_back_as_its_open_file_held_it: open_minute(60, 12);
     keeps_the_program_found_after_a_failed_lookup_when_sealing:
         open_minute_with(2, 1, |offset, second| {

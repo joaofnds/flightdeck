@@ -129,11 +129,12 @@ impl MinuteFile {
                 sources: u8::try_from(cursor.unsigned()?).map_err(|_| Refusal)?,
             };
             let in_minute = tick.wall_ns / MINUTE_NS == wall_minute;
-            let later = file
-                .tables
-                .ticks
-                .last()
-                .is_none_or(|last| tick.tick > last.tick && tick.wall_ns >= last.wall_ns);
+            // The appender splits on a backwards wall second. A correction inside
+            // that second leaves both readings in tick order in the same part.
+            let later =
+                file.tables.ticks.last().is_none_or(|last| {
+                    tick.tick > last.tick && offset >= minute_offset(last.wall_ns)
+                });
             if !in_minute || !later || offset != minute_offset(tick.wall_ns) {
                 return Err(ReadError::Refused);
             }
