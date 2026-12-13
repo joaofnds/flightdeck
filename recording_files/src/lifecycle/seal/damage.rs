@@ -20,7 +20,7 @@ impl<Builder: Build> Sealer<Builder> {
         name: &Name,
         steps: super::Steps<'_>,
     ) -> Result<(), super::Failure> {
-        if !self.recovering || !self.days.complete {
+        if self.recovered_at.is_some() || !self.days.complete {
             return Err(io::Error::from(io::ErrorKind::InvalidData).into());
         }
         let FileName::Open {
@@ -166,7 +166,7 @@ impl<Builder: Build> Sealer<Builder> {
         if let Some(saved) = previous {
             directory.preserve(name, &damaged, &saved.name())?;
         } else {
-            let stamp = if self.recovering {
+            let stamp = if self.recovered_at.is_none() {
                 STAMP_MAX
             } else {
                 self.clock.stamp().min(STAMP_MAX)
@@ -277,8 +277,14 @@ impl<Builder: Build> Sealer<Builder> {
                     }
                 }
                 saved = saved.strict_add(1);
-                if entry.stamp != STAMP_MAX
-                    && period.is_some_and(|period| self.clock.expired(entry.stamp, period))
+                // Even if recovery could not date the link, it already existed at
+                // startup. A full period in this run is enough to release its slot.
+                let stamp = if entry.stamp == STAMP_MAX {
+                    self.recovered_at.unwrap_or(STAMP_MAX)
+                } else {
+                    entry.stamp
+                };
+                if period.is_some_and(|period| self.clock.expired(stamp, period))
                     && self.deletions.len() < DELETIONS_PER_PASS_MAX
                 {
                     self.deletions.push(file);

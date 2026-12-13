@@ -230,7 +230,8 @@ pub struct Sealer<Builder: Build> {
     day_sync_pending: bool,
     saved: usize,
     saved_inodes: Vec<crate::names::Isolated>,
-    recovering: bool,
+    /// End of startup on the settled retention clock, absent while recovering.
+    recovered_at: Option<u64>,
     open: Directory,
     path: PathBuf,
     run: [u8; 16],
@@ -284,7 +285,7 @@ impl<Builder: Build> Sealer<Builder> {
         }
         let mut sealer = Self::new(recording, run, builder, now)?;
         sealer.recover(now, steps)?;
-        sealer.recovering = false;
+        sealer.recovered_at = Some(sealer.clock.stamp());
         Ok(sealer)
     }
 
@@ -330,7 +331,7 @@ impl<Builder: Build> Sealer<Builder> {
             day_sync_pending: false,
             saved: 0,
             saved_inodes: Vec::with_capacity(damage::SAVED_MAX),
-            recovering: true,
+            recovered_at: None,
         };
         sealer.temporaries_delete();
         sealer.opens_list();
@@ -807,7 +808,7 @@ impl<Builder: Build> Sealer<Builder> {
         }
         let mut recovery = Recovery::Replace;
         if copy == MinuteCopy::Longer {
-            if !self.recovering {
+            if self.recovered_at.is_some() {
                 // Whole-row reconciliation is a startup operation only.
                 return Err(io::ErrorKind::InvalidData.into());
             }
@@ -827,7 +828,7 @@ impl<Builder: Build> Sealer<Builder> {
                 recovery = Recovery::Join(full);
             }
         }
-        if self.recovering
+        if self.recovered_at.is_none()
             && matches!(recovery, Recovery::Replace)
             && let Some(full) = self.isolated_minute(target, Some(source))?
         {

@@ -75,7 +75,26 @@ fn an_unreadable_part_defers_dating_evidence_until_the_clock_recovers() {
     }
 }
 
-fn check_delayed_recovery(run: [u8; 16]) {
+#[test]
+fn a_dropped_repair_cannot_hold_isolation_slots_forever() {
+    // Goal: a full isolation directory can make room even while another part cannot seal.
+    // Method: leave recovery incomplete and let a full retention period pass in one boot.
+    let (mut seal, _, _) = blocked_recovery();
+    let mut process = Process::start(&seal.path, &seal.mac, [2; 16], &mut no_steps).unwrap();
+    let saved = seal.path.join("damaged");
+    assert_eq!(process.sealer.seals_dropped(), 1);
+    assert_eq!(std::fs::read_dir(&saved).unwrap().count(), 2);
+
+    seal.mac.wait(86_401);
+    process
+        .sealer
+        .pass(&seal.mac.reading(), &mut no_steps)
+        .unwrap();
+
+    assert_eq!(std::fs::read_dir(saved).unwrap().count(), 0);
+}
+
+fn blocked_recovery() -> (InterruptedSeal, PathBuf, PathBuf) {
     let mut seal = InterruptedSeal::new();
     flip_byte(&seal.source, 0);
     flip_byte(&seal.minute, 0);
@@ -89,6 +108,11 @@ fn check_delayed_recovery(run: [u8; 16]) {
     let held = seal.path.join("held");
     std::fs::rename(&path, &held).unwrap();
     std::fs::create_dir(&path).unwrap();
+    (seal, path, held)
+}
+
+fn check_delayed_recovery(run: [u8; 16]) {
+    let (seal, path, held) = blocked_recovery();
     let mut failed = Process::start(&seal.path, &seal.mac, run, &mut no_steps).unwrap();
     assert_eq!(failed.sealer.seals_dropped(), 1);
     let mut sample = Second::new();
