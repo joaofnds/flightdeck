@@ -327,6 +327,7 @@ impl LiveDashboard {
         let anchor = layout.and_then(|layout| self.reading_layout_offset(&layout, &mut rows));
         let top = self.replace_rows(rows);
         self.list.scroll_to(anchor.unwrap_or(top));
+        self.hardware_reveal();
     }
 
     fn reading_layout_offset(&self, layout: &Layout, rows: &mut Vec<Row>) -> Option<ListOffset> {

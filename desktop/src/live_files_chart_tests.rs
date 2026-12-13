@@ -284,6 +284,36 @@ fn overview_lays_out_its_artwork_before_the_files_hold_a_second(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn a_window_opened_to_show_the_hardware_scrolls_to_it(cx: &mut TestAppContext) {
+    // Goal: a launch given `--hardware` opens Overview scrolled to the hardware figure, now that
+    // the files draw the page and no reply of a reader arrives to scroll it there.
+    // Method: open Overview over the files of a morning run as such a launch opens it, draw it,
+    // and read whether the list left its top and the hardware figure's row lies inside the
+    // list's viewport.
+    let (recording, newest) = recording_of_a_morning_run("files-chart-reveal-hardware");
+    let (page, mut context) =
+        window_from_files_after(cx, "overview", recording, newest + 1, |page| {
+            page.reveal_hardware = true;
+        });
+    context.run_until_parked();
+
+    let (scrolled, shown) = page.read_with(&context, |page, _| {
+        let hardware = page
+            .rows
+            .iter()
+            .position(|row| matches!(row, Row::Hardware));
+        let bounds = hardware.and_then(|row| page.list.bounds_for_item(row));
+        let viewport = page.list.viewport_bounds();
+        let shown = bounds.is_some_and(|bounds| {
+            bounds.top() >= viewport.top() && bounds.bottom() <= viewport.bottom()
+        });
+        (page.list.logical_scroll_top().item_ix > 0, shown)
+    });
+    assert_eq!((scrolled, shown), (true, true));
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn a_shown_overview_s_cooling_card_reads_the_newest_second_of_the_files(cx: &mut TestAppContext) {
     // Goal: Overview's "Cooling and battery" card reads the newest second the files hold, as its
     // charts do.

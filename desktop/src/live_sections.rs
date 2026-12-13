@@ -114,7 +114,29 @@ impl LiveDashboard {
     pub(crate) fn install_section_focus(&mut self, cx: &mut Context<Self>) {
         if self.sections.install_focus(cx) {
             self.splice_section_rows(self.list.item_count());
+            self.hardware_reveal();
         }
+    }
+
+    /// Scrolls the list to the hardware figure once, for a launch given `--hardware`, as soon as
+    /// the page lays it out. Installing the sections' focus splices every row again, which moves
+    /// the list back to its top, so the scroll waits for that.
+    pub(crate) fn hardware_reveal(&mut self) {
+        if !self.reveal_hardware || self.sections.focus.iter().any(Option::is_none) {
+            return;
+        }
+        let Some(item_ix) = self
+            .rows
+            .iter()
+            .position(|row| matches!(row, Row::Hardware))
+        else {
+            return;
+        };
+        self.list.scroll_to(gpui::ListOffset {
+            item_ix,
+            offset_in_item: gpui::px(0.0),
+        });
+        self.reveal_hardware = false;
     }
 
     pub(crate) fn splice_section_rows(&self, previous: usize) {
