@@ -311,8 +311,7 @@ pub struct Shared {
     closed_below: AtomicU32,
     current_minute: AtomicU64,
     /// Once the sealer spends the reserve, appends wait until it has been restored.
-    awaiting_reserve: AtomicBool,
-    reserve: reserve::Extra,
+    reserve: reserve::Reserve,
     /// Whether the run has ended, so the appender opens no more files and `closed_below` is
     /// past its last.
     ended: AtomicBool,
@@ -324,8 +323,7 @@ impl Shared {
         Arc::new(Self {
             closed_below: AtomicU32::new(0),
             current_minute: AtomicU64::new(u64::MAX),
-            awaiting_reserve: AtomicBool::new(false),
-            reserve: reserve::Extra::default(),
+            reserve: reserve::Reserve::default(),
             ended: AtomicBool::new(false),
         })
     }

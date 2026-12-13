@@ -67,6 +67,27 @@ mod tests {
     }
 
     #[test]
+    fn an_invalid_reserve_tells_the_app_why_recording_paused() {
+        // Goal: a damaged reserve does not tell the user to free disk space.
+        // Method: start with an oversized reserve and read the collector's status.
+        let scratch = Scratch::new("files-state-reserve");
+        let recording = scratch.path.join("recording");
+        drop(Recording::open(&recording).unwrap());
+        std::fs::File::create_new(recording.join("reserve"))
+            .unwrap()
+            .set_len(2 * 1024 * 1024)
+            .unwrap();
+
+        let output = timed(&recording, 2).output().unwrap();
+
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            format!("{PROTOCOL}\npaused: the recording's disk reserve is unavailable\n")
+        );
+    }
+
+    #[test]
     fn a_process_that_cannot_seal_a_minute_says_it_is_unsaved() {
         // Goal: the app learns that a minute is left unsealed until the next start, so the
         // window does not say all is well while that minute is out of the recording's reach.

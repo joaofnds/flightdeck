@@ -2,7 +2,6 @@
 //! until retention or the user has made room for the next seal too.
 use std::io;
 use std::os::unix::fs::MetadataExt;
-use std::sync::atomic::Ordering;
 
 use super::{Build, Failure, Name, Notice, PassStep, SealEnd, Sealer, Steps};
 
@@ -24,7 +23,7 @@ impl<Builder: Build> Sealer<Builder> {
         {
             return result;
         }
-        self.shared.awaiting_reserve.store(true, Ordering::Release);
+        self.shared.reserve.report(Some(error.kind()));
         self.shared.reserve.release()?;
         let reserve = Name::text("reserve");
         match self.root.remove(&reserve) {
@@ -41,14 +40,12 @@ impl<Builder: Build> Sealer<Builder> {
     }
 
     pub(super) fn reserve_keep(&mut self) {
-        let kept = self.reserve_ensure();
-        self.shared
-            .awaiting_reserve
-            .store(kept.is_err(), Ordering::Release);
-        if let Err(error) = kept {
+        let error = self.reserve_ensure().err().map(|error| error.kind());
+        self.shared.reserve.report(error);
+        if let Some(error) = error {
             self.notice(Notice::Failed {
                 step: PassStep::Reserve,
-                error: error.kind(),
+                error,
             });
         }
     }

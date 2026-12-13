@@ -613,6 +613,7 @@ fn record_outcome_report(tick: u64, outcome: Outcome, told_last: Option<Told>) -
     let told = match outcome {
         Outcome::Written => Told::Recording,
         Outcome::Paused => Told::Paused("the disk is full"),
+        Outcome::ReserveUnavailable => Told::Paused("the recording's disk reserve is unavailable"),
         Outcome::Backlog => Told::Paused("waiting for room in the open directory"),
         Outcome::Gap { error, cleanup } => {
             diagnostics::error(format_args!(

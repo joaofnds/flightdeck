@@ -7,6 +7,33 @@ use crate::lifecycle::{OPEN_ENTRIES_MAX, Outcome, no_steps};
 use crate::second::{PROCESS_READINGS, Second, Usage};
 
 #[test]
+fn an_invalid_reserve_pauses_recording_without_reporting_a_full_disk() {
+    // Goal: a damaged reserve has a distinct pause reason and can be repaired.
+    // Method: restart with an oversized file, then remove it and run another pass.
+    let scratch = Scratch::new("oversized");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(1_796_119_200);
+    drop(Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap());
+    let reserve = path.join("reserve");
+    let file = std::fs::File::options().write(true).open(&reserve).unwrap();
+    file.set_len((1 << 20) + 1).unwrap();
+    drop(file);
+    let mut second = Second::new();
+    second_at(&mut second, &mac, 0, 1);
+
+    let mut process = Process::start(&path, &mac, [2; 16], &mut no_steps).unwrap();
+    let outcome = process.append(&second);
+
+    assert!(process.appender.paused());
+    assert_eq!(outcome, Outcome::ReserveUnavailable);
+    std::fs::remove_file(reserve).unwrap();
+    mac.wait(60);
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    second_at(&mut second, &mac, 1, 1);
+    assert_eq!(process.append(&second), Outcome::Written);
+}
+
+#[test]
 fn a_sparse_reserve_does_not_count_as_space_for_a_seal() {
     // Goal: a previous interruption cannot leave the recorder trusting a hole.
     // Method: restart with a reserve of the right length but no allocated blocks.

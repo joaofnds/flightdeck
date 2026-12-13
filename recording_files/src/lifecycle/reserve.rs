@@ -4,10 +4,10 @@
 use std::fs::File;
 use std::io::{self, Write};
 use std::os::unix::fs::{FileExt, MetadataExt};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use super::Directory;
+use super::{Directory, Outcome};
 use crate::bounds::FILE_BYTES_MAX;
 use crate::convert::u64_from_usize;
 use crate::names::minute_temp_name;
@@ -15,13 +15,36 @@ use crate::names::minute_temp_name;
 pub(super) const BASE_BYTES: u64 = 1024 * 1024;
 static ZEROS: [u8; 64 * 1024] = [0; 64 * 1024];
 
+const READY: u8 = 0;
+const FULL: u8 = 1;
+const UNAVAILABLE: u8 = 2;
+
 #[derive(Debug, Default)]
-pub(super) struct Extra {
+pub(super) struct Reserve {
+    state: AtomicU8,
     file: OnceLock<Mutex<File>>,
     bytes: AtomicU64,
 }
 
-impl Extra {
+impl Reserve {
+    pub(super) fn report(&self, error: Option<io::ErrorKind>) {
+        let state = match error {
+            None => READY,
+            Some(io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded) => FULL,
+            Some(_) => UNAVAILABLE,
+        };
+        self.state.store(state, Ordering::Release);
+    }
+
+    pub(super) fn pause(&self) -> Option<Outcome> {
+        match self.state.load(Ordering::Acquire) {
+            READY => None,
+            FULL => Some(Outcome::Paused),
+            UNAVAILABLE => Some(Outcome::ReserveUnavailable),
+            _ => unreachable!("only the sealer sets the reserve state"),
+        }
+    }
+
     pub(super) fn prepare(&self, open: &Directory, run: [u8; 16]) -> io::Result<()> {
         if self.file.get().is_none() {
             // A crash between creation and unlink leaves an ordinary temporary
@@ -87,7 +110,7 @@ pub(super) fn fill(file: &File, start: u64, end: u64) -> io::Result<()> {
 pub(super) struct ReservedWrite<'part> {
     pub file: &'part mut File,
     pub length: u64,
-    pub reserve: &'part Extra,
+    pub reserve: &'part Reserve,
 }
 
 impl Write for ReservedWrite<'_> {

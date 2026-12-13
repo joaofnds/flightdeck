@@ -47,6 +47,8 @@ pub enum Outcome {
     /// The disk is full, so the second is a gap, and the recording is paused until an append
     /// a minute later finds room.
     Paused,
+    /// The sealer could not verify or create the reserve for another reason.
+    ReserveUnavailable,
     /// There is no slot left for another recoverable part and a temporary seal.
     Backlog,
     /// A write failed for another reason, so the second is a gap, and the next second is
@@ -161,8 +163,8 @@ impl Appender {
                 return reason;
             }
         }
-        if self.shared.awaiting_reserve.load(Ordering::Acquire) {
-            return self.pause(wall_minute, Outcome::Paused);
+        if let Some(reason) = self.shared.reserve.pause() {
+            return self.pause(wall_minute, reason);
         }
         let new_file = match &self.current {
             None => true,
