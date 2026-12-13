@@ -25,9 +25,13 @@ or recovery may seal a shorter final window.
 its helper processes. Processes outside any bundle group by executable name, so eleven
 `claude` processes are one app.
 
-**Process**: one running program, identified by its pid. macOS reuses pids, so a pid can
-name a new process once the old one exits. A process that replaces its own program
-(`exec`) keeps its pid and stays the same process.
+A **process** keeps its PID for its entire **lifetime**, from start to exit. macOS can
+give that PID to another process after the first exits. Within one boot, the kernel
+gives each process a unique ID.
+
+A **program image** is the executable running in a process. An `exec` replaces the image
+and changes the PID version while the same process continues. The first observation of
+the new image can be later than the `exec`.
 
 **Fork**: one process starting another, whether by copying itself (`fork`) or by starting
 another program in one step (`posix_spawn`). An `exec` starts no new process, so it is not
