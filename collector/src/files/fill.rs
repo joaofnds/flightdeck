@@ -1165,9 +1165,8 @@ impl ProcessTables {
         if let Some(previous) = self.previous(index, Some(ended), tick) {
             return Some(previous);
         }
-        let place = usize::from(self.displaced[index].checked_sub(1)?);
-        let replaced = self.replaced.get(place)?;
-        if replaced.unique_id != ended.unique_id || replaced.read_at != tick {
+        let (place, replaced) = self.displaced_read(index, ended.unique_id)?;
+        if replaced.read_at != tick {
             return None;
         }
         Some(Previous {
@@ -1344,9 +1343,15 @@ impl ProcessTables {
         if self.read_at[index] != 0 && self.unique_ids[index] == unique_id {
             return Some(self.starts[index]);
         }
+        self.displaced_read(index, unique_id)
+            .map(|(_, prior)| prior.start)
+    }
+
+    /// The start guard and the counter baseline must select the same creation.
+    fn displaced_read(&self, index: usize, unique_id: u64) -> Option<(usize, &Replaced)> {
         let place = usize::from(self.displaced[index].checked_sub(1)?);
         let prior = self.replaced.get(place)?;
-        (prior.unique_id == unique_id).then_some(prior.start)
+        (prior.unique_id == unique_id).then_some((place, prior))
     }
 
     /// Prefer a direct measurement, then a retained name for this exact image.
