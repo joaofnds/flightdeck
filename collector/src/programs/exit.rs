@@ -1,4 +1,4 @@
-use crate::ring::{IdentityUnavailable, ProcessCreation};
+use crate::identity::{IdentityUnavailable, ProcessCreation};
 
 use super::{CreationError, creation_reason};
 

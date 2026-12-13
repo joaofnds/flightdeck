@@ -1,7 +1,6 @@
 //! What a run of the collector's files mode reports of itself. On its standard error when it
-//! ends, it reports what it cost by each of its sources and the processes it missed, on the terms
-//! the ring's run reports them, so the two can be measured against each other. In each second it
-//! records, it keeps what its own process spent.
+//! ends, it reports what it cost by each of its sources and the processes it missed. In each
+//! second it records, it keeps what its own process spent.
 
 #[cfg(test)]
 #[path = "support/builds.rs"]
@@ -34,7 +33,7 @@ mod tests {
     #[test]
     fn a_run_that_ends_reports_its_cost_by_source_and_the_processes_it_missed() {
         // Goal: a files run says what it cost, by the sources it has, and how many processes it
-        // missed, as the ring's run does.
+        // missed.
         // Method: record three seconds into a new recording, started where the run ends before
         // the next hour does, and read the standard error.
         let scratch = Scratch::new("files-report-ends");
@@ -56,7 +55,6 @@ mod tests {
             .collect();
         assert_eq!(report.len(), 6, "{errors}");
         assert!(report[0].contains(": collector CPU "), "{}", report[0]);
-        assert!(!report[1].contains(" ring "), "{}", report[1]);
         assert!(
             report[1].starts_with("  ms of CPU a second: processes "),
             "{}",
@@ -143,8 +141,8 @@ mod tests {
 
     #[test]
     fn a_run_of_one_tick_says_it_has_no_ticks_past_the_first_to_report() {
-        // Goal: a run whose only tick is its first, which warms the collector up as the ring's
-        // first tick does and which no report counts, ends without a cost it never measured.
+        // Goal: a run whose only tick is its first, which warms the collector up and which no
+        // report counts, ends without a cost it never measured.
         // Method: record one second and read the standard error.
         let scratch = Scratch::new("files-report-one");
 

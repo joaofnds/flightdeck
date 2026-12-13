@@ -48,9 +48,7 @@ pub fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
     }
     let control = control(options)?;
     let files = files(options)?;
-    if users_own(options) {
-        older_recording_end(&older_recording_root()?, &files);
-    }
+    let older_expiry = older_recording_switch(options, &files)?;
     let collector = session(&files)?;
     let reopening = users_own(options).then(|| background::Reopening {
         hardware: options.hardware,
@@ -73,6 +71,7 @@ pub fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
                 collector,
                 preferences_path,
                 reopening,
+                older_expiry,
             },
             cx,
         );
@@ -85,11 +84,13 @@ pub fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// What a live app runs on before its first window: the recording, the user's preferences, and,
-/// for the user's own window, what keeps collection running with it shut.
+/// for the user's own window, what keeps collection running with it shut and what deletes the
+/// older recording by the retention period.
 struct Installed {
     collector: Box<recording_process::RecordingProcess>,
     preferences_path: Option<PathBuf>,
     reopening: Option<background::Reopening>,
+    older_expiry: Option<older_recording::Expiry>,
 }
 
 /// Installs what `installed` holds in the app. An app with no window to reopen quits when its
@@ -99,9 +100,13 @@ fn run_install(installed: Installed, cx: &mut App) {
         collector,
         preferences_path,
         reopening,
+        older_expiry,
     } = installed;
     cx.set_global(app_nap::AppNapExemption::begin());
     collection::install(collector, cx);
+    if let Some(older_expiry) = older_expiry {
+        older_recording::expiry_keep(older_expiry, Box::new(std::time::SystemTime::now), cx);
+    }
     if let Some(preferences_path) = preferences_path {
         preferences::install(preferences_path, cx);
     }
@@ -319,18 +324,34 @@ fn files(options: &Options) -> Result<PathBuf, Box<dyn std::error::Error>> {
     Ok(application_support()?.join("recording"))
 }
 
-/// The recording an older version kept in the user's Flightdeck folder, which the user's own
-/// window deletes, or asks to stop and takes the retention period of.
+/// The recording an older version kept in the user's Flightdeck folder, whose recorder the user's
+/// own window asks to stop, whose retention period it takes, and which it deletes once its newest
+/// second leaves that period.
 fn older_recording_root() -> Result<PathBuf, Box<dyn std::error::Error>> {
     Ok(application_support()?.join("flightdeck.recording"))
 }
 
+/// For the user's own window, ends the recording an older version kept in the user's Flightdeck
+/// folder and gives what deletes it by the retention period of `files`. Another window leaves it
+/// alone, since its files are not the user's recording.
+fn older_recording_switch(
+    options: &Options,
+    files: &std::path::Path,
+) -> Result<Option<older_recording::Expiry>, Box<dyn std::error::Error>> {
+    if !users_own(options) {
+        return Ok(None);
+    }
+
+    let older = older_recording_root()?;
+    older_recording_end(&older, files);
+    Ok(Some(older_recording::Expiry::new(&older, files)))
+}
+
 /// Ends the recording an older version kept at `root`, so the Mac is read by one collector and
-/// the user's own window records into `files` alone: deletes it where no recorder of this version
-/// appends to it, and otherwise asks its recorder to stop and carries the retention period the
-/// user saved to it over to `files`.
+/// the user's own window records into `files` alone: asks its recorder to stop and carries the
+/// retention period the user saved to it over to `files`. It stays until its newest second leaves
+/// the retention period, which `older_recording::Expiry` checks as the app runs.
 fn older_recording_end(root: &std::path::Path, files: &std::path::Path) {
-    delete_older_recording(root);
     if let Err(error) = older_recording::recorder_stop(root) {
         eprintln!(
             "Could not ask the recorder of {} to stop: {error}",
@@ -343,19 +364,6 @@ fn older_recording_end(root: &std::path::Path, files: &std::path::Path) {
             root.display(),
             files.display()
         );
-    }
-}
-
-/// Deletes the recording at `root` where an older version wrote it, since no recorder of this
-/// version appends to it.
-fn delete_older_recording(root: &std::path::Path) {
-    match collector::recording::delete_older(root) {
-        Ok(true) => eprintln!("Deleted the older recording at {}", root.display()),
-        Ok(false) => {}
-        Err(error) => eprintln!(
-            "Could not check for an older recording to delete at {}: {error}",
-            root.display()
-        ),
     }
 }
 

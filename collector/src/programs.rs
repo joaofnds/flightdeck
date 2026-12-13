@@ -1,5 +1,5 @@
 //! Bounded acquisition primitives; callers publish only verified source observations.
-use crate::ring::IdentityUnavailable;
+use crate::identity::IdentityUnavailable;
 use std::num::NonZeroU64;
 
 mod acquisition;
@@ -8,28 +8,19 @@ mod native;
 mod path;
 mod readiness;
 pub mod sweep;
+#[cfg(test)]
+pub(crate) mod test_dictionary;
 
-use crate::ring::{IdentityAvailability, ProgramBytes, ProgramReference};
+use crate::identity::{IdentityAvailability, ProgramBytes, ProgramReference};
 
-/// Where a run keeps the programs its processes run: the ring's dictionary today, and the
-/// recording files' own dictionary in a run that writes them. Interning gives the program's
-/// reference, the same for the same bytes in one run, or why it has none.
+/// Where a run keeps the programs its processes run. Interning gives the program's reference, the
+/// same for the same bytes in one run, or why it has none.
 pub trait ProgramDictionary {
     fn intern_program(
         &mut self,
         bytes: &ProgramBytes,
         program: &mut Option<ProgramReference>,
     ) -> Result<(), IdentityAvailability>;
-}
-
-impl ProgramDictionary for crate::ring::Writer {
-    fn intern_program(
-        &mut self,
-        bytes: &ProgramBytes,
-        program: &mut Option<ProgramReference>,
-    ) -> Result<(), IdentityAvailability> {
-        crate::ring::Writer::intern_program(self, bytes, program)
-    }
 }
 
 pub use acquisition::{Acquisition, acquire};
@@ -50,7 +41,7 @@ const _: () = assert!(size_of::<Option<Parent>>() == 16);
 
 impl Parent {
     fn stable(
-        child: crate::ring::ProcessCreation,
+        child: crate::identity::ProcessCreation,
         before: Option<Self>,
         after: Option<Self>,
     ) -> Option<Self> {
@@ -100,7 +91,7 @@ mod tests {
     use super::CreationError;
     use super::native::{CallResult, ProcUniqidentifierinfo, read_creation_result};
     use super::path::read_path_result;
-    use crate::ring::ProcessCreation;
+    use crate::identity::ProcessCreation;
 
     #[test]
     fn accepts_raw_path_bytes_and_excludes_the_terminator() {

@@ -28,7 +28,7 @@ pub const EVENTS_MAX: usize = 131_072;
 /// The most programs in a file's table, and the bytes of all their names together.
 pub const PROGRAMS_MAX: usize = 16_384;
 pub const PROGRAM_TEXT_BYTES_MAX: usize = 4 * 1024 * 1024;
-/// The most bytes of a name or a path, the program path bound of today's ring.
+/// The most bytes of a name or a path, the program path bound (`PROGRAM_PATH_BYTES_MAX`).
 pub const NAME_BYTES_MAX: usize = 4_095;
 /// The most whole-Mac values one second holds, and the most whole-Mac series a file names.
 pub const MACHINE_VALUES_PER_SECOND_MAX: usize = 4_096;
@@ -44,7 +44,7 @@ pub const SECOND_COALITIONS_MAX: usize = 28_384;
 pub const SECOND_EVENTS_MAX: usize = 16_384;
 /// The most bytes of the machine's facts an open file's header holds.
 pub const FACTS_BYTES_MAX: usize = 16 * 1024;
-/// The entries of a run's program dictionary, from 0 (collector/src/ring/identity.rs).
+/// The entries of a run's program dictionary, from 0.
 pub const RUN_PROGRAMS_MAX: usize = 65_536;
 
 /// The bytes of a minute or hour file's prefix.

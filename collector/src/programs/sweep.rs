@@ -1,13 +1,13 @@
 use std::io;
 
 use crate::clock::Timebase;
-use crate::processes::{self, Process, Unreadable};
-use crate::programs::ProgramDictionary;
-use crate::push_without_growing;
-use crate::ring::{
+use crate::identity::{
     IdentityAvailability, IdentityObservation, IdentityUnavailable, ProcessIdentity,
     UsageAvailability,
 };
+use crate::processes::{self, Process, Unreadable};
+use crate::programs::ProgramDictionary;
+use crate::push_without_growing;
 
 use super::{Acquisition, Parent, acquire, split_program};
 

@@ -20,14 +20,10 @@ pub enum Source {
     ExitReads,
     IOReport,
     Smc,
-    /// Publishing each tick to the ring.
-    Ring,
     Battery,
     Disks,
     /// The load average, open files, thermal pressure, GPU memory and boot time.
     System,
-    /// Retained report slot for the removed, unverified per-client GPU source.
-    GpuClients,
     /// Filling each tick's second and appending it to the open file, in the files mode.
     Appending,
     /// The seal thread's passes, sealing minutes and starting builds, in the files mode.
@@ -35,7 +31,7 @@ pub enum Source {
 }
 
 impl Source {
-    pub const ALL: [Source; 19] = [
+    pub const ALL: [Source; 17] = [
         Source::Processes,
         Source::Coalitions,
         Source::Events,
@@ -48,34 +44,11 @@ impl Source {
         Source::Smc,
         Source::Machine,
         Source::Interfaces,
-        Source::Ring,
         Source::Battery,
         Source::Disks,
         Source::System,
-        Source::GpuClients,
         Source::Appending,
         Source::Sealing,
-    ];
-
-    /// The sources a run publishing to the ring reports, in the order its report gives them.
-    pub const OF_RING: [Source; 17] = [
-        Source::Processes,
-        Source::Coalitions,
-        Source::Events,
-        Source::Scans,
-        Source::StartReads,
-        Source::ExecReads,
-        Source::Watches,
-        Source::ExitReads,
-        Source::IOReport,
-        Source::Smc,
-        Source::Machine,
-        Source::Interfaces,
-        Source::Ring,
-        Source::Battery,
-        Source::Disks,
-        Source::System,
-        Source::GpuClients,
     ];
 
     /// The sources a run recording into the recording's files reports, in the order its report
@@ -115,11 +88,9 @@ impl Source {
             Source::ExitReads => "exit reads",
             Source::IOReport => "ioreport",
             Source::Smc => "smc",
-            Source::Ring => "ring",
             Source::Battery => "battery",
             Source::Disks => "disks",
             Source::System => "system",
-            Source::GpuClients => "gpu clients",
             Source::Appending => "appending",
             Source::Sealing => "sealing",
         }
@@ -140,14 +111,12 @@ impl Source {
             Source::ExitReads => 8,
             Source::IOReport => 9,
             Source::Smc => 10,
-            Source::Ring => 11,
-            Source::Battery => 12,
-            Source::Disks => 13,
-            Source::ExecReads => 14,
-            Source::System => 15,
-            Source::GpuClients => 16,
-            Source::Appending => 17,
-            Source::Sealing => 18,
+            Source::Battery => 11,
+            Source::Disks => 12,
+            Source::ExecReads => 13,
+            Source::System => 14,
+            Source::Appending => 15,
+            Source::Sealing => 16,
         }
     }
 }
@@ -156,7 +125,6 @@ impl Source {
 // run's report names each of its sources once.
 const _: () = {
     assert!(each_once(&Source::ALL));
-    assert!(each_once(&Source::OF_RING));
     assert!(each_once(&Source::OF_FILES));
 };
 

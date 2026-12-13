@@ -8,8 +8,8 @@ use recording_files::names::Name;
 
 use collector::collector::Collector;
 use collector::files::{ExitCPU, FinalCPU, FinalCPUUnavailable};
+use collector::identity::{IdentityUnavailable, ProcessCreation};
 use collector::processes::{Unreadable, UsageOverflow};
-use collector::ring::{IdentityUnavailable, ProcessCreation};
 use collector::tracker::{Event, EventCreation, EventIdentity};
 
 #[path = "../incident_manifest.rs"]

@@ -145,8 +145,7 @@ impl Collector {
         }
     }
 
-    /// Admits at most `event_room` events in the tick, from this wait to its publication, the
-    /// most the ring can log without overwriting an event of a tick it holds.
+    /// Admits at most `event_room` events in the tick, from this wait to its reading.
     pub fn wait_until(
         &mut self,
         deadline: u64,
@@ -229,9 +228,8 @@ impl Collector {
         assert_eq!(self.process_gpu_ns.capacity(), capacity);
     }
 
-    /// Acquires scheduled identities, naming their programs in `dictionary`, the ring's when the
-    /// ring will publish them. New listing discoveries capture Start metadata through the same
-    /// dictionary.
+    /// Acquires scheduled identities, naming their programs in `dictionary`. New listing
+    /// discoveries capture Start metadata through the same dictionary.
     pub fn read_with_identity(
         &mut self,
         meter: &mut Meter,

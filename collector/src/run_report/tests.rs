@@ -213,7 +213,7 @@ fn writes_none_of_a_span_whose_lateness_cannot_be_averaged() {
         "ticks",
         span.tally.ticks,
         &end,
-        &Source::OF_RING,
+        &Source::OF_FILES,
     );
 
     assert_eq!(io::ErrorKind::InvalidData, report.unwrap_err().kind());

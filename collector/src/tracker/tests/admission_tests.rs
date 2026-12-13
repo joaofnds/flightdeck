@@ -116,8 +116,8 @@ fn preserves_exit_diagnostics_when_a_later_exit_is_rejected() {
 }
 
 #[test]
-fn admits_no_more_events_than_the_ring_s_room_below_the_tick_s_capacity() {
-    // Goal: a tick admits no more events than the ring's room although its list has room for
+fn admits_no_more_events_than_the_given_room_below_the_tick_s_capacity() {
+    // Goal: a tick admits no more events than the room it is given although its list has room for
     // more, and counts the rest as dropped by kind.
     // Method: give a tracker with capacity for two a room of one, and observe an unreaped
     // owned child, whose start and exit the list could both hold.
@@ -138,8 +138,8 @@ fn admits_no_more_events_than_the_ring_s_room_below_the_tick_s_capacity() {
 }
 
 #[test]
-fn admits_no_more_events_than_the_tick_s_capacity_below_the_ring_s_room() {
-    // Goal: a ring's room larger than the tick's capacity leaves the capacity as the bound.
+fn admits_no_more_events_than_the_tick_s_capacity_below_the_given_room() {
+    // Goal: a room larger than the tick's capacity leaves the capacity as the bound.
     // Method: give a tracker with capacity for one a room of a million, and observe an
     // unreaped owned child, whose start fills the tick.
     let mut tracker = tests::tracker_with_event_capacity(1);
@@ -160,8 +160,8 @@ fn admits_no_more_events_than_the_tick_s_capacity_below_the_ring_s_room() {
 
 #[test]
 fn admits_up_to_the_larger_room_a_later_tick_gives() {
-    // Goal: each tick admits up to the room the ring gives for it, so a room a burst left small
-    // grows back once the ring frees the burst's events.
+    // Goal: each tick admits up to the room it is given, so a room a burst left small grows
+    // back once a later tick is given more.
     // Method: give a tracker with capacity for two a room of one for a tick that observes an
     // unreaped owned child, then a room of two for a tick that observes another, each of whose
     // start and exit the list could hold.
@@ -188,7 +188,7 @@ fn admits_up_to_the_larger_room_a_later_tick_gives() {
 
 #[test]
 fn drops_the_newest_events_past_a_room_given_after_they_were_admitted() {
-    // Goal: events admitted before the ring gave its room, as the tracker's start admits the
+    // Goal: events admitted before the room was given, as the tracker's start admits the
     // exit of a process that ends before its watch, stay within that room, and the rest count
     // as dropped by kind.
     // Method: let a tracker with capacity for two admit an unreaped owned child's start and

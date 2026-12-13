@@ -1,6 +1,6 @@
 //! The collector's files mode:
 //! `collector --files PATH [--seconds N] [--until-input-ends]` records into the recording at
-//! `PATH` as docs/recording-format.md lays it out, with no ring, no recorder and no persister.
+//! `PATH` as docs/recording-format.md lays it out.
 //! The acquisition thread appends each tick's second to the open file, and a seal thread passes
 //! once a minute. The app passes `--files` where its launch is given `--files`.
 use std::io;
@@ -11,14 +11,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use collector::clock::ObservationTimes;
 use collector::clock::{self, Timebase};
 use collector::collector::Collector;
 use collector::cost::{Meter, Source};
 use collector::diagnostics;
 use collector::files::{FilesDictionary, SecondFill, facts_encode_of, told};
+use collector::identity::ProgramReference;
 use collector::processes;
-use collector::publication::Publication;
-use collector::ring::{ObservationTimes, ProgramReference};
 use collector::run_report::{self, Mark, MarkerChild, Markers, Span};
 use collector::schedule::Schedule;
 use collector::tracker::EVENTS_PER_TICK_MAX;
@@ -79,8 +79,7 @@ pub fn run(options: &FilesOptions) -> io::Result<()> {
         &sealing,
     );
     // The tracker follows no process once the ticks end, so the processes the report counts end
-    // here, before the stop seals the run's last file, as those of the ring's run end at its
-    // last tick.
+    // here, before the stop seals the run's last file.
     let last_marker = run_report::marker_child();
     appender.end();
     let (passes, sealing_meter) = seal_thread
@@ -276,8 +275,6 @@ struct Acquisition {
     probe: Option<incident::Probe>,
     fill: SecondFill,
     dictionary: FilesDictionary,
-    /// Reads each tick in the sequence the ring's acquisition reads it in.
-    publication: Publication,
     second: Second,
     meter: Meter,
     /// The ticks the run's report covers, from the one after the first, or `None` before the
@@ -311,7 +308,6 @@ impl Acquisition {
             #[cfg(any(test, feature = "incident-probe"))]
             probe: incident::Probe::configured(),
             dictionary: FilesDictionary::new(),
-            publication: Publication::whole(),
             second: Second::new(),
             meter,
             whole: None,
@@ -416,7 +412,7 @@ impl Acquisition {
             ..
         } = self;
         meter.measure(Source::Appending, || {
-            fill.fill(second, collector, tick, times, record_entry);
+            fill.fill(second, collector, tick, times, ProgramReference::number);
             let outcome = appender.append(second, |entry| dictionary.program(entry));
             let position = appender.position(tick);
             assert_eq!(position.part.is_some(), outcome == Outcome::Written);
@@ -431,7 +427,7 @@ impl Acquisition {
 
     /// Counts tick `tick`, which ran `late` and is followed by `following`, in the run's report,
     /// or, after the first tick, begins the report's span at `following`, since the first tick
-    /// warms the collector up as the ring's first does and no report counts it.
+    /// warms the collector up and no report counts it.
     fn record_count(
         &mut self,
         collector: &Collector,
@@ -457,11 +453,10 @@ impl Acquisition {
     /// Waits for the tick at `deadline`, and gives whether the wait ended at it rather than at a
     /// stop.
     fn record_wait(&mut self, collector: &mut Collector, deadline: u64) -> io::Result<bool> {
-        let waited = self.publication.wait_until_into(
-            collector,
+        let waited = collector.wait_until_with_identity(
             deadline,
-            &mut self.meter,
             EVENTS_PER_TICK_MAX,
+            &mut self.meter,
             &mut self.dictionary,
         );
         if record_stopped(&waited) {
@@ -478,12 +473,11 @@ impl Acquisition {
         timebase: Timebase,
     ) -> io::Result<ObservationTimes> {
         let times = collector::recording::observation_times(timebase)?;
-        self.publication.read(
-            collector,
-            &mut self.meter,
-            &mut self.dictionary,
-            Some(&times),
-        )?;
+        collector.read_battery(times.continuous_ns, &mut self.meter)?;
+        collector.read_disks(times.continuous_ns, &mut self.meter)?;
+        collector.read_system(&mut self.meter)?;
+        collector.read_with_identity(&mut self.meter, &mut self.dictionary)?;
+        collector.prepare_process_gpu();
         Ok(times)
     }
 
@@ -689,15 +683,6 @@ pub fn tell(parts: &[&str]) {
         diagnostics::error(format_args!(
             "collector: telling the app failed with {error}"
         ));
-    }
-}
-
-/// The entry a program reference names in the run's own dictionary, the only dictionary the
-/// files mode interns into.
-fn record_entry(reference: ProgramReference) -> u32 {
-    match reference.files_number() {
-        Some(entry) => entry,
-        None => unreachable!("the files mode interns only into its own dictionary"),
     }
 }
 

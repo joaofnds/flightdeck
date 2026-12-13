@@ -1,24 +1,26 @@
-//! Deletes a recording this version's writers refuse, so that a new one can start in its place.
+//! Deletes an older version's recording, `flightdeck.recording`, with the rings it kept.
 use std::io;
 use std::path::Path;
 
-use super::{Registry, format, lifetime_lock_held, private};
+use super::{older_rings, private};
 use crate::diagnostics;
-use crate::ring::unlink_generation;
 
-/// Deletes a recording an older version wrote, which no writer of this version may append to, so
-/// that the next recorder starts a new one at `root`, and returns whether it did. A recording a
-/// process still uses stays, since that process goes on using its path, and so does one a process
-/// is registering in or another launch is deleting, which this call does not wait for, since the
-/// app's launch makes it before any window opens. The recording takes a name beside `root` in one
-/// step before any file goes, so an interruption leaves the whole recording or a directory whose
-/// deletion the next call finishes, and never a part of one at `root`, which a recorder would
-/// refuse as corrupt.
-pub fn delete_older(root: &Path) -> io::Result<bool> {
+/// The lock each process of an older version held while it used a recording, for its lifetime.
+const LIFETIME_LOCKS: [&str; 3] = ["recorder.lock", "collector.lock", "persister.lock"];
+
+/// Deletes the recording at `root`, whatever protocol its identity names, and returns whether it
+/// did. A recording a process still uses stays, since that process goes on using its path, and so
+/// does one a process is registering in or another launch is deleting, which this call does not
+/// wait for. The recording takes a name beside `root` in one step before any file goes, so an
+/// interruption leaves the whole recording or a directory whose deletion the next call finishes,
+/// and never a part of one at `root`.
+pub fn delete(root: &Path) -> io::Result<bool> {
     let deletion = root.with_extension("deleting");
-    delete_older_finish(&deletion)?;
-    if !is_older(root)? {
-        return Ok(false);
+    delete_finish(&deletion)?;
+    match private::PrivateDirectory::open(root) {
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
     }
 
     {
@@ -27,21 +29,20 @@ pub fn delete_older(root: &Path) -> io::Result<bool> {
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(false),
             Err(error) => return Err(error),
         };
-        // Another launch may have deleted it and started a new recording here since the check.
-        if lifetime_lock_held(root)? || !is_older(root)? {
+        if lifetime_lock_held(root)? {
             return Ok(false);
         }
         std::fs::rename(root, &deletion)?;
         private::sync_parent(&deletion)?;
     }
 
-    delete_older_finish(&deletion)?;
+    delete_finish(&deletion)?;
     Ok(true)
 }
 
 /// Removes what the deletion name holds. A launch may name any path as its recording, so this name
 /// may hold one in use, which stays, or a link, whose target's rings are not this call's to remove.
-fn delete_older_finish(deletion: &Path) -> io::Result<()> {
+fn delete_finish(deletion: &Path) -> io::Result<()> {
     match private::PrivateDirectory::open(deletion) {
         Ok(_) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -51,16 +52,16 @@ fn delete_older_finish(deletion: &Path) -> io::Result<()> {
         return Ok(());
     }
 
-    delete_older_finish_rings(deletion);
+    delete_finish_rings(deletion);
     std::fs::remove_dir_all(deletion)
 }
 
 /// Removes the rings the recording's run list names, since each holds its memory until the Mac
-/// restarts and no later collector reclaims a ring that names a run. A list or a ring that cannot
-/// be read is reported and stops nothing, so it can never keep a new recording from starting.
-fn delete_older_finish_rings(deletion: &Path) {
-    let registry = match Registry::read(deletion) {
-        Ok(registry) => registry,
+/// restarts. A list or a ring that cannot be read is reported and stops nothing, so it can never
+/// keep the recording from being deleted.
+fn delete_finish_rings(deletion: &Path) {
+    let names = match older_rings::names(deletion) {
+        Ok(names) => names,
         Err(error) => {
             diagnostics::error(format_args!(
                 "Could not read the rings of the older recording at {}: {error}",
@@ -70,8 +71,8 @@ fn delete_older_finish_rings(deletion: &Path) {
         }
     };
 
-    for run in &registry.runs {
-        match unlink_generation(&run.ring_name) {
+    for name in &names {
+        match older_rings::unlink(name) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             // A ring's name may hold a token, which other users must not learn from the log.
@@ -82,20 +83,16 @@ fn delete_older_finish_rings(deletion: &Path) {
     }
 }
 
-/// Whether `root` holds a recording an older version wrote, which no writer of this version may
-/// append to.
-pub fn is_older(root: &Path) -> io::Result<bool> {
-    match format::requires_older_writer(root) {
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::Unsupported
-            ) =>
-        {
-            Ok(false)
+/// Whether any process an older version ran still uses the recording at `root`, which goes on
+/// using its path whatever another process does there.
+fn lifetime_lock_held(root: &Path) -> io::Result<bool> {
+    for lock in LIFETIME_LOCKS {
+        if private::FileLock::held(&root.join(lock))? {
+            return Ok(true);
         }
-        result => result,
     }
+
+    Ok(false)
 }
 
 #[cfg(test)]
@@ -103,9 +100,22 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
 
+    use std::ffi::{CString, c_char, c_int};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
     use super::*;
-    use crate::recording::{RegisteredRun, identity_text, random_identity};
-    use crate::ring::{Identity, Place, RingReader, RunIdentity, Shape, Writer};
+    use crate::recording::{Identity, format, identity_text, random_identity};
+
+    unsafe extern "C" {
+        fn shm_open(name: *const c_char, oflag: c_int, ...) -> c_int;
+        fn close(descriptor: c_int) -> c_int;
+    }
+
+    const O_RDONLY: c_int = 0;
+    const O_RDWR: c_int = 2;
+    const O_CREAT: c_int = 0x200;
+    const O_EXCL: c_int = 0x800;
+    static NEXT_RING: AtomicU64 = AtomicU64::new(0);
 
     const OLDER_IDENTITY: &[u8] = b"00000000000000010000000000000002\n";
 
@@ -142,39 +152,27 @@ mod tests {
             set_mode(&directory, 0o500);
         }
 
-        /// Names a retained ring in the run list, as a collector an older version ran leaves it.
+        /// Names a retained ring in the run list, as a collector an older version ran leaves it,
+        /// with the mode its writer gave it.
         fn with_retained_ring(&self) -> String {
-            let place = Place {
-                lock_path: self.parent.join("ring.lock"),
-                name_prefix: format!("/fdd{}", std::process::id()),
-            };
-            let shape = Shape {
-                slot_count: 2,
-                cpu_capacity: 1,
-                interface_capacity: 1,
-                core_capacity: 1,
-                state_capacity: 1,
-                fan_capacity: 1,
-                process_capacity: 1,
-                coalition_capacity: 1,
-                event_capacity: 2,
-            };
-            let writer = Writer::create_recording(&place, shape, &run_identity(), 0).unwrap();
-            let ring_name = writer.name().to_owned();
+            let number = NEXT_RING.fetch_add(1, Ordering::Relaxed);
+            let ring_name = format!("/fdd{}.{number}", std::process::id());
+            let name = CString::new(ring_name.clone()).unwrap();
+            let object = unsafe { shm_open(name.as_ptr(), O_RDWR | O_CREAT | O_EXCL, 0o400) };
+            assert!(object >= 0, "{}", io::Error::last_os_error());
+            assert_eq!(unsafe { close(object) }, 0);
             self.with_run_list_naming(&ring_name);
             ring_name
         }
 
         fn with_run_list_naming(&self, ring_name: &str) {
-            let registry = Registry {
-                runs: vec![RegisteredRun {
-                    identity: run_identity(),
-                    ring_name: ring_name.to_owned(),
-                    collector_pid: 1,
-                }],
-                evictions: 0,
-            };
-            registry.write(&self.root).unwrap();
+            let text = format!(
+                "flightdeck-runs-1\n0\n{} {} {} 1 {ring_name}\n",
+                identity_text(Identity([1, 2])),
+                identity_text(Identity([3, 4])),
+                identity_text(Identity([5, 6]))
+            );
+            private::atomic_write(&self.root, "runs", text.as_bytes()).unwrap();
         }
 
         fn entries(&self) -> Vec<std::ffi::OsString> {
@@ -196,20 +194,16 @@ mod tests {
         }
     }
 
-    fn run_identity() -> RunIdentity {
-        RunIdentity {
-            recording: Identity([1, 2]),
-            run: Identity([3, 4]),
-            boot: Identity([5, 6]),
+    /// Whether the shared-memory object `name` exists.
+    fn ring_exists(name: &str) -> bool {
+        let name = CString::new(name).unwrap();
+        let object = unsafe { shm_open(name.as_ptr(), O_RDONLY) };
+        if object < 0 {
+            assert_eq!(io::Error::last_os_error().kind(), io::ErrorKind::NotFound);
+            return false;
         }
-    }
-
-    fn identity_requiring(reader: u32, writer: u32) -> Vec<u8> {
-        format!(
-            "flightdeck-recording-1\n{reader:08x}\n{writer:08x}\n\
-             00000000000000010000000000000002\n"
-        )
-        .into_bytes()
+        assert_eq!(unsafe { close(object) }, 0);
+        true
     }
 
     fn set_mode(directory: &Path, mode: u32) {
@@ -217,136 +211,31 @@ mod tests {
     }
 
     #[test]
-    fn deletes_an_older_recording_with_its_files() {
-        // Goal: a recording no writer here accepts is gone, and nothing of it stays beside it.
-        // Method: delete a root holding the 33-byte older identity and a saved file in a directory,
-        // and list what its parent holds afterwards.
-        let fixture = Fixture::with_identity(OLDER_IDENTITY);
+    fn deletes_a_recording_this_version_s_format_accepts() {
+        // Goal: the switched app deletes the older recording whatever protocol it names, so a
+        // recording in the format this version reads goes too, and nothing of it stays beside it.
+        // Method: delete a root in the current format holding a saved file in a directory, and
+        // list what its parent holds afterwards.
+        let fixture = Fixture::empty();
+        private::create_private_dir(&fixture.root).unwrap();
+        format::create(&fixture.root, Identity([1, 2])).unwrap();
         let directory = fixture.root.join("data");
         private::create_private_dir(&directory).unwrap();
         private::atomic_write(&directory, "saved", b"saved").unwrap();
 
-        let deleted = delete_older(&fixture.root).unwrap();
+        let deleted = delete(&fixture.root).unwrap();
 
         assert!(deleted);
         assert_eq!(fixture.entries(), Vec::<std::ffi::OsString>::new());
     }
 
     #[test]
-    fn deletes_a_recording_that_requires_the_previous_writer() {
-        // Goal: the root the previous writer protocol left, which a real Mac holds, is older too.
-        // Method: delete a root in the full envelope that names the previous protocol.
-        let fixture = Fixture::with_identity(&identity_requiring(
-            format::WRITER_PROTOCOL - 1,
-            format::WRITER_PROTOCOL - 1,
-        ));
-
-        assert!(delete_older(&fixture.root).unwrap());
-        assert!(!fixture.root.exists());
-    }
-
-    #[test]
-    fn keeps_a_recording_this_version_writes() {
-        // Goal: an ordinary launch never deletes the recording it is about to continue.
-        // Method: create the current format, then ask for it to be deleted.
-        let fixture = Fixture::empty();
-        private::create_private_dir(&fixture.root).unwrap();
-        format::create(&fixture.root, Identity([1, 2])).unwrap();
-
-        let deleted = delete_older(&fixture.root).unwrap();
-
-        assert!(!deleted);
-        assert!(fixture.root.join("identity").exists());
-    }
-
-    #[test]
-    fn keeps_a_recording_only_a_newer_writer_accepts() {
-        // Goal: going back to an older app leaves the newer app's recording where it finds it.
-        // Method: require a writer protocol past this one, which this version refuses for being
-        // too new and not too old.
-        let fixture = Fixture::with_identity(&identity_requiring(
-            format::READER_PROTOCOL,
-            format::WRITER_PROTOCOL + 1,
-        ));
-
-        let deleted = delete_older(&fixture.root).unwrap();
-
-        assert!(!deleted);
-        assert!(fixture.root.join("identity").exists());
-    }
-
-    #[test]
-    fn keeps_a_recording_only_a_newer_reader_opens() {
-        // Goal: a recording this version cannot even read stays where it finds it.
-        // Method: require a reader protocol past the newest this version reads.
-        let fixture = Fixture::with_identity(&identity_requiring(
-            format::READER_PROTOCOL_MAX + 1,
-            format::WRITER_PROTOCOL,
-        ));
-
-        let deleted = delete_older(&fixture.root).unwrap();
-
-        assert!(!deleted);
-        assert!(fixture.root.join("identity").exists());
-    }
-
-    #[test]
-    fn keeps_a_root_it_cannot_read_as_a_recording() {
-        // Goal: an identity this version cannot parse is never taken for an older recording, since
-        // the deletion cannot be undone.
-        // Method: ask for a root whose identity file holds other text to be deleted.
-        let fixture = Fixture::with_identity(b"not a recording\n");
-
-        let refusal = delete_older(&fixture.root);
-
-        assert_eq!(
-            refusal.map_err(|error| error.kind()),
-            Err(io::ErrorKind::InvalidData)
-        );
-        assert!(fixture.root.join("identity").exists());
-    }
-
-    #[test]
-    fn keeps_a_root_in_the_previous_envelope_that_names_no_recording() {
-        // Goal: an identity no writer ever chose is damage and not an older recording, since the
-        // deletion cannot be undone.
-        // Method: ask for a root in the previous protocol's envelope whose identity is all zero.
-        let fixture = Fixture::with_identity(
-            b"flightdeck-recording-1\n00000001\n00000001\n\
-              00000000000000000000000000000000\n",
-        );
-
-        let refusal = delete_older(&fixture.root);
-
-        assert_eq!(
-            refusal.map_err(|error| error.kind()),
-            Err(io::ErrorKind::InvalidData)
-        );
-        assert!(fixture.root.join("identity").exists());
-    }
-
-    #[test]
-    fn keeps_a_root_in_the_oldest_form_that_names_no_recording() {
-        // Goal: the bare identity of the oldest recordings is held to the same rule.
-        // Method: ask for a root whose 33-byte identity is all zero.
-        let fixture = Fixture::with_identity(b"00000000000000000000000000000000\n");
-
-        let refusal = delete_older(&fixture.root);
-
-        assert_eq!(
-            refusal.map_err(|error| error.kind()),
-            Err(io::ErrorKind::InvalidData)
-        );
-        assert!(fixture.root.join("identity").exists());
-    }
-
-    #[test]
-    fn finds_nothing_to_delete_without_a_recording() {
-        // Goal: the first launch on this Mac deletes nothing and reports no failure.
+    fn deletes_nothing_without_a_recording() {
+        // Goal: a Mac that never kept the older recording deletes nothing and reports no failure.
         // Method: ask for a root that does not exist.
         let fixture = Fixture::empty();
 
-        assert!(!delete_older(&fixture.root).unwrap());
+        assert!(!delete(&fixture.root).unwrap());
     }
 
     #[test]
@@ -357,25 +246,10 @@ mod tests {
         let link = fixture.parent.join("link");
         std::os::unix::fs::symlink(&fixture.parent, &link).unwrap();
 
-        let deleted = delete_older(&link.join("flightdeck.recording")).unwrap();
+        let deleted = delete(&link.join("flightdeck.recording")).unwrap();
 
         assert!(deleted);
         assert!(!fixture.root.exists());
-    }
-
-    #[test]
-    fn reports_a_recording_as_older_only_when_a_writer_here_refuses_it_for_its_age() {
-        // Goal: a launch tells the recording it must delete from every other it may find.
-        // Method: ask of an older root, a current one, and a root that does not exist.
-        let older = Fixture::with_identity(OLDER_IDENTITY);
-        let current = Fixture::empty();
-        private::create_private_dir(&current.root).unwrap();
-        format::create(&current.root, Identity([1, 2])).unwrap();
-        let missing = Fixture::empty();
-
-        assert!(is_older(&older.root).unwrap());
-        assert!(!is_older(&current.root).unwrap());
-        assert!(!is_older(&missing.root).unwrap());
     }
 
     #[test]
@@ -385,7 +259,7 @@ mod tests {
         let fixture = Fixture::with_identity(OLDER_IDENTITY);
         let _recorder = private::FileLock::try_lock(&fixture.root.join("recorder.lock")).unwrap();
 
-        let deleted = delete_older(&fixture.root).unwrap();
+        let deleted = delete(&fixture.root).unwrap();
 
         assert!(!deleted);
         assert!(fixture.root.join("identity").exists());
@@ -398,7 +272,7 @@ mod tests {
         let fixture = Fixture::with_identity(OLDER_IDENTITY);
         let _collector = private::FileLock::try_lock(&fixture.root.join("collector.lock")).unwrap();
 
-        let deleted = delete_older(&fixture.root).unwrap();
+        let deleted = delete(&fixture.root).unwrap();
 
         assert!(!deleted);
         assert!(fixture.root.join("identity").exists());
@@ -411,7 +285,7 @@ mod tests {
         let fixture = Fixture::with_identity(OLDER_IDENTITY);
         let _persister = private::FileLock::try_lock(&fixture.root.join("persister.lock")).unwrap();
 
-        let deleted = delete_older(&fixture.root).unwrap();
+        let deleted = delete(&fixture.root).unwrap();
 
         assert!(!deleted);
         assert!(fixture.root.join("identity").exists());
@@ -425,7 +299,7 @@ mod tests {
         let _registration =
             private::FileLock::try_lock(&fixture.root.join("registration.lock")).unwrap();
 
-        let deleted = delete_older(&fixture.root).unwrap();
+        let deleted = delete(&fixture.root).unwrap();
 
         assert!(!deleted);
         assert!(fixture.root.join("identity").exists());
@@ -440,7 +314,7 @@ mod tests {
         let fixture = Fixture::with_identity(OLDER_IDENTITY);
         fixture.with_unremovable_directory();
 
-        let stopped = delete_older(&fixture.root);
+        let stopped = delete(&fixture.root);
 
         assert!(stopped.is_err());
         assert!(!fixture.root.exists());
@@ -457,7 +331,7 @@ mod tests {
         private::create_private_dir(&fixture.deletion()).unwrap();
         private::atomic_write(&fixture.deletion(), "saved", b"saved").unwrap();
 
-        let deleted = delete_older(&fixture.root).unwrap();
+        let deleted = delete(&fixture.root).unwrap();
 
         assert!(!deleted);
         assert!(!fixture.deletion().exists());
@@ -473,7 +347,7 @@ mod tests {
         let _recorder =
             private::FileLock::try_lock(&fixture.deletion().join("recorder.lock")).unwrap();
 
-        delete_older(&fixture.root).unwrap();
+        delete(&fixture.root).unwrap();
 
         assert!(fixture.deletion().join("saved").exists());
     }
@@ -486,12 +360,12 @@ mod tests {
         let ring_name = fixture.with_retained_ring();
         std::os::unix::fs::symlink(&fixture.root, fixture.deletion()).unwrap();
 
-        let refusal = delete_older(&fixture.root);
+        let refusal = delete(&fixture.root);
 
         assert!(refusal.is_err());
-        assert!(RingReader::open_generation(&ring_name).is_ok());
+        assert!(ring_exists(&ring_name));
         assert!(fixture.root.join("identity").exists());
-        unlink_generation(&ring_name).unwrap();
+        older_rings::unlink(&ring_name).unwrap();
     }
 
     #[test]
@@ -502,13 +376,9 @@ mod tests {
         let fixture = Fixture::with_identity(OLDER_IDENTITY);
         let ring_name = fixture.with_retained_ring();
 
-        assert!(delete_older(&fixture.root).unwrap());
+        assert!(delete(&fixture.root).unwrap());
 
-        let opened = RingReader::open_generation(&ring_name);
-        assert_eq!(
-            opened.err().map(|error| error.kind()),
-            Some(io::ErrorKind::NotFound)
-        );
+        assert!(!ring_exists(&ring_name));
     }
 
     #[test]
@@ -518,7 +388,7 @@ mod tests {
         let fixture = Fixture::with_identity(OLDER_IDENTITY);
         fixture.with_run_list_naming(&format!("/fdg{}", std::process::id()));
 
-        assert!(delete_older(&fixture.root).unwrap());
+        assert!(delete(&fixture.root).unwrap());
         assert!(!fixture.root.exists());
     }
 
@@ -529,7 +399,7 @@ mod tests {
         let fixture = Fixture::with_identity(OLDER_IDENTITY);
         private::atomic_write(&fixture.root, "runs", b"not a run list").unwrap();
 
-        assert!(delete_older(&fixture.root).unwrap());
+        assert!(delete(&fixture.root).unwrap());
         assert!(!fixture.root.exists());
     }
 }

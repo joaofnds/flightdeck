@@ -1,4 +1,4 @@
-use crate::ring::ProcessCreation;
+use crate::identity::ProcessCreation;
 
 use super::{CreationError, PathError, Readiness, ReadinessError, split_program};
 

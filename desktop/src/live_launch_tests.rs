@@ -1,32 +1,6 @@
-use collector::recording::format::{READER_PROTOCOL, WRITER_PROTOCOL};
-use collector::recording::private::{FileLock, PrivateDirectory, atomic_write, create_private_dir};
-use collector::recording::{bootstrap, identity_text, random_identity};
-
-use super::{delete_older_recording, files, start, users_own};
+use super::{files, start, users_own};
 use crate::performance::Options;
 use crate::time_range::Range;
-
-#[test]
-fn a_default_launch_deletes_an_older_recording() {
-    // Goal: the default launch clears a recording the version before this one wrote, which a
-    // recorder of this version refuses, so a recording of this version starts at its path.
-    // Method: end the older recording at a root of protocol 3 as a plain launch does, then start
-    // a recording at that path as the recorder does.
-    let parent = older_recording_parent();
-    let root = parent.join("flightdeck.recording");
-    let refused = collector::recording::check_writer(&root);
-
-    delete_older_recording(&root);
-    let identity = recording_started_at(&root);
-
-    std::fs::remove_dir_all(parent).unwrap();
-    assert_eq!(refused.unwrap_err().kind(), std::io::ErrorKind::Unsupported);
-    assert_eq!(
-        identity.matches(&current_protocols()).count(),
-        1,
-        "{identity}"
-    );
-}
 
 #[test]
 fn a_plain_launch_opens_the_users_own_window() {
@@ -50,42 +24,6 @@ fn options_of(arguments: &[&str]) -> Options {
         .map(|&argument| argument.to_owned())
         .collect();
     Options::parse_arguments(&arguments).unwrap()
-}
-
-/// A new directory holding, named `flightdeck.recording`, a recording of protocol 3, the root
-/// the version before this one wrote, set up as this version sets one up with the protocols of
-/// its identity written back.
-fn older_recording_parent() -> std::path::PathBuf {
-    let token = identity_text(random_identity().unwrap());
-    let parent = scratch::directory().join(format!("flightdeck-launch-{token}"));
-    create_private_dir(&parent).unwrap();
-    let root = parent.join("flightdeck.recording");
-    create_private_dir(&root).unwrap();
-    let directory = PrivateDirectory::open(&root).unwrap();
-    let registration = FileLock::try_lock_in(&directory, "registration.lock").unwrap();
-    bootstrap::initialize(&directory, &registration, &mut [0; 4097]).unwrap();
-    drop(registration);
-    let identity = std::fs::read_to_string(root.join("identity")).unwrap();
-    assert_eq!(identity.matches(&current_protocols()).count(), 1);
-    let older = identity.replace(&current_protocols(), "\n00000003\n00000003\n");
-    atomic_write(&root, "identity", older.as_bytes()).unwrap();
-    parent
-}
-
-/// The reader and writer protocols of this version, as a recording's identity lists them.
-fn current_protocols() -> String {
-    format!("\n{READER_PROTOCOL:08x}\n{WRITER_PROTOCOL:08x}\n")
-}
-
-/// Starts a recording at `root` as the recorder does: it checks that no older writer's recording
-/// is there, creates the root, sets it up under its registration lock, and returns its identity.
-fn recording_started_at(root: &std::path::Path) -> String {
-    collector::recording::check_writer(root).unwrap();
-    create_private_dir(root).unwrap();
-    let registration = FileLock::wait_short(&root.join("registration.lock")).unwrap();
-    collector::recording::recording_identity(root, &registration).unwrap();
-    drop(registration);
-    std::fs::read_to_string(root.join("identity")).unwrap()
 }
 
 #[test]

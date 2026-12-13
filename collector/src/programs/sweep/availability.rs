@@ -1,4 +1,4 @@
-use crate::ring::{IdentityAvailability, IdentityUnavailable};
+use crate::identity::{IdentityAvailability, IdentityUnavailable};
 
 use super::super::{Acquisition, CreationError, PathError, creation_reason};
 

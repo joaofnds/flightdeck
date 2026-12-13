@@ -680,7 +680,7 @@ impl Smc {
 }
 
 /// `celsius` where a CPU or GPU sensor read a temperature a die can have, which is above 0, and
-/// `None` for a reading of 0, which the ring keeps for a sensor the SMC does not list, or a
+/// `None` for a reading of 0, which stands for a sensor the SMC does not list, or a
 /// negative one or one that is not a number.
 #[must_use]
 pub fn usable_celsius(celsius: f32) -> Option<f32> {
@@ -931,7 +931,7 @@ pub(crate) mod tests {
 
     #[test]
     fn drops_a_reading_that_is_no_temperature_of_a_die() {
-        // Goal: a zero, which the ring keeps for no sensor, a negative reading and a reading
+        // Goal: a zero, which stands for no sensor, a negative reading and a reading
         // that is not a number are all no temperature.
         // Method: keep each.
         assert_eq!(None, usable_celsius(0.0));

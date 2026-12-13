@@ -1,6 +1,6 @@
 use std::cell::Cell;
 
-use crate::ring::ProcessCreation;
+use crate::identity::ProcessCreation;
 
 use super::acquisition::{ReadCalls, acquire_using};
 use super::readiness::acquire_readiness_result;

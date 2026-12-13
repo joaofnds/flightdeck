@@ -9,17 +9,15 @@ pub mod disks;
 pub mod files;
 pub mod gpu_memory;
 pub mod helpers;
-mod identity_report;
+pub mod identity;
 pub mod interfaces;
 pub mod ioreport;
 mod kernel;
 pub mod machine;
 pub mod processes;
 pub mod programs;
-pub mod publication;
 pub mod recording;
 mod registry;
-pub mod ring;
 pub mod run_report;
 pub mod schedule;
 pub mod smc;
@@ -34,8 +32,6 @@ mod allocator_count;
 mod test_process;
 
 use std::ffi::OsString;
-
-use crate as identity_report_source;
 
 /// The words the program was given after its name, or a usage error naming `program` and the
 /// first word that is not UTF-8, where `std::env::args` would panic on it.

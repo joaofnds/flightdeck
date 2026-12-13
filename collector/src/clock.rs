@@ -8,6 +8,14 @@ pub fn now() -> u64 {
     unsafe { mach_continuous_time() }
 }
 
+/// Measured clocks in nanoseconds: Unix wall time, continuous time and awake time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ObservationTimes {
+    pub wall_ns: u64,
+    pub continuous_ns: u64,
+    pub awake_ns: u64,
+}
+
 /// Converts between ticks and nanoseconds, at `numerator` nanoseconds to `denominator`
 /// ticks.
 #[derive(Debug, Clone, Copy)]

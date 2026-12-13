@@ -16,8 +16,9 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use collector::recording::{BUILD, child::OTHER_BUILD_EXIT_STATUS};
+use collector::recording::BUILD;
 use recording_files::build_process::build_file;
+use recording_files::lifecycle::OTHER_BUILD_EXIT_STATUS;
 use recording_files::period::{Period, PeriodName};
 
 fn main() -> ExitCode {

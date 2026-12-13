@@ -1,5 +1,7 @@
 use super::*;
 mod fixture;
+use crate::identity::ProcessCreation;
+use crate::programs::test_dictionary::TestDictionary;
 use fixture::Harness;
 
 #[test]
@@ -90,7 +92,7 @@ fn refuses_attribution_after_the_creation_version_changes() {
     let mut harness = Harness::new(4);
 
     harness.run_amended(&[2], Ok(fixture::process()), |_, acquired, _| {
-        acquired.creation_after = Ok(crate::ring::ProcessCreation {
+        acquired.creation_after = Ok(ProcessCreation {
             unique_id: 9,
             pid_version: 4,
         });
@@ -136,7 +138,7 @@ macro_rules! unavailable_cases {
     )*};
 }
 
-const STABLE: Option<crate::ring::ProcessCreation> = Some(crate::ring::ProcessCreation {
+const STABLE: Option<ProcessCreation> = Some(ProcessCreation {
     unique_id: 9,
     pid_version: 3,
 });
@@ -184,7 +186,7 @@ unavailable_cases! {
         value.candidate = false;
     }, IdentityUnavailable::Unsupported, STABLE;
     refuses_a_changed_unique_id, |_, value, _| {
-        value.creation_after = Ok(crate::ring::ProcessCreation { unique_id: 10, pid_version: 3 });
+        value.creation_after = Ok(ProcessCreation { unique_id: 10, pid_version: 3 });
         value.candidate = false;
     }, IdentityUnavailable::Changed, None;
 }
@@ -277,53 +279,28 @@ fn preserves_numeric_data_and_known_references_after_dictionary_exhaustion() {
 }
 
 #[test]
-fn publishes_refused_numeric_usage_with_original_program_bytes() {
-    // Goal: the sweep supplies publishable identity even without numeric usage.
-    // Method: publish, decode through the exact reader and compare raw non-UTF-8 bytes.
+fn keeps_refused_numeric_usage_with_original_program_bytes() {
+    // Goal: the sweep supplies identity even without numeric usage, naming the program's own
+    // bytes.
+    // Method: refuse the usage, then read the program the observation names back from the
+    // dictionary and compare raw non-UTF-8 bytes.
     let mut harness = Harness::new(4);
+
     harness.run(&[2], Err(Unreadable::Refused));
-    let mut reader = crate::ring::RingReader::open_generation(harness.writer.name()).unwrap();
-    let mut tick = fixture::tick();
-    let mut identities = Vec::with_capacity(4);
 
-    harness.publish();
-    let found = reader
-        .read_identity_into(&mut tick, &mut identities)
-        .unwrap();
-    let mut executable = [0; crate::ring::PROGRAM_PATH_BYTES_MAX];
-    let mut app = [0; crate::ring::PROGRAM_PATH_BYTES_MAX];
-    let lengths = reader
-        .copy_program(
-            identities[0].program().unwrap(),
-            &mut crate::ring::ProgramBuffers {
-                executable_name: &mut executable,
-                app_path: &mut app,
-            },
-        )
-        .unwrap();
-
-    assert_eq!(
-        found,
-        crate::ring::Found::Publication {
-            publication: 1,
-            tick: 1
-        }
-    );
-    assert!(tick.processes.is_empty());
-    assert_eq!(tick.processes_refused, 1);
-    assert_eq!(identities[0].usage, UsageAvailability::Refused);
-    assert_eq!(&executable[..lengths.0], b"x\xff");
-    assert_eq!(&app[..lengths.1], b"/A.app");
+    let observation = harness.sweep.observations()[0];
+    assert_eq!(observation.usage, UsageAvailability::Refused);
+    assert!(harness.numeric.readings.is_empty());
+    assert_eq!(harness.numeric.refused, 1);
+    let program = harness.dictionary.program(*observation.program().unwrap());
+    assert_eq!(program, (b"x\xff".as_slice(), Some(b"/A.app".as_slice())));
 }
 
 #[test]
 fn preserves_known_programs_after_the_dictionary_arena_fills() {
     // Goal: arena exhaustion refuses only new attribution, never existing references.
     // Method: fill one 8-byte arena allocation and request a new same-sized key.
-    let mut harness = Harness::with_capacity(crate::ring::DictionaryCapacity {
-        entries: 4,
-        arena_bytes: 8,
-    });
+    let mut harness = Harness::with_dictionary(TestDictionary::with_bytes(4, 8));
     harness.run(&[2], Ok(fixture::process()));
     let known = harness.sweep.observations()[0].program().copied().unwrap();
 
@@ -339,10 +316,8 @@ fn preserves_known_programs_after_the_dictionary_arena_fills() {
             reason: IdentityUnavailable::Exhausted
         }
     );
-    harness.publish();
     harness.run(&[2], Ok(fixture::process()));
     assert_eq!(harness.sweep.observations()[0].program(), Some(&known));
-    harness.publish();
 }
 
 #[test]
@@ -371,7 +346,6 @@ fn retains_gone_numeric_counts_beside_unavailable_identity() {
             }
         }
     );
-    harness.publish();
 }
 
 #[test]
@@ -384,7 +358,7 @@ fn propagates_an_unexpected_numeric_error_without_publishing_a_partial_row() {
     let result = harness.sweep.run_with(
         &mut harness.numeric,
         &mut harness.listing,
-        &mut harness.writer,
+        &mut harness.dictionary,
         |_, _, _| Err(io::Error::from_raw_os_error(22)),
     );
 
@@ -487,7 +461,7 @@ fn clears_scheduled_identity_when_collection_returns_to_numeric_only() {
     let mut meter = crate::cost::Meter::default();
 
     collector
-        .read_with_identity(&mut meter, &mut harness.writer)
+        .read_with_identity(&mut meter, &mut harness.dictionary)
         .unwrap();
     let attempted = collector.processes.readings.len()
         + usize::try_from(collector.processes.refused + collector.processes.gone).unwrap();

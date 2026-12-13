@@ -1,18 +1,11 @@
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use super as tests;
 use super::super::*;
-use crate::programs::{self, sweep::Sweep};
-use crate::ring::{
-    DictionaryCapacity, Identity, Place, ProcessIdentity, RunIdentity, Shape, Writer,
-};
-
-static NEXT: AtomicU64 = AtomicU64::new(1);
+use crate::identity::ProcessIdentity;
+use crate::programs::test_dictionary::TestDictionary;
+use crate::programs::{self, ProgramDictionary, sweep::Sweep};
 
 struct Harness {
-    writer: Writer,
-    lock_path: PathBuf,
+    dictionary: TestDictionary,
 }
 
 impl Harness {
@@ -20,43 +13,10 @@ impl Harness {
         Self::with_entries(4)
     }
 
-    fn with_entries(entries: u64) -> Self {
-        let number = NEXT.fetch_add(1, Ordering::Relaxed);
-        let lock_path =
-            scratch::directory().join(format!("fd-start-{}-{number}.lock", std::process::id()));
-        let place = Place {
-            lock_path: lock_path.clone(),
-            name_prefix: format!("/fdst{}.{number}.", std::process::id()),
-        };
-        let shape = Shape {
-            slot_count: 2,
-            cpu_capacity: 1,
-            interface_capacity: 1,
-            core_capacity: 1,
-            state_capacity: 1,
-            fan_capacity: 1,
-            process_capacity: 4,
-            coalition_capacity: 1,
-            event_capacity: 4,
-        };
-        let identity = RunIdentity {
-            recording: Identity([1, 2]),
-            run: Identity([3, number]),
-            boot: Identity([4, 5]),
-        };
-        let writer = Writer::create_with_identity(
-            &place,
-            shape,
-            DictionaryCapacity {
-                entries,
-                arena_bytes: 1024,
-            },
-            &identity,
-            1,
-        )
-        .unwrap();
-
-        Self { writer, lock_path }
+    fn with_entries(entries: usize) -> Self {
+        Self {
+            dictionary: TestDictionary::new(entries),
+        }
     }
 }
 
@@ -71,17 +31,17 @@ fn skips_program_capture_for_a_start_that_cannot_be_retained() {
     let own = std::process::id().cast_signed();
     tracker.observe(&[], &mut meter).unwrap();
     tracker.observe(&[own], &mut meter).unwrap();
-    let dictionary_before = harness.writer.dictionary_usage().unwrap();
+    let dictionary_before = harness.dictionary.usage();
     let watches_before = tracker.watch_diagnostics().reads;
     let mut child = tests::ExitChild(tests::spawn_held("/bin/cat", &[]));
     let pid = child.0.id().cast_signed();
 
     let allocations = crate::allocator_count::allocator_calls_in(|| {
         tracker
-            .observe_with_identity(&[pid], &mut meter, &mut sweep, &mut harness.writer)
+            .observe_with_identity(&[pid], &mut meter, &mut sweep, &mut harness.dictionary)
             .unwrap();
     });
-    let dictionary_after = harness.writer.dictionary_usage().unwrap();
+    let dictionary_after = harness.dictionary.usage();
     let counts = tracker.counts();
     let retained: Vec<_> = tracker.drain_observations().collect();
     tests::release(&mut child.0);
@@ -112,7 +72,7 @@ fn captures_program_for_a_start_in_the_last_available_slot() {
     let mut tracker = tests::tracker_with_event_capacity(1);
     let mut harness = Harness::new();
     let mut sweep = Sweep::new(4);
-    let dictionary_before = harness.writer.dictionary_usage().unwrap();
+    let dictionary_before = harness.dictionary.usage();
     let watches_before = tracker.watch_diagnostics().reads;
     let mut child = tests::ExitChild(tests::spawn_held("/bin/cat", &[]));
     let pid = child.0.id().cast_signed();
@@ -126,11 +86,11 @@ fn captures_program_for_a_start_in_the_last_available_slot() {
                 &[pid],
                 &mut Meter::default(),
                 &mut sweep,
-                &mut harness.writer,
+                &mut harness.dictionary,
             )
             .unwrap();
     });
-    let dictionary_after = harness.writer.dictionary_usage().unwrap();
+    let dictionary_after = harness.dictionary.usage();
     let counts = tracker.counts();
     let retained: Vec<_> = tracker.drain_observations().collect();
     tests::release(&mut child.0);
@@ -151,7 +111,7 @@ fn captures_program_for_a_start_in_the_last_available_slot() {
         EventCreation::Program(ProcessIdentity::Measured { creation: found, .. }, Some(_))
         if found == creation.unwrap()));
     assert_eq!(1, sweep.diagnostics().measured);
-    assert_eq!(1, dictionary_after.unwrap().entries);
+    assert_eq!(1, dictionary_after.0);
     assert_eq!(0, allocations);
 }
 
@@ -172,7 +132,7 @@ fn retains_exec_and_exit_after_dropping_the_start_and_draining() {
     let mut child = exec_child();
     let pid = child.0.id().cast_signed();
     tracker
-        .observe_with_identity(&[pid], &mut meter, &mut sweep, &mut harness.writer)
+        .observe_with_identity(&[pid], &mut meter, &mut sweep, &mut harness.dictionary)
         .unwrap();
     assert_eq!(1, tracker.counts().dropped_starts);
     assert_eq!(0, sweep.diagnostics().measured);
@@ -192,7 +152,7 @@ fn retains_exec_and_exit_after_dropping_the_start_and_draining() {
             &mut tracker,
             &mut meter,
             &mut sweep,
-            &mut harness.writer,
+            &mut harness.dictionary,
             pid,
         ));
     });
@@ -235,7 +195,7 @@ fn preserves_the_start_and_coalition_when_its_new_program_exhausts_the_dictionar
     programs::split_program(b"/occupied", &mut bytes).unwrap();
     let mut program = None;
     harness
-        .writer
+        .dictionary
         .intern_program(&bytes.unwrap(), &mut program)
         .unwrap();
     let mut sweep = Sweep::new(4);
@@ -251,7 +211,7 @@ fn preserves_the_start_and_coalition_when_its_new_program_exhausts_the_dictionar
                 &[pid],
                 &mut Meter::default(),
                 &mut sweep,
-                &mut harness.writer,
+                &mut harness.dictionary,
             )
             .unwrap();
     });
@@ -292,19 +252,21 @@ fn preserves_a_known_start_reference_after_the_dictionary_is_full() {
     programs::split_program(&scratch[..length], &mut bytes).unwrap();
     let mut expected = None;
     harness
-        .writer
+        .dictionary
         .intern_program(bytes.as_ref().unwrap(), &mut expected)
         .unwrap();
     programs::split_program(b"/new", &mut bytes).unwrap();
     let mut refused = None;
-    let exhaustion = harness.writer.intern_program(&bytes.unwrap(), &mut refused);
+    let exhaustion = harness
+        .dictionary
+        .intern_program(&bytes.unwrap(), &mut refused);
 
     tracker
         .observe_with_identity(
             &[pid],
             &mut Meter::default(),
             &mut sweep,
-            &mut harness.writer,
+            &mut harness.dictionary,
         )
         .unwrap();
     tests::release(&mut child.0);
@@ -314,7 +276,7 @@ fn preserves_a_known_start_reference_after_the_dictionary_is_full() {
     }).unwrap();
 
     assert_eq!(
-        Err(crate::ring::IdentityAvailability::Exhausted),
+        Err(crate::identity::IdentityAvailability::Exhausted),
         exhaustion
     );
     let EventCreation::Program(ProcessIdentity::Measured { program, .. }, _) =
@@ -339,7 +301,7 @@ fn preserves_a_gone_discovery_reason_without_allocating() {
     let mut reads = 0;
 
     let allocations = crate::allocator_count::allocator_calls_in(|| {
-        sweep.capture(&mut observation, &mut harness.writer, || reads += 1);
+        sweep.capture(&mut observation, &mut harness.dictionary, || reads += 1);
     });
 
     assert_eq!(0, allocations);
@@ -354,13 +316,6 @@ fn preserves_a_gone_discovery_reason_without_allocating() {
     assert_eq!(1, sweep.diagnostics().gone);
     assert_eq!(1, sweep.diagnostics().readiness_unavailable);
     eprintln!("gone discovery rust_heap_calls={allocations}");
-}
-
-impl Drop for Harness {
-    fn drop(&mut self) {
-        crate::ring::unlink_generation(self.writer.name()).unwrap();
-        std::fs::remove_file(&self.lock_path).unwrap();
-    }
 }
 
 #[test]
@@ -386,7 +341,7 @@ fn retains_discovered_program_after_the_child_has_exited_without_allocating() {
                 &[pid],
                 &mut Meter::default(),
                 &mut sweep,
-                &mut harness.writer,
+                &mut harness.dictionary,
             )
             .unwrap();
     });
@@ -397,7 +352,7 @@ fn retains_discovered_program_after_the_child_has_exited_without_allocating() {
     }).unwrap();
     let mut program = None;
     harness
-        .writer
+        .dictionary
         .intern_program(&bytes.unwrap(), &mut program)
         .unwrap();
 
@@ -421,7 +376,7 @@ fn retains_discovered_program_after_the_child_has_exited_without_allocating() {
 
 #[test]
 fn captures_program_during_the_wait_that_discovers_a_start() {
-    // Goal: between-tick discovery uses the supplied writer before the scheduled sweep.
+    // Goal: between-tick discovery uses the supplied dictionary before the scheduled sweep.
     // Method: wait for a held child's Start and inspect its captured metadata and source charge.
     // A wait's walk captures every process the Mac started meanwhile, whose programs fill the
     // dictionary, so the child's program is its one entry before the wait and every other
@@ -440,7 +395,7 @@ fn captures_program_during_the_wait_that_discovers_a_start() {
     programs::split_program(&scratch[..length], &mut bytes).unwrap();
     let mut program = None;
     harness
-        .writer
+        .dictionary
         .intern_program(&bytes.unwrap(), &mut program)
         .unwrap();
 
@@ -448,7 +403,7 @@ fn captures_program_during_the_wait_that_discovers_a_start() {
         &mut tracker,
         &mut meter,
         &mut sweep,
-        &mut harness.writer,
+        &mut harness.dictionary,
         pid,
     );
     tests::release(&mut child.0);
@@ -472,13 +427,13 @@ fn wait_for_start(
     tracker: &mut Tracker,
     meter: &mut Meter,
     sweep: &mut Sweep,
-    writer: &mut Writer,
+    dictionary: &mut TestDictionary,
     pid: i32,
 ) -> EventObservation {
     for _attempt in 0..tests::STEPS_MAX {
         let deadline = clock::now() + tracker.timebase.ticks(tests::STEP_MS * 1_000_000).unwrap();
         tracker
-            .follow_until_with_identity(deadline, meter, sweep, writer)
+            .follow_until_with_identity(deadline, meter, sweep, dictionary)
             .unwrap();
         for observation in tracker.drain_observations() {
             if matches!(observation.event, Event::Start { pid: found, .. } if found == pid) {
@@ -505,7 +460,7 @@ fn captures_the_program_during_the_wait_that_observes_exec() {
     let mut child = exec_child();
     let pid = child.0.id().cast_signed();
     tracker
-        .observe_with_identity(&[pid], &mut meter, &mut sweep, &mut harness.writer)
+        .observe_with_identity(&[pid], &mut meter, &mut sweep, &mut harness.dictionary)
         .unwrap();
     tracker.drain_observations().for_each(drop);
     child
@@ -521,7 +476,7 @@ fn captures_the_program_during_the_wait_that_observes_exec() {
             &mut tracker,
             &mut meter,
             &mut sweep,
-            &mut harness.writer,
+            &mut harness.dictionary,
             pid,
         ));
     });
@@ -544,7 +499,7 @@ fn captures_the_program_during_the_wait_that_observes_exec() {
     programs::split_program(b"/bin/cat", &mut bytes).unwrap();
     let mut expected_program = None;
     harness
-        .writer
+        .dictionary
         .intern_program(&bytes.unwrap(), &mut expected_program)
         .unwrap();
     assert_eq!(Some(program), expected_program);
@@ -597,13 +552,13 @@ fn wait_for_exec(
     tracker: &mut Tracker,
     meter: &mut Meter,
     sweep: &mut Sweep,
-    writer: &mut Writer,
+    dictionary: &mut TestDictionary,
     pid: i32,
 ) -> EventObservation {
     for _attempt in 0..tests::STEPS_MAX {
         let deadline = clock::now() + tracker.timebase.ticks(tests::STEP_MS * 1_000_000).unwrap();
         tracker
-            .follow_until_with_identity(deadline, meter, sweep, writer)
+            .follow_until_with_identity(deadline, meter, sweep, dictionary)
             .unwrap();
         for observation in tracker.drain_observations() {
             if matches!(observation.event, Event::Exec { pid: found } if found == pid) {
@@ -628,7 +583,7 @@ fn preserves_a_queued_exec_registration_across_a_temporarily_missing_listing() {
     let mut child = exec_child();
     let pid = child.0.id().cast_signed();
     tracker
-        .observe_with_identity(&[pid], &mut meter, &mut sweep, &mut harness.writer)
+        .observe_with_identity(&[pid], &mut meter, &mut sweep, &mut harness.dictionary)
         .unwrap();
     assert_eq!(1, tracker.changes.len());
     let registration = tracker.changes[0].udata;
@@ -652,7 +607,7 @@ fn preserves_a_queued_exec_registration_across_a_temporarily_missing_listing() {
         &mut tracker,
         &mut meter,
         &mut sweep,
-        &mut harness.writer,
+        &mut harness.dictionary,
         pid,
     );
     tests::release(&mut child.0);
@@ -692,7 +647,7 @@ pub(in crate::tracker) fn captured_exec_after_watch_change(
     let mut child = exec_child();
     let pid = child.0.id().cast_signed();
     tracker
-        .observe_with_identity(&[pid], &mut meter, &mut sweep, &mut harness.writer)
+        .observe_with_identity(&[pid], &mut meter, &mut sweep, &mut harness.dictionary)
         .unwrap();
     tracker.drain_observations().for_each(drop);
     change(&mut tracker, pid);
@@ -707,7 +662,7 @@ pub(in crate::tracker) fn captured_exec_after_watch_change(
         &mut tracker,
         &mut meter,
         &mut sweep,
-        &mut harness.writer,
+        &mut harness.dictionary,
         pid,
     );
     tests::release(&mut child.0);
@@ -751,7 +706,7 @@ fn accepts_an_exec_between_watch_installation_and_identity_verification() {
         &mut tracker,
         &mut meter,
         &mut sweep,
-        &mut harness.writer,
+        &mut harness.dictionary,
         pid,
     );
     tests::release(&mut child.0);
@@ -776,7 +731,7 @@ fn retains_numeric_exec_when_the_process_is_reaped_before_handling() {
     let mut child = exec_child();
     let pid = child.0.id().cast_signed();
     tracker
-        .observe_with_identity(&[pid], &mut meter, &mut sweep, &mut harness.writer)
+        .observe_with_identity(&[pid], &mut meter, &mut sweep, &mut harness.dictionary)
         .unwrap();
     tracker.drain_observations().for_each(drop);
     child
@@ -793,7 +748,7 @@ fn retains_numeric_exec_when_the_process_is_reaped_before_handling() {
         &mut tracker,
         &mut meter,
         &mut sweep,
-        &mut harness.writer,
+        &mut harness.dictionary,
         pid,
     );
 

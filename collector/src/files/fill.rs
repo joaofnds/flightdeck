@@ -1,7 +1,8 @@
 //! The filling of each tick's second from the collector's readings (docs/recording-format.md,
-//! What one second holds): every reading the ring takes, counters as their change since the tick
-//! before of the run and gauges as read. Each table takes its room at startup, in zeroed memory
-//! macOS gives untouched, so a run touches the pages of what it reads and allocates nothing after.
+//! What one second holds): every reading the collector takes, counters as their change since the
+//! tick before of the run and gauges as read. Each table takes its room at startup, in zeroed
+//! memory macOS gives untouched, so a run touches the pages of what it reads and allocates nothing
+//! after.
 use model::apps::{Creation, ProgramRead, Unavailable, derive_app_attribution};
 use recording_files::bounds::{LABEL_TEXT_BYTES_MAX, SECOND_EVENTS_MAX};
 use recording_files::facts::{Facts, Level, facts_encode};
@@ -19,13 +20,14 @@ use super::ExitCPU;
 use recording_files::lifecycle::AppendPosition;
 
 mod observations;
+use crate::clock::ObservationTimes;
 use crate::coalitions::Coalition;
 use crate::collector::Collector;
+use crate::identity::{
+    IdentityObservation, IdentityUnavailable, ProcessCreation, ProgramReference,
+};
 use crate::ioreport::ACTIVE_STATES_MAX;
 use crate::processes::{Process, Unreadable};
-use crate::ring::{
-    IdentityObservation, IdentityUnavailable, ObservationTimes, ProcessCreation, ProgramReference,
-};
 use crate::tracker::{EVENTS_PER_TICK_MAX, Event, EventCreation, EventIdentity, Noticed};
 pub use observations::{Image, Lifetime, Observation, Source};
 
@@ -73,7 +75,7 @@ pub struct SecondFill {
     coalitions: Vec<CoalitionSlot>,
     coalitions_next: Vec<CoalitionSlot>,
     coalitions_at: u64,
-    /// The number of the run's last event; the ring numbers a run's events from one.
+    /// The number of the run's last event; a run numbers its events from one.
     event_number: u64,
     /// The process rows of the tick past the second's room or a pid past macOS's bound.
     process_rows_left_out: u64,
@@ -290,8 +292,8 @@ impl SecondFill {
             machine.second.tick.sources |= SOURCE_SMC;
             fill_machine_smc(machine, &reading);
         }
-        // The battery is read once a minute, so each tick holds the reading while it is fresh, as
-        // the ring does, and only the tick that read it names the battery among its sources.
+        // The battery is read once a minute, so each tick holds the reading while it is fresh,
+        // and only the tick that read it names the battery among its sources.
         let battery = collector
             .battery
             .as_ref()
@@ -657,7 +659,7 @@ impl SecondFill {
         // A path may succeed even when the numeric read fails. Never let a name
         // supply a baseline for counters that were not sampled.
         for observation in read.identities {
-            if observation.usage != crate::ring::UsageAvailability::Measured
+            if observation.usage != crate::identity::UsageAvailability::Measured
                 && let (Some(creation), Ok(program)) =
                     program_of_identity(observation.identity, program_number)
                 && let Some(index) = self.processes.entry(observation.pid)
@@ -1574,19 +1576,19 @@ fn known(program: u32) -> Option<u32> {
 
 /// The creation and program entry an identity names, or why its program was not read.
 fn program_of_identity(
-    identity: crate::ring::ProcessIdentity,
+    identity: crate::identity::ProcessIdentity,
     program_number: &impl Fn(ProgramReference) -> u32,
 ) -> (Option<ProcessCreation>, Result<u32, ProgramUnavailable>) {
     match identity {
-        crate::ring::ProcessIdentity::Measured { creation, .. }
-        | crate::ring::ProcessIdentity::Unavailable {
+        crate::identity::ProcessIdentity::Measured { creation, .. }
+        | crate::identity::ProcessIdentity::Unavailable {
             creation: Some(creation),
             ..
         } if creation.unique_id == 0 => (None, Err(ProgramUnavailable::Invalid)),
-        crate::ring::ProcessIdentity::Measured { creation, program } => {
+        crate::identity::ProcessIdentity::Measured { creation, program } => {
             (Some(creation), Ok(program_number(program)))
         }
-        crate::ring::ProcessIdentity::Unavailable { creation, reason } => {
+        crate::identity::ProcessIdentity::Unavailable { creation, reason } => {
             (creation, Err(program_unavailable(reason)))
         }
     }

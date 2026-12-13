@@ -49,10 +49,10 @@ const F_UNLCK: i16 = 2;
 const F_WRLCK: i16 = 3;
 const SEEK_SET: i16 = 0;
 // A short lock's holder spends its hold on full syncs, so a busy disk lengthens it: the recorder
-// that creates a recording makes 100 under the registration lock, which took 0.2 to 0.4 s at
-// rest on this Mac, while a full sync behind sustained writes took 75 ms on average and up to
-// 260 ms, 26 s for 100. The wait outlasts that, so only a holder that stopped making progress,
-// such as a stopped process, fails it.
+// of the version before the switch made 100 under the registration lock as it created a
+// recording, which took 0.2 to 0.4 s at rest on this Mac, while a full sync behind sustained
+// writes took 75 ms on average and up to 260 ms, 26 s for 100. The wait outlasts that, so only a
+// holder that stopped making progress, such as a stopped process, fails it.
 const SHORT_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 const SHORT_LOCK_RETRY: Duration = Duration::from_millis(20);
 const SHORT_LOCK_ATTEMPTS_MAX: u32 = 1_501;

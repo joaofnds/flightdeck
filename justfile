@@ -120,7 +120,6 @@ desktop-lint: desktop-fmt desktop-clippy
 fmt:
     cargo fmt --all --check
     rustfmt --edition 2024 --check collector/src/recording/private/sync_fault.rs
-    rustfmt --edition 2024 --check collector/src/recording/bootstrap/classification_interpose.rs
 
 # Lint the root workspace.
 clippy: sweep

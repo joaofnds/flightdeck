@@ -8,11 +8,11 @@ use std::time::Duration;
 use crate::clock::{self, Timebase};
 use crate::coalitions;
 use crate::cost::{Meter, Source};
+use crate::identity::{IdentityObservation, IdentityUnavailable, ProcessCreation, ProcessIdentity};
 use crate::kernel::{EPERM, ESRCH, Timespec};
 use crate::processes::{self, ExitTimeUnavailable, Unreadable, Usage};
 use crate::programs::{ExitAcquisition, Parent, acquire_exit};
 use crate::push_without_growing;
-use crate::ring::{IdentityObservation, IdentityUnavailable, ProcessCreation, ProcessIdentity};
 
 mod walk;
 mod watches;
@@ -130,7 +130,7 @@ impl ExitSource {
         Ok(creation)
     }
 
-    /// The identity codes the existing recording and ring can express.
+    /// The identity codes the recording can express.
     pub fn identity(&self) -> Result<ProcessCreation, IdentityUnavailable> {
         self.verified().map_err(Self::identity_reason)
     }
@@ -183,8 +183,8 @@ pub struct WatchFailure {
 }
 
 const _: () = {
-    assert!(size_of::<EventObservation>() == 248);
-    assert!(size_of::<EventIdentity>() == 120);
+    assert!(size_of::<EventObservation>() == 216);
+    assert!(size_of::<EventIdentity>() == 88);
     assert!(size_of::<EventObservation>() == size_of::<Event>() + size_of::<EventIdentity>());
     assert!(size_of::<WatchFailure>() <= 16);
     assert!(size_of::<WatchDiagnostics>() == 32);
@@ -303,8 +303,7 @@ pub struct Tracker {
     /// Indices into this batch's eventlist, drained before the next wait or registration.
     exits: Vec<usize>,
     events: Vec<EventObservation>,
-    /// The most events the tick admits, at most the capacity of `events`, so that a tick's
-    /// events overwrite no event of a tick the ring holds.
+    /// The most events the tick admits, at most the capacity of `events`.
     event_room: usize,
     event_scratch: EventObservation,
     exit_diagnostics: ExitDiagnostics,
@@ -685,11 +684,10 @@ impl Tracker {
         )
     }
 
-    /// Admits at most `room` events in the tick, the most the ring can log without overwriting an
-    /// event of a tick it holds, and never more than the tick's capacity. The tracker's start
-    /// admits the exit of a process that ends before its watch before any room is given, so a
-    /// room below the events already admitted, which only a log smaller than the tick's capacity
-    /// gives, drops the newest of them and counts them by kind.
+    /// Admits at most `room` events in the tick, and never more than the tick's capacity. The
+    /// tracker's start admits the exit of a process that ends before its watch before any room is
+    /// given, so a room below the events already admitted drops the newest of them and counts
+    /// them by kind.
     pub fn set_event_room(&mut self, room: usize) {
         self.event_room = room.min(self.events.capacity());
 
@@ -2293,10 +2291,10 @@ mod tests {
             added_startup_bytes={}",
             (envelope - event + metadata) * EVENTS_PER_TICK_MAX
         );
-        assert_eq!(248, envelope);
-        assert_eq!(120, metadata);
+        assert_eq!(216, envelope);
+        assert_eq!(88, metadata);
         assert_eq!(
-            3_932_160,
+            2_883_584,
             (envelope - event + metadata) * EVENTS_PER_TICK_MAX
         );
     }

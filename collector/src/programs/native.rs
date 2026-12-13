@@ -47,10 +47,10 @@ const _: () = {
 pub(super) fn read_creation_result(
     raw: &ProcUniqidentifierinfo,
     call: CallResult,
-    output: &mut Result<crate::ring::ProcessCreation, super::CreationError>,
+    output: &mut Result<crate::identity::ProcessCreation, super::CreationError>,
 ) {
     *output = match call.returned {
-        56 => Ok(crate::ring::ProcessCreation {
+        56 => Ok(crate::identity::ProcessCreation {
             unique_id: raw.p_uniqueid,
             pid_version: raw.p_idversion,
         }),
@@ -96,7 +96,7 @@ pub fn read_path(pid: i32, scratch: &mut [u8; 4096]) -> Result<usize, super::Pat
 pub fn read_creation(
     pid: i32,
     include_exited: bool,
-    output: &mut Result<crate::ring::ProcessCreation, super::CreationError>,
+    output: &mut Result<crate::identity::ProcessCreation, super::CreationError>,
 ) {
     read_creation_and_parent(pid, include_exited, output);
 }
@@ -104,7 +104,7 @@ pub fn read_creation(
 pub(super) fn read_creation_and_parent(
     pid: i32,
     include_exited: bool,
-    output: &mut Result<crate::ring::ProcessCreation, super::CreationError>,
+    output: &mut Result<crate::identity::ProcessCreation, super::CreationError>,
 ) -> Option<super::Parent> {
     let mut raw = ProcUniqidentifierinfo::EMPTY;
     let call = unsafe {

@@ -163,10 +163,7 @@ impl SecondFill {
             })
             .map(|index| tables.starts[index]);
         item.identify(id.unique_id, id.pid_version, start, parent);
-        if let Some(program) = read
-            .program()
-            .and_then(super::ProgramReference::files_number)
-        {
+        if let Some(program) = read.program().map(|program| program.number()) {
             item.image = Some(
                 entry
                     .and_then(|index| tables.image(index, *id))

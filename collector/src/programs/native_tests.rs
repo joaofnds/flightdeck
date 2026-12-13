@@ -185,7 +185,7 @@ fn associates_actual_final_usage_with_owned_zombie_creation_without_allocating()
     });
     assert_eq!(Some(false), alive.exited);
     assert_eq!(
-        Err(crate::ring::IdentityUnavailable::Changed),
+        Err(crate::identity::IdentityUnavailable::Changed),
         alive.creation()
     );
     child.child.kill().unwrap();

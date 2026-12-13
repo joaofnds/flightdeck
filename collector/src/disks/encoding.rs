@@ -1,4 +1,4 @@
-//! One bounded word representation shared by ring slots and saved tick text.
+//! One bounded word representation of a disk's readings.
 
 use super::{DISKS_MAX, DiskReading, DiskSnapshot, Error, ScanState};
 use crate::u64_from_usize;

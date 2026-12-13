@@ -6,20 +6,49 @@ use recording_files::second::{
 
 use super::fill::ProcessesRead;
 use super::{FilesDictionary, Room, SecondFill};
-use crate::battery::{Battery, READ_INTERVAL_NS};
+use crate::battery::{Battery, BatteryReading, BatterySource, Error, READ_INTERVAL_NS};
+use crate::clock::ObservationTimes;
 use crate::coalitions::Coalition;
-use crate::processes::{Process, Task, Usage};
-use crate::programs::ProgramDictionary;
-use crate::publication::tests::StubBattery;
-use crate::ring::ObservationTimes;
-use crate::ring::{
+use crate::identity::{
     IdentityAvailability, IdentityObservation, IdentityUnavailable, ProcessCreation,
     ProcessIdentity, ProgramBytes, ProgramReference, UsageAvailability,
 };
+use crate::processes::{Process, Task, Usage};
+use crate::programs::ProgramDictionary;
 use crate::tracker::{Event, EventCreation, EventIdentity, Noticed};
 
 mod exits;
 mod identity;
+
+const BATTERY: BatteryReading = BatteryReading {
+    source_continuous_ns: 0,
+    charge_current: Some(0),
+    charge_maximum: Some(100),
+    full_charge_capacity: Some(9000),
+    design_capacity: Some(8000),
+    cycle_count: Some(11),
+    charging: Some(false),
+    external_power: Some(true),
+    voltage_mv: Some(12000),
+    current_ma: Some(-250),
+    adapter_watts: None,
+};
+
+/// A battery that reads `BATTERY` until its read a minute in, and fails every read from then.
+struct StubBattery;
+
+impl BatterySource for StubBattery {
+    fn read_into(&mut self, now_ns: u64, reading: &mut BatteryReading) -> Result<bool, Error> {
+        if now_ns >= READ_INTERVAL_NS {
+            return Err(Error::Native(-1));
+        }
+
+        *reading = BATTERY;
+        reading.source_continuous_ns = now_ns;
+
+        Ok(true)
+    }
+}
 
 fn intern(dictionary: &mut FilesDictionary, name: &[u8], app: Option<&[u8]>) -> u32 {
     let mut reference = None;
@@ -32,7 +61,7 @@ fn intern(dictionary: &mut FilesDictionary, name: &[u8], app: Option<&[u8]>) -> 
             &mut reference,
         )
         .unwrap();
-    reference.unwrap().files_number().unwrap()
+    reference.unwrap().number()
 }
 
 #[test]
@@ -100,7 +129,7 @@ fn creation(unique_id: u64, pid_version: i32) -> ProcessCreation {
 fn measured(creation: ProcessCreation, program: u32) -> ProcessIdentity {
     ProcessIdentity::Measured {
         creation,
-        program: ProgramReference::files_entry(program),
+        program: ProgramReference::entry(program),
     }
 }
 
@@ -190,9 +219,7 @@ fn second_of(fill: &mut SecondFill, read: &TickRead, tick: u64) -> Second {
         event_identities: &read.event_identities,
         listing: &read.listing,
     };
-    fill.fill_processes(&mut second, &read, tick, &|reference| {
-        reference.files_number().unwrap()
-    });
+    fill.fill_processes(&mut second, &read, tick, &|reference| reference.number());
     second
 }
 
@@ -292,7 +319,7 @@ macro_rules! unread_programs {
         #[test]
         fn $name() {
             // Goal: a process whose program was not read belongs to no App, and its row keeps
-            // why, as the ring keeps it, never a made-up program.
+            // why, never a made-up program.
             // Method: read a process whose identity names no program for one reason.
             let mut fill = fill();
             let identity = ProcessIdentity::Unavailable {
@@ -437,7 +464,7 @@ fn intern_result(
         },
         &mut reference,
     )?;
-    Ok(reference.unwrap().files_number().unwrap())
+    Ok(reference.unwrap().number())
 }
 
 #[test]
@@ -593,7 +620,7 @@ fn coalition(id: u64) -> Coalition {
 
 #[test]
 fn a_second_holds_the_battery_s_reading_while_it_is_fresh_and_names_it_only_where_read() {
-    // Goal: every second holds the battery's reading while it is fresh, as the ring does, so a
+    // Goal: every second holds the battery's reading while it is fresh, so a
     // hold of any second finds it in that second's own file, and only the second whose tick read
     // it names the battery among its sources (docs/recording-format.md, The battery).
     // Method: a battery that reads at 0 and fails every later read; fill the ticks at 0, a
@@ -660,7 +687,7 @@ fn a_tick_s_fill_allocates_nothing() {
             .unwrap();
         calls = crate::allocator_count::allocator_calls_in(|| {
             fill.fill(&mut second, &collector, tick, &times, |reference| {
-                reference.files_number().unwrap()
+                reference.number()
             });
         });
     }

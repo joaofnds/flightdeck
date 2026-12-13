@@ -1,67 +1,29 @@
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-
+use crate::identity::ProcessCreation;
 use crate::processes::{self, Process, Task, Unreadable, Usage};
-use crate::ring::{
-    DictionaryCapacity, Identity, Place, ProcessCreation, RunIdentity, Shape, Writer,
-};
+use crate::programs::test_dictionary::TestDictionary;
 
 use super::super::*;
 
-static NEXT: AtomicU64 = AtomicU64::new(1);
-
 pub struct Harness {
-    pub writer: Writer,
+    pub dictionary: TestDictionary,
     pub sweep: Sweep,
     pub numeric: processes::Sweep,
     pub listing: Vec<i32>,
     pub calls: u32,
-    lock_path: PathBuf,
 }
 
 impl Harness {
-    pub fn new(entries: u64) -> Self {
-        Self::with_capacity(DictionaryCapacity {
-            entries,
-            arena_bytes: 128,
-        })
+    pub fn new(entries: usize) -> Self {
+        Self::with_dictionary(TestDictionary::new(entries))
     }
 
-    pub fn with_capacity(capacity: DictionaryCapacity) -> Self {
-        let number = NEXT.fetch_add(1, Ordering::Relaxed);
-        let lock_path = scratch::directory().join(format!(
-            "flightdeck-sweep-{}-{number}.lock",
-            std::process::id()
-        ));
-        let place = Place {
-            lock_path: lock_path.clone(),
-            name_prefix: format!("/fdsw{}.{number}.", std::process::id()),
-        };
-        let shape = Shape {
-            slot_count: 2,
-            cpu_capacity: 1,
-            interface_capacity: 1,
-            core_capacity: 1,
-            state_capacity: 1,
-            fan_capacity: 1,
-            process_capacity: 4,
-            coalition_capacity: 1,
-            event_capacity: 4,
-        };
-        let identity = RunIdentity {
-            recording: Identity([1, 2]),
-            run: Identity([3, number]),
-            boot: Identity([4, 5]),
-        };
-        let writer = Writer::create_with_identity(&place, shape, capacity, &identity, 1).unwrap();
-
+    pub fn with_dictionary(dictionary: TestDictionary) -> Self {
         Self {
-            writer,
+            dictionary,
             sweep: Sweep::new(4),
             numeric: processes::Sweep::new(4),
             listing: Vec::with_capacity(4),
             calls: 0,
-            lock_path,
         }
     }
 
@@ -82,7 +44,7 @@ impl Harness {
             .run_with(
                 &mut self.numeric,
                 &mut self.listing,
-                &mut self.writer,
+                &mut self.dictionary,
                 |pid, scratch, output| {
                     *calls += 1;
                     scratch[..15].copy_from_slice(b"/A.app/bin/x\xff\0\0");
@@ -106,13 +68,6 @@ impl Harness {
                 },
             )
             .unwrap();
-    }
-}
-
-impl Drop for Harness {
-    fn drop(&mut self) {
-        crate::ring::unlink_generation(self.writer.name()).unwrap();
-        std::fs::remove_file(&self.lock_path).unwrap();
     }
 }
 
@@ -143,46 +98,4 @@ pub fn process() -> Process {
             unix_syscalls: 5,
         },
     }
-}
-
-impl Harness {
-    pub fn publish(&mut self) {
-        let memory = crate::machine::Memory::default();
-        let readings = crate::ring::Readings {
-            run_tick: 1,
-            cpus: &[],
-            memory: &memory,
-            interfaces: &[],
-            ioreport: None,
-            smc: None,
-            processes: &self.numeric.readings,
-            processes_refused: self.numeric.refused,
-            processes_gone: self.numeric.gone,
-            coalitions: &[],
-            events: &[],
-            dropped: crate::ring::Dropped::default(),
-        };
-        let identities = crate::ring::IdentityPublication {
-            processes: self.sweep.observations(),
-            events: &[],
-        };
-
-        self.writer
-            .publish_with_identity(&readings, None, &identities)
-            .unwrap();
-    }
-}
-
-pub fn tick() -> crate::ring::Tick {
-    crate::ring::Tick::from_buffers(crate::ring::TickBuffers {
-        cpus: Vec::with_capacity(1),
-        interfaces: Vec::with_capacity(1),
-        gpu_active_ns: Vec::with_capacity(1),
-        core_active_ns: vec![0; 1],
-        core_state_counts: Vec::with_capacity(1),
-        state_capacity: 1,
-        fan_rpm: Vec::with_capacity(1),
-        processes: Vec::with_capacity(4),
-        coalitions: Vec::with_capacity(1),
-    })
 }

@@ -16,20 +16,6 @@ pub(crate) enum Failure {
     EnergyOverflow,
 }
 
-pub(crate) const FAILURES: [Failure; 11] = [
-    Failure::NullSample,
-    Failure::MissingChannels,
-    Failure::InvalidChannels,
-    Failure::ChannelLimit,
-    Failure::CoreLimit,
-    Failure::ChannelsChanged,
-    Failure::StatesChanged,
-    Failure::NegativeResidency,
-    Failure::NanosecondsOverflow,
-    Failure::NegativeEnergy,
-    Failure::EnergyOverflow,
-];
-
 pub(crate) struct Samples {
     answers: [Option<Owned>; 4],
     selected: usize,

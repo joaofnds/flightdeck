@@ -1,13 +1,13 @@
 //! The collector's part of the recording's files (docs/recording-format.md): a program
-//! dictionary of the run's own, which identity capture interns into in place of the ring's, and
-//! the filling of each tick's second from the collector's readings. Both take their room at
-//! startup and allocate nothing after (coding-style.md, Memory).
+//! dictionary of the run's own, which identity capture interns into, and the filling of each
+//! tick's second from the collector's readings. Both take their room at startup and allocate
+//! nothing after (coding-style.md, Memory).
 use model::programs::Program;
 use recording_files::bounds::{NAME_BYTES_MAX, RUN_PROGRAMS_MAX};
 use recording_files::second::{PROGRAM_UNREAD, Second};
 
+use crate::identity::{IdentityAvailability, ProgramBytes, ProgramReference};
 use crate::programs::ProgramDictionary;
-use crate::ring::{IdentityAvailability, ProgramBytes, ProgramReference};
 
 mod exit;
 mod fill;
@@ -16,8 +16,6 @@ pub use exit::{ExitCPU, FinalCPU, TimeOverflow};
 pub mod told;
 pub use fill::{Image, Lifetime, Observation, Room, SecondFill, Source, facts_encode_of};
 
-#[cfg(test)]
-mod differential_tests;
 #[cfg(test)]
 mod tests;
 
@@ -200,7 +198,7 @@ impl ProgramDictionary for FilesDictionary {
         let held = self.slots[slot];
         if held != 0 {
             self.entries[crate::usize_from_u32(held - 1)].named = true;
-            *program = Some(ProgramReference::files_entry(held - 1));
+            *program = Some(ProgramReference::entry(held - 1));
             return Ok(());
         }
         let length = bytes.executable_name.len() + app_path.len();
@@ -228,7 +226,7 @@ impl ProgramDictionary for FilesDictionary {
             u32_from(self.entries.len() - 1)
         };
         self.slots[slot] = number + 1;
-        *program = Some(ProgramReference::files_entry(number));
+        *program = Some(ProgramReference::entry(number));
         Ok(())
     }
 }

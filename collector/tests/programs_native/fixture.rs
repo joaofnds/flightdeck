@@ -5,7 +5,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use collector::ring::ProcessCreation;
+use collector::identity::ProcessCreation;
 
 use crate::sample::Sample;
 

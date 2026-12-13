@@ -85,13 +85,6 @@ jobs:
           install_args: just
           cache_save: ${{ github.ref == 'refs/heads/main' }}
       - run: just test_arguments="$TEST_ARGUMENTS" check-root
-      # A lock file left in Application Support names a ring that stays in memory after its
-      # writer exits, about 800 MB of address space, so whatever ran above removes both. It stays
-      # out of the justfile, since on a contributor's Mac a running Flightdeck holds its lock
-      # there. The other jobs repeat this step through its anchor.
-      - &refuse-ring-locks
-        name: Refuse ring lock files left in Application Support
-        run: '! find "$HOME/Library/Application Support/Flightdeck" -name "*.lock" | grep .'
   capacity:
     runs-on: macos-26
     # See the check job's limit.
@@ -105,7 +98,6 @@ jobs:
       # The recording's files built at the format's bounds, such as an hour of the most Apps a
       # period keeps, each in every span.
       - run: just test-recording-capacity
-      - *refuse-ring-locks
   desktop:
     # Build the GPUI desktop client with its separate UI dependency lockfile.
     runs-on: macos-26
@@ -126,7 +118,6 @@ jobs:
       - *install-just
       # The bundle a release ships is this job's, so it alone carries the release identity.
       - run: just check-desktop release
-      - *refuse-ring-locks
       # A release ships the bundle this job built and checked for its commit on main, so no
       # release builds a commit again. An artifact drops the executables' permissions, which
       # ditto keeps, and overwrite lets a rerun of this job replace the bundle of its first run.

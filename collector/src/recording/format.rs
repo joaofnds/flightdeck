@@ -2,8 +2,7 @@
 use std::io::{self, Read};
 use std::path::Path;
 
-use super::{parse_identity, private};
-use crate::ring::Identity;
+use super::{Identity, parse_identity, private};
 
 const HEADER: &[u8] = b"flightdeck-recording-1\n";
 const REQUIREMENT_BYTES: usize = 9;
@@ -12,7 +11,7 @@ const BYTES: usize = HEADER.len() + 2 * REQUIREMENT_BYTES + IDENTITY_BYTES;
 pub const READER_PROTOCOL: u32 = 4;
 pub const WRITER_PROTOCOL: u32 = 4;
 /// The newest reader requirement this version reads, which a registered recording names.
-pub(super) const READER_PROTOCOL_MAX: u32 = 4;
+const READER_PROTOCOL_MAX: u32 = 4;
 const _: () = assert!(READER_PROTOCOL <= READER_PROTOCOL_MAX);
 const _: () = assert!(BYTES <= 128);
 
@@ -26,17 +25,13 @@ pub(super) fn read_identity(root: &Path) -> io::Result<Identity> {
     Ok(read(root)?.identity)
 }
 
-/// Whether a root requires a writer older than this one.
-pub(super) fn requires_older_writer(root: &Path) -> io::Result<bool> {
-    Ok(read(root)?.writer < WRITER_PROTOCOL)
-}
-
 /// Whether a root requires a writer newer than this one.
 pub(super) fn requires_newer_writer(root: &Path) -> io::Result<bool> {
     Ok(read(root)?.writer > WRITER_PROTOCOL)
 }
 
-#[cfg(test)]
+/// Writes the identity file of the recording `identity` names at `root`, in this version's
+/// protocols, as the recorder of the version before the switch did.
 pub(super) fn create(root: &Path, identity: Identity) -> io::Result<()> {
     let header = std::str::from_utf8(HEADER).map_err(|_| invalid())?;
     let text = format!(
@@ -101,7 +96,7 @@ fn parse(bytes: &[u8]) -> io::Result<Format> {
     })
 }
 
-pub(super) fn parse_requirement(bytes: &[u8]) -> io::Result<u32> {
+fn parse_requirement(bytes: &[u8]) -> io::Result<u32> {
     if bytes.len() != REQUIREMENT_BYTES || bytes[8] != b'\n' {
         return Err(invalid());
     }
@@ -132,7 +127,6 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use super::super::bootstrap::Classification;
     use super::*;
 
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -173,9 +167,12 @@ mod tests {
         assert_eq!(root.as_os_str().len(), 1023);
         assert!(root.join("identity").as_os_str().len() >= private::PATH_MAX);
         let directory = private::PrivateDirectory::open(&root).unwrap();
-        let registration = private::FileLock::try_lock_in(&directory, "registration.lock").unwrap();
-        let recording =
-            super::super::bootstrap::initialize(&directory, &registration, &mut [0; 4097]).unwrap();
+        let recording = Identity([1, 2]);
+        let text = format!(
+            "flightdeck-recording-1\n{READER_PROTOCOL:08x}\n{WRITER_PROTOCOL:08x}\n{}\n",
+            crate::recording::identity_text(recording)
+        );
+        private::atomic_write_in(&directory, "identity", text.as_bytes()).unwrap();
         let mut before = Vec::new();
         directory
             .open_file("identity")
@@ -185,11 +182,6 @@ mod tests {
         let calls = crate::allocator_count::allocator_calls_in(|| {
             assert_eq!(read_identity(&root).unwrap(), recording);
             assert_eq!(crate::recording::read_identity(&root).unwrap(), recording);
-            crate::recording::check_writer(&root).unwrap();
-            assert_eq!(
-                crate::recording::recording_identity(&root, &registration).unwrap(),
-                recording
-            );
         });
         assert_eq!(calls, 0);
         let mut after = Vec::new();
@@ -243,10 +235,6 @@ mod tests {
         use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 
         let root = Root::new();
-        // The lock of another root, so that a refusal leaves this root's inventory exact.
-        let elsewhere = Root::new();
-        let registration =
-            private::FileLock::try_lock(&elsewhere.0.join("registration.lock")).unwrap();
         let identity = root.0.join("identity");
         for bytes in [
             b"malformed".as_slice(),
@@ -257,8 +245,6 @@ mod tests {
             let before = std::fs::metadata(&identity).unwrap();
             let calls = crate::allocator_count::allocator_calls_in(|| {
                 assert!(read_identity(&root.0).is_err());
-                assert!(crate::recording::check_writer(&root.0).is_err());
-                assert!(crate::recording::recording_identity(&root.0, &registration).is_err());
             });
             assert_eq!(calls, 0);
             assert_eq!(std::fs::read(&identity).unwrap(), bytes);
@@ -272,7 +258,6 @@ mod tests {
         symlink("target", &identity).unwrap();
         let calls = crate::allocator_count::allocator_calls_in(|| {
             assert!(read_identity(&root.0).is_err());
-            assert!(crate::recording::recording_identity(&root.0, &registration).is_err());
         });
         assert_eq!(calls, 0);
         assert_eq!(std::fs::read_link(&identity).unwrap(), Path::new("target"));
@@ -304,15 +289,13 @@ mod tests {
         // Goal: a compatible reader may inspect a future writer's root without acquiring it.
         // Method: validate each required-version pair and malformed fixed envelope in place.
         let root = Root::new();
-        let registration =
-            private::FileLock::wait_short(&root.0.join("registration.lock")).unwrap();
-        let identity = crate::recording::recording_identity(&root.0, &registration).unwrap();
-        for (reader, writer, read_ok, write_ok) in [
+        let identity = Identity([1, 2]);
+        for (reader, writer, read_ok, newer_writer) in [
             (1, 1, true, false),
             (1, 4, true, false),
             (4, 1, true, false),
-            (4, 4, true, true),
-            (4, 5, true, false),
+            (4, 4, true, false),
+            (4, 5, true, true),
             (5, 1, false, false),
             (5, 4, false, false),
             (0, 1, false, false),
@@ -324,7 +307,10 @@ mod tests {
             );
             private::atomic_write(&root.0, "identity", text.as_bytes()).unwrap();
             assert_eq!(read_identity(&root.0).is_ok(), read_ok);
-            assert_eq!(crate::recording::check_writer(&root.0).is_ok(), write_ok);
+            assert_eq!(
+                requires_newer_writer(&root.0).unwrap_or(false),
+                newer_writer
+            );
             assert_eq!(
                 std::fs::read(root.0.join("identity")).unwrap(),
                 text.as_bytes()
@@ -343,37 +329,5 @@ mod tests {
                 io::ErrorKind::InvalidData
             );
         }
-    }
-
-    #[test]
-    fn concurrent_new_root_initialization_keeps_one_versioned_identity() {
-        // Goal: two creating writers cannot publish distinct identities for the same root.
-        // Method: race the production registration lock and initialization in two threads.
-        let root = Root::new();
-        let barrier = std::sync::Barrier::new(2);
-        let identities = std::thread::scope(|scope| {
-            let mut children = Vec::new();
-            for _writer in 0..2 {
-                children.push(scope.spawn(|| {
-                    barrier.wait();
-                    let registration =
-                        private::FileLock::wait_short(&root.0.join("registration.lock")).unwrap();
-                    crate::recording::recording_identity(&root.0, &registration).unwrap()
-                }));
-            }
-            children
-                .into_iter()
-                .map(|child| child.join().unwrap())
-                .collect::<Vec<_>>()
-        });
-        assert_eq!(identities[0], identities[1]);
-        assert_eq!(
-            classify(&root.0).unwrap(),
-            Classification::Initialized(identities[0])
-        );
-    }
-
-    fn classify(root: &Path) -> io::Result<Classification> {
-        super::super::bootstrap::classify(&private::PrivateDirectory::open(root)?, &mut [0; 4097])
     }
 }

@@ -55,8 +55,7 @@ impl Name {
     }
 
     /// The name the first `length` of `bytes` hold, or `None` where `length` passes them or
-    /// they are not UTF-8. It allocates no error, since a reader of the ring meets a torn name
-    /// in its normal course.
+    /// they are not UTF-8. It allocates no error, so a refusal costs a tick nothing.
     #[must_use]
     pub fn from_bytes(bytes: [u8; IFNAMSIZ], length: usize) -> Option<Self> {
         let name = bytes.get(..length)?;
@@ -69,11 +68,6 @@ impl Name {
         }
 
         Some(Self { bytes, length })
-    }
-
-    /// The name's bytes, with zeros past its length.
-    pub(crate) fn bytes(&self) -> [u8; IFNAMSIZ] {
-        self.bytes
     }
 
     #[must_use]

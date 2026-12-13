@@ -384,7 +384,7 @@ pub(crate) fn exit_witness(time: Result<u64, ExitTimeUnavailable>) -> Option<boo
     }
 }
 
-/// Fields beyond u64 nanoseconds cannot enter a complete live or ring reading.
+/// Fields beyond u64 nanoseconds cannot enter a complete reading.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct UsageOverflow {
     pub start: bool,

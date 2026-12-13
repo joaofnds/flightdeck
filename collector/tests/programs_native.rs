@@ -104,10 +104,12 @@ fn observes_port_entry_occupancy_and_allocations_on_repeated_actual_acquisition(
 }
 
 #[test]
-fn publishes_actual_sweep_identity_without_rust_allocation_on_two_ticks() {
-    // Goal: actual collection and publication retain owned bytes without hot-loop allocation.
-    // Method: hold a nested helper, sweep twice, and resolve references through that exact ring.
-    const NAME: &str = "publishes_actual_sweep_identity_without_rust_allocation_on_two_ticks";
+fn names_the_swept_program_without_rust_allocation_on_two_ticks() {
+    // Goal: actual collection names a process's program by its own bytes, the same entry on each
+    // tick, without hot-loop allocation.
+    // Method: hold a nested helper, sweep twice into the run's dictionary, and read the program
+    // each sweep names back from it.
+    const NAME: &str = "names_the_swept_program_without_rust_allocation_on_two_ticks";
     if fixture::child_role(NAME) {
         return;
     }

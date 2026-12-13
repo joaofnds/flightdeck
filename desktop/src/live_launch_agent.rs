@@ -4,8 +4,8 @@
 use gpui::App;
 
 use super::{
-    Installed, background, collection, files, older_recording_end, older_recording_root,
-    preferences_path, run_install, session, users_own,
+    Installed, background, collection, files, older_recording_switch, preferences_path,
+    run_install, session,
 };
 use crate::agent::alert::UserNotifications;
 use crate::agent::{Label, Launch, Reach, Run, bundle::Bundle, launchctl::Launchctl};
@@ -81,9 +81,7 @@ fn run_prepare(
     options: &Options,
 ) -> Result<(Installed, gpui::Application), Box<dyn std::error::Error>> {
     let files = files(options)?;
-    if users_own(options) {
-        older_recording_end(&older_recording_root()?, &files);
-    }
+    let older_expiry = older_recording_switch(options, &files)?;
     let collector = session(&files)?;
     // The agent keeps its window whether it records the user's own recording or the files its
     // plist names, which keep it out of the user's folder.
@@ -99,6 +97,7 @@ fn run_prepare(
         collector,
         preferences_path,
         reopening: Some(reopening),
+        older_expiry,
     };
     Ok((
         installed,

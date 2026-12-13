@@ -1,4 +1,4 @@
-use crate::ring::ProgramBytes;
+use crate::identity::ProgramBytes;
 
 use super::native::CallResult;
 

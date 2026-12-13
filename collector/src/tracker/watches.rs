@@ -1,7 +1,7 @@
 use std::io;
 
 use super::{Kevent, Known, Tracker, WatchDiagnostics, WatchFailure, known_index, pid_of};
-use crate::ring::ProcessCreation;
+use crate::identity::ProcessCreation;
 
 /// A live knote keeps its registration until its exit notice is consumed. Re-adding an
 /// existing knote changes udata but preserves queued flags, which would relabel old notices.
@@ -150,7 +150,7 @@ pub(super) fn notice_creation(known: &[Known], notice: &Kevent) -> io::Result<Op
 mod tests {
     use super::super::{Event, EventCreation, exec_identity, watch};
     use super::*;
-    use crate::ring::{IdentityUnavailable, ProcessIdentity};
+    use crate::identity::{IdentityUnavailable, ProcessIdentity};
 
     #[test]
     fn a_stale_exit_leaves_the_newer_watch_in_place() {
