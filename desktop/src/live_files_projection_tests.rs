@@ -162,7 +162,7 @@ fn a_day_draws_a_point_for_each_minute_the_files_hold() {
     // Method: append a run whose first tick, which has no busy share, is the second before a
     // minute, and another whose first tick is that minute's last second, read the day up to the
     // end of the minute after at the Overview's plot width, which reads minutes, and draw the
-    // chart of that day, whose minute before holds no reading to draw.
+    // chart. Check that the first minute keeps its one tick and has no busy share to draw.
     let path = recording_path("files-day");
     let recording = Recording::open(&path).unwrap();
     append_run(&recording, [1; 16], MORNING - 1);
@@ -181,7 +181,8 @@ fn a_day_draws_a_point_for_each_minute_the_files_hold() {
         .iter()
         .map(|line| (line.name.as_str(), line.values.clone()))
         .collect();
-    let minute = |busy| [Some(busy), Some(busy)].to_vec();
+    assert_eq!(points.ticks(0), 1);
+    let minute = |busy| [None, Some(busy), Some(busy)].to_vec();
     assert_eq!(
         lines,
         [
@@ -200,7 +201,7 @@ fn a_day_draws_a_point_for_each_minute_the_files_hold() {
     assert_eq!(
         panel.positions,
         Some(
-            [86_280.0, 86_340.0]
+            [86_220.0, 86_280.0, 86_340.0]
                 .map(|second| second / 86_400.0)
                 .to_vec()
         )
@@ -212,7 +213,7 @@ fn a_day_draws_a_point_for_each_minute_the_files_hold() {
             seconds: 60
         })
     );
-    assert_eq!(panel.segments, Some(vec![0, 0]));
+    assert_eq!(panel.segments, Some(vec![0, 0, 0]));
     assert_eq!(panel.places, None);
 }
 
