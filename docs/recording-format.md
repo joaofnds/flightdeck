@@ -978,9 +978,11 @@ do not wait for that flush. The acquisition thread still writes each tick synchr
 
 The healthy limit is 60 awake seconds from observation through confirmation. Sleep adds no
 observations. A separate deadline thread can report a blocked append and a blocked sync even
-when neither writer moves. An overdue batch, a failed flush or a plain sync ends healthy
-recording. The collector reports pending counts, age, maximum delay and completed syncs. At
-shutdown it waits up to about one second for the final checkpoint before the stop's seal.
+when neither writer moves. An overdue batch, a failed deadline check, a failed flush or a
+plain sync ends healthy recording. The collector counts each completed file and directory
+sync immediately, even when the batch remains unconfirmed. Shutdown waits up to about one
+second for the final checkpoint before the stop's seal. If the last clock read fails, the
+report still gives the counts and longest measured delay and marks the current age unknown.
 
 ## Sealing
 
@@ -1131,7 +1133,8 @@ A start, after it takes the lock:
 1. deletes each temporary file in `open/`, since no seal finished it;
 2. for each open file, checks its run, part and minute, seals whole seconds and verifies any
    existing replacement as described under Sealing. A damaged header leaves only the open
-   name to locate a unique replacement. A clean record boundary alone cannot prove completeness.
+   name to locate a unique replacement. An incomplete day search leaves the open file for the
+   next start. A clean record boundary alone cannot prove completeness.
 3. finds the ended hours and days that have no file, as under Which hours get a file and Which
    days get a file, which covers an hour or day whose last seal came before a quit or a crash, and
    writes one ended hour's file and then one ended day's, as a seal does, so a process that exits
@@ -1144,15 +1147,24 @@ A start, after it takes the lock:
 If a replacement holds more seconds than the open prefix, startup decodes that pair within
 the format's row limits and drops the scratch rows before acquisition. When their tick, identity
 and row tables agree over the prefix, the open values take precedence and the extra seconds
-survive. A damaged derived column can be regenerated from intact rows. An incompatible or
-unreadable suffix is never guessed. Recovery records the last whole tick when known and reports
-unknown extent beyond it.
+survive. A damaged derived column can be regenerated from intact rows. Recovery checks the
+combined minute both before and after the rename. If another interruption damages that minute,
+startup can use a unique isolated predecessor whose identity and surviving rows agree with the
+available input. Recovery records the last whole tick when known and reports unknown extent
+beyond it.
 
 Before removing a damaged original or replacing a divergent minute, recovery preserves its
 inode by a hard link in the private `damaged/` directory and syncs the file and both directories.
-That directory has 8,192 slots. If preservation fails, the active input remains. A retry reuses
-the first isolation stamp for that inode. Readers ignore these names. Startup reports the count
-and retention expires them from isolation time within the pass's existing deletion budget.
+That directory has 8,192 slots. If preservation fails, the active input remains. Readers
+ignore these names. Startup checks each inode against its name before counting or expiring it.
+New links made during recovery carry the maximum stamp until recovery finishes and the clock
+settles. A retry reuses each link and preserves its first confirmed date. If recovery stays
+incomplete, undated links can expire after a full retention period in one run. Deletions
+share the pass's existing budget.
+
+While an open part remains, its minute's stamp cannot advance a lost clock, authorize deletion
+or enter a summary. Other verified minutes can still contribute to the hour. An incomplete
+open listing defers retention.
 
 The recovery runs before the first tick, on the thread that ticks, so a start records its first
 second only once it has sealed every open file left and built an ended hour and day: about 0.1 s
@@ -1204,9 +1216,11 @@ time (`recording_files/src/retention.rs`).
   clock's floor past what the clock can hold. A run
   records its retention offset in its open file's header: the clock's value less the continuous
   clock, as the run starts. A second's place is that offset plus its continuous clock. A recovery
-  in the same boot uses the offset. A recovery in another boot can only count the open file's
-  newest second as taken now, so a minute recovered after a reboot outlives
-  the period by the time the Mac was off at most. A wall clock set back before the reboot leaves
+  with several runs reads their headers to process earlier boots first. Within the current boot,
+  the later of the recorded and recovered offsets sets the minute stamp. This preserves a fresh
+  sample's age if an earlier boot raises the clock after a failed recovery. A recovery in another
+  boot counts the open file's newest second as taken now. That can extend the minute's life
+  by up to the time the Mac was off. A wall clock set back before the reboot leaves
   the clock where the last seal saved it, behind the seconds the run placed after that seal, so
   the recovery first raises the clock to the newest second's place, and no minute is stamped
   older than a second it holds. An open file whose newest second's place passes the clock's

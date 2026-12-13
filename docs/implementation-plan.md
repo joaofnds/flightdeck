@@ -2,7 +2,7 @@
 
 **Proceed with the existing architecture. Hold the switch to files until the recording and display checks below pass.** The first demonstration should answer a question a user can ask ten minutes after a stall. Which of two identically named processes did the work, how much CPU did it use, and what evidence is missing?
 
-**P1 through P5, Q1, Q2 and R1 complete for private trials. R7 is required before switching the default to files.** The [baseline](phase-0.md) reproduced three failures. [P1](#p1-verification) preserves verified final CPU at conversion. [P2](#p2-verification) keeps identity and program evidence separate. [P3](#p3-verification) persists that evidence in isolated trials. [P4](#p4-verification) reconciles one process against its saved rows. [Q1](#q1-verification) moves the first group coverage query off the window thread. [Q2](#q2-verification) keeps the displayed reading and coverage together. [P5](#p5-verification) makes an individual process inspectable after exit. Ordinary recordings still lack lifetime totals. [R1](#r1-verification) protects prior history and verifies the rollback boundary. The files transition keeps its existing owners. No installation or release follows from this decision. See the [execution index](#execution-index).
+**P1 through P5, Q1, Q2, R1 and R2 complete for private trials. R7 is required before switching the default to files.** The [baseline](phase-0.md) reproduced three failures. [P1](#p1-verification) preserves verified final CPU at conversion. [P2](#p2-verification) keeps identity and program evidence separate. [P3](#p3-verification) persists that evidence in isolated trials. [P4](#p4-verification) reconciles one process against its saved rows. [Q1](#q1-verification) moves the first group coverage query off the window thread. [Q2](#q2-verification) keeps the displayed reading and coverage together. [P5](#p5-verification) makes an individual process inspectable after exit. Ordinary recordings still lack lifetime totals. [R1](#r1-verification) protects prior history and verifies the rollback boundary. [R2](#r2-verification) verifies interrupted seals and limits unconfirmed recording time. The files transition keeps its existing owners. No installation or release follows from this decision. See the [execution index](#execution-index).
 
 The [incident experiments](incident-reconstruction.md) define the first demonstration. The [architecture audit](architecture-audit.md) supplies additional failure cases. Both examined `19c21d03`. Reproduce the cases on the revision to be changed. If a case already passes, keep the regression test and record which revision and result retired the proposed fix.
 
@@ -194,11 +194,17 @@ The [retirement cases](../collector/src/recording/delete_tests.rs) reverse the s
 
 ### R2 verification
 
-**B2 remains in review.** On `1c80b670` the [interrupted seal](../recording_files/src/lifecycle/recovery_tests.rs) returned 30 of 90 ticks after truncation to 64 bytes. On `16fcc94f` a standalone replay recovered all 90 original identities and values once on each of two restarts. The recovery cases cover damaged copies, stale reader caches, interrupted repairs and failed syncs. Independent reviews identified failures in those paths and in checkpoint accounting. Recheck the fixes on the integrated revision.
+**B2.** On `1c80b670`, the [interrupted seal](../recording_files/src/lifecycle/recovery_tests.rs) returned 30 of 90 ticks after truncation to 64 bytes. On `10c9ff15`, a standalone replay interrupted publication at `MinuteRenamed` and truncated the 6,866-byte replacement to 64 bytes. The public reader returned 30 ticks before repair and all 90 original identities and values exactly once on each of two restarts.
 
-The [checkpoint tests](../collector/src/files_run/checkpoint/tests.rs) model all 60 phase offsets with no progress from the sealer. They measure awake time. A 65-second development run during local checks confirmed all 65 appends with four file and three directory syncs and a maximum delay of 30.015 seconds. Workloads varied. Repeat costs on the release candidate. Process interruption and operating system flush confirmations cannot certify physical power-loss behavior.
+Independent review found that another interruption could hide the last intact tick and a clock reversal could expire intact data. [Recovery](recording-format.md#recovery) now checks the temporary and published repairs, can recover a unique isolated copy and excludes unverified stamps from retention and summaries. With 8,191 undated links, damage to both headers filled the last slot and deferred repair. All 8,192 survived exactly one day. The next two passes removed 4,096 each, and restart completed without dropping a seal. Repeated short runs with incomplete recovery can delay expiry. Test that case in R3.
 
-Both capacity cases passed. The last full check reached the desktop tests after 1,881 passing root test executions and ended without a final desktop result. Run `just check` and `just test-recording-capacity` against the same snapshot. Keep the switch blocked.
+The [checkpoint tests](../collector/src/files_run/checkpoint/tests.rs) run 180 observations at each of 60 phase offsets with no progress from the sealer. With one second allowed for each flush, the maximum wait was 31 awake seconds. Even a failed batch reports completed syncs. A missed deadline or failed clock check stops healthy recording.
+
+**Live cost and coverage.** During local checks, a 65-second development run on `10c9ff15` confirmed 65 of 65 samples with zero slips, four file syncs, three directory syncs and a maximum delay of 30.015 seconds. The collector used 2.64% of one core and wrote 1,126,400 bytes. Operating system confirmations cannot establish physical power-loss behavior. Repeat the cost measurements under controlled load on the release candidate.
+
+The collector missed 485 of 6,914 process starts (7.0%) with zero drops from a full event list. A second workload on `e901f4f7` missed 637 of 7,146 (8.9%). Both exceed the 5% target. The [coverage investigation](https://github.com/joaofnds/boards/issues/386) remains open. Checkpoint confirmation covers the samples that reached storage.
+
+**Integrated verification.** On `10c9ff15`, `just check` passed with 1,895 root, 1,271 desktop and 1,306 automation test executions, plus the text backend and bundle checks. The root suite includes 41 recovery and 15 checkpoint cases. Both optimized `just test-recording-capacity` cases passed on the same snapshot. The [R2 work record](https://github.com/joaofnds/boards/issues/514) holds the measurements and review findings.
 
 ### Reading and recording health
 
@@ -281,7 +287,7 @@ Keep the native renderer, independent collector, append path and immutable files
 
 ## Execution index
 
-**Next decision.** R2 is authorized and in review. Finish the full check on the integrated revision before closing R2. R3 needs separate authorization. R7 remains a condition of release.
+**Next decision.** R2 is complete for private trials. R3 needs separate authorization and coordination with the retention owner. R7 remains a condition of release.
 
 **Coordinate before assigning work.** Confirm the active owner and revision for the files switch, retention, lifecycle, App totals and resource measurements in the current project tracker. Reuse verified work. Do not reassign existing work or change the release sequence from this index. The switch brings the files pages to users. Ranges beyond one hour follow it. Per-process byte counters and the build discovery check remain v1 work. The wider inventory follows v1. Coordinate the proof with the active recording work before implementation. Keep implementation evidence on the corresponding authorized work item, with a safe reference here.
 
@@ -298,7 +304,7 @@ Keep the native renderer, independent collector, append path and immutable files
 | Q2 | Q1 | Codex | Verified in private recordings | [bbdc51c5, 97a89fc8, review findings fixed](#q2-verification) | Repeat with the agent under R7. |
 | P5 | Q1–Q2 | Codex | Verified in private recordings | [ac441d0c, 11e0171a, 5d531a0c, review findings fixed](#p5-verification) | Repeat on a release candidate with ordinary writes. |
 | R1 | E3, P3 for downgrade | Codex | Verified in private recordings | [963ed52c, b5a88eb0, 71942819, review findings fixed](#r1-verification) | Keep extended exits isolated and repeat on the R7 candidate. |
-| R2 | E3 | Codex | In review | [16fcc94f, review fixes and partial verification](#r2-verification) | Complete the desktop and bundle checks on the final revision. |
+| R2 | E3 | Codex | Verified in private recordings | [16fcc94f, 10c9ff15, review findings fixed](#r2-verification) | Repeat recovery and checkpoint cost measurements on the R7 candidate. |
 | R3 | E3 | Recording | Proposed | Pending | Force four failed seals and shorten retention. |
 | R4 | E3 | Reader | Proposed | Pending | Reproduce the missing buckets before seal. |
 | R5 | E3, P4 | Reader and desktop | Proposed | Pending | Compare refusal, measured zero and exact holds on every consumer. |
@@ -327,4 +333,4 @@ At each handoff update the row with the actual owner, status, revision, evidence
 
 ### Handoff prompt
 
-> Read `docs/implementation-plan.md` and `docs/phase-0.md`. Check the current authorization and active owners. P1 through P5, Q1, Q2 and R1 are complete for private trials. R7 blocks switching the default to files. Resume authorized R2 at the [verification record](#r2-verification). Keep its review open until the integrated checks finish. Keep the prior reader available and extended exits isolated. Installation and release need separate authorization.
+> Read `docs/implementation-plan.md` and `docs/phase-0.md`. Check the current authorization and active owners. P1 through P5, Q1, Q2, R1 and R2 are complete for private trials. R7 blocks switching the default to files. R3 needs separate authorization. Coordinate with the retention owner and include the interrupted recoveries from the [R2 verification record](#r2-verification). Keep the prior reader available and extended exits isolated. Installation and release need separate authorization.
