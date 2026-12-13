@@ -12,9 +12,7 @@ process replace all of them.
 
 ## Terms
 
-- **Minute file:** one run's part of one wall minute, sealed and immutable. The glossary's sealed
-  minute, "a window of 60 elapsed seconds of a collector run", names the unit the recording an
-  older version kept saved, which a minute file replaces.
+- **Minute file:** one run's part of one wall minute, sealed and immutable.
 - **Hour file:** the summaries of one ended wall hour, across every run that read it.
 - **Day file:** the summaries of one ended wall day, built from its hour files.
 - **Level:** how finely the recording keeps a reading: each second, or a summary of each ten

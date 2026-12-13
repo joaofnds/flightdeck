@@ -17,9 +17,8 @@ second is the second a hold names.
 
 **Tick**: one scheduled collection of the Mac's readings. A missed tick has no readings.
 
-**Sealed minute**: the saved, immutable readings of a window of 60 elapsed seconds of a
-collector run. The window may contain gaps. An empty window is not saved, and stopping
-or recovery may seal a shorter final window.
+**Minute file**: one run's part of one wall minute of the recording, sealed and immutable. A
+run's first and last minute may hold fewer seconds, and a minute with no second is not saved.
 
 **App**: the outermost `.app` bundle a process runs from, such as Brave Browser with all
 its helper processes. Processes outside any bundle group by executable name, so eleven

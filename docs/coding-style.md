@@ -16,11 +16,11 @@ has fixed yet.
   be, so the state changes in one place.
 - Give an `if` its `else` where the other case needs handling or an assertion. State an
   invariant positively, as `index < count`, since a negation is easier to get wrong.
-- Run the `collector` and `persister` binaries at their own pace, and never act directly
-  on an external event. Take in what happened since the last step in one batch with a
-  bound, so each step's work stays bounded. After every wake that carries a fork, ask
-  each pid past the newest one the collector knows whether a process holds it, since most
-  new processes exit long before the next tick. When the pids the asking passed up to the
+- Run the `collector` binary at its own pace, and never act directly on an external
+  event. Take in what happened since the last step in one batch with a bound, so each
+  step's work stays bounded. After every wake that carries a fork, ask each pid past the
+  newest one the collector knows whether a process holds it, since most new processes
+  exit long before the next tick. When the pids the asking passed up to the
   last new process it found, leaving out those known processes hold, are fewer than the
   fork events since the collector last asked or listed, list every pid, since the new
   processes then lie past where the asking stopped. Asking misses about as many processes
@@ -76,9 +76,6 @@ has fixed yet.
 - Report an error the collector goes on from through `collector::diagnostics::error` with
   `format_args!`, as `MachMemory` reports a refused free, and build no `io::Error` that
   carries a message, so reporting it allocates nothing.
-- In the `persister` binary, code outside those `collector` functions may allocate within
-  the persister's fixed working-memory bound, which `--memory-bytes` sets, so the
-  persister never takes memory the Mac needs.
 - In the `flightdeck` binary, code outside those `collector` functions may allocate. Bound
   its memory by the span of readings it holds, never by how long it has run, so that it
   stays flat over a week of use whether its UI window is open or closed.
