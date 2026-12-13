@@ -94,6 +94,59 @@ fn a_dropped_repair_cannot_hold_isolation_slots_forever() {
     assert_eq!(std::fs::read_dir(saved).unwrap().count(), 0);
 }
 
+#[test]
+fn a_clock_correction_during_a_retry_keeps_fresh_evidence_and_readings() {
+    // Goal: a repair advances the clock without aging evidence or this boot's ticks.
+    // Method: restore a previous boot's part after a fresh append, without restarting.
+    let (seal, path, held) = blocked_recovery();
+    let mut process = Process::start(&seal.path, &seal.mac, [2; 16], &mut no_steps).unwrap();
+    let mut second = Second::new();
+    reading(&mut second, &seal.mac, 0);
+    assert_eq!(process.append(&second), Outcome::Written);
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::rename(held, &path).unwrap();
+
+    for _ in 0..2 {
+        process
+            .sealer
+            .pass(&seal.mac.reading(), &mut no_steps)
+            .unwrap();
+    }
+
+    assert!(!path.exists());
+    assert_eq!(
+        std::fs::read_dir(seal.path.join("damaged"))
+            .unwrap()
+            .count(),
+        2
+    );
+    let mut points = Points::new(&[Line::MemoryWired]);
+    let now = seal.mac.wall_ns / SECOND_NS;
+    Reader::new()
+        .read_seconds(&seal.path, now..now + 1, &mut points)
+        .unwrap();
+    assert_eq!(points.count(), 1);
+}
+
+#[test]
+fn failed_starts_do_not_reset_the_age_of_isolated_evidence() {
+    // Goal: an unrelated failure cannot keep the isolation directory full.
+    // Method: leave the repair blocked over three shorter runs totaling over a day.
+    let (mut seal, _, _) = blocked_recovery();
+    let saved = seal.path.join("damaged");
+    for run in 2..=4 {
+        let mut process = Process::start(&seal.path, &seal.mac, [run; 16], &mut no_steps).unwrap();
+        assert_eq!(std::fs::read_dir(&saved).unwrap().count(), 2);
+        seal.mac.wait(30_000);
+        process
+            .sealer
+            .pass(&seal.mac.reading(), &mut no_steps)
+            .unwrap();
+    }
+
+    assert_eq!(std::fs::read_dir(saved).unwrap().count(), 0);
+}
+
 fn blocked_recovery() -> (InterruptedSeal, PathBuf, PathBuf) {
     let mut seal = InterruptedSeal::new();
     flip_byte(&seal.source, 0);

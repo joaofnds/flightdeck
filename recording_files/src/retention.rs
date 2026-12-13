@@ -161,6 +161,20 @@ impl Clock {
         i64::try_from(offset).unwrap_or(if offset < 0 { i64::MIN } else { i64::MAX })
     }
 
+    pub(crate) fn boot(&self) -> u128 {
+        self.at.boot
+    }
+
+    /// A delayed repair can raise the clock after an open part recorded its offset.
+    /// Only continuous readings from this boot can use the correction.
+    pub(crate) fn open_offset_ns(&self, boot: u128, recorded: i64) -> i64 {
+        if self.boot() == boot {
+            recorded.max(self.offset_ns())
+        } else {
+            recorded
+        }
+    }
+
     /// The stamp of a file whose newest second is now: the clock in whole seconds.
     #[must_use]
     pub fn stamp(&self) -> u64 {

@@ -60,6 +60,7 @@ fn a_fourth_failed_seal_recovers_without_another_restart() {
     drop(first);
     let mut next = Process::start(&path, &mac, run(2), &mut no_steps).unwrap();
     assert_eq!(next.sealer.seals_dropped(), 1);
+    assert!(next.sealer.has_deferred_seals());
     mode_set(&closed, 0o600);
     seconds(&mut next, &mut mac, 0, 2, 60);
 
@@ -69,6 +70,7 @@ fn a_fourth_failed_seal_recovers_without_another_restart() {
     next.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
 
     assert!(!closed.exists());
+    assert!(!next.sealer.has_deferred_seals());
     let saved = read_seconds(&path, &|_| false);
     assert_eq!(saved.len(), 6);
     assert!(saved.values().all(|count| *count == 1));

@@ -492,7 +492,7 @@ impl<Builder: Build> Sealer<Builder> {
             let listed = self.opens.entries[index];
             self.seal_listed(listed, steps)?;
         }
-        if self.opens.complete && self.days.complete && self.seals_dropped == 0 {
+        if self.opens.complete && self.days.complete {
             self.isolation_dates_finish();
         }
         self.opens_list();
@@ -565,10 +565,9 @@ impl<Builder: Build> Sealer<Builder> {
     /// gives the sample's actual age if another run has since raised the clock.
     fn newest_place(&self, tables: &OpenTables) -> io::Result<u64> {
         let tick = tables.ticks.last().ok_or(io::ErrorKind::InvalidData)?;
-        let mut offset = tables.retention_offset_ns;
-        if tables.boot == self.boot {
-            offset = offset.max(self.clock.offset_ns());
-        }
+        let offset = self
+            .clock
+            .open_offset_ns(tables.boot, tables.retention_offset_ns);
         let place = stamp_of(offset, tick.continuous_ns);
         if place > STAMP_MAX {
             return Err(io::ErrorKind::InvalidData.into());
@@ -579,17 +578,17 @@ impl<Builder: Build> Sealer<Builder> {
     /// The stamp of the minute the open file whose tables were read last seals into, whose
     /// newest second's place is `place`: that place in the same boot, and the clock now in
     /// another.
-    fn seal_stamp(&mut self, place: u64) -> u64 {
+    fn seal_stamp(&mut self, place: u64) -> io::Result<u64> {
         assert!(place <= STAMP_MAX);
         if self.tables.boot == self.boot {
-            return place;
+            return Ok(place);
         }
         // A recovery in another boot can only count the newest second as taken now. A wall
         // clock set back before the reboot leaves the clock where the last pass saved it,
         // behind the seconds the run placed after that pass, so the clock is first raised to
         // the newest one's place, and no file is stamped older than a second it holds.
-        self.clock = self.clock.raised_to(place);
-        self.clock.stamp()
+        self.correct_clock(place)?;
+        Ok(self.clock.stamp())
     }
 
     /// A damaged part can still hold a usable prefix. Preserve the original before publishing
@@ -673,16 +672,16 @@ impl<Builder: Build> Sealer<Builder> {
     ) -> Result<(), Failure> {
         let (wall_minute, run, part) = (self.tables.wall_minute, self.tables.run, self.tables.part);
         let stamp = match input {
-            Input::Open(_) => self.seal_stamp(place),
+            Input::Open(_) => self.seal_stamp(place)?,
             // The longer copy's checked header supplied the stamp. Keep that name so a
             // crash before the atomic replacement still leaves the suffix accessible.
             Input::Joined(full) => {
                 let prior = previous.ok_or(io::Error::from(io::ErrorKind::InvalidData))?;
                 let newest = self.newest_place(&full.tables)?;
-                if self.plausible(prior, newest) {
+                if self.plausible(prior, newest)? {
                     prior
                 } else {
-                    self.seal_stamp(newest)
+                    self.seal_stamp(newest)?
                 }
             }
         };
@@ -729,7 +728,7 @@ impl<Builder: Build> Sealer<Builder> {
         let copy = self
             .verification
             .check(&existing, target, &self.tables, expected.as_ref())?;
-        if copy == MinuteCopy::Matches && self.plausible(stamp, self.newest_place(&self.tables)?) {
+        if copy == MinuteCopy::Matches && self.plausible(stamp, self.newest_place(&self.tables)?)? {
             self.sync_file(&existing)?;
             return Ok(Recovery::Ready);
         }
@@ -750,7 +749,7 @@ impl<Builder: Build> Sealer<Builder> {
                     .verification
                     .check(&existing, target, &self.tables, Some(&merged))?
                     == MinuteCopy::Matches
-                    && self.plausible(stamp, self.newest_place(&full.tables)?)
+                    && self.plausible(stamp, self.newest_place(&full.tables)?)?
                 {
                     self.sync_file(&existing)?;
                     return Ok(Recovery::Ready);
@@ -758,22 +757,10 @@ impl<Builder: Build> Sealer<Builder> {
                 recovery = Recovery::Join(full);
             }
         }
-        if matches!(recovery, Recovery::Replace) {
-            if self.recovered_at.is_some() {
-                // Another isolated inode may hold the only complete suffix. Keep the
-                // open name until startup can compare whole rows with that copy.
-                use std::os::unix::fs::MetadataExt;
-                let inode = source.metadata()?.ino();
-                if self.saved_inodes.iter().any(|saved| {
-                    saved.run == self.tables.run
-                        && saved.part == self.tables.part
-                        && saved.inode != inode
-                }) {
-                    return Err(io::ErrorKind::InvalidData.into());
-                }
-            } else if let Some(full) = self.isolated_minute(target, Some(source))? {
-                recovery = Recovery::Join(full);
-            }
+        if matches!(recovery, Recovery::Replace)
+            && let Some(full) = self.isolated_minute(target, Some(source))?
+        {
+            recovery = Recovery::Join(full);
         }
         if !damaged && copy == MinuteCopy::Different {
             self.notice(Notice::DamageExtentUnknown {
@@ -786,12 +773,12 @@ impl<Builder: Build> Sealer<Builder> {
         Ok(recovery)
     }
 
-    fn plausible(&mut self, stamp: u64, newest: u64) -> bool {
+    fn plausible(&mut self, stamp: u64, newest: u64) -> io::Result<bool> {
         if self.tables.boot == self.boot {
-            stamp == newest
+            Ok(stamp == newest)
         } else {
-            self.clock = self.clock.raised_to(newest);
-            stamp >= newest && stamp <= self.clock.stamp()
+            self.correct_clock(newest)?;
+            Ok(stamp >= newest && stamp <= self.clock.stamp())
         }
     }
 

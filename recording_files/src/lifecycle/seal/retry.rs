@@ -21,6 +21,15 @@ impl OpenListed {
 }
 
 impl<Builder: Build> Sealer<Builder> {
+    /// Whether a failed seal still waits for a retry after its initial attempts.
+    /// A misnamed copy is left alone and never represents an unsaved minute.
+    #[must_use]
+    pub fn has_deferred_seals(&self) -> bool {
+        self.seal_tries
+            .iter()
+            .any(|retry| retry.attempts >= TRIES_MAX && retry.next != u64::MAX)
+    }
+
     /// Walk from the successor of the last attempt. A full batch of permanent
     /// failures must leave later parts a turn even when run identities sort first.
     pub(super) fn seal_closed(&mut self, steps: Steps<'_>) -> Result<(), Crash> {

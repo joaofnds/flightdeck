@@ -57,7 +57,7 @@ impl<Builder: Build> Sealer<Builder> {
                     self.verification
                         .check(&file, &target, &self.tables, Some(&expected))?;
                 if valid == super::MinuteCopy::Matches
-                    && self.plausible(stamp, self.newest_place(&full.tables)?)
+                    && self.plausible(stamp, self.newest_place(&full.tables)?)?
                 {
                     self.sync_file(&file)?;
                 } else {
@@ -112,6 +112,16 @@ impl<Builder: Build> Sealer<Builder> {
         for saved in &self.saved_inodes {
             if saved.run != run || saved.part != part {
                 continue;
+            }
+            // A different inode can hold the only complete suffix. Keep the
+            // open name until startup can compare whole rows with that copy.
+            if self.recovered_at.is_some() {
+                if let Some(open) = source
+                    && open.metadata()?.ino() == saved.inode
+                {
+                    continue;
+                }
+                return Err(io::ErrorKind::InvalidData.into());
             }
             let directory = self.root.open_real_directory(&Name::text("damaged"))?;
             let file = directory.open_regular(&saved.name())?;
@@ -194,6 +204,42 @@ impl<Builder: Build> Sealer<Builder> {
         self.sync_file(&file)?;
         sync_noted(&damaged, &mut self.notices)?;
         sync_noted(&self.root, &mut self.notices)
+    }
+
+    /// Discovering an older boot's higher floor is not elapsed time. Move the
+    /// isolation dates with that correction before publishing it. A failed rename
+    /// leaves the repair pending rather than expiring evidence prematurely.
+    pub(super) fn correct_clock(&mut self, newest: u64) -> io::Result<()> {
+        let before = self.clock.stamp();
+        if newest <= before {
+            return Ok(());
+        }
+        let delta = newest.strict_sub(before);
+        if self.saved_inodes.iter().any(|entry| entry.stamp <= before) {
+            let directory = self.root.open_real_directory(&Name::text("damaged"))?;
+            if !owned_private(directory.file())? {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            for entry in &mut self.saved_inodes {
+                if entry.stamp > before {
+                    continue;
+                }
+                let old = entry.name();
+                let stamp = entry.stamp.strict_add(delta);
+                let name = Name::damaged(entry.run, entry.part, entry.inode, stamp);
+                if directory.open_regular(&old)?.metadata()?.ino() != entry.inode {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                directory.rename_exclusive(&old, &name)?;
+                entry.stamp = stamp;
+            }
+            sync_noted(&directory, &mut self.notices)?;
+        }
+        self.clock = self.clock.raised_to(newest);
+        if let Some(at) = &mut self.recovered_at {
+            *at = at.strict_add(delta);
+        }
+        Ok(())
     }
 
     /// A later part can raise a lost clock after a reboot. Date new evidence only when
