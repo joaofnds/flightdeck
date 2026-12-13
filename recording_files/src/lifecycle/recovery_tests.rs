@@ -315,6 +315,33 @@ fn a_second_interrupted_rename_recovers_the_suffix_from_isolation() {
 }
 
 #[test]
+fn a_retry_keeps_the_isolated_suffix_recoverable_at_the_next_start() {
+    // Goal: a live retry cannot retire the open name needed to recover an isolated tick.
+    // Method: block the torn source at startup, restore it for retry and restart twice.
+    let seal = InterruptedSeal::new();
+    restamp(&seal, 0);
+    truncate(&seal.source, length(&seal.source) - 1);
+    interrupt_repair(&seal);
+    let held = seal.path.join("held");
+    std::fs::rename(&seal.source, &held).unwrap();
+    std::fs::create_dir(&seal.source).unwrap();
+    let mut process = Process::start(&seal.path, &seal.mac, [5; 16], &mut no_steps).unwrap();
+    assert_eq!(process.sealer.seals_dropped(), 1);
+
+    std::fs::remove_dir(&seal.source).unwrap();
+    std::fs::rename(&held, &seal.source).unwrap();
+    for _pass in 0..2 {
+        process
+            .sealer
+            .pass(&seal.mac.reading(), &mut no_steps)
+            .unwrap();
+    }
+    drop(process);
+
+    seal.check_restarts();
+}
+
+#[test]
 fn a_second_interrupted_rename_recovers_an_isolated_minute_without_the_open_header() {
     // Goal: a damaged open header still identifies a unique isolated minute by name.
     // Method: interrupt the repair of a misdated minute after it displaces the intact rows.

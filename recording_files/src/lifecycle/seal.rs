@@ -754,11 +754,22 @@ impl<Builder: Build> Sealer<Builder> {
                 recovery = Recovery::Join(full);
             }
         }
-        if self.recovered_at.is_none()
-            && matches!(recovery, Recovery::Replace)
-            && let Some(full) = self.isolated_minute(target, Some(source))?
-        {
-            recovery = Recovery::Join(full);
+        if matches!(recovery, Recovery::Replace) {
+            if self.recovered_at.is_some() {
+                // Another isolated inode may hold the only complete suffix. Keep the
+                // open name until startup can compare whole rows with that copy.
+                use std::os::unix::fs::MetadataExt;
+                let inode = source.metadata()?.ino();
+                if self.saved_inodes.iter().any(|saved| {
+                    saved.run == self.tables.run
+                        && saved.part == self.tables.part
+                        && saved.inode != inode
+                }) {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+            } else if let Some(full) = self.isolated_minute(target, Some(source))? {
+                recovery = Recovery::Join(full);
+            }
         }
         if !damaged && copy == MinuteCopy::Different {
             self.notice(Notice::DamageExtentUnknown {
