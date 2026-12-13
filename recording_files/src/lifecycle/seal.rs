@@ -27,6 +27,7 @@ use crate::retention::{
 };
 
 mod damage;
+mod retry;
 mod verify;
 
 use crate::open_file::DecodedFile;
@@ -64,8 +65,12 @@ pub enum Notice {
         part: u32,
         error: io::ErrorKind,
     },
-    /// A seal failed three times in a run, or once in a start's recovery, so the open file is
-    /// left until the next start.
+    /// Time since the earliest failed attempt observed by this process.
+    SealBacklog {
+        count: usize,
+        oldest_seconds: u64,
+    },
+    /// The initial attempts failed. Later passes retry with backoff.
     SealDropped {
         part: u32,
     },
@@ -253,7 +258,9 @@ pub struct Sealer<Builder: Build> {
     deletions: Vec<Name>,
     pending_hours: Vec<Pending>,
     pending_days: Vec<Pending>,
-    seal_tries: Vec<(u32, u8)>,
+    seal_tries: Vec<retry::Retry>,
+    pass_number: u64,
+    last_attempt: Option<([u8; 16], u32)>,
     notices: Vec<Notice>,
     /// The wall hour of the last pass or the start, so a pass in a later hour keeps that hour
     /// waiting for its file once it has ended.
@@ -321,6 +328,8 @@ impl<Builder: Build> Sealer<Builder> {
             deletions: Vec::with_capacity(DELETIONS_PER_PASS_MAX),
             pending_hours: Vec::with_capacity(PENDING_HOURS_MAX),
             pending_days: Vec::with_capacity(PENDING_DAYS_MAX),
+            pass_number: 0,
+            last_attempt: None,
             seal_tries: Vec::with_capacity(OPEN_ENTRIES_MAX),
             notices: Vec::with_capacity(NOTICES_MAX),
             hour_last: wall_hour(now),
@@ -408,7 +417,7 @@ impl<Builder: Build> Sealer<Builder> {
             .copied()
             .find(|open| open.run == self.run && Some(open.part) == last);
         if let Some(listed) = listed
-            && !self.tries_spent(listed.part)
+            && self.due(listed)
         {
             self.seal_listed(listed, steps)?;
         }
@@ -418,6 +427,7 @@ impl<Builder: Build> Sealer<Builder> {
     /// Advances the clock to `now`, takes the hour of the last pass as pending where it has
     /// ended, and lists `open/`.
     fn pass_begin(&mut self, now: &ClockReading) {
+        self.pass_number = self.pass_number.strict_add(1);
         self.clock = self.clock.advanced_to(now);
         let now_hour = wall_hour(now);
         if self.hour_last < now_hour {
@@ -436,6 +446,7 @@ impl<Builder: Build> Sealer<Builder> {
         self.build_pending_hour(now, steps)?;
         self.build_pending_day(now, steps)?;
         self.retention(steps)?;
+        self.backlog_report();
         self.reserve_keep();
         if let Err(error) = self.clock.write(&self.root) {
             self.notice(Notice::Failed {
@@ -477,18 +488,7 @@ impl<Builder: Build> Sealer<Builder> {
         let opens_count = self.opens.entries.len();
         for index in 0..opens_count {
             let listed = self.opens.entries[index];
-            match self.seal(&listed.name, steps) {
-                Ok(SealEnd::Done | SealEnd::LeftAlone) => {}
-                Err(Failure::Crash) => return Err(Failure::Crash),
-                Err(Failure::Io(error)) => {
-                    // A recovery is the open file's one try in this run.
-                    self.notice(Notice::SealFailed {
-                        part: listed.part,
-                        error: error.kind(),
-                    });
-                    self.seal_dropped(listed.part);
-                }
-            }
+            self.seal_listed(listed, steps)?;
         }
         if self.opens.complete && self.days.complete && self.seals_dropped == 0 {
             self.isolation_dates_finish();
@@ -557,78 +557,6 @@ impl<Builder: Build> Sealer<Builder> {
         self.opens
             .entries
             .sort_unstable_by_key(|open| (open.run, open.part));
-    }
-
-    /// Seals at most `SEALS_PER_PASS_MAX` of the open files the appender has closed, oldest
-    /// first.
-    fn seal_closed(&mut self, steps: Steps<'_>) -> Result<(), Crash> {
-        let closed_below = self.shared.closed_below();
-        let mut sealed = 0_u64;
-        for index in 0..self.opens.entries.len() {
-            if sealed == SEALS_PER_PASS_MAX || self.shared.ended() {
-                break;
-            }
-            let listed = self.opens.entries[index];
-            let current = listed.run == self.run && listed.part >= closed_below;
-            if listed.run != self.run || current || self.tries_spent(listed.part) {
-                continue;
-            }
-            sealed = sealed.strict_add(1);
-            self.seal_listed(listed, steps)?;
-        }
-        Ok(())
-    }
-
-    /// Seals the open file `listed`, and counts a try that failed.
-    fn seal_listed(&mut self, listed: OpenListed, steps: Steps<'_>) -> Result<(), Crash> {
-        match self.seal(&listed.name, steps) {
-            Ok(SealEnd::Done) => self.seal_tries.retain(|&(part, _)| part != listed.part),
-            Ok(SealEnd::LeftAlone) => self.tries_end(listed.part),
-            Err(Failure::Crash) => return Err(Crash),
-            Err(Failure::Io(error)) => self.seal_failed(listed.part, &error),
-        }
-        Ok(())
-    }
-
-    fn tries_spent(&self, part: u32) -> bool {
-        self.seal_tries
-            .iter()
-            .any(|&(tried, tries)| tried == part && tries >= TRIES_MAX)
-    }
-
-    /// Spends every try of `part` in this run, so the passes read its open file no more.
-    fn tries_end(&mut self, part: u32) {
-        if let Some((_, tries)) = self.seal_tries.iter_mut().find(|(tried, _)| *tried == part) {
-            *tries = TRIES_MAX;
-        } else if self.seal_tries.len() < self.seal_tries.capacity() {
-            self.seal_tries.push((part, TRIES_MAX));
-        }
-    }
-
-    fn seal_failed(&mut self, part: u32, error: &io::Error) {
-        self.notice(Notice::SealFailed {
-            part,
-            error: error.kind(),
-        });
-        let tries = if let Some((_, tries)) =
-            self.seal_tries.iter_mut().find(|(tried, _)| *tried == part)
-        {
-            *tries = tries.saturating_add(1);
-            *tries
-        } else {
-            if self.seal_tries.len() < self.seal_tries.capacity() {
-                self.seal_tries.push((part, 1));
-            }
-            1
-        };
-        if tries >= TRIES_MAX {
-            self.seal_dropped(part);
-        }
-    }
-
-    fn seal_dropped(&mut self, part: u32) {
-        self.seals_dropped = self.seals_dropped.strict_add(1);
-        self.notice(Notice::SealDropped { part });
     }
 
     /// Preserve the recorded position. Within this boot the continuous clock also
@@ -1149,7 +1077,7 @@ impl<Builder: Build> Sealer<Builder> {
     /// not been dropped.
     fn seal_coming(&self, open: &OpenListed) -> bool {
         let closed = open.part < self.shared.closed_below();
-        open.run == self.run && closed && !self.tries_spent(open.part)
+        open.run == self.run && closed && !self.deferred(*open)
     }
 
     /// Whether `day` has ended with every hour of it built or dropped.

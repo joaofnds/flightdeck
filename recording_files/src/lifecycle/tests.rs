@@ -9,6 +9,7 @@ use crate::names::{FileName, day_of_date, name_parse};
 use crate::period::{Period, PeriodFile};
 use crate::second::{RESIDENT_BYTES, Second};
 
+mod backlog;
 mod exits;
 mod recovery;
 
