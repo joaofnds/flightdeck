@@ -267,6 +267,88 @@ fn a_counter_is_its_change_since_the_tick_before_of_the_same_creation() {
 }
 
 #[test]
+fn an_overflow_breaks_only_that_counter_s_baseline_for_the_next_tick() {
+    // Keep system time increasing while user time overflows between 40 and 220 ns.
+    // Only the following change from 220 to 250 ns has two usable user readings.
+    let mut fill = fill();
+    let identity = measured(creation(7, 0), 1);
+    let mut large = process(42, u64::MAX);
+    large.usage.system_ns = 30;
+    let mut next = process(42, 220);
+    next.usage.system_ns = 70;
+    live_user_time(&mut fill, process(42, 40), identity, 1).unwrap_err();
+
+    let overflow = live_user_time(&mut fill, large, identity, 2);
+    let recovered = second_of(&mut fill, &TickRead::default().live(next, identity), 3);
+    next.usage.user_ns = 250;
+    let following = live_user_time(&mut fill, next, identity, 4);
+
+    let row = &recovered.processes[0];
+    assert_eq!(overflow, Err(Some(Absence::Overflow)));
+    assert_eq!(user_time(row), Err(Some(Absence::NoBaseline)));
+    assert_eq!(row.usage.values[recording_files::second::SYSTEM_NS], 40);
+    assert_eq!(following, Ok(30));
+}
+
+#[test]
+fn the_lowest_signed_task_count_is_a_usable_baseline() {
+    // Keep an i32 task counter distinct from a missing baseline at its lower bound.
+    let mut fill = fill();
+    let identity = measured(creation(7, 0), 1);
+    let mut read = process(42, 0);
+    read.task.faults = i32::MIN;
+    live_user_time(&mut fill, read, identity, 1).unwrap_err();
+    read.task.faults += 1;
+
+    let second = second_of(&mut fill, &TickRead::default().live(read, identity), 2);
+
+    let faults = recording_files::second::PROCESS_READING_NAMES
+        .iter()
+        .position(|name| *name == "faults")
+        .unwrap();
+    assert_eq!(second.processes[0].usage.values[faults], 1);
+}
+
+#[test]
+fn an_exit_after_overflow_preserves_only_the_independently_measured_change() {
+    // Let the process exit on the first tick with usable user time after an overflow.
+    let read = TickRead::default().exit(42, creation(7, 0), usage(220, 0));
+
+    let second = after_user_time_overflow(&read);
+
+    assert_exit_after_overflow(&second.processes[0]);
+}
+
+#[test]
+fn pid_reuse_keeps_an_overflow_in_the_displaced_exit_baseline() {
+    // Replace the process before reading its exit. The saved row must retain the gap.
+    let read = TickRead::default()
+        .live(process(42, 5), measured(creation(9, 0), 2))
+        .exit(42, creation(7, 0), usage(220, 0));
+
+    let second = after_user_time_overflow(&read);
+
+    assert_exit_after_overflow(&second.processes[1]);
+}
+
+fn after_user_time_overflow(read: &TickRead) -> Second {
+    let mut fill = fill();
+    let identity = measured(creation(7, 0), 1);
+    live_user_time(&mut fill, process(42, 40), identity, 1).unwrap_err();
+    live_user_time(&mut fill, process(42, u64::MAX), identity, 2).unwrap_err();
+
+    second_of(&mut fill, read, 3)
+}
+
+fn assert_exit_after_overflow(exit: &SecondProcess) {
+    let system = recording_files::second::SYSTEM_NS;
+    assert_eq!(exit.identity.unique_id, 7);
+    assert_eq!(user_time(exit), Err(Some(Absence::NoBaseline)));
+    assert!(exit.usage.has(system));
+    assert_eq!(exit.usage.values[system], 0);
+}
+
+#[test]
 fn a_process_of_another_start_under_the_same_creation_has_no_change() {
     // Goal: a counter's change is taken only since a read of the same process, which its start
     // tells where the creation agrees, as the App rule does (model/src/apps.rs, derive_deltas).

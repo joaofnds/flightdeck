@@ -33,6 +33,9 @@ pub use observations::{Image, Lifetime, Observation, Source};
 
 /// The counters of a process: its readings before its gauges.
 const COUNTERS: usize = PROCESS_GAUGE_FIRST;
+/// A process counter comes from a u64 or an i32, so even a negative task count
+/// leaves this value free to mark a missing baseline in live and displaced rows.
+const NO_COUNTER: i64 = i64::MIN;
 /// The counters of the memory readings, of an interface and of a disk.
 const MEMORY_COUNTERS: usize = 6;
 const INTERFACE_COUNTERS: usize = 7;
@@ -1230,9 +1233,7 @@ impl ProcessTables {
             missing,
         );
         for (counter, value) in read[..COUNTERS].iter().enumerate() {
-            if let Some(value) = value {
-                self.counters[row + counter] = *value;
-            }
+            self.counters[row + counter] = value.unwrap_or(NO_COUNTER);
         }
         values
     }
@@ -1534,6 +1535,9 @@ fn usage_since(
             None => values.withhold(counter, Absence::NoBaseline),
             Some((previous, _)) if previous.start != start => {
                 values.withhold(counter, Absence::OtherCreation);
+            }
+            Some((_, before)) if before[counter] == NO_COUNTER => {
+                values.withhold(counter, Absence::NoBaseline);
             }
             Some((_, before)) => match now[counter].checked_sub(before[counter]) {
                 Some(change) if change >= 0 => values.values[counter] = change,
