@@ -10,8 +10,8 @@ use crate::allocator_count::allocator_calls_in;
 use crate::bounds::RECORD_HEAD_BYTES;
 use crate::second::{
     Absence, Attribution, EventKind, ExitNoticed, Label, MachineValue, PROCESS_READINGS,
-    ProcessIdentity, RESIDENT_BYTES, Second, SecondCoalition, SecondEvent, SecondProcess, Series,
-    THREADS, Tick, USER_NS, Usage,
+    PROGRAM_UNREAD, ProcessIdentity, ProgramUnavailable, RESIDENT_BYTES, Second, SecondCoalition,
+    SecondEvent, SecondProcess, Series, THREADS, Tick, USER_NS, Usage,
 };
 
 const MINUTE: u64 = 29_000_000;
@@ -98,15 +98,11 @@ fn second_at(second: &mut Second, offset: u64, processes: u64) {
         },
         value: f64::to_bits(12.5).cast_signed(),
     });
-    for unique_id in 0..processes {
-        let cpu = if unique_id == 0 {
-            offset * 1_000_000
-        } else {
-            0
-        };
-        let program = u32::try_from(unique_id % 2_000).unwrap();
+    for index in 0..processes {
+        let cpu = if index == 0 { offset * 1_000_000 } else { 0 };
+        let program = u32::try_from(index % 2_000).unwrap();
         second.processes.push(process(
-            unique_id,
+            index + 1,
             program,
             i64::try_from(cpu).unwrap(),
             1 << 20,
@@ -530,6 +526,114 @@ fn reading_a_file_s_header_reads_none_of_its_seconds() {
     let read = OpenFileReader::new().read_header(&source, &mut tables);
 
     assert_eq!((read, tables.wall_minute), (Ok(true), MINUTE));
+}
+
+#[test]
+fn keeps_a_program_first_read_on_the_second_tick() {
+    // Read back two ticks of one creation to check that a later lookup names only its own tick.
+    let mut writer = OpenFileWriter::new();
+    let mut sink = Vec::new();
+    let mut second = Second::new();
+    writer.begin(&header(), &mut sink).unwrap();
+    second_at(&mut second, 0, 0);
+    second.processes.push(process(42, PROGRAM_UNREAD, 0, 4_096));
+    second.processes[0].attribution = Attribution::ProgramUnread(ProgramUnavailable::Refused);
+    writer.append(&second, programs, &mut sink).unwrap();
+    second_at(&mut second, 1, 0);
+    second.processes.push(process(42, 3, 10, 8_192));
+
+    writer.append(&second, programs, &mut sink).unwrap();
+    let (file, recovered) = read(&sink);
+
+    assert!(!recovered.stopped_early);
+    let [first, next] = [0, 1].map(|index| {
+        file.tables.processes[crate::convert::usize_from_u32(file.process_rows[index].process)]
+    });
+    assert_eq!(first.identity, identity(42));
+    assert_eq!(first.program, None);
+    assert_eq!(next.identity, identity(42));
+    assert_eq!(next.program, Some(0));
+    assert_eq!(file.tables.program_text, programs(3).executable_name);
+    assert_eq!(file.process_rows[1].usage, second.processes[0].usage);
+}
+
+#[test]
+fn shares_an_entry_only_for_matching_creation_and_program_evidence() {
+    // Vary every combination of the five fields over 32 ticks. Each event must
+    // share its row's entry and each new combination must get its own.
+    let mut writer = OpenFileWriter::new();
+    let mut sink = Vec::new();
+    let mut second = Second::new();
+    writer.begin(&header(), &mut sink).unwrap();
+    let mut expected = Vec::new();
+
+    for offset in 0..32_u8 {
+        second_at(&mut second, u64::from(offset), 0);
+        let mut row = process(42, u32::from(offset & 1), 0, 4_096);
+        row.identity.pid += i32::from((offset >> 1) & 1);
+        row.identity.unique_id += u64::from((offset >> 2) & 1);
+        row.identity.pid_version += i32::from((offset >> 3) & 1);
+        row.identity.start_awake_ns += u64::from((offset >> 4) & 1);
+        second.processes.push(row);
+        second.events.push(SecondEvent {
+            number: u64::from(offset) + 1,
+            kind: EventKind::Exec,
+            identity: row.identity,
+            program: row.program,
+        });
+        expected.push(super::FileProcess {
+            identity: row.identity,
+            program: Some(row.program),
+        });
+        writer.append(&second, programs, &mut sink).unwrap();
+    }
+    let (file, recovered) = read(&sink);
+
+    assert!(!recovered.stopped_early);
+    assert_eq!(file.tables.processes, expected);
+    for number in 0..32_u32 {
+        let index = crate::convert::usize_from_u32(number);
+        assert_eq!(file.process_rows[index].process, number);
+        assert_eq!(file.events[index].process, number);
+    }
+}
+
+#[test]
+fn keeps_unverified_observations_of_one_pid_separate() {
+    // Write two ticks and an exit under one pid without creation evidence. Even the
+    // exit and the row in its tick could belong to different processes.
+    let mut writer = OpenFileWriter::new();
+    let mut sink = Vec::new();
+    let mut second = Second::new();
+    writer.begin(&header(), &mut sink).unwrap();
+    let mut unknown = process(42, PROGRAM_UNREAD, 0, 4_096);
+    unknown.identity = ProcessIdentity {
+        pid: 42,
+        unique_id: 0,
+        pid_version: 0,
+        start_awake_ns: 0,
+    };
+    unknown.attribution = Attribution::ProgramUnread(ProgramUnavailable::Gone);
+    second_at(&mut second, 0, 0);
+    second.processes.push(unknown);
+    writer.append(&second, programs, &mut sink).unwrap();
+    second_at(&mut second, 1, 0);
+    second.processes.push(unknown);
+    second.events.push(SecondEvent {
+        number: 1,
+        kind: EventKind::Exit(ExitNoticed::OnExit),
+        identity: unknown.identity,
+        program: PROGRAM_UNREAD,
+    });
+
+    writer.append(&second, programs, &mut sink).unwrap();
+    let (file, recovered) = read(&sink);
+
+    assert!(!recovered.stopped_early);
+    assert_eq!(file.tables.processes.len(), 3);
+    assert_eq!(file.process_rows[0].process, 0);
+    assert_eq!(file.process_rows[1].process, 1);
+    assert_eq!(file.events[0].process, 2);
 }
 
 #[test]

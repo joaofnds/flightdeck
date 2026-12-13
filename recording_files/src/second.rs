@@ -182,10 +182,9 @@ impl<const READINGS: usize> Usage<READINGS> {
     }
 }
 
-/// What tells one process from another in a boot: the kernel's unique id, and the pid version,
-/// which an exec changes, so the process after an exec is a new entry. A unique id of zero is a
-/// creation the collector could not read, which only the pid tells apart. The start is the awake
-/// clock when the process started, as `proc_pid_rusage` gives it.
+/// The boot and kernel unique ID name a lifetime. Check PID and start before joining
+/// observations. The PID version changes on exec. With no unique ID (zero), a writer
+/// gives each observation its own entry. Older files may share one entry per PID.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProcessIdentity {
     pub pid: i32,

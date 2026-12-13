@@ -14,7 +14,7 @@ use crate::bounds::{
 use crate::compression::Compressor;
 use crate::convert::{u32_from_usize, u64_from_usize, usize_from_u32};
 use crate::crc::crc32c;
-use crate::interner::{Interned, Interner, InternerRoom};
+use crate::interner::{Interned, Interner, InternerRoom, Key};
 use crate::second::{
     COALITION_READINGS, PROCESS_GAUGE_FIRST, PROCESS_GAUGES, PROCESS_READINGS, PROGRAM_UNREAD,
     ProcessIdentity, Second, SecondCoalition, SecondProcess, Series, Usage,
@@ -144,7 +144,7 @@ pub struct OpenFileWriter {
     piece_length: usize,
     piece_number: usize,
     record: Vec<u8>,
-    processes: Interner<(u64, i32)>,
+    processes: Interner<ProcessKey>,
     coalitions: Interner<u64>,
     series: Interner<u64>,
     labels: Interner<u64>,
@@ -160,14 +160,32 @@ pub struct OpenFileWriter {
     whole_length: u64,
 }
 
-/// The key that tells a process apart in a file: its unique id and pid version, or its pid where
-/// the collector could not read its creation, whose unique id is zero, so two such processes
-/// never share an entry.
-fn process_key(identity: ProcessIdentity) -> (u64, i32) {
-    if identity.unique_id == 0 {
-        (0, identity.pid)
-    } else {
-        (identity.unique_id, identity.pid_version)
+/// A file entry fixes the program as well as the creation. A later successful lookup
+/// cannot name an earlier row whose lookup failed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProcessKey {
+    Verified {
+        identity: ProcessIdentity,
+        program: u32,
+    },
+    /// Without creation evidence even the next observation of this pid needs its own entry.
+    Unverified(u32),
+}
+
+const _: () = assert!(size_of::<ProcessKey>() == 32);
+const _: () = assert!(SECOND_PROCESSES_MAX + SECOND_EVENTS_MAX <= PROCESS_ROWS_MAX);
+
+impl Key for ProcessKey {
+    fn hash(&self) -> u64 {
+        match self {
+            Self::Verified { identity, program } => {
+                let version = u64::from(identity.pid_version.cast_unsigned());
+                let program = u64::from(*program);
+
+                (identity.unique_id ^ version.rotate_left(40) ^ program.rotate_left(17)).hash()
+            }
+            Self::Unverified(number) => u64::from(*number).hash(),
+        }
     }
 }
 
@@ -427,7 +445,16 @@ impl OpenFileWriter {
         programs: &impl Fn(u32) -> Program<'names>,
     ) -> (u32, NewIdentity<'names>) {
         let (program_number, program) = self.program_number(entry, programs);
-        match self.processes.intern(process_key(identity)) {
+        let key = if identity.unique_id == 0 {
+            ProcessKey::Unverified(u32_from_usize(self.processes.count()))
+        } else {
+            ProcessKey::Verified {
+                identity,
+                program: program_number,
+            }
+        };
+
+        match self.processes.intern(key) {
             Interned::Known(number) => (
                 number,
                 NewIdentity {

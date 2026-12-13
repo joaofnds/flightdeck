@@ -11,9 +11,9 @@ use crate::lines::{Line, SecondReadings, line_each, line_value};
 use crate::machine::{Kind, code};
 use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader, OpenTables};
 use crate::second::{
-    Absence, Attribution, EventKind, Label, MachineValue, PROCESS_READINGS, ProcessIdentity,
-    RESIDENT_BYTES, Second, SecondCoalition, SecondEvent, SecondProcess, Series, THREADS, Tick,
-    USER_NS, Usage,
+    Absence, Attribution, EventKind, Label, MachineValue, PROCESS_READINGS, PROGRAM_UNREAD,
+    ProcessIdentity, ProgramUnavailable, RESIDENT_BYTES, Second, SecondCoalition, SecondEvent,
+    SecondProcess, Series, THREADS, Tick, USER_NS, Usage,
 };
 use crate::summary::{AppSecond, MEASURES, Name, Named, Reading, SeriesSummary, Summarized};
 use crate::test_files::{FACTS_TWO_LEVELS, ReadsCounted, columns_of, span_summary};
@@ -40,7 +40,7 @@ fn programs(entry: u32) -> Program<'static> {
 }
 
 /// A second at `offset`, of `processes` processes in order of their ids, each spending
-/// `offset` ms of CPU times its id plus one, with whole-Mac readings, a coalition and, at the
+/// `offset` ms of CPU times its id, with whole-Mac readings, a coalition and, at the
 /// tenth second, an event.
 fn second_at(second: &mut Second, offset: u64, processes: u64) {
     second.clear();
@@ -63,20 +63,21 @@ fn second_at(second: &mut Second, offset: u64, processes: u64) {
         series: CPU_USER,
         value: i64::try_from(offset).unwrap() + spike,
     });
-    for unique_id in 0..processes {
+    for index in 0..processes {
+        let unique_id = index + 1;
         let mut values = [0; PROCESS_READINGS];
-        values[USER_NS] = i64::try_from(offset * 1_000_000 * (unique_id + 1)).unwrap();
+        values[USER_NS] = i64::try_from(offset * 1_000_000 * unique_id).unwrap();
         values[RESIDENT_BYTES] =
-            i64::try_from((unique_id + 1) << 20).unwrap() + i64::try_from(offset).unwrap();
+            i64::try_from(unique_id << 20).unwrap() + i64::try_from(offset).unwrap();
         values[THREADS] = 3;
         second.processes.push(SecondProcess {
             identity: ProcessIdentity {
-                pid: i32::try_from(unique_id).unwrap() + 100,
+                pid: i32::try_from(index).unwrap() + 100,
                 unique_id,
                 pid_version: 2,
-                start_awake_ns: 7_000_000_000 + unique_id,
+                start_awake_ns: 7_000_000_000 + index,
             },
-            program: u32::try_from(unique_id % 14).unwrap(),
+            program: u32::try_from(index % 14).unwrap(),
             usage: Usage::read(values),
             attribution: Attribution::App,
         });
@@ -266,6 +267,14 @@ macro_rules! reads_back_cases {
 
 reads_back_cases! {
     a_sealed_minute_of_twelve_processes_reads_back_as_its_open_file_held_it: open_minute(60, 12);
+    keeps_the_program_found_after_a_failed_lookup_when_sealing:
+        open_minute_with(2, 1, |offset, second| {
+            if offset == 0 {
+                second.processes[0].program = PROGRAM_UNREAD;
+                second.processes[0].attribution =
+                    Attribution::ProgramUnread(ProgramUnavailable::Gone);
+            }
+        });
     a_sealed_minute_staged_in_several_passes_reads_back_as_its_open_file_held_it:
         open_minute(60, 2_000);
     a_sealed_minute_of_more_coalitions_than_processes_reads_back_as_its_open_file_held_it:
@@ -1780,13 +1789,20 @@ fn a_chunked_seal_writes_the_whole_minute_seal_s_bytes_but_for_long_columns() {
     // Method: seal the open files the other seal tests use, one of 2,000 processes, whose
     // readings take five passes over the open file, and one of 1,200 Apps, whose summaries take
     // two, and compare each file's length and CRC32C with those pinned.
-    let opens = [
+    let mut opens = [
         open_minute(60, 12),
         open_minute_withholding(),
         open_minute_of_series(60, 10, 400),
         open_minute(60, 2_000),
         open_minute_of_apps(1_200),
     ];
+    // The pinned files numbered creations from zero, sharing that first entry across
+    // ticks. Restore those ids in the decoded table to exercise the same seal inputs.
+    for open in &mut opens {
+        for process in &mut open.tables.processes {
+            process.identity.unique_id -= 1;
+        }
+    }
 
     let written: Vec<(&str, usize, u32)> = SEALED
         .iter()

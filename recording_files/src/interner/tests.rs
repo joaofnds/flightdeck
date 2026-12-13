@@ -61,23 +61,23 @@ fn undo_forgets_the_keys_since_the_mark_and_keeps_the_rest() {
     // the next second's numbers follow the file's.
     // Method: intern keys that collide in a small table, mark, intern more, undo, and compare
     // every lookup and the next number with a table that never saw the undone keys.
-    let mut interner = Interner::<(u64, i32)>::new(InternerRoom {
+    let mut interner = Interner::<u64>::new(InternerRoom {
         count_max: 4,
         marked_max: 4,
     });
-    for key in [(1, 0), (9, 0)] {
-        interner.intern(key);
-    }
+    let [first, second, third, fourth, fifth] = [1, 2, 3, 4, 5].map(|key| key << 40);
+    interner.intern(first);
+    interner.intern(second);
 
     interner.mark();
-    interner.intern((17, 0));
-    interner.intern((1, 1));
+    interner.intern(third);
+    interner.intern(fourth);
     interner.undo();
 
-    assert_eq!(interner.intern((1, 0)), Interned::Known(0));
-    assert_eq!(interner.intern((9, 0)), Interned::Known(1));
-    assert_eq!(interner.intern((25, 0)), Interned::New(2));
-    assert_eq!(interner.intern((17, 0)), Interned::New(3));
+    assert_eq!(interner.intern(first), Interned::Known(0));
+    assert_eq!(interner.intern(second), Interned::Known(1));
+    assert_eq!(interner.intern(fifth), Interned::New(2));
+    assert_eq!(interner.intern(third), Interned::New(3));
 }
 
 #[test]

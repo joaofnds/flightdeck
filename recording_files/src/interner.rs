@@ -8,20 +8,14 @@ mod tests;
 
 /// A key the table numbers.
 pub trait Key: Copy + Eq {
-    fn hash(self) -> u64;
+    fn hash(&self) -> u64;
 }
 
 impl Key for u64 {
-    fn hash(self) -> u64 {
+    fn hash(&self) -> u64 {
         // The multiplier of Fibonacci hashing, 2^64 over the golden ratio, spreads keys that
         // differ in their low bits, such as consecutive coalition ids.
         self.wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29)
-    }
-}
-
-impl Key for (u64, i32) {
-    fn hash(self) -> u64 {
-        Key::hash(self.0 ^ u64::from(self.1.cast_unsigned()).rotate_left(40))
     }
 }
 

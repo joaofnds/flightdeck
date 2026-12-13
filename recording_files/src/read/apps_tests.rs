@@ -40,6 +40,53 @@ pub(super) const STEADY: &str = "/Applications/Steady.app";
 pub(super) const SURGE: &str = "/Applications/Surge.app";
 
 #[test]
+fn the_recovered_app_gets_only_the_change_between_two_named_samples() {
+    // Goal: a refused lookup cannot hide later CPU or move an uncertain change to the App.
+    // Method: read the same three ticks from the open file and the sealed minute.
+    let scratch = Scratch::new("recovered-name");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let first = mac.wall_ns / SECOND_NS;
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    let mut second = Second::new();
+    for tick in 1..=3 {
+        second_at(&mut second, &mac, tick, 1);
+        let row = &mut second.processes[0];
+        row.usage.values[USER_NS] = 300_000_000;
+        if tick == 1 {
+            row.program = crate::second::PROGRAM_UNREAD;
+            row.attribution =
+                Attribution::ProgramUnread(crate::second::ProgramUnavailable::Refused);
+        } else if tick == 2 {
+            row.attribution = Attribution::WithheldAcrossExec;
+        }
+        assert_eq!(process.appender.append(&second, two_apps), Outcome::Written);
+        mac.wait(1);
+    }
+
+    let read = || {
+        ranked_apps(
+            &mut Reader::new(),
+            &path,
+            first..first + 3,
+            Level::Second,
+            CPU,
+        )
+    };
+    let open = read();
+    mac.wait(MINUTE);
+    second_at(&mut second, &mac, 4, 0);
+    assert_eq!(process.appender.append(&second, two_apps), Outcome::Written);
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let sealed = read();
+
+    assert!(holds(&path, |name| matches!(name, FileName::Minute { .. })));
+    assert_eq!(keys(&open), [STEADY, ""]);
+    assert_eq!(readings(&open)[0].1.sum, 300_000_000);
+    assert_eq!(readings(&sealed), readings(&open));
+}
+
+#[test]
 fn a_range_ranks_its_apps_by_their_mean_over_its_seconds() {
     // Goal: a chart by App over a range of sixteen minutes or less ranks its Apps by their mean
     // over the range's seconds, so an App that surged within the range ranks above one that
