@@ -803,13 +803,10 @@ pub struct FilesOptions {
     pub until_input_ends: bool,
 }
 
-/// The options of the files mode in `arguments`, where they ask for it: the recording `--files`
-/// names, the ticks `--seconds` asks for, and `--until-input-ends`. Each flag is given at most
-/// once, and `--seconds` asks for at least one tick.
-pub fn options(arguments: &[String]) -> Option<Result<FilesOptions, String>> {
-    if !arguments.iter().any(|argument| argument == "--files") {
-        return None;
-    }
+/// The options in `arguments`: the recording `--files` names, the ticks `--seconds` asks for,
+/// and `--until-input-ends`. `--files` is required, each flag is given at most once, and
+/// `--seconds` asks for at least one tick.
+pub fn options(arguments: &[String]) -> Result<FilesOptions, String> {
     let usage = || {
         "usage: collector --files PATH [--seconds N] [--until-input-ends], N at least 1".to_owned()
     };
@@ -826,16 +823,16 @@ pub fn options(arguments: &[String]) -> Option<Result<FilesOptions, String>> {
             "--seconds" if seconds.is_none() => {
                 match words.next().map(|value| value.parse::<u64>()) {
                     Some(Ok(count)) if count > 0 => seconds = Some(count),
-                    _ => return Some(Err(usage())),
+                    _ => return Err(usage()),
                 }
             }
             "--until-input-ends" if !until_input_ends => until_input_ends = true,
-            _ => return Some(Err(usage())),
+            _ => return Err(usage()),
         }
     }
-    Some(path.ok_or_else(usage).map(|path| FilesOptions {
+    path.ok_or_else(usage).map(|path| FilesOptions {
         path,
         seconds,
         until_input_ends,
-    }))
+    })
 }

@@ -117,7 +117,7 @@ mod tests {
         const SELECTED: &str = "FLIGHTDECK_OPTIONAL_SOURCE_CHILD";
         const COMPLETED: i32 = 71;
         if std::env::var(SELECTED).is_ok_and(|selected| selected == test) {
-            diagnostics::install(diagnostics::Role::Collector);
+            diagnostics::install();
             work();
             diagnostics::exit(COMPLETED);
         }

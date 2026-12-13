@@ -25,9 +25,19 @@ fn a_pass_names_its_boot_by_the_boot_session_as_todays_retention_does() {
     assert_eq!(expected, reading.boot);
 }
 
-fn options_of(arguments: &[&str]) -> Option<Result<super::FilesOptions, String>> {
+fn options_of(arguments: &[&str]) -> Result<super::FilesOptions, String> {
     let arguments: Vec<String> = arguments.iter().map(|&text| text.to_owned()).collect();
     super::options(&arguments)
+}
+
+#[test]
+fn a_run_naming_no_recording_is_refused() {
+    // Goal: the collector records only into the files, so a run that names none is a usage
+    // error rather than a run of another kind.
+    // Method: parse `--seconds 5` with no `--files`.
+    let parsed = options_of(&["--seconds", "5"]);
+
+    assert!(parsed.is_err(), "{parsed:?}");
 }
 
 #[test]
@@ -36,7 +46,7 @@ fn the_files_mode_refuses_a_recording_named_twice() {
     // Method: parse `--files` given twice.
     let parsed = options_of(&["--files", "a", "--files", "b"]);
 
-    assert!(matches!(parsed, Some(Err(_))), "{parsed:?}");
+    assert!(parsed.is_err(), "{parsed:?}");
 }
 
 #[test]
@@ -46,7 +56,7 @@ fn the_files_mode_refuses_a_run_of_no_seconds() {
     // Method: parse `--seconds 0`.
     let parsed = options_of(&["--files", "a", "--seconds", "0"]);
 
-    assert!(matches!(parsed, Some(Err(_))), "{parsed:?}");
+    assert!(parsed.is_err(), "{parsed:?}");
 }
 
 #[test]
@@ -57,11 +67,11 @@ fn the_files_mode_takes_a_recording_and_its_seconds() {
 
     assert_eq!(
         parsed,
-        Some(Ok(super::FilesOptions {
+        Ok(super::FilesOptions {
             path: "a".into(),
             seconds: Some(5),
             until_input_ends: false,
-        }))
+        })
     );
 }
 
@@ -73,11 +83,11 @@ fn the_files_mode_takes_a_stop_at_the_end_of_its_input() {
 
     assert_eq!(
         parsed,
-        Some(Ok(super::FilesOptions {
+        Ok(super::FilesOptions {
             path: "a".into(),
             seconds: None,
             until_input_ends: true,
-        }))
+        })
     );
 }
 

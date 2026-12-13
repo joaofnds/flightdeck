@@ -138,13 +138,7 @@ fn summaries(
                 data: [0; 512],
                 length: 0,
             };
-            let role = match reporter.role.load(Ordering::Relaxed) {
-                0 => "collector",
-                1 => "persister",
-                2 => "recorder",
-                _ => unreachable!("reporter role is installed before writer startup"),
-            };
-            summary.format(role, affected, &snapshot);
+            summary.format(affected, &snapshot);
             if deliver(
                 reporter,
                 streams,
@@ -225,10 +219,10 @@ impl LossSnapshot {
 }
 
 impl Summary {
-    fn format(&mut self, role: &str, affected: Stream, loss: &LossSnapshot) {
+    fn format(&mut self, affected: Stream, loss: &LossSnapshot) {
         let result = writeln!(
             self,
-            "diagnostic loss role={role} stream={} queue_full={} staging_contention={} \
+            "diagnostic loss role=collector stream={} queue_full={} staging_contention={} \
              queue_contention={} oversize={} failed_delivery={} setup_status={} counts_inexact={}",
             affected.name(),
             loss.queue_full,

@@ -15,7 +15,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::process::OwnedChild;
-    use collector::diagnostics::{self, Role};
+    use collector::diagnostics;
 
     const ROLE: &str = "FLIGHTDECK_REPORTER_TEST_ROLE";
     const ROOT: &str = "FLIGHTDECK_REPORTER_TEST_ROOT";
@@ -86,7 +86,7 @@ mod tests {
         // Goal: the terminal reporter operation preserves final text on usable destinations.
         // Method: exit an installed child with a distinctive status and final records.
         if std::env::var_os(ROLE).is_some() {
-            diagnostics::install(Role::Collector);
+            diagnostics::install();
             let mut group = diagnostics::stdout_group();
             group.write_all(b"final stdout\n").unwrap();
             group.submit();
@@ -136,7 +136,7 @@ mod tests {
         // Libtest may buffer its test-name prefix; empty it before the socket becomes full.
         std::io::stdout().flush().unwrap();
         fill_stdout();
-        diagnostics::install(Role::Collector);
+        diagnostics::install();
         let mut group = diagnostics::stdout_group();
         group
             .write_all(b"writer cannot drain this group\n")
@@ -253,7 +253,7 @@ mod tests {
         // Goal: a final rejected event wakes the idle writer and reaches a healthy sink.
         // Method: submit only an oversize group, then perform the terminal bounded drain.
         if std::env::var_os(ROLE).is_some() {
-            diagnostics::install(Role::Collector);
+            diagnostics::install();
             let mut group = diagnostics::stdout_group();
             group
                 .write_all(&[b'x'; diagnostics::GROUP_BYTES + 1])
@@ -283,7 +283,7 @@ mod tests {
                 // Method: close a stream after Rust startup and inspect the surviving output.
                 if std::env::var_os(ROLE).is_some() {
                     assert_eq!(0, unsafe { close($descriptor) });
-                    diagnostics::install(Role::Collector);
+                    diagnostics::install();
                     diagnostics::exit(0);
                 }
                 let root = root(stringify!($name));
@@ -319,7 +319,7 @@ mod tests {
             assert_eq!(0, unsafe { close(1) });
             assert_eq!(0, unsafe { close(2) });
 
-            diagnostics::install(Role::Collector);
+            diagnostics::install();
             let after = collector::processes::read(timebase, pid)
                 .unwrap()
                 .unwrap()
@@ -343,7 +343,7 @@ mod tests {
     fn allocation_child() -> ! {
         let root = PathBuf::from(std::env::var_os(ROOT).unwrap());
         let output = root.join("stdout");
-        diagnostics::install(Role::Collector);
+        diagnostics::install();
         let mut group = diagnostics::stdout_group();
         let initial = fs::metadata(&output).unwrap().len();
         group.write_all(b"warm\n").unwrap();

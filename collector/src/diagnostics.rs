@@ -3,7 +3,7 @@ mod writer;
 
 use std::fmt;
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Barrier, Mutex, OnceLock};
 use std::thread::Thread;
 use std::time::{Duration, Instant};
@@ -23,13 +23,6 @@ const _: () = {
 
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 static REPORTER: Reporter = Reporter::new();
-
-#[derive(Clone, Copy)]
-pub enum Role {
-    Collector,
-    Persister,
-    Recorder,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stream {
@@ -64,7 +57,6 @@ struct Reporter {
     staging: Mutex<Group>,
     loss: [Loss; 2],
     enabled: [AtomicBool; 2],
-    role: AtomicU8,
     thread: OnceLock<Thread>,
     ready: Barrier,
     stopping: AtomicBool,
@@ -100,17 +92,9 @@ impl Loss {
     }
 }
 
-/// Installs process-lifetime reporting before collection or persistence starts.
-pub fn install(role: Role) {
+/// Installs process-lifetime reporting before collection starts.
+pub fn install() {
     assert!(!INSTALLED.swap(true, Ordering::AcqRel));
-    REPORTER.role.store(
-        match role {
-            Role::Collector => 0,
-            Role::Persister => 1,
-            Role::Recorder => 2,
-        },
-        Ordering::Relaxed,
-    );
     REPORTER.prepare();
     writer::start(&REPORTER);
 }
@@ -175,7 +159,6 @@ impl Reporter {
             staging: Mutex::new(Group::empty()),
             loss: [const { Loss::new() }; 2],
             enabled: [const { AtomicBool::new(true) }; 2],
-            role: AtomicU8::new(0),
             thread: OnceLock::new(),
             ready: Barrier::new(2),
             stopping: AtomicBool::new(false),
