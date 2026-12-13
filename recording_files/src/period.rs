@@ -748,15 +748,14 @@ impl PeriodFile {
         Ok(stamp)
     }
 
-    /// Append the minute generations of a complete build. A day inherits the
-    /// leaves of its hours, including the requirement that every hour was complete.
+    /// Even a partial build can identify lost inputs. Only a complete one
+    /// can replace its children or certify another build.
     pub(crate) fn sources(
         &mut self,
         source: &(impl ReadAt + ?Sized),
         minutes: &mut Vec<Source>,
     ) -> Result<(), ReadError> {
-        if self.header.left_out != LeftOut::default() || self.columns.entry(ids::SOURCES).is_none()
-        {
+        if self.columns.entry(ids::SOURCES).is_none() {
             return Err(ReadError::Refused);
         }
         let max = self.period().ranges_max();

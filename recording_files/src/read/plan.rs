@@ -208,6 +208,29 @@ impl Plan {
         })
     }
 
+    /// Exact reads consult build identities for missing children, never the values.
+    pub(super) fn evidence(&self, listed: &[FileName]) -> Vec<FileName> {
+        let mut hours = newest(listed, |name| match *name {
+            FileName::Hour { wall_hour, stamp }
+                if stamp >= self.stamp_kept_min && self.reaches(wall_hour, HOUR_SECONDS) =>
+            {
+                Some((wall_hour, stamp))
+            }
+            _ => None,
+        });
+        let covered: BTreeSet<_> = hours.iter().filter_map(files_wall_hour).collect();
+        hours.extend(newest(listed, |name| match *name {
+            FileName::Day { wall_day, stamp } if stamp >= self.stamp_kept_min => {
+                let start = wall_day.strict_mul(DAY_HOURS);
+                (start..start.strict_add(DAY_HOURS))
+                    .any(|hour| self.reaches(hour, HOUR_SECONDS) && !covered.contains(&hour))
+                    .then_some((wall_day, stamp))
+            }
+            _ => None,
+        }));
+        hours
+    }
+
     /// Whether period number `index` of `seconds` seconds holds a second of the plan.
     fn reaches(&self, index: u64, seconds: u64) -> bool {
         let start = index.strict_mul(seconds);

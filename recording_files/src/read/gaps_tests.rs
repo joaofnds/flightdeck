@@ -175,12 +175,19 @@ fn a_missing_source_of_a_complete_hour_marks_only_its_minute() {
         .unwrap();
     assert_eq!(points.count(), 2);
     std::fs::remove_file(minute_file_of(&path, start / MINUTE)).unwrap();
-    for mut reader in [warm, Reader::new()] {
+    for (mut reader, level) in [
+        (warm, Level::Minute),
+        (Reader::new(), Level::Minute),
+        (Reader::new(), Level::Second),
+    ] {
         reader
-            .read_at(&path, range.clone(), Level::Minute, &mut points)
+            .read_at(&path, range.clone(), level, &mut points)
             .unwrap();
-        assert_eq!(points.count(), 1);
-        assert_eq!(points.ticks(0), 60);
+        assert_eq!(
+            (0..points.count()).map(|i| points.ticks(i)).sum::<u64>(),
+            60
+        );
+        assert!(points.incomplete());
         assert_eq!(
             points.gaps(),
             gaps_of(&[Line::MemoryWired], start..start + MINUTE)
@@ -189,11 +196,25 @@ fn a_missing_source_of_a_complete_hour_marks_only_its_minute() {
 }
 
 #[test]
-fn a_refused_minute_with_its_open_source_reads_each_tick_once() {
-    // Goal: an unreadable sealed file cannot shadow its intact open part.
-    // Method: restore every open file after sealing and truncate the middle minute.
-    let scratch = Scratch::new("refused-with-open");
-    let (path, mac, mut process) = appended_run(&scratch.0, MORNING, 190);
+fn an_open_prefix_stopped_by_a_corrupt_record_is_incomplete() {
+    // Goal: a damaged open part cannot end in an apparently complete prefix.
+    // Method: damage a record in the second half of a single part and read both levels.
+    let scratch = Scratch::new("short-open");
+    let path = appended(&scratch.0, MORNING, 50);
+    let open = path.join("open");
+    let file = open.join(&names(&open)[0]);
+    let mut bytes = std::fs::read(&file).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 1;
+    std::fs::write(&file, bytes).unwrap();
+    for level in [Level::Second, Level::TenSeconds] {
+        let points = read_whole(&path, level, RANGE, &[Line::MemoryWired]);
+        assert!(points.count() > 0);
+        assert!(points.incomplete());
+    }
+}
+
+fn seal_retaining_opens(path: &Path, mac: &Mac, process: &mut Process) {
     let open = path.join("open");
     let originals: Vec<_> = names(&open)
         .into_iter()
@@ -204,12 +225,53 @@ fn a_refused_minute_with_its_open_source_reads_each_tick_once() {
         })
         .collect();
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
-    truncated(&minute_file(&path));
     for (file, bytes) in originals {
         if !file.exists() {
             std::fs::write(file, bytes).unwrap();
         }
     }
+}
+
+#[test]
+fn an_hour_with_every_source_still_open_has_no_gap() {
+    // Goal: a stale hour cannot cause a gap when every source can be read.
+    // Method: keep an hour, remove both sealed minutes and restore their original open parts.
+    let scratch = Scratch::new("hour-still-open");
+    let start = MORNING + 58 * MINUTE;
+    let (path, mac, mut process) = appended_run(&scratch.0, start, 150);
+    seal_retaining_opens(&path, &mac, &mut process);
+    assert!(file_named(&path, |name| matches!(name, FileName::Hour { .. })).exists());
+    for minute in [start / MINUTE, start / MINUTE + 1] {
+        std::fs::remove_file(minute_file_of(&path, minute)).unwrap();
+    }
+    for level in [Level::Minute, Level::Second] {
+        let points = read_whole(&path, level, start..MORNING + HOUR, &[Line::MemoryWired]);
+        assert!(!points.incomplete());
+        assert_eq!(
+            (0..points.count()).map(|i| points.ticks(i)).sum::<u64>(),
+            120
+        );
+    }
+}
+
+#[test]
+fn a_refused_minute_with_its_open_source_reads_each_tick_once() {
+    // Goal: an unreadable sealed file cannot shadow its intact open part.
+    // Method: restore every open file after sealing and truncate the middle minute.
+    let scratch = Scratch::new("refused-with-open");
+    let (path, mac, mut process) = appended_run(&scratch.0, MORNING, 190);
+    seal_retaining_opens(&path, &mac, &mut process);
+    minute_column_damaged(&path, ids::machine(received_bytes(1)));
+    minute_column_damaged(
+        &path,
+        ids::line_summary(ids::TEN_SECONDS, Line::NetworkReceived.code()),
+    );
+    for level in [Level::Second, Level::TenSeconds] {
+        let points = read_whole(&path, level, RANGE, &[Line::NetworkReceived]);
+        assert!(!points.incomplete());
+        assert!(points.gaps().is_empty());
+    }
+    truncated(&minute_file(&path));
     for level in [Level::Second, Level::TenSeconds] {
         let points = read_whole(&path, level, RANGE, &[Line::MemoryWired]);
         assert!(points.gaps().is_empty());

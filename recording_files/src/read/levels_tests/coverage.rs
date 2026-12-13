@@ -68,6 +68,21 @@ fn the_peak_in_part_121_survives_partial_hour_and_day_builds() {
     period_file(&path, Period::Hour, 120, 5);
     period_file(&path, Period::Day, 120, 0);
     check(&mut reader);
+
+    let (date, minute) = files(&path)
+        .into_iter()
+        .find(|(date, file)| matches!(name_parse(date, file), Ok(FileName::Minute { part: 5, .. })))
+        .unwrap();
+    std::fs::remove_file(path.join(date).join(minute)).unwrap();
+    for level in [Level::Hour, Level::Second] {
+        let mut points = Points::new(&[LINE]);
+        reader.read_at(&path, RANGE, level, &mut points).unwrap();
+        assert!(points.incomplete());
+        assert_eq!(
+            (0..points.count()).map(|i| points.ticks(i)).sum::<u64>(),
+            124
+        );
+    }
 }
 
 // Check the actual retained payload boundary, without allocating a large recording.

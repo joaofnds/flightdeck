@@ -114,7 +114,7 @@ impl Reader {
         for name in names {
             let mut read = self.open_decoder(*name);
             let minute = self.read_opens_file_decode(open, name, &mut read)?;
-            if let Some(minute) = minute {
+            if let Some((minute, _)) = minute {
                 let tables = &read.file().tables;
                 let offset = self.open_window.open_offset_ns(tables);
                 let count = tables

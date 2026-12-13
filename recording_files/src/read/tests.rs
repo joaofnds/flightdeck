@@ -1103,9 +1103,9 @@ fn a_read_of_other_lines_reads_the_sealed_minutes_again() {
 }
 
 #[test]
-fn a_read_across_midnight_opens_only_the_files_of_its_minutes() {
-    // Goal: a read opens no file of a minute outside its range, so a chart's cost follows the
-    // seconds it shows, on both sides of a day's end.
+fn a_read_across_midnight_checks_one_manifest_and_two_minutes_once() {
+    // Goal: check for missing inputs without opening minutes outside the requested range.
+    // Reuse the ended hour's manifest on the next read.
     // Method: record from 23:58 to 00:01:30, seal the ended minutes into both days' directories,
     // and read from 23:59:30 to 00:00:30, which the files of 23:59 and 00:00 hold.
     let scratch = Scratch::new("read-midnight");
@@ -1127,7 +1127,12 @@ fn a_read_across_midnight_opens_only_the_files_of_its_minutes() {
         .into_iter()
         .filter(|(wall_ns, _)| (start..start + 60).contains(&(wall_ns / SECOND_NS)))
         .collect();
-    assert_eq!(reader.files_read(), 2);
+    assert_eq!(reader.files_read(), 3);
+    assert_eq!(drawn(&points, Line::CpuBusy), within);
+    reader
+        .read_at(&path, start..start + 60, Level::Second, &mut points)
+        .unwrap();
+    assert_eq!(reader.files_read(), 3);
     assert_eq!(drawn(&points, Line::CpuBusy), within);
 }
 

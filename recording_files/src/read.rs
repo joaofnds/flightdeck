@@ -853,6 +853,7 @@ pub struct Reader {
     /// The spans of each sealed file the last read at a level of summaries took, which a later
     /// read takes rather than read the file again.
     summarized: Vec<summaries::SummarizedFile>,
+    evidence: BTreeMap<FileName, summaries::Coverage>,
     /// The test's hold on a read between its steps. Production watches none.
     steps: Box<dyn FnMut(ReadStep) + Send>,
     bounds: ListingBounds,
@@ -996,6 +997,7 @@ impl Reader {
             files_read: 0,
             sealed: Vec::new(),
             summarized: Vec::new(),
+            evidence: BTreeMap::new(),
             open_inodes: BTreeMap::new(),
             directories: open_cache::Directories::default(),
             steps: Box::new(|_| {}),
@@ -1366,7 +1368,7 @@ impl Reader {
         // A seal renames a minute file in before it deletes its open file, so reading the open
         // files before listing the days finds each minute in at least one of the two.
         let (opens, parts) = self.read_opens(&root, &plan, points)?;
-        let available = self.open_minutes(&opens);
+        let available = self.intact_opens(&opens);
         self.read_sealed(&root, &plan, points, &available)?;
         // An open file the listing left out may hold any minute of the plan, of any day.
         if parts.past_bound {
@@ -1391,11 +1393,14 @@ impl Reader {
     }
 
     /// The same open parts are candidates at every chart level.
-    fn open_minutes(&self, opens: &[(Minute, Points)]) -> BTreeSet<Minute> {
+    fn intact_opens(&self, opens: &[(Minute, Points)]) -> BTreeSet<Minute> {
+        let closed = self.closed.iter().map(|part| (&part.minute, &part.points));
         opens
             .iter()
+            .map(|(minute, points)| (minute, points))
+            .chain(closed)
+            .filter(|(_, file)| !file.incomplete())
             .map(|(minute, _)| *minute)
-            .chain(self.closed.iter().map(|part| part.minute))
             .collect()
     }
 
@@ -1478,7 +1483,7 @@ impl Reader {
         read: &mut OpenRead,
         left: &mut usize,
     ) -> Result<Option<(Minute, Points)>, ReadError> {
-        let Some(minute) = self.read_opens_file_decode(open, name, read)? else {
+        let Some((minute, stopped)) = self.read_opens_file_decode(open, name, read)? else {
             return Ok(None);
         };
         let offset_ns = self.open_window.open_offset_ns(&read.file().tables);
@@ -1491,7 +1496,7 @@ impl Reader {
             (points.kept_from, offset_ns),
             left,
         )?;
-        file.incomplete = file.owners.len() != owners_read(points.asked()).count();
+        file.incomplete = stopped || file.owners.len() != owners_read(points.asked()).count();
         Ok(Some((minute, file)))
     }
 
@@ -1502,7 +1507,7 @@ impl Reader {
         open: &Directory,
         name: &FileName,
         read: &mut OpenRead,
-    ) -> Result<Option<Minute>, ReadError> {
+    ) -> Result<Option<(Minute, bool)>, ReadError> {
         let file = match self.file_opened(open, name) {
             Ok(file) => file,
             // A seal deleted the file after the listing, once it had renamed in the minute file
@@ -1528,7 +1533,10 @@ impl Reader {
         }
 
         name.open_check(&read.file().tables)?;
-        Ok(Some(read_opens_file_minute(read.file())))
+        Ok(Some((
+            read_opens_file_minute(read.file()),
+            recovered.stopped_early,
+        )))
     }
 
     /// Adds to `points` each second of `seconds` the minute files hold, and keeps the points of
@@ -1542,15 +1550,21 @@ impl Reader {
     ) -> Result<(), ReadError> {
         let readings = points.readings();
         let mut sealed = Vec::new();
+        let mut evidence = BTreeMap::new();
+        let mut missing = BTreeSet::new();
         let refused = self.days_listed(root, plan, |reader, listing| {
-            reader.read_sealed_listed(listing, (plan, &readings), points, &mut sealed)
+            if !reader.read_sealed_listed(listing, (plan, &readings), points, &mut sealed)? {
+                return Ok(false);
+            }
+            reader.known_inputs(listing, plan, &mut evidence, &mut missing)?;
+            Ok(true)
         })?;
-
-        sealed.retain(|file| {
-            !(file.points.incomplete
-                && file.points.count() == 0
-                && available.contains(&file.minute))
-        });
+        self.evidence = evidence;
+        for minute in missing.difference(available) {
+            let gap = points.refused(&minute_seconds(minute.0));
+            points.extend(&gap, plan.seconds());
+        }
+        sealed.retain(|file| !(file.points.incomplete() && available.contains(&file.minute)));
         for file in &sealed {
             points.extend(&file.points, plan.seconds());
         }

@@ -329,13 +329,30 @@ impl DayRead {
 }
 
 /// Reuse only the same file generation and, for a period, the same minute generations.
-struct Coverage {
+pub(super) struct Coverage {
     inode: u64,
     sources: Vec<(FileName, u64)>,
     places: u64,
 }
 
 impl Coverage {
+    fn read(
+        &mut self,
+        reader: &mut PeriodFile,
+        name: FileName,
+        file: &File,
+    ) -> Result<Vec<Source>, ReadError> {
+        reader.reread(file)?;
+        name.period_check(reader.period(), reader.header())?;
+        self.places = reader.header().places;
+        let mut sources = Vec::new();
+        reader.sources(file, &mut sources)?;
+        sources.sort_unstable();
+        self.sources.extend(sources.iter().map(Source::generation));
+        self.sources.dedup();
+        Ok(sources)
+    }
+
     fn includes(&self, name: FileName, minute: u64) -> bool {
         let hour = minute / 60; // floors
         match name {
@@ -351,7 +368,7 @@ impl Coverage {
         &self,
         name: FileName,
         listing: &DayListing<'_>,
-        cutoff: u64,
+        plan: &Plan,
         missing: &mut BTreeSet<Minute>,
     ) {
         for &(source, _) in &self.sources {
@@ -361,8 +378,11 @@ impl Coverage {
                 run,
                 part,
             } = source
-                && stamp >= cutoff
+                && stamp >= plan.stamp_kept_min
                 && self.includes(name, wall_minute)
+                && plan.takes_run(run)
+                && minute_seconds(wall_minute).start < plan.seconds().end
+                && minute_seconds(wall_minute).end > plan.seconds().start
                 && !listing.inodes.contains_key(&source)
             {
                 missing.insert((wall_minute, run, part));
@@ -397,7 +417,72 @@ pub(super) struct SummarizedFile {
     coverage: Coverage,
 }
 
+impl SummarizedFile {
+    /// Exclude only the open parts this result supersedes. A damaged source
+    /// with a complete open copy contributes nothing from the sealed file.
+    fn preferred(&self, intact: &BTreeSet<Minute>, remaining: &mut BTreeSet<Minute>) -> bool {
+        if let Some(minute) = read_summaries_minute(&self.name) {
+            if (self.spans.incomplete || !self.spans.gaps.is_empty()) && intact.contains(&minute) {
+                return false;
+            }
+            remaining.remove(&minute);
+        }
+        for (source, _) in &self.coverage.sources {
+            if let Some(minute) = read_summaries_minute(source) {
+                remaining.remove(&minute);
+            }
+        }
+        true
+    }
+}
+
 impl Reader {
+    /// Keep identities for at most the last exact window. A summary is
+    /// optional here, but any surviving manifest can expose a vanished minute.
+    pub(super) fn known_inputs(
+        &mut self,
+        listing: &DayListing<'_>,
+        plan: &Plan,
+        kept: &mut BTreeMap<FileName, Coverage>,
+        missing: &mut BTreeSet<Minute>,
+    ) -> Result<(), ReadError> {
+        for name in plan.evidence(listing.listed) {
+            let inode = listing.inodes[&name];
+            let cached = self
+                .evidence
+                .remove(&name)
+                .filter(|proof| proof.inode == inode);
+            let coverage = if let Some(cached) = cached {
+                cached
+            } else {
+                let mut proof = Coverage {
+                    inode,
+                    sources: Vec::new(),
+                    places: 0,
+                };
+                let read = self.file_opened(listing.day, &name).and_then(|file| {
+                    listing.verify(&file, &name)?;
+                    let reader = if matches!(name, FileName::Day { .. }) {
+                        &mut self.day
+                    } else {
+                        &mut self.hour
+                    };
+                    proof.read(reader, name, &file)
+                });
+                match read {
+                    Ok(_) => proof,
+                    Err(
+                        ReadError::Refused | ReadError::Unreadable(std::io::ErrorKind::NotFound),
+                    ) => continue,
+                    Err(error) => return Err(error),
+                }
+            };
+            coverage.missing(name, listing, plan, missing);
+            kept.insert(name, coverage);
+        }
+        Ok(())
+    }
+
     /// Reads into `points` the spans of `plan`, a plan at a level of summaries, from the
     /// recording at `root`. Keeps the spans of each sealed file it took for the next read, and
     /// lets go of those it did not take, so it keeps at most one read's files.
@@ -420,7 +505,12 @@ impl Reader {
         }
         let mut kept = Vec::new();
         let mut cache_left = POINT_BYTES_MAX;
-        let mut remaining = self.open_minutes(&opens);
+        let available = self.intact_opens(&opens);
+        let mut remaining: BTreeSet<_> = opens
+            .iter()
+            .map(|(minute, _)| *minute)
+            .chain(self.closed.iter().map(|part| part.minute))
+            .collect();
         let refused = self.days_listed(root, plan, |reader, listing| {
             let mut attempt = *left;
             let Some(mut day) =
@@ -429,15 +519,10 @@ impl Reader {
                 return Ok(false);
             };
             *left = attempt;
-            day.gaps_take(&remaining, &mut spans, left)?;
+            day.gaps_take(&available, &mut spans, left)?;
             for file in day.files {
-                if let Some(minute) = read_summaries_minute(&file.name) {
-                    remaining.remove(&minute);
-                }
-                for (source, _) in &file.coverage.sources {
-                    if let Some(minute) = read_summaries_minute(source) {
-                        remaining.remove(&minute);
-                    }
+                if !file.preferred(&available, &mut remaining) {
+                    continue;
                 }
                 spans.take(&file.spans);
                 // Keep bounded proofs even when a read reaches years of day files.
@@ -489,10 +574,10 @@ impl Reader {
                     if matches!(self.untaken(error, name, listing.last)?, Untaken::Gone) {
                         return Ok(None);
                     }
-                    if !listing
-                        .listed
-                        .iter()
-                        .any(|file| matches!(file, FileName::Hour { .. } | FileName::Minute { .. }))
+                    if day.missing.is_empty()
+                        && !listing.listed.iter().any(|file| {
+                            matches!(file, FileName::Hour { .. } | FileName::Minute { .. })
+                        })
                     {
                         day.gaps.push(read_summaries_listed_seconds(&name));
                     }
@@ -520,11 +605,13 @@ impl Reader {
                     }
                     if let FileName::Hour { wall_hour, .. } = name {
                         files.extend(plan.minutes(listing.listed, |hour| hour == wall_hour));
-                        if listing.listed.iter().any(|file| {
-                            read_summaries_minute(file).is_some_and(|(minute, ..)| {
-                                minute / 60 == wall_hour // floors to the hour
+                        if day.missing.iter().any(|minute| minute.0 / 60 == wall_hour)
+                            || listing.listed.iter().any(|file| {
+                                read_summaries_minute(file).is_some_and(|(minute, ..)| {
+                                    minute / 60 == wall_hour // floors to the hour
+                                })
                             })
-                        }) {
+                        {
                             continue;
                         }
                     }
@@ -578,19 +665,13 @@ impl Reader {
                 } else {
                     &mut self.hour
                 };
-                reader.reread(&file)?;
-                name.period_check(reader.period(), reader.header())?;
-                coverage.places = reader.header().places;
-                let mut sources = Vec::new();
-                reader.sources(&file, &mut sources)?;
-                sources.sort_unstable();
-                coverage
-                    .sources
-                    .extend(sources.iter().map(Source::generation));
-                coverage.sources.dedup();
+                let sources = coverage.read(reader, name, &file)?;
+                coverage.missing(name, listing, plan, missing);
                 spans.first_stamp = reader.oldest_stamp(&file)?;
-                if spans.first_stamp < cutoff || !coverage.matches(name, listing, cutoff) {
-                    coverage.missing(name, listing, cutoff, missing);
+                if reader.header().left_out != crate::period::LeftOut::default()
+                    || spans.first_stamp < cutoff
+                    || !coverage.matches(name, listing, cutoff)
+                {
                     return Err(ReadError::Refused);
                 }
                 let runs = reader.runs(&file)?;

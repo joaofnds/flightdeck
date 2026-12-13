@@ -263,6 +263,9 @@ impl Input for PeriodFile {
         source: &(impl ReadAt + ?Sized),
         minutes: &mut Vec<Source>,
     ) -> Result<(), ReadError> {
+        if self.header.left_out != LeftOut::default() {
+            return Err(ReadError::Refused);
+        }
         PeriodFile::sources(self, source, minutes)
     }
 
