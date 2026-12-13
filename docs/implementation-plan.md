@@ -2,7 +2,7 @@
 
 **Proceed with the existing architecture. Hold the switch to files until the recording and display checks below pass.** The first demonstration should answer a question a user can ask ten minutes after a stall. Which of two identically named processes did the work, how much CPU did it use, and what evidence is missing?
 
-**P1 through P4 complete for private trials. R7 is required before switching the default to files.** The [baseline](phase-0.md) reproduced three failures. [P1](#p1-verification) preserves verified final CPU at conversion. [P2](#p2-verification) keeps identity and program evidence separate. [P3](#p3-verification) persists that evidence in isolated trials. [P4](#p4-verification) reconciles one process against its saved rows. Ordinary recordings still lack lifetime totals. The files transition keeps its existing owners. No installation or release follows from this decision. See the [execution index](#execution-index).
+**P1 through P4 and Q1 complete for private trials. R7 is required before switching the default to files.** The [baseline](phase-0.md) reproduced three failures. [P1](#p1-verification) preserves verified final CPU at conversion. [P2](#p2-verification) keeps identity and program evidence separate. [P3](#p3-verification) persists that evidence in isolated trials. [P4](#p4-verification) reconciles one process against its saved rows. [Q1](#q1-verification) moves the first group coverage query off the window thread. Ordinary recordings still lack lifetime totals. The files transition keeps its existing owners. No installation or release follows from this decision. See the [execution index](#execution-index).
 
 The [incident experiments](incident-reconstruction.md) define the first demonstration. The [architecture audit](architecture-audit.md) supplies additional failure cases. Both examined `19c21d03`. Reproduce the cases on the revision to be changed. If a case already passes, keep the regression test and record which revision and result retired the proposed fix.
 
@@ -123,7 +123,7 @@ Three private 16-second [trials](phase-0.md#checking-process-detail) on Mac17,8,
 
 All 16 jobs between sweeps kept their totals with no sampled rate. The 16 that crossed one sweep each had one measured change. The pair shared an executable but used 34,950,457 and 288,453,541 ns individually. The independent parent's `wait4` readings have microsecond precision. Two system counters at the exit probe were 77,959 and 636,250 ns lower than the parent's readings at reap. The cause remains open. The other 66 differences were 0 to 958 ns. Host discovery missed 249 of 2,051 starts, 2 of 1,823 and 0 of 285 respectively, with zero drops from full event lists. These short trials establish agreement on the selected jobs only.
 
-The 257-process fixture retained 4,083,336 heap bytes for the first page and continuation, down from 77,600,174 with whole-file reservations. Across the six short release replays, mean read time per focused query ranged from 0.74 to 1.44 ms with a previously read recording. The largest peak footprint of the process running the group and focused queries was 11.34 MiB. A full part can cost more. Q1 still needs to bound worker memory and measure cancellation and presentation under load. P5 covers the visible inspection. R7 remains open.
+The 257-process fixture retained 4,083,336 heap bytes for the first page and continuation, down from 77,600,174 with whole-file reservations. Across the six short release replays, mean read time per focused query ranged from 0.74 to 1.44 ms with a previously read recording. The largest peak footprint of the process running the group and focused queries was 11.34 MiB. A full part can cost more. [Q1](#q1-verification) measures cancellation and presentation for group coverage. P5 covers individual inspection. R7 remains open.
 
 ### How to count the work
 
@@ -181,6 +181,20 @@ Repeat the incident while sealing and changing views. Run the existing [check an
 - **Q3. Remove repeated work (S1).** Migrate remaining routes off synchronous file work in render, navigation and watch callbacks. Cache immutable parts by generation and extend the active part only for appended rows. Reuse rankings and one App list. Fetch visible series and required readouts only. Compare exact results with full recomputation across every route, including source changes. Trace reads and joins off the UI thread, test cancellation during shutdown and run the interaction matrix. Retire each displaced path after parity.
 - **Q4. Reach retained time (S2, I4).** Replace the one-hour navigation cap with retention-aware 6-hour, day, week and 30-day presets, absolute time, pan, zoom, previous interval and return to Live. Use summaries to locate and exact minutes to inspect. Vary retention below 15 minutes and beyond a month. From Live find the leading App at a six-hour-old spike, across midnight, repeated local time, a sleep gap and expiry during a hold. Verify the same exact selection across pages. Use deterministic fixtures through 90 days for functional and capacity checks. Track real long-range performance separately in O3. Keep unverified presets out of the default picker until their checks pass.
 
+### Q1 verification
+
+On the files Apps page, selecting a process group shows measured and unavailable CPU sample counts. The [worker](../desktop/src/live_incident.rs) owns the incident reader. It checks cancellation before opening and between pages of at most one part and 256 observations. A blocked read can still delay the next request. The window retains one active request and only the latest replacement. It accepts a final answer only for the current sequence, even if a user returns to the original selection.
+
+The query includes the source generation, route, interval, resolution, group and exact reading when held. An append inside a dragged interval can change the answer without changing a plotted span. The [reader](../recording_files/src/read/open_cache.rs) counts contributing ticks by part, including a partial leading minute. Ticks outside the interval leave that selection alone. Chart preparation and this revision check still run on the window thread. Q3 covers the remaining reads.
+
+On a Mac17,8 running macOS 27.2.1, the release build with automation recorded privately while displaying a 1,320 × 900 point window at 2×. The last collector tick read 699 processes in each trial. Time ran from sending the control command to the first captured frame showing the expected count, using the window server's display timestamp. Two group selections at a held second displayed 19 and five measured samples in 39 and 19 ms respectively.
+
+In a separate build, the first worker paused 700 ms after reading one page. During the pause the test changed groups, scrubbed, scrolled both ways, switched to CPU and back, changed ranges and selected a final second. The open file grew and the window continued rendering. The controller replaced nine pending requests and discarded one completed page. The final selection displayed five measured samples and zero unavailable 523 ms after the last input. These trials do not establish percentiles. A later refresh briefly displayed the loading message again. Q2 covers continuity during refresh and failure.
+
+With eight open runs, 3,500-byte App names and five measures, one chart reader retained 117,855,960 heap bytes on its first read, down from 466,017,112 at `8c5a0890`. It returned all eight identities on the second read. Keeping two decoders costs additional reads after eviction. A set of open chart points above 32 MiB fails the read.
+
+The [buffer budgets](../recording_files/src/read/incident/memory.rs) allow 480 MiB for one incident reader, 184 MiB for each of two chart readers' open decoders and retained points including replacements, and 32 KiB for requests and replies. The sum is below 849 MiB. This excludes sealed chart caches, temporary ranking work, allocator overhead, rendering and other application memory. The largest desktop footprints sampled every 20 ms were 302 and 315 MiB respectively. Short samples can miss peaks. The release memory target remains unverified.
+
 ## Phase 4. Investigation
 
 **V1. Explain a spike (S3).** The desktop owner connects existing charts, Data tables and inspection. Preserve the established drawing rules. Display the latest reading and age separately from a completed span. Distinguish representative samples, time-weighted means and exact peaks. Use exact lookup when App summaries lack the peak. Never label an average as an individual observation.
@@ -215,7 +229,7 @@ Keep the native renderer, independent collector, append path and immutable files
 
 ## Execution index
 
-**Next decision.** Authorize Q1 separately to run the incident query off the UI thread and reject stale results. Q2 keeps the displayed view consistent through read failures before P5 demonstrates inspection in the desktop. Keep trial writes isolated. R7 remains a condition of release.
+**Next decision.** Authorize Q2 separately to keep the displayed view consistent through refreshes and failed source changes. Begin by opening an unreadable day during an exact hold. P5 follows with individual process inspection. Keep trial writes isolated. R7 remains a condition of release.
 
 **Coordinate before assigning work.** Confirm the active owner and revision for the files switch, retention, lifecycle, App totals and resource measurements in the current project tracker. Reuse verified work. Do not reassign existing work or change the release sequence from this index. The switch brings the files pages to users. Ranges beyond one hour follow it. Per-process byte counters and the build discovery check remain v1 work. The wider inventory follows v1. Coordinate the proof with the active recording work before implementation. Keep implementation evidence on the corresponding authorized work item, with a safe reference here.
 
@@ -228,8 +242,8 @@ Keep the native renderer, independent collector, append path and immutable files
 | P2 | P1 | Codex | Verified at conversion and on existing file fields | [a7f95767, 97a347ca, 699fae62](#p2-verification) | Repeat with the extended record. |
 | P3 | P2 | Codex | Verified in private recordings | [b662e291, fc09751f, d90a4ca5, review findings fixed](#p3-verification) | Keep ordinary writes compatible until rollout and rollback are safe. |
 | P4 | P3 | Codex | Verified in private recordings | [6d346061, 1a8c231a, fa30531d, review findings fixed](#p4-verification) | Use the final page for publication in Q1. |
-| Q1 | P4 | Desktop | Awaiting authorization | Pending | Delay one request and supersede it. |
-| Q2 | Q1 | Desktop | Proposed | Pending | Open an unreadable day during a hold. |
+| Q1 | P4 | Codex | Verified in private recordings | [c75010b5, bee13725, 11332b8e, review findings fixed](#q1-verification) | Repeat on a release candidate. |
+| Q2 | Q1 | Desktop | Awaiting authorization | Pending | Open an unreadable day during a hold. |
 | P5 | Q1–Q2 | Lead | Proposed | Pending | Follow both jobs through a visible reopen. |
 | R1 | E3, P3 for downgrade | Recording | Proposed | Pending | Create two disposable migration roots and a sentinel. |
 | R2 | E3 | Recording | Proposed | Pending | Interrupt the seal and truncate the duplicate. |
@@ -261,4 +275,4 @@ At each handoff update the row with the actual owner, status, revision, evidence
 
 ### Handoff prompt
 
-> Read `docs/implementation-plan.md` and `docs/phase-0.md`. Check the current authorization and active owners. P1 through P4 are complete for private trials. R7 blocks switching the default to files. If Q1 is authorized, delay one incident request and supersede it. Verify the newest result wins and report discarded work, memory and latency. Keep tests on private recordings. Installation and release need separate authorization.
+> Read `docs/implementation-plan.md` and `docs/phase-0.md`. Check the current authorization and active owners. P1 through P4 and Q1 are complete for private trials. R7 blocks switching the default to files. If Q2 is authorized, open an unreadable day during an exact hold. Verify the prior source and selection stay consistent in every frame. Keep tests on private recordings. Installation and release need separate authorization.
