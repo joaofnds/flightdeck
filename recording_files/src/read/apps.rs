@@ -214,12 +214,16 @@ impl FileOwners {
         owner_measure: OwnerMeasure<'_>,
         keys: Vec<(KeyKind, Vec<u8>)>,
         tables: &OpenTables,
-        readings: &[(u32, u32, AppSecond)],
+        mut readings: Vec<(u32, u32, AppSecond)>,
+        kept_from: u64,
     ) -> Result<Self, ReadError> {
         let (run, part, ticks) = (tables.run, tables.part, &tables.ticks);
         let start = minute_seconds(tables.wall_minute).start;
         let mut totals = BTreeMap::new();
-        for tick in ticks {
+        let retained = |tick: &&Tick| {
+            crate::retention::stamp_of(tables.retention_offset_ns, tick.continuous_ns) >= kept_from
+        };
+        for tick in ticks.iter().filter(retained) {
             // A run's first tick, and the tick after a missed one, have no elapsed time, which
             // adds none to a counter's denominator.
             let elapsed_ns = tick.elapsed_ns.unwrap_or_default();
@@ -235,14 +239,18 @@ impl FileOwners {
         let points = file_points(totals);
         let file_ticks: Vec<FileTick> = ticks
             .iter()
+            .filter(retained)
             .map(|tick| FileTick {
                 point_index: u32_from_usize(file_point_index(&points, tick.wall_ns / SECOND_NS)),
                 elapsed_ns: tick.elapsed_ns,
                 name: read_apps_name(start, part, tick),
             })
             .collect();
+        if file_ticks.len() != ticks.len() {
+            seconds_retained(&mut readings, ticks.iter().map(|tick| retained(&tick)));
+        }
         let starts = owner_starts(readings.iter().map(|&(owner, ..)| owner), keys.len());
-        let readings = seconds_ordered(readings, &starts, &file_ticks);
+        let readings = seconds_ordered(&readings, &starts, &file_ticks);
         let readings = FileReadings::Seconds {
             tick_indexes: readings
                 .iter()
@@ -494,6 +502,31 @@ fn file_point_index(points: &[FilePoint], second: u64) -> usize {
     index
 }
 
+/// The column indexes the original ticks. Keep its owner rows aligned even
+/// when only one of two readings of the same wall second has expired.
+fn seconds_retained(
+    readings: &mut Vec<(u32, u32, AppSecond)>,
+    retained: impl Iterator<Item = bool>,
+) {
+    let mut next = 0_u32;
+    let indexes: Vec<_> = retained
+        .map(|keep| {
+            keep.then(|| {
+                let index = next;
+                next = next.strict_add(1);
+                index
+            })
+        })
+        .collect();
+    readings.retain_mut(|(_, tick, _)| {
+        let Some(index) = indexes[usize_from_u32(*tick)] else {
+            return false;
+        };
+        *tick = index;
+        true
+    });
+}
+
 /// `readings`, each an owner's index, the index in `ticks` of a tick and the owner's second in
 /// it, in the order of their owner, then of their tick's point, then of their tick, where `starts`
 /// gives where each owner's readings start in that order. Each reading takes its owner's next
@@ -693,6 +726,7 @@ pub(super) fn read_apps_rows(
     grouping: &mut AppGrouping,
     decoded: &DecodedFile,
     (measure, owners): OwnerMeasure<'_>,
+    kept_from: u64,
 ) -> Result<FileOwners, ReadError> {
     grouping.group(&decoded.tables);
     let text = &decoded.tables.program_text;
@@ -727,7 +761,7 @@ pub(super) fn read_apps_rows(
     }
     let tables = &decoded.tables;
     assert_eq!(decoded.seconds.len(), tables.ticks.len());
-    FileOwners::seconds((measure, owners), keys, tables, &readings)
+    FileOwners::seconds((measure, owners), keys, tables, readings, kept_from)
 }
 
 impl FileDecoder {
@@ -740,6 +774,7 @@ impl FileDecoder {
         &mut self,
         file: &(impl ReadAt + ?Sized),
         (measure, asked): OwnerMeasure<'_>,
+        kept_from: u64,
     ) -> Result<FileOwners, ReadError> {
         let minute = &mut self.minute;
         let apps = minute.apps(file)?;
@@ -777,7 +812,7 @@ impl FileDecoder {
         }
 
         let readings = read_owners_minute_readings(&sums, keys.len(), seconds);
-        FileOwners::seconds((measure, asked), keys, tables, &readings)
+        FileOwners::seconds((measure, asked), keys, tables, readings, kept_from)
     }
 }
 

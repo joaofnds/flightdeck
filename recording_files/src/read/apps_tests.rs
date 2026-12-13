@@ -87,6 +87,30 @@ fn the_recovered_app_gets_only_the_change_between_two_named_samples() {
 }
 
 #[test]
+fn retention_removes_an_expired_surge_from_the_ranking_and_its_denominator() {
+    // Goal: a chart and its App totals take the same ticks even if one span straddles expiry.
+    // Method: cut through an open or sealed minute after a five-second surge and reread it.
+    for start in [70, 120] {
+        let scratch = Scratch::new("expiry-rank");
+        let (path, first) = recording_of_a_surge(&scratch, start..start + 5);
+        let mut reader = Reader::new();
+        let range = first + start..first + start + 10;
+        for level in [Level::Second, Level::TenSeconds] {
+            super::retention_tests::retention_saved(&path, b"600", range.start + 65);
+            let before = ranked_apps(&mut reader, &path, range.clone(), level, CPU);
+            assert_eq!(keys(&before), [SURGE, STEADY]);
+
+            super::retention_tests::retention_saved(&path, b"60", range.start + 65);
+            let after = ranked_apps(&mut reader, &path, range.clone(), level, CPU);
+
+            assert_eq!(keys(&after), [STEADY, SURGE], "{start} {level:?}");
+            assert_eq!(after.elapsed_ns(), 5 * SECOND_NS);
+            assert_eq!(readings(&after)[1].1.sum, 0);
+        }
+    }
+}
+
+#[test]
 fn a_range_ranks_its_apps_by_their_mean_over_its_seconds() {
     // Goal: a chart by App over a range of sixteen minutes or less ranks its Apps by their mean
     // over the range's seconds, so an App that surged within the range ranks above one that

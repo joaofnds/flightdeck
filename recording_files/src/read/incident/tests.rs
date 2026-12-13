@@ -462,6 +462,34 @@ fn an_append_also_invalidates_a_middle_page_of_the_same_tick() {
 }
 
 #[test]
+fn a_saved_page_cannot_continue_after_its_open_tick_expires() {
+    // Goal: a continuation cannot keep expired rows alive without another append.
+    // Method: page through an open tick, then move the saved cutoff past it.
+    let scratch = Scratch::new("cached-page-expiry");
+    let path = recording_path(&scratch.0);
+    let mac = Mac::booted_at(START - 60);
+    let mut process = Process::start(&path, &mac, RUN, &mut no_steps).unwrap();
+    let mut second = Second::new();
+    let count = i32::try_from(super::PAGE_ROWS_MAX + 1).unwrap();
+    second_at(&mut second, &mac, 1, count);
+    assert_eq!(process.append(&second), Outcome::Written);
+    let first = Incident::open(&path, tool()).unwrap().page().unwrap();
+
+    crate::read::retention_tests::retention_saved(&path, b"60", START + 61);
+    let next = first.continuation.unwrap().page();
+
+    assert!(matches!(next, Err(crate::ReadError::Refused)));
+    assert!(
+        Incident::open(&path, tool())
+            .unwrap()
+            .page()
+            .unwrap()
+            .rows
+            .is_empty()
+    );
+}
+
+#[test]
 fn a_change_without_any_saved_predecessor_cannot_supply_a_rate() {
     // The collector can fail its first append and still have a baseline in memory.
     let scratch = Scratch::new("missing-first");

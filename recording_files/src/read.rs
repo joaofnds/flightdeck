@@ -19,7 +19,7 @@ use crate::lines::{Line, SecondReadings, line_readings, line_reads_labels, line_
 use crate::names::{FileName, Name, WALL_DAY_END, date_name, day_of_date, name_parse};
 use crate::open_file::{DecodedFile, OpenFileReader, OpenRead};
 use crate::period::{Period, PeriodFile};
-use crate::retention::{Clock, RetentionPeriod};
+use crate::retention::{Clock, RetentionPeriod, stamp_of};
 
 mod apps;
 mod decoder;
@@ -62,6 +62,10 @@ const DAY_LISTINGS: usize = 3;
 /// The points of a chart's lines, oldest first: at the second level, each reading, and at a
 /// level of summaries, each span the files hold a reading of.
 pub struct Points {
+    /// The inclusive cutoff used to decode these points. Until it passes the first
+    /// retained tick, advancing it changes nothing in the cached file.
+    kept_from: u64,
+    first_stamp: u64,
     lines: Vec<Line>,
     level: Level,
     /// Where each reading stands, at the second level.
@@ -218,6 +222,8 @@ impl Points {
     #[must_use]
     pub fn new(lines: &[Line]) -> Self {
         Self {
+            kept_from: 0,
+            first_stamp: u64::MAX,
             lines: lines.to_vec(),
             level: Level::Second,
             places: Vec::new(),
@@ -652,6 +658,11 @@ impl Points {
             })
             .collect();
         for (tick, second) in file.tables.ticks.iter().zip(&file.seconds) {
+            let stamp = stamp_of(file.tables.retention_offset_ns, tick.continuous_ns);
+            if stamp < self.kept_from {
+                continue;
+            }
+            points.first_stamp = points.first_stamp.min(stamp);
             let machine = &file.machine
                 [usize_from_u32(second.machine.start)..usize_from_u32(second.machine.end)];
             let readings = SecondReadings::new(tick, machine, levels, &labels);
@@ -703,10 +714,15 @@ impl Points {
     /// process groups they ask.
     fn file(&self) -> Self {
         Self {
+            kept_from: self.kept_from,
             apps: self.apps.clone(),
             groups: self.groups.clone(),
             ..Self::new(&self.lines)
         }
+    }
+
+    fn can_reuse(&self, cached: &Self) -> bool {
+        self.reads_as(cached) && (cached.kept_from..=cached.first_stamp).contains(&self.kept_from)
     }
 
     /// Adds the points of `other` within wall seconds `seconds`, and its Apps.
@@ -976,8 +992,9 @@ impl Reader {
             Err(error) => return Err(ReadError::of(&error)),
         };
         let minutes_end = until.div_ceil(60);
-        let open_wall_minute = self.newest_second_open(&root, minutes_end)?;
-        let sealed_wall_minute = self.newest_second_sealed(&root, minutes_end)?;
+        let kept_from = read_stamp_kept_min(&root);
+        let open_wall_minute = self.newest_second_open(&root, minutes_end, kept_from)?;
+        let sealed_wall_minute = self.newest_second_sealed(&root, minutes_end, kept_from)?;
         let Some(wall_minute) = open_wall_minute.max(sealed_wall_minute) else {
             return Ok(None);
         };
@@ -1002,6 +1019,7 @@ impl Reader {
         &mut self,
         root: &Directory,
         minutes_end: u64,
+        stamp_kept_min: u64,
     ) -> Result<Option<u64>, ReadError> {
         let open = root
             .open_directory(&Name::text("open"))
@@ -1017,7 +1035,7 @@ impl Reader {
 
         let mut newest = None;
         for name in names {
-            match self.newest_second_open_minute(&open, &name) {
+            match self.newest_second_open_minute(&open, &name, stamp_kept_min) {
                 Ok(Some(wall_minute)) if wall_minute < minutes_end => {
                     newest = newest.max(Some(wall_minute));
                 }
@@ -1028,12 +1046,13 @@ impl Reader {
         Ok(newest)
     }
 
-    /// The wall minute the header of the open file `name` in `open` names, read without its
-    /// seconds, none where the file holds no header yet or was sealed since the listing.
+    /// An open name carries no retention stamp. Once a cutoff exists, only a part
+    /// with a retained tick can determine the end of the live range.
     fn newest_second_open_minute(
         &mut self,
         open: &Directory,
         name: &FileName,
+        kept_from: u64,
     ) -> Result<Option<u64>, ReadError> {
         let file = match self.file_opened(open, name) {
             Ok(file) => file,
@@ -1043,7 +1062,19 @@ impl Reader {
             Err(error) => return Err(error),
         };
         let tables = &mut self.decoder.decoded.tables;
-        if !self
+        if kept_from > 0 {
+            let read = self.open.read_tables(&file, tables);
+            if let Some(error) = read.unreadable {
+                return Err(ReadError::Unreadable(error));
+            }
+            if !read.header
+                || !tables.ticks.iter().any(|tick| {
+                    stamp_of(tables.retention_offset_ns, tick.continuous_ns) >= kept_from
+                })
+            {
+                return Ok(None);
+            }
+        } else if !self
             .open
             .read_header(&file, tables)
             .map_err(ReadError::Unreadable)?
@@ -1063,8 +1094,8 @@ impl Reader {
         &mut self,
         root: &Directory,
         minutes_end: u64,
+        stamp_kept_min: u64,
     ) -> Result<Option<u64>, ReadError> {
-        let stamp_kept_min = read_stamp_kept_min(root);
         let mut days = Vec::new();
         self.listing
             .list(root, DAY_DIRECTORIES_MAX, |name| {
@@ -1252,7 +1283,8 @@ impl Reader {
         }
         points.clear(level, &seconds);
         let root = Directory::open(recording).map_err(|error| ReadError::of(&error))?;
-        let mut plan = Plan::new(&seconds, level, read_stamp_kept_min(&root)).taking(runs);
+        points.kept_from = read_stamp_kept_min(&root);
+        let mut plan = Plan::new(&seconds, level, points.kept_from).taking(runs);
         plan.tracking = tracking;
         if level > Level::Second {
             return self.read_summaries(&root, &plan, points);
@@ -1317,7 +1349,7 @@ impl Reader {
             if !newest {
                 let kept = closed_kept
                     .iter()
-                    .position(|closed| closed.name == *name && points.reads_as(&closed.points));
+                    .position(|closed| closed.name == *name && points.can_reuse(&closed.points));
                 if let Some(kept) = kept {
                     closed_kept[kept].points.charge_open(&mut left)?;
                     self.closed.push(closed_kept.swap_remove(kept));
@@ -1371,6 +1403,7 @@ impl Reader {
             &mut self.decoder.grouping,
             read.file(),
             owners_read(points.asked()),
+            points.kept_from,
             left,
         )?;
         Ok(Some((minute, file)))
@@ -1560,7 +1593,7 @@ impl Reader {
             let kept = self
                 .sealed
                 .iter()
-                .position(|kept| kept.name == name && points.reads_as(&kept.points))
+                .position(|kept| kept.name == name && points.can_reuse(&kept.points))
                 .map(|index| self.sealed.swap_remove(index).points);
             listed_minutes.push(ListedMinute {
                 name,
@@ -1817,6 +1850,31 @@ pub fn recording_check(recording: &Path) -> Result<(), ReadError> {
     Ok(())
 }
 
+/// The retention period and the first retained second on the saved recording
+/// clock. Read the policy only once so a concurrent change cannot split the pair.
+///
+/// # Errors
+///
+/// Where the recording's directory cannot be opened for a reason other than absence.
+pub fn retained_window(recording: &Path) -> Result<Option<(u64, u64)>, ReadError> {
+    match Directory::open(recording) {
+        Ok(root) => Ok(Some(retained_window_of(&root))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(ReadError::of(&error)),
+    }
+}
+
+/// The first retained second on the saved recording clock. The cutoff is inclusive.
+/// A lost clock or unreadable period keeps everything. An absent recording returns
+/// `None` so live views can distinguish it from a recording with no cutoff.
+///
+/// # Errors
+///
+/// Where the recording's directory cannot be opened for a reason other than absence.
+pub fn kept_from(recording: &Path) -> Result<Option<u64>, ReadError> {
+    Ok(retained_window(recording)?.map(|(_, first)| first))
+}
+
 /// How many seconds before its newest the recording at `recording` keeps: its retention period,
 /// or as long as a recording may keep where the period does not read, since a reader then keeps
 /// every file. None where the recording has no directory yet.
@@ -1849,13 +1907,32 @@ fn period_kept(root: &Directory) -> Option<RetentionPeriod> {
 /// file, and where the clock is lost or does not open, which a reader cannot advance without the
 /// Mac's clocks, until the process saves a clock.
 fn read_stamp_kept_min(root: &Directory) -> u64 {
+    retained_window_of(root).1
+}
+
+fn retained_window_of(root: &Directory) -> (u64, u64) {
     let Some(period) = period_kept(root) else {
-        return 0;
+        return (RetentionPeriod::SECONDS_MAX, 0);
     };
-    match Clock::saved(root) {
+    let first = match Clock::saved(root) {
         Ok(Some(clock)) => clock.kept_from(period),
         Ok(None) | Err(_) => 0,
+    };
+    (period.seconds(), first)
+}
+
+/// Recovery after a reboot can raise the newest tick's stamp beyond the run's
+/// original offset. Use the same continuous-time distances for every tick in the part.
+fn sealed_clock(file: &mut DecodedFile, stamp: u64) -> Result<(), ReadError> {
+    let tables = &mut file.tables;
+    if let Some(last) = tables.ticks.last() {
+        tables.retention_offset_ns = crate::retention::sealed_offset_ns(
+            tables.retention_offset_ns,
+            last.continuous_ns,
+            stamp,
+        )?;
     }
+    Ok(())
 }
 
 /// The wall seconds of wall minute `wall_minute`.

@@ -45,6 +45,7 @@ impl FileDecoder {
         let mut refused = self
             .minute
             .decode_machine(file, &mut self.decoded, readings)?;
+        super::sealed_clock(&mut self.decoded, self.minute.header().stamp)?;
         let labelled = points.labelled();
         if !labelled.is_empty() {
             match self.minute.decode_labels(file, &mut self.decoded) {
@@ -65,9 +66,11 @@ impl FileDecoder {
         );
         self.minute.load(file, &columns)?;
         for owner in asked {
-            minute
-                .owners
-                .extend(owners_kept(self.read_owners_minute(file, owner))?);
+            minute.owners.extend(owners_kept(self.read_owners_minute(
+                file,
+                owner,
+                points.kept_from,
+            ))?);
         }
         Ok(minute)
     }
@@ -79,12 +82,13 @@ pub(super) fn rows_owners<'a>(
     grouping: &mut Option<AppGrouping>,
     decoded: &DecodedFile,
     asked: impl IntoIterator<Item = OwnerMeasure<'a>>,
+    kept_from: u64,
     left: &mut usize,
 ) -> Result<Vec<Arc<FileOwners>>, ReadError> {
     let mut owners = Vec::new();
     for owner in asked {
         let grouping = grouping.get_or_insert_with(AppGrouping::new);
-        if let Some(result) = owners_kept(read_apps_rows(grouping, decoded, owner))? {
+        if let Some(result) = owners_kept(read_apps_rows(grouping, decoded, owner, kept_from))? {
             super::open_cache::charge(left, result.kept_bytes())?;
             owners.push(result);
         }

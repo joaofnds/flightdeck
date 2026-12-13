@@ -33,8 +33,49 @@ fn a_minute_file_whose_stamp_the_period_no_longer_keeps_draws_nothing() {
 
     assert_eq!(
         (points.gaps(), values_per_minute(&points, Line::CpuBusy)),
-        ([].as_slice(), [0, 60, 60])
+        ([].as_slice(), [0, 1, 60])
     );
+}
+
+#[test]
+fn a_warm_read_drops_expired_ticks_of_the_sealed_and_open_minutes() {
+    // Goal: shortening the period takes effect before another seal, even on a warm read.
+    // Method: read 190 seconds, cut into the last sealed minute, then into the open one.
+    let scratch = Scratch::new("warm-cut");
+    let path = recorded(&scratch.0);
+    let mut reader = Reader::new();
+    let mut points = Points::new(&[Line::MemoryWired]);
+    let range = RANGE.start..RANGE.end + 10;
+    reader
+        .read_seconds(&path, range.clone(), &mut points)
+        .unwrap();
+    assert_eq!(points.count(), 190);
+
+    for retained in [45, 5] {
+        let first = range.end - retained;
+        retention_saved(&path, b"60", first + MINUTE);
+        reader
+            .read_seconds(&path, range.clone(), &mut points)
+            .unwrap();
+
+        assert_eq!(points.wall_second(0), first);
+        assert_eq!(points.count(), usize::try_from(retained).unwrap());
+    }
+}
+
+#[test]
+fn expired_open_ticks_cannot_choose_the_live_range() {
+    // Goal: expiry of the last open part leaves no point for a hold.
+    // Method: move the saved clock just past every reading and ask for the newest.
+    let scratch = Scratch::new("open-range");
+    let path = recorded(&scratch.0);
+    retention_saved(&path, b"60", RANGE.end + 10 + MINUTE);
+
+    let newest = Reader::new()
+        .newest_second(&path, RANGE.end + MINUTE)
+        .unwrap();
+
+    assert_eq!(newest, None);
 }
 
 #[test]

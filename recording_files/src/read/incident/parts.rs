@@ -176,6 +176,7 @@ impl Parts {
             let mut minute = MinuteFile::read(&file)?;
             part.name.minute_check(minute.header())?;
             minute.decode_processes(&file, decoded)?;
+            crate::read::sealed_clock(decoded, minute.header().stamp)?;
         }
 
         part.version.check(&file)

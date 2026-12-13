@@ -164,6 +164,37 @@ fn ten_minute_and_hour_spans_of_an_ended_day_come_from_its_day_file() {
 }
 
 #[test]
+fn warmed_hour_and_day_files_cannot_keep_a_peak_after_its_tick_expires() {
+    // Goal: a summary that straddles the cutoff must agree with the retained raw seconds.
+    // Method: seal through midnight, warm both levels, then cut through the last sealed minute.
+    let scratch = Scratch::new("expiry-span");
+    let path = recording_path(&scratch.0);
+    let mut written = recorded_across_midnight(&path);
+    let range = MIDNIGHT - 2 * HOUR..MIDNIGHT;
+    let first = MIDNIGHT - 23;
+    written.retain(|(name, _)| name.wall_second >= first);
+    for level in [Level::Minute, Level::TenMinutes, Level::Hour] {
+        let mut reader = Reader::new();
+        let mut points = Points::new(&[Line::CpuBusy]);
+        super::retention_tests::retention_saved(&path, b"86400", first + MINUTE);
+        reader
+            .read_at(&path, range.clone(), level, &mut points)
+            .unwrap();
+        assert!(points.count() > 1);
+
+        super::retention_tests::retention_saved(&path, b"60", first + MINUTE);
+        reader
+            .read_at(&path, range.clone(), level, &mut points)
+            .unwrap();
+
+        assert_eq!(
+            spans_drawn(&points, Line::CpuBusy),
+            spans_of(&written, level, range.clone())
+        );
+    }
+}
+
+#[test]
 fn a_second_read_of_summaries_reads_only_the_open_files_again() {
     // Goal: a chart over a day that follows the newest second reads again only what can still
     // change, since a sealed file never does, so a read each second does not decode every

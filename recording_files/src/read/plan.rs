@@ -20,7 +20,7 @@ pub(crate) struct Plan {
     level: Level,
     pub(super) tracking: Option<Range<u64>>,
     seconds: Range<u64>,
-    stamp_kept_min: u64,
+    pub(super) stamp_kept_min: u64,
     runs: Runs,
 }
 
@@ -179,7 +179,19 @@ impl Plan {
         let by_hours: BTreeSet<u64> = hours.iter().filter_map(files_wall_hour).collect();
         files.extend(hours);
 
-        files.extend(listed.iter().filter(|name| match **name {
+        files.extend(self.minutes(listed, |hour| {
+            !by_days.contains(&hour) && !by_hours.contains(&hour)
+        }));
+        files
+    }
+
+    /// The retained minute files of the hours that need their source readings.
+    pub(super) fn minutes<'a>(
+        &'a self,
+        listed: &'a [FileName],
+        takes_hour: impl Fn(u64) -> bool + 'a,
+    ) -> impl Iterator<Item = FileName> + 'a {
+        listed.iter().copied().filter(move |name| match *name {
             FileName::Minute {
                 wall_minute,
                 run,
@@ -188,14 +200,12 @@ impl Plan {
             } => {
                 let wall_hour = wall_minute / (HOUR_SECONDS / MINUTE_SECONDS); // floors
                 self.reaches(wall_minute, MINUTE_SECONDS)
-                    && !by_days.contains(&wall_hour)
-                    && !by_hours.contains(&wall_hour)
+                    && takes_hour(wall_hour)
                     && stamp >= self.stamp_kept_min
                     && self.takes_run(run)
             }
             _ => false,
-        }));
-        files
+        })
     }
 
     /// Whether period number `index` of `seconds` seconds holds a second of the plan.
