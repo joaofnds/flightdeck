@@ -145,6 +145,60 @@ fn restamp(seal: &InterruptedSeal, stamp: u64) {
 }
 
 #[test]
+fn an_unverified_minute_cannot_advance_the_retention_clock_through_an_hour_file() {
+    // Goal: a summary cannot give an unverified stamp a second name that recovery trusts.
+    // Method: leave the first repair unfinished across the hour, then recover without a clock.
+    let mut seal = InterruptedSeal::new();
+    restamp(&seal, FIRST_SECOND + 90_000);
+    flip_byte(&seal.source, 0);
+    seal.mac.wait(3_600);
+    crate::directory::FAIL_SYNC.set(4);
+    let process = Process::start(&seal.path, &seal.mac, [2; 16], &mut no_steps).unwrap();
+    assert_eq!(process.sealer.seals_dropped(), 1);
+    drop(process);
+
+    let process = Process::start(&seal.path, &seal.mac, [3; 16], &mut no_steps).unwrap();
+
+    assert_eq!(process.sealer.clock().stamp(), FIRST_SECOND + 90 + 3_600);
+}
+
+#[test]
+fn a_failed_header_repair_keeps_the_only_complete_minute_through_retention() {
+    // Goal: a damaged open header leaves the other copy as the only source of all 60 ticks.
+    // Method: interrupt isolation before the wrongly dated minute can be examined.
+    let seal = InterruptedSeal::new();
+    restamp(&seal, 0);
+    flip_byte(&seal.source, 0);
+
+    fail_isolation_and_run_retention(&seal);
+
+    seal.check_restarts();
+}
+
+#[test]
+fn retention_waits_for_a_failed_repair_to_verify_the_minute_stamp() {
+    // Goal: a wrong stamp cannot expire the only copy of the last tick during a failed repair.
+    // Method: tear the source, fail its isolation sync, then run retention before restarting.
+    let seal = InterruptedSeal::new();
+    restamp(&seal, 0);
+    truncate(&seal.source, length(&seal.source) - 1);
+
+    fail_isolation_and_run_retention(&seal);
+
+    seal.check_restarts();
+}
+
+fn fail_isolation_and_run_retention(seal: &InterruptedSeal) {
+    crate::directory::FAIL_SYNC.set(4);
+    let mut process = Process::start(&seal.path, &seal.mac, [2; 16], &mut no_steps).unwrap();
+    assert_eq!(process.sealer.seals_dropped(), 1);
+    process
+        .sealer
+        .pass(&seal.mac.reading(), &mut no_steps)
+        .unwrap();
+}
+
+#[test]
 fn the_only_surviving_suffix_stays_reachable_while_correcting_a_stamp() {
     // Goal: a crash while correcting a stale stamp cannot orphan the last complete tick.
     // Method: leave the final tick only in a misdated minute and interrupt the rewrite.

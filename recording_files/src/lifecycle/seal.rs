@@ -147,6 +147,21 @@ struct OpenListed {
     minute_of_day: u64,
 }
 
+/// Until recovery retires the open part, a replacement's stamp cannot set the clock or
+/// authorize deletion. It may be the only copy of readings missing from the open file.
+fn retention_stamp(name: &FileName, opens: &[OpenListed]) -> Option<u64> {
+    match *name {
+        FileName::Minute {
+            run, part, stamp, ..
+        } => opens
+            .binary_search_by_key(&(run, part), |open| (open.run, open.part))
+            .is_err()
+            .then_some(stamp),
+        FileName::Hour { stamp, .. } | FileName::Day { stamp, .. } => Some(stamp),
+        FileName::Open { .. } => None,
+    }
+}
+
 /// The order a build takes its inputs in: by their places, then their runs and parts, then
 /// their stamps, a minute file's oldest first and an hour file's newest first
 /// (docs/recording-format.md, Building one), so the inputs past the bound are the same whatever
@@ -212,6 +227,7 @@ pub struct Sealer<Builder: Build> {
     encoder: MinuteEncoder,
     verification: Verification,
     opens: Vec<OpenListed>,
+    opens_complete: bool,
     days: Vec<u64>,
     inputs: Vec<Name>,
     /// The inputs a listing keeps, in their order, before they go into `inputs`.
@@ -281,6 +297,7 @@ impl<Builder: Build> Sealer<Builder> {
             encoder: MinuteEncoder::new(),
             verification: Verification::new(),
             opens: Vec::with_capacity(OPEN_ENTRIES_MAX),
+            opens_complete: false,
             days: Vec::with_capacity(DAY_DIRECTORIES_MAX),
             inputs: Vec::with_capacity(Period::Hour.inputs_max()),
             inputs_kept: Vec::with_capacity(Period::Hour.inputs_max()),
@@ -488,6 +505,7 @@ impl<Builder: Build> Sealer<Builder> {
                 }
             }
         });
+        self.opens_complete = listed.as_ref().is_ok_and(|listing| !listing.past_bound);
         self.listed(listed);
         self.opens
             .sort_unstable_by_key(|open| (open.run, open.part));
@@ -1142,6 +1160,7 @@ impl<Builder: Build> Sealer<Builder> {
         let room = period.inputs_max();
         let mut stamp_max = 0;
         let mut past_bound = 0_u64;
+        let mut unverified = !self.opens_complete;
         let listed = self.listing.list(day, DAY_ENTRIES_MAX, |name| {
             let Ok(parsed) = name_parse(date.as_str(), name) else {
                 return;
@@ -1162,12 +1181,20 @@ impl<Builder: Build> Sealer<Builder> {
                 }
                 _ => return,
             };
+            if retention_stamp(&parsed, &self.opens).is_none() {
+                unverified = true;
+                return;
+            }
             stamp_max = stamp_max.max(stamp);
             if inputs_keep(kept, room, (key, parsed.name())) {
                 past_bound = past_bound.strict_add(1);
             }
         })?;
         self.listed(Ok(listed));
+        if unverified {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+
         self.inputs_kept.sort_unstable_by_key(|&(key, _)| key);
         self.inputs.clear();
         self.inputs
@@ -1180,6 +1207,10 @@ impl<Builder: Build> Sealer<Builder> {
     /// a file whose stamp the period keeps, or after 4,096 deletions. A name the process does not
     /// write is left alone and holds no day back, so a day holding only such names is passed.
     fn retention(&mut self, steps: Steps<'_>) -> Result<(), Crash> {
+        if !self.opens_complete {
+            return Ok(());
+        }
+
         let period = match RetentionPeriod::read(&self.root) {
             Ok(period) => period,
             Err(error) => {
@@ -1247,20 +1278,16 @@ impl<Builder: Build> Sealer<Builder> {
         let clock = self.clock;
         let mut kept = false;
         let listed = self.listing.list(day, DAY_ENTRIES_MAX, |name| {
-            let parsed = name_parse(date.as_str(), name);
-            let stamp = match parsed {
-                Ok(
-                    FileName::Minute { stamp, .. }
-                    | FileName::Hour { stamp, .. }
-                    | FileName::Day { stamp, .. },
-                ) => stamp,
-                Ok(FileName::Open { .. }) | Err(_) => return,
+            let Ok(parsed) = name_parse(date.as_str(), name) else {
+                return;
             };
-            match parsed {
-                Ok(parsed) if clock.expired(stamp, period) && deletions.len() < room => {
-                    deletions.push(parsed.name());
-                }
-                _ => kept = true,
+            let Some(stamp) = retention_stamp(&parsed, &self.opens) else {
+                return;
+            };
+            if clock.expired(stamp, period) && deletions.len() < room {
+                deletions.push(parsed.name());
+            } else {
+                kept = true;
             }
         });
         self.listed(listed);
@@ -1286,6 +1313,10 @@ impl<Builder: Build> Sealer<Builder> {
     /// clock alone and keeps files longer, never shorter.
     fn newest_stamp(&mut self) -> u64 {
         self.days_list();
+        if !self.opens_complete {
+            return 0;
+        }
+
         let Some(&newest) = self.days.iter().max() else {
             return 0;
         };
@@ -1302,24 +1333,11 @@ impl<Builder: Build> Sealer<Builder> {
         };
         let mut largest = 0;
         let listed = self.listing.list(&day, DAY_ENTRIES_MAX, |name| {
-            let stamp = match name_parse(date.as_str(), name) {
-                Ok(FileName::Minute {
-                    stamp, run, part, ..
-                }) => {
-                    // An interrupted replacement has not earned a place on the clock yet.
-                    if self
-                        .opens
-                        .binary_search_by_key(&(run, part), |o| (o.run, o.part))
-                        .is_ok()
-                    {
-                        return;
-                    }
-                    stamp
-                }
-                Ok(FileName::Hour { stamp, .. } | FileName::Day { stamp, .. }) => stamp,
-                _ => return,
-            };
-            largest = largest.max(stamp);
+            if let Ok(parsed) = name_parse(date.as_str(), name)
+                && let Some(stamp) = retention_stamp(&parsed, &self.opens)
+            {
+                largest = largest.max(stamp);
+            }
         });
         self.listed(listed);
         largest
