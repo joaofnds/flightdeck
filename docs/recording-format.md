@@ -528,10 +528,12 @@ Mac, its Apps and its process groups, across every run that read the period. A k
 gives its offset in the period, 0 to 3,599 or 0 to 86,399, and its run's row in the period's run
 table.
 
-**Column order**, so the columns one chart reads lie together:
-1. the run table, then the App table and the process group table, which every level shares;
-2. each level, the coarsest first, so a chart of a day reads an hour file's minute columns, which
-   lie nearest its header:
+**Column order** keeps the columns one chart reads together.
+
+1. The run, App and process group tables, followed by the optional oldest stamp and source
+   ranges shared by both levels.
+2. Each level, the coarsest first. A chart of a day reads an hour file's minute columns,
+   which lie nearest its header.
    1. the columns of each whole-Mac reading, holding its instances' summaries over the level's
       spans, since a page draws a reading's instances together, such as every CPU, then the columns
       of each line a page reads of the whole Mac the same way. Each column holds a chunk of 256
@@ -614,6 +616,21 @@ A day file exists only for an ended day: one whose wall day is before the curren
 - It writes the day file under `open/.<date>-<stamp>.day.tmp`, then `F_FULLFSYNC`, rename into the
   day directory as `day-<stamp>.day`, and a sync of that directory, as a seal does. A rebuilt day
   file has a new stamp, so a new name, and is renamed in before the old is deleted.
+
+### Verifying the inputs of a summary
+
+Column `4 << 56` has the names form. Its value count is the number of consecutive ranges of
+ticks. Each range records a wall minute, a 16-byte run, a part, a retained stamp, the source
+minute's inode, a first tick, its wall second within the minute and a count. Integers are
+unsigned varints. Both tick number and wall second advance by one within a range. A skipped
+tick, repeated second or clock change starts a new range. The last second is at most 59.
+
+An hour has room for 480 ranges shared across its 120 inputs. A day has room for 23,040
+across its 48 inputs. The builder derives them from checked minute tick columns and passes
+them through complete hours to the day. An empty or absent column cannot establish coverage.
+The same applies when a build exceeded its range budget, an input lacked file identity or
+an hour reported omissions. The faster path relies on immutable files and atomic replacement
+on the recording volume. A copy that changes inodes can still be read from its minutes.
 
 ### Building one
 
@@ -765,31 +782,38 @@ recordings need not be read (owner, 2026-11-02).
 - **Order of listing.** A reader lists `open/` first and the day directories after. A seal renames
   the minute file into its day directory before it deletes the open file, so a minute is in at
   least one of the two listings.
-- **A file gone when opened.** A listed file that is gone when the reader opens it (`ENOENT`) was
-  sealed, rebuilt or deleted after the listing, so the reader lists its day again and reads the
-  files it has not read yet. A file still gone at the third listing draws as a gap over its
-  seconds, since a recording whose files keep vanishing under the reader has nothing more to give
-  it. A reader that reads the open files before it lists the day
-  directories, as `read::Reader` does, skips an open file gone when opened without listing again,
-  since the seal that deleted it had already renamed its minute file in.
-- **Open files.** Every open file counts, each told apart by its run and part: the current one, one
-  whose seal failed, and a dead run's leftover. A minute file replaces the open file of the same
-  minute, run and part.
-- **Hours.** The current hour, and any ended hour that has no hour file yet, are read from minute
-  files. For a range that reads summaries, an hour file replaces its hour's minute files. Of two
-  hour files of one hour, a reader takes the one with the larger stamp. An hour file whose header
-  or a column fails its checks is a gap over its hour, or of the column's lines over it, and the
-  reader does not read the hour's minute files in its place, since it finds the failure while it
-  reads the file, after the plan has left the minute files out.
-- **Days.** For a range at the ten-minute or the hour level, a day file replaces its day's hour and
-  minute files, except an hour its header's bits do not name, which the reader reads from its hour
-  file or its minute files. Of two day files of one day, a reader takes the one with the larger
-  stamp. A day file whose header or runs fail their checks is a gap over its day, and the reader
-  reads the day's hours from the hour and minute files the day file would have replaced, so the
-  chart draws what they hold. A summary column of a day file that passed those checks and fails its
-  own is a gap of its lines over the day, as a failed column is in any file, since the reader has
-  already taken the day file in place of its hours.
-- The seconds a range at the second level reads come from minute files and open files.
+- **Concurrent replacement.** The reader checks the opened file against the inode listed
+  with its name. If a day entry vanished or changed, it retries the listing up to three
+  attempts. It commits one attempt per day, so a newly built hour cannot duplicate minutes
+  taken before the retry. A vanished open file can already have a sealed copy.
+- **Open files and minutes.** Exact and summary reads include earlier open parts. A usable
+  sealed minute replaces only its own wall minute, run and part. If a requested ten-second
+  column fails, the reader rebuilds the result from that minute's exact rows. A refused
+  file or column can still have an intact open source. When an open record fails its
+  check, the reader reports the surviving prefix as incomplete.
+- **Missing minutes.** Exact reads use the identities in the newest retained hour for each
+  hour in range, or the day when an hour is absent. The values still come from exact rows.
+  A partial hour can identify lost inputs even though it cannot stand in for its minutes.
+  A missing part with no surviving record of its existence cannot be distinguished from
+  time when the recorder was off.
+- **Hours and days.** Try the newest eligible day at ten-minute and hour levels, then the
+  newest hour for each uncovered hour, then individual minutes. A period can replace its
+  children only when it reports no omissions, its listed minute generations match its
+  source ranges, and the requested columns pass their checks. Verify the tick counts and
+  the identities of first readings and peaks before accepting the result. A failed
+  attempt contributes no values or App totals. Its children can still supply them.
+- **Range edges.** Include a span exactly when its start is in the requested half-open
+  interval. Use that whole span for machine readings, App totals and elapsed time, even
+  when a source still holds individual ticks. A tick with no measured line still counts.
+- **Incomplete answers.** Mark unrecovered minute ranges as gaps on the requested lines.
+  `Points::incomplete()` also reports missing evidence on an App-only read. A query has a
+  separate 32 MiB allowance for retained child data during fallback, including keys,
+  rankings, selection data, tick counts and gaps. Exceeding it returns a memory error
+  without publishing a prefix. A further 32 MiB limits cached source identities. These are
+  payload allowances. They exclude decoder workspaces, collection overhead and the final
+  chart. A paused chart watches changes in the open directory and up to four day directories
+  covering the displayed and held ranges. Polling compares open identities and recent day
+  directory revisions when the file watch is unavailable.
 - **The newest reading.** A chart whose range the clock has passed, as in a recording opened long
   after it stopped, ends its range at the recording's newest reading before the clock. A reader
   finds its minute as the newest of the minutes that start before the clock among those the open
@@ -810,8 +834,8 @@ recordings need not be read (owner, 2026-11-02).
   a column within the file's first 64 KiB from that first read (`ColumnFile::load`). Each step of
   a minute file's read loads the columns it decodes at once: the whole-Mac readings with the
   seconds, the App and process group tables with the groups' seconds under every measure drawn,
-  and the ten-second summaries of every line, App and process group drawn. A minute file
-  thus takes two or three reads whatever a page draws, where reading each column apart took about
+  and the ten-second summaries with the tick column used to check their names. The original
+  grouped loads took two or three reads, where reading each column apart took about
   650 at the second level and 136 at ten seconds on minute files that list about 6,400 processes
   each. A read through the cache showed the app no faster for it, even after a `purge`
   (recording-research.md, A minute file read cold, one column at a time or loaded). An hour or day
@@ -954,8 +978,8 @@ It checks, before any value is used:
 - a ranking against its frames: a span whose row says it had no member has a sum and a withheld
   time of zero.
 
-A failed check makes that column, or the whole file where the header fails, a gap. The chart draws
-a gap, and a hold of a second in it shows the gap. A decoder never panics on a file's bytes, since
+A failed check refuses the column, or the whole file if its header fails. The reader tries
+finer sources before reporting a gap. A decoder never panics on a file's bytes, since
 an assertion on another program's output turns a damaged file into a crash (coding-style.md,
 Assertions).
 
