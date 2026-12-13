@@ -352,18 +352,14 @@ impl<Builder: Build> Sealer<Builder> {
         sealer.temporaries_delete();
         sealer.opens_list();
         let newest_stamp = sealer.newest_stamp();
-        sealer.clock = match Clock::saved(&sealer.root) {
-            Ok(Some(saved)) => {
-                sealer.saved_boot = Some(saved.boot());
-                saved.advanced_to(now)
-            }
-            Ok(None) => Clock::lost(now, newest_stamp),
+        (sealer.clock, sealer.saved_boot) = match Clock::resume(&sealer.root, now, newest_stamp) {
+            Ok(resumed) => resumed,
             Err(error) => {
                 sealer.notice(Notice::Failed {
                     step: PassStep::ClockRead,
                     error: error.kind(),
                 });
-                Clock::lost(now, newest_stamp)
+                (Clock::lost(now, newest_stamp), None)
             }
         };
         Ok(sealer)

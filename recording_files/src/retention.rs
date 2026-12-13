@@ -68,9 +68,18 @@ impl Clock {
     /// read as one is lost. A clock file that fails to open or read is an error, after which
     /// the caller takes the lost clock too.
     pub fn read(root: &Directory, now: &ClockReading, newest_stamp: u64) -> io::Result<Self> {
+        Ok(Self::resume(root, now, newest_stamp)?.0)
+    }
+
+    /// Keep the boot that last published the clock, before advancing to this one.
+    pub(crate) fn resume(
+        root: &Directory,
+        now: &ClockReading,
+        newest_stamp: u64,
+    ) -> io::Result<(Self, Option<u128>)> {
         Ok(match Self::saved(root)? {
-            Some(saved) => saved.advanced_to(now),
-            None => Self::lost(now, newest_stamp),
+            Some(saved) => (saved.advanced_to(now), Some(saved.boot())),
+            None => (Self::lost(now, newest_stamp), None),
         })
     }
 
