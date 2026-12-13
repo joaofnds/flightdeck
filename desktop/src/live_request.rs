@@ -3,8 +3,8 @@
 
 use serde_json::Value;
 
-/// The most Apps a page of Apps lists, every App one second of the Store holds.
-pub(crate) const PAGE_APPS_MAX: usize = viewer::store::APPS_PER_SECOND_MAX;
+/// The most Apps a page of Apps lists, more than one second of a Mac runs.
+pub(crate) const PAGE_APPS_MAX: usize = 2_048;
 // Match the recording format's maximum captured program path length.
 pub(crate) const APP_KEY_BYTES_MAX: usize = 4095;
 const _: () = assert!(APP_KEY_BYTES_MAX > 0);

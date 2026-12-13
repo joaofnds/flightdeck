@@ -535,7 +535,7 @@ const _: () = {
     }
 
     // The longest span holds whole thinned readings, so `mean_span_seconds` finds one for them.
-    assert!(MEAN_SPAN_SECONDS_MAX.is_multiple_of(viewer::EARLIER_STRIDE_SECONDS));
+    assert!(MEAN_SPAN_SECONDS_MAX.is_multiple_of(OLDER_STRIDE_SECONDS));
     assert!(
         MEAN_SPAN_SECONDS_MAX.is_multiple_of(recording_files::level::Level::Hour.span_seconds())
     );
@@ -1103,7 +1103,7 @@ impl CurvePlace {
 }
 
 /// The seconds between two ticks, a full-detail reading apart. Thinned older readings stand one
-/// for each `viewer::EARLIER_STRIDE_SECONDS`.
+/// for each `OLDER_STRIDE_SECONDS`.
 pub(crate) const TICK_SECONDS: u64 = 1;
 /// How far before the start of its second a reading's position may fall and still count in that
 /// second, in a short window. A position is an f32 fraction of the window, whose rounding can put
@@ -1112,7 +1112,10 @@ pub(crate) const TICK_SECONDS: u64 = 1;
 /// slides. A longer window adds a step of the fraction, `f32::EPSILON` of its span: a third of a
 /// second over 30 days, whose readings the recording names by whole seconds.
 const SECOND_TOLERANCE: f64 = 0.001;
-const _: () = assert!(TICK_SECONDS < viewer::EARLIER_STRIDE_SECONDS);
+/// The seconds apart a chart's older readings stand, where it reaches back past sixteen minutes
+/// (GLOSSARY Point).
+pub(crate) const OLDER_STRIDE_SECONDS: u64 = 10;
+const _: () = assert!(TICK_SECONDS < OLDER_STRIDE_SECONDS);
 
 /// When a chart's readings were taken. Each reading stands at the end of the stretch of the clock
 /// it covers, since only then is it whole, and keeps its second as the window slides. A span's

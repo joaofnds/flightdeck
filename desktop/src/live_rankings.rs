@@ -7,8 +7,8 @@ use crate::live_request::AppKey;
 #[path = "live_rankings_view.rs"]
 pub(crate) mod view;
 
-/// The viewer's bound, so the selected second and a hover show as many Apps.
-pub const RANKS_MAX: usize = viewer::live_app_response::RANKS_MAX;
+/// The most Apps a ranking lists, so the selected second and a hover show as many.
+pub const RANKS_MAX: usize = 10;
 const _: () = {
     assert!(RANKS_MAX <= 10);
 };

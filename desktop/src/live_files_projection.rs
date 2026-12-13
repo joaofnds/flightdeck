@@ -11,7 +11,6 @@ use recording_files::lines::{CpuLevel, Line, LoadWindow};
 use recording_files::machine::FANS_MAX;
 use recording_files::read::{FileFacts, Place, Points, ReadingName};
 use serde_json::{Value, json};
-use viewer::store::FAN_CHANNELS_MAX;
 
 use super::{
     Coordinates, Domain, LineReach, NANOSECONDS_PER_SECOND, Observations, Panel, Peak,
@@ -40,7 +39,7 @@ pub const OVERVIEW_PLOT_PIXELS: u32 = 568;
 const FILES_FANS_MAX: usize = 10;
 const _: () = assert!(FANS_MAX == 10);
 const _: () = assert!(FILES_FANS_MAX == 10);
-const _: () = assert!(FILES_FANS_MAX <= FAN_CHANNELS_MAX);
+const _: () = assert!(FILES_FANS_MAX <= super::FAN_CHANNELS_MAX);
 
 /// The second after the newest point of `points`, its reading's second or its span's last, where
 /// a chart that follows the newest second ends, none where they hold no point.

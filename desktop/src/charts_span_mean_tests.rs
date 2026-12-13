@@ -47,7 +47,7 @@ fn a_span_weighs_each_reading_by_the_seconds_it_covers() {
         width: 720.0,
         thinning: Some(Thinning {
             detail_first: join,
-            seconds: viewer::EARLIER_STRIDE_SECONDS,
+            seconds: crate::charts::OLDER_STRIDE_SECONDS,
         }),
     };
     let readings = card.thinned_then_each_second(|second| if second < join { 0.0 } else { 100.0 });

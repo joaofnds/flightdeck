@@ -148,22 +148,6 @@ fn nonexecutable_collector_cannot_be_packaged() {
 }
 
 #[test]
-fn bundle_launch_starts_with_every_thread_default() {
-    // Goal: a launch from Finder or the Dock needs no startup re-exec, which would leave
-    // macOS attributing the menu bar item to the replaced program and never showing it.
-    // Method: read the packaged environment and look up each default persistence fills in.
-    let plist = std::str::from_utf8(INFO_PLIST).unwrap();
-    let start = plist.find("<key>LSEnvironment</key><dict>").unwrap();
-    let length = plist[start..].find("</dict>").unwrap();
-    let environment = &plist[start..start + length];
-
-    for (option, default) in crate::APP_THREAD_COUNTS.environment() {
-        let entry = format!("<key>{option}</key><string>{default}</string>");
-        assert!(environment.contains(&entry), "{entry} is missing");
-    }
-}
-
-#[test]
 fn rebuilt_bundle_replaces_each_executable_with_a_new_file() {
     // Goal: rebuilding never rewrites an executable in place, since macOS kills a program
     // whose file changed under the signature it read when that file last ran.

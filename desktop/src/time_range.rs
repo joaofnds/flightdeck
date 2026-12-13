@@ -8,10 +8,10 @@ use recording_files::retention::RetentionPeriod;
 use crate::chart_axes::TimeWindow;
 use crate::data::Panel;
 
-/// The seconds of full detail the viewer loads, which the default range shows.
+/// The seconds the default range shows.
 pub const HISTORY_SECONDS: u64 = 900;
-/// The seconds of history the viewer loads in all, which bounds every range of a page it draws.
-pub const LOADED_SECONDS: u64 = viewer::LOADED_SECONDS;
+/// The seconds a page's range reaches where the files name no retention period, an hour.
+pub const LOADED_SECONDS: u64 = 3_600;
 const _: () = assert!(HISTORY_SECONDS < LOADED_SECONDS);
 /// How far beyond the plot a reading may sit and still be painted, as a share of its width.
 const EDGE: f32 = 0.001;
@@ -38,7 +38,7 @@ pub enum Range {
 pub struct Anchor {
     pub selected: u64,
     pub context_last: u64,
-    /// How many seconds up to `context_last` a range may show: the hour the viewer loads, or
+    /// How many seconds up to `context_last` a range may show: the default hour, or
     /// the retention period of the recording's files a page draws from, up to an hour.
     pub reach_seconds: u64,
 }
@@ -317,7 +317,7 @@ mod tests {
     use super::*;
 
     /// Lays a range against `second` as the newest second the page holds and the selected one,
-    /// on a page that reaches back the hour the viewer loads.
+    /// on a page that reaches back the default hour.
     fn newest(second: u64) -> Anchor {
         newest_reaching(second, LOADED_SECONDS)
     }
@@ -422,7 +422,7 @@ mod tests {
 
     #[test]
     fn the_whole_history_ends_at_the_selected_second() {
-        // Goal: the default range shows the 900 seconds the viewer loaded.
+        // Goal: the default range shows its 900 seconds.
         // Method: resolve it for a long recording and for one younger than 900 seconds.
         assert_eq!(
             Range::History.window(&newest(2000)),

@@ -113,7 +113,7 @@ impl Executable {
     /// The group's share of one core, from the CPU time its processes used in the interval.
     fn cpu_percent(&self) -> Option<f64> {
         let cpu_ns = self.cpu_ns.value()?;
-        viewer::apps::cpu_percent_one_core(viewer::apps::CpuRate {
+        model::rates::cpu_percent_one_core(model::rates::CpuRate {
             cpu_ns,
             elapsed_ns: self.elapsed_ns?,
         })
@@ -123,13 +123,13 @@ impl Executable {
     /// Process power card writes it, wakeups to one, and a dash for a reading that is missing.
     pub(crate) fn metrics(&self) -> [String; COLUMNS.len()] {
         let power = self.energy_nj.value().and_then(|energy_nj| {
-            viewer::apps::energy_watts(viewer::apps::EnergyRate {
+            model::rates::energy_watts(model::rates::EnergyRate {
                 energy_nj,
                 elapsed_ns: self.elapsed_ns?,
             })
         });
         let wakeups = self.idle_wakeups.value().and_then(|events| {
-            viewer::apps::events_per_second(viewer::apps::EventRate {
+            model::rates::events_per_second(model::rates::EventRate {
                 events,
                 elapsed_ns: self.elapsed_ns?,
             })
@@ -154,7 +154,7 @@ impl Executable {
 
     fn disk_rate(&self) -> String {
         let rate = self.disk_io_bytes.value().and_then(|bytes| {
-            viewer::apps::bytes_per_second(viewer::apps::BytesRate {
+            model::rates::bytes_per_second(model::rates::BytesRate {
                 bytes,
                 elapsed_ns: self.elapsed_ns?,
             })

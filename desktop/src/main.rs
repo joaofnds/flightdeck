@@ -7,6 +7,8 @@ mod charts;
 mod control;
 mod data;
 mod diagnostics;
+#[cfg(any(test, feature = "automation"))]
+mod footprint;
 mod hardware;
 mod hardware_animation;
 mod hardware_layout;
@@ -66,10 +68,6 @@ mod tests;
 
 use std::process::ExitCode;
 
-#[global_allocator]
-static ALLOCATOR: persistence::aligned_pages::AlignedPages =
-    persistence::aligned_pages::AlignedPages;
-
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
@@ -80,42 +78,18 @@ fn main() -> ExitCode {
     }
 }
 
-/// The Polars thread counts the app starts with when the environment lacks them. The app
-/// reads a chart context and the older tail on six threads at once (the viewer's
-/// `CONTEXT_READERS`), and each waits on a Polars thread for its queries. On an M5 Pro over a
-/// recording of about 3,500 sealed minutes, six Polars threads filled the charts at launch in a
-/// median of 782 ms, where one took 855, and twelve were slower than six.
-const APP_THREAD_COUNTS: persistence::engine::ThreadCounts = persistence::engine::ThreadCounts {
-    maximum: 6,
-    ..persistence::engine::THREAD_DEFAULTS
-};
-
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    persistence::engine::initialize_process_with(APP_THREAD_COUNTS)?;
     diagnostics::initialize()?;
     if std::env::args().nth(1).as_deref() == Some("--bundle") {
         return bundle::create();
     }
     let options = performance::Options::parse()?;
+    // The check was of polars' block of zeros, which the app no longer links. The flag stays
+    // until the bundle recipe stops passing it, and opens no window.
     if options.check() {
-        return check_shared_zeros();
+        return Err(
+            "--check has nothing left to check since the app no longer links polars".into(),
+        );
     }
     live_launch::run(&options)
-}
-
-/// Fails where polars' process-wide block of zeros takes resident pages before it is read,
-/// which shows the release build no longer serves that block from mapped pages, so the app's
-/// footprint carries 8 MiB of zeros again.
-fn check_shared_zeros() -> Result<(), Box<dyn std::error::Error>> {
-    let resident_page_count = persistence::aligned_pages::shared_zeros_resident_page_count()?;
-
-    if resident_page_count == 0 {
-        Ok(())
-    } else {
-        Err(format!(
-            "polars' shared block of zeros has {resident_page_count} resident pages before it \
-             is read, so the global allocator no longer serves it from mapped pages"
-        )
-        .into())
-    }
 }

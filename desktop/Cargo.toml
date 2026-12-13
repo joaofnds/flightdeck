@@ -14,11 +14,9 @@ rev = "d76a6f81abd8f388676aff15068236a8d21c7e1a"
 [dependencies]
 collector = { path = "../collector" }
 model = { path = "../model" }
-persistence = { path = "../persistence" }
 recording_files = { path = "../recording_files" }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
-viewer = { path = "../viewer" }
 core-foundation = "=0.10.0"
 libc = "0.2"
 log = "0.4"
@@ -58,17 +56,9 @@ features = [
     "objc2-core-foundation",
 ]
 
-[dev-dependencies.persistence]
-path = "../persistence"
-features = ["fixtures"]
-
 # The recording process's tests fill a disk as the recording's own tests do.
 [dev-dependencies.recording_files]
 path = "../recording_files"
-features = ["fixtures"]
-
-[dev-dependencies.viewer]
-path = "../viewer"
 features = ["fixtures"]
 
 # Each test process makes its files in one directory that nothing it does leaves behind.

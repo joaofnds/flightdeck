@@ -2,10 +2,10 @@
 //! automation build.
 use std::time::{Duration, Instant};
 
+use crate::footprint::Footprint;
 use collector::clock::Timebase;
 use collector::processes::{Usage, read_usage};
 use gpui::{Context, Window};
-use persistence::resources::Footprint;
 use serde_json::{Value, json};
 
 use crate::live_dashboard::LiveDashboard;

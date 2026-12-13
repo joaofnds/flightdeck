@@ -27,6 +27,9 @@ pub const OVERVIEW_PANELS_MAX: usize = 9;
 pub const ROUTE_PANELS_MAX: usize = 7;
 const _: () = assert!(OVERVIEW_PRIMARY_PANELS < OVERVIEW_PANELS_MAX);
 const GIBIBYTE: f32 = 1_073_741_824.0;
+/// The most fans a chart of fan speeds draws, every fan a Mac's files may hold.
+pub(crate) const FAN_CHANNELS_MAX: usize = 10;
+const _: () = assert!(recording_files::machine::FANS_MAX == 10);
 /// What a cell of a chart of states that no reading read names as its reading, which no hold of
 /// it reaches, since the cell reads nothing.
 const PLACE_UNREAD: Peak = Peak {
@@ -1307,7 +1310,6 @@ fn correlation() -> Specification {
 }
 
 const FAN_MEAN_KEY: &str = "fan_mean_rpm";
-use viewer::store::FAN_CHANNELS_MAX;
 
 /// The mean speed of the fan channels measured at one reading, or none when no channel was.
 fn fan_mean(channels: &Value) -> Result<Option<f32>, String> {
