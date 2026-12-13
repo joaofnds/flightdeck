@@ -243,16 +243,10 @@ impl LiveDashboard {
     }
 }
 
-/// How many Apps and ungrouped processes `rankings` counted, and whether every process of the Apps
-/// was seen, where the reading says.
+/// How many Apps and ungrouped processes `rankings` counted.
 fn ranking_membership(rankings: &TopApps) -> String {
-    let membership = match rankings.membership_complete {
-        Some(true) => "membership complete, ",
-        Some(false) => "membership partial, ",
-        None => "",
-    };
     format!(
-        "{} Apps, {membership}{} ungrouped processes",
+        "{} Apps, {} ungrouped processes",
         rankings.app_count, rankings.ungrouped_members
     )
 }
@@ -540,34 +534,20 @@ fn value(metric: Metric, entry: &Entry) -> String {
 mod tests {
     use super::{Metric, RANKED_METRICS, Ranking, TopApps, ranking_membership, ranking_name};
 
-    macro_rules! membership_cases {
-        ($($name:ident, $complete:expr, $expected:literal;)*) => {$(
-            #[test]
-            fn $name() {
-                // Goal: a ranking card says whether its reading saw every process of its Apps
-                // where the reading says, and says nothing of it where it does not, as the files
-                // do not.
-                // Method: count three Apps and two ungrouped processes under each answer.
-                let rankings = TopApps {
-                    selected: serde_json::Value::Null,
-                    app_count: 3,
-                    membership_complete: $complete,
-                    ungrouped_members: 2,
-                    metrics: RANKED_METRICS.map(unranked),
-                };
+    #[test]
+    fn a_card_counts_its_apps_and_ungrouped_processes() {
+        // Goal: a ranking card says how many Apps and processes of no App its second counted.
+        // Method: count three Apps and two ungrouped processes.
+        let rankings = TopApps {
+            app_count: 3,
+            ungrouped_members: 2,
+            metrics: RANKED_METRICS.map(unranked),
+        };
 
-                assert_eq!(ranking_membership(&rankings), $expected);
-            }
-        )*};
-    }
-
-    membership_cases! {
-        a_card_names_a_complete_membership, Some(true),
-            "3 Apps, membership complete, 2 ungrouped processes";
-        a_card_names_a_partial_membership, Some(false),
-            "3 Apps, membership partial, 2 ungrouped processes";
-        a_card_of_a_reading_that_names_no_membership_names_none, None,
-            "3 Apps, 2 ungrouped processes";
+        assert_eq!(
+            ranking_membership(&rankings),
+            "3 Apps, 2 ungrouped processes"
+        );
     }
 
     /// A ranking of `metric` that ranks none of three Apps.

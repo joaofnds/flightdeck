@@ -400,7 +400,7 @@ fn card_memory_in_use(summary: &Value) -> String {
 
 /// App memory, wired and compressed memory together, or none where any one is missing.
 pub(crate) fn memory_in_use_bytes(summary: &Value) -> Option<u64> {
-    let app = crate::live_projection::app_memory(summary).as_u64();
+    let app = summary["memory_app_bytes"].as_u64();
     let wired = summary["memory_wired_bytes"].as_u64();
     let compressed = summary["memory_compressed_bytes"].as_u64();
 

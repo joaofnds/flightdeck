@@ -38,17 +38,14 @@ fn exposes_all_selected_quantities_with_independent_missingness() {
 
 #[test]
 fn measured_quantities_keep_each_vm_and_swap_field_distinct() {
-    // Goal: each named quantity reads its own measured fields, including the two it derives.
+    // Goal: each named quantity reads its own field of the summary, including the one it derives.
     // Method: give the byte fields distinct GiB values and compare every readout.
     let mut input = selection();
     input["summary"]["memory_total_bytes"] = json!(1_073_741_824_u64);
-    input["summary"]["memory_active_bytes"] = json!(2_147_483_648_u64);
+    input["summary"]["memory_app_bytes"] = json!(2_147_483_648_u64);
     input["summary"]["memory_wired_bytes"] = json!(3_221_225_472_u64);
     input["summary"]["memory_compressed_bytes"] = json!(4_294_967_296_u64);
     input["summary"]["memory_free_bytes"] = json!(5_368_709_120_u64);
-    input["summary"]["memory_inactive_bytes"] = json!(6_442_450_944_u64);
-    input["summary"]["memory_speculative_bytes"] = json!(7_516_192_768_u64);
-    input["summary"]["memory_anonymous_bytes"] = json!(12_884_901_888_u64);
     input["summary"]["memory_file_backed_bytes"] = json!(9_663_676_416_u64);
     input["summary"]["memory_purgeable_bytes"] = json!(10_737_418_240_u64);
     input["summary"]["swap_used_bytes"] = json!(11_811_160_064_u64);

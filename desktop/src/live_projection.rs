@@ -643,10 +643,6 @@ fn panel_reading_value(reading: &Reading, point: &Value) -> Result<Option<f32>, 
         return fan_mean(&point["fan_rpm"]);
     }
 
-    if reading.key == "memory_app_bytes" {
-        return resource_projection::value(reading, &app_memory(point));
-    }
-
     let source = reading.resource.map_or(point, |resource| &point[resource]);
     let value = match reading.channel {
         Some(channel) => &source[reading.key][channel],
@@ -654,23 +650,6 @@ fn panel_reading_value(reading: &Reading, point: &Value) -> Result<Option<f32>, 
     };
 
     resource_projection::value(reading, value)
-}
-
-/// App memory as Activity Monitor counts it: anonymous memory that macOS may not purge. A summary
-/// of a second holds it as app memory. A point that holds anonymous and purgeable memory in its
-/// place reads their difference, and a purgeable count above the anonymous one leaves it unknown
-/// rather than zero.
-pub(crate) fn app_memory(point: &Value) -> Value {
-    if let Some(app) = point.get("memory_app_bytes") {
-        return app.clone();
-    }
-
-    let anonymous = point["memory_anonymous_bytes"].as_u64();
-    let purgeable = point["memory_purgeable_bytes"].as_u64();
-    anonymous
-        .zip(purgeable)
-        .and_then(|(anonymous, purgeable)| anonymous.checked_sub(purgeable))
-        .map_or(Value::Null, Value::from)
 }
 
 fn specification(

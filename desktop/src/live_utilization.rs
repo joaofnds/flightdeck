@@ -302,7 +302,7 @@ mod tests {
         // Method: a summary with a quarter of memory and half of swap in use.
         let summary = json!({
             "gpu_active_percent": 12.5,
-            "memory_anonymous_bytes": 6_u64, "memory_purgeable_bytes": 2_u64,
+            "memory_app_bytes": 4_u64,
             "memory_wired_bytes": 3_u64, "memory_compressed_bytes": 1_u64,
             "memory_total_bytes": 32_u64,
             "swap_used_bytes": 4_u64, "swap_total_bytes": 8_u64,
@@ -323,7 +323,7 @@ mod tests {
         // Goal: no swap set aside and an unread memory component leave the shares unknown.
         // Method: a summary with zero swap and no compressed memory.
         let summary = json!({
-            "memory_anonymous_bytes": 6_u64, "memory_purgeable_bytes": 2_u64,
+            "memory_app_bytes": 4_u64,
             "memory_wired_bytes": 3_u64, "memory_total_bytes": 32_u64,
             "swap_used_bytes": 0_u64, "swap_total_bytes": 0_u64,
         });

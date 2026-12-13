@@ -1,7 +1,5 @@
 use std::sync::Arc;
 
-use serde_json::Value;
-
 use crate::live_request::AppKey;
 
 #[path = "live_rankings_view.rs"]
@@ -15,13 +13,7 @@ const _: () = {
 
 #[derive(Debug, PartialEq)]
 pub struct TopApps {
-    /// The reading the Apps were ranked at, always null, since the files rank the Apps of a second
-    /// and name no reading.
-    pub selected: Value,
     pub app_count: u32,
-    /// Whether the reading saw every process of the Apps, none where it does not say, as the
-    /// files do not.
-    pub membership_complete: Option<bool>,
     pub ungrouped_members: u32,
     pub metrics: [Ranking; 5],
 }

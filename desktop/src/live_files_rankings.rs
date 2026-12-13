@@ -6,7 +6,6 @@ use num_traits::ToPrimitive;
 use recording_files::ReadError;
 use recording_files::apps::KeyKind;
 use recording_files::read::{Points, RankedOwners, ReadingName};
-use serde_json::Value;
 
 use super::FilesError;
 use crate::live_projection::{app_name, measure_index};
@@ -58,9 +57,7 @@ pub fn second_apps(
         }
     }
     let top = TopApps {
-        selected: Value::Null,
         app_count,
-        membership_complete: None,
         ungrouped_members,
         metrics,
     };

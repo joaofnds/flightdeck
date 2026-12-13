@@ -29,8 +29,8 @@ fn battery_cards_preserve_signed_flow_false_and_exact_cycles() {
 fn memory_in_use_adds_app_wired_and_compressed_and_refuses_a_partial_total() {
     // Goal: memory in use is app memory, wired and compressed, and never a partial sum.
     // Method: build the Memory cards once with every quantity and once without wired.
-    let mut quantities = json!({"memory_anonymous_bytes": 6_442_450_944_u64,
-        "memory_purgeable_bytes": 1_073_741_824_u64, "memory_wired_bytes": 2_147_483_648_u64,
+    let mut quantities = json!({"memory_app_bytes": 5_368_709_120_u64,
+        "memory_wired_bytes": 2_147_483_648_u64,
         "memory_compressed_bytes": 1_073_741_824_u64, "memory_total_bytes": 25_769_803_776_u64});
 
     let whole = cards_of_summary("memory", &selection(&quantities)["summary"]);

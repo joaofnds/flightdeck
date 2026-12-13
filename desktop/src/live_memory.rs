@@ -15,10 +15,7 @@ pub fn quantities(summary: &Value) -> Vec<MemoryQuantity> {
         .zip(bytes("memory_purgeable_bytes"))
         .and_then(|(file_backed, purgeable)| file_backed.checked_add(purgeable));
     let readings = [
-        (
-            "App memory",
-            crate::live_projection::app_memory(summary).as_u64(),
-        ),
+        ("App memory", bytes("memory_app_bytes")),
         ("Wired", bytes("memory_wired_bytes")),
         ("Compressed", bytes("memory_compressed_bytes")),
         ("Cached", cached),
