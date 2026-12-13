@@ -44,7 +44,7 @@ const HOUR_SECONDS: u64 = 3_600;
 const DAY_SECONDS: u64 = 86_400;
 // Even a new part each second of the hour fits. Beyond this bound refuse the read
 // rather than returning a prefix that looks like the whole incident.
-const PARTS_MAX: usize = 4_096;
+pub(super) const PARTS_MAX: usize = 4_096;
 const _: () = assert!(size_of::<Part>() * PARTS_MAX <= 512 * 1_024);
 
 impl Parts {

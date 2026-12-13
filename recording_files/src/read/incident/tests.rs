@@ -974,3 +974,58 @@ fn an_unrelated_coalition_column_cannot_hide_a_process() {
 
     assert_eq!(page.lifetime.unwrap().user.unplaced_ns, Some(40_000_000));
 }
+
+#[test]
+fn a_frames_column_cannot_reserve_its_stated_output_for_process_detail() {
+    // Replace a small column with a frames entry. Only the frames reader may use
+    // its wider bounds. Refuse it before allocating the stated ten million bytes.
+    use crate::minute::{MINUTE_MAGIC, ids};
+    use crate::read::gaps_tests::minute_file_of;
+    use crate::test_files::{columns_of, columns_written};
+
+    let scratch = Scratch::new("detail-frames");
+    let path = recording_path(&scratch.0);
+    record_lifetime(&path, |_, _| {});
+    let mac = Mac::booted_at(START);
+    drop(Process::start(&path, &mac, [2; 16], &mut no_steps).unwrap());
+    let file = minute_file_of(&path, START / 60);
+    let mut columns = columns_of(&std::fs::read(&file).unwrap(), MINUTE_MAGIC);
+    let seconds = columns
+        .0
+        .iter_mut()
+        .find(|column| column.id == ids::SECONDS)
+        .unwrap();
+    seconds.count = 1_000_000;
+    seconds.frames = Some(10_000_000);
+    std::fs::write(&file, columns_written(&columns, MINUTE_MAGIC).unwrap()).unwrap();
+    let query = Incident::open(&path, tool()).unwrap();
+
+    let bytes = crate::allocator_count::largest_allocation_in(|| {
+        assert!(matches!(query.page(), Err(crate::ReadError::Refused)));
+    });
+
+    assert!(bytes < 4 * 1_024 * 1_024, "{bytes}");
+}
+
+#[test]
+fn process_detail_reads_the_same_rows_above_the_prefetch_limit() {
+    // Extend the sealed file with a sparse tail, leaving every column untouched.
+    let scratch = Scratch::new("detail-large-minute");
+    let path = recording_path(&scratch.0);
+    record_lifetime(&path, |_, _| {});
+    let mac = Mac::booted_at(START);
+    drop(Process::start(&path, &mac, [2; 16], &mut no_steps).unwrap());
+    let file = crate::read::gaps_tests::minute_file_of(&path, START / 60);
+    let before = selected(&path, START..START + 4);
+    let target = std::fs::OpenOptions::new().write(true).open(file).unwrap();
+    assert!(target.metadata().unwrap().len() < crate::minute::DETAIL_PREFETCH_BYTES_MAX);
+    target
+        .set_len(crate::minute::DETAIL_PREFETCH_BYTES_MAX + 1)
+        .unwrap();
+
+    let after = selected(&path, START..START + 4);
+
+    assert_eq!(before.rows, after.rows);
+    assert_eq!(before.sampled, after.sampled);
+    assert_eq!(before.lifetime, after.lifetime);
+}

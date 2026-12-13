@@ -17,9 +17,11 @@ use crate::second::{
 use crate::{ReadError, Refusal};
 
 mod lifetime;
+mod memory;
 mod parts;
 use lifetime::Focus;
 pub use lifetime::{Counter, LifetimeCPU};
+pub use memory::{INCIDENT_BYTES_MAX, OPEN_CACHE_BYTES_MAX};
 #[cfg(test)]
 mod tests;
 

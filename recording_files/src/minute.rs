@@ -13,6 +13,9 @@ mod encode;
 mod tests;
 mod whole;
 
+/// Larger process detail reads use the reusable column buffers instead.
+pub(crate) const DETAIL_PREFETCH_BYTES_MAX: u64 = 8 * 1_024 * 1_024;
+
 pub use decode::{MinuteFile, MinuteHeader};
 pub use encode::MinuteEncoder;
 
