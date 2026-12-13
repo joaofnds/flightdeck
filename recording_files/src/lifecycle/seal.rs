@@ -438,20 +438,24 @@ impl<Builder: Build> Sealer<Builder> {
     }
 
     /// Lists `open/` again after a pass's seals, builds at most one pending hour and one day file
-    /// that have ended at `now`, runs retention, and saves the clock.
+    /// that have ended at `now`, and publishes the cutoff before the first unlink.
     fn pass_end(&mut self, now: &ClockReading, steps: Steps<'_>) -> Result<(), Crash> {
         self.opens_list();
         self.build_pending_hour(now, steps)?;
         self.build_pending_day(now, steps)?;
+        let saved = self.clock.write(&self.root);
         self.retention(steps)?;
         self.backlog_report();
-        self.reserve_keep();
-        if let Err(error) = self.clock.write(&self.root) {
+        // A full disk can block the clock replacement until retention makes room.
+        if saved.is_err()
+            && let Err(error) = self.clock.write(&self.root)
+        {
             self.notice(Notice::Failed {
                 step: PassStep::ClockWrite,
                 error: error.kind(),
             });
         }
+        self.reserve_keep();
         Ok(())
     }
 

@@ -6,6 +6,42 @@ use crate::lifecycle::Notice;
 use crate::lifecycle::harness::read_seconds;
 
 #[test]
+fn interrupted_cleanup_leaves_the_new_cutoff_visible() {
+    // Goal: a reader arriving between unlinks sees no expired sample.
+    // Method: stop the first pass after a long sleep at the first deletion.
+    use crate::lines::Line;
+    use crate::read::{Points, Reader};
+
+    let scratch = Scratch::new("expiry-crash");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
+    seconds(&mut process, &mut mac, 0, 3, 60);
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let mut reader = Reader::new();
+    let mut points = Points::new(&[Line::CpuBusy]);
+    let range = MORNING..MORNING + 180;
+    reader
+        .read_seconds(&path, range.clone(), &mut points)
+        .unwrap();
+    assert_eq!(points.count(), 2);
+    super::period_set(&path, 180);
+    mac.wait(240);
+    mac.step_wall(-86_400);
+
+    let interrupted = process.sealer.pass(&mac.reading(), &mut |step| {
+        if step == super::Step::RetentionDeleted {
+            return Err(super::Crash);
+        }
+        Ok(())
+    });
+
+    assert!(interrupted.is_err());
+    reader.read_seconds(&path, range, &mut points).unwrap();
+    assert_eq!(points.count(), 0);
+}
+
+#[test]
 fn a_fourth_failed_seal_recovers_without_another_restart() {
     // Goal: a previous run can recover while its successor records the same part number.
     // Method: fail three normal passes and startup, restore access and run two more passes.

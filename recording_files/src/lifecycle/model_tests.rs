@@ -318,6 +318,9 @@ impl Driven {
         self.model.deleted_below = self.model.deleted_below.max(cutoff);
         if passed.is_err() {
             let step = crashed_at.unwrap();
+            if step == Step::RetentionDeleted {
+                self.model.saved = self.model.live;
+            }
             self.crashed[step_index(step)] = true;
             self.log.push(format!("crash in pass at {step:?}"));
             self.process = None;
