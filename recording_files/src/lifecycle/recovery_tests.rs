@@ -256,7 +256,7 @@ fn an_unverified_minute_cannot_advance_the_retention_clock_through_an_hour_file(
     assert!(
         files(&seal.path)
             .iter()
-            .any(|(_, file)| file.ends_with(".hour"))
+            .any(|(_, file)| super::harness::extension(file) == "hour")
     );
     drop(process);
 
