@@ -462,6 +462,46 @@ fn an_append_also_invalidates_a_middle_page_of_the_same_tick() {
 }
 
 #[test]
+fn a_clock_raised_after_append_keeps_this_boot_s_open_ticks_visible() {
+    // Goal: a delayed recovery must place open ticks where a seal will place them.
+    // Method: warm two parts, then raise the same boot's clock beyond a day's retention.
+    let scratch = Scratch::new("raised-open");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(START - 60);
+    let mut process = Process::start(&path, &mac, RUN, &mut no_steps).unwrap();
+    let mut second = Second::new();
+    second_at(&mut second, &mac, 1, 1);
+    assert_eq!(process.append(&second), Outcome::Written);
+    mac.wait(60);
+    second_at(&mut second, &mac, 2, 1);
+    assert_eq!(process.append(&second), Outcome::Written);
+    let mut reader = Reader::new();
+    let mut points = Points::new(&[]);
+    let range = START..START + 61;
+    reader
+        .read_seconds(&path, range.clone(), &mut points)
+        .unwrap();
+    assert_eq!(points.count(), 2);
+
+    std::fs::write(path.join("period"), b"86400").unwrap();
+    crate::retention::Clock::started_at(&mac.reading())
+        .raised_to(START + 90_000)
+        .write(&crate::directory::Directory::open(&path).unwrap())
+        .unwrap();
+    reader
+        .read_seconds(&path, range.clone(), &mut points)
+        .unwrap();
+
+    assert_eq!(points.count(), 2);
+    assert_eq!(
+        reader.newest_second(&path, range.end).unwrap(),
+        Some(START + 60)
+    );
+    let page = Incident::open(&path, tool()).unwrap().page().unwrap();
+    assert_eq!(page.rows.len(), 1);
+}
+
+#[test]
 fn a_saved_page_cannot_continue_after_its_open_tick_expires() {
     // Goal: a continuation cannot keep expired rows alive without another append.
     // Method: page through an open tick, then move the saved cutoff past it.

@@ -56,7 +56,11 @@ impl FileDecoder {
                 Err(error) => return Err(error),
             }
         }
-        let mut minute = points.of_file(&self.decoded, &refused)?;
+        let mut minute = points.of_file(
+            &self.decoded,
+            &refused,
+            self.decoded.tables.retention_offset_ns,
+        )?;
         let asked: Vec<_> = owners_read(points.asked()).collect();
         let mut columns = vec![ids::APPS, ids::GROUPS];
         columns.extend(
@@ -82,13 +86,13 @@ pub(super) fn rows_owners<'a>(
     grouping: &mut Option<AppGrouping>,
     decoded: &DecodedFile,
     asked: impl IntoIterator<Item = OwnerMeasure<'a>>,
-    kept_from: u64,
+    retention: (u64, i64),
     left: &mut usize,
 ) -> Result<Vec<Arc<FileOwners>>, ReadError> {
     let mut owners = Vec::new();
     for owner in asked {
         let grouping = grouping.get_or_insert_with(AppGrouping::new);
-        if let Some(result) = owners_kept(read_apps_rows(grouping, decoded, owner, kept_from))? {
+        if let Some(result) = owners_kept(read_apps_rows(grouping, decoded, owner, retention))? {
             super::open_cache::charge(left, result.kept_bytes())?;
             owners.push(result);
         }

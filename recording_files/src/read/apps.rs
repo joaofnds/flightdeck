@@ -215,14 +215,13 @@ impl FileOwners {
         keys: Vec<(KeyKind, Vec<u8>)>,
         tables: &OpenTables,
         mut readings: Vec<(u32, u32, AppSecond)>,
-        kept_from: u64,
+        (kept_from, offset_ns): (u64, i64),
     ) -> Result<Self, ReadError> {
         let (run, part, ticks) = (tables.run, tables.part, &tables.ticks);
         let start = minute_seconds(tables.wall_minute).start;
         let mut totals = BTreeMap::new();
-        let retained = |tick: &&Tick| {
-            crate::retention::stamp_of(tables.retention_offset_ns, tick.continuous_ns) >= kept_from
-        };
+        let retained =
+            |tick: &&Tick| crate::retention::stamp_of(offset_ns, tick.continuous_ns) >= kept_from;
         for tick in ticks.iter().filter(retained) {
             // A run's first tick, and the tick after a missed one, have no elapsed time, which
             // adds none to a counter's denominator.
@@ -726,7 +725,7 @@ pub(super) fn read_apps_rows(
     grouping: &mut AppGrouping,
     decoded: &DecodedFile,
     (measure, owners): OwnerMeasure<'_>,
-    kept_from: u64,
+    retention: (u64, i64),
 ) -> Result<FileOwners, ReadError> {
     grouping.group(&decoded.tables);
     let text = &decoded.tables.program_text;
@@ -761,7 +760,7 @@ pub(super) fn read_apps_rows(
     }
     let tables = &decoded.tables;
     assert_eq!(decoded.seconds.len(), tables.ticks.len());
-    FileOwners::seconds((measure, owners), keys, tables, readings, kept_from)
+    FileOwners::seconds((measure, owners), keys, tables, readings, retention)
 }
 
 impl FileDecoder {
@@ -812,7 +811,13 @@ impl FileDecoder {
         }
 
         let readings = read_owners_minute_readings(&sums, keys.len(), seconds);
-        FileOwners::seconds((measure, asked), keys, tables, readings, kept_from)
+        FileOwners::seconds(
+            (measure, asked),
+            keys,
+            tables,
+            readings,
+            (kept_from, tables.retention_offset_ns),
+        )
     }
 }
 

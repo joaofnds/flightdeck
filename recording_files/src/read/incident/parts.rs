@@ -11,7 +11,7 @@ use crate::lifecycle::{DAY_ENTRIES_MAX, OPEN_ENTRIES_MAX};
 use crate::minute::MinuteFile;
 use crate::names::{FileName, Name, WALL_DAY_END, date_name, name_parse};
 use crate::open_file::{DecodedFile, OpenFileReader};
-use crate::read::{MINUTE_SECONDS, Plan, day_opened, read_stamp_kept_min, regular_file_opened};
+use crate::read::{MINUTE_SECONDS, Plan, ReadWindow, day_opened, regular_file_opened};
 use crate::{ReadError, Refusal};
 
 #[cfg(test)]
@@ -21,7 +21,7 @@ mod tests;
 pub(super) struct Parts {
     root: (u64, u64),
     held: Option<([u8; 16], u32)>,
-    kept_from: u64,
+    window: ReadWindow,
     files: Vec<Part>,
 }
 
@@ -64,7 +64,7 @@ impl Parts {
         let mut parts = Self {
             root: location(&root)?,
             held: held.map(|name| (name.run, name.part)),
-            kept_from: read_stamp_kept_min(&root),
+            window: ReadWindow::saved(&root),
             files: Vec::new(),
         };
         // A change on a part boundary may follow an overflow in the previous part.
@@ -80,7 +80,7 @@ impl Parts {
                         .min(WALL_DAY_END * DAY_SECONDS)
             },
         );
-        let plan = Plan::new(&range, Level::Second, parts.kept_from);
+        let plan = Plan::new(&range, Level::Second, parts.window.kept_from);
         let mut listing = Listing::new();
         let open = root
             .open_real_directory(&Name::text("open"))
@@ -124,13 +124,13 @@ impl Parts {
     }
 
     pub(super) fn kept_from(&self) -> u64 {
-        self.kept_from
+        self.window.kept_from
     }
 
     pub(super) fn checked_file(&self, path: &Path, index: usize) -> Result<File, ReadError> {
         let part = self.files.get(index).ok_or(Refusal)?;
         let root = Directory::open(path).map_err(|error| ReadError::of(&error))?;
-        if location(&root)? != self.root || read_stamp_kept_min(&root) != self.kept_from {
+        if location(&root)? != self.root || ReadWindow::saved(&root) != self.window {
             return Err(ReadError::Refused);
         }
 
@@ -172,6 +172,7 @@ impl Parts {
             }
 
             part.name.open_check(&decoded.tables)?;
+            decoded.tables.retention_offset_ns = self.window.open_offset_ns(&decoded.tables);
         } else {
             let mut minute = MinuteFile::read(&file)?;
             part.name.minute_check(minute.header())?;
@@ -204,7 +205,7 @@ impl Parts {
                     FileName::Open { minute_of_day, .. } => plan.takes_open(minute_of_day),
                     FileName::Minute {
                         wall_minute, stamp, ..
-                    } => minutes.contains(&wall_minute) && stamp >= self.kept_from,
+                    } => minutes.contains(&wall_minute) && stamp >= self.window.kept_from,
                     FileName::Day { .. } | FileName::Hour { .. } => false,
                 };
                 if selected

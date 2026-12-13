@@ -224,8 +224,10 @@ fn a_recording_keeps_the_seconds_of_its_period_and_every_second_where_it_does_no
 /// Saves `period` as the period of the recording at `path`, and a clock at `clock_seconds`.
 pub(super) fn retention_saved(path: &Path, period: &[u8], clock_seconds: u64) {
     std::fs::write(path.join("period"), period).unwrap();
+    // A reset continuous clock belongs to another boot. It advances the cutoff
+    // without changing where the original boot's open ticks stand.
     let now = ClockReading {
-        boot: 1,
+        boot: 2,
         continuous_ns: 0,
         wall_ns: clock_seconds * SECOND_NS,
     };

@@ -51,12 +51,16 @@ impl Reader {
             let mut read = self.open_decoder(*name);
             let minute = self.read_opens_file_decode(open, name, &mut read)?;
             if let Some(minute) = minute {
-                let count = read
-                    .file()
-                    .tables
+                let tables = &read.file().tables;
+                let offset = self.open_window.open_offset_ns(tables);
+                let count = tables
                     .ticks
                     .iter()
-                    .filter(|tick| seconds.contains(&(tick.wall_ns / SECOND_NS)))
+                    .filter(|tick| {
+                        seconds.contains(&(tick.wall_ns / SECOND_NS))
+                            && super::stamp_of(offset, tick.continuous_ns)
+                                >= self.open_window.kept_from
+                    })
                     .count();
                 if count > 0 {
                     ticks.push((minute, count));
