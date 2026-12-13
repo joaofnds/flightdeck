@@ -158,9 +158,7 @@ impl LiveDashboard {
             return false;
         }
         panel.kept_from = cutoff;
-        panel.matches = None;
-        panel.first = 0;
-        panel.detail = None;
+        panel.clear_results();
         panel.error = cutoff.err();
         reads.stop_inspection_work();
         true
@@ -276,9 +274,14 @@ impl IncidentReads {
 
 impl Inspection {
     fn reset(&mut self) {
+        self.selected = None;
+        self.clear_results();
+    }
+
+    /// A retention change keeps the selected identity for a fresh detail read.
+    fn clear_results(&mut self) {
         self.matches = None;
         self.first = 0;
-        self.selected = None;
         self.detail = None;
         self.error = None;
     }
