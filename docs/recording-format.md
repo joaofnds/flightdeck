@@ -1,13 +1,9 @@
 # The recording's files
 
-This is the format the recording process will write, and every reader will decode, once the
-recording moves to plain files. That move takes away the persister, the shared-memory ring and the
-Store. The recording process is the `collector` binary. It appends each second to the open file,
-turns each minute into a minute file, builds an hour file for each ended hour and a day file for
-each ended day. The app and
-File > Open Recording read the same files. Until the switch, the app records as
-[collector.md](collector.md) describes, and only a test build given `--files` reads these files
-(How the app runs the recording process).
+This is the format the recording process writes and every reader decodes. The recording process is
+the `collector` binary. It appends each second to the open file, turns each minute into a minute
+file, builds an hour file for each ended hour and a day file for each ended day. The app and
+File > Open Recording read the same files (How the app runs the recording process).
 
 Each choice gives its reason. A figure marked *measured* says where and when it was measured. A
 figure marked *computed* is arithmetic from the fields the collector reads today, and one marked
@@ -75,11 +71,11 @@ process replace all of them.
   the Trash, or another directory or a link put in its place stops it with the reason "the
   recording was removed or moved while it recorded", since nothing it wrote would reach the app,
   which reads that path, and the process the app starts next makes a new recording there.
-- **The period** is the retention period in seconds, as decimal text, as today's
-  `retention/period` holds it (`persistence/src/retention.rs`), between 60 seconds and ten years.
+- **The period** is the retention period in seconds, as decimal text (`RetentionPeriod` in
+  `recording_files/src/retention.rs`), between 60 seconds and ten years.
   The app writes it and the process reads it at each seal.
 - **The reserve** is 1 MiB that the process deletes when a delete fails for want of space, and
-  makes again once space comes back. Today's retention keeps the same reserve, since APFS refused
+  makes again once space comes back. The process keeps it since APFS refused
   the file and rename a removal needs with less than 256 KiB free.
 
 ### Listing directories
@@ -201,7 +197,7 @@ and are not part of it.
 **Counters are stored as their change since the previous tick of the same run**, so a reading
 needs no tick before it in another file. The collector derives each change with the App rule of
 `model/src/apps.rs`, extended to every counter, so the rules that withhold a change live in one
-place. Today that rule runs in the persister and the viewer. A withheld change is stored as its
+place. A withheld change is stored as its
 reason, never as a zero. The first tick of a run has no elapsed time, every counter is "no
 baseline", and its gauges are stored as read.
 
@@ -238,11 +234,10 @@ size, core clusters and the boot's wall time) appear once in the header.
 
 ### Two ticks in one wall second
 
-Today's viewer keeps both: "Two ticks can fall in one wall second, so only a later wall second is a
-set back" (`viewer/src/store/cohorts.rs`, `viewer/src/store/block.rs`). The files follow the same
-rule. A file may hold two seconds of one wall second, kept in tick order, and the tick number tells
-them apart. A run opens a new file, with the next part, when the wall clock goes back to an earlier
-wall second than its last second's, and at every bound under Bounds and what the writer does.
+Two ticks can fall in one wall second, so only a later wall second is a set back. A file may hold
+two seconds of one wall second, kept in tick order, and the tick number tells them apart. A run
+opens a new file, with the next part, when the wall clock goes back to an earlier wall second than
+its last second's, and at every bound under Bounds and what the writer does.
 
 A run's tick numbers only grow, and the writer asserts it, since a reader refuses a file whose tick
 numbers do not increase, so a second out of order would cost every second after it in its file.
@@ -878,11 +873,11 @@ It checks, before any value is used:
 - every decompressed length against its bound and against the value count times the widest value of
   its encoding;
 - **the zstd frame's magic**, `0xFD2FB528`, before any decompression, so no other frame format
-  reaches the decoder. The crate asks for zstd with `default-features = false`, but a workspace
-  build unifies features, and Polars turns zstd's legacy decoders on, so the build has them.
-  What refuses a legacy frame behind the magic check is the static context: a legacy decoder
-  allocates a context of its own, which a static context cannot, so zstd returns an allocation
-  error and writes nothing. A test decodes a whole v0.7 frame both ways;
+  reaches the decoder. The crate asks for zstd with `default-features = false`, which leaves zstd's
+  legacy decoders out unless another crate of the build turns them on. Were one to, the static
+  context would still refuse a legacy frame behind the magic check: a legacy decoder allocates a
+  context of its own, which a static context cannot, so zstd returns an allocation error and
+  writes nothing. A test decodes a whole v0.7 frame and checks that nothing was written;
 - **decompression in one shot**, with `ZSTD_decompressDCtx` into a buffer of exactly the stated
   length, after `ZSTD_getFrameContentSize` gives that same length. It never streams, so a frame's
   window can claim no memory beyond the buffer, and a frame that would give more is refused;
@@ -1107,19 +1102,18 @@ from the bundle as it is, whose start builds what is pending.
 
 ## Retention
 
-Retention never compares a file's wall time with the wall clock. It follows today's rule
-(`persistence/src/retention.rs`): a retention clock counts elapsed time.
+Retention never compares a file's wall time with the wall clock. A retention clock counts elapsed
+time (`recording_files/src/retention.rs`).
 
 - **Within a boot**, the clock follows the continuous clock, which counts sleep, so no step of the
   wall clock changes any file's age. A boot is named by its session UUID
-  (`kern.bootsessionuuid`), as today's rule names it, and a header's boot is its 128 bits, 16
+  (`kern.bootsessionuuid`), and a header's boot is its 128 bits, 16
   bytes big-endian. The boot's wall time, `kern.boottime`, would not do: it is kept in wall-clock
   terms, so a step of the wall clock that moved it would read as a reboot, while the session UUID
   changes only at a boot.
 - **Across a reboot**, only the wall clock can say how long the Mac was away. A wall clock that went
   back counts as no time. A wall clock set ahead before a reboot ages the recording as if that time
-  had passed, so a clock set a week ahead and a reboot expire a one-day recording, as today's rule
-  does.
+  had passed, so a clock set a week ahead and a reboot expire a one-day recording.
 - **The saved clock.** The process saves the clock to `clock` at each seal: its value, and the boot,
   continuous and wall clocks it was read at, followed by the CRC32C of those bytes, so a bit that
   changed on disk reads as a lost clock rather than as a value. Losing that write loses nothing,
@@ -1134,7 +1128,7 @@ Retention never compares a file's wall time with the wall clock. It follows toda
   records its retention offset in its open file's header: the clock's value less the continuous
   clock, as the run starts. A second's place is that offset plus its continuous clock. A recovery
   in the same boot uses the offset. A recovery in another boot can only count the open file's
-  newest second as taken now, as today's rule does, so a minute recovered after a reboot outlives
+  newest second as taken now, so a minute recovered after a reboot outlives
   the period by the time the Mac was off at most. A wall clock set back before the reboot leaves
   the clock where the last seal saved it, behind the seconds the run placed after that seal, so
   the recovery first raises the clock to the newest second's place, and no minute is stamped
@@ -1508,10 +1502,8 @@ desktop both link it.
 
 - It depends on `model`, for the App rule and `AppKey`, and on `zstd-sys` as above, once that
   dependency case is in recording-research.md, Crates from outside the workspace.
-- It computes CRC32C with the aarch64 CRC instructions, as `persistence/src/engine/file_crc.rs`
-  does, and needs no crate for it. Persistence keeps its own copy until the switch deletes it, so
-  the crate, which changes with every slice, never reaches the seal of the recording the app
-  writes today. Each copy keeps RFC 3720's known answers.
+- It computes CRC32C with the aarch64 CRC instructions (`recording_files/src/crc.rs`), and needs no
+  crate for it. Its tests keep RFC 3720's known answers.
 - Its encoders keep the collector's allocation rule, since the collector calls them. Its decoders
   may allocate within the bounds above.
 - Its modules: `second` for what one second holds, `machine` for the whole-Mac readings and their
@@ -1535,8 +1527,7 @@ desktop both link it.
   record, period changes and readers whose listings a seal falls between, and checks that a
   reader takes every second the period keeps once.
 
-The name avoids `recording`, which names the collector's module for today's registry and recorder
-control, `collector/src/recording`, until the switch deletes that module.
+The name avoids `recording`, which names a module of the collector, `collector/src/recording`.
 
 ## Open questions
 

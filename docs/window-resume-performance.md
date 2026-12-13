@@ -4,45 +4,17 @@ The [architecture guide](architecture.md) describes the process boundaries, read
 ownership and window-state decisions. This report records their measured costs and
 the protocol for reproducing them.
 
-Live Overview resumes through one reader, the Store, which holds the loaded hour, the
-newest 3,600 s of readings, whatever range is selected. When the registered ring still
-covers every unread publication, the Store retains its machine and App predecessors and
-consumes that bounded delta. After a gap beyond ring retention or a collector restart, it
-reads the newest sealed minute it holds whole, to seed rates, and every minute the
-recording sealed after it, before publishing a complete View. Where it holds no whole sealed
-minute of that run, as after an hour hidden, it loads the hour in place of the seconds it
-holds. Both loads decode up to six neighbouring minutes at once. One that runs short of
-memory that way is retried at once, one minute at a time, which needs the memory of one
-minute. Where the held hour left a minute out for any reason, or its ring overran, the next
-return retries the hour the same way, so a minute that became readable is read. A newest
-held second from another recording, or from a run the registry no longer lists, is refused,
-and nothing is read. If the writer overwrites an admitted checkpoint during consumption, the
-Store withholds that View and switches once to reading the sealed minutes. A completed pinned window keeps its selection and leaves live
-ingestion parked.
+Every page draws from the recording's files. A window macOS hides lets go of what its charts
+read, and the charts keep the seconds the files held before the hide until the files are read
+again (`files_chart_hidden` in `desktop/src/live_files_chart.rs`). A window shown again reads
+the files at its next frame, so the charts it draws hold no second older than those the files
+held at the show (`files_chart_read_since_hidden`). A watch on the files the recording appends
+to wakes the page as a second lands, so a shown window draws each second as it arrives rather
+than at the page's next tick (`desktop/src/live_files_watch.rs`).
 
-A launch reads the same way in its history, the sealed minutes older than the one it selects
-to show first, and hands over one View once that history is installed. It reads a few of
-those minutes at once, each on a thread of its own through the witness it found them by, and
-decodes each later one on a thread of its own from the last frame of the minute before it.
-The Store's thread installs them in order, and each second it installs shares the readings
-that repeat the second before it, so the history holds what a launch of one minute at a time
-holds. A minute whose decoding began from another seed than the one the minute before it left
-is decoded again on the Store's thread. A group that runs short of memory goes on at once one
-minute at a time. A minute refused, or changed since the launch found it before its thread
-checked it, stops the launch at that minute, as a launch of one minute at a time does. A
-minute that changes once its thread checked it fails the launch at the check of every minute
-before the launch completes.
-
-Overview waits for the Store instead of asking the legacy page reader to load the same period,
-and the other live pages that `store_panels_machine` (`desktop/src/live_source.rs`) names
-resume the same way, the CPU page once it has built the logical CPUs of the View it shows.
-Initial bootstrap, incomplete histories and unavailable Store data retain the page-reader path,
-and so does every reading of the other pages. The Store continues ingesting while other pages
-follow the live Mac, so returning to Overview finds its newest View ready. A hidden window
-parks it, and so does a saved recording shown in a live window, while a selected or held second
-leaves it taking in the live Mac. A cold restore validates the complete saved predecessor
-minute, including refused samples, but constructs no discarded presentation objects for its
-ticks.
+The measurements below were made on builds whose live pages read through an in-memory store
+fed by a shared-memory ring, which the files replaced. They record what that design cost and
+say nothing of the files' resume, which the protocol under Profiling and reproduction measures.
 
 ## Measurements
 
@@ -325,49 +297,16 @@ at 461 Apps a second, and the stretches fill it only if each holds 2,048 Apps.
 
 ## Profiling and reproduction
 
-`sample` on the original active Store found 337 stack samples under
-`recording::terminal`, including 330 under its full payload decoder. That path rebuilt
-saved presentations to retain a raw predecessor. The optimized warm native
-profile shows UI projection work with no saved-terminal reconstruction; the request
-counter independently confirms the duplicate reader is idle. Profiling runs are
-separate from the timing samples.
-
-Build with the same optimization level and pools:
+Build the app at the release profile's optimization with debug assertions on, since a dev build
+times unoptimized app code, with the recording process and its builder beside it:
 
 ```console
-cargo build --locked --release -p viewer --bin resume_bench
-cargo build --locked --release --manifest-path desktop/Cargo.toml --features automation \
-  --bin flightdeck --bin flightdeck-control
+export CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true
+cargo build --locked --release --target-dir target/files-measure -p collector \
+  --bin collector --bin recording_build
+cargo build --locked --release --target-dir target/files-measure \
+  --manifest-path desktop/Cargo.toml --features automation --bin flightdeck --bin flightdeck-control
 ```
-
-Keep a fixture owner running on the same filesystem as the source recording:
-
-```console
-target/release/resume_bench --freeze RECORDING --directory FIXTURE
-```
-
-Its bounded stdin protocol accepts `checkpoint N`, `advance`, and `quit`. Capture links
-immutable committed files, clones and validates private shared-memory rings, and
-rewrites fixture registry names and the fixture-owner pid while preserving run identities.
-It never signals the original collector or
-changes original recording contents. Drop restores hidden fixture markers and unlinks
-only its own shared-memory objects. Disk links remain for inspection; capture requires
-an absent target and refuses an unstable source or a gap before the ring generation.
-
-For a Store sample, send `checkpoint 30` or `checkpoint 1800` to the fixture owner,
-then run the chosen archived build:
-
-```console
-resume_bench --recording FIXTURE --iterations 1 --gated
-```
-
-The archived builds above load only the selected period and take `--minutes 5` or
-`--minutes 60` as well.
-
-Wait for its `paused` JSON record. Send `advance` to the fixture owner, then `advance`
-to the benchmark's stdin. Its timing starts after the gate, so fixture manipulation
-is excluded. Start a fresh benchmark process for each nonzero-gap sample. Without
-`--gated`, the tool emits startup, warmup and up to 100 repeated-resume records.
 
 For native samples:
 
@@ -378,27 +317,15 @@ flightdeck-control --socket SOCKET --command show --command profile-resume \
 ```
 
 `--control` exists only in automation builds, and the window it opens records into `FILES`,
-a new directory outside the Flightdeck folder. `profile-cycle` waits for the hidden window to
-park, shows the real window and returns after a new measurement epoch completes. Every show the
-app makes, that of `show`, of `profile-cycle` or of a click on the menu bar icon, runs the
-one show of the window the app has, which starts its epoch as it shows the window, since a
-frame may draw before macOS reports the show, and that report starts no second epoch. A
-show the app did not make starts its epoch at macOS's report of it.
+a new directory outside the Flightdeck folder. `profile-cycle` minimizes the window, waits
+until macOS reports it hidden, shows it again and returns after a new measurement epoch
+completes. Every show the app makes, that of `show`, of `profile-cycle` or of a click on the
+menu bar icon, runs the one show of the window the app has, which starts its epoch as it shows
+the window, since a frame may draw before macOS reports the show, and that report starts no
+second epoch. A show the app did not make starts its epoch at macOS's report of it.
 
-Every page draws from the files. Build the app at the release profile's optimization with
-debug assertions on, since a dev build times unoptimized app code, with the recording process
-and its builder beside it:
-
-```console
-export CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true
-cargo build --locked --release --target-dir target/files-measure -p collector \
-  --bin collector --bin recording_build
-cargo build --locked --release --target-dir target/files-measure \
-  --manifest-path desktop/Cargo.toml --features automation --bin flightdeck --bin flightdeck-control
-```
-
-On such a page the measured frame is the first that draws the files as read since the window
-hid, or the first after that read failed, which the sample's `files_failure` then names. After
+The measured frame is the first that draws the files as read since the window hid, or the
+first after that read failed, which the sample's `files_failure` then names. After
 `profile-navigate` it is the first frame that draws the charts in view from the files read for the
 page moved to. `profile-scroll X Y DELTA_Y` scrolls `DELTA_Y` points down at the point `X Y` as a
 scroll wheel does and returns the first frame that draws from the files every chart the scroll
@@ -407,14 +334,12 @@ brought into view. It refuses a scroll that moves no list, since no frame follow
 brought a chart into view, since the page learns which charts are in view only from the frame
 that drew them.
 
-For a long Store gap, finish initial histories, minimize, and inspect `state` until the window is hidden
-and the Store is inactive and paused. Advance the fixture only then, and issue
-`profile-cycle`. Check the returned endpoint and request count. Polling `state` while
-the measured frame is pending forces draws and invalidates the timing.
+For a return after a gap, minimize the window, wait out the gap while the recording process
+records, and issue `profile-cycle`. Polling `state` while the measured frame is pending forces
+draws and invalidates the timing.
 
-To measure a return to Overview from another page, send `checkpoint N` to the fixture
-owner, then launch with a `--seconds` deadline longer than the run, since the app quits
-when it elapses:
+To measure a return to Overview from another page, launch with a `--seconds` deadline longer
+than the run, since the app quits when it elapses:
 
 ```console
 flightdeck --files FILES --control SOCKET --minutes 15 --seconds 600
@@ -426,30 +351,20 @@ flightdeck-control --socket SOCKET --command 'profile-navigate overview'
 
 Send `profile-resume` before the timed commands: `profile-navigate`, `profile-range` and
 `profile-hold` time nothing until it has enabled the measurements, and otherwise fail
-after 5 s with "fresh resume frame did not arrive". Wait until `state` reports complete
-histories and no pending reply before the first timed command. With the CPU page showing,
-send `advance` to the fixture owner, then wait until `state` reports the fixture's
-endpoint as `selected_second` and the Store active, unpaused and not pending before
-`profile-navigate`. The Store already reads active before the advance, so that state alone
-does not show it has read what the fixture revealed. Keep the window uncovered throughout,
-since a window macOS reports as not visible parks the Store and draws no frames to time.
+after 5 s with "fresh resume frame did not arrive". Keep the window uncovered throughout,
+since a window macOS reports as not visible lets go of what its charts read and draws no
+frames to time.
 
-`profile-navigate ROUTE` opens the route as a sidebar click does and returns the first
-CPU frame after it that draws the Store's View on a live page drawn from it, the View the
-dashboard followed at the click or a newer one, since opening a page builds no View, or that
-follows the page reader's next reply on any other page. `profile-range MINUTES` picks the range as the
-range picker does and returns the first frame after it, on every page and with a second
-held, since the switch redraws the readings the page holds and asks the page reader for
-nothing. A sample whose `worker_requests` is zero and whose `store_version` equals the
-previous sample's read nothing for that switch. `profile-hold SECOND` holds the second
-as a click on a chart of the live Mac does and returns the first frame after the hold has
-that second's complete reading, or after its read failed, which the sample's
-`hold_failure` then names. It refuses a second past the last second the charts draw,
-which no click picks, and any hold while the app follows no live Mac or has read none of
-its seconds yet, on whichever page is open.
+`profile-navigate ROUTE` opens the route as a sidebar click does and returns the measured
+frame of the page moved to. `profile-range MINUTES` picks the range as the range picker does
+and returns the first frame after it, on every page and with a second held. `profile-hold
+SECOND` holds the second as a click on a chart of the live Mac does and returns the first
+frame after the hold has that second's complete reading, or after its read failed, which the
+sample's `hold_failure` then names. It refuses a second past the last second the charts draw,
+which no click picks, and any hold while the app follows no live Mac or has read none of its
+seconds yet, on whichever page is open.
 
 For stack profiling, attach `/usr/bin/sample PID 3 1 -mayDie -file OUTPUT` while a
 separate control client runs repeated cycles. Use those samples for attribution, not
-latency comparisons. The root and desktop checks exercise the frozen fixture, ring
-coverage, identity changes, hidden/reopened single-reader behavior, pinned
-state, predecessor rates, malformed input, cancellation and presentation bounds.
+latency comparisons. The desktop tests of this measurement are in
+[`live_files_resume_tests.rs`](../desktop/src/live_files_resume_tests.rs).

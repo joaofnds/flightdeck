@@ -15,96 +15,51 @@ about drawing dense readings readably, and the drawings already ruled out, is in
 
 ## Collector
 
-`collector` starts a recorder that owns separate acquisition and persistence workers.
-Acquisition reads process and system counters once a second without root. [How the collector works](docs/collector.md) describes its parts, one tick, and why
-each part is built the way it is. Each `recording minute` reports `combined_percent` of one
-core over 60 awake seconds for the recorder, collection and persistence together; compare it with the 5% budget. The source-cost
-report's budget share and power in mW describe the collector alone. Build all three sibling
-executables:
+`collector` is the recording process. `collector --files PATH` reads process and system
+counters once a second without root and records them into the recording at `PATH`, as
+[the recording's files](docs/recording-format.md) lays them out: its acquisition thread appends
+each second to the open file, and a seal thread, once a minute, turns what it holds into
+minute files and starts `recording_build`, a process of its own for each build, to build the
+hour file of each ended hour and the day file of each ended day
+(`collector/src/files_run.rs`). [How the collector works](docs/collector.md) describes its
+parts. The collector refuses to start without `recording_build` beside it, so build both:
 
 ```sh
-cargo build --release -p collector -p persister --bin collector --bin recorder --bin persister
-./target/release/collector --seconds 300
+cargo build --release -p collector --bin collector --bin recording_build
+./target/release/collector --files /tmp/flightdeck-files --seconds 300
 ```
 
-It reports every 10 seconds and every minute, and with `--seconds` over the whole run,
-ending with the processes it missed, counted against the pid sequence. It gives no count
-when the pids may have wrapped, when it found more processes than the pids say started,
-or when a marker child it starts for the count fails. By default, after every wake that
-carries a fork, it asks each pid past the newest it knows whether a process holds it, and
-lists every pid when the pids it asked up to the last new process it found, less those of
-processes it already knew, are fewer than the forks since it last looked. `--rescan-ms N`
-looks at most once every N ms instead, which costs less in bursts of forks and misses more
-of the processes that start and exit between two looks.
+`--seconds N` stops after N ticks, and `--until-input-ends` stops once standard input ends,
+which the app that starts the process holds open and never writes, so the process ends with
+the app however the app ends. Ctrl-C and SIGTERM stop it too. Each stop seals the run's last
+file. One line on standard output tells the app each change of the recording's state: the
+protocol it speaks, that it records, that appending paused and why, such as a full disk, that
+a minute is left unsealed until the next start, and why it is about to stop
+(`collector/src/files/told.rs`). Its diagnostics go to standard error through a bounded queue
+and a writer thread of their own, so a slow destination loses reports rather than stopping a
+tick. When the run ends it reports what it cost and counted over its ticks past the first,
+the processes it missed, counted against the pid sequence between two marker children it
+starts, the CPU its builders spent and the bytes it wrote.
 
-Reports use a bounded diagnostic queue and a separate writer thread. A slow or broken
-stdout/stderr destination can lose reports, with explicit loss accounting, while collection
-continues. The 5% figure is a target; the collector does not enforce a CPU cap.
+After every wake that carries a fork, the collector asks each pid past the newest it knows
+whether a process holds it, and lists every pid when the pids it asked up to the last new
+process it found, less those of processes it already knew, are fewer than the forks since it
+last looked.
 
 Delayed observations carry the tick number of the deadline actually reached, leaving gaps
 instead of inventing catch-up samples. A returned IOReport or SMC read error makes that
 source unavailable for the tick while collection continues; the next tick tries again with
-the same resources. See [timing](docs/collector.md#one-tick) and
-[failure handling](docs/collector.md#stopping-and-failing) for the recovery rules and limits.
+the same resources.
 
-It hands each tick to a shared-memory ring that only its user can read. `--ring NAME`
-(default `flightdeck`) names the lock file that holds the ring's name, `NAME.lock`, and the
-collector exits with an error while another collector holds that lock. The user's own ring,
-`flightdeck`, keeps its lock file in `~/Library/Application Support/Flightdeck`, with the home
-directory resolved from the user's uid. Any other ring names the directory of its lock file
-with `--ring-directory PATH`, so a run on a ring of its own leaves nothing in Application
-Support. The default private recording is beside that lock at `NAME.recording`;
-`--recording PATH` selects an isolated recording destination independently of `--ring`.
-One recorder controls that recording at a time. A competing start refuses the held
-controller lock. Acquisition and persistence retain their own lifetime locks, so a
-controller exit cannot grant another process permission to replace a live writer.
-Choose a UTF-8 recording path containing none of `*`, `?` or `[`. Creation accepts other
-paths, but the query API and checker refuse them because the engine interprets them as
-file patterns. The persister keeps immutable Parquet windows of 60 elapsed seconds,
-with shorter final windows and
-explicit availability and gaps. Stopping and restarting continues the recording.
-
-The ring stays after the collector exits, with a virtual size determined by its capacities
-and format. The recording registry retains at most the active and one earlier ring.
-Disk recordings survive the
-rings' removal or a reboot; unsealed data may be lost. A missing, refused or failed
-persister leaves acquisition running into the bounded ring. The recorder retries operating
-failures with delays of 1, 2, 4, then 5 seconds, starting over once a worker has stayed up
-for a minute. A fixed private control mapping reports
-acquisition and durable recording separately; durable progress advances only after a
-canonical seal commits. Finite runs, Ctrl-C and SIGTERM ask acquisition to stop and drain
-the saved tail. Quitting the app's default launch asks its recording to stop the same way and
-does not wait for it, while closing the window leaves the recording running.
-
-If the recorder dies, healthy workers continue. Automatic recovery then needs a recorder
-start, which the app's next launch makes on its default recording; no installed service
-restarts it. A new recorder adopts workers only when their native creation identity, authority
-and build protocol match. Deleting or moving a recording while it records ends its recorder
-and workers and removes the readings not yet saved, as no later start could save them. To
-request shutdown from another terminal, run `recorder --recording PATH --stop yes` with the
-build that started it. A stop requested after a recorder process started stops the cohort it
-starts, however far that start has got, while a stop from before it, or a stale mapped request,
-cannot target that later cohort.
-The recorder measures all three processes; a
-final CPU total for an adopted worker it cannot reap is reported as unavailable. Recording directories are created with
-owner-only access; files use mode 0600 and inherited access-control entries are removed.
+One process records a recording at a time: it takes the recording's lock before it touches
+anything else, and a second start refuses it. A recording deleted or moved while it records
+ends the run. Recording directories are created with owner-only access, files with mode 0600,
+and the directories the process makes lose the access-control entries they inherited.
 
 New process and App GPU time is unavailable because the driver client counters do not prove
-process ownership. Machine GPU activity, energy and memory remain recorded when available,
-and older recordings retain their values. The recording keeps its readings for a retention
-period, one day unless Settings says otherwise, and deletes them after it. See the
-[collector guide](docs/collector.md#the-ring) for the ring's memory costs and the
-[current limits](docs/collector.md#limits).
-
-The diagnostic query API is `persistence::query::processes_at_second`. The native viewer
-uses `viewer::Session` for complete saved-tick inspection. `recording_check` compares a live
-source with the saved recording across all ten tables. Build it with
-`cargo build --release -p persistence --bin recording_check`.
-Start `./target/release/recording_check capture --lock-path PATH --reference FILE --seconds N`
-before the collector, using a fresh reference file and
-a duration longer than the collection run. Once both finish, run
-`./target/release/recording_check verify --recording PATH --reference FILE`.
-The reference contains private readings too.
+process ownership. Machine GPU activity, energy and memory remain recorded when available.
+The recording keeps its readings for a retention period, one day unless Settings says
+otherwise, and deletes them after it.
 
 ## Native desktop app
 
@@ -139,8 +94,8 @@ workspace and lockfile keep UI dependencies apart from the recording core.
 [Desktop usage and architecture](desktop/README.md) describes the resource pages,
 source controls, bounded queries, development checks and performance tools.
 [Architecture and contributor map](docs/architecture.md) explains the processes,
-data flow, reader ownership and live or pinned window restoration, with diagrams
-and links to the implementation and behavioral tests.
+data flow and window restoration, with diagrams and links to the implementation and behavioral
+tests.
 [Verification and remaining native checks](desktop/LIVE.md) distinguish automated
 checks from interactive macOS observations. Historical framework measurements and
 the current toolkit decision remain in [the evaluation](desktop/EVALUATION.md).
@@ -188,27 +143,18 @@ app again.
 
 ## Recording inspection tools
 
-`ring_reader` prints each tick it reads, the events, and what it missed, until it has read
-the publications asked for. It finds the ring through `--ring NAME`, or through
-`--lock PATH` for a lock file elsewhere:
-
-```sh
-cargo build --release -p collector
-./target/release/ring_reader --ring flightdeck --publications 60
-```
-
-To measure process tracking under a load you choose, `forkrate` forks children at a
-fixed rate, `followprobe` counts the children the tracker finds and misses at a given
-look interval, and `burst_minute` runs `followprobe` 15 seconds into one minute of the
-collector, with a 30-second burst of forks from two generators whose children live 6 ms.
-Its `--rescan-ms` sets only followprobe's interval, so give the collector its own after
-`--`. It prints the date, the load average and the power source before both reports.
+To measure process tracking under a load you choose, `forkrate` forks children at a fixed
+rate, `followprobe` counts the children the tracker finds and misses at a given look interval,
+and `burst_minute` runs `followprobe` 15 seconds into one minute of the collector, with a
+30-second burst of forks from two generators whose children live 6 ms. Its `--rescan-ms` sets
+only followprobe's interval. It prints the date, the load average and the power source before
+both reports.
 
 ```sh
 cargo build --release
 ./target/release/followprobe 5 1000 30 6 1   # LOOK_MS PER_SECOND SECONDS CHILD_MS GENERATORS
 ./target/release/burst_minute --rescan-ms 5 --per-second 1000 -- \
-  ./target/release/collector --rescan-ms 5
+  ./target/release/collector --files /tmp/burst-files
 ```
 
 ## Check
@@ -220,47 +166,27 @@ GitHub Actions runs the check on every push to `main` and every pull request, un
 toolchain `.github/workflows/check.yml` names. Its check job runs
 `just check-root` and its desktop job `just check-desktop`, the two recipes `just check`
 runs, so a step added to either runs in CI and on your machine alike. `just check` runs the
-formatting and lint recipes of both workspaces before any test. The persistence
-package's tests, the slowest of the root workspace, run in persistence and store-recovery jobs
-of their own through `test_packages` and `test_arguments`, so `check-root` in CI tests every
-other package. `check-root` formats,
+formatting and lint recipes of both workspaces before any test. `check-root` formats,
 lints and tests the root workspace through `fmt`, `clippy` and `test`. `check-desktop` does
-the same for the desktop workspace through the recipes named `desktop-`, then runs
-`seal-bench`, which prints what sealing a minute costs, and last `bundle-check`, which
-packages the app and compares the bundle's executables with the ones the build made.
-CI also runs `just test-event-capacity` in its capacity job: feature-enabled lint and
-optimized maximum event fidelity checks. The same job runs `just test-process-capacity`, which
-seals generated minutes of up to 12,000 processes in a persister of its own, killed and started
-again, and fails where it holds more than the recorder gives it. This workload is separate from
-`just check` and is opt-in locally.
+the same for the desktop workspace through the recipes named `desktop-`, and last runs
+`bundle-check`, which packages the app and compares the bundle's executables with the ones the
+build made. CI also runs `just test-recording-capacity` in its capacity job, which builds the
+recording's hour and day files at the format's bounds, optimized. It is separate from
+`just check` and opt-in locally.
 
-CI adds only what its runner needs. It skips the tests in modules named `this_mac`, since
-its virtual Mac lacks the hardware they read, and runs the ignored tests that need a second
-user, which its sudo gives without a password. After each job it refuses a ring lock file
-left in Application Support, which on your Mac a running Flightdeck holds. The repository
-installs no git hook, so nothing runs on your machine unless you run it. A clone that set
-`core.hooksPath` for the hook this repository once carried can drop it with
-`git config --unset core.hooksPath`. To run the main checks under that toolchain, and
-optionally the additional workload CI always runs:
+CI adds only what its runner needs. It skips the tests in modules named `this_mac`, since its
+virtual Mac lacks the hardware they read, and runs the ignored tests that need a second user,
+which its sudo gives without a password. The repository installs no git hook, so nothing runs
+on your machine unless you run it. A clone that set `core.hooksPath` for the hook this
+repository once carried can drop it with `git config --unset core.hooksPath`. To run the main
+checks under that toolchain, and optionally the additional workload CI always runs:
 
 ```sh
 just check
-just test-event-capacity
-just test-process-capacity
+just test-recording-capacity
 ```
 
 `just coverage` reports the lines the tests run, with the cargo-llvm-cov that `mise.toml`
 pins, as HTML in `target/llvm-cov/root` and `target/llvm-cov/desktop`. `just mutants --file PATH` reports the changes to that file that no test of its
-package notices, with the cargo-mutants `mise.toml` pins. The collector's process tests sit
-in the persister package, beside the persister they start, so for a file of the collector
-add `--cargo-test-arg=--package=persister`, which runs both packages' tests on the
-unchanged code and on each change and about doubles each change's test time. A change that
-keeps the collector running past the tests' time limit shows as TIMEOUT rather than caught.
-
-`just read-benchmark RECORDING` prints what the app's live store costs on a copy of a
-recording: the time of each read the pages make, of taking a second, of each load and of
-decoding the Apps a launch owes the charts of the hour, the memory footprint once loaded
-and at that decoding's highest, and the bytes its rows take. Each read comes with a digest of
-what it returned. Run it before and after a change to how the store holds its seconds, on
-the same copy, and compare. No check runs it, since it needs a recording and takes about a
-minute.
+package notices, with the cargo-mutants `mise.toml` pins. A change that keeps the collector
+running past the tests' time limit shows as TIMEOUT rather than caught.

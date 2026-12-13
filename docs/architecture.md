@@ -1,78 +1,91 @@
 # Flightdeck architecture
 
-Flightdeck separates collecting the Mac's readings, saving them, interpreting them,
-and drawing them. Closing the normal live window leaves collection running. The
-window's readers can stop doing work without stopping the recording.
+Flightdeck separates collecting the Mac's readings, keeping them, and drawing them. One
+recording process, the collector, records the Mac into plain files, and the app draws every page
+from those files. Closing the normal live window leaves the recording running.
 
 Start with the [glossary](../GLOSSARY.md) for domain terms and the
 [root README](../README.md) for building and running the app.
 [Recording research](recording-research.md) covers the wider design and capabilities
-still to build. [The recording's files](recording-format.md) describes the format that replaces
-the ring, the persister and its windows when the recording moves to plain files.
+still to build. [The recording's files](recording-format.md) describes the format the recording
+process writes and every reader decodes.
 
 ## Processes and data flow
 
 ```mermaid
 flowchart LR
-    Mac[macOS counters] --> Collector[collector process]
-    Collector --> Ring[Bounded shared-memory ring]
-    Recorder[recorder process] -->|starts or adopts| Collector
-    Recorder -->|starts or adopts| Persister[persister process]
-    Ring --> Persister
-    Persister --> Saved[Immutable sealed minutes on disk]
-    Ring --> Readers[viewer readers inside the desktop process]
-    Saved --> Readers
-    Readers --> UI[GPUI dashboard and Metal rendering]
+    Mac[macOS counters] --> Collector[recording process: collector --files]
+    App[flightdeck app] -->|starts, restarts, stops at quit| Collector
+    Collector -->|one line at each change of state| App
+    Collector -->|appends each second| Open[open files]
+    Collector -->|seals each minute| Minutes[minute files]
+    Collector -->|starts one per build| Builder[recording_build]
+    Builder --> Periods[hour and day files]
+    Open --> Reader[the page's reads of the files]
+    Minutes --> Reader
+    Periods --> Reader
+    Reader --> UI[GPUI pages and Metal rendering]
 ```
 
-The collector samples once a second without root and publishes into a bounded ring.
-The separate persister reads it and writes immutable Parquet windows, normally one
-minute each. The ring covers recent publications; the recording supplies older
-history and recovery after a reader falls behind. A recording continues across
-collector runs. Run, boot and publication identities distinguish observations,
-including observations that share a wall-clock second.
+The app starts the recording process as `collector --files PATH --until-input-ends`
+([`recording_process.rs`](../desktop/src/recording_process.rs)). The app holds the process's
+standard input and never writes it, so the kernel ends the input, and with it the process,
+however the app ends. A default launch records into
+`~/Library/Application Support/Flightdeck/recording`, and a launch given `--files PATH` records
+into the files it names, outside the user's Flightdeck folder
+([`live_launch.rs`](../desktop/src/live_launch.rs)).
 
-The desktop attaches to an existing compatible recording or starts its recorder when needed.
-Closing the GUI leaves the recording going. A Quit of the user's own window on the default
-recording asks that recording to stop, and a Quit of any other window detaches, so acquisition
-and saving continue. A launch of the user's own window that finds another build's recording
-asks it to stop through its control file and sends no signal to processes it did not start.
-A recorder whose collector or persister turns out to be of another build, as when Flightdeck is
-replaced while it runs and the recorder starts a worker again from the new bundle, does not retry
-that worker: it asks the recording to stop, lets the other worker end its part, and exits with a
-status the app shows as Flightdeck having been replaced, to be quit and opened again. A worker's
-invariant or configuration failure ends the recording the same way, failed rather than stopped.
-A recording opened with File > Open Recording is read-only. Collector ownership and window
-visibility are separate lifecycles.
+The process reads the Mac once a second without root. Its acquisition thread appends each
+second to the open file, and its seal thread, once a minute, turns the open files into minute
+files, starts `recording_build` as a process of its own to build the hour file of each ended
+hour and the day file of each ended day, and deletes what the retention period no longer keeps
+([`files_run.rs`](../collector/src/files_run.rs),
+[`lifecycle.rs`](../recording_files/src/lifecycle.rs)). A run continues the recording across
+restarts: each start recovers what the run before it left unsealed. One process records a
+recording at a time, through the recording's lock.
+
+The process tells the app each change of its state in one line on its standard output: the
+protocol it speaks, that it records, that appending paused and why, that a minute is left
+unsealed until the next start, and why it is about to stop
+([`told.rs`](../collector/src/files/told.rs)). The app restarts a process that exited after a
+wait of 1 s that doubles at each exit in a row, up to 300 s, and a run of 300 s starts the waits
+again. Three exits in a row, each within 10 s of its start, stop the recording until the user
+retries, and a process that has said nothing past its protocol for 10 s makes the window say so
+([`recording_process_policy.rs`](../desktop/src/recording_process_policy.rs)). A first line of
+another protocol, from a process of another build, ends that process. A Quit asks the process
+to stop with SIGTERM, so it seals its last file, and kills its process group if it has not
+exited within five seconds.
+
+The user's own window also ends the recording an older version kept,
+`~/Library/Application Support/Flightdeck/flightdeck.recording`, so one collector reads the Mac.
+It deletes that recording where an older version wrote it in a format no writer of this version
+appends to. Otherwise it asks that version's recorder to stop through the recording's control
+file, since that recorder outlives an app killed without a Quit, and carries the retention period
+the user saved to it over to the files recording
+([`older_recording.rs`](../desktop/src/older_recording.rs)).
 
 | Part | Responsibility | Starting point |
 | --- | --- | --- |
-| `model` | Shared data types | [`model/src`](../model/src) |
-| `collector` | macOS acquisition, process tracking, ring publication and recording registration | [Collector guide](collector.md), [`collector/src`](../collector/src) |
-| `recorder` | Worker lifecycle, bounded retries, adoption, explicit stop and combined cost reporting | [`collector/src/bin/recorder.rs`](../collector/src/bin/recorder.rs) |
-| `persister` | Separate executable that saves collected readings | [`persister/src/main.rs`](../persister/src/main.rs) |
-| `persistence` | Saved layout, bounded admission, Parquet encoding and query execution | [`persistence/src/lib.rs`](../persistence/src/lib.rs) |
-| `viewer` | Recording interpretation, identities, rates, App histories and live Store | [`viewer/src/lib.rs`](../viewer/src/lib.rs) |
-| `desktop` | Native lifecycle, selection, reader orchestration, presentation and rendering | [Desktop guide](../desktop/README.md), [`desktop/src/main.rs`](../desktop/src/main.rs) |
+| `model` | Shared data types and the App rule | [`model/src`](../model/src) |
+| `collector` | macOS acquisition, process tracking and the recording process | [Collector guide](collector.md), [`collector/src`](../collector/src) |
+| `recording_files` | The recording's format: its encoders, decoders, sealing, builds, retention and reads | [Format](recording-format.md), [`recording_files/src/lib.rs`](../recording_files/src/lib.rs) |
+| `desktop` | Native lifecycle, the recording process's supervision, the page's reads, presentation and rendering | [Desktop guide](../desktop/README.md), [`desktop/src/main.rs`](../desktop/src/main.rs) |
+| `scratch`, `sweep`, `tidy` | Test scratch directories, build output removal and the repository's own rules | [`scratch/src`](../scratch/src), [`sweep/src`](../sweep/src), [`tidy/src/lib.rs`](../tidy/src/lib.rs) |
 
 The root Cargo workspace contains the recording core and tools. The desktop has its
 own workspace and lockfile so UI dependencies stay separate. It depends on the core
-through local path dependencies. The desktop and viewer may allocate. Their memory must
-be bounded by the span of readings they retain rather than process uptime, as required
-by [the coding style](coding-style.md). The collector's acquisition loop follows its
+through local path dependencies. The desktop may allocate. Its memory must be bounded by
+the span of readings it holds rather than process uptime, as required by
+[the coding style](coding-style.md). The collector's acquisition loop follows its
 stricter startup-allocation rules.
 
-## Collection and persistence boundaries
+## Collection boundaries
 
-The acquisition thread owns process watches, startup-sized buffers and ring publication.
-Between one-second deadlines, kqueue wakes it for process lifecycle events. A full event
-buffer rejects optional payload work before acquisition while retaining watch maintenance
-and loss counts. PID scans fill existing capacity without clearing unused storage.
-
-Tick numbers describe the one-second schedule; publication numbers count actual writes to
-the ring. A delayed observation skips the missed tick numbers and retains its acquisition
-timestamps. Consumers can distinguish collection gaps from overwritten publications and
-withhold rates across a gap. The collector never fills missed deadlines with catch-up reads.
+The acquisition thread owns process watches and startup-sized buffers. Between one-second
+deadlines, kqueue wakes it for process lifecycle events. A delayed observation takes the tick
+number of the deadline actually reached, so the ticks it missed stay missed rather than one tick
+spanning them, and the collector never fills missed deadlines with catch-up reads
+([`schedule.rs`](../collector/src/schedule.rs)). A missed tick is a gap in the recording.
 
 Each IOReport and SMC reader owns the validity of its current reading. It invalidates that
 reading before acquisition and exposes it only after the whole read succeeds. A returned
@@ -80,172 +93,55 @@ read error leaves that source unavailable for the tick, while other sources cont
 reader retains its handle and buffers for the next tick; partial updates cannot escape as
 fresh readings. A native call that hangs can still block the acquisition thread.
 
-Each recorder, collector or persister process sends diagnostics through a fixed-capacity queue to
-its own output thread. The producer never waits for the destination; overload loses reports
-with explicit counters. Slow diagnostics therefore do not control the recording's progress.
+The process sends diagnostics through a fixed-capacity queue to an output thread of its own.
+The producer never waits for the destination; overload loses reports with explicit counters,
+so slow diagnostics do not control the recording's progress. The lines it tells the app go to a
+pipe it never waits on: a line the pipe has no room for is dropped and reported, and the
+recording goes on.
 
-The recorder holds only the controller lock. Workers hold their own acquisition and commit
-locks and publish separate fixed-size health records with native process creation identity.
-The private mapping also binds the recording, cohort authority and source compatibility
-fingerprint. Durable health advances after canonical commit synchronization. The persister's
-record also names the end of the run's events it has saved. The collector reads that end each
-tick, and its event log keeps every event the record has not reported saved while it has room
-([`collector.md`](collector.md), The ring). Recorder loss
-leaves healthy workers running; a relaunch verifies survivors before adopting them. A recording
-deleted or moved away ends every process of it, recorder or not, and its ring.
-A persister operating failure receives bounded retries while acquisition continues.
+Every read of the recording checks its bytes and bounds before it uses them, and a file that
+fails its checks is a gap over its seconds rather than a wrong reading
+([The recording's files](recording-format.md), Every read checks its bytes and bounds). New
+process and App GPU time remains unavailable because the inspected native client counters
+cannot establish process-creation ownership. Machine GPU measurements remain supported. The
+[collector guide](collector.md) explains these boundaries in detail.
 
-The persister first reads timing and completion information to decide whether a window is
-ready. Only then does it allocate payload buffers, copy the readings and encode them. It
-still admits and maps the source on each pass, and releases that mapping before encoding.
-Its memory watchdog stays active between operations, including while the main worker waits.
+## How a page reads the files
 
-Recording roots declare separate reader and writer protocol requirements. Readers and writers
-refuse a root of an older format rather than convert it in place, and the app's default launch
-deletes an older recording that no process holds to make a new one. Within one sealed window, Events is one logical table backed by bounded physical
-parts and an index under the same canonical commit. Readers bind each opened part to the
-captured file identity before decoding, then validate row identity and provenance before
-exposing a budgeted frame. The seal records a CRC32C of each table, the event index and each event
-batch in the window's metadata, and every read of a sealed window checks a file's bytes against it
-before any parser sees them. A file that differs refuses the reads that take it, and a changed
-event index refuses the whole window. Two reads decode bytes other than the ones checked. The
-persister's streaming read of one table reads the file again, and compares the file's identity
-around each read, which shows a write through the file system but not a page the disk returns
-with other bytes. The app's cached scan decodes a table from the mapping it checked at
-registration. Measured on macOS 27, a later write to the file changes none of the mapping's pages,
-but a page the kernel drops is read back from disk.
+The page reads the recording's files on the main thread
+([`live_files_chart.rs`](../desktop/src/live_files_chart.rs)). A watch on the files the
+recording appends to signals each time one of them grows and each time the recording opens or
+removes one, and its wake reads the files, so a second reaches the charts as it lands
+([`live_files_watch.rs`](../desktop/src/live_files_watch.rs)). Where no watch follows them, the
+page reads them at its tick, every 250 ms. Only the charts a frame drew read the files, and
+before the first frame every chart of the page does
+([`live_files_projection.rs`](../desktop/src/live_files_projection.rs)). A page reaches back at
+most an hour from its newest second, and each chart reads the coarsest level the recording
+keeps whose span is no wider than the time one pixel of the chart covers
+([`level.rs`](../recording_files/src/level.rs)). The reads themselves are in
+[`read.rs`](../recording_files/src/read.rs), and the lines of the whole Mac each come from one
+function in [`lines.rs`](../recording_files/src/lines.rs), so every reader and every summary
+reads a line the same way.
 
-Recovery also preserves events whose observations have left the ring. Such rows retain
-their native identity and event number, with an explicitly unavailable publication. They
-remain visible to raw queries and do not become App frames. A completed source with no
-recoverable observations commits an event-only object, discoverable through the terminal
-discovery and paging APIs. The ordinary saved-recording Session does not yet expose those
-objects as a selectable inspection source.
-
-New process and App GPU time remains unavailable because the inspected native client
-counters cannot establish process-creation ownership. Machine GPU measurements remain
-supported, and the pages draw no GPU time by App, from older recordings either. The [collector guide](collector.md) explains these
-boundaries, recovery, diagnostic delivery and remaining resource limits in detail.
-
-## Two reading paths inside the desktop
-
-`viewer::store::Store` retains the live Mac's machine and App readings and publishes
-immutable `View`s. The Store owns its ingestion thread and bounded buffers. The live
-pages that `store_panels_machine` (`desktop/src/live_source.rs`) names project a View into
-their machine charts and readouts, and Overview and the Memory, CPU, Energy, Storage and GPU
-pages draw their charts by App from one, without querying the recording on the UI thread.
-
-The page worker wraps `viewer::LiveSession`. It handles initial snapshots, exact
-inspection, saved recordings, every other reading of the other live pages, and details
-not retained in a View. Its request and result mailboxes each have capacity one.
-Cancellation generations prevent an old answer replacing a newer selection.
-
-```mermaid
-flowchart TD
-    Saved[Saved recording] --> Store[Store ingestion thread]
-    Ring[Live ring] --> Store
-    Saved --> Worker[Page query worker]
-    Store --> View[Immutable View]
-    View --> Machine[Machine charts and readouts of the live pages that store_panels_machine names]
-    View --> AppCharts[Charts by App of Overview and the Memory, CPU, Energy, Storage and GPU pages]
-    Worker --> Pages[Bootstrap, inspection and the other readings of other pages]
-    Machine -->|detail absent from View| Worker
-```
-
-Once a page `store_panels_machine` names has complete initial histories and follows a Store
-View, its page worker rests, and any chart by App it shows comes from that View as well. The
-CPU page rests it only once it has built the logical CPUs of the View it shows. A hover
-retained in the View reads there; a missing detail can request the worker. The Store continues
-ingesting while another page follows the live Mac. A chart by App drawn from the View draws
-from the newest View, since the worker's App histories stop 960 s back and the View holds every
-App's ten-second sums for the loaded hour. A View older than a reading that brought the chart
-by App draws nothing, so the chart never holds less than the worker read. Every reading of the
-remaining pages comes from the worker. A hidden window parks the Store, and so does a saved
-recording shown in a live window, while a selected or held second leaves it taking in the live
-Mac. Bootstrap, incomplete histories and unavailable Store data retain the page-worker path.
-
-A held second is a second of the live Mac that the page holds after a click on a chart,
-Return on a second reached with the arrow keys, Enter on the CPU heatmap, Pause, or a
-range dragged on a chart. The page keeps the last second of the window it showed then, so
-the charts keep their window, and the newest View it took, so a range picked while held
-redraws the charts by App from that View without reading the recording. Each read it asks
-of the worker meanwhile is the page whose context ends at that last second, or the held
-second's own reading. Letting go drops the View, which frees its buffers, and the page shows
-what it drew from the View until the Store's next View.
-
-The native timer normally takes completed work every 250 ms. While a restoration
-or another reply is pending, the live window's scheduling also polls promptly for
-that answer. Rendering consumes accepted data; it does not replay a queue of hidden
-updates to animate the chart forward.
+A hover reads the hovered second's readings from the files, which complete it as the page
+draws its next frame. A held second keeps the charts the page showed when it was held, which
+keep the window they were drawn in, and shows the held second's reading from the files over them
+until the user lets go ([`live_hold.rs`](../desktop/src/live_hold.rs)). File > Open Recording
+draws the window's pages from another recording's files, from its newest second.
 
 ## Hiding and restoring a window
 
-Visibility and the selected time are independent. A live selection means “follow
-the latest reading with this range.” A pin means “keep this exact observation and
-this range.” A held second means “keep this second and the seconds the charts showed
-when it was held.” Hiding the window preserves that choice and parks its readers.
-Closing the normal live window retains the request, chart range, pin or held second,
-snapshot and handed-over worker for reopening while the app keeps running in the
-background. A held second also keeps its View through a hide and a close, so the charts
-drawn again show the seconds they showed when it was held.
+A window macOS hides reads nothing: its page lets go of the watch on the files, and its charts
+keep the seconds the files held before the hide. The frame that shows the window again draws
+the files as read at the show, so the charts hold no second older than those the files held then.
 
-| State before hiding or closing | Restore behavior |
-| --- | --- |
-| A live page that `store_panels_machine` names, five minutes selected | Keep five minutes selected, reconcile to the newest endpoint and continue live |
-| A live page that `store_panels_machine` names, another range selected | Preserve that range and follow the newest endpoint |
-| Held second whose reading is complete over the page's readings | Keep the held second, its window and its View without a read |
-| Held second whose reading is still being read, or whose page has no readings yet | Read the page whose context ends at the held window's last second, then the held second's own reading |
-| Complete pinned snapshot | Keep the exact observation and range without a live read |
-| Pin with incomplete histories and a running reader, or with no retained snapshot | Restore that selected observation through the page worker without ingesting new live arrivals |
-| Pin with a retained snapshot whose reader stopped | Keep the snapshot and range without a new request; canceled histories are no longer pending |
-| Another page, or one of those with incomplete initial histories | Restore through the existing page-worker path |
-
-```mermaid
-flowchart TD
-    Show[Window becomes visible] --> Held{Held second?}
-    Held -->|complete over the page's readings| Keep
-    Held -->|still being read| HeldRead[Read the page ending at the held window's last second, then the held second]
-    Held -->|no| Pin{Complete pin?}
-    Pin -->|yes| Keep[Keep snapshot and range; readers stay parked]
-    Pin -->|no| Eligible{A live page that store_panels_machine names, with complete initial histories and Store?}
-    Eligible -->|no| Worker[Restore through page worker]
-    Eligible -->|yes| Covered{Loaded hour held and unread publications retained?}
-    Covered -->|yes| Delta[Keep cached history and predecessors; read bounded ring delta]
-    Covered -->|no| LeftOut{Held hour leaves a minute out?}
-    LeftOut -->|yes| Hour
-    LeftOut -->|no| Reload[Read minutes sealed since the newest whole held minute and reconcile ring]
-    Delta --> Lost{Publication overwritten during read?}
-    Lost -->|yes| Hour[Read the loaded hour's sealed minutes again and reconcile ring]
-    Lost -->|no| Complete[Publish complete replacement View]
-    Reload --> Complete
-    Hour --> Complete
-    Complete --> Live[Draw current selected range and continue live]
-```
-
-Checkpoint reuse requires the same recording and registered ring identity, a
-contiguous unread cursor still inside ring retention, and every saved second of the loaded
-hour, the newest 3,600 s of readings, held, apart from the seconds of a minute that refused
-to load, which a reused checkpoint does not read again. The Store holds that hour whatever range is
-selected, so a range switch leaves its readings as they are. An expired checkpoint reads
-the newest sealed minute the Store holds whole, to seed rates, and every minute the
-recording sealed after it. Where the Store holds no whole sealed minute of that run, as
-after an hour hidden, it loads the hour in place of the seconds it holds. Both loads decode
-up to six neighbouring minutes at once. One that runs short of memory that way is retried
-at once, one minute at a time, which needs the memory of one minute. During restoration the
-Store withholds partial Views until it reaches the current endpoint, or reports a failure.
-Missing or refused readings remain explicit gaps in the replacement. While the held hour
-leaves a minute out, each restoration the checkpoint does not cover retries the hour one
-minute at a time, so a minute that becomes readable fills it then.
-
-Coverage is checked again through consumption. If the writer overwrites an unread
-publication after checkpoint admission, the Store withholds the incomplete View,
-invalidates coverage and reads the loaded hour's sealed minutes again, since the seconds it
-took after the overwritten one would otherwise stand past a gap. Checking coverage
-only before reading would silently omit a reading still recoverable from disk.
-
-The page waits for that replacement instead of submitting a duplicate full-period
-page query. The Store's pending state keeps restoration scheduled until its answer
-arrives.
+Closing the user's own window leaves the app in the menu bar and the recording going
+([`live_background.rs`](../desktop/src/live_background.rs)). The app keeps what the window
+showed: its page, range, pin, the lines a legend hid, held second and what the files drew the
+pages with.
+The window opened again, from the menu bar item or by opening the app, draws the pages with that
+before its first frame, then reads the files as any shown window does. A window that showed a
+recording the user opened shows the live recording when it opens again.
 
 ## Running from login as a launch agent
 
@@ -254,13 +150,6 @@ with no window, launchd starts it again after a crash, and a Quit stays a Quit. 
 the one [the trial](recording-research.md#running-as-a-launch-agent) chose: the app writes its
 own plist to `~/Library/LaunchAgents` and loads it with `launchctl bootstrap`, which needs no
 signature and survives an upgrade.
-
-**Only test builds have it until the switch.** The plan this design follows gives today's app
-only fixes for what its user meets until one release switches it to the recording process's
-files. The agent changes when the app starts and who restarts it, so release builds compile none
-of it, as they compile none of the files mode, and the release's cask has none of its steps. The
-switch's release turns on both: it compiles the agent into release builds and writes the cask
-steps under "The switch's cask" below.
 
 **Which bundle is the user's app.** A bundle's identifier is who it is to macOS: Launch Services
 routes an open to a running app of the same identifier, defaults keep a domain per identifier,
@@ -273,15 +162,15 @@ installed app nor takes over its agent.
 **The agent's plist.** It names the bundle's executable by its absolute path with `--agent`. It
 carries the bundle's `LSEnvironment` as its `EnvironmentVariables`, since launchd applies no
 `LSEnvironment`. It sends the agent's output to `~/Library/Logs/<label>.log`, which the agent
-empties once it has passed 1 MiB, at its start and every minute while it runs, so the log holds
-at most 1 MiB and a minute's output. It sets `RunAtLoad`,
-`KeepAlive` with `SuccessfulExit` false, `LimitLoadToSessionType` Aqua, `ProcessType`
-Interactive, and `AbandonProcessGroup`, since launchd kills what is left of a job's process group
-when the job ends, which would cut short a helper still sealing what it holds. The agent ends its
-helpers itself: at the switch the recording process leads a group of its own and the app ends it
-at its quit. Paths in the plist are absolute, since launchd starts the agent in `/`, and hold no
-control character, which XML forbids or rewrites. In a test build, a registration may name
-files with `--files PATH`, so an agent observed by hand never records into the user's own.
+empties once it has passed 1 MiB, at its start and every minute while it runs, so the log holds at
+most 1 MiB and a minute's output. It sets `RunAtLoad`, `KeepAlive` with `SuccessfulExit` false,
+`LimitLoadToSessionType` Aqua, `ProcessType` Interactive, and `AbandonProcessGroup`, since launchd
+kills what is left of a job's process group when the job ends, which would cut short a helper
+still sealing what it holds. The agent ends its helpers itself: the recording process leads a
+group of its own and the app ends it at its quit. Paths in the plist are absolute, since launchd
+starts the agent in `/`, and hold no control character, which XML forbids or rewrites. A
+registration may name files with `--files PATH`, so an agent observed by hand never records into
+the user's own.
 
 **What a launch does.** A launch is decided once, from what it asks of the agent, whether it
 named any argument, and whether it runs from a bundle:
@@ -406,42 +295,30 @@ writes `~/Library/LaunchAgents` or shows an alert. The real adapters are observe
 test build registered with `just agent-register`. A plist bootstrap and bootout leave no launchd
 override: `launchctl print gui/$UID` lists the same disabled services before and after.
 
-## Why this reduces work
+## Why the window does little work
 
-A covered resume keeps already interpreted history and the raw predecessors used
-to calculate rates. It reads only the unread ring delta. A gap beyond ring retention
-reads the minutes sealed during it rather than every intermediate publication. Its cost
-grows with the gap, up to what loading the hour in place of the held seconds costs, as the
-[measurements](window-resume-performance.md) show.
-The independent page worker stays idle when the Store supplies the page.
-
-Catching up still needs predecessor data to derive correct first-successor rates, so
-the load decodes the newest sealed minute the Store holds whole along with the minutes
-after it, and takes in only the seconds it does not hold. Starting at the first new
-minute would change which of its rates are valid.
-
-The [window-resume performance report](window-resume-performance.md) contains the
-profiles, before/after measurements, memory tradeoff and reproduction protocol.
-Its warm-cache CPU-frame bounds exclude GPU display latency and do not establish
-cold-storage performance or a percentile latency target.
+The page reads only what it shows. A hidden window reads nothing, a chart out of view reads
+nothing, and a chart reads about as many points as it has pixels to draw, from the summaries the
+seal and the builds wrote once, rather than every second of its range. A second reaches the
+charts when the watch wakes the page, not at a poll of the recording. The
+[window-resume performance report](window-resume-performance.md) holds the protocol that
+measures a show, a range switch, a navigation and a hold.
 
 ## Where to trace a change
 
 | Question | Source and behavioral checks |
 | --- | --- |
-| Who starts, attaches to or stops collection? | [`live_launch.rs`](../desktop/src/live_launch.rs), [`live_launch_tests.rs`](../desktop/src/live_launch_tests.rs) |
+| Who starts, restarts and stops the recording process? | [`live_launch.rs`](../desktop/src/live_launch.rs), [`recording_process.rs`](../desktop/src/recording_process.rs), [`recording_process_policy.rs`](../desktop/src/recording_process_policy.rs), [`recording_process_tests.rs`](../desktop/src/recording_process_tests.rs), [`recording_process_policy_tests.rs`](../desktop/src/recording_process_policy_tests.rs) |
+| What does the recording process write and tell the app? | [`files_run.rs`](../collector/src/files_run.rs), [`lifecycle.rs`](../recording_files/src/lifecycle.rs), [`files_state.rs`](../collector/tests/files_state.rs), [`files_kill.rs`](../collector/tests/files_kill.rs) |
+| What happens to the recording an older version kept? | [`older_recording.rs`](../desktop/src/older_recording.rs), [`older_recording_tests.rs`](../desktop/src/older_recording_tests.rs) |
 | How does the app become launchd's agent, and hand an open window to it? | [`agent.rs`](../desktop/src/agent.rs), [`agent_tests.rs`](../desktop/src/agent_tests.rs), [`agent_handover.rs`](../desktop/src/agent_handover.rs) |
 | What survives closing the window? | [`live_background.rs`](../desktop/src/live_background.rs), [`live_background_tests.rs`](../desktop/src/live_background_tests.rs) |
-| When do readers park, resume or hand over? | [`live_dashboard.rs`](../desktop/src/live_dashboard.rs), [`live_source_visibility_tests.rs`](../desktop/src/live_source_visibility_tests.rs) |
-| Which View can a page accept, draw and inspect? | [`live_store_view.rs`](../desktop/src/live_store_view.rs), [`live_store_view_tests.rs`](../desktop/src/live_store_view_tests.rs) |
-| What does a held second keep, and what lets it go? | [`live_hold.rs`](../desktop/src/live_hold.rs), [`live_hold_input_tests.rs`](../desktop/src/live_hold_input_tests.rs) |
-| When can a checkpoint be reused or reloaded? | [`store.rs`](../viewer/src/store.rs), [`store/ring.rs`](../viewer/src/store/ring.rs), [`store/resume_tests.rs`](../viewer/src/store/resume_tests.rs) |
-| How do saved ticks seed valid rates? | [`store/recording.rs`](../viewer/src/store/recording.rs), [`recording/processes.rs`](../viewer/src/recording/processes.rs), [`store/recording_payload_tests.rs`](../viewer/src/store/recording_payload_tests.rs) |
-| How are requests cancelled and exact identities preserved? | [`live_source.rs`](../desktop/src/live_source.rs), [`live_source_tests.rs`](../desktop/src/live_source_tests.rs) |
+| When does a page read the files, and which charts read them? | [`live_files_chart.rs`](../desktop/src/live_files_chart.rs), [`live_files_watch.rs`](../desktop/src/live_files_watch.rs), [`live_files_chart_tests.rs`](../desktop/src/live_files_chart_tests.rs), [`live_files_watch_tests.rs`](../desktop/src/live_files_watch_tests.rs) |
+| Which lines does a chart draw? | [`live_files_projection.rs`](../desktop/src/live_files_projection.rs), [`read.rs`](../recording_files/src/read.rs), [`lines.rs`](../recording_files/src/lines.rs), [`live_files_projection_tests.rs`](../desktop/src/live_files_projection_tests.rs) |
+| What does a held second keep, and what lets it go? | [`live_hold.rs`](../desktop/src/live_hold.rs), [`live_files_hold_tests.rs`](../desktop/src/live_files_hold_tests.rs), [`live_hold_input_tests.rs`](../desktop/src/live_hold_input_tests.rs) |
 
 For development checks use the [root README's Check section](../README.md#check).
-The CI workflow runs `just check-root` and `just check-desktop`, with the persistence
-package's tests in two jobs of their own and `just test-event-capacity` and
-`just test-process-capacity` in another. The
+The CI workflow runs `just check-root` and `just check-desktop`, and
+`just test-recording-capacity` in a job of its own. The
 [native verification record](../desktop/LIVE.md) distinguishes automated checks
 from observations that still require an interactive Mac session.
