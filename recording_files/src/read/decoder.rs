@@ -79,11 +79,16 @@ pub(super) fn rows_owners<'a>(
     grouping: &mut Option<AppGrouping>,
     decoded: &DecodedFile,
     asked: impl IntoIterator<Item = OwnerMeasure<'a>>,
+    left: &mut usize,
 ) -> Result<Vec<Arc<FileOwners>>, ReadError> {
     let mut owners = Vec::new();
     for owner in asked {
         let grouping = grouping.get_or_insert_with(AppGrouping::new);
-        owners.extend(owners_kept(read_apps_rows(grouping, decoded, owner))?);
+        if let Some(result) = owners_kept(read_apps_rows(grouping, decoded, owner))? {
+            super::open_cache::charge(left, result.kept_bytes())?;
+            owners.push(result);
+        }
     }
+    super::open_cache::charge(left, super::open_cache::allocated(&owners))?;
     Ok(owners)
 }

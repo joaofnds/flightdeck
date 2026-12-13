@@ -24,6 +24,7 @@ use crate::retention::{Clock, RetentionPeriod};
 mod apps;
 mod decoder;
 pub mod incident;
+mod open_cache;
 mod plan;
 mod summaries;
 
@@ -779,10 +780,9 @@ pub struct Reader {
     hour: PeriodFile,
     day: PeriodFile,
     open: OpenFileReader,
-    /// What the reader read of each open file the last read listed that is its run's newest part,
-    /// the one the collector may still append to, from which it reads on over the seconds the
-    /// collector appended since, rather than read the minute again.
+    /// Most recently used last. A read evicts old decoders before allocating another.
     opens: Vec<(FileName, OpenRead)>,
+    revision: open_cache::OpenRevision,
     /// The points of each open file the last read listed that its run had gone past, which a
     /// later read takes rather than read the file again, since the collector appends only to a
     /// run's newest part.
@@ -893,6 +893,7 @@ impl Reader {
             day: PeriodFile::with_room(Period::Day),
             open: OpenFileReader::new(),
             opens: Vec::new(),
+            revision: open_cache::OpenRevision::default(),
             closed: Vec::new(),
             files_read: 0,
             sealed: Vec::new(),
@@ -1153,7 +1154,7 @@ impl Reader {
             seconds.end.strict_sub(seconds.start) <= Level::Hour.span_seconds(),
             "a read of seconds covers at most an hour"
         );
-        self.read_at_runs(recording, seconds, Level::Second, runs, points)
+        self.read_at_runs(recording, seconds, Level::Second, runs, points, None)
     }
 
     /// Reads into `points` what the recording at `recording` holds of wall seconds `seconds` at
@@ -1175,7 +1176,31 @@ impl Reader {
         level: Level,
         points: &mut Points,
     ) -> Result<(), ReadError> {
-        self.read_at_runs(recording, seconds, level, Runs::Every, points)
+        self.read_at_runs(recording, seconds, level, Runs::Every, points, None)
+    }
+
+    /// Like `read_at`, also track changes to the exact interval of an incident.
+    /// Its edges may cut through the spans drawn on the chart.
+    ///
+    /// # Errors
+    ///
+    /// Returns the chart read error or a refusal for an invalid incident interval.
+    ///
+    /// # Panics
+    ///
+    /// The chart interval must meet the same bounds as in `read_at`.
+    pub fn read_at_tracking(
+        &mut self,
+        recording: &Path,
+        seconds: Range<u64>,
+        level: Level,
+        points: &mut Points,
+        exact: Range<u64>,
+    ) -> Result<(), ReadError> {
+        if exact.is_empty() || exact.start < seconds.start || exact.end > seconds.end {
+            return Err(ReadError::Refused);
+        }
+        self.read_at_runs(recording, seconds, level, Runs::Every, points, Some(exact))
     }
 
     /// Reads into `points` what the files of `runs` hold of wall seconds `seconds` at `level`, as
@@ -1187,6 +1212,7 @@ impl Reader {
         level: Level,
         runs: Runs,
         points: &mut Points,
+        tracking: Option<Range<u64>>,
     ) -> Result<(), ReadError> {
         assert!(seconds.start <= seconds.end);
         // A recording keeps no reading longer than its retention period, so a longer range is a
@@ -1207,7 +1233,8 @@ impl Reader {
         }
         points.clear(level, &seconds);
         let root = Directory::open(recording).map_err(|error| ReadError::of(&error))?;
-        let plan = Plan::new(&seconds, level, read_stamp_kept_min(&root)).taking(runs);
+        let mut plan = Plan::new(&seconds, level, read_stamp_kept_min(&root)).taking(runs);
+        plan.tracking = tracking;
         if level > Level::Second {
             return self.read_summaries(&root, &plan, points);
         }
@@ -1249,11 +1276,11 @@ impl Reader {
             .open_directory(&Name::text("open"))
             .map_err(|error| ReadError::of(&error))?;
         let mut opens = Vec::new();
-        let (mut names, past_bound) = self.read_opens_names(&open, plan)?;
-        // Each run's parts come in order, so each but the last of a run is one the collector no
-        // longer appends to, and the reads they free serve its last.
-        names.sort_by_key(open_part);
-        let (mut reads, mut spares) = read_opens_kept(std::mem::take(&mut self.opens), &names);
+        let mut ticks = Vec::new();
+        let (mut names, past_bound) = self.read_opens_names(&open, plan, &mut ticks)?;
+        // Earlier parts of one run cannot grow. Only their points need to survive.
+        names.sort_by_key(|name| self.open_order(name));
+        let mut left = open_cache::POINT_BYTES_MAX;
         let mut closed_kept = std::mem::take(&mut self.closed);
         for (index, name) in names.iter().enumerate() {
             let FileName::Open {
@@ -1272,22 +1299,15 @@ impl Reader {
                     .iter()
                     .position(|closed| closed.name == *name && points.reads_as(&closed.points));
                 if let Some(kept) = kept {
+                    closed_kept[kept].points.charge_open(&mut left)?;
                     self.closed.push(closed_kept.swap_remove(kept));
                     continue;
                 }
             }
 
-            let mut read = reads[index]
-                .take()
-                .or_else(|| spares.pop())
-                .unwrap_or_else(OpenRead::new);
-            let file = self.read_opens_file(&open, name, points, &mut read);
-            if newest {
-                self.opens.push((*name, read));
-            } else {
-                read.restart();
-                spares.push(read);
-            }
+            let mut read = self.open_decoder(*name);
+            let file = self.read_opens_file(&open, name, points, &mut read, &mut left);
+            self.opens.push((*name, read));
             match file {
                 Ok(Some((minute, part_points))) if !newest => self.closed.push(ClosedPart {
                     name: *name,
@@ -1299,10 +1319,15 @@ impl Reader {
                 Err(ReadError::Refused) => {
                     let wall_minute = plan.open_minute(minute_of_day);
                     let refused = points.refused(&minute_seconds(wall_minute));
+                    refused.charge_open(&mut left)?;
                     opens.push(((wall_minute, run, part), refused));
                 }
                 Err(error) => return Err(error),
             }
+        }
+        self.opens.retain(|(name, _)| names.contains(name));
+        if let Some(exact) = &plan.tracking {
+            self.observe_opens(exact, &opens, ticks);
         }
         Ok((opens, past_bound))
     }
@@ -1315,16 +1340,19 @@ impl Reader {
         name: &FileName,
         points: &Points,
         read: &mut OpenRead,
+        left: &mut usize,
     ) -> Result<Option<(Minute, Points)>, ReadError> {
         let Some(minute) = self.read_opens_file_decode(open, name, read)? else {
             return Ok(None);
         };
         let mut file = points.of_file(read.file(), &[])?;
-        file.owners.extend(rows_owners(
+        file.charge_open(left)?;
+        file.owners = rows_owners(
             &mut self.decoder.grouping,
             read.file(),
             owners_read(points.asked()),
-        )?);
+            left,
+        )?;
         Ok(Some((minute, file)))
     }
 
@@ -1556,8 +1584,14 @@ impl Reader {
         &mut self,
         open: &Directory,
         plan: &Plan,
+        ticks: &mut Vec<(Minute, usize)>,
     ) -> Result<(Vec<FileName>, bool), ReadError> {
+        let exact = plan
+            .tracking
+            .as_ref()
+            .map(|range| Plan::new(range, Level::Second, 0));
         let mut names = Vec::new();
+        let mut leading = Vec::new();
         let listed = self
             .listing
             .list(open, self.bounds.open_entries, |name| {
@@ -1567,13 +1601,24 @@ impl Reader {
                     },
                 ) = name_parse("open", name)
                 {
-                    if plan.takes_open(minute_of_day) && plan.takes_run(run) {
-                        names.push(parsed);
+                    if plan.takes_run(run) {
+                        if plan.takes_open(minute_of_day) {
+                            names.push(parsed);
+                        } else if exact
+                            .as_ref()
+                            .is_some_and(|exact| exact.takes_open(minute_of_day))
+                        {
+                            leading.push(parsed);
+                        }
                     }
                 }
             })
             .map_err(|error| ReadError::of(&error))?;
-        Ok((names, listed.past_bound))
+        let past_bound = listed.past_bound;
+        if let Some(exact) = &plan.tracking {
+            self.leading_ticks(open, &leading, exact, ticks)?;
+        }
+        Ok((names, past_bound))
     }
 
     /// The files of `day`, the directory of `wall_day`, that are the recording's, and whether the
@@ -1816,26 +1861,6 @@ fn day_opened(root: &Directory, wall_day: u64) -> Result<Option<Directory>, Read
 fn day_seconds(wall_day: u64) -> Range<u64> {
     let start = wall_day.strict_mul(Period::Day.seconds());
     start..start.strict_add(Period::Day.seconds())
-}
-
-/// The read `kept` holds of each of the open files `names`, in their order, none where it holds
-/// none, and the reads of the files `names` leaves out, each made to read another file from its
-/// start, since an open file holds a minute's rows.
-fn read_opens_kept(
-    kept: Vec<(FileName, OpenRead)>,
-    names: &[FileName],
-) -> (Vec<Option<OpenRead>>, Vec<OpenRead>) {
-    let mut reads: Vec<Option<OpenRead>> = names.iter().map(|_| None).collect();
-    let mut spares = Vec::new();
-    for (name, mut read) in kept {
-        if let Some(index) = names.iter().position(|listed| *listed == name) {
-            reads[index] = Some(read);
-        } else {
-            read.restart();
-            spares.push(read);
-        }
-    }
-    (reads, spares)
 }
 
 /// The run and part of the open file `name`.

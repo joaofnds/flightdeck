@@ -166,6 +166,44 @@ struct OwnerSummary {
 }
 
 impl FileOwners {
+    /// Buffer payload retained for this file and measure. Count each key's
+    /// allocation, since the same long bundle paths can occur under every measure.
+    pub(super) fn kept_bytes(&self) -> usize {
+        use super::open_cache::allocated;
+        let selection = match &self.held {
+            OwnersHeld::Apps => 0,
+            OwnersHeld::GroupsOf((_, app)) | OwnersHeld::App((_, app)) => app.capacity(),
+        };
+        let readings = match &self.readings {
+            FileReadings::Seconds {
+                ticks,
+                tick_indexes,
+                seconds,
+            } => allocated(ticks)
+                .strict_add(allocated(tick_indexes))
+                .strict_add(allocated(seconds)),
+            FileReadings::Spans {
+                point_indexes,
+                summaries,
+            } => allocated(point_indexes).strict_add(allocated(summaries)),
+        };
+        [
+            size_of::<Self>(),
+            selection,
+            readings,
+            allocated(&self.keys),
+            self.keys
+                .iter()
+                .map(|(_, key)| key.capacity())
+                .sum::<usize>(),
+            allocated(&self.points),
+            allocated(&self.starts),
+            allocated(&self.whole),
+        ]
+        .into_iter()
+        .fold(0, usize::strict_add)
+    }
+
     /// The owners `owners` under measure `measure`, whose keys are `keys`, of the minute file
     /// whose run, part, minute and ticks `tables` gives, each wall second a point, from
     /// `readings`, each an owner's index in `keys`, a tick's index in the file's ticks and the

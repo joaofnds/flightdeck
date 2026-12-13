@@ -822,16 +822,17 @@ recordings need not be read (owner, 2026-11-02).
   and its process groups read in 10.3 to 11.3 ms alone and in 16.4 to 18.9 ms with every App. A
   file whose App columns fail their checks adds no App to the page, and its lines read as they
   would.
-- **An open file read again.** A reader keeps what it read of each open file its last read
-  listed that is its run's newest part, up to the file's last whole second, and its next read of
-  the file decodes only the seconds appended since, so each reader of a chart that follows the
-  newest second decodes each second once rather than the whole open minute every second. A run
-  appends only to its newest part, so of each other open file the reader keeps the points, as of a
-  sealed minute file, rather than its rows, which hold a minute. It reads the file from its start
-  where its last read stopped inside a second, whose first pieces changed the counts and gauges the
-  rest are read against (`OpenFileReader::read_on`). A collector shortens an open file only back
-  to its last whole second, after a second it failed to write, so a reader never kept a second
-  the file loses.
+- **An open file read again.** Each chart reader keeps up to two decoded open files. This
+  covers both runs during a restart. The reader visits cached runs first and reuses the least
+  recently used decoder for another file. Eviction costs a full read the next time that file
+  supplies rows. A run appends only to its newest part, so the reader can reuse the points of
+  earlier parts even after it evicts their rows. Each set of open parts has a 32 MiB allowance
+  for chart points, including App and process group names and readings under every requested
+  measure. Exceeding it fails the whole read with a memory error.
+  A matching decoder continues after the last whole second. It starts over if it stopped inside
+  a second whose first pieces changed counts and gauges (`OpenFileReader::read_on`). After
+  a failed write the collector can shorten a file only to the last whole second, so it cannot
+  remove a second the reader kept.
 - A reader leaves out each minute, hour and day file whose stamp is older than the retention
   period by the clock as the last seal saved it, so what a chart draws ends where retention does,
   though retention may not have deleted every such file yet (`Clock::kept_from`). A period that

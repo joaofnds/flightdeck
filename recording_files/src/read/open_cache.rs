@@ -1,0 +1,174 @@
+//! Open parts can outlive a restart. Bound both the decoded rows and the chart data
+//! kept across all of them, including the keys and readings in each App ranking.
+use super::{FileName, Minute, OpenRead, Points, Reader, SECOND_NS};
+use crate::ReadError;
+
+/// Keep the two newest reads in use so a restart with two open runs still reads
+/// incrementally. A third file can reuse the least recently used decoder.
+pub(super) const DECODERS: usize = 2;
+pub(super) const POINT_BYTES_MAX: usize = 32 * 1_024 * 1_024;
+
+const LIMIT: ReadError = ReadError::Unreadable(std::io::ErrorKind::OutOfMemory);
+
+pub(super) fn charge(left: &mut usize, bytes: usize) -> Result<(), ReadError> {
+    *left = left.checked_sub(bytes).ok_or(LIMIT)?;
+    Ok(())
+}
+
+/// Runs may overlap inside one summary span. Compare their contributing tick
+/// counts before reducing them to a single chart point. Whole ticks are immutable.
+#[derive(Default)]
+pub(super) struct OpenRevision {
+    number: u64,
+    ticks: Vec<(Minute, usize)>,
+}
+
+impl Reader {
+    /// Changes when the open parts contributing to the last `read_at_tracking` change.
+    /// Compare only on the same reader and recording.
+    #[must_use]
+    pub fn open_revision(&self) -> u64 {
+        self.revision.number
+    }
+
+    /// A summary can round its first span into the next minute. Count the
+    /// preceding tick data for exact reads without adding a span to the chart.
+    pub(super) fn leading_ticks(
+        &mut self,
+        open: &crate::directory::Directory,
+        names: &[FileName],
+        seconds: &std::ops::Range<u64>,
+        ticks: &mut Vec<(Minute, usize)>,
+    ) -> Result<(), ReadError> {
+        for name in names {
+            let mut read = self.open_decoder(*name);
+            let minute = self.read_opens_file_decode(open, name, &mut read)?;
+            if let Some(minute) = minute {
+                let count = read
+                    .file()
+                    .tables
+                    .ticks
+                    .iter()
+                    .filter(|tick| seconds.contains(&(tick.wall_ns / SECOND_NS)))
+                    .count();
+                if count > 0 {
+                    ticks.push((minute, count));
+                }
+            }
+            self.opens.push((*name, read));
+        }
+        Ok(())
+    }
+
+    pub(super) fn observe_opens(
+        &mut self,
+        exact: &std::ops::Range<u64>,
+        opens: &[(Minute, Points)],
+        mut ticks: Vec<(Minute, usize)>,
+    ) {
+        let closed = self.closed.iter().map(|part| (&part.minute, &part.points));
+        let parts = opens
+            .iter()
+            .map(|(minute, file)| (minute, file))
+            .chain(closed);
+        for (minute, file) in parts {
+            let count = file
+                .places
+                .iter()
+                .filter(|place| exact.contains(&(place.wall_ns / SECOND_NS)))
+                .count();
+            if count > 0 {
+                ticks.push((*minute, count));
+            }
+        }
+        ticks.sort_unstable();
+        if self.revision.ticks != ticks {
+            self.revision.number = self.revision.number.strict_add(1);
+            self.revision.ticks = ticks;
+        }
+    }
+
+    /// Visit both cached runs before a third run can evict one. Keep parts of
+    /// each run together and in order so only its newest part can grow.
+    pub(super) fn open_order(&self, name: &FileName) -> (bool, [u8; 16], u32) {
+        let (run, part) = super::open_part(name);
+        let cached = self
+            .opens
+            .iter()
+            .any(|(file, _)| super::open_part(file).0 == run);
+        (!cached, run, part)
+    }
+
+    pub(super) fn open_decoder(&mut self, name: FileName) -> OpenRead {
+        assert!(self.opens.len() <= DECODERS);
+        if let Some(index) = self.opens.iter().position(|(kept, _)| *kept == name) {
+            return self.opens.remove(index).1;
+        }
+        if self.opens.len() < DECODERS {
+            return OpenRead::new();
+        }
+
+        let (_, mut read) = self.opens.remove(0);
+        read.restart();
+        read
+    }
+}
+
+pub(super) fn allocated<T>(list: &Vec<T>) -> usize {
+    size_of::<T>().strict_mul(list.capacity())
+}
+
+impl Points {
+    /// Charge the complete result before retaining a part. Exceeding the budget
+    /// refuses the whole read, never a successful prefix with missing Apps.
+    pub(super) fn charge_open(&self, left: &mut usize) -> Result<(), ReadError> {
+        let facts = self.facts.as_ref().map_or(0, |(_, facts)| {
+            let text = [&facts.model, &facts.chip, &facts.architecture]
+                .into_iter()
+                .flatten()
+                .map(String::capacity)
+                .sum::<usize>();
+            text.strict_add(
+                facts
+                    .levels
+                    .iter()
+                    .flatten()
+                    .map(|level| level.name.capacity())
+                    .sum::<usize>(),
+            )
+        });
+        let app = self
+            .apps
+            .alone
+            .as_ref()
+            .map_or(0, |(_, key)| key.capacity());
+        let group = self.groups.as_ref().map_or(0, |groups| {
+            groups
+                .app
+                .1
+                .capacity()
+                .strict_add(allocated(&groups.measures))
+        });
+        let bytes = [
+            size_of::<Self>(),
+            allocated(&self.lines),
+            allocated(&self.places),
+            allocated(&self.spans),
+            allocated(&self.values),
+            allocated(&self.highs),
+            allocated(&self.gaps),
+            allocated(&self.apps.measures),
+            allocated(&self.owners),
+            self.owners
+                .iter()
+                .map(|owners| owners.kept_bytes())
+                .sum::<usize>(),
+            facts,
+            app,
+            group,
+        ]
+        .into_iter()
+        .fold(0, usize::strict_add);
+        charge(left, bytes)
+    }
+}

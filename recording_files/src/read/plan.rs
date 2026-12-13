@@ -18,6 +18,7 @@ const DAY_MINUTES: u64 = 1_440;
 /// within its range, the oldest stamp of a file it reads, and the runs whose files it reads.
 pub(crate) struct Plan {
     level: Level,
+    pub(super) tracking: Option<Range<u64>>,
     seconds: Range<u64>,
     stamp_kept_min: u64,
     runs: Runs,
@@ -43,6 +44,7 @@ impl Plan {
         let end = range.end.div_ceil(span).strict_mul(span).max(start);
         Self {
             level,
+            tracking: None,
             seconds: start..end,
             stamp_kept_min,
             runs: Runs::Every,

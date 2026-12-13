@@ -177,7 +177,9 @@ fn an_open_file_a_seal_deleted_after_the_listing_holds_no_second() {
     };
     let points = Points::new(&[Line::CpuBusy]);
 
-    let read = Reader::new().read_opens_file(&open, &gone, &points, &mut OpenRead::new());
+    let mut left = super::open_cache::POINT_BYTES_MAX;
+    let read =
+        Reader::new().read_opens_file(&open, &gone, &points, &mut OpenRead::new(), &mut left);
 
     assert!(matches!(read, Ok(None)), "{:?}", read.err());
 }
@@ -695,6 +697,142 @@ fn a_read_of_seconds_keeps_only_the_sealed_files_it_read() {
         .unwrap();
 
     assert_eq!(reader.files_read() - before, 2);
+}
+
+#[test]
+fn the_open_revision_tracks_appends_inside_a_span_but_ignores_later_ticks() {
+    let scratch = Scratch::new("chart-revision");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING - 60);
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    let mut written = Vec::new();
+    let mut reader = Reader::new();
+    let mut points = Points::new(&[Line::CpuBusy]);
+    let mut read = || {
+        reader
+            .read_at_tracking(
+                &path,
+                MORNING..MORNING + 10,
+                Level::TenSeconds,
+                &mut points,
+                MORNING..MORNING + 10,
+            )
+            .unwrap();
+        assert_eq!(points.count(), 1);
+        reader.open_revision()
+    };
+    record(&mut process, &mut mac, 0..2, &mut written);
+    let before = read();
+    record(&mut process, &mut mac, 2..3, &mut written);
+    let changed = read();
+    mac.wait(10);
+    record(&mut process, &mut mac, 3..4, &mut written);
+
+    assert_ne!(before, changed);
+    assert_eq!(changed, read());
+}
+
+#[test]
+fn the_open_revision_includes_the_leading_partial_span_and_excludes_the_tail() {
+    // At 10-second resolution neither append changes the plotted spans. Only the
+    // earlier one contributes a tick to the exact selection, in the preceding minute.
+    let scratch = Scratch::new("chart-revision-edges");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING - 5);
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    let mut written = Vec::new();
+    let mut reader = Reader::new();
+    let mut points = Points::new(&[Line::CpuBusy]);
+    let mut read = || {
+        let seconds = MORNING + 54..MORNING + 71;
+        reader
+            .read_at_tracking(
+                &path,
+                seconds.start - 1..seconds.end,
+                Level::TenSeconds,
+                &mut points,
+                seconds,
+            )
+            .unwrap();
+        reader.open_revision()
+    };
+    let before = read();
+    record(&mut process, &mut mac, 0..1, &mut written);
+    let changed = read();
+    mac.wait(16);
+    record(&mut process, &mut mac, 1..2, &mut written);
+
+    assert_ne!(before, changed);
+    assert_eq!(changed, read());
+}
+
+#[test]
+fn the_chart_bounds_open_decoders_across_restarts() {
+    // Each run leaves one part open. Count the retained allocations on the first
+    // read, then check every identity again after the decoders have changed hands.
+    use crate::lifecycle::{Appender, AppenderStart, Run, Shared};
+
+    let scratch = Scratch::new("chart-many-runs");
+    let path = recording_path(&scratch.0);
+    let recording = Recording::open(&path).unwrap();
+    let mut mac = Mac::booted_at(MORNING - 60);
+    let mut second = Second::new();
+    let mut facts = [0; FACTS_BYTES_MAX];
+    let length = facts_encode(&Facts::default(), &mut facts).unwrap();
+    let start = AppenderStart {
+        retention_offset_ns: 0,
+        facts: &facts[..length],
+    };
+    for id in 1..=8 {
+        let run = Run {
+            identity: [id; 16],
+            boot: 1,
+            shared: Shared::new(),
+        };
+        let mut writer = Appender::new(&recording, run, &start).unwrap();
+        second_at(&mut second, &mac, 0, 1);
+        let app = [id; 3_500];
+        let written = writer.append(&second, |_| model::programs::Program {
+            executable_name: b"tool",
+            app_path: Some(&app),
+        });
+        assert_eq!(written, Outcome::Written);
+        writer.close();
+        mac.wait(1);
+    }
+    let mut reader = Reader::new();
+    let mut points = Points::with_apps(&[Line::CpuBusy], &[0, 1, 2, 3, 4]);
+    let mut read = || {
+        reader
+            .read_seconds(&path, MORNING..MORNING + 8, &mut points)
+            .unwrap();
+        assert_eq!(points.count(), 8);
+        for id in 1..=8 {
+            assert_eq!(points.place(usize::from(id - 1)).name().run, [id; 16]);
+        }
+    };
+
+    let kept = crate::allocator_count::bytes_kept_by(&mut read);
+    read();
+
+    assert!(kept < 120 * 1_024 * 1_024, "{kept}");
+    assert_eq!(reader.opens.len(), 2);
+    // A single ranking fits this allowance. Refuse before retaining all five.
+    let open = Directory::open(&path.join("open")).unwrap();
+    let (name, mut decoder) = reader.opens.pop().unwrap();
+    let mut remaining = 10_000;
+    let limited = reader.read_opens_file(&open, &name, &points, &mut decoder, &mut remaining);
+    assert!(matches!(
+        limited,
+        Err(ReadError::Unreadable(io::ErrorKind::OutOfMemory))
+    ));
+    assert!(remaining < 6_500);
+    // Even the names alone need 8 runs x 5 measures x 3,500 bytes.
+    let mut left = 8 * 5 * 3_500;
+    assert_eq!(
+        points.charge_open(&mut left),
+        Err(ReadError::Unreadable(io::ErrorKind::OutOfMemory))
+    );
 }
 
 #[test]
