@@ -225,6 +225,30 @@ fn fail_isolation_and_run_retention(seal: &InterruptedSeal) {
 }
 
 #[test]
+fn a_torn_repair_never_replaces_the_only_copy_of_the_final_tick() {
+    // Goal: a damaged repair cannot replace rows that only the longer minute holds.
+    // Method: shorten the source, force a rewrite and truncate the temporary output.
+    let seal = InterruptedSeal::new();
+    restamp(&seal, 0);
+    truncate(&seal.source, length(&seal.source) - 1);
+    let name = seal.minute.file_name().unwrap().to_str().unwrap();
+    let temporary = seal.path.join("open").join(format!(".{name}.tmp"));
+    let mut first = true;
+    let mut damage = |step| {
+        if step == Step::MinuteWritten && std::mem::take(&mut first) {
+            truncate(&temporary, 64);
+        }
+        Ok(())
+    };
+
+    let process = Process::start(&seal.path, &seal.mac, [2; 16], &mut damage).unwrap();
+    assert_eq!(process.sealer.seals_dropped(), 1);
+    drop(process);
+
+    seal.check_restarts();
+}
+
+#[test]
 fn the_only_surviving_suffix_stays_reachable_while_correcting_a_stamp() {
     // Goal: a crash while correcting a stale stamp cannot orphan the last complete tick.
     // Method: leave the final tick only in a misdated minute and interrupt the rewrite.

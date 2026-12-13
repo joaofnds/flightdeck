@@ -812,7 +812,7 @@ impl<Builder: Build> Sealer<Builder> {
             stamp,
         );
         self.remove_quietly(&temporary)?;
-        let expected = match self.seal_write(file, &temporary, stamp, steps) {
+        let expected = match self.seal_write(file, &temporary, target, stamp, steps) {
             Ok(expected) => expected,
             Err(failure) => {
                 if let Failure::Io(_) = failure {
@@ -827,13 +827,22 @@ impl<Builder: Build> Sealer<Builder> {
             return Err(Failure::Io(error));
         }
         steps(Step::MinuteRenamed)?;
-        let published = day.open_regular(&name)?;
+        self.verify_minute(&day.open_regular(&name)?, target, &expected)?;
+        Ok(())
+    }
+
+    fn verify_minute(
+        &mut self,
+        file: &File,
+        target: &FileName,
+        expected: &Expected,
+    ) -> io::Result<()> {
         if self
             .verification
-            .check(&published, target, &self.tables, Some(&expected))?
+            .check(file, target, &self.tables, Some(expected))?
             != MinuteCopy::Matches
         {
-            return Err(io::Error::from(io::ErrorKind::InvalidData).into());
+            return Err(io::ErrorKind::InvalidData.into());
         }
         Ok(())
     }
@@ -842,6 +851,7 @@ impl<Builder: Build> Sealer<Builder> {
         &mut self,
         source: Input<'_>,
         temporary: &Name,
+        target: &FileName,
         stamp: u64,
         steps: Steps<'_>,
     ) -> Result<Expected, Failure> {
@@ -849,6 +859,10 @@ impl<Builder: Build> Sealer<Builder> {
         let expected = self.encode(source, stamp, Some(&mut out))?;
         steps(Step::MinuteWritten)?;
         self.sync_file(&out)?;
+        // A joined repair will replace the only indexed copy of the suffix.
+        if matches!(source, Input::Joined(_)) {
+            self.verify_minute(&self.open.open_regular(temporary)?, target, &expected)?;
+        }
         Ok(expected)
     }
 
