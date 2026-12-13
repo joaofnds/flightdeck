@@ -24,8 +24,6 @@ impl Fixture {
         };
         write_executable(&inputs.executable, b"app");
         write_executable(&root.join("collector"), b"collector");
-        write_executable(&root.join("persister"), b"persister");
-        write_executable(&root.join("recorder"), b"recorder");
         write_executable(&root.join("recording_build"), b"recording_build");
         Self { root, inputs }
     }
@@ -59,14 +57,6 @@ fn complete_bundle_keeps_the_built_executables_and_resources() {
     assert_eq!(
         std::fs::read(contents.join("Helpers/collector")).unwrap(),
         b"collector"
-    );
-    assert_eq!(
-        std::fs::read(contents.join("Helpers/persister")).unwrap(),
-        b"persister"
-    );
-    assert_eq!(
-        std::fs::read(contents.join("Helpers/recorder")).unwrap(),
-        b"recorder"
     );
 }
 
@@ -114,14 +104,14 @@ fn missing_collector_leaves_the_output_untouched() {
 }
 
 #[test]
-fn missing_persister_preserves_an_existing_bundle() {
+fn missing_recording_build_preserves_an_existing_bundle() {
     // Goal: failed preflight leaves the previous distributable artifact available.
-    // Method: seed a prior bundle and remove the second required helper source.
+    // Method: seed a prior bundle and remove the last required helper source.
     let fixture = Fixture::new();
     std::fs::create_dir(&fixture.inputs.output).unwrap();
     let previous = fixture.inputs.output.join("previous");
     std::fs::write(&previous, b"accepted bundle").unwrap();
-    std::fs::remove_file(fixture.root.join("persister")).unwrap();
+    std::fs::remove_file(fixture.root.join("recording_build")).unwrap();
 
     let result = create_from(&fixture.inputs);
 
@@ -158,8 +148,7 @@ fn rebuilt_bundle_replaces_each_executable_with_a_new_file() {
     let names = [
         "MacOS/flightdeck",
         "Helpers/collector",
-        "Helpers/recorder",
-        "Helpers/persister",
+        "Helpers/recording_build",
     ];
     let before = names.map(|name| std::fs::metadata(contents.join(name)).unwrap().ino());
     write_executable(&fixture.inputs.executable, b"rebuilt app");

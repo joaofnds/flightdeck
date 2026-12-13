@@ -2,40 +2,12 @@
 members = [
     "collector",
     "model",
-    "persistence",
-    "persister",
     "recording_files",
     "scratch",
     "sweep",
     "tidy",
-    "viewer",
 ]
 resolver = "3"
-
-[workspace.dependencies.polars]
-git = "https://github.com/pola-rs/polars"
-rev = "22a147de3d2bb2e44b97338a2510816c7105c9f2"
-default-features = false
-features = ["lazy", "parquet", "sql", "dtype-u8", "dtype-u16"]
-
-[workspace.dependencies.polars-parquet]
-git = "https://github.com/pola-rs/polars"
-rev = "22a147de3d2bb2e44b97338a2510816c7105c9f2"
-default-features = false
-
-[workspace.dependencies.polars-buffer]
-git = "https://github.com/pola-rs/polars"
-rev = "22a147de3d2bb2e44b97338a2510816c7105c9f2"
-default-features = false
-
-[workspace.dependencies.polars-arrow]
-git = "https://github.com/pola-rs/polars"
-rev = "22a147de3d2bb2e44b97338a2510816c7105c9f2"
-default-features = false
-
-[patch.crates-io.hashbrown]
-git = "https://github.com/pola-rs/hashbrown"
-rev = "d76a6f81abd8f388676aff15068236a8d21c7e1a"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
@@ -63,7 +35,7 @@ unused_result_ok = "warn"
 [profile.dev]
 debug = false
 
-# Optimized dependencies keep the native engine's debug unwind tables within Mach-O limits.
+# zstd-sys builds its C at the profile's opt-level, and the recording's tests compress with it.
 [profile.dev.package."*"]
 opt-level = 1
 
@@ -73,9 +45,6 @@ opt-level = 1
 opt-level = 1
 
 [profile.dev.package.model]
-opt-level = 1
-
-[profile.dev.package.persistence]
 opt-level = 1
 
 # Its bench's tests generate a recording and build its hour and day files, which unoptimized took

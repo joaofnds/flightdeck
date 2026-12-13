@@ -84,11 +84,5 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return bundle::create();
     }
     let options = performance::Options::parse()?;
-    // The check was that polars' block of zeros took no resident pages, which holds with no
-    // polars linked. The bundle recipe passes the flag until it drops it, and opens no window.
-    if options.check() {
-        eprintln!("flightdeck --check: the app links no polars, so it holds no block of zeros");
-        return Ok(());
-    }
     live_launch::run(&options)
 }

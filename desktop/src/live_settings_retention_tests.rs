@@ -76,7 +76,7 @@ impl RetentionRoot {
 
 #[gpui::test]
 fn a_recording_with_no_period_keeps_its_readings_for_one_day(cx: &mut TestAppContext) {
-    // Goal: the page states the default the persister and the readers apply.
+    // Goal: the page states the default the recording process applies.
     // Method: open the page over a recording that holds no period.
     let root = RetentionRoot::new();
 
@@ -105,7 +105,7 @@ fn opening_settings_shows_the_period_the_recording_holds(cx: &mut TestAppContext
 
 #[gpui::test]
 fn raising_the_amount_saves_a_longer_period(cx: &mut TestAppContext) {
-    // Goal: the choice reaches what the persister and the readers read.
+    // Goal: the choice reaches what the recording process reads.
     // Method: raise the amount through a click and read the recording's period.
     let root = RetentionRoot::new();
     let mut harness = root.page(cx);
@@ -133,7 +133,7 @@ fn lowering_the_amount_saves_a_shorter_period(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_minute_is_the_shortest_period_the_page_saves(cx: &mut TestAppContext) {
-    // Goal: the page cannot leave a period no reader or persister accepts.
+    // Goal: the page cannot leave a period the recording process refuses.
     // Method: lower the amount from one minute.
     let root = RetentionRoot::holding(60);
     let mut harness = root.page(cx);
@@ -147,8 +147,8 @@ fn a_minute_is_the_shortest_period_the_page_saves(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn ten_years_is_the_longest_period_the_page_saves(cx: &mut TestAppContext) {
-    // Goal: the page cannot leave a period no reader or persister accepts, which would stop removal
-    // until someone chose another.
+    // Goal: the page cannot leave a period the recording process refuses, which would stop
+    // removal until someone chose another.
     // Method: raise the amount from the longest period.
     let root = RetentionRoot::holding(TEN_YEARS_SECONDS);
     let mut harness = root.page(cx);

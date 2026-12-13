@@ -17,13 +17,6 @@ pub struct Options {
     /// Whether the launch named no argument, as an open from Finder or the Dock does, so it asks
     /// for the user's own window and nothing else.
     pub bare: bool,
-    mode: RunMode,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum RunMode {
-    Interactive,
-    Check,
 }
 
 impl Options {
@@ -49,7 +42,6 @@ impl Options {
             control: None,
             agent: None,
             bare: arguments.is_empty(),
-            mode: RunMode::Interactive,
         };
         if arguments.len() > 20 {
             return Err("too many arguments".into());
@@ -88,10 +80,6 @@ impl Options {
         )
     }
 
-    pub fn check(&self) -> bool {
-        self.mode == RunMode::Check
-    }
-
     /// A launch with `--files` opens a live window that follows the recording process it starts on
     /// those files. It runs no other way, and the path may not lie in the user's own Flightdeck
     /// folder, so such a launch never touches the user's recording or preferences. The path is
@@ -100,9 +88,6 @@ impl Options {
         let Some(files) = &self.files else {
             return Ok(());
         };
-        if self.mode != RunMode::Interactive {
-            return Err("--files opens a live window, never a check".to_owned());
-        }
         let own = path_resolved(&users_own_folder()?)?;
         let files = path_resolved(files)?;
         if files.starts_with(&own) {
@@ -132,9 +117,6 @@ impl Options {
             return Ok(());
         };
 
-        if self.mode == RunMode::Check {
-            return Err("--check opens no window, so it takes no --seconds");
-        }
         if !(1..=1800).contains(&seconds) {
             return Err("Live window seconds must be 1..1800");
         }
@@ -169,7 +151,6 @@ impl Options {
                 );
                 position += 1;
             }
-            "--check" => self.mode = RunMode::Check,
             "--minutes" => {
                 let minutes = arguments
                     .get(position)
@@ -262,7 +243,7 @@ fn path_resolved(path: &std::path::Path) -> Result<std::path::PathBuf, String> {
 /// Prints the flags and ends the process, as `--help` asks.
 fn parse_argument_help() -> ! {
     println!(
-        "flightdeck [--files PATH] [--page ROUTE] [--minutes 15|60] [--hardware] [--check]\n\
+        "flightdeck [--files PATH] [--page ROUTE] [--minutes 15|60] [--hardware]\n\
          [--seconds 1..1800] (with --files)\n\
          [--control SOCKET] (with --files; automation builds: hidden window, socket commands)"
     );
@@ -326,7 +307,6 @@ mod tests {
         an_agent_with_minutes_is_refused: ["--agent", "--minutes", "15"];
         an_agent_with_the_hardware_view_is_refused: ["--agent", "--hardware"];
         an_agent_with_a_timed_run_is_refused: ["--agent", "--seconds", "5"];
-        an_agent_with_a_check_is_refused: ["--agent", "--check"];
         an_agent_with_files_and_a_page_is_refused:
             ["--agent", "--files", "/scratch/f", "--page", "cpu"];
         an_unregistering_with_files_is_refused: ["--agent-unregister", "--files", "/scratch/f"];
@@ -387,17 +367,17 @@ mod tests {
     }
 
     #[test]
-    fn files_with_a_check_are_refused() {
-        // Goal: a launch with `--files` opens only the live window it follows, never a check,
-        // which would ignore it.
-        // Method: parse `--files` with `--check`.
-        let arguments = ["--files", "/a", "--check"].map(str::to_owned);
+    fn a_check_is_unknown() {
+        // Goal: the app links no polars, whose block of zeros the check measured, so `--check`
+        // is refused as unknown rather than run as a check of nothing.
+        // Method: parse `--check` alone.
+        let arguments = ["--check"].map(str::to_owned);
 
         let parsed = Options::parse_arguments(&arguments);
 
         assert_eq!(
             parsed.err().map(|error| error.to_string()),
-            Some("--files opens a live window, never a check".to_owned())
+            Some("unknown flag --check".to_owned())
         );
     }
 
@@ -605,29 +585,5 @@ mod tests {
         let options = Options::parse_arguments(&arguments).unwrap();
 
         assert_eq!(options.seconds, Some(1));
-    }
-
-    macro_rules! check_with_seconds_refused {
-        ($($name:ident: $arguments:expr;)*) => {$(
-            #[test]
-            fn $name() {
-                // Goal: a check opens no window, so a duration given with it is refused rather
-                // than ignored.
-                // Method: parse `--check` with `--seconds`, in either order.
-                let arguments = $arguments.map(str::to_owned);
-
-                let parsed = Options::parse_arguments(&arguments);
-
-                assert_eq!(
-                    parsed.err().map(|error| error.to_string()),
-                    Some("--check opens no window, so it takes no --seconds".to_owned())
-                );
-            }
-        )*};
-    }
-
-    check_with_seconds_refused! {
-        a_check_before_its_seconds_is_refused: ["--check", "--seconds", "1"];
-        a_check_after_its_seconds_is_refused: ["--seconds", "1", "--check"];
     }
 }

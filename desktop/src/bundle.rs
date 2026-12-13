@@ -116,7 +116,7 @@ struct Inputs {
 }
 
 /// The programs the packaged app starts, which the bundle carries in `Contents/Helpers`.
-const HELPERS: [&str; 4] = ["collector", "persister", "recorder", "recording_build"];
+const HELPERS: [&str; 2] = ["collector", "recording_build"];
 
 const RESOURCES: [(&str, &[u8]); 2] = [
     (

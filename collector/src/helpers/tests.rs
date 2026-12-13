@@ -8,11 +8,11 @@ fn an_app_in_a_bundle_finds_its_helper_among_the_bundle_s_helpers() {
     // Method: look up a helper for an executable in a bundle's Contents/MacOS.
     let executable = Path::new("/Applications/Flightdeck.app/Contents/MacOS/flightdeck");
 
-    let helper = helper_of(executable, "recorder").unwrap();
+    let helper = helper_of(executable, "collector").unwrap();
 
     assert_eq!(
         helper,
-        Path::new("/Applications/Flightdeck.app/Contents/Helpers/recorder")
+        Path::new("/Applications/Flightdeck.app/Contents/Helpers/collector")
     );
 }
 

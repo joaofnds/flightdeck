@@ -20,13 +20,7 @@ fn main() -> io::Result<()> {
 
 fn main_fingerprint(directory: &Path, output: &mut impl Write) -> io::Result<u64> {
     let mut files = Vec::new();
-    for root in [
-        "src",
-        "../persister/src",
-        "../persistence/src",
-        "../model/src",
-        "../recording_files/src",
-    ] {
+    for root in ["src", "../model/src", "../recording_files/src"] {
         writeln!(output, "cargo::rerun-if-changed={root}")?;
         for path in main_sources(&directory.join(root))? {
             files.push(
@@ -42,8 +36,6 @@ fn main_fingerprint(directory: &Path, output: &mut impl Write) -> io::Result<u64
         "build.rs",
         "../Cargo.toml",
         "../Cargo.lock",
-        "../persister/Cargo.toml",
-        "../persistence/Cargo.toml",
         "../model/Cargo.toml",
         "../recording_files/Cargo.toml",
     ] {
@@ -129,18 +121,14 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    const INPUTS: [&str; 13] = [
+    const INPUTS: [&str; 9] = [
         "collector/src/worker.rs",
-        "persister/src/worker.rs",
-        "persistence/src/worker.rs",
         "model/src/worker.rs",
         "recording_files/src/worker.rs",
         "collector/Cargo.toml",
         "collector/build.rs",
         "Cargo.toml",
         "Cargo.lock",
-        "persister/Cargo.toml",
-        "persistence/Cargo.toml",
         "model/Cargo.toml",
         "recording_files/Cargo.toml",
     ];
@@ -163,8 +151,6 @@ mod tests {
     }
 
     required_input!(requires_collector_source, "collector/src/worker.rs");
-    required_input!(requires_persister_source, "persister/src/worker.rs");
-    required_input!(requires_persistence_source, "persistence/src/worker.rs");
     required_input!(requires_model_source, "model/src/worker.rs");
     required_input!(
         requires_recording_files_source,
@@ -174,8 +160,6 @@ mod tests {
     required_input!(requires_build_script, "collector/build.rs");
     required_input!(requires_workspace_manifest, "Cargo.toml");
     required_input!(requires_workspace_lockfile, "Cargo.lock");
-    required_input!(requires_persister_manifest, "persister/Cargo.toml");
-    required_input!(requires_persistence_manifest, "persistence/Cargo.toml");
     required_input!(requires_model_manifest, "model/Cargo.toml");
     required_input!(
         requires_recording_files_manifest,
@@ -200,16 +184,12 @@ mod tests {
             paths,
             [
                 "src",
-                "../persister/src",
-                "../persistence/src",
                 "../model/src",
                 "../recording_files/src",
                 "Cargo.toml",
                 "build.rs",
                 "../Cargo.toml",
                 "../Cargo.lock",
-                "../persister/Cargo.toml",
-                "../persistence/Cargo.toml",
                 "../model/Cargo.toml",
                 "../recording_files/Cargo.toml",
             ]
@@ -227,8 +207,8 @@ mod tests {
         fs::write(fixture.0.join("model/src/worker.rs.bak"), b"editor").unwrap();
         assert_eq!(before, fixture.fingerprint());
 
-        fs::create_dir(fixture.0.join("persistence/src/nested")).unwrap();
-        fs::write(fixture.0.join("persistence/src/nested/new.rs"), b"new").unwrap();
+        fs::create_dir(fixture.0.join("recording_files/src/nested")).unwrap();
+        fs::write(fixture.0.join("recording_files/src/nested/new.rs"), b"new").unwrap();
 
         assert_ne!(before, fixture.fingerprint());
         assert_eq!(build_literal(before).len(), 21);

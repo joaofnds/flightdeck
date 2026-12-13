@@ -1,6 +1,6 @@
-//! Where each of Flightdeck's programs finds the programs it starts: the app its recorder or its
-//! recording process, the recorder its collector and persister, and the recording process its
-//! builder. One rule serves them all, so a bundle and a build lay their programs out alike.
+//! Where each of Flightdeck's programs finds the programs it starts: the app its recording
+//! process, and the recording process its builder. One rule serves them all, so a bundle and a
+//! build lay their programs out alike.
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};

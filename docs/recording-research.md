@@ -2341,57 +2341,6 @@ its heading, and fails when the heading is gone, on a dependency with no case, o
 missing an entry, and on a case whose crate no member depends on.
 
 
-### serde_json
-
-- Used: The viewer-only Rust adapter projects recording data into bounded JSON values for the Rust desktop client and diagnostic tools. Raw query cells remain decimal strings or NULL, preserving stored integers without floating-point conversion. The crate is pinned to =1.0.157, the first release past RUSTSEC-2026-0649 and RUSTSEC-2026-0650, and the version polars-core, polars-io, polars-utils and Polars' object-store dependency resolve to as well, since each asks only for `1`.
-- Performance: Requests use 512-row pages and at most 4096 contextual observations. Rust callers consume values directly. Whole-client allocation, query latency and footprint still require measurement. Another JSON encoder would duplicate escaping and integer correctness work.
-- Maintenance: Keep Cargo.lock and check wide integers, NULL and refused reads through the Rust projection. This reuses serde, serde_core, itoa, memchr and zmij already present in the engine graph. Recheck bounds and the serde_json changelog on upgrades.
-
-
-### polars
-
-- Used: Persistence constructs typed DataFrames and writes sorted, immutable Parquet tables of schema version 1; the viewer runs bounded native SQL plans over saved files and staged frames. The source is pinned to the Python Polars 2.0.0 release commit `22a147de3d2bb2e44b97338a2510816c7105c9f2`, whose Rust workspace version is 0.55.1. The published Rust crate 0.55.2 is a different release. Default features are disabled; Flightdeck selects lazy execution, SQL, Parquet and narrow unsigned integers. The collector does not depend on Polars.
-- Performance: A prototype on Rust Polars 0.55.2 returned the same typed answers as DuckDB on representative snapshot, context and process-history scans, including wide counters and binary paths. Implementing its columnar optimizer, SIMD kernels, Parquet decoding and Zstandard encoding here would add substantial maintenance work. The Viewer query measurements section compares the 2.0 release with DuckDB through the viewer's public calls.
-- Maintenance: Keep the exact release commit, `Cargo.lock` and `desktop/Cargo.lock`. The release also requires its upstream `hashbrown` patch at `d76a6f81abd8f388676aff15068236a8d21c7e1a`; downstream workspace roots must repeat that Cargo patch. Its SQL crate enables a broad set of expression features, and the Parquet graph includes asynchronous I/O, HTTP/TLS and object-store support even though Flightdeck uses local files and synchronous application code. Default lazy collection uses Streaming at this pin; explicitly selected engines remain separate paths. Query cancellation is cooperative. Each viewer request records the cancellation epoch it started under and refuses its result once a newer request has advanced the epoch, even if a kernel finishes after cancellation. Row limits on the frames copied from the ring, and result and cache limits, bound logical work, but Polars supplies no working-memory quota of its own. The persister retains its separate process and physical-footprint watchdog. Startup defaults both native worker pools to one thread through a same-PID re-exec before engine or UI initialization, except the desktop app's compute pool, which starts with six, since the app reads a chart context and its older tail on six threads at once and each waits on that pool for its queries. The app gives the recorder the one-thread worker settings regardless of its own settings; the recorder's persister inherits those values. A historical `sample` profile of the viewer benchmark worker showed four `tokio-rt-worker` threads besides those pools, and each viewer request runs a short-lived cancellation watcher thread. Explicit positive settings from 1 through 64 are preserved; other values return an error. Library callers choose their own startup policy. Resource measurements must record effective settings and the observed native pool size. Recheck types, ordering, query cancellation, memory and compiler support on upgrades. Sources: [2.0 release](https://github.com/pola-rs/polars/releases/tag/py-2.0.0), [release dependency pins](https://github.com/pola-rs/polars/blob/22a147de3d2bb2e44b97338a2510816c7105c9f2/Cargo.toml).
-
-
-### base64
-
-- Used: Before the native reader opens a saved file, Flightdeck checks its metadata against fixed bounds. This decodes the embedded Arrow schema so Flightdeck can check its IPC envelope before the pinned native reader converts it. Version =0.22.1 already belongs to the Polars Parquet graph; default features are disabled and only allocation support is requested.
-- Performance: The existing 4 MiB footer bound limits this metadata decode. Admission checks the two native envelope forms before schema inference, avoiding a second handwritten Base64 implementation.
-- Maintenance: Retain malformed short-envelope regressions alongside valid native and legacy metadata cases. Recheck the guard against the pinned Parquet reader on upgrades.
-
-### polars-buffer
-
-- Used: The opt-in sealed-table adapter moves admitted immutable bytes and their compressed-byte reservation into `Buffer::from_owner`, then supplies `ScanSources::Buffers` to the existing lazy Parquet scanner. This crate already belongs to the Polars graph; its direct pin uses the same `22a147de3d2bb2e44b97338a2510816c7105c9f2` revision with defaults disabled.
-- Performance: The bridge moves the original byte allocation; Buffer clones and slices share its owner. Implementing compatible reference counting and native scan sources here would duplicate the dependency's ownership machinery. Native schema inspection still copies footer bytes, and decoding/results require separate accounting.
-- Maintenance: Keep both lockfiles and this revision aligned with polars. Check backing-pointer preservation, clone/slice lifetime and destruction before reservation release. The foreign-owner box, shared-storage box and source Arc remain unresolved native wrapper allocations; their sizes cannot be added to the reservation inside the foreign owner because it releases before those wrappers are freed. Default lazy collection at this pin uses Streaming; explicitly chosen engines are separate paths. Preserve scan options and query ordering when upgrading.
-
-### polars-arrow
-
-- Used: The bounded event source adapter attaches byte reservations to its Arrow value and validity buffers, so clones and slices of those buffers keep their charge. Buffers created by outer query transformations need separate accounting, tracked by P08 of the architecture remediation. This names the same Arrow types already used by Polars at revision `22a147de3d2bb2e44b97338a2510816c7105c9f2`, with default features disabled; it adds no external implementation to the dependency graph.
-- Performance: Compacting each bounded event part releases detached program arenas before the next part is read. Buffer ownership carries the reservation without copying again when a result is cloned or sliced.
-- Maintenance: Keep this pin and both lockfiles aligned with Polars. Test every event column type, validity bitmap, clone, slice and last-owner release. The narrow bitmap constructor must check its bit offset and length against the owned byte buffer before using the native unchecked constructor.
-
-### polars-arrow-format
-
-
-- Used: The saved-file checks examine embedded Arrow IPC schemas through native borrowed generated accessors before Polars converts their types. Version =0.2.1 already belongs to the selected native graph; default features are disabled and only IPC support is requested.
-- Performance: Admission limits fields, metadata entries and the aggregate bytes a native conversion may copy, including repeated references to a shared FlatBuffer string. It rejects unsupported nested, dictionary and extension types without recursively unpacking a schema. A separate IPC parser would duplicate the format's offset and tag validation.
-- Maintenance: Keep this version aligned with polars-arrow. Retain abort-child regressions for unsupported native type tags, exact scalar-width compatibility, and shared-string amplification when upgrading. These metadata bounds do not establish an allocator quota for native value decoding.
-
-### polars-parquet
-
-- Used: The saved-file checks read native Parquet footer and page metadata before the native reader opens the file. This crate uses the same exact Polars release commit as the encoder and viewer, with default features disabled. It is already part of Polars' Parquet dependency graph.
-- Performance: Admission checks page headers and seeks past compressed bodies before value decoding. It limits declared file, footer, page, row and expanded sizes; these checks are admission estimates, not an allocator quota. Reimplementing Parquet metadata conversion would duplicate the decoder's format handling.
-- Maintenance: Keep its revision aligned with polars. Exercise malformed lengths, offsets and allocation declarations through the bounded Thrift wrapper before upgrading. Runtime value decoding remains the native engine's responsibility.
-
-### polars-parquet-format
-
-- Used: The saved-file checks wrap this generated Thrift protocol and metadata reader with container, allocation and nesting limits. Version =0.1.0 is already a transitive dependency of the pinned Polars release; default features are disabled.
-- Performance: The wrapper rejects oversized container declarations before the generated reader reserves their elements, without decoding compressed values. A separate parser would duplicate both the Parquet schema and compact Thrift encoding.
-- Maintenance: Keep the direct version aligned with polars-parquet. Recheck generated collection allocation and field-identifier handling on upgrades, retaining regressions for oversized metadata and malformed field deltas.
-
 ### zstd-sys
 
 - Used: The recording's files (docs/recording-format.md) compress each piece of a second at level 1 and each column of a minute or hour file at level 3, and decompress them in one shot into a buffer of the length the record states. `recording_files` calls `ZSTD_compress2`, `ZSTD_decompressDCtx`, `ZSTD_getFrameContentSize` and, for contexts that never allocate after startup, `ZSTD_estimateCCtxSize_usingCParams`, `ZSTD_estimateDCtxSize`, `ZSTD_initStaticCCtx` and `ZSTD_initStaticDCtx`, which zstd declares only in its experimental section, hence the `experimental` feature. Version =2.1.2, which vendors zstd 1.5.7, is the one Cargo.lock already holds through Polars' Parquet writer. Default features are off: no `legacy` decoders and no dictionary builder. A Cargo build that also compiles Polars unifies features and turns `legacy` back on for that build, so every decoder checks the zstd1 frame magic, 0xFD2FB528, before it calls zstd, and a static decompression context refuses legacy frames in any case.

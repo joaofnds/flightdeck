@@ -350,25 +350,6 @@ mod tests {
     }
 
     #[test]
-    fn a_recorder_refuses_a_previous_writers_recording_before_it_takes_its_lock_there() {
-        // Goal: the recorder, whose lock file lives in the recording, adds nothing to a previous
-        // writer's recording when it refuses it.
-        // Method: start the real recorder on one and compare every name and byte under the root.
-        let ring = RetainedRing::new();
-        previous_recording(&ring.root, b"00000000000000010000000000000002\n");
-        let before = previous_recording_files(&ring.root);
-
-        let refused = std::process::Command::new(env!("CARGO_BIN_EXE_recorder"))
-            .arg("--recording")
-            .arg(&ring.root)
-            .output()
-            .unwrap();
-
-        assert!(!refused.status.success());
-        assert_eq!(previous_recording_files(&ring.root), before);
-    }
-
-    #[test]
     fn a_change_to_the_recording_during_a_check_never_refuses_it() {
         // Goal: a writer that replaces the recording's state while another process starts does not
         // fail that process's start.

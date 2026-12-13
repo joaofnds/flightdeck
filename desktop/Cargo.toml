@@ -7,10 +7,6 @@ publish = false
 # Keep UI dependencies in a separate lockfile from the recording workspace.
 [workspace]
 
-[patch.crates-io.hashbrown]
-git = "https://github.com/pola-rs/hashbrown"
-rev = "d76a6f81abd8f388676aff15068236a8d21c7e1a"
-
 [dependencies]
 collector = { path = "../collector" }
 model = { path = "../model" }
