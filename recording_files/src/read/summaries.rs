@@ -32,6 +32,7 @@ pub(super) struct Spans {
     seconds: Range<u64>,
     lines: Vec<Line>,
     summaries: BTreeMap<u64, Vec<SeriesSummary<ReadingName>>>,
+    ticks: BTreeMap<u64, u64>,
     /// The seconds of each line that a file holds and the read could not take.
     gaps: Vec<Gap>,
     /// The facts of the newest open or minute file the read took, and that file's minute, run
@@ -62,6 +63,7 @@ impl Spans {
             seconds,
             lines: lines.to_vec(),
             summaries: BTreeMap::new(),
+            ticks: BTreeMap::new(),
             gaps: Vec::new(),
             facts: None,
             apps: apps.clone(),
@@ -79,6 +81,9 @@ impl Spans {
     /// sealed file gave.
     fn take(&mut self, file: &Self) {
         assert_eq!(file.asked(), self.asked());
+        for (&start, &ticks) in &file.ticks {
+            self.add_ticks(start, ticks);
+        }
         self.owners.extend(file.owners.iter().cloned());
         for (&start, summaries) in &file.summaries {
             for (position, summary) in summaries.iter().enumerate() {
@@ -117,6 +122,22 @@ impl Spans {
         summaries[position].merge(Kind::Float, summary);
     }
 
+    fn add_ticks(&mut self, second: u64, ticks: u64) {
+        if ticks > 0 && self.seconds.contains(&second) {
+            let span = self.level.span_seconds();
+            let start = second.strict_div(span).strict_mul(span); // floors
+            let count = self.ticks.entry(start).or_default();
+            *count = count.strict_add(ticks);
+        }
+    }
+
+    fn add_totals(&mut self, start: u64, totals: &[crate::minute::SpanTotals]) {
+        for (index, span) in totals.iter().enumerate() {
+            let offset = u64_from_usize(index).strict_mul(self.level.span_seconds());
+            self.add_ticks(start.strict_add(offset), span.seconds);
+        }
+    }
+
     /// Takes in each reading and gap of `seconds`, the points of an open file's seconds.
     fn add_seconds(&mut self, seconds: &Points) {
         assert_eq!(seconds.asked(), self.asked());
@@ -127,6 +148,7 @@ impl Spans {
         }
         for index in 0..seconds.count() {
             let name = seconds.place(index).name();
+            self.add_ticks(name.wall_second, 1);
             for position in 0..self.lines.len() {
                 if let Some(value) = seconds.value(index, self.lines[position]) {
                     let mut summary = SeriesSummary::default();
@@ -153,6 +175,7 @@ impl Spans {
         let none = vec![SeriesSummary::default(); self.lines.len()];
         for start in self.points_held() {
             points.spans.push(start);
+            points.span_ticks.push(self.ticks.get(&start).copied().unwrap_or(0));
             for summary in self.summaries.get(&start).unwrap_or(&none) {
                 points
                     .values
@@ -537,6 +560,7 @@ impl FileDecoder {
         let minute = (header.wall_minute, header.run, header.part);
         facts_newer(&mut spans.facts, &(minute, of_file_facts(&header.facts)?));
         let (seconds, run) = (minute_seconds(header.wall_minute), header.run);
+        spans.add_totals(seconds.start, &header.spans[..crate::minute::SPANS]);
         let minute = &mut self.minute;
         minute.load(file, &summaries_minute_columns(spans.asked()))?;
         // A minute file holds one run, and its decoder refuses a name of any other.
@@ -590,6 +614,7 @@ fn period_spans_take(
     let period = reader.period();
     let start = reader.header().start.strict_mul(period.seconds());
     let seconds = start..start.strict_add(period.seconds());
+    spans.add_totals(start, reader.header().totals(period, level));
     summaries_take(
         spans,
         (seconds, level.span_seconds()),

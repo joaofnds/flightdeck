@@ -72,6 +72,8 @@ pub struct Points {
     places: Vec<Place>,
     /// Each span's first wall second, at a level of summaries.
     spans: Vec<u64>,
+    /// Contributing ticks, independent of which lines were measured on each tick.
+    span_ticks: Vec<u64>,
     /// Each point's value of each line, point by point, in the order of `lines`: a reading, or a
     /// span's first reading.
     values: Vec<Option<f64>>,
@@ -228,6 +230,7 @@ impl Points {
             level: Level::Second,
             places: Vec::new(),
             spans: Vec::new(),
+            span_ticks: Vec::new(),
             values: Vec::new(),
             highs: Vec::new(),
             facts: None,
@@ -529,6 +532,18 @@ impl Points {
         }
     }
 
+    /// The number of recorded ticks represented by this point, including ticks
+    /// on which a particular reading was absent.
+    #[must_use]
+    pub fn ticks(&self, index: usize) -> u64 {
+        assert!(index < self.count());
+        if self.level == Level::Second {
+            1
+        } else {
+            self.span_ticks[index]
+        }
+    }
+
     /// Where reading `index` stands, at the second level, since a span has no one place.
     #[must_use]
     pub fn place(&self, index: usize) -> &Place {
@@ -629,6 +644,7 @@ impl Points {
         self.owners.clear();
         self.places.clear();
         self.spans.clear();
+        self.span_ticks.clear();
         self.values.clear();
         self.highs.clear();
         self.facts = None;
