@@ -92,14 +92,14 @@ impl LiveDashboard {
         let Some(chart) = self.files_chart_shown() else {
             return;
         };
-        let dragged = chart.pending.as_ref().map_or_else(
-            || GroupControls::of(self).dragged,
-            |pending| pending.controls.dragged,
-        );
+        let controls = chart
+            .pending
+            .as_ref()
+            .map_or_else(|| GroupControls::of(self), |pending| pending.controls);
         let mut seconds = chart.panels_seconds.clone();
         let mut whole = None;
         let mut held = None;
-        if let Some(second) = chart.read_second.filter(|_| !dragged) {
+        if let Some(second) = controls.exact_second(chart) {
             whole = Some(seconds);
             seconds = second..second.strict_add(1);
             held = chart.displayed_reading();

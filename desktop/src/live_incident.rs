@@ -98,6 +98,12 @@ pub(super) struct GroupControls {
 }
 
 impl GroupControls {
+    // A drag holds a time anchor. Only a pin or hover narrows coverage
+    // and process membership to one reading within the interval.
+    fn exact_second(self, chart: &FilesChart) -> Option<u64> {
+        chart.read_second.filter(|_| !self.dragged)
+    }
+
     pub(super) fn of(page: &LiveDashboard) -> Self {
         let pin = page.pinned_second();
         Self {
@@ -371,12 +377,10 @@ impl LiveDashboard {
             return None;
         }
 
-        // A drag holds a time anchor even if it ends at the newest tick.
-        // Inspect one tick only when the user hovers or pins it in that interval.
-        let dragged = GroupControls::of(self).dragged;
-        let held = match chosen.second {
-            Some(_) if !dragged => Some(chart.shown()?),
-            _ => None,
+        let controls = GroupControls::of(self);
+        let held = match controls.exact_second(chart) {
+            Some(_) => Some(chart.shown()?),
+            None => None,
         };
         let (kind, app) = files_app_key(chosen.app?).ok()?;
         Some(Query {
@@ -395,7 +399,7 @@ impl LiveDashboard {
             } else {
                 chart.reader.open_revision()
             },
-            newest_wall_ns: if held.is_some() || dragged {
+            newest_wall_ns: if held.is_some() || controls.dragged {
                 None
             } else {
                 chart.newest_wall_ns
