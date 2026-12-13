@@ -6,9 +6,9 @@
 use std::ops::Range;
 
 use super::{
-    FORMAT_VERSION, GaugeTable, Gauges, ITEM_COALITION, ITEM_COALITION_ROW, ITEM_EVENT, ITEM_LABEL,
-    ITEM_MACHINE, ITEM_PROCESS, ITEM_PROCESS_ROW, ITEM_PROGRAM, ITEM_TICK, OPEN_MAGIC, OpenHeader,
-    PIECE_LAST, RECORD_HEADER, RECORD_PIECE, STATE_ATTRIBUTION, STATE_IDLE,
+    FORMAT_VERSION, GaugeTable, Gauges, ITEM_COALITION, ITEM_COALITION_ROW, ITEM_EVENT, ITEM_EXIT,
+    ITEM_LABEL, ITEM_MACHINE, ITEM_PROCESS, ITEM_PROCESS_ROW, ITEM_PROGRAM, ITEM_TICK, OPEN_MAGIC,
+    OpenHeader, PIECE_LAST, RECORD_HEADER, RECORD_PIECE, STATE_ATTRIBUTION, STATE_IDLE,
 };
 use crate::bounds::{
     COALITION_ROWS_MAX, EVENTS_MAX, FACTS_BYTES_MAX, LABEL_TEXT_BYTES_MAX, LABELS_MAX,
@@ -70,11 +70,36 @@ pub struct DecodedCoalition {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DecodedEvent {
+    /// None for legacy exits and for all starts and execs.
+    pub exit: Option<crate::exit::ExitEvidence>,
     pub number: u64,
     pub kind: u8,
     pub process: u32,
     pub coalition: u64,
     pub noticed: u8,
+}
+
+impl DecodedEvent {
+    pub(crate) fn check_exit(&self, tables: &OpenTables, tick: u64) -> Result<(), Refusal> {
+        let Some(exit) = &self.exit else {
+            return Ok(());
+        };
+
+        if self.kind != 3 || self.coalition != 0 {
+            return Err(Refusal);
+        }
+
+        let process = tables
+            .processes
+            .get(usize_from_u32(self.process))
+            .ok_or(Refusal)?;
+        exit.check_event(
+            &process.identity,
+            process.program.is_some(),
+            tick,
+            self.noticed,
+        )
+    }
 }
 
 /// An open file's header, its tables and the tick of each whole second, in lists with room for
@@ -112,6 +137,7 @@ pub struct DecodedFile {
     pub process_rows: Vec<DecodedProcess>,
     pub coalition_rows: Vec<DecodedCoalition>,
     pub events: Vec<DecodedEvent>,
+    keep_events: bool,
     /// The lengths of the row lists where the last whole second ended, as the tables keep theirs.
     whole: RowLengths,
 }
@@ -200,12 +226,22 @@ impl DecodedFile {
     #[must_use]
     pub fn new() -> Self {
         Self {
+            events: Vec::with_capacity(EVENTS_MAX),
+            keep_events: true,
+            ..Self::for_readings()
+        }
+    }
+
+    /// Charts check the entire tick but never inspect individual events.
+    pub(crate) fn for_readings() -> Self {
+        Self {
             tables: OpenTables::new(),
             seconds: Vec::with_capacity(SECONDS_MAX),
             machine: Vec::with_capacity(SECONDS_MAX * MACHINE_VALUES_PER_SECOND_MAX),
             process_rows: Vec::with_capacity(PROCESS_ROWS_MAX),
             coalition_rows: Vec::with_capacity(COALITION_ROWS_MAX),
-            events: Vec::with_capacity(EVENTS_MAX),
+            events: Vec::new(),
+            keep_events: false,
             whole: RowLengths::default(),
         }
     }
@@ -423,6 +459,10 @@ impl Visit for OpenTables {
         Ok(())
     }
 
+    fn event(&mut self, event: &DecodedEvent) -> Result<(), Refusal> {
+        event.check_exit(self, self.ticks.last().ok_or(Refusal)?.tick)
+    }
+
     fn second_end(&mut self) -> Result<(), Refusal> {
         self.whole = self.lengths();
         Ok(())
@@ -480,7 +520,10 @@ impl Visit for DecodedFile {
     }
 
     fn event(&mut self, event: &DecodedEvent) -> Result<(), Refusal> {
-        self.events.push(*event);
+        self.tables.event(event)?;
+        if self.keep_events {
+            self.events.push(*event);
+        }
         Ok(())
     }
 
@@ -517,7 +560,7 @@ pub(crate) struct OpenRead {
 impl OpenRead {
     pub(crate) fn new() -> Self {
         Self {
-            file: DecodedFile::new(),
+            file: DecodedFile::for_readings(),
             place: ReadPlace::new(),
         }
     }
@@ -1065,14 +1108,20 @@ impl<V: Visit> Items<'_, V> {
                 self.visit
                     .coalition_row(&DecodedCoalition { coalition, usage })
             }
-            ITEM_EVENT => {
+            ITEM_EVENT | ITEM_EXIT => {
                 let event = DecodedEvent {
                     number: cursor.unsigned()?,
                     kind: cursor.byte()?,
                     process: u32_from_usize(cursor.index(lengths.processes)?),
                     coalition: cursor.unsigned()?,
                     noticed: cursor.byte()?,
+                    exit: (tag == ITEM_EXIT)
+                        .then(|| crate::exit::ExitEvidence::read(cursor))
+                        .transpose()?,
                 };
+                if !matches!(event.kind, 1..=3) {
+                    return Err(Refusal);
+                }
                 counted(&mut lengths.events, EVENTS_MAX)?;
                 self.visit.event(&event)
             }

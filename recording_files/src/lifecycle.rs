@@ -99,6 +99,10 @@ pub fn root_open(path: &Path) -> Result<Directory, StartRefusal> {
         Err(error) => return Err(StartRefusal::Io(error)),
     };
     let root = Directory::open(path).map_err(|_| StartRefusal::DirectoryRefused)?;
+    private_root(root, made)
+}
+
+fn private_root(root: Directory, made: bool) -> Result<Directory, StartRefusal> {
     if made {
         inherited_clear(&root)?;
     }
@@ -125,7 +129,31 @@ impl Recording {
     /// checks that it is a private directory the user owns, takes its lock, makes `open/` where
     /// it is new, and checks `open/` and each day directory.
     pub fn open(path: &Path) -> Result<Self, StartRefusal> {
-        let root = root_open(path)?;
+        Self::open_root(path, root_open(path)?)
+    }
+
+    /// An older collector would treat the first extended tick as a torn write.
+    /// Trials must start in a fresh directory, even if an existing lock is free.
+    pub fn create(path: &Path) -> Result<Self, StartRefusal> {
+        std::fs::DirBuilder::new().mode(0o700).create(path)?;
+        let root = Directory::open(path).map_err(|_| StartRefusal::DirectoryRefused)?;
+        Self::create_empty(path, root)
+    }
+
+    fn create_empty(path: &Path, root: Directory) -> Result<Self, StartRefusal> {
+        // Check the opened directory before clearing inherited permissions. The path
+        // could have been replaced between creation and opening the descriptor.
+        if Listing::new()
+            .list(&root, 0, |_| unreachable!())?
+            .past_bound
+        {
+            return Err(StartRefusal::DirectoryRefused);
+        }
+
+        Self::open_root(path, private_root(root, true)?)
+    }
+
+    fn open_root(path: &Path, root: Directory) -> Result<Self, StartRefusal> {
         let lock = match root.lock(&Name::text("lock")) {
             Ok(lock) => lock,
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {

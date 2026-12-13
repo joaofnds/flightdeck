@@ -1,5 +1,13 @@
+use std::num::NonZeroU64;
+
+use recording_files::exit as recorded;
+use recording_files::second::{
+    EventKind, ExitNoticed, PROGRAM_UNREAD, ProcessIdentity, SecondEvent,
+};
+
 use super::Image;
-use crate::processes::{Unreadable, Usage};
+use crate::identity::ProcessCreation;
+use crate::processes::{ExitTimeUnavailable, Unreadable, Usage};
 use crate::tracker::{ExitSource, FinalCPUUnavailable, Noticed};
 
 /// One admitted exit. Its event in the same second carries the last observed program
@@ -73,5 +81,81 @@ impl ExitCPU {
             system_ns: TimeOverflow::reading(system, overflow.system),
             start_awake_ns: TimeOverflow::reading(start, overflow.start),
         })
+    }
+
+    pub(super) fn event(&self, row: &(ProcessIdentity, u32), extended: bool) -> SecondEvent {
+        let noticed = match self.noticed {
+            Noticed::OnExit => ExitNoticed::OnExit,
+            Noticed::AlreadyExited => ExitNoticed::AlreadyExited,
+        };
+        let mut event = SecondEvent {
+            number: self.event_number,
+            kind: EventKind::Exit(noticed),
+            identity: row.0,
+            program: row.1,
+            exit: None,
+        };
+
+        if extended {
+            // The watch can confirm an image even without the clock needed for final usage.
+            let watched = self.source.watched_creation().ok();
+            event.identity = super::fill::identity_of(self.pid, watched, row.0.start_awake_ns);
+            event.program = self.program().unwrap_or(PROGRAM_UNREAD);
+            event.exit = Some(self.evidence(watched));
+        }
+
+        event
+    }
+
+    fn evidence(&self, watched: Option<ProcessCreation>) -> recorded::ExitEvidence {
+        let parent = watched
+            .and(self.source.parent)
+            .map(|parent| recorded::Parent {
+                unique_id: parent.unique_id,
+                original_pid_version: parent.original_pid_version,
+            });
+        let exit_awake_ns = match watched {
+            Some(_) => self.source.exit_awake_ns.map_err(|reason| match reason {
+                ExitTimeUnavailable::Unread => recorded::ExitTimeUnavailable::Unread,
+                ExitTimeUnavailable::Live => recorded::ExitTimeUnavailable::Live,
+                ExitTimeUnavailable::Overflow => recorded::ExitTimeUnavailable::Overflow,
+            }),
+            None => Err(recorded::ExitTimeUnavailable::Unread),
+        };
+        let cpu = self
+            .cpu()
+            .map(|cpu| recorded::FinalCPU {
+                user_ns: cpu.user_ns.ok(),
+                system_ns: cpu.system_ns.ok(),
+                start_awake_ns: cpu.start_awake_ns.ok(),
+            })
+            .map_err(Self::evidence_unavailable);
+
+        recorded::ExitEvidence {
+            watched_unique_id: self.source.watched_unique_id.and_then(NonZeroU64::new),
+            pid_version: watched.map(|id| id.pid_version),
+            parent,
+            exit_awake_ns,
+            cpu,
+            image: self.image.map(|image| recorded::Image {
+                first_tick: image.first_tick,
+                last_tick: image.last_tick,
+            }),
+        }
+    }
+
+    fn evidence_unavailable(reason: FinalCPUUnavailable) -> recorded::FinalCPUUnavailable {
+        use recorded::FinalCPUUnavailable as Failure;
+
+        match reason {
+            FinalCPUUnavailable::Usage(Unreadable::Refused) => Failure::UsageRefused,
+            FinalCPUUnavailable::Usage(Unreadable::Gone) => Failure::UsageGone,
+            FinalCPUUnavailable::Creation(error) => {
+                Failure::Creation(super::fill::program_unavailable(error))
+            }
+            FinalCPUUnavailable::NoExitWitness => Failure::NoExitWitness,
+            FinalCPUUnavailable::UnverifiedWatch => Failure::UnverifiedWatch,
+            FinalCPUUnavailable::DifferentCreation => Failure::DifferentCreation,
+        }
     }
 }

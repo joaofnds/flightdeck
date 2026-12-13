@@ -90,6 +90,7 @@ fn second_at(second: &mut Second, offset: u64, processes: u64) {
     });
     if offset == 10 {
         second.events.push(SecondEvent {
+            exit: None,
             number: 3,
             kind: EventKind::Start { coalition: 5 },
             identity: second.processes[0].identity,
@@ -1740,6 +1741,7 @@ fn processes_and_events_out_of_order_read_back() {
         second.processes[2].identity.unique_id = 0;
         if offset == 3 {
             second.events.push(SecondEvent {
+                exit: None,
                 number: 900,
                 kind: EventKind::Exec,
                 identity: second.processes[4].identity,
@@ -1748,6 +1750,7 @@ fn processes_and_events_out_of_order_read_back() {
         }
         if offset == 10 {
             second.events.push(SecondEvent {
+                exit: None,
                 number: 2,
                 kind: EventKind::Exit(crate::second::ExitNoticed::AlreadyExited),
                 identity: second.processes[0].identity,
@@ -2091,6 +2094,7 @@ fn a_seal_whose_events_meet_a_full_disk_fails_with_the_full_disk() {
         let identity = second.processes[0].identity;
         for event in 0..1_000 {
             second.events.push(SecondEvent {
+                exit: None,
                 number: (offset * 1_000 + event).wrapping_mul(0x9E37_79B9_7F4A_7C15),
                 kind: EventKind::Exec,
                 identity,
@@ -2112,4 +2116,110 @@ fn a_seal_whose_events_meet_a_full_disk_fails_with_the_full_disk() {
     let written = MinuteEncoder::new().encode(&open, 1_234, &mut full);
 
     assert_eq!(written.unwrap_err().kind(), std::io::ErrorKind::StorageFull);
+}
+
+/// A single event column in the extended form, with fresh directory and column CRCs.
+fn minute_with_exit(length: u8) -> Vec<u8> {
+    let open = open_minute_with(1, 1, |_, second| {
+        second.processes[0].identity.unique_id = 9;
+        second.processes[0].identity.start_awake_ns = 7;
+    });
+    let mut columns = columns_of(&sealed(&open), super::MINUTE_MAGIC);
+    let events = columns
+        .0
+        .iter_mut()
+        .find(|column| column.id == super::ids::EVENTS)
+        .unwrap();
+    events.form = 3;
+    events.count = 6;
+    events.bytes = vec![
+        0, 2, 0, 8, 0, 2, length, 3, 9, 4, 8, 1, 0, 12, 0, 200, 1, 100, 7, 0, 1, 1,
+    ];
+
+    crate::test_files::columns_written(&columns, super::MINUTE_MAGIC).unwrap()
+}
+
+#[test]
+fn an_extended_minute_keeps_lifetime_cpu_separate_from_changes() {
+    // Goal: a final measurement cannot become a change on the same tick.
+    // Method: decode a literal extended exit beside a row with zero CPU.
+    let bytes = minute_with_exit(15);
+    let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
+    let mut file = DecodedFile::new();
+
+    minute.decode_whole(bytes.as_slice(), &mut file).unwrap();
+
+    assert_eq!(file.events[0].kind, 3);
+    assert_eq!(file.events[0].exit.unwrap().cpu.unwrap().user_ns, Some(200));
+    assert_eq!(file.process_rows[0].usage.values[USER_NS], 0);
+}
+
+#[test]
+fn a_minute_refuses_an_exit_past_the_end_of_its_column() {
+    // Goal: a checksum alone does not validate the exit's length.
+    // Method: ask for one byte more than the column holds.
+    let bytes = minute_with_exit(16);
+    let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
+    let mut file = DecodedFile::new();
+
+    let result = minute.decode_whole(bytes.as_slice(), &mut file);
+
+    assert!(matches!(result, Err(crate::ReadError::Refused)));
+    assert!(file.events.is_empty());
+}
+
+#[cfg(feature = "capacity")]
+mod capacity;
+
+#[test]
+fn the_seal_rechecks_the_process_table_against_the_exit() {
+    // Goal: a replay with unchanged ticks cannot move the exit to another process.
+    // Method: retain the measured exit but supply a table with a different creation.
+    let bytes = minute_with_exit(15);
+    let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
+    let mut file = DecodedFile::new();
+    minute.decode_whole(bytes.as_slice(), &mut file).unwrap();
+    file.tables.processes[0].identity.unique_id = 8;
+
+    let result = MinuteEncoder::new().encode(&file, 1_234, &mut Vec::new());
+
+    assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+}
+
+#[test]
+fn a_process_found_already_exited_cannot_have_a_verified_watch() {
+    // Goal: a watch never installed cannot witness the exit.
+    // Method: change the notice of a measured exit while keeping its payload.
+    let bytes = minute_with_exit(15);
+    let mut columns = columns_of(&bytes, super::MINUTE_MAGIC);
+    let events = columns
+        .0
+        .iter_mut()
+        .find(|column| column.id == super::ids::EVENTS)
+        .unwrap();
+    events.bytes[5] = 4;
+    let bytes = crate::test_files::columns_written(&columns, super::MINUTE_MAGIC).unwrap();
+    let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
+
+    let result = minute.decode_whole(bytes.as_slice(), &mut DecodedFile::new());
+
+    assert!(matches!(result, Err(crate::ReadError::Refused)));
+}
+
+#[test]
+fn a_minute_refuses_an_unknown_event_kind() {
+    // Goal: the sealed reader accepts only the kinds an open file can carry.
+    // Method: write an otherwise intact event with a kind outside the format.
+    let open = open_minute(12, 3);
+    let bytes = with_column_values(
+        &sealed(&open),
+        super::ids::EVENTS,
+        |fields| fields[3] = crate::varint::zigzag(5),
+        |count| count,
+    );
+    let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
+
+    let result = minute.decode_whole(bytes.as_slice(), &mut DecodedFile::new());
+
+    assert!(matches!(result, Err(crate::ReadError::Refused)));
 }

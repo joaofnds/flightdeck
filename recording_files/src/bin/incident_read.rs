@@ -7,6 +7,9 @@
 //! seconds since the production ranks would combine ticks from the same run part.
 //! Events and rows add pid, unique id, pid version, start awake ns and
 //! the probe name or "-". Events end with kind, number and notice codes from the file.
+//! An extended exit adds a lifetime line with the same place and process, event number,
+//! user, system, start and exit ns, parent ID and original version, first and last image
+//! ticks and watched ID. A reason replaces a missing reading. Legacy exits have no such line.
 //! Rows end with user ns, system ns, written bytes and attribution. An absence takes the
 //! place of a number. Rank lines give scope, wall ns, owner kind, probe name, measure,
 //! sum, known, unknown and mean per second, with "-" for an unavailable field.
@@ -227,16 +230,7 @@ fn inspect_ticks(
             }
         }
         writeln!(output)?;
-        for index in second.events.clone() {
-            let event = &file.events[position(index)?];
-            if let Some(process) = inspect_process(tables, event.process, pids, probes)? {
-                writeln!(
-                    output,
-                    "event\t{place}\t{process}\t{}\t{}\t{}",
-                    event.kind, event.number, event.noticed
-                )?;
-            }
-        }
+        inspect_events(file, second.events.clone(), &place, pids, probes, output)?;
         for index in second.processes.clone() {
             let row = &file.process_rows[position(index)?];
             if let Some(process) = inspect_process(tables, row.process, pids, probes)? {
@@ -252,6 +246,70 @@ fn inspect_ticks(
         }
     }
     Ok(())
+}
+
+fn inspect_events(
+    file: &DecodedFile,
+    events: Range<u32>,
+    place: &str,
+    pids: &[i32],
+    probes: &mut BTreeSet<&'static str>,
+    output: &mut impl Write,
+) -> io::Result<()> {
+    for index in events {
+        let event = &file.events[position(index)?];
+        if let Some(process) = inspect_process(&file.tables, event.process, pids, probes)? {
+            writeln!(
+                output,
+                "event\t{place}\t{process}\t{}\t{}\t{}",
+                event.kind, event.number, event.noticed
+            )?;
+            if let Some(exit) = &event.exit {
+                write!(output, "lifetime\t{place}\t{process}\t{}", event.number)?;
+                inspect_exit(exit, output)?;
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn inspect_exit(
+    exit: &recording_files::exit::ExitEvidence,
+    output: &mut impl Write,
+) -> io::Result<()> {
+    match exit.cpu {
+        Ok(cpu) => {
+            for value in [cpu.user_ns, cpu.system_ns, cpu.start_awake_ns] {
+                match value {
+                    Some(value) => write!(output, "\t{value}")?,
+                    None => write!(output, "\tOverflow")?,
+                }
+            }
+        }
+        Err(reason) => write!(output, "\t{reason:?}\t-\t-")?,
+    }
+    match exit.exit_awake_ns {
+        Ok(value) => write!(output, "\t{value}")?,
+        Err(reason) => write!(output, "\t{reason:?}")?,
+    }
+    match exit.parent {
+        Some(parent) => write!(
+            output,
+            "\t{}\t{}",
+            parent.unique_id, parent.original_pid_version
+        )?,
+        None => write!(output, "\t-\t-")?,
+    }
+    match exit.image {
+        Ok(image) => write!(output, "\t{}\t{}", image.first_tick, image.last_tick)?,
+        Err(reason) => write!(output, "\t{reason:?}\t-")?,
+    }
+
+    match exit.watched_unique_id {
+        Some(id) => writeln!(output, "\t{id}"),
+        None => writeln!(output, "\t-"),
+    }
 }
 
 fn position(index: u32) -> io::Result<usize> {

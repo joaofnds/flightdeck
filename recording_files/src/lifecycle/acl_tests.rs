@@ -155,3 +155,22 @@ impl DirBuilderPrivate for std::fs::DirBuilder {
         self.mode(0o700)
     }
 }
+
+#[test]
+fn a_fresh_trial_clears_inherited_access_and_cannot_reuse_the_root() {
+    // Goal: a private trial cannot append to an existing recording.
+    // Method: create under an inherited ACL, release the lock and repeat the claim.
+    let scratch = Scratch::new("trial-acl");
+    acl_add(&scratch.0, true);
+    let path = recording_path(&scratch.0);
+
+    drop(Recording::create(&path).unwrap());
+    let reopened = Recording::create(&path);
+
+    assert_eq!(acl_entries(&path), 0);
+    assert_eq!(acl_entries(&path.join("open")), 0);
+    let Err(StartRefusal::Io(error)) = reopened else {
+        panic!("expected an existing directory");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+}

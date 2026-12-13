@@ -1,0 +1,109 @@
+use std::num::NonZeroU64;
+
+use super::{
+    DecodedFile, FACTS_TWO_LEVELS, MINUTE, MINUTE_NS, MinuteEncoder, MinuteFile, OpenFileReader,
+    OpenFileWriter, OpenHeader, OpenTables, ProcessIdentity, Second, SecondEvent,
+    allocator_calls_in, programs,
+};
+use crate::bounds::{EVENTS_MAX, SECOND_EVENTS_MAX};
+use crate::exit::{ExitEvidence, FinalCPU, Image, Parent};
+use crate::open_file::Appended;
+use crate::second::{EventKind, ExitNoticed};
+
+#[test]
+fn the_widest_exits_fit_a_whole_part_without_allocating_during_append_or_seal() {
+    // Goal: a run with only exits still keeps every field at the file limit.
+    // Method: fill the event and identity tables in full ticks, stream the seal and
+    // compare each decoded measurement with the generated source.
+    let mut second = Second::new();
+    let mut writer = OpenFileWriter::new();
+    let mut open = Vec::with_capacity(32 << 20);
+    let mut sealed = Vec::with_capacity(32 << 20);
+    let mut encoder = MinuteEncoder::new();
+    let mut reader = OpenFileReader::new();
+    let mut tables = OpenTables::new();
+    let header = OpenHeader {
+        wall_minute: MINUTE,
+        boot: 1,
+        run: [3; 16],
+        part: 0,
+        retention_offset_ns: 0,
+        facts: &FACTS_TWO_LEVELS,
+    };
+    writer.begin(&header, &mut open).unwrap();
+    programs(0);
+
+    let calls = allocator_calls_in(|| {
+        for index in 0..EVENTS_MAX / SECOND_EVENTS_MAX {
+            second.clear();
+            second.tick.wall_ns = MINUTE_NS + u64::try_from(index).unwrap() * 1_000_000_000;
+            second.tick.tick = (1 << 63) + u64::try_from(index).unwrap();
+            let start = index * SECOND_EVENTS_MAX;
+            second
+                .events
+                .extend((start..start + SECOND_EVENTS_MAX).map(exit_at));
+            assert!(matches!(
+                writer.append(&second, programs, &mut open).unwrap(),
+                Appended::Written
+            ));
+        }
+        assert!(matches!(
+            writer.append(&second, programs, &mut open).unwrap(),
+            Appended::NewPartNeeded
+        ));
+        let recovered = reader.read_tables(open.as_slice(), &mut tables);
+        assert!(!recovered.stopped_early);
+        encoder
+            .encode_open(&tables, &mut reader, open.as_slice(), 1234, &mut sealed)
+            .unwrap();
+    });
+
+    assert_eq!(calls, 0);
+    let mut file = DecodedFile::new();
+    let mut minute = MinuteFile::read(sealed.as_slice()).unwrap();
+    minute.decode_whole(sealed.as_slice(), &mut file).unwrap();
+    assert_eq!(file.events.len(), EVENTS_MAX);
+    for (index, event) in file.events.iter().enumerate() {
+        let expected = exit_at(index);
+        assert_eq!(event.exit, expected.exit, "event {index}");
+        assert_eq!(event.number, expected.number);
+    }
+}
+
+fn exit_at(index: usize) -> SecondEvent {
+    let number = u64::try_from(index).unwrap() + 1;
+    let unique_id = u64::MAX - number;
+    let start = u64::MAX - number - 1;
+    let identity = ProcessIdentity {
+        pid: i32::try_from(index % SECOND_EVENTS_MAX).unwrap() + 1,
+        unique_id,
+        pid_version: i32::MIN,
+        start_awake_ns: start,
+    };
+    let evidence = ExitEvidence {
+        watched_unique_id: NonZeroU64::new(unique_id),
+        pid_version: Some(identity.pid_version),
+        parent: Some(Parent {
+            unique_id: NonZeroU64::MAX,
+            original_pid_version: i32::MAX,
+        }),
+        exit_awake_ns: Ok(u64::MAX),
+        cpu: Ok(FinalCPU {
+            user_ns: Some(u64::MAX - number),
+            system_ns: Some(u64::MAX),
+            start_awake_ns: Some(start),
+        }),
+        image: Ok(Image {
+            first_tick: 1 << 63,
+            last_tick: 1 << 63,
+        }),
+    };
+
+    SecondEvent {
+        number,
+        kind: EventKind::Exit(ExitNoticed::OnExit),
+        identity,
+        program: 0,
+        exit: Some(evidence),
+    }
+}

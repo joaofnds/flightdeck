@@ -122,7 +122,16 @@ fn run_start(
     timebase: Timebase,
     builder: impl FnOnce(&Path) -> io::Result<ChildBuild>,
 ) -> io::Result<Started> {
-    let recording = match Recording::open(path) {
+    #[cfg(any(test, feature = "incident-probe"))]
+    let probe = incident::Probe::configured();
+    #[cfg(any(test, feature = "incident-probe"))]
+    let opened = match probe {
+        Some(_) => Recording::create(path),
+        None => Recording::open(path),
+    };
+    #[cfg(not(any(test, feature = "incident-probe")))]
+    let opened = Recording::open(path);
+    let recording = match opened {
         Ok(recording) => recording,
         Err(StartRefusal::Io(error)) => return Err(error),
         // The message is allocated as the run ends, which the memory rule allows.
@@ -151,6 +160,8 @@ fn run_start(
     };
     let appender = Appender::new(&recording, run, &start)?;
     let acquisition = Acquisition::new(&collector, meter, processes::own_pid()?);
+    #[cfg(any(test, feature = "incident-probe"))]
+    let acquisition = acquisition.with_probe(probe);
     Ok(Started {
         recording,
         first_marker,
@@ -306,7 +317,7 @@ impl Acquisition {
         Self {
             fill: SecondFill::new(collector, recording_pid),
             #[cfg(any(test, feature = "incident-probe"))]
-            probe: incident::Probe::configured(),
+            probe: None,
             dictionary: FilesDictionary::new(),
             second: Second::new(),
             meter,
@@ -316,6 +327,17 @@ impl Acquisition {
             last_tick: 0,
             part_last: None,
         }
+    }
+
+    #[cfg(any(test, feature = "incident-probe"))]
+    fn with_probe(mut self, probe: Option<incident::Probe>) -> Self {
+        #[cfg(feature = "incident-probe")]
+        if probe.is_some() {
+            self.fill.enable_exit_evidence();
+        }
+        self.probe = probe;
+
+        self
     }
 
     /// Reads and appends a second each tick until `seconds` ticks, a stop, the end of the seal

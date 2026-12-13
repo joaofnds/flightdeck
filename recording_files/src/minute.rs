@@ -23,6 +23,12 @@ pub const PROCESS_FIELDS: usize = 5;
 /// The values of an event in a minute's event column: second, number, process, kind, coalition
 /// and how it was noticed.
 pub const EVENT_FIELDS: usize = 6;
+/// The six base fields still count the events. An extended exit adds one bounded payload.
+const EXIT_WITH_EVIDENCE: u8 = 4;
+pub(crate) const EVENT_BYTES_MAX: usize =
+    EVENT_FIELDS * crate::varint::VARINT_BYTES_MAX + crate::exit::EXIT_BYTES_MAX;
+const _: () =
+    assert!(crate::bounds::EVENTS_MAX * EVENT_BYTES_MAX <= crate::bounds::COLUMN_BYTES_MAX);
 /// The ten-second spans of a minute.
 pub const SPANS: usize = 6;
 /// The 64-bit words of the bitmap of a file's seconds that each process group's seconds start

@@ -2,12 +2,69 @@ use super::*;
 use crate::files::{ExitCPU, FinalCPU, FinalCPUUnavailable};
 use crate::processes::{ExitTimeUnavailable, Unreadable};
 use crate::tracker::{EVENTS_PER_TICK_MAX, ExitSource};
+use recording_files::exit as recorded;
+use recording_files::open_file::{
+    Appended, DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader,
+};
+use std::num::NonZeroU64;
+
+#[test]
+fn only_the_exit_holds_the_lifetime_evidence_when_a_live_row_already_exists() {
+    // Goal: a sampled change and a lifetime total both survive in their own fields.
+    // Method: measure one image twice and drain an exec and exit during the second sweep.
+    let mut run = fill();
+    run.enable_exit_evidence();
+    let id = creation(7, 1);
+    let live = |user_ns| TickRead::default().live(process(42, user_ns), measured(id, 2));
+    second_of(&mut run, &live(40_000_000), 1);
+    let mut last = usage(270_000_000, 0);
+    last.system_ns = 30_000_000;
+    let mut read = live(220_000_000)
+        .exec(42, measured(id, 2))
+        .exit(42, id, last);
+    let EventCreation::Exit(source) = &mut read.event_identities[1].creation else {
+        unreachable!();
+    };
+    let parent_id = NonZeroU64::new(8).unwrap();
+    source.parent = Some(crate::programs::Parent {
+        unique_id: parent_id,
+        original_pid_version: -1,
+    });
+
+    let second = second_of(&mut run, &read, 2);
+
+    assert_eq!(second.processes.len(), 1);
+    assert_eq!(user_time(&second.processes[0]), Ok(180_000_000));
+    assert_eq!(second.events[0].exit, None);
+    assert_eq!(
+        second.events[1].exit,
+        Some(recorded::ExitEvidence {
+            watched_unique_id: NonZeroU64::new(7),
+            pid_version: Some(1),
+            parent: Some(recorded::Parent {
+                unique_id: parent_id,
+                original_pid_version: -1,
+            }),
+            exit_awake_ns: Ok(900_000_000),
+            cpu: Ok(recorded::FinalCPU {
+                user_ns: Some(270_000_000),
+                system_ns: Some(30_000_000),
+                start_awake_ns: Some(0),
+            }),
+            image: Ok(recorded::Image {
+                first_tick: 1,
+                last_tick: 2,
+            }),
+        })
+    );
+}
 
 #[test]
 fn a_different_watch_cannot_supply_a_sampled_change() {
     // Goal: a verified baseline cannot stand in for the exited process's watch.
     // Method: bracket a replacement's final read with its own stable creation.
     let mut fill = fill();
+    fill.enable_exit_evidence();
     let id = creation(7, 1);
     let before = TickRead::default().live(process(42, 40_000_000), measured(id, 2));
     second_of(&mut fill, &before, 1);
@@ -16,6 +73,10 @@ fn a_different_watch_cannot_supply_a_sampled_change() {
         unreachable!();
     };
     source.watched_unique_id = Some(8);
+    source.parent = Some(crate::programs::Parent {
+        unique_id: NonZeroU64::new(9).unwrap(),
+        original_pid_version: 2,
+    });
 
     let second = second_of(&mut fill, &read, 2);
 
@@ -24,6 +85,17 @@ fn a_different_watch_cannot_supply_a_sampled_change() {
     assert_eq!(
         fill.exit_cpu()[0].cpu(),
         Err(FinalCPUUnavailable::DifferentCreation)
+    );
+    assert_eq!(
+        second.events[0].exit,
+        Some(recorded::ExitEvidence {
+            watched_unique_id: NonZeroU64::new(8),
+            pid_version: None,
+            parent: None,
+            exit_awake_ns: Err(recorded::ExitTimeUnavailable::Unread),
+            cpu: Err(recorded::FinalCPUUnavailable::DifferentCreation),
+            image: Err(ProgramUnavailable::Changed),
+        })
     );
 }
 
@@ -113,6 +185,7 @@ fn a_live_row_and_an_exit_keep_one_change_and_one_lifetime() {
         panic!("expected exactly one exit");
     };
     assert_eq!(exit.event_number, second.events[0].number);
+    assert_eq!(second.events[0].exit, None);
     assert_eq!(exit.pid, 42);
     assert_eq!(exit.noticed, Noticed::OnExit);
     assert_eq!(exit.source.creation, Ok(id));
@@ -134,6 +207,7 @@ fn a_refused_program_and_overflowing_exit_clock_keep_both_counters() {
     // Goal: failed fields and the signed change column cannot erase full-width CPU.
     // Method: fail the exec's name, overflow the end time and provide a measured zero.
     let mut fill = fill();
+    fill.enable_exit_evidence();
     let id = creation(7, 1);
     let program = ProcessIdentity::Unavailable {
         creation: Some(id),
@@ -152,6 +226,13 @@ fn a_refused_program_and_overflowing_exit_clock_keep_both_counters() {
     let exit = &fill.exit_cpu()[0];
     assert_eq!(exit.event_number, second.events[1].number);
     assert_eq!(exit.program(), Err(ProgramUnavailable::Refused));
+    let evidence = second.events[1].exit.unwrap();
+    assert_eq!(evidence.image, Err(ProgramUnavailable::Refused));
+    assert_eq!(
+        evidence.exit_awake_ns,
+        Err(recorded::ExitTimeUnavailable::Overflow)
+    );
+    assert_eq!(evidence.cpu.unwrap().user_ns, Some(u64::MAX));
     assert_eq!(
         user_time(&second.processes[0]),
         Err(Some(Absence::Overflow))
@@ -207,6 +288,7 @@ fn a_counter_overflow_keeps_the_other_counter_and_marks_the_change() {
     // Goal: a saturated native conversion cannot be mistaken for a full-width counter.
     // Method: overflow system time while user time rises 70 ns from a verified baseline.
     let mut fill = fill();
+    fill.enable_exit_evidence();
     let id = creation(7, 1);
     let before = TickRead::default().live(process(42, 30), measured(id, 2));
     second_of(&mut fill, &before, 1);
@@ -222,6 +304,14 @@ fn a_counter_overflow_keeps_the_other_counter_and_marks_the_change() {
 
     let cpu = fill.exit_cpu()[0].cpu().unwrap();
     assert_eq!(cpu.system_ns, Err(crate::files::TimeOverflow));
+    assert_eq!(
+        second.events[0].exit.unwrap().cpu,
+        Ok(recorded::FinalCPU {
+            user_ns: Some(100),
+            system_ns: None,
+            start_awake_ns: Some(0),
+        })
+    );
     assert_eq!(cpu.user_ns, Ok(100));
     assert_eq!(user_time(&second.processes[0]), Ok(70));
     assert_eq!(
@@ -235,6 +325,7 @@ fn a_missing_start_clock_keeps_the_live_row_and_both_final_counters() {
     // Goal: a missing start instant does not create another process.
     // Method: overflow only the final start conversion of a process read live this tick.
     let mut fill = fill();
+    fill.enable_exit_evidence();
     let id = creation(7, 1);
     let mut live = process(42, 30);
     live.usage.awake_ns_at_start = 17;
@@ -251,6 +342,10 @@ fn a_missing_start_clock_keeps_the_live_row_and_both_final_counters() {
 
     assert_eq!(second.processes.len(), 1);
     assert_eq!(second.events[0].identity.start_awake_ns, 17);
+    assert_eq!(
+        second.events[0].exit.unwrap().cpu.unwrap().start_awake_ns,
+        None
+    );
     let cpu = fill.exit_cpu()[0].cpu().unwrap();
     assert_eq!(cpu.user_ns, Ok(100));
     assert_eq!(cpu.system_ns, Ok(0));
@@ -262,6 +357,7 @@ fn a_refused_usage_read_keeps_the_independent_program_evidence() {
     // Goal: a failed usage read cannot invalidate the watch and two identity reads.
     // Method: supply a matching exec and bracket but no exit timestamp or counters.
     let mut fill = fill();
+    fill.enable_exit_evidence();
     let id = creation(7, 1);
     let mut read = TickRead::default().exec(42, measured(id, 2));
     read.events.push(Event::Exit {
@@ -277,13 +373,95 @@ fn a_refused_usage_read_keeps_the_independent_program_evidence() {
         }),
     });
 
-    second_of(&mut fill, &read, 1);
+    let second = second_of(&mut fill, &read, 1);
 
     let exit = &fill.exit_cpu()[0];
     assert_eq!(exit.program(), Ok(2));
     assert_eq!(
         exit.cpu(),
         Err(FinalCPUUnavailable::Usage(Unreadable::Refused))
+    );
+    assert_eq!(second.events[1].program, 2);
+    assert_eq!(second.events[1].identity.unique_id, 7);
+    let evidence = second.events[1].exit.unwrap();
+    assert_eq!(
+        evidence.image,
+        Ok(recorded::Image {
+            first_tick: 1,
+            last_tick: 1
+        })
+    );
+    assert_eq!(
+        evidence.cpu,
+        Err(recorded::FinalCPUUnavailable::UsageRefused)
+    );
+    assert_eq!(
+        evidence.exit_awake_ns,
+        Err(recorded::ExitTimeUnavailable::Unread)
+    );
+    assert_eq!(second.processes[0].program, PROGRAM_UNREAD);
+    assert!(user_time(&second.processes[0]).is_err());
+}
+
+#[test]
+fn the_open_recording_keeps_a_watched_image_without_claiming_final_cpu() {
+    // Goal: a missing exit witness leaves the name and its interval intact.
+    // Method: read the name in an earlier tick and reopen a later exit with a live clock.
+    let mut run = fill();
+    run.enable_exit_evidence();
+    let mut dictionary = FilesDictionary::new();
+    let program = intern(&mut dictionary, b"worker", None);
+    let id = creation(7, 2);
+    let named = TickRead::default().live(process(42, 40), measured(id, program));
+    second_of(&mut run, &named, 1);
+    let mut read = TickRead::default().exit(42, id, usage(90, 0));
+    let EventCreation::Exit(source) = &mut read.event_identities[0].creation else {
+        unreachable!();
+    };
+    source.exit_awake_ns = Err(ExitTimeUnavailable::Live);
+    let mut second = second_of(&mut run, &read, 2);
+    second.tick.tick = 2;
+    let mut bytes = Vec::new();
+    let mut writer = OpenFileWriter::new();
+    let header = OpenHeader {
+        run: [3; 16],
+        part: 0,
+        wall_minute: 0,
+        boot: 1,
+        retention_offset_ns: 0,
+        facts: &[],
+    };
+    writer.begin(&header, &mut bytes).unwrap();
+    let mut file = DecodedFile::new();
+
+    let appended = writer
+        .append(&second, |entry| dictionary.program(entry), &mut bytes)
+        .unwrap();
+    let recovered = OpenFileReader::new().read(bytes.as_slice(), &mut file);
+
+    assert!(matches!(appended, Appended::Written));
+    assert!(!recovered.stopped_early);
+    let event = &file.events[0];
+    let process = &file.tables.processes[crate::usize_from_u32(event.process)];
+    assert_eq!(process.identity.unique_id, 7);
+    assert_eq!(process.identity.pid_version, 2);
+    assert_eq!(process.program, Some(0));
+    assert_eq!(file.tables.program_text, b"worker");
+    let evidence = event.exit.unwrap();
+    assert_eq!(
+        evidence.image,
+        Ok(recorded::Image {
+            first_tick: 1,
+            last_tick: 1
+        })
+    );
+    assert_eq!(
+        evidence.cpu,
+        Err(recorded::FinalCPUUnavailable::NoExitWitness)
+    );
+    assert_eq!(
+        evidence.exit_awake_ns,
+        Err(recorded::ExitTimeUnavailable::Live)
     );
 }
 
@@ -337,6 +515,7 @@ fn a_full_exit_batch_fits_without_allocating_and_clears_on_the_next_tick() {
     // Goal: an admitted exit costs no allocation even when process rows run out.
     // Method: fill the last process slot, convert the maximum exits, then fill an empty tick.
     let mut fill = fill();
+    fill.enable_exit_evidence();
     let mut second = Second::new();
     let mut read = TickRead::default();
     for index in 1..=EVENTS_PER_TICK_MAX {
@@ -375,6 +554,10 @@ fn a_full_exit_batch_fits_without_allocating_and_clears_on_the_next_tick() {
             Ok(crate::u64_from_usize(index + 1))
         );
         assert_eq!(exit.event_number, second.events[index].number);
+        assert_eq!(
+            second.events[index].exit.unwrap().cpu.unwrap().user_ns,
+            Some(crate::u64_from_usize(index + 1))
+        );
     }
     eprintln!("bytes per exit = {}", size_of::<ExitCPU>());
     second_of(&mut fill, &TickRead::default(), 3);

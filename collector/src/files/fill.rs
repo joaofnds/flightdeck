@@ -10,10 +10,10 @@ use recording_files::machine::{
     CORE_STATE_STRIDE, DISKS_MAX, DisksScan, INTERFACES_MAX, STATES_MAX, code,
 };
 use recording_files::second::{
-    Absence, Attribution, COALITION_READINGS, EventKind, ExitNoticed, FOOTPRINT_BYTES, Label,
-    MachineValue, PROCESS_GAUGE_FIRST, PROCESS_READINGS, PROGRAM_UNREAD, ProcessIdentity,
-    ProgramUnavailable, SOURCE_BATTERY, SOURCE_DISKS, SOURCE_IOREPORT, SOURCE_SMC, SOURCE_SYSTEM,
-    SYSTEM_NS, Second, SecondCoalition, SecondEvent, SecondProcess, Series, Tick, USER_NS, Usage,
+    Absence, Attribution, COALITION_READINGS, EventKind, FOOTPRINT_BYTES, Label, MachineValue,
+    PROCESS_GAUGE_FIRST, PROCESS_READINGS, PROGRAM_UNREAD, ProcessIdentity, ProgramUnavailable,
+    SOURCE_BATTERY, SOURCE_DISKS, SOURCE_IOREPORT, SOURCE_SMC, SOURCE_SYSTEM, SYSTEM_NS, Second,
+    SecondCoalition, SecondEvent, SecondProcess, Series, Tick, USER_NS, Usage,
 };
 
 use super::ExitCPU;
@@ -28,7 +28,7 @@ use crate::identity::{
 };
 use crate::ioreport::ACTIVE_STATES_MAX;
 use crate::processes::{Process, Unreadable};
-use crate::tracker::{EVENTS_PER_TICK_MAX, Event, EventCreation, EventIdentity, Noticed};
+use crate::tracker::{EVENTS_PER_TICK_MAX, Event, EventCreation, EventIdentity};
 pub use observations::{Image, Lifetime, Observation, Source};
 
 /// The counters of a process: its readings before its gauges.
@@ -59,6 +59,7 @@ pub struct SecondFill {
     processes: ProcessTables,
     position: Option<AppendPosition>,
     exit_cpu: Vec<ExitCPU>,
+    record_exit_evidence: bool,
     /// The tick of the previous second, and its continuous clock.
     previous: Option<(u64, u64)>,
     cpus: Vec<[u64; 4]>,
@@ -190,6 +191,7 @@ impl SecondFill {
             processes: ProcessTables::with_room(room.processes),
             position: None,
             exit_cpu: Vec::with_capacity(EVENTS_PER_TICK_MAX),
+            record_exit_evidence: false,
             previous: None,
             cpus: vec![[0; 4]; room.cpus],
             cpus_at: 0,
@@ -715,6 +717,13 @@ impl SecondFill {
         });
     }
 
+    /// Only private recordings may contain the extended events until readers ship.
+    #[cfg(any(test, feature = "incident-probe"))]
+    pub fn enable_exit_evidence(&mut self) {
+        assert_eq!(self.event_number, 0);
+        self.record_exit_evidence = true;
+    }
+
     /// One lifetime observation per exit of the last fill, independent of process row room.
     #[must_use]
     pub fn exit_cpu(&self) -> &[ExitCPU] {
@@ -772,25 +781,21 @@ impl SecondFill {
                         tick,
                         program_number,
                     );
-                    crate::push_without_growing(
-                        &mut self.exit_cpu,
-                        ExitCPU::new(self.event_number, *pid, *noticed, &exit, last, program),
+                    let lifetime =
+                        ExitCPU::new(self.event_number, *pid, *noticed, &exit, last, program);
+                    let row = self.fill_processes_exit(
+                        second,
+                        *pid,
+                        &exit,
+                        last,
+                        lifetime.program(),
+                        tick,
                     );
-                    let noticed = match noticed {
-                        Noticed::OnExit => ExitNoticed::OnExit,
-                        Noticed::AlreadyExited => ExitNoticed::AlreadyExited,
-                    };
-                    (
-                        EventKind::Exit(noticed),
-                        self.fill_processes_exit(
-                            second,
-                            *pid,
-                            &exit,
-                            last,
-                            program.map(|image| image.program),
-                            tick,
-                        ),
-                    )
+                    second
+                        .events
+                        .push(lifetime.event(&row, self.record_exit_evidence));
+                    crate::push_without_growing(&mut self.exit_cpu, lifetime);
+                    continue;
                 }
             };
             second.events.push(SecondEvent {
@@ -798,6 +803,7 @@ impl SecondFill {
                 kind,
                 identity,
                 program,
+                exit: None,
             });
         }
     }
@@ -831,7 +837,7 @@ impl SecondFill {
         )
     }
 
-    /// Keep the event and the final row on the same verified image.
+    /// Fill a final row and return its identity and program for the legacy event.
     fn fill_processes_exit(
         &mut self,
         second: &mut Second,
@@ -1595,7 +1601,7 @@ fn program_of_identity(
 }
 
 /// Why an identity names no program, as the App rule names it.
-fn program_unavailable(reason: IdentityUnavailable) -> ProgramUnavailable {
+pub(super) fn program_unavailable(reason: IdentityUnavailable) -> ProgramUnavailable {
     match reason {
         IdentityUnavailable::Refused => ProgramUnavailable::Refused,
         IdentityUnavailable::Gone => ProgramUnavailable::Gone,
@@ -1792,7 +1798,7 @@ fn change(before: u64, now: u64) -> Result<i64, Absence> {
     i64::try_from(change).map_err(|_| Absence::Overflow)
 }
 
-fn identity_of(
+pub(super) fn identity_of(
     pid: i32,
     creation: Option<ProcessCreation>,
     start_awake_ns: u64,

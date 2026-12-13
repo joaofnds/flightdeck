@@ -41,6 +41,7 @@ pub const STORED_FRAMES: u8 = 2;
 pub const FORM_SIGNED: u8 = 0;
 pub const FORM_UNSIGNED: u8 = 1;
 pub const FORM_NAMES: u8 = 2;
+pub(crate) const FORM_EVENTS: u8 = 3;
 
 /// One entry of a column directory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,6 +97,15 @@ impl Entry {
     fn widest(&self) -> Option<usize> {
         let per_value = match self.form {
             FORM_SIGNED | FORM_UNSIGNED => VARINT_BYTES_MAX,
+            FORM_EVENTS if self.id == crate::minute::ids::EVENTS => {
+                let fields = usize::try_from(self.value_count).ok()?;
+                if !fields.is_multiple_of(crate::minute::EVENT_FIELDS) {
+                    return None;
+                }
+
+                return (fields / crate::minute::EVENT_FIELDS)
+                    .checked_mul(crate::minute::EVENT_BYTES_MAX);
+            }
             FORM_NAMES => 1 + 2 * (2 + NAME_BYTES_MAX) + 4 * VARINT_BYTES_MAX,
             _ => return None,
         };

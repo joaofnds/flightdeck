@@ -258,10 +258,11 @@ pub const SOURCE_BATTERY: u8 = 1 << 2;
 pub const SOURCE_DISKS: u8 = 1 << 3;
 pub const SOURCE_SYSTEM: u8 = 1 << 4;
 
-/// A fork, exec or exit the tick drained. An exit's final usage is the row of its process in
-/// the same second.
+/// A fork, exec or exit the tick drained. Sampled changes stay on the process row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SecondEvent {
+    /// Final measurements belong to this exit even when the tick has no process row.
+    pub exit: Option<crate::exit::ExitEvidence>,
     pub number: u64,
     pub kind: EventKind,
     pub identity: ProcessIdentity,

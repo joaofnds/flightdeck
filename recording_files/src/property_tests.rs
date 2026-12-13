@@ -137,6 +137,7 @@ fn open_file_of(processes: u64) -> Vec<u8> {
             usage: Usage::read([1; 9]),
         });
         second.events.push(SecondEvent {
+            exit: None,
             number: offset,
             kind: EventKind::Start { coalition: 9 },
             identity: second.processes[0].identity,

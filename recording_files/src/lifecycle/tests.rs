@@ -9,6 +9,8 @@ use crate::names::{FileName, day_of_date, name_parse};
 use crate::period::{Period, PeriodFile};
 use crate::second::{RESIDENT_BYTES, Second};
 
+mod exits;
+
 /// 2026-12-01 at 10:00 UTC.
 const MORNING: u64 = 1_796_119_200;
 
@@ -1263,4 +1265,18 @@ fn a_stop_s_pass_seals_the_run_s_last_file_and_leaves_the_rest_to_the_next_start
         open.iter().all(|name| extension(name) == "open"),
         "{open:?}"
     );
+}
+
+#[test]
+fn a_trial_rejects_an_existing_recording_substituted_after_creation() {
+    // Goal: a replacement between mkdir and open cannot receive a trial tick.
+    // Method: give the fresh-root check an unlocked directory holding an old recording.
+    let scratch = Scratch::new("trial-replaced");
+    let path = recording_path(&scratch.0);
+    drop(Recording::open(&path).unwrap());
+    let root = crate::directory::Directory::open(&path).unwrap();
+
+    let opened = Recording::create_empty(&path, root);
+
+    assert!(matches!(opened, Err(StartRefusal::DirectoryRefused)));
 }

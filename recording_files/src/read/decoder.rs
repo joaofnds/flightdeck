@@ -26,7 +26,7 @@ impl FileDecoder {
     pub(super) fn new() -> Self {
         Self {
             minute: MinuteFile::with_room(),
-            decoded: DecodedFile::new(),
+            decoded: DecodedFile::for_readings(),
             grouping: None,
         }
     }

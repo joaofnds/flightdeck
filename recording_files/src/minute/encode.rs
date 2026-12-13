@@ -115,18 +115,18 @@ impl<Source: ReadAt + ?Sized> MinuteRows for OpenFileRows<'_, Source> {
 /// a file that changed between the read of its tables and a pass fails the seal.
 struct TicksChecked<'pass, Rows: MinuteRows> {
     rows: &'pass mut Rows,
-    ticks: &'pass [Tick],
+    tables: &'pass OpenTables,
 }
 
 impl<Rows: MinuteRows> MinuteRows for TicksChecked<'_, Rows> {
     fn pass(&mut self, visit: &mut impl Visit) -> io::Result<()> {
         let mut checked = TickCheck {
-            ticks: self.ticks,
+            tables: self.tables,
             seconds: 0,
             visit,
         };
         self.rows.pass(&mut checked)?;
-        if checked.seconds == self.ticks.len() {
+        if checked.seconds == self.tables.ticks.len() {
             Ok(())
         } else {
             Err(io::ErrorKind::InvalidData.into())
@@ -137,7 +137,7 @@ impl<Rows: MinuteRows> MinuteRows for TicksChecked<'_, Rows> {
 /// A pass's visitor that refuses a second the tables do not hold in its place, and hands every
 /// item on to `visit`.
 struct TickCheck<'pass, Visitor: Visit> {
-    ticks: &'pass [Tick],
+    tables: &'pass OpenTables,
     /// The seconds the pass has handed out.
     seconds: usize,
     visit: &'pass mut Visitor,
@@ -149,7 +149,7 @@ impl<Visitor: Visit> Visit for TickCheck<'_, Visitor> {
     }
 
     fn second(&mut self, tick: Tick) -> Result<(), Refusal> {
-        if self.ticks.get(self.seconds) != Some(&tick) {
+        if self.tables.ticks.get(self.seconds) != Some(&tick) {
             return Err(Refusal);
         }
         self.seconds = self.seconds.strict_add(1);
@@ -185,6 +185,8 @@ impl<Visitor: Visit> Visit for TickCheck<'_, Visitor> {
     }
 
     fn event(&mut self, event: &DecodedEvent) -> Result<(), Refusal> {
+        let index = self.seconds.checked_sub(1).ok_or(Refusal)?;
+        event.check_exit(self.tables, self.tables.ticks[index].tick)?;
         self.visit.event(event)
     }
 
@@ -374,6 +376,7 @@ pub struct MinuteEncoder {
     processes: Owners,
     coalitions: Owners,
     events: Measured,
+    extended_events: bool,
     app_spans: Vec<AppSpans>,
     app_seconds: Vec<AppSecond>,
     machine: Vec<MachineStaged>,
@@ -396,6 +399,7 @@ impl MinuteEncoder {
             processes: Owners::with_room(PROCESS_ROWS_MAX),
             coalitions: Owners::with_room(COALITION_ROWS_MAX),
             events: Measured::default(),
+            extended_events: false,
             app_spans: Vec::with_capacity(STAGED_OWNERS_MAX),
             app_seconds: Vec::with_capacity(STAGED_OWNERS_MAX),
             machine: Vec::with_capacity(STAGED_MACHINE_MAX),
@@ -451,10 +455,7 @@ impl MinuteEncoder {
     ) -> io::Result<u64> {
         assert!(!tables.ticks.is_empty(), "an empty minute is not saved");
         assert!(tables.ticks.len() <= SECONDS_MAX);
-        let rows = &mut TicksChecked {
-            rows,
-            ticks: &tables.ticks,
-        };
+        let rows = &mut TicksChecked { rows, tables };
         let facts = facts_decode(&tables.facts)?;
         let levels = facts
             .levels
@@ -503,6 +504,7 @@ impl MinuteEncoder {
             coalitions,
             ..
         } = self;
+        self.extended_events = false;
         self.events = writer.measure(|events| {
             let mut census = Census {
                 second: None,
@@ -511,6 +513,7 @@ impl MinuteEncoder {
                 coalitions,
                 events,
                 event_before: EventBefore::default(),
+                extended: &mut self.extended_events,
             };
             rows.pass(&mut census)
         })?;
@@ -548,13 +551,28 @@ fn event_segment(
         number: event.number,
         process: event.process,
     };
-    segments.segment(EVENT_FIELDS * VARINT_BYTES_MAX, |values| {
+    let kind = if event.exit.is_some() {
+        super::EXIT_WITH_EVIDENCE
+    } else {
+        event.kind
+    };
+    let bound = if event.exit.is_some() {
+        super::EVENT_BYTES_MAX
+    } else {
+        EVENT_FIELDS * VARINT_BYTES_MAX
+    };
+
+    segments.segment(bound, |values| {
         values.signed(i64::try_from(second.strict_sub(previous.second)).map_err(|_| Refusal)?)?;
         values.signed(event.number.wrapping_sub(previous.number).cast_signed())?;
         values.signed(i64::from(event.process).strict_sub(i64::from(previous.process)))?;
-        values.signed(i64::from(event.kind))?;
+        values.signed(i64::from(kind))?;
         values.signed(event.coalition.cast_signed())?;
         values.signed(i64::from(event.noticed))?;
+        if let Some(exit) = &event.exit {
+            exit.write(values)?;
+        }
+
         Ok(EVENT_FIELDS)
     })
 }
@@ -566,6 +584,7 @@ struct Census<'pass, Events: Segments> {
     processes: &'pass mut Owners,
     coalitions: &'pass mut Owners,
     events: &'pass mut Events,
+    extended: &'pass mut bool,
     event_before: EventBefore,
 }
 
@@ -596,6 +615,7 @@ impl<Events: Segments> Visit for Census<'_, Events> {
 
     fn event(&mut self, event: &DecodedEvent) -> Result<(), Refusal> {
         let second = second_of(self.second);
+        *self.extended |= event.exit.is_some();
         event_segment(second, event, &mut self.event_before, self.events).map_err(|_| Refusal)
     }
 
@@ -1284,8 +1304,14 @@ impl MinuteEncoder {
         out: &mut impl WriteAt,
     ) -> io::Result<()> {
         let measured = self.events;
+        let form = if self.extended_events {
+            crate::column::FORM_EVENTS
+        } else {
+            FORM_SIGNED
+        };
+
         self.writer
-            .column(out, ids::EVENTS, FORM_SIGNED, measured, |segments| {
+            .column(out, ids::EVENTS, form, measured, |segments| {
                 let mut write = EventsWrite {
                     second: None,
                     before: EventBefore::default(),

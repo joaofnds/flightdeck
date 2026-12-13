@@ -17,7 +17,7 @@ use crate::crc::crc32c;
 use crate::interner::{Interned, Interner, InternerRoom, Key};
 use crate::second::{
     COALITION_READINGS, PROCESS_GAUGE_FIRST, PROCESS_GAUGES, PROCESS_READINGS, PROGRAM_UNREAD,
-    ProcessIdentity, Second, SecondCoalition, SecondProcess, Series, Usage,
+    ProcessIdentity, Second, SecondCoalition, SecondEvent, SecondProcess, Series, Usage,
 };
 use crate::varint::Writer;
 
@@ -51,6 +51,10 @@ const ITEM_MACHINE: u8 = 6;
 const ITEM_PROCESS_ROW: u8 = 7;
 const ITEM_COALITION_ROW: u8 = 8;
 const ITEM_EVENT: u8 = 9;
+const ITEM_EXIT: u8 = 10;
+const _: () = assert!(
+    3 + 3 * crate::varint::VARINT_BYTES_MAX + crate::exit::EXIT_BYTES_MAX <= ITEM_BYTES_MAX
+);
 
 /// The bit of a row's state byte that says every reading is present and none moved, so the row
 /// holds nothing more. Its low bits hold the process's attribution.
@@ -422,16 +426,19 @@ impl OpenFileWriter {
             written = written.strict_add(self.coalition_row(coalition, sink)?);
         }
         for event in &second.events {
+            if let Some(exit) = &event.exit {
+                exit.check_event(
+                    &event.identity,
+                    event.program != PROGRAM_UNREAD,
+                    second.tick.tick,
+                    event.kind.noticed_code(),
+                )?;
+            }
+
             let (number, item) = self.process_number(event.identity, event.program, programs);
             written = written.strict_add(self.identity_items(item, sink)?);
-            written = written.strict_add(self.item(sink, |writer| {
-                writer.byte(ITEM_EVENT)?;
-                writer.unsigned(event.number)?;
-                writer.byte(event.kind.code())?;
-                writer.unsigned(u64::from(number))?;
-                writer.unsigned(event.kind.coalition())?;
-                writer.byte(event.kind.noticed_code())
-            })?);
+            written =
+                written.strict_add(self.item(sink, |writer| event_encode(event, number, writer))?);
         }
         self.counts.events = self.counts.events.strict_add(second.events.len());
         Ok(written.strict_add(self.flush_piece(PIECE_LAST, sink)?))
@@ -606,8 +613,7 @@ impl OpenFileWriter {
             written = self.flush_piece(0, sink)?;
         }
         let mut writer = Writer::new(&mut self.piece[self.piece_length..]);
-        let encoded = encode(&mut writer);
-        assert!(encoded.is_ok());
+        encode(&mut writer)?;
         assert!(writer.length() <= ITEM_BYTES_MAX);
         self.piece_length = self.piece_length.strict_add(writer.length());
         Ok(written)
@@ -731,6 +737,29 @@ fn usage_encode<const READINGS: usize>(
             writer.byte(absence.map_or(0, crate::second::Absence::code))?;
         }
     }
+    Ok(())
+}
+
+fn event_encode(
+    event: &SecondEvent,
+    number: u32,
+    writer: &mut Writer<'_>,
+) -> Result<(), crate::Refusal> {
+    let tag = if event.exit.is_some() {
+        ITEM_EXIT
+    } else {
+        ITEM_EVENT
+    };
+    writer.byte(tag)?;
+    writer.unsigned(event.number)?;
+    writer.byte(event.kind.code())?;
+    writer.unsigned(u64::from(number))?;
+    writer.unsigned(event.kind.coalition())?;
+    writer.byte(event.kind.noticed_code())?;
+    if let Some(exit) = &event.exit {
+        exit.write(writer)?;
+    }
+
     Ok(())
 }
 

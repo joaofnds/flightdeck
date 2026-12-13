@@ -779,6 +779,11 @@ impl MinuteFile {
     ) -> Result<(), ReadError> {
         let (seconds, processes) = (file.seconds.len(), file.tables.processes.len());
         let (entry, bytes) = self.column(source, ids::EVENTS)?;
+        let extended = match entry.form {
+            crate::column::FORM_SIGNED => false,
+            crate::column::FORM_EVENTS => true,
+            _ => return Err(ReadError::Refused),
+        };
         let values = usize::try_from(entry.value_count).map_err(|_| Refusal)?;
         if values % EVENT_FIELDS != 0 || values / EVENT_FIELDS > EVENTS_MAX {
             return Err(ReadError::Refused);
@@ -796,14 +801,32 @@ impl MinuteFile {
             second = second.checked_add(second_change).ok_or(Refusal)?;
             number = number.wrapping_add(cursor.signed()?.cast_unsigned());
             process = process.checked_add(cursor.signed()?).ok_or(Refusal)?;
-            let event = DecodedEvent {
+            let mut event = DecodedEvent {
+                exit: None,
                 number,
                 process: index_in(process, processes)?,
                 kind: u8::try_from(cursor.signed()?).map_err(|_| Refusal)?,
                 coalition: cursor.signed()?.cast_unsigned(),
                 noticed: u8::try_from(cursor.signed()?).map_err(|_| Refusal)?,
             };
-            let count = &mut counts[usize_from_u32(index_in(second, seconds)?)];
+            let index = usize_from_u32(index_in(second, seconds)?);
+            if event.kind == super::EXIT_WITH_EVIDENCE {
+                if !extended {
+                    return Err(ReadError::Refused);
+                }
+
+                event.kind = 3;
+                event.exit = Some(crate::exit::ExitEvidence::read(&mut cursor)?);
+                event.check_exit(&file.tables, file.tables.ticks[index].tick)?;
+            } else if !matches!(event.kind, 1..=3) {
+                return Err(ReadError::Refused);
+            }
+
+            let count = &mut counts[index];
+            if *count == crate::bounds::SECOND_EVENTS_MAX {
+                return Err(ReadError::Refused);
+            }
+
             *count = count.strict_add(1);
             file.events.push(event);
         }

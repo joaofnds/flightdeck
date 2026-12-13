@@ -18,8 +18,8 @@ own change.
 
 Run cargo as `mise exec -- cargo`, because the cargo on the shell's path may be another
 toolchain than the one `mise.toml` pins. The check is `just check` and
-`just test-recording-capacity`. CI also runs `cargo audit` on both lockfiles, the ignored tests
-and the release desktop check, so a lockfile change can still fail there.
+`just test-recording-capacity`. CI also runs `cargo audit` on both lockfiles and the release
+desktop check, so name those in the report as not run.
 
 Stop before any edit and report the paths when `git status --porcelain` lists anything, since
 those are someone's work in progress. Run the check before any edit as well, and stop and

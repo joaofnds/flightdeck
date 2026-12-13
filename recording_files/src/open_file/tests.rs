@@ -179,6 +179,7 @@ fn a_second_reads_back_as_it_was_written() {
         usage: Usage::read([1, 0, 30, 0, 0, 0, 0, 0, 0]),
     });
     second.events.push(SecondEvent {
+        exit: None,
         number: 9,
         kind: EventKind::Exit(ExitNoticed::OnExit),
         identity: identity(77),
@@ -576,6 +577,7 @@ fn shares_an_entry_only_for_matching_creation_and_program_evidence() {
         row.identity.start_awake_ns += u64::from((offset >> 4) & 1);
         second.processes.push(row);
         second.events.push(SecondEvent {
+            exit: None,
             number: u64::from(offset) + 1,
             kind: EventKind::Exec,
             identity: row.identity,
@@ -620,6 +622,7 @@ fn keeps_unverified_observations_of_one_pid_separate() {
     second_at(&mut second, 1, 0);
     second.processes.push(unknown);
     second.events.push(SecondEvent {
+        exit: None,
         number: 1,
         kind: EventKind::Exit(ExitNoticed::OnExit),
         identity: unknown.identity,
@@ -886,4 +889,98 @@ mod when_a_read_stopped_short {
 
         assert_same_file(open.file(), whole_read(&bytes).file());
     }
+}
+
+/// A legacy exit and a second exit with an independent, literal payload. Only the
+/// record framing and tick use the production encoder, so the CRC covers each edit.
+fn exit_fixture(length: u8, unique_id: u8) -> Vec<u8> {
+    let mut sink = Vec::new();
+    let mut writer = OpenFileWriter::new();
+    writer.begin(&header(), &mut sink).unwrap();
+    let mut second = Second::new();
+    second_at(&mut second, 0, 0);
+    writer
+        .item(&mut sink, |out| {
+            super::tick_encode(&second, out)?;
+            out.bytes(&[2, 1, b'p', 0, 3, 18, unique_id, 4, 7, 1])?;
+            out.bytes(&[9, 1, 3, 0, 0, 1, 10, 2, 3, 0, 0, 1])?;
+            out.bytes(&[length, 3, 9, 4, 8, 1, 0, 12, 0, 200, 1, 100, 7, 0, 1, 1])
+        })
+        .unwrap();
+    writer.flush_piece(super::PIECE_LAST, &mut sink).unwrap();
+    sink
+}
+
+#[test]
+fn legacy_and_extended_exits_share_a_tick() {
+    // Goal: a reader recognizes both layouts without inferring CPU for the old exit.
+    // Method: read a literal pair under a single record checksum.
+    let bytes = exit_fixture(15, 9);
+
+    let (file, recovered) = read(&bytes);
+
+    assert!(!recovered.stopped_early);
+    assert_eq!(file.events.len(), 2);
+    assert_eq!(file.events[0].exit, None);
+    assert_eq!(file.events[1].exit.unwrap().cpu.unwrap().user_ns, Some(200));
+}
+
+#[test]
+fn a_short_exit_payload_invalidates_the_whole_tick() {
+    // Goal: reject a field crossing its declared boundary despite a good CRC.
+    // Method: shorten the payload by one byte and look for the preceding event.
+    let (file, recovered) = read(&exit_fixture(14, 9));
+
+    assert!(recovered.stopped_early);
+    assert!(file.events.is_empty());
+    assert!(file.seconds.is_empty());
+}
+
+#[test]
+fn an_exit_for_a_different_process_invalidates_the_whole_tick() {
+    // Goal: a replacement process cannot receive verified lifetime CPU.
+    // Method: name another creation in the process table with a valid checksum.
+    let (file, recovered) = read(&exit_fixture(15, 8));
+
+    assert!(recovered.stopped_early);
+    assert!(file.events.is_empty());
+}
+
+#[test]
+fn the_chart_cache_checks_exits_without_reserving_an_event_table() {
+    // Goal: adding exit evidence does not grow the live chart cache.
+    // Method: compare a whole tick with one naming the wrong process through read_on.
+    let valid = whole_read(&exit_fixture(15, 9));
+    let refused = whole_read(&exit_fixture(15, 8));
+
+    assert_eq!(valid.file().seconds.len(), 1);
+    assert_eq!(valid.file().events.capacity(), 0);
+    assert!(refused.file().seconds.is_empty());
+}
+
+#[test]
+fn an_append_refuses_a_mismatched_exit_before_committing_the_tick() {
+    // Goal: a relabelled exit cannot make the reader lose the rest of the minute.
+    // Method: assign a valid payload to another process and retry with the right one.
+    let (source, _) = read(&exit_fixture(15, 9));
+    let mut second = Second::new();
+    second_at(&mut second, 0, 0);
+    let mut writer = OpenFileWriter::new();
+    let mut bytes = Vec::new();
+    writer.begin(&header(), &mut bytes).unwrap();
+    second.events.push(SecondEvent {
+        exit: source.events[1].exit,
+        number: 2,
+        kind: EventKind::Exit(ExitNoticed::OnExit),
+        identity: identity(10),
+        program: 0,
+    });
+
+    let error = writer.append(&second, programs, &mut bytes).unwrap_err();
+
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(writer.seconds(), 0);
+    second.events[0].identity = source.tables.processes[0].identity;
+    writer.append(&second, programs, &mut bytes).unwrap();
+    assert_eq!(read(&bytes).0.events, source.events[1..]);
 }
