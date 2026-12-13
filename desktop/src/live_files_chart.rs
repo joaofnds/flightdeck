@@ -312,9 +312,9 @@ impl LiveDashboard {
             .as_mut()
             .is_some_and(FilesWatch::take_directories_changed);
         let previous = chart.last_read;
-        let cutoff = chart.kept_from;
+        let inputs = chart.coverage_inputs();
         let read = chart.read(route, laid, (chart.window.clock)(), &chosen);
-        let inputs_changed = directories_changed || cutoff != chart.kept_from;
+        let inputs_changed = directories_changed || inputs != chart.coverage_inputs();
         if inputs_changed {
             // A replacement or expiry can change a held query's rows without
             // changing the selection or latest sample.
@@ -1088,6 +1088,17 @@ impl FilesChart {
     /// no charts from them keeps no watch on them.
     fn watch_let_go(&mut self) {
         self.watch = None;
+    }
+
+    /// Polling can discover a replacement through either the chart range or
+    /// the held tick, which can lie outside the chart. Appends leave both
+    /// file revisions alone while the same part grows.
+    fn coverage_inputs(&self) -> (Option<u64>, u64, u64) {
+        (
+            self.kept_from,
+            self.reader.files_revision(),
+            self.seconds_reader.files_revision(),
+        )
     }
 
     /// Whether a watch follows the files, so its wake reads them as they change.
