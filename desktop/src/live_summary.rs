@@ -16,9 +16,8 @@ pub struct Card {
 pub enum Source {
     /// The card read it where it was built.
     Built,
-    /// The files' summary keeps the power the Apps spent. On a summary of the worker's, the page
-    /// gives it the total of its chart of power by App, and until the page has that chart's
-    /// history the card says it is loading.
+    /// The files' summary keeps the power the Apps spent, so until the files first read for the
+    /// page the card says it is loading.
     AppsPower,
 }
 
@@ -223,8 +222,8 @@ const FLOW: Specification = (
 );
 const HEALTH: Specification = ("Health", Reading::Health, "", GREEN);
 
-/// The cards of `route` reading `summary`, the readings of one second keyed as the worker's
-/// summary keys them.
+/// The cards of `route` reading `summary`, the readings of one second keyed as the summary of a
+/// second keys them.
 pub fn cards_of_summary(route: &str, summary: &Value) -> Vec<Card> {
     cards_definitions(route)
         .iter()

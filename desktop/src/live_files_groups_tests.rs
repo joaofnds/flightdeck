@@ -19,8 +19,8 @@ use crate::time_range::Range;
 #[test]
 fn the_apps_page_draws_the_chosen_app_s_process_groups_from_the_files() {
     // Goal: the Apps page's charts by process group draw from the files each group of the chosen
-    // App on a line of its own, named by its executable, and no other App's, as the worker's
-    // process group charts do (TASK-224.6 scenario 10).
+    // App on a line of its own, named by its executable, and no other App's (TASK-224.6 scenario
+    // 10).
     // Method: append ticks 0 to 5 of Steady's main process at half a core and its helper at a
     // quarter, and Surge's at two cores, choose Steady, read the Apps page's last four seconds a
     // second after the newest, and read the CPU chart's lines.
@@ -186,8 +186,7 @@ fn the_apps_page_reads_its_charts_and_its_list_once_each_once_it_keeps_its_app()
 #[test]
 fn a_named_process_group_draws_its_own_charts_in_place_of_every_group_s() {
     // Goal: where the Apps page names one process group of the chosen App, the files draw that
-    // group's charts in place of the charts of every group, as the worker draws a named group's
-    // (TASK-224.6 scenario 12).
+    // group's charts in place of the charts of every group (TASK-224.6 scenario 12).
     // Method: append ticks 0 to 5 of Steady's main process and its helper, choose Steady, name
     // the helper's group, read the Apps page's last four seconds, and list the charts by process
     // group the files drew.
@@ -226,8 +225,8 @@ fn a_named_process_group_draws_its_own_charts_in_place_of_every_group_s() {
 
 #[test]
 fn a_named_process_group_s_chart_draws_that_group_alone_by_its_name() {
-    // Goal: a named group's chart draws the group's own readings on one line named by the group,
-    // as the worker's charts of a named group do (TASK-224.6 scenario 12).
+    // Goal: a named group's chart draws the group's own readings on one line named by the group
+    // (TASK-224.6 scenario 12).
     // Method: append ticks 0 to 5 of Steady's main process at half a core and its helper at a
     // quarter, choose Steady, name the helper's group, read the Apps page's last four seconds,
     // and read the named group's CPU chart's lines.
@@ -255,7 +254,7 @@ fn a_named_process_group_s_chart_draws_that_group_alone_by_its_name() {
 #[test]
 fn a_named_process_group_the_files_keep_under_no_name_draws_no_chart_by_process_group() {
     // Goal: where the page names a group whose executable's identity was unavailable, the files
-    // draw no chart by process group, as the worker draws none for it (TASK-224.6 scenario 13).
+    // draw no chart by process group (TASK-224.6 scenario 13).
     // Method: append ticks 0 to 5 of Steady's main process, choose Steady, name the group by the
     // filter of an unavailable executable, read the Apps page's last four seconds, and list the
     // charts by process group the files drew.
@@ -305,8 +304,8 @@ macro_rules! group_chart_cases {
     ($($name:ident, $reading:expr, $value:expr, $id:literal, $drawn:expr;)*) => {$(
         #[test]
         fn $name() {
-            // Goal: each chart by process group draws its measure in its own unit, as the worker's
-            // charts do (TASK-224.6 scenario 10).
+            // Goal: each chart by process group draws its measure in its own unit (TASK-224.6
+            // scenario 10).
             // Method: append ticks 0 to 5 of Steady's main process reading `$value` in process
             // reading `$reading` each second, choose Steady, and read chart `$id`'s lines over the
             // last four seconds.
@@ -345,8 +344,8 @@ group_chart_cases! {
 #[test]
 fn the_seven_groups_of_highest_mean_cpu_draw_by_name_and_other_adds_up_the_rest() {
     // Goal: an App of more than seven process groups draws the seven of highest mean CPU over the
-    // range on lines of their own, by name, and the rest together as Other, last, as the worker
-    // draws them (TASK-224.6 scenario 10).
+    // range on lines of their own, by name, and the rest together as Other, last (TASK-224.6
+    // scenario 10).
     // Method: append ticks 0 to 5 of nine processes of Steady, each its own executable, program
     // `i` taking `i + 1` hundredths of a core, named in no order of their CPU, choose Steady, and
     // read the CPU chart's lines over the last four seconds.
@@ -480,7 +479,7 @@ fn the_seven_groups_of_highest_memory_draw_on_the_memory_chart_whatever_their_cp
 #[test]
 fn the_disk_chart_by_process_group_draws_reads_above_the_axis_and_writes_below() {
     // Goal: the disk chart by process group draws each group's reads and its writes on lines of
-    // their own, the writes below the axis, as the worker's does (TASK-224.6 scenario 10).
+    // their own, the writes below the axis (TASK-224.6 scenario 10).
     // Method: append ticks 0 to 5 of Steady's main process reading 2 MB and writing 1 MB a
     // second and its helper reading half a megabyte, choose Steady, and read the disk chart's
     // lines over the last four seconds.

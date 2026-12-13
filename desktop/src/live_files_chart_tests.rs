@@ -101,8 +101,7 @@ readout_cases! {
 fn a_shown_overview_draws_its_cpu_chart_from_the_files(cx: &mut TestAppContext) {
     // Goal: in a window given `--files`, the Overview's CPU chart draws the seconds the
     // files hold (TASK-224 AC #2).
-    // Method: append three seconds ending a second ago, open Overview over a reader of no
-    // recording drawing its charts from the files, and tick it.
+    // Method: append three seconds ending a second ago, open Overview over the files, and tick it.
     let recording = recording_ending_now("files-chart-shown");
     let page = page_from_files(cx, "overview", recording);
 
@@ -119,8 +118,8 @@ fn a_shown_overview_draws_its_cpu_chart_from_the_files(cx: &mut TestAppContext) 
 fn a_shown_page_lays_its_time_axis_over_the_range_the_files_draw(cx: &mut TestAppContext) {
     // Goal: the time axis of a page drawn from the files names the seconds its charts show, which
     // end at the files' newest second, though no other reading gave the page a second.
-    // Method: append three seconds ending a second ago, open Overview over a reader of no
-    // recording drawing its charts from the files, tick it, and ask the window the page shows.
+    // Method: append three seconds ending a second ago, open Overview over the files, tick it, and
+    // ask the window the page shows.
     let (recording, newest) = recording_ending_now_at("files-chart-time-axis");
     let page = page_from_files(cx, "overview", recording);
 
@@ -138,11 +137,10 @@ fn a_shown_page_lays_its_time_axis_over_the_range_the_files_draw(cx: &mut TestAp
 
 #[gpui::test]
 fn a_page_the_files_draw_shows_their_newest_second(cx: &mut TestAppContext) {
-    // Goal: a page the files draw shows their newest second, which its time captions and the
-    // range menu name, though no reading of the worker's or the Store's gave the page a second
-    // (TASK-224.6 scenario 31).
-    // Method: append three seconds ending a second ago, open Overview over a reader of no
-    // recording drawing its charts from the files, tick it, and ask which second it shows.
+    // Goal: a page the files draw shows their newest second, which its time captions and the range
+    // menu name, though no other reading gave the page a second (TASK-224.6 scenario 31).
+    // Method: append three seconds ending a second ago, open Overview over the files, tick it, and
+    // ask which second it shows.
     let (recording, newest) = recording_ending_now_at("files-chart-shown-second");
     let page = page_from_files(cx, "overview", recording);
 
@@ -155,10 +153,9 @@ fn a_page_the_files_draw_shows_their_newest_second(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_page_the_files_draw_reads_live_while_their_newest_second_keeps_up(cx: &mut TestAppContext) {
     // Goal: the status of a page the files draw says it is live while the files' newest second
-    // keeps up with the clock, as the worker's readings said it (TASK-224.6 scenario 32).
-    // Method: append three seconds ending a second ago, open Overview over a reader of no
-    // recording drawing its charts from the files, tick it, and read its status a second after
-    // the newest.
+    // keeps up with the clock (TASK-224.6 scenario 32).
+    // Method: append three seconds ending a second ago, open Overview over the files, tick it, and
+    // read its status a second after the newest.
     let (recording, newest) = recording_ending_now_at("files-chart-status-live");
     let page = page_from_files(cx, "overview", recording);
 
@@ -172,9 +169,8 @@ fn a_page_the_files_draw_reads_live_while_their_newest_second_keeps_up(cx: &mut 
 fn a_page_the_files_draw_waits_once_their_newest_second_falls_behind(cx: &mut TestAppContext) {
     // Goal: the status of a page the files draw says it waits once the files' newest second falls
     // more than three seconds behind the clock (TASK-224.6 scenario 33).
-    // Method: append three seconds ending a second ago, open Overview over a reader of no
-    // recording drawing its charts from the files, tick it, and read its status ten seconds after
-    // the newest.
+    // Method: append three seconds ending a second ago, open Overview over the files, tick it, and
+    // read its status ten seconds after the newest.
     let (recording, newest) = recording_ending_now_at("files-chart-status-waiting");
     let page = page_from_files(cx, "overview", recording);
 
@@ -191,9 +187,8 @@ fn a_page_the_files_draw_lights_its_source_dot_while_it_follows_their_newest_sec
     // Goal: the dot beside the source pill of a page the files draw is green while the page
     // follows the files' newest second, as it is on a page its reader draws (TASK-224.8 spec
     // review note 9).
-    // Method: append three seconds ending a second ago, open Overview over a reader of no
-    // recording drawing its charts from the files, tick it, and read the dot's colour a second
-    // after the newest.
+    // Method: append three seconds ending a second ago, open Overview over the files, tick it, and
+    // read the dot's colour a second after the newest.
     let (recording, _) = recording_ending_now_at("files-chart-dot-follows");
     let page = page_from_files(cx, "overview", recording);
 
@@ -225,8 +220,7 @@ macro_rules! shown_page_cases {
             // Goal: in a window given `--files`, every chart of a page the files draw draws
             // the readings of the files (TASK-224 AC #2).
             // Method: append three seconds ending a second ago, each holding every reading a page
-            // draws, open the page over a reader of no recording, tick it, and ask which charts
-            // hold a reading.
+            // draws, open the page over the files, tick it, and ask which charts hold a reading.
             let recording = recording_of_every_reading(concat!("files-chart-every-", $route));
             let page = page_from_files(cx, $route, recording);
 
@@ -391,8 +385,8 @@ fn a_shown_overview_s_cards_read_the_newest_second_of_the_files(cx: &mut TestApp
     // Goal: in a window given `--files`, the Overview's summary cards read the newest second
     // the files hold, as its charts do (TASK-224 AC #2).
     // Method: append three seconds ending a second ago, whose CPU temperature and memory pressure
-    // change each second, open Overview over a reader of no recording, tick it, and read the
-    // cards of the CPU and of the memory pressure.
+    // change each second, open Overview over the files, tick it, and read the cards of the CPU and
+    // of the memory pressure.
     let recording = recording_path("files-chart-cards");
     let first = now_second() - 3;
     append_readouts(
@@ -1766,9 +1760,9 @@ macro_rules! refused_request_cases {
     ($($name:ident: $kind:literal, $bytes_hex:literal, $executable:expr;)*) => {$(
         #[test]
         fn $name() {
-            // Goal: what a page chose that fails the checks the worker makes of it, its App's key
-            // or its executable filter, is reported as the page's request, which the worker
-            // refuses too, rather than stopping the app or reading as charts that failed to draw.
+            // Goal: what a page chose that fails the checks a page's request must pass, its App's
+            // key or its executable filter, is reported as the page's request, rather than stopping
+            // the app or reading as charts that failed to draw.
             // Method: read the Apps page of a recording that holds every reading with that choice.
             let mut chart = FilesChart::new(recording_of_every_reading(stringify!($name)));
             let app = AppKey {
@@ -2037,8 +2031,7 @@ fn a_frame_that_draws_no_chart_keeps_the_charts_the_page_drew(cx: &mut TestAppCo
 #[cfg(feature = "automation")]
 #[gpui::test]
 fn a_page_the_files_drew_is_settled_for_a_screenshot(cx: &mut TestAppContext) {
-    // Goal: a screenshot of a page the files draw waits for the files' read, not for a reading
-    // of the worker, which such a page never asks for.
+    // Goal: a screenshot of a page the files draw waits for the files' read.
     // Method: draw the Overview from a recording whose readings exist only in the files, and ask
     // whether the page has settled as a screenshot asks.
     let (recording, newest) = recording_of_a_morning_run("files-chart-settled");
@@ -2313,9 +2306,8 @@ pub(super) fn append_at(appender: &mut Appender, wall_second: u64, tick: u64) {
 fn a_shown_memory_page_s_quantities_read_the_newest_second_of_the_files(cx: &mut TestAppContext) {
     // Goal: in a window given `--files`, the Memory page's cached and free memory read the
     // newest second the files hold, as its charts do (TASK-224 AC #2).
-    // Method: append two seconds ending a second ago whose free, file-backed and purgeable
-    // memory change, open Memory over a reader of no recording, tick it, and read its cached and
-    // free quantities.
+    // Method: append two seconds ending a second ago whose free, file-backed and purgeable memory
+    // change, open Memory over the files, tick it, and read its cached and free quantities.
     const GIBIBYTE: i64 = 1 << 30;
     let recording = recording_path("files-chart-memory-quantities");
     let memory = |free, file_backed, purgeable| {
@@ -2355,7 +2347,7 @@ fn a_shown_battery_page_s_cards_read_the_newest_second_of_the_files(cx: &mut Tes
     // the newest second the files hold, as its charts do (TASK-224 AC #2).
     // Method: append two seconds ending a second ago, the first charging at full health after 10
     // cycles, the newest not charging, holding 3,820 of a 4,000 mAh design after 11 cycles, open
-    // Battery over a reader of no recording, tick it, and read its charging and health cards.
+    // Battery over the files, tick it, and read its charging and health cards.
     let recording = recording_path("files-chart-battery-cards");
     let battery = |charging, full, cycles| {
         [
@@ -2397,9 +2389,9 @@ fn a_shown_battery_page_s_details_read_the_newest_second_of_the_files(cx: &mut T
     // Goal: in a window given `--files`, the Battery page's details card reads its health,
     // cycles and adapter rating from the newest second the files hold, as its charts do
     // (TASK-224 AC #2).
-    // Method: append two seconds ending a second ago, the first at full health after 10 cycles
-    // on a 70 W adapter, the newest holding 3,820 of a 4,000 mAh design after 11 cycles on a
-    // 96 W adapter, open Battery over a reader of no recording, tick it, and read its details.
+    // Method: append two seconds ending a second ago, the first at full health after 10 cycles on a
+    // 70 W adapter, the newest holding 3,820 of a 4,000 mAh design after 11 cycles on a 96 W
+    // adapter, open Battery over the files, tick it, and read its details.
     let recording = recording_path("files-chart-battery-details");
     let battery = |full, cycles, adapter| {
         [
@@ -2428,11 +2420,9 @@ fn a_page_the_files_gave_a_second_reads_it_while_the_worker_owes_its_first_readi
     cx: &mut TestAppContext,
 ) {
     // Goal: a page drawn from the files shows the files' readings once they gave it a second,
-    // rather than reading Loading until the worker answers the page's first request, as the
-    // summary cards already do.
-    // Method: append a second of the battery ending a second ago, open Battery over a reader of
-    // no recording, tick it, put the page back to owing the worker's first answer, and read its
-    // details.
+    // rather than reading Loading, as the summary cards already do.
+    // Method: append a second of the battery ending a second ago, open Battery over the files, tick
+    // it, and read its details.
     let recording = recording_path("files-chart-opening");
     let battery = [
         ("battery_full_charge_capacity", 3_820),
@@ -2462,8 +2452,8 @@ fn a_shown_cpu_page_s_uptime_is_that_of_the_newest_second_of_the_files(cx: &mut 
     // Goal: in a window given `--files`, the CPU page's uptime is that of the newest second
     // the files hold, as its charts are (TASK-224 AC #2).
     // Method: append three seconds ending a second ago through a run whose facts name the wall
-    // clock its Mac booted at, open CPU over a reader of no recording, tick it, and read the
-    // uptime its readouts give.
+    // clock its Mac booted at, open CPU over the files, tick it, and read the uptime its readouts
+    // give.
     let recording = recording_path("files-chart-uptime");
     let first = now_second() - 3;
     append_readouts(
@@ -2487,8 +2477,8 @@ fn a_shown_cpu_page_s_cores_read_the_logical_cpus_of_the_files(cx: &mut TestAppC
     // newest second the files hold, and its heatmap those of each second before it, as its
     // charts do (TASK-224 AC #2).
     // Method: append three seconds ending a second ago, whose two logical CPUs grow busier each
-    // tick, open CPU over a reader of no recording, tick it, and read each CPU's busy share in the
-    // bars and in the heatmap's rows. A run's first tick has no busy share.
+    // tick, open CPU over the files, tick it, and read each CPU's busy share in the bars and in the
+    // heatmap's rows. A run's first tick has no busy share.
     let recording = recording_path("files-chart-cores");
     append_readouts(
         &Recording::open(&recording).unwrap(),
@@ -2530,8 +2520,8 @@ fn a_shown_cpu_page_s_bars_read_every_logical_cpu_of_a_mac_with_more_than_a_page
     // Goal: in a window given `--files`, the CPU page's bars read every logical CPU of the
     // newest second of a Mac that has more of them than the heatmap draws on a page.
     // Method: append ticks 0 to 2 ending a second ago, each reading forty logical CPUs that are
-    // each busy for ten times the tick's number of their 100 ticks, open CPU over a reader of no
-    // recording, tick it, and read each CPU's busy share in the bars.
+    // each busy for ten times the tick's number of their 100 ticks, open CPU over the files, tick
+    // it, and read each CPU's busy share in the bars.
     let recording = recording_path("files-chart-many-cores");
     let mut appender = appender_start(&Recording::open(&recording).unwrap(), [1; 16]);
     let mut second = Second::new();
@@ -2581,9 +2571,9 @@ fn push_cpu_ticks(second: &mut Second, cpu: u32, busy: u64) {
 #[gpui::test]
 fn a_shown_cpu_page_names_its_cores_by_the_levels_of_the_files(cx: &mut TestAppContext) {
     // Goal: the CPU page drawn from the files names each logical CPU of its heatmap by the
-    // performance level the files' facts name, as it does when it draws from the store.
+    // performance level the files' facts name.
     // Method: append three seconds of a chip of one Performance and one Super CPU ending a second
-    // ago, open CPU over a reader of no recording, tick it, and name each row of the heatmap.
+    // ago, open CPU over the files, tick it, and name each row of the heatmap.
     let recording = recording_path("files-chart-core-levels");
     append_readouts(
         &Recording::open(&recording).unwrap(),
@@ -2611,9 +2601,8 @@ fn a_shown_overview_s_hardware_figure_reads_the_newest_second_of_the_files(
 ) {
     // Goal: in a window given `--files`, the Overview's hardware figure reads the newest
     // second the files hold, as its charts and cards do (TASK-224 AC #2).
-    // Method: append three seconds ending a second ago, whose CPU temperature and use change
-    // each second, open Overview over a reader of no recording, tick it, and read the figure's
-    // CPU temperature and use.
+    // Method: append three seconds ending a second ago, whose CPU temperature and use change each
+    // second, open Overview over the files, tick it, and read the figure's CPU temperature and use.
     let recording = recording_path("files-chart-hardware");
     let first = now_second() - 3;
     append_readouts(
@@ -2730,8 +2719,7 @@ fn panel_holds_a_reading(panel: &crate::data::Panel) -> bool {
         .any(|line| line.values.iter().any(Option::is_some))
 }
 
-/// Each chart the worker draws of page `route`, then the page's charts by App `by_app`, each with
-/// readings.
+/// Each chart of page `route`, then the page's charts by App `by_app`, each with readings.
 fn charts_with_readings(route: &str, by_app: &[&str]) -> Vec<(String, bool)> {
     let panels = empty_panels(route).unwrap();
     let ids = panels.iter().map(|panel| panel.id.clone());

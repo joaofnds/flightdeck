@@ -15,8 +15,8 @@ const _: () = {
 
 #[derive(Debug, PartialEq)]
 pub struct TopApps {
-    /// The reading the Apps were ranked at, as the worker names it, null where the files ranked
-    /// them, since they name no reading of the worker's.
+    /// The reading the Apps were ranked at, always null, since the files rank the Apps of a second
+    /// and name no reading.
     pub selected: Value,
     pub app_count: u32,
     /// Whether the reading saw every process of the Apps, none where it does not say, as the
@@ -35,8 +35,7 @@ pub struct Ranking {
     pub partial: u32,
 }
 
-/// The measures a ranking card shows, by index, in the order the viewer ranks them, which is the
-/// order of `TopApps::metrics`.
+/// The measures a ranking card shows, by index, in the order of `TopApps::metrics`.
 pub const RANKED_METRICS: [Metric; 5] = [
     Metric::Cpu,
     Metric::Resident,

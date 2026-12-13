@@ -14,8 +14,8 @@ use std::rc::Rc;
 #[path = "live_wake_tests.rs"]
 mod tests;
 
-/// A callback the main run loop runs each time another thread signals it, so the page takes a
-/// View the moment the store leaves it rather than at its next timer tick.
+/// A callback the main run loop runs each time another thread signals it, so the page reads the
+/// files the moment their watch signals a change rather than at its next timer tick.
 pub struct Wake {
     source: CFRunLoopSourceRef,
     run_loop: CFRunLoopRef,

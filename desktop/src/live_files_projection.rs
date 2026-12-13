@@ -119,9 +119,9 @@ pub fn page_lines(route: &str, shown: Shown<'_>) -> Vec<Line> {
     lines
 }
 
-/// A reading the readouts of a second read, such as the summary cards, where the worker's summary
-/// of a second keeps it: the object it sits in, its key, and its place in the key's list, as a
-/// chart's reading names them.
+/// A reading the readouts of a second read, such as the summary cards, where the summary of a
+/// second keeps it: the object it sits in, its key, and its place in the key's list, as a chart's
+/// reading names them.
 struct Readout {
     resource: Option<&'static str>,
     key: &'static str,
@@ -129,7 +129,7 @@ struct Readout {
     form: Form,
 }
 
-/// How the worker's summary of a second keeps a reading.
+/// How the summary of a second keeps a reading.
 #[derive(Clone, Copy)]
 enum Form {
     Number,
@@ -229,8 +229,8 @@ pub fn readout_lines() -> Vec<Line> {
 }
 
 /// What the readouts read of point `index` of `points`, which hold `readout_lines`, keyed as the
-/// worker's summary of a second keys them, with the power every App spent at that point
-/// `apps_watts` and the Mac's uptime there.
+/// summary of a second keys them, with the power every App spent at that point `apps_watts` and the
+/// Mac's uptime there.
 #[must_use]
 pub fn readout_summary(points: &Points, index: usize, apps_watts: Option<f64>) -> Value {
     let beside = BesideLines {
@@ -255,8 +255,8 @@ pub struct BesideLines<'a> {
     pub apps_watts: Option<f64>,
 }
 
-/// The readings the readouts read, keyed as the worker's summary of a second keys them: what they
-/// read `beside` the lines, and each line's `value`.
+/// The readings the readouts read, keyed as the summary of a second keys them: what they read
+/// `beside` the lines, and each line's `value`.
 #[must_use]
 pub fn readout_summary_of(beside: &BesideLines<'_>, value: impl Fn(Line) -> Option<f64>) -> Value {
     let facts = beside.facts;
@@ -380,8 +380,8 @@ fn self_specifications() -> Vec<super::Specification> {
 
 const MEBIBYTE: f32 = 1_048_576.0;
 
-/// The fans `points` read: one past the last fan with a reading, as the worker counts the fans
-/// its readings list, since the files keep no count of fans.
+/// The fans `points` read: one past the last fan with a reading, since the files keep no count of
+/// fans.
 fn files_fan_count(points: &Points) -> usize {
     (0..FILES_FANS_MAX)
         .rev()

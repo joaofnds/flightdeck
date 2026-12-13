@@ -265,10 +265,10 @@ fn ranking_body() -> gpui::Div {
     div().h(px(RANKING_BODY_HEIGHT))
 }
 
-/// What a ranking with no ranked App says: that no App ran, or how many Apps ran with no
-/// value of its metric to rank, since an unknown value is not an idle App. The viewer leaves an
-/// App out of a ranking only by counting it unavailable or overflowed, so with no entry those
-/// counts account for every App that ran.
+/// What a ranking with no ranked App says: that no App ran, or how many Apps ran with no value of
+/// its metric to rank, since an unknown value is not an idle App. A ranking leaves an App out only
+/// by counting it unavailable or overflowed, so with no entry those counts account for every App
+/// that ran.
 fn ranking_empty_text(ranking: &Ranking, app_count: u32) -> String {
     assert!(ranking.entries.is_empty());
     let unranked = u64::from(ranking.unavailable) + u64::from(ranking.overflowed);

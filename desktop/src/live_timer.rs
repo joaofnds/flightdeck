@@ -10,8 +10,8 @@ use std::ptr;
 use std::rc::Rc;
 use std::time::Duration;
 
-/// How often the page's own timer ticks, which takes the worker's answers and animates the page.
-/// The store wakes the page with each View it hands over, which the page takes then.
+/// How often the page's own timer ticks, which animates the page. The files' watch wakes the page
+/// as they change, and the page reads them then.
 pub const TICK_INTERVAL: Duration = Duration::from_millis(250);
 
 pub struct Timer {

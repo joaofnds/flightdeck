@@ -430,10 +430,10 @@ impl LiveDashboard {
         self.refresh_chart_inspector();
     }
 
-    /// The readings of the second the page shows, the second it holds or else the newest second
-    /// the files' charts drew, keyed as the worker's summary of a second keys them, which the
-    /// page's readouts read in place of its own: none where the files draw none of the page's
-    /// charts, and none before they first read for the page.
+    /// The readings of the second the page shows, the second it holds or else the newest second the
+    /// files' charts drew, keyed as the summary of a second keys them, which the page's readouts
+    /// read: none where the files draw none of the page's charts, and none before they first read
+    /// for the page.
     pub(crate) fn files_summary(&self) -> Option<&Value> {
         self.files_chart_shown()?.summary.as_ref()
     }
@@ -449,15 +449,14 @@ impl LiveDashboard {
         Some(Ok((&apps.top, Target::of_name(apps.reading))))
     }
 
-    /// The Apps page's list of the Apps of the reading the page shows, in the shape the
-    /// worker's App list gives, which the page lists in place of the worker's: none where the files
-    /// draw no Apps page, and none before they first read for it.
+    /// The Apps page's list of the Apps of the reading the page shows, in the shape the page lists:
+    /// none where the files draw no Apps page, and none before they first read for it.
     pub(crate) fn files_app_list(&self) -> Option<&Value> {
         Some(&self.files_chart_shown()?.app_list.as_ref()?.listed)
     }
 
     /// The Apps page's process group table of the App the files drew, at the reading the page
-    /// shows, which the page shows in place of the worker's: none where the files list no Apps.
+    /// shows: none where the files list no Apps.
     pub(crate) fn files_executables(&self) -> Option<&[Executable]> {
         let chart = self.files_chart_shown()?;
         chart.app_list.as_ref()?;
@@ -772,18 +771,18 @@ pub(super) struct FilesChart {
     /// The wall seconds the charts of the last read show, empty before it.
     panels_seconds: std::ops::Range<u64>,
     /// What the readouts read of the second the page chose or else the newest second the last read
-    /// drew, keyed as the worker's summary of a second keys them, none before the first read of
-    /// the page and on the Apps page, which shows no reading of the whole Mac.
+    /// drew, keyed as the summary of a second keys them, none before the first read of the page and
+    /// on the Apps page, which shows no reading of the whole Mac.
     summary: Option<Value>,
     /// The Apps the Top apps cards rank at the newest second the readouts read, none before the
     /// first read of the page and on a page that draws no such card.
     rankings: Option<SecondApps>,
     /// The Apps page's list of the Apps of the newest second the readouts read, in the shape the
-    /// worker's App list gives, none before the first read of the page and on another page.
+    /// page lists, none before the first read of the page and on another page.
     app_list: Option<AppList>,
     /// The Apps page's process group table of the App the page drew, at the newest second the
-    /// readouts read, in the worker's table's order: none before the first read of the page, on
-    /// another page, and where the page drew no App.
+    /// readouts read, in the table's order: none before the first read of the page, on another
+    /// page, and where the page drew no App.
     executables: Vec<Executable>,
     /// The App the Apps page's totals charts drew in the last read, which the page keeps as its
     /// choice where it chose none: none before the first read of the page and on another page.
@@ -1585,10 +1584,10 @@ impl FilesChart {
     }
 
     /// What the readouts read of the newest second they read, the chosen second or else the newest
-    /// the charts drew, keyed as the worker's summary of a second keys them. Where they read no
-    /// second, each line reads the highest the charts' spans keep of the reading the page named,
-    /// and every other reading is none. The chip's levels are then those the charts name, since a
-    /// second with no reading has no Mac of its own.
+    /// the charts drew, keyed as the summary of a second keys them. Where they read no second, each
+    /// line reads the highest the charts' spans keep of the reading the page named, and every other
+    /// reading is none. The chip's levels are then those the charts name, since a second with no
+    /// reading has no Mac of its own.
     fn readouts(&self) -> Result<Value, FilesError> {
         let seconds = self.seconds_points();
         let Some(shown) = shown_of(seconds, self.read_second, self.read_name) else {
@@ -1606,10 +1605,10 @@ impl FilesChart {
         Ok(readout_summary(seconds, shown, apps_watts))
     }
 
-    /// The facts the Computer page shows, keyed as the worker's summary of a second keys them:
-    /// those of the Mac that recorded the second the readouts read, or where they read none, those
-    /// the charts name, since a second with no reading has no Mac of its own. None before any file
-    /// the read took a point from, since no Mac has recorded facts yet.
+    /// The facts the Computer page shows, keyed as the summary of a second keys them: those of the
+    /// Mac that recorded the second the readouts read, or where they read none, those the charts
+    /// name, since a second with no reading has no Mac of its own. None before any file the read
+    /// took a point from, since no Mac has recorded facts yet.
     fn computer_summary(&self) -> Option<Value> {
         let seconds = self.seconds_points();
         let facts = match shown_of(seconds, self.read_second, self.read_name) {

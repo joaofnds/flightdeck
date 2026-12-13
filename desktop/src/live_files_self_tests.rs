@@ -19,9 +19,9 @@ fn a_shown_self_page_draws_what_the_recording_process_spent_from_the_files(
 ) {
     // Goal: in a window given `--files`, the Self page draws the recording process's CPU and
     // footprint from the files, as every other page draws its readings (TASK-224 AC #11).
-    // Method: append two seconds, the newest after 20 ms of the recording process's CPU time at
-    // a 64 MiB footprint, open Self over a reader of no recording a second after them, tick it,
-    // and read each chart's line.
+    // Method: append two seconds, the newest after 20 ms of the recording process's CPU time at a
+    // 64 MiB footprint, open Self over the files a second after them, tick it, and read each
+    // chart's line.
     let recording = recording_path("files-chart-self");
     append_spent(&recording, [(10, 48), (20, 64)]);
     let page = page_from_files_on(cx, "self", recording, MORNING + 2);
@@ -45,9 +45,8 @@ fn a_shown_self_page_draws_what_the_recording_process_spent_from_the_files(
 fn a_shown_self_page_s_cards_read_the_newest_second_of_the_files(cx: &mut TestAppContext) {
     // Goal: in a window given `--files`, the Self page's cards read what the recording
     // process spent in the newest second the files hold, as its charts do (TASK-224 AC #11).
-    // Method: append two seconds, the newest after 20 ms of the recording process's CPU time at
-    // a 64 MiB footprint, open Self over a reader of no recording a second after them, tick it,
-    // and read its cards.
+    // Method: append two seconds, the newest after 20 ms of the recording process's CPU time at a
+    // 64 MiB footprint, open Self over the files a second after them, tick it, and read its cards.
     let recording = recording_path("files-chart-self-cards");
     append_spent(&recording, [(10, 48), (20, 64)]);
     let page = page_from_files_on(cx, "self", recording, MORNING + 2);

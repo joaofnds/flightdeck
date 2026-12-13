@@ -124,8 +124,8 @@ const CHARTS: [AppChart; 4] = [
 /// The page that draws every chart by App, beside the page each belongs to.
 const EVERY_CHART_ROUTE: &str = "overview";
 
-/// A chart of the Apps page of the chosen App's total under one measure, the App alone on one
-/// line named as the chart is, as the worker's App history draws it.
+/// A chart of the Apps page of the chosen App's total under one measure, the App alone on one line
+/// named as the chart is.
 struct AppTotal {
     id: &'static str,
     title: &'static str,
@@ -138,7 +138,7 @@ struct AppTotal {
     help: &'static str,
 }
 
-/// The Apps page's totals charts, in the worker's order and colors.
+/// The Apps page's totals charts, in the order the page draws them.
 const APP_TOTALS: [AppTotal; 4] = [
     AppTotal {
         id: "live-app-cpu",
@@ -596,8 +596,8 @@ pub fn app_name(kind: KeyKind, key: &[u8]) -> String {
     }
 }
 
-/// The name of the App of key `key` of kind `kind` as the worker's App list gives it, a bundle's
-/// with its `.app`.
+/// The name of the App of key `key` of kind `kind` as the Apps page lists it, a bundle's with its
+/// `.app`.
 #[must_use]
 pub fn app_display_name(kind: KeyKind, key: &[u8]) -> String {
     let key = match kind {

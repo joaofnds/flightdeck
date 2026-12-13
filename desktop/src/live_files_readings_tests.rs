@@ -16,10 +16,9 @@ fn the_app_s_disk_chart_notes_no_coverage_where_the_files_knew_every_process(
     cx: &mut TestAppContext,
 ) {
     // Goal: the Apps page's disk chart of an App the files drew reads its bytes alone where the
-    // files knew the disk bytes of every process of the App, as the worker's chart reads them,
-    // and asks the worker's reading nothing, since the files drew the chart (TASK-224.7 N7).
-    // Method: append ticks 0 to 5 of Surge's one process, open the Apps page over the files in a
-    // window whose worker reads nothing, and look for the disk chart's legend reading.
+    // files knew the disk bytes of every process of the App (TASK-224.7 N7).
+    // Method: append ticks 0 to 5 of Surge's one process, open the Apps page over the files, and
+    // look for the disk chart's legend reading.
     let processes = [(101, 1, SECOND_NS, Attribution::App)];
     let recording = recording_of_processes("the_app_s_disk_chart_notes_no_coverage", &processes);
     let (page, mut context) = window_from_files_on(cx, "apps", recording, MORNING + 6);
@@ -37,12 +36,12 @@ fn the_app_s_disk_chart_notes_no_coverage_where_the_files_knew_every_process(
 
 #[gpui::test]
 fn the_app_s_disk_chart_counts_the_processes_the_files_did_not_know(cx: &mut TestAppContext) {
-    // Goal: the Apps page's disk chart of an App the files drew reads its bytes as the subtotal
-    // of the processes the files knew the disk bytes of, and counts those they did not, as the
-    // worker's chart counts them (TASK-224.7 N7).
+    // Goal: the Apps page's disk chart of an App the files drew reads its bytes as the subtotal of
+    // the processes the files knew the disk bytes of, and counts those they did not (TASK-224.7
+    // N7).
     // Method: append ticks 0 to 5 of Surge's two processes, the second of which exec'd so the
-    // collector withheld its counters, open the Apps page over the files in a window whose worker
-    // reads nothing, and look for the disk chart's legend and headline readings.
+    // collector withheld its counters, open the Apps page over the files, and look for the disk
+    // chart's legend and headline readings.
     let processes = [
         (101, 1, SECOND_NS, Attribution::App),
         (102, 1, SECOND_NS, Attribution::WithheldAcrossExec),

@@ -453,8 +453,8 @@ fn quantity_text_small_digits(magnitude: f32) -> usize {
     (zeros + 1).clamp(2, 6)
 }
 
-/// The observations a chart draws, oldest first: the trend points of a selection, or the
-/// seconds the store holds.
+/// The observations a chart draws, oldest first: the readings of summaries of a second, or the
+/// points of the files.
 trait Observations {
     fn count(&self) -> usize;
 
@@ -619,9 +619,8 @@ fn panel_maximum(specification: &Specification, lines: &[Line]) -> Option<f32> {
     )
 }
 
-/// The power of the system past the GPU's, the system's power `system` less the GPU's `gpu`,
-/// which the reader and the store's View both derive by this one rule: `None` unless both are
-/// read, and an error where the difference is no finite number.
+/// The power of the system past the GPU's, the system's power `system` less the GPU's `gpu`: `None`
+/// unless both are read, and an error where the difference is no finite number.
 fn power_remainder_watts(system: Option<f32>, gpu: Option<f32>) -> Result<Option<f32>, String> {
     let Some((system, gpu)) = system.zip(gpu) else {
         return Ok(None);
@@ -657,10 +656,10 @@ fn panel_reading_value(reading: &Reading, point: &Value) -> Result<Option<f32>, 
     resource_projection::value(reading, value)
 }
 
-/// App memory as Activity Monitor counts it: anonymous memory that macOS may not purge. A
-/// summary drawn from the store's record of a second holds it as app memory, and the worker's
-/// point as anonymous and purgeable memory. A purgeable count above the anonymous one leaves it
-/// unknown rather than zero.
+/// App memory as Activity Monitor counts it: anonymous memory that macOS may not purge. A summary
+/// of a second holds it as app memory. A point that holds anonymous and purgeable memory in its
+/// place reads their difference, and a purgeable count above the anonymous one leaves it unknown
+/// rather than zero.
 pub(crate) fn app_memory(point: &Value) -> Value {
     if let Some(app) = point.get("memory_app_bytes") {
         return app.clone();
@@ -927,8 +926,7 @@ fn gpu_memory() -> Specification {
     specification
 }
 
-/// The CPU page's machine charts, drawn from the worker's readings and the store's View, whose
-/// CPU activity names each level by its cores.
+/// The CPU page's machine charts, whose CPU activity names each level by its cores.
 fn cpu_specifications(levels: Option<&[PerformanceLevel; 2]>) -> Vec<Specification> {
     vec![
         cpu(levels, cpu_level_cores),
@@ -939,7 +937,7 @@ fn cpu_specifications(levels: Option<&[PerformanceLevel; 2]>) -> Vec<Specificati
     ]
 }
 
-/// The GPU page's machine charts, drawn from the worker's readings and the store's View.
+/// The GPU page's machine charts.
 fn gpu_specifications() -> Vec<Specification> {
     vec![gpu_activity(), gpu_power(), gpu_memory(), gpu_temperature()]
 }
@@ -1349,7 +1347,7 @@ fn memory_specifications() -> Vec<Specification> {
     ]
 }
 
-/// The Storage page's machine charts, drawn from the worker's readings and the store's View.
+/// The Storage page's machine charts.
 fn storage_specifications() -> Vec<Specification> {
     resource_projection::storage()
 }

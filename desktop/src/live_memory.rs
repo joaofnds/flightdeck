@@ -7,8 +7,8 @@ pub struct MemoryQuantity {
     pub reading: String,
 }
 
-/// The Memory page's quantities of `summary`, the readings of one second keyed as the
-/// worker's summary keys them.
+/// The Memory page's quantities of `summary`, the readings of one second keyed as the summary of a
+/// second keys them.
 pub fn quantities(summary: &Value) -> Vec<MemoryQuantity> {
     let bytes = |key: &str| summary[key].as_u64();
     let cached = bytes("memory_file_backed_bytes")

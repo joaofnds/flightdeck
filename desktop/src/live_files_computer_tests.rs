@@ -38,12 +38,10 @@ pub(crate) const OTHER_MAC: Facts<'static> = Facts {
 
 #[gpui::test]
 fn the_computer_page_shows_the_facts_of_the_mac_the_files_recorded(cx: &mut TestAppContext) {
-    // Goal: in a window given `--files`, the Computer page's model card shows the facts of
-    // the Mac the files recorded, read from the files rather than from the worker (TASK-224.8
-    // observation 1).
+    // Goal: in a window given `--files`, the Computer page's model card shows the facts of the Mac
+    // the files recorded, read from the files (TASK-224.8 observation 1).
     // Method: append three seconds from `MORNING` through a run whose facts name an M5 Pro, open
-    // the Computer page over the files in a window whose worker reads nothing, and look for each
-    // of the card's readings.
+    // the Computer page over the files, and look for each of the card's readings.
     let recording = recording_path("files-computer-facts");
     append_ticks(
         &Recording::open(&recording).unwrap(),
@@ -71,8 +69,8 @@ fn the_computer_page_of_files_that_hold_no_reading_shows_its_facts_loading(
     cx: &mut TestAppContext,
 ) {
     // Goal: before the recording's first file, no Mac has recorded the facts the Computer page
-    // shows, so its model card shows them loading, as before the worker's first reading, rather
-    // than unavailable, which says the Mac did not read them (TASK-224.8 observation 1).
+    // shows, so its model card shows them loading, rather than unavailable, which says the Mac did
+    // not read them (TASK-224.8 observation 1).
     // Method: open a recording, open the Computer page over it before it holds a file, and look
     // for each of the card's facts loading.
     let recording = recording_path("files-computer-no-reading");

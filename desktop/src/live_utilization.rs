@@ -52,7 +52,7 @@ pub(crate) struct Shares {
 }
 
 impl UtilizationReadings {
-    /// The panel's readings of the worker's `summary` of a second.
+    /// The panel's readings of `summary`, the summary of a second.
     pub(crate) fn of_summary(summary: &Value) -> Self {
         let level_percent = |index: usize| summary["cpu_level_percent"][index].as_f64();
         let shares = Shares {

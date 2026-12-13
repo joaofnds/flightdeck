@@ -58,7 +58,6 @@ pub fn second_apps(
         }
     }
     let top = TopApps {
-        // The files name no reading of the worker's.
         selected: Value::Null,
         app_count,
         membership_complete: None,
@@ -186,8 +185,8 @@ fn metric_rate(metric: Metric, value: f64) -> Option<f64> {
     }
 }
 
-/// The kind and bytes of App key `key`, as the files keep an App's key, refused as the worker
-/// refuses it.
+/// The kind and bytes of App key `key`, as the files keep an App's key, refused where its kind is
+/// neither a bundle nor an executable or its bytes do not read.
 pub(super) fn files_app_key(key: &AppKey) -> Result<(KeyKind, Vec<u8>), String> {
     let kind = match key.kind.as_str() {
         "bundle" => KeyKind::Bundle,

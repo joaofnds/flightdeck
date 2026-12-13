@@ -899,10 +899,10 @@ mod tests {
     #[test]
     fn a_line_s_highest_reading_from_the_files_says_when_it_was_read_and_offers_its_hold() {
         // Goal: the Data table says when a line's highest reading was read and offers to hold it,
-        // whether the worker named it with its boot or the files named it by its run, part and
+        // whether the panel names it by its second alone or the files name it by its run, part and
         // tick, which leave the boot out (TASK-224.7 scenario 6).
-        // Method: the same line said to reach 95 at wall second 9,000, once by a reading of the
-        // worker and once by one of the files, and read each summary's maximum.
+        // Method: the same line said to reach 95 at wall second 9,000, once by the panel's second
+        // alone and once by a reading of the files, and read each summary's maximum.
         let worker = reaching_panel(false);
         let mut files = reaching_panel(false);
         let name = recording_files::read::ReadingName {

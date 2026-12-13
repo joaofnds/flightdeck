@@ -206,10 +206,8 @@ fn a_scroll_that_shows_no_chart_unread_is_measured_to_its_first_frame(cx: &mut T
 fn a_page_moved_to_that_the_files_draw_is_measured_to_the_frame_that_draws_its_charts(
     cx: &mut TestAppContext,
 ) {
-    // Goal: profile-navigate's sample of a page the files draw ends at a frame that drew the
-    // charts in view of the page moved to from the files at their plot width, rather than wait
-    // for a reading of the store or the worker that such a page never asks for (TASK-224
-    // AC #13).
+    // Goal: profile-navigate's sample of a page the files draw ends at a frame that drew the charts
+    // in view of the page moved to from the files at their plot width (TASK-224 AC #13).
     // Method: draw the Overview of the files in a window, begin the measurement a move to a page
     // begins and move to the CPU page in one update, let the window draw what that asks for, and
     // read which page the sample drew.

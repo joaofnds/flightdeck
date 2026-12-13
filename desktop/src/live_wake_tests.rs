@@ -18,10 +18,10 @@ const NOTHING_WAIT_SECONDS: f64 = 0.2;
 
 #[test]
 fn a_signal_from_another_thread_runs_the_callback_on_the_run_loop() {
-    // Goal: the store's thread wakes the page's run loop, which runs the page's tick, so a View
-    // is drawn as it arrives rather than at the page's next timer tick. Method: a wake on this
-    // thread's run loop, a signal from another thread, and the run loop run until it handles
-    // a source.
+    // Goal: the files' watch wakes the page's run loop, which runs the page's read, so a change to
+    // the files is drawn as it arrives rather than at the page's next timer tick. Method: a wake on
+    // this thread's run loop, a signal from another thread, and the run loop run until it handles a
+    // source.
     let runs = Rc::new(Cell::new(0_u32));
     let counter = Rc::clone(&runs);
     let wake = unsafe {
@@ -42,9 +42,9 @@ fn a_signal_from_another_thread_runs_the_callback_on_the_run_loop() {
 
 #[test]
 fn a_signal_after_the_wake_is_dropped_runs_nothing() {
-    // Goal: quitting drops the page's wake, so a publication that arrives after it ticks no
+    // Goal: quitting drops the page's wake, so a change to the files that arrives after it wakes no
     // page. Method: a wake on this thread's run loop, dropped, then a signal from another thread
-    // through the handle the store keeps, and the run loop run, which finds no source left.
+    // through the handle the watch keeps, and the run loop run, which finds no source left.
     let runs = Rc::new(Cell::new(0_u32));
     let counter = Rc::clone(&runs);
     let wake = unsafe {

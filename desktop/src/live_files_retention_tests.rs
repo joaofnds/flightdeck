@@ -24,8 +24,7 @@ const DAY_SECONDS: u64 = 86_400;
 fn settings_in_a_window_the_files_draw_shows_the_period_their_recording_holds(
     cx: &mut TestAppContext,
 ) {
-    // Goal: the files recording's period is the one its process applies, so Settings shows it
-    // rather than the period of the recording the worker reads.
+    // Goal: the files recording's period is the one its process applies, so Settings shows it.
     // Method: save a period of two hours to a recording, open a window the recording's files
     // draw, open Settings and read the period it shows.
     let recording = recording_holding("files-retention-shown", 2 * HOUR_SECONDS);

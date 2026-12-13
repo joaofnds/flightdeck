@@ -19,7 +19,7 @@ pub enum ChosenGroups {
     /// The group of the executable of this name.
     Named(Vec<u8>),
     /// A group the files keep under no name, that of processes whose executable's name is empty or
-    /// unavailable, whose charts the files draw none of, as the worker draws none.
+    /// unavailable, whose charts the files draw none of.
     Unnamed,
 }
 
@@ -65,7 +65,7 @@ impl GroupMeasure {
     }
 }
 
-/// The chosen App's charts by process group, in the worker's order.
+/// The chosen App's charts by process group, in the order the page draws them.
 const GROUP_CHARTS: [GroupChart; 8] = [
     GroupChart {
         id: "live-process-groups-cpu",

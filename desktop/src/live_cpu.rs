@@ -639,8 +639,8 @@ mod tests {
     #[test]
     fn refuses_an_interval_from_a_reading_of_the_files_to_one_of_the_worker() {
         // Goal: an interval whose newer reading comes from the files, which name no publication,
-        // and whose older one from the worker never draws, since its two readings are counted
-        // from different places.
+        // and whose older one names a publication, as the old recording's readings did, never
+        // draws, since its two readings are counted from different places.
         // Method: decode an interval whose newer reading has no publication.
         let mut payload = activity();
         payload["observation"]["publication"] = Value::Null;

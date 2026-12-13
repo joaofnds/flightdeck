@@ -67,8 +67,8 @@ const SURGE_READINGS: ProcessReadings = ProcessReadings {
 #[test]
 fn the_apps_page_lists_the_chosen_app_s_process_groups_at_the_newest_second_from_the_files() {
     // Goal: the Apps page's process group table lists from the files each process group of the
-    // chosen App at the newest second, highest CPU first, with its processes and readings as
-    // the worker's table shows them, and no other App's group (TASK-224.6 scenario 16).
+    // chosen App at the newest second, highest CPU first, with its processes and readings, and no
+    // other App's group (TASK-224.6 scenario 16).
     // Method: append ticks 0 to 5 of Steady's main process, its helper, which uses less CPU, and
     // Surge's process, choose Steady, read the Apps page's last four seconds a second after the
     // newest, and read the table's cells.
@@ -114,8 +114,7 @@ fn the_apps_page_lists_the_chosen_app_s_process_groups_where_its_charts_read_spa
 #[test]
 fn a_process_group_counts_its_processes_and_marks_a_reading_some_of_them_lack() {
     // Goal: a process group of the table counts each of its processes, and marks a reading as
-    // partial where the files did not know it of some of them, as the worker's table does
-    // (TASK-224.6 scenario 18).
+    // partial where the files did not know it of some of them (TASK-224.6 scenario 18).
     // Method: append ticks 0 to 5, each with two of Surge's processes of one executable, at two
     // cores and at one core, the second of which exec'd so the collector withheld its CPU time,
     // choose Surge, read the Apps page's last four seconds a second after the newest, and read
@@ -154,11 +153,11 @@ fn a_process_group_counts_its_processes_and_marks_a_reading_some_of_them_lack() 
 fn the_apps_page_shows_the_files_process_group_table_where_the_worker_gave_no_reading(
     cx: &mut TestAppContext,
 ) {
-    // Goal: the Apps page shows the process group table from the files whether or not the worker
-    // gave the page a reading, as it lists the Apps (TASK-224.6 scenario 19).
+    // Goal: the Apps page shows the process group table from the files, as it lists the Apps
+    // (TASK-224.6 scenario 19).
     // Method: append ticks 0 to 5 of Steady's main process, its helper and Surge's process, open
-    // the Apps page over the files with Steady chosen in a window whose worker reads nothing, and
-    // read the name of the group of each row of the table.
+    // the Apps page over the files with Steady chosen, and read the name of the group of each row
+    // of the table.
     let recording = recording_of_steady_groups("the_apps_page_shows_the_files_process_group");
     let (page, mut context) = window_from_files_after(cx, "apps", recording, MORNING + 6, |page| {
         page.request.app = Some(bundle_key(STEADY));
@@ -173,10 +172,10 @@ fn the_apps_page_shows_the_files_process_group_table_where_the_worker_gave_no_re
 #[gpui::test]
 fn the_process_group_table_s_heading_names_the_app_the_files_drew(cx: &mut TestAppContext) {
     // Goal: the heading of the process group table the files fill names the App whose groups it
-    // lists, where the worker gave the page no reading to name it (TASK-224.6 scenario 20).
+    // lists (TASK-224.6 scenario 20).
     // Method: append ticks 0 to 5 of Steady's main process, its helper and Surge's process, open
-    // the Apps page over the files with Steady chosen in a window whose worker reads nothing, and
-    // read the page's headings of what an App runs.
+    // the Apps page over the files with Steady chosen, and read the page's headings of what an App
+    // runs.
     let recording = recording_of_steady_groups("the_process_group_table_s_heading_names");
     let (page, mut context) = window_from_files_after(cx, "apps", recording, MORNING + 6, |page| {
         page.request.app = Some(bundle_key(STEADY));
@@ -198,11 +197,11 @@ fn the_process_group_table_s_heading_names_the_app_the_files_drew(cx: &mut TestA
 fn the_app_picker_counts_the_process_groups_the_files_list_at_their_second(
     cx: &mut TestAppContext,
 ) {
-    // Goal: the line beside the App picker counts the process groups the files list and names
-    // their second, where the worker gave the page no reading (TASK-224.6 scenario 34).
+    // Goal: the line beside the App picker counts the process groups the files list and names their
+    // second (TASK-224.6 scenario 34).
     // Method: append ticks 0 to 5 of Steady's main process, its helper and Surge's process, open
-    // the Apps page over the files with Steady chosen in a window whose worker reads nothing, and
-    // look for the line naming two groups at the newest second.
+    // the Apps page over the files with Steady chosen, and look for the line naming two groups at
+    // the newest second.
     let recording = recording_of_steady_groups("the_app_picker_counts_the_files_groups");
     let context_line = format!(
         "app-context:2 process groups at {}",
@@ -222,13 +221,11 @@ fn the_app_picker_counts_the_process_groups_the_files_list_at_their_second(
 fn naming_a_process_group_on_a_page_the_files_draw_leaves_none_of_every_group_s_charts(
     cx: &mut TestAppContext,
 ) {
-    // Goal: naming a process group where the files draw the Apps page draws the group's own
-    // charts and leaves none of the charts of every group, as the worker's answer did, though
-    // the page now asks the worker nothing (TASK-224.6 scenario 35).
+    // Goal: naming a process group where the files draw the Apps page draws the group's own charts
+    // and leaves none of the charts of every group (TASK-224.6 scenario 35).
     // Method: append ticks 0 to 5 of Steady's main process, its helper and Surge's process, open
-    // the Apps page over the files with Steady chosen in a window whose worker reads nothing,
-    // name the helper's group, draw, and count the page's charts of every group and of the
-    // named one.
+    // the Apps page over the files with Steady chosen, name the helper's group, draw, and count the
+    // page's charts of every group and of the named one.
     let recording = recording_of_steady_groups("naming_a_process_group_leaves_none");
     let (page, mut context) = window_from_files_after(cx, "apps", recording, MORNING + 6, |page| {
         page.request.app = Some(bundle_key(STEADY));

@@ -206,8 +206,8 @@ fn keeps_the_default_history_chosen_from_the_menu() {
 
 #[test]
 fn keeps_the_longest_range_the_menu_offers() {
-    // Goal: the longest range, which reaches back as far as the viewer loads, is kept too.
-    // Method: remember the range of all the seconds loaded and read it back.
+    // Goal: the hour a page's range reaches where the files name no retention period is kept too.
+    // Method: remember the range of that hour and read it back.
     let mut preferences = Preferences::default();
 
     preferences.remember_view("overview", Range::Last(LOADED_SECONDS), &[]);
@@ -237,8 +237,8 @@ fn keeps_the_menu_range_through_a_selection_on_a_chart() {
 
 #[test]
 fn reads_a_kept_range_as_the_menu_reads_its_minutes() {
-    // Goal: a file edited by hand never opens the window on a range longer than a recording
-    // keeps, and a range longer than the viewer loads stays for a page drawn from the files.
+    // Goal: a file edited by hand never opens the window on a range longer than a recording keeps,
+    // and a range longer than an hour stays for files that keep more.
     // Method: read no minutes at all, a day, and more minutes than a recording keeps.
     let longest = RetentionPeriod::SECONDS_MAX / 60;
     for (minutes, range) in [

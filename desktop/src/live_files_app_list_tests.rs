@@ -56,8 +56,7 @@ const SURGE_READINGS: Readings = Readings {
 #[test]
 fn the_apps_page_lists_the_apps_of_the_newest_second_from_the_files() {
     // Goal: the Apps page lists from the files the Apps of the newest second, highest CPU first,
-    // each with its readings in the shape the worker's App list gives them, so the page reads
-    // them as it reads the live Mac's (TASK-224.6 scenario 9).
+    // each with its readings in the shape the page reads (TASK-224.6 scenario 9).
     // Method: append ticks 0 to 5, each with Steady's process, then Surge's, which reads more of
     // everything, and read the Apps page's last four seconds a second after the newest.
     let path = recording_of_two_apps("the_apps_page_lists_the_apps_of_the_newest_second");
@@ -148,8 +147,8 @@ fn the_apps_page_s_charts_open_each_file_once_where_it_chose_no_app() {
 
 #[test]
 fn the_apps_page_counts_the_processes_of_no_app_apart_from_its_apps() {
-    // Goal: the Apps page lists no App of the processes whose program the collector could not
-    // read, and counts them apart, as the worker's App list does (TASK-224.6 scenario 9).
+    // Goal: the Apps page lists no App of the processes whose program the collector could not read,
+    // and counts them apart (TASK-224.6 scenario 9).
     // Method: append ticks 0 to 5, each with Steady's process and one process of no program,
     // each at half a core, and read the Apps page's last four seconds a second after the newest.
     let processes = [
@@ -263,8 +262,7 @@ fn the_apps_page_reads_no_line_of_the_whole_mac() {
 #[test]
 fn the_apps_page_draws_the_chosen_app_s_totals_from_the_files() {
     // Goal: the Apps page's totals charts draw from the files the chosen App alone under each
-    // measure, one line in each chart's unit, whichever App led the range, as the worker's App
-    // history does (TASK-224.6 scenario 9).
+    // measure, one line in each chart's unit, whichever App led the range (TASK-224.6 scenario 9).
     // Method: append ticks 0 to 5 of Steady and of Surge, which reads more of everything, choose
     // Steady, and read the Apps page's last four seconds a second after the newest.
     let path = recording_of_two_apps("the_apps_page_draws_the_chosen_app_s_totals");
@@ -486,11 +484,10 @@ fn the_apps_page_s_picker_lists_the_apps_the_files_hold(cx: &mut TestAppContext)
 
 #[gpui::test]
 fn the_apps_page_s_cards_read_the_chosen_app_from_the_files(cx: &mut TestAppContext) {
-    // Goal: the Apps page's cards read the App the user chose at the newest second the files
-    // hold, whether or not the worker gave the page a reading (TASK-224.6 scenario 9).
+    // Goal: the Apps page's cards read the App the user chose at the newest second the files hold
+    // (TASK-224.6 scenario 9).
     // Method: append six ticks of two Apps ending a second before the page's clock, open the Apps
-    // page over the files in a window whose worker reads nothing, choose Steady, the App of lower
-    // CPU, and read the cards' readings.
+    // page over the files, choose Steady, the App of lower CPU, and read the cards' readings.
     let recording = recording_of_two_apps_from("the_apps_page_s_cards_read", MORNING);
     let (page, mut context) = window_from_files_on(cx, "apps", recording, MORNING + 6);
 
@@ -510,12 +507,11 @@ fn the_apps_page_s_cards_read_the_chosen_app_from_the_files(cx: &mut TestAppCont
 fn the_apps_page_s_cards_read_the_files_while_the_worker_owes_its_first_answer(
     cx: &mut TestAppContext,
 ) {
-    // Goal: the Apps page's cards read the chosen App from the files while the worker has not
-    // answered the page's first request, rather than saying they are loading, since the files
-    // already hold the readings (TASK-224.6 scenario 9).
+    // Goal: the Apps page's cards read the chosen App from the files as soon as the files hold
+    // them, rather than saying they are loading, since the files already hold the readings
+    // (TASK-224.6 scenario 9).
     // Method: append six ticks of two Apps ending a second before the page's clock, open the Apps
-    // page over the files, choose Steady, put the page back where the worker owes its first answer,
-    // with no reading and no error from it, and read the cards' readings.
+    // page over the files, choose Steady, clear the page's error, and read the cards' readings.
     let recording =
         recording_of_two_apps_from("the_apps_page_s_cards_read_the_files_while", MORNING);
     let (page, mut context) = window_from_files_on(cx, "apps", recording, MORNING + 6);
@@ -538,8 +534,7 @@ fn the_apps_page_s_cards_read_nothing_of_a_chosen_app_the_newest_second_lacks(
     // Goal: where the App the user chose ran in no process of the newest second the files hold,
     // the Apps page's cards read no reading, rather than another App's (TASK-224.6 scenario 9).
     // Method: append six ticks of two Apps ending a second before the page's clock, open the Apps
-    // page over the files in a window whose worker reads nothing, choose an App neither is, and
-    // read the cards' readings.
+    // page over the files, choose an App neither is, and read the cards' readings.
     let recording = recording_of_two_apps_from("the_apps_page_s_cards_read_nothing", MORNING);
     let (page, mut context) = window_from_files_on(cx, "apps", recording, MORNING + 6);
 
@@ -563,8 +558,7 @@ fn the_apps_page_chooses_the_first_app_the_files_list_where_none_was_chosen(
     // App of highest CPU, and keeps its key, so the chosen App stays as the Apps reorder, as the
     // worker chooses it (TASK-224.6 scenario 9).
     // Method: append six ticks of two Apps ending a second before the page's clock, open the Apps
-    // page over the files in a window whose worker reads nothing, and read the App the page asks
-    // for.
+    // page over the files, and read the App the page asks for.
     let recording = recording_of_two_apps_from("the_apps_page_chooses_the_first", MORNING);
 
     let (page, mut context) = window_from_files_on(cx, "apps", recording, MORNING + 6);
@@ -581,8 +575,8 @@ fn the_apps_page_keeps_the_app_the_user_chose_over_the_first_the_files_list(
     // Goal: the App the user chose stays chosen when the files list another App first
     // (TASK-224.6 scenario 9).
     // Method: append six ticks of two Apps ending a second before the page's clock, open the Apps
-    // page over the files in a window whose worker reads nothing, having chosen Steady, the App of
-    // lower CPU, before the files are read, and read the App the page asks for.
+    // page over the files, having chosen Steady, the App of lower CPU, before the files are read,
+    // and read the App the page asks for.
     let recording = recording_of_two_apps_from("the_apps_page_keeps_the_app", MORNING);
 
     let (page, mut context) = window_from_files_after(cx, "apps", recording, MORNING + 6, |page| {
@@ -601,8 +595,8 @@ fn the_apps_page_s_note_on_process_grouping_counts_the_chosen_app_s_processes_fr
     // Goal: the note under the Apps page's process group table counts the chosen App's processes
     // as the files hold them at the newest second, and claims no live members or membership the
     // files do not record (TASK-224.6 review, Arch-desktop 2).
-    // Method: append six ticks of two Apps of one process each, open the Apps page over the files
-    // in a window whose worker reads nothing, choose Steady, and read the note.
+    // Method: append six ticks of two Apps of one process each, open the Apps page over the files,
+    // choose Steady, and read the note.
     let recording = recording_of_two_apps_from("the_apps_page_s_note_on_process_grouping", MORNING);
     let (page, mut context) = window_from_files_on(cx, "apps", recording, MORNING + 6);
 
@@ -730,7 +724,7 @@ fn process_values(readings: &Readings) -> [i64; PROCESS_READINGS] {
 }
 
 /// The row the Apps page lists at `index` for the bundle at `path` named `name`, of one measured
-/// process that read `readings` over a second, as the worker's App list gives it.
+/// process that read `readings` over a second.
 fn app_row(index: usize, (path, name): (&str, &str), readings: &Readings) -> Value {
     let disk_io_bytes = readings.disk_read_bytes + readings.disk_written_bytes;
     json!({
@@ -750,7 +744,7 @@ fn app_row(index: usize, (path, name): (&str, &str), readings: &Readings) -> Val
     })
 }
 
-/// A measure the worker's App list gives of `known`, read of one process.
+/// A measure the Apps page lists of `known`, read of one process.
 fn measured(known: i64) -> Value {
     json!({"known": known, "measured_members": 1, "unavailable_members": 0, "overflowed": false})
 }
