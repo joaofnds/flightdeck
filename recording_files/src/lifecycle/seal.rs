@@ -27,6 +27,7 @@ use crate::retention::{
 };
 
 mod damage;
+mod expiry;
 mod retry;
 mod space;
 mod verify;
@@ -103,6 +104,8 @@ pub enum Notice {
     },
     /// The retention period did not read, so the pass deleted nothing.
     PeriodUnread(io::ErrorKind),
+    /// Cleanup reached the deletion limit. A later pass checks for more work.
+    DeletionLimit,
     /// A directory took `fsync` where it refused `F_FULLFSYNC`.
     PlainSync,
     /// A listing passed its bound, and the pass worked on the entries it read.
@@ -478,7 +481,7 @@ impl<Builder: Build> Sealer<Builder> {
     }
 
     fn recover(&mut self, now: &ClockReading, steps: Steps<'_>) -> Result<(), Failure> {
-        self.damaged_list(None);
+        self.damaged_list(None, 0);
         self.earlier_boot_first();
         let opens_count = self.opens.entries.len();
         for index in 0..opens_count {
@@ -1208,10 +1211,8 @@ impl<Builder: Build> Sealer<Builder> {
         Ok((stamp_max, past_bound))
     }
 
-    /// Deletes each minute, hour and day file whose stamp the retention period no longer keeps,
-    /// oldest day first, and each day directory left empty, stopping at the first day that keeps
-    /// a file whose stamp the period keeps, or after 4,096 deletions. A name the process does not
-    /// write is left alone and holds no day back, so a day holding only such names is passed.
+    /// A step back on the wall clock can put fresh minutes in an earlier day.
+    /// Check every day under one deletion budget, regardless of the order of its dates.
     fn retention(&mut self, steps: Steps<'_>) -> Result<(), Crash> {
         if !self.opens.complete {
             return Ok(());
@@ -1224,9 +1225,15 @@ impl<Builder: Build> Sealer<Builder> {
                 return Ok(());
             }
         };
+        let mut deleted = self.expire_closed(period, steps)?;
+        if !self.opens.complete {
+            return Ok(());
+        }
+        deleted = deleted.strict_add(
+            self.damaged_list(Some(period), DELETIONS_PER_PASS_MAX.strict_sub(deleted)),
+        );
         self.days_list();
         self.days.entries.sort_unstable();
-        let mut deleted = self.damaged_list(Some(period));
         for index in 0..self.days.entries.len() {
             let day_number = self.days.entries[index];
             let date = date_name(day_number);
@@ -1239,7 +1246,7 @@ impl<Builder: Build> Sealer<Builder> {
                         step: PassStep::DayOpen,
                         error: error.kind(),
                     });
-                    return Ok(());
+                    continue;
                 }
             };
             let room = DELETIONS_PER_PASS_MAX.saturating_sub(deleted);
@@ -1250,8 +1257,12 @@ impl<Builder: Build> Sealer<Builder> {
                 deleted = deleted.strict_add(1);
                 steps(Step::RetentionDeleted)?;
             }
-            if kept || deleted >= DELETIONS_PER_PASS_MAX {
+            if deleted >= DELETIONS_PER_PASS_MAX {
+                self.notice(Notice::DeletionLimit);
                 return Ok(());
+            }
+            if kept {
+                continue;
             }
             match self.root.remove_directory(&date) {
                 Ok(()) => {}
@@ -1263,7 +1274,6 @@ impl<Builder: Build> Sealer<Builder> {
                         step: PassStep::DayDelete,
                         error: error.kind(),
                     });
-                    return Ok(());
                 }
             }
         }

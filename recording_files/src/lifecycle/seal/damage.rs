@@ -4,8 +4,8 @@ use std::io;
 use std::os::unix::fs::MetadataExt;
 
 use super::{
-    Build, DELETIONS_PER_PASS_MAX, Directory, FileName, Name, Notice, OPEN_ENTRIES_MAX, PassStep,
-    RetentionPeriod, STAMP_MAX, Sealer, name_parse, remove_noted, sync_noted,
+    Build, Directory, FileName, Name, Notice, OPEN_ENTRIES_MAX, PassStep, RetentionPeriod,
+    STAMP_MAX, Sealer, name_parse, remove_noted, sync_noted,
 };
 use crate::lifecycle::owned_private;
 use crate::names::Isolated;
@@ -235,8 +235,8 @@ impl<Builder: Build> Sealer<Builder> {
     }
 
     /// Count saved evidence before recovery and expire it independently of day listings.
-    pub(super) fn damaged_list(&mut self, period: Option<RetentionPeriod>) -> usize {
-        match self.damaged_visit(period) {
+    pub(super) fn damaged_list(&mut self, period: Option<RetentionPeriod>, room: usize) -> usize {
+        match self.damaged_visit(period, room) {
             Ok(deleted) => deleted,
             Err(error) => {
                 self.saved = SAVED_MAX;
@@ -249,7 +249,7 @@ impl<Builder: Build> Sealer<Builder> {
         }
     }
 
-    fn damaged_visit(&mut self, period: Option<RetentionPeriod>) -> io::Result<usize> {
+    fn damaged_visit(&mut self, period: Option<RetentionPeriod>, room: usize) -> io::Result<usize> {
         self.saved_inodes.clear();
         let directory = match self.root.open_real_directory(&Name::text("damaged")) {
             Ok(directory) => directory,
@@ -295,7 +295,7 @@ impl<Builder: Build> Sealer<Builder> {
                     entry.stamp
                 };
                 if period.is_some_and(|period| self.clock.expired(stamp, period))
-                    && self.deletions.len() < DELETIONS_PER_PASS_MAX
+                    && self.deletions.len() < room
                 {
                     self.deletions.push(file);
                 }

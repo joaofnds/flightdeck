@@ -38,3 +38,68 @@ fn a_fourth_failed_seal_recovers_without_another_restart() {
     assert!(saved.values().all(|count| *count == 1));
     assert!(!notices_of(&mut next).contains(&Notice::OpenFileMisnamed));
 }
+
+#[test]
+fn an_expired_closed_part_leaves_even_while_its_day_refuses_renames() {
+    // Goal: a lone intact open part survives a failed seal only while its period keeps it.
+    // Method: block publication, damage the policy, step the wall back and restore a short period.
+    let scratch = Scratch::new("expiry");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
+    let day = path.join("2026-12-01");
+    std::fs::create_dir(&day).unwrap();
+    std::fs::write(day.join(".DS_Store"), []).unwrap();
+    mode_set(&day, 0o500);
+    seconds(&mut process, &mut mac, 0, 4, 20);
+    let closed = open_part(&path, 0);
+    let current = open_part(&path, 1);
+    super::period_set(&path, 60);
+    mac.wait(20);
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    assert!(closed.exists());
+    mac.wait(1);
+    mac.step_wall(-86_400);
+    std::fs::write(path.join("period"), b"broken").unwrap();
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    assert!(closed.exists());
+    assert!(
+        notices_of(&mut process)
+            .iter()
+            .any(|n| matches!(n, Notice::PeriodUnread(_)))
+    );
+
+    super::period_set(&path, 60);
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+
+    mode_set(&day, 0o700);
+    assert!(!closed.exists());
+    assert!(current.exists());
+}
+
+#[test]
+fn a_newer_file_in_an_earlier_day_cannot_strand_4097_expired_minutes() {
+    // Goal: retention follows elapsed time across a reversed day and drains in bounded passes.
+    // Method: put a fresh stamp in the first day and 4,097 expired names in the second.
+    let scratch = Scratch::new("reverse-days");
+    let path = recording_path(&scratch.0);
+    let mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
+    let first = path.join("2026-12-01");
+    let second = path.join("2026-12-02");
+    std::fs::create_dir(&first).unwrap();
+    std::fs::create_dir(&second).unwrap();
+    let name = |part, stamp| crate::names::minute_name(MORNING / 60, run(2), part, stamp);
+    let kept = first.join(name(0, MORNING).as_str());
+    std::fs::write(&kept, []).unwrap();
+    for part in 1..=4_097 {
+        std::fs::write(second.join(name(part, 1).as_str()), []).unwrap();
+    }
+
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    assert_eq!(super::names(&second).len(), 1);
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+
+    assert!(kept.exists());
+    assert!(!second.exists());
+}
