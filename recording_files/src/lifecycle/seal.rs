@@ -229,6 +229,7 @@ pub struct Sealer<Builder: Build> {
     opens: Vec<OpenListed>,
     opens_complete: bool,
     days: Vec<u64>,
+    days_complete: bool,
     inputs: Vec<Name>,
     /// The inputs a listing keeps, in their order, before they go into `inputs`.
     inputs_kept: Vec<(InputKey, Name)>,
@@ -299,6 +300,7 @@ impl<Builder: Build> Sealer<Builder> {
             opens: Vec::with_capacity(OPEN_ENTRIES_MAX),
             opens_complete: false,
             days: Vec::with_capacity(DAY_DIRECTORIES_MAX),
+            days_complete: false,
             inputs: Vec::with_capacity(Period::Hour.inputs_max()),
             inputs_kept: Vec::with_capacity(Period::Hour.inputs_max()),
             deletions: Vec::with_capacity(DELETIONS_PER_PASS_MAX),
@@ -1320,6 +1322,7 @@ impl<Builder: Build> Sealer<Builder> {
                 }
             }
         });
+        self.days_complete = listed.as_ref().is_ok_and(|listing| !listing.past_bound);
         self.listed(listed);
     }
 

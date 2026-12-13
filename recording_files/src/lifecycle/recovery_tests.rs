@@ -484,6 +484,25 @@ fn an_unreadable_column_after_a_clean_cut_is_kept_until_expiry() {
 }
 
 #[test]
+fn a_partial_day_listing_leaves_a_damaged_header_for_the_next_start() {
+    // Goal: a search that missed a day cannot prove the replacement is unique or absent.
+    // Method: exceed the root listing bound, then make the full listing available again.
+    let seal = InterruptedSeal::new();
+    flip_byte(&seal.source, 0);
+    for index in 0..super::DAY_DIRECTORIES_MAX {
+        File::create_new(seal.path.join(format!("extra-{index}"))).unwrap();
+    }
+
+    drop(Process::start(&seal.path, &seal.mac, [2; 16], &mut no_steps).unwrap());
+
+    assert!(seal.source.exists());
+    for index in 0..super::DAY_DIRECTORIES_MAX {
+        std::fs::remove_file(seal.path.join(format!("extra-{index}"))).unwrap();
+    }
+    seal.check_restarts();
+}
+
+#[test]
 fn a_damaged_source_header_leaves_the_complete_minute_readable() {
     // Goal: damage to either header leaves the other copy usable.
     // Method: flip a bit in the open file's header and read both restarts.

@@ -19,7 +19,7 @@ impl<Builder: Build> Sealer<Builder> {
         name: &Name,
         steps: super::Steps<'_>,
     ) -> Result<(), super::Failure> {
-        if !self.recovering {
+        if !self.recovering || !self.days_complete {
             return Err(io::Error::from(io::ErrorKind::InvalidData).into());
         }
         let FileName::Open {
