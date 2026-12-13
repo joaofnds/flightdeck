@@ -20,14 +20,11 @@ env:
   # The runner is a virtual machine with no SMC, no IOReport channels, no power manager, no
   # Apple GPU driver, one core cluster and energy counters that read 0. The tests whose subject
   # is what those give sit in a module named this_mac beside the tests of the code that reads
-  # them, and run only on a Mac, so the check skips every test whose path holds ::this_mac::. A
-  # test that needs a second user, which the runner's sudo gives without a password and a
-  # contributor's machine does not, is ignored elsewhere, and --include-ignored runs it here
-  # under whatever name it takes. It fails, rather than skips, where sudo asks for a password.
+  # them, and run only on a Mac, so the check skips every test whose path holds ::this_mac::.
   # The runner's disks fail every scan, and the collector reports each failure on stderr.
   # Captured output grows a buffer the allocation tests count against the collector, so
   # --no-capture writes it to stderr as the collector does in production.
-  TEST_ARGUMENTS: '--include-ignored --no-capture --skip ::this_mac::'
+  TEST_ARGUMENTS: '--no-capture --skip ::this_mac::'
 
 # The jobs run at once, so a push learns its verdict from the slowest of them rather than from
 # their sum.

@@ -175,8 +175,7 @@ recording's hour and day files at the format's bounds, optimized. It is separate
 `just check` and opt-in locally.
 
 CI adds only what its runner needs. It skips the tests in modules named `this_mac`, since its
-virtual Mac lacks the hardware they read, and runs the ignored tests that need a second user,
-which its sudo gives without a password. The repository installs no git hook, so nothing runs
+virtual Mac lacks the hardware they read. The repository installs no git hook, so nothing runs
 on your machine unless you run it. A clone that set `core.hooksPath` for the hook this
 repository once carried can drop it with `git config --unset core.hooksPath`. To run the main
 checks under that toolchain, and optionally the additional workload CI always runs:
