@@ -30,7 +30,7 @@ process replace all of them.
     lock                                                      mode 600, held with flock
     period                                                    mode 600, the retention period
     clock                                                     mode 600, the retention clock
-    reserve                                                   mode 600, 1 MiB kept for deletes
+    reserve                                                   mode 600, 1 MiB for seals and cleanup
     damaged/                                                  mode 700, only after damage
         <run>-<part>-<inode>-<stamp>.bad                      isolated original
     open/                                                     mode 700
@@ -73,9 +73,13 @@ process replace all of them.
 - **The period** is the retention period in seconds, as decimal text (`RetentionPeriod` in
   `recording_files/src/retention.rs`), between 60 seconds and ten years.
   The app writes it and the process reads it at each seal.
-- **The reserve** is 1 MiB that the process deletes when a delete fails for want of space, and
-  makes again once space comes back. The process keeps it since APFS refused
-  the file and rename a removal needs with less than 256 KiB free.
+- **The reserve** holds 1 MiB of allocated blocks for publication and cleanup. An unlinked
+  file grows in MiB steps as the open part grows, targeting twice its compressed size in total,
+  up to the file limit. Extra blocks stay available across parts until spent or the process
+  exits. A full disk or quota can release the reserve for a single retry. Actual expansion can
+  exceed this estimate. A failed publication keeps its source. Appends pause until the base
+  reserve returns and a new part fits alongside one temporary file in the open listing.
+  Earlier APFS trials saw removals refused with less than 256 KiB free.
 
 ### Listing directories
 
@@ -584,10 +588,8 @@ holds no open file.
   still try hold a day from ending. The appender shares a file's minute before it makes the file,
   and closes a file before it clears the minute, so every file of the run is one or the other
   whenever a pass lists it.
-- An open file whose seal was dropped after three tries holds nothing, and neither does another
-  run's open file, which the start has tried: its hour and its day are built without it, as a day
-  is built without an hour whose build was dropped, so one file that cannot be sealed stops no
-  build for the rest of a run.
+- After three failed attempts in this run, or one in startup recovery, a deferred part stops
+  delaying its hour and day builds. Successful repair invalidates affected summaries.
 - A wall clock that went back can leave an ended hour in an older day directory that the start's
   newest-first search does not reach. Readers then read that hour from its minute files until they
   expire.
@@ -835,15 +837,16 @@ recordings need not be read (owner, 2026-11-02).
   a second whose first pieces changed counts and gauges (`OpenFileReader::read_on`). After
   a failed write the collector can shorten a file only to the last whole second, so it cannot
   remove a second the reader kept.
-- A reader leaves out each minute, hour and day file whose stamp is older than the retention
-  period by the clock as the last seal saved it, so what a chart draws ends where retention does,
-  though retention may not have deleted every such file yet (`Clock::kept_from`). A period that
-  does not read or does not open leaves out no file, as it keeps the process from deleting any. A
-  lost clock, or one that does not open, leaves out no file either, as a reader cannot advance a
-  lost clock without the Mac's clocks, until the process saves a new one at its next seal, so a
-  reader may find a file it planned to read gone, which it handles as any file gone when opened. A
-  period or a clock that is not a regular file is damage, read as a period that does not read or a
-  lost clock.
+- Readers use an inclusive cutoff from the saved clock and the current period. They filter
+  individual ticks in open and sealed parts, including App totals and process searches. A
+  continuation from a different cutoff or clock offset must start again. A held page watches
+  the recording directory so a period or clock replacement can invalidate it without an append.
+- An hour or day may carry column `3 << 56`, a single unsigned oldest contributing stamp,
+  at most the header stamp. Zero means unknown. A missing, invalid or too-old lower bound
+  sends a filtered query to the source files. A mixed minute is reduced from retained ticks.
+  A cached result is reusable only while its included and excluded ticks still qualify.
+- An unreadable policy or missing clock leaves all readings visible. Readers never advance
+  a copied recording's clock. A file removed while a reader is planning can still leave a gap.
 
 ## Bounds and what the writer does at each
 
@@ -1010,24 +1013,21 @@ seal, which deletes it the same way. An open file whose machine facts do not dec
 too and is kept, since the seal takes the performance levels its lines need from the facts, and a
 chart's read refuses a file whose facts do not decode, so a minute file sealed without them would
 be refused whole. Only a hand or a fault writes such facts. The open file is deleted only after
-the minute file and its directory are synced. The seal is tried again at the next two seals, then
-the open file is reported, to the app too, and left until the next start, which tries it once more
-as a recovery.
-A recovery that fails leaves it until the start after, and is reported the same way. The app
-hears of every seal dropped so, since the process counts them apart from the reports it keeps
-until they are written, whose list has a bound.
+the minute file and its directory are synced. The next two passes retry a failed seal. After
+three failures, or one failure at startup, the process reports the deferral. It waits two,
+four, eight and then sixteen passes between attempts, even for an older run. The retry key
+contains both run and part. Only startup compares entire rows when an isolated copy might
+supply a missing suffix. An incomplete isolation listing defers that replacement.
 
 **An open file no run wrote under its name** is never sealed: one whose header names another file
 than its name does, such as a copy under another part's name, which would take its seconds
 twice, or one whose newest second's place passes the clock's range (Retention). It holds no
 minute a run failed to save, so it is left alone, as a name the process does not write is: it is
-reported to the diagnostics and not to the app, which would otherwise hear at every start that a
-minute is unsaved and that the next start tries again, and a run reads it once rather than at
-each pass.
+reported in diagnostics and left out of the deferred count.
 
 **Which thread seals.** A seal thread, apart from the acquisition thread, so a seal never delays a
 tick. Its passes start a minute apart, or as soon as the last ends where one takes longer. A pass
-seals at most 61 open files that the acquisition thread has left, oldest first, then starts the
+attempts at most 61 eligible closed parts, resuming after the last run and part tried. It starts the
 builder process for at most one pending hour file, then for at most one pending day file, waiting
 for each to exit, then runs retention. The checkpoint worker has its own schedule.
 - **Why 61.** A part holds at least one second, since a new file takes any second (Bounds and what
@@ -1157,10 +1157,10 @@ Before removing a damaged original or replacing a divergent minute, recovery pre
 inode by a hard link in the private `damaged/` directory and syncs the file and both directories.
 That directory has 8,192 slots. If preservation fails, the active input remains. Readers
 ignore these names. Startup checks each inode against its name before counting or expiring it.
-New links made during recovery carry the maximum stamp until recovery finishes and the clock
-settles. A retry reuses each link and preserves its first confirmed date. If recovery stays
-incomplete, undated links can expire after a full retention period in one run. Deletions
-share the pass's existing budget.
+New links made during recovery carry the maximum stamp until the listings are complete.
+A failed seal elsewhere cannot reset their age on each restart. A correction to an unpublished
+clock shifts isolation dates with it. An undated link can also expire after a full period in
+one run. These deletions share the pass's budget.
 
 While an open part remains, its minute's stamp cannot advance a lost clock, authorize deletion
 or enter a summary. Other verified minutes can still contribute to the hour. An incomplete
@@ -1205,8 +1205,8 @@ time (`recording_files/src/retention.rs`).
   had passed, so a clock set a week ahead and a reboot expire a one-day recording.
 - **The saved clock.** The process saves the clock to `clock` at each seal: its value, and the boot,
   continuous and wall clocks it was read at, followed by the CRC32C of those bytes, so a bit that
-  changed on disk reads as a lost clock rather than as a value. Losing that write loses nothing,
-  since the next read advances the older value to the same place. A clock file that is gone, does
+  changed on disk reads as a lost clock. Replacement precedes retention. If publication fails,
+  the process reports the delay and leaves the files in place. A clock file that is gone, does
   not read as a clock, or fails to open or read for any reason starts at the wall clock and no
   lower than the largest stamp in the newest day directory's names, so a lost clock cannot make a
   file look young.
@@ -1217,29 +1217,26 @@ time (`recording_files/src/retention.rs`).
   records its retention offset in its open file's header: the clock's value less the continuous
   clock, as the run starts. A second's place is that offset plus its continuous clock. A recovery
   with several runs reads their headers to process earlier boots first. Within the current boot,
-  the later of the recorded and recovered offsets sets the minute stamp. This preserves a fresh
-  sample's age if an earlier boot raises the clock after a failed recovery. A recovery in another
-  boot counts the open file's newest second as taken now. That can extend the minute's life
-  by up to the time the Mac was off. A wall clock set back before the reboot leaves
-  the clock where the last seal saved it, behind the seconds the run placed after that seal, so
-  the recovery first raises the clock to the newest second's place, and no minute is stamped
-  older than a second it holds. An open file whose newest second's place passes the clock's
-  range was not written by the process, and is left alone. An hour file's stamp is the largest of its
-  minutes' stamps, and a day file's the largest of its hours'.
-- **Deleting.** At each seal the process deletes each minute, hour and day file whose stamp is
-  older than the retention period, reading no file to decide, and each day directory left empty. It
-  lists day directories oldest name first and stops at the first that keeps a file whose stamp the
-  period keeps, or after 4,096 deletions, so each seal stays bounded. A name the process does not
-  write is left, so a day directory that holds only such names stays, and the next day is listed. A wall clock that went back can leave a younger file in an
-  older day directory, which stops retention there for up to one retention period. Stopping only
-  keeps files longer, which errs on the side of the user's readings.
+  the later of the recorded and recovered offsets sets each open tick's place. A prior boot's
+  last tick is dated at recovery. Its earlier ticks keep their continuous-time distances from
+  that tick. Startup can raise the clock before the first publication in this boot. A delayed
+  repair cannot move an established clock forward and thereby expire fresh sealed minutes.
+  Parts outside the stamp range remain untouched. An hour takes its newest minute's stamp,
+  and a day takes its newest hour's stamp.
+- **Deleting.** Each pass shares 4,096 successful file removals among intact closed parts,
+  isolated evidence and sealed files. A failed part's checked time can skip a scan. Before
+  unlinking, the sealer verifies the complete source again and checks for a matching minute.
+  An active part stays open. An ambiguous pair waits for repair. Every listed day is eligible,
+  even after a day with a fresh stamp. A failed unlink consumes no slot. A full batch of
+  refusals can require another scan, bounded by the 65,536 entries allowed per day. Incomplete
+  open listings and unreadable retention policies defer cleanup and produce diagnostics.
 - **How long a shortened period takes.** Cutting ten years to one day leaves about 5.36 million
   files, about 21.8 hours of seals at 4,096 each. Readers stop reading expired files at once, by
   their stamp, so the user sees the shorter period immediately. Only the disk space comes back
   over those hours.
-- **An hour outlives its minutes** by up to 59 minutes, since its stamp is its newest minute's, and
-  a day outlives its hours by up to 23 hours. A hold of a summary's highest whose minute has
-  expired shows the summary's value and a gap for the second's other readings.
+- **Mixed files.** Expired ticks can remain on disk until the last contributing tick expires.
+  A query that crosses the cutoff cannot use an expired peak, including on a hold. A separate
+  deadline for sensitive detail must account for the physical lifetime of each file.
 - **An opened recording**, through File > Open Recording, is a directory that holds `open/`, which
   the recording process makes when it first starts, and the app refuses any other
   (`recording_check`). It uses its own period and its own clock as saved, and is read-only: the
@@ -1271,9 +1268,9 @@ builds them in one profile and runs the window.
   one module of the collector, `collector::files::told`, which both sides use:
   - `flightdeck recording process 1`, first, naming the protocol;
   - `recording`, once its first second is written, and again when appending resumes;
-  - `paused: the disk is full`, when a full disk stops appending;
-  - `unsaved`, when the seal of an open file is dropped, after its third try in a run or its one
-    try in a start's recovery, so a minute the run recorded is left unsealed until the next start;
+  - `paused: <reason>` for a full disk, an unavailable reserve or a full open directory.
+  - `unsaved` when the first deferred repair appears.
+  - `saved` when no deferred repair remains.
   - `stopped: <reason>`, as its last line before it exits, where the reason is "another recording
     process holds the lock", "the data directory is refused", "the disk is full" (`ENOSPC` or
     `EDQUOT`, at start too), "the recording was removed or moved while it recorded", or the
@@ -1316,11 +1313,10 @@ builds them in one profile and runs the window.
   reason the process wrote last, or how it exited where it wrote none, such as a kill, and a
   Retry, which starts it at once with three tries again. A pause's reason is never taken for the
   reason a process stopped. Each reason the app keeps is cut to 512 bytes at a character.
-- **Paused.** While the process says it is paused, the window shows "Recording paused: the disk is
-  full", and the notice goes once the process says it records again.
-- **Unsaved.** Once the process says a minute is unsaved, the window shows "Recording, but a minute
-  could not be saved. The next start of the recording tries again." while it records, until the
-  process exits, since only a start tries that minute again. A pause's notice comes first.
+- **Paused.** The window shows the reported reason until recording resumes. The appender
+  retries on a new wall minute.
+- **Unsaved.** The window says Flightdeck will retry until the process reports that no
+  deferred repairs remain. A pause takes precedence. A resume alone cannot clear this warning.
 - **Quit.** The app's quit sends `SIGTERM` to the process alone. The process ends any build under
   way and starts none, seals the run's last file in the stop's pass (Which thread seals), writes its
   report and exits. The app waits up to 5 s for that exit, then sends the group `SIGKILL`, so no
