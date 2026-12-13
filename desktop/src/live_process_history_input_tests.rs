@@ -19,16 +19,7 @@ fn rapid_group_previews_publish_the_reading_and_coverage_together(cx: &mut TestA
 
     driver.context.update(|window, cx| {
         for second in [OPENED_SECOND - 3, OPENED_SECOND - 2] {
-            page.update(cx, |page, cx| {
-                page.hover_reading_target(
-                    NAMED_CPU_PLOT.into(),
-                    crate::live_hover::Target::of_second(second),
-                    std::time::Instant::now(),
-                    cx,
-                );
-            });
-            window.refresh();
-            window.draw(cx).clear(cx);
+            draw_group_hover(page, second, window, cx);
 
             let drawn = page.read(cx);
             assert_eq!(drawn.shown_second(), before);
@@ -61,16 +52,7 @@ fn pinning_a_pending_preview_never_marks_a_different_reading(cx: &mut TestAppCon
     let second = OPENED_SECOND - 2;
 
     driver.context.update(|window, cx| {
-        page.update(cx, |page, cx| {
-            page.hover_reading_target(
-                NAMED_CPU_PLOT.into(),
-                crate::live_hover::Target::of_second(second),
-                std::time::Instant::now(),
-                cx,
-            );
-        });
-        window.refresh();
-        window.draw(cx).clear(cx);
+        draw_group_hover(page, second, window, cx);
         page.update(cx, |page, cx| page.pin_second(second, cx));
         window.refresh();
         window.draw(cx).clear(cx);
@@ -105,16 +87,7 @@ fn the_next_preview_keeps_the_pin_adopted_from_a_completed_hover(cx: &mut TestAp
     driver.context.run_until_parked();
 
     driver.context.update(|window, cx| {
-        driver.view.update(cx, |page, cx| {
-            page.hover_reading_target(
-                NAMED_CPU_PLOT.into(),
-                crate::live_hover::Target::of_second(OPENED_SECOND - 3),
-                std::time::Instant::now(),
-                cx,
-            );
-        });
-        window.refresh();
-        window.draw(cx).clear(cx);
+        draw_group_hover(&driver.view, OPENED_SECOND - 3, window, cx);
         let drawn = driver.view.read(cx);
         assert_eq!(drawn.shown_second(), Some(second));
         assert_eq!(drawn.displayed_pin(), Some(second));
@@ -135,16 +108,7 @@ fn the_frame_after_a_gap_waits_for_the_new_readings_coverage(cx: &mut TestAppCon
 
     driver.context.update(|window, cx| {
         for second in [OPENED_SECOND - 4, OPENED_SECOND - 2] {
-            page.update(cx, |page, cx| {
-                page.hover_reading_target(
-                    NAMED_CPU_PLOT.into(),
-                    crate::live_hover::Target::of_second(second),
-                    std::time::Instant::now(),
-                    cx,
-                );
-            });
-            window.refresh();
-            window.draw(cx).clear(cx);
+            draw_group_hover(page, second, window, cx);
             assert_eq!(page.read(cx).shown_second(), Some(OPENED_SECOND - 4));
         }
         assert_eq!(
@@ -244,16 +208,7 @@ fn a_drag_ending_at_the_newest_tick_counts_the_entire_stretch(cx: &mut TestAppCo
 
     // The second is unchanged but the coverage switches to one tick.
     driver.context.update(|window, cx| {
-        driver.view.update(cx, |page, cx| {
-            page.hover_reading_target(
-                NAMED_CPU_PLOT.into(),
-                crate::live_hover::Target::of_second(OPENED_SECOND - 1),
-                std::time::Instant::now(),
-                cx,
-            );
-        });
-        window.refresh();
-        window.draw(cx).clear(cx);
+        draw_group_hover(&driver.view, OPENED_SECOND - 1, window, cx);
         let drawn = driver.view.read(cx);
         assert_eq!(
             drawn.incident_status().as_deref(),
@@ -491,6 +446,25 @@ const NAMED_HOVERED_READINGS: [&str; 5] = [
     "chart-reading:live-process-group-threads:8 threads",
     "chart-reading:live-app-cpu:125%",
 ];
+
+/// Draw one frame of the hover before a worker can publish its reply.
+fn draw_group_hover(
+    page: &gpui::Entity<crate::live_dashboard::LiveDashboard>,
+    second: u64,
+    window: &mut gpui::Window,
+    cx: &mut gpui::App,
+) {
+    page.update(cx, |page, cx| {
+        page.hover_reading_target(
+            NAMED_CPU_PLOT.into(),
+            crate::live_hover::Target::of_second(second),
+            std::time::Instant::now(),
+            cx,
+        );
+    });
+    window.refresh();
+    window.draw(cx).clear(cx);
+}
 
 impl InputDriver {
     /// Names the App's group `name` with the picker above its charts, as a person does.
