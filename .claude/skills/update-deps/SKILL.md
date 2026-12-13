@@ -12,13 +12,13 @@ pin, or fails, leave the pin and say so in the report.
 
 Leave three kinds of pin alone and name them in the report. The `gpui` crates come from a
 fork of zed whose commits Flightdeck needs, so their `rev` moves only with work on that fork.
-A crate requirement written with `=` is held on purpose, so move it only with the Polars
-release it follows. The `runs-on` runner images change what CI runs on, so moving one is its
+A crate requirement written with `=` is held for a reason outside this skill, so leave it and
+name it in the report. The `runs-on` runner images change what CI runs on, so moving one is its
 own change.
 
 Run cargo as `mise exec -- cargo`, because the cargo on the shell's path may be another
-toolchain than the one `mise.toml` pins. The check is `just check`, `just test-event-capacity`
-and `just test-process-capacity`, which together run what CI runs.
+toolchain than the one `mise.toml` pins. The check is `just check` and
+`just test-recording-capacity`, which together run what CI runs.
 
 Stop before any edit and report the paths when `git status --porcelain` lists anything, since
 those are someone's work in progress. Run the check before any edit as well, and stop and
