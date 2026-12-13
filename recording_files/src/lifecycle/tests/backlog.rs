@@ -116,6 +116,43 @@ fn an_expired_closed_part_leaves_even_while_its_day_refuses_renames() {
 }
 
 #[test]
+fn failed_unlinks_cannot_spend_the_budget_of_a_writable_day() {
+    // Goal: a refused deletion never counts as progress.
+    // Method: refuse every unlink in a full batch ahead of one writable minute.
+    let scratch = Scratch::new("expiry-denied");
+    let path = recording_path(&scratch.0);
+    let mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
+    let first = path.join("2026-12-01");
+    let second = path.join("2026-12-02");
+    std::fs::create_dir(&first).unwrap();
+    std::fs::create_dir(&second).unwrap();
+    for part in 0..4_096 {
+        let name = crate::names::minute_name(MORNING / 60, run(2), part, 1);
+        std::fs::write(first.join(name.as_str()), []).unwrap();
+    }
+    let last = crate::names::minute_name(MORNING / 60 + 1_440, run(2), 4_096, 1);
+    std::fs::write(second.join(last.as_str()), []).unwrap();
+    mode_set(&first, 0o500);
+    let mut removed = 0;
+
+    process
+        .sealer
+        .pass(&mac.reading(), &mut |step| {
+            if step == super::Step::RetentionDeleted {
+                removed += 1;
+            }
+            Ok(())
+        })
+        .unwrap();
+
+    mode_set(&first, 0o700);
+    assert_eq!(removed, 1);
+    assert!(!second.exists());
+    assert_eq!(super::names(&first).len(), 4_096);
+}
+
+#[test]
 fn a_newer_file_in_an_earlier_day_cannot_strand_4097_expired_minutes() {
     // Goal: retention follows elapsed time across a reversed day and drains in bounded passes.
     // Method: put a fresh stamp in the first day and 4,097 expired names in the second.

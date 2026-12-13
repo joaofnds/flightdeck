@@ -61,7 +61,7 @@ pub enum Notice {
         part: u32,
         error: io::ErrorKind,
     },
-    /// Time since the earliest failed attempt observed by this process.
+    /// Age of the oldest closed part, using the first failure where its time is unknown.
     SealBacklog {
         count: usize,
         oldest_seconds: u64,
@@ -257,6 +257,9 @@ pub struct Sealer<Builder: Build> {
     pending_hours: Vec<Pending>,
     pending_days: Vec<Pending>,
     seal_tries: Vec<retry::Retry>,
+    /// Newest checked tick from this attempt, even if publication then fails.
+    attempt_stamp: Option<u64>,
+    backlog: Option<Notice>,
     pass_number: u64,
     last_attempt: Option<([u8; 16], u32)>,
     notices: Vec<Notice>,
@@ -268,7 +271,7 @@ pub struct Sealer<Builder: Build> {
     /// Whether a builder of another build refused a build, after which no build is tried, since
     /// none of this run can succeed.
     builder_of_another_build: bool,
-    /// The seals dropped since the start, each leaving a minute unsealed until the next start,
+    /// The seals deferred since the start, including those since repaired,
     /// counted apart from the notices, whose list has a bound, so the app always hears of one.
     seals_dropped: u64,
 }
@@ -329,6 +332,8 @@ impl<Builder: Build> Sealer<Builder> {
             pass_number: 0,
             last_attempt: None,
             seal_tries: Vec::with_capacity(OPEN_ENTRIES_MAX),
+            attempt_stamp: None,
+            backlog: None,
             notices: Vec::with_capacity(NOTICES_MAX),
             hour_last: wall_hour(now),
             foreign: 0,
@@ -370,7 +375,7 @@ impl<Builder: Build> Sealer<Builder> {
         self.builder_of_another_build
     }
 
-    /// The seals dropped since the start, each leaving a minute unsealed until the next start.
+    /// The seals deferred since the start, including those since repaired.
     #[must_use]
     pub fn seals_dropped(&self) -> u64 {
         self.seals_dropped
@@ -380,6 +385,9 @@ impl<Builder: Build> Sealer<Builder> {
     pub fn notices(&mut self, mut report: impl FnMut(Notice)) {
         for notice in self.notices.drain(..) {
             report(notice);
+        }
+        if let Some(backlog) = self.backlog.take() {
+            report(backlog);
         }
     }
 
@@ -496,6 +504,7 @@ impl<Builder: Build> Sealer<Builder> {
             self.isolation_dates_finish();
         }
         self.opens_list();
+        self.backlog_report();
         self.discover(now);
         // A start writes an ended hour's file and an ended day's, at most one of each, as a seal
         // does, so a process that exits before its first pass still leaves them.
@@ -621,6 +630,7 @@ impl<Builder: Build> Sealer<Builder> {
             self.notice(Notice::OpenFileMisnamed);
             return Ok(SealEnd::LeftAlone);
         };
+        self.attempt_stamp = (!damaged && !self.tables.ticks.is_empty()).then_some(place);
         let (wall_minute, run, part) = (self.tables.wall_minute, self.tables.run, self.tables.part);
         let day = self.day_directory(wall_minute / MINUTES_PER_DAY)?;
         let previous = self.minute_stamp(&day, wall_minute, run, part)?;
@@ -1255,9 +1265,10 @@ impl<Builder: Build> Sealer<Builder> {
             let kept = self.retention_listed(&day, &date, period, room);
             for deletion in 0..self.deletions.len() {
                 let name = self.deletions[deletion];
-                remove_noted(&self.root, &day, &name, &mut self.notices);
-                deleted = deleted.strict_add(1);
-                steps(Step::RetentionDeleted)?;
+                if remove_noted(&self.root, &day, &name, &mut self.notices) {
+                    deleted = deleted.strict_add(1);
+                    steps(Step::RetentionDeleted)?;
+                }
             }
             if deleted >= DELETIONS_PER_PASS_MAX {
                 self.notice(Notice::DeletionLimit);
@@ -1570,7 +1581,12 @@ fn sync_noted(directory: &Directory, notices: &mut Vec<Notice>) -> io::Result<()
 
 /// Deletes `name` from `directory`, and where the disk is too full to, deletes the reserve of
 /// `root` and tries once more. A failure is reported.
-fn remove_noted(root: &Directory, directory: &Directory, name: &Name, notices: &mut Vec<Notice>) {
+fn remove_noted(
+    root: &Directory,
+    directory: &Directory,
+    name: &Name,
+    notices: &mut Vec<Notice>,
+) -> bool {
     let removed = match directory.remove(name) {
         Err(error) if error.kind() == io::ErrorKind::StorageFull => {
             match root.remove(&Name::text("reserve")) {
@@ -1580,17 +1596,19 @@ fn remove_noted(root: &Directory, directory: &Directory, name: &Name, notices: &
         }
         other => other,
     };
-    match removed {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => notice_push(
-            notices,
-            Notice::Failed {
-                step: PassStep::Delete,
-                error: error.kind(),
-            },
-        ),
+    if let Err(error) = removed {
+        if error.kind() != io::ErrorKind::NotFound {
+            notice_push(
+                notices,
+                Notice::Failed {
+                    step: PassStep::Delete,
+                    error: error.kind(),
+                },
+            );
+        }
+        return false;
     }
+    true
 }
 
 /// What a day's directory holds, for the search of a start.

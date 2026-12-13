@@ -693,6 +693,8 @@ fn every_dropped_seal_is_counted_past_the_notices_a_sealer_keeps() {
 
     let dropped = started.sealer.seals_dropped();
     let notices = notices_of(&mut started);
+    started.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let waiting = notices_of(&mut started);
     for open in &opens {
         mode_set(open, 0o600);
     }
@@ -701,6 +703,17 @@ fn every_dropped_seal_is_counted_past_the_notices_a_sealer_keeps() {
         "{notices:?}"
     );
     assert_eq!(dropped, 40);
+    assert!(notices.contains(&super::Notice::SealBacklog {
+        count: 40,
+        oldest_seconds: 0,
+    }));
+    assert!(!waiting.iter().any(|notice| matches!(
+        notice,
+        super::Notice::Failed {
+            step: super::PassStep::Delete,
+            ..
+        }
+    )));
 }
 
 #[test]

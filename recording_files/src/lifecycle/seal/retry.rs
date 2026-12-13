@@ -10,6 +10,7 @@ type Part = ([u8; 16], u32);
 pub(super) struct Retry {
     key: Part,
     since: u64,
+    newest: Option<u64>,
     attempts: u8,
     next: u64,
 }
@@ -83,6 +84,7 @@ impl<Builder: Build> Sealer<Builder> {
         let key = listed.key();
         let position = self.seal_tries.binary_search_by_key(&key, |r| r.key);
         let part = listed.part;
+        self.attempt_stamp = None;
         let misnamed = match self.seal(&listed.name, steps) {
             Ok(SealEnd::Done) => {
                 if let Ok(index) = position {
@@ -113,6 +115,7 @@ impl<Builder: Build> Sealer<Builder> {
                     Retry {
                         key,
                         since: self.clock.stamp(),
+                        newest: None,
                         attempts: 0,
                         next: 0,
                     },
@@ -125,6 +128,7 @@ impl<Builder: Build> Sealer<Builder> {
             }
         };
         let retry = &mut self.seal_tries[index];
+        retry.newest = self.attempt_stamp;
         if misnamed {
             retry.next = u64::MAX;
             retry.attempts = TRIES_MAX;
@@ -159,17 +163,31 @@ impl<Builder: Build> Sealer<Builder> {
         }
         let mut count = 0_usize;
         let mut oldest = self.clock.stamp();
-        for retry in &self.seal_tries {
-            if retry.next != u64::MAX {
-                count = count.strict_add(1);
-                oldest = oldest.min(retry.since);
+        let closed_below = self.shared.closed_below();
+        for &listed in &self.opens.entries {
+            if listed.run == self.run && listed.part >= closed_below {
+                continue;
             }
+            if let Some(retry) = self.retry(listed) {
+                if retry.next == u64::MAX {
+                    continue;
+                }
+                oldest = oldest.min(retry.newest.unwrap_or(retry.since));
+            }
+            count = count.strict_add(1);
         }
-        if count > 0 {
-            self.notice(Notice::SealBacklog {
-                count,
-                oldest_seconds: self.clock.stamp().saturating_sub(oldest),
-            });
+        self.backlog = (count > 0).then_some(Notice::SealBacklog {
+            count,
+            oldest_seconds: self.clock.stamp().saturating_sub(oldest),
+        });
+    }
+
+    /// The cached time may postpone a scan, never authorize an unlink. Deletion
+    /// rechecks the entire input. Unreadable sources wait for their scheduled retry.
+    pub(super) fn check_expiry(&self, listed: OpenListed, cutoff: u64) -> bool {
+        match self.retry(listed) {
+            Some(retry) => retry.newest.is_some_and(|stamp| stamp < cutoff),
+            None => self.recovered_at.is_some_and(|start| start < cutoff),
         }
     }
 }

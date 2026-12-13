@@ -23,6 +23,9 @@ impl<Builder: Build> Sealer<Builder> {
             if listed.run == self.run && listed.part >= closed_below {
                 continue;
             }
+            if !self.check_expiry(listed, self.clock.kept_from(period)) {
+                continue;
+            }
             match self.expire_part(listed, period) {
                 Ok(true) => {
                     removed = removed.strict_add(1);

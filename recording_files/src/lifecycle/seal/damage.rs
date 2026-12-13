@@ -353,9 +353,26 @@ impl<Builder: Build> Sealer<Builder> {
         if period.is_none() && saved > 0 {
             self.notice(Notice::IsolatedFiles { count: saved });
         }
-        for file in &self.deletions {
-            remove_noted(&self.root, &directory, file, &mut self.notices);
-        }
-        Ok(self.deletions.len())
+        Ok(self.remove_evidence(&directory))
+    }
+
+    fn remove_evidence(&mut self, directory: &Directory) -> usize {
+        // The two lists have the same order. Keep failed unlinks available for repair.
+        let mut pending = self.deletions.iter().peekable();
+        let mut removed = 0_usize;
+        self.saved_inodes.retain(|entry| {
+            if let Some(name) = pending.peek()
+                && entry.name().as_str() == name.as_str()
+            {
+                pending.next();
+                if remove_noted(&self.root, directory, &entry.name(), &mut self.notices) {
+                    removed = removed.strict_add(1);
+                    return false;
+                }
+            }
+            true
+        });
+        self.saved = self.saved.strict_sub(removed);
+        removed
     }
 }
