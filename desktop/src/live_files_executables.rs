@@ -1,5 +1,5 @@
 //! The Apps page's process group table of the App it drew, at the newest second the files hold, in
-//! the shape the worker's table gives the live Mac's, so the page shows both alike.
+//! the shape the page shows.
 use std::collections::BTreeMap;
 
 use recording_files::apps::KeyKind;
@@ -52,8 +52,7 @@ const TABLE_COLUMNS: [TableColumn; 7] = [
 ];
 
 // CPU time comes first, so the table holds the groups in its order, highest first, then by their
-// executables' names, and a group with no CPU time read after them, the worker's table's order
-// wherever the names are UTF-8, since the worker orders equal CPU by the names it displays.
+// executables' names, and a group with no CPU time read after them.
 const _: () = assert!(matches!(TABLE_COLUMNS[0].measure.as_bytes(), b"cpu_ns"));
 
 /// The measures of `MEASURES` whose process groups the readouts of page `route` read at its newest
@@ -70,8 +69,8 @@ pub fn readout_group_measures(route: &str) -> Vec<usize> {
 }
 
 /// The process groups of the App whose groups `seconds` rank, a read at the second level, in the
-/// reading `shown` names, in the worker's table's order: none where they rank no App's groups or
-/// it names no reading.
+/// reading `shown` names, in the table's order: none where they rank no App's groups or it names
+/// no reading.
 pub fn second_executables(
     seconds: &Points,
     shown: Option<ReadingName>,
@@ -119,8 +118,8 @@ fn second_executables_group(
     )
 }
 
-/// A group's reading as the worker's table adds it up: the readings of its processes the second
-/// knew, how many those were, and how many it did not know.
+/// A group's reading as the table adds it up: the readings of its processes the second knew, how
+/// many those were, and how many it did not know.
 fn subtotal(reading: &OwnerReading) -> Result<Subtotal, FilesError> {
     let known = reading_sum(reading.sum)?;
     Ok(Subtotal {

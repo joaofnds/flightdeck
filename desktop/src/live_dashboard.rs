@@ -87,7 +87,7 @@ pub enum Picker {
     ProcessGroup,
 }
 
-/// What a reading reads on a page whose first reading the worker is still reading.
+/// What a reading reads on a page whose first reading the files have not given yet.
 pub(crate) const LOADING: &str = "Loading";
 
 /// The open picker after its control is pressed: the picker's choices, or none if they
@@ -168,7 +168,7 @@ pub struct LiveDashboard {
     pub(crate) pinning: Pinning,
     /// The second of the live Mac the page holds over the readings and the charts it showed
     /// when it was held, while it holds one. It stays private to the page, which lets go of it
-    /// only together with the store's View the hold keeps parked.
+    /// only through `hold_let_go`.
     hold: Option<hold::Hold>,
 }
 

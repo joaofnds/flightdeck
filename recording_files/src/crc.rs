@@ -1,6 +1,4 @@
-//! The CRC32C every record, header and column of the recording carries. Today's recording keeps
-//! its own copy in persistence until the switch deletes it, so a change here never reaches the
-//! recording the app writes now.
+//! The CRC32C every record, header and column of the recording carries.
 
 #[cfg(test)]
 mod tests;

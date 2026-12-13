@@ -1,5 +1,5 @@
-//! The Apps page's list of the Apps of the newest second the files hold, in the shape the worker's
-//! App list gives the live Mac's, so the page reads both alike.
+//! The Apps page's list of the Apps of the newest second the files hold, in the shape the page
+//! reads.
 use std::collections::BTreeMap;
 
 use num_traits::ToPrimitive;
@@ -13,7 +13,7 @@ use crate::live_projection::{APP_LIST_MEASURES, app_display_name, measure_index}
 use crate::live_request::{APP_KEY_BYTES_MAX, app_key_bytes_hex};
 
 /// The Apps page's list, and the key of its first App, the App of highest CPU, whose totals the
-/// page draws where it chose none, as the worker chooses it: none where the list holds no App.
+/// page draws where it chose none: none where the list holds no App.
 #[derive(Debug, PartialEq)]
 pub struct AppList {
     pub listed: Value,
@@ -104,8 +104,8 @@ impl ListedApp {
         }
     }
 
-    /// The App's row at place `index` of the list, as the worker's App list gives an App: its
-    /// key and name, its processes, each measure the list reads, and the rates the page shows.
+    /// The App's row at place `index` of the list: its key and name, its processes, each
+    /// measure the list reads, and the rates the page shows.
     fn row(&self, index: usize) -> Result<Value, FilesError> {
         let reading = |name| self.readings[list_place(name)].as_ref();
         let cpu = reading("cpu_ns");
@@ -148,9 +148,9 @@ impl ListedApp {
     }
 }
 
-/// A measure of an App's readings in the shape the worker's App list gives it: the readings of
-/// its processes the second knew added up, how many processes those were, and how many it did
-/// not know, all none where the second holds no reading of the App under it.
+/// A measure of an App's readings in the shape the page reads: the readings of its processes
+/// the second knew added up, how many processes those were, and how many it did not know, all
+/// none where the second holds no reading of the App under it.
 fn measure(reading: Option<&OwnerReading>) -> Result<Value, FilesError> {
     let Some(reading) = reading else {
         return Ok(Value::Null);

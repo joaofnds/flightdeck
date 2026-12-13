@@ -246,7 +246,7 @@ async fn respond(
             return Some(failure(&error));
         }
         if !settle(dashboard, cx, Settled::Hidden).await? {
-            return Some(failure("ingestion did not park while hidden"));
+            return Some(failure("the window did not hide"));
         }
         let before = cx
             .update(|window, cx| {
@@ -458,7 +458,7 @@ enum Settled {
     Hidden,
 }
 
-/// Waits for the requested page or the actual ingestion pause, or none after the window closes.
+/// Waits for the requested page or for the window to hide, or none after the window closes.
 async fn settle(
     dashboard: &Entity<LiveDashboard>,
     cx: &mut gpui::AsyncWindowContext,
