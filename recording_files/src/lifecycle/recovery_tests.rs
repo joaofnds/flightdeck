@@ -67,6 +67,43 @@ fn an_existing_summary_reader_drops_a_replaced_peak() {
 }
 
 #[test]
+fn an_unreadable_part_defers_dating_evidence_until_the_clock_recovers() {
+    // Goal: a dropped repair can still raise the clock on the next start.
+    // Method: temporarily make the second part unreadable after a backward reboot.
+    let mut seal = InterruptedSeal::new();
+    flip_byte(&seal.source, 0);
+    flip_byte(&seal.minute, 0);
+    seal.mac.step_wall(-90_000);
+    seal.mac.reboot(10);
+    let second = open_listing(&seal.path)
+        .into_iter()
+        .find(|open| open.3 == 1)
+        .unwrap();
+    let path = seal.path.join("open").join(second.0);
+    let held = seal.path.join("held");
+    std::fs::rename(&path, &held).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let failed = Process::start(&seal.path, &seal.mac, [2; 16], &mut no_steps).unwrap();
+    assert_eq!(failed.sealer.seals_dropped(), 1);
+    drop(failed);
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::rename(&held, &path).unwrap();
+
+    let mut process = Process::start(&seal.path, &seal.mac, [3; 16], &mut no_steps).unwrap();
+    process
+        .sealer
+        .pass(&seal.mac.reading(), &mut no_steps)
+        .unwrap();
+
+    assert_eq!(
+        std::fs::read_dir(seal.path.join("damaged"))
+            .unwrap()
+            .count(),
+        2
+    );
+}
+
+#[test]
 fn isolated_originals_age_from_the_recovered_clock_after_a_backward_reboot() {
     // Goal: a later part raising the clock cannot expire evidence isolated at the same start.
     // Method: damage both headers, reboot a day earlier and run retention now and a day later.

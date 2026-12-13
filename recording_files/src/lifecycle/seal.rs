@@ -463,7 +463,9 @@ impl<Builder: Build> Sealer<Builder> {
                 }
             }
         }
-        self.isolation_dates_finish();
+        if self.opens.complete && self.days.complete && self.seals_dropped == 0 {
+            self.isolation_dates_finish();
+        }
         self.opens_list();
         self.discover(now);
         // A start writes an ended hour's file and an ended day's, at most one of each, as a seal
