@@ -494,10 +494,8 @@ fn an_app_ranked_over_a_whole_minute_file_knows_its_processes_of_every_second() 
 }
 
 #[test]
-fn a_minute_whose_app_was_withheld_past_its_span_s_time_adds_no_app() {
-    // Goal: a minute file whose App was withheld for longer than its span's elapsed time, which
-    // only a hand or a fault makes, adds no App to the read, as a file whose App columns failed
-    // their checks adds none, rather than stopping the program (TASK-224.6 review, finding S1).
+fn an_impossible_withheld_time_recovers_the_exact_app_ranking() {
+    // Goal: a refused App summary cannot hide an App measured in the exact rows.
     // Method: record Steady withheld in seconds 10 to 19 and Surge running for 130 seconds, seal
     // the ended minutes, move the first minute's second span's elapsed time to its third, every
     // CRC made to match, and rank the second span at the ten-second level.
@@ -530,7 +528,18 @@ fn a_minute_whose_app_was_withheld_past_its_span_s_time_adds_no_app() {
         CPU,
     );
 
-    assert_eq!(keys(&apps), Vec::<&str>::new());
+    let exact = ranked_apps(
+        &mut Reader::new(),
+        &path,
+        first + 10..first + 20,
+        Level::Second,
+        CPU,
+    );
+    assert!(!keys(&exact).is_empty());
+    assert_eq!(keys(&apps), keys(&exact));
+    for (app, second) in apps.ranked().iter().zip(exact.ranked()) {
+        assert_eq!(apps.reading(app), exact.reading(second));
+    }
 }
 
 #[test]

@@ -24,6 +24,28 @@ pub(super) struct OpenRevision {
 }
 
 impl Reader {
+    /// An atomic replacement can have the same length and tick count.
+    pub(super) fn keep_open_generations(
+        &mut self,
+        inodes: std::collections::BTreeMap<FileName, u64>,
+    ) {
+        let same = |name: &FileName| {
+            inodes
+                .get(name)
+                .is_some_and(|inode| self.open_inodes.get(name) == Some(inode))
+        };
+        self.opens.retain(|(name, _)| same(name));
+        self.closed.retain(|part| same(&part.name));
+        if self
+            .open_inodes
+            .keys()
+            .any(|name| inodes.contains_key(name) && !same(name))
+        {
+            self.revision.number = self.revision.number.strict_add(1);
+        }
+        self.open_inodes = inodes;
+    }
+
     /// Free cached open rows and rankings before trying another recording.
     /// Keep the revision and the caller's points in case the new page fails.
     pub fn discard_open_parts(&mut self) {
@@ -165,6 +187,7 @@ impl Points {
             allocated(&self.lines),
             allocated(&self.places),
             allocated(&self.spans),
+            allocated(&self.span_ticks),
             allocated(&self.values),
             allocated(&self.highs),
             allocated(&self.gaps),

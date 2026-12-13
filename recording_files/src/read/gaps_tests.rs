@@ -130,47 +130,33 @@ fn a_truncated_minute_file_draws_every_line_as_a_gap_of_its_minute() {
 }
 
 #[test]
-fn a_damaged_line_summary_draws_the_lines_of_its_code_as_a_gap_of_its_minute() {
-    // Goal: at a level of summaries, a summary column whose bytes fail their checks costs only
-    // the lines of its code, for the seconds of its file (TASK-224 AC #9). Method: record and
-    // seal three minutes, flip a byte of the middle minute's ten-second summaries of the CPU busy
-    // share, so the column's CRC fails, and read the three minutes at the ten-second level.
+fn a_damaged_minute_summary_recovers_both_lines_from_seconds() {
+    // Goal: recover all spans without counting the undamaged line twice.
+    // Method: compare both lines before and after corrupting one summary column.
     let scratch = Scratch::new("read-damaged-summary");
     let path = recorded(&scratch.0);
-    minute_column_damaged(&path, cpu_busy_summaries());
     let lines = [Line::CpuBusy, Line::MemoryWired];
+    let expected = read_whole(&path, Level::TenSeconds, RANGE, &lines);
+    minute_column_damaged(&path, cpu_busy_summaries());
     let mut points = Points::new(&lines);
 
     Reader::new()
         .read_at(&path, RANGE, Level::TenSeconds, &mut points)
         .unwrap();
 
-    assert_eq!(
-        (
-            points.gaps(),
-            lines.map(|line| values_per_minute(&points, line))
-        ),
-        (
-            [Gap {
-                line: Line::CpuBusy,
-                seconds: DAMAGED
-            }]
-            .as_slice(),
-            [[6, 0, 6], [6, 6, 6]]
-        )
-    );
+    assert!(points.gaps().is_empty());
+    assert_eq!(spans_drawn(&points, &lines), spans_drawn(&expected, &lines));
+    assert_eq!(points.ticks(6), 10);
 }
 
 #[test]
-fn a_summary_that_names_a_run_its_minute_file_does_not_hold_draws_no_span_of_its_file() {
-    // Goal: a summary whose reading names a run its file does not hold fails the file's checks
-    // for its line, so none of the file's spans of that line is drawn, the spans before it
-    // included, since the file cannot be trusted for that line (TASK-224 AC #9). Method: record
-    // and seal three minutes, write the middle minute again with the highest CPU busy share of
-    // its fourth ten-second span named by a second run, and read the three minutes at the
-    // ten-second level.
+fn a_summary_naming_another_run_recovers_the_original_peaks() {
+    // Goal: refuse every span of a column with a foreign run.
+    // Method: change the fourth span and check all peak names against the original.
     let scratch = Scratch::new("read-summary-run");
     let path = recorded(&scratch.0);
+    let lines = [Line::CpuBusy];
+    let expected = read_whole(&path, Level::TenSeconds, RANGE, &lines);
     minute_summary_of_another_run(&path);
     let mut points = Points::new(&[Line::CpuBusy]);
 
@@ -178,53 +164,36 @@ fn a_summary_that_names_a_run_its_minute_file_does_not_hold_draws_no_span_of_its
         .read_at(&path, RANGE, Level::TenSeconds, &mut points)
         .unwrap();
 
-    assert_eq!(
-        (points.gaps(), values_per_minute(&points, Line::CpuBusy)),
-        (
-            [Gap {
-                line: Line::CpuBusy,
-                seconds: DAMAGED
-            }]
-            .as_slice(),
-            [6, 0, 6]
-        )
-    );
+    assert!(points.gaps().is_empty());
+    assert_eq!(spans_drawn(&points, &lines), spans_drawn(&expected, &lines));
 }
 
 #[test]
-fn a_truncated_hour_file_draws_every_line_as_a_gap_of_its_hour() {
-    // Goal: an hour file whose bytes lie past its end costs the seconds of its hour within the
-    // range and never fails the read (TASK-224 AC #9). Method: record 10:58 to 11:00:30 and seal,
-    // so the seal builds hour 10's file, cut the hour file in half, and read 10:58 to 11:00 at the
-    // minute level, which only the hour file holds.
+fn a_truncated_hour_recovers_all_minutes() {
+    // Goal: draw the intact children of an unreadable hour.
+    // Method: compare two lines before and after truncating an hour across a boundary.
     let scratch = Scratch::new("read-truncated-hour");
     let start = MORNING + 58 * MINUTE;
     let path = recorded_from(&scratch.0, start, 150);
+    let lines = [Line::CpuBusy, Line::MemoryWired];
+    let expected = read_whole(&path, Level::Minute, start..MORNING + HOUR, &lines);
     truncated(&file_named(&path, |name| {
         matches!(name, FileName::Hour { .. })
     }));
-    let lines = [Line::CpuBusy, Line::MemoryWired];
     let mut points = Points::new(&lines);
 
     Reader::new()
         .read_at(&path, start..MORNING + HOUR, Level::Minute, &mut points)
         .unwrap();
 
-    let gaps = lines.map(|line| Gap {
-        line,
-        seconds: start..MORNING + HOUR,
-    });
-    assert_eq!((points.gaps(), points.count()), (gaps.as_slice(), 0));
+    assert!(points.gaps().is_empty());
+    assert_eq!(spans_drawn(&points, &lines), spans_drawn(&expected, &lines));
 }
 
 #[test]
-fn an_hour_file_summary_column_that_fails_past_its_first_summaries_draws_none_of_them() {
-    // Goal: an hour file's summary column whose checks fail after its first summaries decoded
-    // draws none of the file's spans of that line, since the file cannot be trusted for it, and
-    // names its seconds as a gap of that line alone (TASK-224 AC #9). Method: record 10:58 to
-    // 11:00:30 and seal, so the seal builds hour 10's file, write it again with a byte past the
-    // values of its minute-level CPU busy column, every CRC made to match, and read 10:58 to
-    // 11:00 at the minute level, which only the hour file holds.
+fn a_bad_suffix_of_an_hour_column_recovers_each_minute_once() {
+    // Goal: a refused hour cannot double count an earlier, readable prefix.
+    // Method: append a byte to one column, recompute its checksum and check both minutes.
     use crate::period::{Period, ids as period_ids};
     use crate::summary::Summarized;
     let scratch = Scratch::new("read-hour-column-past-values");
@@ -253,11 +222,8 @@ fn an_hour_file_summary_column_that_fails_past_its_first_summaries_draws_none_of
     let drawn = (0..points.count())
         .filter(|&index| points.value(index, Line::CpuBusy).is_some())
         .count();
-    let gap = Gap {
-        line: Line::CpuBusy,
-        seconds: start..MORNING + HOUR,
-    };
-    assert_eq!((points.gaps(), drawn), ([gap].as_slice(), 0));
+    assert!(points.gaps().is_empty());
+    assert_eq!((drawn, points.ticks(0), points.ticks(1)), (2, 60, 60));
 }
 
 macro_rules! day_file_damaged_cases {
@@ -265,13 +231,8 @@ macro_rules! day_file_damaged_cases {
         $(
             #[test]
             fn $name() {
-                // Goal: a day file that fails its checks, in its header or in the runs every
-                // summary of the file names, names its day as a gap, and the read draws the day's
-                // hours from the hour files the day file would have replaced, as it would with no
-                // day file (TASK-224 AC #9; docs/recording-format.md, Which file a reader takes).
-                // Method: record 23:58 to 00:03 and seal, so the seal builds hour 23's file and
-                // the day's, damage the day file, and read 22:00 to 01:00 at the hour level; then
-                // delete the day file and read again.
+                // Goal: a damaged day falls back to its hours without losing readings.
+                // Method: compare the damaged file with reading the hours alone.
                 let scratch = Scratch::new("read-damaged-day");
                 let midnight = (MORNING / DAY + 1) * DAY;
                 let path = recorded_from(&scratch.0, midnight - 2 * MINUTE, 5 * MINUTE);
@@ -290,13 +251,9 @@ macro_rules! day_file_damaged_cases {
                 Reader::new()
                     .read_at(&path, range, Level::Hour, &mut without_day)
                     .unwrap();
-                let gaps = lines.map(|line| Gap {
-                    line,
-                    seconds: midnight - 2 * HOUR..midnight,
-                });
                 assert_eq!(
                     (points.gaps(), spans_drawn(&points, &lines)),
-                    (gaps.as_slice(), spans_drawn(&without_day, &lines))
+                    (without_day.gaps(), spans_drawn(&without_day, &lines))
                 );
                 assert_ne!(spans_drawn(&points, &lines), Vec::new());
             }
@@ -305,9 +262,9 @@ macro_rules! day_file_damaged_cases {
 }
 
 day_file_damaged_cases! {
-    a_truncated_day_file_draws_a_gap_of_its_day_and_its_hours_from_their_hour_files:
+    a_truncated_day_file_recovers_the_intact_hours:
         truncated;
-    a_day_file_whose_runs_fail_draws_a_gap_of_its_day_and_its_hours_from_their_hour_files:
+    a_day_file_whose_runs_fail_recovers_the_intact_hours:
         day_runs_damaged;
 }
 
@@ -429,11 +386,9 @@ fn a_day_file_gone_after_its_listing_is_read_from_the_next_listing() {
 }
 
 #[test]
-fn an_hour_file_gone_at_three_listings_is_a_gap_of_its_hour() {
-    // Goal: at a level of summaries, a file gone at each of the three listings is drawn as a
-    // gap of its seconds within the range (TASK-224 AC #9). Method: record 10:58 to 11:00:30 and
-    // seal, and read 10:58 to 11:00 at the minute level with the hour file gone after each
-    // listing.
+fn an_hour_gone_at_three_listings_falls_back_to_minutes() {
+    // Goal: a repeated rename must not hide intact child minutes.
+    // Method: hide the hour on every listing and compare with its original spans.
     let scratch = Scratch::new("read-gone-hour-thrice");
     let start = MORNING + 58 * MINUTE;
     let path = recorded_from(&scratch.0, start, 150);
@@ -441,13 +396,11 @@ fn an_hour_file_gone_at_three_listings_is_a_gap_of_its_hour() {
     let lines = [Line::CpuBusy, Line::MemoryWired];
     let range = start..MORNING + HOUR;
 
-    let (points, _) = read_with_file_gone(&path, &file, 3, Level::Minute, range.clone(), &lines);
+    let expected = read_whole(&path, Level::Minute, range.clone(), &lines);
+    let (points, _) = read_with_file_gone(&path, &file, 3, Level::Minute, range, &lines);
 
-    let gaps = lines.map(|line| Gap {
-        line,
-        seconds: range.clone(),
-    });
-    assert_eq!((points.gaps(), points.count()), (gaps.as_slice(), 0));
+    assert!(points.gaps().is_empty());
+    assert_eq!(spans_drawn(&points, &lines), spans_drawn(&expected, &lines));
 }
 
 #[test]

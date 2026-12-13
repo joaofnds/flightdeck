@@ -109,6 +109,13 @@ impl Period {
         })
     }
 
+    fn minutes_max(self) -> usize {
+        match self {
+            Self::Hour => self.inputs_max(),
+            Self::Day => self.inputs_max().strict_mul(Self::Hour.inputs_max()),
+        }
+    }
+
     /// The largest a sum a file of the period keeps may be, in either sign.
     #[must_use]
     pub const fn sum_max(self) -> u64 {
@@ -206,7 +213,13 @@ impl Part {
 
 /// The tables every hour or day file holds whatever its levels: its runs, Apps and process
 /// groups.
-pub(crate) const TABLE_IDS: [u64; 4] = [ids::RUNS, ids::APPS, ids::GROUPS, ids::OLDEST_STAMP];
+pub(crate) const TABLE_IDS: [u64; 5] = [
+    ids::RUNS,
+    ids::APPS,
+    ids::GROUPS,
+    ids::OLDEST_STAMP,
+    ids::SOURCES,
+];
 /// The owners a file keeps each measure of: its Apps, then its process groups.
 pub(crate) const OWNER_GROUPS: [bool; 2] = [false, true];
 
@@ -223,6 +236,7 @@ pub mod ids {
     pub const APPS: u64 = 2 << 56;
     pub const GROUPS: u64 = (2 << 56) | 1;
     pub const OLDEST_STAMP: u64 = 3 << 56;
+    pub const SOURCES: u64 = 4 << 56;
 
     /// The first byte of every id of `level`'s columns, the coarsest level's the smallest, so
     /// the coarser level's columns lie nearer the header.
@@ -728,6 +742,48 @@ impl PeriodFile {
             return Err(ReadError::Refused);
         }
         Ok(stamp)
+    }
+
+    /// Append the minute generations of a complete build. A day inherits the
+    /// leaves of its hours, including the requirement that every hour was complete.
+    pub(crate) fn sources(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        minutes: &mut Vec<(crate::names::FileName, u64)>,
+    ) -> Result<(), ReadError> {
+        if self.header.left_out != LeftOut::default() || self.columns.entry(ids::SOURCES).is_none()
+        {
+            return Err(ReadError::Refused);
+        }
+        let max = self.period().minutes_max();
+        let (entry, bytes) = self.column(source, ids::SOURCES)?;
+        if entry.form != crate::column::FORM_NAMES
+            || !(1..=max).contains(&crate::convert::usize_from_u32(entry.value_count))
+        {
+            return Err(ReadError::Refused);
+        }
+        let mut cursor = Cursor::new(bytes);
+        for _ in 0..entry.value_count {
+            let wall_minute = cursor.unsigned()?;
+            let mut run = [0; 16];
+            run.copy_from_slice(cursor.take(16)?);
+            let part = cursor.unsigned_u32()?;
+            let stamp = cursor.unsigned()?;
+            let inode = cursor.unsigned()?;
+            minutes.push((
+                crate::names::FileName::Minute {
+                    wall_minute,
+                    run,
+                    part,
+                    stamp,
+                },
+                inode,
+            ));
+        }
+        if !cursor.is_empty() {
+            return Err(ReadError::Refused);
+        }
+        Ok(())
     }
 
     /// The period's runs, in the order their indices name them.

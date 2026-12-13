@@ -1,6 +1,7 @@
 //! Reads the lines a page shows from the recording's files (docs/recording-format.md, Which file
 //! a reader takes).
 use std::cmp::Reverse;
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io;
 use std::ops::Range;
@@ -820,6 +821,7 @@ pub struct Reader {
     open_window: ReadWindow,
     /// Most recently used last. A read evicts old decoders before allocating another.
     opens: Vec<(FileName, OpenRead)>,
+    open_inodes: BTreeMap<FileName, u64>,
     revision: open_cache::OpenRevision,
     /// The points of each open file the last read listed that its run had gone past, which a
     /// later read takes rather than read the file again, since the collector appends only to a
@@ -867,6 +869,7 @@ struct ClosedPart {
 /// A sealed minute file a read used: its name, the minute, run and part of its seconds, and
 /// their points.
 struct SealedMinute {
+    inode: u64,
     name: FileName,
     minute: Minute,
     points: Points,
@@ -880,11 +883,14 @@ struct ListedMinute {
     kept: Option<Points>,
 }
 
+type DayEntries = (Vec<FileName>, BTreeMap<FileName, u64>, bool);
+
 /// One listing of a day directory: the directory, the files of the recording it named, and
 /// whether it is the day's last listing, after which a file gone when opened is a gap rather than
 /// a reason to list the day again.
 struct DayListing<'a> {
     day: &'a Directory,
+    inodes: &'a BTreeMap<FileName, u64>,
     listed: &'a [FileName],
     last: bool,
 }
@@ -956,6 +962,7 @@ impl Reader {
             files_read: 0,
             sealed: Vec::new(),
             summarized: Vec::new(),
+            open_inodes: BTreeMap::new(),
             steps: Box::new(|_| {}),
             bounds: ListingBounds {
                 open_entries: OPEN_ENTRIES_MAX,
@@ -1140,7 +1147,7 @@ impl Reader {
                 Err(error) => return Err(error),
             };
 
-            let (names, _) = self.days_listed_names(&day, wall_day)?;
+            let (names, _, _) = self.days_listed_names(&day, wall_day)?;
             let newest = names
                 .iter()
                 .filter_map(|name| match *name {
@@ -1514,13 +1521,14 @@ impl Reader {
                 Err(error) => return Err(error),
             };
             for listing in 1..=DAY_LISTINGS {
-                let (names, past_bound) = self.days_listed_names(&day, wall_day)?;
+                let (names, inodes, past_bound) = self.days_listed_names(&day, wall_day)?;
                 if past_bound {
                     refused.push(day_seconds(wall_day));
                 }
                 let listing = DayListing {
                     day: &day,
                     listed: &names,
+                    inodes: &inodes,
                     last: listing == DAY_LISTINGS,
                 };
                 if listed(self, &listing)? {
@@ -1544,7 +1552,7 @@ impl Reader {
         points: &mut Points,
         sealed: &mut Vec<SealedMinute>,
     ) -> Result<bool, ReadError> {
-        let listed = self.read_sealed_listed_kept(listing.listed, plan, points, sealed);
+        let listed = self.read_sealed_listed_kept(listing, plan, points, sealed);
         let unread: Vec<&FileName> = listed
             .iter()
             .filter(|listed| listed.kept.is_none())
@@ -1581,6 +1589,7 @@ impl Reader {
                 },
             };
             let taken = SealedMinute {
+                inode: listing.inodes[&name],
                 name,
                 minute,
                 points: minute_points,
@@ -1602,13 +1611,13 @@ impl Reader {
     /// read is to decode it.
     fn read_sealed_listed_kept(
         &mut self,
-        listed: &[FileName],
+        listing: &DayListing<'_>,
         plan: &Plan,
         points: &Points,
         sealed: &[SealedMinute],
     ) -> Vec<ListedMinute> {
         let mut listed_minutes = Vec::new();
-        for name in plan.files(listed, &[]) {
+        for name in plan.files(listing.listed, &[]) {
             let FileName::Minute {
                 wall_minute,
                 run,
@@ -1624,7 +1633,11 @@ impl Reader {
             let kept = self
                 .sealed
                 .iter()
-                .position(|kept| kept.name == name && points.can_reuse(&kept.points))
+                .position(|kept| {
+                    kept.name == name
+                        && kept.inode == listing.inodes[&name]
+                        && points.can_reuse(&kept.points)
+                })
                 .map(|index| self.sealed.swap_remove(index).points);
             listed_minutes.push(ListedMinute {
                 name,
@@ -1676,15 +1689,17 @@ impl Reader {
             .map(|range| Plan::new(range, Level::Second, 0));
         let mut names = Vec::new();
         let mut leading = Vec::new();
+        let mut inodes = BTreeMap::new();
         let listed = self
             .listing
-            .list(open, self.bounds.open_entries, |name| {
+            .list_inodes(open, self.bounds.open_entries, |name, inode| {
                 if let Ok(
                     parsed @ FileName::Open {
                         minute_of_day, run, ..
                     },
                 ) = name_parse("open", name)
                 {
+                    inodes.insert(parsed, inode);
                     if plan.takes_run(run) {
                         if plan.takes_open(minute_of_day) {
                             names.push(parsed);
@@ -1699,6 +1714,7 @@ impl Reader {
             })
             .map_err(|error| ReadError::of(&error))?;
         let past_bound = listed.past_bound;
+        self.keep_open_generations(inodes);
         if let Some(exact) = &plan.tracking {
             self.leading_ticks(open, &leading, exact, ticks)?;
         }
@@ -1711,19 +1727,21 @@ impl Reader {
         &mut self,
         day: &Directory,
         wall_day: u64,
-    ) -> Result<(Vec<FileName>, bool), ReadError> {
+    ) -> Result<DayEntries, ReadError> {
         let date = date_name(wall_day);
+        let mut inodes = BTreeMap::new();
         let mut names = Vec::new();
         let listed = self
             .listing
-            .list(day, self.bounds.day_entries, |name| {
+            .list_inodes(day, self.bounds.day_entries, |name, inode| {
                 if let Ok(parsed) = name_parse(date.as_str(), name) {
+                    inodes.insert(parsed, inode);
                     names.push(parsed);
                 }
             })
             .map_err(|error| ReadError::of(&error))?;
         (self.steps)(ReadStep::DayListed(wall_day));
-        Ok((names, listed.past_bound))
+        Ok((names, inodes, listed.past_bound))
     }
 }
 

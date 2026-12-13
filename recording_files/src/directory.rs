@@ -380,6 +380,17 @@ impl Listing {
         bound: usize,
         mut visit: impl FnMut(&str),
     ) -> io::Result<Listed> {
+        self.list_inodes(directory, bound, |name, _| visit(name))
+    }
+
+    /// The inode is part of the same Darwin directory entry as the name.
+    /// A rename over an immutable file changes which inode that name designates.
+    pub(crate) fn list_inodes(
+        &mut self,
+        directory: &Directory,
+        bound: usize,
+        mut visit: impl FnMut(&str, u64),
+    ) -> io::Result<Listed> {
         // A listing reads from a descriptor of its own, so it starts at the directory's first
         // entry whatever another listing read.
         let own = directory.open_directory(&Name::text("."))?;
@@ -413,6 +424,8 @@ impl Listing {
                     break;
                 }
                 let (record_length, name) = entry_decode(&self.buffer[offset..length])?;
+                let mut inode = [0; 8];
+                inode.copy_from_slice(&self.buffer[offset..offset.strict_add(8)]);
                 offset = offset.strict_add(record_length);
                 if name == Some(".") || name == Some("..") {
                     continue;
@@ -423,7 +436,7 @@ impl Listing {
                 }
                 count = count.strict_add(1);
                 match name {
-                    Some(name) => visit(name),
+                    Some(name) => visit(name, u64::from_ne_bytes(inode)),
                     None => listed.not_text = listed.not_text.strict_add(1),
                 }
             }

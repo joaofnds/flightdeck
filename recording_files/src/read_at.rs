@@ -3,11 +3,16 @@
 //! would turn into SIGBUS (docs/recording-format.md, Every read checks its bytes and bounds).
 use std::fs::File;
 use std::io;
-use std::os::unix::fs::FileExt;
+use std::os::unix::fs::{FileExt, MetadataExt};
 
 use crate::convert::{u64_from_usize, usize_from_u64};
 
 pub trait ReadAt {
+    /// Only files on the recording volume can certify a directory entry.
+    fn inode(&self) -> io::Result<Option<u64>> {
+        Ok(None)
+    }
+
     /// The bytes there are to read.
     fn length(&self) -> io::Result<u64>;
 
@@ -36,6 +41,10 @@ pub trait ReadAt {
 }
 
 impl ReadAt for File {
+    fn inode(&self) -> io::Result<Option<u64>> {
+        self.metadata().map(|metadata| Some(metadata.ino()))
+    }
+
     fn length(&self) -> io::Result<u64> {
         Ok(self.metadata()?.len())
     }

@@ -29,6 +29,7 @@ use crate::level::Level;
 use crate::lines::{LINE_CODES_COUNT, LINES_MAX};
 use crate::machine::{Kind, MACHINE_READINGS};
 use crate::minute::{MinuteFile, SPANS, SpanTotals};
+use crate::names::FileName;
 use crate::read_at::ReadAt;
 use crate::summary::{
     AppSummary, MEASURES, Name, Named, SeriesSummary, Summarized, series_summary_encode,
@@ -73,6 +74,11 @@ pub trait Input {
     fn start(&self) -> u64;
     fn stamp(&self) -> u64;
     fn oldest_stamp(&mut self, source: &(impl ReadAt + ?Sized)) -> Result<u64, ReadError>;
+    fn sources(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        minutes: &mut Vec<(FileName, u64)>,
+    ) -> Result<(), ReadError>;
     /// What tells it from another input of its place: a minute file's run and part, none for
     /// an hour file, of which a day takes one an hour.
     fn identity(&self) -> ([u8; 16], u32);
@@ -146,6 +152,28 @@ impl Input for MinuteFile {
 
     fn oldest_stamp(&mut self, source: &(impl ReadAt + ?Sized)) -> Result<u64, ReadError> {
         MinuteFile::oldest_stamp(self, source)
+    }
+
+    fn sources(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        minutes: &mut Vec<(FileName, u64)>,
+    ) -> Result<(), ReadError> {
+        let inode = source
+            .inode()
+            .map_err(|error| ReadError::of(&error))?
+            .ok_or(ReadError::Refused)?;
+        let (run, part) = self.identity();
+        minutes.push((
+            FileName::Minute {
+                wall_minute: self.start(),
+                run,
+                part,
+                stamp: self.stamp(),
+            },
+            inode,
+        ));
+        Ok(())
     }
 
     fn identity(&self) -> ([u8; 16], u32) {
@@ -238,6 +266,14 @@ impl Input for PeriodFile {
 
     fn oldest_stamp(&mut self, source: &(impl ReadAt + ?Sized)) -> Result<u64, ReadError> {
         PeriodFile::oldest_stamp(self, source)
+    }
+
+    fn sources(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        minutes: &mut Vec<(FileName, u64)>,
+    ) -> Result<(), ReadError> {
+        PeriodFile::sources(self, source, minutes)
     }
 
     fn identity(&self) -> ([u8; 16], u32) {
@@ -444,6 +480,7 @@ struct OwnerSpan {
 /// Builds the files of one period, through room taken once.
 pub struct PeriodBuilder<I: Input> {
     oldest_stamp: u64,
+    minutes: Vec<(FileName, u64)>,
     period: Period,
     input: Inputs<I>,
     writer: ColumnFileWriter,
@@ -522,6 +559,7 @@ impl<I: Input> PeriodBuilder<I> {
         Self {
             period,
             oldest_stamp: 0,
+            minutes: Vec::with_capacity(period.minutes_max()),
             input: Inputs {
                 reader: I::with_room(),
                 unreadable: None,
@@ -772,6 +810,8 @@ impl<I: Input> PeriodBuilder<I> {
         self.summarized.clear();
         let mut places = 0_u64;
         self.oldest_stamp = u64::MAX;
+        self.minutes.clear();
+        let mut complete = true;
         for kept in &mut self.kept {
             if !kept.live {
                 continue;
@@ -799,6 +839,13 @@ impl<I: Input> PeriodBuilder<I> {
             // remain useful to a reader that has no retention cutoff.
             let oldest = self.input.reader.oldest_stamp(sources[kept.source]);
             self.oldest_stamp = self.oldest_stamp.min(self.input.noted(oldest).unwrap_or(0));
+            if complete {
+                let proof = self
+                    .input
+                    .reader
+                    .sources(sources[kept.source], &mut self.minutes);
+                complete = self.input.noted(proof).is_ok();
+            }
             kept.runs = start..self.run_map.len();
             places |= 1_u64.strict_shl(u32_from_usize(kept.place));
             // An input's totals lie within its sum bound, and a period takes at most its inputs'
@@ -816,6 +863,9 @@ impl<I: Input> PeriodBuilder<I> {
                     all.insert(at, summarized);
                 }
             });
+        }
+        if !complete {
+            self.minutes.clear();
         }
         places
     }
@@ -862,7 +912,26 @@ impl<I: Input> PeriodBuilder<I> {
                 })?;
                 Ok(1)
             },
-        )
+        )?;
+        writer.column(out, ids::SOURCES, FORM_NAMES, |values| {
+            for &(name, inode) in &self.minutes {
+                let FileName::Minute {
+                    wall_minute,
+                    run,
+                    part,
+                    stamp,
+                } = name
+                else {
+                    unreachable!("only minute files are leaves");
+                };
+                values.unsigned(wall_minute)?;
+                values.bytes(&run)?;
+                values.unsigned(u64::from(part))?;
+                values.unsigned(stamp)?;
+                values.unsigned(inode)?;
+            }
+            Ok(self.minutes.len())
+        })
     }
 
     /// Checks each owner column of each kept input once, the whole column, so the merges that

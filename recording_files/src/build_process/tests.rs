@@ -63,7 +63,7 @@ fn builds_the_file_the_builder_builds_in_memory() {
     // Goal: the builder process writes, from its input files, the bytes the builder makes of
     // the same inputs, so moving a build out of the recording process changes no file.
     // Method: write two minute files, build the hour from their paths, and compare with a
-    // build of their bytes.
+    // build from the same open files, including their directory entry identities.
     let scratch = Scratch::new("same");
     let minutes = [minute(4, 3), minute(5, 7)];
     let inputs: Vec<PathBuf> = minutes
@@ -76,7 +76,11 @@ fn builds_the_file_the_builder_builds_in_memory() {
         })
         .collect();
     let output = scratch.0.join("hour.tmp");
-    let sources: Vec<&[u8]> = minutes.iter().map(Vec::as_slice).collect();
+    let files: Vec<_> = inputs
+        .iter()
+        .map(|path| std::fs::File::open(path).unwrap())
+        .collect();
+    let sources: Vec<_> = files.iter().collect();
     let mut expected = Vec::new();
     HourBuilder::hour()
         .build(
