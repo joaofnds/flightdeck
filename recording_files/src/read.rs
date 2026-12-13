@@ -1358,7 +1358,8 @@ impl Reader {
         plan.tracking = tracking;
         if level > Level::Second {
             points.seconds = plan.seconds().clone();
-            return self.read_summaries(&root, &plan, points);
+            let mut left = open_cache::POINT_BYTES_MAX;
+            return self.read_summaries(&root, &plan, points, &mut left);
         }
         // A seal renames a minute file in before it deletes its open file, so reading the open
         // files before listing the days finds each minute in at least one of the two.

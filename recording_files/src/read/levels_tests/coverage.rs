@@ -58,6 +58,7 @@ fn the_peak_in_part_121_survives_partial_hour_and_day_builds() {
     // The day took its only hour, so its own input count cannot reveal the missing parts.
     let day = period_file(&path, Period::Day, 120, 0);
     check(&mut reader);
+    check_fallback_bound(&path);
 
     drop(process);
     std::fs::remove_file(day).unwrap();
@@ -67,6 +68,42 @@ fn the_peak_in_part_121_survives_partial_hour_and_day_builds() {
     period_file(&path, Period::Hour, 120, 5);
     period_file(&path, Period::Day, 120, 0);
     check(&mut reader);
+}
+
+// Check the actual retained payload boundary, without allocating a large recording.
+fn check_fallback_bound(path: &Path) {
+    use crate::ReadError;
+    use crate::directory::Directory;
+    use crate::read::{open_cache::POINT_BYTES_MAX, plan::Plan};
+    let root = Directory::open(path).unwrap();
+    let plan = Plan::new(&RANGE, Level::Hour, 0);
+    let mut reader = Reader::new();
+    let mut points = Points::with_apps(&[LINE], &[CPU]);
+    points.clear(Level::Hour, &RANGE);
+    let mut left = POINT_BYTES_MAX;
+    reader
+        .read_summaries(&root, &plan, &mut points, &mut left)
+        .unwrap();
+    assert_eq!(points.ticks(0), 125);
+    let charged = POINT_BYTES_MAX - left;
+    let cold = reader.files_read();
+    points.clear(Level::Hour, &RANGE);
+    let mut exact = charged;
+    reader
+        .read_summaries(&root, &plan, &mut points, &mut exact)
+        .unwrap();
+    let warm = reader.files_read() - cold;
+    assert_eq!((points.ticks(0), exact), (125, 0));
+    points.clear(Level::Hour, &RANGE);
+    let mut short = charged - 1;
+    let result = reader.read_summaries(&root, &plan, &mut points, &mut short);
+    assert_eq!(
+        result,
+        Err(ReadError::Unreadable(std::io::ErrorKind::OutOfMemory))
+    );
+    assert_eq!(points.count(), 0);
+    eprintln!("125 parts charged {charged} bytes, cold {cold} files, warm {warm}");
+    assert_eq!((cold, warm), (127, 2));
 }
 
 #[test]

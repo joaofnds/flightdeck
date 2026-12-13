@@ -7,6 +7,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use super::apps::{FileOwners, Owners, read_apps_spans_period};
+use super::open_cache::{POINT_BYTES_MAX, allocated, charge, selection_bytes};
 use super::plan::Plan;
 use super::{
     AppsAsked, Asked, DayListing, FileDecoder, FileFacts, Gap, GroupsAsked, High, Minute, Points,
@@ -77,8 +78,15 @@ impl Spans {
     /// Bound retained child data across the entire query, including the
     /// owner keys and ranking rows. Exhaustion refuses the whole answer.
     fn charge(&self, left: &mut usize) -> Result<(), ReadError> {
-        use super::open_cache::{allocated, charge};
         charge(left, size_of::<SummarizedFile>())?;
+        charge(left, selection_bytes(self.asked(), self.facts.as_ref()))?;
+        charge(left, self.ticks.len().strict_mul(size_of::<(u64, u64)>()))?;
+        charge(
+            left,
+            self.summaries
+                .len()
+                .strict_mul(size_of::<(u64, Vec<SeriesSummary<ReadingName>>)>()),
+        )?;
         charge(left, allocated(&self.lines))?;
         charge(left, allocated(&self.gaps))?;
         charge(left, allocated(&self.owners))?;
@@ -212,6 +220,40 @@ impl Spans {
         points.owners = self.owners;
     }
 
+    /// The ranges must partition the period totals, including spans with no
+    /// requested readings. Count runs in chunks at the selected span edges.
+    fn verify_counts(&self, sources: &[Source]) -> Result<(), ReadError> {
+        let span = self.level.span_seconds();
+        let mut ticks = BTreeMap::<u64, u64>::new();
+        let mut previous: Option<&Source> = None;
+        for source in sources {
+            if let Some(last) = previous
+                && last.generation() == source.generation()
+                && source.tick.strict_sub(last.tick) < last.count
+            {
+                return Err(ReadError::Refused);
+            }
+            previous = Some(source);
+            let mut first = source.minute.strict_mul(60).strict_add(source.offset);
+            let end = first.strict_add(source.count);
+            // Each range lies within one minute and crosses at most six spans.
+            for _ in 0..crate::minute::SPANS {
+                let start = first.strict_sub(first.strict_rem(span));
+                let next = start.strict_add(span).min(end);
+                let count = ticks.entry(start).or_default();
+                *count = count.strict_add(next.strict_sub(first));
+                if next == end {
+                    break;
+                }
+                first = next;
+            }
+        }
+        if ticks != self.ticks {
+            return Err(ReadError::Refused);
+        }
+        Ok(())
+    }
+
     /// A hold must be able to find each named peak in an actual source tick.
     fn verify(&self, sources: &[Source], runs: &[[u8; 16]]) -> Result<(), ReadError> {
         let valid = |name: ReadingName| {
@@ -278,7 +320,7 @@ impl DayRead {
         for seconds in &self.gaps {
             if seconds.start < spans.seconds.end && spans.seconds.start < seconds.end {
                 let bytes = size_of::<Gap>().strict_mul(spans.lines.len());
-                super::open_cache::charge(left, bytes)?;
+                charge(left, bytes)?;
                 spans.gap(0..spans.lines.len(), seconds);
             }
         }
@@ -364,6 +406,7 @@ impl Reader {
         root: &Directory,
         plan: &Plan,
         points: &mut Points,
+        left: &mut usize,
     ) -> Result<(), ReadError> {
         assert!(plan.level() > Level::Second);
         let mut spans = Spans::new(plan, points);
@@ -372,20 +415,21 @@ impl Reader {
         let (opens, parts) = self.read_opens(root, plan, points)?;
         // An open file the listing left out may hold any minute of the plan, of any day.
         if parts.past_bound {
+            charge(left, size_of::<Gap>().strict_mul(spans.lines.len()))?;
             spans.gap(0..spans.lines.len(), plan.seconds());
         }
         let mut kept = Vec::new();
-        let mut left = super::open_cache::POINT_BYTES_MAX;
+        let mut cache_left = POINT_BYTES_MAX;
         let mut remaining = self.open_minutes(&opens);
         let refused = self.days_listed(root, plan, |reader, listing| {
-            let mut attempt = left;
+            let mut attempt = *left;
             let Some(mut day) =
                 reader.read_summaries_listed(listing, plan, spans.asked(), &mut attempt)?
             else {
                 return Ok(false);
             };
-            left = attempt;
-            day.gaps_take(&remaining, &mut spans, &mut left)?;
+            *left = attempt;
+            day.gaps_take(&remaining, &mut spans, left)?;
             for file in day.files {
                 if let Some(minute) = read_summaries_minute(&file.name) {
                     remaining.remove(&minute);
@@ -396,13 +440,17 @@ impl Reader {
                     }
                 }
                 spans.take(&file.spans);
-                kept.push(file);
+                // Keep bounded proofs even when a read reaches years of day files.
+                if charge(&mut cache_left, allocated(&file.coverage.sources)).is_ok() {
+                    kept.push(file);
+                }
             }
             Ok(true)
         })?;
         kept.retain(|file| parts.stable(file.name));
         self.summarized = kept;
         for seconds in &refused {
+            charge(left, size_of::<Gap>().strict_mul(spans.lines.len()))?;
             spans.gap(0..spans.lines.len(), seconds);
         }
 
@@ -461,6 +509,7 @@ impl Reader {
                 Ok(file) => {
                     if matches!(name, FileName::Minute { .. }) || plan.level() >= Level::TenMinutes
                     {
+                        charge(left, allocated(&file.coverage.sources))?;
                         file.spans.charge(left)?;
                     }
                     day.files.push(file);
@@ -546,6 +595,7 @@ impl Reader {
                 }
                 let runs = reader.runs(&file)?;
                 period_spans_take(reader, (&file, &runs), level, &mut spans)?;
+                spans.verify_counts(&sources)?;
                 spans.verify(&sources, &runs)?;
             }
             FileName::Open { .. } => unreachable!("a day directory holds only sealed files"),
