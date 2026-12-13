@@ -1,6 +1,8 @@
 use super::*;
+use std::fs;
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
 
 #[test]
 fn refuses_pending_file_sync_without_publishing_its_bytes() {
@@ -16,37 +18,15 @@ fn reports_directory_sync_failure_after_complete_replacement() {
     verify_sync_failure(SyncBoundary::Directory);
 }
 
-#[test]
-fn reports_new_child_sync_failure() {
-    // Goal: mkdir does not report success before child durability.
-    // Method: refuse the new child's full-sync in an isolated native interposer child.
-    verify_sync_failure(SyncBoundary::NewChild);
-}
-
-#[test]
-fn reports_child_parent_sync_failure() {
-    // Goal: mkdir does not report success before parent durability.
-    // Method: refuse the parent's full-sync after creating the child.
-    verify_sync_failure(SyncBoundary::ChildParent);
-}
-
 #[derive(Clone, Copy)]
 enum SyncBoundary {
     PendingFile,
-    NewChild,
-    ChildParent,
     Directory,
 }
 
 impl SyncBoundary {
     fn test_name(self) -> &'static str {
         match self {
-            Self::NewChild => {
-                "recording::private::durability_tests::reports_new_child_sync_failure"
-            }
-            Self::ChildParent => {
-                "recording::private::durability_tests::reports_child_parent_sync_failure"
-            }
             Self::PendingFile => concat!(
                 "recording::private::durability_tests::",
                 "refuses_pending_file_sync_without_publishing_its_bytes"
@@ -60,15 +40,14 @@ impl SyncBoundary {
 
     fn target(self, root: &Path) -> PathBuf {
         match self {
-            Self::NewChild => root.join("child"),
-            Self::ChildParent | Self::Directory => root.to_path_buf(),
+            Self::Directory => root.to_path_buf(),
             Self::PendingFile => root.join("metadata.pending"),
         }
     }
 
     fn visible_bytes(self) -> &'static [u8] {
         match self {
-            Self::PendingFile | Self::NewChild | Self::ChildParent => b"prior",
+            Self::PendingFile => b"prior",
             Self::Directory => b"replacement",
         }
     }
@@ -119,30 +98,9 @@ fn verify_sync_failure(boundary: SyncBoundary) {
 
 fn verify_sync_failure_child(root: &Path, boundary: SyncBoundary) {
     let directory = PrivateDirectory::open(root).unwrap();
-    let mut syncs = 0;
-    let result = match boundary {
-        SyncBoundary::NewChild | SyncBoundary::ChildParent => directory
-            .create_directory_counted("child", &mut syncs)
-            .map(drop),
-        SyncBoundary::PendingFile | SyncBoundary::Directory => {
-            atomic_write_in(&directory, "metadata", b"replacement")
-        }
-    };
+    let result = atomic_write_in(&directory, "metadata", b"replacement");
 
     assert_eq!(Some(5), result.unwrap_err().raw_os_error());
-    match boundary {
-        SyncBoundary::NewChild => assert_eq!(syncs, 1),
-        SyncBoundary::ChildParent => assert_eq!(syncs, 2),
-        _ => {}
-    }
-
-    match boundary {
-        SyncBoundary::NewChild | SyncBoundary::ChildParent => {
-            drop(directory.open_directory("child").unwrap());
-        }
-        SyncBoundary::PendingFile | SyncBoundary::Directory => {}
-    }
-
     assert_eq!(b"x", fs::read(root.join("observed")).unwrap().as_slice());
     assert_eq!(
         boundary.visible_bytes(),

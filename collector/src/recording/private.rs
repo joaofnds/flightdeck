@@ -1,17 +1,14 @@
 //! Private recording artifacts and their durability boundary.
 use std::ffi::{CStr, c_char, c_int, c_void};
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
-use std::time::{Duration, Instant};
 
 mod directory;
-mod names;
-pub use directory::{DirectoryIdentity, DirectoryWork, PrivateDirectory};
-pub use names::PrivateNames;
+pub use directory::PrivateDirectory;
 
 pub struct FileLock {
     file: File,
@@ -48,40 +45,6 @@ const F_GETLK: c_int = 7;
 const F_UNLCK: i16 = 2;
 const F_WRLCK: i16 = 3;
 const SEEK_SET: i16 = 0;
-// A short lock's holder spends its hold on full syncs, so a busy disk lengthens it: the recorder
-// of the version before the switch made 100 under the registration lock as it created a
-// recording, which took 0.2 to 0.4 s at rest on this Mac, while a full sync behind sustained
-// writes took 75 ms on average and up to 260 ms, 26 s for 100. The wait outlasts that, so only a
-// holder that stopped making progress, such as a stopped process, fails it.
-const SHORT_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
-const SHORT_LOCK_RETRY: Duration = Duration::from_millis(20);
-const SHORT_LOCK_ATTEMPTS_MAX: u32 = 1_501;
-const _: () = assert!(
-    SHORT_LOCK_RETRY
-        .saturating_mul(SHORT_LOCK_ATTEMPTS_MAX - 1)
-        .as_millis()
-        == SHORT_LOCK_TIMEOUT.as_millis()
-);
-
-pub fn join_path<'buffer>(
-    root: &Path,
-    name: &str,
-    buffer: &'buffer mut [u8; PATH_MAX],
-) -> io::Result<&'buffer Path> {
-    let root = root.as_os_str().as_bytes();
-    let length = root
-        .len()
-        .checked_add(1)
-        .and_then(|length| length.checked_add(name.len()))
-        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
-    if length >= PATH_MAX {
-        return Err(io::Error::from(io::ErrorKind::InvalidInput));
-    }
-    buffer[..root.len()].copy_from_slice(root);
-    buffer[root.len()] = b'/';
-    buffer[root.len() + 1..length].copy_from_slice(name.as_bytes());
-    Ok(Path::new(std::ffi::OsStr::from_bytes(&buffer[..length])))
-}
 
 unsafe extern "C" {
     fn geteuid() -> u32;
@@ -162,50 +125,6 @@ impl Drop for FileLock {
 }
 
 impl FileLock {
-    /// Takes genuine exclusive ownership through the caller's admitted root.
-    pub fn try_lock_in(directory: &PrivateDirectory, name: &str) -> io::Result<Self> {
-        let file = match directory.open_file(name) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => directory.create_file(name)?,
-            Err(error) => return Err(error),
-        };
-        if unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
-
-        Ok(Self { file })
-    }
-
-    /// Bounded waiting is reserved for short registry transactions, never lifetime ownership.
-    pub fn wait_short(path: &Path) -> io::Result<Self> {
-        Self::wait_short_for(|| Self::try_lock(path))
-    }
-
-    /// `wait_short` for a name in `directory`, which reaches a root at the longest path.
-    pub fn wait_short_in(directory: &PrivateDirectory, name: &str) -> io::Result<Self> {
-        Self::wait_short_for(|| Self::try_lock_in(directory, name))
-    }
-
-    fn wait_short_for(lock: impl Fn() -> io::Result<Self>) -> io::Result<Self> {
-        let start = Instant::now();
-        for attempt in 0..SHORT_LOCK_ATTEMPTS_MAX {
-            match lock() {
-                Ok(lock) => return Ok(lock),
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    if start.elapsed() >= SHORT_LOCK_TIMEOUT {
-                        return Err(error);
-                    }
-                    if attempt + 1 == SHORT_LOCK_ATTEMPTS_MAX {
-                        return Err(error);
-                    }
-                    std::thread::sleep(SHORT_LOCK_RETRY);
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        unreachable!("bounded short-lock attempts return on their last attempt");
-    }
-
     pub fn try_lock(path: &Path) -> io::Result<Self> {
         let file = open_private_file(path, true)?;
         if unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) } != 0 {
@@ -236,11 +155,6 @@ impl FileLock {
         }
 
         Ok(lock.r#type != F_UNLCK)
-    }
-
-    #[must_use]
-    pub fn file(&self) -> &File {
-        &self.file
     }
 }
 
@@ -289,11 +203,6 @@ pub fn verify_directory(path: &Path) -> io::Result<()> {
     verify_open(&open_directory(path)?, true)
 }
 
-pub fn verify_file(path: &Path) -> io::Result<()> {
-    drop(open_private_file(path, false)?);
-    Ok(())
-}
-
 /// Opens the same private inode for a startup mapping without replacing live backing.
 pub fn open_private_file_writable(path: &Path) -> io::Result<File> {
     let file = open_file(path, O_RDWR | O_NOFOLLOW, 0)?;
@@ -308,10 +217,6 @@ pub fn full_sync(file: &File) -> io::Result<()> {
     }
 
     Ok(())
-}
-
-pub fn sync_directory(path: &Path) -> io::Result<()> {
-    full_sync(&open_directory(path)?)
 }
 
 /// Replaces bounded private metadata; the caller holds its publication lock.
@@ -361,25 +266,6 @@ pub fn atomic_write_in(directory: &PrivateDirectory, name: &str, bytes: &[u8]) -
     }
 
     directory.full_sync()
-}
-
-pub fn make_file_private(path: &Path) -> io::Result<()> {
-    let file = open_file(path, O_RDONLY | O_NOFOLLOW, 0)?;
-    let metadata = file.metadata()?;
-    if metadata.uid() != unsafe { geteuid() } {
-        return Err(io::Error::from(io::ErrorKind::PermissionDenied));
-    }
-    if !metadata.is_file() {
-        return Err(invalid());
-    }
-    // Rewriting correct metadata before every full sync serializes avoidable storage writes.
-    if metadata.mode() & 0o7777 != 0o600 {
-        file.set_permissions(fs::Permissions::from_mode(0o600))?;
-    }
-    if read_acl_entries(&file)? != 0 {
-        clear_acl(&file)?;
-    }
-    verify_open(&file, false)
 }
 
 pub(super) fn open_directory(path: &Path) -> io::Result<File> {
@@ -545,59 +431,9 @@ mod durability_tests;
 mod tests {
     use super::*;
     use crate::allocator_count::allocator_calls_in;
-    use std::fs::OpenOptions;
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::fs::{self, OpenOptions};
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     use std::process::Command;
-
-    #[test]
-    fn a_short_lock_can_wait_for_its_owner_without_allocating() {
-        // Goal: bounded registry contention stays allocation-free in shared library code.
-        // Method: release a held native lock after 100 ms while counting the waiting caller.
-        let root = scratch::directory().join(format!(
-            "flightdeck-short-lock-fixed-{}",
-            std::process::id()
-        ));
-        create_private_dir(&root).unwrap();
-        let path = root.join("registration.lock");
-        let lock = FileLock::try_lock(&path).unwrap();
-        let release = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(100));
-            drop(lock);
-        });
-
-        let calls = allocator_calls_in(|| {
-            drop(FileLock::wait_short(&path).unwrap());
-        });
-
-        release.join().unwrap();
-        fs::remove_dir_all(root).unwrap();
-        assert_eq!(0, calls);
-    }
-
-    #[test]
-    fn a_short_lock_waits_out_a_registration_a_busy_disk_lengthens() {
-        // Goal: a waiter gets the registration lock after a holder whose full syncs a busy disk
-        // slowed, rather than failing a transaction that would have succeeded.
-        // Method: hold the lock for 2.5 s, as the 100 full syncs that create a recording take at
-        // 25 ms each, a third of the mean measured behind sustained writes, then wait for it.
-        let root = scratch::directory().join(format!(
-            "flightdeck-short-lock-busy-disk-{}",
-            std::process::id()
-        ));
-        create_private_dir(&root).unwrap();
-        let path = root.join("registration.lock");
-        let lock = FileLock::try_lock(&path).unwrap();
-        let release = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(2_500));
-            drop(lock);
-        });
-
-        let waited = FileLock::wait_short(&path);
-
-        release.join().unwrap();
-        fs::remove_dir_all(root).unwrap();
-        assert!(waited.is_ok(), "{:?}", waited.err());
-    }
 
     #[test]
     fn a_released_lock_is_free_while_a_copy_of_its_descriptor_stays_open() {
@@ -638,7 +474,10 @@ mod tests {
         let calls = allocator_calls_in(|| {
             assert_eq!(
                 io::ErrorKind::InvalidData,
-                verify_file(&root).unwrap_err().kind()
+                open_private_file(&root, false)
+                    .map(drop)
+                    .unwrap_err()
+                    .kind()
             );
             assert_eq!(
                 io::ErrorKind::InvalidData,
@@ -646,7 +485,10 @@ mod tests {
             );
             assert_eq!(
                 io::ErrorKind::PermissionDenied,
-                verify_file(&path).unwrap_err().kind()
+                open_private_file(&path, false)
+                    .map(drop)
+                    .unwrap_err()
+                    .kind()
             );
         });
 
@@ -692,123 +534,23 @@ mod tests {
             .unwrap();
         assert!(status.success());
         assert_eq!(1, read_acl_entries(&file).unwrap());
-        assert!(verify_file(&path).is_err());
+        assert!(open_private_file(&path, false).map(drop).is_err());
 
         let calls = allocator_calls_in(|| {
             assert_eq!(
                 io::ErrorKind::PermissionDenied,
-                verify_file(&path).unwrap_err().kind()
+                open_private_file(&path, false)
+                    .map(drop)
+                    .unwrap_err()
+                    .kind()
             );
             clear_acl(&file).unwrap();
             assert_eq!(0, read_acl_entries(&file).unwrap());
-            verify_file(&path).unwrap();
+            open_private_file(&path, false).map(drop).unwrap();
         });
 
         assert_eq!(0, calls);
         fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn already_private_files_keep_their_native_change_time_without_allocating() {
-        // Goal: sealing an already private file does not dirty metadata before full sync.
-        // Method: advance a separate file's native clock, then compare the target's ctime.
-        let directory = PrivacyDirectory::new("unchanged");
-        let path = directory.0.join("target");
-        let file = open_private_file(&path, true).unwrap();
-        let witness = open_private_file(&directory.0.join("witness"), true).unwrap();
-        let before = file.metadata().unwrap();
-        let before = (before.ctime(), before.ctime_nsec());
-        assert!(
-            privacy_clock_advanced(&witness, before),
-            "native filesystem change-time separation unavailable"
-        );
-
-        let calls = allocator_calls_in(|| make_file_private(&path).unwrap());
-
-        let after = file.metadata().unwrap();
-        assert_eq!(before, (after.ctime(), after.ctime_nsec()));
-        assert_eq!(0, calls);
-        verify_file(&path).unwrap();
-    }
-
-    #[test]
-    fn normalizes_real_permissions_and_acl_without_allocating() {
-        // Goal: avoiding redundant writes still repairs a non-private owned file.
-        // Method: install mode0644 and a real extended ACL, then normalize both together.
-        let directory = PrivacyDirectory::new("normalize");
-        let path = directory.0.join("target");
-        let file = open_private_file(&path, true).unwrap();
-        file.set_permissions(fs::Permissions::from_mode(0o644))
-            .unwrap();
-        let status = Command::new("/bin/chmod")
-            .args(["+a", "everyone allow read"])
-            .arg(&path)
-            .status()
-            .unwrap();
-        assert!(status.success());
-        assert_eq!(1, read_acl_entries(&file).unwrap());
-        assert!(verify_file(&path).is_err());
-
-        let calls = allocator_calls_in(|| make_file_private(&path).unwrap());
-
-        assert_eq!(0o600, file.metadata().unwrap().mode() & 0o7777);
-        assert_eq!(0, read_acl_entries(&file).unwrap());
-        verify_file(&path).unwrap();
-        assert_eq!(0, calls);
-    }
-
-    #[test]
-    fn privacy_normalization_refuses_final_symlinks_and_directories() {
-        // Goal: idempotent normalization retains final-link and artifact-kind refusals.
-        // Method: try a final symlink and directory through the real helper.
-        let directory = PrivacyDirectory::new("refusal");
-        let path = directory.0.join("target");
-        drop(open_private_file(&path, true).unwrap());
-        let alias = directory.0.join("alias");
-        std::os::unix::fs::symlink(&path, &alias).unwrap();
-
-        let calls = allocator_calls_in(|| {
-            assert_eq!(
-                Some(62),
-                make_file_private(&alias).unwrap_err().raw_os_error()
-            );
-            assert_eq!(
-                io::ErrorKind::InvalidData,
-                make_file_private(&directory.0).unwrap_err().kind()
-            );
-        });
-
-        assert_eq!(0, calls);
-    }
-
-    struct PrivacyDirectory(std::path::PathBuf);
-
-    impl PrivacyDirectory {
-        fn new(case: &str) -> Self {
-            let path = scratch::directory()
-                .join(format!("flightdeck-privacy-{case}-{}", std::process::id()));
-            create_private_dir(&path).unwrap();
-            Self(path)
-        }
-    }
-
-    impl Drop for PrivacyDirectory {
-        fn drop(&mut self) {
-            fs::remove_dir_all(&self.0).unwrap();
-        }
-    }
-
-    fn privacy_clock_advanced(file: &File, before: (i64, i64)) -> bool {
-        for index in 0..1024 {
-            let mode = if index % 2 == 0 { 0o400 } else { 0o600 };
-            file.set_permissions(fs::Permissions::from_mode(mode))
-                .unwrap();
-            let metadata = file.metadata().unwrap();
-            if (metadata.ctime(), metadata.ctime_nsec()) > before {
-                return true;
-            }
-        }
-        false
     }
 
     #[test]

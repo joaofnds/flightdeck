@@ -1,6 +1,8 @@
 use super::super::*;
 use crate::allocator_count::allocator_calls_in;
+use std::fs;
 use std::io::Read;
+use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 
 unsafe extern "C" {
@@ -45,8 +47,7 @@ fn publishes_and_replaces_beyond_the_combined_path_limit() {
     assert_eq!(PATH_MAX - 1, root.as_os_str().len());
     verify_directory(&root).unwrap();
     let name = "metadata-with-a-long-single-component";
-    let mut buffer = [0; PATH_MAX];
-    assert!(join_path(&root, name, &mut buffer).is_err());
+    assert!(root.join(name).as_os_str().len() >= PATH_MAX);
     assert_eq!(
         Some(63),
         File::open(root.join(name)).unwrap_err().raw_os_error()
@@ -174,10 +175,6 @@ macro_rules! invalid_component {
                 );
                 assert_eq!(
                     io::ErrorKind::InvalidInput,
-                    directory.open_directory(&name).err().unwrap().kind()
-                );
-                assert_eq!(
-                    io::ErrorKind::InvalidInput,
                     directory.remove_file(&name).unwrap_err().kind()
                 );
                 assert_eq!(
@@ -211,29 +208,27 @@ invalid_component!(refuses_overlength_names, "x".repeat(NAME_MAX + 1));
 
 #[test]
 fn an_admitted_directory_survives_renaming_and_path_substitution() {
-    // Goal: child opens and publication operations stay anchored to the admitted inode.
+    // Goal: publication operations stay anchored to the admitted inode.
     // Method: move its path, substitute another directory, then use the original handle.
     let fixture = DirectoryFixture::new("anchored");
     let original = fixture.0.join("original");
     create_private_dir(&original).unwrap();
-    create_private_dir(&original.join("child")).unwrap();
     let directory = PrivateDirectory::open(&original).unwrap();
     let moved = fixture.0.join("moved");
     fs::rename(&original, &moved).unwrap();
     create_private_dir(&original).unwrap();
 
     let calls = allocator_calls_in(|| {
-        let child = directory.open_directory("child").unwrap();
-        let mut file = child.create_file("pending").unwrap();
+        let mut file = directory.create_file("pending").unwrap();
         file.write_all(b"anchored").unwrap();
         full_sync(&file).unwrap();
-        child.rename("pending", "published").unwrap();
-        child.full_sync().unwrap();
+        directory.rename("pending", "published").unwrap();
+        directory.full_sync().unwrap();
     });
 
     assert_eq!(
         b"anchored",
-        fs::read(moved.join("child/published")).unwrap().as_slice()
+        fs::read(moved.join("published")).unwrap().as_slice()
     );
     assert_eq!(0, fs::read_dir(original).unwrap().count());
     assert_eq!(0, calls);
@@ -382,23 +377,15 @@ fn refuses_pending_modes_without_repairing_or_deleting_them() {
 }
 
 #[test]
-fn refuses_real_extended_acls_on_roots_children_and_pending_files() {
+fn refuses_real_extended_acls_on_roots_and_pending_files() {
     // Goal: descriptor admission reuses the no-ACL policy without clearing existing ACLs.
-    // Method: install native ACL entries on three admission boundaries and verify refusal.
+    // Method: install native ACL entries on two admission boundaries and verify refusal.
     let fixture = DirectoryFixture::new("acl");
-    let child = fixture.0.join("child");
-    create_private_dir(&child).unwrap();
     let pending = fixture.0.join("metadata.pending");
     drop(open_private_file(&pending, true).unwrap());
-    let directory = PrivateDirectory::open(&fixture.0).unwrap();
-    add_acl(&child);
     add_acl(&pending);
 
     let calls = allocator_calls_in(|| {
-        assert_eq!(
-            io::ErrorKind::PermissionDenied,
-            directory.open_directory("child").err().unwrap().kind()
-        );
         assert_eq!(
             io::ErrorKind::PermissionDenied,
             atomic_write(&fixture.0, "metadata", b"bad")
@@ -409,10 +396,6 @@ fn refuses_real_extended_acls_on_roots_children_and_pending_files() {
 
     assert_eq!(0, calls);
     assert!(!fixture.0.join("metadata").exists());
-    assert_eq!(
-        1,
-        read_acl_entries(&open_directory(&child).unwrap()).unwrap()
-    );
     add_acl(&fixture.0);
     assert_eq!(
         io::ErrorKind::PermissionDenied,
@@ -450,10 +433,6 @@ fn descriptor_ownership_is_bounded_and_failures_release_every_open() {
             assert!(directory.open_file("denied").is_err());
             assert!(directory.open_file("child").is_err());
             assert!(directory.open_file("absent").is_err());
-            assert!(directory.open_directory("child").is_err());
-            assert!(directory.open_directory("denied").is_err());
-            assert!(directory.create_directory("child").is_err());
-            assert!(directory.create_directory("denied").is_err());
             assert!(PrivateDirectory::open(&child).is_err());
             assert!(atomic_write(&child, "metadata", b"bad").is_err());
         }
@@ -469,20 +448,6 @@ fn descriptor_ownership_is_bounded_and_failures_release_every_open() {
     assert_eq!(0, fixture_descriptor_count(&created_identity));
     drop(directory);
     assert_eq!(0, fixture_descriptor_count(&identities));
-}
-
-#[test]
-fn child_directory_opens_refuse_final_symlinks() {
-    // Goal: component traversal never admits a symlink as a child directory.
-    // Method: substitute a child alias and verify native open refusal leaves its target intact.
-    let fixture = DirectoryFixture::new("child-symlink");
-    create_private_dir(&fixture.0.join("child")).unwrap();
-    std::os::unix::fs::symlink("child", fixture.0.join("alias")).unwrap();
-    let directory = PrivateDirectory::open(&fixture.0).unwrap();
-
-    assert!(directory.open_directory("alias").is_err());
-
-    assert!(fixture.0.join("child").is_dir());
 }
 
 fn assert_close_on_exec(file: &File) {
@@ -582,9 +547,9 @@ fn open_relative(directory: &File, name: &CStr) -> io::Result<File> {
 }
 
 #[test]
-fn retained_directory_publishes_and_creates_after_root_substitution() {
-    // Goal: retained publication and mkdir affect only the admitted inode.
-    // Method: replace its pathname with another private root before both operations.
+fn retained_directory_publishes_after_root_substitution() {
+    // Goal: retained publication affects only the admitted inode.
+    // Method: replace its pathname with another private root before publishing.
     let fixture = DirectoryFixture::new("retained-bootstrap");
     let root = fixture.0.join("root");
     create_private_dir(&root).unwrap();
@@ -595,20 +560,6 @@ fn retained_directory_publishes_and_creates_after_root_substitution() {
 
     let calls = allocator_calls_in(|| {
         atomic_write_in(&directory, "metadata", b"retained").unwrap();
-        let mut syncs = 0;
-        drop(
-            directory
-                .create_directory_counted("child", &mut syncs)
-                .unwrap(),
-        );
-        assert_eq!(syncs, 2);
-        syncs = 0;
-        drop(
-            directory
-                .create_directory_counted("child", &mut syncs)
-                .unwrap(),
-        );
-        assert_eq!(syncs, 0);
     });
 
     assert_eq!(0, calls);
@@ -616,134 +567,5 @@ fn retained_directory_publishes_and_creates_after_root_substitution() {
         b"retained",
         fs::read(retained.join("metadata")).unwrap().as_slice()
     );
-    verify_directory(&retained.join("child")).unwrap();
     assert_eq!(0, fs::read_dir(root).unwrap().count());
-}
-
-#[test]
-fn child_creation_refuses_existing_foreign_objects_without_repair() {
-    // Goal: create-or-validate never repairs or replaces existing objects.
-    // Method: admit a parent, then present nonprivate, ACL, file and symlink children.
-    let fixture = DirectoryFixture::new("mkdir-refusal");
-    let directory = PrivateDirectory::open(&fixture.0).unwrap();
-    let child = fixture.0.join("child");
-    create_private_dir(&child).unwrap();
-    fs::set_permissions(&child, fs::Permissions::from_mode(0o755)).unwrap();
-    drop(open_private_file(&fixture.0.join("file"), true).unwrap());
-    std::os::unix::fs::symlink("child", fixture.0.join("alias")).unwrap();
-    let acl = fixture.0.join("acl");
-    create_private_dir(&acl).unwrap();
-    add_acl(&acl);
-
-    let overlong = "x".repeat(NAME_MAX + 1);
-    let calls = allocator_calls_in(|| {
-        assert_eq!(
-            io::ErrorKind::PermissionDenied,
-            directory.create_directory("child").err().unwrap().kind()
-        );
-        assert!(directory.create_directory("file").is_err());
-        assert!(directory.create_directory("alias").is_err());
-        assert_eq!(
-            io::ErrorKind::PermissionDenied,
-            directory.create_directory("acl").err().unwrap().kind()
-        );
-        assert_eq!(
-            io::ErrorKind::InvalidInput,
-            directory
-                .create_directory("../escape")
-                .err()
-                .unwrap()
-                .kind()
-        );
-        assert_eq!(
-            io::ErrorKind::InvalidInput,
-            directory.create_directory(&overlong).err().unwrap().kind()
-        );
-    });
-
-    assert_eq!(0, calls);
-    assert_eq!(0o755, fs::metadata(child).unwrap().mode() & 0o7777);
-    assert_eq!(1, read_acl_entries(&open_directory(&acl).unwrap()).unwrap());
-    assert!(
-        fs::symlink_metadata(fixture.0.join("alias"))
-            .unwrap()
-            .is_symlink()
-    );
-}
-
-#[test]
-fn child_creation_retains_full_root_and_component_bounds() {
-    // Goal: mkdir admits the longest root and child without a combined path buffer.
-    // Method: create and reopen a maximum component beneath a 1023-byte root.
-    let fixture = DirectoryFixture::new("mkdir-long-root");
-    let root = fixture.long_root();
-    let directory = PrivateDirectory::open(&root).unwrap();
-    let name = "x".repeat(NAME_MAX);
-
-    let calls = allocator_calls_in(|| {
-        let child = directory.create_directory(&name).unwrap();
-        assert_close_on_exec(&child.file);
-        drop(child);
-        drop(directory.open_directory(&name).unwrap());
-    });
-
-    assert_eq!(0, calls);
-    let identities = [directory.file.metadata().unwrap()];
-    assert_eq!(1, fixture_descriptor_count(&identities));
-    drop(directory);
-    assert_eq!(0, fixture_descriptor_count(&identities));
-}
-
-#[test]
-fn retained_names_retry_the_failed_entry_and_report_stable_eof() {
-    // Goal: incremental enumeration never advances past a refused name or reallocates.
-    // Method: refuse the first non-dot name, repeat it, then exhaust the retained descriptor.
-    let fixture = DirectoryFixture::new("retained-names");
-    let directory = PrivateDirectory::open(&fixture.0).unwrap();
-    directory.create_file("one").unwrap();
-    let mut work = DirectoryWork::default();
-    let mut names = directory.names(&mut work).unwrap();
-    let mut refused = false;
-    for _ in 0..4 {
-        let result = names.step(&mut work, |name| {
-            if name == "." || name == ".." {
-                Ok(())
-            } else {
-                assert_eq!(name, "one");
-                Err(io::Error::from(io::ErrorKind::Other))
-            }
-        });
-        if result.is_err() {
-            refused = true;
-            break;
-        }
-    }
-    assert!(refused);
-    let calls = allocator_calls_in(|| {
-        assert!(
-            names
-                .step(&mut work, |name| {
-                    assert_eq!(name, "one");
-                    Ok(())
-                })
-                .unwrap()
-        );
-        let mut ended = false;
-        for _ in 0..4 {
-            if !names.step(&mut work, |_| Ok(())).unwrap() {
-                ended = true;
-                break;
-            }
-        }
-        assert!(ended);
-        let before = work.read_calls;
-        assert!(
-            !names
-                .step(&mut work, |_| panic!("entry after EOF"))
-                .unwrap()
-        );
-        assert_eq!(work.read_calls, before);
-    });
-    assert_eq!(calls, 0);
-    assert_eq!(work.names, 2);
 }
