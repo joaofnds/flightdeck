@@ -67,6 +67,32 @@ fn an_existing_summary_reader_drops_a_replaced_peak() {
 }
 
 #[test]
+fn isolated_originals_age_from_the_recovered_clock_after_a_backward_reboot() {
+    // Goal: a later part raising the clock cannot expire evidence isolated at the same start.
+    // Method: damage both headers, reboot a day earlier and run retention now and a day later.
+    let mut seal = InterruptedSeal::new();
+    flip_byte(&seal.source, 0);
+    flip_byte(&seal.minute, 0);
+    seal.mac.step_wall(-90_000);
+    seal.mac.reboot(10);
+    let saved = seal.path.join("damaged");
+
+    let mut process = Process::start(&seal.path, &seal.mac, [2; 16], &mut no_steps).unwrap();
+    process
+        .sealer
+        .pass(&seal.mac.reading(), &mut no_steps)
+        .unwrap();
+
+    assert_eq!(std::fs::read_dir(&saved).unwrap().count(), 2);
+    seal.mac.wait(86_401);
+    process
+        .sealer
+        .pass(&seal.mac.reading(), &mut no_steps)
+        .unwrap();
+    assert_eq!(std::fs::read_dir(saved).unwrap().count(), 0);
+}
+
+#[test]
 fn two_bad_headers_leave_neither_copy_in_the_active_history() {
     // Goal: one damaged part cannot prevent independent parts from being read.
     // Method: destroy both headers and read the other 30 ticks after two restarts.

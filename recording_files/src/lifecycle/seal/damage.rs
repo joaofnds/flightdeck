@@ -7,6 +7,7 @@ use super::{
     RetentionPeriod, STAMP_MAX, Sealer, name_parse, remove_noted, sync_noted,
 };
 use crate::lifecycle::owned_private;
+use crate::names::Isolated;
 
 pub(super) const SAVED_MAX: usize = OPEN_ENTRIES_MAX * 2;
 
@@ -113,20 +114,69 @@ impl<Builder: Build> Sealer<Builder> {
         }
         let file = directory.open_regular(name)?;
         let inode = file.metadata()?.ino();
-        let previous = self.saved_inodes.iter().find(|&&(id, _)| id == inode);
+        let previous = self.saved_inodes.iter().find(|saved| saved.inode == inode);
         if previous.is_none() && self.saved >= SAVED_MAX {
             return Err(io::ErrorKind::StorageFull.into());
         }
-        let stamp = previous.map_or_else(|| self.clock.stamp().min(STAMP_MAX), |&(_, at)| at);
-        let saved = Name::damaged(run, part, inode, stamp);
-        directory.preserve(name, &damaged, &saved)?;
-        if previous.is_none() {
+        if let Some(saved) = previous {
+            directory.preserve(name, &damaged, &saved.name())?;
+        } else {
+            let stamp = if self.recovering {
+                STAMP_MAX
+            } else {
+                self.clock.stamp().min(STAMP_MAX)
+            };
+            let saved = Isolated {
+                run,
+                part,
+                inode,
+                stamp,
+            };
+            directory.preserve(name, &damaged, &saved.name())?;
             self.saved = self.saved.strict_add(1);
-            self.saved_inodes.push((inode, stamp));
+            self.saved_inodes.push(saved);
         }
         self.sync_file(&file)?;
         sync_noted(&damaged, &mut self.notices)?;
         sync_noted(&self.root, &mut self.notices)
+    }
+
+    /// A later part can raise a lost clock after a reboot. Date new evidence only when
+    /// every part has had its turn. A crash leaves the maximum stamp for the next start.
+    pub(super) fn isolation_dates_finish(&mut self) {
+        if let Err(error) = self.isolation_dates_write() {
+            self.notice(Notice::Failed {
+                step: PassStep::ClockWrite,
+                error: error.kind(),
+            });
+        }
+    }
+
+    fn isolation_dates_write(&mut self) -> io::Result<()> {
+        let stamp = self.clock.stamp().min(STAMP_MAX);
+        if stamp == STAMP_MAX
+            || self
+                .saved_inodes
+                .iter()
+                .all(|saved| saved.stamp != STAMP_MAX)
+        {
+            return Ok(());
+        }
+
+        let directory = self.root.open_real_directory(&Name::text("damaged"))?;
+        if !owned_private(directory.file())? {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+
+        for saved in &mut self.saved_inodes {
+            if saved.stamp == STAMP_MAX {
+                let old = saved.name();
+                let new = Name::damaged(saved.run, saved.part, saved.inode, stamp);
+                directory.rename_exclusive(&old, &new)?;
+                saved.stamp = stamp;
+            }
+        }
+        sync_noted(&directory, &mut self.notices)
     }
 
     /// Count saved evidence before recovery and expire it independently of day listings.
@@ -162,9 +212,10 @@ impl<Builder: Build> Sealer<Builder> {
         let mut saved = 0_usize;
         let listed = self.listing.list(&directory, SAVED_MAX, |name| {
             count = count.strict_add(1);
-            if let Some((file, inode, stamp)) = Name::damaged_parse(name) {
+            if let Some(entry) = Name::damaged_parse(name) {
+                let file = entry.name();
                 match directory.open_regular(&file).and_then(|f| f.metadata()) {
-                    Ok(metadata) if metadata.ino() == inode => {}
+                    Ok(metadata) if metadata.ino() == entry.inode => {}
                     Ok(_) => {
                         self.foreign = self.foreign.strict_add(1);
                         return;
@@ -180,13 +231,14 @@ impl<Builder: Build> Sealer<Builder> {
                         return;
                     }
                 }
-                self.saved_inodes.push((inode, stamp));
                 saved = saved.strict_add(1);
-                if period.is_some_and(|period| self.clock.expired(stamp, period))
+                if entry.stamp != STAMP_MAX
+                    && period.is_some_and(|period| self.clock.expired(entry.stamp, period))
                     && self.deletions.len() < DELETIONS_PER_PASS_MAX
                 {
                     self.deletions.push(file);
                 }
+                self.saved_inodes.push(entry);
             }
         })?;
         self.saved = if listed.past_bound { SAVED_MAX } else { count };

@@ -325,6 +325,19 @@ impl FileName {
 /// minute, run of 32 digits, part and stamp of up to 20 digits each, and `.minute.tmp`.
 pub const WRITTEN_NAME_BYTES_MAX: usize = 96;
 
+pub(crate) struct Isolated {
+    pub run: [u8; 16],
+    pub part: u32,
+    pub inode: u64,
+    pub stamp: u64,
+}
+
+impl Isolated {
+    pub fn name(&self) -> Name {
+        Name::damaged(self.run, self.part, self.inode, self.stamp)
+    }
+}
+
 /// A name the process writes, in a buffer of its own ended by a NUL, so writing one allocates
 /// nothing and a system call takes it as it is.
 #[derive(Clone, Copy)]
@@ -385,15 +398,19 @@ impl Name {
     }
 
     /// Accept only canonical names inside the damaged directory.
-    pub(crate) fn damaged_parse(name: &str) -> Option<(Self, u64, u64)> {
+    pub(crate) fn damaged_parse(name: &str) -> Option<Isolated> {
         let (run, rest) = name.strip_suffix(".bad")?.split_once('-')?;
         let (part, rest) = rest.split_once('-')?;
         let (inode, stamp) = rest.split_once('-')?;
         let stamp = stamp_parse(stamp).ok()?;
         let part = u32::try_from(decimal(part).ok()?).ok()?;
         let inode = decimal(inode).ok()?;
-        let saved = Self::damaged(run_parse(run).ok()?, part, inode, stamp);
-        Some((saved, inode, stamp))
+        Some(Isolated {
+            run: run_parse(run).ok()?,
+            part,
+            inode,
+            stamp,
+        })
     }
 
     /// The temporary name of this one: a dot before it and `.tmp` after.

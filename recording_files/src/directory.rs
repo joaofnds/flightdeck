@@ -44,6 +44,13 @@ unsafe extern "C" {
     fn openat(directory: c_int, path: *const c_char, flags: c_int, ...) -> c_int;
     fn mkdirat(directory: c_int, path: *const c_char, mode: u16) -> c_int;
     fn renameat(from: c_int, from_path: *const c_char, to: c_int, to_path: *const c_char) -> c_int;
+    fn renameatx_np(
+        from: c_int,
+        from_path: *const c_char,
+        to: c_int,
+        to_path: *const c_char,
+        flags: u32,
+    ) -> c_int;
     fn linkat(
         from: c_int,
         from_path: *const c_char,
@@ -199,6 +206,21 @@ impl Directory {
                 from.c_str().as_ptr(),
                 target.raw(),
                 to.c_str().as_ptr(),
+            )
+        };
+        checked(status)
+    }
+
+    pub(crate) fn rename_exclusive(&self, from: &Name, to: &Name) -> io::Result<()> {
+        const RENAME_EXCL: u32 = 4;
+        // SAFETY: both names are NUL-ended and the descriptor stays open through the call.
+        let status = unsafe {
+            renameatx_np(
+                self.raw(),
+                from.c_str().as_ptr(),
+                self.raw(),
+                to.c_str().as_ptr(),
+                RENAME_EXCL,
             )
         };
         checked(status)

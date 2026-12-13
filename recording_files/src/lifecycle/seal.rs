@@ -211,7 +211,7 @@ pub struct Sealer<Builder: Build> {
     root: Directory,
     day_sync_pending: bool,
     saved: usize,
-    saved_inodes: Vec<(u64, u64)>,
+    saved_inodes: Vec<crate::names::Isolated>,
     recovering: bool,
     open: Directory,
     path: PathBuf,
@@ -446,6 +446,7 @@ impl<Builder: Build> Sealer<Builder> {
                 }
             }
         }
+        self.isolation_dates_finish();
         self.opens_list();
         self.discover(now);
         // A start writes an ended hour's file and an ended day's, at most one of each, as a seal
