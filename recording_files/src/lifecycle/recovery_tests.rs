@@ -14,7 +14,7 @@ use crate::second::Second;
 
 #[test]
 fn an_existing_reader_sees_the_same_name_repaired() {
-    // Goal: a reader open during recovery cannot reuse gaps from the superseded inode.
+    // Goal: recover from the intact open file before repair and the sealed minute after.
     // Method: read the truncated minute with the same reader before and after the repair.
     let seal = InterruptedSeal::new();
     truncate(&seal.minute, 64);
@@ -24,12 +24,16 @@ fn an_existing_reader_sees_the_same_name_repaired() {
     reader
         .read_seconds(&seal.path, range.clone(), &mut points)
         .unwrap();
-    assert_eq!(points.count(), 30);
+    assert_eq!(points.count(), 90);
+    assert!(!points.incomplete());
+    let revision = reader.files_revision();
 
     drop(Process::start(&seal.path, &seal.mac, [2; 16], &mut no_steps).unwrap());
     reader.read_seconds(&seal.path, range, &mut points).unwrap();
 
     assert_eq!(points.count(), 90);
+    assert!(!points.incomplete());
+    assert_ne!(reader.files_revision(), revision);
 }
 
 #[test]

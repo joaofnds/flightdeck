@@ -23,7 +23,46 @@ pub(super) struct OpenRevision {
     ticks: Vec<(Minute, usize)>,
 }
 
+/// Polling also needs to recognize replacement when the file watch is unavailable.
+/// The live chart and a held tick each reach at most two days.
+#[derive(Default)]
+pub(super) struct Directories {
+    revision: u64,
+    recent: Vec<(u64, u64, i64, i64)>,
+}
+
+impl Directories {
+    pub(super) fn observe(
+        &mut self,
+        day: u64,
+        directory: &crate::directory::Directory,
+    ) -> Result<(), ReadError> {
+        use std::os::unix::fs::MetadataExt;
+        let meta = directory
+            .file()
+            .metadata()
+            .map_err(|error| ReadError::of(&error))?;
+        let current = (day, meta.ino(), meta.mtime(), meta.mtime_nsec());
+        if let Some(at) = self.recent.iter().position(|entry| entry.0 == day) {
+            if self.recent.remove(at) != current {
+                self.revision = self.revision.strict_add(1);
+            }
+        } else if self.recent.len() == 4 {
+            self.recent.remove(0);
+        }
+        self.recent.push(current);
+        Ok(())
+    }
+}
+
 impl Reader {
+    /// Changes when a recently read day changes or an open part is replaced.
+    /// Appending to the current part leaves held ticks unchanged.
+    #[must_use]
+    pub fn files_revision(&self) -> u64 {
+        self.directories.revision
+    }
+
     /// An atomic replacement can have the same length and tick count.
     pub(super) fn keep_open_generations(
         &mut self,
@@ -42,6 +81,9 @@ impl Reader {
             .any(|name| inodes.contains_key(name) && !same(name))
         {
             self.revision.number = self.revision.number.strict_add(1);
+        }
+        if self.open_inodes != inodes {
+            self.directories.revision = self.directories.revision.strict_add(1);
         }
         self.open_inodes = inodes;
     }

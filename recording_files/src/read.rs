@@ -839,6 +839,7 @@ pub struct Reader {
     /// Most recently used last. A read evicts old decoders before allocating another.
     opens: Vec<(FileName, OpenRead)>,
     open_inodes: BTreeMap<FileName, u64>,
+    directories: open_cache::Directories,
     revision: open_cache::OpenRevision,
     /// The points of each open file the last read listed that its run had gone past, which a
     /// later read takes rather than read the file again, since the collector appends only to a
@@ -996,6 +997,7 @@ impl Reader {
             sealed: Vec::new(),
             summarized: Vec::new(),
             open_inodes: BTreeMap::new(),
+            directories: open_cache::Directories::default(),
             steps: Box::new(|_| {}),
             bounds: ListingBounds {
                 open_entries: OPEN_ENTRIES_MAX,
@@ -1582,6 +1584,7 @@ impl Reader {
                 }
                 Err(error) => return Err(error),
             };
+            self.directories.observe(wall_day, &day)?;
             for listing in 1..=DAY_LISTINGS {
                 let (names, inodes, past_bound) = self.days_listed_names(&day, wall_day)?;
                 if past_bound {
