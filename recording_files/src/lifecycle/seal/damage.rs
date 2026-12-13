@@ -19,7 +19,7 @@ impl<Builder: Build> Sealer<Builder> {
         name: &Name,
         steps: super::Steps<'_>,
     ) -> Result<(), super::Failure> {
-        if !self.recovering || !self.days_complete {
+        if !self.recovering || !self.days.complete {
             return Err(io::Error::from(io::ErrorKind::InvalidData).into());
         }
         let FileName::Open {
@@ -31,8 +31,8 @@ impl<Builder: Build> Sealer<Builder> {
             return Err(io::Error::from(io::ErrorKind::InvalidData).into());
         };
         let mut found = None;
-        for index in 0..self.days.len() {
-            let number = self.days[index];
+        for index in 0..self.days.entries.len() {
+            let number = self.days.entries[index];
             let wall_minute = number
                 .strict_mul(super::MINUTES_PER_DAY)
                 .strict_add(minute_of_day);

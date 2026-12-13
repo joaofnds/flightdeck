@@ -138,6 +138,24 @@ pub enum PassStep {
     Reserve,
 }
 
+struct ListedEntries<Entry> {
+    entries: Vec<Entry>,
+    complete: bool,
+}
+
+impl<Entry> ListedEntries<Entry> {
+    fn new(bound: usize) -> Self {
+        Self {
+            entries: Vec::with_capacity(bound),
+            complete: false,
+        }
+    }
+
+    fn finish(&mut self, listed: &io::Result<Listed>) {
+        self.complete = listed.as_ref().is_ok_and(|listing| !listing.past_bound);
+    }
+}
+
 /// An open file in `open/`.
 #[derive(Clone, Copy)]
 struct OpenListed {
@@ -226,10 +244,8 @@ pub struct Sealer<Builder: Build> {
     tables: OpenTables,
     encoder: MinuteEncoder,
     verification: Verification,
-    opens: Vec<OpenListed>,
-    opens_complete: bool,
-    days: Vec<u64>,
-    days_complete: bool,
+    opens: ListedEntries<OpenListed>,
+    days: ListedEntries<u64>,
     inputs: Vec<Name>,
     /// The inputs a listing keeps, in their order, before they go into `inputs`.
     inputs_kept: Vec<(InputKey, Name)>,
@@ -297,10 +313,8 @@ impl<Builder: Build> Sealer<Builder> {
             tables: OpenTables::new(),
             encoder: MinuteEncoder::new(),
             verification: Verification::new(),
-            opens: Vec::with_capacity(OPEN_ENTRIES_MAX),
-            opens_complete: false,
-            days: Vec::with_capacity(DAY_DIRECTORIES_MAX),
-            days_complete: false,
+            opens: ListedEntries::new(OPEN_ENTRIES_MAX),
+            days: ListedEntries::new(DAY_DIRECTORIES_MAX),
             inputs: Vec::with_capacity(Period::Hour.inputs_max()),
             inputs_kept: Vec::with_capacity(Period::Hour.inputs_max()),
             deletions: Vec::with_capacity(DELETIONS_PER_PASS_MAX),
@@ -388,6 +402,7 @@ impl<Builder: Build> Sealer<Builder> {
         let last = self.shared.closed_below().checked_sub(1);
         let listed = self
             .opens
+            .entries
             .iter()
             .copied()
             .find(|open| open.run == self.run && Some(open.part) == last);
@@ -432,9 +447,9 @@ impl<Builder: Build> Sealer<Builder> {
 
     fn recover(&mut self, now: &ClockReading, steps: Steps<'_>) -> Result<(), Failure> {
         self.damaged_list(None);
-        let opens_count = self.opens.len();
+        let opens_count = self.opens.entries.len();
         for index in 0..opens_count {
-            let listed = self.opens[index];
+            let listed = self.opens.entries[index];
             match self.seal(&listed.name, steps) {
                 Ok(SealEnd::Done | SealEnd::LeftAlone) => {}
                 Err(Failure::Crash) => return Err(Failure::Crash),
@@ -487,8 +502,8 @@ impl<Builder: Build> Sealer<Builder> {
 
     /// Lists the open files in `open/`, in the order of their runs and parts.
     fn opens_list(&mut self) {
-        self.opens.clear();
-        let opens = &mut self.opens;
+        self.opens.entries.clear();
+        let opens = &mut self.opens.entries;
         let listed = self.listing.list(&self.open, OPEN_ENTRIES_MAX, |name| {
             if let Ok(
                 parsed @ FileName::Open {
@@ -508,9 +523,10 @@ impl<Builder: Build> Sealer<Builder> {
                 }
             }
         });
-        self.opens_complete = listed.as_ref().is_ok_and(|listing| !listing.past_bound);
+        self.opens.finish(&listed);
         self.listed(listed);
         self.opens
+            .entries
             .sort_unstable_by_key(|open| (open.run, open.part));
     }
 
@@ -519,11 +535,11 @@ impl<Builder: Build> Sealer<Builder> {
     fn seal_closed(&mut self, steps: Steps<'_>) -> Result<(), Crash> {
         let closed_below = self.shared.closed_below();
         let mut sealed = 0_u64;
-        for index in 0..self.opens.len() {
+        for index in 0..self.opens.entries.len() {
             if sealed == SEALS_PER_PASS_MAX || self.shared.ended() {
                 break;
             }
-            let listed = self.opens[index];
+            let listed = self.opens.entries[index];
             let current = listed.run == self.run && listed.part >= closed_below;
             if listed.run != self.run || current || self.tries_spent(listed.part) {
                 continue;
@@ -1070,10 +1086,10 @@ impl<Builder: Build> Sealer<Builder> {
             .shared
             .current_minute()
             .is_some_and(|minute| minute / 60 == hour);
-        let held = self
-            .opens
-            .iter()
-            .any(|open| self.seal_coming(open) && open.minute_of_day / 60 == hour % HOURS_PER_DAY);
+        let held =
+            self.opens.entries.iter().any(|open| {
+                self.seal_coming(open) && open.minute_of_day / 60 == hour % HOURS_PER_DAY
+            });
         hour < now_hour && !current && !held
     }
 
@@ -1094,7 +1110,7 @@ impl<Builder: Build> Sealer<Builder> {
             .pending_hours
             .iter()
             .any(|pending| pending.start / HOURS_PER_DAY == day);
-        let held = self.opens.iter().any(|open| self.seal_coming(open));
+        let held = self.opens.entries.iter().any(|open| self.seal_coming(open));
         day < now_day && !current && !hour_pending && !held
     }
 
@@ -1177,7 +1193,7 @@ impl<Builder: Build> Sealer<Builder> {
         let room = period.inputs_max();
         let mut stamp_max = 0;
         let mut past_bound = 0_u64;
-        let mut unverified = !self.opens_complete;
+        let mut unverified = !self.opens.complete;
         let listed = self.listing.list(day, DAY_ENTRIES_MAX, |name| {
             let Ok(parsed) = name_parse(date.as_str(), name) else {
                 return;
@@ -1198,7 +1214,7 @@ impl<Builder: Build> Sealer<Builder> {
                 }
                 _ => return,
             };
-            if retention_stamp(&parsed, &self.opens).is_none() {
+            if retention_stamp(&parsed, &self.opens.entries).is_none() {
                 unverified = true;
                 return;
             }
@@ -1224,7 +1240,7 @@ impl<Builder: Build> Sealer<Builder> {
     /// a file whose stamp the period keeps, or after 4,096 deletions. A name the process does not
     /// write is left alone and holds no day back, so a day holding only such names is passed.
     fn retention(&mut self, steps: Steps<'_>) -> Result<(), Crash> {
-        if !self.opens_complete {
+        if !self.opens.complete {
             return Ok(());
         }
 
@@ -1236,10 +1252,10 @@ impl<Builder: Build> Sealer<Builder> {
             }
         };
         self.days_list();
-        self.days.sort_unstable();
+        self.days.entries.sort_unstable();
         let mut deleted = self.damaged_list(Some(period));
-        for index in 0..self.days.len() {
-            let day_number = self.days[index];
+        for index in 0..self.days.entries.len() {
+            let day_number = self.days.entries[index];
             let date = date_name(day_number);
             let day = match self.root.open_directory(&date) {
                 Ok(day) => day,
@@ -1298,7 +1314,7 @@ impl<Builder: Build> Sealer<Builder> {
             let Ok(parsed) = name_parse(date.as_str(), name) else {
                 return;
             };
-            let Some(stamp) = retention_stamp(&parsed, &self.opens) else {
+            let Some(stamp) = retention_stamp(&parsed, &self.opens.entries) else {
                 return;
             };
             if clock.expired(stamp, period) && deletions.len() < room {
@@ -1313,8 +1329,8 @@ impl<Builder: Build> Sealer<Builder> {
 
     /// Lists the day directories of the recording into `days`.
     fn days_list(&mut self) {
-        self.days.clear();
-        let days = &mut self.days;
+        self.days.entries.clear();
+        let days = &mut self.days.entries;
         let listed = self.listing.list(&self.root, DAY_DIRECTORIES_MAX, |name| {
             if let Ok(day) = day_of_date(name) {
                 if days.len() < days.capacity() {
@@ -1322,7 +1338,7 @@ impl<Builder: Build> Sealer<Builder> {
                 }
             }
         });
-        self.days_complete = listed.as_ref().is_ok_and(|listing| !listing.past_bound);
+        self.days.finish(&listed);
         self.listed(listed);
     }
 
@@ -1331,11 +1347,11 @@ impl<Builder: Build> Sealer<Builder> {
     /// clock alone and keeps files longer, never shorter.
     fn newest_stamp(&mut self) -> u64 {
         self.days_list();
-        if !self.opens_complete {
+        if !self.opens.complete {
             return 0;
         }
 
-        let Some(&newest) = self.days.iter().max() else {
+        let Some(&newest) = self.days.entries.iter().max() else {
             return 0;
         };
         let date = date_name(newest);
@@ -1352,7 +1368,7 @@ impl<Builder: Build> Sealer<Builder> {
         let mut largest = 0;
         let listed = self.listing.list(&day, DAY_ENTRIES_MAX, |name| {
             if let Ok(parsed) = name_parse(date.as_str(), name)
-                && let Some(stamp) = retention_stamp(&parsed, &self.opens)
+                && let Some(stamp) = retention_stamp(&parsed, &self.opens.entries)
             {
                 largest = largest.max(stamp);
             }
@@ -1380,9 +1396,11 @@ impl<Builder: Build> Sealer<Builder> {
         let clock = self.clock;
         let kept = |stamp: u64| period.is_none_or(|period| !clock.expired(stamp, period));
         self.days_list();
-        self.days.sort_unstable_by(|left, right| right.cmp(left));
-        for index in 0..self.days.len() {
-            let day_number = self.days[index];
+        self.days
+            .entries
+            .sort_unstable_by(|left, right| right.cmp(left));
+        for index in 0..self.days.entries.len() {
+            let day_number = self.days.entries[index];
             let found = match self.day_found(day_number) {
                 Ok(found) => found,
                 Err(error) => {
