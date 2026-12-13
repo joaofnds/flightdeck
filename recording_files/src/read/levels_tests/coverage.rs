@@ -70,6 +70,32 @@ fn the_peak_in_part_121_survives_partial_hour_and_day_builds() {
 }
 
 #[test]
+fn app_totals_follow_the_same_whole_buckets_as_the_chart() {
+    // Goal: a range cutting both edge spans must rank the same ticks before and after sealing.
+    // Method: request seconds 5 through 14 and compare against an exact scan of 10 through 19.
+    let scratch = Scratch::new("bucket-edges");
+    let path = recording_path(&scratch.0);
+    let mut mac = mac_at(START);
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record_parts(&mut process, &mut mac, 1..=20);
+    let mut reader = Reader::new();
+    let exact = scan(&mut reader, &path, Level::Second);
+    let expected = app_totals(&exact, MORNING + 10..MORNING + 20);
+    for sealed in [false, true] {
+        if sealed {
+            process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+        }
+        let mut points = Points::with_apps(&[LINE], &[CPU]);
+        reader
+            .read_at(&path, START..START + 10, Level::TenSeconds, &mut points)
+            .unwrap();
+        assert_eq!((points.count(), points.ticks(0)), (1, 10));
+        assert_eq!(app_totals(&points, RANGE), expected);
+        assert_eq!(app_totals(&points, START..START + 10), expected);
+    }
+}
+
+#[test]
 fn replacing_a_minute_under_its_name_invalidates_both_builds() {
     // Goal: neither a cached result nor an older complete hour or day can hide a new minute.
     // Method: seal two recordings that differ only at the first tick of the second bucket.

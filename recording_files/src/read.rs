@@ -490,7 +490,11 @@ impl Points {
         assert!(seconds.start <= seconds.end);
         let start = seconds.start.max(self.seconds.start);
         let end = seconds.end.min(self.seconds.end);
-        start..end.max(start)
+        if start >= end {
+            return start..start;
+        }
+        let plan = Plan::new(&(start..end), self.level, self.kept_from);
+        plan.seconds().clone()
     }
 
     fn apps_measure_assert(&self, measure: usize) {
@@ -1324,6 +1328,7 @@ impl Reader {
         let mut plan = Plan::new(&seconds, level, points.kept_from).taking(runs);
         plan.tracking = tracking;
         if level > Level::Second {
+            points.seconds = plan.seconds().clone();
             return self.read_summaries(&root, &plan, points);
         }
         // A seal renames a minute file in before it deletes its open file, so reading the open
