@@ -309,6 +309,12 @@ pub struct Checkpoint {
     last_part: Option<u32>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CheckpointSync {
+    File,
+    Directory,
+}
+
 impl Checkpoint {
     /// At one append per second, even a new part every tick fits a minute and its boundary.
     pub fn new(appender: &Appender) -> io::Result<Self> {
@@ -341,15 +347,18 @@ impl Checkpoint {
     }
 
     /// Release the descriptors only after both the files and their names have reached disk.
-    /// Count file syncs as they succeed, even when a later file or the directory fails.
-    pub fn sync(&mut self, file_synced: impl FnMut() -> io::Result<()>) -> io::Result<Synced> {
-        self.sync_with(file_sync, file_synced)
+    /// Report each completed sync before the next operation can block or fail.
+    pub fn sync(
+        &mut self,
+        completed: impl FnMut(CheckpointSync) -> io::Result<()>,
+    ) -> io::Result<Synced> {
+        self.sync_with(file_sync, completed)
     }
 
     fn sync_with(
         &mut self,
         mut sync: impl FnMut(&File) -> io::Result<Synced>,
-        mut file_synced: impl FnMut() -> io::Result<()>,
+        mut completed: impl FnMut(CheckpointSync) -> io::Result<()>,
     ) -> io::Result<Synced> {
         assert!(!self.files.is_empty());
         let mut result = Synced::Full;
@@ -357,11 +366,12 @@ impl Checkpoint {
             if sync(file)? == Synced::Plain {
                 result = Synced::Plain;
             }
-            file_synced()?;
+            completed(CheckpointSync::File)?;
         }
         if sync(self.open.file())? == Synced::Plain {
             result = Synced::Plain;
         }
+        completed(CheckpointSync::Directory)?;
         self.files.clear();
         self.last_part = None;
         Ok(result)

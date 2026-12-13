@@ -35,7 +35,7 @@ mod seal;
 #[cfg(test)]
 mod tests;
 
-pub use append::{AppendPosition, Appender, AppenderStart, Checkpoint, Outcome};
+pub use append::{AppendPosition, Appender, AppenderStart, Checkpoint, CheckpointSync, Outcome};
 pub use child::{
     BUILD_DEADLINE, BuilderOfAnotherBuild, ChildBuild, OTHER_BUILD_EXIT_STATUS,
     RECORDING_PATH_BYTES_MAX,

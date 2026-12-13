@@ -1,7 +1,7 @@
 use std::cell::Cell;
 use std::io;
 
-use super::Checkpoint;
+use super::{Checkpoint, CheckpointSync};
 use crate::directory::tests::Scratch;
 use crate::directory::{Synced, file_sync};
 use crate::lifecycle::harness::{Mac, Process, read_seconds, recording_path, second_at};
@@ -31,7 +31,8 @@ fn a_failed_file_or_directory_sync_preserves_both_parts_across_restarts() {
                 index += 1;
                 file_sync(file)
             },
-            || {
+            |target| {
+                assert_eq!(target, CheckpointSync::File);
                 files.set(files.get() + 1);
                 Ok(())
             },
@@ -65,7 +66,7 @@ fn a_single_plain_flush_marks_the_entire_batch_as_plain() {
     let mut batch = two_parts(&mut process, &mut mac);
     let mut first = true;
 
-    let mut files = 0;
+    let mut completed = Vec::new();
     let result = batch.sync_with(
         |file| {
             if std::mem::take(&mut first) {
@@ -74,14 +75,21 @@ fn a_single_plain_flush_marks_the_entire_batch_as_plain() {
             }
             file_sync(file)
         },
-        || {
-            files += 1;
+        |target| {
+            completed.push(target);
             Ok(())
         },
     );
 
     assert_eq!(result.unwrap(), Synced::Plain);
-    assert_eq!(files, 2);
+    assert_eq!(
+        completed,
+        [
+            CheckpointSync::File,
+            CheckpointSync::File,
+            CheckpointSync::Directory
+        ]
+    );
     assert_eq!(batch.file_count(), 0);
 }
 

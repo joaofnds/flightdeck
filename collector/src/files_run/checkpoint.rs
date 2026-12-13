@@ -11,7 +11,7 @@ use collector::diagnostics;
 use collector::files::told;
 use collector::recording::observation_times;
 use recording_files::directory::Synced;
-use recording_files::lifecycle::{Appender, Checkpoint, Outcome};
+use recording_files::lifecycle::{Appender, Checkpoint, CheckpointSync, Outcome};
 use recording_files::second::Tick;
 
 use super::{TICK_PERIOD_NS, tell};
@@ -132,15 +132,20 @@ impl Checkpoints {
         } else {
             Err(io::ErrorKind::TimedOut.into())
         };
-        let now_ns = observation_times(self.timebase)?.awake_ns;
+        let now = observation_times(self.timebase);
         let state = self.state.lock().map_err(|_| io::ErrorKind::Other)?;
         let progress = &state.progress;
         let pending = progress.appended.strict_sub(progress.durable);
-        let age_ns = progress.age_ns(now_ns);
-        let longest_ns = progress.longest_ns.max(age_ns);
+        let age = now
+            .as_ref()
+            .ok()
+            .map(|times| progress.age_ns(times.awake_ns));
+        let oldest = age.map_or_else(|| "unknown".to_owned(), |ns| format!("{ns} ns"));
+        let longest_ns = progress.longest_ns.max(age.unwrap_or_default());
+        let flushed = flushed.and_then(|meter| now.map(|_| meter));
         diagnostics::error(format_args!(
             "collector: sampled {}, appended {}, durable {}, pending {pending}, \
-             oldest {age_ns} ns, longest {} ns, {} file syncs, {} directory syncs, \
+             oldest {oldest}, longest {} ns, {} file syncs, {} directory syncs, \
              plain sync only {}",
             progress.sampled,
             progress.appended,
@@ -152,7 +157,7 @@ impl Checkpoints {
         ));
         if let Err(error) = flushed {
             let reason = format!(
-                "checkpoint failed ({error}), {pending} samples unconfirmed, oldest {age_ns} ns, \
+                "checkpoint failed ({error}), {pending} samples unconfirmed, oldest {oldest}, \
                  longest {} ns, plain sync only {}",
                 longest_ns, progress.plain
             );
@@ -245,7 +250,6 @@ impl State {
         let synced = synced.inspect_err(|error| {
             self.failed = Some(error.kind());
         })?;
-        progress.directories = progress.directories.strict_add(1);
         if synced == Synced::Plain {
             progress.plain = through.strict_sub(progress.durable);
             self.failed = Some(io::ErrorKind::Unsupported);
@@ -262,8 +266,12 @@ impl State {
 }
 
 impl Progress {
-    fn file_synced(&mut self) {
-        self.files = self.files.strict_add(1);
+    fn synced(&mut self, target: CheckpointSync) {
+        let count = match target {
+            CheckpointSync::File => &mut self.files,
+            CheckpointSync::Directory => &mut self.directories,
+        };
+        *count = count.strict_add(1);
     }
 
     fn record_age_ns(&mut self, now_ns: u64) -> u64 {
@@ -318,9 +326,9 @@ fn flush(state: &Mutex<State>, mut batch: Checkpoint, timebase: Timebase) -> io:
 }
 
 fn flush_batch(state: &Mutex<State>, batch: &mut Checkpoint) -> io::Result<Synced> {
-    batch.sync(|| {
+    batch.sync(|target| {
         let mut state = state.lock().map_err(|_| io::ErrorKind::Other)?;
-        state.progress.file_synced();
+        state.progress.synced(target);
         Ok(())
     })
 }

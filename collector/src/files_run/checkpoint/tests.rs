@@ -6,7 +6,9 @@ use recording_files::facts::{Facts, facts_encode};
 use recording_files::lifecycle::{AppenderStart, PASS_PERIOD_SECONDS, Recording, Run, Shared};
 use recording_files::second::Second;
 
-use super::{Appender, Checkpoint, LIMIT_NS, Outcome, State, Step, Synced, TICK_PERIOD_NS};
+use super::{
+    Appender, Checkpoint, CheckpointSync, LIMIT_NS, Outcome, State, Step, Synced, TICK_PERIOD_NS,
+};
 
 #[test]
 fn every_wall_minute_offset_meets_the_allowance_even_if_the_builder_misses_two_passes() {
@@ -29,8 +31,9 @@ fn every_wall_minute_offset_meets_the_allowance_even_if_the_builder_misses_two_p
                     Step::Wait(duration) => now + u64::try_from(duration.as_nanos()).unwrap(),
                     Step::Sync(through) => {
                         for _ in 0..batch.file_count() {
-                            state.progress.file_synced();
+                            state.progress.synced(CheckpointSync::File);
                         }
+                        state.progress.synced(CheckpointSync::Directory);
                         syncing = Some(through);
                         now + TICK_PERIOD_NS
                     }
@@ -206,6 +209,7 @@ fn a_batch_awaiting_confirmation_reports_its_completed_file_syncs() {
 
     let state = shared.lock().unwrap();
     assert_eq!(state.progress.files, 2);
+    assert_eq!(state.progress.directories, 1);
     assert_eq!(state.progress.durable, 0);
 }
 
@@ -222,8 +226,8 @@ fn a_failed_directory_sync_charges_completed_files_and_confirms_nothing() {
     assert!(matches!(step, Step::Sync(2)));
 
     let failed = Err(io::Error::from(io::ErrorKind::StorageFull));
-    state.progress.file_synced();
-    state.progress.file_synced();
+    state.progress.synced(CheckpointSync::File);
+    state.progress.synced(CheckpointSync::File);
     let result = state.confirmed(2, 31 * TICK_PERIOD_NS, failed);
 
     assert_eq!(result.unwrap_err().kind(), io::ErrorKind::StorageFull);
