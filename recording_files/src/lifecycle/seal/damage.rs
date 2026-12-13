@@ -31,21 +31,7 @@ impl<Builder: Build> Sealer<Builder> {
         else {
             return Err(io::Error::from(io::ErrorKind::InvalidData).into());
         };
-        let mut found = None;
-        for index in 0..self.days.entries.len() {
-            let number = self.days.entries[index];
-            let wall_minute = number
-                .strict_mul(super::MINUTES_PER_DAY)
-                .strict_add(minute_of_day);
-            let day = self.root.open_real_directory(&super::date_name(number))?;
-            if let Some(stamp) = self.minute_stamp(&day, wall_minute, run, part)? {
-                if found.is_some() {
-                    return Err(io::Error::from(io::ErrorKind::InvalidData).into());
-                }
-                found = Some((day, wall_minute, stamp));
-            }
-        }
-        if let Some((day, wall_minute, stamp)) = found {
+        if let Some((day, wall_minute, stamp)) = self.find_minute(minute_of_day, run, part)? {
             let target = FileName::Minute {
                 wall_minute,
                 run,
@@ -86,6 +72,30 @@ impl<Builder: Build> Sealer<Builder> {
             self.minute_sealed(&day, wall_minute / 60)?;
         }
         Ok(())
+    }
+
+    /// The open name carries no date. A second candidate makes both dates ambiguous.
+    fn find_minute(
+        &mut self,
+        minute_of_day: u64,
+        run: [u8; 16],
+        part: u32,
+    ) -> io::Result<Option<(Directory, u64, u64)>> {
+        let mut found = None;
+        for index in 0..self.days.entries.len() {
+            let number = self.days.entries[index];
+            let wall_minute = number
+                .strict_mul(super::MINUTES_PER_DAY)
+                .strict_add(minute_of_day);
+            let day = self.root.open_real_directory(&super::date_name(number))?;
+            if let Some(stamp) = self.minute_stamp(&day, wall_minute, run, part)? {
+                if found.is_some() {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                found = Some((day, wall_minute, stamp));
+            }
+        }
+        Ok(found)
     }
 
     /// An interrupted repair can leave the earlier minute as the only copy of a suffix.
