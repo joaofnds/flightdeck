@@ -125,22 +125,6 @@ fn retiring_a_failed_candidate_preserves_its_error_and_the_active_recording(
 }
 
 #[gpui::test]
-fn retirement_completion_preserves_a_newer_time_entry_notice(cx: &mut TestAppContext) {
-    // Invalid time entry remains actionable after unrelated reader cleanup finishes.
-    let mut harness = RetirementHarness::setup(cx);
-    harness.retire_reader();
-    harness.driver.enter_invalid_time();
-    let notice = harness.driver.notice().unwrap();
-
-    harness.finish_reader();
-
-    assert_eq!(harness.driver.notice(), Some(notice));
-    assert!(harness.driver.open_is_available());
-    assert_eq!(harness.driver.selected_publication(), 7);
-    harness.teardown();
-}
-
-#[gpui::test]
 fn an_absent_reader_does_not_block_open(cx: &mut TestAppContext) {
     // A worker with no join handle cannot create a waiting retirement slot.
     let mut harness = RetirementHarness::setup(cx);
@@ -319,12 +303,6 @@ impl RetirementDriver {
     fn cancel_pending_open(&mut self) {
         self.entity.update(&mut self.context, |dashboard, _| {
             dashboard.cancel_recording("Test finished");
-        });
-    }
-
-    fn enter_invalid_time(&mut self) {
-        self.entity.update(&mut self.context, |dashboard, cx| {
-            dashboard.inspect_text("not a time", cx);
         });
     }
 

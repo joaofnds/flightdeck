@@ -564,52 +564,6 @@ fn a_range_picked_on_a_rested_page_holds_what_a_page_never_rested_holds(
     });
 }
 
-on_each_drawn_page!(a_clock_time_typed_on_a_rested_page_finds_its_second, gpui);
-fn a_clock_time_typed_on_a_rested_page_finds_its_second(cx: &mut TestAppContext, route: &str) {
-    // Goal: a local clock time typed on a page whose reader rests finds the second the charts
-    // draw at that time, as it does while the page holds the points of its charts. Method: a
-    // page over the hour rests its reader, then the clock time of a second of the live span is
-    // typed, then the second the page asks for and the notice it shows.
-    let page = cx.new(|_| rested_over_the_hour(route));
-    let typed = crate::live_presentation::clock(LIVE, true);
-
-    page.update(cx, |page, cx| page.inspect_text(&typed, cx));
-
-    cx.update(|cx| {
-        let page = page.read(cx);
-        assert_eq!(page.native.notice, None);
-        assert_eq!(page.request.second, Some(LIVE));
-    });
-}
-
-on_each_drawn_page!(
-    a_clock_time_typed_long_after_a_page_rested_finds_a_second_drawn_since,
-    gpui
-);
-fn a_clock_time_typed_long_after_a_page_rested_finds_a_second_drawn_since(
-    cx: &mut TestAppContext,
-    route: &str,
-) {
-    // Goal: a local clock time typed on a page whose reader has rested longer than its reading
-    // reaches finds a second the charts drew since the rest. Method: a page whose reader rests
-    // over the View of the worker's reading of two seconds, then a View of a second later than
-    // the reading by more than its span, then the clock time of that second is typed, then the
-    // notice the page shows and the second it asks for.
-    let seconds = memory_seconds(&[9_999, 10_000]);
-    let mut dashboard = rested_on(route, &seconds, worker_reading(&seconds));
-    assert!(dashboard.take_view(Arc::new(view(2, &[], &memory_seconds(&[LATER])))));
-    let page = cx.new(|_| dashboard);
-    let typed = crate::live_presentation::clock(LATER, true);
-
-    page.update(cx, |page, cx| page.inspect_text(&typed, cx));
-
-    cx.update(|cx| {
-        let page = page.read(cx);
-        assert_eq!(page.native.notice, None);
-        assert_eq!(page.request.second, Some(LATER));
-    });
-}
-
 on_each_drawn_page!(
     a_hover_of_an_older_stretch_whose_ranks_the_reading_holds_reads_nothing_on_a_rested_page,
     gpui
@@ -773,27 +727,6 @@ fn a_hover_of_a_second_the_view_lacks_on_a_rested_page_asks_its_reader_for_the_p
     });
 
     cx.update(|cx| assert!(page.read(cx).reply_pending));
-}
-
-on_each_drawn_page!(
-    a_clock_time_typed_on_a_rested_page_shows_no_hover_of_its_second_before_the_reply,
-    gpui
-);
-fn a_clock_time_typed_on_a_rested_page_shows_no_hover_of_its_second_before_the_reply(
-    cx: &mut TestAppContext,
-    route: &str,
-) {
-    // Goal: a clock time typed on a page whose reader rests shows no hover of the second before
-    // the read of it arrives, since the reading left its points to the View and a hover drawn
-    // from that reading would show the second as holding nothing. Method: a page over the hour
-    // rests its reader, then the clock time of a second of the live span is typed, then the
-    // hover the page shows.
-    let page = cx.new(|_| rested_over_the_hour(route));
-    let typed = crate::live_presentation::clock(LIVE, true);
-
-    page.update(cx, |page, cx| page.inspect_text(&typed, cx));
-
-    cx.update(|cx| assert!(page.read(cx).preview.is_none()));
 }
 
 on_each_drawn_page!(

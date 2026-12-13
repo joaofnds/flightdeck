@@ -9,7 +9,7 @@ use gpui::{Context, Entity};
 
 use crate::live_dashboard::{Clock, LiveDashboard};
 use crate::live_source::{Request, Snapshot, Update, Worker};
-use crate::native_input::{Field, TextInput};
+use crate::native_input::TextInput;
 
 gpui::actions!(
     flightdeck_native,
@@ -49,28 +49,16 @@ pub(crate) fn restore_dashboard(
     create_dashboard_with(cx, move |cx| LiveDashboard::restore(worker, state, cx))
 }
 
-/// The field a person types a second of the recording into, to inspect it.
-const TIME_FIELD: Field = Field {
-    id: "inspection-time",
-    accessibility_id: "flightdeck.inspection-time",
-    label: "Inspect recording time",
-    placeholder: "Unix second or local HH:MM:SS",
-    hint: "Unix second / HH:MM:SS",
-    width: 162.0,
-};
-
 fn create_dashboard_with(
     cx: &mut gpui::App,
     build: impl FnOnce(&mut Context<LiveDashboard>) -> LiveDashboard,
 ) -> Entity<LiveDashboard> {
-    let input = gpui::AppContext::new(cx, |cx| TextInput::new(TIME_FIELD, cx));
     let search = gpui::AppContext::new(cx, |cx| {
         TextInput::new(crate::live_app_views::APP_SEARCH_FIELD, cx)
     });
     let entity = gpui::AppContext::new(cx, |cx| {
         let mut dashboard = build(cx);
         dashboard.settings.animate_fans = crate::live_launch::animate_fans(cx);
-        dashboard.native.time_input = Some(input);
         cx.observe(&search, |dashboard, search, cx| {
             dashboard.app_search_changed(&search, cx);
         })
@@ -147,7 +135,6 @@ type PromptPoll = Box<dyn FnMut() -> Poll<Result<Option<Vec<PathBuf>>, String>>>
 
 #[derive(Default)]
 pub struct NativeControls {
-    pub time_input: Option<Entity<TextInput>>,
     pub alternative_page: u16,
     prompt: Option<PromptPoll>,
     candidate: Option<Candidate>,
@@ -350,14 +337,6 @@ impl LiveDashboard {
         }
         self.native_prompt_tick(cx);
         self.native_candidate_tick(cx);
-        let submitted = self
-            .native
-            .time_input
-            .as_ref()
-            .and_then(|input| input.update(cx, |input, _| input.submission.take()));
-        if let Some(text) = submitted {
-            self.inspect_text(&text, cx);
-        }
     }
 
     fn native_prompt_tick(&mut self, cx: &mut Context<Self>) {
@@ -534,44 +513,6 @@ impl LiveDashboard {
                 .retire(candidate.worker.retire(), Instant::now());
         }
         self.native.notice = Some(notice.to_owned());
-    }
-
-    pub fn inspect_text(&mut self, text: &str, cx: &mut Context<Self>) {
-        let seconds = self.inspect_text_seconds();
-        match crate::native_text::inspection_second(text, &seconds) {
-            Ok(second) => {
-                self.native.notice = None;
-                self.inspect(second, cx);
-            }
-            Err(error) => {
-                self.native.notice = Some(error);
-                cx.notify();
-            }
-        }
-    }
-
-    /// The seconds a typed clock time can name: those of the points the charts draw a second
-    /// apart, which the store's View holds where the page's reading left its points to it.
-    fn inspect_text_seconds(&self) -> Vec<u64> {
-        if self.points_left_to_view() {
-            return self.store_view_wall_seconds();
-        }
-
-        let Some(snapshot) = self.context_snapshot() else {
-            return Vec::new();
-        };
-
-        snapshot.selection.trends().map_or_else(Vec::new, |trends| {
-            trends
-                .iter()
-                .take(4096)
-                .filter_map(|trend| {
-                    trend.point()["wall_ns"]
-                        .as_u64()
-                        .map(|wall| wall / 1_000_000_000)
-                })
-                .collect()
-        })
     }
 }
 

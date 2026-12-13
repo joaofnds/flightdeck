@@ -1174,19 +1174,6 @@ impl LiveDashboard {
         held.second.as_deref()
     }
 
-    /// The wall second of each second the store's View holds of its live span, oldest first, or
-    /// none where the page draws no chart from the View.
-    pub(crate) fn store_view_wall_seconds(&self) -> Vec<u64> {
-        let Some(view) = self.followed_store_view() else {
-            return Vec::new();
-        };
-
-        view.seconds
-            .iter()
-            .map(|second| second.wall_ns / NANOSECONDS_PER_SECOND)
-            .collect()
-    }
-
     /// The second whose point the charts of the store's View draw for a hover of `second`, or
     /// none where they draw no point for it or the page draws no chart from the View.
     pub(crate) fn store_view_point_second(&self, second: u64) -> Option<u64> {

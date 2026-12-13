@@ -156,48 +156,6 @@ impl Text {
     }
 }
 
-pub fn inspection_second(text: &str, seconds: &[u64]) -> Result<u64, String> {
-    if text.len() > TEXT_BYTES_MAX {
-        return Err("Time entry is too long".into());
-    }
-
-    if text.is_empty() {
-        return Err("Enter a Unix second or local HH:MM:SS".into());
-    }
-
-    if text.bytes().all(|byte| byte.is_ascii_digit()) {
-        return text
-            .parse()
-            .map_err(|_| "Unix second is out of range".into());
-    }
-
-    let bytes = text.as_bytes();
-    if bytes.len() != 8 {
-        return Err("Use a Unix second or local HH:MM:SS".into());
-    }
-
-    if bytes[2] != b':' {
-        return Err("Use a Unix second or local HH:MM:SS".into());
-    }
-
-    if bytes[5] != b':' {
-        return Err("Use a Unix second or local HH:MM:SS".into());
-    }
-
-    let mut found = None;
-    for second in seconds.iter().take(4096) {
-        if crate::live_presentation::clock(*second, true) == text {
-            if let Some(previous) = found {
-                if previous != *second {
-                    return Err("This clock time is ambiguous; enter its Unix second".into());
-                }
-            }
-            found = Some(*second);
-        }
-    }
-    found.ok_or_else(|| "That local time is outside the loaded history".into())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -312,40 +270,5 @@ mod tests {
         assert_eq!(text.content, "漢");
         assert_eq!(text.selection, 0..3);
         assert_eq!(text.marked, Some(0..3));
-    }
-
-    #[test]
-    fn second_entry_refuses_overflow_and_unloaded_clock_times() {
-        // Exact epoch input can inspect gaps; clock input resolves only the loaded context.
-        assert_eq!(inspection_second("1700000001", &[]).unwrap(), 1_700_000_001);
-        assert!(inspection_second("18446744073709551616", &[]).is_err());
-        assert!(inspection_second("25:99:99", &[1_700_000_001]).is_err());
-        assert!(inspection_second("1:02:03", &[]).is_err());
-        assert!(inspection_second("🙂", &[]).is_err());
-        let local = crate::live_presentation::clock(1_700_000_001, true);
-        assert_eq!(
-            inspection_second(&local, &[1_700_000_001]).unwrap(),
-            1_700_000_001
-        );
-    }
-
-    #[test]
-    fn ambiguous_clock_entry_requires_an_exact_unix_second() {
-        // Equal local clocks on separate days cannot silently choose one observation.
-        let first = 1_700_000_001;
-        let following = first + 86_400;
-        let local = crate::live_presentation::clock(first, true);
-        assert_eq!(local, crate::live_presentation::clock(following, true));
-
-        let ambiguous = inspection_second(&local, &[first, following]);
-
-        assert_eq!(
-            ambiguous,
-            Err("This clock time is ambiguous; enter its Unix second".into())
-        );
-        assert_eq!(
-            inspection_second(&following.to_string(), &[first, following]).unwrap(),
-            following
-        );
     }
 }
