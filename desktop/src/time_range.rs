@@ -81,6 +81,15 @@ impl Range {
         Self::Last(seconds.min(RetentionPeriod::SECONDS_MAX))
     }
 
+    /// A duration follows the next recording, an absolute selection belongs
+    /// only to the recording where the user dragged it.
+    pub(crate) fn for_another_recording(self) -> Self {
+        match self {
+            Self::Between { .. } => Self::History,
+            duration => duration,
+        }
+    }
+
     /// The range a page that reaches back `reach_seconds` shows of this one: as much of the last
     /// seconds as it reaches back.
     #[must_use]

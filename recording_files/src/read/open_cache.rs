@@ -24,6 +24,13 @@ pub(super) struct OpenRevision {
 }
 
 impl Reader {
+    /// Free cached open rows and rankings before trying another recording.
+    /// Keep the revision and the caller's points in case the new page fails.
+    pub fn discard_open_parts(&mut self) {
+        self.opens.clear();
+        self.closed.clear();
+    }
+
     /// Changes when the open parts contributing to the last `read_at_tracking` change.
     /// Compare only on the same reader and recording.
     #[must_use]

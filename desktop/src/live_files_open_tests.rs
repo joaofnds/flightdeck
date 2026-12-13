@@ -90,6 +90,94 @@ fn an_opened_recording_nothing_writes_to_is_left_as_it_was(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn the_open_publishes_the_newest_readout_and_plot_before_the_next_tick(cx: &mut TestAppContext) {
+    // Capture the first state available to render after Open, before a tick
+    // can repair a new source label over the previous recording's chart.
+    let shown = recording_at("files-open-first-shown", 50.0);
+    let opened = recording_at("files-open-first-opened", 70.0);
+    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 3);
+    show_every_chart(&mut context);
+    hold_second(&page, &mut context, MORNING);
+
+    let published = page.update(&mut context, |page, _| {
+        page.begin_recording(opened);
+        (
+            page.source(),
+            page.shown_second(),
+            page.shown_summary()["cpu_celsius"].as_f64(),
+        )
+    });
+
+    assert_eq!(
+        published,
+        (SourceMode::Recorded, Some(MORNING + 2), Some(70.0))
+    );
+    assert_eq!(temperatures_drawn(&page, &context), [70.0; 3]);
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn an_unreadable_day_keeps_the_exact_hold_and_its_links(cx: &mut TestAppContext) {
+    // Refuse the requested page after the root check succeeds. Two runs read
+    // the same second so a hold reconstructed from just its time would differ.
+    let shown = recording_at("files-open-day-shown", 50.0);
+    append_run_readouts(
+        &Recording::open(&shown).unwrap(),
+        [2; 16],
+        MORNING,
+        [(70.0, 0)],
+    );
+    let opened = recording_each_minute_sealed("files-open-day-unreadable", 2);
+    let minute = minute_file(&opened, [1; 16], MORNING);
+    let day = minute.parent().unwrap();
+    let (page, mut context) = window_from_files_on(cx, "cpu", shown.clone(), MORNING + 3);
+    show_every_chart(&mut context);
+    let target = crate::live_hover::Target::of_name(recording_files::read::ReadingName {
+        wall_second: MORNING,
+        run: [1; 16],
+        part: 0,
+        tick: 0,
+    });
+    page.update(&mut context, |page, cx| page.pin_target(target.clone(), cx));
+    context.run_until_parked();
+    let windows = chart_windows(&page, &context);
+    let temperatures = temperatures_drawn(&page, &context);
+    super::tests::set_mode(day, 0o300);
+    recording_files::read::recording_check(&opened).unwrap();
+
+    let check = |page: &LiveDashboard| {
+        assert_eq!(page.files_shown_recording(), Some(shown.as_path()));
+        assert_eq!(page.source(), SourceMode::Live);
+        assert_eq!(page.reading_target(), Some(&target));
+        assert_eq!(page.files_top_apps().unwrap().unwrap().1, target);
+        assert!(
+            page.native
+                .notice
+                .as_deref()
+                .unwrap()
+                .starts_with("Recording unchanged")
+        );
+        assert_eq!(page.shown_summary()["cpu_celsius"].as_f64(), Some(50.0));
+    };
+    context.update(|window, cx| {
+        page.update(cx, |page, _| page.begin_recording(opened.clone()));
+        check(page.read(cx));
+        window.refresh();
+        window.draw(cx).clear(cx);
+        check(page.read(cx));
+    });
+    super::tests::set_mode(day, 0o700);
+    page.update(&mut context, LiveDashboard::tick);
+    context.run_until_parked();
+
+    page.read_with(&context, |page, _| check(page));
+    assert_eq!(chart_windows(&page, &context), windows);
+    assert_eq!(temperatures_drawn(&page, &context), temperatures);
+    assert_eq!(celsius_shown(&page, &context), Some(50.0));
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn a_folder_that_holds_no_recording_leaves_the_page_as_it_was(cx: &mut TestAppContext) {
     // Goal: opening a folder that holds no recording, as the Downloads folder, leaves the page
     // drawing the recording it drew and says why (TASK-224.8 observation 4).
@@ -354,6 +442,27 @@ fn window_on_opened_seconds(
     let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 3);
     open(&page, &mut context, opened.clone());
     (page, context, opened)
+}
+
+#[gpui::test]
+fn returning_to_live_drops_the_saved_recordings_absolute_range(cx: &mut TestAppContext) {
+    // The saved interval also exists in the live history. It must not turn
+    // the end of yesterday's selection into the newest live reading.
+    let (page, mut context, _) = window_on_opened_seconds(cx, "files-absolute-range");
+    page.update(&mut context, |page, cx| {
+        page.select_range(
+            crate::time_range::Range::Between {
+                first: MORNING - 10,
+                last: MORNING + 1,
+            },
+            cx,
+        );
+    });
+
+    let range = page.update(&mut context, |page, _| page.window_state().range);
+
+    assert_eq!(range, crate::time_range::Range::History);
+    close_dashboard_window(&mut context, &page);
 }
 
 #[gpui::test]

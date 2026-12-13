@@ -118,6 +118,7 @@ impl LiveDashboard {
     /// on the point the files' seconds put there, whatever else the page holds.
     fn chart_cursor_fraction(&self, panel: &Panel) -> Option<f32> {
         let second = match &self.chart_hover {
+            _ if self.group_updating() => self.reading_target()?.second,
             Some(hover) => hover.second,
             None => self.pinned_second()?,
         };

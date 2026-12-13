@@ -18,6 +18,7 @@ use recording_files::second::{
 
 use super::{InputDriver, InputHarness, OPENED_SECOND, PlotExit};
 use crate::chart_axes::TimeWindow;
+use crate::live_dashboard::LiveDashboard;
 use crate::live_projection::files_projection::tests::{appender_start, files_value, tick_at};
 const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000;
 use crate::time_range::Range;
@@ -393,6 +394,68 @@ fn a_rank_link_while_a_second_is_held_holds_the_second_it_names(cx: &mut TestApp
     assert_eq!(harness.driver.pinned_second(), Some(HELD - 1));
     assert_eq!(harness.driver.shown_reading_second(), Some(HELD - 1));
     assert_eq!(harness.driver.view_window(), drawn);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_live_window_shown_before_the_next_tick_leaves_its_hover_behind(cx: &mut TestAppContext) {
+    // Hide during a hover, append two seconds, then show before the timer can end the hover.
+    let mut harness = open_over_readings(cx, "overview", &busy_at_held());
+    harness.driver.hover_second_on("live-cpu-apps-plot", HELD);
+    assert_eq!(harness.driver.page_shown_second(), Some(HELD));
+
+    let newest = harness.driver.show_before_next_tick(|_, _| {});
+
+    assert_eq!(harness.driver.page_shown_second(), Some(newest));
+    assert_eq!(harness.driver.ranked_second(), newest);
+    assert_eq!(harness.driver.shown_reading_second(), None);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_pinned_window_shown_before_the_next_tick_returns_to_its_exact_reading(
+    cx: &mut TestAppContext,
+) {
+    // Hold A's peak, step away by keyboard and hide briefly while the live recording grows.
+    let mut harness = open_over_readings(cx, "overview", &busy_at_held());
+    harness.driver.hold_maximum_of_app_a();
+    let peak = harness.driver.cpu_reading_at(HELD);
+    let drawn = harness.driver.view_window();
+    harness.driver.step_left_on_cpu_apps();
+    assert_eq!(harness.driver.page_shown_second(), Some(HELD - 1));
+
+    harness
+        .driver
+        .show_before_next_tick(LiveDashboard::files_chart_wake);
+
+    let target = harness
+        .driver
+        .view
+        .read_with(&harness.driver.context, |page, _| {
+            page.reading_target()
+                .and_then(crate::live_hover::Target::name)
+        });
+    assert_eq!(target, Some(peak));
+    assert_eq!(harness.driver.ranked_second(), HELD);
+    assert_eq!(harness.driver.view_window(), drawn);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_live_window_that_cannot_refresh_on_show_draws_no_old_points(cx: &mut TestAppContext) {
+    // Make the live recording unreachable during a hide and inspect the first plot on return.
+    let mut harness = open_over_readings(cx, "overview", &busy_at_held());
+    let recording = harness.driver.shown_recording();
+    let moved = recording.with_extension("away");
+    assert!(harness.driver.draws_cpu_points());
+    harness.driver.hide_window();
+    std::fs::rename(&recording, &moved).unwrap();
+
+    harness.driver.show_window();
+
+    std::fs::rename(moved, recording).unwrap();
+    assert_eq!(harness.driver.page_shown_second(), None);
+    assert!(!harness.driver.draws_cpu_points());
     harness.teardown();
 }
 
@@ -1233,6 +1296,40 @@ impl InputDriver {
         let fraction = f32::from(x - bounds.left()) / f32::from(bounds.size.width);
 
         self.view_window()?.second_at(fraction)
+    }
+
+    /// Simulates a hide and show with no timer tick between the visibility reports.
+    fn show_before_next_tick(
+        &mut self,
+        before_frame: impl FnOnce(&mut LiveDashboard, &mut gpui::Context<LiveDashboard>),
+    ) -> u64 {
+        self.view.update(&mut self.context, |dashboard, cx| {
+            dashboard.observe_visibility_callback(false, cx);
+        });
+        let newest = self.collect_later(&[STEADY, STEADY]) + 1;
+        let before = self.view.read_with(&self.context, |page, _| page.renders);
+
+        self.view.update(&mut self.context, |dashboard, cx| {
+            dashboard.observe_visibility_callback(true, cx);
+            before_frame(dashboard, cx);
+        });
+        self.context.run_until_parked();
+
+        let after = self.view.read_with(&self.context, |page, _| page.renders);
+        assert_eq!(after, before + 1);
+        newest
+    }
+
+    fn draws_cpu_points(&self) -> bool {
+        self.view.read_with(&self.context, |dashboard, _| {
+            dashboard.panels.iter().any(|panel| {
+                panel.id == "live-cpu"
+                    && panel
+                        .lines
+                        .iter()
+                        .any(|line| line.values.iter().any(Option::is_some))
+            })
+        })
     }
 
     /// Reports the window hidden as macOS does, then runs the page's step for it, which rests

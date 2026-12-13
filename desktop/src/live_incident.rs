@@ -13,7 +13,10 @@ use recording_files::read::incident::{
     INCIDENT_BYTES_MAX, Incident, OPEN_CACHE_BYTES_MAX, SampledCPU, Selection,
 };
 
-use super::{APP_LIST_ROUTE, Chosen, KeyKind, Level, LiveDashboard, ReadingName, files_app_key};
+use super::{
+    APP_LIST_ROUTE, Chosen, FilesChart, KeyKind, Level, LiveDashboard, ReadingName, Target,
+    files_app_key,
+};
 
 #[cfg(test)]
 #[path = "live_incident_tests.rs"]
@@ -42,6 +45,7 @@ pub(in crate::live_dashboard) struct IncidentReads {
     result: Option<Result<SampledCPU, ReadError>>,
     failed_at: Option<Instant>,
     retried: bool,
+    check: bool,
     discarded_pages: u64,
     replaced: u64,
 }
@@ -74,12 +78,237 @@ struct Completion {
     result: Option<Result<SampledCPU, ReadError>>,
 }
 
+/// The range and hold the window had when it published the group. A user's
+/// next choice can change these before its sample coverage is ready.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct GroupControls {
+    range: super::Range,
+    pin: Option<u64>,
+    paused: bool,
+    dragged: bool,
+}
+
+impl GroupControls {
+    pub(super) fn of(page: &LiveDashboard) -> Self {
+        let pin = page.pinned_second();
+        Self {
+            range: page.range,
+            pin,
+            dragged: matches!(page.range, super::Range::Between { .. })
+                && page.hold.is_some()
+                && page.preview.is_none()
+                && pin.is_none(),
+            paused: page.request.second.is_some(),
+        }
+    }
+}
+
+/// The requested selection, and what the user can still inspect while it loads.
+pub(super) struct Pending {
+    second: Option<u64>,
+    name: Option<ReadingName>,
+    executable: Option<String>,
+    displayed: Option<Target>,
+    samples: Option<SampledCPU>,
+    controls: GroupControls,
+}
+
+impl Pending {
+    pub(super) fn matches(&self, chosen: &Chosen<'_>) -> bool {
+        self.second == chosen.second
+            && self.name == chosen.name
+            && self.executable.as_deref() == chosen.executable
+    }
+}
+
+/// Move the old projection out of the reader for the duration of a read.
+/// Never duplicate decoders or accumulate results over a series of previews.
+pub(super) struct GroupFrame {
+    controls: GroupControls,
+    samples: Option<SampledCPU>,
+    second: Option<u64>,
+    name: Option<ReadingName>,
+    executable: Option<String>,
+    newest_wall_ns: Option<u64>,
+    retention_seconds: Option<u64>,
+    points: super::Points,
+    panels: Vec<Rc<super::Panel>>,
+    seconds: Range<u64>,
+    apps: Option<super::AppList>,
+    executables: Vec<super::Executable>,
+    drawn: Option<super::Drawn>,
+}
+
+impl FilesChart {
+    pub(super) fn group_before_read(
+        &mut self,
+        route: &str,
+        chosen: &Chosen<'_>,
+        controls: GroupControls,
+        reads: &IncidentReads,
+    ) -> Option<GroupFrame> {
+        let previous = self.controls.replace(controls);
+        let pending = self.pending.take();
+        if route != APP_LIST_ROUTE
+            || self.route != route
+            || !self.read_since_hidden
+            || self.last_read != super::LastRead::Succeeded
+            || chosen.executable.is_none()
+            || self.read_app.as_ref() != chosen.app
+        {
+            return None;
+        }
+
+        let (controls, samples) = match pending {
+            Some(pending) => (pending.controls, pending.samples),
+            None if reads.wanted.is_none() => (previous?, None),
+            None if reads.check => return None,
+            None => (previous?, Some(reads.result?.ok()?)),
+        };
+        Some(GroupFrame {
+            controls,
+            samples,
+            second: self.read_second,
+            name: self.read_name,
+            executable: self.read_executable.take(),
+            newest_wall_ns: self.newest_wall_ns,
+            retention_seconds: self.retention_seconds,
+            points: std::mem::replace(&mut self.points, super::Points::new(&[])),
+            panels: self.panels.clone(),
+            seconds: self.panels_seconds.clone(),
+            apps: self.app_list.take(),
+            executables: std::mem::take(&mut self.executables),
+            drawn: self.drawn.take(),
+        })
+    }
+
+    fn keep_group(&mut self, prior: GroupFrame) {
+        let displayed = prior.second.map(|second| {
+            prior
+                .name
+                .map_or_else(|| Target::of_second(second), Target::of_name)
+        });
+        self.pending = Some(Pending {
+            second: self.read_second,
+            name: self.read_name,
+            executable: self.read_executable.take(),
+            displayed,
+            samples: prior.samples,
+            controls: prior.controls,
+        });
+
+        self.read_second = prior.second;
+        self.read_name = prior.name;
+        self.read_executable = prior.executable;
+        self.newest_wall_ns = prior.newest_wall_ns;
+        self.retention_seconds = prior.retention_seconds;
+        self.points = prior.points;
+        self.panels = prior.panels;
+        self.panels_seconds = prior.seconds;
+        self.app_list = prior.apps;
+        self.executables = prior.executables;
+        self.drawn = prior.drawn;
+    }
+}
+
 impl LiveDashboard {
-    pub(in crate::live_dashboard) fn incident_request(&mut self, cx: &mut Context<Self>) {
+    /// A worker can see an append before the watch fires. Recheck the selection
+    /// against a fresh chart read on completion before publishing the two together.
+    pub(super) fn incident_needs_check(&self) -> bool {
+        self.incident.borrow().check
+    }
+
+    pub(super) fn incident_wait(&mut self, prior: Option<GroupFrame>) -> bool {
         let selection = self.incident_selection();
         let mut reads = self.incident.borrow_mut();
-        reads.view = Some(cx.weak_entity());
         reads.select(selection);
+        reads.check = false;
+        if reads.wanted.is_none() || matches!(reads.result, Some(Ok(_))) {
+            return false;
+        }
+
+        let Some(prior) = prior else {
+            return false;
+        };
+        let Some(chart) = self.files_chart.as_mut() else {
+            unreachable!("a selected group has a chart");
+        };
+        chart.keep_group(prior);
+        true
+    }
+
+    pub(crate) fn incident_loading(&self) -> bool {
+        let reads = self.incident.borrow();
+        reads.wanted.is_some() && (reads.result.is_none() || reads.check)
+    }
+
+    pub(crate) fn incident_failure(&self) -> Option<String> {
+        self.incident
+            .borrow()
+            .result?
+            .err()
+            .map(|error| super::FilesError::Read(error).to_string())
+    }
+
+    fn pending_group(&self) -> Option<&Pending> {
+        self.files_chart_shown()?.pending.as_ref()
+    }
+
+    pub(crate) fn group_updating(&self) -> bool {
+        self.pending_group().is_some()
+    }
+
+    pub(crate) fn displayed_target(&self) -> Option<&Target> {
+        if let Some(pending) = self.pending_group() {
+            return pending.displayed.as_ref();
+        }
+
+        self.shown_preview().map(|preview| &preview.target)
+    }
+
+    pub(crate) fn displayed_group(&self) -> Option<&String> {
+        if let Some(chart) = self.files_chart_shown()
+            && chart.pending.is_some()
+        {
+            return chart.read_executable.as_ref();
+        }
+        self.request.executable.as_ref()
+    }
+
+    pub(crate) fn displayed_pin(&self) -> Option<u64> {
+        self.pending_group()
+            .map_or_else(|| self.pinned_second(), |frame| frame.controls.pin)
+    }
+
+    pub(crate) fn displayed_pause(&self) -> bool {
+        self.pending_group().map_or_else(
+            || self.request.second.is_some(),
+            |frame| frame.controls.paused,
+        )
+    }
+
+    pub(crate) fn displayed_range(&self) -> super::Range {
+        self.pending_group()
+            .map_or(self.range, |frame| frame.controls.range)
+    }
+
+    pub(crate) fn pending_window(&self) -> Option<super::TimeWindow> {
+        let chart = self.files_chart_shown()?;
+        chart.pending.as_ref()?;
+        let seconds = &chart.panels_seconds;
+        Some(super::TimeWindow {
+            first: seconds.start,
+            span: seconds.end - seconds.start,
+        })
+    }
+
+    pub(in crate::live_dashboard) fn incident_request(&mut self, cx: &mut Context<Self>) {
+        if !self.group_updating() {
+            let selection = self.incident_selection();
+            self.incident.borrow_mut().select(selection);
+        }
+        let mut reads = self.incident.borrow_mut();
+        reads.view = Some(cx.weak_entity());
         let Some(job) = reads.start() else {
             return;
         };
@@ -118,10 +347,7 @@ impl LiveDashboard {
 
         // A drag holds a time anchor even if it ends at the newest tick.
         // Inspect one tick only when the user hovers or pins it in that interval.
-        let dragged = matches!(self.range, crate::time_range::Range::Between { .. })
-            && self.hold.is_some()
-            && self.preview.is_none()
-            && self.pinned_second().is_none();
+        let dragged = GroupControls::of(self).dragged;
         let held = match chosen.second {
             Some(_) if !dragged => Some(chart.shown()?),
             _ => None,
@@ -174,6 +400,23 @@ impl LiveDashboard {
     }
 
     pub(crate) fn incident_status(&self) -> Option<String> {
+        if let Some(pending) = &self.files_chart_shown()?.pending {
+            let failed = self.incident_failure().is_some();
+            let state = if failed {
+                "Update failed"
+            } else {
+                "Updating…"
+            };
+            return Some(match pending.samples {
+                Some(samples) => format!(
+                    "CPU samples · {} measured · {} unavailable · {state}",
+                    samples.measured, samples.unavailable
+                ),
+                None if failed => "CPU samples · Update failed".into(),
+                None => "Updating CPU samples…".into(),
+            });
+        }
+
         let reads = self.incident.borrow();
         reads.wanted.as_ref()?;
         Some(match reads.result {
@@ -224,6 +467,7 @@ impl IncidentReads {
         self.sequence = self.sequence.strict_add(1);
         self.wanted = query.map(Arc::new);
         self.retried = false;
+        self.check = false;
         self.result = None;
         self.failed_at = None;
     }
@@ -247,6 +491,7 @@ impl IncidentReads {
         if completion.sequence == self.sequence {
             assert!(completion.result.is_some());
             self.result = completion.result;
+            self.check = true;
             if !self.retried
                 && let Some(Err(_)) = self.result
             {

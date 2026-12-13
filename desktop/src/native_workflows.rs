@@ -237,7 +237,6 @@ impl LiveDashboard {
             return;
         }
 
-        self.recording_show_newest();
         self.native.notice = Some("Recording opened".into());
     }
 

@@ -22,6 +22,56 @@ use crate::live_projection::files_projection::tests::{
 use crate::time_range::Range;
 
 #[gpui::test]
+fn every_hover_frame_names_the_reading_its_readout_and_links_show(cx: &mut TestAppContext) {
+    // Draw inside one dispatch so no deferred callback can repair an earlier
+    // frame. Cross a gap in both directions and then leave the chart.
+    let path = recording_path("files-hover-frames");
+    let recording = Recording::open(&path).unwrap();
+    append_readouts(&recording, MORNING, [(50.0, 0), (55.0, 1), (60.0, 2)]);
+    append_run_readouts(&recording, [2; 16], MORNING + 4, [(70.0, 0)]);
+    let (page, mut context) = window_from_files_on(cx, "cpu", path, MORNING + 5);
+
+    context.update(|window, cx| {
+        for (offset, expected) in [
+            (0, Some(50.0)),
+            (3, None),
+            (1, Some(55.0)),
+            (4, Some(70.0)),
+            (3, None),
+            (2, Some(60.0)),
+        ] {
+            let second = MORNING + offset;
+            page.update(cx, |page, cx| {
+                page.hover_reading_target(
+                    "live-cpu-plot".into(),
+                    Target::of_second(second),
+                    Instant::now(),
+                    cx,
+                );
+            });
+            window.refresh();
+            window.draw(cx).clear(cx);
+
+            let drawn = page.read(cx);
+            assert_eq!(drawn.shown_second(), Some(second));
+            assert_eq!(drawn.shown_summary()["cpu_celsius"].as_f64(), expected);
+            let link = drawn
+                .files_top_apps()
+                .unwrap()
+                .ok()
+                .map(|(_, target)| target.second);
+            assert_eq!(link, expected.map(|_| second));
+        }
+
+        page.update(cx, LiveDashboard::end_reading_preview);
+        window.refresh();
+        window.draw(cx).clear(cx);
+        assert_eq!(page.read(cx).shown_second(), Some(MORNING + 4));
+    });
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn a_hovered_second_s_readouts_read_that_second_of_the_files(cx: &mut TestAppContext) {
     // Goal: a hover on a page the files draw shows the hovered second's readings, read from the
     // files (TASK-224.7 scenario 5).

@@ -155,7 +155,7 @@ impl LiveDashboard {
         let ends = if let Some(drag) = self.drag.as_ref().filter(|drag| drag.chart == chart) {
             (drag.from, drag.to)
         } else {
-            let second = self.pinned_second()?;
+            let second = self.displayed_pin()?;
             (second, second)
         };
         let (left, right) = band_edges(window, ends)?;

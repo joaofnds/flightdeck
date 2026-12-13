@@ -173,6 +173,66 @@ fn the_same_selection_recovers_from_a_read_error_without_a_watch_event() {
     assert_eq!(reads.result.unwrap().unwrap().measured, 2);
 }
 
+#[gpui::test]
+fn failed_coverage_keeps_the_previous_frame_until_the_retry_succeeds(
+    cx: &mut gpui::TestAppContext,
+) {
+    // Hide the recording for one worker read. Check the visible time and
+    // cancellation control on failure, then recover the pin with one retry.
+    use super::super::app_list_tests::bundle_key;
+    use super::super::apps_tests::STEADY;
+    use super::super::groups_tests::{executable_filter, recording_of_programs, steady_groups};
+    use super::super::tests::{MORNING, window_from_files_after};
+    use recording_files::second::PROCESS_READINGS;
+
+    let path = recording_of_programs(
+        "coverage-retry",
+        steady_groups,
+        &[(0, [0; PROCESS_READINGS])],
+    );
+    let (page, mut context) =
+        window_from_files_after(cx, "apps", path.clone(), MORNING + 6, |page| {
+            page.request.app = Some(bundle_key(STEADY));
+            page.request.executable = Some(executable_filter(b"steady"));
+        });
+
+    page.update(&mut context, |page, cx| {
+        page.pin_second(MORNING + 2, cx);
+        page.files_chart_read_page(APP_LIST_ROUTE);
+
+        // Only the worker sees the outage. The chart can still read on completion.
+        let job = page.incident.borrow_mut().start().unwrap();
+        let hidden = path.with_extension("hidden");
+        std::fs::rename(&path, &hidden).unwrap();
+        let failed = job.run();
+        std::fs::rename(&hidden, &path).unwrap();
+        assert!(failed.result.unwrap().is_err());
+        page.incident.borrow_mut().finish(&failed);
+        page.files_chart_read_page(APP_LIST_ROUTE);
+        assert_eq!(page.shown_second(), Some(MORNING + 5));
+        assert_eq!(page.displayed_pin(), None);
+        assert!(page.incident_status().unwrap().contains("Update failed"));
+        assert!(page.held_reading().unwrap().failure.is_some());
+    });
+    context.run_until_parked();
+    // Go to latest can release the requested pin even if every retry fails.
+    assert!(context.debug_bounds("source-follow:Live").is_some());
+
+    page.update(&mut context, |page, cx| {
+        let later = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        assert!(page.incident.borrow_mut().retry_failed(later));
+        page.incident_request(cx);
+    });
+    context.run_until_parked();
+    page.read_with(&context, |page, _| {
+        assert_eq!(page.shown_second(), Some(MORNING + 2));
+        assert_eq!(page.displayed_pin(), Some(MORNING + 2));
+        assert!(page.held_reading().unwrap().failure.is_none());
+        assert!(!page.group_updating());
+    });
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
 #[test]
 fn a_new_run_in_the_same_span_replaces_a_range_read() {
     let path = recording_path("incident-watch");

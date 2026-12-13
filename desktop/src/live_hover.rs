@@ -103,7 +103,7 @@ impl Preview {
 
 impl LiveDashboard {
     pub(crate) fn reading_target(&self) -> Option<&Target> {
-        self.shown_preview().map(|preview| &preview.target)
+        self.displayed_target()
     }
 
     pub(crate) fn reading_target_source(&self) -> Option<&gpui::SharedString> {

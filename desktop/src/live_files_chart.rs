@@ -163,17 +163,40 @@ impl LiveDashboard {
         self.files_chart.as_ref().map(FilesChart::source)
     }
 
-    /// Draws the pages the files draw from the files of `recording`, a recording the user opened,
-    /// in place of those of the recording they drew, keeping nothing read of it. Where `recording`
-    /// holds no recording the pages stay as they were, and the error says why.
+    /// Keep the current watch, selection and displayed data until the requested
+    /// page has read its own files. A readable root alone can hide a refused day.
     pub(crate) fn files_open(&mut self, recording: PathBuf) -> Result<(), String> {
+        recording_check(&recording).map_err(files_open_refusal)?;
+        let route = self
+            .files_page_route()
+            .ok_or("Recording unchanged: unknown page")?;
         let Some(chart) = &mut self.files_chart else {
             unreachable!("only a window the files draw opens their recording");
         };
 
-        recording_check(&recording).map_err(files_open_refusal)?;
+        // Release cached rows before another recording can reserve its decoders.
+        // On refusal the old points remain usable and its next read refills the caches.
+        chart.reader.discard_open_parts();
+        chart.seconds_reader.discard_open_parts();
+        chart.cores.reader.discard_open_parts();
+        let mut next = FilesChart::new(recording);
+        next.window.plot_pixels = chart.window.plot_pixels;
+        next.window.signal.clone_from(&chart.window.signal);
+        next.error = next.watch_keep().err();
+        let request = Request::of_route(self.request.route.clone());
+        let chosen = Chosen::of(&request, None, None);
+        let range = self.range.for_another_recording();
+        next.read(route, Laid::Newest(range), (chart.window.clock)(), &chosen)
+            .map_err(|error| format!("Recording unchanged: {error}"))?;
+
         self.incident.borrow_mut().invalidate();
-        chart.reopen(recording);
+        std::mem::swap(&mut next.window, &mut chart.window);
+        *chart = next;
+        self.range = range;
+        self.request = request;
+        self.accept_recording_reset();
+        self.files_app_remember();
+        self.rebuild();
         Ok(())
     }
 
@@ -186,6 +209,7 @@ impl LiveDashboard {
 
         self.incident.borrow_mut().invalidate();
         chart.reopen(chart.window.live.clone());
+        self.range = self.range.for_another_recording();
     }
 
     /// Draws the pages the files draw with `chart`, what the closed window drew them with, before
@@ -262,6 +286,14 @@ impl LiveDashboard {
     /// why the charts may not be current, and lets go of it once the read and the watch succeed.
     /// Whether the page changed, so a frame must draw it.
     fn files_chart_read_page(&mut self, route: &'static str) -> bool {
+        // A watch wake can read before either the timer or the first shown frame.
+        if !self.files_chart_read_since_hidden()
+            && let Some(preview) = self.preview.take()
+        {
+            self.hover_ended(&preview);
+        }
+
+        let controls = incident::GroupControls::of(self);
         let laid = self
             .held_window()
             .map_or(Laid::Newest(self.range), Laid::Held);
@@ -270,19 +302,41 @@ impl LiveDashboard {
             return false;
         };
 
+        let prior = chart.group_before_read(route, &chosen, controls, &self.incident.borrow());
         let watched = chart.watch_keep();
         let now = (chart.window.clock)();
+        let previous = chart.last_read;
         let read = chart.read(route, laid, now, &chosen);
-        let drawn_changed = read == Ok(true);
+        let drawn_changed = read == Ok(true) || chart.last_read != previous || prior.is_some();
         let failure = read.as_ref().err().map(ToString::to_string);
         // A read that failed leaves the charts older than a watch that failed does, so its error
         // shows first.
-        let error = read.err().or(watched.err());
+        let error = read.as_ref().err().cloned().or(watched.err());
         let error_changed = chart.error != error;
         chart.error = error;
 
+        if read.is_ok() && self.incident_wait(prior) {
+            if let Some(error) = self.incident_failure() {
+                self.files_chart_read_shown(Some(error));
+            }
+            self.rebuild();
+            return true;
+        }
+
+        if read.is_err() && drawn_changed {
+            // The window keeps its own panels and inspector. A failed read
+            // must not put yesterday's plot under an empty or failed readout.
+            self.panels.clear();
+            self.install_loading_panels();
+            self.refresh_chart_inspector();
+            self.app_list.shown = None;
+        }
         let remembered = self.files_app_remember();
-        let shown_read = self.files_chart_read_shown(failure);
+        let shown_read = if read.is_ok() && self.incident_loading() {
+            false
+        } else {
+            self.files_chart_read_shown(failure.or_else(|| self.incident_failure()))
+        };
         if drawn_changed || remembered {
             self.rebuild();
         }
@@ -298,19 +352,12 @@ impl LiveDashboard {
             .is_some_and(|chart| chart.read_since_hidden)
     }
 
-    /// Whether the files' last read was for page `route`, whether or not it succeeded, since a
-    /// read that failed waits for the next tick or wake.
-    fn files_chart_read_for(&self, route: &'static str) -> bool {
-        self.files_chart
-            .as_ref()
-            .is_some_and(|chart| chart.route == route)
-    }
-
     /// Takes macOS's report that it hid the window, after which the charts hold the seconds of
     /// the files before the hide until the files are read again.
     pub(crate) fn files_chart_hidden(&mut self) {
         self.incident.borrow_mut().invalidate();
         if let Some(chart) = &mut self.files_chart {
+            chart.pending = None;
             chart.read_since_hidden = false;
         }
     }
@@ -321,7 +368,11 @@ impl LiveDashboard {
     fn files_chart_read_shown(&mut self, failure: Option<String>) -> bool {
         if let Some(hover) = &mut self.preview {
             if hover.complete {
-                return false;
+                if hover.failure == failure {
+                    return false;
+                }
+                hover.failure = failure;
+                return true;
             }
             hover.complete = true;
             hover.failure = failure;
@@ -331,7 +382,7 @@ impl LiveDashboard {
         let Some(hold) = &mut self.hold else {
             return false;
         };
-        if hold.reading.complete {
+        if hold.reading.complete && hold.reading.failure == failure {
             return false;
         }
 
@@ -362,8 +413,17 @@ impl LiveDashboard {
     /// it drew.
     pub(crate) fn files_chart_measure(&mut self, window: &Window, cx: &mut Context<Self>) {
         if let Some(route) = self.files_page_route() {
-            let read = self.files_chart_read_since_hidden() && self.files_chart_read_for(route);
-            if !self.settings.open && !read {
+            // The first frame after a retarget must not put a new cursor over
+            // the old values or links. Plot geometry alone can wait for layout.
+            let chosen = Chosen::of(&self.request, self.preview.as_ref(), self.hold.as_ref());
+            let read = self.files_chart.as_ref().is_some_and(|chart| {
+                chart.read_since_hidden
+                    && chart.route == route
+                    && chart.read_for_selection(&chosen)
+                    && (route != APP_LIST_ROUTE
+                        || chart.controls == Some(incident::GroupControls::of(self)))
+            });
+            if !self.settings.open && (!read || self.incident_needs_check()) {
                 self.files_chart_read_page(route);
             }
         }
@@ -485,7 +545,7 @@ impl LiveDashboard {
         if self.source() == SourceMode::Recorded {
             return "Recorded".into();
         }
-        if self.request.second.is_some() {
+        if self.displayed_pause() {
             return "Paused".into();
         }
         let Some(anchor) = self.files_anchor() else {
@@ -732,6 +792,8 @@ enum LastRead {
 /// The files the charts read, what they read of them and the charts they drew.
 pub(super) struct FilesChart {
     recording: PathBuf,
+    controls: Option<incident::GroupControls>,
+    pending: Option<incident::Pending>,
     /// What the window keeps whichever recording it shows.
     window: FilesWindow,
     reader: Reader,
@@ -937,6 +999,8 @@ impl FilesChart {
                 timings: FilesTimings::new(),
             },
             recording,
+            controls: None,
+            pending: None,
             reader: Reader::new(),
             route: "overview",
             retention_seconds: None,
@@ -990,6 +1054,7 @@ impl FilesChart {
     /// since the readers keep the files they decoded. It keeps neither what wakes the closed page
     /// nor the watch that wakes it, and the window opened again gives the page its own.
     fn closed(mut self) -> Self {
+        self.pending = None;
         self.window.signal = None;
         self.watch = None;
         self.read_since_hidden = false;
@@ -1684,7 +1749,15 @@ impl FilesChart {
         };
         charts_read
             && self.read_pixels == self.window.plot_pixels
-            && self.read_app.as_ref() == chosen.app
+            && self.read_for_selection(chosen)
+    }
+
+    fn read_for_selection(&self, chosen: &Chosen<'_>) -> bool {
+        if let Some(pending) = &self.pending {
+            return self.read_app.as_ref() == chosen.app && pending.matches(chosen);
+        }
+
+        self.read_app.as_ref() == chosen.app
             && self.read_executable.as_deref() == chosen.executable
             && self.read_second == chosen.second
             && self.read_name == chosen.name

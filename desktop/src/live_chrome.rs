@@ -56,7 +56,7 @@ impl LiveDashboard {
     /// The colour of the dot beside the source pill: green where the page follows the newest
     /// reading with one in hand, and muted otherwise.
     pub(crate) fn source_pill_dot(&self) -> u32 {
-        if self.request.second.is_none() && self.newest_reading_in_hand() {
+        if !self.displayed_pause() && self.newest_reading_in_hand() {
             return GREEN;
         }
         MUTED
@@ -292,6 +292,8 @@ impl LiveDashboard {
 
     /// Returns to the latest reading, and is disabled while the charts already follow it.
     fn latest_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        // A failed or pending pin can still be cancelled. Once cancelled,
+        // another click must not pause while the live result is loading.
         let paused = self.request.second.is_some();
         let label = self.source().following_label(true);
         icon_button("Go to latest reading", Icon::Latest, !paused).when(paused, |button| {

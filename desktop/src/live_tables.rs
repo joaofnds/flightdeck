@@ -63,7 +63,7 @@ impl LiveDashboard {
     }
 
     fn process_group_selected(&self) -> String {
-        let Some(key) = self.request.executable.as_ref() else {
+        let Some(key) = self.displayed_group() else {
             return "All process groups".into();
         };
 
@@ -106,7 +106,7 @@ impl LiveDashboard {
 
     /// CPU sample coverage for a named group, or the reason its history is unavailable.
     fn process_history_state(&self) -> Option<String> {
-        let filter = self.request.executable.as_deref();
+        let filter = self.displayed_group().map(String::as_str);
         crate::live_process_history::filter_reason(filter)
             .map(Into::into)
             .or_else(|| self.incident_status())

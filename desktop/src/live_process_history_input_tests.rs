@@ -8,6 +8,199 @@ use super::{InputDriver, OPENED_SECOND, PlotExit};
 use crate::live_projection::files_projection::tests::{appender_start, tick_at};
 
 #[gpui::test]
+fn rapid_group_previews_publish_the_reading_and_coverage_together(cx: &mut TestAppContext) {
+    // Draw twice without yielding to the worker. The complete window stays
+    // visible until the second hover wins, even if the first reply arrives.
+    let mut harness = open_example_groups(cx);
+    let driver = &mut harness.driver;
+    driver.name_group("worker");
+    let page = &driver.view;
+    let before = page.read_with(&driver.context, |page, _| page.shown_second());
+
+    driver.context.update(|window, cx| {
+        for second in [OPENED_SECOND - 3, OPENED_SECOND - 2] {
+            page.update(cx, |page, cx| {
+                page.hover_reading_target(
+                    NAMED_CPU_PLOT.into(),
+                    crate::live_hover::Target::of_second(second),
+                    std::time::Instant::now(),
+                    cx,
+                );
+            });
+            window.refresh();
+            window.draw(cx).clear(cx);
+
+            let drawn = page.read(cx);
+            assert_eq!(drawn.shown_second(), before);
+            assert_eq!(drawn.reading_target(), None);
+            assert_eq!(
+                drawn.incident_status().as_deref(),
+                Some("CPU samples · 4 measured · 4 unavailable · Updating…")
+            );
+        }
+    });
+    driver.context.run_until_parked();
+
+    page.read_with(&driver.context, |page, _| {
+        assert_eq!(page.shown_second(), Some(OPENED_SECOND - 2));
+        assert_eq!(
+            page.incident_status().as_deref(),
+            Some("CPU samples · 2 measured · 0 unavailable")
+        );
+    });
+    harness.teardown();
+}
+
+#[gpui::test]
+fn pinning_a_pending_preview_never_marks_a_different_reading(cx: &mut TestAppContext) {
+    // Commit the hover before the background reply can reach the window.
+    let mut harness = open_example_groups(cx);
+    let driver = &mut harness.driver;
+    driver.name_group("worker");
+    let page = &driver.view;
+    let second = OPENED_SECOND - 2;
+
+    driver.context.update(|window, cx| {
+        page.update(cx, |page, cx| {
+            page.hover_reading_target(
+                NAMED_CPU_PLOT.into(),
+                crate::live_hover::Target::of_second(second),
+                std::time::Instant::now(),
+                cx,
+            );
+        });
+        window.refresh();
+        window.draw(cx).clear(cx);
+        page.update(cx, |page, cx| page.pin_second(second, cx));
+        window.refresh();
+        window.draw(cx).clear(cx);
+
+        let drawn = page.read(cx);
+        assert_eq!(drawn.displayed_pin(), None);
+        assert_eq!(drawn.reading_target(), None);
+        assert_eq!(drawn.shown_second(), Some(OPENED_SECOND - 1));
+    });
+    driver.context.run_until_parked();
+
+    page.read_with(&driver.context, |page, _| {
+        assert_eq!(page.shown_second(), Some(second));
+        assert_eq!(page.displayed_pin(), Some(second));
+    });
+    driver.expect_readings(&NAMED_HOVERED_READINGS);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn the_next_preview_keeps_the_pin_adopted_from_a_completed_hover(cx: &mut TestAppContext) {
+    // Pin a resolved hover without moving the cursor, then draw a new
+    // preview before its worker finishes. The saved pin must stay put.
+    let mut harness = open_example_groups(cx);
+    let driver = &mut harness.driver;
+    driver.name_group("worker");
+    let second = OPENED_SECOND - 2;
+    driver.hover_second_on(NAMED_CPU_PLOT, second);
+    driver
+        .view
+        .update(&mut driver.context, |page, cx| page.pin_second(second, cx));
+    driver.context.run_until_parked();
+
+    driver.context.update(|window, cx| {
+        driver.view.update(cx, |page, cx| {
+            page.hover_reading_target(
+                NAMED_CPU_PLOT.into(),
+                crate::live_hover::Target::of_second(OPENED_SECOND - 3),
+                std::time::Instant::now(),
+                cx,
+            );
+        });
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let drawn = driver.view.read(cx);
+        assert_eq!(drawn.shown_second(), Some(second));
+        assert_eq!(drawn.displayed_pin(), Some(second));
+        assert!(drawn.displayed_pause());
+    });
+    driver.context.run_until_parked();
+    harness.teardown();
+}
+
+#[gpui::test]
+fn the_frame_after_a_gap_waits_for_the_new_readings_coverage(cx: &mut TestAppContext) {
+    // The fourth second before the clock has no tick. A pending hover
+    // must keep the gap and must not restore a sample count from before it.
+    let mut harness = open_example_groups(cx);
+    let driver = &mut harness.driver;
+    driver.name_group("worker");
+    let page = &driver.view;
+
+    driver.context.update(|window, cx| {
+        for second in [OPENED_SECOND - 4, OPENED_SECOND - 2] {
+            page.update(cx, |page, cx| {
+                page.hover_reading_target(
+                    NAMED_CPU_PLOT.into(),
+                    crate::live_hover::Target::of_second(second),
+                    std::time::Instant::now(),
+                    cx,
+                );
+            });
+            window.refresh();
+            window.draw(cx).clear(cx);
+            assert_eq!(page.read(cx).shown_second(), Some(OPENED_SECOND - 4));
+        }
+        assert_eq!(
+            page.read(cx).incident_status().as_deref(),
+            Some("Updating CPU samples…")
+        );
+    });
+    driver.context.run_until_parked();
+
+    driver.expect_readings(&NAMED_HOVERED_READINGS);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn an_append_before_the_worker_opens_is_in_the_plot_and_the_sample_count(cx: &mut TestAppContext) {
+    // Fill a gap in a dragged interval after the frame asks for coverage,
+    // before the worker runs. No watch or timer repairs the displayed chart.
+    let mut harness = open_example_groups(cx);
+    let driver = &mut harness.driver;
+    driver.name_group("worker");
+    let recording = Recording::open(&driver.shown_recording()).unwrap();
+    let mut appender = appender_start(&recording, [2; 16]);
+    let mut tick = Second::new();
+    tick_at(&mut tick, OPENED_SECOND - 4, 0);
+    tick.processes
+        .push(example_process(10, 0, [0; PROCESS_READINGS]));
+
+    driver.context.update(|window, cx| {
+        driver.view.update(cx, |page, cx| {
+            page.select_range(
+                crate::time_range::Range::Between {
+                    first: OPENED_SECOND - 12,
+                    last: OPENED_SECOND - 2,
+                },
+                cx,
+            );
+        });
+        window.refresh();
+        window.draw(cx).clear(cx);
+        assert!(driver.view.read(cx).group_updating());
+        assert_eq!(appender.append(&tick, example_program), Outcome::Written);
+        appender.close();
+    });
+    driver.context.run_until_parked();
+
+    let count = driver.panel_reading("live-process-group-cpu", |panel| {
+        panel.places.as_ref().unwrap().len()
+    });
+    assert_eq!(count, 4);
+    assert!(
+        driver.reading_is_visible("process-history-state:CPU samples · 2 measured · 5 unavailable")
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
 fn a_drag_before_the_held_second_counts_the_dragged_interval(cx: &mut TestAppContext) {
     let mut harness = open_example_groups(cx);
     harness.driver.name_group("worker");
@@ -48,6 +241,26 @@ fn a_drag_ending_at_the_newest_tick_counts_the_entire_stretch(cx: &mut TestAppCo
         status.as_deref(),
         Some("CPU samples · 4 measured · 4 unavailable")
     );
+
+    // The second is unchanged but the coverage switches to one tick.
+    driver.context.update(|window, cx| {
+        driver.view.update(cx, |page, cx| {
+            page.hover_reading_target(
+                NAMED_CPU_PLOT.into(),
+                crate::live_hover::Target::of_second(OPENED_SECOND - 1),
+                std::time::Instant::now(),
+                cx,
+            );
+        });
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let drawn = driver.view.read(cx);
+        assert_eq!(
+            drawn.incident_status().as_deref(),
+            Some("CPU samples · 4 measured · 4 unavailable · Updating…")
+        );
+    });
+    driver.context.run_until_parked();
     harness.teardown();
 }
 

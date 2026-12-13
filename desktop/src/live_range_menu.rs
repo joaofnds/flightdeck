@@ -10,13 +10,13 @@ const RAISED: u32 = 0x002c_2f35;
 impl LiveDashboard {
     /// What the picker reads: the stretch the charts show.
     pub(crate) fn range_label(&self) -> String {
-        self.range.label(&self.picker_anchor())
+        self.displayed_range().label(&self.picker_anchor())
     }
 
     /// The buttons beside the picker: back to the last 15 minutes while zoomed, and to the
     /// latest reading while paused.
     pub(crate) fn range_buttons(&self, latest: AnyElement, cx: &mut Context<Self>) -> Div {
-        let zoomed = self.range != Range::History;
+        let zoomed = self.displayed_range() != Range::History;
         div()
             .flex()
             .items_center()
@@ -61,7 +61,7 @@ impl LiveDashboard {
         let range = Range::minutes(minutes);
         // A range past what the page reaches back shows as much as it reaches, so the choice of
         // that is the one ticked.
-        let chosen = self.range.shown(self.range_reach_seconds()) == range;
+        let chosen = self.displayed_range().shown(self.range_reach_seconds()) == range;
         div()
             .id(gpui::SharedString::from(format!("range-{minutes}")))
             .debug_selector(move || format!("time-range-{minutes}m"))
@@ -148,11 +148,19 @@ impl LiveDashboard {
     /// the page has a reading.
     fn picker_window(&self) -> crate::chart_axes::TimeWindow {
         self.view_window()
-            .unwrap_or_else(|| self.range.window(&self.picker_anchor()))
+            .unwrap_or_else(|| self.displayed_range().window(&self.picker_anchor()))
     }
 
     /// What the picker lays the range against, which is second 0 until the page has a reading.
     fn picker_anchor(&self) -> crate::time_range::Anchor {
+        if let Some(window) = self.pending_window() {
+            let last = window.first + window.span - 1;
+            return crate::time_range::Anchor {
+                selected: last,
+                context_last: last,
+                reach_seconds: self.range_reach_seconds(),
+            };
+        }
         self.range_anchor().unwrap_or(crate::time_range::Anchor {
             selected: 0,
             context_last: 0,

@@ -157,23 +157,25 @@ the arrow keys reached, pins that reading instead: every page with a time select
 then shows it and marks it with a band on each chart. A hover still shows the hovered
 second across the page, and leaving the plot returns to the pinned one rather than the
 live selection, until Go to latest reading, the range's reset or another recording lets
-it go. Missing
-readings stay unavailable. A hover reads the hovered second's readings from the files,
-which complete it as the page draws its next frame. Charts retain their time range and
-position during inspection.
+it go. Missing readings stay unavailable. Charts retain their time range and position
+during inspection. When a named group needs new CPU sample counts, the page keeps the
+previous readings and marks them “Updating…” until the counts and charts agree.
+“Update failed” means the previous selection is still on display.
 
-Open recording uses the native folder picker. The window's pages then show the chosen
-recording's files from its newest second. A folder that holds no recording, or files that fail
-their checks, leave the window as it was, with a notice that says why. The window opened again
-after it closes shows the live recording.
+Open recording uses the native folder picker. The page reads the new recording before
+switching to its newest second. A failed open leaves the current recording, range and
+pin in place with a notice explaining why. A successful open keeps a duration such as
+Last 5 minutes. An interval dragged on the old recording resets to Last 15 minutes.
+Closing the window and opening it again returns to the live recording.
 Native menus support closing the window and quitting.
 
 Rendering uses GPUI's Metal backend, canvas paths and a virtualized list of panel rows. A
 250 ms main-thread timer ticks the page and the recording process, with an 8 ms poll while the
 page settles after a hide, a show or a hover (`src/collector_lifecycle_application.rs`). The page
-reads the recording's files on the main thread: at its tick where nothing watches them, and
-otherwise at each wake of a watch on the files the recording appends to, so a second reaches
-the charts as it lands (`src/live_files_chart.rs`, `src/live_files_watch.rs`). A page reaches
+reads chart data on the main thread when the selection changes, when a watch wakes
+or at each tick without a watch. A worker reads CPU sample counts for a named group.
+The page checks the chart again when those counts arrive, since the collector may
+have appended a reading in the meantime (`src/live_files_chart.rs`, `src/live_files_watch.rs`). A page reaches
 back at most an hour from its newest second. Each chart reads the coarsest level the recording
 keeps whose span is no wider than the time one pixel of the chart covers
 (`../recording_files/src/level.rs`). A window macOS hides lets go of what its charts read, and the

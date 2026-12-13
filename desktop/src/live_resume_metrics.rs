@@ -248,7 +248,7 @@ impl LiveDashboard {
         }
 
         started.render_ms = Some(started.clock.elapsed().as_secs_f64() * 1000.0);
-        if !self.resume_frame_ready() {
+        if self.incident_loading() || !self.resume_frame_ready() {
             return;
         }
 
@@ -272,7 +272,7 @@ impl LiveDashboard {
         let Some(started) = &self.resume_metrics.started else {
             return;
         };
-        if !started.fresh_cause.fresh_at_files_frame() {
+        if self.incident_loading() || !started.fresh_cause.fresh_at_files_frame() {
             return;
         }
         if self.resume_metrics.frame_pending {
@@ -293,7 +293,9 @@ impl LiveDashboard {
             hold_failure: self
                 .held_reading()
                 .and_then(|reading| reading.failure.clone()),
-            files_failure: self.files_read_failure(),
+            files_failure: self
+                .files_read_failure()
+                .or_else(|| self.incident_failure()),
         };
         if let Err(error) = self.resume_metrics.finish(&frame) {
             eprintln!("Resume measurement finish: {error}");

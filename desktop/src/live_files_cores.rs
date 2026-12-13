@@ -17,7 +17,7 @@ pub(super) struct FilesCores {
     pub(super) cpus: u32,
     /// The reader of the heatmap's seconds where the page's other reads hold none of them, apart
     /// from the page's other readers, since a reader keeps the files of its last read alone.
-    reader: Reader,
+    pub(super) reader: Reader,
     /// The heatmap's seconds `reader` read, of a page of logical CPUs.
     history: Points,
     /// The heatmap the last read drew, none before it and none where the files held no reading.

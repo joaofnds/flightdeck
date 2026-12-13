@@ -70,6 +70,7 @@ impl LiveDashboard {
             self.resume_reported_hide();
         }
         if !visible {
+            self.pointer = crate::live_hover::controller::PointerPlace::OutsideWindow;
             self.files_chart_hidden();
         }
         self.presence = self.presence.reported(visible);
@@ -524,6 +525,8 @@ impl LiveDashboard {
 
         self.expanded = None;
         self.request.executable = None;
+        self.drag = None;
+        self.app_list.shown = None;
         self.hidden.clear();
         self.chart_hover = None;
         self.preview = None;
@@ -634,7 +637,7 @@ impl LiveDashboard {
 
     /// The seconds the charts show, which is the whole history unless a range narrows it.
     pub(crate) fn view_window(&self) -> Option<crate::chart_axes::TimeWindow> {
-        if let Some(window) = self.held_window() {
+        if let Some(window) = self.pending_window().or_else(|| self.held_window()) {
             return Some(window);
         }
 

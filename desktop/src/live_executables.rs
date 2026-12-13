@@ -209,7 +209,7 @@ impl LiveDashboard {
                 .child("Executable unavailable")
                 .into_any_element();
         };
-        let selected = self.request.executable.as_ref() == Some(&group.key);
+        let selected = self.displayed_group() == Some(&group.key);
         let key = group.key.clone();
         let metrics = group.metrics();
         let disk_selector = format!("executable-disk:{}:{}", group.key, metrics[DISK_COLUMN]);
@@ -256,6 +256,8 @@ impl LiveDashboard {
 
 impl LiveDashboard {
     pub(crate) fn select_executable(&mut self, executable: Option<String>) {
+        // Closing the picker can uncover a plot directly under the click.
+        self.pointer = crate::live_hover::controller::PointerPlace::AtPick;
         self.request.executable = executable;
         if let Some(preview) = &self.preview {
             let target = preview.target.clone();
