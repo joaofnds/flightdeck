@@ -31,6 +31,7 @@ pub(crate) mod harness;
 mod model_tests;
 #[cfg(test)]
 mod recovery_tests;
+mod reserve;
 mod seal;
 #[cfg(test)]
 mod tests;
@@ -311,6 +312,7 @@ pub struct Shared {
     current_minute: AtomicU64,
     /// Once the sealer spends the reserve, appends wait until it has been restored.
     awaiting_reserve: AtomicBool,
+    reserve: reserve::Extra,
     /// Whether the run has ended, so the appender opens no more files and `closed_below` is
     /// past its last.
     ended: AtomicBool,
@@ -323,6 +325,7 @@ impl Shared {
             closed_below: AtomicU32::new(0),
             current_minute: AtomicU64::new(u64::MAX),
             awaiting_reserve: AtomicBool::new(false),
+            reserve: reserve::Extra::default(),
             ended: AtomicBool::new(false),
         })
     }

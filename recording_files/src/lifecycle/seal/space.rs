@@ -1,12 +1,12 @@
 //! A seal gets one more chance on a full disk. Spending the reserve stops appends
 //! until retention or the user has made room for the next seal too.
-use std::io::{self, Write};
+use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::sync::atomic::Ordering;
 
 use super::{Build, Failure, Name, Notice, PassStep, SealEnd, Sealer, Steps};
 
-const RESERVE_BYTES: u64 = 1024 * 1024;
-static RESERVE_ZEROS: [u8; 64 * 1024] = [0; 64 * 1024];
+use crate::lifecycle::reserve::{BASE_BYTES, fill};
 
 impl<Builder: Build> Sealer<Builder> {
     pub(super) fn seal(&mut self, name: &Name, steps: Steps<'_>) -> Result<SealEnd, Failure> {
@@ -25,6 +25,7 @@ impl<Builder: Build> Sealer<Builder> {
             return result;
         }
         self.shared.awaiting_reserve.store(true, Ordering::Release);
+        self.shared.reserve.release()?;
         let reserve = Name::text("reserve");
         match self.root.remove(&reserve) {
             Ok(()) => self.seal_once(name, steps),
@@ -54,16 +55,17 @@ impl<Builder: Build> Sealer<Builder> {
 
     fn reserve_ensure(&self) -> io::Result<()> {
         let name = Name::text("reserve");
-        let mut file = match self.root.create_file(&name) {
+        let file = match self.root.create_file(&name) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 let existing = self.root.open_regular(&name)?;
-                let length = existing.metadata()?.len();
-                if length == RESERVE_BYTES {
+                let metadata = existing.metadata()?;
+                let length = metadata.len();
+                if length == BASE_BYTES && metadata.blocks().saturating_mul(512) >= BASE_BYTES {
                     return Ok(());
                 }
                 // A crash during creation may leave only some of the blocks.
-                if length > RESERVE_BYTES {
+                if length > BASE_BYTES {
                     return Err(io::ErrorKind::InvalidData.into());
                 }
                 drop(existing);
@@ -72,12 +74,10 @@ impl<Builder: Build> Sealer<Builder> {
             }
             Err(error) => return Err(error),
         };
-        for _chunk in 0..16 {
-            if let Err(error) = file.write_all(&RESERVE_ZEROS) {
-                drop(file);
-                self.root.remove(&name)?;
-                return Err(error);
-            }
+        if let Err(error) = fill(&file, 0, BASE_BYTES) {
+            drop(file);
+            self.root.remove(&name)?;
+            return Err(error);
         }
         Ok(())
     }

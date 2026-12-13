@@ -9,6 +9,7 @@ use std::sync::atomic::Ordering;
 
 use model::programs::Program;
 
+use super::reserve::ReservedWrite;
 use super::{OPEN_ENTRIES_MAX, Recording, Run, Shared};
 use crate::bounds::FACTS_BYTES_MAX;
 use crate::directory::{Directory, Listing, Synced, file_sync};
@@ -238,7 +239,12 @@ impl Appender {
         let Some(current) = &mut self.current else {
             unreachable!("a file is open before an append");
         };
-        self.writer.append(second, programs, &mut current.file)
+        let mut output = ReservedWrite {
+            file: &mut current.file,
+            length: self.writer.whole_length(),
+            reserve: &self.shared.reserve,
+        };
+        self.writer.append(second, programs, &mut output)
     }
 
     /// Leave room in the reader's listing for this part and the one temporary
@@ -252,6 +258,10 @@ impl Appender {
         if listed.past_bound {
             return Err(self.pause(wall_minute, Outcome::Backlog));
         }
+        self.shared
+            .reserve
+            .prepare(&self.open, self.run)
+            .map_err(|error| self.failed(error.kind(), None, wall_minute))?;
         self.open_new(wall_minute)
             .map_err(|(error, cleanup)| self.failed(error.kind(), cleanup, wall_minute))
     }

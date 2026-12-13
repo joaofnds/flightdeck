@@ -4,7 +4,68 @@ use crate::lifecycle::harness::{
     Mac, Process, files, names, open_listing, recording_path, second_at,
 };
 use crate::lifecycle::{OPEN_ENTRIES_MAX, Outcome, no_steps};
-use crate::second::Second;
+use crate::second::{PROCESS_READINGS, Second, Usage};
+
+#[test]
+fn a_sparse_reserve_does_not_count_as_space_for_a_seal() {
+    // Goal: a previous interruption cannot leave the recorder trusting a hole.
+    // Method: restart with a reserve of the right length but no allocated blocks.
+    use std::os::unix::fs::MetadataExt;
+    let scratch = Scratch::new("sparse");
+    let path = recording_path(&scratch.0);
+    let mac = Mac::booted_at(1_796_119_200);
+    drop(Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap());
+    let reserve = path.join("reserve");
+    let file = std::fs::File::options().write(true).open(&reserve).unwrap();
+    file.set_len(0).unwrap();
+    file.set_len(1 << 20).unwrap();
+    drop(file);
+
+    let _process = Process::start(&path, &mac, [2; 16], &mut no_steps).unwrap();
+
+    assert!(std::fs::metadata(reserve).unwrap().blocks() * 512 >= 1 << 20);
+}
+
+#[test]
+fn a_large_last_minute_can_seal_on_a_full_volume() {
+    // Goal: the initial reserve alone cannot accommodate a large minute.
+    // Method: append high entropy readings, fill the volume and check the published size.
+    let disk = Disk::attached("large", 32).unwrap();
+    let path = recording_path(disk.mount());
+    let mut mac = Mac::booted_at(1_796_119_200);
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    let mut second = Second::new();
+    let mut random = 1_u64;
+    for tick in 0..20 {
+        second_at(&mut second, &mac, tick, 2_000);
+        for row in &mut second.processes {
+            let mut values = [0; PROCESS_READINGS];
+            for value in &mut values {
+                random = random
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1);
+                *value = i64::try_from(random >> 48).unwrap();
+            }
+            row.usage = Usage::read(values);
+        }
+        assert_eq!(process.append(&second), Outcome::Written);
+        mac.wait(1);
+    }
+    process.appender.close();
+    let input = path.join("open").join(&open_listing(&path)[0].0);
+    let open_bytes = std::fs::metadata(input).unwrap().len();
+    fill(&disk.mount().join("filler")).unwrap();
+
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+
+    let minutes = files(&path);
+    assert_eq!(minutes.len(), 1);
+    let minute = path.join(&minutes[0].0).join(&minutes[0].1);
+    let minute_bytes = std::fs::metadata(minute).unwrap().len();
+    eprintln!("Open bytes {open_bytes}, minute bytes {minute_bytes}");
+    assert!(minute_bytes > 1 << 20);
+    assert!(open_listing(&path).is_empty());
+}
 
 #[test]
 fn a_full_volume_still_seals_the_last_part_then_waits_for_room() {
