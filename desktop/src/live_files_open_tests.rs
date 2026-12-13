@@ -707,6 +707,38 @@ fn returning_from_settings_uses_the_shorter_period_before_a_watch_wake(cx: &mut 
 }
 
 #[gpui::test]
+fn a_held_page_follows_a_replacement_with_the_same_minute_name(cx: &mut TestAppContext) {
+    // Goal: a repair updates the held reading and the chart without moving the hold.
+    // Method: replace only the first sealed minute while the recorder is idle.
+    let path = recording_path("files-held-repair");
+    let recording = Recording::open(&path).unwrap();
+    append_each_minute(&recording, [50.0, 60.0, 70.0]);
+    process_started(&recording, MORNING + 4 * 60);
+    let original = minute_file(&path, [1; 16], MORNING);
+    let repaired = recording_path("files-repaired-minute");
+    let replacement = Recording::open(&repaired).unwrap();
+    append_each_minute(&replacement, [80.0]);
+    process_started(&replacement, MORNING + 4 * 60);
+    let minute = minute_file(&repaired, [1; 16], MORNING);
+    assert_eq!(minute.file_name(), original.file_name());
+    let (page, mut context) = window_from_files_on(cx, "cpu", path, MORNING + 121);
+    show_every_chart(&mut context);
+    let (signal, signaled) = signal_channel();
+    page.update(&mut context, |page, _| page.files_chart_wake_with(signal));
+    hold_second(&page, &mut context, MORNING);
+    assert_eq!(celsius_shown(&page, &context), Some(50.0));
+
+    std::fs::rename(minute, original).unwrap();
+    assert_eq!(signaled.recv_timeout(WAIT), Ok(()));
+    page.update(&mut context, LiveDashboard::files_chart_wake);
+    context.run_until_parked();
+
+    assert_eq!(celsius_shown(&page, &context), Some(80.0));
+    assert_eq!(temperatures_drawn(&page, &context), [80.0, 60.0, 70.0]);
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn a_shorter_period_wakes_a_held_page_without_an_append(cx: &mut TestAppContext) {
     // Goal: a held reading disappears when it expires, even while the recorder is idle.
     // Method: hold an older minute, shorten retention, then service only the file watch.
