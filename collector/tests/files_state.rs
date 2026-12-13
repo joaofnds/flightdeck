@@ -46,6 +46,27 @@ mod tests {
     }
 
     #[test]
+    fn a_full_open_directory_tells_the_app_why_recording_paused() {
+        // Goal: a reader never loses access to its last open parts due to silent accumulation.
+        // Method: leave only a temporary file slot and inspect the collector's state messages.
+        let scratch = Scratch::new("files-state-backlog");
+        let recording = scratch.path.join("recording");
+        drop(Recording::open(&recording).unwrap());
+        let open = recording.join("open");
+        for index in 1..recording_files::lifecycle::OPEN_ENTRIES_MAX {
+            std::fs::File::create_new(open.join(index.to_string())).unwrap();
+        }
+
+        let output = timed(&recording, 2).output().unwrap();
+
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            format!("{PROTOCOL}\npaused: waiting for room in the open directory\n")
+        );
+    }
+
+    #[test]
     fn a_process_that_cannot_seal_a_minute_says_it_is_unsaved() {
         // Goal: the app learns that a minute is left unsealed until the next start, so the
         // window does not say all is well while that minute is out of the recording's reach.

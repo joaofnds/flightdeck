@@ -9,9 +9,9 @@ use std::sync::atomic::Ordering;
 
 use model::programs::Program;
 
-use super::{Recording, Run, Shared};
+use super::{OPEN_ENTRIES_MAX, Recording, Run, Shared};
 use crate::bounds::FACTS_BYTES_MAX;
-use crate::directory::{Directory, Synced, file_sync};
+use crate::directory::{Directory, Listing, Synced, file_sync};
 use crate::facts::facts_decode;
 use crate::names::open_name;
 use crate::open_file::{Appended, OpenFileWriter, OpenHeader};
@@ -20,6 +20,8 @@ use crate::second::Second;
 
 #[cfg(test)]
 mod checkpoint_tests;
+#[cfg(test)]
+mod space_tests;
 
 /// What every open file's header carries besides who the run is.
 #[derive(Clone, Copy, Debug)]
@@ -44,6 +46,8 @@ pub enum Outcome {
     /// The disk is full, so the second is a gap, and the recording is paused until an append
     /// a minute later finds room.
     Paused,
+    /// There is no slot left for another recoverable part and a temporary seal.
+    Backlog,
     /// A write failed for another reason, so the second is a gap, and the next second is
     /// appended where the last whole one ended. Where the file could not be taken back to its
     /// last whole second, `cleanup` says why, and the next second opens a new file.
@@ -66,6 +70,7 @@ pub struct AppendPosition {
 /// Appends a run's seconds to its open files, through a writer taken at start.
 pub struct Appender {
     open: Directory,
+    listing: Listing,
     run: [u8; 16],
     boot: u128,
     retention_offset_ns: i64,
@@ -74,8 +79,8 @@ pub struct Appender {
     current: Option<Current>,
     next_part: u32,
     shared: Arc<Shared>,
-    /// The wall minute of the second that found the disk full, while the recording is paused.
-    paused_at: Option<u64>,
+    /// The wall minute of the first refused tick and the reason for the pause.
+    paused_at: Option<(u64, Outcome)>,
     /// The tick number of the run's last second written.
     tick_last: Option<u64>,
 }
@@ -99,6 +104,7 @@ impl Appender {
         facts.extend_from_slice(start.facts);
         Ok(Self {
             open: recording.open_directory().duplicate()?,
+            listing: Listing::new(),
             run,
             boot,
             retention_offset_ns: start.retention_offset_ns,
@@ -127,7 +133,7 @@ impl Appender {
         }
     }
 
-    /// Whether the recording is paused for a full disk.
+    /// Whether the recording is waiting for storage or for a backlog to clear.
     #[must_use]
     pub fn paused(&self) -> bool {
         self.paused_at.is_some()
@@ -148,11 +154,14 @@ impl Appender {
         }
         let wall_second = second.tick.wall_ns / NANOSECONDS_PER_SECOND;
         let wall_minute = wall_second / 60;
-        if let Some(paused_at) = self.paused_at {
+        if let Some((paused_at, reason)) = self.paused_at {
             // A paused recording tries again once a minute.
             if wall_minute == paused_at {
-                return Outcome::Paused;
+                return reason;
             }
+        }
+        if self.shared.awaiting_reserve.load(Ordering::Acquire) {
+            return self.pause(wall_minute, Outcome::Paused);
         }
         let new_file = match &self.current {
             None => true,
@@ -160,18 +169,14 @@ impl Appender {
                 current.wall_minute != wall_minute || wall_second < current.wall_second_last
             }
         };
-        if new_file {
-            self.close();
-            if let Err((error, cleanup)) = self.open_new(wall_minute) {
-                return self.failed(error.kind(), cleanup, wall_minute);
-            }
+        if new_file && let Err(outcome) = self.open_next(wall_minute) {
+            return outcome;
         }
         let appended = self.append_written(second, &programs);
         let appended = match appended {
             Ok(Appended::NewPartNeeded) => {
-                self.close();
-                if let Err((error, cleanup)) = self.open_new(wall_minute) {
-                    return self.failed(error.kind(), cleanup, wall_minute);
+                if let Err(outcome) = self.open_next(wall_minute) {
+                    return outcome;
                 }
                 self.append_written(second, &programs)
             }
@@ -236,6 +241,21 @@ impl Appender {
         self.writer.append(second, programs, &mut current.file)
     }
 
+    /// Leave room in the reader's listing for this part and the one temporary
+    /// file a seal or build can create. Count every name, including prior runs.
+    fn open_next(&mut self, wall_minute: u64) -> Result<(), Outcome> {
+        self.close();
+        let listed = self
+            .listing
+            .list(&self.open, OPEN_ENTRIES_MAX - 2, |_| {})
+            .map_err(|error| self.failed(error.kind(), None, wall_minute))?;
+        if listed.past_bound {
+            return Err(self.pause(wall_minute, Outcome::Backlog));
+        }
+        self.open_new(wall_minute)
+            .map_err(|(error, cleanup)| self.failed(error.kind(), cleanup, wall_minute))
+    }
+
     /// Opens the file of the next part for `wall_minute`, giving the error and, where a file
     /// that could not be begun was not deleted, why, which a start's recovery then deletes.
     fn open_new(&mut self, wall_minute: u64) -> Result<(), (io::Error, Option<io::ErrorKind>)> {
@@ -292,11 +312,17 @@ impl Appender {
     ) -> Outcome {
         match error {
             io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => {
-                self.paused_at = Some(wall_minute);
-                Outcome::Paused
+                self.pause(wall_minute, Outcome::Paused)
             }
             error => Outcome::Gap { error, cleanup },
         }
+    }
+
+    fn pause(&mut self, wall_minute: u64, reason: Outcome) -> Outcome {
+        // Even when the next tick cannot fit, the last whole prefix can still seal.
+        self.close();
+        self.paused_at = Some((wall_minute, reason));
+        reason
     }
 }
 

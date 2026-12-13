@@ -612,7 +612,8 @@ fn report_children_spent(
 fn record_outcome_report(tick: u64, outcome: Outcome, told_last: Option<Told>) -> Option<Told> {
     let told = match outcome {
         Outcome::Written => Told::Recording,
-        Outcome::Paused => Told::Paused,
+        Outcome::Paused => Told::Paused("the disk is full"),
+        Outcome::Backlog => Told::Paused("waiting for room in the open directory"),
         Outcome::Gap { error, cleanup } => {
             diagnostics::error(format_args!(
                 "collector: tick {tick} is a gap, its write failed with {error:?}, and taking \
@@ -629,11 +630,11 @@ fn record_outcome_report(tick: u64, outcome: Outcome, told_last: Option<Told>) -
             diagnostics::error(format_args!("collector: tick {tick} records"));
             tell(&[told::RECORDING]);
         }
-        Told::Paused => {
+        Told::Paused(reason) => {
             diagnostics::error(format_args!(
-                "collector: tick {tick} paused the recording, the disk is full"
+                "collector: tick {tick} paused the recording, {reason}"
             ));
-            tell(&[told::PAUSED, "the disk is full"]);
+            tell(&[told::PAUSED, reason]);
         }
     }
     Some(told)
@@ -671,7 +672,7 @@ pub fn stopped_text(reason: &str) -> String {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Told {
     Recording,
-    Paused,
+    Paused(&'static str),
 }
 
 /// Makes writes to the standard output give up rather than wait where it is a pipe, which the
@@ -779,8 +780,8 @@ fn seal_loop(
 }
 
 /// Reports the notices of `sealer` to the diagnostics, and tells the app where it has dropped
-/// more seals than the `dropped_told` the app has heard of, each leaving a minute unsealed until
-/// the next start, giving the dropped seals the app has now heard of. The sealer counts them
+/// more seals than the `dropped_told` the app has heard of, each leaving a minute awaiting a
+/// later retry, giving the dropped seals the app has now heard of. The sealer counts them
 /// apart from its notices, whose list has a bound, so the app hears of every one.
 fn sealer_reported(sealer: &mut Sealer<ChildBuild>, dropped_told: u64) -> u64 {
     sealer.notices(|notice| {

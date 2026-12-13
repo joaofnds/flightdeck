@@ -28,6 +28,7 @@ use crate::retention::{
 
 mod damage;
 mod retry;
+mod space;
 mod verify;
 
 use crate::open_file::DecodedFile;
@@ -50,12 +51,6 @@ const SECONDS_PER_HOUR: u64 = 3_600;
 const HOURS_PER_DAY: u64 = 24;
 /// The most notices a sealer keeps until its caller reads them.
 const NOTICES_MAX: usize = 64;
-/// The bytes of the reserve the process deletes when a delete fails for want of space.
-const RESERVE_BYTES: usize = 1024 * 1024;
-static RESERVE_ZEROS: [u8; 64 * 1024] = [0; 64 * 1024];
-const RESERVE_CHUNKS: usize = RESERVE_BYTES / RESERVE_ZEROS.len();
-const _: () = assert!(RESERVE_CHUNKS * RESERVE_ZEROS.len() == RESERVE_BYTES);
-
 /// What a pass met that its caller reports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Notice {
@@ -592,7 +587,7 @@ impl<Builder: Build> Sealer<Builder> {
 
     /// A damaged part can still hold a usable prefix. Preserve the original before publishing
     /// that prefix, and never index a second copy of the same observations.
-    fn seal(&mut self, name: &Name, steps: Steps<'_>) -> Result<SealEnd, Failure> {
+    fn seal_once(&mut self, name: &Name, steps: Steps<'_>) -> Result<SealEnd, Failure> {
         let file = self.open.open_regular(name)?;
         let recovered = self.reader.read_tables(&file, &mut self.tables);
         if let Some(kind) = recovered.unreadable {
@@ -1511,36 +1506,6 @@ impl<Builder: Build> Sealer<Builder> {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(error),
-        }
-    }
-
-    /// Makes the reserve where it is gone and there is room for it.
-    fn reserve_keep(&mut self) {
-        use std::io::Write;
-        let name = Name::text("reserve");
-        let mut file = match self.root.create_file(&name) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return,
-            Err(error) => {
-                self.notice(Notice::Failed {
-                    step: PassStep::Reserve,
-                    error: error.kind(),
-                });
-                return;
-            }
-        };
-        let written = (0..RESERVE_CHUNKS).try_for_each(|_| file.write_all(&RESERVE_ZEROS));
-        if let Err(error) = written {
-            drop(file);
-            // A reserve that did not fit is made again at a later pass, and a full disk is the
-            // reason it is kept, so only another failure is reported.
-            if error.kind() != io::ErrorKind::StorageFull {
-                self.notice(Notice::Failed {
-                    step: PassStep::Reserve,
-                    error: error.kind(),
-                });
-            }
-            remove_noted(&self.root, &self.root, &name, &mut self.notices);
         }
     }
 
