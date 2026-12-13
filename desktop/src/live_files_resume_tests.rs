@@ -289,3 +289,55 @@ fn a_scroll_whose_read_for_its_frame_changes_nothing_is_measured_to_that_frame(
     );
     close_dashboard_window(&mut context, &page);
 }
+
+#[gpui::test]
+fn a_range_switch_on_a_page_the_files_draw_is_measured_to_its_next_frame(cx: &mut TestAppContext) {
+    // Goal: profile-range measures a switch on every page, which redraws the readings the page
+    // holds, so its sample ends at the frame after the switch.
+    // Method: draw the CPU page of a run of three seconds, begin the measurement a range switch
+    // begins, pick five minutes, draw a frame, then read the sample.
+    let (recording, newest) = recording_of_a_morning_run("files-resume-switch");
+    let (page, mut context) =
+        window_from_files_on(cx, "cpu", recording, newest + NEWEST_TRAIL_SECONDS);
+
+    let before = page.update(&mut context, |page, cx| {
+        assert!(page.resume_metrics.enable());
+        let before = page.resume_begin_switch();
+        page.set_range(crate::time_range::Range::minutes(5), cx);
+        before
+    });
+    context.run_until_parked();
+    context.update(gpui::Window::simulate_next_frame);
+
+    let sample = page.read_with(&context, |page, _| page.resume_metrics.after(before));
+    let sample = sample.map(|sample| sample["sample"]["route"].clone());
+    assert_eq!(sample, Some("cpu".into()));
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_hold_on_a_page_the_files_draw_is_measured_to_the_frame_of_the_held_second(
+    cx: &mut TestAppContext,
+) {
+    // Goal: profile-hold's sample ends at the first frame that draws the held second's reading,
+    // so it times what the user waits for after a click on a chart.
+    // Method: draw the CPU page of a run of three seconds, begin the measurement a hold begins,
+    // hold the oldest second, draw a frame, then read the second the sample names.
+    let (recording, newest) = recording_of_a_morning_run("files-resume-hold");
+    let (page, mut context) =
+        window_from_files_on(cx, "cpu", recording, newest + NEWEST_TRAIL_SECONDS);
+
+    let before = page.update(&mut context, |page, cx| {
+        assert!(page.resume_metrics.enable());
+        let before = page.resume_begin_hold();
+        page.pin_second(MORNING, cx);
+        before
+    });
+    context.run_until_parked();
+    context.update(gpui::Window::simulate_next_frame);
+
+    let sample = page.read_with(&context, |page, _| page.resume_metrics.after(before));
+    let sample = sample.map(|sample| sample["sample"]["second"].clone());
+    assert_eq!(sample, Some(MORNING.into()));
+    close_dashboard_window(&mut context, &page);
+}

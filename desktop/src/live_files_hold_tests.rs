@@ -16,7 +16,7 @@ use recording_files::second::{MachineValue, Second, Series, USER_NS};
 use super::app_list_tests::bundle_key;
 use super::apps_tests::{STEADY, app_process, recording_of_apps};
 use super::groups_tests::{Readings, cpu, recording_of_programs_running, steady_groups};
-use super::hover_tests::{heatmap_cell_of, leave_chart, point_of, step_heatmap_left};
+use super::hover_tests::{heatmap_cell_of, hover, leave_chart, point_of, step_heatmap_left};
 use super::tests::{
     MORNING, SECOND_NS, append_at, append_machine, append_readouts, append_run_readouts,
     narrowed_to_spans, now_second, page_files_read, recording_each_minute_sealed,
@@ -170,6 +170,34 @@ fn a_held_second_s_readouts_read_that_second_of_the_files(cx: &mut TestAppContex
         page.shown_summary()["cpu_celsius"].as_f64()
     });
     assert_eq!(celsius, Some(50.0));
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_second_of_a_minute_sealed_after_the_page_read_it_shows_its_reading(cx: &mut TestAppContext) {
+    // Goal: the recording process seals the open file a page already read into a minute file,
+    // and a hover or a hold of a second of that minute reads it from the minute file, rather
+    // than from the open file that no longer exists or from nothing.
+    // Method: append three seconds at 50, 55 and 60 degrees from MORNING, open the CPU page over
+    // the files a second after them, seal the minute as the recording process does when it
+    // starts two minutes later, then hover the newest second and hold the middle one, and read
+    // the temperature the readouts give after each.
+    let recording = recording_path("files-hold-sealed-after");
+    let opened = Recording::open(&recording).unwrap();
+    append_readouts(&opened, MORNING, [(50.0, 0), (55.0, 1), (60.0, 2)]);
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording.clone(), MORNING + 3);
+    process_started(&opened, MORNING + 120);
+    let open_files = std::fs::read_dir(recording.join("open")).unwrap().count();
+    assert_eq!(open_files, 0, "the minute is sealed");
+    let celsius =
+        |page: &LiveDashboard, _: &gpui::App| page.shown_summary()["cpu_celsius"].as_f64();
+
+    hover(&page, &mut context, MORNING + 2);
+    let hovered = page.read_with(&context, celsius);
+    hold(&page, &mut context, MORNING + 1);
+    let held = page.read_with(&context, celsius);
+
+    assert_eq!((hovered, held), (Some(60.0), Some(55.0)));
     close_dashboard_window(&mut context, &page);
 }
 

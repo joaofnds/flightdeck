@@ -1,14 +1,22 @@
 use std::cell::Cell;
+use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
+use std::time::{Duration, UNIX_EPOCH};
 
 use gpui::{Entity, TestAppContext, VisualTestContext, WindowOptions};
+use recording_files::lifecycle::{Outcome, Recording};
+use recording_files::second::Second;
 
 use super::{
     Command, CommandSender, HOLD_UNCHARTED, MEASUREMENTS_OFF, SCROLL_UNMOVED, command_channel,
     failure, install, range_word,
 };
 use crate::live_dashboard::LiveDashboard;
+use crate::live_projection::files_projection::tests::{
+    appender_start, cpu_second_at, recording_path,
+};
 use crate::live_source::Worker;
 
 macro_rules! measured_command_case {
@@ -265,7 +273,7 @@ fn profile_hold_refuses_a_second_past_the_last_second_the_charts_draw(cx: &mut T
 fn profile_hold_refuses_a_page_that_draws_no_charts_of_the_live_mac(cx: &mut TestAppContext) {
     // Goal: profile-hold answers at once where no chart of the live Mac is drawn to click on,
     // rather than timing a selection of a saved second. Method: send profile-hold to a window
-    // whose reader has read nothing.
+    // whose recording holds nothing.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.send("profile-resume");
 
@@ -277,8 +285,9 @@ fn profile_hold_refuses_a_page_that_draws_no_charts_of_the_live_mac(cx: &mut Tes
 
 #[gpui::test]
 fn range_picks_a_day_as_the_picker_does(cx: &mut TestAppContext) {
-    // Goal: the socket picks the ranges longer than an hour the picker offers a page drawn from
-    // the files. Method: send range 1440 and read the range the window shows.
+    // Goal: the socket picks a range longer than an hour, as the picker's custom range does on a
+    // page drawn from the files, whose quick choices stop at an hour. Method: send range 1440
+    // and read the range the window shows.
     let mut harness = ControlHarness::setup(cx);
 
     let reply = harness.driver.send("range 1440");
@@ -345,16 +354,29 @@ struct ControlHarness {
 }
 
 impl ControlHarness {
-    /// Opens a window on Overview that takes its commands from the driver, as a window
+    /// Opens a window on Overview over the files of a recording that holds nothing yet, its
+    /// clock at wall second 10,001, that takes its commands from the driver, as a window
     /// launched with a control socket takes them from the socket.
     fn setup(cx: &mut TestAppContext) -> Self {
-        let root = scratch::directory().join(format!("flightdeck-control-{}", std::process::id()));
-        let worker = Worker::start(root).unwrap();
+        static WINDOWS: AtomicU64 = AtomicU64::new(0);
+        let window_number = WINDOWS.fetch_add(1, Ordering::Relaxed);
+        let recording = recording_path(&format!("control-{window_number}"));
+        Recording::open(&recording).unwrap();
+        let clock_second = Rc::new(Cell::new(10_001));
+        let clock_read = Rc::clone(&clock_second);
+        let clock = Box::new(move || UNIX_EPOCH + Duration::from_secs(clock_read.get()));
         let (commands, receiver) = command_channel();
+        let files = recording.clone();
         let window = cx.update(|cx| {
             cx.open_window(WindowOptions::default(), |window, cx| {
-                let dashboard =
-                    crate::native_workflows::create_dashboard(worker, "overview".into(), None, cx);
+                let dashboard = crate::native_workflows::create_dashboard_from_files(
+                    Worker::live_unstarted(),
+                    "overview".into(),
+                    None,
+                    files,
+                    clock,
+                    cx,
+                );
                 install(receiver, dashboard.clone(), window, cx);
                 dashboard
             })
@@ -367,6 +389,8 @@ impl ControlHarness {
                 commands,
                 view,
                 context,
+                recording,
+                clock_second,
             },
         }
     }
@@ -389,20 +413,29 @@ struct ControlDriver {
     commands: CommandSender,
     view: Entity<LiveDashboard>,
     context: VisualTestContext,
+    /// The recording whose files the window draws.
+    recording: PathBuf,
+    /// The wall second the window's clock reads.
+    clock_second: Rc<Cell<u64>>,
 }
 
 impl ControlDriver {
-    /// Hands the window the live Mac's readings of the two seconds up to `last_second`, as the
-    /// reader answers the page.
+    /// Appends the live Mac's readings of the two seconds up to `last_second` to the window's
+    /// recording and moves its clock a second past them, as the recording process records them,
+    /// and has the window read them at its tick.
     fn draw_readings_to(&mut self, last_second: u64) {
-        self.view.update(&mut self.context, |dashboard, cx| {
-            dashboard.accept(crate::live_store_page_fixtures::readings(&[
-                crate::live_store_fixtures::reading_at(last_second - 1, 0),
-                crate::live_store_fixtures::reading_at(last_second, 0),
-            ]));
-            assert!(dashboard.error.is_none());
-            cx.notify();
-        });
+        let recording = Recording::open(&self.recording).unwrap();
+        let mut appender = appender_start(&recording, [1; 16]);
+        let mut second = Second::new();
+        for (tick, wall_second) in (0..).zip([last_second - 1, last_second]) {
+            cpu_second_at(&mut second, wall_second, tick);
+            let outcome = appender.append(&second, |_| unreachable!("no process is appended"));
+            assert_eq!(outcome, Outcome::Written);
+        }
+        appender.close();
+        self.clock_second.set(last_second + 1);
+        self.view.update(&mut self.context, LiveDashboard::tick);
+        self.view.update(&mut self.context, |_, cx| cx.notify());
         self.context.run_until_parked();
     }
 
