@@ -75,9 +75,12 @@ control socket each need `--files`, so neither records into the user's own recor
 
 A default launch ends the recording an older version kept at
 `~/Library/Application Support/Flightdeck/flightdeck.recording`, so one collector reads the Mac.
-It deletes that recording where an older version wrote it in a format no writer of this version
-appends to. Otherwise it asks the older version's recorder to stop through the recording's control
-file and carries the retention period the user saved to it over to the new recording.
+It never reads that recording's readings. It asks the older version's recorder to stop through
+the recording's control file and carries the retention period the user saved to it over to the
+new recording. While the app runs it deletes the older recording once its newest file is older
+than the retention period, so the user keeps what they chose to keep, and leaves it while a
+process of the older version still holds it
+([How the collector works](../docs/collector.md#the-recording-an-older-version-kept)).
 
 A default launch keeps running once its window closes, with no Dock icon, so collection goes on
 and no reading is missed. Its item in the menu bar brings the window back, as does opening the

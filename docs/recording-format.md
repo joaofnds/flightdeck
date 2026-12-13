@@ -6,22 +6,21 @@ file, builds an hour file for each ended hour and a day file for each ended day.
 File > Open Recording read the same files (How the app runs the recording process).
 
 Each choice gives its reason. A figure marked *measured* says where and when it was measured. A
-figure marked *computed* is arithmetic from the fields the collector reads today, and one marked
+figure marked *computed* is arithmetic from the fields the collector reads, and one marked
 *estimated* also rests on a speed nobody has measured here. The measurements of the recording
 process replace all of them.
 
 ## Terms
 
-- **Minute file:** one run's part of one wall minute, sealed and immutable. Today's glossary
-  calls the saved unit a sealed minute, "a window of 60 elapsed seconds of a collector run". A
-  minute file is a different unit, so that glossary entry changes at the switch, when today's
-  recording goes.
+- **Minute file:** one run's part of one wall minute, sealed and immutable. The glossary's sealed
+  minute, "a window of 60 elapsed seconds of a collector run", names the unit the recording an
+  older version kept saved, which a minute file replaces.
 - **Hour file:** the summaries of one ended wall hour, across every run that read it.
 - **Day file:** the summaries of one ended wall day, built from its hour files.
 - **Level:** how finely the recording keeps a reading: each second, or a summary of each ten
   seconds, minute or ten minutes. A chart reads one level, under Which level a chart reads.
 - **Open file:** a file the process appends seconds to, which a seal turns into a minute file.
-- **Run:** one start of the recording process, named by 128 random bits, as today's runs are.
+- **Run:** one start of the recording process, named by 128 random bits.
 - **Part:** a number that grows by one with every file a run opens, from 0. A run never uses a
   part twice, so no two files of a run share a name, whatever the wall clock does.
 - **Retained stamp:** a file's place on the retention clock, under Retention.
@@ -109,7 +108,7 @@ list without end.
 
 ## What one second holds
 
-Each tick reads what today's collector reads, with its readers unchanged. One second holds:
+Each tick reads what the collector reads (docs/collector.md, One tick). One second holds:
 
 - **The tick:** its tick number in the run, which counts missed ticks too, so a gap in the numbers
   is a missed tick; its wall, continuous and awake clocks; its elapsed continuous nanoseconds
@@ -133,7 +132,7 @@ Each tick reads what today's collector reads, with its readers unchanged. One se
   - **its App attribution:** none, or the reason no App takes its changes, by the App rule's
     `derive_app_attribution`: an exec (code 1), or a program that was not read, with the read's
     reason (codes 2 to 7: refused, gone, unsupported, changed, invalid, the dictionary full), as
-    the ring keeps a process's identity reason. Across an exec the rule keeps the process's own
+    the collector keeps a process's identity reason. Across an exec the rule keeps the process's own
     changes known and withholds only its App's share, so the attribution is stored apart from the
     readings. A process whose program was not read names no program, so it belongs to no App.
 - **Each resource coalition the tick read:** its index in the file's coalition table and its
@@ -143,14 +142,16 @@ Each tick reads what today's collector reads, with its readers unchanged. One se
 - **The counts** of processes refused and gone, and of the whole-Mac values, interfaces, disks
   and process rows left out at their bounds.
 
-How the collector fills each part (`collector/src/files/fill.rs`), so a second holds every
-reading today's ring holds for its tick, which a test checks by publishing one read to a ring
-and filling it into a second (`collector/src/files/differential_tests.rs`):
+How the collector fills each part (`collector/src/files/fill.rs`). The tests beside it
+(`collector/src/files/tests.rs`, `tests/exits.rs` and `tests/identity.rs`) fill seconds from
+generated reads and check each rule below, counters, identity, exits, the battery, the rows left
+out and what the recording process spent, case by case. No test fills a live read of every
+source into a second and checks it against that read:
 
 - **Sources.** Bit 1 of a tick's sources is IOReport, 2 the SMC, 4 the battery, 8 the disks and 16
   the system readings. A source that failed sets no bit and leaves its readings absent.
 - **The battery** is read once a minute, and every tick holds that reading until it is a minute
-  old, as the ring does, while only the tick that read it sets the battery's bit. A reader takes
+  old, while only the tick that read it sets the battery's bit. A reader takes
   each second as it is, so a hold of any second finds the battery in that second's own file. The
   repeats are stored as read, as every whole-Mac reading is, and compression keeps them cheap:
   `recording_bench generate --days 1` on a Mac17,8 makes a minute file of 805,895 bytes with the
@@ -167,7 +168,7 @@ and filling it into a second (`collector/src/files/differential_tests.rs`):
   the rest are left out and counted.
 - **A core's frequency state** is labeled with its clock in kHz, where the clock tables give one
   for the core's count of states. The GPU's states have no clock.
-- **The events** take the ring's numbers, from 1 in a run. Kind 1 is a start, 2 an exec and 3 an
+- **The events** take the tracker's numbers, from 1 in a run. Kind 1 is a start, 2 an exec and 3 an
   exit. An exit was noticed as it happened (1) or after the process had exited (2), and a start
   or an exec holds 0. A start's coalition is 0 where the tracker read none.
 - **An exit's final usage** is a row of its process in the same second, after the rows the tick
@@ -176,17 +177,17 @@ and filling it into a second (`collector/src/files/differential_tests.rs`):
   exit reads no task, and every reading absent as exit unknown where its final usage was gone,
   or as refused. Only a matching watch and verified final read can supply the row's
   identity and usage. A program needs a matching creation and PID version, with no
-  conflicting start time. A measurement in the current tick takes precedence over a
-  retained name. A missing match leaves the program unknown. The ring names no program
-  for an exit. Where macOS gives an exited process's pid to a new one within a tick, the exit's
-  change is taken from the old process's read, which the new one's live read does not replace.
+  conflicting start time. A measurement in the current tick takes precedence over a retained name. A
+  missing match leaves the program unknown. Where macOS gives an exited process's pid to a new one
+  within a tick, the exit's change is taken from the old process's read, which the new one's live
+  read does not replace.
 - **The tracker's dropped events** are the tick's counts, which are their own changes.
 - **Per-process GPU time** stays out, as above.
 
-**What the recording process spent** has no reading in the ring, so the differential test leaves
-it out. The collector copies it from the recording process's own row in the second, the row of
-the pid it runs as: `recording_cpu_ns`, the user and system time it spent since the tick before,
-and `recording_footprint_bytes`, its footprint as read. No file names that pid, so a reader
+**What the recording process spent** is a whole-Mac reading the collector copies from the recording
+process's own row in the second, the row of the pid it runs as: `recording_cpu_ns`, the user and
+system time it spent since the tick before, and `recording_footprint_bytes`, its footprint as read.
+No file names that pid, so a reader
 could not find the row, and as whole-Mac readings the two get the hour and day summaries every
 drawn line has. A copy that is absent carries no reason, which stays on the row: a tick that
 pushed no row for the process, or a row that withholds its user or system time or its footprint,
@@ -837,7 +838,7 @@ past one: it opens a new file with the next part, or it leaves something out and
 | Physical disks a run meets | 256 | The disks past it are left out and counted. |
 | Whole-Mac values in a second | 4,096 | The values past it are left out and counted. |
 | Fans | 10 | `FANS_MAX` of the SMC reader. |
-| A name or a path | 4,095 bytes | The program path bound of `collector/src/ring/identity.rs`. |
+| A name or a path | 4,095 bytes | The program path bound of `collector/src/identity.rs`. |
 | A varint | 10 bytes, within its type's range | |
 
 \* A single second that names more programs than a fresh file holds leaves its further programs
@@ -1190,10 +1191,10 @@ builds them in one profile and runs the window.
 
   The process writes each pause and resume to its diagnostics as well. Past the first line, a line
   of any other form changes nothing the app shows.
-- **What the process reports of itself.** When a run ends, the process writes to its standard
-  error what it cost and counted over its ticks past the first, as the ring's collector reports
-  a run (`collector::run_report`): its share of a core, the CPU of each source a second, with
-  appending each second and the seal thread's passes among them, the CPU of the builder
+- **What the process reports of itself.** When a run ends, the process writes to its standard error
+  what it cost and counted over its ticks past the first (`collector::run_report`): its share of a
+  core, the CPU of each source a second, with appending each second and the seal thread's passes
+  among them, the CPU of the builder
   processes it waited for, the bytes it wrote to disk, and the processes that started over the
   run and were never found. The first tick warms the collector up and no report counts it.
 - **What the app refuses.** A first line of another protocol, from a collector of another build, a
@@ -1245,16 +1246,17 @@ builds them in one profile and runs the window.
 
 ## Sizes
 
-*Measured* on 2026-12-01 over the newest 120 sealed windows of today's recording, at 977
-processes: 490,473 bytes a minute, 0.71 GB a day. Processes take 292,760 bytes a minute,
+*Measured* on 2026-12-01 over the newest 120 sealed windows of the recording the older version kept,
+at 977 processes: 490,473 bytes a minute, 0.71 GB a day. Processes take 292,760 bytes a minute,
 coalitions 101,044, core states 42,867, ticks 23,947, CPUs 10,927, memory 8,979, interfaces 6,281,
 GPU states 2,204 and fans 1,464. Events add 47 KB a minute, 0.068 GB a day. Those windows are
 Parquet with zstd at level 3 over one minute, which recording-research.md measured at 0.24 bytes
 a value for all 18 process columns, against 0.19 for five minutes and 0.49 for ten seconds.
 
-The minute files hold the same readings over the same window, so the estimate takes today's bytes
-for them. Counters stored as changes compressed to 0.218 bytes a value in recording-research.md
-against 0.316 without, so the readings may come out smaller, which the measurements settle.
+The minute files hold the same readings over the same window, so the estimate takes those windows'
+bytes for them. Counters stored as changes compressed to 0.218 bytes a value in
+recording-research.md against 0.316 without, so the readings may come out smaller, which the
+measurements settle.
 
 **Uncompressed seconds**, *computed* at 977 processes: a process that changed takes about 49 bytes
 (46 of values and 3 of presence), one that did not takes 2, and coalitions and the whole Mac take
@@ -1271,7 +1273,7 @@ about 4.5 KB.
 | Part | At rest | Heavy build | Upper bound |
 |---|---|---|---|
 | Process readings | 0.42 GB | 1.01 GB | 2.76 GB |
-| Other readings and events, as today's windows | 0.36 GB | 0.36 GB | 0.36 GB |
+| Other readings and events, as the older version's windows | 0.36 GB | 0.36 GB | 0.36 GB |
 | Identity tables, about 1,000 processes and 400 programs a file | 0.02 GB | 0.02 GB | 0.02 GB |
 | Ten-second summaries in the minute files | 0.12 GB | 0.12 GB | 0.12 GB |
 | Hour files | 0.14 GB | 0.14 GB | 0.14 GB |
@@ -1304,8 +1306,9 @@ measured), a day's hour files came to 0.21 to 0.25 GB, with their ten-second and
 and frames for every App and process group, and its day file, with its hour and ten-minute levels,
 to 1.08 to 1.09 MB.
 
-The heavy build scales today's process bytes by the share of processes changing, 0.6 against 0.25.
-The upper bound compresses the uncompressed process rows only 1.5 times. The summaries assume about
+The heavy build scales the older version's process bytes by the share of processes changing, 0.6
+against 0.25. The upper bound compresses the uncompressed process rows only 1.5 times. The summaries
+assume about
 300 Apps and 450 process groups, ten measures each, with about 50 Apps active, an active App's row
 about 14 bytes compressed and an idle one's about 1.
 
@@ -1435,8 +1438,9 @@ ring, peaked at 36.5 MB beside 1,033 processes, and at 46.0 MB in a run whose lo
 cap's 67.1 MB. The format's share is 18.8 MB at this Mac's load and 48.1 MB, 45.9 MiB, at the most a
 tick reads. The acquisition's own buffers come on top: the pid listing, the tracker, the readers and
 the program dictionary of the run, whose arena is 16 MiB (`collector/src/files.rs`) though few of
-its pages are touched. *Measured* on 2026-12-01 with `footprint`, today's collector takes 60 MB, 46
-MB of it untagged, which by inference is mostly the shared-memory ring's pages that this format
+its pages are touched. *Measured* on 2026-12-01 with `footprint`, the collector of the older version
+took 60 MB, 46 MB of it untagged, which by inference is mostly the shared-memory ring's pages that
+this format
 removes. So the cap holds at the most a tick reads only if the acquisition, without the ring, stays
 under about 18 MiB. It does not: *measured* on 2026-12-02 beside clean builds of this repository,
 the acquisition and the appender held about 47 MB and the seal of a busy minute about 33 MiB more

@@ -58,11 +58,16 @@ exited within five seconds.
 
 The user's own window also ends the recording an older version kept,
 `~/Library/Application Support/Flightdeck/flightdeck.recording`, so one collector reads the Mac.
-It deletes that recording where an older version wrote it in a format no writer of this version
-appends to. Otherwise it asks that version's recorder to stop through the recording's control
-file, since that recorder outlives an app killed without a Quit, and carries the retention period
-the user saved to it over to the files recording
-([`older_recording.rs`](../desktop/src/older_recording.rs)).
+It never reads that recording's readings. It asks that version's recorder to stop through the
+recording's control file, since that recorder outlives an app killed without a Quit, and carries
+the retention period the user saved to it over to the files recording. It checks once a minute
+while it runs, walking the older recording's files at most once an hour, and deletes the older
+recording when a walk finds its newest file modification older than the files recording's
+retention period. A walk that found it within the period is repeated before any deletion, so a
+file the older recorder wrote since keeps it. The deletion
+(`collector::recording::delete`) leaves the recording while a process of the older version holds
+its lifetime lock ([`older_recording.rs`](../desktop/src/older_recording.rs);
+[collector guide](collector.md#the-recording-an-older-version-kept)).
 
 | Part | Responsibility | Starting point |
 | --- | --- | --- |
