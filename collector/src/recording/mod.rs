@@ -25,6 +25,18 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::clock::{self, ObservationTimes, Timebase};
+use recording_files::retention::ClockReading;
+
+/// Give both retention clocks the same boot identifier and units.
+pub fn retention_reading(timebase: Timebase) -> io::Result<ClockReading> {
+    let times = observation_times(timebase)?;
+    let session = boot_identity()?;
+    Ok(ClockReading {
+        boot: (u128::from(session.0[0]) << 64) | u128::from(session.0[1]),
+        continuous_ns: times.continuous_ns,
+        wall_ns: times.wall_ns,
+    })
+}
 
 unsafe extern "C" {
     fn getentropy(buffer: *mut c_void, length: usize) -> c_int;

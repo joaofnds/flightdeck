@@ -19,6 +19,7 @@ use collector::diagnostics;
 use collector::files::{FilesDictionary, SecondFill, facts_encode_of, told};
 use collector::identity::ProgramReference;
 use collector::processes;
+use collector::recording::retention_reading as reading;
 use collector::run_report::{self, Mark, MarkerChild, Markers, Span};
 use collector::schedule::Schedule;
 use collector::tracker::EVENTS_PER_TICK_MAX;
@@ -28,7 +29,6 @@ use recording_files::lifecycle::{
     PASS_PERIOD_SECONDS, RECORDING_PATH_BYTES_MAX, Recording, Run, Sealer, Shared, StartRefusal,
     no_steps,
 };
-use recording_files::retention::ClockReading;
 use recording_files::second::Second;
 
 use crate::stop;
@@ -772,18 +772,6 @@ fn sealer_reported(sealer: &mut Sealer<ChildBuild>, dropped_told: u64) -> u64 {
         tell(&[told::UNSAVED]);
     }
     dropped
-}
-
-/// The clocks now, and the boot as the 128 bits of its session UUID, which today's retention
-/// keys a boot by and a step of the wall clock leaves as it is.
-fn reading(timebase: Timebase) -> io::Result<ClockReading> {
-    let times = collector::recording::observation_times(timebase)?;
-    let session = collector::recording::boot_identity()?;
-    Ok(ClockReading {
-        boot: (u128::from(session.0[0]) << 64) | u128::from(session.0[1]),
-        continuous_ns: times.continuous_ns,
-        wall_ns: times.wall_ns,
-    })
 }
 
 /// 128 random bits naming the run.
