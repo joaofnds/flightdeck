@@ -87,14 +87,23 @@ impl MinuteFile {
     #[must_use]
     pub fn with_room() -> Self {
         Self {
+            stored: Vec::with_capacity(COLUMN_BYTES_MAX),
+            output: Vec::with_capacity(COLUMN_BYTES_MAX),
+            ..Self::with_header_room()
+        }
+    }
+
+    /// Enough for recovery to check a header and walk its directory without decoding rows.
+    pub(crate) fn with_header_room() -> Self {
+        Self {
             columns: ColumnFile::new(),
             header: MinuteHeader {
                 facts: Vec::with_capacity(FACTS_BYTES_MAX),
                 ..MinuteHeader::default()
             },
             decompressor: Decompressor::new(),
-            stored: Vec::with_capacity(COLUMN_BYTES_MAX),
-            output: Vec::with_capacity(COLUMN_BYTES_MAX),
+            stored: Vec::new(),
+            output: Vec::new(),
             placement: PlacementBuffers::default(),
         }
     }

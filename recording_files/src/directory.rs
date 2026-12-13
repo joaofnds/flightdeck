@@ -44,6 +44,13 @@ unsafe extern "C" {
     fn openat(directory: c_int, path: *const c_char, flags: c_int, ...) -> c_int;
     fn mkdirat(directory: c_int, path: *const c_char, mode: u16) -> c_int;
     fn renameat(from: c_int, from_path: *const c_char, to: c_int, to_path: *const c_char) -> c_int;
+    fn linkat(
+        from: c_int,
+        from_path: *const c_char,
+        to: c_int,
+        to_path: *const c_char,
+        flags: c_int,
+    ) -> c_int;
     fn unlinkat(directory: c_int, path: *const c_char, flags: c_int) -> c_int;
     fn fcntl(descriptor: c_int, command: c_int, ...) -> c_int;
     fn fsync(descriptor: c_int) -> c_int;
@@ -197,6 +204,33 @@ impl Directory {
         checked(status)
     }
 
+    /// Keeps a damaged file under a second name without replacing earlier evidence. A retry
+    /// after a crash can find both links to the same file.
+    pub(crate) fn preserve(&self, name: &Name, root: &Self, saved: &Name) -> io::Result<()> {
+        // SAFETY: the two names are NUL-ended and both directory descriptors stay open.
+        let status = unsafe {
+            linkat(
+                self.raw(),
+                name.c_str().as_ptr(),
+                root.raw(),
+                saved.c_str().as_ptr(),
+                0,
+            )
+        };
+        match checked(status) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                let source = self.open_regular(name)?.metadata()?;
+                let copy = root.open_regular(saved)?.metadata()?;
+                if source.dev() == copy.dev() && source.ino() == copy.ino() {
+                    Ok(())
+                } else {
+                    Err(error)
+                }
+            }
+            result => result,
+        }
+    }
+
     /// Deletes the file `name`.
     pub fn remove(&self, name: &Name) -> io::Result<()> {
         self.remove_named(name.c_str(), 0)
@@ -245,8 +279,30 @@ impl Directory {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Fail one sync on this test's thread before it reaches the filesystem.
+    pub(crate) static PLAIN_SYNC: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static FAIL_SYNC: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Syncs `file` to the disk with `F_FULLFSYNC`, or `fsync` where the file system refuses it.
 pub fn file_sync(file: &File) -> io::Result<Synced> {
+    #[cfg(test)]
+    if let Some(remaining) = PLAIN_SYNC.get().checked_sub(1) {
+        PLAIN_SYNC.set(remaining);
+        if remaining == 0 {
+            file.sync_all()?;
+            return Ok(Synced::Plain);
+        }
+    }
+    #[cfg(test)]
+    if let Some(remaining) = FAIL_SYNC.get().checked_sub(1) {
+        FAIL_SYNC.set(remaining);
+        if remaining == 0 {
+            return Err(io::ErrorKind::StorageFull.into());
+        }
+    }
     // SAFETY: `fcntl` with `F_FULLFSYNC` takes no argument and touches no memory of ours.
     if unsafe { fcntl(file.as_raw_fd(), F_FULLFSYNC) } == 0 {
         return Ok(Synced::Full);

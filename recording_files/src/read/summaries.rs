@@ -212,9 +212,9 @@ impl Reader {
         let mut spans = Spans::new(plan, points);
         // A seal renames a minute file in before it deletes its open file, so reading the open
         // files before listing the days finds each minute in at least one of the two.
-        let (opens, opens_past_bound) = self.read_opens(root, plan, points)?;
+        let (opens, parts) = self.read_opens(root, plan, points)?;
         // An open file the listing left out may hold any minute of the plan, of any day.
-        if opens_past_bound {
+        if parts.past_bound {
             spans.gap(0..spans.lines.len(), plan.seconds());
         }
         let mut taken = Vec::new();
@@ -224,6 +224,7 @@ impl Reader {
             minutes.extend(listing.listed.iter().filter_map(read_summaries_minute));
             reader.read_summaries_listed(listing, plan, (&mut taken, &mut kept), &mut spans)
         })?;
+        kept.retain(|file| parts.stable(file.name));
         self.summarized = kept;
         for seconds in &refused {
             spans.gap(0..spans.lines.len(), seconds);

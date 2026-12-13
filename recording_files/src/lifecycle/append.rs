@@ -11,12 +11,15 @@ use model::programs::Program;
 
 use super::{Recording, Run, Shared};
 use crate::bounds::FACTS_BYTES_MAX;
-use crate::directory::Directory;
+use crate::directory::{Directory, Synced, file_sync};
 use crate::facts::facts_decode;
 use crate::names::open_name;
 use crate::open_file::{Appended, OpenFileWriter, OpenHeader};
 use crate::retention::NANOSECONDS_PER_SECOND;
 use crate::second::Second;
+
+#[cfg(test)]
+mod checkpoint_tests;
 
 /// What every open file's header carries besides who the run is.
 #[derive(Clone, Copy, Debug)]
@@ -294,6 +297,74 @@ impl Appender {
             }
             error => Outcome::Gap { error, cleanup },
         }
+    }
+}
+
+/// The open files of one batch of appends. Hold descriptors across rotation so a checkpoint
+/// never reopens a name that the seal thread may have moved or removed. A removed open file
+/// already has its synced minute in place.
+pub struct Checkpoint {
+    open: Directory,
+    files: Vec<File>,
+    last_part: Option<u32>,
+}
+
+impl Checkpoint {
+    /// At one append per second, even a new part every tick fits a minute and its boundary.
+    pub fn new(appender: &Appender) -> io::Result<Self> {
+        Ok(Self {
+            open: appender.open.duplicate()?,
+            files: Vec::with_capacity(61),
+            last_part: None,
+        })
+    }
+
+    /// Include the file of the last successful append, once per part in this batch.
+    pub fn include(&mut self, appender: &Appender) -> io::Result<()> {
+        let current = appender
+            .current
+            .as_ref()
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        if self.last_part != Some(current.part) {
+            if self.files.len() == self.files.capacity() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            self.files.push(current.file.try_clone()?);
+            self.last_part = Some(current.part);
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn file_count(&self) -> usize {
+        self.files.len()
+    }
+
+    /// Release the descriptors only after both the files and their names have reached disk.
+    /// Count file syncs as they succeed, even when a later file or the directory fails.
+    pub fn sync(&mut self, files: &mut u64) -> io::Result<Synced> {
+        self.sync_with(files, file_sync)
+    }
+
+    fn sync_with(
+        &mut self,
+        files: &mut u64,
+        mut sync: impl FnMut(&File) -> io::Result<Synced>,
+    ) -> io::Result<Synced> {
+        assert!(!self.files.is_empty());
+        let mut result = Synced::Full;
+        for file in &self.files {
+            if sync(file)? == Synced::Plain {
+                result = Synced::Plain;
+            }
+            *files = files.strict_add(1);
+        }
+        if sync(self.open.file())? == Synced::Plain {
+            result = Synced::Plain;
+        }
+        self.files.clear();
+        self.last_part = None;
+        Ok(result)
     }
 }
 

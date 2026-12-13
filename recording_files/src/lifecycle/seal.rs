@@ -26,6 +26,24 @@ use crate::retention::{
     Clock, ClockReading, NANOSECONDS_PER_SECOND, RetentionPeriod, STAMP_MAX, stamp_of,
 };
 
+mod damage;
+mod verify;
+
+use crate::open_file::DecodedFile;
+use verify::{Expected, MinuteCopy, Output, Verification};
+
+#[derive(Clone, Copy)]
+enum Input<'file> {
+    Open(&'file File),
+    Joined(&'file DecodedFile),
+}
+
+enum Recovery {
+    Ready,
+    Replace,
+    Join(Box<DecodedFile>),
+}
+
 const MINUTES_PER_DAY: u64 = 1_440;
 const SECONDS_PER_HOUR: u64 = 3_600;
 const HOURS_PER_DAY: u64 = 24;
@@ -42,19 +60,41 @@ const _: () = assert!(RESERVE_CHUNKS * RESERVE_ZEROS.len() == RESERVE_BYTES);
 pub enum Notice {
     /// A seal of the open file of `part` of this run, or of another run's at a start, failed,
     /// and is tried again at the next two passes.
-    SealFailed { part: u32, error: io::ErrorKind },
+    SealFailed {
+        part: u32,
+        error: io::ErrorKind,
+    },
     /// A seal failed three times in a run, or once in a start's recovery, so the open file is
     /// left until the next start.
-    SealDropped { part: u32 },
+    SealDropped {
+        part: u32,
+    },
     /// An open file's header names another file than its name does, so it is left alone.
     OpenFileMisnamed,
+    IsolatedFiles {
+        count: usize,
+    },
+    /// The open file failed a check. No count can be inferred past the last whole tick.
+    DamageExtentUnknown {
+        run: [u8; 16],
+        part: u32,
+        last_whole_tick: Option<u64>,
+    },
+    /// A matching name held a different minute, so the open file supplied a replacement.
+    MinuteRebuilt {
+        run: [u8; 16],
+        part: u32,
+    },
     BuildFailed {
         period: Period,
         start: u64,
         error: io::ErrorKind,
     },
     /// A build failed three times, so its period is read from the files it would have read.
-    BuildDropped { period: Period, start: u64 },
+    BuildDropped {
+        period: Period,
+        start: u64,
+    },
     /// A build left out what its file records, so a page says so.
     BuildLeftOut {
         period: Period,
@@ -154,6 +194,10 @@ impl From<Crash> for Failure {
 /// buffers and lists taken at its start.
 pub struct Sealer<Builder: Build> {
     root: Directory,
+    day_sync_pending: bool,
+    saved: usize,
+    saved_inodes: Vec<(u64, u64)>,
+    recovering: bool,
     open: Directory,
     path: PathBuf,
     run: [u8; 16],
@@ -166,6 +210,7 @@ pub struct Sealer<Builder: Build> {
     /// The header, tables and ticks of the open file under seal, which holds none of its rows.
     tables: OpenTables,
     encoder: MinuteEncoder,
+    verification: Verification,
     opens: Vec<OpenListed>,
     days: Vec<u64>,
     inputs: Vec<Name>,
@@ -201,8 +246,12 @@ impl<Builder: Build> Sealer<Builder> {
         now: &ClockReading,
         steps: Steps<'_>,
     ) -> Result<Self, Failure> {
+        if recording.startup_sync() == Synced::Plain {
+            return Err(io::Error::from(io::ErrorKind::Unsupported).into());
+        }
         let mut sealer = Self::new(recording, run, builder, now)?;
         sealer.recover(now, steps)?;
+        sealer.recovering = false;
         Ok(sealer)
     }
 
@@ -230,6 +279,7 @@ impl<Builder: Build> Sealer<Builder> {
             reader: OpenFileReader::new(),
             tables: OpenTables::new(),
             encoder: MinuteEncoder::new(),
+            verification: Verification::new(),
             opens: Vec::with_capacity(OPEN_ENTRIES_MAX),
             days: Vec::with_capacity(DAY_DIRECTORIES_MAX),
             inputs: Vec::with_capacity(Period::Hour.inputs_max()),
@@ -244,7 +294,13 @@ impl<Builder: Build> Sealer<Builder> {
             builder_of_another_build: false,
             seals_dropped: 0,
             root,
+            day_sync_pending: false,
+            saved: 0,
+            saved_inodes: Vec::with_capacity(damage::SAVED_MAX),
+            recovering: true,
         };
+        sealer.temporaries_delete();
+        sealer.opens_list();
         let newest_stamp = sealer.newest_stamp();
         sealer.clock = match Clock::read(&sealer.root, now, newest_stamp) {
             Ok(clock) => clock,
@@ -356,8 +412,7 @@ impl<Builder: Build> Sealer<Builder> {
     }
 
     fn recover(&mut self, now: &ClockReading, steps: Steps<'_>) -> Result<(), Failure> {
-        self.temporaries_delete();
-        self.opens_list();
+        self.damaged_list(None);
         let opens_count = self.opens.len();
         for index in 0..opens_count {
             let listed = self.opens[index];
@@ -526,115 +581,306 @@ impl<Builder: Build> Sealer<Builder> {
         self.clock.stamp()
     }
 
-    /// Seals the open file `name` of `open/` into a minute file, or deletes it where its minute
-    /// file is already in its day's directory or it holds no whole second.
+    /// A damaged part can still hold a usable prefix. Preserve the original before publishing
+    /// that prefix, and never index a second copy of the same observations.
     fn seal(&mut self, name: &Name, steps: Steps<'_>) -> Result<SealEnd, Failure> {
-        let file = self.open.open_file(name)?;
+        let file = self.open.open_regular(name)?;
         let recovered = self.reader.read_tables(&file, &mut self.tables);
         if let Some(kind) = recovered.unreadable {
             return Err(Failure::Io(kind.into()));
         }
-        let Some(&newest) = self.tables.ticks.last() else {
-            // An open file with no whole second, or no whole header, holds nothing to save.
-            self.open.remove(name)?;
+        let damaged = !recovered.header || recovered.whole_length != file.metadata()?.len();
+        if damaged {
+            self.damage(name)?;
+        }
+        if !recovered.header {
+            self.orphan(name, steps)?;
+            self.retire(name)?;
             return Ok(SealEnd::Done);
-        };
+        }
         let named = name_parse("open", name.as_str()).and_then(|parsed| {
             parsed.open_check(&self.tables)?;
             Ok(parsed)
         });
-        let place = stamp_of(self.tables.retention_offset_ns, newest.continuous_ns);
-        // A copy under another name is never sealed, so no second is taken twice, and no run of
-        // this clock places a second past its range, so such a header is not one the process
-        // wrote, and a stamp from it would name no file of the recording.
+        let place = self.tables.ticks.last().map_or(0, |tick| {
+            stamp_of(self.tables.retention_offset_ns, tick.continuous_ns)
+        });
         if named.is_err() || place > STAMP_MAX {
             self.notice(Notice::OpenFileMisnamed);
             return Ok(SealEnd::LeftAlone);
         }
-        let stamp = self.seal_stamp(place);
         let (wall_minute, run, part) = (self.tables.wall_minute, self.tables.run, self.tables.part);
         let day = self.day_directory(wall_minute / MINUTES_PER_DAY)?;
-        if self.minute_present(&day, wall_minute, run, part)? {
-            // A crash after the rename left the open file, so this start finishes the seal.
-            self.minute_sealed(&day, wall_minute / 60)?;
-            self.open.remove(name)?;
-            sync_noted(&self.open, &mut self.notices)?;
-            return Ok(SealEnd::Done);
-        }
-        let temporary = minute_temp_name(wall_minute, run, part, stamp);
-        self.remove_quietly(&temporary)?;
-        let written = self.seal_write(&file, &temporary, stamp, steps);
-        drop(file);
-        if let Err(failure) = written {
-            if let Failure::Io(_) = failure {
-                self.temporary_delete(&temporary);
+        let previous = self.minute_stamp(&day, wall_minute, run, part)?;
+        let recovery = if let Some(stamp) = previous {
+            let target = FileName::Minute {
+                wall_minute,
+                run,
+                part,
+                stamp,
+            };
+            self.resume(&day, &target, name, &file, damaged, stamp)?
+        } else {
+            Recovery::Replace
+        };
+        if !matches!(recovery, Recovery::Ready) {
+            let input = match &recovery {
+                Recovery::Join(full) => Input::Joined(full),
+                _ if self.tables.ticks.is_empty() => {
+                    if let Some(stamp) = previous {
+                        day.remove(&minute_name(wall_minute, run, part, stamp))?;
+                        sync_noted(&day, &mut self.notices)?;
+                        self.minute_sealed(&day, wall_minute / 60)?;
+                    }
+                    self.retire(name)?;
+                    return Ok(SealEnd::Done);
+                }
+                _ => Input::Open(&file),
+            };
+            self.replace(input, &day, previous, place, steps)?;
+            if previous.is_some() {
+                self.notice(Notice::MinuteRebuilt { run, part });
             }
-            return Err(failure);
         }
-        let renamed = self.open.rename(
-            &temporary,
-            &day,
-            &minute_name(wall_minute, run, part, stamp),
-        );
-        if let Err(error) = renamed {
-            self.temporary_delete(&temporary);
-            return Err(Failure::Io(error));
-        }
-        steps(Step::MinuteRenamed)?;
         sync_noted(&day, &mut self.notices)?;
         steps(Step::MinuteDirectorySynced)?;
-        // The hour's file goes before the open file, so a crash between them leaves the open
-        // file for the next start to finish the seal with.
         self.minute_sealed(&day, wall_minute / 60)?;
-        self.open.remove(name)?;
-        sync_noted(&self.open, &mut self.notices)?;
+        self.retire(name)?;
         steps(Step::OpenDeleted)?;
         Ok(SealEnd::Done)
     }
 
-    /// Writes the minute file of the open file `source`, whose tables were read last, under
-    /// `temporary` in `open/`, synced. The encoder reads the file's seconds again in passes, so
-    /// the seal never holds the minute.
-    fn seal_write(
+    fn replace(
         &mut self,
-        source: &File,
-        temporary: &Name,
-        stamp: u64,
+        input: Input<'_>,
+        day: &Directory,
+        previous: Option<u64>,
+        place: u64,
         steps: Steps<'_>,
     ) -> Result<(), Failure> {
-        let mut out = self.open.create_file(temporary)?;
-        self.encoder
-            .encode_open(&self.tables, &mut self.reader, source, stamp, &mut out)?;
-        steps(Step::MinuteWritten)?;
-        if file_sync(&out)? == Synced::Plain {
+        let (wall_minute, run, part) = (self.tables.wall_minute, self.tables.run, self.tables.part);
+        let stamp = match input {
+            Input::Open(_) => self.seal_stamp(place),
+            // The longer copy's checked header supplied the stamp. Keep that name so a
+            // crash before the atomic replacement still leaves the suffix accessible.
+            Input::Joined(full) => {
+                let prior = previous.ok_or(io::Error::from(io::ErrorKind::InvalidData))?;
+                let newest = newest_place(&full.tables)?;
+                if self.plausible(prior, newest) {
+                    prior
+                } else {
+                    self.seal_stamp(newest)
+                }
+            }
+        };
+        let target = FileName::Minute {
+            wall_minute,
+            run,
+            part,
+            stamp,
+        };
+        if let Some(old) = previous
+            && old != stamp
+        {
+            // The old inode is isolated and synced. Remove its untrusted name before
+            // publishing the new one so a crash cannot leave two indexed copies.
+            // Keep the old contents reachable through a crash during the rewrite. The
+            // replacement may be the only copy of the suffix beyond the open prefix.
+            day.rename(
+                &minute_name(wall_minute, run, part, old),
+                day,
+                &target.name(),
+            )?;
+            sync_noted(day, &mut self.notices)?;
+        }
+        self.publish(input, day, &target, stamp, steps)
+    }
+
+    /// Only a checked copy can finish an interrupted publication. Keep the two original files
+    /// when both have damage, so rebuilding from a prefix cannot erase the remaining evidence.
+    fn resume(
+        &mut self,
+        day: &Directory,
+        target: &FileName,
+        name: &Name,
+        source: &File,
+        damaged: bool,
+        stamp: u64,
+    ) -> io::Result<Recovery> {
+        let existing = day.open_regular(&target.name())?;
+        let expected = if self.tables.ticks.is_empty() {
+            None
+        } else {
+            Some(self.encode(Input::Open(source), stamp, None)?)
+        };
+        let copy = self
+            .verification
+            .check(&existing, target, &self.tables, expected.as_ref())?;
+        if copy == MinuteCopy::Matches && self.plausible(stamp, newest_place(&self.tables)?) {
+            self.sync_file(&existing)?;
+            return Ok(Recovery::Ready);
+        }
+        if !damaged && copy == MinuteCopy::Longer {
+            self.damage(name)?;
+        }
+        let mut recovery = Recovery::Replace;
+        if copy == MinuteCopy::Longer {
+            if !self.recovering {
+                // Whole-row reconciliation is a startup operation only.
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            if let Some(full) =
+                Verification::joined(source, &existing, &mut self.reader, &self.tables)?
+            {
+                let merged = self.encode(Input::Joined(&full), stamp, None)?;
+                if self
+                    .verification
+                    .check(&existing, target, &self.tables, Some(&merged))?
+                    == MinuteCopy::Matches
+                    && self.plausible(stamp, newest_place(&full.tables)?)
+                {
+                    self.sync_file(&existing)?;
+                    return Ok(Recovery::Ready);
+                }
+                recovery = Recovery::Join(full);
+            }
+        }
+        if !damaged && copy == MinuteCopy::Different {
+            self.notice(Notice::DamageExtentUnknown {
+                run: self.tables.run,
+                part: self.tables.part,
+                last_whole_tick: self.tables.ticks.last().map(|tick| tick.tick),
+            });
+        }
+        self.keep(day, &target.name(), self.tables.run, self.tables.part)?;
+        Ok(recovery)
+    }
+
+    fn plausible(&mut self, stamp: u64, newest: u64) -> bool {
+        if self.tables.boot == self.boot {
+            stamp == newest
+        } else {
+            self.clock = self.clock.raised_to(newest);
+            stamp >= newest && stamp <= self.clock.stamp()
+        }
+    }
+
+    fn retire(&mut self, name: &Name) -> io::Result<()> {
+        self.open.remove(name)?;
+        sync_noted(&self.open, &mut self.notices)
+    }
+
+    fn sync_file(&mut self, file: &File) -> io::Result<()> {
+        if file_sync(file)? == Synced::Plain {
             self.notice(Notice::PlainSync);
+            return Err(io::ErrorKind::Unsupported.into());
         }
         Ok(())
     }
 
-    /// Whether `day` holds the minute file of `wall_minute`, `run` and `part`.
-    fn minute_present(
+    fn publish(
+        &mut self,
+        file: Input<'_>,
+        day: &Directory,
+        target: &FileName,
+        stamp: u64,
+        steps: Steps<'_>,
+    ) -> Result<(), Failure> {
+        let temporary = minute_temp_name(
+            self.tables.wall_minute,
+            self.tables.run,
+            self.tables.part,
+            stamp,
+        );
+        self.remove_quietly(&temporary)?;
+        let expected = match self.seal_write(file, &temporary, stamp, steps) {
+            Ok(expected) => expected,
+            Err(failure) => {
+                if let Failure::Io(_) = failure {
+                    self.temporary_delete(&temporary);
+                }
+                return Err(failure);
+            }
+        };
+        let name = target.name();
+        if let Err(error) = self.open.rename(&temporary, day, &name) {
+            self.temporary_delete(&temporary);
+            return Err(Failure::Io(error));
+        }
+        steps(Step::MinuteRenamed)?;
+        let published = day.open_regular(&name)?;
+        if self
+            .verification
+            .check(&published, target, &self.tables, Some(&expected))?
+            != MinuteCopy::Matches
+        {
+            return Err(io::Error::from(io::ErrorKind::InvalidData).into());
+        }
+        Ok(())
+    }
+
+    fn seal_write(
+        &mut self,
+        source: Input<'_>,
+        temporary: &Name,
+        stamp: u64,
+        steps: Steps<'_>,
+    ) -> Result<Expected, Failure> {
+        let mut out = self.open.create_file(temporary)?;
+        let expected = self.encode(source, stamp, Some(&mut out))?;
+        steps(Step::MinuteWritten)?;
+        self.sync_file(&out)?;
+        Ok(expected)
+    }
+
+    fn encode(
+        &mut self,
+        source: Input<'_>,
+        stamp: u64,
+        destination: Option<&mut File>,
+    ) -> io::Result<Expected> {
+        let mut out = Output::new(destination);
+        let length = match source {
+            Input::Open(file) => {
+                self.encoder
+                    .encode_open(&self.tables, &mut self.reader, file, stamp, &mut out)?
+            }
+            Input::Joined(full) => self.encoder.encode(full, stamp, &mut out)?,
+        };
+        Ok(out.expected(length))
+    }
+
+    /// An incomplete listing or two possible stamps cannot establish a unique destination.
+    fn minute_stamp(
         &mut self,
         day: &Directory,
         wall_minute: u64,
         run: [u8; 16],
         part: u32,
-    ) -> io::Result<bool> {
+    ) -> io::Result<Option<u64>> {
         let date = date_name(wall_minute / MINUTES_PER_DAY);
-        let mut present = false;
+        let mut found = None;
+        let mut duplicate = false;
         let listed = self.listing.list(day, DAY_ENTRIES_MAX, |name| {
             if let Ok(FileName::Minute {
                 wall_minute: minute,
                 run: file_run,
                 part: file_part,
-                ..
+                stamp,
             }) = name_parse(date.as_str(), name)
+                && minute == wall_minute
+                && file_run == run
+                && file_part == part
             {
-                present |= minute == wall_minute && file_run == run && file_part == part;
+                duplicate |= found.replace(stamp).is_some();
             }
         })?;
+        let incomplete = listed.past_bound;
         self.listed(Ok(listed));
-        Ok(present)
+        if incomplete || duplicate {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(found)
     }
 
     /// After a minute of `hour` is sealed: deletes the hour's file and its day's, since they no
@@ -943,7 +1189,7 @@ impl<Builder: Build> Sealer<Builder> {
         };
         self.days_list();
         self.days.sort_unstable();
-        let mut deleted = 0_usize;
+        let mut deleted = self.damaged_list(Some(period));
         for index in 0..self.days.len() {
             let day_number = self.days[index];
             let date = date_name(day_number);
@@ -1056,14 +1302,24 @@ impl<Builder: Build> Sealer<Builder> {
         };
         let mut largest = 0;
         let listed = self.listing.list(&day, DAY_ENTRIES_MAX, |name| {
-            if let Ok(
-                FileName::Minute { stamp, .. }
-                | FileName::Hour { stamp, .. }
-                | FileName::Day { stamp, .. },
-            ) = name_parse(date.as_str(), name)
-            {
-                largest = largest.max(stamp);
-            }
+            let stamp = match name_parse(date.as_str(), name) {
+                Ok(FileName::Minute {
+                    stamp, run, part, ..
+                }) => {
+                    // An interrupted replacement has not earned a place on the clock yet.
+                    if self
+                        .opens
+                        .binary_search_by_key(&(run, part), |o| (o.run, o.part))
+                        .is_ok()
+                    {
+                        return;
+                    }
+                    stamp
+                }
+                Ok(FileName::Hour { stamp, .. } | FileName::Day { stamp, .. }) => stamp,
+                _ => return,
+            };
+            largest = largest.max(stamp);
         });
         self.listed(listed);
         largest
@@ -1198,9 +1454,14 @@ impl<Builder: Build> Sealer<Builder> {
     fn day_directory(&mut self, day: u64) -> io::Result<Directory> {
         let date = date_name(day);
         match self.root.make_directory(&date) {
-            Ok(()) => sync_noted(&self.root, &mut self.notices)?,
+            Ok(()) => self.day_sync_pending = true,
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error),
+        }
+        // A retry can find the directory even if the previous sync failed.
+        if self.day_sync_pending {
+            sync_noted(&self.root, &mut self.notices)?;
+            self.day_sync_pending = false;
         }
         self.root.open_directory(&date)
     }
@@ -1282,6 +1543,15 @@ impl<Builder: Build> Sealer<Builder> {
     }
 }
 
+fn newest_place(tables: &OpenTables) -> io::Result<u64> {
+    let tick = tables.ticks.last().ok_or(io::ErrorKind::InvalidData)?;
+    let place = stamp_of(tables.retention_offset_ns, tick.continuous_ns);
+    if place > STAMP_MAX {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(place)
+}
+
 fn notice_push(notices: &mut Vec<Notice>, notice: Notice) {
     if notices.len() < NOTICES_MAX.strict_sub(1) {
         notices.push(notice);
@@ -1293,6 +1563,7 @@ fn notice_push(notices: &mut Vec<Notice>, notice: Notice) {
 fn sync_noted(directory: &Directory, notices: &mut Vec<Notice>) -> io::Result<()> {
     if directory.sync()? == Synced::Plain {
         notice_push(notices, Notice::PlainSync);
+        return Err(io::ErrorKind::Unsupported.into());
     }
     Ok(())
 }

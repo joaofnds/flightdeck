@@ -202,6 +202,7 @@ fn the_sweep_names_the_part_that_took_the_tick() {
     // Goal: a user can locate a sample after the wall clock rolls back within a minute.
     // Method: append two real sweeps to the same minute in reverse wall order.
     let mut run = AcquisitionRun::open("identity-part");
+    let checkpoints = run.checkpoints();
     let boot = super::reading(run.timebase).unwrap().boot;
     for (tick, wall_ns, part) in [(1, 2_000_000_000, 0), (2, 1_000_000_000, 1)] {
         let acquired = &mut run.acquisition;
@@ -210,7 +211,13 @@ fn the_sweep_names_the_part_that_took_the_tick() {
             .unwrap();
         times.wall_ns = wall_ns;
         let outcome = acquired
-            .record_append(&run.collector, &mut run.appender, tick, &times)
+            .record_append(
+                &run.collector,
+                &mut run.appender,
+                &checkpoints,
+                tick,
+                &times,
+            )
             .unwrap();
         assert_eq!(outcome, super::Outcome::Written);
         let sample = acquired
@@ -224,6 +231,7 @@ fn the_sweep_names_the_part_that_took_the_tick() {
         assert_eq!(sample.position.run, [1; 16]);
         assert_eq!(sample.observed.wall_ns, wall_ns);
     }
+    checkpoints.finish().unwrap();
 }
 
 /// An acquisition appending to a recording of its own, which it removes when dropped.
@@ -232,7 +240,7 @@ struct AcquisitionRun {
     collector: Collector,
     appender: Appender,
     timebase: Timebase,
-    _recording: Recording,
+    recording: Recording,
     _directory: ScratchDirectory,
 }
 
@@ -263,24 +271,36 @@ impl AcquisitionRun {
             collector,
             appender,
             timebase,
-            _recording: recording,
+            recording,
             _directory: directory,
         }
     }
 
+    fn checkpoints(&self) -> super::checkpoint::Checkpoints {
+        super::checkpoint::Checkpoints::start(
+            &self.appender,
+            self.timebase,
+            self.recording.startup_sync(),
+        )
+        .unwrap()
+    }
+
     /// Records tick `requested` of `schedule`, read when the clock reads `read_at`.
     fn tick(&mut self, schedule: &Schedule, requested: u64, read_at: u64) -> super::TickRecorded {
-        self.acquisition
+        let checkpoints = self.checkpoints();
+        let result = self
+            .acquisition
             .record_tick(
                 &mut self.collector,
                 &mut self.appender,
                 schedule,
-                self.timebase,
+                &checkpoints,
                 requested,
                 || read_at,
             )
-            .unwrap()
-            .unwrap()
+            .unwrap();
+        checkpoints.finish().unwrap();
+        result.unwrap()
     }
 }
 

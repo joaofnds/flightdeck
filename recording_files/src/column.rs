@@ -804,6 +804,11 @@ impl ColumnFile {
         Ok(())
     }
 
+    /// The prefix whose header checksum the last successful read verified.
+    pub(crate) fn prefix(&self) -> &[u8] {
+        &self.header[..PREFIX_BYTES]
+    }
+
     /// The fields of the file's header, after its magic and version, as the last read checked
     /// them.
     #[must_use]

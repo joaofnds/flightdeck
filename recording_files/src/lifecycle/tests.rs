@@ -10,6 +10,7 @@ use crate::period::{Period, PeriodFile};
 use crate::second::{RESIDENT_BYTES, Second};
 
 mod exits;
+mod recovery;
 
 /// 2026-12-01 at 10:00 UTC.
 const MORNING: u64 = 1_796_119_200;

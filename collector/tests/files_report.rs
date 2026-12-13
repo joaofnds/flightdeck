@@ -31,6 +31,31 @@ mod tests {
     const COLLECTOR: &str = env!("CARGO_BIN_EXE_collector");
 
     #[test]
+    fn stopping_flushes_even_the_first_sample_and_reports_the_cost() {
+        // Goal: a short run confirms its last append before reporting it durable.
+        // Method: stop after one sample and read the checkpoint counts from the run's report.
+        let scratch = Scratch::new("files-checkpoint");
+
+        let output = Command::new(COLLECTOR)
+            .arg("--files")
+            .arg(scratch.path.join("recording"))
+            .args(["--seconds", "1"])
+            .output()
+            .unwrap();
+
+        assert!(output.status.success(), "{output:?}");
+        let errors = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            errors.contains("sampled 1, appended 1, durable 1, pending 0"),
+            "{errors}"
+        );
+        assert!(
+            errors.contains("1 file syncs, 1 directory syncs"),
+            "{errors}"
+        );
+    }
+
+    #[test]
     fn a_run_that_ends_reports_its_cost_by_source_and_the_processes_it_missed() {
         // Goal: a files run says what it cost, by the sources it has, and how many processes it
         // missed.

@@ -370,6 +370,32 @@ impl Name {
         Self::written(&[Part::Decimal(value)])
     }
 
+    /// One inode of a damaged part. A second failed repair has a different inode.
+    pub(crate) fn damaged(run: [u8; 16], part: u32, inode: u64, stamp: u64) -> Self {
+        Self::written(&[
+            Part::Run(run),
+            Part::Text("-"),
+            Part::Decimal(u64::from(part)),
+            Part::Text("-"),
+            Part::Decimal(inode),
+            Part::Text("-"),
+            Part::Decimal(stamp),
+            Part::Text(".bad"),
+        ])
+    }
+
+    /// Accept only canonical names inside the damaged directory.
+    pub(crate) fn damaged_parse(name: &str) -> Option<(Self, u64, u64)> {
+        let (run, rest) = name.strip_suffix(".bad")?.split_once('-')?;
+        let (part, rest) = rest.split_once('-')?;
+        let (inode, stamp) = rest.split_once('-')?;
+        let stamp = stamp_parse(stamp).ok()?;
+        let part = u32::try_from(decimal(part).ok()?).ok()?;
+        let inode = decimal(inode).ok()?;
+        let saved = Self::damaged(run_parse(run).ok()?, part, inode, stamp);
+        Some((saved, inode, stamp))
+    }
+
     /// The temporary name of this one: a dot before it and `.tmp` after.
     #[must_use]
     pub fn temporary(&self) -> Self {

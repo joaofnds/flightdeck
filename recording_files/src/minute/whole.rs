@@ -39,6 +39,15 @@ impl MinuteFile {
         file: &mut DecodedFile,
     ) -> Result<(), ReadError> {
         self.columns.load_where(source, |_| true)?;
+        self.decode_rows(source, file)
+    }
+
+    /// During recovery read a column at a time rather than also caching the entire input.
+    pub(crate) fn decode_rows(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        file: &mut DecodedFile,
+    ) -> Result<(), ReadError> {
         self.header_and_seconds_read(source, file)?;
         self.programs_read(source, file)?;
         self.processes_read(source, file)?;

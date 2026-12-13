@@ -1,0 +1,545 @@
+use std::fs::File;
+use std::path::{Path, PathBuf};
+
+use super::harness::{Mac, Process, SECOND_NS, files, open_listing, recording_path, second_at};
+use super::{Crash, Outcome, Step, no_steps};
+use crate::convert::usize_from_u32;
+use crate::directory::tests::Scratch;
+use crate::lines::Line;
+use crate::machine::code;
+use crate::minute::{MinuteFile, ids};
+use crate::open_file::{DecodedFile, OpenFileReader};
+use crate::read::{Place, Points, Reader};
+use crate::second::Second;
+
+#[test]
+fn an_existing_reader_sees_the_same_name_repaired() {
+    // Goal: a reader open during recovery cannot reuse gaps from the superseded inode.
+    // Method: read the truncated minute with the same reader before and after the repair.
+    let seal = InterruptedSeal::new();
+    truncate(&seal.minute, 64);
+    let mut reader = Reader::new();
+    let mut points = Points::new(&[Line::MemoryWired]);
+    let range = FIRST_SECOND..FIRST_SECOND + u64::from(TICKS);
+    reader
+        .read_seconds(&seal.path, range.clone(), &mut points)
+        .unwrap();
+    assert_eq!(points.count(), 30);
+
+    drop(Process::start(&seal.path, &seal.mac, [2; 16], &mut no_steps).unwrap());
+    reader.read_seconds(&seal.path, range, &mut points).unwrap();
+
+    assert_eq!(points.count(), 90);
+}
+
+#[test]
+fn an_existing_summary_reader_drops_a_replaced_peak() {
+    // Goal: a stale minute cannot continue contributing an incorrect high after recovery.
+    // Method: read the same ten-second spans before and after the wrong reading is repaired.
+    let seal = InterruptedSeal::new();
+    let other = InterruptedSeal::record(|second| {
+        if second.tick.tick == 31 {
+            second.machine[0].value = 999_999;
+        }
+    });
+    std::fs::copy(other.minute, &seal.minute).unwrap();
+    let mut reader = Reader::new();
+    let mut points = Points::new(&[Line::MemoryWired]);
+    let range = FIRST_SECOND..FIRST_SECOND + u64::from(TICKS);
+    let level = crate::level::Level::TenSeconds;
+    reader
+        .read_at(&seal.path, range.clone(), level, &mut points)
+        .unwrap();
+    assert_eq!(
+        points.high(3, Line::MemoryWired).map(|h| h.value),
+        Some(999_999.0)
+    );
+
+    drop(Process::start(&seal.path, &seal.mac, [2; 16], &mut no_steps).unwrap());
+    reader
+        .read_at(&seal.path, range, level, &mut points)
+        .unwrap();
+
+    assert_eq!(
+        points.high(3, Line::MemoryWired).map(|h| h.value),
+        Some(39.0)
+    );
+}
+
+#[test]
+fn two_bad_headers_leave_neither_copy_in_the_active_history() {
+    // Goal: one damaged part cannot prevent independent parts from being read.
+    // Method: destroy both headers and read the other 30 ticks after two restarts.
+    let seal = InterruptedSeal::new();
+    flip_byte(&seal.source, 0);
+    flip_byte(&seal.minute, 0);
+
+    for start in [2, 3] {
+        drop(Process::start(&seal.path, &seal.mac, [start; 16], &mut no_steps).unwrap());
+        assert!(!seal.minute.exists());
+        assert!(!seal.source.exists());
+        assert_eq!(
+            super::harness::read_seconds(&seal.path, &|_| false).len(),
+            30
+        );
+    }
+}
+
+#[test]
+fn a_truncated_replacement_costs_none_of_the_ninety_ticks() {
+    // Goal: a rename alone never makes the source expendable.
+    // Method: leave only the first 64 bytes of the replacement and recover twice.
+    let seal = InterruptedSeal::new();
+
+    truncate(&seal.minute, 64);
+
+    seal.check_restarts();
+}
+
+#[test]
+fn a_valid_minute_with_one_wrong_process_reading_is_rebuilt_from_the_source() {
+    // Goal: a matching key, tick count and valid checksums cannot hide a changed row.
+    // Method: substitute a second writer's minute with a single different CPU reading.
+    let seal = InterruptedSeal::new();
+    let other = InterruptedSeal::record(|second| {
+        if second.tick.tick == 31 {
+            second.processes[0].usage.values[0] += 1;
+        }
+    });
+
+    std::fs::copy(other.minute, &seal.minute).unwrap();
+
+    seal.check_restarts();
+}
+
+#[test]
+fn a_longer_minute_does_not_override_an_intact_reading() {
+    // Goal: a conflicting process reading in the surviving prefix comes from the source.
+    // Method: damage the last source record and substitute a longer, divergent minute.
+    let seal = InterruptedSeal::new();
+    let other = InterruptedSeal::record(|second| {
+        if second.tick.tick == 31 {
+            second.processes[0].usage.values[0] += 1;
+        }
+    });
+    std::fs::copy(other.minute, &seal.minute).unwrap();
+    truncate(&seal.source, length(&seal.source) - 1);
+
+    seal.check_restarts();
+}
+
+fn restamp(seal: &InterruptedSeal, stamp: u64) {
+    let mut original = DecodedFile::for_detail();
+    OpenFileReader::new().read(&File::open(&seal.source).unwrap(), &mut original);
+    let mut bytes = Vec::new();
+    crate::minute::MinuteEncoder::new()
+        .encode(&original, stamp, &mut bytes)
+        .unwrap();
+    let name = seal.minute.file_name().unwrap().to_str().unwrap();
+    let (prefix, _) = name.rsplit_once('-').unwrap();
+    let wrong = seal
+        .minute
+        .with_file_name(format!("{prefix}-{stamp}.minute"));
+    std::fs::rename(&seal.minute, &wrong).unwrap();
+    std::fs::write(wrong, bytes).unwrap();
+}
+
+#[test]
+fn the_only_surviving_suffix_stays_reachable_while_correcting_a_stamp() {
+    // Goal: a crash while correcting a stale stamp cannot orphan the last complete tick.
+    // Method: leave the final tick only in a misdated minute and interrupt the rewrite.
+    let seal = InterruptedSeal::new();
+    restamp(&seal, 0);
+    truncate(&seal.source, length(&seal.source) - 1);
+    let mut interrupt = |step| {
+        if step == Step::MinuteWritten {
+            Err(Crash)
+        } else {
+            Ok(())
+        }
+    };
+
+    let attempt = Process::start(&seal.path, &seal.mac, [2; 16], &mut interrupt);
+
+    assert!(matches!(attempt, Err(super::Failure::Crash)));
+    seal.check_restarts();
+}
+
+#[test]
+fn a_misdated_minute_outlives_the_loss_of_its_open_header() {
+    // Goal: the remaining raw ticks provide enough information to correct their age.
+    // Method: break the source header, make the minute appear expired, and run retention.
+    let seal = InterruptedSeal::new();
+    restamp(&seal, 0);
+    flip_byte(&seal.source, 0);
+
+    let mut process = Process::start(&seal.path, &seal.mac, [2; 16], &mut no_steps).unwrap();
+    process
+        .sealer
+        .pass(&seal.mac.reading(), &mut no_steps)
+        .unwrap();
+    drop(process);
+
+    seal.check_restarts();
+}
+
+#[test]
+fn the_replacement_cannot_choose_its_own_age() {
+    // Goal: neither a forged header nor the clock floor may expire a recovered minute.
+    // Method: encode the right data with a different stamp in both the name and header.
+    for stamp in [0, FIRST_SECOND + 90_000] {
+        let seal = InterruptedSeal::new();
+        restamp(&seal, stamp);
+
+        let mut process = Process::start(&seal.path, &seal.mac, [2; 16], &mut no_steps).unwrap();
+        process
+            .sealer
+            .pass(&seal.mac.reading(), &mut no_steps)
+            .unwrap();
+        drop(process);
+
+        assert!(seal.minute.exists());
+        seal.check_restarts();
+    }
+}
+
+#[test]
+fn only_a_summary_is_damaged_and_the_last_tick_survives() {
+    // Goal: damage outside the original readings does not cost the last source tick.
+    // Method: tear the last source record and damage a derived column in the longer minute.
+    let seal = InterruptedSeal::new();
+    truncate(&seal.source, length(&seal.source) - 1);
+    let minute = MinuteFile::read(&File::open(&seal.minute).unwrap()).unwrap();
+    let summary = minute
+        .columns()
+        .entries()
+        .iter()
+        .find(|entry| {
+            matches!(
+                ids::column_of(entry.id),
+                Some(ids::Column::AppSummary { .. })
+            )
+        })
+        .unwrap();
+
+    flip_byte(&seal.minute, u64::from(summary.offset));
+
+    seal.check_restarts();
+}
+
+#[test]
+fn a_bad_open_header_and_damaged_summary_leave_the_original_rows() {
+    // Goal: summary damage cannot hide readable rows even without an open header.
+    // Method: damage the source header and one derived column in the published file.
+    let seal = InterruptedSeal::new();
+    flip_byte(&seal.source, 0);
+    let minute = MinuteFile::read(&File::open(&seal.minute).unwrap()).unwrap();
+    let summary = minute
+        .columns()
+        .entries()
+        .iter()
+        .find(|entry| {
+            matches!(
+                ids::column_of(entry.id),
+                Some(ids::Column::AppSummary { .. })
+            )
+        })
+        .unwrap();
+
+    flip_byte(&seal.minute, u64::from(summary.offset));
+
+    seal.check_restarts();
+}
+
+#[test]
+fn a_wrong_filename_cannot_expire_the_rebuilt_minute() {
+    // Goal: the retention clock rather than an unchecked name decides the new stamp.
+    // Method: forge a stamp of zero and run retention before checking the two restarts.
+    let seal = InterruptedSeal::new();
+    let name = seal.minute.file_name().unwrap().to_str().unwrap();
+    let (prefix, _) = name.rsplit_once('-').unwrap();
+    let wrong = seal.minute.with_file_name(format!("{prefix}-0.minute"));
+    std::fs::rename(&seal.minute, wrong).unwrap();
+    let mut process = Process::start(&seal.path, &seal.mac, [2; 16], &mut no_steps).unwrap();
+    process
+        .sealer
+        .pass(&seal.mac.reading(), &mut no_steps)
+        .unwrap();
+    drop(process);
+
+    seal.check_restarts();
+}
+
+#[test]
+fn a_damaged_minute_header_is_replaced_once_across_a_reboot() {
+    // Goal: a new retention clock cannot cause a second copy of the same readings.
+    // Method: damage the renamed header and reboot before the first restart.
+    let mut seal = InterruptedSeal::new();
+
+    flip_byte(&seal.minute, 0);
+    seal.mac.reboot(10);
+
+    seal.check_restarts();
+}
+
+#[test]
+fn interior_damage_to_the_renamed_minute_is_repaired() {
+    // Goal: checking only the header cannot hide damage farther into the file.
+    // Method: flip a bit in a process column and read both restarts.
+    let seal = InterruptedSeal::new();
+    let minute = MinuteFile::read(&File::open(&seal.minute).unwrap()).unwrap();
+    let cpu = minute
+        .columns()
+        .entries()
+        .iter()
+        .find(|entry| entry.id == ids::process_values(0))
+        .unwrap();
+
+    flip_byte(&seal.minute, u64::from(cpu.offset + cpu.stored_bytes / 2));
+
+    seal.check_restarts();
+}
+
+#[test]
+fn a_torn_source_cannot_shorten_a_complete_minute() {
+    // Goal: a partial last record in the source costs none of the sealed readings.
+    // Method: take a byte off the open file and read both restarts.
+    let seal = InterruptedSeal::new();
+
+    truncate(&seal.source, length(&seal.source) - 1);
+
+    seal.check_restarts();
+}
+
+#[test]
+fn losing_the_last_whole_record_of_the_source_keeps_the_longer_minute() {
+    // Goal: a clean end of file does not prove that the source has every reading.
+    // Method: cut at the preceding whole record and read both restarts.
+    let seal = InterruptedSeal::new();
+    let source = std::fs::read(&seal.source).unwrap();
+    let mut prefix = DecodedFile::for_detail();
+    let torn = OpenFileReader::new().read(&source[..source.len() - 1], &mut prefix);
+    assert_eq!(prefix.seconds.len(), 59);
+
+    truncate(&seal.source, torn.whole_length);
+
+    seal.check_restarts();
+}
+
+#[test]
+fn a_header_only_source_still_requires_a_synced_minute() {
+    // Goal: a clean cut just after the header still needs a durable replacement.
+    // Method: leave only the first open record. Fail the minute sync after the startup and
+    // preservation syncs, then check for the source and verify both restarts.
+    let seal = InterruptedSeal::new();
+    let source = std::fs::read(&seal.source).unwrap();
+    let header = u32::from_le_bytes(source[..4].try_into().unwrap());
+    truncate(&seal.source, 8 + u64::from(header));
+    crate::directory::FAIL_SYNC.set(7);
+
+    drop(Process::start(&seal.path, &seal.mac, [2; 16], &mut no_steps).unwrap());
+
+    assert!(seal.source.exists());
+    seal.check_restarts();
+}
+
+#[test]
+fn an_unreadable_column_after_a_clean_cut_is_kept_until_expiry() {
+    // Goal: a cleanly shortened source can lack data still present in other columns.
+    // Method: lose the last record and damage one column. Find that inode's content after
+    // recovery and its notice on restart, then advance beyond the retention period.
+    let mut seal = InterruptedSeal::new();
+    let source = std::fs::read(&seal.source).unwrap();
+    let mut prefix = DecodedFile::for_detail();
+    let torn = OpenFileReader::new().read(&source[..source.len() - 1], &mut prefix);
+    truncate(&seal.source, torn.whole_length);
+    flip_byte(&seal.minute, length(&seal.minute) - 1);
+    let bytes = std::fs::read(&seal.minute).unwrap();
+
+    drop(Process::start(&seal.path, &seal.mac, [2; 16], &mut no_steps).unwrap());
+    let mut process = Process::start(&seal.path, &seal.mac, [3; 16], &mut no_steps).unwrap();
+
+    let saved = seal.path.join("damaged");
+    assert!(
+        std::fs::read_dir(&saved)
+            .unwrap()
+            .flatten()
+            .any(|entry| { std::fs::read(entry.path()).unwrap() == bytes })
+    );
+    let mut reported = false;
+    process.sealer.notices(|notice| {
+        reported |= matches!(notice, super::Notice::IsolatedFiles { count: 2 });
+    });
+    assert!(reported);
+    seal.mac.wait(90_000);
+    process
+        .sealer
+        .pass(&seal.mac.reading(), &mut no_steps)
+        .unwrap();
+    assert_eq!(std::fs::read_dir(saved).unwrap().count(), 0);
+}
+
+#[test]
+fn a_damaged_source_header_leaves_the_complete_minute_readable() {
+    // Goal: damage to either header leaves the other copy usable.
+    // Method: flip a bit in the open file's header and read both restarts.
+    let seal = InterruptedSeal::new();
+
+    flip_byte(&seal.source, 0);
+
+    seal.check_restarts();
+}
+
+#[test]
+fn interior_damage_to_the_source_cannot_replace_the_minute_with_a_prefix() {
+    // Goal: a failed check partway through the source cannot discard later readings.
+    // Method: flip a bit halfway through the open file and read both restarts.
+    let seal = InterruptedSeal::new();
+
+    flip_byte(&seal.source, length(&seal.source) / 2);
+
+    seal.check_restarts();
+}
+
+fn length(path: &Path) -> u64 {
+    std::fs::metadata(path).unwrap().len()
+}
+
+fn flip_byte(path: &Path, offset: u64) {
+    let mut bytes = std::fs::read(path).unwrap();
+    bytes[usize::try_from(offset).unwrap()] ^= 1;
+    std::fs::write(path, bytes).unwrap();
+}
+
+fn truncate(path: &Path, length: u64) {
+    let file = File::options().write(true).open(path).unwrap();
+    file.set_len(length).unwrap();
+}
+
+/// The first minute has both copies, the next half minute only an open file.
+pub(super) struct InterruptedSeal {
+    pub(super) path: PathBuf,
+    pub(super) mac: Mac,
+    pub(super) minute: PathBuf,
+    pub(super) source: PathBuf,
+    _scratch: Scratch,
+}
+
+const BOOT_SECOND: u64 = 1_796_119_200;
+const FIRST_SECOND: u64 = BOOT_SECOND + 60;
+const TICKS: u32 = 90;
+const RUN: [u8; 16] = [1; 16];
+
+impl InterruptedSeal {
+    pub(super) fn new() -> Self {
+        Self::record(|_| {})
+    }
+
+    fn record(mut change: impl FnMut(&mut Second)) -> Self {
+        let scratch = Scratch::new("interrupted");
+        let path = recording_path(&scratch.0);
+        let mut mac = Mac::booted_at(BOOT_SECOND);
+        let mut process = Process::start(&path, &mac, RUN, &mut no_steps).unwrap();
+        let mut second = Second::new();
+        for tick in 0..TICKS {
+            reading(&mut second, &mac, tick);
+            change(&mut second);
+            assert_eq!(process.append(&second), Outcome::Written);
+            mac.wait(1);
+        }
+        let interrupted = process.sealer.pass(&mac.reading(), &mut |step| {
+            if step == Step::MinuteRenamed {
+                Err(Crash)
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(interrupted, Err(Crash));
+        drop(process);
+        let (source, ..) = open_listing(&path)
+            .into_iter()
+            .find(|open| open.3 == 0)
+            .unwrap();
+        let minutes = files(&path);
+        let [(date, minute)] = minutes.as_slice() else {
+            panic!("only the first minute has been renamed");
+        };
+        Self {
+            source: path.join("open").join(source),
+            minute: path.join(date).join(minute),
+            path,
+            mac,
+            _scratch: scratch,
+        }
+    }
+
+    pub(super) fn check_restarts(&self) {
+        for run in [[3; 16], [4; 16]] {
+            drop(Process::start(&self.path, &self.mac, run, &mut no_steps).unwrap());
+            check_history(&self.path);
+            check_minutes(&self.path);
+        }
+    }
+}
+
+fn reading(second: &mut Second, mac: &Mac, tick: u32) {
+    second_at(second, mac, u64::from(tick), 1);
+    second.machine[0].series.reading = code("memory_wired_bytes");
+    second.machine[0].value = i64::from(tick);
+}
+
+fn check_history(path: &Path) {
+    let mut points = Points::new(&[Line::MemoryWired]);
+    let range = FIRST_SECOND..FIRST_SECOND + u64::from(TICKS);
+    Reader::new()
+        .read_seconds(path, range, &mut points)
+        .unwrap();
+
+    assert_eq!(points.count(), usize_from_u32(TICKS));
+    for tick in 0..TICKS {
+        let index = usize_from_u32(tick);
+        let expected = Place {
+            wall_ns: (FIRST_SECOND + u64::from(tick)) * SECOND_NS,
+            boot: 1,
+            run: RUN,
+            part: tick / 60,
+            tick: u64::from(tick),
+        };
+        assert_eq!(*points.place(index), expected);
+        assert_eq!(
+            points.value(index, Line::MemoryWired),
+            Some(f64::from(tick))
+        );
+    }
+}
+
+fn check_minutes(path: &Path) {
+    let mut decoded = DecodedFile::for_detail();
+    let mut original = Second::new();
+    let mut mac = Mac::booted_at(BOOT_SECOND);
+    let mut tick = 0;
+    for (date, minute) in files(path) {
+        let file = File::open(path.join(date).join(minute)).unwrap();
+        let mut minute = MinuteFile::read(&file).unwrap();
+        minute.decode_whole(&file, &mut decoded).unwrap();
+        for (index, rows) in decoded.seconds.iter().enumerate() {
+            reading(&mut original, &mac, tick);
+            assert_eq!(decoded.tables.ticks[index], original.tick);
+            assert_eq!(rows.machine.len(), 1);
+            assert_eq!(
+                decoded.machine[usize_from_u32(rows.machine.start)],
+                original.machine[0]
+            );
+            assert_eq!(rows.processes.len(), 1);
+            let row = &decoded.process_rows[usize_from_u32(rows.processes.start)];
+            let process = &decoded.tables.processes[usize_from_u32(row.process)];
+            assert_eq!(process.identity, original.processes[0].identity);
+            assert_eq!(process.program, Some(original.processes[0].program));
+            assert_eq!(row.usage, original.processes[0].usage, "tick {tick}");
+            assert_eq!(row.attribution, original.processes[0].attribution);
+            mac.wait(1);
+            tick += 1;
+        }
+    }
+    assert_eq!(tick, TICKS);
+}

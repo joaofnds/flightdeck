@@ -33,6 +33,8 @@ use recording_files::second::Second;
 
 use crate::stop;
 
+mod checkpoint;
+
 #[cfg(any(test, feature = "incident-probe"))]
 mod incident;
 
@@ -70,23 +72,29 @@ pub fn run(options: &FilesOptions) -> io::Result<()> {
     } = run_start(path, timebase, run_builder)?;
     let sealing = Arc::new(AtomicBool::new(true));
     let seal_thread = run_seal_thread(sealer, timebase, dropped_told, &sealing)?;
-    let recorded = acquisition.record(
-        &mut collector,
-        &mut appender,
-        &recording,
-        timebase,
-        seconds,
-        &sealing,
-    );
-    // The tracker follows no process once the ticks end, so the processes the report counts end
-    // here, before the stop seals the run's last file.
-    let last_marker = run_report::marker_child();
+    let checkpoints = checkpoint::Checkpoints::start(&appender, timebase, recording.startup_sync());
+    let recorded = checkpoints.and_then(|checkpoints| {
+        let run = acquisition.record(
+            &mut collector,
+            &mut appender,
+            &recording,
+            &checkpoints,
+            seconds,
+            &sealing,
+        );
+        // The tracker follows no process once the ticks end. Bound the processes the report
+        // counts before waiting for a checkpoint or sealing the run's last file.
+        let last = run_report::marker_child();
+        let meter = checkpoints.finish()?;
+        run.map(|()| (meter, last))
+    });
     appender.end();
     let (passes, sealing_meter) = seal_thread
         .join()
         .map_err(|_| io::Error::other("the seal thread panicked"))?;
     // A seal thread that ended ends the acquisition too, so its reason comes first.
-    passes.and(recorded)?;
+    let (checkpoint_meter, last_marker) = passes.and(recorded)?;
+    acquisition.meter.absorb(&checkpoint_meter)?;
     acquisition.meter.absorb(&sealing_meter)?;
     let marks = Marks {
         first: first_marker,
@@ -348,16 +356,23 @@ impl Acquisition {
         collector: &mut Collector,
         appender: &mut Appender,
         recording: &Recording,
-        timebase: Timebase,
+        checkpoints: &checkpoint::Checkpoints,
         seconds: Option<u64>,
         sealing: &AtomicBool,
     ) -> io::Result<()> {
+        let timebase = checkpoints.timebase;
         let schedule = Schedule::starting_now(timebase.ticks(TICK_PERIOD_NS)?)?;
         let mut tick = 1;
         let mut told_last = None;
         for _step in 0..u64::MAX {
-            let Some(recorded) =
-                self.record_tick(collector, appender, &schedule, timebase, tick, clock::now)?
+            let Some(recorded) = self.record_tick(
+                collector,
+                appender,
+                &schedule,
+                checkpoints,
+                tick,
+                clock::now,
+            )?
             else {
                 return Ok(());
             };
@@ -385,10 +400,11 @@ impl Acquisition {
         collector: &mut Collector,
         appender: &mut Appender,
         schedule: &Schedule,
-        timebase: Timebase,
+        checkpoints: &checkpoint::Checkpoints,
         requested: u64,
         mut now: impl FnMut() -> u64,
     ) -> io::Result<Option<TickRecorded>> {
+        let timebase = checkpoints.timebase;
         let deadline = schedule.deadline(requested);
         if !self.record_wait(collector, deadline)? {
             return Ok(None);
@@ -401,7 +417,7 @@ impl Acquisition {
         if let Some(probe) = &mut self.probe {
             probe.observe(tick, collector);
         }
-        let outcome = self.record_append(collector, appender, tick, &times)?;
+        let outcome = self.record_append(collector, appender, checkpoints, tick, &times)?;
         #[cfg(any(test, feature = "incident-probe"))]
         if let Some(probe) = &mut self.probe {
             probe.converted(tick, self.fill.exit_cpu().iter().map(Into::into));
@@ -422,6 +438,7 @@ impl Acquisition {
         &mut self,
         collector: &Collector,
         appender: &mut Appender,
+        checkpoints: &checkpoint::Checkpoints,
         tick: u64,
         times: &ObservationTimes,
     ) -> io::Result<Outcome> {
@@ -433,9 +450,11 @@ impl Acquisition {
             part_last,
             ..
         } = self;
+        checkpoints.sampled(times.awake_ns)?;
         meter.measure(Source::Appending, || {
             fill.fill(second, collector, tick, times, ProgramReference::number);
             let outcome = appender.append(second, |entry| dictionary.program(entry));
+            checkpoints.observe(appender, &second.tick, outcome)?;
             let position = appender.position(tick);
             assert_eq!(position.part.is_some(), outcome == Outcome::Written);
             fill.locate(position);

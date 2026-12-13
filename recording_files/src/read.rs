@@ -863,6 +863,25 @@ enum Untaken {
 /// replaces share.
 type Minute = (u64, [u8; 16], u32);
 
+/// A coexisting minute can change under the same name during recovery. Use the full
+/// listing, since only a few open decoders survive a read.
+struct OpenParts {
+    names: Vec<FileName>,
+    past_bound: bool,
+}
+
+impl OpenParts {
+    fn stable(&self, name: FileName) -> bool {
+        if self.past_bound {
+            return false;
+        }
+        let FileName::Minute { run, part, .. } = name else {
+            return true;
+        };
+        !self.names.iter().any(|name| open_part(name) == (run, part))
+    }
+}
+
 /// Keeps in `held` the facts of `taken` where its file is newer than the one `held` names, by
 /// their minute, then run and part, or where `held` names none.
 fn facts_newer(held: &mut Option<(Minute, FileFacts)>, taken: &(Minute, FileFacts)) {
@@ -1240,10 +1259,10 @@ impl Reader {
         }
         // A seal renames a minute file in before it deletes its open file, so reading the open
         // files before listing the days finds each minute in at least one of the two.
-        let (opens, opens_past_bound) = self.read_opens(&root, &plan, points)?;
+        let (opens, parts) = self.read_opens(&root, &plan, points)?;
         self.read_sealed(&root, &plan, points)?;
         // An open file the listing left out may hold any minute of the plan, of any day.
-        if opens_past_bound {
+        if parts.past_bound {
             let gap = points.refused(plan.seconds());
             points.extend(&gap, plan.seconds());
         }
@@ -1259,6 +1278,7 @@ impl Reader {
                 points.extend(file, plan.seconds());
             }
         }
+        self.sealed.retain(|entry| parts.stable(entry.name));
         points.sort();
         Ok(())
     }
@@ -1271,7 +1291,7 @@ impl Reader {
         root: &Directory,
         plan: &Plan,
         points: &Points,
-    ) -> Result<(Vec<(Minute, Points)>, bool), ReadError> {
+    ) -> Result<(Vec<(Minute, Points)>, OpenParts), ReadError> {
         let open = root
             .open_directory(&Name::text("open"))
             .map_err(|error| ReadError::of(&error))?;
@@ -1329,7 +1349,7 @@ impl Reader {
         if let Some(exact) = &plan.tracking {
             self.observe_opens(exact, &opens, ticks);
         }
-        Ok((opens, past_bound))
+        Ok((opens, OpenParts { names, past_bound }))
     }
 
     /// The minute and the points of the open file `name` in `open`, of the lines of `points`,

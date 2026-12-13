@@ -31,6 +31,8 @@ process replace all of them.
     period                                                    mode 600, the retention period
     clock                                                     mode 600, the retention clock
     reserve                                                   mode 600, 1 MiB kept for deletes
+    damaged/                                                  mode 700, only after damage
+        <run>-<part>-<inode>-<stamp>.bad                      isolated original
     open/                                                     mode 700
         13-05Z-<run>-7.open                                   an open file
         .13-04Z-<run>-6-<stamp>.minute.tmp                    a seal under way
@@ -960,6 +962,26 @@ from a fixed seed, and requires an error or a valid value, never a panic. It rea
 hour and day files' frames behind their CRCs, by framing a mutated row again, and parses random
 names and valid names with one character changed.
 
+## Checkpoints
+
+The collector counts a sample when collection finishes, an append when the open file accepts
+the complete tick, and a durable tick after a full flush of its file and directory. Startup syncs
+`open/`, the recording directory and its parent before recovery. A plain sync cannot confirm
+those directories. These are operating system confirmations. Neither a process kill nor a
+successful flush tests a physical power cut.
+
+The worker starts a checkpoint when the oldest pending sample reaches 30 awake seconds or the
+run stops. It swaps two preallocated batches under a lock, flushes each file and then `open/`
+outside the lock, and confirms only the batch it took. Each batch holds up to 61 duplicate file
+descriptors across rotation, one per part. Sampling, appending, sealing and building summaries
+do not wait for that flush. The acquisition thread still writes each tick synchronously.
+
+The healthy limit is 60 awake seconds from observation through confirmation. Sleep adds no
+observations. A separate deadline thread can report a blocked append and a blocked sync even
+when neither writer moves. An overdue batch, a failed flush or a plain sync ends healthy
+recording. The collector reports pending counts, age, maximum delay and completed syncs. At
+shutdown it waits up to about one second for the final checkpoint before the stop's seal.
+
 ## Sealing
 
 **A seal** turns an open file into a minute file:
@@ -967,14 +989,16 @@ names and valid names with one character changed.
 2. `fcntl(F_FULLFSYNC)` on it;
 3. rename it into its day directory, first making the day directory and syncing the recording
    directory where the day is new;
-4. sync the day directory: `F_FULLFSYNC` on its descriptor where the file system takes it, and
-   `fsync` where it refuses, which is reported;
+4. reread the published prefix, header, length and every column checksum against the encoder's
+   output and fully sync the day directory. A plain sync is reported and fails the seal.
 5. where the minute's hour has an hour file, delete it and its day's day file and sync the day
    directory, since neither holds the new minute;
 6. only then delete the open file, and sync `open/`.
 
-A crash after the rename leaves the open file beside its minute file, and the next start finishes
-the seal from step 5, so no hour or day file outlives a crash without a minute it should hold.
+A crash after rename can leave both names. The next start re-encodes the source through a
+checksum comparison, verifies the published contents and repeats the file and directory syncs
+before invalidating summaries. A wrong replacement is rebuilt. A reader keeps no cached minute
+across a read that found its open part alongside it, since recovery can replace the same name.
 
 **When a seal step fails:** a failed write of the temporary file, a failed `F_FULLFSYNC` or a failed
 rename keeps the open file, deletes the temporary file and reports the failure. A temporary file
@@ -1003,7 +1027,7 @@ each pass.
 tick. Its passes start a minute apart, or as soon as the last ends where one takes longer. A pass
 seals at most 61 open files that the acquisition thread has left, oldest first, then starts the
 builder process for at most one pending hour file, then for at most one pending day file, waiting
-for each to exit, then runs retention. The acquisition thread only appends.
+for each to exit, then runs retention. The checkpoint worker has its own schedule.
 - **Why 61.** A part holds at least one second, since a new file takes any second (Bounds and what
   the writer does at each), so at most 60 parts close between two passes, whatever the load: 6 a
   minute from the rows of `kern.maxproc` processes, 10 from the process table at the tracker's
@@ -1105,9 +1129,9 @@ for each megabyte of uncompressed seconds a pass.
 
 A start, after it takes the lock:
 1. deletes each temporary file in `open/`, since no seal finished it;
-2. for each open file, keeps the minute file and deletes the open file where both exist, matching
-   minute, run and part, and otherwise seals the open file up to its last whole second. An open file
-   with no whole second is deleted, since an empty minute is not saved;
+2. for each open file, checks its run, part and minute, seals whole seconds and verifies any
+   existing replacement as described under Sealing. A damaged header leaves only the open
+   name to locate a unique replacement. A clean record boundary alone cannot prove completeness.
 3. finds the ended hours and days that have no file, as under Which hours get a file and Which
    days get a file, which covers an hour or day whose last seal came before a quit or a crash, and
    writes one ended hour's file and then one ended day's, as a seal does, so a process that exits
@@ -1116,6 +1140,19 @@ A start, after it takes the lock:
    search visits, the one with the larger stamp. Two such files are left only by a crash between
    a build's rename and its delete, readers take the one with the larger stamp, and retention
    deletes the older, so the start lists no further day to find them.
+
+If a replacement holds more seconds than the open prefix, startup decodes that pair within
+the format's row limits and drops the scratch rows before acquisition. When their tick, identity
+and row tables agree over the prefix, the open values take precedence and the extra seconds
+survive. A damaged derived column can be regenerated from intact rows. An incompatible or
+unreadable suffix is never guessed. Recovery records the last whole tick when known and reports
+unknown extent beyond it.
+
+Before removing a damaged original or replacing a divergent minute, recovery preserves its
+inode by a hard link in the private `damaged/` directory and syncs the file and both directories.
+That directory has 8,192 slots. If preservation fails, the active input remains. A retry reuses
+the first isolation stamp for that inode. Readers ignore these names. Startup reports the count
+and retention expires them from isolation time within the pass's existing deletion budget.
 
 The recovery runs before the first tick, on the thread that ticks, so a start records its first
 second only once it has sealed every open file left and built an ended hour and day: about 0.1 s

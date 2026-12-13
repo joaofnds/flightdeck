@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
-use crate::directory::{Directory, Listing};
+use crate::directory::{Directory, Listing, Synced};
 use crate::names::{Name, date_name, day_of_date};
 use crate::period::{LeftOut, Period, PeriodName};
 
@@ -29,11 +29,13 @@ mod clock_tests;
 pub(crate) mod harness;
 #[cfg(test)]
 mod model_tests;
+#[cfg(test)]
+mod recovery_tests;
 mod seal;
 #[cfg(test)]
 mod tests;
 
-pub use append::{AppendPosition, Appender, AppenderStart, Outcome};
+pub use append::{AppendPosition, Appender, AppenderStart, Checkpoint, Outcome};
 pub use child::{
     BUILD_DEADLINE, BuilderOfAnotherBuild, ChildBuild, OTHER_BUILD_EXIT_STATUS,
     RECORDING_PATH_BYTES_MAX,
@@ -121,6 +123,7 @@ pub struct Recording {
     /// `path`, NUL-ended, made at the start so that asking whether the recording was removed
     /// allocates nothing.
     path_name: CString,
+    startup_sync: Synced,
     _lock: File,
 }
 
@@ -168,10 +171,7 @@ impl Recording {
         };
         let open_name = Name::text("open");
         let open_made = match root.make_directory(&open_name) {
-            Ok(()) => {
-                root.sync()?;
-                true
-            }
+            Ok(()) => true,
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => false,
             Err(error) => return Err(StartRefusal::Io(error)),
         };
@@ -187,14 +187,35 @@ impl Recording {
         if !days_private(&root)? {
             return Err(StartRefusal::DirectoryRefused);
         }
+        // A retry can find both directories after a previous start failed to sync either.
+        let parent = root.open_directory(&Name::text(".."))?;
+        // Also finish a previous unlink whose final directory sync failed.
+        let open_sync = open.sync()?;
+        let root_sync = root.sync()?;
+        let parent_sync = parent.sync()?;
+        let startup_sync = if [open_sync, root_sync, parent_sync].contains(&Synced::Plain) {
+            Synced::Plain
+        } else {
+            Synced::Full
+        };
         let path_name = CString::new(path.as_os_str().as_bytes()).map_err(io::Error::other)?;
+        if !root.is_at(&path_name)? {
+            return Err(StartRefusal::DirectoryRefused);
+        }
         Ok(Self {
             root,
             open,
             path: path.to_path_buf(),
             path_name,
+            startup_sync,
             _lock: lock,
         })
+    }
+
+    /// The weakest sync that made the recording and open directories reachable.
+    #[must_use]
+    pub fn startup_sync(&self) -> Synced {
+        self.startup_sync
     }
 
     #[must_use]
