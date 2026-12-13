@@ -2,7 +2,7 @@
 
 **Proceed with the existing architecture. Hold the switch to files until the recording and display checks below pass.** The first demonstration should answer a question a user can ask ten minutes after a stall. Which of two identically named processes did the work, how much CPU did it use, and what evidence is missing?
 
-**P1 through P4, Q1 and Q2 complete for private trials. R7 is required before switching the default to files.** The [baseline](phase-0.md) reproduced three failures. [P1](#p1-verification) preserves verified final CPU at conversion. [P2](#p2-verification) keeps identity and program evidence separate. [P3](#p3-verification) persists that evidence in isolated trials. [P4](#p4-verification) reconciles one process against its saved rows. [Q1](#q1-verification) moves the first group coverage query off the window thread. [Q2](#q2-verification) keeps the displayed reading and coverage together. Ordinary recordings still lack lifetime totals. The files transition keeps its existing owners. No installation or release follows from this decision. See the [execution index](#execution-index).
+**P1 through P5, Q1 and Q2 complete for private trials. R7 is required before switching the default to files.** The [baseline](phase-0.md) reproduced three failures. [P1](#p1-verification) preserves verified final CPU at conversion. [P2](#p2-verification) keeps identity and program evidence separate. [P3](#p3-verification) persists that evidence in isolated trials. [P4](#p4-verification) reconciles one process against its saved rows. [Q1](#q1-verification) moves the first group coverage query off the window thread. [Q2](#q2-verification) keeps the displayed reading and coverage together. [P5](#p5-verification) makes an individual process inspectable after exit. Ordinary recordings still lack lifetime totals. The files transition keeps its existing owners. No installation or release follows from this decision. See the [execution index](#execution-index).
 
 The [incident experiments](incident-reconstruction.md) define the first demonstration. The [architecture audit](architecture-audit.md) supplies additional failure cases. Both examined `19c21d03`. Reproduce the cases on the revision to be changed. If a case already passes, keep the regression test and record which revision and result retired the proposed fix.
 
@@ -125,6 +125,26 @@ All 16 jobs between sweeps kept their totals with no sampled rate. The 16 that c
 
 The 257-process fixture retained 4,083,336 heap bytes for the first page and continuation, down from 77,600,174 with whole-file reservations. Across the six short release replays, mean read time per focused query ranged from 0.74 to 1.44 ms with a previously read recording. The largest peak footprint of the process running the group and focused queries was 11.34 MiB. A full part can cost more. [Q1](#q1-verification) measures cancellation and presentation for group coverage. P5 covers individual inspection. R7 remains open.
 
+### P5 verification
+
+**Proceed with individual inspection in private recordings. Keep the release blocked.** In [Apps](../desktop/README.md), **Find process** searches the displayed group or all groups. Choose **Whole range** to expand a pinned reading. The worker scans samples and exits, prefers an exact PID and reports truncation after 128 distinct matches. Selecting one keeps its boot, kernel ID and original group bytes. It drops the list before reading the detail. Returning searches again so a later exit cannot sit beside an expired result. The ordinary writer still omits verified final counters.
+
+**Overlapping jobs (E2).** In a visible release build, select the App and its named group at a tick containing both jobs, search by name, expand to the full interval and inspect each exit. Reopen after restarting the recorder and repeat. The heavier child used 293,470,999 ns and the lighter one 43,494,833 ns. Their parent reported 293,470 and 43,494 µs respectively. Each had eight measured changes and one unavailable sample. Of 336,965,832 ns total, 277,599,958 ns could be placed. A PID search selected the lighter job independently.
+
+**Short jobs (E1).** A private release harness opened each of three recordings from an open-file snapshot, after sealing and after recorder restart. It entered each PID in the native field and read the selected view's values. All 102 inspections matched both source counters, identity, sampled coverage and placement. The 16 jobs between sweeps had no sampled rate. The 16 that crossed one sweep each had one measured change. The two delayed-reap runs, with names swapped, retained 964,068,531 and 603,750,073 ns, of which 423,821,501 and 279,026,960 ns were located.
+
+The probe read cumulative user and system nanoseconds at exit before conversion. The independent parent read cumulative microseconds at reap with `wait4`. Across those 34 jobs, 67 of 68 probe readings were 0 to 958 ns above or equal to the parent after unit conversion. One system reading was 3,609,041 ns against 3,914 µs, a difference of −304,959 ns. The different observation times and precision do not establish the cause. The desktop preserves the source reading.
+
+**Active writer.** The desktop queried every job during two 18-second private recordings, then repeated the queries on sealed and restarted copies. All 32 delayed exits matched at each stage. Three system counters were lower than at reap by 41,584, 418,084 and 1,027,500 ns. The other 61 differences were 0 to 958 ns. In an additional live-only rehearsal all 32 counters matched the probe, with four system readings below the parent by 39,250 to 370,334 ns.
+
+With immediate reaping only **one of 32** exits supplied verified CPU. That job retained 53,877,333 ns at all three stages. The parent reported 53,877 µs. The other 31 returned `Gone` at acquisition. Sixteen had identifiable samples with no lifetime total and 15 had no selectable creation. The swapped run had zero verified exits and establishes no positive result. C2 owns this acquisition gap. Across the pair, two open snapshots and four active trials the recorder missed 0/84, 2/70, 0/340, 13/754, 9/1,725, 0/130 and 1/220 host starts respectively. The live-only rehearsal missed 0/47. No full event list dropped a start. These counts include unrelated host activity.
+
+**Cost on Mac17,8, macOS 27.2.1, Rust 1.98.0.** The trial alternated `dd307e24` and `5d531a0c` in two balanced blocks at 1,320 × 900 points and 2× scale. Each build made 48 switches between one and fifteen minutes in Apps on copies of the same short sealed recording. Median desktop CPU was 10.795 and 10.823 ms. Time through CPU frame completion was 10.765 and 10.795 ms at the median, 13.500 and 12.549 ms at p95. Peak footprints were 255,690,096 and 255,378,800 bytes. Both reported zero disk read bytes for those switches.
+
+Across the 102 inspections the median search and detail costs were 7.34 and 8.90 ms of desktop CPU. Median elapsed times were 24.92 and 26.24 ms including socket traffic and polling. The desktop peaked at 344.9 MiB. The [buffer calculation](../desktop/src/live_incident.rs) now allows 851 MiB including the retained search result, with the same exclusions as Q1. These small warm trials cannot establish GPU presentation, full-hour performance or the release memory target.
+
+**Repeated opens.** In separate runs of 36 recording opens each, the baseline finished at 376.7 MiB, the candidate without searches at 352.6 MiB and the candidate with 408 inspections at 435.2 MiB. On a single recording, 420 inspections peaked at 247.9 MiB and ended at 237.9 MiB. Alternating nine opens with inspections and nine without, across 90 opens, peaked at 454.5 MiB and ended at 441.1 MiB. At the ninth and ninetieth opens `vmmap` reported 30.6 and 114.3 MiB of dirty pages in empty malloc regions. This accounts for part of the footprint growth. It does not bound long-term use. Repeat source changes under R7 and check retained allocations separately from allocator pages.
+
 ### How to count the work
 
 | Evidence for one lifetime | Answer the user can rely on |
@@ -193,7 +213,7 @@ In a separate build, the first worker paused 700 ms after reading one page. Duri
 
 With eight open runs, 3,500-byte App names and five measures, one chart reader retained 117,855,960 heap bytes on its first read, down from 466,017,112 at `8c5a0890`. It returned all eight identities on the second read. Keeping two decoders costs additional reads after eviction. A set of open chart points above 32 MiB fails the read.
 
-The [buffer budgets](../recording_files/src/read/incident/memory.rs) allow 480 MiB for one incident reader, 184 MiB for each of two chart readers' open decoders and retained points including replacements, and 32 KiB for requests and replies. The sum is below 849 MiB. This excludes sealed chart caches, temporary ranking work, allocator overhead, rendering and other application memory. The largest desktop footprints sampled every 20 ms were 302 and 315 MiB respectively. Short samples can miss peaks. The release memory target remains unverified.
+The [buffer budgets](../recording_files/src/read/incident/memory.rs) allow 480 MiB for one incident reader, 184 MiB for each of two chart readers' open decoders and retained points including replacements, and 32 KiB for requests and replies. The Q1 sum was below 849 MiB. [P5](#p5-verification) adds the bounded search result. This excludes sealed chart caches, temporary ranking work, allocator overhead, rendering and other application memory. The largest desktop footprints sampled every 20 ms were 302 and 315 MiB respectively. Short samples can miss peaks. The release memory target remains unverified.
 
 ### Q2 verification
 
@@ -239,7 +259,7 @@ Keep the native renderer, independent collector, append path and immutable files
 
 ## Execution index
 
-**Next decision.** Authorize P5 separately to make individual process history inspectable in Apps. Begin with two overlapping jobs of the same name and follow each through exit and reopen. Keep trial writes isolated. R7 remains a condition of release.
+**Next decision.** Coordinate R1 with the recording and migration owners before starting new work. Reuse any verified transition and test prior history and rollback on private copies. R7 remains a condition of release.
 
 **Coordinate before assigning work.** Confirm the active owner and revision for the files switch, retention, lifecycle, App totals and resource measurements in the current project tracker. Reuse verified work. Do not reassign existing work or change the release sequence from this index. The switch brings the files pages to users. Ranges beyond one hour follow it. Per-process byte counters and the build discovery check remain v1 work. The wider inventory follows v1. Coordinate the proof with the active recording work before implementation. Keep implementation evidence on the corresponding authorized work item, with a safe reference here.
 
@@ -254,7 +274,7 @@ Keep the native renderer, independent collector, append path and immutable files
 | P4 | P3 | Codex | Verified in private recordings | [6d346061, 1a8c231a, fa30531d, review findings fixed](#p4-verification) | Use the final page for publication in Q1. |
 | Q1 | P4 | Codex | Verified in private recordings | [c75010b5, bee13725, 11332b8e, review findings fixed](#q1-verification) | Repeat on a release candidate. |
 | Q2 | Q1 | Codex | Verified in private recordings | [bbdc51c5, 97a89fc8, review findings fixed](#q2-verification) | Repeat with the agent under R7. |
-| P5 | Q1–Q2 | Lead | Awaiting authorization | Pending | Follow both jobs through a visible reopen. |
+| P5 | Q1–Q2 | Codex | Verified in private recordings | [ac441d0c, 11e0171a, 5d531a0c, review findings fixed](#p5-verification) | Repeat on a release candidate with ordinary writes. |
 | R1 | E3, P3 for downgrade | Recording | Proposed | Pending | Create two disposable migration roots and a sentinel. |
 | R2 | E3 | Recording | Proposed | Pending | Interrupt the seal and truncate the duplicate. |
 | R3 | E3 | Recording | Proposed | Pending | Force four failed seals and shorten retention. |
@@ -285,4 +305,4 @@ At each handoff update the row with the actual owner, status, revision, evidence
 
 ### Handoff prompt
 
-> Read `docs/implementation-plan.md` and `docs/phase-0.md`. Check the current authorization and active owners. P1 through P4, Q1 and Q2 are complete for private trials. R7 blocks switching the default to files. If P5 is authorized, start in Apps with two overlapping jobs of the same name. Verify individual CPU and coverage after exit and after reopening the recording. Keep tests on private recordings. Installation and release need separate authorization.
+> Read `docs/implementation-plan.md` and `docs/phase-0.md`. Check the current authorization and active owners. P1 through P5, Q1 and Q2 are complete for private trials. R7 blocks switching the default to files. If R1 is authorized, coordinate with the recording and migration owners. Reproduce the upgrade on disposable roots and verify that prior recordings remain readable before and after rollback. Installation and release need separate authorization.
