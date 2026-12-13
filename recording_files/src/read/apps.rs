@@ -414,12 +414,13 @@ impl FileOwners {
                 .partition_point(|point| point.second < seconds.end)
     }
 
-    /// The first wall second of each point that starts within wall seconds `seconds`, oldest
-    /// first.
-    pub(super) fn starts(&self, seconds: &Range<u64>) -> impl Iterator<Item = u64> {
-        self.points[self.taken(seconds)]
+    pub(super) fn highs_match(&self, valid: impl Fn(Name) -> bool) -> bool {
+        let FileReadings::Spans { summaries, .. } = &self.readings else {
+            return true;
+        };
+        summaries
             .iter()
-            .map(|point| point.second)
+            .all(|summary| summary.high.is_none_or(|high| valid(high.name)))
     }
 
     /// Hands `each` each reading of owner `owner` in the points of indexes `taken`, oldest

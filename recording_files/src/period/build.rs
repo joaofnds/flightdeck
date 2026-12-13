@@ -12,6 +12,7 @@ use std::cmp::Reverse;
 use std::io;
 use std::ops::Range;
 
+use super::Source;
 use super::union::{KeyUnion, UnionRoom};
 use super::{
     Detail, HeaderParts, LeftOut, MACHINE_CHUNK_INSTANCES, OWNER_GROUPS, OWNERS_TOP, Part, Period,
@@ -29,7 +30,6 @@ use crate::level::Level;
 use crate::lines::{LINE_CODES_COUNT, LINES_MAX};
 use crate::machine::{Kind, MACHINE_READINGS};
 use crate::minute::{MinuteFile, SPANS, SpanTotals};
-use crate::names::FileName;
 use crate::read_at::ReadAt;
 use crate::summary::{
     AppSummary, MEASURES, Name, Named, SeriesSummary, Summarized, series_summary_encode,
@@ -77,7 +77,7 @@ pub trait Input {
     fn sources(
         &mut self,
         source: &(impl ReadAt + ?Sized),
-        minutes: &mut Vec<(FileName, u64)>,
+        minutes: &mut Vec<Source>,
     ) -> Result<(), ReadError>;
     /// What tells it from another input of its place: a minute file's run and part, none for
     /// an hour file, of which a day takes one an hour.
@@ -157,23 +157,13 @@ impl Input for MinuteFile {
     fn sources(
         &mut self,
         source: &(impl ReadAt + ?Sized),
-        minutes: &mut Vec<(FileName, u64)>,
+        minutes: &mut Vec<Source>,
     ) -> Result<(), ReadError> {
         let inode = source
             .inode()
             .map_err(|error| ReadError::of(&error))?
             .ok_or(ReadError::Refused)?;
-        let (run, part) = self.identity();
-        minutes.push((
-            FileName::Minute {
-                wall_minute: self.start(),
-                run,
-                part,
-                stamp: self.stamp(),
-            },
-            inode,
-        ));
-        Ok(())
+        Source::collect(self, source, inode, minutes, Period::Hour.ranges_max())
     }
 
     fn identity(&self) -> ([u8; 16], u32) {
@@ -271,7 +261,7 @@ impl Input for PeriodFile {
     fn sources(
         &mut self,
         source: &(impl ReadAt + ?Sized),
-        minutes: &mut Vec<(FileName, u64)>,
+        minutes: &mut Vec<Source>,
     ) -> Result<(), ReadError> {
         PeriodFile::sources(self, source, minutes)
     }
@@ -480,7 +470,7 @@ struct OwnerSpan {
 /// Builds the files of one period, through room taken once.
 pub struct PeriodBuilder<I: Input> {
     oldest_stamp: u64,
-    minutes: Vec<(FileName, u64)>,
+    minutes: Vec<Source>,
     period: Period,
     input: Inputs<I>,
     writer: ColumnFileWriter,
@@ -559,7 +549,7 @@ impl<I: Input> PeriodBuilder<I> {
         Self {
             period,
             oldest_stamp: 0,
-            minutes: Vec::with_capacity(period.minutes_max()),
+            minutes: Vec::with_capacity(period.ranges_max()),
             input: Inputs {
                 reader: I::with_room(),
                 unreadable: None,
@@ -914,21 +904,8 @@ impl<I: Input> PeriodBuilder<I> {
             },
         )?;
         writer.column(out, ids::SOURCES, FORM_NAMES, |values| {
-            for &(name, inode) in &self.minutes {
-                let FileName::Minute {
-                    wall_minute,
-                    run,
-                    part,
-                    stamp,
-                } = name
-                else {
-                    unreachable!("only minute files are leaves");
-                };
-                values.unsigned(wall_minute)?;
-                values.bytes(&run)?;
-                values.unsigned(u64::from(part))?;
-                values.unsigned(stamp)?;
-                values.unsigned(inode)?;
+            for source in &self.minutes {
+                source.write(values)?;
             }
             Ok(self.minutes.len())
         })

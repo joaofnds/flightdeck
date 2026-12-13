@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io;
 use std::ops::Range;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering as AtomicOrdering};
@@ -915,7 +916,6 @@ impl DayListing<'_> {
     /// A rename after the listing means the listed generation disappeared.
     /// Retry the whole day before associating decoded rows with an inode.
     fn verify(&self, file: &File, name: &FileName) -> Result<(), ReadError> {
-        use std::os::unix::fs::MetadataExt;
         if file
             .metadata()
             .map_err(|error| ReadError::of(&error))?
@@ -1502,7 +1502,6 @@ impl Reader {
             Err(ReadError::Unreadable(io::ErrorKind::NotFound)) => return Ok(None),
             Err(error) => return Err(error),
         };
-        use std::os::unix::fs::MetadataExt;
         let inode = file
             .metadata()
             .map_err(|error| ReadError::of(&error))?

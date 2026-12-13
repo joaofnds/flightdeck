@@ -19,7 +19,7 @@ use crate::lines::Line;
 use crate::machine::Kind;
 use crate::minute::ids;
 use crate::names::FileName;
-use crate::period::{Period, PeriodFile};
+use crate::period::{Period, PeriodFile, Source};
 use crate::summary::{Name, Named, Reading, SeriesSummary, Summarized};
 use crate::{ReadAt, ReadError};
 
@@ -187,8 +187,7 @@ impl Spans {
         }
     }
 
-    /// Puts in `points` each span that holds a reading of a line or of an App or a process group,
-    /// oldest first, and each gap within the spans.
+    /// Keep a baseline-only tick visible as a span with no measured value.
     fn points(self, points: &mut Points) {
         assert_eq!(points.asked(), self.asked());
         assert_eq!(points.level, self.level);
@@ -196,11 +195,9 @@ impl Spans {
         points.gaps_take(&self.gaps, &self.seconds);
         points.gaps_sort();
         let none = vec![SeriesSummary::default(); self.lines.len()];
-        for start in self.points_held() {
+        for (&start, &ticks) in &self.ticks {
             points.spans.push(start);
-            points
-                .span_ticks
-                .push(self.ticks.get(&start).copied().unwrap_or(0));
+            points.span_ticks.push(ticks);
             for summary in self.summaries.get(&start).unwrap_or(&none) {
                 points
                     .values
@@ -215,22 +212,43 @@ impl Spans {
         points.owners = self.owners;
     }
 
-    /// The first wall second of each span that holds a reading of a line or of an App or a
-    /// process group, as a read at the second level holds each second the files hold, whatever it
-    /// asks.
-    fn points_held(&self) -> BTreeSet<u64> {
-        let span = self.level.span_seconds();
-        let lines = self
-            .summaries
-            .iter()
-            .filter(|(_, summaries)| summaries.iter().any(|summary| summary.first.is_some()))
-            .map(|(&start, _)| start);
-        let owners = self
-            .owners
-            .iter()
-            .flat_map(|owners| owners.starts(&self.seconds))
-            .map(|second| second.strict_div(span).strict_mul(span)); // floors to its span's start
-        lines.chain(owners).collect()
+    /// A hold must be able to find each named peak in an actual source tick.
+    fn verify(&self, sources: &[Source], runs: &[[u8; 16]]) -> Result<(), ReadError> {
+        let valid = |name: ReadingName| {
+            let minute = name.wall_second / 60; // floors
+            let key = (minute, name.run, name.part, name.tick);
+            let end = sources.partition_point(|s| (s.minute, s.run, s.part, s.tick) <= key);
+            sources[..end].last().is_some_and(|s| {
+                let elapsed = name.tick.saturating_sub(s.tick);
+                (s.minute, s.run, s.part) == (minute, name.run, name.part)
+                    && elapsed < s.count
+                    && s.offset.strict_add(elapsed) == name.wall_second % 60
+            })
+        };
+        for summary in self.summaries.values().flatten() {
+            if [summary.first, summary.high]
+                .into_iter()
+                .flatten()
+                .any(|entry| !valid(entry.name))
+            {
+                return Err(ReadError::Refused);
+            }
+        }
+        for owner in &self.owners {
+            if !owner.highs_match(|name| {
+                runs.get(usize_from_u32(name.run)).is_some_and(|&run| {
+                    valid(ReadingName {
+                        wall_second: self.seconds.start.strict_add(u64::from(name.offset)),
+                        run,
+                        part: name.part,
+                        tick: name.tick,
+                    })
+                })
+            }) {
+                return Err(ReadError::Refused);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -518,8 +536,13 @@ impl Reader {
                 reader.reread(&file)?;
                 name.period_check(reader.period(), reader.header())?;
                 coverage.places = reader.header().places;
-                reader.sources(&file, &mut coverage.sources)?;
-                coverage.sources.sort_unstable();
+                let mut sources = Vec::new();
+                reader.sources(&file, &mut sources)?;
+                sources.sort_unstable();
+                coverage
+                    .sources
+                    .extend(sources.iter().map(Source::generation));
+                coverage.sources.dedup();
                 spans.first_stamp = reader.oldest_stamp(&file)?;
                 if spans.first_stamp < cutoff || !coverage.matches(name, listing, cutoff) {
                     coverage.missing(name, listing, cutoff, missing);
@@ -527,6 +550,7 @@ impl Reader {
                 }
                 let runs = reader.runs(&file)?;
                 period_spans_take(reader, (&file, &runs), level, &mut spans)?;
+                spans.verify(&sources, &runs)?;
             }
             FileName::Open { .. } => unreachable!("a day directory holds only sealed files"),
         }
@@ -587,7 +611,8 @@ impl FileDecoder {
         spans.add_totals(seconds.start, &header.spans[..crate::minute::SPANS]);
         let minute = &mut self.minute;
         minute.load(file, &summaries_minute_columns(spans.asked()))?;
-        // A minute file holds one run, and its decoder refuses a name of any other.
+        let mut sources = Vec::new();
+        Source::collect(minute, file, 0, &mut sources, crate::bounds::SECONDS_MAX)?;
         summaries_take(
             spans,
             (seconds, Level::TenSeconds.span_seconds()),
@@ -599,19 +624,20 @@ impl FileDecoder {
             read.push(Arc::new(self.read_apps_spans_minute(file, owners)?));
         }
         spans.owners.extend(read);
-        Ok(())
+        spans.verify(&sources, &[run])
     }
 }
 
 /// The ids of the columns of a minute file that a ten-second read of `asked` decodes: the
 /// summaries of its lines, and the owners and their summaries under each measure it ranks owners
-/// under. They all lie before the file's seconds, so one load reads them at once.
+/// under. Include the tick column so a peak must name one of the recorded seconds.
 fn summaries_minute_columns(asked: Asked<'_>) -> Vec<u64> {
     let (lines, ..) = asked;
     let mut columns: Vec<u64> = lines
         .iter()
         .map(|line| ids::line_summary(ids::TEN_SECONDS, line.code()))
         .collect();
+    columns.push(ids::SECONDS);
     for (measure, owners) in owners_read(asked) {
         // A read of an App's process groups finds the App among the Apps first.
         columns.push(ids::APPS);

@@ -134,7 +134,6 @@ fn compare_exact(points: &Points, line: Line) -> (BTreeMap<u64, Span>, usize) {
             span.peak = Some(High { value, name });
         }
     }
-    spans.retain(|_, span| span.first.is_some());
     (spans, readings)
 }
 

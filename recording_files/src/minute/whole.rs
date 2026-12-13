@@ -190,7 +190,7 @@ impl MinuteFile {
         Ok(crate::retention::stamp_of(offset, first))
     }
 
-    fn seconds_each(
+    pub(crate) fn seconds_each(
         &mut self,
         source: &(impl ReadAt + ?Sized),
         mut each: impl FnMut(Tick),

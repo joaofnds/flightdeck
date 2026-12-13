@@ -248,7 +248,7 @@ fn a_summary_naming_another_run_recovers_the_original_peaks() {
     let path = recorded(&scratch.0);
     let lines = [Line::CpuBusy];
     let expected = read_whole(&path, Level::TenSeconds, RANGE, &lines);
-    minute_summary_of_another_run(&path);
+    minute_summary_changed(&path, |name| name.run = 1);
     let mut points = Points::new(&[Line::CpuBusy]);
 
     Reader::new()
@@ -257,6 +257,46 @@ fn a_summary_naming_another_run_recovers_the_original_peaks() {
 
     assert!(points.gaps().is_empty());
     assert_eq!(spans_drawn(&points, &lines), spans_drawn(&expected, &lines));
+}
+
+#[test]
+fn an_unknown_part_or_tick_cannot_win_a_peak() {
+    // Goal: a summary can only name a peak present in the exact rows.
+    // Method: change a part or tick while keeping the checksum and run valid.
+    for part in [true, false] {
+        let scratch = Scratch::new("unknown-peak");
+        let path = recorded(&scratch.0);
+        let lines = [Line::CpuBusy];
+        let expected = read_whole(&path, Level::TenSeconds, RANGE, &lines);
+        minute_summary_changed(&path, |name| {
+            if part {
+                name.part = u32::MAX;
+            } else {
+                name.tick = u64::MAX;
+            }
+        });
+        let points = read_whole(&path, Level::TenSeconds, RANGE, &lines);
+        assert_eq!(spans_drawn(&points, &lines), spans_drawn(&expected, &lines));
+    }
+}
+
+#[test]
+fn a_bucket_with_only_a_baseline_tick_still_has_one_member() {
+    // Goal: a missing CPU delta is not a missing tick.
+    // Method: read one tick with no prior sample before and after the minute is sealed.
+    let scratch = Scratch::new("baseline-only");
+    let (path, mut mac, mut process) = appended_run(&scratch.0, MORNING, 1);
+    for sealed in [false, true] {
+        if sealed {
+            mac.wait(MINUTE);
+            process.appender.close();
+            process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+        }
+        let points = read_whole(&path, Level::TenSeconds, RANGE, &[Line::CpuBusy]);
+        assert_eq!(points.count(), 1);
+        assert_eq!(points.ticks(0), 1);
+        assert_eq!(points.value(0, Line::CpuBusy), None);
+    }
 }
 
 #[test]
@@ -763,9 +803,8 @@ fn cpu_busy_summaries() -> u64 {
 }
 
 /// Writes the minute file of 10:01 in the recording at `path` again with the highest CPU busy
-/// share of its fourth ten-second span named by run 1, which a minute file, holding one run,
-/// never names, every CRC made to match.
-fn minute_summary_of_another_run(path: &Path) {
+/// share of its fourth ten-second span renamed, every CRC made to match.
+fn minute_summary_changed(path: &Path, change: impl FnOnce(&mut crate::summary::Name)) {
     let file = minute_file(path);
     let (mut columns, fields) = columns_of(&std::fs::read(&file).unwrap(), MINUTE_MAGIC);
     let column = columns
@@ -779,7 +818,7 @@ fn minute_summary_of_another_run(path: &Path) {
         .collect();
     assert!(cursor.is_empty());
     let mut high = spans[3].high.unwrap();
-    high.name.run = 1;
+    change(&mut high.name);
     spans[3].high = Some(high);
     let mut raw = vec![0; 4_096];
     let mut writer = Writer::new(&mut raw);

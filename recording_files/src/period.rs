@@ -30,6 +30,8 @@ use crate::varint::{Cursor, VARINT_BYTES_MAX, Writer};
 use crate::{ReadError, Refusal};
 
 mod build;
+mod sources;
+pub(crate) use sources::Source;
 #[cfg(test)]
 mod tests;
 mod union;
@@ -109,10 +111,12 @@ impl Period {
         })
     }
 
-    fn minutes_max(self) -> usize {
+    /// Reserve four ranges per possible minute, shared across the hour.
+    /// Fragmentation past the bound forces readers down to source files.
+    fn ranges_max(self) -> usize {
         match self {
-            Self::Hour => self.inputs_max(),
-            Self::Day => self.inputs_max().strict_mul(Self::Hour.inputs_max()),
+            Self::Hour => self.inputs_max().strict_mul(4),
+            Self::Day => self.inputs_max().strict_mul(Self::Hour.ranges_max()),
         }
     }
 
@@ -749,13 +753,13 @@ impl PeriodFile {
     pub(crate) fn sources(
         &mut self,
         source: &(impl ReadAt + ?Sized),
-        minutes: &mut Vec<(crate::names::FileName, u64)>,
+        minutes: &mut Vec<Source>,
     ) -> Result<(), ReadError> {
         if self.header.left_out != LeftOut::default() || self.columns.entry(ids::SOURCES).is_none()
         {
             return Err(ReadError::Refused);
         }
-        let max = self.period().minutes_max();
+        let max = self.period().ranges_max();
         let (entry, bytes) = self.column(source, ids::SOURCES)?;
         if entry.form != crate::column::FORM_NAMES
             || !(1..=max).contains(&crate::convert::usize_from_u32(entry.value_count))
@@ -764,21 +768,7 @@ impl PeriodFile {
         }
         let mut cursor = Cursor::new(bytes);
         for _ in 0..entry.value_count {
-            let wall_minute = cursor.unsigned()?;
-            let mut run = [0; 16];
-            run.copy_from_slice(cursor.take(16)?);
-            let part = cursor.unsigned_u32()?;
-            let stamp = cursor.unsigned()?;
-            let inode = cursor.unsigned()?;
-            minutes.push((
-                crate::names::FileName::Minute {
-                    wall_minute,
-                    run,
-                    part,
-                    stamp,
-                },
-                inode,
-            ));
+            minutes.push(Source::read(&mut cursor)?);
         }
         if !cursor.is_empty() {
             return Err(ReadError::Refused);
