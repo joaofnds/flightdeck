@@ -40,24 +40,9 @@ impl LiveDashboard {
             }))
     }
 
-    /// The figure's readings and what kept any of them from it: the newest second of the files
-    /// where the page draws its charts from them, the second the store's View shows where the
-    /// page draws from it, and the worker's reading of the second it shows otherwise.
+    /// The figure's readings of the second the files read, and what kept any of them from it.
     pub(crate) fn live_hardware_readings(&self) -> (Readings, [Option<String>; 2]) {
-        if let Some(summary) = self.files_summary() {
-            return live_hardware_readings_of(summary);
-        }
-        if let Some(readings) = self.store_view_hardware() {
-            return (readings, [None, None]);
-        }
-
-        live_hardware_readings_of(self.live_hardware_summary())
-    }
-
-    /// The worker's summary of the second it read, null before its first reading.
-    fn live_hardware_summary(&self) -> &Value {
-        self.reading_snapshot()
-            .map_or(&Value::Null, |snapshot| &snapshot.selection["summary"])
+        live_hardware_readings_of(self.files_summary().unwrap_or(&Value::Null))
     }
 }
 

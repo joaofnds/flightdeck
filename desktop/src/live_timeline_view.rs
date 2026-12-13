@@ -125,7 +125,7 @@ impl LiveDashboard {
 
     fn timeline_caption(&self, panel: &Panel, index: Option<usize>) -> gpui::Div {
         let state = self.chart_reading(panel, index);
-        let absent = self.absent_reading("Unavailable");
+        let absent = "Unavailable";
         let time = self
             .shown_second()
             .map_or_else(|| absent.into(), |second| clock(second, true));

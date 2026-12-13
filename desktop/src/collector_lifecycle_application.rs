@@ -11,29 +11,22 @@ use crate::live_wake::Wake;
 #[path = "collector_lifecycle_application_tests.rs"]
 mod tests;
 
-/// How often the app asks the worker for its answer while one is owed, so a page opens within a
-/// frame of the worker finishing its read.
+/// How often the app ticks the page while it settles, so a window hidden or shown again, or a
+/// hover, settles within a frame.
 pub(super) const QUICK_POLL_INTERVAL: Duration = Duration::from_millis(8);
 
 struct Collection {
     session: Box<RecordingProcess>,
     timer: Option<Timer>,
-    /// Runs only while the worker owes an answer, and is suspended the rest of the time.
+    /// Runs only while the page settles, and is suspended the rest of the time.
     quick_timer: Option<Timer>,
     /// What ticks the recording while the agent shows no window, until the first window's timer
     /// takes over.
     recording_ticks: Option<RecordingTicks>,
-    /// What wakes the page from another thread, let go of together at quit, which takes every
-    /// source off the run loop, so none is left behind to tick the page:
-    /// - the Store's, which marks the View the store hands the page and runs the page's tick to
-    ///   take it where no reading of its second is on its way, so a View reaches the charts as
-    ///   it arrives. The timer goes on ticking for the page's animation, its notices and the
-    ///   collector, and takes any update or View that no wake brought;
-    /// - the worker's, which runs the page's tick as the worker leaves it an update, or ends a
-    ///   keyed question with no reading, so a reading the Store answered, and the View it came
-    ///   with, reach the page as they land rather than at the timer's next tick;
-    /// - the files', which reads the files the page draws its charts from as
-    ///   they change, so a second the recording appends reaches the charts as it lands.
+    /// What wakes the page from another thread, let go of at quit, which takes every source off
+    /// the run loop, so none is left behind to tick the page: the files', which reads the files
+    /// the page draws its charts from as they change, so a second the recording appends reaches
+    /// the charts as it lands.
     wakes: Vec<Wake>,
 }
 
@@ -103,26 +96,6 @@ pub(super) fn start_timer(entity: &Entity<LiveDashboard>, cx: &mut App) -> Resul
     let application = cx.to_async();
     let quick_page = page.clone();
     let quick_application = application.clone();
-    let wake_page = page.clone();
-    let wake_application = application.clone();
-    let wake = Wake::start(move || {
-        wake_application.update(|cx| {
-            // A page whose window let go of it has no View to take.
-            if let Some(page) = wake_page.upgrade() {
-                page.update(cx, LiveDashboard::wake_from_store);
-            }
-        });
-    })?;
-    let worker_page = page.clone();
-    let worker_application = application.clone();
-    let worker_wake = Wake::start(move || {
-        worker_application.update(|cx| {
-            // A page whose window let go of it has no update to take.
-            if let Some(page) = worker_page.upgrade() {
-                page.update(cx, LiveDashboard::wake_from_worker);
-            }
-        });
-    })?;
     let files_wake = files_wake_start(page.clone(), application.clone())?;
     let timer = Timer::start(move || {
         application.update(|cx| tick(&page, cx));
@@ -131,26 +104,19 @@ pub(super) fn start_timer(entity: &Entity<LiveDashboard>, cx: &mut App) -> Resul
         quick_application.update(|cx| quick_tick(&quick_page, cx));
     })?;
     quick_timer.set_running(false);
-    // The page and the worker get their signals only once every wake and timer has started, so
-    // a start that fails leaves no page watching for a wake that was dropped.
-    let signal = wake.signal();
-    let worker_signal = worker_wake.signal();
-    entity.update(cx, |page, cx| {
-        page.wake_with(Box::new(move || signal.signal()), cx);
-        page.worker
-            .wake_page_with(Box::new(move || worker_signal.signal()));
-        {
-            let files_signal = files_wake.signal();
-            page.files_chart_wake_with(std::sync::Arc::new(move || files_signal.signal()));
-        }
+    // The page gets its signal only once the wake and every timer has started, so a start that
+    // fails leaves no page watching for a wake that was dropped.
+    let files_signal = files_wake.signal();
+    entity.update(cx, |page, _| {
+        page.files_chart_wake_with(std::sync::Arc::new(move || files_signal.signal()));
     });
     let collection = cx.global_mut::<Collection>();
     collection.timer = Some(timer);
     collection.quick_timer = Some(quick_timer);
     recording_ticks_end(collection);
-    collection.wakes = vec![wake, worker_wake, files_wake];
-    // Every change that sends the worker a request notifies the page, so watching the page here
-    // takes each answer within a frame, whichever change sent its request.
+    collection.wakes = vec![files_wake];
+    // Every change that leaves the page to settle notifies it, so watching the page here settles
+    // it within a frame, whichever change it was.
     cx.observe(entity, |dashboard, cx| {
         if dashboard.read(cx).awaiting_reply() {
             poll_quickly(cx);
@@ -176,7 +142,7 @@ fn files_wake_start(
     })
 }
 
-/// Starts polling the worker every few milliseconds, until it has answered the last request.
+/// Starts ticking the page every few milliseconds, until it settles.
 fn poll_quickly(cx: &App) {
     if let Some(collection) = cx.try_global::<Collection>() {
         if let Some(timer) = &collection.quick_timer {
@@ -208,8 +174,8 @@ fn tick(entity: &WeakEntity<LiveDashboard>, cx: &mut App) {
 fn dashboard_tick(dashboard: &mut LiveDashboard, cx: &mut Context<LiveDashboard>) {
     dashboard.tick(cx);
     super::preferences::remember(dashboard, cx);
-    // A request sent with no quick poll, such as the page's first at launch, is still taken
-    // within a frame of its answer from the next tick on.
+    // A page left to settle with no quick poll, such as a window macOS hides at launch, still
+    // settles within a frame from the next tick on.
     if dashboard.awaiting_reply() {
         poll_quickly(cx);
     }

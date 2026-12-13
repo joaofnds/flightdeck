@@ -151,7 +151,7 @@ fn history_cards(driver: &mut InputDriver) -> [gpui::Bounds<gpui::Pixels>; 4] {
     [0, 1, 2, 3].map(|slot| {
         history_card(
             driver,
-            crate::live_overview_app_histories::overview_app_history_slot(slot).0,
+            crate::live_app_charts::overview_app_history_slot(slot).0,
         )
     })
 }

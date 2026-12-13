@@ -18,7 +18,6 @@ fn command_w_closes_a_window_over_files_before_macos_makes_one_active(cx: &mut T
     let window = cx.update(|cx| {
         cx.open_window(gpui::WindowOptions::default(), |_, cx| {
             crate::native_workflows::create_dashboard_from_files(
-                crate::live_source::Worker::live_unstarted(),
                 "settings".into(),
                 None,
                 recording,
@@ -253,17 +252,7 @@ fn reopening_preserves_the_pinned_observation_and_selected_range(cx: &mut TestAp
         .update_window(window, |view, _, cx| {
             let dashboard = view.downcast::<LiveDashboard>().unwrap();
             dashboard.update(cx, |dashboard, cx| {
-                dashboard.pin_target(
-                    crate::live_hover::Target::of_identity(
-                        100,
-                        serde_json::json!({
-                            "run": "00000000000000000000000000000001",
-                            "boot": "00000000000000000000000000000002",
-                            "publication": 7,
-                        }),
-                    ),
-                    cx,
-                );
+                dashboard.pin_target(crate::live_hover::Target::of_second(100), cx);
                 dashboard.set_range(
                     Range::Between {
                         first: 90,
@@ -455,7 +444,6 @@ impl BackgroundHarness {
     /// Opens a live window as a launch that named `named_range` with --minutes does.
     fn launch(&mut self, named_range: Option<Range>) {
         let opening = super::super::Opening {
-            worker: Worker::live_unstarted(),
             state: None,
             start: super::super::Start {
                 named_page: None,

@@ -17,7 +17,6 @@ use crate::live_dashboard::LiveDashboard;
 use crate::live_projection::files_projection::tests::{
     appender_start, cpu_second_at, recording_path,
 };
-use crate::live_source::Worker;
 
 macro_rules! measured_command_case {
     ($name:ident, $line:expr) => {
@@ -370,7 +369,6 @@ impl ControlHarness {
         let window = cx.update(|cx| {
             cx.open_window(WindowOptions::default(), |window, cx| {
                 let dashboard = crate::native_workflows::create_dashboard_from_files(
-                    Worker::live_unstarted(),
                     "overview".into(),
                     None,
                     files,

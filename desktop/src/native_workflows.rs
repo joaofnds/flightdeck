@@ -2,13 +2,11 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::task::{Context as PollContext, Poll, Waker};
-use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
 
 use gpui::{Context, Entity};
 
 use crate::live_dashboard::{Clock, LiveDashboard};
-use crate::live_source::{Request, Snapshot, Update, Worker};
+use crate::live_request::Request;
 use crate::native_input::TextInput;
 
 gpui::actions!(
@@ -16,20 +14,8 @@ gpui::actions!(
     [Quit, CloseWindow, OpenRecording, OpenSettings]
 );
 
-#[cfg(test)]
-pub fn create_dashboard(
-    worker: Worker,
-    route: String,
-    seconds: Option<u32>,
-    cx: &mut gpui::App,
-) -> Entity<LiveDashboard> {
-    create_dashboard_with(cx, move |_| LiveDashboard::new(worker, route, seconds))
-}
-
-/// The window of a launch given `--files`, whose pages the files draw from the files of
-/// `recording`, as `create_dashboard` opens a window otherwise.
+/// The window, whose pages the files draw from the files of `recording`.
 pub(crate) fn create_dashboard_from_files(
-    worker: Worker,
     route: String,
     seconds: Option<u32>,
     recording: PathBuf,
@@ -37,16 +23,15 @@ pub(crate) fn create_dashboard_from_files(
     cx: &mut gpui::App,
 ) -> Entity<LiveDashboard> {
     create_dashboard_with(cx, move |_| {
-        LiveDashboard::new_from_files(worker, route, seconds, recording, clock)
+        LiveDashboard::new_from_files(route, seconds, recording, clock)
     })
 }
 
 pub(crate) fn restore_dashboard(
-    worker: Worker,
     state: crate::live_dashboard::WindowState,
     cx: &mut gpui::App,
 ) -> Entity<LiveDashboard> {
-    create_dashboard_with(cx, move |cx| LiveDashboard::restore(worker, state, cx))
+    create_dashboard_with(cx, move |_| LiveDashboard::restore(state))
 }
 
 fn create_dashboard_with(
@@ -137,108 +122,14 @@ type PromptPoll = Box<dyn FnMut() -> Poll<Result<Option<Vec<PathBuf>>, String>>>
 pub struct NativeControls {
     pub alternative_page: u16,
     prompt: Option<PromptPoll>,
-    candidate: Option<Candidate>,
-    retirement: Option<RetiringReader>,
     pub notice: Option<String>,
     pub time_menu_open: bool,
 }
 
-struct Candidate {
-    worker: Worker,
-    request: Request,
-    generation: u64,
-    started: std::time::Instant,
-}
-
-struct RetiringReader {
-    thread: JoinHandle<()>,
-    started: Instant,
-    delayed: bool,
-}
-
-const RETIREMENT_GRACE: Duration = Duration::from_secs(5);
-const RETIREMENT_WAITING: &str =
-    "Finishing recording cleanup. Open will become available when it finishes.";
-const RETIREMENT_DELAYED: &str = "Recording cleanup is taking longer. You can keep using \
-    this recording. Close and reopen Flightdeck to open another recording.";
-
 impl NativeControls {
+    /// Whether the picker of a recording to open is open.
     pub fn busy(&self) -> bool {
-        if self.opening() {
-            return true;
-        }
-
-        self.retirement.is_some()
-    }
-
-    pub fn opening(&self) -> bool {
-        if self.prompt.is_some() {
-            return true;
-        }
-
-        if self.candidate.is_some() {
-            return true;
-        }
-
-        false
-    }
-
-    fn retire(&mut self, thread: Option<JoinHandle<()>>, now: Instant) {
-        assert!(self.retirement.is_none());
-
-        self.retirement = thread.map(|thread| RetiringReader {
-            thread,
-            started: now,
-            delayed: false,
-        });
-    }
-
-    pub fn retirement_status(&self) -> Option<&'static str> {
-        self.retirement.as_ref().map(|retirement| {
-            if retirement.delayed {
-                RETIREMENT_DELAYED
-            } else {
-                RETIREMENT_WAITING
-            }
-        })
-    }
-
-    pub fn poll_retirement(&mut self) -> Result<bool, String> {
-        self.poll_retirement_at(Instant::now())
-    }
-
-    fn poll_retirement_at(&mut self, now: Instant) -> Result<bool, String> {
-        if let Some(retirement) = &mut self.retirement {
-            if retirement.thread.is_finished() {
-                if let Some(retirement) = self.retirement.take() {
-                    retirement
-                        .thread
-                        .join()
-                        .map_err(|_| "Reader retirement panicked".to_owned())?;
-
-                    if matches!(
-                        self.notice.as_deref(),
-                        Some(RETIREMENT_WAITING | RETIREMENT_DELAYED)
-                    ) {
-                        self.notice = None;
-                    }
-
-                    return Ok(true);
-                }
-
-                unreachable!("A finished retirement owns its join handle");
-            }
-
-            if !retirement.delayed {
-                if now.saturating_duration_since(retirement.started) >= RETIREMENT_GRACE {
-                    retirement.delayed = true;
-
-                    return Ok(true);
-                }
-            }
-        }
-
-        Ok(false)
+        self.prompt.is_some()
     }
 }
 
@@ -256,19 +147,6 @@ impl LiveDashboard {
                 .text_color(gpui::rgb(crate::charts::MUTED))
                 .child(notice.clone())
         }));
-        if let Some(status) = self.native.retirement_status() {
-            notices = notices.child(
-                gpui::div()
-                    .id("reader-retirement-status")
-                    .debug_selector(|| status.into())
-                    .role(gpui::Role::Status)
-                    .aria_label(status)
-                    .px(gpui::px(24.0))
-                    .py(gpui::px(4.0))
-                    .text_color(gpui::rgb(crate::charts::MUTED))
-                    .child(status),
-            );
-        }
         if let Some((status, retry)) = crate::live_launch::collector_status(cx) {
             let mut collector = gpui::div()
                 .id("collector-status")
@@ -297,11 +175,10 @@ impl LiveDashboard {
 
     pub fn open_recording(&mut self, cx: &mut Context<Self>) {
         if self.native.busy() {
-            self.native.notice = Some(if let Some(status) = self.native.retirement_status() {
-                status.into()
-            } else {
-                "A recording is already opening. Finish or cancel it before opening another.".into()
-            });
+            self.native.notice = Some(
+                "A recording is already opening. Finish or cancel it before opening another."
+                    .into(),
+            );
             cx.notify();
             return;
         }
@@ -327,16 +204,7 @@ impl LiveDashboard {
     }
 
     pub fn native_tick(&mut self, cx: &mut Context<Self>) {
-        match self.native.poll_retirement() {
-            Ok(true) => cx.notify(),
-            Ok(false) => {}
-            Err(error) => {
-                self.error = Some(error);
-                cx.notify();
-            }
-        }
         self.native_prompt_tick(cx);
-        self.native_candidate_tick(cx);
     }
 
     fn native_prompt_tick(&mut self, cx: &mut Context<Self>) {
@@ -360,46 +228,10 @@ impl LiveDashboard {
         }
     }
 
+    /// Opens the recording at `path`: the window's pages show the recording's files from its
+    /// newest second, as a saved recording, or stay as they were where `path` holds no recording.
     pub fn begin_recording(&mut self, path: PathBuf) {
         assert!(!self.native.busy());
-        // The files of the recording opened draw a window the files draw, which no worker reads.
-        if self.files_window() {
-            self.begin_recording_files(path);
-            return;
-        }
-        match Worker::start_recorded(path) {
-            Ok(mut worker) => {
-                let route = if self.request.route == "computer" {
-                    "overview"
-                } else {
-                    &self.request.route
-                };
-                let request = fresh_request(route);
-                match worker.request(request.clone()) {
-                    Ok(generation) => {
-                        self.native.candidate = Some(Candidate {
-                            worker,
-                            request,
-                            generation,
-                            started: std::time::Instant::now(),
-                        });
-                        self.native.notice =
-                            Some("Opening recording; current readings retained".into());
-                    }
-                    Err(error) => {
-                        self.native.notice = Some(error);
-                        self.native.retire(worker.retire(), Instant::now());
-                    }
-                }
-            }
-            Err(error) => self.native.notice = Some(format!("Recording could not open: {error}")),
-        }
-    }
-
-    /// Opens the recording at `path` in a window the files draw: its pages show the recording's
-    /// files from its newest second, as a saved recording, or stay as they were where `path`
-    /// holds no recording.
-    fn begin_recording_files(&mut self, path: PathBuf) {
         if let Err(refusal) = self.files_open(path) {
             self.native.notice = Some(refusal);
             return;
@@ -424,181 +256,7 @@ impl LiveDashboard {
     /// Shows the page of the recording the window now draws from its newest second, keeping
     /// nothing the page chose of the recording before.
     fn recording_show_newest(&mut self) {
-        self.request = fresh_request(&self.request.route);
+        self.request = Request::of_route(self.request.route.clone());
         self.accept_recording_reset();
     }
-
-    fn native_candidate_tick(&mut self, cx: &mut Context<Self>) {
-        if self.recording_step() {
-            cx.notify();
-        }
-    }
-
-    pub fn recording_step(&mut self) -> bool {
-        let Some(candidate) = &mut self.native.candidate else {
-            return false;
-        };
-
-        let result = candidate.worker.take();
-        let timed_out = candidate.started.elapsed() >= std::time::Duration::from_secs(30);
-        match result {
-            Ok(Some(update)) => {
-                if self.recording_receive(update) {
-                    return true;
-                }
-            }
-            Err(error) => {
-                self.cancel_recording(&format!("Recording unchanged: {error}"));
-                return true;
-            }
-            Ok(None) => {}
-        }
-        if timed_out {
-            self.cancel_recording("Recording unchanged: open exceeded 30 seconds");
-        }
-
-        timed_out
-    }
-
-    pub(crate) fn recording_receive(&mut self, update: Update) -> bool {
-        let Some(candidate) = &self.native.candidate else {
-            return false;
-        };
-        let expected = candidate.generation;
-
-        match update {
-            Update::Ready(snapshot) if snapshot.generation == expected => {
-                self.accept_recording(snapshot);
-            }
-            Update::Failed {
-                generation,
-                message,
-            } if generation == expected => {
-                self.cancel_recording(&format!("Recording unchanged: {message}"));
-            }
-            _ => return false,
-        }
-
-        true
-    }
-
-    fn accept_recording(&mut self, snapshot: Box<Snapshot>) {
-        let Some(candidate) = &self.native.candidate else {
-            return;
-        };
-        let presentation =
-            match crate::live_acceptance::Presentation::prepare(&candidate.request, snapshot) {
-                Ok(presentation) => presentation,
-                Err(error) => {
-                    self.cancel_recording(&format!("Recording unchanged: {error}"));
-                    return;
-                }
-            };
-
-        if let Some(candidate) = self.native.candidate.take() {
-            let old = std::mem::replace(&mut self.worker, candidate.worker);
-            self.generation = candidate.generation;
-            self.accept_recording_reset();
-            self.accept_presentation(presentation);
-
-            self.native.notice = Some("Recording opened".into());
-            self.native.retire(old.retire(), Instant::now());
-        }
-    }
-
-    pub fn cancel_recording(&mut self, notice: &str) {
-        self.native.prompt = None;
-        if let Some(candidate) = self.native.candidate.take() {
-            self.native
-                .retire(candidate.worker.retire(), Instant::now());
-        }
-        self.native.notice = Some(notice.to_owned());
-    }
 }
-
-fn fresh_request(route: &str) -> Request {
-    Request {
-        route: route.into(),
-        second: None,
-        identity: None,
-        app: None,
-        apps_offset: 0,
-        members_offset: 0,
-        cpu_offset: 0,
-        load_resident_history: true,
-        load_app_attribution_history: true,
-        load_process_history: true,
-        earlier: crate::live_source::Earlier::Skip,
-        executable: None,
-    }
-}
-
-#[cfg(test)]
-pub fn selected_copy(
-    snapshot: Option<&Snapshot>,
-    request: &Request,
-    expanded: Option<&(String, usize)>,
-) -> Result<String, String> {
-    let snapshot = snapshot.ok_or("No reading is selected")?;
-    // A page keeps the last selection's readings shown while the reader reads the next one.
-    if let Some(second) = request.second {
-        if snapshot.selection["second"].as_u64() != Some(second) {
-            return Err("The selected second is still being read".into());
-        }
-    }
-    let value = if request.route == "apps" {
-        let detail = crate::live_app_views::selected_detail(
-            snapshot.detail.as_deref(),
-            request.app.as_ref(),
-        )
-        .ok_or("Selected App details are still loading")?;
-        let selected = selected_app_copy(detail, expanded)?;
-        serde_json::json!({"second":snapshot.selection["second"],
-            "observation":snapshot.selection["selected"],"detail":selected})
-    } else {
-        serde_json::json!({"second":snapshot.selection["second"],
-            "observation":snapshot.selection["selected"],
-            "summary":snapshot.selection["summary"]})
-    };
-    bounded_json(&value)
-}
-
-#[cfg(test)]
-fn selected_app_copy(
-    detail: &serde_json::Value,
-    expanded: Option<&(String, usize)>,
-) -> Result<serde_json::Value, String> {
-    if let Some((kind, index)) = expanded {
-        match kind.as_str() {
-            "app_processes" => {
-                return detail["processes"]
-                    .get(*index)
-                    .cloned()
-                    .ok_or_else(|| "Selected process is unavailable".into());
-            }
-            "executables" => {
-                let groups = crate::live_executables::groups(Some(detail))?;
-                return groups
-                    .get(*index)
-                    .map(crate::live_executables::Executable::json)
-                    .ok_or_else(|| "Selected executable is unavailable".into());
-            }
-            _ => {}
-        }
-    }
-    Ok(detail.clone())
-}
-
-#[cfg(test)]
-fn bounded_json(value: &serde_json::Value) -> Result<String, String> {
-    let text = serde_json::to_string_pretty(value).map_err(|error| error.to_string())?;
-    if text.len() > 1_048_576 {
-        return Err("Selected details exceed the 1 MiB clipboard limit".into());
-    }
-
-    Ok(text)
-}
-
-#[cfg(test)]
-#[path = "native_workflow_tests.rs"]
-mod tests;

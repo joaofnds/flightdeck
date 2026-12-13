@@ -19,7 +19,7 @@ use recording_files::second::{
 use super::{InputDriver, InputHarness, OPENED_SECOND, PlotExit};
 use crate::chart_axes::TimeWindow;
 use crate::live_projection::files_projection::tests::{appender_start, files_value, tick_at};
-use crate::live_store_fixtures::NANOSECONDS_PER_SECOND;
+const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000;
 use crate::time_range::Range;
 
 /// The Apps a hold's recording may run, each by its executable and its bundle, one process each.
@@ -1258,10 +1258,9 @@ impl InputDriver {
     /// state.
     fn close_and_open_window(&mut self) {
         self.view.update(&mut self.context, |dashboard, cx| {
-            let worker = crate::live_source::Worker::live_unstarted();
             let state = dashboard.window_state();
             let native = std::mem::take(&mut dashboard.native);
-            *dashboard = crate::live_dashboard::LiveDashboard::restore(worker, state, cx);
+            *dashboard = crate::live_dashboard::LiveDashboard::restore(state);
             dashboard.native = native;
             cx.notify();
         });
@@ -1373,7 +1372,7 @@ impl InputDriver {
 
             *places
                 .iter()
-                .find(|place| place.second() == second)
+                .find(|place| place.wall_second == second)
                 .unwrap()
         })
     }

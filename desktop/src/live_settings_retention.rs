@@ -6,9 +6,7 @@
 use std::io;
 use std::path::Path;
 
-use collector::recording::private::PrivateDirectory;
 use gpui::{Context, IntoElement, Stateful, div, prelude::*, px, rgb};
-use persistence::retention::Period;
 use recording_files::directory::Directory;
 use recording_files::retention::RetentionPeriod;
 
@@ -30,14 +28,12 @@ enum RetentionNotice {
     Refused(io::Error),
 }
 
-// A window the files draw shows the default before it reads its recording's period, which the
-// recording process keeps by the same default.
-const _: () = assert!(Period::DEFAULT.seconds() == RetentionPeriod::DEFAULT.seconds());
-
 impl Default for RetentionChoice {
     fn default() -> Self {
+        // A window shows the default before it reads its recording's period, which the
+        // recording process keeps by the same default.
         Self {
-            shown: Retention::from_seconds(Period::DEFAULT.seconds()),
+            shown: Retention::from_seconds(RetentionPeriod::DEFAULT.seconds()),
             notice: None,
         }
     }
@@ -138,11 +134,10 @@ impl LiveDashboard {
     /// Reads the period the recording holds, keeping the unit the user chose while it states the
     /// same period.
     pub(crate) fn open_settings_retention(&mut self) {
-        let period_seconds = match self.files_shown_recording() {
-            Some(recording) => open_settings_retention_files_period(recording),
-            None => open_settings_retention_period(self.worker.root()).map(Period::seconds),
+        let Some(recording) = self.files_shown_recording() else {
+            return;
         };
-        match period_seconds {
+        match open_settings_retention_files_period(recording) {
             Ok(seconds) => {
                 let choice = &mut self.settings.retention;
                 if choice.shown.seconds() != seconds {
@@ -163,17 +158,13 @@ impl LiveDashboard {
             return;
         }
 
-        let saved = if let Some(recording) = self.files_shown_recording() {
-            let Some(period) = RetentionPeriod::from_seconds(retention.seconds()) else {
-                return;
-            };
-            set_retention_save_files(recording, period)
-        } else {
-            let Some(period) = Period::from_seconds(retention.seconds()) else {
-                return;
-            };
-            set_retention_save(self.worker.root(), period)
+        let Some(recording) = self.files_shown_recording() else {
+            return;
         };
+        let Some(period) = RetentionPeriod::from_seconds(retention.seconds()) else {
+            return;
+        };
+        let saved = set_retention_save_files(recording, period);
         let choice = &mut self.settings.retention;
         match saved {
             Ok(()) => {
@@ -188,7 +179,7 @@ impl LiveDashboard {
     /// Whether the page may change the period of the recording it saves to, which it leaves as it
     /// is in a recording the user opened.
     fn settings_retention_changeable(&self) -> bool {
-        self.files_source().unwrap_or(self.worker.mode()) == SourceMode::Live
+        self.source() == SourceMode::Live
     }
 
     /// What the page says went wrong with the period, none where nothing did.
@@ -372,19 +363,6 @@ fn open_settings_retention_files_period(recording: &Path) -> io::Result<u64> {
         }
         Err(error) => Err(error),
     }
-}
-
-/// The period `root` holds. A recording that does not exist yet keeps the default.
-fn open_settings_retention_period(root: &Path) -> io::Result<Period> {
-    match PrivateDirectory::open(root) {
-        Ok(directory) => Period::read(&directory),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Period::DEFAULT),
-        Err(error) => Err(error),
-    }
-}
-
-fn set_retention_save(root: &Path, period: Period) -> io::Result<()> {
-    period.write(&PrivateDirectory::open(root)?)
 }
 
 /// Saves `period` to the files recording at `recording`, which its process applies at its next

@@ -143,7 +143,7 @@ struct AppsGridBounds {
 /// of every chart the layout tests read, the group's and the App's CPU first.
 #[derive(Debug, PartialEq)]
 struct AppsGridReading {
-    chosen: (Option<crate::live_source::AppKey>, Option<String>),
+    chosen: (Option<crate::live_request::AppKey>, Option<String>),
     cpu_readings: [String; 2],
     memory_readings: [String; 2],
 }
@@ -304,16 +304,16 @@ pub(super) fn example_process(
 }
 
 /// The key of Example.
-fn example_key() -> crate::live_source::AppKey {
-    crate::live_source::AppKey {
+fn example_key() -> crate::live_request::AppKey {
+    crate::live_request::AppKey {
         kind: "bundle".into(),
-        bytes_hex: crate::live_source::app_key_bytes_hex(EXAMPLE_APP.as_bytes()),
+        bytes_hex: crate::live_request::app_key_bytes_hex(EXAMPLE_APP.as_bytes()),
     }
 }
 
 /// The page's filter of the worker group, as the process group table keys it.
 fn worker_filter() -> String {
-    format!("hex:{}", crate::live_source::app_key_bytes_hex(b"worker"))
+    format!("hex:{}", crate::live_request::app_key_bytes_hex(b"worker"))
 }
 
 impl InputDriver {

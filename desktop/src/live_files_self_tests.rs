@@ -6,10 +6,10 @@ use recording_files::lifecycle::Recording;
 use super::super::{LiveDashboard, Row};
 use super::hold_tests::newest_second;
 use super::open_tests::open;
+use super::tests::navigate;
 use super::tests::{
     MORNING, append_machine, hold_second, page_from_files_on, window_from_files_on,
 };
-use super::worker_tests::navigate;
 use crate::live_dashboard::input_tests::close_dashboard_window;
 use crate::live_projection::files_projection::tests::recording_path;
 

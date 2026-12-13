@@ -1,7 +1,6 @@
 use serde_json::{Value, json};
 
 use super::{MemoryQuantity, quantities};
-use crate::live_views::summary::worker_summary;
 
 fn selection() -> Value {
     let identity = json!({"run":"00000000000000010000000000000002",
@@ -22,9 +21,7 @@ fn selection() -> Value {
 fn exposes_all_selected_quantities_with_independent_missingness() {
     // Goal: the selected observation supplies every VM quantity without inventing totals.
     // Method: compare all six readouts for measured, zero and unavailable fields.
-    let rows = quantities(worker_summary(
-        &crate::live_store_fixtures::selection_of_json(&selection()),
-    ));
+    let rows = quantities(&selection()["summary"]);
 
     assert_eq!(
         rows,
@@ -57,9 +54,7 @@ fn measured_quantities_keep_each_vm_and_swap_field_distinct() {
     input["summary"]["swap_used_bytes"] = json!(11_811_160_064_u64);
     input["summary"]["swap_total_bytes"] = json!(12_884_901_888_u64);
 
-    let rows = quantities(worker_summary(
-        &crate::live_store_fixtures::selection_of_json(&input),
-    ));
+    let rows = quantities(&input["summary"]);
 
     assert_eq!(
         rows,
@@ -82,45 +77,13 @@ fn row(name: &'static str, reading: &str) -> MemoryQuantity {
 }
 
 #[test]
-fn refuses_a_summary_from_another_same_second_publication() {
-    // Goal: a sibling observation cannot lend quantities to the selected identity.
-    // Method: change only the summary publication while retaining its measured gauges.
-    let mut selection = selection();
-    selection["summary"]["publication"] = json!(10);
-
-    let rows = quantities(worker_summary(
-        &crate::live_store_fixtures::selection_of_json(&selection),
-    ));
-
-    assert_eq!(rows.len(), 6);
-    assert!(rows.iter().all(|row| row.reading == "Unavailable"));
-}
-
-#[test]
-fn missing_selection_does_not_borrow_the_latest_summary() {
-    // Goal: a gap shows unavailable readouts even when an unrelated summary is supplied.
-    // Method: remove the selected observation while leaving all summary quantities intact.
-    let mut selection = selection();
-    selection["selected"] = Value::Null;
-
-    let rows = quantities(worker_summary(
-        &crate::live_store_fixtures::selection_of_json(&selection),
-    ));
-
-    assert_eq!(rows.len(), 6);
-    assert!(rows.iter().all(|row| row.reading == "Unavailable"));
-}
-
-#[test]
 fn unknown_pressure_remains_unavailable() {
     // Goal: future or invalid pressure codes never become a recognized macOS state.
     // Method: retain a matching identity with a pressure code outside the known domain.
     let mut selection = selection();
     selection["summary"]["pressure"] = json!(9);
 
-    let rows = quantities(worker_summary(
-        &crate::live_store_fixtures::selection_of_json(&selection),
-    ));
+    let rows = quantities(&selection["summary"]);
 
     assert_eq!(rows.last(), Some(&row("Memory pressure", "Unavailable")));
 }

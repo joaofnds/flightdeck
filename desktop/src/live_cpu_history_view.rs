@@ -14,7 +14,6 @@ use crate::chart_axes::TimeWindow;
 use crate::charts::{GRID, MUTED, PANEL, TEXT};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_hover::Origin;
-use crate::live_source::Presentation;
 use crate::time_range::Lens;
 
 /// The prototype's heatmap: a 244 pixel plot whose rows share 204 of them, below a 10 pixel
@@ -30,14 +29,9 @@ const HOVER_SOURCE: &str = "cpu-history-plot";
 const HISTORY_UNAVAILABLE: &str = "Logical CPU history unavailable.";
 
 impl LiveDashboard {
-    /// The history of the logical CPUs the heatmap shows: the files', where they draw the CPU
-    /// page, else the reading's.
-    pub(crate) fn shown_cpu_history(&self) -> Option<&Arc<Presentation<CPUHistory>>> {
-        if let Some(history) = self.files_cpu_history() {
-            return Some(history);
-        }
-
-        self.snapshot.as_ref()?.cpu_history.as_ref()
+    /// The history of the logical CPUs the heatmap shows, as the files read it.
+    pub(crate) fn shown_cpu_history(&self) -> Option<&Arc<CPUHistory>> {
+        self.files_cpu_history()
     }
 
     pub fn cpu_history_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -60,7 +54,7 @@ impl LiveDashboard {
                 "ⓘ",
             ));
         let Some(history) = self.shown_cpu_history() else {
-            let notice = self.history_absent(HISTORY_UNAVAILABLE);
+            let notice = HISTORY_UNAVAILABLE.to_owned();
             return panel
                 .child(crate::live_chart_view::plot_notice(notice).h(px(PLOT_HEIGHT)))
                 .child(cpu_history_panel_caption());
@@ -81,7 +75,7 @@ impl LiveDashboard {
 
     fn cpu_history_plot(
         &self,
-        history: &Arc<Presentation<CPUHistory>>,
+        history: &Arc<CPUHistory>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let Some(focus) = self.cpu_history_focus.as_ref() else {
@@ -135,7 +129,7 @@ impl LiveDashboard {
 
     fn cpu_history_cells(
         &self,
-        history: &Arc<Presentation<CPUHistory>>,
+        history: &Arc<CPUHistory>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let measured = Rc::new(Cell::new(Bounds::default()));
@@ -256,7 +250,7 @@ impl LiveDashboard {
         history.selected()
     }
 
-    fn cpu_history_matches_anchor(&self, history: &Arc<Presentation<CPUHistory>>) -> bool {
+    fn cpu_history_matches_anchor(&self, history: &Arc<CPUHistory>) -> bool {
         self.shown_cpu_history()
             .is_some_and(|current| Arc::ptr_eq(current, history))
     }
@@ -353,7 +347,7 @@ impl LiveDashboard {
 
     pub(crate) fn cpu_history_hover(
         &mut self,
-        history: &Arc<Presentation<CPUHistory>>,
+        history: &Arc<CPUHistory>,
         bounds: Bounds<Pixels>,
         position: gpui::Point<Pixels>,
         hovered_at: Instant,
@@ -386,17 +380,10 @@ impl LiveDashboard {
             .and_then(|row| history.inspect(row, full))
             .unwrap_or(CPUInspection::Gap);
         let target = if let Some(target) = history.target(inspection) {
-            match target {
-                Ok(target) => target,
-                Err(error) => {
-                    eprintln!("CPU hover target unavailable: {error}");
-                    self.cpu_history_leave(cx);
-                    return false;
-                }
-            }
+            target
         } else {
             let second = history.cell_second(full);
-            let Some(target) = second.and_then(|second| self.hover_target_of_second(second)) else {
+            let Some(target) = second.map(crate::live_hover::Target::of_second) else {
                 return false;
             };
 
@@ -421,15 +408,7 @@ impl LiveDashboard {
             return;
         };
 
-        match target {
-            Ok(target) => {
-                self.set_reading_target(HOVER_SOURCE.into(), target, Origin::Keyboard, cx);
-            }
-            Err(error) => {
-                eprintln!("CPU keyboard target unavailable: {error}");
-                self.end_reading_preview(cx);
-            }
-        }
+        self.set_reading_target(HOVER_SOURCE.into(), target, Origin::Keyboard, cx);
     }
 
     fn cpu_history_keyboard(
@@ -501,13 +480,8 @@ impl LiveDashboard {
         let Some(inspection) = self.cpu_history_inspection(history) else {
             return;
         };
-        let target = match history.target(inspection) {
-            Some(Ok(target)) => target,
-            Some(Err(error)) => {
-                eprintln!("CPU selection target unavailable: {error}");
-                return;
-            }
-            None => return,
+        let Some(target) = history.target(inspection) else {
+            return;
         };
         self.pin_target(target, cx);
         self.focus_inspection(window, cx);
@@ -777,7 +751,7 @@ fn cpu_history_cursor(
 
 /// The history's cells, painted at the measured bounds, which it records for the pointer.
 fn cpu_history_cells_plot(
-    history: &Arc<Presentation<CPUHistory>>,
+    history: &Arc<CPUHistory>,
     inspection: Option<CPUInspection>,
     lens: Lens,
     measured: Rc<Cell<Bounds<Pixels>>>,

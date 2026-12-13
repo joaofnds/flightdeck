@@ -22,65 +22,14 @@ use super::tests::{
     narrowed_to_spans, now_second, page_files_read, recording_each_minute_sealed,
     recording_of_every_reading, wall_second, window_from_files_on,
 };
-use super::worker_tests::reads_a_page;
 use super::{Chosen, FilesChart, Laid};
 use crate::chart_axes::TimeWindow;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::close_dashboard_window;
 use crate::live_hover::Target;
 use crate::live_projection::files_projection::tests::{appender_start, recording_path, tick_at};
-use crate::live_source::AppKey;
+use crate::live_request::AppKey;
 use crate::time_range::Range;
-
-#[gpui::test]
-fn a_second_held_on_a_page_the_files_draw_asks_its_reader_nothing(cx: &mut TestAppContext) {
-    // Goal: a second held on a page the files draw is read from the files, so the page asks its
-    // reader for nothing, which would read the held second from the ring (TASK-224 AC #7;
-    // TASK-224.7 scenario 1).
-    // Method: open the Overview over the files of three seconds of every reading, hold the
-    // oldest of them as a click on a chart does, and look in the live reader's mailbox for a
-    // page to read.
-    let recording = recording_of_every_reading("files-hold-unasked");
-    let (page, mut context) = window_from_files_on(cx, "overview", recording, now_second());
-    let oldest = newest_second(&page, &context) - 2;
-
-    hold(&page, &mut context, oldest);
-
-    assert!(!reads_a_page(&page, &context));
-    close_dashboard_window(&mut context, &page);
-}
-
-#[gpui::test]
-fn a_hold_naming_a_reading_of_the_reader_on_a_page_the_files_draw_asks_its_reader_nothing(
-    cx: &mut TestAppContext,
-) {
-    // Goal: the files read the held second of a page they draw whatever reading its target
-    // names, so a target naming one of the reader's readings, as the CPU heatmap's cells named
-    // them, asks the reader nothing at the page's tick (TASK-224 AC #7; TASK-224.7 review, spec
-    // finding 1).
-    // Method: open the Overview over the files of three seconds of every reading, hold the
-    // oldest of them by a target naming a reading of the reader's, let the tick look at the hold
-    // before the files read it, and look in the live reader's mailbox for a page to read. The
-    // tick's look comes before it rests the reader, which drops what this reader, with no thread
-    // of its own, was sent, so the mailbox is read right after the look.
-    let recording = recording_of_every_reading("files-hold-reader-identity");
-    let (page, mut context) = window_from_files_on(cx, "overview", recording, now_second());
-    let oldest = newest_second(&page, &context) - 2;
-    let identity = serde_json::json!({
-        "run": "01010101010101010101010101010101",
-        "boot": "00000000000000000000000000000002",
-        "publication": 3,
-    });
-    let target = Target::of_identity(oldest, identity);
-
-    page.update(&mut context, |page, cx| {
-        page.pin_target(target, cx);
-        page.hold_tick();
-    });
-
-    assert!(!reads_a_page(&page, &context));
-    close_dashboard_window(&mut context, &page);
-}
 
 #[gpui::test]
 fn a_held_second_s_reading_is_complete_once_the_files_read_it(cx: &mut TestAppContext) {
@@ -98,7 +47,6 @@ fn a_held_second_s_reading_is_complete_once_the_files_read_it(cx: &mut TestAppCo
 
     let before_read = page.update(&mut context, |page, cx| {
         page.pin_second(oldest, cx);
-        page.hold_tick();
         page.held_reading().unwrap().complete
     });
     context.run_until_parked();
@@ -141,9 +89,7 @@ fn a_page_the_files_draw_dims_its_source_dot_while_a_second_is_held(cx: &mut Tes
 
     hold(&page, &mut context, newest - 2);
 
-    let dot = page.read_with(&context, |page, _| {
-        page.source_pill_dot(&page.status_at(wall_second(newest + 1)))
-    });
+    let dot = page.read_with(&context, |page, _| page.source_pill_dot());
     assert_eq!(dot, crate::charts::MUTED);
     close_dashboard_window(&mut context, &page);
 }
@@ -1580,4 +1526,32 @@ fn highest_in_view(panel: &crate::data::Panel) -> Option<f32> {
         .filter(|(_, at)| (0.0..=1.0).contains(*at))
         .filter_map(|(value, _)| *value)
         .reduce(f32::max)
+}
+
+#[gpui::test]
+fn a_held_page_shown_again_awaits_no_reply(cx: &mut TestAppContext) {
+    // Goal: the files bring every second a held page shows, so a window hidden and shown again
+    // over a held second waits for nothing, and the app polls no reader every few milliseconds.
+    // Method: append three seconds ending a second ago, open the CPU page over the files, hold
+    // the oldest second, hide the window and show it again as macOS does with a tick after
+    // each, and ask whether the page awaits a reply.
+    let recording = recording_path("files-hold-shown-again");
+    append_readouts(
+        &Recording::open(&recording).unwrap(),
+        now_second() - 3,
+        [(50.0, 0), (55.0, 1), (61.5, 2)],
+    );
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording, now_second());
+    let oldest = newest_second(&page, &context) - 2;
+    hold(&page, &mut context, oldest);
+
+    page.update(&mut context, |page, cx| {
+        page.observe_visibility_callback(false, cx);
+        page.tick(cx);
+        page.observe_visibility_callback(true, cx);
+        page.tick(cx);
+    });
+
+    assert!(!page.read_with(&context, |page, _| page.awaiting_reply()));
+    close_dashboard_window(&mut context, &page);
 }

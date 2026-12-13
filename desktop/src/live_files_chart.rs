@@ -18,7 +18,7 @@ use recording_files::read::{Points, Reader, ReadingName, kept_seconds, recording
 use serde_json::Value;
 
 use super::hold::Hold;
-use super::{LiveDashboard, Presence, zoom_panel};
+use super::{LiveDashboard, zoom_panel};
 use crate::chart_axes::TimeWindow;
 use crate::data::Panel;
 use crate::live_cpu::CPUActivity;
@@ -34,7 +34,7 @@ use crate::live_projection::{
     readout_summary, readout_summary_of,
 };
 use crate::live_rankings::TopApps;
-use crate::live_source::{AppKey, Presentation, Request, Worker};
+use crate::live_request::{AppKey, Request};
 use crate::live_source_mode::SourceMode;
 use crate::time_range::{Anchor, Range};
 use app_list::{AppList, second_app_list};
@@ -119,23 +119,18 @@ mod timings;
 mod view_tests;
 #[path = "live_files_watch.rs"]
 mod watch;
-#[cfg(test)]
-#[path = "live_files_worker_tests.rs"]
-mod worker_tests;
 
 impl LiveDashboard {
-    /// The page `route` of a window given `--files`, which draws the pages the files draw
-    /// from the files of `recording` while it follows the newest second `clock` gives, as `new`
-    /// opens a page otherwise. It knows its files before its first request, so its reader never
-    /// reads such a page.
+    /// The page `route` of a window, which draws its pages from the files of `recording` while it
+    /// follows the newest second `clock` gives, and quits after `seconds` where a timed run
+    /// gives them.
     pub(crate) fn new_from_files(
-        worker: Worker,
         route: String,
         seconds: Option<u32>,
         recording: PathBuf,
         clock: Clock,
     ) -> Self {
-        let mut dashboard = Self::new_idle(worker, Self::new_request(route), seconds);
+        let mut dashboard = Self::new_idle(Request::of_route(route), seconds);
         let mut chart = FilesChart::new(recording);
         chart.window.clock = clock;
         dashboard.files_chart = Some(chart);
@@ -162,12 +157,6 @@ impl LiveDashboard {
     /// page the window shows: none where the files draw none of its pages.
     pub(crate) fn files_source(&self) -> Option<SourceMode> {
         self.files_chart.as_ref().map(FilesChart::source)
-    }
-
-    /// Whether the files draw the window's pages, as in a window given `--files`, whichever page
-    /// it shows.
-    pub(crate) fn files_window(&self) -> bool {
-        self.files_chart.is_some()
     }
 
     /// Draws the pages the files draw from the files of `recording`, a recording the user opened,
@@ -198,33 +187,6 @@ impl LiveDashboard {
     pub(super) fn files_restore(&mut self, chart: Option<FilesChart>) {
         assert!(self.files_chart.is_none());
         self.files_chart = chart;
-    }
-
-    /// Whether the files draw the page the request names, one of `FILES_ROUTES`, whether it
-    /// follows the newest second, holds one or shows a hovered one, and whether or not macOS shows
-    /// the window. Its reader then reads nothing, and neither does the Store.
-    pub(crate) fn files_draw_request(&self) -> bool {
-        self.files_chart.is_some() && FILES_ROUTES.contains(&self.request.route.as_str())
-    }
-
-    /// Rests the reader of a page the files draw in place of asking it for the page, and takes no
-    /// reply to a request sent before, since the files bring each second the page shows.
-    pub(super) fn files_rest_reader(&mut self) {
-        self.generation = 0;
-        self.reply_pending = false;
-
-        // A rested or hidden window's reader may have been asked for a page since it rested.
-        match self.worker.hand_over() {
-            Ok(Some(resting)) => {
-                self.worker = resting;
-                // Rested counts as shown, so a hidden window keeps the presence its tick settles.
-                if self.presence == Presence::Shown {
-                    self.presence = Presence::Rested;
-                }
-            }
-            Ok(None) => {}
-            Err(error) => self.error = Some(error),
-        }
     }
 
     /// Gives the page what wakes it when the files change, so the charts draw a second as it
@@ -502,21 +464,20 @@ impl LiveDashboard {
         Some(&chart.executables)
     }
 
-    /// The status of a page the files draw at `now`, while the Store's budget is `refused`. Its
-    /// reader rests, so only the files name its newest second, and the charts go on following it
-    /// under a hover, so it is judged against the clock. A held page says it is paused, and a page
-    /// of a recording the user opened says it is recorded, as the reader's page does.
-    pub(crate) fn files_status_at(&self, now: SystemTime, refused: bool) -> String {
+    /// The status of the page at `now`. Only the files name its newest second, and the charts go
+    /// on following it under a hover, so it is judged against the clock. A held page says it is
+    /// paused, and a page of a recording the user opened says it is recorded.
+    pub(crate) fn files_status_at(&self, now: SystemTime) -> String {
         if self.source() == SourceMode::Recorded {
             return "Recorded".into();
         }
         if self.request.second.is_some() {
-            return super::waiting_status("Paused", refused);
+            return "Paused".into();
         }
         let Some(anchor) = self.files_anchor() else {
-            return super::waiting_status("No live readings", refused);
+            return "No live readings".into();
         };
-        super::status_at_newest(anchor.selected, now, refused)
+        super::status_at_newest(anchor.selected, now)
     }
 
     /// Whether the files drew `panel`, a chart of the page they draw.
@@ -589,10 +550,10 @@ impl LiveDashboard {
         })
     }
 
-    /// The second the readouts of a page the files draw read: the hovered or held second the
-    /// files last read for, and otherwise the newest second they read. None where the files draw
-    /// none of the page's charts or the readouts read no second.
-    pub(crate) fn files_shown_second(&self) -> Option<u64> {
+    /// The second the page's readouts read: the hovered or held second the files last read for,
+    /// and otherwise the newest second they read. None where the files draw none of the page's
+    /// charts or the readouts read no second.
+    pub(crate) fn shown_second(&self) -> Option<u64> {
         let chart = self.files_chart_shown()?;
         match chart.read_second {
             Some(second) => Some(second),
@@ -616,7 +577,7 @@ impl LiveDashboard {
 
     /// The heatmap of the logical CPUs the files' CPU page drew, which the page shows in place
     /// of its own: none where the files draw no CPU page, and none before they first read for it.
-    pub(crate) fn files_cpu_history(&self) -> Option<&Arc<Presentation<CPUHistory>>> {
+    pub(crate) fn files_cpu_history(&self) -> Option<&Arc<CPUHistory>> {
         self.files_cores()?.heatmap.as_ref()
     }
 

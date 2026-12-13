@@ -8,7 +8,7 @@ use recording_files::second::{
 
 use super::{InputDriver, InputHarness, OPENED_SECOND, PlotExit};
 use crate::live_projection::files_projection::tests::{appender_start, tick_at};
-use crate::live_source::app_key_bytes_hex;
+use crate::live_request::app_key_bytes_hex;
 
 #[path = "live_overview_app_history_input_tests.rs"]
 mod overview_history;
@@ -678,7 +678,7 @@ impl InputDriver {
         self.view.read_with(&self.context, |dashboard, _| {
             dashboard.hidden.contains(&format!(
                 "{}\t{name}",
-                crate::live_resident_history::PANEL_ID
+                crate::live_app_charts::RESIDENT_PANEL_ID
             ))
         })
     }

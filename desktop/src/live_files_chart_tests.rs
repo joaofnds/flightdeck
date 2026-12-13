@@ -4,7 +4,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use gpui::{AppContext, Entity, TestAppContext};
+use gpui::{AppContext, Entity, TestAppContext, VisualTestContext};
 use num_traits::ToPrimitive;
 use recording_files::ReadError;
 use recording_files::directory::Directory;
@@ -36,7 +36,7 @@ use crate::live_projection::files_projection::tests::{
     recording_path, tick_at,
 };
 use crate::live_projection::{FILES_ROUTES, THERMAL_STATE_ID, empty_panels};
-use crate::live_source::{AppKey, Worker};
+use crate::live_request::AppKey;
 use crate::time_range::{HISTORY_SECONDS, Range};
 
 /// 2026-12-01 at 10:00 UTC, the first second of a minute.
@@ -194,14 +194,12 @@ fn a_page_the_files_draw_lights_its_source_dot_while_it_follows_their_newest_sec
     // Method: append three seconds ending a second ago, open Overview over a reader of no
     // recording drawing its charts from the files, tick it, and read the dot's colour a second
     // after the newest.
-    let (recording, newest) = recording_ending_now_at("files-chart-dot-follows");
+    let (recording, _) = recording_ending_now_at("files-chart-dot-follows");
     let page = page_from_files(cx, "overview", recording);
 
     page.update(cx, LiveDashboard::tick);
 
-    let dot = page.read_with(cx, |page, _| {
-        page.source_pill_dot(&page.status_at(wall_second(newest + 1)))
-    });
+    let dot = page.read_with(cx, |page, _| page.source_pill_dot());
     assert_eq!(dot, crate::charts::GREEN);
 }
 
@@ -216,9 +214,7 @@ fn a_page_over_files_holding_no_second_dims_its_source_dot(cx: &mut TestAppConte
 
     page.update(cx, LiveDashboard::tick);
 
-    let dot = page.read_with(cx, |page, _| {
-        page.source_pill_dot(&page.status_at(wall_second(MORNING)))
-    });
+    let dot = page.read_with(cx, |page, _| page.source_pill_dot());
     assert_eq!(dot, crate::charts::MUTED);
 }
 
@@ -2076,8 +2072,8 @@ pub(super) fn window_opened_again(
     let opened = wall_second(clock_second);
     let window = cx.update(|cx| {
         cx.open_window(gpui::WindowOptions::default(), |_, cx| {
-            cx.new(|cx| {
-                let mut page = LiveDashboard::restore(Worker::live_unstarted(), state, cx);
+            cx.new(|_| {
+                let mut page = LiveDashboard::restore(state);
                 let Some(chart) = &mut page.files_chart else {
                     unreachable!("the closed window drew its pages from the files");
                 };
@@ -2144,11 +2140,9 @@ pub(super) fn window_from_files_after(
     let opened = wall_second(clock_second);
     let window = cx.update(|cx| {
         cx.open_window(gpui::WindowOptions::default(), |_, cx| {
-            let worker = Worker::live_unstarted();
             let clock = Box::new(move || opened);
             cx.new(|_| {
-                let mut page =
-                    LiveDashboard::new_from_files(worker, route.into(), None, recording, clock);
+                let mut page = LiveDashboard::new_from_files(route.into(), None, recording, clock);
                 prepare(&mut page);
                 page
             })
@@ -2312,7 +2306,7 @@ fn a_shown_memory_page_s_quantities_read_the_newest_second_of_the_files(cx: &mut
     page.update(cx, LiveDashboard::tick);
 
     let quantities = page.read_with(cx, |page, _| {
-        let quantities = crate::live_memory::quantities(&page.shown_summary());
+        let quantities = crate::live_memory::quantities(page.shown_summary());
         quantities
             .into_iter()
             .filter(|quantity| ["Cached", "Free"].contains(&quantity.name))
@@ -2426,7 +2420,6 @@ fn a_page_the_files_gave_a_second_reads_it_while_the_worker_owes_its_first_readi
     page.update(cx, LiveDashboard::tick);
 
     let details = page.update(cx, |page, _| {
-        page.reply_pending = true;
         page.error = None;
         page.battery_details_readings()
     });
@@ -2671,9 +2664,8 @@ pub(super) fn page_from_files(
     route: &str,
     recording: PathBuf,
 ) -> Entity<LiveDashboard> {
-    let worker = Worker::live_unstarted();
     let clock = Box::new(SystemTime::now);
-    cx.new(|_| LiveDashboard::new_from_files(worker, route.into(), None, recording, clock))
+    cx.new(|_| LiveDashboard::new_from_files(route.into(), None, recording, clock))
 }
 
 /// Page `route` drawn from `recording`, as `page_from_files` opens it, with its clock at wall
@@ -2686,9 +2678,8 @@ pub(super) fn page_from_files_on(
     clock_second: u64,
 ) -> Entity<LiveDashboard> {
     let opened = wall_second(clock_second);
-    let worker = Worker::live_unstarted();
     let clock = Box::new(move || opened);
-    cx.new(|_| LiveDashboard::new_from_files(worker, route.into(), None, recording, clock))
+    cx.new(|_| LiveDashboard::new_from_files(route.into(), None, recording, clock))
 }
 
 /// Each chart `page` shows, and whether it holds a reading.
@@ -2752,4 +2743,10 @@ fn watching(cx: &mut TestAppContext, page: &Entity<LiveDashboard>) -> bool {
         };
         chart.watch.is_some()
     })
+}
+
+/// Opens page `route` in the window of `page`, as the sidebar does.
+pub(super) fn navigate(page: &Entity<LiveDashboard>, context: &mut VisualTestContext, route: &str) {
+    page.update(context, |page, cx| page.navigate(route, cx));
+    context.run_until_parked();
 }

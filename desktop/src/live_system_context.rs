@@ -18,11 +18,9 @@ impl LiveDashboard {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let summary = self.shown_summary();
-        let uptime = self.shown_reading(
-            summary["uptime_seconds"]
-                .as_u64()
-                .map_or_else(|| "Unavailable".into(), uptime_text),
-        );
+        let uptime = summary["uptime_seconds"]
+            .as_u64()
+            .map_or_else(|| "Unavailable".into(), uptime_text);
 
         div()
             .flex()

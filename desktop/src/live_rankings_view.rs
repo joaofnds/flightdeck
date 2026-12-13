@@ -1,13 +1,13 @@
 use gpui::{AnyElement, Context, IntoElement, SharedString, div, prelude::*, px, rgb};
 use num_traits::ToPrimitive;
 
-use super::{Entry, Metric, RANKED_METRICS, Ranking, Rankings, TopApps};
+use super::{Entry, Metric, RANKED_METRICS, Ranking, TopApps};
 use crate::charts::{BLUE, GREEN, GRID, MUTED, ORANGE, PANEL, PURPLE, TEXT, YELLOW};
-use crate::live_app_attribution_history::Metric as Attribution;
+use crate::live_app_charts::Metric as Attribution;
 use crate::live_chart_view::{ChartHelp, chart_head_button};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_hover::Target;
-use crate::live_source::{AppKey, identity_validate};
+use crate::live_request::AppKey;
 
 /// The title a ranking card carries. Beside an App chart the prototype calls the card Top apps
 /// and names the chart's unit, while on the Overview it names the measure.
@@ -129,44 +129,10 @@ impl LiveDashboard {
         .into_any_element()
     }
 
+    /// The top Apps of the second the page shows, and that second, as the files rank them.
     pub(crate) fn ranking_reading(&self) -> Result<(&TopApps, Target), String> {
-        if let Some(reading) = self.files_top_apps() {
-            return reading;
-        }
-
-        if let Some((rankings, second)) = self.store_view_rankings() {
-            let rankings = ranking_reading_ready(rankings)?;
-            let target = Target::exact(second, &rankings.selected)?;
-            return Ok((rankings, target));
-        }
-
-        let snapshot = self
-            .reading_snapshot()
-            .ok_or(self.absent_reading("App totals unavailable while reading the selection"))?;
-
-        if let Some(preview) = self.shown_preview() {
-            if let Some(error) = &preview.failure {
-                return Err(format!("App totals unavailable: {error}"));
-            }
-
-            if !preview.complete {
-                return Err("Loading exact App totals".into());
-            }
-        }
-
-        let rankings = snapshot
-            .rankings
-            .as_deref()
-            .ok_or("App totals unavailable at this observation")?;
-        let rankings = ranking_reading_ready(rankings)?;
-
-        identity_validate(&rankings.selected, &snapshot.selection["selected"])?;
-        let second = snapshot.selection["second"]
-            .as_u64()
-            .ok_or("App observation time unavailable")?;
-        let target = Target::exact(second, &rankings.selected)?;
-
-        Ok((rankings, target))
+        self.files_top_apps()
+            .unwrap_or_else(|| Err("App totals unavailable while reading the selection".into()))
     }
 
     fn app_ranking_entries(
@@ -271,8 +237,6 @@ impl LiveDashboard {
         self.pointer = crate::live_hover::controller::PointerPlace::AtPick;
         self.link_target(target);
         self.request.app = Some(key.clone());
-        self.request.apps_offset = 0;
-        self.request.members_offset = 0;
         self.request.executable = None;
         self.picker = None;
         self.navigate("apps", cx);
@@ -291,14 +255,6 @@ fn ranking_membership(rankings: &TopApps) -> String {
         "{} Apps, {membership}{} ungrouped processes",
         rankings.app_count, rankings.ungrouped_members
     )
-}
-
-/// The top Apps `rankings` holds, or why the viewer could not rank them.
-fn ranking_reading_ready(rankings: &Rankings) -> Result<&TopApps, String> {
-    match rankings {
-        Rankings::Ready(rankings) => Ok(rankings),
-        Rankings::Unavailable(error) => Err(format!("App totals unavailable: {error}")),
-    }
 }
 
 /// How tall a ranking's list is, whatever it holds, so its card keeps its size from the page's

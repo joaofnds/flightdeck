@@ -19,7 +19,7 @@ use super::watch::tests::signal_channel;
 use super::{FilesChart, Laid};
 use crate::live_dashboard::{LiveDashboard, Picker};
 use crate::live_projection::files_projection::tests::{appender_start, recording_path, tick_at};
-use crate::live_source::{AppKey, app_key_bytes_hex};
+use crate::live_request::{AppKey, app_key_bytes_hex};
 use crate::time_range::Range;
 
 /// What an App's one process read each second.
@@ -434,17 +434,15 @@ fn the_apps_page_s_totals_draw_the_app_the_user_picks_before_another_second_land
 }
 
 #[gpui::test]
-fn the_apps_page_keeps_the_app_the_files_drew_where_an_answer_of_the_worker_chose_none(
+fn the_apps_page_keeps_the_app_the_files_drew_where_its_choice_returns_to_none(
     cx: &mut TestAppContext,
 ) {
     // Goal: where the page's choice of App returns to none while the files draw the totals of
-    // the first App they list, as when the worker answers a request sent before the files drew
-    // one, the page takes that App as its choice again at its next tick, so the page and the
-    // charts name one App (TASK-224.6 scenario 9).
+    // the first App they list, the page takes that App as its choice again at its next tick, so
+    // the page and the charts name one App (TASK-224.6 scenario 9).
     // Method: append six ticks of two Apps ending a second before the page's clock, open the Apps
     // page over the files with a wake and tick it, which draws and chooses Surge, the first App,
-    // clear the page's choice as the worker's answer replaces the page's request, and tick it
-    // again.
+    // clear the page's choice, and tick it again.
     let recording =
         recording_of_two_apps_from("the_apps_page_keeps_the_app_the_files_drew", MORNING);
     let (page, mut context) = window_from_files_on(cx, "apps", recording, MORNING + 6);
@@ -463,10 +461,9 @@ fn the_apps_page_keeps_the_app_the_files_drew_where_an_answer_of_the_worker_chos
 #[gpui::test]
 fn the_apps_page_s_picker_lists_the_apps_the_files_hold(cx: &mut TestAppContext) {
     // Goal: the Apps page's picker lists the Apps the files hold at their newest second, so a
-    // window given `--files` lists them whether or not the worker gave the page a reading
-    // (TASK-224.6 scenario 9).
+    // window lists them from the files alone (TASK-224.6 scenario 9).
     // Method: append six ticks of two Apps ending a second before the page's clock, open the Apps
-    // page over the files in a window whose worker reads nothing, open its picker, and look for
+    // page over the files, open its picker, and look for
     // each App's disk reading among the picker's rows.
     let recording = recording_of_two_apps_from("the_apps_page_s_picker_lists", MORNING);
     let (page, mut context) = window_from_files_on(cx, "apps", recording, MORNING + 6);
@@ -524,8 +521,6 @@ fn the_apps_page_s_cards_read_the_files_while_the_worker_owes_its_first_answer(
     let (page, mut context) = window_from_files_on(cx, "apps", recording, MORNING + 6);
     page.update(&mut context, |page, _| {
         page.request.app = Some(bundle_key(STEADY));
-        page.reply_pending = true;
-        page.snapshot = None;
         page.error = None;
     });
 

@@ -7,7 +7,6 @@ use std::path::PathBuf;
 use gpui::{ActivationPolicy, App, Entity, Global};
 
 use crate::live_dashboard::LiveDashboard;
-use crate::live_source::Worker;
 use crate::menu_bar::{Command, MenuBarItem};
 
 #[cfg(test)]
@@ -129,7 +128,6 @@ fn reopen(cx: &mut App) -> Result<(), String> {
     };
     super::open_window(
         super::Opening {
-            worker: Worker::live_unstarted(),
             state,
             start,
             control: None,

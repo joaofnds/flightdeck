@@ -12,12 +12,12 @@ use recording_files::second::{MachineValue, Second, Series};
 use super::computer_tests::{OTHER_MAC, THIS_MAC, append_ticks};
 use super::hold_tests::{chart_windows, minute_file, process_started, show_every_chart};
 use super::hover_tests::hover;
+use super::tests::navigate;
 use super::tests::{
     MORNING, SECOND_NS, append_at, append_readouts, append_run_readouts, hold_second,
     minute_tick_at, recording_each_minute_sealed, window_from_files_on,
 };
 use super::watch::tests::{WAIT, signal_channel};
-use super::worker_tests::navigate;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::{close_dashboard_window, menu_control_bounds};
 use crate::live_projection::files_projection::tests::{appender_start, recording_path};
@@ -26,22 +26,17 @@ use crate::live_source_mode::SourceMode;
 #[gpui::test]
 fn an_opened_recording_draws_the_page_from_its_own_files(cx: &mut TestAppContext) {
     // Goal: in a window given `--files`, File > Open Recording draws the page from the files
-    // of the recording opened, and no worker's reading of it reaches the page (TASK-224.8
-    // observation 4).
+    // of the recording opened (TASK-224.8 observation 4).
     // Method: append three seconds at 50 degrees to one recording and three at 70 to another.
     // Open the CPU page over the first, open the second, tick the page, and read the temperature
-    // its readouts give and whether it holds a worker's reading.
+    // its readouts give.
     let shown = recording_at("files-open-shown", 50.0);
     let opened = recording_at("files-open-opened", 70.0);
     let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 3);
 
     open(&page, &mut context, opened);
 
-    let read = (
-        celsius_shown(&page, &context),
-        page.read_with(&context, |page, _| page.snapshot.is_none()),
-    );
-    assert_eq!(read, (Some(70.0), true));
+    assert_eq!(celsius_shown(&page, &context), Some(70.0));
     close_dashboard_window(&mut context, &page);
 }
 

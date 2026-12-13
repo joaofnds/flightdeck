@@ -3,7 +3,7 @@ use recording_files::lifecycle::Recording;
 
 use super::{InputDriver, InputHarness, OPENED_SECOND};
 use crate::chart_axes::TimeWindow;
-use crate::live_app_attribution_history::Metric;
+use crate::live_app_charts::Metric;
 use crate::live_projection::files_projection::tests::append_every_reading;
 use crate::time_range::Range;
 

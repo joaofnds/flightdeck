@@ -1,11 +1,9 @@
-use gpui::{AnyElement, Context, IntoElement, div, prelude::*, px, rgb};
-use serde_json::Value;
+use gpui::{Context, IntoElement, div, prelude::*, px, rgb};
 
 use crate::charts::MUTED;
 use crate::live_controls::control;
 use crate::live_dashboard::{LiveDashboard, Picker, toggle};
 use crate::live_views::chrome::select;
-use crate::live_views::text;
 
 const COLUMNS_MAX: usize = 32;
 const _: () = {
@@ -13,48 +11,6 @@ const _: () = {
 };
 
 impl LiveDashboard {
-    pub fn app_paging(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (apps, detail) = self.app_pages();
-        div()
-            .flex()
-            .flex_wrap()
-            .gap(px(10.0))
-            .text_size(px(11.0))
-            .child(self.app_page_controls(apps, false, cx))
-            .child(self.app_page_controls(detail, true, cx))
-    }
-
-    /// Whether the Apps or the selected App's processes span more than one page, so the
-    /// page controls have something to move between.
-    pub fn app_paged(&self) -> bool {
-        let (apps, detail) = self.app_pages();
-        for page in [apps, detail].into_iter().flatten() {
-            if page["page"]["offset"]
-                .as_u64()
-                .is_some_and(|offset| offset > 0)
-            {
-                return true;
-            }
-            if !page["page"]["next_offset"].is_null() {
-                return true;
-            }
-        }
-        false
-    }
-
-    fn app_pages(&self) -> (Option<&Value>, Option<&Value>) {
-        let apps = self
-            .reading_snapshot()
-            .and_then(|snapshot| snapshot.apps.as_deref());
-        let detail = self.reading_snapshot().and_then(|snapshot| {
-            crate::live_app_views::selected_detail(
-                snapshot.detail.as_deref(),
-                self.request.app.as_ref(),
-            )
-        });
-        (apps, detail)
-    }
-
     /// The prototype's Process group picker above the process histories, with the histories'
     /// state beside it and the readings no source records per process below.
     pub fn process_group_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -111,22 +67,13 @@ impl LiveDashboard {
             return "All process groups".into();
         };
 
-        if let Some(group) = self
-            .reading_executables()
+        self.reading_executables()
             .iter()
             .find(|group| group.key == *key)
-        {
-            return group.name.clone();
-        }
-        // A historical second may not list the group, whose history still names it.
-        let history = self
-            .reading_snapshot()
-            .and_then(|snapshot| snapshot.process_history.as_deref().map(|value| &**value))
-            .and_then(crate::live_process_history::ProcessHistory::payload);
-        match history {
-            Some(payload) => crate::live_views::text(&payload["executable_name"]["display"]),
-            None => "Selected group is not on this process page".into(),
-        }
+            .map_or_else(
+                || "Selected group is not on this process page".into(),
+                |group| group.name.clone(),
+            )
     }
 
     fn process_group_options(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -157,105 +104,9 @@ impl LiveDashboard {
         options
     }
 
-    /// Why the process histories show nothing yet, or `None` once they show the selection.
+    /// Why the process histories of the chosen group show nothing, none where they show it.
     fn process_history_state(&self) -> Option<String> {
-        use crate::live_process_history::ProcessHistory;
-
         let filter = self.request.executable.as_deref();
-        if let Some(reason) = ProcessHistory::filter_reason(filter) {
-            return Some(reason.into());
-        }
-        let history = self
-            .reading_snapshot()?
-            .process_history
-            .as_deref()
-            .map(|value| &**value);
-        match history {
-            Some(ProcessHistory::Ready { .. }) => {
-                if filter.is_some() {
-                    None
-                } else {
-                    Some("Loading captured history".into())
-                }
-            }
-            Some(ProcessHistory::All { .. }) => {
-                if filter.is_none() {
-                    None
-                } else {
-                    Some("Loading captured history".into())
-                }
-            }
-            Some(ProcessHistory::Unavailable(reason)) => Some(format!("Unavailable: {reason}")),
-            None => Some("Loading captured history".into()),
-        }
+        crate::live_process_history::filter_reason(filter).map(Into::into)
     }
-
-    fn app_page_controls(
-        &self,
-        page: Option<&Value>,
-        members: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let label = if members { "Processes" } else { "Apps" };
-        let Some(page) = page else {
-            return unavailable(&format!("{label} page unavailable"));
-        };
-
-        let (offset, rows_max) = if members {
-            (
-                self.reading_request().members_offset,
-                viewer::live_app_response::PROCESSES_PAGE_ROWS_MAX,
-            )
-        } else {
-            (
-                self.reading_request().apps_offset,
-                viewer::live_app_response::APPS_PAGE_ROWS_MAX,
-            )
-        };
-        let next = match page["page"]["next_offset"].as_u64() {
-            Some(offset) => match u32::try_from(offset) {
-                Ok(offset) => Some(offset),
-                Err(error) => return unavailable(&format!("Invalid page offset: {error}")),
-            },
-            None => None,
-        };
-        let total = text(&page["page"]["total"]);
-        let mut controls = div()
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .child(format!("{label} · offset {offset} of {total}"));
-        if offset >= rows_max {
-            controls = controls.child(control(&format!("Previous {label}")).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.app_change_offset(offset.saturating_sub(rows_max), members, cx);
-                },
-            )));
-        }
-        if let Some(next) = next {
-            controls = controls.child(control(&format!("Next {label}")).on_click(
-                cx.listener(move |this, _, _, cx| this.app_change_offset(next, members, cx)),
-            ));
-        }
-        controls.into_any_element()
-    }
-
-    fn app_change_offset(&mut self, offset: u32, members: bool, cx: &mut Context<Self>) {
-        if members {
-            self.request.members_offset = offset;
-        } else {
-            self.request.apps_offset = offset;
-        }
-        self.expanded = None;
-        self.submit();
-        self.rebuild();
-        cx.notify();
-    }
-}
-
-fn unavailable(message: &str) -> AnyElement {
-    div()
-        .text_color(rgb(MUTED))
-        .child(message.to_owned())
-        .into_any_element()
 }

@@ -1,5 +1,3 @@
-use std::borrow::Cow;
-
 use gpui::{Context, IntoElement, div, prelude::*, px, rgb};
 
 use crate::charts::{BLUE, GRID, LINE, MUTED, PANEL, RED};
@@ -100,16 +98,13 @@ pub(super) fn view(
         .child(schematic_reference(dashboard, cx))
 }
 
-/// The model card's rows: where the files draw the page, those of the facts of the second they
-/// show, loading until a file names them and unavailable after a read of them failed, and
-/// otherwise those of the worker's reading.
-fn view_inventory(dashboard: &crate::live_dashboard::LiveDashboard) -> Cow<'_, [(String, String)]> {
+/// The model card's rows: those of the facts of the second the files show, loading until a file
+/// names them and unavailable after a read of them failed.
+fn view_inventory(dashboard: &crate::live_dashboard::LiveDashboard) -> Vec<(String, String)> {
     if dashboard.files_read_failed() {
-        Cow::Owned(crate::live_inventory::rows_unread())
-    } else if dashboard.files_draw_request() {
-        Cow::Owned(crate::live_inventory::rows(dashboard.files_summary()))
+        crate::live_inventory::rows_unread()
     } else {
-        Cow::Borrowed(&dashboard.inventory)
+        crate::live_inventory::rows(dashboard.files_summary())
     }
 }
 

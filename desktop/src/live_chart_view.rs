@@ -7,14 +7,12 @@ use gpui::{
     Bounds, Context, IntoElement, Render, SharedString, Window, canvas, div, fill, point,
     prelude::*, px, rgb, size,
 };
-use serde_json::Value;
 
 use crate::charts::{self, GRID, Inspection, MUTED, PANEL};
 use crate::data::Panel;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_hover::Origin;
 use crate::live_presentation::clock;
-use crate::live_source::Snapshot;
 
 /// What a chart shows: the reading it inspects and that reading's index, the lines its
 /// legend hides and the window of the range it spans.
@@ -34,9 +32,6 @@ const CHART_STEP_SOURCE: &str = "chart-step";
 /// The source of the readings a selection shows of its second while the reader reads it.
 pub(crate) const SELECTION_SOURCE: &str = "selection";
 
-#[cfg(test)]
-#[path = "live_hover_cost_tests.rs"]
-mod cost_tests;
 #[path = "live_chart_inspector.rs"]
 pub(crate) mod inspector;
 #[path = "live_timeline_view.rs"]
@@ -119,73 +114,34 @@ impl LiveDashboard {
         self.view_window()
     }
 
-    /// Where the cursor stands across `panel`: at the hovered second, or else at the pinned one.
+    /// Where the cursor stands across `panel`: at the hovered second, or else at the pinned one,
+    /// on the point the files' seconds put there, whatever else the page holds.
     fn chart_cursor_fraction(&self, panel: &Panel) -> Option<f32> {
         let second = match &self.chart_hover {
             Some(hover) => hover.second,
             None => self.pinned_second()?,
         };
-        if self.store_view_draws(panel) {
-            if let Some(index) = self.store_view_index(panel) {
-                return panel.positions.as_ref()?.get(index).copied();
-            }
-            return self.view_window()?.fraction_of(second);
-        }
-        // A chart the files drew stands its points where the files' seconds put them, whatever
-        // the reader's readings hold.
-        if self.files_drew(panel) {
-            let name = self
-                .reading_target()
-                .filter(|target| target.second == second)
-                .and_then(crate::live_hover::Target::name);
-            if let Some(index) = self.chart_files_index(panel, second, name) {
-                return panel.positions.as_ref()?.get(index).copied();
-            }
-            return self.view_window()?.fraction_of(second);
-        }
-        let snapshot = self.snapshot.as_deref()?;
-        if let Some(target) = self.reading_target() {
-            if let Some(index) = target_index(panel, snapshot, target) {
-                if let Some(position) = panel.positions.as_ref()?.get(index) {
-                    return Some(*position);
-                }
-            }
-        }
-
-        cursor_fraction(panel, snapshot, self.view_window(), Some(second))
-    }
-
-    fn chart_process_groups(
-        &self,
-        panel: &Panel,
-    ) -> Option<&viewer::app_process_groups_history::AppProcessGroupsHistory> {
-        if !panel.id.starts_with("live-process-groups-") {
+        if !self.files_drew(panel) {
             return None;
         }
-
-        self.snapshot.as_ref()?.process_history.as_ref()?.all()
+        let name = self
+            .reading_target()
+            .filter(|target| target.second == second)
+            .and_then(crate::live_hover::Target::name);
+        if let Some(index) = self.chart_files_index(panel, second, name) {
+            return panel.positions.as_ref()?.get(index).copied();
+        }
+        self.view_window()?.fraction_of(second)
     }
 
     fn chart_inspection_index(&self, panel: &Panel) -> Option<usize> {
-        if self.store_view_draws(panel) {
-            return self.store_view_index(panel);
+        if !self.files_drew(panel) {
+            return panel.selected_index;
         }
-        if self.files_drew(panel) {
-            let Some(target) = self.reading_target() else {
-                return panel.selected_index;
-            };
-            return self.chart_files_index(panel, target.second, target.name());
-        }
-        // Before the worker's first reading only the store's View draws a chart, at its newest
-        // second.
-        let Some(snapshot) = self.snapshot.as_deref() else {
+        let Some(target) = self.reading_target() else {
             return panel.selected_index;
         };
-
-        match self.reading_target() {
-            Some(target) => target_index(panel, snapshot, target),
-            None => inspection_index(panel, snapshot, None),
-        }
+        self.chart_files_index(panel, target.second, target.name())
     }
 
     /// The point of `panel`, a chart the files drew, that shows wall second `second`: a state
@@ -204,20 +160,6 @@ impl LiveDashboard {
     }
 
     fn chart_reading(&self, panel: &Panel, index: Option<usize>) -> String {
-        if self.is_opening() {
-            if !self.store_view_draws(panel) {
-                return crate::live_dashboard::LOADING.into();
-            }
-        }
-        if let Some(history) = self.chart_process_groups(panel) {
-            return format!("{} captured named groups", history.named_group_count);
-        }
-        if let Some(history) = self.chart_attribution_history(panel) {
-            return history.headline(index);
-        }
-        if let Some(history) = self.chart_resident_history(panel) {
-            return history.headline(index);
-        }
         if is_process_disk(panel) {
             if panel.id == APP_DISK_PANEL {
                 return self.chart_line_reading(panel, 0, index);
@@ -258,8 +200,7 @@ impl LiveDashboard {
             return chart_line_value(panel, line, index);
         }
         let summary = self.shown_summary();
-        match crate::live_projection::reading_value(&self.request.route, &panel.id, line, &summary)
-        {
+        match crate::live_projection::reading_value(&self.request.route, &panel.id, line, summary) {
             Ok(value) => value,
             Err(error) => {
                 eprintln!("Reading of a chart: {error}");
@@ -269,30 +210,6 @@ impl LiveDashboard {
     }
 
     fn chart_line_reading(&self, panel: &Panel, line: usize, index: Option<usize>) -> String {
-        if self.is_opening() {
-            if !self.store_view_draws(panel) {
-                return crate::live_dashboard::LOADING.into();
-            }
-        }
-        if let Some(history) = self.chart_process_groups(panel) {
-            return crate::live_process_history::groups::reading(history, &panel.id, line, index);
-        }
-        if let Some(reading) = self.snapshot.as_ref().and_then(|snapshot| {
-            crate::live_process_history::captured_reading(
-                snapshot.process_history.as_ref()?.payload()?,
-                &panel.id,
-                index,
-            )
-        }) {
-            return reading;
-        }
-
-        if let Some(history) = self.chart_attribution_history(panel) {
-            return history.reading(line, index);
-        }
-        if let Some(history) = self.chart_resident_history(panel) {
-            return history.reading(line, index);
-        }
         let value = self.chart_value(panel, line, index);
         let unit = panel
             .lines
@@ -358,8 +275,7 @@ impl LiveDashboard {
     }
 
     /// Which processes behind `line` of the disk chart `panel` the readings of its point `index`
-    /// knew the bytes of: from the files where they drew the chart, and otherwise from the
-    /// worker's history. None where neither says.
+    /// knew the bytes of, from the files that drew the chart. None where they drew none.
     fn chart_disk_coverage(
         &self,
         panel: &Panel,
@@ -370,22 +286,10 @@ impl LiveDashboard {
         if panel.id == APP_DISK_PANEL {
             assert_eq!(line, 0);
         }
-        if self.files_drew(panel) {
-            return self.files_disk_coverage(&panel.id, line, index?);
+        if !self.files_drew(panel) {
+            return None;
         }
-        let field = if panel.id == APP_DISK_PANEL {
-            "disk_io_bytes"
-        } else {
-            ["disk_read_bytes", "disk_written_bytes"][line]
-        };
-        // Panels retain the accepted history while exact preview details load.
-        let snapshot = self.snapshot.as_ref()?;
-        let measure = &process_history_payload(panel, snapshot)?["points"].get(index?)?[field];
-
-        Some(DiskCoverage::Counted {
-            measured: measure["measured_members"].as_u64()?,
-            unavailable: measure["unavailable_members"].as_u64()?,
-        })
+        self.files_disk_coverage(&panel.id, line, index?)
     }
 
     fn chart_events(
@@ -505,37 +409,10 @@ impl LiveDashboard {
         cx: &mut Context<Self>,
     ) {
         if let Some(second) = second {
-            let Some(target) = self.hover_target_of_second(second) else {
-                return;
-            };
+            let target = crate::live_hover::Target::of_second(second);
             self.hover_reading_target(source.clone(), target, hovered_at, cx);
         } else {
             self.clear_reading_target(source, cx);
-        }
-    }
-
-    /// The target of a chart's hover of `second`: the second itself where the files draw the
-    /// page, and otherwise the worker's, none before the worker's first reading.
-    pub(crate) fn hover_target_of_second(&self, second: u64) -> Option<crate::live_hover::Target> {
-        if self.files_draw_request() {
-            return Some(crate::live_hover::Target::of_second(second));
-        }
-
-        let snapshot = self.snapshot.as_deref()?;
-        Some(self.hover_target(snapshot, second))
-    }
-
-    /// The target of a hover of `second`: where the page draws from the store's View, the second
-    /// whose point its charts draw there, named by the tick the View holds of it, and otherwise
-    /// the worker's.
-    fn hover_target(&self, snapshot: &Snapshot, second: u64) -> crate::live_hover::Target {
-        let Some(shown) = self.store_view_point_second(second) else {
-            return crate::live_hover::Target::regular(snapshot, second);
-        };
-
-        match self.store_view_target(shown) {
-            Some(target) => target,
-            None => crate::live_hover::Target::regular(snapshot, shown),
         }
     }
 
@@ -553,14 +430,6 @@ impl LiveDashboard {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let (second, reading) = self.chart_accessibility_reading(panel);
-        let first = self
-            .snapshot
-            .as_ref()
-            .and_then(|snapshot| snapshot.catalog["first_second"].as_u64());
-        let last = self
-            .snapshot
-            .as_ref()
-            .and_then(|snapshot| snapshot.catalog["last_second"].as_u64());
         chart
             .id(SharedString::from(format!("{}-plot", panel.id)))
             .debug_selector(|| format!("{}-plot", panel.id))
@@ -573,12 +442,6 @@ impl LiveDashboard {
             )
             .when_some(second.and_then(|value| value.to_f64()), |chart, value| {
                 chart.aria_numeric_value(value).aria_numeric_value_step(1.0)
-            })
-            .when_some(first.and_then(|value| value.to_f64()), |chart, value| {
-                chart.aria_min_numeric_value(value)
-            })
-            .when_some(last.and_then(|value| value.to_f64()), |chart, value| {
-                chart.aria_max_numeric_value(value)
             })
             .on_a11y_action(gpui::AccessibleAction::Increment, {
                 let entity = cx.entity().downgrade();
@@ -615,12 +478,7 @@ impl LiveDashboard {
             ),
             self.chart_reading(panel, self.chart_inspection_index(panel))
         );
-        if let Some(history) = self.chart_attribution_history(panel) {
-            if let Some(reference) = history.reference_reading(self.chart_inspection_index(panel)) {
-                reading.push_str("; ");
-                reading.push_str(&reference);
-            }
-        } else if is_app_chart(&panel.id) {
+        if is_app_chart(&panel.id) {
             reading.push_str(&self.chart_whole_mac_readings(panel));
         }
 
@@ -703,72 +561,11 @@ impl LiveDashboard {
         }
     }
 
-    /// Shows the second `delta` seconds from the one shown, from the readings the page holds,
-    /// as a hover does, so a step to a held second reads nothing until Enter selects it. A step
-    /// to a second the page does not show selects that second, which reads it.
+    /// Shows the second `delta` seconds from the one shown, as a hover of it does: from the
+    /// second a step shows, the held second, or the newest second the files read. Where the charts
+    /// read spans, a step moves a point. A step stops at the edges of the window the charts show,
+    /// as a hover does.
     pub(crate) fn chart_step(&mut self, delta: i64, cx: &mut Context<Self>) {
-        if self.files_draw_request() {
-            self.chart_step_files(delta, cx);
-            return;
-        }
-
-        let Some(context) = self.context_snapshot() else {
-            return;
-        };
-
-        // The page drawn from the store's View shows its newest second, which the worker's
-        // readings may not hold, and a rested reader reads no more of them.
-        let newest = self.store_view_last_second();
-        let selection = KeyboardSelection {
-            stepped: self.chart_stepped_second(),
-            accepted: self
-                .request
-                .second
-                .or(newest)
-                .or(context.selection["second"].as_u64()),
-            newest,
-        };
-        // A reading that left its older seconds to the View has no stretches of its own to step
-        // across.
-        let next = if self.older_seconds_left_to_view() {
-            keyboard_second_stepped(&selection, context, |second| {
-                self.chart_step_view_second(second, delta)
-            })
-        } else {
-            keyboard_second(&selection, delta, context)
-        };
-        let Some(next) = next else {
-            return;
-        };
-        if Some(next) == selection.stepped.or(selection.accepted) {
-            return;
-        }
-        // A held second keeps the window the charts were drawn in, so a step stops at its edges
-        // rather than showing a second off the charts.
-        if self.holds_second() {
-            let window = self.view_window();
-            if window.and_then(|window| window.fraction_of(next)).is_none() {
-                return;
-            }
-        }
-
-        // The page drawn from the store's View shows a step as it shows the pointer's hover.
-        let target = match newest {
-            Some(_) => Some(self.hover_target(context, next)),
-            None => self.held_target(next),
-        };
-        match target {
-            Some(target) => {
-                self.set_reading_target(CHART_STEP_SOURCE.into(), target, Origin::Keyboard, cx);
-            }
-            None => self.inspect(next, cx),
-        }
-    }
-
-    /// Shows the second `delta` seconds from the one shown where the files draw the page, as a
-    /// hover of it does: from the second a step shows, the held second, or the newest second
-    /// the files read. A step stops at the edges of the window the charts show, as a hover does.
-    fn chart_step_files(&mut self, delta: i64, cx: &mut Context<Self>) {
         let shown = self.chart_stepped_second().or(self.request.second);
         let Some(shown) = shown.or(self.files_newest_second()) else {
             return;
@@ -788,30 +585,6 @@ impl LiveDashboard {
             let target = crate::live_hover::Target::of_second(next);
             self.set_reading_target(CHART_STEP_SOURCE.into(), target, Origin::Keyboard, cx);
         }
-    }
-
-    /// The second a step of `delta` from `second` shows on the charts drawn from the store's
-    /// View: the first second in that direction whose point the View draws is another than the
-    /// point of `second`, or a gap, since every second of an older stretch shows one point.
-    fn chart_step_view_second(&self, second: u64, delta: i64) -> u64 {
-        crate::live_projection::stepped_second_by(second, delta, |second| {
-            self.store_view_point_second(second).unwrap_or(second)
-        })
-    }
-
-    /// The target of `second` when the page shows readings that hold it.
-    pub(crate) fn held_target(&self, second: u64) -> Option<crate::live_hover::Target> {
-        let snapshot = self.snapshot.as_deref()?;
-        // A reading that left its points to the View holds none to name a second by, its own
-        // second included, so the page names the second once the read of it arrives.
-        if self.points_left_to_view() {
-            return None;
-        }
-        if !crate::live_projection::holds_second(&snapshot.selection, second) {
-            return None;
-        }
-
-        Some(crate::live_hover::Target::regular(snapshot, second))
     }
 
     /// Pins the second an arrow step shows, which then reads it with its context.
@@ -911,23 +684,10 @@ impl LiveDashboard {
                 .iter()
                 .take(16)
                 .enumerate()
-                .filter(|(index, _)| self.hidden.contains(&self.chart_legend_key(panel, *index)))
+                .filter(|(index, _)| self.hidden.contains(&chart_legend_key(panel, *index)))
                 .map(|(_, line)| line.name.clone())
                 .collect(),
         )
-    }
-
-    pub(crate) fn chart_legend_key(&self, panel: &Panel, index: usize) -> String {
-        let line = &panel.lines[index];
-        if let Some(history) = self.chart_attribution_history(panel) {
-            if history.is_reference(index) {
-                return format!("{}\tmachine-reference", panel.id);
-            }
-
-            return format!("{}\tapp-series\t{}", panel.id, line.name);
-        }
-
-        format!("{}\t{}", panel.id, line.name)
     }
 
     fn chart_legends(
@@ -938,7 +698,7 @@ impl LiveDashboard {
     ) -> impl IntoElement {
         let mut legends = chart_legend_frame();
         for (line_index, line) in panel.lines.iter().take(16).enumerate() {
-            let key = self.chart_legend_key(panel, line_index);
+            let key = chart_legend_key(panel, line_index);
             let reading = self.chart_line_reading(panel, line_index, index);
             let shown = (panel.lines.len() <= LEGEND_VALUE_LINES_MAX).then_some(reading.as_str());
             let label = Self::chart_legends_label(panel, line_index, shown);
@@ -996,7 +756,7 @@ impl LiveDashboard {
 
         div()
             .when(
-                panel.id == crate::live_resident_history::PANEL_ID,
+                panel.id == crate::live_app_charts::RESIDENT_PANEL_ID,
                 |label| label.debug_selector(|| line.name.clone()),
             )
             .flex()
@@ -1016,6 +776,12 @@ impl LiveDashboard {
             })
             .into_any_element()
     }
+}
+
+/// The key the page keeps a hidden line of `panel`, line `index`, under.
+pub(crate) fn chart_legend_key(panel: &Panel, index: usize) -> String {
+    let line = &panel.lines[index];
+    format!("{}\t{}", panel.id, line.name)
 }
 
 /// A button of a chart card's heading, as tall as the heading and set in the muted small type.
@@ -1151,38 +917,6 @@ const LEGEND_VALUE_LINES_MAX: usize = 4;
 
 pub(crate) struct ChartHelp(pub(crate) String);
 
-struct KeyboardSelection {
-    stepped: Option<u64>,
-    accepted: Option<u64>,
-    /// The newest second of the store's View the page draws, past the worker's last reading.
-    newest: Option<u64>,
-}
-
-/// The second a step of `delta` shows from the one shown, held to the recording's edges.
-fn keyboard_second(keys: &KeyboardSelection, delta: i64, snapshot: &Snapshot) -> Option<u64> {
-    keyboard_second_stepped(keys, snapshot, |second| {
-        crate::live_projection::stepped_second(&snapshot.selection, second, delta)
-    })
-}
-
-/// The second `step` shows from the one shown, held to the recording's edges.
-fn keyboard_second_stepped(
-    keys: &KeyboardSelection,
-    snapshot: &Snapshot,
-    step: impl FnOnce(u64) -> u64,
-) -> Option<u64> {
-    let second = keys.stepped.or(keys.accepted)?;
-    let mut next = step(second);
-    let catalog = &snapshot.catalog;
-    if let Some(first) = catalog["first_second"].as_u64() {
-        next = next.max(first);
-    }
-    if let Some(last) = keys.newest.or(catalog["last_second"].as_u64()) {
-        next = next.min(last);
-    }
-    Some(next)
-}
-
 fn chart_hover_second(
     window: Option<charts::TimeWindow>,
     bounds: Bounds<gpui::Pixels>,
@@ -1237,8 +971,8 @@ fn is_process_disk(panel: &Panel) -> bool {
 
 /// Whether the chart `id` draws Apps, each on a line of its own beside Other.
 fn is_app_chart(id: &str) -> bool {
-    crate::live_app_attribution_history::Metric::from_panel(id).is_some()
-        || id == crate::live_resident_history::PANEL_ID
+    crate::live_app_charts::Metric::from_panel(id).is_some()
+        || id == crate::live_app_charts::RESIDENT_PANEL_ID
 }
 
 /// What every App of the chart by App `panel` reads added up at `index`: its lines but the
@@ -1259,72 +993,6 @@ fn app_chart_reading(panel: &Panel, index: Option<usize>) -> String {
             format!("{total} all Apps")
         },
     )
-}
-
-fn is_process_history(panel: &Panel) -> bool {
-    if panel.id.starts_with("live-app-") {
-        return true;
-    }
-
-    panel
-        .id
-        .starts_with(crate::live_process_history::PANEL_PREFIX)
-}
-
-fn process_history_payload<'a>(panel: &Panel, snapshot: &'a Snapshot) -> Option<&'a Value> {
-    if panel
-        .id
-        .starts_with(crate::live_process_history::PANEL_PREFIX)
-    {
-        return snapshot.process_history.as_ref()?.payload();
-    }
-
-    snapshot.history.as_deref()
-}
-
-fn target_index(
-    panel: &Panel,
-    snapshot: &Snapshot,
-    target: &crate::live_hover::Target,
-) -> Option<usize> {
-    target.identity()?;
-    if panel.id.starts_with("live-process-groups-") {
-        return crate::live_process_history::groups::index(
-            snapshot.process_history.as_ref()?.all()?,
-            target,
-        );
-    }
-    if let Some(metric) = crate::live_app_attribution_history::Metric::from_panel(&panel.id) {
-        return snapshot.attribution_history(metric)?.index(Some(target));
-    }
-    if panel.id == crate::live_resident_history::PANEL_ID {
-        return snapshot.resident_history.as_ref()?.index(Some(target));
-    }
-    if panel.kind == "timeline" {
-        return inspection_index(panel, snapshot, Some(target.second));
-    }
-    if is_process_history(panel) {
-        return process_history_payload(panel, snapshot)?["points"]
-            .as_array()?
-            .iter()
-            .take(crate::data::LIVE_SAMPLE_LIMIT)
-            .rposition(|point| target.matches(point.get("observation").unwrap_or(point)));
-    }
-    let recent = snapshot
-        .selection
-        .trends()?
-        .iter()
-        .take(crate::data::LIVE_SAMPLE_LIMIT)
-        .rposition(|trend| target.matches(trend.point()));
-    if let Some(index) = recent {
-        return Some(index + crate::live_projection::older_count(&snapshot.selection));
-    }
-
-    snapshot.selection["earlier_trends"]
-        .as_array()?
-        .iter()
-        .take(crate::data::LIVE_SAMPLE_LIMIT)
-        .rposition(|point| target.matches(point))
 }
 
 /// The cursor over a chart. A state timeline draws it dashed and always, as the prototype does,
@@ -1392,20 +1060,6 @@ fn drag_input(
             this.drag_end(&source, (measured.get(), event), cx);
         }),
     )
-}
-
-fn cursor_fraction(
-    panel: &Panel,
-    snapshot: &Snapshot,
-    view: Option<charts::TimeWindow>,
-    hover: Option<u64>,
-) -> Option<f32> {
-    let second = hover?;
-    if let Some(index) = inspection_index(panel, snapshot, Some(second)) {
-        return panel.positions.as_ref()?.get(index).copied();
-    }
-
-    view?.fraction_of(second)
 }
 
 impl Render for ChartHelp {
@@ -1615,70 +1269,6 @@ fn state_cell(panel: &Panel, fraction: f32) -> Option<usize> {
     Some(nearer_before.unwrap_or(after))
 }
 
-fn inspection_index(panel: &Panel, snapshot: &Snapshot, second: Option<u64>) -> Option<usize> {
-    let Some(second) = second else {
-        return panel.selected_index;
-    };
-    if snapshot.selection["second"].as_u64() == Some(second) {
-        return panel.selected_index;
-    }
-    if panel.id.starts_with("live-process-groups-") {
-        let target = crate::live_hover::Target::regular(snapshot, second);
-        return crate::live_process_history::groups::index(
-            snapshot.process_history.as_ref()?.all()?,
-            &target,
-        );
-    }
-    if let Some(metric) = crate::live_app_attribution_history::Metric::from_panel(&panel.id) {
-        let target = crate::live_hover::Target::regular(snapshot, second);
-        return snapshot.attribution_history(metric)?.index(Some(&target));
-    }
-    if panel.id == crate::live_resident_history::PANEL_ID {
-        let target = crate::live_hover::Target::regular(snapshot, second);
-        return snapshot.resident_history.as_ref()?.index(Some(&target));
-    }
-
-    if panel.kind == "timeline" {
-        return state_cell(panel, panel.window?.fraction_of(second)?);
-    }
-
-    let at_second = |point: &Value| {
-        let stamp = point.get("observation").unwrap_or(point);
-        wall_second(&stamp["wall_ns"]) == Some(second)
-    };
-    if is_process_history(panel) {
-        return process_history_payload(panel, snapshot)?["points"]
-            .as_array()?
-            .iter()
-            .take(crate::data::LIVE_SAMPLE_LIMIT)
-            .rposition(at_second);
-    }
-    let recent = snapshot
-        .selection
-        .trends()?
-        .iter()
-        .take(crate::data::LIVE_SAMPLE_LIMIT)
-        .map(viewer::TrendPoint::point)
-        .rposition(at_second);
-    if let Some(index) = recent {
-        return Some(index + crate::live_projection::older_count(&snapshot.selection));
-    }
-
-    crate::live_projection::older_index(&snapshot.selection, second)
-}
-
-fn wall_second(value: &Value) -> Option<u64> {
-    let wall = if let Some(value) = value.as_u64() {
-        value
-    } else {
-        match value.as_str()?.parse::<u64>() {
-            Ok(value) => value,
-            Err(_) => return None,
-        }
-    };
-    Some(wall / 1_000_000_000)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1700,20 +1290,19 @@ mod tests {
     #[test]
     fn a_cell_whose_state_the_files_read_hovers_the_reading_that_read_it() {
         // Goal: a hover of a cell of a chart of states names the reading that read the cell's
-        // state, whether the worker named it with its boot or the files named it by its run,
-        // part and tick (TASK-224.7 scenario 6).
-        // Method: a chart of states of two cells, the first's state read by a reading of the
-        // worker and the second's by one of the files, and hover each cell.
-        use crate::data::Peak;
-
+        // state, which the files name by its run, part and tick (TASK-224.7 scenario 6).
+        // Method: a chart of states of two cells, each state read by a reading of the files, and
+        // hover each cell.
         let mut panel: Panel = serde_json::from_value(json!({
             "id": "pressure", "title": "Pressure", "unit": "", "kind": "timeline",
             "lines": [{"name": "Pressure", "color": "#5794f2", "values": [1.0, 2.0]}],
             "positions": [0.0, 1.0]}))
         .unwrap();
-        let place = crate::data::MachinePlace {
-            wall_ns: 9_000_000_000_000,
-            ..crate::data::MachinePlace::default()
+        let first = recording_files::read::ReadingName {
+            wall_second: 9_000,
+            run: [1; 16],
+            part: 0,
+            tick: 0,
         };
         let name = recording_files::read::ReadingName {
             wall_second: 9_001,
@@ -1724,11 +1313,11 @@ mod tests {
         panel.lines[0].extremes = Some(vec![
             Some(crate::data::LineReach {
                 high: 1.0,
-                peak: Peak::Place(place),
+                peak: first,
             }),
             Some(crate::data::LineReach {
                 high: 2.0,
-                peak: Peak::Name(name),
+                peak: name,
             }),
         ]);
         let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(400.0), px(200.0)));
@@ -1748,26 +1337,6 @@ mod tests {
                 .and_then(crate::live_hover::Target::name),
             Some(name)
         );
-    }
-
-    #[test]
-    fn keyboard_steps_walk_from_the_stepped_second_within_the_recording() {
-        // Goal: the second a step shows is the next step's input, held to the recording's edges.
-        // Method: step both ways from a stepped second, then outward from each edge.
-        let mut snapshot = snapshot();
-        snapshot.catalog = json!({"first_second":900,"last_second":1100});
-        let mut selection = KeyboardSelection {
-            stepped: None,
-            accepted: Some(1000),
-            newest: None,
-        };
-        selection.stepped = keyboard_second(&selection, 1, &snapshot);
-        assert_eq!(keyboard_second(&selection, 1, &snapshot), Some(1002));
-        assert_eq!(keyboard_second(&selection, -1, &snapshot), Some(1000));
-        selection.stepped = Some(1100);
-        assert_eq!(keyboard_second(&selection, 1, &snapshot), Some(1100));
-        selection.stepped = Some(900);
-        assert_eq!(keyboard_second(&selection, -1, &snapshot), Some(900));
     }
 
     #[test]
@@ -1811,35 +1380,6 @@ mod tests {
         );
     }
 
-    fn snapshot() -> Snapshot {
-        Snapshot {
-            generation: 1,
-            catalog: Value::Null,
-            selection: crate::live_source::Presentation::Legacy(viewer::Selection::from_json(
-                json!({"second":1000,"context_last_second":1000,"trends":[
-                {"wall_ns":998_100_000_000_u64},
-                {"wall_ns":1_000_100_000_000_u64},
-                {"wall_ns":1_000_200_000_000_u64}]}),
-            )),
-            apps: None,
-            detail: None,
-            history: None,
-            cpu_detail: None,
-            cpu_history: None,
-            resident_history: None,
-            app_attribution_history: None,
-            overview_app_histories: None,
-            histories_pending: false,
-            points_keeping: crate::live_source::PointsKeeping::Kept,
-            app_chart_source: crate::live_source::AppChartSource::Reading,
-            process_history: None,
-            rankings: None,
-            app_ranks: None,
-            app_parts: None,
-            read_ms: 0.0,
-        }
-    }
-
     fn panel() -> Panel {
         serde_json::from_value(json!({"id":"live-cpu","title":"CPU","kind":"line",
             "unit":"%","lines":[],"positions":[0.998,0.999,0.9991],
@@ -1858,123 +1398,5 @@ mod tests {
         assert_eq!(line_reading(&network, Some(2.5), "MB/s"), "2.5 MB/s");
         assert_eq!(line_reading(&network, None, "MB/s"), "Unavailable");
         assert_eq!(line_reading(&panel(), Some(42.0), "%"), "42%");
-    }
-
-    #[test]
-    fn timestamp_parsing_keeps_exact_seconds() {
-        // Both backend encodings select seconds using integer arithmetic rather than f32 time.
-        assert_eq!(
-            wall_second(&serde_json::json!("1700000000999999999")),
-            Some(1_700_000_000)
-        );
-        assert_eq!(wall_second(&Value::Null), None);
-    }
-
-    #[test]
-    fn hover_keeps_selected_alternative_and_does_not_fill_empty_seconds() {
-        // Two observations share a second: retain its exact selection, while a gap stays empty.
-        let snapshot = snapshot();
-        let panel = panel();
-        assert_eq!(inspection_index(&panel, &snapshot, None), Some(2));
-        assert_eq!(inspection_index(&panel, &snapshot, Some(1000)), Some(2));
-        assert_eq!(inspection_index(&panel, &snapshot, Some(998)), Some(0));
-        assert_eq!(inspection_index(&panel, &snapshot, Some(999)), None);
-        let full = charts::TimeWindow {
-            first: 101,
-            span: 900,
-        };
-        let zoomed = charts::TimeWindow {
-            first: 900,
-            span: 101,
-        };
-        let fraction = cursor_fraction(&panel, &snapshot, Some(full), Some(999)).unwrap();
-        assert!((fraction - 898.5 / 900.0).abs() < f32::EPSILON);
-        let fraction = cursor_fraction(&panel, &snapshot, Some(zoomed), Some(999)).unwrap();
-        assert!((fraction - 99.5 / 101.0).abs() < f32::EPSILON);
-    }
-
-    fn long_snapshot() -> Snapshot {
-        let point = |second: u64, publication: u64| {
-            json!({"run": "00000000000000010000000000000002",
-                "boot": "00000000000000030000000000000004", "segment": 1,
-                "wall_ns": second * 1_000_000_000, "publication": publication})
-        };
-        let mut snapshot = snapshot();
-        snapshot.selection = crate::live_source::Presentation::Legacy(
-            viewer::Selection::from_json(json!({"second": 5000, "context_last_second": 5000,
-            "earlier_stride_seconds": 10,
-            "earlier_trends": [point(2000, 1), point(2010, 2)],
-            "trends": [point(4101, 3), point(5000, 4)]})),
-        );
-        snapshot
-    }
-
-    fn cell_positions(count: u16) -> Vec<f32> {
-        (0..count)
-            .map(|cell| (f32::from(cell) + 0.5) / f32::from(count))
-            .collect()
-    }
-
-    fn long_panel(kind: &str, readings: usize) -> Panel {
-        let mut panel: Panel = serde_json::from_value(json!({"id":"live-cpu","title":"CPU",
-            "kind":kind,"unit":"%","lines":[{"name":"a","color":"#fff",
-            "values":vec![1.0; readings]}], "selectedIndex": readings - 1}))
-        .unwrap();
-        panel.window = Some(charts::TimeWindow {
-            first: 1401,
-            span: 3600,
-        });
-        panel
-    }
-
-    #[test]
-    fn hover_finds_older_readings_after_the_tail_offset_of_every_index() {
-        // Goal: a chart over the whole hour hovers the reading its pointer is over, whether it is
-        // an older thinned reading or a recent one. Method: ask for seconds in the older tail,
-        // between its readings, and in the recent context of a chart that holds both.
-        let snapshot = long_snapshot();
-        let panel = long_panel("line", 4);
-
-        assert_eq!(inspection_index(&panel, &snapshot, Some(2013)), Some(1));
-        assert_eq!(inspection_index(&panel, &snapshot, Some(2000)), Some(0));
-        assert_eq!(inspection_index(&panel, &snapshot, Some(2020)), None);
-        assert_eq!(inspection_index(&panel, &snapshot, Some(4101)), Some(2));
-        assert_eq!(inspection_index(&panel, &snapshot, Some(5000)), Some(3));
-        let target = crate::live_hover::Target::regular(&snapshot, 2013);
-        assert_eq!(target.second, 2010);
-        assert_eq!(target_index(&panel, &snapshot, &target), Some(1));
-        let target = crate::live_hover::Target::regular(&snapshot, 4101);
-        assert_eq!(target_index(&panel, &snapshot, &target), Some(2));
-    }
-
-    #[test]
-    fn a_range_keeps_each_second_of_a_timeline_in_its_own_cell() {
-        // Goal: a range moves a timeline's cells and keeps all of them, so the readout under a
-        // second stays that second's. Method: an hour's cells zoomed to their last half, and ask
-        // for a second inside it.
-        let snapshot = long_snapshot();
-        let mut panel = long_panel("timeline", 3600);
-        panel.positions = Some(cell_positions(3600));
-        crate::time_range::zoom(
-            &mut panel,
-            charts::TimeWindow {
-                first: 3201,
-                span: 1800,
-            },
-        );
-
-        assert_eq!(inspection_index(&panel, &snapshot, Some(4101)), Some(2700));
-    }
-
-    #[test]
-    fn a_timeline_over_the_whole_hour_hovers_the_cell_of_the_second() {
-        // Goal: a state timeline holds a cell per second of the hour, so hover names the cell
-        // from the chart's own first second. Method: ask for an older and a recent second.
-        let snapshot = long_snapshot();
-        let mut panel = long_panel("timeline", 3600);
-        panel.positions = Some(cell_positions(3600));
-
-        assert_eq!(inspection_index(&panel, &snapshot, Some(2013)), Some(612));
-        assert_eq!(inspection_index(&panel, &snapshot, Some(4101)), Some(2700));
     }
 }

@@ -589,7 +589,7 @@ fn files_panels_coordinates_readings(points: &FilesPoints<'_>) -> (Vec<u64>, Vec
     let mut previous: Option<&Place> = None;
     for index in 0..count {
         let place = points.place(index);
-        places.push(Peak::Name(place.name()));
+        places.push(place.name());
         if previous.is_none_or(|previous| previous.run != place.run) {
             segment_count += 1;
         }
@@ -768,7 +768,7 @@ impl Observations for FilesPoints<'_> {
         Ok(high.and_then(|high| {
             Some(LineReach {
                 high: high.value.to_f32()?,
-                peak: Peak::Name(high.name),
+                peak: high.name,
             })
         }))
     }

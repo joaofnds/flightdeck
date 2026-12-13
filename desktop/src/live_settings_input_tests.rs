@@ -1,7 +1,7 @@
 use gpui::{Modifiers, TestAppContext};
 
 use super::{InputDriver, InputHarness};
-use crate::live_source::Request;
+use crate::live_request::Request;
 
 #[gpui::test]
 fn hovering_reset_explains_the_action_until_the_pointer_leaves(cx: &mut TestAppContext) {
@@ -195,7 +195,6 @@ fn settings_keeps_the_resource_request_and_returns_to_the_same_page(cx: &mut Tes
     // Goal: Settings stays out of the reader. Method: open it and return through the sidebar.
     let mut harness = InputHarness::setup(cx);
     let request = harness.driver.settings_resource_request();
-    let selection = harness.driver.accepted_selection();
 
     harness.driver.click_settings_control("navigation:settings");
 
@@ -208,7 +207,6 @@ fn settings_keeps_the_resource_request_and_returns_to_the_same_page(cx: &mut Tes
     assert!(!harness.driver.reading_is_visible("settings-page"));
     assert!(harness.driver.reading_is_visible("reading-controls"));
     assert_eq!(harness.driver.settings_resource_request(), request);
-    assert_eq!(harness.driver.accepted_selection(), selection);
     harness.teardown();
 }
 
@@ -225,7 +223,7 @@ fn command_comma_opens_settings_from_the_current_resource(cx: &mut TestAppContex
     assert_eq!(harness.driver.settings_resource_request(), request);
     harness.driver.click_settings_control("navigation:memory");
     assert!(!harness.driver.reading_is_visible("settings-page"));
-    assert_eq!(harness.driver.settings_resource_request().0.route, "memory");
+    assert_eq!(harness.driver.settings_resource_request().route, "memory");
     harness.teardown();
 }
 
@@ -351,10 +349,9 @@ impl InputDriver {
         self.context.run_until_parked();
     }
 
-    fn settings_resource_request(&self) -> (Request, u64) {
-        self.view.read_with(&self.context, |dashboard, _| {
-            (dashboard.request.clone(), dashboard.generation)
-        })
+    fn settings_resource_request(&self) -> Request {
+        self.view
+            .read_with(&self.context, |dashboard, _| dashboard.request.clone())
     }
 
     fn settings_animate_fans(&self) -> bool {

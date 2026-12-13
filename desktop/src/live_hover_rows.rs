@@ -25,20 +25,8 @@ impl LiveDashboard {
         2
     }
 
-    pub(crate) fn reading_rows(&self) -> Vec<Row> {
-        if !self.placeholders.is_empty() {
-            return self
-                .placeholders
-                .iter()
-                .map(|(key, height)| Row::Placeholder(key.clone(), *height))
-                .collect();
-        }
-
-        self.reading_rows_page()
-    }
-
     /// The rows of the current route's page.
-    fn reading_rows_page(&self) -> Vec<Row> {
+    pub(crate) fn reading_rows(&self) -> Vec<Row> {
         if self.request.route == "computer" {
             return vec![Row::Inventory];
         }
@@ -71,7 +59,7 @@ impl LiveDashboard {
 
     /// CPU by app, the system files, then the CPU temperature, as the prototype orders them.
     fn reading_rows_cpu_sections(&self, rows: &mut Vec<Row>) {
-        let metric = crate::live_app_attribution_history::Metric::Cpu;
+        let metric = crate::live_app_charts::Metric::Cpu;
         self.reading_rows_attribution(metric, rows);
         self.reading_rows_system_files(rows);
         rows.push(Row::Heading("CPU temperature".into()));
@@ -86,11 +74,11 @@ impl LiveDashboard {
 
     /// Memory by app, then the memory quantities, as the prototype orders them.
     fn reading_rows_memory_sections(&self, rows: &mut Vec<Row>) {
-        rows.push(Row::Heading(crate::live_resident_history::TITLE.into()));
+        rows.push(Row::Heading(crate::live_app_charts::RESIDENT_TITLE.into()));
         rows.push(Row::MemoryAttribution(
             self.panels
                 .iter()
-                .find(|panel| panel.id == crate::live_resident_history::PANEL_ID)
+                .find(|panel| panel.id == crate::live_app_charts::RESIDENT_PANEL_ID)
                 .cloned(),
         ));
         self.reading_rows_memory_quantities(rows);
@@ -98,14 +86,14 @@ impl LiveDashboard {
 
     /// Disk I/O by app.
     fn reading_rows_storage(&self, rows: &mut Vec<Row>) {
-        let metric = crate::live_app_attribution_history::Metric::Disk;
+        let metric = crate::live_app_charts::Metric::Disk;
         self.reading_rows_attribution(metric, rows);
     }
 
     /// The heading and chart of one resource's attribution to apps.
     fn reading_rows_attribution(
         &self,
-        metric: crate::live_app_attribution_history::Metric,
+        metric: crate::live_app_charts::Metric,
         rows: &mut Vec<Row>,
     ) {
         let panel = self
@@ -148,10 +136,10 @@ impl LiveDashboard {
             .iter()
             .take(16)
             .take_while(|panel| {
-                if panel.id == crate::live_resident_history::PANEL_ID {
+                if panel.id == crate::live_app_charts::RESIDENT_PANEL_ID {
                     return false;
                 }
-                crate::live_app_attribution_history::Metric::from_panel(&panel.id).is_none()
+                crate::live_app_charts::Metric::from_panel(&panel.id).is_none()
             })
             .count();
         let primary_panel_count = if self.request.route == "overview" {
@@ -292,7 +280,7 @@ impl LiveDashboard {
             });
         }
 
-        let metric = crate::live_app_attribution_history::Metric::Power;
+        let metric = crate::live_app_charts::Metric::Power;
         let attribution = self
             .panels
             .iter()
@@ -391,7 +379,7 @@ impl LiveDashboard {
         rows.push(Row::Disclosure(Section::OverviewHistories));
         if self.sections.expanded(Section::OverviewHistories) {
             let slots: Vec<usize> =
-                (0..crate::live_overview_app_histories::OVERVIEW_APP_HISTORY_SLOTS).collect();
+                (0..crate::live_app_charts::OVERVIEW_APP_HISTORY_SLOTS).collect();
             for slots in slots.chunks(self.reading_chart_columns().min(2)) {
                 rows.push(Row::OverviewAppHistories(slots.to_vec()));
             }
@@ -427,12 +415,10 @@ impl LiveDashboard {
         let mut rows = Vec::with_capacity(READING_ROWS_APPS_MAX);
         rows.push(Row::Summary);
         rows.push(Row::AppSelector);
-        let snapshot = self.reading_snapshot();
-        // The files list the Apps whether or not the worker gave the page a reading, from the
-        // first reading they hold, since only the readings name the Apps. A second the collector
-        // missed lists no App and keeps the rows below the picker.
-        let files_listed = self.files_app_list().is_some() && self.files_newest_second().is_some();
-        let listed = snapshot.is_some() || files_listed;
+        // The files list the Apps from the first reading they hold, since only the readings name
+        // the Apps. A second the collector missed lists no App and keeps the rows below the
+        // picker.
+        let listed = self.files_app_list().is_some() && self.files_newest_second().is_some();
         if listed && self.picker == Some(crate::live_dashboard::Picker::App) {
             rows.push(Row::AppColumns);
             for index in self.app_choice_indices() {
@@ -440,12 +426,6 @@ impl LiveDashboard {
             }
         }
         if !listed {
-            // Neither the worker nor the files have named the App's executables yet, so the page
-            // holds the rows above them and the rest arrive below, moving nothing it drew.
-            if self.is_opening() {
-                rows.push(Row::Heading(format!("Inside {UNNAMED_APP}")));
-                rows.push(Row::ExecutableColumns);
-            }
             return rows;
         }
 

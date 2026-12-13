@@ -8,13 +8,11 @@ use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, Wi
 use num_traits::ToPrimitive;
 use recording_files::lifecycle::{Outcome, Recording};
 use recording_files::second::{Second, Tick};
-use serde_json::Value;
 
 use super::LiveDashboard;
 use crate::live_projection::files_projection::tests::{
     append_every_reading, appender_start, files_value, recording_path,
 };
-use crate::live_source::Worker;
 
 /// The wall second at which the windows the harness opens over the files read their clock.
 const OPENED_SECOND: u64 = 1_796_119_200;
@@ -814,11 +812,10 @@ impl InputHarness {
         let window = cx.update(|cx| {
             cx.open_window(WindowOptions::default(), |_, cx| {
                 let route = route.into();
-                let worker = Worker::live_unstarted();
                 let second = Rc::clone(&clock_second);
                 let clock = Box::new(move || UNIX_EPOCH + Duration::from_secs(second.get()));
                 crate::native_workflows::create_dashboard_from_files(
-                    worker, route, None, recording, clock, cx,
+                    route, None, recording, clock, cx,
                 )
             })
             .unwrap()
@@ -849,19 +846,13 @@ impl Drop for InputHarness {
     }
 }
 
-pub(crate) fn close_dashboard_window(
-    context: &mut VisualTestContext,
-    view: &Entity<LiveDashboard>,
-) {
+pub(crate) fn close_dashboard_window(context: &mut VisualTestContext, _: &Entity<LiveDashboard>) {
     // A test that failed inside an update leaves its window taken, so updating it here would
     // panic again during the unwind, which aborts every test still to run.
     if std::thread::panicking() {
         return;
     }
-    context.update(|window, cx| {
-        view.update(cx, |dashboard, _| dashboard.worker.stop());
-        window.remove_window();
-    });
+    context.update(|window, _| window.remove_window());
     context.run_until_parked();
 }
 
@@ -1277,15 +1268,6 @@ impl InputDriver {
     fn requested_second(&self) -> Option<u64> {
         self.view
             .read_with(&self.context, |dashboard, _| dashboard.request.second)
-    }
-
-    fn accepted_selection(&self) -> Option<Value> {
-        self.view.read_with(&self.context, |dashboard, _| {
-            dashboard
-                .snapshot
-                .as_ref()
-                .map(|snapshot| snapshot.selection.json())
-        })
     }
 
     fn inspection_has_focus(&mut self) -> bool {

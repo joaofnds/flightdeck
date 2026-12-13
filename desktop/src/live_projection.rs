@@ -1,21 +1,13 @@
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use num_traits::ToPrimitive;
 use serde_json::Value;
 
-use crate::data::{Line, LineExtremes, LineReach, MachinePlace, Panel, Peak};
+use crate::data::{Line, LineExtremes, LineReach, Panel, Peak};
 use crate::live_inventory::PerformanceLevel;
 
-#[path = "live_held_projection.rs"]
-pub(crate) mod held_projection;
-
-pub use held_projection::{
-    OverviewAppPoint, OverviewApps, overview_app_points, overview_point_second, overview_seconds,
-    view_panels,
-};
 #[path = "live_files_projection.rs"]
 pub(crate) mod files_projection;
 pub use files_projection::{
@@ -28,13 +20,6 @@ pub use files_projection::{
 #[path = "live_resource_projection.rs"]
 mod resource_projection;
 
-pub const OBSERVATIONS_MAX: usize = 4096;
-/// The seconds a selection with an older tail holds: the loaded hour and the lead-in before it.
-const HELD_SECONDS: u64 = viewer::LOADED_SECONDS + viewer::LEAD_IN_SECONDS;
-/// The seconds of full-detail readings a selection holds, which end at the last second of its
-/// context: the 15 minutes of the shortest range and their lead-in.
-const DETAIL_SECONDS: u64 = viewer::CHARTED_SECONDS;
-const _: () = assert!(DETAIL_SECONDS < HELD_SECONDS);
 pub const OVERVIEW_PRIMARY_PANELS: usize = 6;
 /// The Overview chart that sets load, power and heat side by side.
 pub const CORRELATION_ID: &str = "live-correlation";
@@ -42,35 +27,15 @@ pub const OVERVIEW_PANELS_MAX: usize = 9;
 pub const ROUTE_PANELS_MAX: usize = 7;
 const _: () = assert!(OVERVIEW_PRIMARY_PANELS < OVERVIEW_PANELS_MAX);
 const GIBIBYTE: f32 = 1_073_741_824.0;
+/// What a cell of a chart of states that no reading read names as its reading, which no hold of
+/// it reaches, since the cell reads nothing.
+const PLACE_UNREAD: Peak = Peak {
+    wall_second: 0,
+    run: [0; 16],
+    part: 0,
+    tick: 0,
+};
 const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000;
-
-#[must_use]
-pub fn inspection_identity(selection: &viewer::Selection, second: u64) -> Option<Value> {
-    if selection["second"].as_u64() == Some(second) {
-        if !selection["selected"].is_null() {
-            return Some(selection["selected"].clone());
-        }
-    }
-    let recent = selection
-        .trends()?
-        .iter()
-        .take(OBSERVATIONS_MAX)
-        .map(viewer::TrendPoint::point)
-        .rfind(|point| wall_second_of(point) == Some(second));
-    if recent.is_some() {
-        return recent.map(observation_identity);
-    }
-
-    older_reading(selection, second).map(observation_identity)
-}
-
-/// The older reading that stands for `second`, since the older tail keeps one reading in every
-/// stretch of seconds.
-fn older_reading(selection: &viewer::Selection, second: u64) -> Option<&Value> {
-    selection["earlier_trends"]
-        .as_array()?
-        .get(older_index(selection, second)?)
-}
 
 /// What `line` of the chart `panel` of `route` reads at `point`, a reading the chart draws no
 /// point of, or `None` where the chart has no such line or the reading no such number.
@@ -84,9 +49,8 @@ pub fn reading_value(
     if route == "apps" {
         return Ok(None);
     }
-    let points = &JoinedPoints {
-        older: &[],
-        recent: RecentPoints::Readings(std::slice::from_ref(point)),
+    let points = &SummaryPoints {
+        readings: std::slice::from_ref(point),
     };
     let specifications = specifications(route, points)?;
     let reading = specifications
@@ -102,278 +66,24 @@ pub fn reading_value(
         .map(|value| value / reading.divisor))
 }
 
-/// The index among the older readings of the one that stands for `second`.
-#[must_use]
-pub fn older_index(selection: &viewer::Selection, second: u64) -> Option<usize> {
-    let stride = selection["earlier_stride_seconds"].as_u64()?;
-    selection["earlier_trends"]
-        .as_array()?
-        .iter()
-        .take(OBSERVATIONS_MAX)
-        .rposition(|point| {
-            wall_second_of(point).is_some_and(|first| (first..first + stride).contains(&second))
-        })
-}
-
-/// How many older readings sit before the recent ones in every chart, so an index among the
-/// recent readings plus this count is the index in a chart.
-#[must_use]
-pub fn older_count(selection: &viewer::Selection) -> usize {
-    selection["earlier_trends"]
-        .as_array()
-        .map_or(0, |older| older.len().min(OBSERVATIONS_MAX))
-}
-
-/// The second `second` is inspected as: the second its observation was made, which differs
-/// from `second` only inside an older stretch that one reading stands for.
-#[must_use]
-pub fn inspection_second(selection: &viewer::Selection, second: u64) -> u64 {
-    inspection_identity(selection, second)
-        .and_then(|identity| wall_second_of(&identity))
-        .unwrap_or(second)
-}
-
-/// The second a step of `delta` from `second` shows: the first second in that direction that
-/// shows another reading than `second` does, or a gap, since every second of an older stretch
-/// shows the one reading that stands for it.
-#[must_use]
-pub fn stepped_second(selection: &viewer::Selection, second: u64, delta: i64) -> u64 {
-    stepped_second_by(second, delta, |second| inspection_second(selection, second))
-}
-
-/// The second a step of `delta` from `second` shows where `shown` names the second whose
-/// reading the charts show at each second: the first second in that direction whose shown
-/// second is another than that of `second`.
-#[must_use]
-pub fn stepped_second_by(second: u64, delta: i64, shown: impl Fn(u64) -> u64) -> u64 {
-    let first = shown(second);
-    let mut next = second;
-    // A stretch spans the viewer's stride, so a step that far always leaves it.
-    for _ in 0..viewer::EARLIER_STRIDE_SECONDS {
-        next = next.saturating_add_signed(delta);
-        if shown(next) != first {
-            return next;
-        }
-    }
-
-    next
-}
-
-/// Whether the selection holds `second`, as a reading or a gap, so the page shows that second
-/// without a read: the seconds its charts hold, on both sides of the selected second.
-#[must_use]
-pub fn holds_second(selection: &viewer::Selection, second: u64) -> bool {
-    let Some(last) = context_last_second(selection) else {
-        return false;
-    };
-
-    let first = first_held_second(last, selection["earlier_trends"].is_array());
-    (first..=last).contains(&second)
-}
-
-/// The last second the selection's charts hold, which runs past the selected second where the
-/// recording holds later seconds.
-#[must_use]
-pub fn context_last_second(selection: &viewer::Selection) -> Option<u64> {
-    selection["context_last_second"].as_u64()
-}
-
-/// The first second the charts hold for a context that ends at `last_second`: the first of its
-/// full-detail seconds, or of the lead-in before the loaded hour when the selection carries an
-/// older tail.
-fn first_held_second(last_second: u64, longer: bool) -> u64 {
-    if longer {
-        return last_second.saturating_sub(HELD_SECONDS - 1);
-    }
-
-    last_second.saturating_sub(DETAIL_SECONDS - 1)
-}
-
-fn wall_second_of(point: &Value) -> Option<u64> {
-    point["wall_ns"]
-        .as_u64()
-        .map(|wall| wall / NANOSECONDS_PER_SECOND)
-}
-
-/// The fields of a trend point that name its observation, which the reader accepts as the
-/// selection. The rest of the point holds the observation's readings and is far larger than
-/// the reader's bound on an identity.
-pub(crate) fn observation_identity(point: &Value) -> Value {
-    let mut identity = serde_json::Map::with_capacity(OBSERVATION_FIELDS.len());
-    for field in OBSERVATION_FIELDS {
-        if let Some(value) = point.get(field) {
-            identity.insert(field.to_owned(), value.clone());
-        }
-    }
-
-    Value::Object(identity)
-}
-
-const OBSERVATION_FIELDS: [&str; 7] = [
-    "run",
-    "boot",
-    "publication",
-    "run_tick",
-    "wall_ns",
-    "window_losses",
-    "reader_losses",
-];
-
-/// The older tail followed by the recent readings, which every index of a chart counts through,
-/// read where the selection holds them, since a copy of every point each publication cost a
-/// chart page more than any one of its charts.
-struct JoinedPoints<'a> {
-    older: &'a [Value],
-    recent: RecentPoints<'a>,
-}
-
-/// The readings a chart draws after the older tail: the selection's chart points, or readings
-/// that stay JSON, an App's history or the one summary `reading_value` reads.
+/// Readings that stay JSON, keyed as the summary of a second keys them, as the one summary
+/// `reading_value` reads, oldest first.
 #[derive(Clone, Copy)]
-enum RecentPoints<'a> {
-    Trends(&'a viewer::Trends),
-    Readings(&'a [Value]),
+pub(crate) struct SummaryPoints<'a> {
+    pub(crate) readings: &'a [Value],
 }
 
-impl<'a> RecentPoints<'a> {
-    fn len(self) -> usize {
-        match self {
-            Self::Trends(trends) => trends.len(),
-            Self::Readings(readings) => readings.len(),
-        }
-    }
-
-    fn is_empty(self) -> bool {
-        self.len() == 0
-    }
-
-    fn point(self, index: usize) -> &'a Value {
-        match self {
-            Self::Trends(trends) => trends[index].point(),
-            Self::Readings(readings) => &readings[index],
-        }
-    }
-
-    /// The segment of the reading at `index`, which a chart point holds beside it and a JSON
-    /// reading holds as its `"segment"` field.
-    fn segment(self, index: usize) -> Result<u64, String> {
-        match self {
-            Self::Trends(trends) => trends[index]
-                .segment()
-                .ok_or_else(|| "Missing live chart integer".to_owned()),
-            Self::Readings(readings) => integer(&readings[index]["segment"]),
-        }
-    }
-
-    fn last(self) -> Option<&'a Value> {
-        match self {
-            Self::Trends(trends) => trends.last().map(viewer::TrendPoint::point),
-            Self::Readings(readings) => readings.last(),
-        }
-    }
-}
-
-impl<'a> JoinedPoints<'a> {
+impl<'a> SummaryPoints<'a> {
     /// Points that hold no reading.
-    const EMPTY: Self = Self {
-        older: &[],
-        recent: RecentPoints::Readings(&[]),
-    };
+    const EMPTY: Self = Self { readings: &[] };
 
-    fn point(&self, index: usize) -> &'a Value {
-        match index.checked_sub(self.older.len()) {
-            Some(recent) => self.recent.point(recent),
-            None => &self.older[index],
-        }
-    }
-
-    /// The segment of the point at `index`.
-    fn segment(&self, index: usize) -> Result<u64, String> {
-        match index.checked_sub(self.older.len()) {
-            Some(recent) => self.recent.segment(recent),
-            None => integer(&self.older[index]["segment"]),
-        }
-    }
-
-    /// What the point at `index` reached over the seconds it stands for.
-    fn point_reach(&self, index: usize) -> &'a Value {
-        &self.point(index)["reach"]
+    fn last(&self) -> Option<&'a Value> {
+        self.readings.last()
     }
 
     fn iter(&self) -> impl Iterator<Item = &'a Value> + use<'a> {
-        let recent = self.recent;
-
-        self.older
-            .iter()
-            .chain((0..recent.len()).map(move |index| recent.point(index)))
+        self.readings.iter()
     }
-
-    fn last(&self) -> Option<&'a Value> {
-        self.recent.last().or(self.older.last())
-    }
-}
-
-pub fn panels(
-    route: &str,
-    selection: &viewer::Selection,
-    history: Option<&Value>,
-) -> Result<Vec<Rc<Panel>>, String> {
-    let (recent, selected, scope) = if route == "apps" {
-        let Some(history) = history else {
-            return Ok(Vec::new());
-        };
-        let Some(points) = history["points"].as_array() else {
-            return Ok(Vec::new());
-        };
-        (
-            RecentPoints::Readings(points),
-            &history["selected"],
-            &history["scope"],
-        )
-    } else {
-        let Some(trends) = selection.trends() else {
-            return Ok(Vec::new());
-        };
-        (
-            RecentPoints::Trends(trends),
-            &selection["selected"],
-            &selection["scope"],
-        )
-    };
-    if recent.is_empty() {
-        // A reading with no trend points still draws its page's charts, with nothing in them,
-        // so the charts the page drew before its first reading stay in place.
-        return empty_panels(route);
-    }
-    let earlier = if route == "apps" {
-        None
-    } else {
-        selection["earlier_trends"].as_array()
-    };
-    let points = &JoinedPoints {
-        older: earlier.map_or(&[][..], Vec::as_slice),
-        recent,
-    };
-    if points.count() > OBSERVATIONS_MAX {
-        return Err("Live chart exceeds 4096 observations".to_owned());
-    }
-    let domain = Domain::read(selection, earlier.is_some())?;
-    let coordinates = coordinates(points, &domain, route == "apps", selected)?;
-    let process = scope == "selected_named_process_group";
-    let limit = panels_limit(route, process);
-    let mut result = Vec::with_capacity(limit);
-    let specifications = if process {
-        process_specifications()
-    } else {
-        specifications(route, points)?
-    };
-    for specification in specifications {
-        let panel = panels_panel(&specification, &domain, points, &coordinates)?;
-
-        result.push(Rc::new(panel));
-    }
-    assert!(result.len() <= limit);
-    Ok(result)
 }
 
 /// The charts `route` shows, each with its lines and no readings, which the page lays out
@@ -384,7 +94,7 @@ pub fn empty_panels(route: &str) -> Result<Vec<Rc<Panel>>, String> {
         return Ok(Vec::new());
     }
 
-    let specifications = specifications(route, &JoinedPoints::EMPTY)?;
+    let specifications = specifications(route, &SummaryPoints::EMPTY)?;
     let mut result = Vec::with_capacity(specifications.len());
     for specification in &specifications {
         result.push(Rc::new(empty_panel(specification)?));
@@ -415,7 +125,7 @@ fn empty_panel(specification: &Specification) -> Result<Panel, String> {
         stride: 1,
     };
 
-    let mut panel = panels_panel(specification, &domain, &JoinedPoints::EMPTY, &coordinates)?;
+    let mut panel = panels_panel(specification, &domain, &SummaryPoints::EMPTY, &coordinates)?;
     // No reading names the seconds a chart spans yet.
     panel.window = None;
     panel.thinning = None;
@@ -540,48 +250,6 @@ struct Reading {
 }
 
 impl Domain {
-    /// The seconds the charts hold: the full-detail ones, or the loaded hour and its lead-in
-    /// when the selection carries an older tail.
-    fn read(selection: &viewer::Selection, longer: bool) -> Result<Self, String> {
-        let last = integer(&selection["context_last_second"])?;
-        let older_stride = if longer {
-            Some(integer(&selection["earlier_stride_seconds"])?)
-        } else {
-            None
-        };
-
-        Self::ending_at(last, older_stride)
-    }
-
-    /// The seconds the charts of a context that ends at `last` hold: the full-detail ones, or
-    /// the loaded hour and its lead-in where older readings stand `older_stride` seconds apart.
-    /// The older readings then cover every second before the first full-detail one, the second
-    /// the older tail stops before.
-    fn ending_at(last: u64, older_stride: Option<u64>) -> Result<Self, String> {
-        let longer = older_stride.is_some();
-        let recent_first = match older_stride {
-            Some(stride) => {
-                assert_eq!(stride, viewer::EARLIER_STRIDE_SECONDS);
-                viewer::tail_limit_second(last)
-            }
-            None => first_held_second(last, false),
-        };
-        let first = first_held_second(last, longer);
-        let end = last.checked_add(1).ok_or("Live chart time overflow")?;
-        let span = end - first;
-        assert!(span > 0);
-        assert!(span <= HELD_SECONDS);
-        let stride = older_stride.unwrap_or(1);
-        assert!(stride > 0);
-        Ok(Self {
-            first,
-            end,
-            span,
-            recent_first,
-            stride,
-        })
-    }
-
     /// The seconds one cell of a chart of states covers: each reading's `stride` where every
     /// reading stands for that many, and each second otherwise.
     fn cell_seconds(&self) -> u64 {
@@ -617,121 +285,6 @@ impl Domain {
             / 1_000_000_000.0;
         Ok((seconds + fraction) / span)
     }
-}
-
-fn coordinates(
-    points: &JoinedPoints<'_>,
-    domain: &Domain,
-    app: bool,
-    selected: &Value,
-) -> Result<Coordinates, String> {
-    assert!(points.count() <= OBSERVATIONS_MAX);
-    let mut positions = Vec::with_capacity(points.count());
-    let mut segments = Vec::with_capacity(points.count());
-    let mut places = Vec::with_capacity(points.count());
-    let mut identities = BTreeMap::new();
-    let target = if selected.is_null() {
-        None
-    } else {
-        Some(observation_signature(selected)?)
-    };
-    let mut selected_index = None;
-    for (index, point) in points.iter().enumerate() {
-        let observation = if app { &point["observation"] } else { point };
-        let wall_ns = integer(&observation["wall_ns"])?;
-        coordinates_on_their_side_of_the_seam(points, domain, index, wall_ns);
-        positions.push(domain.position(wall_ns)?);
-        let stamp = if app {
-            &observation["stamp"]
-        } else {
-            observation
-        };
-        let key = (
-            identity(&stamp["run"])?,
-            identity(&stamp["boot"])?,
-            points.segment(index)?,
-        );
-        let next = u64::try_from(identities.len()).map_err(|error| error.to_string())?;
-        segments.push(*identities.entry(key).or_insert(next));
-        let publication = integer(&stamp["publication"])?;
-        places.push(Peak::Place(MachinePlace {
-            run: key.0,
-            boot: key.1,
-            publication,
-            wall_ns,
-        }));
-        if let Some(target) = &target {
-            let observed = (key.0, key.1, publication);
-            if observed == *target {
-                if selected_index.is_some() {
-                    return Err("Duplicate selected live chart observation".to_owned());
-                }
-                selected_index = Some(index);
-            }
-        }
-    }
-    Ok(Coordinates {
-        window: crate::chart_axes::TimeWindow {
-            first: domain.first,
-            span: domain.span,
-        },
-        thinning: domain.thinning(),
-        positions,
-        segments,
-        places: Some(places.into()),
-        selected_index,
-    })
-}
-
-/// Asserts that the point at `index` of `points`, standing at `wall_ns`, lies on its side of the
-/// seam: the older tail stops before the first full-detail second, where the chart points start,
-/// so every second lies in exactly one point.
-fn coordinates_on_their_side_of_the_seam(
-    points: &JoinedPoints<'_>,
-    domain: &Domain,
-    index: usize,
-    wall_ns: u64,
-) {
-    if points.older.is_empty() {
-        return;
-    }
-    let before_recent = wall_ns / NANOSECONDS_PER_SECOND < domain.recent_first;
-    if index < points.older.len() {
-        assert!(before_recent, "An older point stands before the seam");
-    } else {
-        assert!(!before_recent, "A chart point stands at or after the seam");
-    }
-}
-
-fn observation_signature(value: &Value) -> Result<([u64; 2], [u64; 2], u64), String> {
-    let stamp = match value.get("stamp") {
-        Some(stamp) => stamp,
-        None => value,
-    };
-    Ok((
-        identity(&stamp["run"])?,
-        identity(&stamp["boot"])?,
-        integer(&stamp["publication"])?,
-    ))
-}
-
-pub(crate) fn identity(value: &Value) -> Result<[u64; 2], String> {
-    if let Some(text) = value.as_str() {
-        if text.len() == 32 {
-            if text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-                return Ok([
-                    u64::from_str_radix(&text[..16], 16).map_err(|error| error.to_string())?,
-                    u64::from_str_radix(&text[16..], 16).map_err(|error| error.to_string())?,
-                ]);
-            }
-        }
-        return Err("Invalid live chart identity".to_owned());
-    }
-    let words = value.as_array().ok_or("Missing live chart identity")?;
-    if words.len() != 2 {
-        return Err("Invalid live chart identity word count".to_owned());
-    }
-    Ok([integer(&words[0])?, integer(&words[1])?])
 }
 
 pub(crate) fn integer(value: &Value) -> Result<u64, String> {
@@ -913,31 +466,22 @@ trait Observations {
     fn reach(&self, reading: &Reading, index: usize) -> Result<Option<LineReach>, String>;
 }
 
-impl Observations for JoinedPoints<'_> {
+impl Observations for SummaryPoints<'_> {
     fn count(&self) -> usize {
-        self.older.len() + self.recent.len()
+        self.readings.len()
     }
 
     fn wall_ns(&self, index: usize) -> Result<u64, String> {
-        integer(&self.point(index)["wall_ns"])
+        integer(&self.readings[index]["wall_ns"])
     }
 
     fn value(&self, reading: &Reading, index: usize) -> Result<Option<f32>, String> {
-        panel_reading_value(reading, self.point(index))
+        panel_reading_value(reading, &self.readings[index])
     }
 
-    fn reach(&self, reading: &Reading, index: usize) -> Result<Option<LineReach>, String> {
-        let key = reading.reach.unwrap_or(reading.key);
-        let path = viewer::number_path(reading.resource, key, reading.channel);
-        let reach = viewer::number_reach(self.point_reach(index), &path)
-            .map_err(|error| error.to_string())?;
-
-        Ok(reach.and_then(|reach| {
-            Some(LineReach {
-                high: reach.high.to_f32()?,
-                peak: Peak::Place(reach.peak),
-            })
-        }))
+    /// A summary stands for its own second alone, so it reaches no higher than it reads.
+    fn reach(&self, _: &Reading, _: usize) -> Result<Option<LineReach>, String> {
+        Ok(None)
     }
 }
 
@@ -1424,7 +968,7 @@ fn gpu_temperature() -> Specification {
     specification
 }
 
-fn specifications(route: &str, points: &JoinedPoints<'_>) -> Result<Vec<Specification>, String> {
+fn specifications(route: &str, points: &SummaryPoints<'_>) -> Result<Vec<Specification>, String> {
     if route == "energy" {
         return energy(points);
     }
@@ -1452,7 +996,7 @@ fn route_specifications(route: &str, levels: Option<&[PerformanceLevel; 2]>) -> 
     }
 }
 
-fn energy(points: &JoinedPoints<'_>) -> Result<Vec<Specification>, String> {
+fn energy(points: &SummaryPoints<'_>) -> Result<Vec<Specification>, String> {
     energy_specifications(fan_channel_count(points)?)
 }
 
@@ -1522,7 +1066,7 @@ fn power_breakdown() -> Specification {
 
 /// How many fan channels the fan chart of `points` draws: as many as the longest fan reading
 /// among them holds.
-fn fan_channel_count(points: &JoinedPoints<'_>) -> Result<usize, String> {
+fn fan_channel_count(points: &SummaryPoints<'_>) -> Result<usize, String> {
     let mut count = 0;
     for point in points.iter() {
         if !point["fan_rpm"].is_null() {
@@ -1634,7 +1178,7 @@ fn timeline_cells<O: Observations + ?Sized>(
     let mut places = coordinates
         .places
         .as_ref()
-        .map(|_| vec![Peak::Place(MachinePlace::default()); count]);
+        .map(|_| vec![PLACE_UNREAD; count]);
     let mut selected = None;
 
     for index in 0..points.count() {
@@ -1944,74 +1488,6 @@ fn network_throughput() -> Specification {
     )
 }
 
-/// One process group's histories in the prototype's by-process charts, which keep their titles
-/// and order when one group is chosen and draw only its series, in the palette's first color.
-/// Each line's name is the suffix after the group's name, which `ProcessHistory::panels` adds.
-fn process_specifications() -> Vec<Specification> {
-    const COLOR: &str = "#73bf69";
-    let mut written = reading("disk_written_bps", " written", COLOR, 1_000_000.0);
-    written.negative = true;
-    let mut disk = specification(
-        "live-app-disk",
-        "Disk by process",
-        "MB/s",
-        vec![
-            reading("disk_read_bps", " read", COLOR, 1_000_000.0),
-            written,
-        ],
-    );
-    disk.help = APP_DISK_HELP;
-    let result = vec![
-        specification(
-            "live-app-cpu",
-            "CPU by process",
-            "%",
-            vec![reading("cpu_percent_one_core", "", COLOR, 1.0)],
-        ),
-        specification(
-            "live-app-resident",
-            "Resident memory by process",
-            "GiB",
-            vec![reading("resident_bytes", "", COLOR, GIBIBYTE)],
-        ),
-        specification(
-            "live-app-footprint",
-            "Footprint by process",
-            "GiB",
-            vec![reading("footprint_bytes", "", COLOR, GIBIBYTE)],
-        ),
-        disk,
-        specification(
-            "live-app-power",
-            "Power by process",
-            "W",
-            vec![reading("energy_watts", "", COLOR, 1.0)],
-        ),
-        specification(
-            "live-app-wakeups",
-            "Idle wakeups by process",
-            "/s",
-            vec![reading("idle_wakeups_per_second", "", COLOR, 1.0)],
-        ),
-        specification(
-            "live-app-pageins",
-            "Page-ins by process",
-            "pages/s",
-            vec![reading("pageins_per_second", "", COLOR, 1.0)],
-        ),
-        specification(
-            "live-app-threads",
-            "Threads by process",
-            "threads",
-            vec![reading("threads", "", COLOR, 1.0)],
-        ),
-    ];
-
-    assert_eq!(result.len(), 8);
-
-    result
-}
-
 const APP_DISK_HELP: &str = "Process-attributed read and write rates for each selected \
     observation interval. Unavailable intervals remain gaps. These are separate from \
     device-driver throughput.";
@@ -2057,15 +1533,3 @@ fn app_specifications() -> Vec<Specification> {
 #[cfg(test)]
 #[path = "live_projection_tests.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "live_projection_seam_tests.rs"]
-mod seam_tests;
-
-#[cfg(test)]
-#[path = "live_resource_projection_tests.rs"]
-mod resource_tests;
-
-#[cfg(test)]
-#[path = "live_app_disk_history_tests.rs"]
-mod app_disk_history_tests;

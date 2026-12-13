@@ -376,9 +376,9 @@ impl InputDriver {
 
     /// Asserts the page shows the Apps page of the App of bundle `bundle` at `second`.
     pub(super) fn assert_app_opened(&self, bundle: &[u8], second: u64) {
-        let app = crate::live_source::AppKey {
+        let app = crate::live_request::AppKey {
             kind: "bundle".into(),
-            bytes_hex: crate::live_source::app_key_bytes_hex(bundle),
+            bytes_hex: crate::live_request::app_key_bytes_hex(bundle),
         };
 
         self.view.read_with(&self.context, |dashboard, _| {

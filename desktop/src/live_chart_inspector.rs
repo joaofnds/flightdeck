@@ -307,7 +307,7 @@ impl LiveDashboard {
         self.close_chart_inspector(window, cx);
         let in_view = self
             .view_window()
-            .is_some_and(|view| view.contains(place.second()));
+            .is_some_and(|view| view.contains(place.wall_second));
         if !in_view {
             return;
         }
@@ -324,7 +324,7 @@ impl LiveDashboard {
         stop: &ChartDataStop,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let read_at = crate::chart_axes::clock(place.second(), true);
+        let read_at = crate::chart_axes::clock(place.wall_second, true);
         let selector = format!("chart-maximum:{}:{name}", panel.id);
 
         div()
@@ -428,7 +428,7 @@ impl LiveDashboard {
     fn chart_series_visible(&self, panel: &Panel, line_index: usize) -> bool {
         !self
             .hidden
-            .contains(&self.chart_legend_key(panel, line_index))
+            .contains(&crate::live_chart_view::chart_legend_key(panel, line_index))
     }
 
     pub(crate) fn chart_tooltip(
@@ -595,7 +595,7 @@ fn chart_data_read_at(maximum: Option<SampleMaximum>) -> String {
     maximum
         .and_then(|maximum| maximum.place)
         .map_or_else(String::new, |place| {
-            crate::chart_axes::clock(place.second(), true)
+            crate::chart_axes::clock(place.wall_second, true)
         })
 }
 
@@ -762,7 +762,7 @@ fn chart_data_highest(
     value: Option<f32>,
     view: Option<TimeWindow>,
 ) -> Option<SampleMaximum> {
-    let in_view = |peak: &Peak| view.is_some_and(|view| view.contains(peak.second()));
+    let in_view = |peak: &Peak| view.is_some_and(|view| view.contains(peak.wall_second));
     let place = panel
         .places
         .as_ref()
@@ -797,17 +797,11 @@ mod tests {
     use gpui::{Context, Render, TestAppContext, Window, div, prelude::*, px};
 
     use crate::chart_axes::TimeWindow;
-    use crate::data::{LineReach, MachinePlace, Peak};
-    use crate::live_projection::LOAD_AVERAGE_ID;
-    use crate::live_projection::held_projection::tests::{
-        HourSecond, battery_hour_with, cpu_hour, hour_read, panel_named, view_of_hour,
-    };
-    use crate::live_projection::held_projection::view_panels;
-    use crate::live_store_fixtures::{BATTERY_CHARGE_MAXIMUM, levels};
+    use crate::data::{LineReach, Peak};
 
     use super::{
-        SampleMaximum, SampleSummary, chart_data_cells, chart_data_highest, chart_stack_total,
-        chart_summaries, split_reading, tooltip_row,
+        SampleMaximum, SampleSummary, chart_data_cells, chart_stack_total, chart_summaries,
+        split_reading, tooltip_row,
     };
 
     struct Probe;
@@ -843,10 +837,12 @@ mod tests {
     }
 
     /// A reading of no run, read at `second`.
-    fn place_at(second: u64) -> MachinePlace {
-        MachinePlace {
-            wall_ns: second * 1_000_000_000,
-            ..MachinePlace::default()
+    fn place_at(second: u64) -> Peak {
+        Peak {
+            wall_second: second,
+            run: [0; 16],
+            part: 0,
+            tick: 0,
         }
     }
 
@@ -863,7 +859,7 @@ mod tests {
     fn read_at(maximum: Option<SampleMaximum>) -> Option<u64> {
         maximum
             .and_then(|maximum| maximum.place)
-            .map(|place| place.second())
+            .map(|place| place.wall_second)
     }
 
     /// A panel of one line, its second sample said to reach 95 at wall second 9,000.
@@ -876,7 +872,7 @@ mod tests {
             None,
             Some(LineReach {
                 high: 95.0,
-                peak: Peak::Place(place_at(9_000)),
+                peak: place_at(9_000),
             }),
         ]);
 
@@ -919,7 +915,7 @@ mod tests {
             None,
             Some(LineReach {
                 high: 95.0,
-                peak: Peak::Name(name),
+                peak: name,
             }),
         ]);
 
@@ -927,8 +923,8 @@ mod tests {
 
         let held = maxima.map(|maximum| maximum.and_then(|maximum| maximum.place));
         assert_eq!(maxima.map(read_at), [Some(9_000), Some(9_000)]);
-        assert!(matches!(held[0], Some(Peak::Place(place)) if place.second() == 9_000));
-        assert_eq!(held[1], Some(Peak::Name(name)));
+        assert_eq!(held[0].map(|place| place.wall_second), Some(9_000));
+        assert_eq!(held[1], Some(name));
     }
 
     #[test]
@@ -950,11 +946,7 @@ mod tests {
         // Method: a sample reading what its reach reached, each naming its own second.
         let mut panel = reaching_panel(false);
         panel.lines[0].values[1] = Some(95.0);
-        panel.places = Some(
-            [8_950, 8_960]
-                .map(|second| Peak::Place(place_at(second)))
-                .into(),
-        );
+        panel.places = Some([8_950, 8_960].map(place_at).into());
 
         let summaries = chart_summaries(&panel, REACHING_VIEW);
 
@@ -991,11 +983,7 @@ mod tests {
         // Method: a sample that reads past what its reach names, and read the summary.
         let mut panel = reaching_panel(false);
         panel.lines[0].values[1] = Some(99.0);
-        panel.places = Some(
-            [8_950, 8_960]
-                .map(|second| Peak::Place(place_at(second)))
-                .into(),
-        );
+        panel.places = Some([8_950, 8_960].map(place_at).into());
 
         let summaries = chart_summaries(&panel, REACHING_VIEW);
 
@@ -1062,7 +1050,7 @@ mod tests {
                 })
                 .collect(),
         );
-        panel.places = Some(seconds.map(place_at).map(Peak::Place).collect());
+        panel.places = Some(seconds.map(place_at).collect());
         panel
     }
 
@@ -1158,7 +1146,7 @@ mod tests {
         panel.lines[0].extremes = Some(vec![
             Some(LineReach {
                 high: 95.0,
-                peak: Peak::Place(place_at(2_000)),
+                peak: place_at(2_000),
             }),
             None,
         ]);
@@ -1178,7 +1166,7 @@ mod tests {
         panel.lines[0].extremes = Some(vec![
             Some(LineReach {
                 high: 95.0,
-                peak: Peak::Place(place_at(1_005)),
+                peak: place_at(1_005),
             }),
             None,
             None,
@@ -1332,92 +1320,5 @@ mod tests {
         );
         assert_eq!(split_reading("Unavailable"), ("Unavailable", None));
         assert_eq!(split_reading("12.5 W"), ("12.5 W", None));
-    }
-
-    #[test]
-    fn a_stretch_whose_first_second_reads_no_charge_gives_its_highest_charge_to_the_data_table() {
-        // Goal: the Data table of the charge chart gives an older stretch's highest charge and the
-        // reading that read it, as the glossary's Point says an older reading of the whole Mac
-        // keeps, though the stretch's first second, which the reader's point stands at, read no
-        // charge, and the View and the reader give it alike. Method: the Battery hour of the held
-        // page's tests with no charge at 7,600 and 8,000, drawn from its View and from the
-        // reader's tail, and what the Data table's own reading of a point gives on each for the
-        // point of the stretch from 7,600, which draws no charge of its own: the highest charge
-        // of its other nine seconds, which tie, at the earliest of them, 7,601.
-        let seconds = battery_hour_with(|battery, moment| {
-            if moment == HourSecond::AfterBreak {
-                battery.charge_current = None;
-            }
-        });
-        let view = view_of_hour(&seconds);
-
-        let drawn = view_panels("battery", &view, levels().as_ref()).unwrap();
-        let read = hour_read("battery", &seconds);
-
-        let (drawn_value, drawn_highest) = highest_at_7_600(&drawn, "live-battery-charge", 0);
-        let (read_value, read_highest) = highest_at_7_600(&read, "live-battery-charge", 0);
-        // The battery holds the charge it held at 7,600 over the stretch (`battery_hour_with`).
-        let held = 7_600.0 * 100.0 / f32::from(BATTERY_CHARGE_MAXIMUM);
-        assert_eq!(drawn_value, None);
-        assert_eq!(drawn_highest.value.to_bits(), held.to_bits());
-        assert_eq!(drawn_highest.place.unwrap().second(), 7_601);
-        assert_eq!(read_value, None);
-        assert_eq!(read_highest, drawn_highest);
-    }
-
-    #[test]
-    fn a_stretch_whose_first_second_reads_no_cpu_counters_gives_the_core_count_to_the_data_table() {
-        // Goal: the Data table of the load average chart gives an older stretch's core count and
-        // the reading that read it, as the glossary's Point says an older reading of the whole Mac
-        // keeps, though the stretch's first second, which the reader's point stands at, read no
-        // CPU counters, and the View and the reader give it alike. Method: the CPU hour of the
-        // held page's tests whose second at 7,600 has no complete reading and no refused CPU
-        // reading, drawn from its View and from the reader's tail, and what the Data table's own
-        // reading of a point gives on each for the Cores line at the point of the stretch from
-        // 7,600: the 18 logical CPUs of its other nine seconds, which tie, at the earliest, 7,601.
-        let mut seconds = cpu_hour();
-        let first = seconds
-            .iter_mut()
-            .find(|second| second.wall_ns / 1_000_000_000 == 7_600)
-            .unwrap();
-        first.complete = viewer::store::CompleteMachineState::Unread;
-        let view = view_of_hour(&seconds);
-
-        let drawn = view_panels("cpu", &view, levels().as_ref()).unwrap();
-        let read = hour_read("cpu", &seconds);
-
-        let (drawn_value, drawn_highest) = highest_at_7_600(&drawn, LOAD_AVERAGE_ID, 3);
-        let (read_value, read_highest) = highest_at_7_600(&read, LOAD_AVERAGE_ID, 3);
-        assert_eq!(drawn_value, None);
-        assert_eq!(drawn_highest.value.to_bits(), 18.0_f32.to_bits());
-        assert_eq!(drawn_highest.place.unwrap().second(), 7_601);
-        assert_eq!(read_value, None);
-        assert_eq!(read_highest, drawn_highest);
-    }
-
-    /// What the line at `line_index` of the chart `id` of `panels` draws at the point of 7,600
-    /// and what its Data table gives as the highest there.
-    fn highest_at_7_600(
-        panels: &[std::rc::Rc<crate::data::Panel>],
-        id: &str,
-        line_index: usize,
-    ) -> (Option<f32>, SampleMaximum) {
-        let chart = panel_named(panels, id);
-        let places = chart.places.as_ref().unwrap();
-        let index = places
-            .iter()
-            .position(|place| place.second() == 7_600)
-            .unwrap();
-        let line = &chart.lines[line_index];
-        let highest = chart_data_highest(
-            chart,
-            line.extremes.as_ref(),
-            index,
-            line.values[index],
-            chart.window,
-        )
-        .unwrap();
-
-        (line.values[index], highest)
     }
 }

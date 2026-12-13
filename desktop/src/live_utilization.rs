@@ -81,10 +81,7 @@ impl LiveDashboard {
         panel: Option<&Rc<Panel>>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let panel_utilization = utilization_panel(
-            &self.overview_utilization(),
-            self.absent_reading("Unavailable"),
-        );
+        let panel_utilization = utilization_panel(&self.overview_utilization(), "Unavailable");
         let chart = panel.map(|panel| self.live_chart(panel, cx).into_any_element());
 
         if self.viewport_size.width < px(SIDE_BY_SIDE_WIDTH) {
@@ -109,14 +106,9 @@ impl LiveDashboard {
             .into_any_element()
     }
 
-    /// What the utilization panel shows: the second the store's View shows where the page draws
-    /// from it, and the worker's reading of the second it shows otherwise.
+    /// What the utilization panel shows: the readings of the second the page shows.
     pub(crate) fn overview_utilization(&self) -> UtilizationReadings {
-        if let Some(readings) = self.store_view_utilization() {
-            return readings;
-        }
-
-        UtilizationReadings::of_summary(&self.shown_summary())
+        UtilizationReadings::of_summary(self.shown_summary())
     }
 }
 

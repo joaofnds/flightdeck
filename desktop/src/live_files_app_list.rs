@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::FilesError;
 use super::rankings::{app_kind, reading_known, reading_sum};
 use crate::live_projection::{APP_LIST_MEASURES, app_display_name, measure_index};
-use crate::live_source::{APP_KEY_BYTES_MAX, app_key_bytes_hex};
+use crate::live_request::{APP_KEY_BYTES_MAX, app_key_bytes_hex};
 
 /// The Apps page's list, and the key of its first App, the App of highest CPU, whose totals the
 /// page draws where it chose none, as the worker chooses it: none where the list holds no App.

@@ -28,18 +28,12 @@ struct Started {
     timebase: Timebase,
     pid: i32,
     usage: Usage,
-    generation: u64,
-    store_version: Option<u64>,
-    requests: u64,
     renders: u64,
     fresh_cause: FreshCause,
     render_ms: Option<f64>,
 }
 
 struct Checkpoint {
-    generation: u64,
-    store_version: Option<u64>,
-    requests: u64,
     renders: u64,
     fresh_cause: FreshCause,
 }
@@ -49,12 +43,11 @@ struct Checkpoint {
 enum FreshCause {
     /// Readings newer than the checkpoint's, as after a show.
     Reading,
-    /// The readings the app held at the checkpoint, drawn on the page opened, which reads the
-    /// store's View it holds or its worker's next reading.
+    /// The charts in view on the page opened, drawn from the files.
     Navigation,
     /// The switch itself, which redraws the readings the page holds, as a picked range does.
     Switch,
-    /// The held second's answered reading, as after a pick on a chart of the live Mac.
+    /// The held second's reading the files read, as after a pick on a chart.
     Hold,
     /// The readings of every chart a scroll brought into view.
     Scroll,
@@ -110,9 +103,6 @@ impl ResumeMetrics {
             timebase,
             pid,
             usage,
-            generation: checkpoint.generation,
-            store_version: checkpoint.store_version,
-            requests: checkpoint.requests,
             renders: checkpoint.renders,
             fresh_cause: checkpoint.fresh_cause,
             render_ms: None,
@@ -156,9 +146,8 @@ impl ResumeMetrics {
             "disk_read_bytes":after.disk_read_bytes - started.usage.disk_read_bytes,
             "footprint_bytes":footprint.current_bytes,
             "footprint_peak_bytes":footprint.lifetime_bytes_max,
-            "worker_requests":dashboard.requests - started.requests,
             "frames":dashboard.renders - started.renders,
-            "store_version":dashboard.store_version, "second":dashboard.second,
+            "second":dashboard.second,
             "route":dashboard.route, "hold_failure":dashboard.hold_failure,
             "files_failure":dashboard.files_failure,
             "scope":"Visibility or navigation through CPU frame completion; excludes GPU display",
@@ -170,9 +159,7 @@ impl ResumeMetrics {
 
 struct Frame {
     epoch: u64,
-    requests: u64,
     renders: u64,
-    store_version: Option<u64>,
     second: Option<u64>,
     route: String,
     /// Why the read of the held second failed, which leaves the frame without its reading.
@@ -186,8 +173,7 @@ impl LiveDashboard {
     /// Starts a measurement epoch whose frame is fresh once the page holds readings newer than
     /// it does now, as after a show, and answers the epoch count before it.
     pub(crate) fn resume_begin_reading(&mut self) -> u64 {
-        let store_version = self.resume_store_version();
-        self.resume_begin(store_version, FreshCause::Reading)
+        self.resume_begin(FreshCause::Reading)
     }
 
     /// Starts a measurement epoch as the app shows the window itself, as `resume_begin_reading`
@@ -215,41 +201,36 @@ impl LiveDashboard {
         self.resume_metrics.show_unreported = false;
     }
 
-    /// Starts a measurement epoch for a page about to open, whose frame is fresh once the page
-    /// draws the store's View it held at the start or a newer one, or once its worker answers,
-    /// and answers the epoch count before it.
+    /// Starts a measurement epoch for a page about to open, whose frame is fresh once a frame
+    /// drew every chart in view from the files, and answers the epoch count before it.
     pub(crate) fn resume_begin_navigation(&mut self) -> u64 {
-        let store_version = self.resume_store_version();
-        self.resume_begin(store_version, FreshCause::Navigation)
+        self.resume_begin(FreshCause::Navigation)
     }
 
     /// Starts a measurement epoch for a picked range, whose next frame is fresh since it redraws
     /// the readings the page already holds, and answers the epoch count before it.
     pub(crate) fn resume_begin_switch(&mut self) -> u64 {
-        self.resume_begin(None, FreshCause::Switch)
+        self.resume_begin(FreshCause::Switch)
     }
 
     /// Starts a measurement epoch for a second about to be held, whose frame is fresh once the
     /// hold has that second's complete reading or its read failed, and answers the epoch count
     /// before it.
     pub(crate) fn resume_begin_hold(&mut self) -> u64 {
-        self.resume_begin(None, FreshCause::Hold)
+        self.resume_begin(FreshCause::Hold)
     }
 
     /// Starts a measurement epoch for a scroll the page's list just took, whose frame is fresh
     /// once it draws the readings of every chart the scroll brought into view, and answers the
     /// epoch count before it.
     pub(crate) fn resume_begin_scroll(&mut self) -> u64 {
-        self.resume_begin(None, FreshCause::Scroll)
+        self.resume_begin(FreshCause::Scroll)
     }
 
-    fn resume_begin(&mut self, store_version: Option<u64>, fresh_cause: FreshCause) -> u64 {
+    fn resume_begin(&mut self, fresh_cause: FreshCause) -> u64 {
         let before = self.resume_metrics.count();
 
         self.resume_metrics.begin(&Checkpoint {
-            generation: self.generation,
-            store_version,
-            requests: self.worker.requests_submitted(),
             renders: self.renders,
             fresh_cause,
         });
@@ -306,9 +287,7 @@ impl LiveDashboard {
     fn resume_frame_end(&mut self, epoch: u64) {
         let frame = Frame {
             epoch,
-            requests: self.worker.requests_submitted(),
             renders: self.renders,
-            store_version: self.resume_store_version(),
             second: self.shown_second(),
             route: self.request.route.clone(),
             hold_failure: self
@@ -325,74 +304,20 @@ impl LiveDashboard {
         let Some(started) = &self.resume_metrics.started else {
             return false;
         };
-        if started.fresh_cause == FreshCause::Switch {
-            return true;
+        match started.fresh_cause {
+            FreshCause::Switch => true,
+            // These epochs end as a frame ends, in `measure_files_frame_drawn`.
+            FreshCause::Navigation | FreshCause::Scroll => false,
+            FreshCause::Hold => self.held_reading().is_some_and(|reading| reading.complete),
+            // The page reads the files in the first frame after a show.
+            FreshCause::Reading => self.files_chart_read_since_hidden(),
         }
-        // A page the files draw ends these epochs as a frame ends, in `measure_files_frame_drawn`.
-        if started.fresh_cause.fresh_at_files_frame() && self.files_draw_request() {
-            return false;
-        }
-        if started.fresh_cause == FreshCause::Scroll {
-            return true;
-        }
-        if started.fresh_cause == FreshCause::Hold {
-            return self.held_reading().is_some_and(|reading| reading.complete);
-        }
-        // A page the files draw reads them in the first frame after a show, rather than wait for
-        // a reader or the Store.
-        if started.fresh_cause == FreshCause::Reading && self.files_draw_request() {
-            return self.files_chart_read_since_hidden();
-        }
-        if self.request.second.is_none() {
-            // A CPU page whose View holds no logical CPUs of its newest second draws them from
-            // its reader, so its frame is fresh once the reader's reply is drawn.
-            if crate::live_source::store_view_draws_machine(&self.request.route)
-                && self.store_view_draws_whole_page()
-            {
-                let Some(version) = self.resume_store_version() else {
-                    return false;
-                };
-                // A show is fresh only with a View the store built after it, while a page opened
-                // draws the View the store already held, since opening a page builds none.
-                return started.store_version.is_none_or(|previous| {
-                    if started.fresh_cause == FreshCause::Navigation {
-                        previous <= version
-                    } else {
-                        previous < version
-                    }
-                });
-            }
-        }
-        if self.reply_pending {
-            return false;
-        }
-        if self.request.second.is_none() {
-            if self
-                .resume_metrics
-                .started
-                .as_ref()
-                .is_some_and(|started| self.generation <= started.generation)
-            {
-                return false;
-            }
-        }
-        self.snapshot
-            .as_ref()
-            .is_some_and(|snapshot| !snapshot.histories_pending)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
-    use gpui::{AppContext, Entity, TestAppContext};
-
     use super::{Checkpoint, Frame, FreshCause, ResumeMetrics};
-    use crate::live_dashboard::LiveDashboard;
-    use crate::live_source::{Update, Worker};
-    use crate::live_store_fixtures::{reading_at, view};
-    use crate::live_store_page_fixtures::{cpu_seconds, readings};
 
     #[test]
     fn refused_native_counters_do_not_complete_a_successful_measurement() {
@@ -410,9 +335,6 @@ mod tests {
         assert!(metrics.enable());
         let previous = metrics.count();
         metrics.begin(&Checkpoint {
-            generation: 1,
-            store_version: None,
-            requests: 1,
             renders: 1,
             fresh_cause: FreshCause::Reading,
         });
@@ -420,9 +342,7 @@ mod tests {
 
         let result = metrics.finish(&Frame {
             epoch: metrics.count(),
-            requests: 1,
             renders: 1,
-            store_version: None,
             second: Some(100),
             route: "overview".into(),
             hold_failure: None,
@@ -440,9 +360,6 @@ mod tests {
         let mut metrics = ResumeMetrics::default();
         assert!(metrics.enable());
         let checkpoint = Checkpoint {
-            generation: 1,
-            store_version: None,
-            requests: 1,
             renders: 1,
             fresh_cause: FreshCause::Reading,
         };
@@ -454,9 +371,7 @@ mod tests {
         metrics
             .finish(&Frame {
                 epoch: first,
-                requests: 1,
                 renders: 1,
-                store_version: None,
                 second: Some(100),
                 route: "overview".into(),
                 hold_failure: None,
@@ -478,9 +393,6 @@ mod tests {
         assert!(metrics.enable());
         let previous = metrics.count();
         metrics.begin(&Checkpoint {
-            generation: 1,
-            store_version: None,
-            requests: 1,
             renders: 1,
             fresh_cause: FreshCause::Hold,
         });
@@ -488,9 +400,7 @@ mod tests {
         metrics
             .finish(&Frame {
                 epoch: metrics.count(),
-                requests: 1,
                 renders: 1,
-                store_version: None,
                 second: Some(100),
                 route: "cpu".into(),
                 hold_failure: Some("the second's minute is gone".into()),
@@ -502,170 +412,5 @@ mod tests {
             metrics.after(previous).unwrap()["sample"]["hold_failure"],
             "the second's minute is gone"
         );
-    }
-
-    #[test]
-    fn a_range_switch_on_a_page_the_worker_draws_is_fresh_at_the_next_frame() {
-        // Goal: profile-range measures a switch on every page, which redraws the readings the
-        // page holds and asks the worker for nothing. Method: the CPU page following the newest
-        // second, the epoch profile-range begins, then the readiness of the next frame.
-        let mut dashboard = page("cpu");
-        assert!(dashboard.resume_metrics.enable());
-
-        dashboard.resume_begin_switch();
-
-        assert!(dashboard.resume_frame_ready());
-    }
-
-    #[test]
-    fn a_page_opened_on_a_page_the_worker_draws_waits_for_newer_readings() {
-        // Goal: an epoch begun as a page opens or the window shows has its fresh frame only once
-        // the worker answers with newer readings, unlike a range switch on the same page.
-        // Method: the CPU page following the newest second, the epoch profile-navigate begins,
-        // then the readiness of the next frame.
-        let mut dashboard = page("cpu");
-        assert!(dashboard.resume_metrics.enable());
-
-        dashboard.resume_begin_navigation();
-
-        assert!(!dashboard.resume_frame_ready());
-    }
-
-    #[gpui::test]
-    fn a_page_opened_from_a_page_the_view_draws_is_fresh_on_the_view_it_held(
-        cx: &mut TestAppContext,
-    ) {
-        // Goal: profile-navigate's frame between two pages the store's View draws is fresh once
-        // the page opened draws the View the store held at the input, since opening a page
-        // brings no newer View. Method: the Memory page follows a View of 9,999 and 10,000, the
-        // epoch profile-navigate begins, the GPU page opens and takes the worker's reading of
-        // the same seconds, then the readiness of the next frame.
-        let seconds = cpu_seconds(9_999..=10_000);
-        let dashboard = cx.new(|_| followed_page("memory", &seconds));
-
-        dashboard.update(cx, |dashboard, cx| {
-            assert!(dashboard.resume_metrics.enable());
-            dashboard.resume_begin_navigation();
-            dashboard.navigate("gpu", cx);
-            dashboard.accept(readings(&seconds));
-        });
-
-        assert!(dashboard.read_with(cx, |dashboard, _| dashboard.resume_frame_ready()));
-    }
-
-    #[test]
-    fn a_page_the_view_draws_shown_again_waits_for_a_newer_view() {
-        // Goal: an epoch begun as the window shows has its fresh frame on a page the store's View
-        // draws only once the page takes a View newer than the one it held at the show, unlike
-        // a page opened. Method: the Memory page follows a View of 9,999 and 10,000, the epoch a
-        // show begins, then the readiness of the next frame.
-        let seconds = cpu_seconds(9_999..=10_000);
-        let mut dashboard = followed_page("memory", &seconds);
-        assert!(dashboard.resume_metrics.enable());
-
-        dashboard.resume_begin_reading();
-
-        assert!(!dashboard.resume_frame_ready());
-    }
-
-    #[test]
-    fn a_cpu_page_is_fresh_once_it_drew_the_logical_cpus_of_a_newer_view() {
-        // Goal: a resume of a CPU page that follows the newest second has its fresh frame once the
-        // page drew the bars and heatmap of a View newer than the one it began on. Method: the page
-        // follows a View of 9,999 and 10,000, a resume begins as the window shows, then the page
-        // takes a View of 10,001 and the readiness of the next frame.
-        let seconds = cpu_seconds(9_999..=10_001);
-        let mut dashboard = followed_page("cpu", &seconds[..2]);
-        assert!(dashboard.resume_metrics.enable());
-        dashboard.resume_begin_reading();
-
-        dashboard.take_view(Arc::new(view(2, &[], &seconds)));
-
-        assert!(dashboard.resume_frame_ready());
-    }
-
-    #[test]
-    fn a_cpu_page_waits_while_the_view_holds_no_logical_cpus_of_its_newest_second() {
-        // Goal: a newer View whose newest second the page cannot draw the bars of leaves a CPU
-        // resume's frame not fresh, since that frame shows no bars of it. Method: as in the fresh
-        // resume, but 10,001 holds no complete reading.
-        let mut seconds = cpu_seconds(9_999..=10_000);
-        seconds.push(reading_at(10_001, 0));
-        let mut dashboard = followed_page("cpu", &seconds[..2]);
-        assert!(dashboard.resume_metrics.enable());
-        dashboard.resume_begin_reading();
-
-        dashboard.take_view(Arc::new(view(2, &[], &seconds)));
-
-        assert!(!dashboard.resume_frame_ready());
-    }
-
-    #[gpui::test]
-    fn a_held_second_waits_for_its_own_reading(cx: &mut TestAppContext) {
-        // Goal: profile-hold's frame is not fresh while the reader still reads the held second,
-        // since that frame shows the second without what only its own reading holds.
-        // Method: the CPU page following the newest second holds a second its readings name, as
-        // a click on its chart does, then the readiness of the next frame.
-        let dashboard = cx.new(|_| page("cpu"));
-
-        hold(&dashboard, 9_999, cx);
-
-        assert!(dashboard.read_with(cx, |dashboard, _| dashboard.hold_read_pending()));
-        assert!(!dashboard.read_with(cx, |dashboard, _| dashboard.resume_frame_ready()));
-    }
-
-    #[gpui::test]
-    fn a_held_second_is_fresh_once_the_reader_answers_its_read(cx: &mut TestAppContext) {
-        // Goal: profile-hold's frame is fresh once the reader answers the held second's read,
-        // failed or not, and the failure stays with the held reading for the sample to name.
-        // Method: the CPU page holds a second its readings name, the reader answers the hold's
-        // read with a failure, then the readiness of the next frame.
-        let dashboard = cx.new(|_| page("cpu"));
-        hold(&dashboard, 9_999, cx);
-
-        dashboard.update(cx, |dashboard, _| {
-            let generation = dashboard.held_read_generation().unwrap();
-            let message = "the second's minute is gone".to_owned();
-            assert!(dashboard.take_update(Update::Failed {
-                generation,
-                message
-            }));
-        });
-
-        assert!(dashboard.read_with(cx, |dashboard, _| dashboard.resume_frame_ready()));
-        assert_eq!(
-            dashboard.read_with(cx, |dashboard, _| dashboard.held_reading()?.failure.clone()),
-            Some("the second's minute is gone".to_owned())
-        );
-    }
-
-    /// Begins profile-hold's epoch and holds `second` on `dashboard`, as profile-hold does.
-    fn hold(dashboard: &Entity<LiveDashboard>, second: u64, cx: &mut TestAppContext) {
-        dashboard.update(cx, |dashboard, cx| {
-            assert!(dashboard.resume_metrics.enable());
-            dashboard.resume_begin_hold();
-            dashboard.pin_second(second, cx);
-        });
-    }
-
-    /// The page `route` showing the worker's readings, following the newest second.
-    fn page(route: &str) -> LiveDashboard {
-        let root = scratch::directory().join(format!(
-            "flightdeck-missing-resume-metrics-{}",
-            std::process::id()
-        ));
-        let mut dashboard = LiveDashboard::new(Worker::start(root).unwrap(), route.into(), None);
-        dashboard.accept(readings(&[reading_at(9_999, 0), reading_at(10_000, 0)]));
-        assert!(dashboard.error.is_none());
-        dashboard
-    }
-
-    /// The page `route` that took the worker's reading of `seconds` and then the View of the
-    /// same seconds, its reader not yet resting.
-    fn followed_page(route: &str, seconds: &[viewer::store::MachineSecond]) -> LiveDashboard {
-        let mut dashboard = page(route);
-        dashboard.accept(readings(seconds));
-        dashboard.take_view(Arc::new(view(1, &[], seconds)));
-        dashboard
     }
 }

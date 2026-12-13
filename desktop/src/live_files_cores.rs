@@ -9,7 +9,6 @@ use super::FilesError;
 use crate::live_cpu::CPUActivity;
 use crate::live_cpu_history::files::{FilesBars, cores_lines, files_bars, history_seconds};
 use crate::live_cpu_history::{CPUHistory, PAGE_CPUS};
-use crate::live_source::Presentation;
 
 /// What the CPU page's heatmap and bars drew of the files.
 pub(super) struct FilesCores {
@@ -22,7 +21,7 @@ pub(super) struct FilesCores {
     /// The heatmap's seconds `reader` read, of a page of logical CPUs.
     history: Points,
     /// The heatmap the last read drew, none before it and none where the files held no reading.
-    pub(super) heatmap: Option<Arc<Presentation<CPUHistory>>>,
+    pub(super) heatmap: Option<Arc<CPUHistory>>,
     /// The bars of the reading the page shows, none before the first read and where the files
     /// hold no such reading.
     pub(super) activity: Option<CPUActivity>,
@@ -99,7 +98,7 @@ impl FilesCores {
                 .map(|before| before.selected_identity())
             || activity.as_ref().map(|activity| &activity.observation)
                 != self.activity.as_ref().map(|before| &before.observation);
-        self.heatmap = heatmap.map(|heatmap| Arc::new(Presentation::Shared(Arc::new(heatmap))));
+        self.heatmap = heatmap.map(Arc::new);
         self.activity = activity;
         Ok(CoresDrawn::Drawn(changed))
     }

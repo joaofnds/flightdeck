@@ -1,65 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::{
-    CONTEXT_SECONDS, CPUHistoryContext, CPUHistoryWire, CPUObservation, CPUS_MAX, CPUSample, NS,
-    OBSERVATIONS_MAX, PAGE_CPUS,
-};
-use serde_json::Value;
-
-pub(super) fn preflight(value: &Value) -> Result<(), String> {
-    let observations = value["observations"]
-        .as_array()
-        .ok_or("Missing CPU history observations")?;
-    preflight_observations(observations.len())?;
-
-    let cpus = value["cpus"].as_array().ok_or("Missing CPU history rows")?;
-    preflight_rows(cpus.len())?;
-
-    for row in cpus {
-        let values = row["busy_percent"]
-            .as_array()
-            .ok_or("Missing CPU history values")?;
-        preflight_row(values.len(), observations.len())?;
-    }
-
-    Ok(())
-}
-
-/// The bounds `preflight` holds the JSON to, held of the Store's values.
-pub(super) fn from_store_preflight(history: &viewer::store::CpuHistory) -> Result<(), String> {
-    preflight_observations(history.observations.len())?;
-    preflight_rows(history.cpus.len())?;
-
-    for row in &history.cpus {
-        preflight_row(row.busy_percent.len(), history.observations.len())?;
-    }
-
-    Ok(())
-}
-
-fn preflight_observations(observation_count: usize) -> Result<(), String> {
-    if observation_count > OBSERVATIONS_MAX {
-        return Err("CPU history exceeds 4096 observations".into());
-    }
-
-    Ok(())
-}
-
-fn preflight_rows(row_count: usize) -> Result<(), String> {
-    if row_count > 32 {
-        return Err("CPU history exceeds 32 CPU rows".into());
-    }
-
-    Ok(())
-}
-
-fn preflight_row(value_count: usize, observation_count: usize) -> Result<(), String> {
-    if value_count != observation_count {
-        return Err("CPU history row length differs from its context".into());
-    }
-
-    Ok(())
-}
+use super::{CONTEXT_SECONDS, CPUHistoryWire, CPUObservation, CPUS_MAX, CPUSample, NS, PAGE_CPUS};
 
 impl CPUHistoryWire {
     /// Holds the history to itself: its window, its page, its observations and their order,
@@ -80,63 +21,6 @@ impl CPUHistoryWire {
             if message.chars().count() > 512 {
                 return Err("CPU history restoration diagnostic exceeds 512 characters".into());
             }
-        }
-
-        Ok(())
-    }
-
-    /// Holds a history the reader read to `context`, the selection it read it with, which
-    /// arrived apart from it: the selected second, the window's ends and the seconds the
-    /// selection charts.
-    pub(super) fn validate_context(&self, context: &CPUHistoryContext<'_>) -> Result<(), String> {
-        self.observation.matches(context.selected)?;
-        if context.context_seconds != Some(CONTEXT_SECONDS) {
-            return Err("CPU history does not match the selected context".into());
-        }
-
-        let second = self.observation.wall_ns / NS;
-        if context.second != Some(second) {
-            return Err("CPU history does not match the selected second".into());
-        }
-
-        let last = context
-            .last_second
-            .ok_or("CPU history selection has no context end")?;
-        let end_ns = last
-            .checked_add(1)
-            .and_then(|end| end.checked_mul(NS))
-            .ok_or("CPU history context clock overflow")?;
-        if self.first_ns != last.saturating_sub(CONTEXT_SECONDS - 1) * NS {
-            return Err("CPU history has a different context start".into());
-        }
-
-        if self.end_ns != end_ns {
-            return Err("CPU history has a different context end".into());
-        }
-
-        self.validate_context_points(context)
-    }
-
-    /// Holds the observations to the seconds `context` charts, one for one in order.
-    fn validate_context_points(&self, context: &CPUHistoryContext<'_>) -> Result<(), String> {
-        let trends = context
-            .points
-            .as_deref()
-            .ok_or("Missing selected CPU context")?;
-        // The charted readings reach a lead-in before the context, which the history does not
-        // hold.
-        let held = trends.partition_point(|trend| {
-            trend["wall_ns"]
-                .as_u64()
-                .is_some_and(|wall_ns| wall_ns < self.first_ns)
-        });
-        let trends = &trends[held..];
-        if trends.len() != self.observations.len() {
-            return Err("CPU history context differs from the selected context".into());
-        }
-
-        for (sample, trend) in self.observations.iter().zip(trends) {
-            sample.observation.matches(trend)?;
         }
 
         Ok(())
@@ -322,30 +206,6 @@ impl CPUObservation {
             if !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
                 return Err("CPU history identity is not hexadecimal".into());
             }
-        }
-
-        Ok(())
-    }
-
-    fn matches(&self, value: &Value) -> Result<(), String> {
-        if value["run"].as_str() != Some(self.run.as_str()) {
-            return Err("CPU history run does not match its context".into());
-        }
-
-        if value["boot"].as_str() != Some(self.boot.as_str()) {
-            return Err("CPU history boot does not match its context".into());
-        }
-
-        if value["publication"].as_u64() != self.publication {
-            return Err("CPU history publication does not match its context".into());
-        }
-
-        if value["run_tick"].as_u64() != Some(self.run_tick) {
-            return Err("CPU history run tick does not match its context".into());
-        }
-
-        if value["wall_ns"].as_u64() != Some(self.wall_ns) {
-            return Err("CPU history wall clock does not match its context".into());
         }
 
         Ok(())

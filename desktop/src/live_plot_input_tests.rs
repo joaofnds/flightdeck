@@ -167,7 +167,7 @@ impl InputDriver {
                 .find(|panel| panel.id == "live-energy")
                 .map(std::rc::Rc::clone)
                 .expect("the Energy page has an energy chart");
-            let key = dashboard.chart_legend_key(&panel, 0);
+            let key = crate::live_chart_view::chart_legend_key(&panel, 0);
             dashboard.toggle_chart_legend(&key, cx);
         });
         self.context.run_until_parked();

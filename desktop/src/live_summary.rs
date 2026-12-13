@@ -1,5 +1,3 @@
-use std::borrow::Cow;
-
 use serde_json::Value;
 
 use crate::charts::{BLUE, GREEN, MUTED, ORANGE, PURPLE, RED, TEXT, YELLOW};
@@ -225,40 +223,12 @@ const FLOW: Specification = (
 );
 const HEALTH: Specification = ("Health", Reading::Health, "", GREEN);
 
-/// The cards of `route` reading the worker's summary of the second `selection` selects, as
-/// the page shows them where it draws no second from the store's View.
-#[cfg(test)]
-pub fn cards(route: &str, selection: &viewer::Selection) -> Vec<Card> {
-    cards_of_summary(route, matching_summary(selection))
-}
-
 /// The cards of `route` reading `summary`, the readings of one second keyed as the worker's
 /// summary keys them.
 pub fn cards_of_summary(route: &str, summary: &Value) -> Vec<Card> {
     cards_definitions(route)
         .iter()
         .map(|definition| card(summary, definition))
-        .collect()
-}
-
-/// The cards of `route` while its first reading is still being read. Each says so in place of
-/// its reading, and a note that would carry a reading keeps only its own words.
-pub fn loading_cards(route: &str) -> Vec<Card> {
-    cards_definitions(route)
-        .iter()
-        .map(|definition| {
-            let (_, source, note, _) = *definition;
-            let mut card = card(&Value::Null, definition);
-            let reads = matches!(
-                source,
-                Reading::DieTemperature(..) | Reading::Health | Reading::MemoryInUse
-            );
-            if reads {
-                note.clone_into(&mut card.note);
-            }
-            loading(&mut card);
-            card
-        })
         .collect()
 }
 
@@ -444,63 +414,11 @@ pub(crate) fn memory_in_use_bytes_of(app: u64, wired: u64, compressed: u64) -> O
 }
 
 impl crate::live_dashboard::LiveDashboard {
-    /// The readings of the second the page shows, keyed as the worker's summary of a second
-    /// keys them, which every readout reads: the files' newest second where the page draws its
-    /// charts from the files, the store's View's record of that second where the page draws it
-    /// from the View, and otherwise the worker's reading of it.
-    pub(crate) fn shown_summary(&self) -> Cow<'_, Value> {
-        if let Some(summary) = self.files_summary() {
-            return Cow::Borrowed(summary);
-        }
-        if let Some(summary) = self.store_view_summary() {
-            return Cow::Owned(summary);
-        }
-
-        let selection = self
-            .reading_snapshot()
-            .map_or(viewer::Selection::NULL, |snapshot| &*snapshot.selection);
-        Cow::Borrowed(matching_summary(selection))
+    /// The readings of the second the page shows, which every readout reads, as the files read
+    /// them: null before they read one.
+    pub(crate) fn shown_summary(&self) -> &Value {
+        self.files_summary().unwrap_or(&Value::Null)
     }
-}
-
-/// The worker's summary of the second `selection` selects, as `shown_summary` reads it where the
-/// page draws no second from the store's View, so a test can compare a readout with it.
-#[cfg(test)]
-pub(crate) fn worker_summary(selection: &viewer::Selection) -> &Value {
-    matching_summary(selection)
-}
-
-/// The summary only where it is the selected observation's own: the same run, boot and
-/// publication, and the same wall clock, so a sibling observation never lends its readings.
-fn matching_summary(selection: &viewer::Selection) -> &Value {
-    let selected = &selection["selected"];
-    let summary = &selection["summary"];
-    for field in ["run", "boot", "publication"] {
-        if selected[field].is_null() {
-            return &Value::Null;
-        }
-        if selected[field] != summary[field] {
-            return &Value::Null;
-        }
-    }
-
-    if selected["wall_ns"].is_null() {
-        let (Some(wall), Some(second)) =
-            (summary["wall_ns"].as_u64(), selection["second"].as_u64())
-        else {
-            return &Value::Null;
-        };
-
-        if wall / 1_000_000_000 != second {
-            return &Value::Null;
-        }
-    } else {
-        if selected["wall_ns"] != summary["wall_ns"] {
-            return &Value::Null;
-        }
-    }
-
-    summary
 }
 
 #[cfg(test)]

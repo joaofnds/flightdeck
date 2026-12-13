@@ -4,7 +4,6 @@ use gpui::{App, WindowOptions, px, size};
 
 use crate::live_dashboard::LiveDashboard;
 use crate::live_routes::ROUTES;
-use crate::live_source::Worker;
 use crate::performance::Options;
 use crate::time_range::Range;
 
@@ -59,7 +58,6 @@ pub fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
     });
     let preferences_path = preferences_path(options);
     let opening = Opening {
-        worker: Worker::live_unstarted(),
         state: None,
         start: start(options, files),
         control,
@@ -151,7 +149,6 @@ fn start(options: &Options, files: PathBuf) -> Start {
 
 /// What a live window is made of when it opens.
 struct Opening {
-    worker: Worker,
     state: Option<crate::live_dashboard::WindowState>,
     start: Start,
     control: Option<Control>,
@@ -184,12 +181,11 @@ fn preferences_path(options: &Options) -> Option<PathBuf> {
 
 fn open_window(opening: Opening, cx: &mut App) -> Result<(), String> {
     let Opening {
-        worker,
         state,
         start,
         control,
     } = opening;
-    let title = worker.mode().title();
+    let title = crate::live_source_mode::SourceMode::Live.title();
     let hidden = control.is_some();
     let (bounds, display_id) = preferences::placement(size(px(1320.0), px(900.0)), cx);
     let window = WindowOptions {
@@ -213,7 +209,7 @@ fn open_window(opening: Opening, cx: &mut App) -> Result<(), String> {
     };
 
     cx.open_window(window, move |window, cx| {
-        let dashboard = create_dashboard(worker, start, state, cx);
+        let dashboard = create_dashboard(start, state, cx);
         crate::hardware_motion::observe_window(&dashboard, window, cx);
         background::keep_state(&dashboard, cx);
         // Controlled windows read their pages even while hidden.
@@ -279,7 +275,6 @@ fn install_control(
 }
 
 fn create_dashboard(
-    worker: Worker,
     mut start: Start,
     state: Option<crate::live_dashboard::WindowState>,
     cx: &mut App,
@@ -288,8 +283,8 @@ fn create_dashboard(
     let page = preferences::page(start.named_page.take(), cx);
     let range = preferences::range(start.named_range, cx);
     let entity = match state {
-        Some(state) => crate::native_workflows::restore_dashboard(worker, state, cx),
-        None => create_dashboard_new(worker, page, &start, cx),
+        Some(state) => crate::native_workflows::restore_dashboard(state, cx),
+        None => create_dashboard_new(page, &start, cx),
     };
     entity.update(cx, |dashboard, cx| {
         dashboard.reveal_hardware = start.hardware;
@@ -304,14 +299,8 @@ fn create_dashboard(
 }
 
 /// The new window `create_dashboard` opens on `page`, whose pages the files draw.
-fn create_dashboard_new(
-    worker: Worker,
-    page: String,
-    start: &Start,
-    cx: &mut App,
-) -> gpui::Entity<LiveDashboard> {
+fn create_dashboard_new(page: String, start: &Start, cx: &mut App) -> gpui::Entity<LiveDashboard> {
     crate::native_workflows::create_dashboard_from_files(
-        worker,
         page,
         start.seconds,
         start.files.clone(),

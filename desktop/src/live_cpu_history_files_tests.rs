@@ -67,7 +67,7 @@ fn a_second_held_alone_inspects_the_reading_of_it_a_page_the_files_draw_shows() 
 
     let inspection = history.target_inspection(&held, 0).unwrap();
 
-    let target = history.target(inspection).unwrap().unwrap();
+    let target = history.target(inspection).unwrap();
     assert_eq!(target.name().map(|name| name.run), Some([2; 16]));
 }
 

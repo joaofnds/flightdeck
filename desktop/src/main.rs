@@ -11,9 +11,7 @@ mod hardware;
 mod hardware_animation;
 mod hardware_layout;
 mod hardware_motion;
-mod live_acceptance;
-mod live_app_attribution_history;
-mod live_app_store_points;
+mod live_app_charts;
 mod live_app_views;
 mod live_chart_view;
 mod live_controls;
@@ -26,7 +24,6 @@ mod live_hover;
 mod live_inventory;
 mod live_launch;
 mod live_memory;
-mod live_overview_app_histories;
 mod live_panel_table;
 mod live_plot;
 mod live_presentation;
@@ -35,7 +32,7 @@ mod live_projection;
 mod live_range;
 mod live_range_menu;
 mod live_rankings;
-mod live_resident_history;
+mod live_request;
 #[cfg(feature = "automation")]
 mod live_resume_metrics;
 mod live_routes;
@@ -43,7 +40,6 @@ mod live_row_splice;
 mod live_sections;
 mod live_settings;
 mod live_settings_retention;
-mod live_source;
 mod live_source_mode;
 mod live_tables;
 mod live_thermal_pressure;
@@ -61,15 +57,7 @@ mod render_evidence;
 mod time_range;
 
 #[cfg(test)]
-mod allocation_tests;
-#[cfg(test)]
 mod contrast_tests;
-#[cfg(test)]
-mod live_store_app_fixtures;
-#[cfg(test)]
-mod live_store_fixtures;
-#[cfg(test)]
-mod live_store_page_fixtures;
 #[cfg(test)]
 #[path = "live_process_history_tests.rs"]
 pub(crate) mod process_history_tests;
@@ -78,8 +66,6 @@ mod tests;
 
 use std::process::ExitCode;
 
-// The tests count their allocations through `allocation_tests`'s own global allocator.
-#[cfg(not(test))]
 #[global_allocator]
 static ALLOCATOR: persistence::aligned_pages::AlignedPages =
     persistence::aligned_pages::AlignedPages;

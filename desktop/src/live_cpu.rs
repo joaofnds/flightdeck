@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::charts::{PANEL, TEXT};
 use crate::live_dashboard::LiveDashboard;
-use crate::live_source::{identity_publication, identity_run_boot};
+use crate::live_request::{identity_publication, identity_run_boot};
 
 #[derive(Debug, Deserialize)]
 #[cfg_attr(test, derive(serde::Serialize))]
@@ -161,35 +161,6 @@ impl CPUActivity {
         Ok(activity)
     }
 
-    /// The bars of `detail`, the logical CPUs the store's View built of its newest second,
-    /// which it refuses where `decode` refuses the same logical CPUs written as JSON for
-    /// `selected`.
-    pub fn from_store(detail: viewer::store::CpuDetail, selected: &Value) -> Result<Self, String> {
-        let observation = crate::live_cpu_history::identity_value(detail.identity);
-        observation_validate(&observation, selected)?;
-        if detail.busy_percent.len() > CPUS_MAX {
-            return Err("Logical CPU count exceeds 1024".into());
-        }
-        let mut cpus = Vec::with_capacity(detail.busy_percent.len());
-        for (busy_percent, cpu) in detail.busy_percent.into_iter().zip(0..) {
-            let busy_percent = match busy_percent {
-                Some(busy) => Some(busy_percent_narrowed(busy)?),
-                None => None,
-            };
-            cpus.push(LogicalCPU { cpu, busy_percent });
-        }
-        let mut activity = Self {
-            observation,
-            previous_observation: detail.previous.map(crate::live_cpu_history::identity_value),
-            interval_available: detail.unavailable_reason.is_none(),
-            unavailable_reason: detail.unavailable_reason.map(str::to_owned),
-            cpus,
-        };
-        activity.validate(selected)?;
-
-        Ok(activity)
-    }
-
     fn validate(&mut self, selected: &Value) -> Result<(), String> {
         for field in ["run_tick", "wall_ns"] {
             if observation_number(&self.observation, field)? != observation_number(selected, field)?
@@ -309,7 +280,7 @@ impl LiveDashboard {
             }
         }
         let Some(activity) = self.shown_cpu_detail() else {
-            let notice = self.absent_reading(ACTIVITY_UNAVAILABLE);
+            let notice = ACTIVITY_UNAVAILABLE;
             return cpu_activity_absent(panel, notice, levels.as_ref());
         };
         if activity.cpus.is_empty() {
@@ -319,21 +290,16 @@ impl LiveDashboard {
         cpu_activity_bars(panel, &activity.cpus, &groups)
     }
 
-    /// The logical CPUs the bars show: the files', where they draw the CPU page, else the
-    /// reading's.
+    /// The logical CPUs the bars show, as the files read them.
     pub(crate) fn shown_cpu_detail(&self) -> Option<&CPUActivity> {
-        if let Some(activity) = self.files_cpu_detail() {
-            return Some(activity);
-        }
-
-        self.reading_snapshot()?.cpu_detail.as_deref()
+        self.files_cpu_detail()
     }
 
     /// The performance levels the shown reading recorded, or none before a reading.
     pub(crate) fn performance_levels(
         &self,
     ) -> Option<[crate::live_inventory::PerformanceLevel; 2]> {
-        crate::live_inventory::performance_levels(&self.shown_summary())
+        crate::live_inventory::performance_levels(self.shown_summary())
     }
 }
 
@@ -753,90 +719,6 @@ mod tests {
         let selected = payload["observation"].clone();
 
         assert!(CPUActivity::decode(payload, &selected).is_err());
-    }
-
-    macro_rules! from_store_cases {
-        ($($name:ident, $busy_percent:expr, $unavailable_reason:expr;)*) => {$(
-            #[test]
-            fn $name() {
-                // Goal: the bars of the logical CPUs the store's View built are the bars decode
-                // makes of the same logical CPUs written as JSON. Method: one logical CPU's
-                // share and its interval's reason, built from the View's typed value and
-                // decoded from its JSON, then both results.
-                let detail = logical_cpus($busy_percent, $unavailable_reason);
-                let written = written_as_json(&detail);
-                let selected = written["observation"].clone();
-
-                let built = CPUActivity::from_store(detail, &selected).unwrap();
-
-                let decoded = CPUActivity::decode(written, &selected).unwrap();
-                let shown = |activity: CPUActivity| serde_json::to_value(activity).unwrap();
-                assert_eq!(shown(built), shown(decoded));
-            }
-        )*};
-    }
-
-    from_store_cases! {
-        from_store_builds_a_measured_core_as_decode_does, Some(25.0), None;
-        from_store_builds_an_unavailable_interval_as_decode_does, None, Some("CPU counters fell");
-    }
-
-    macro_rules! from_store_refusals {
-        ($($name:ident, $busy_percent:expr, $refusal:expr;)*) => {$(
-            #[test]
-            fn $name() {
-                // Goal: the View's logical CPUs are refused where a share is not one from 0 to
-                // 100, before it is narrowed to the bars' f32, so rounding admits none. Method:
-                // one logical CPU's share built from the View's typed value, then the refusal.
-                let detail = logical_cpus(Some($busy_percent), None);
-                let selected = written_as_json(&detail)["observation"].clone();
-
-                let built = CPUActivity::from_store(detail, &selected);
-
-                assert_eq!(built.err(), Some(String::from($refusal)));
-            }
-        )*};
-    }
-
-    const OUTSIDE_A_SHARE: &str = "Logical CPU percentage is outside 0 to 100";
-    const NOT_A_NUMBER: &str = "Non-finite logical CPU percentage";
-
-    from_store_refusals! {
-        from_store_refuses_a_share_just_above_fully_busy, 100.000_000_1, OUTSIDE_A_SHARE;
-        from_store_refuses_a_share_below_idle, -0.5, OUTSIDE_A_SHARE;
-        from_store_refuses_a_share_that_is_not_a_number, f64::NAN, NOT_A_NUMBER;
-    }
-
-    /// The logical CPUs of the second `activity` names, with one busy for `busy_percent` over
-    /// the interval since the second before, which `unavailable_reason` says is missing.
-    fn logical_cpus(
-        busy_percent: Option<f64>,
-        unavailable_reason: Option<&'static str>,
-    ) -> viewer::store::CpuDetail {
-        let identity = |publication: u64| viewer::store::CpuHistoryIdentity {
-            run: "00000000000000010000000000000002".into(),
-            boot: "00000000000000030000000000000004".into(),
-            publication,
-            run_tick: publication,
-            wall_ns: publication * 1_000_000_000,
-        };
-
-        viewer::store::CpuDetail {
-            identity: identity(2),
-            previous: Some(identity(1)),
-            unavailable_reason,
-            busy_percent: vec![busy_percent],
-        }
-    }
-
-    /// `detail` as the reader writes the same logical CPUs.
-    fn written_as_json(detail: &viewer::store::CpuDetail) -> Value {
-        let mut written = activity();
-        written["interval_available"] = json!(detail.unavailable_reason.is_none());
-        written["unavailable_reason"] = json!(detail.unavailable_reason);
-        written["cpus"][0]["busy_percent"] = json!(detail.busy_percent[0]);
-
-        written
     }
 
     #[test]

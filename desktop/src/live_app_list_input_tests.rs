@@ -7,7 +7,7 @@ use recording_files::second::{
 
 use super::{InputDriver, InputHarness, OPENED_SECOND};
 use crate::live_projection::files_projection::tests::{appender_start, tick_at};
-use crate::live_source::{AppKey, app_key_bytes_hex};
+use crate::live_request::{AppKey, app_key_bytes_hex};
 
 /// An App beside the open one: its name, and the CPU its one process takes, in percent of one
 /// core, none where macOS refused the read.

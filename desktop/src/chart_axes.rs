@@ -12,16 +12,6 @@ pub struct TimeWindow {
 }
 
 impl TimeWindow {
-    /// The seconds an App chart holds, ending at `last_second`: the 900 seconds of the
-    /// selection's context and the lead-in the viewer loads before them.
-    #[must_use]
-    pub fn charted(last_second: u64) -> Self {
-        Self {
-            first: last_second.saturating_sub(viewer::CHARTED_SECONDS - 1),
-            span: viewer::CHARTED_SECONDS,
-        }
-    }
-
     /// Whether `second` is one of the window's.
     #[must_use]
     pub fn contains(self, second: u64) -> bool {

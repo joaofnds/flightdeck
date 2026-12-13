@@ -21,7 +21,7 @@ use crate::live_projection::files_projection::tests::{
 };
 use crate::live_projection::{APPS_POWER_KEY, OVERVIEW_PLOT_PIXELS};
 use crate::live_rankings::{App, Entry, Metric, Ranking};
-use crate::live_source::{AppKey, app_key_bytes_hex};
+use crate::live_request::{AppKey, app_key_bytes_hex};
 use crate::time_range::Range;
 
 pub(super) const STEADY: &str = "/Applications/Steady.app";

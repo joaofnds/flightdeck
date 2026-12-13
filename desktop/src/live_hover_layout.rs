@@ -72,7 +72,6 @@ impl Row {
             Self::Executable(index) => format!("executable-{index}"),
             Self::Inventory => "inventory".into(),
             Self::Spacer(_) => "hover-spacing".into(),
-            Self::Placeholder(key, _) => key.clone(),
         }
     }
 
@@ -109,9 +108,10 @@ impl Row {
                 .into_iter()
                 .flatten()
                 .any(|panel| panel.id == source),
-            Self::OverviewAppHistories(slots) => slots.iter().take(2).any(|slot| {
-                crate::live_overview_app_histories::overview_app_history_slot(*slot).0 == source
-            }),
+            Self::OverviewAppHistories(slots) => slots
+                .iter()
+                .take(2)
+                .any(|slot| crate::live_app_charts::overview_app_history_slot(*slot).0 == source),
             Self::MemoryAttribution(Some(panel))
             | Self::OverviewAnalysis(Some(panel))
             | Self::AppAttribution(_, Some(panel))
@@ -138,7 +138,7 @@ impl Row {
 
     fn measured_height(&self, heights: &BTreeMap<String, Pixels>) -> Option<Pixels> {
         match self {
-            Self::Spacer(height) | Self::Placeholder(_, height) => Some(*height),
+            Self::Spacer(height) => Some(*height),
             Self::App(_) | Self::Executable(_) => {
                 heights.get(&self.layout_key()).copied().or(Some(px(26.0)))
             }
@@ -276,10 +276,7 @@ impl LiveDashboard {
         else {
             return;
         };
-        let Some(target) = self.hover_target_of_second(second) else {
-            return;
-        };
-
+        let target = crate::live_hover::Target::of_second(second);
         self.hover_reading_target(source.clone(), target, hovered_at, cx);
     }
 
@@ -312,25 +309,6 @@ impl LiveDashboard {
             source_top: bounds.top(),
             heights: Rc::new(heights),
         })
-    }
-
-    /// The key of each row and the room it took when last drawn. A row never drawn takes none,
-    /// which only rows outside the viewport can be.
-    pub(crate) fn placeholder_rows(&self) -> Vec<(String, Pixels)> {
-        let mut heights = self.row_heights.borrow().clone();
-        for (index, row) in self.rows.iter().enumerate().take(4096) {
-            if let Some(bounds) = self.list.bounds_for_item(index) {
-                heights.insert(row.layout_key(), bounds.size.height);
-            }
-        }
-        self.rows
-            .iter()
-            .take(4096)
-            .map(|row| {
-                let height = row.measured_height(&heights).unwrap_or(px(0.0));
-                (row.layout_key(), height)
-            })
-            .collect()
     }
 
     pub(crate) fn reading_row_height(&self, row: &Row) -> Option<Pixels> {

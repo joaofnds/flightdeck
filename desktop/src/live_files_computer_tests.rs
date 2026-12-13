@@ -6,9 +6,7 @@ use recording_files::facts::{Facts, facts_encode};
 use recording_files::lifecycle::{Appender, AppenderStart, Recording, Run, Shared};
 use recording_files::names::open_name;
 
-use super::tests::{
-    MORNING, append_at, hold_second, set_mode, window_from_files_after, window_from_files_on,
-};
+use super::tests::{MORNING, append_at, hold_second, set_mode, window_from_files_on};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::close_dashboard_window;
 use crate::live_projection::files_projection::tests::recording_path;
@@ -116,33 +114,6 @@ fn the_computer_page_after_a_read_that_failed_shows_its_facts_unavailable(cx: &m
         let selector = format!("computer-spec:Model identifier:{fact}");
         context.debug_bounds(selector.leak()).is_some()
     });
-    assert_eq!(shown, [false, true]);
-    close_dashboard_window(&mut context, &page);
-}
-
-#[gpui::test]
-fn the_computer_page_of_files_that_hold_no_reading_shows_no_fact_the_worker_read(
-    cx: &mut TestAppContext,
-) {
-    // Goal: the files draw the Computer page, so the facts of the live Mac its worker read
-    // before, as it reads them for the Self page, never stand in for facts the files do not hold
-    // yet (TASK-224.8 observation 1).
-    // Method: open a recording, open the Computer page over it before it holds a file, in a
-    // window whose worker had read another Mac's facts, and look for that Mac's model and for
-    // the model loading.
-    let recording = recording_path("files-computer-no-worker-facts");
-    Recording::open(&recording).unwrap();
-
-    let (page, mut context) =
-        window_from_files_after(cx, "computer", recording, MORNING + 3, |page| {
-            page.inventory = vec![("Model identifier".to_owned(), "Mac16,6".to_owned())];
-        });
-
-    let shown = [
-        "computer-spec:Model identifier:Mac16,6",
-        "computer-spec:Model identifier:Loading",
-    ]
-    .map(|selector| context.debug_bounds(selector).is_some());
     assert_eq!(shown, [false, true]);
     close_dashboard_window(&mut context, &page);
 }

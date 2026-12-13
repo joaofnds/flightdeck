@@ -1,40 +1,26 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Mutex;
 
-use collector::battery::BatteryReading;
-use collector::machine::Pressure;
-use collector::ring::{Identity, RunIdentity};
 use model::programs::Program;
 use num_traits::ToPrimitive;
 use recording_files::bounds::FACTS_BYTES_MAX;
 use recording_files::facts::{Facts, Level as PerformanceLevel, facts_encode};
 use recording_files::lifecycle::{Appender, AppenderStart, Outcome, Recording, Run, Shared};
-use recording_files::lines::{SecondReadings, line_value};
 use recording_files::machine::{CORE_STATE_STRIDE, DisksScan, Kind, code, machine_reading};
 use recording_files::read::{Points, Reader, ReadingName};
 use recording_files::second::{
     Attribution, Label, MachineValue, PROCESS_READINGS, ProcessIdentity, Second, SecondProcess,
     Series, Tick, Usage,
 };
-use viewer::store::{MachineSecond, MachineStretch, MemorySecond, Traffic};
 
 use super::{OVERVIEW_PLOT_PIXELS, Shown, line_of, newest_end, page_lines, page_panels};
 use crate::chart_axes::TimeWindow;
 use crate::data::{Panel, Peak, Thinning};
-use crate::live_projection::held_projection;
-use crate::live_projection::{
-    FANS_ID, JoinedPoints, RecentPoints, Specification, empty_panels, process_specifications,
-    specifications,
-};
+use crate::live_projection::{FANS_ID, Specification, SummaryPoints, empty_panels, specifications};
 use crate::live_routes::ROUTES;
-use crate::live_store_fixtures::{
-    CpuReadings, open_files_percent, reading_at, with_battery_readings, with_cpu_readings,
-    with_energy_readings, with_gpu_readings, with_memory_rates, with_network_rates,
-    with_storage_rates,
-};
 use recording_files::lines::Line;
 
 const SECOND_NS: u64 = 1_000_000_000;
@@ -406,32 +392,6 @@ fn a_chart_of_states_over_a_day_draws_a_cell_for_each_minute() {
     assert_eq!(positions.get(1_438).copied(), Some(1_438.5 / 1_440.0));
 }
 
-#[test]
-fn a_minute_of_states_shows_the_worst_state_its_seconds_reached() {
-    // Goal: a chart of states over a day shows each minute in the worst state any of its seconds
-    // reached, and names the reading that reached it, since a state has no mean and a short spell
-    // of critical memory pressure is what the chart is for.
-    // Method: append a run whose second tick reads critical memory pressure between two normal
-    // ones, read the day at the Overview's plot width, which reads minutes, and draw the
-    // Overview's chart of memory pressure.
-    let path = recording_path("files-day-worst-state");
-    let recording = Recording::open(&path).unwrap();
-    append_states(&recording, MORNING, [0, 2, 0]);
-    let end = MORNING + 120;
-    let day = end - 86_400..end;
-    let mut points = Points::new(&page_lines("overview", Shown::Every));
-    Reader::new()
-        .read(&path, day.clone(), OVERVIEW_PLOT_PIXELS, &mut points)
-        .unwrap();
-
-    let panel = chart(&points, day, "live-memory-pressure");
-
-    let line = &panel.lines[0];
-    let reach = line.extremes.as_ref().unwrap()[1_438].unwrap();
-    assert_eq!(line.values[1_438], Some(2.0));
-    assert_eq!(reach.peak.second(), MORNING + 1);
-}
-
 /// The Overview's CPU chart drawn from `points` over wall seconds `seconds`.
 fn cpu_panel(points: &Points, seconds: Range<u64>) -> Rc<Panel> {
     chart(points, seconds, "live-cpu")
@@ -442,17 +402,6 @@ fn chart(points: &Points, seconds: Range<u64>, id: &str) -> Rc<Panel> {
     let panels = page_panels("overview", points, &[], seconds, Shown::Every).unwrap();
     let chart = panels.into_iter().find(|panel| panel.id == id);
     chart.unwrap()
-}
-
-/// The name of tick `tick` of the run whose identity's bytes are all `run`, read at `second`
-/// seconds past `MORNING`.
-fn place(run: u8, tick: u64, second: u64) -> Peak {
-    Peak::Name(ReadingName {
-        wall_second: MORNING + second,
-        run: [run; 16],
-        part: 0,
-        tick,
-    })
 }
 
 /// A new recording in the test process's directory. Two tests given one `label` would append to
@@ -653,21 +602,6 @@ fn ran(values: [f32; 2]) -> Vec<Option<f32>> {
 /// The route whose charts are an App's, which draw the measures the files keep for each App.
 const APP_ROUTE: &str = "apps";
 
-/// The keys of the charts of an App or a process group, which the files keep as the measures of
-/// `recording_files::summary::MEASURES`, so they draw no whole-Mac line.
-const APP_MEASURE_KEYS: [&str; 10] = [
-    "cpu_percent_one_core",
-    "resident_bytes",
-    "footprint_bytes",
-    "disk_read_bps",
-    "disk_written_bps",
-    "disk_io_bps",
-    "energy_watts",
-    "idle_wakeups_per_second",
-    "pageins_per_second",
-    "threads",
-];
-
 #[test]
 fn every_key_a_page_draws_is_a_line_the_files_summarize() {
     // Goal: a chart key that no whole-Mac line of the files draws fails, so no line a page draws
@@ -691,215 +625,6 @@ fn every_key_a_page_draws_is_a_line_the_files_summarize() {
     assert_eq!(unmapped, []);
 }
 
-/// The charts of every route but the App's, on a reading of both performance levels, six Super
-/// and twelve Performance CPUs, and two fans.
-fn whole_mac_charts() -> Vec<Specification> {
-    let reading = serde_json::json!({
-        "performance_levels": [
-            {"name": "Super", "logical_cpus": 6},
-            {"name": "Performance", "logical_cpus": 12},
-        ],
-        "fan_rpm": [1_000.0, 2_000.0],
-    });
-    let points = JoinedPoints {
-        older: &[],
-        recent: RecentPoints::Readings(std::slice::from_ref(&reading)),
-    };
-    let mut charts = Vec::new();
-    for (route, _) in ROUTES.into_iter().filter(|&(route, _)| route != APP_ROUTE) {
-        charts.extend(specifications(route, &points).unwrap());
-    }
-    charts
-}
-
-#[test]
-fn every_key_a_page_draws_reads_from_the_files_what_the_store_reads() {
-    // Goal: each whole-Mac key a page draws maps to the line of the files holding the reading
-    // the store reads for that key, so swapping the lines of two keys fails, which a key mapped to
-    // any line the files summarize does not (TASK-224 AC #1).
-    // Method: one second whose every reading a chart draws differs from the others, held by the
-    // store as one second for each part of its complete reading and by the files as the
-    // collector writes it. Each line's key reads through the store's own lookup of a second, the
-    // key its peaks stand for through the store's lookup of a stretch of that one second, and
-    // each through line_value of the line line_of names; the two must agree.
-    let charts = whole_mac_charts();
-    let store = StoreSecond::new();
-    let (tick, machine, labels) = files_second();
-    let files = SecondReadings::new(&tick, &machine, Some([6, 12]), &labels);
-
-    let mut read = BTreeMap::new();
-    for line in charts.iter().flat_map(|chart| &chart.lines) {
-        let second = store.holding(line.resource, line.key);
-        let value = held_projection::second_value(line, second).unwrap();
-        read.insert((line.resource, line.key, line.channel), value);
-        if let Some(reach) = line.reach {
-            let mut stretch = MachineStretch::default();
-            stretch.add(&RUN, store.holding(line.resource, reach));
-            let value = held_projection::stretch_reach(line, &stretch).unwrap();
-            read.insert(
-                (line.resource, reach, line.channel),
-                value.map(|reach| reach.high),
-            );
-        }
-    }
-    let disagreeing: Vec<_> = read
-        .iter()
-        .map(|(&(resource, key, channel), &store)| {
-            let line = line_of(resource, key, channel);
-            let files = line.and_then(|line| line_value(line, &files)?.to_f32());
-            (resource, key, channel, store, files)
-        })
-        .filter(|&(.., store, files)| store.is_none() || store != files)
-        .collect();
-
-    let mut values: Vec<f32> = read.values().flatten().copied().collect();
-    values.sort_by(f32::total_cmp);
-    values.dedup();
-    assert_eq!(
-        values.len(),
-        read.len(),
-        "each key reads a value no other key reads"
-    );
-    assert_eq!(disagreeing, []);
-}
-
-const RUN: RunIdentity = RunIdentity {
-    recording: Identity([1, 1]),
-    run: Identity([2, 2]),
-    boot: Identity([3, 3]),
-};
-
-/// One second as the store holds it, once for each part of its complete reading, since a
-/// complete reading the tests build holds one part: the CPUs, memory, the network, the disks,
-/// the GPU, power and cooling, or the battery. Each holds the second's record.
-struct StoreSecond {
-    cpu: MachineSecond,
-    memory: MachineSecond,
-    network: MachineSecond,
-    storage: MachineSecond,
-    gpu: MachineSecond,
-    energy: MachineSecond,
-    battery: MachineSecond,
-}
-
-impl StoreSecond {
-    fn new() -> Self {
-        let record = store_record();
-        let cpu = CpuReadings {
-            level_ghz: [Some(4.5), Some(2.75)],
-            load_average: Some([2.25, 3.5, 4.75]),
-            open_files: Some(21_000),
-            open_files_percent: Some(open_files_percent(21_000)),
-        };
-        let battery = BatteryReading {
-            source_continuous_ns: record.continuous_ns.unwrap(),
-            charge_current: Some(6_000),
-            charge_maximum: Some(8_000),
-            full_charge_capacity: Some(4_500),
-            design_capacity: Some(5_000),
-            cycle_count: Some(321),
-            charging: Some(true),
-            external_power: Some(true),
-            voltage_mv: Some(12_300),
-            current_ma: Some(1_500),
-            adapter_watts: Some(96),
-        };
-
-        Self {
-            cpu: with_cpu_readings(record.clone(), cpu),
-            memory: with_memory_rates(
-                record.clone(),
-                [
-                    Some(310.0),
-                    Some(220.0),
-                    Some(130.0),
-                    Some(40_960.0),
-                    Some(81_920.0),
-                ],
-            ),
-            network: with_network_rates(
-                record.clone(),
-                [Some(450.0), Some(380.0), Some(4.0), Some(5.0)],
-            ),
-            storage: with_storage_rates(
-                record.clone(),
-                [
-                    Some(610.0),
-                    Some(540.0),
-                    Some(7.0),
-                    Some(9.0),
-                    Some(0.25),
-                    Some(0.75),
-                ],
-            ),
-            gpu: with_gpu_readings(
-                record.clone(),
-                Some(1.75),
-                [Some(900_000_000), Some(1_200_000_000)],
-            ),
-            energy: with_energy_readings(
-                record.clone(),
-                Some(1.75),
-                vec![Some(1_000.5), Some(1_400.5)],
-            ),
-            battery: with_battery_readings(record, Some(battery)),
-        }
-    }
-
-    /// The second whose complete reading holds the reading `key` of `resource` names.
-    fn holding(&self, resource: Option<&str>, key: &str) -> &MachineSecond {
-        match (resource, key) {
-            (Some("battery"), _) => &self.battery,
-            (Some("storage"), _) => &self.storage,
-            (
-                None,
-                "cpu_level_ghz" | "load_average" | "logical_cpu_count" | "open_files"
-                | "open_files_percent",
-            ) => &self.cpu,
-            (None, "gpu_watts" | "gpu_memory_in_use_bytes" | "gpu_memory_allocated_bytes") => {
-                &self.gpu
-            }
-            (None, "power_remainder_watts" | "fan_rpm") => &self.energy,
-            (None, key) if key.starts_with("network_") && key.ends_with("_per_second") => {
-                &self.network
-            }
-            (None, key) if key.ends_with("_per_second") => &self.memory,
-            // The record holds every other reading, in each of the seconds.
-            _ => &self.cpu,
-        }
-    }
-}
-
-/// The record of the second `StoreSecond` holds: six Super CPUs 70% busy and twelve Performance
-/// CPUs 25% busy, and every other reading a value of its own.
-fn store_record() -> MachineSecond {
-    let mut second = reading_at(9_000, 0);
-    second.cpu_percent = Some(40.0);
-    second.cpu_level_percent = [Some(70.0), Some(25.0)];
-    second.gpu_active_percent = Some(12.5);
-    second.memory = Some(MemorySecond {
-        total_bytes: 34_359_738_368,
-        app_bytes: Some(8_000_000_000),
-        wired_bytes: 3_000_000_000,
-        compressed_bytes: 1_500_000_000,
-        pressure: Pressure::Critical,
-        swap_used_bytes: 700_000_000,
-        swap_total_bytes: 2_147_483_648,
-    });
-    second.network = Some(Traffic {
-        received_bps: 52_000.0,
-        sent_bps: 31_000.0,
-    });
-    second.disk_read_bps = Some(4_100_000.0);
-    second.disk_written_bps = Some(2_300_000.0);
-    second.power_watts = Some(17.5);
-    second.soc_celsius = Some(44.25);
-    second.cpu_celsius = Some(61.5);
-    second.gpu_celsius = Some(52.25);
-    second.fan_mean_rpm = Some(1_200.5);
-    second.thermal_pressure = Some(3);
-    second
-}
 /// The second of `store_record` as the collector writes it to the files, a second after the
 /// tick before: its tick, its whole-Mac values sorted by series, and the clock of each core
 /// state it names.
@@ -1032,30 +757,6 @@ pub(crate) fn files_value(name: &str, instance: u32, value: f64) -> MachineValue
 }
 
 #[test]
-fn every_key_an_app_s_charts_draw_is_a_measure_the_files_keep() {
-    // Goal: the charts of an App or a process group draw only the measures the files keep for
-    // each App, since no whole-Mac line holds them.
-    // Method: each line's key and the key its peaks stand for, of the App route's charts and of
-    // a process group's.
-    let points = JoinedPoints {
-        older: &[],
-        recent: RecentPoints::Readings(&[]),
-    };
-    let mut charts = specifications(APP_ROUTE, &points).unwrap();
-    charts.extend(process_specifications());
-
-    let unkept: Vec<_> = charts
-        .iter()
-        .flat_map(|chart| &chart.lines)
-        .flat_map(|line| [Some(line.key), line.reach])
-        .flatten()
-        .filter(|key| !APP_MEASURE_KEYS.contains(key))
-        .collect();
-
-    assert_eq!(unkept, Vec::<&str>::new());
-}
-
-#[test]
 fn a_fan_channel_past_the_fans_a_file_holds_names_no_line() {
     // Goal: a chart's fan channel maps only to a fan line a file can hold, so no lookup names a
     // line the files never write.
@@ -1063,4 +764,61 @@ fn a_fan_channel_past_the_fans_a_file_holds_names_no_line() {
     let fans = [9, 10].map(|channel| line_of(None, "fan_rpm", Some(channel)));
 
     assert_eq!(fans, [Some(Line::FanSpeed(9)), None]);
+}
+
+#[test]
+fn a_minute_of_states_shows_the_worst_state_its_seconds_reached() {
+    // Goal: a chart of states over a day shows each minute in the worst state any of its seconds
+    // reached, and names the reading that reached it, since a state has no mean and a short spell
+    // of critical memory pressure is what the chart is for.
+    // Method: append a run whose second tick reads critical memory pressure between two normal
+    // ones, read the day at the Overview's plot width, which reads minutes, and draw the
+    // Overview's chart of memory pressure.
+    let path = recording_path("files-day-worst-state");
+    let recording = Recording::open(&path).unwrap();
+    append_states(&recording, MORNING, [0, 2, 0]);
+    let end = MORNING + 120;
+    let day = end - 86_400..end;
+    let mut points = Points::new(&page_lines("overview", Shown::Every));
+    Reader::new()
+        .read(&path, day.clone(), OVERVIEW_PLOT_PIXELS, &mut points)
+        .unwrap();
+
+    let panel = chart(&points, day, "live-memory-pressure");
+
+    let line = &panel.lines[0];
+    let reach = line.extremes.as_ref().unwrap()[1_438].unwrap();
+    assert_eq!(line.values[1_438], Some(2.0));
+    assert_eq!(reach.peak.wall_second, MORNING + 1);
+}
+
+/// The name of tick `tick` of the run whose identity's bytes are all `run`, read at `second`
+/// seconds past `MORNING`.
+fn place(run: u8, tick: u64, second: u64) -> Peak {
+    ReadingName {
+        wall_second: MORNING + second,
+        run: [run; 16],
+        part: 0,
+        tick,
+    }
+}
+
+/// The charts of every route but the App's, on a reading of both performance levels, six Super
+/// and twelve Performance CPUs, and two fans.
+fn whole_mac_charts() -> Vec<Specification> {
+    let reading = serde_json::json!({
+        "performance_levels": [
+            {"name": "Super", "logical_cpus": 6},
+            {"name": "Performance", "logical_cpus": 12},
+        ],
+        "fan_rpm": [1_000.0, 2_000.0],
+    });
+    let points = SummaryPoints {
+        readings: std::slice::from_ref(&reading),
+    };
+    let mut charts = Vec::new();
+    for (route, _) in ROUTES.into_iter().filter(|&(route, _)| route != APP_ROUTE) {
+        charts.extend(specifications(route, &points).unwrap());
+    }
+    charts
 }

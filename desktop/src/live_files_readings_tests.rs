@@ -8,7 +8,7 @@ use super::tests::{
 };
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::close_dashboard_window;
-use crate::live_source::app_key_bytes_hex;
+use crate::live_request::app_key_bytes_hex;
 use crate::time_range::Range;
 
 #[gpui::test]

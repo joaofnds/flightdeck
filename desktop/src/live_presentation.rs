@@ -106,7 +106,6 @@ impl LiveDashboard {
             hardware_reading(battery, "cycle_count", "", 0),
             quantity(battery, "adapter_watts", "W", 1.0),
         ]
-        .map(|reading| self.shown_reading(reading))
     }
 }
 
@@ -138,16 +137,8 @@ impl LiveDashboard {
             div().flex().min_w_0().children(chart)
         };
         let readings = vec![
-            (
-                "fan0",
-                "Fan channel 0",
-                self.shown_reading(overview_context_fan(&summary, 0)),
-            ),
-            (
-                "fan1",
-                "Fan channel 1",
-                self.shown_reading(overview_context_fan(&summary, 1)),
-            ),
+            ("fan0", "Fan channel 0", overview_context_fan(summary, 0)),
+            ("fan1", "Fan channel 1", overview_context_fan(summary, 1)),
         ];
 
         div()
@@ -180,7 +171,7 @@ impl LiveDashboard {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let summary = self.shown_summary();
-        let reading = self.shown_reading(hardware_reading(&summary, sensor_key, " °C", 1));
+        let reading = hardware_reading(summary, sensor_key, " °C", 1);
         let details = quantity_panel(
             "temperature-now",
             "At the selected time",
@@ -247,12 +238,11 @@ impl LiveDashboard {
         let charge = hardware_reading(&summary["battery"], "charge_percent", "%", 1);
 
         [
-            hardware_reading(&summary, "soc_celsius", " °C", 1),
-            overview_context_fan(&summary, 0),
-            overview_context_fan(&summary, 1),
+            hardware_reading(summary, "soc_celsius", " °C", 1),
+            overview_context_fan(summary, 0),
+            overview_context_fan(summary, 1),
             charge,
         ]
-        .map(|reading| self.shown_reading(reading))
     }
 }
 

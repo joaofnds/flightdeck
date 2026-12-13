@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use serde::Deserialize;
-pub use viewer::store::MachinePlace;
 
 pub const LIVE_SAMPLE_LIMIT: usize = 4096;
 
@@ -59,17 +58,7 @@ pub struct Thinning {
     pub seconds: u64,
 }
 
-impl Thinning {
-    /// Readings before `detail_first` thinned to one in each `viewer::EARLIER_STRIDE_SECONDS`, as
-    /// the store keeps its older readings.
-    #[must_use]
-    pub fn earlier_stride(detail_first: u64) -> Self {
-        Self {
-            detail_first,
-            seconds: viewer::EARLIER_STRIDE_SECONDS,
-        }
-    }
-}
+impl Thinning {}
 
 /// The highest reading each value of a line stands for, where it names it.
 pub type LineExtremes = Vec<Option<LineReach>>;
@@ -82,26 +71,9 @@ pub struct LineReach {
     pub peak: Peak,
 }
 
-/// The reading that read a line's highest value.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Peak {
-    /// A reading named with the boot it was read in, as the store names it.
-    Place(MachinePlace),
-    /// A reading named as the recording's files name it, by its run, part and tick, which leave
-    /// out the boot.
-    Name(recording_files::read::ReadingName),
-}
-
-impl Peak {
-    /// The wall second the reading was taken in.
-    #[must_use]
-    pub fn second(&self) -> u64 {
-        match self {
-            Self::Place(place) => place.second(),
-            Self::Name(name) => name.wall_second,
-        }
-    }
-}
+/// The reading that read a line's highest value, named as the recording's files name it, by its
+/// run, part and tick.
+pub type Peak = recording_files::read::ReadingName;
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[cfg_attr(test, derive(serde::Serialize))]

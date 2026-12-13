@@ -4,10 +4,9 @@ use gpui::{
 };
 use std::rc::Rc;
 
-use crate::charts::{self, BLUE, GREEN, MUTED, ORANGE, PANEL, TEXT};
+use crate::charts::{self, BLUE, GREEN, MUTED, PANEL, TEXT};
 use crate::live_dashboard::{LiveDashboard, NAVIGATION};
 use crate::live_routes::ROUTES;
-use crate::live_source::BUDGET_REFUSED;
 use crate::live_source_mode::SourceMode;
 
 /// The window bar's height, which also places the macOS window buttons inside it.
@@ -53,36 +52,19 @@ fn chrome_note(route: &str, source: SourceMode) -> &'static str {
     }
 }
 
-/// What the source pill reads. It tells the state of the readings, as `Live` or `Paused`, and
-/// the Self-monitoring page names the run it shows where the reader is connected.
-fn pill_label(route: &str, status: &str) -> String {
-    if route == "self" && status == "Reader connected" {
-        return "Flightdeck diagnostic run".to_owned();
-    }
-    status.to_owned()
-}
-
 impl LiveDashboard {
-    /// The colour of the dot beside the source pill, which reads `status`: orange where the
-    /// Store's budget refused what it must read next, green where the page follows the newest
+    /// The colour of the dot beside the source pill: green where the page follows the newest
     /// reading with one in hand, and muted otherwise.
-    pub(crate) fn source_pill_dot(&self, status: &str) -> u32 {
-        if status == BUDGET_REFUSED {
-            return ORANGE;
-        }
+    pub(crate) fn source_pill_dot(&self) -> u32 {
         if self.request.second.is_none() && self.newest_reading_in_hand() {
             return GREEN;
         }
         MUTED
     }
 
-    /// Whether the page holds a reading of the newest second it follows: one the files read where
-    /// they draw the page, and the reader's otherwise.
+    /// Whether the page holds a reading of the newest second it follows, one the files read.
     fn newest_reading_in_hand(&self) -> bool {
-        if self.files_draw_request() {
-            return self.files_anchor().is_some();
-        }
-        self.snapshot.is_some()
+        self.files_anchor().is_some()
     }
 
     /// The window bar, which holds the macOS window buttons and moves the window when dragged.
@@ -217,7 +199,7 @@ impl LiveDashboard {
     pub fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let route = self.request.route.as_str();
         // The files hold what the recording process spent, not the collector's diagnostics.
-        let subtitle = if route == "self" && self.files_draw_request() {
+        let subtitle = if route == "self" {
             "What the recording process costs."
         } else {
             route_subtitle(route, self.source())
@@ -321,7 +303,7 @@ impl LiveDashboard {
 
     fn source_pill(&self) -> impl IntoElement {
         let status = self.status();
-        let dot = self.source_pill_dot(&status);
+        let dot = self.source_pill_dot();
 
         div()
             .debug_selector(|| format!("source-status:{status}"))
@@ -332,7 +314,7 @@ impl LiveDashboard {
             .text_size(px(11.0))
             .text_color(rgb(MUTED))
             .child(div().size(px(6.0)).rounded_full().bg(rgb(dot)))
-            .child(pill_label(&self.request.route, &status))
+            .child(status.clone())
     }
 
     /// The prototype's range picker and go-to-latest button. The picker opens a menu that also
@@ -588,23 +570,4 @@ fn icon_latest(path: &mut PathBuilder, at: impl Fn(f32, f32) -> Point<Pixels>, u
     path.move_to(at(3.0, 4.0));
     path.line_to(at(3.0, 11.0));
     path.line_to(at(10.0, 11.0));
-}
-
-#[cfg(test)]
-mod tests {
-    use super::pill_label;
-
-    #[test]
-    fn the_source_pill_reads_the_state_of_the_readings_and_never_a_snapshot_name() {
-        // Goal: a live page's pill says Live, as the status does, and not the prototype's
-        // "sysmon snapshot". Method: label each healthy status on a page and on Self.
-        assert_eq!(pill_label("cpu", "Live"), "Live");
-        assert_eq!(pill_label("cpu", "Paused"), "Paused");
-        assert_eq!(pill_label("cpu", "Recorded"), "Recorded");
-        assert_eq!(pill_label("cpu", "Waiting"), "Waiting");
-        assert_eq!(
-            pill_label("self", "Reader connected"),
-            "Flightdeck diagnostic run"
-        );
-    }
 }

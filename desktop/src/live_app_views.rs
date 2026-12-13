@@ -7,7 +7,7 @@ use serde_json::Value;
 use crate::charts::{BLUE, GREEN, MUTED, ORANGE, YELLOW};
 use crate::live_dashboard::{LiveDashboard, Picker, toggle};
 use crate::live_executables::Executable;
-use crate::live_source::{AppKey, PAGE_APPS_MAX};
+use crate::live_request::{AppKey, PAGE_APPS_MAX};
 use crate::live_views::chrome::select;
 use crate::live_views::{summary, text};
 
@@ -42,15 +42,11 @@ const _: () = {
 
 impl LiveDashboard {
     pub fn app_selector(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut selector = div()
+        div()
             .flex()
             .flex_col()
             .gap(px(8.0))
-            .child(self.app_selector_controls(cx));
-        if self.app_paged() {
-            selector = selector.child(self.app_paging(cx));
-        }
-        selector
+            .child(self.app_selector_controls(cx))
     }
 
     fn app_selector_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -170,12 +166,8 @@ impl LiveDashboard {
             group's processes lack."
                 .to_owned(),
         );
-        if let Some(app) = self.current_app() {
-            if let Some(groups) = self.files_executables() {
-                parts.extend(process_grouping_help_files(app, groups));
-            } else {
-                parts.push(self.process_grouping_help_live(app));
-            }
+        if let (Some(app), Some(groups)) = (self.current_app(), self.files_executables()) {
+            parts.extend(process_grouping_help_files(app, groups));
         }
         if let Some(page) = self.apps_page_list() {
             if page["ungrouped_members"]
@@ -189,27 +181,6 @@ impl LiveDashboard {
             }
         }
         parts.join(" ")
-    }
-
-    /// How much of `app`, as the worker read it, the worker's table covers: its live members of
-    /// all, whether its membership is complete, and the processes the table loaded.
-    fn process_grouping_help_live(&self, app: &Value) -> String {
-        let loaded = self
-            .reading_snapshot()
-            .and_then(|snapshot| snapshot.detail.as_deref())
-            .and_then(|detail| detail["processes"].as_array())
-            .map_or(0, Vec::len);
-        format!(
-            "At this second the App has {} live of {} members, and its membership is {}. \
-            The table covers the {loaded} processes loaded.",
-            text(&app["live_members"]),
-            text(&app["members"]),
-            if app["membership_complete"].as_bool() == Some(true) {
-                "complete"
-            } else {
-                "uncertain"
-            },
-        )
     }
 
     /// Where the open picker's Apps stand among the shown second's, in the order the picker
@@ -301,7 +272,6 @@ impl LiveDashboard {
     fn app_open(&mut self, key: AppKey) {
         self.request.app = Some(key);
         self.request.executable = None;
-        self.request.members_offset = 0;
         self.picker = None;
         self.expanded = None;
         self.submit();
@@ -398,16 +368,12 @@ impl LiveDashboard {
             .into_any_element()
     }
 
+    /// The App the page shows, as the files list it at the shown second.
     pub(crate) fn current_app(&self) -> Option<&Value> {
-        // The files list the shown second's Apps whether or not the worker gave the page a
-        // reading.
-        if let Some(list) = self.files_app_list() {
-            let requested = self.request.app.as_ref()?;
-            let apps = list["apps"].as_array()?;
-            return apps.iter().find(|app| app_is(app, requested));
-        }
-        let snapshot = self.reading_snapshot()?;
-        Some(&selected_detail(snapshot.detail.as_deref(), self.request.app.as_ref())?["app"])
+        let list = self.files_app_list()?;
+        let requested = self.request.app.as_ref()?;
+        let apps = list["apps"].as_array()?;
+        apps.iter().find(|app| app_is(app, requested))
     }
 
     /// The App picker's search field over its headings, each heading a button that sorts the
@@ -523,13 +489,9 @@ impl LiveDashboard {
         self.apps_page_list()?["apps"].get(index)
     }
 
-    /// The list of the Apps of the shown second the page lists: the files' where they draw the
-    /// page, and the worker's otherwise. None before either arrives.
+    /// The list of the Apps of the shown second the page lists, none before the files read it.
     pub(crate) fn apps_page_list(&self) -> Option<&Value> {
-        if let Some(list) = self.files_app_list() {
-            return Some(list);
-        }
-        self.reading_snapshot()?.apps.as_deref()
+        self.files_app_list()
     }
 }
 
@@ -556,23 +518,6 @@ pub(crate) fn app_name(app: &Value) -> String {
         Some(stem) => stem.to_owned(),
         None => name,
     }
-}
-
-pub fn selected_detail<'a>(
-    detail: Option<&'a Value>,
-    requested: Option<&AppKey>,
-) -> Option<&'a Value> {
-    let detail = detail?;
-    let app = &detail["app"];
-    if app.is_null() {
-        return None;
-    }
-    if let Some(key) = requested {
-        if !app_is(app, key) {
-            return None;
-        }
-    }
-    Some(detail)
 }
 
 /// Whether `app`, a row of an App list, is the App of key `key`.
@@ -654,7 +599,7 @@ pub fn memory(value: Option<u64>) -> String {
 }
 
 fn app_key(app: &Value) -> Result<AppKey, String> {
-    crate::live_source::app_key_from_json(app)
+    crate::live_request::app_key_from_json(app)
 }
 
 fn value_rate(value: &Value, unit: &str) -> String {
@@ -1152,7 +1097,7 @@ mod selection_tests {
     use super::*;
     use serde_json::json;
 
-    crate::live_source::app_key_tests::captured_app_key_tests!(app_key);
+    crate::live_request::app_key_tests::captured_app_key_tests!(app_key);
 
     #[test]
     fn refuses_a_counter_written_as_text() {
@@ -1162,31 +1107,13 @@ mod selection_tests {
     }
 
     #[test]
-    fn changing_apps_hides_previous_details_until_the_requested_app_arrives() {
-        // A pending or failed B read must never expose retained A processes and histories as B.
-        let previous = json!({"app":{"key":{"kind":"bundle","bytes_hex":"41"}},
-            "processes":[{"pid":123}]});
-        let requested = AppKey {
-            kind: "bundle".into(),
-            bytes_hex: "42".into(),
-        };
-        assert!(selected_detail(Some(&previous), Some(&requested)).is_none());
-        assert!(selected_detail(None, Some(&requested)).is_none());
-
-        let replacement = json!({"app":{"key":{"kind":"bundle","bytes_hex":"42"}},
-            "processes":[{"pid":456}]});
-        let detail = selected_detail(Some(&replacement), Some(&requested)).unwrap();
-        assert_eq!(detail["processes"][0]["pid"], 456);
-    }
-
-    #[test]
     fn app_identity_includes_the_key_kind() {
         // Equal raw bytes from a different identity domain are a different App.
-        let detail = json!({"app":{"key":{"kind":"bundle","bytes_hex":"41"}}});
+        let app = json!({"key":{"kind":"bundle","bytes_hex":"41"}});
         let requested = AppKey {
             kind: "executable".into(),
             bytes_hex: "41".into(),
         };
-        assert!(selected_detail(Some(&detail), Some(&requested)).is_none());
+        assert!(!app_is(&app, &requested));
     }
 }

@@ -21,7 +21,7 @@ pub(crate) mod utilization;
 
 impl LiveDashboard {
     pub fn row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
-        if let Row::Spacer(height) | Row::Placeholder(_, height) = &self.rows[index] {
+        if let Row::Spacer(height) = &self.rows[index] {
             return div().h(*height).into_any_element();
         }
 
@@ -196,9 +196,7 @@ impl LiveDashboard {
                 self.executable_row(*executable_index, last, cx)
             }
             Row::Inventory => self.computer(cx).into_any_element(),
-            Row::Spacer(height) | Row::Placeholder(_, height) => {
-                div().h(*height).into_any_element()
-            }
+            Row::Spacer(height) => div().h(*height).into_any_element(),
         }
     }
 
@@ -227,63 +225,22 @@ impl LiveDashboard {
             .into_any_element()
     }
 
-    /// The summary cards of the page, as the screen shows them.
+    /// The summary cards of the page, as the screen shows them: those of the second the files
+    /// read, and before they read one, cards that read nothing, the power the Apps spent among
+    /// them saying it is loading.
     pub(crate) fn summary_cards(&self) -> Vec<summary::Card> {
-        // The files draw whether or not the worker gave the page a reading, and read the power the
-        // Apps spent themselves.
         if let Some(summary) = self.files_summary() {
             return summary::cards_of_summary(&self.request.route, summary);
         }
-        // At launch the store's View draws Overview before the worker's first reading.
-        if let Some(summary) = self.store_view_summary() {
-            let cards = summary::cards_of_summary(&self.request.route, &summary);
-            return self.summary_cards_with_process_power(cards);
-        }
-        if !self.is_opening() {
-            return self.summary_cards_read();
-        }
-        if self.request.route != "apps" {
-            return summary::loading_cards(&self.request.route);
-        }
-
-        // The notes of the selected App's cards carry no reading.
-        let mut cards = crate::live_app_views::app_cards(None);
-        for card in &mut cards {
-            summary::loading(card);
-        }
-        cards
-    }
-
-    fn summary_cards_read(&self) -> Vec<summary::Card> {
         if self.request.route == "apps" {
             return crate::live_app_views::app_cards(self.current_app());
         }
-        let cards = summary::cards_of_summary(&self.request.route, &self.shown_summary());
-        self.summary_cards_with_process_power(cards)
-    }
 
-    /// `cards` of a summary of the worker's with each card the Apps' power fills reading the power
-    /// the Apps spent at the shown second, the total of the chart by App, and saying it is
-    /// loading until the page has that chart's history.
-    fn summary_cards_with_process_power(
-        &self,
-        mut cards: Vec<summary::Card>,
-    ) -> Vec<summary::Card> {
-        let history = self.attribution_history(crate::live_app_attribution_history::Metric::Power);
+        let mut cards = summary::cards_of_summary(&self.request.route, &Value::Null);
         for card in &mut cards {
-            if card.source != summary::Source::AppsPower {
-                continue;
-            }
-            let Some(history) = history else {
+            if card.source == summary::Source::AppsPower {
                 summary::loading(card);
-                continue;
-            };
-            card.reading = history.total_rate(history.index(self.reading_target()));
-            card.color = if card.reading == "Unavailable" {
-                crate::charts::MUTED
-            } else {
-                crate::charts::TEXT
-            };
+            }
         }
         cards
     }
@@ -358,10 +315,10 @@ impl LiveDashboard {
             "memory-free",
             "memory-pressure",
         ];
-        let readings = crate::live_memory::quantities(&self.shown_summary())
+        let readings = crate::live_memory::quantities(self.shown_summary())
             .into_iter()
             .zip(keys)
-            .map(|(row, key)| (key, row.name, self.shown_reading(row.reading)))
+            .map(|(row, key)| (key, row.name, row.reading))
             .collect();
 
         crate::live_presentation::quantity_panel(

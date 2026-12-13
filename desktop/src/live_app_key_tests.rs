@@ -8,7 +8,7 @@ macro_rules! accepts_key {
 
             let key = ($parse)(&source).unwrap();
 
-            assert_eq!(key, crate::live_source::AppKey {
+            assert_eq!(key, crate::live_request::AppKey {
                 kind: $kind.into(),
                 bytes_hex: $canonical.into(),
             });
@@ -33,97 +33,97 @@ macro_rules! rejects_key {
 
 macro_rules! captured_app_key_tests {
     ($parse:expr) => {
-        crate::live_source::app_key_tests::accepts_key!(
+        crate::live_request::app_key_tests::accepts_key!(
             $parse,
             captured_key_accepts_lowercase_bundle,
             "bundle",
             "ab12",
             "ab12"
         );
-        crate::live_source::app_key_tests::accepts_key!(
+        crate::live_request::app_key_tests::accepts_key!(
             $parse,
             captured_key_accepts_uppercase_bundle,
             "bundle",
             "ABCD",
             "abcd"
         );
-        crate::live_source::app_key_tests::accepts_key!(
+        crate::live_request::app_key_tests::accepts_key!(
             $parse,
             captured_key_accepts_lowercase_executable,
             "executable",
             "ab12",
             "ab12"
         );
-        crate::live_source::app_key_tests::accepts_key!(
+        crate::live_request::app_key_tests::accepts_key!(
             $parse,
             captured_key_accepts_uppercase_executable,
             "executable",
             "ABCD",
             "abcd"
         );
-        crate::live_source::app_key_tests::accepts_key!(
+        crate::live_request::app_key_tests::accepts_key!(
             $parse,
             captured_key_accepts_empty_bytes,
             "bundle",
             "",
             ""
         );
-        crate::live_source::app_key_tests::accepts_key!(
+        crate::live_request::app_key_tests::accepts_key!(
             $parse,
             captured_key_accepts_exact_bound,
             "bundle",
             "AB".repeat(4095),
             "ab".repeat(4095)
         );
-        crate::live_source::app_key_tests::rejects_key!(
+        crate::live_request::app_key_tests::rejects_key!(
             $parse,
             captured_key_rejects_invalid_kind,
             "BUNDLE",
             "ab12"
         );
-        crate::live_source::app_key_tests::rejects_key!(
+        crate::live_request::app_key_tests::rejects_key!(
             $parse,
             captured_key_rejects_null_kind,
             serde_json::Value::Null,
             "ab12"
         );
-        crate::live_source::app_key_tests::rejects_key!(
+        crate::live_request::app_key_tests::rejects_key!(
             $parse,
             captured_key_rejects_non_string_kind,
             1,
             "ab12"
         );
-        crate::live_source::app_key_tests::rejects_key!(
+        crate::live_request::app_key_tests::rejects_key!(
             $parse,
             captured_key_rejects_null_bytes,
             "bundle",
             serde_json::Value::Null
         );
-        crate::live_source::app_key_tests::rejects_key!(
+        crate::live_request::app_key_tests::rejects_key!(
             $parse,
             captured_key_rejects_non_string_bytes,
             "bundle",
             1
         );
-        crate::live_source::app_key_tests::rejects_key!(
+        crate::live_request::app_key_tests::rejects_key!(
             $parse,
             captured_key_rejects_odd_bytes,
             "executable",
             "abc"
         );
-        crate::live_source::app_key_tests::rejects_key!(
+        crate::live_request::app_key_tests::rejects_key!(
             $parse,
             captured_key_rejects_non_hex_bytes,
             "bundle",
             "0g"
         );
-        crate::live_source::app_key_tests::rejects_key!(
+        crate::live_request::app_key_tests::rejects_key!(
             $parse,
             captured_key_rejects_non_ascii_bytes,
             "executable",
             "é"
         );
-        crate::live_source::app_key_tests::rejects_key!(
+        crate::live_request::app_key_tests::rejects_key!(
             $parse,
             captured_key_rejects_overbound_bytes,
             "bundle",

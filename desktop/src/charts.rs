@@ -1808,10 +1808,6 @@ mod span_mean_tests;
 pub(crate) mod newest_drawn;
 
 #[cfg(test)]
-#[path = "charts_drawn_curves.rs"]
-pub(crate) mod drawn_curves;
-
-#[cfg(test)]
 mod live_tests {
     use super::*;
 
@@ -1932,43 +1928,6 @@ mod live_tests {
     }
 
     #[test]
-    fn shared_chart_domain_keeps_sent_traffic_negative_and_power_unstacked() {
-        // Goal: chart rendering interprets projection metadata without summing independent power.
-        // Method: calculate domains from one actual projection with directional and power data,
-        // read at 1020.
-        let selection = serde_json::json!({"second": 1020, "context_last_second": 1020,
-            "selected": null, "trends": [{
-            "run": "00000000000000010000000000000002",
-            "boot": "00000000000000030000000000000004", "publication": 1, "segment": 1,
-            "wall_ns": 1_000_000_000_000_u64, "network_rx_bps": 2_000_000,
-            "network_tx_bps": 1_000_000, "power_watts": 8.0, "gpu_watts": 2.0}]});
-        let inspection = Inspection {
-            lower: 0,
-            selected: 0,
-            upper: 0,
-        };
-
-        let network = crate::live_projection::panels(
-            "network",
-            &crate::live_store_fixtures::selection_of_json(&selection),
-            None,
-        )
-        .unwrap();
-        let (minimum, maximum) = domain(&network[0], inspection, &[]);
-        assert!((minimum + 2.0).abs() < f32::EPSILON);
-        assert!((maximum - 3.0).abs() < f32::EPSILON);
-        let energy = crate::live_projection::panels(
-            "energy",
-            &crate::live_store_fixtures::selection_of_json(&selection),
-            None,
-        )
-        .unwrap();
-        let (minimum, maximum) = domain(&energy[0], inspection, &[]);
-        assert!(minimum.abs() < f32::EPSILON);
-        assert!((maximum - 10.0).abs() < f32::EPSILON);
-    }
-
-    #[test]
     fn scales_tick_like_the_prototype() {
         // Goal: axes use the prototype's readable ticks rather than quarters of the range.
         // Method: compute decimal and binary steps for spans taken from the captured reference.
@@ -2023,7 +1982,10 @@ mod live_tests {
         };
         geometry.clock = Some(ReadingClock::of(
             window,
-            detail_first.map(Thinning::earlier_stride),
+            detail_first.map(|detail_first| Thinning {
+                detail_first,
+                seconds: 10,
+            }),
             TICK_SECONDS,
         ));
         geometry

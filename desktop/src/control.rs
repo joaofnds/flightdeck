@@ -470,16 +470,7 @@ async fn settle(
                 let dashboard = dashboard.read(cx);
                 match settled {
                     Settled::Page => page_settled(dashboard),
-                    Settled::Hidden => {
-                        if window.is_visible() {
-                            return false;
-                        }
-                        let store = crate::live_dashboard::store_activity(cx);
-                        if store.is_null() {
-                            return true;
-                        }
-                        store["paused"] == true
-                    }
+                    Settled::Hidden => !window.is_visible(),
                 }
             })
             .ok()?;
@@ -491,13 +482,10 @@ async fn settle(
     Some(false)
 }
 
-/// Whether the page `dashboard` shows has what it draws: the reader's readings, the files' read
-/// of a page they draw, or an error that says why it has none.
+/// Whether the page `dashboard` shows has what it draws: the files' read of it, or an error that
+/// says why it has none.
 pub(crate) fn page_settled(dashboard: &LiveDashboard) -> bool {
-    if dashboard.snapshot.is_some() || dashboard.files_read_ended() {
-        return true;
-    }
-    dashboard.error.is_some()
+    dashboard.files_read_ended() || dashboard.error.is_some()
 }
 
 /// Draws a frame now. A hidden window gets no display refresh, so without this its hit
@@ -871,9 +859,6 @@ fn reveal(key: &str, dashboard: &Entity<LiveDashboard>, cx: &mut App) -> Result<
 }
 
 fn state(dashboard: &LiveDashboard, window: &Window, cx: &App) -> Value {
-    let selection = dashboard
-        .reading_snapshot()
-        .map_or(viewer::Selection::NULL, |snapshot| &*snapshot.selection);
     let cards: Vec<Value> = dashboard
         .summary_cards()
         .iter()
@@ -885,7 +870,6 @@ fn state(dashboard: &LiveDashboard, window: &Window, cx: &App) -> Value {
     json!({
         "route": dashboard.request.route,
         "resume": dashboard.resume_metrics.result(),
-        "store": crate::live_dashboard::store_activity(cx),
         "settings_open": dashboard.settings.open,
         "animate_fans": dashboard.settings.animate_fans,
         "animation_error": dashboard.hardware_state.animation_failure(),
@@ -893,10 +877,7 @@ fn state(dashboard: &LiveDashboard, window: &Window, cx: &App) -> Value {
         "window_visible": window.is_visible(),
         "window_active": window.is_window_active(),
         "requested_second": dashboard.request.second,
-        "reply_pending": dashboard.reply_pending,
-        "worker_requests_submitted": dashboard.worker.requests_submitted(),
         "selected_second": dashboard.shown_second(),
-        "selected": selection["selected"],
         "status": dashboard.status(),
         "recording_status": crate::live_launch::collector_status(cx),
         "error": dashboard.error,
@@ -909,8 +890,6 @@ fn state(dashboard: &LiveDashboard, window: &Window, cx: &App) -> Value {
         "renders": dashboard.renders,
         "plot_renders": dashboard.plots.renders(),
         "plots_held": dashboard.plots.held(),
-        "read_ms": dashboard.snapshot.as_ref().map(|snapshot| snapshot.read_ms),
-        "histories_pending": dashboard.snapshot.as_ref().map(|snapshot| snapshot.histories_pending),
         "cards": cards,
     })
 }

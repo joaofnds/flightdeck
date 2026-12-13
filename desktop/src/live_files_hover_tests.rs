@@ -9,9 +9,9 @@ use super::apps_tests::recording_of_apps;
 use super::hold_tests::newest_second;
 use super::tests::{
     MORNING, SECOND_NS, append_readouts, append_run_readouts, narrowed_to_spans, now_second,
-    set_mode, wall_second, window_from_files_after, window_from_files_on,
+    set_mode, wall_second, window_from_files_on,
 };
-use super::worker_tests::reads_a_page;
+use crate::live_app_charts::RESIDENT_PANEL_ID as RESIDENT;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::close_dashboard_window;
 use crate::live_hover::Target;
@@ -19,7 +19,6 @@ use crate::live_hover::timings::tests::TimedHover;
 use crate::live_projection::files_projection::tests::{
     appender_start, files_value, recording_path, tick_at,
 };
-use crate::live_resident_history::PANEL_ID as RESIDENT;
 use crate::time_range::Range;
 
 #[gpui::test]
@@ -44,27 +43,6 @@ fn a_hovered_second_s_readouts_read_that_second_of_the_files(cx: &mut TestAppCon
         page.shown_summary()["cpu_celsius"].as_f64()
     });
     assert_eq!(celsius, Some(50.0));
-    close_dashboard_window(&mut context, &page);
-}
-
-#[gpui::test]
-fn a_hovered_second_asks_the_live_reader_nothing(cx: &mut TestAppContext) {
-    // Goal: a hover on a page the files draw reads the hovered second from the files alone, and
-    // asks the live reader nothing (TASK-224.7 scenario 5).
-    // Method: append three seconds ending a second ago, open the CPU page over the files, rest
-    // the pointer on the oldest second of its CPU chart, and read the live reader's mailbox.
-    let recording = recording_path("files-hover-asks-no-reader");
-    append_readouts(
-        &Recording::open(&recording).unwrap(),
-        now_second() - 3,
-        [(50.0, 0), (55.0, 1), (61.5, 2)],
-    );
-    let (page, mut context) = window_from_files_on(cx, "cpu", recording, now_second());
-    let oldest = newest_second(&page, &context) - 2;
-
-    hover(&page, &mut context, oldest);
-
-    assert!(!reads_a_page(&page, &context));
     close_dashboard_window(&mut context, &page);
 }
 
@@ -258,20 +236,16 @@ fn a_hover_on_a_page_the_files_draw_reads_live_while_they_keep_up(cx: &mut TestA
     // Goal: while the pointer rests on a chart of a page the files draw, the page says it is live
     // as long as the files' newest second keeps up with the clock, since the charts go on
     // following the newest second under a hover (TASK-224.7 scenario 5).
-    // Method: append three seconds ending a second ago, open the CPU page over the files a
-    // minute after it last received readings from its reader, which a page the files draw never
-    // asks, rest the pointer on the oldest second of its CPU chart, and read its status a second
-    // after the newest.
+    // Method: append three seconds ending a second ago, open the CPU page over the files, rest
+    // the pointer on the oldest second of its CPU chart, and read its status a second after the
+    // newest.
     let recording = recording_path("files-hover-status");
     append_readouts(
         &Recording::open(&recording).unwrap(),
         now_second() - 3,
         [(50.0, 0), (55.0, 1), (61.5, 2)],
     );
-    let received_at = wall_second(now_second() - 60);
-    let (page, mut context) = window_from_files_after(cx, "cpu", recording, now_second(), |page| {
-        page.received_at = received_at;
-    });
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording, now_second());
     let newest = newest_second(&page, &context);
     hover(&page, &mut context, newest - 2);
 
@@ -451,7 +425,7 @@ pub(super) fn leave_chart(context: &mut VisualTestContext) {
 /// The point of `panel` whose reading is of wall second `second`.
 pub(super) fn point_of(panel: &crate::data::Panel, second: u64) -> Option<usize> {
     let places = panel.places.as_ref()?;
-    places.iter().position(|place| place.second() == second)
+    places.iter().position(|place| place.wall_second == second)
 }
 
 #[gpui::test]

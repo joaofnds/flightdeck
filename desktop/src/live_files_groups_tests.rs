@@ -13,7 +13,7 @@ use super::tests::{MORNING, app_chosen, wall_second};
 use super::{Chosen, DrawnCharts, FilesChart, Laid};
 use crate::chart_axes::TimeWindow;
 use crate::live_projection::files_projection::tests::{appender_start, recording_path, tick_at};
-use crate::live_source::{AppKey, app_key_bytes_hex};
+use crate::live_request::{AppKey, app_key_bytes_hex};
 use crate::time_range::Range;
 
 #[test]
