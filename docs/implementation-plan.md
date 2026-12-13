@@ -2,7 +2,7 @@
 
 **Proceed with the existing architecture. Hold the switch to files until the recording and display checks below pass.** The first demonstration should answer a question a user can ask ten minutes after a stall. Which of two identically named processes did the work, how much CPU did it use, and what evidence is missing?
 
-**P1 through P4 and Q1 complete for private trials. R7 is required before switching the default to files.** The [baseline](phase-0.md) reproduced three failures. [P1](#p1-verification) preserves verified final CPU at conversion. [P2](#p2-verification) keeps identity and program evidence separate. [P3](#p3-verification) persists that evidence in isolated trials. [P4](#p4-verification) reconciles one process against its saved rows. [Q1](#q1-verification) moves the first group coverage query off the window thread. Ordinary recordings still lack lifetime totals. The files transition keeps its existing owners. No installation or release follows from this decision. See the [execution index](#execution-index).
+**P1 through P4, Q1 and Q2 complete for private trials. R7 is required before switching the default to files.** The [baseline](phase-0.md) reproduced three failures. [P1](#p1-verification) preserves verified final CPU at conversion. [P2](#p2-verification) keeps identity and program evidence separate. [P3](#p3-verification) persists that evidence in isolated trials. [P4](#p4-verification) reconciles one process against its saved rows. [Q1](#q1-verification) moves the first group coverage query off the window thread. [Q2](#q2-verification) keeps the displayed reading and coverage together. Ordinary recordings still lack lifetime totals. The files transition keeps its existing owners. No installation or release follows from this decision. See the [execution index](#execution-index).
 
 The [incident experiments](incident-reconstruction.md) define the first demonstration. The [architecture audit](architecture-audit.md) supplies additional failure cases. Both examined `19c21d03`. Reproduce the cases on the revision to be changed. If a case already passes, keep the regression test and record which revision and result retired the proposed fix.
 
@@ -195,6 +195,16 @@ With eight open runs, 3,500-byte App names and five measures, one chart reader r
 
 The [buffer budgets](../recording_files/src/read/incident/memory.rs) allow 480 MiB for one incident reader, 184 MiB for each of two chart readers' open decoders and retained points including replacements, and 32 KiB for requests and replies. The sum is below 849 MiB. This excludes sealed chart caches, temporary ranking work, allocator overhead, rendering and other application memory. The largest desktop footprints sampled every 20 ms were 302 and 315 MiB respectively. Short samples can miss peaks. The release memory target remains unverified.
 
+### Q2 verification
+
+**The first visible reading matters.** The [page reader](../desktop/src/live_files_chart.rs) checks the requested page before replacing the recording. With an unreadable day under a readable root and two runs at the same second, the window kept the exact held run, its links, plot, range and source through the first draw and the next tick. A valid open showed the new values before a tick. Durations carry over. A dragged interval belongs to one recording and resets on a switch.
+
+The [group view](../desktop/src/live_incident.rs) retains one displayed selection during a new coverage read. It marks an update in progress or a failed update and lets Go to latest cancel a requested pin. Frame tests crossed gaps in both directions, pinned a preview before and after the reply, switched from an interval to its final tick, replaced pending requests and recovered a failed worker read. An append between dispatch and execution changed both the plotted points and the counts. Checking for it costs another chart read on the window thread. Q3 covers that work. Opening another recording also drops cached open rows, so a failed open can cost a refill.
+
+On show, a transient hover ends before the first read, even when the file watch wakes first. Tests advanced the live recording while hidden and verified the newest live reading or the exact pinned reading on the first draw. A failed refresh showed no old points. The CPU timer includes waiting for group coverage and ends before GPU presentation.
+
+**The 100 ms p95 target remains unverified.** On Mac17,8 with macOS 27.2.1 and Rust 1.98.0, a release build with automation displayed Overview at 1,320 × 900 points and 2× scale. The final collector tick read 672 processes. After 1.63 seconds minimized, the first captured live frame advanced one second and the pinned frame retained its reading. From sending Show to the first window frame available to ScreenCaptureKit, the two trials took 567 and 571 ms respectively. From the app's show measurement start through CPU frame completion they took 18.1 and 13.5 ms. The capture interval includes the restore and any delay before capture resumed. It cannot establish what was visible during that gap. The [agent reopen workload](#measurement-contract) with longer histories and hidden periods remains pending for R7.
+
 ## Phase 4. Investigation
 
 **V1. Explain a spike (S3).** The desktop owner connects existing charts, Data tables and inspection. Preserve the established drawing rules. Display the latest reading and age separately from a completed span. Distinguish representative samples, time-weighted means and exact peaks. Use exact lookup when App summaries lack the peak. Never label an average as an individual observation.
@@ -229,7 +239,7 @@ Keep the native renderer, independent collector, append path and immutable files
 
 ## Execution index
 
-**Next decision.** Authorize Q2 separately to keep the displayed view consistent through refreshes and failed source changes. Begin by opening an unreadable day during an exact hold. P5 follows with individual process inspection. Keep trial writes isolated. R7 remains a condition of release.
+**Next decision.** Authorize P5 separately to make individual process history inspectable in Apps. Begin with two overlapping jobs of the same name and follow each through exit and reopen. Keep trial writes isolated. R7 remains a condition of release.
 
 **Coordinate before assigning work.** Confirm the active owner and revision for the files switch, retention, lifecycle, App totals and resource measurements in the current project tracker. Reuse verified work. Do not reassign existing work or change the release sequence from this index. The switch brings the files pages to users. Ranges beyond one hour follow it. Per-process byte counters and the build discovery check remain v1 work. The wider inventory follows v1. Coordinate the proof with the active recording work before implementation. Keep implementation evidence on the corresponding authorized work item, with a safe reference here.
 
@@ -243,8 +253,8 @@ Keep the native renderer, independent collector, append path and immutable files
 | P3 | P2 | Codex | Verified in private recordings | [b662e291, fc09751f, d90a4ca5, review findings fixed](#p3-verification) | Keep ordinary writes compatible until rollout and rollback are safe. |
 | P4 | P3 | Codex | Verified in private recordings | [6d346061, 1a8c231a, fa30531d, review findings fixed](#p4-verification) | Use the final page for publication in Q1. |
 | Q1 | P4 | Codex | Verified in private recordings | [c75010b5, bee13725, 11332b8e, review findings fixed](#q1-verification) | Repeat on a release candidate. |
-| Q2 | Q1 | Desktop | Awaiting authorization | Pending | Open an unreadable day during a hold. |
-| P5 | Q1–Q2 | Lead | Proposed | Pending | Follow both jobs through a visible reopen. |
+| Q2 | Q1 | Codex | Verified in private recordings | [bbdc51c5, 97a89fc8, review findings fixed](#q2-verification) | Repeat with the agent under R7. |
+| P5 | Q1–Q2 | Lead | Awaiting authorization | Pending | Follow both jobs through a visible reopen. |
 | R1 | E3, P3 for downgrade | Recording | Proposed | Pending | Create two disposable migration roots and a sentinel. |
 | R2 | E3 | Recording | Proposed | Pending | Interrupt the seal and truncate the duplicate. |
 | R3 | E3 | Recording | Proposed | Pending | Force four failed seals and shorten retention. |
@@ -275,4 +285,4 @@ At each handoff update the row with the actual owner, status, revision, evidence
 
 ### Handoff prompt
 
-> Read `docs/implementation-plan.md` and `docs/phase-0.md`. Check the current authorization and active owners. P1 through P4 and Q1 are complete for private trials. R7 blocks switching the default to files. If Q2 is authorized, open an unreadable day during an exact hold. Verify the prior source and selection stay consistent in every frame. Keep tests on private recordings. Installation and release need separate authorization.
+> Read `docs/implementation-plan.md` and `docs/phase-0.md`. Check the current authorization and active owners. P1 through P4, Q1 and Q2 are complete for private trials. R7 blocks switching the default to files. If P5 is authorized, start in Apps with two overlapping jobs of the same name. Verify individual CPU and coverage after exit and after reopening the recording. Keep tests on private recordings. Installation and release need separate authorization.
