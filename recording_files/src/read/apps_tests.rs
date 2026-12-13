@@ -218,6 +218,29 @@ fn a_page_s_read_ranks_its_apps_under_each_measure_it_asks() {
 }
 
 #[test]
+fn a_refused_app_only_read_reports_the_missing_evidence() {
+    // Goal: a partial ranking needs an explicit signal even without any machine lines.
+    // Method: damage both the App summary and the exact group rows it falls back to.
+    let scratch = Scratch::new("missing-app");
+    let (path, first) = recording_of_a_surge(&scratch, 60..70);
+    let damaged = minute_file_of(&path, (first + MINUTE) / MINUTE);
+    column_damaged(
+        &damaged,
+        MINUTE_MAGIC,
+        ids::app_summary(ids::TEN_SECONDS, CPU),
+    );
+    column_damaged(&damaged, MINUTE_MAGIC, ids::group_seconds(CPU));
+    let mut points = Points::with_apps(&[], &[CPU]);
+    for level in [Level::Second, Level::TenSeconds] {
+        Reader::new()
+            .read_at(&path, first + 50..first + 70, level, &mut points)
+            .unwrap();
+        assert!(points.gaps().is_empty());
+        assert!(points.incomplete());
+    }
+}
+
+#[test]
 fn a_minute_whose_groups_seconds_fail_their_checks_adds_no_app_and_keeps_its_lines() {
     // Goal: a minute file whose App columns fail their checks adds no App to the page, and its
     // lines read as they would (docs/recording-format.md, The minute file).

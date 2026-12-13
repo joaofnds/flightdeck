@@ -1,7 +1,7 @@
 //! Reads the lines a page shows from the recording's files (docs/recording-format.md, Which file
 //! a reader takes).
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io;
 use std::ops::Range;
@@ -87,6 +87,7 @@ pub struct Points {
     /// The seconds of each line that a file holds and the read could not take, since the file's
     /// bytes failed their checks.
     gaps: Vec<Gap>,
+    incomplete: bool,
     /// The Apps the points rank.
     apps: AppsAsked,
     /// The process groups of one App the points rank, and the measures they rank them under,
@@ -236,6 +237,7 @@ impl Points {
             highs: Vec::new(),
             facts: None,
             gaps: Vec::new(),
+            incomplete: false,
             apps: AppsAsked::default(),
             groups: None,
             owners: Vec::new(),
@@ -586,6 +588,13 @@ impl Points {
         &self.gaps
     }
 
+    /// Whether a file, line or owner column needed for this read could not
+    /// be recovered. An App-only request can be incomplete without line gaps.
+    #[must_use]
+    pub fn incomplete(&self) -> bool {
+        self.incomplete || !self.gaps.is_empty()
+    }
+
     /// What `line`, which the points hold, reads at point `index`.
     #[must_use]
     pub fn value(&self, index: usize, line: Line) -> Option<f64> {
@@ -654,6 +663,7 @@ impl Points {
         self.highs.clear();
         self.facts = None;
         self.gaps.clear();
+        self.incomplete = false;
     }
 
     /// The points of each second of `file`, of the lines of these points, a line that reads one
@@ -727,6 +737,7 @@ impl Points {
     /// seconds `seconds`, the seconds of a file whose bytes failed their checks.
     fn refused(&self, seconds: &Range<u64>) -> Self {
         let mut points = self.file();
+        points.incomplete = true;
         for &line in &self.lines {
             points.gaps.push(Gap {
                 line,
@@ -765,6 +776,7 @@ impl Points {
                     .extend_from_slice(&other.values[start..start.strict_add(lines)]);
             }
         }
+        self.incomplete |= other.incomplete;
         self.gaps_take(&other.gaps, seconds);
         if let Some(facts) = &other.facts
             && self.places.len() > count
@@ -897,6 +909,23 @@ struct DayListing<'a> {
     inodes: &'a BTreeMap<FileName, u64>,
     listed: &'a [FileName],
     last: bool,
+}
+
+impl DayListing<'_> {
+    /// A rename after the listing means the listed generation disappeared.
+    /// Retry the whole day before associating decoded rows with an inode.
+    fn verify(&self, file: &File, name: &FileName) -> Result<(), ReadError> {
+        use std::os::unix::fs::MetadataExt;
+        if file
+            .metadata()
+            .map_err(|error| ReadError::of(&error))?
+            .ino()
+            != self.inodes[name]
+        {
+            return Err(ReadError::Unreadable(io::ErrorKind::NotFound));
+        }
+        Ok(())
+    }
 }
 
 /// What becomes of a listed file the reader could not take.
@@ -1334,7 +1363,12 @@ impl Reader {
         // A seal renames a minute file in before it deletes its open file, so reading the open
         // files before listing the days finds each minute in at least one of the two.
         let (opens, parts) = self.read_opens(&root, &plan, points)?;
-        self.read_sealed(&root, &plan, points)?;
+        let available: BTreeSet<_> = opens
+            .iter()
+            .map(|(minute, _)| *minute)
+            .chain(self.closed.iter().map(|part| part.minute))
+            .collect();
+        self.read_sealed(&root, &plan, points, &available)?;
         // An open file the listing left out may hold any minute of the plan, of any day.
         if parts.past_bound {
             let gap = points.refused(plan.seconds());
@@ -1449,6 +1483,7 @@ impl Reader {
             (points.kept_from, offset_ns),
             left,
         )?;
+        file.incomplete = file.owners.len() != owners_read(points.asked()).count();
         Ok(Some((minute, file)))
     }
 
@@ -1467,6 +1502,14 @@ impl Reader {
             Err(ReadError::Unreadable(io::ErrorKind::NotFound)) => return Ok(None),
             Err(error) => return Err(error),
         };
+        use std::os::unix::fs::MetadataExt;
+        let inode = file
+            .metadata()
+            .map_err(|error| ReadError::of(&error))?
+            .ino();
+        if self.open_inodes.insert(*name, inode) != Some(inode) {
+            read.restart();
+        }
         let recovered = self.open.read_on(&file, read);
         if let Some(kind) = recovered.unreadable {
             return Err(ReadError::Unreadable(kind));
@@ -1488,6 +1531,7 @@ impl Reader {
         root: &Directory,
         plan: &Plan,
         points: &mut Points,
+        available: &BTreeSet<Minute>,
     ) -> Result<(), ReadError> {
         let readings = points.readings();
         let mut sealed = Vec::new();
@@ -1495,6 +1539,14 @@ impl Reader {
             reader.read_sealed_listed(listing, (plan, &readings), points, &mut sealed)
         })?;
 
+        sealed.retain(|file| {
+            !(file.points.incomplete
+                && file.points.count() == 0
+                && available.contains(&file.minute))
+        });
+        for file in &sealed {
+            points.extend(&file.points, plan.seconds());
+        }
         for seconds in refused {
             let gap = points.refused(&seconds);
             points.extend(&gap, plan.seconds());
@@ -1570,7 +1622,7 @@ impl Reader {
             .collect();
         let (decoded, opened) = read_sealed_listed_decoded(
             (&mut self.decoder, &mut helpers),
-            listing.day,
+            listing,
             &unread,
             (points, readings),
         );
@@ -1578,6 +1630,7 @@ impl Reader {
 
         let mut decoded = decoded.into_iter();
         let mut gone = false;
+        let first = sealed.len();
         for ListedMinute { name, minute, kept } in listed {
             let minute_points = match kept {
                 Some(kept_points) => kept_points,
@@ -1599,13 +1652,10 @@ impl Reader {
                 minute,
                 points: minute_points,
             };
-            if gone {
-                // The day's next listing takes it rather than decode it again.
-                self.sealed.push(taken);
-            } else {
-                points.extend(&taken.points, plan.seconds());
-                sealed.push(taken);
-            }
+            sealed.push(taken);
+        }
+        if gone {
+            self.sealed.extend(sealed.drain(first..));
         }
         assert!(decoded.next().is_none());
         Ok(!gone)
@@ -1778,7 +1828,7 @@ fn regular_file_opened(directory: &Directory, name: &FileName) -> Result<File, R
 /// however many the range holds. A thread macOS refuses leaves its files to the others.
 fn read_sealed_listed_decoded(
     (decoder, helpers): (&mut FileDecoder, &mut [FileDecoder]),
-    day: &Directory,
+    listing: &DayListing<'_>,
     names: &[&FileName],
     (points, readings): (&Points, &[u16]),
 ) -> (Vec<Result<Points, ReadError>>, u64) {
@@ -1791,7 +1841,8 @@ fn read_sealed_listed_decoded(
             let Some(&name) = names.get(index) else {
                 break;
             };
-            let file = regular_file_opened(day, name).and_then(|file| {
+            let file = regular_file_opened(listing.day, name).and_then(|file| {
+                listing.verify(&file, name)?;
                 opened.fetch_add(1, AtomicOrdering::Relaxed);
                 decoder.read_sealed_minute(&file, name, points, readings)
             });

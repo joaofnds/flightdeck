@@ -76,6 +76,7 @@ impl FileDecoder {
                 points.kept_from,
             ))?);
         }
+        minute.incomplete = minute.owners.len() != owners_read(points.asked()).count();
         Ok(minute)
     }
 }

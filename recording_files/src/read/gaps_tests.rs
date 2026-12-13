@@ -130,6 +130,97 @@ fn a_truncated_minute_file_draws_every_line_as_a_gap_of_its_minute() {
 }
 
 #[test]
+fn a_replacement_between_listing_and_open_never_uses_the_old_cache_key() {
+    // Goal: a reader never associates the replacement's bytes with the original inode.
+    // Method: substitute a truncated file after listing, then restore the original.
+    for level in [Level::Second, Level::TenSeconds] {
+        let scratch = Scratch::new("rename-race");
+        let path = recorded(&scratch.0);
+        let minute = minute_file(&path);
+        let saved = minute.with_extension("saved");
+        let original = minute.clone();
+        let other = saved.clone();
+        let mut changed = false;
+        let mut reader = Reader::watched(move |step| {
+            if !changed && matches!(step, ReadStep::DayListed(_)) {
+                std::fs::rename(&original, &other).unwrap();
+                std::fs::write(&original, b"truncated").unwrap();
+                changed = true;
+            }
+        });
+        let mut points = Points::new(&[Line::MemoryWired]);
+        reader.read_at(&path, RANGE, level, &mut points).unwrap();
+        assert!(points.incomplete());
+        std::fs::rename(saved, minute).unwrap();
+        reader.read_at(&path, RANGE, level, &mut points).unwrap();
+        assert!(!points.incomplete());
+        assert_eq!(
+            (0..points.count()).map(|i| points.ticks(i)).sum::<u64>(),
+            180
+        );
+    }
+}
+
+#[test]
+fn a_missing_source_of_a_complete_hour_marks_only_its_minute() {
+    // Goal: intact siblings cannot conceal the loss of a known source.
+    // Method: warm an hour, remove one minute and read the hour again with both readers.
+    let scratch = Scratch::new("missing-source");
+    let start = MORNING + 58 * MINUTE;
+    let path = recorded_from(&scratch.0, start, 150);
+    let mut warm = Reader::new();
+    let mut points = Points::new(&[Line::MemoryWired]);
+    let range = start..MORNING + HOUR;
+    warm.read_at(&path, range.clone(), Level::Minute, &mut points)
+        .unwrap();
+    assert_eq!(points.count(), 2);
+    std::fs::remove_file(minute_file_of(&path, start / MINUTE)).unwrap();
+    for mut reader in [warm, Reader::new()] {
+        reader
+            .read_at(&path, range.clone(), Level::Minute, &mut points)
+            .unwrap();
+        assert_eq!(points.count(), 1);
+        assert_eq!(points.ticks(0), 60);
+        assert_eq!(
+            points.gaps(),
+            gaps_of(&[Line::MemoryWired], start..start + MINUTE)
+        );
+    }
+}
+
+#[test]
+fn a_refused_minute_with_its_open_source_reads_each_tick_once() {
+    // Goal: an unreadable sealed file cannot shadow its intact open part.
+    // Method: restore every open file after sealing and truncate the middle minute.
+    let scratch = Scratch::new("refused-with-open");
+    let (path, mac, mut process) = appended_run(&scratch.0, MORNING, 190);
+    let open = path.join("open");
+    let originals: Vec<_> = names(&open)
+        .into_iter()
+        .map(|name| {
+            let file = open.join(name);
+            let bytes = std::fs::read(&file).unwrap();
+            (file, bytes)
+        })
+        .collect();
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    truncated(&minute_file(&path));
+    for (file, bytes) in originals {
+        if !file.exists() {
+            std::fs::write(file, bytes).unwrap();
+        }
+    }
+    for level in [Level::Second, Level::TenSeconds] {
+        let points = read_whole(&path, level, RANGE, &[Line::MemoryWired]);
+        assert!(points.gaps().is_empty());
+        assert_eq!(
+            (0..points.count()).map(|i| points.ticks(i)).sum::<u64>(),
+            180
+        );
+    }
+}
+
+#[test]
 fn a_damaged_minute_summary_recovers_both_lines_from_seconds() {
     // Goal: recover all spans without counting the undamaged line twice.
     // Method: compare both lines before and after corrupting one summary column.

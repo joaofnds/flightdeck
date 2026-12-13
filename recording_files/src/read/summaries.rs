@@ -35,6 +35,7 @@ pub(super) struct Spans {
     ticks: BTreeMap<u64, u64>,
     /// The seconds of each line that a file holds and the read could not take.
     gaps: Vec<Gap>,
+    incomplete: bool,
     /// The facts of the newest open or minute file the read took, and that file's minute, run
     /// and part. Hour and day files keep no facts.
     facts: Option<(Minute, FileFacts)>,
@@ -65,6 +66,7 @@ impl Spans {
             summaries: BTreeMap::new(),
             ticks: BTreeMap::new(),
             gaps: Vec::new(),
+            incomplete: false,
             facts: None,
             apps: apps.clone(),
             groups: groups.cloned(),
@@ -107,6 +109,7 @@ impl Spans {
                 self.merge(start, position, summary);
             }
         }
+        self.incomplete |= file.incomplete;
         self.gaps.extend_from_slice(&file.gaps);
         if let Some(facts) = &file.facts {
             facts_newer(&mut self.facts, facts);
@@ -115,6 +118,7 @@ impl Spans {
 
     /// Takes in wall seconds `seconds` of the lines at `positions` as a gap.
     fn gap(&mut self, positions: impl IntoIterator<Item = usize>, seconds: &Range<u64>) {
+        self.incomplete |= seconds.start < self.seconds.end && self.seconds.start < seconds.end;
         for position in positions {
             self.gaps.push(Gap {
                 line: self.lines[position],
@@ -159,6 +163,7 @@ impl Spans {
     fn add_seconds(&mut self, seconds: &Points) {
         assert_eq!(seconds.asked(), self.asked());
         self.owners.extend(seconds.owners.iter().cloned());
+        self.incomplete |= seconds.incomplete;
         self.gaps.extend_from_slice(&seconds.gaps);
         if let Some(facts) = &seconds.facts {
             facts_newer(&mut self.facts, facts);
@@ -187,6 +192,7 @@ impl Spans {
     fn points(self, points: &mut Points) {
         assert_eq!(points.asked(), self.asked());
         assert_eq!(points.level, self.level);
+        points.incomplete = self.incomplete;
         points.gaps_take(&self.gaps, &self.seconds);
         points.gaps_sort();
         let none = vec![SeriesSummary::default(); self.lines.len()];
@@ -234,6 +240,32 @@ impl Spans {
 struct DayRead {
     files: Vec<SummarizedFile>,
     gaps: Vec<Range<u64>>,
+    missing: BTreeSet<Minute>,
+}
+
+impl DayRead {
+    /// Collapse refused parts before expanding gaps across requested lines.
+    fn gaps_take(
+        &mut self,
+        opens: &BTreeSet<Minute>,
+        spans: &mut Spans,
+        left: &mut usize,
+    ) -> Result<(), ReadError> {
+        let missing: BTreeSet<_> = self
+            .missing
+            .difference(opens)
+            .map(|minute| minute.0)
+            .collect();
+        self.gaps.extend(missing.into_iter().map(minute_seconds));
+        for seconds in &self.gaps {
+            if seconds.start < spans.seconds.end && spans.seconds.start < seconds.end {
+                let bytes = size_of::<Gap>().strict_mul(spans.lines.len());
+                super::open_cache::charge(left, bytes)?;
+                spans.gap(0..spans.lines.len(), seconds);
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Reuse only the same file generation and, for a period, the same minute generations.
@@ -252,6 +284,29 @@ impl Coverage {
             }
             FileName::Hour { wall_hour, .. } => hour == wall_hour,
             _ => false,
+        }
+    }
+
+    fn missing(
+        &self,
+        name: FileName,
+        listing: &DayListing<'_>,
+        cutoff: u64,
+        missing: &mut BTreeSet<Minute>,
+    ) {
+        for &(source, _) in &self.sources {
+            if let FileName::Minute {
+                wall_minute,
+                stamp,
+                run,
+                part,
+            } = source
+                && stamp >= cutoff
+                && self.includes(name, wall_minute)
+                && !listing.inodes.contains_key(&source)
+            {
+                missing.insert((wall_minute, run, part));
+            }
         }
     }
 
@@ -310,15 +365,13 @@ impl Reader {
             .collect();
         let refused = self.days_listed(root, plan, |reader, listing| {
             let mut attempt = left;
-            let Some(day) =
+            let Some(mut day) =
                 reader.read_summaries_listed(listing, plan, spans.asked(), &mut attempt)?
             else {
                 return Ok(false);
             };
             left = attempt;
-            for seconds in day.gaps {
-                spans.gap(0..spans.lines.len(), &seconds);
-            }
+            day.gaps_take(&remaining, &mut spans, &mut left)?;
             for file in day.files {
                 if let Some(minute) = read_summaries_minute(&file.name) {
                     remaining.remove(&minute);
@@ -365,7 +418,7 @@ impl Reader {
         let mut day = DayRead::default();
         let mut days = Vec::new();
         for name in plan.day_files(listing.listed) {
-            match self.summary_file(listing, plan, asked, name) {
+            match self.summary_file(listing, plan, asked, name, &mut day.missing) {
                 Ok(file) => {
                     days.push((name, file.coverage.places));
                     day.files.push(file);
@@ -390,7 +443,7 @@ impl Reader {
             if matches!(name, FileName::Day { .. }) {
                 continue;
             }
-            match self.summary_file(listing, plan, asked, name) {
+            match self.summary_file(listing, plan, asked, name, &mut day.missing) {
                 Ok(file) => {
                     if matches!(name, FileName::Minute { .. }) || plan.level() >= Level::TenMinutes
                     {
@@ -412,7 +465,11 @@ impl Reader {
                             continue;
                         }
                     }
-                    day.gaps.push(read_summaries_listed_seconds(&name));
+                    if let Some(minute) = read_summaries_minute(&name) {
+                        day.missing.insert(minute);
+                    } else {
+                        day.gaps.push(read_summaries_listed_seconds(&name));
+                    }
                 }
             }
         }
@@ -425,6 +482,7 @@ impl Reader {
         plan: &Plan,
         asked: Asked<'_>,
         name: FileName,
+        missing: &mut BTreeSet<Minute>,
     ) -> Result<SummarizedFile, ReadError> {
         let level = plan.spans_level(&name);
         let cutoff = plan.stamp_kept_min;
@@ -439,6 +497,7 @@ impl Reader {
             return Ok(self.summarized.swap_remove(index));
         }
         let file = self.file_opened(listing.day, &name)?;
+        listing.verify(&file, &name)?;
         let mut spans = Spans::of(level, read_summaries_listed_seconds(&name), asked);
         spans.kept_from = cutoff;
         let mut coverage = Coverage {
@@ -463,6 +522,7 @@ impl Reader {
                 coverage.sources.sort_unstable();
                 spans.first_stamp = reader.oldest_stamp(&file)?;
                 if spans.first_stamp < cutoff || !coverage.matches(name, listing, cutoff) {
+                    coverage.missing(name, listing, cutoff, missing);
                     return Err(ReadError::Refused);
                 }
                 let runs = reader.runs(&file)?;
