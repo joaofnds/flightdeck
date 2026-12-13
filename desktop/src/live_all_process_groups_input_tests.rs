@@ -56,6 +56,37 @@ fn a_hover_on_the_process_group_charts_reads_every_chart_at_the_hovered_second(
 }
 
 #[gpui::test]
+fn a_process_group_s_small_rates_read_as_the_small_rates_they_are(cx: &mut TestAppContext) {
+    // Goal: a process group that spends a hundred-thousandth of a core and a milliwatt reads so
+    // in its legends, rather than as nothing.
+    // Method: append five ticks of Example's worker spending 10 µs of CPU time and 1 mJ a second,
+    // open the Apps page over them, and read the worker's CPU and power legends.
+    let recording = InputHarness::recording();
+    let mut appender = appender_start(&Recording::open(&recording).unwrap(), [1; 16]);
+    let mut second = Second::new();
+    for tick in 0..5 {
+        tick_at(&mut second, OPENED_SECOND - 5 + tick, tick);
+        let mut worker = [0; PROCESS_READINGS];
+        worker[USER_NS] = 10_000;
+        worker[ENERGY_NJ] = 1_000_000;
+        second.processes.push(example_process(10, 0, worker));
+        assert_eq!(appender.append(&second, example_program), Outcome::Written);
+    }
+    appender.close();
+
+    let mut harness = InputHarness::open_over(cx, "apps", recording);
+    harness.driver.resize_window(1536.0, 8000.0);
+
+    for legend in [
+        "chart-legend:live-process-groups-cpu:worker:0.001%",
+        "chart-legend:live-process-groups-power:worker:1 mW",
+    ] {
+        assert!(harness.driver.reading_is_visible(legend), "{legend}");
+    }
+    harness.teardown();
+}
+
+#[gpui::test]
 fn a_hover_on_a_missed_second_reads_no_process_group_reading(cx: &mut TestAppContext) {
     // Goal: a second the recording missed reads as unavailable on every chart of the App's
     // process groups, never as the newest reading, and leaving reads the newest second again.

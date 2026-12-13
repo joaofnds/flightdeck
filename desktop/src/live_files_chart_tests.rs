@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{AppContext, Entity, TestAppContext};
+use num_traits::ToPrimitive;
 use recording_files::ReadError;
 use recording_files::directory::Directory;
 use recording_files::level::Level;
@@ -31,7 +32,7 @@ use crate::live_dashboard::LOADING;
 use crate::live_hover::Target;
 use crate::live_inventory::logical_cpu_name;
 use crate::live_projection::files_projection::tests::{
-    BOOT_WALL_SECOND, append_every_reading, append_run, appender_start, cpu_second_at,
+    BOOT_WALL_SECOND, append_every_reading, append_run, appender_start, cpu_second_at, files_value,
     recording_path, tick_at,
 };
 use crate::live_projection::{FILES_ROUTES, THERMAL_STATE_ID, empty_panels};
@@ -259,6 +260,105 @@ const OVERVIEW_BY_APP: [&str; 4] = [
     "live-disk-apps",
     "live-power-apps",
 ];
+
+#[gpui::test]
+fn overview_lays_out_its_artwork_before_the_files_hold_a_second(cx: &mut TestAppContext) {
+    // Goal: Overview places the hardware figure and its status under the room its charts hold
+    // before the files hold a reading, so the first reading pushes nothing down, and a page
+    // without the figure lays out none.
+    // Method: open Overview over a recording that holds no second, tick it and read its rows,
+    // then move it to the CPU page and read them again.
+    let recording = recording_path("files-chart-artwork");
+    Recording::open(&recording).unwrap();
+    let page = page_from_files(cx, "overview", recording);
+    page.update(cx, LiveDashboard::tick);
+    let has = |page: &LiveDashboard, wanted: fn(&Row) -> bool| page.rows.iter().any(wanted);
+    let overview = page.read_with(cx, |page, _| {
+        let hardware = has(page, |row| matches!(row, Row::Hardware));
+        (
+            hardware,
+            has(page, |row| matches!(row, Row::OverviewStatus)),
+        )
+    });
+
+    page.update(cx, |page, cx| page.navigate("cpu", cx));
+
+    let cpu = page.read_with(cx, |page, _| has(page, |row| matches!(row, Row::Hardware)));
+    assert_eq!((overview, cpu), ((true, true), false));
+}
+
+#[gpui::test]
+fn a_shown_overview_s_cooling_card_reads_the_newest_second_of_the_files(cx: &mut TestAppContext) {
+    // Goal: Overview's "Cooling and battery" card reads the newest second the files hold, as its
+    // charts do.
+    // Method: append three seconds ending a second ago whose SoC temperature, two fans and charge
+    // change each second, open Overview over the files, tick it, and read the card.
+    let path = recording_path("files-chart-cooling");
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    let mut second = Second::new();
+    let first = now_second() - 3;
+    for tick in 0..3 {
+        let step = tick.to_f64().unwrap();
+        cpu_second_at(&mut second, first + tick, tick);
+        second.machine.extend([
+            files_value("soc_celsius", 0, 40.0 + step),
+            files_value("fan_rpm", 0, 1_000.0 + step * 100.0),
+            files_value("fan_rpm", 1, 2_000.0 + step * 100.0),
+            files_value("battery_charge_current", 0, 50.0 + step * 10.0),
+            files_value("battery_charge_maximum", 0, 100.0),
+        ]);
+        let outcome = appender.append(&second, |_| unreachable!("no process is appended"));
+        assert_eq!(outcome, Outcome::Written);
+    }
+    appender.close();
+    let page = page_from_files(cx, "overview", path);
+
+    page.update(cx, LiveDashboard::tick);
+
+    let card = page.read_with(cx, |page, _| page.overview_cooling_readings());
+    assert_eq!(
+        card,
+        ["42.0 °C", "1,200 rpm", "2,200 rpm", "70.0%"].map(String::from)
+    );
+}
+
+#[gpui::test]
+fn a_shown_overview_s_utilization_panel_reads_the_newest_second_of_the_files(
+    cx: &mut TestAppContext,
+) {
+    // Goal: Overview's utilization panel reads the newest second the files hold, as its charts
+    // do.
+    // Method: append three seconds ending a second ago whose memory pressure and swap in use
+    // change each second, open Overview over the files, tick it, and read the panel's pressure
+    // and its swap share.
+    let recording = recording_path("files-chart-utilization");
+    append_machine(
+        &Recording::open(&recording).unwrap(),
+        [1; 16],
+        now_second() - 3,
+        [0, 1, 2].map(|step| {
+            [
+                ("memory_pressure", step),
+                ("swap_total_bytes", 1 << 30),
+                ("swap_used_bytes", (1 << 28) * (step + 1)),
+            ]
+        }),
+    );
+    let page = page_from_files(cx, "overview", recording);
+
+    page.update(cx, LiveDashboard::tick);
+
+    let panel = page.read_with(cx, |page, _| {
+        let readings = page.overview_utilization();
+        let swap = readings
+            .utilizations
+            .iter()
+            .find(|share| share.name == "Swap");
+        (readings.pressure, swap.and_then(|swap| swap.percent))
+    });
+    assert_eq!(panel, ("Critical", Some(75.0)));
+}
 
 #[gpui::test]
 fn a_shown_overview_s_cards_read_the_newest_second_of_the_files(cx: &mut TestAppContext) {

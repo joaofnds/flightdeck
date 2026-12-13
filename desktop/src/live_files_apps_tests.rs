@@ -332,6 +332,40 @@ ranking_help_cases! {
         "live-memory-app-resident", RESIDENT_BYTES, "highest reading";
 }
 
+#[test]
+fn a_chart_by_app_says_its_points_are_means_and_where_a_short_lived_app_is_found() {
+    // Goal: a reader who finds no line for an App that ran for a short peak learns from the help
+    // of a chart by App the files draw that its points are means, and where that App is named.
+    // Method: append ticks 0 to 5 of Steady and Surge, read the CPU page's last four seconds, and
+    // read the help of its chart by App.
+    let path = recording_of_apps(("files-app-chart-help", 6), USER_NS, [1 << 20, 1 << 22]);
+    let mut chart = FilesChart::new(path);
+
+    chart
+        .read(
+            "cpu",
+            Laid::Newest(Range::Last(4)),
+            wall_second(MORNING + 6),
+            &app_chosen(None),
+        )
+        .unwrap();
+
+    let panel = chart
+        .panels
+        .iter()
+        .find(|panel| panel.id == "live-cpu-apps")
+        .unwrap();
+    let help = panel.help.as_ref().unwrap();
+    assert!(
+        help.contains("the App's mean over the seconds it covers"),
+        "{help}"
+    );
+    assert!(
+        help.contains("hold the highest reading from the Data table of the Mac's chart"),
+        "{help}"
+    );
+}
+
 macro_rules! process_power_cases {
     ($($name:ident, $ticks:literal, $range:expr, $plot_pixels:expr, $shown:expr;)*) => {$(
         #[test]

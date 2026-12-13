@@ -224,6 +224,36 @@ fn a_hover_s_end_shows_the_newest_second_again(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn hiding_the_window_during_a_hover_ends_it(cx: &mut TestAppContext) {
+    // Goal: hiding a window ends the hover it showed, so the page shows its newest second again
+    // when the window returns.
+    // Method: open the CPU page over the files of three seconds whose CPU reads 50, 55 and 61.5
+    // degrees, rest the pointer on the oldest second, report the window hidden as macOS does and
+    // step the page, then read the hover and the temperature the readouts give.
+    let recording = recording_path("files-hover-hidden");
+    append_readouts(
+        &Recording::open(&recording).unwrap(),
+        now_second() - 3,
+        [(50.0, 0), (55.0, 1), (61.5, 2)],
+    );
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording, now_second());
+    let oldest = newest_second(&page, &context) - 2;
+    hover(&page, &mut context, oldest);
+
+    page.update(&mut context, |page, cx| {
+        page.observe_visibility_callback(false, cx);
+        page.tick(cx);
+    });
+
+    let shown = page.read_with(&context, |page, _| {
+        let celsius = page.shown_summary()["cpu_celsius"].as_f64();
+        (page.preview.is_some(), celsius)
+    });
+    assert_eq!(shown, (false, Some(61.5)));
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn a_hover_on_a_page_the_files_draw_reads_live_while_they_keep_up(cx: &mut TestAppContext) {
     // Goal: while the pointer rests on a chart of a page the files draw, the page says it is live
     // as long as the files' newest second keeps up with the clock, since the charts go on
@@ -760,6 +790,40 @@ fn a_hovered_second_without_a_cpu_interval_reads_no_logical_cpus(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn a_hover_moved_to_a_second_without_a_cpu_interval_keeps_no_bars_of_the_second_before(
+    cx: &mut TestAppContext,
+) {
+    // Goal: moving a hover from a second that drew CPU bars to one the files hold no CPU interval
+    // of, as a run's first tick, shows no bars of the second before and says the logical CPUs
+    // are unavailable.
+    // Method: append three seconds ending a second ago, the first a run's first tick, open the
+    // CPU page over the files in a window that shows its bars, rest the pointer on the middle
+    // second, which draws two bars, then on the first, and read its bars and the bars' note.
+    let recording = recording_path("files-hover-no-interval-after-bars");
+    append_readouts(
+        &Recording::open(&recording).unwrap(),
+        now_second() - 3,
+        [(50.0, 0), (55.0, 1), (61.5, 2)],
+    );
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording, now_second());
+    let oldest = newest_second(&page, &context) - 2;
+    show_every_chart(&mut context);
+    let bars = |page: &Entity<LiveDashboard>, context: &VisualTestContext| {
+        page.read_with(context, |page, _| {
+            page.shown_cpu_detail().map(|activity| activity.cpus.len())
+        })
+    };
+    hover(&page, &mut context, oldest + 1);
+    assert_eq!(bars(&page, &context), Some(2));
+
+    hover(&page, &mut context, oldest);
+
+    assert_eq!(bars(&page, &context), Some(0));
+    assert!(context.debug_bounds(CPUS_UNAVAILABLE).is_some());
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn leaving_the_heatmap_for_its_row_labels_shows_the_newest_second(cx: &mut TestAppContext) {
     // Goal: the pointer leaving the heatmap's cells for its row labels, which lie beside the
     // cells in the same chart, ends the hover, so the page shows the newest second again.
@@ -857,4 +921,56 @@ fn hover_row_labels(context: &mut VisualTestContext) {
         Modifiers::none(),
     );
     context.run_until_parked();
+}
+
+#[gpui::test]
+fn an_arrow_step_over_spans_moves_one_point(cx: &mut TestAppContext) {
+    // Goal: where the charts read spans, an arrow step moves to the next point the charts draw
+    // in either direction, since a point stands for its whole span (GLOSSARY Point), so stepping
+    // across an hour of ten-second spans takes one press a point rather than one a second.
+    // Method: append four runs of three seconds, each ending at a span's end, open the CPU page
+    // over the files with the range at an hour in a window 450 points wide, which reads
+    // ten-second spans and so draws four points, step left once from the newest point, right
+    // once, and then left once more than the points before it, and read which point the CPU
+    // chart shows after each.
+    let recording = recording_path("files-hover-span-step");
+    let opened = Recording::open(&recording).unwrap();
+    let clock = now_second() / 10 * 10;
+    for (run, ago) in [(3, 33), (4, 23), (5, 13), (6, 3)] {
+        append_run_readouts(&opened, [run; 16], clock - ago, [(50.0, 0); 3]);
+    }
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording, clock);
+    page.update(&mut context, |page, cx| {
+        page.set_range(Range::minutes(60), cx);
+    });
+    narrowed_to_spans(&page, &mut context, 450.0);
+    let shown = |page: &LiveDashboard, _: &gpui::App| {
+        let cpu = page
+            .panels
+            .iter()
+            .find(|panel| panel.id == "live-cpu")
+            .unwrap();
+        (
+            page.chart_look(cpu).index,
+            cpu.positions.as_ref().map(Vec::len),
+        )
+    };
+
+    page.update(&mut context, |page, cx| page.chart_step(-1, cx));
+    context.run_until_parked();
+    let left = page.read_with(&context, shown);
+    page.update(&mut context, |page, cx| page.chart_step(1, cx));
+    context.run_until_parked();
+    let right = page.read_with(&context, shown);
+    for _ in 0..4 {
+        page.update(&mut context, |page, cx| page.chart_step(-1, cx));
+        context.run_until_parked();
+    }
+    let past_oldest = page.read_with(&context, shown);
+
+    assert_eq!(
+        [left, right, past_oldest],
+        [(Some(2), Some(4)), (Some(3), Some(4)), (Some(0), Some(4))]
+    );
+    close_dashboard_window(&mut context, &page);
 }

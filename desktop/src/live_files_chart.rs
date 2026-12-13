@@ -28,9 +28,10 @@ use crate::live_executables::Executable;
 use crate::live_hover::{Preview, Target};
 use crate::live_projection::{
     APP_LIST_ROUTE, BesideLines, COMPUTER_ROUTE, ChosenGroups, FILES_ROUTES, OVERVIEW_PLOT_PIXELS,
-    OwnersDrawn, Shown, app_measures_join, files_point_index, newest_end, page_app_groups,
-    page_app_measures, page_app_totals, page_apps, page_group_measures, page_lines, page_panels,
-    readout_app_measures, readout_apps_watts, readout_lines, readout_summary, readout_summary_of,
+    OwnersDrawn, Shown, app_measures_join, files_point_index, files_point_seconds, newest_end,
+    page_app_groups, page_app_measures, page_app_totals, page_apps, page_group_measures,
+    page_lines, page_panels, readout_app_measures, readout_apps_watts, readout_lines,
+    readout_summary, readout_summary_of,
 };
 use crate::live_rankings::TopApps;
 use crate::live_source::{AppKey, Presentation, Request, Worker};
@@ -534,6 +535,45 @@ impl LiveDashboard {
     ) -> Option<usize> {
         let chart = self.files_chart_shown()?;
         files_point_index(&chart.points, &chart.panels_seconds, second, name)
+    }
+
+    /// Whether the charts the files drew read spans of more than a second, whose points an arrow
+    /// step moves between rather than seconds.
+    pub(crate) fn files_read_spans(&self) -> bool {
+        self.files_chart_shown()
+            .is_some_and(|chart| chart.points.level() != Level::Second)
+    }
+
+    /// The second an arrow step of `delta` points from wall second `shown` shows where the charts
+    /// the files drew read spans: the same place in the span of the point `delta` points away,
+    /// since each point stands for its whole span (GLOSSARY Point), and from a second no point
+    /// shows, the nearest point on that side. Never past the newest second the files hold, and
+    /// none where no point lies that way.
+    pub(crate) fn files_span_step(&self, shown: u64, delta: i64) -> Option<u64> {
+        let chart = self.files_chart_shown()?;
+        let spans = |index| files_point_seconds(&chart.points, &chart.panels_seconds, index);
+        let shown_index = files_point_index(&chart.points, &chart.panels_seconds, shown, None);
+        let (index, offset) = if let Some(index) = shown_index {
+            let offset = shown - spans(index)?.start;
+            (
+                index.checked_add_signed(isize::try_from(delta).ok()?)?,
+                offset,
+            )
+        } else {
+            let before = (0..)
+                .map_while(spans)
+                .take_while(|seconds| seconds.start <= shown)
+                .count();
+            let index = if delta < 0 {
+                before.checked_sub(1)?
+            } else {
+                before
+            };
+            (index, 0)
+        };
+        let seconds = spans(index)?;
+        let newest = self.files_newest_second()?;
+        Some((seconds.start + offset).min(seconds.end - 1).min(newest))
     }
 
     /// What the range of a page the files draw is laid against: the newest second it follows,

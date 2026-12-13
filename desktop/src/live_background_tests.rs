@@ -9,6 +9,38 @@ use crate::live_dashboard::LiveDashboard;
 use crate::time_range::Range;
 
 #[gpui::test]
+fn command_w_closes_a_window_over_files_before_macos_makes_one_active(cx: &mut TestAppContext) {
+    // Goal: Command-W closes the window it is sent to even before macOS has made any window
+    // active, as at launch.
+    // Method: open a window over files of no second, check that no window is active, send it
+    // Command-W, and count the windows left.
+    let recording = crate::live_projection::files_projection::tests::recording_path("close-key");
+    let window = cx.update(|cx| {
+        cx.open_window(gpui::WindowOptions::default(), |_, cx| {
+            crate::native_workflows::create_dashboard_from_files(
+                crate::live_source::Worker::live_unstarted(),
+                "settings".into(),
+                None,
+                recording,
+                Box::new(std::time::SystemTime::now),
+                cx,
+            )
+        })
+        .unwrap()
+    });
+    cx.run_until_parked();
+    assert!(cx.read(|cx| cx.active_window().is_none()));
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.dispatch_keystroke(gpui::Keystroke::parse("cmd-w").unwrap(), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    assert!(cx.read(|cx| cx.windows().is_empty()));
+}
+
+#[gpui::test]
 fn restoring_the_fan_default_survives_reopening_and_preserves_other_preferences(
     cx: &mut TestAppContext,
 ) {

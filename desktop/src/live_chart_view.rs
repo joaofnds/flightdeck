@@ -773,7 +773,12 @@ impl LiveDashboard {
         let Some(shown) = shown.or(self.files_newest_second()) else {
             return;
         };
-        let Some(next) = shown.checked_add_signed(delta) else {
+        let next = if self.files_read_spans() {
+            self.files_span_step(shown, delta)
+        } else {
+            shown.checked_add_signed(delta)
+        };
+        let Some(next) = next else {
             return;
         };
         if self

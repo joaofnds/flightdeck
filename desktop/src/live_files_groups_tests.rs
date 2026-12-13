@@ -48,6 +48,39 @@ fn the_apps_page_draws_the_chosen_app_s_process_groups_from_the_files() {
 }
 
 #[test]
+fn the_apps_page_s_chart_of_process_groups_says_its_points_are_the_group_s_means() {
+    // Goal: the help of a chart of the chosen App's process groups says each point is the group's
+    // mean over the seconds it covers, so a reader does not take a point for a peak.
+    // Method: append ticks 0 to 5 of Steady's two process groups, choose Steady, read the Apps
+    // page's last four seconds, and read the CPU chart's help.
+    let path = recording_of_groups(
+        "the_apps_page_s_chart_of_process_groups_says_its_points_are_means",
+        &[(0, 500_000_000), (1, 250_000_000)],
+    );
+    let mut chart = FilesChart::new(path);
+    let chosen = bundle_key(STEADY);
+
+    chart
+        .read(
+            "apps",
+            Laid::Newest(Range::Last(4)),
+            wall_second(MORNING + 6),
+            &app_chosen(Some(&chosen)),
+        )
+        .unwrap();
+
+    let panel = chart
+        .panels
+        .iter()
+        .find(|panel| panel.id == "live-process-groups-cpu");
+    let help = panel.and_then(|panel| panel.help.clone()).unwrap();
+    assert!(
+        help.contains("Each point is the group's mean over the seconds it covers."),
+        "{help}"
+    );
+}
+
+#[test]
 fn the_apps_page_ranks_the_process_groups_over_the_range_it_shows() {
     // Goal: the Apps page's charts by process group draw the groups that led the range they show,
     // though the read takes in the second before it too (TASK-224.6 review, spec finding F1).
