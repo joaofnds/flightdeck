@@ -19,6 +19,7 @@ use crate::{ReadError, Refusal};
 mod lifetime;
 mod memory;
 mod parts;
+pub mod search;
 use lifetime::Focus;
 pub use lifetime::{Counter, LifetimeCPU};
 pub use memory::{INCIDENT_BYTES_MAX, OPEN_CACHE_BYTES_MAX};

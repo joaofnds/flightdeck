@@ -8,6 +8,8 @@ use crate::second::{Absence, Attribution, PROCESS_READINGS, SYSTEM_NS, Tick, USE
 /// assigned to an individual second, executable or App.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct LifetimeCPU {
+    /// An exit for this creation, including one after it changed programs.
+    pub exited: bool,
     pub start_awake_ns: Option<u64>,
     pub exit_awake_ns: Option<u64>,
     pub user: Counter,
@@ -205,6 +207,7 @@ impl Focus {
         }
 
         let work = &mut self.work;
+        work.exited = self.exit_tick.is_some();
         self.intervals.sort_unstable_by_key(|&(_, start, _)| start);
         if self.intervals.windows(2).any(|pair| pair[0].2 > pair[1].1) {
             work.conflict = true;

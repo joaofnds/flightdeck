@@ -1,0 +1,594 @@
+//! Find process lifetimes with a sample or exit in the displayed interval.
+use std::ops::Range;
+use std::path::Path;
+
+use super::{
+    AppKey, DecodedFile, KeyKind, NAME_BYTES_MAX, OpenFileReader, Parts, ProcessIdentity,
+    ReadError, program_of, stamp_of, usize_from_u32,
+};
+use crate::open_file::{DecodedSecond, FileProcess, OpenTables};
+use crate::read::{Place, ReadingName};
+use crate::second::Tick;
+
+/// An executable in one App, retaining its original bytes for an exact detail read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Group {
+    pub kind: KeyKind,
+    pub app: Vec<u8>,
+    pub executable: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Member {
+    pub group: Group,
+    pub boot: u128,
+    pub identity: ProcessIdentity,
+}
+
+#[derive(Debug, Default)]
+pub struct Matches {
+    pub members: Vec<Member>,
+    /// More distinct members matched. A narrower search can reach them.
+    pub truncated: bool,
+    /// Some matching rows lacked the kernel identity needed to select a lifetime.
+    pub unidentified: bool,
+}
+
+pub const MEMBERS_MAX: usize = 128;
+/// Upper bound for the retained search result, excluding allocator overhead.
+pub const MATCHES_BYTES_MAX: usize =
+    size_of::<Matches>() + MEMBERS_MAX * (size_of::<Member>() + 2 * NAME_BYTES_MAX);
+// Each malformed byte can expand to four characters, such as "\xff".
+const SEARCH_BYTES_MAX: usize = NAME_BYTES_MAX * 4;
+const _: () = assert!(MATCHES_BYTES_MAX <= 2 * 1_024 * 1_024);
+
+/// Search by exact decimal PID or by part of an executable's name, ignoring case.
+/// Digits also match names. Exact PIDs come first even if the list fills.
+/// Empty text includes every name. Cancellation discards the entire result.
+///
+/// # Errors
+///
+/// Refuses a search longer than a displayed executable name, an invalid range,
+/// or a recording whose parts fail to decode or change during the read.
+pub fn search(
+    path: &Path,
+    seconds: Range<u64>,
+    held: Option<ReadingName>,
+    group: Option<&Group>,
+    text: &str,
+    mut cancelled: impl FnMut() -> bool,
+) -> Result<Option<Matches>, ReadError> {
+    if text.len() > SEARCH_BYTES_MAX
+        || held.is_some_and(|name| !seconds.contains(&name.wall_second))
+    {
+        return Err(ReadError::Refused);
+    }
+    if cancelled() {
+        return Ok(None);
+    }
+
+    let parts = Parts::read(path, &seconds, held.as_ref())?;
+    let mut reader = OpenFileReader::new();
+    let mut file = DecodedFile::for_detail();
+    let mut matches = Matches {
+        members: Vec::with_capacity(MEMBERS_MAX),
+        ..Matches::default()
+    };
+    let text = text.trim();
+    let pid = text.parse::<i32>().ok();
+    let name = text.to_lowercase();
+    let unnamed = (KeyKind::Ungrouped, &[][..], &[][..]);
+    let unnamed = group
+        .is_none_or(|group| group.key() == unnamed)
+        .then_some((unnamed, name.is_empty()));
+    for index in 0..parts.len() {
+        if cancelled() {
+            return Ok(None);
+        }
+        // A hold's predecessor can establish a rate but never membership.
+        if parts.is_predecessor(index) {
+            continue;
+        }
+        parts.decode(path, index, &mut reader, &mut file)?;
+        let tables = &file.tables;
+        let groups = search_programs(tables, group, &name);
+
+        for (tick, second) in tables.ticks.iter().zip(&file.seconds) {
+            if cancelled() {
+                return Ok(None);
+            }
+            if includes(tables, tick, &seconds, held, parts.kept_from()) {
+                matches.observe_second(&file, second, &groups, unnamed, pid);
+            }
+        }
+    }
+
+    if cancelled() {
+        return Ok(None);
+    }
+    if parts != Parts::read(path, &seconds, held.as_ref())? {
+        return Err(ReadError::Refused);
+    }
+    if let Some(pid) = pid {
+        matches
+            .members
+            .sort_unstable_by_key(|member| member.identity.pid != pid);
+    }
+    Ok(Some(matches))
+}
+
+fn includes(
+    tables: &OpenTables,
+    tick: &Tick,
+    seconds: &Range<u64>,
+    held: Option<ReadingName>,
+    kept_from: u64,
+) -> bool {
+    let reading = Place {
+        wall_ns: tick.wall_ns,
+        boot: tables.boot,
+        run: tables.run,
+        part: tables.part,
+        tick: tick.tick,
+    }
+    .name();
+    seconds.contains(&reading.wall_second)
+        && held.is_none_or(|held| held == reading)
+        && stamp_of(tables.retention_offset_ns, tick.continuous_ns) >= kept_from
+}
+
+fn search_processes<'a>(
+    file: &'a DecodedFile,
+    second: &DecodedSecond,
+) -> impl Iterator<Item = FileProcess> + 'a {
+    let samples = second
+        .processes
+        .clone()
+        .map(|index| file.process_rows[usize_from_u32(index)].process);
+    let exits = second.events.clone().filter_map(|index| {
+        let event = &file.events[usize_from_u32(index)];
+        (event.kind == 3).then_some(event.process)
+    });
+    samples
+        .chain(exits)
+        .map(|index| file.tables.processes[usize_from_u32(index)])
+}
+
+type GroupKey<'a> = (KeyKind, &'a [u8], &'a [u8]);
+type Candidate<'a> = Option<(GroupKey<'a>, bool)>;
+
+// Search replaces the focused reader's previous-process buffer with one
+// candidate per program. It uses the same decoder and never holds both.
+const _: () = assert!(
+    crate::bounds::PROGRAMS_MAX * size_of::<Candidate<'_>>() + 16 * SEARCH_BYTES_MAX
+        <= crate::bounds::PROCESS_ROWS_MAX * size_of::<(ProcessIdentity, [bool; 2])>()
+);
+
+/// Match each dictionary entry once, even when thousands of processes run it
+/// every second. Only names in the result outlive this part.
+fn search_programs<'a>(
+    tables: &'a OpenTables,
+    group: Option<&Group>,
+    name: &str,
+) -> Vec<Candidate<'a>> {
+    let mut displayed = String::new();
+    tables
+        .programs
+        .iter()
+        .map(|entry| {
+            let program = program_of(&tables.program_text, entry);
+            let key = program.key();
+            let kind = match key {
+                AppKey::Bundle(_) => KeyKind::Bundle,
+                AppKey::Executable(_) => KeyKind::Executable,
+            };
+            let candidate = (kind, key.bytes(), program.executable_name);
+            if group.is_some_and(|group| group.key() != candidate) {
+                return None;
+            }
+            if !name.is_empty() {
+                displayed.clear();
+                model::byte_display::append(&mut displayed, program.executable_name);
+            }
+            Some((
+                candidate,
+                name.is_empty() || displayed.to_lowercase().contains(name),
+            ))
+        })
+        .collect()
+}
+
+impl Group {
+    fn key(&self) -> GroupKey<'_> {
+        (self.kind, &self.app, &self.executable)
+    }
+}
+
+impl Matches {
+    fn observe_second(
+        &mut self,
+        file: &DecodedFile,
+        second: &DecodedSecond,
+        groups: &[Candidate<'_>],
+        unnamed: Candidate<'_>,
+        pid: Option<i32>,
+    ) {
+        for FileProcess { identity, program } in search_processes(file, second) {
+            let candidate = program.map_or(unnamed, |index| groups[usize_from_u32(index)]);
+            if let Some((key, name_matches)) = candidate
+                && (name_matches || pid == Some(identity.pid))
+            {
+                self.observe(key, file.tables.boot, identity, pid);
+            }
+        }
+    }
+
+    fn observe(
+        &mut self,
+        key: GroupKey<'_>,
+        boot: u128,
+        identity: ProcessIdentity,
+        pid: Option<i32>,
+    ) {
+        if identity.unique_id == 0 {
+            self.unidentified = true;
+            return;
+        }
+
+        let Err(mut index) = self
+            .members
+            .binary_search_by_key(&(boot, identity.unique_id, key), |member| {
+                (member.boot, member.identity.unique_id, member.group.key())
+            })
+        else {
+            return;
+        };
+
+        // Keep exact PID matches reachable even when many names contain the same digits.
+        if self.members.len() == MEMBERS_MAX {
+            self.truncated = true;
+            if pid != Some(identity.pid) {
+                return;
+            }
+            let Some(replaced) = self
+                .members
+                .iter()
+                .rposition(|member| member.identity.pid != identity.pid)
+            else {
+                return;
+            };
+            self.members.remove(replaced);
+            if replaced < index {
+                index = index.strict_sub(1);
+            }
+        }
+
+        let (kind, app, executable) = key;
+        self.members.insert(
+            index,
+            Member {
+                group: Group {
+                    kind,
+                    app: app.to_vec(),
+                    executable: executable.to_vec(),
+                },
+                boot,
+                identity,
+            },
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Group, KeyKind, Member, search};
+    use crate::directory::tests::Scratch;
+    use crate::lifecycle::harness::{Mac, Process, recording_path, second_at};
+    use crate::lifecycle::{Outcome, no_steps};
+    use crate::second::{EventKind, ExitNoticed, Second, SecondEvent};
+
+    const START: u64 = 1_796_119_260;
+
+    #[test]
+    fn a_torn_predecessor_cannot_hide_members_of_the_held_part() {
+        // Leave the preceding file torn while a second part of the same
+        // minute has a readable tick. Finding members needs no baseline.
+        let scratch = Scratch::new("search-predecessor");
+        let (path, mut mac, mut process) = start(&scratch);
+        let mut second = Second::new();
+        second_at(&mut second, &mac, 1, 2);
+        assert_eq!(process.append(&second), Outcome::Written);
+        process.appender.close();
+        mac.wait(1);
+        second_at(&mut second, &mac, 2, 1);
+        assert_eq!(process.append(&second), Outcome::Written);
+        let name = crate::names::open_name(START / 60, [1; 16], 0);
+        std::fs::write(path.join("open").join(name.as_str()), b"torn").unwrap();
+        let held = crate::read::ReadingName {
+            wall_second: START + 1,
+            run: [1; 16],
+            part: 1,
+            tick: 2,
+        };
+
+        let listed = search(&path, START..START + 2, Some(held), None, "", || false)
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(listed.members.len(), 1);
+        assert_eq!(listed.members[0].identity.pid, 1);
+    }
+
+    #[test]
+    fn a_hold_lists_only_the_processes_seen_at_the_exact_tick() {
+        // Step the wall clock back. A second process appears at the same
+        // wall second but after the tick the user is holding.
+        let scratch = Scratch::new("search-held");
+        let (path, mut mac, mut process) = start(&scratch);
+        let mut second = Second::new();
+        second_at(&mut second, &mac, 1, 1);
+        assert_eq!(process.append(&second), Outcome::Written);
+        mac.wait(1);
+        mac.step_wall(-1);
+        second_at(&mut second, &mac, 2, 2);
+        assert_eq!(process.append(&second), Outcome::Written);
+        let held = crate::read::ReadingName {
+            wall_second: START,
+            run: [1; 16],
+            part: 0,
+            tick: 1,
+        };
+
+        let listed = search(&path, START..START + 1, Some(held), None, "", || false)
+            .unwrap()
+            .unwrap();
+        let outside = search(&path, START + 1..START + 2, Some(held), None, "", || false);
+
+        assert_eq!(listed.members.len(), 1);
+        assert_eq!(listed.members[0].identity.pid, 1);
+        assert!(matches!(outside, Err(crate::ReadError::Refused)));
+    }
+
+    #[test]
+    fn digits_find_executables_and_put_the_exact_pid_first_even_when_the_list_fills() {
+        // Fill the list with names containing the last process's PID. That
+        // process has a different name, so it only matches by PID.
+        let scratch = Scratch::new("search-digits");
+        let (path, mac, mut process) = start(&scratch);
+        let mut second = Second::new();
+        second_at(&mut second, &mac, 1, 129);
+        second.processes[128].program = 1;
+        let written = process
+            .appender
+            .append(&second, |index| model::programs::Program {
+                executable_name: if index == 0 { b"app129" } else { b"other" },
+                app_path: None,
+            });
+        assert_eq!(written, Outcome::Written);
+
+        let found = search(&path, START..START + 1, None, None, "129", || false)
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(found.members.len(), 128);
+        assert!(found.truncated);
+        assert_eq!(found.members[0].identity.pid, 129);
+        assert_eq!(found.members[0].group.executable, b"other");
+        assert_eq!(found.members[1].group.executable, b"app129");
+    }
+
+    #[test]
+    fn search_uses_the_same_escaped_executable_name_as_the_picker() {
+        // Find an invalid UTF-8 byte and a control character as displayed.
+        // The focused read still needs the original bytes.
+        let scratch = Scratch::new("search-escaped");
+        let (path, mac, mut process) = start(&scratch);
+        let mut second = Second::new();
+        second_at(&mut second, &mac, 1, 1);
+        let bytes = b"task\xff\n";
+        let written = process
+            .appender
+            .append(&second, |_| model::programs::Program {
+                executable_name: bytes,
+                app_path: None,
+            });
+        assert_eq!(written, Outcome::Written);
+
+        let found = search(&path, START..START + 1, None, None, r"K\xff\x0a", || false)
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(found.members.len(), 1);
+        assert_eq!(found.members[0].group.executable, bytes);
+    }
+
+    #[test]
+    fn expiry_inside_a_part_hides_the_old_process_even_if_its_name_matches() {
+        // Keep only the second tick of the same file. The earlier process still
+        // has an entry in the file dictionary but no observation the user can read.
+        let scratch = Scratch::new("search-expired");
+        let (path, mut mac, mut process) = start(&scratch);
+        let mut second = Second::new();
+        second_at(&mut second, &mac, 1, 2);
+        assert_eq!(process.append(&second), Outcome::Written);
+        mac.wait(1);
+        second_at(&mut second, &mac, 2, 1);
+        assert_eq!(process.append(&second), Outcome::Written);
+        crate::read::retention_tests::retention_saved(&path, b"60", START + 61);
+
+        let retained = search(&path, START..START + 2, None, None, "tool", || false)
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(retained.members.len(), 1);
+        assert_eq!(retained.members[0].identity.pid, 1);
+    }
+
+    #[test]
+    fn cancellation_discards_members_already_read() {
+        // Cancel after the first tick in a multi-tick recording. An empty
+        // response means the caller cannot mistake a partial search for a full one.
+        let scratch = Scratch::new("search-cancel");
+        let (path, mut mac, mut process) = start(&scratch);
+        let mut second = Second::new();
+        for tick in 1..=2 {
+            second_at(&mut second, &mac, tick, 1);
+            assert_eq!(process.append(&second), Outcome::Written);
+            mac.wait(1);
+        }
+        let mut checks = 0;
+
+        let result = search(&path, START..START + 2, None, None, "tool", || {
+            checks += 1;
+            checks >= 4
+        })
+        .unwrap();
+
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn a_search_never_publishes_the_prefix_of_a_changed_recording() {
+        // Append at the cancellation check after the one part's only tick.
+        // The final directory check must reject even a fully decoded result.
+        let scratch = Scratch::new("search-append");
+        let (path, mut mac, mut process) = start(&scratch);
+        let mut second = Second::new();
+        second_at(&mut second, &mac, 1, 1);
+        assert_eq!(process.append(&second), Outcome::Written);
+        mac.wait(1);
+        second_at(&mut second, &mac, 2, 2);
+        let mut checks = 0;
+
+        let stale = search(&path, START..START + 2, None, None, "", || {
+            checks += 1;
+            if checks == 4 {
+                assert_eq!(process.append(&second), Outcome::Written);
+            }
+            false
+        });
+
+        assert!(matches!(stale, Err(crate::ReadError::Refused)));
+        let fresh = search(&path, START..START + 2, None, None, "", || false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(fresh.members.len(), 2);
+    }
+
+    #[test]
+    fn reusing_a_pid_preserves_both_creations_and_excludes_unidentified_rows() {
+        // The middle tick has no kernel ID. It cannot bridge two distinct lifetimes,
+        // and the older observations must disappear when the range starts later.
+        let scratch = Scratch::new("search-reuse");
+        let (path, mut mac, mut process) = start(&scratch);
+        let mut second = Second::new();
+        for (tick, id) in [(1, 21), (2, 0), (3, 34), (4, 34)] {
+            second_at(&mut second, &mac, tick, 1);
+            second.processes[0].identity.unique_id = id;
+            assert_eq!(process.append(&second), Outcome::Written);
+            mac.wait(1);
+        }
+
+        let find = |first| {
+            search(&path, first..START + 4, None, None, "1", || false)
+                .unwrap()
+                .unwrap()
+        };
+        let all = find(START);
+        let recent = find(START + 2);
+
+        let ids: Vec<_> = all
+            .members
+            .iter()
+            .map(|member| member.identity.unique_id)
+            .collect();
+        assert_eq!(ids, [21, 34]);
+        assert!(all.unidentified);
+        assert_eq!(recent.members, all.members[1..]);
+        assert!(!recent.unidentified);
+    }
+
+    #[test]
+    fn an_exact_pid_can_find_a_member_beyond_the_unfiltered_limit() {
+        // With more concurrent processes than one result can hold, narrow by PID,
+        // then try the same PID and executable in a different App.
+        let scratch = Scratch::new("search-limit");
+        let (path, mac, mut process) = start(&scratch);
+        let mut second = Second::new();
+        second_at(&mut second, &mac, 1, 129);
+        assert_eq!(process.append(&second), Outcome::Written);
+        let find = |group: Option<&Group>, text: &str| {
+            search(&path, START..START + 1, None, group, text, || false)
+                .unwrap()
+                .unwrap()
+        };
+
+        let all = find(None, "");
+        let mut group = all.members[0].group.clone();
+        let last = find(Some(&group), "129");
+        group.app = b"/Applications/Another.app".to_vec();
+        let other = find(Some(&group), "129");
+
+        assert_eq!(all.members.len(), 128);
+        assert!(all.truncated);
+        assert_eq!(last.members.len(), 1);
+        assert_eq!(last.members[0].identity.pid, 129);
+        assert!(!last.truncated);
+        assert!(other.members.is_empty());
+    }
+
+    #[test]
+    fn a_search_finds_a_job_that_exited_between_samples_open_and_sealed() {
+        // Search by part of an executable's name after its only evidence, an exit,
+        // has left the newest tick. Repeat the same query after sealing.
+        let scratch = Scratch::new("search-exited");
+        let (path, mut mac, mut process) = start(&scratch);
+        let mut second = Second::new();
+        second_at(&mut second, &mac, 1, 1);
+        let job = second.processes.pop().unwrap();
+        second.events.push(SecondEvent {
+            number: 1,
+            identity: job.identity,
+            program: job.program,
+            kind: EventKind::Exit(ExitNoticed::OnExit),
+            exit: None,
+        });
+        assert_eq!(process.append(&second), Outcome::Written);
+        mac.wait(1);
+        second_at(&mut second, &mac, 2, 0);
+        assert_eq!(process.append(&second), Outcome::Written);
+
+        let find = || {
+            search(&path, START..START + 2, None, None, "OO", || false)
+                .unwrap()
+                .unwrap()
+        };
+        let open = find();
+        drop(process);
+        drop(Process::start(&path, &mac, [2; 16], &mut no_steps).unwrap());
+        let sealed = find();
+
+        assert_eq!(
+            open.members,
+            [Member {
+                group: Group {
+                    kind: KeyKind::Bundle,
+                    app: b"/Applications/Tool.app".to_vec(),
+                    executable: b"tool".to_vec(),
+                },
+                boot: mac.boot,
+                identity: job.identity,
+            }]
+        );
+        assert_eq!(open.members, sealed.members);
+        assert!(!open.truncated);
+        assert!(!open.unidentified);
+    }
+
+    fn start(scratch: &Scratch) -> (std::path::PathBuf, Mac, Process) {
+        let path = recording_path(&scratch.0);
+        let mac = Mac::booted_at(START - 60);
+        let process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+        (path, mac, process)
+    }
+}
