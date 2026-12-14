@@ -1313,7 +1313,9 @@ time (`recording_files/src/retention.rs`).
 - **How long a shortened period takes.** Cutting ten years to one day leaves about 5.36 million
   files, about 21.8 hours of seals at 4,096 each. Readers stop reading expired files at once, by
   their stamp, so the user sees the shorter period immediately. Only the disk space comes back
-  over those hours.
+  over those hours. For current process recordings the [accepted exception](implementation-plan.md#r3-cleanup-exception)
+  allows this delay for large cuts. It leaves the cutoff and the one-day default unchanged.
+  An unreadable policy, failed unlink or ambiguous source can extend the delay further.
 - **Mixed files.** Expired ticks can remain on disk until the last contributing tick expires.
   A query that crosses the cutoff cannot use an expired peak, including on a hold. A separate
   deadline for sensitive detail must account for the physical lifetime of each file.
@@ -1385,6 +1387,20 @@ builds them in one profile and runs the window.
   `reserve` or `backlog`. A checkpoint failure gives `checkpoint`. A gap retries on the
   next tick. A failed interface scan clears just that scan's readings. The next good scan
   establishes a new network baseline. Other sources keep recording.
+- **Cleanup.** With progress enabled, the collector repeats the last completed retention
+  pass after each append result and at shutdown. Until the first pass there is no report.
+
+  ```text
+  cleanup 1 removed remaining incomplete failed
+  ```
+
+  `removed` counts successful unlinks in that pass, at most 4,096. `remaining` counts
+  known expired files left behind. If `incomplete` is 1, this count is a lower bound.
+  Zero then means the number left is unknown. A `failed` value of 1 reports a failure or
+  a safety check that deferred cleanup. Both flags otherwise read 0. Only a complete
+  report with zero remaining and neither flag set clears the warning for that run.
+  A report says nothing about free bytes or expired rows inside a mixed file.
+  It cannot advance a tick position or restart the stalled-write timer.
 - **Visibility.** Settings shows the latest positions, backlog age and run totals. After
   three seconds without progress the desktop distinguishes a stalled write from silence
   after a completed tick. Repeated attempts with no append and no result cannot restart
