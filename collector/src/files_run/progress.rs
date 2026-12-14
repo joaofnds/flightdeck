@@ -78,12 +78,18 @@ impl Reporter {
         checkpoint: io::Result<Position>,
     ) -> io::Result<()> {
         let tick = self.current.sampled;
-        let reason = match outcome {
-            Outcome::Written => Reason::Recording,
-            Outcome::Paused => Reason::DiskFull,
-            Outcome::ReserveUnavailable => Reason::Reserve,
-            Outcome::Backlog => Reason::Backlog,
-            Outcome::Gap { .. } => Reason::Gap,
+        let (reason, pause) = match outcome {
+            Outcome::Written => (Reason::Recording, None),
+            Outcome::Paused => (Reason::DiskFull, Some("the disk is full")),
+            Outcome::ReserveUnavailable => (
+                Reason::Reserve,
+                Some("the recording's disk reserve is unavailable"),
+            ),
+            Outcome::Backlog => (
+                Reason::Backlog,
+                Some("waiting for room in the open directory"),
+            ),
+            Outcome::Gap { .. } => (Reason::Gap, Some("writing a sample failed")),
         };
         if outcome == Outcome::Written {
             self.current.appended = tick;
@@ -92,7 +98,7 @@ impl Reporter {
         }
         self.checkpoint = checkpoint.inspect_err(|_| self.checkpoint_failed())?;
         if self.previous != Some(reason) {
-            transition(tick, outcome);
+            transition(tick, outcome, pause);
             self.previous = Some(reason);
         }
         self.current.reason = reason;
@@ -134,28 +140,22 @@ impl Reporter {
 
 /// Keep the original transition lines for older supervisors. A run of failed writes costs
 /// one diagnostic, even if the status pipe stays full for the entire run.
-fn transition(tick: u64, outcome: Outcome) {
-    let reason = match outcome {
-        Outcome::Written => {
-            tell(&[told::RECORDING]);
-            diagnostics::error(format_args!("collector: tick {tick} records"));
-            return;
-        }
-        Outcome::Paused => "the disk is full",
-        Outcome::ReserveUnavailable => "the recording's disk reserve is unavailable",
-        Outcome::Backlog => "waiting for room in the open directory",
-        Outcome::Gap { error, cleanup } => {
-            diagnostics::error(format_args!(
-                "collector: tick {tick} is a gap, write failed with {error:?}, cleanup {cleanup:?}"
-            ));
-            tell(&[told::PAUSED, "writing a sample failed"]);
-            return;
-        }
+fn transition(tick: u64, outcome: Outcome, pause: Option<&str>) {
+    let Some(reason) = pause else {
+        tell(&[told::RECORDING]);
+        diagnostics::error(format_args!("collector: tick {tick} records"));
+        return;
     };
-    diagnostics::error(format_args!(
-        "collector: tick {tick} paused the recording, {reason}"
-    ));
     tell(&[told::PAUSED, reason]);
+    if let Outcome::Gap { error, cleanup } = outcome {
+        diagnostics::error(format_args!(
+            "collector: tick {tick} is a gap, write failed with {error:?}, cleanup {cleanup:?}"
+        ));
+    } else {
+        diagnostics::error(format_args!(
+            "collector: tick {tick} paused the recording, {reason}"
+        ));
+    }
 }
 
 #[derive(Default)]
