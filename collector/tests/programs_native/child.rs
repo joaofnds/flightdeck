@@ -16,14 +16,14 @@ mod ports;
 mod setexec;
 
 pub fn run(test: &str) -> ! {
+    // This alarm also bounds the command wait. A shorter socket timeout can kill
+    // the helper while the parent is still sampling its acknowledged image.
     std::hint::black_box(unsafe { alarm(20) });
     let root = PathBuf::from(std::env::var_os(ROOT).unwrap());
     let phase = std::env::var(PHASE).unwrap().parse::<u32>().unwrap();
     assert!(phase <= EXECUTIONS);
     let mode = std::env::var(MODE).unwrap();
     let mut peer = UnixStream::connect(root.join("control")).unwrap();
-    peer.set_read_timeout(Some(std::time::Duration::from_secs(5)))
-        .unwrap();
     if mode == "fork" {
         fork::run(&mut peer);
     }
