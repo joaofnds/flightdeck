@@ -836,7 +836,11 @@ impl FileDecoder {
             kept_from: spans.kept_from,
             ..Points::new(&spans.lines)
         };
-        let seconds = self.read_sealed_minute(file, name, &request, &request.readings())?;
+        let mut seconds = self.read_sealed_minute(file, name, &request, &request.readings())?;
+        for owner in &mut seconds.owners {
+            // The decoder just created this minute and has not cached any of its rows.
+            Arc::get_mut(owner).ok_or(Refusal)?.reduce(spans.level)?;
+        }
         *spans = Spans::of(spans.level, spans.seconds.clone(), request.asked());
         spans.kept_from = request.kept_from;
         spans.first_stamp = seconds.first_stamp;

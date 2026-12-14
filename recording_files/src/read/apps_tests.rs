@@ -1813,6 +1813,66 @@ fn a_read_keeps_memory_in_proportion_to_its_apps_readings() {
     assert!(kept < held * BYTES_HELD_MAX, "{kept} bytes kept");
 }
 
+#[test]
+fn an_older_minute_with_four_hundred_apps_fits_its_share_of_the_hour() {
+    // Goal: a chart can read a full hour of old minutes within the fallback budget.
+    // Method: remove the optional counts from a minute with 400 active owners on
+    // every tick. Limit the retained data to a sixtieth of the query allowance.
+    use super::{open_cache::POINT_BYTES_MAX, plan::Plan};
+    use crate::directory::Directory;
+    use crate::test_files::{columns_of, columns_written};
+    let scratch = Scratch::new("legacy-hour");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING - MINUTE);
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    let mut second = Second::new();
+    for tick in 1..=MINUTE {
+        second_at(&mut second, &mac, tick, 400);
+        for (index, row) in second.processes.iter_mut().enumerate() {
+            row.program = u32::try_from(index).unwrap();
+        }
+        assert_eq!(
+            process.appender.append(&second, many_apps),
+            Outcome::Written
+        );
+        mac.wait(1);
+    }
+    process.appender.close();
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let file = minute_file_of(&path, MORNING / MINUTE);
+    let (mut columns, fields) = columns_of(&std::fs::read(&file).unwrap(), MINUTE_MAGIC);
+    columns.retain(|column| {
+        column.id != crate::lines::counts::MINUTE_COUNTS
+            && column.id != crate::minute::members::MEMBERS
+    });
+    std::fs::write(
+        file,
+        columns_written(&(columns, fields), MINUTE_MAGIC).unwrap(),
+    )
+    .unwrap();
+
+    let root = Directory::open(&path).unwrap();
+    let range = MORNING..MORNING + HOUR;
+    let plan = Plan::new(&range, Level::TenSeconds, 0);
+    let mut points = Points::with_apps(&[], &[CPU]);
+    points.clear(Level::TenSeconds, &range);
+    let mut left = POINT_BYTES_MAX / 60;
+    Reader::new()
+        .read_summaries(&root, &plan, &mut points, &mut left)
+        .unwrap();
+
+    let ranked = points.ranked_apps(CPU).unwrap();
+    assert_eq!(ranked.ranked().len(), 400);
+    assert_eq!(ranked.evidence().measured, 24_000);
+    assert_eq!(points.count(), 6);
+    let other = points.app_points(CPU, &[]).unwrap();
+    assert_eq!(other.evidence(0, OwnerLine::Other).measured, 4_000);
+    eprintln!(
+        "400 Apps charged {} bytes per minute",
+        POINT_BYTES_MAX / 60 - left
+    );
+}
+
 /// The programs of `many_apps`.
 const MANY_APPS: usize = 600;
 /// The most bytes a read keeps for each App of a file and for each of its readings: its key, its

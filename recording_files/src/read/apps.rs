@@ -306,6 +306,47 @@ impl FileOwners {
         )
     }
 
+    /// A minute read through exact rows can hold far more owner ticks than
+    /// spans. Reduce before retaining it. Sparse owners may cost less as ticks.
+    pub(super) fn reduce(&mut self, level: Level) -> Result<(), ReadError> {
+        if !matches!(self.readings, FileReadings::Seconds { .. }) {
+            return Ok(());
+        }
+        let width = level.span_seconds();
+        let start = |second: u64| second.strict_sub(second.strict_rem(width));
+        let mut totals = BTreeMap::<u64, SpanTotals>::new();
+        for point in &self.points {
+            totals
+                .entry(start(point.second))
+                .or_default()
+                .add(point.totals)?;
+        }
+        let kind = MEASURES[self.measure].kind;
+        let mut readings = Vec::<(u32, u64, AppSummary)>::new();
+        for owner in 0..self.keys.len() {
+            self.owner_readings(owner, 0..self.points.len(), None, |index, summary| {
+                let key = (u32_from_usize(owner), start(self.points[index].second));
+                if let Some(last) = readings.last_mut()
+                    && (last.0, last.1) == key
+                {
+                    return last.2.merge(kind, summary);
+                }
+                readings.push((key.0, key.1, *summary));
+                Ok(())
+            })?;
+        }
+        let reduced = Self::spans(
+            (self.measure, self.held.owners()),
+            self.keys.clone(),
+            totals,
+            readings,
+        )?;
+        if reduced.kept_bytes() < self.kept_bytes() {
+            *self = reduced;
+        }
+        Ok(())
+    }
+
     /// The owners `owners` under measure `measure`, whose keys are `keys`, of a file of spans, each
     /// span a point, whose totals `totals` gives by the span's first wall second, from
     /// `readings`, each an owner's index in `keys`, the first wall second of a span and the
