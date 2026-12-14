@@ -270,14 +270,6 @@ fn a_full_batch_of_refused_names_cannot_hide_a_later_file_in_the_same_day() {
         let name = crate::names::minute_name(MORNING / 60, run(2), part, 1);
         std::fs::create_dir(day.join(name.as_str())).unwrap();
     }
-    let last = std::fs::read_dir(&day)
-        .unwrap()
-        .last()
-        .unwrap()
-        .unwrap()
-        .path();
-    std::fs::remove_dir(&last).unwrap();
-    std::fs::write(&last, []).unwrap();
     crate::directory::FAIL_LIST_AFTER.set((crate::lifecycle::DAY_ENTRIES_MAX, 4_097));
 
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
@@ -286,7 +278,16 @@ fn a_full_batch_of_refused_names_cannot_hide_a_later_file_in_the_same_day() {
     assert!(interrupted.incomplete);
     assert!(interrupted.failed);
     assert_eq!(interrupted.remaining, 4_097);
-    assert!(last.exists());
+    assert_eq!(interrupted.removed, 0);
+
+    let last = std::fs::read_dir(&day)
+        .unwrap()
+        .last()
+        .unwrap()
+        .unwrap()
+        .path();
+    std::fs::remove_dir(&last).unwrap();
+    std::fs::write(&last, []).unwrap();
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
     assert!(!last.exists());
     assert_eq!(super::names(&day).len(), 4_096);
