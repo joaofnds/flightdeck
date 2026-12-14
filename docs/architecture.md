@@ -59,18 +59,15 @@ another protocol, from a process of another build, ends that process. A Quit ask
 to stop with SIGTERM, so it seals its last file, and kills its process group if it has not
 exited within five seconds.
 
-The user's own window also ends the recording an older version kept,
-`~/Library/Application Support/Flightdeck/flightdeck.recording`, so one collector reads the Mac.
-It never reads that recording's readings. It asks that version's recorder to stop through the
-recording's control file, since that recorder outlives an app killed without a Quit, and carries
-the retention period the user saved to it over to the files recording. It checks once a minute
-while it runs, walking the older recording's files at most once an hour, and deletes the older
-recording when a walk finds its newest file modification older than the files recording's
-retention period. A walk that found it within the period is repeated before any deletion, so a
-file the older recorder wrote since keeps it. The deletion
-(`collector::recording::delete`) leaves the recording while a process of the older version holds
-its lifetime lock ([`older_recording.rs`](../desktop/src/older_recording.rs);
-[collector guide](collector.md#the-recording-an-older-version-kept)).
+Before starting the user's collector, the [upgrade](../collector/src/recording/upgrade.rs)
+asks the old recorder to stop through the control file in
+`~/Library/Application Support/Flightdeck/flightdeck.recording`. It must hold the old writer's
+locks before importing its retention period. A period already saved in the new recording wins.
+The histories stay separate. The [background check](../desktop/src/older_recording.rs)
+uses the old recording's retention clock and [publication metadata](../collector/src/recording/age.rs)
+to verify the age of the newest reading. It preserves the directory when it cannot establish
+ownership or expiry. The [collector guide](collector.md#the-recording-an-older-version-kept)
+describes the grace period, recovery records and interruption checks.
 
 | Part | Responsibility | Starting point |
 | --- | --- | --- |

@@ -235,10 +235,15 @@ runs the recording process). Each start recovers what the run before it left uns
 ### The recording an older version kept
 
 Earlier releases recorded into `flightdeck.recording`. A default launch asks that recorder
-to stop, checks the recording identity and idle controls, and takes the registration,
-recorder, collector, persister and files writer locks on the old directory. A busy writer
-or an unreadable preference stops the handoff. Quit the old recorder and retry. Preserve
-a private backup if the error persists. Explicit `--files` launches skip this handoff.
+to stop through its control file. After a successful stop request, the app allows up to
+ten seconds for the old writer to finish saving. It releases any locks it acquired before
+waiting and retries only when an old role lock is busy. It must hold the registration,
+recorder, collector, persister and files writer locks together and verify the identity,
+retention preference and idle controls before the new collector can start.
+If the wait expires, quit the older app, let it finish saving and retry. An unreadable
+preference, a change to the recording or its period, or a replaced lock stops the
+handoff. Keep a private backup if the error persists. Explicit `--files` launches
+skip this handoff.
 
 An explicit period in `recording` wins. Otherwise the app imports `retention/period` from
 the older recording, using its one-day default when absent. Import requires the destination
@@ -254,10 +259,21 @@ hourly unless the period shortens. It checks each writer 3 or 4 window against t
 link, boot offset and saved clock. The newest verified reading must exceed the period
 plus 60 seconds of reader grace. Within a boot only continuous time advances age. After
 a restart of the Mac, elapsed wall time is capped at current uptime because the legacy
-clock's wall time has no checksum. This can delay removal. A missing clock, an event
-without verifiable time bounds, an incomplete publication or a surviving shared-memory
-ring keeps the recording. The app never unlinks rings by name. Errors stop checks until
-the next launch. See [Inspect an older recording](legacy-inspection.md) for private viewing.
+clock's wall time has no checksum. This can delay removal.
+
+On clean shutdown, 0.3.54 can leave a final recovery record even when it has no
+events left to save. For writer 4, the app checks that this record ends the last
+verified window of the same run and boot with no extra events or losses. The metadata,
+the retention index entry and the seal named by the run and boot must all link to
+the same file. Its index time can delay removal. It cannot establish age by itself.
+The check indexes at most 4,096 final records and preserves the whole recording if
+it finds more.
+
+Writer 3 recovery records, incomplete publications, unverified recovery data and a
+missing clock all keep the recording. A surviving shared-memory ring also keeps it.
+The app never unlinks rings by name. A failed check logs the reason and stops cleanup
+until the next launch. Leave recovery files in place. See
+[Inspect an older recording](legacy-inspection.md) for private viewing.
 
 Only an expired tree can receive a retirement receipt in the files directory. It records
 the recording identity and both roots’ devices, inodes and creation times, plus 20 bytes per entry for
