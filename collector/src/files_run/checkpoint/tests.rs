@@ -135,6 +135,7 @@ fn an_append_during_a_sync_needs_its_own_confirmation() {
     // keeps the unconfirmed sample and its age visible.
     // Method: rotate during a checkpoint, confirm only its input, then finish with plain sync.
     let mut run = Trial::new("concurrent");
+    run.second.tick.tick = 8;
     let mut state = State::new(&run.appender).unwrap();
     let mut batch = Checkpoint::new(&run.appender).unwrap();
     run.append(&mut state, 0, 30);
@@ -147,6 +148,7 @@ fn an_append_during_a_sync_needs_its_own_confirmation() {
         .unwrap();
 
     assert_eq!(state.progress.durable, 1);
+    assert_eq!(state.progress.durable_tick, 9);
     assert_eq!(
         state.progress.age_ns(33 * TICK_PERIOD_NS),
         2 * TICK_PERIOD_NS
@@ -159,6 +161,7 @@ fn an_append_during_a_sync_needs_its_own_confirmation() {
     assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Unsupported);
     assert_eq!(state.progress.durable, 1);
     assert_eq!(state.progress.plain, 1);
+    assert_eq!(state.progress.durable_tick, 9);
     assert_eq!(state.progress.oldest_ns, Some(31 * TICK_PERIOD_NS));
 }
 

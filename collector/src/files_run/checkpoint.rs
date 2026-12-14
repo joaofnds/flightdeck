@@ -43,6 +43,11 @@ struct Progress {
     sampled: u64,
     appended: u64,
     durable: u64,
+    // Tick positions can jump after sleep or a failed write. A batch confirms only the
+    // position it took, even when acquisition appends again during the sync.
+    appended_tick: u64,
+    syncing_tick: u64,
+    durable_tick: u64,
     plain: u64,
     /// Includes the batch the worker has taken but has not yet confirmed.
     oldest_ns: Option<u64>,
@@ -80,13 +85,13 @@ impl Checkpoints {
         })
     }
 
-    pub(super) fn sampled(&self, awake_ns: u64) -> io::Result<()> {
+    pub(super) fn sampled(&self, awake_ns: u64) -> io::Result<Position> {
         let mut state = self.state.lock().map_err(|_| io::ErrorKind::Other)?;
         state.sampled(awake_ns)?;
         if state.progress.oldest_ns.is_none() {
             self.watchdog.wake();
         }
-        Ok(())
+        Ok(state.progress.position(awake_ns))
     }
 
     pub(super) fn observe(
@@ -94,20 +99,22 @@ impl Checkpoints {
         appender: &Appender,
         tick: &Tick,
         outcome: Outcome,
-    ) -> io::Result<()> {
+    ) -> io::Result<Position> {
         let mut state = self.state.lock().map_err(|_| io::ErrorKind::Other)?;
         let was_empty = state.pending_since_ns.is_none();
         state.observe(appender, tick, outcome);
         if was_empty && state.pending_since_ns.is_some() {
             self.worker.thread().unpark();
         }
-        let observed = state.finish_append(observation_times(self.timebase)?.awake_ns);
+        let now_ns = observation_times(self.timebase)?.awake_ns;
+        let observed = state.finish_append(now_ns);
+        let position = state.progress.position(now_ns);
         drop(state);
         if observed.is_err() || self.worker.is_finished() {
             tell(&[told::PAUSED, "waiting for a recording checkpoint"]);
             return Err(io::Error::other("the recording checkpoint failed"));
         }
-        Ok(())
+        Ok(position)
     }
 
     pub(super) fn finish(self) -> io::Result<Meter> {
@@ -191,6 +198,7 @@ impl State {
     fn observe(&mut self, appender: &Appender, tick: &Tick, outcome: Outcome) {
         if outcome == Outcome::Written {
             self.progress.appended = self.progress.appended.strict_add(1);
+            self.progress.appended_tick = tick.tick;
             assert!(self.progress.appended <= self.progress.sampled);
             // Neither observations nor checkpoints run during sleep.
             self.progress.oldest_ns.get_or_insert(tick.awake_ns);
@@ -234,6 +242,7 @@ impl State {
         assert_eq!(batch.file_count(), 0);
         std::mem::swap(batch, &mut self.pending);
         self.pending_since_ns = None;
+        self.progress.syncing_tick = self.progress.appended_tick;
         Ok(Step::Sync(self.progress.appended))
     }
 
@@ -256,6 +265,7 @@ impl State {
             return Err(io::ErrorKind::Unsupported.into());
         }
         progress.durable = through;
+        progress.durable_tick = progress.syncing_tick;
         progress.oldest_ns = self.pending_since_ns;
         if age_ns > LIMIT_NS {
             self.failed = Some(io::ErrorKind::TimedOut);
@@ -265,7 +275,20 @@ impl State {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Position {
+    pub(super) durable: u64,
+    pub(super) age_ns: u64,
+}
+
 impl Progress {
+    fn position(&self, now_ns: u64) -> Position {
+        Position {
+            durable: self.durable_tick,
+            age_ns: self.age_ns(now_ns),
+        }
+    }
+
     fn synced(&mut self, target: CheckpointSync) {
         let count = match target {
             CheckpointSync::File => &mut self.files,

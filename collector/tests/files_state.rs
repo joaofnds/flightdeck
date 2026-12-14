@@ -20,7 +20,7 @@ mod tests {
 
     use std::os::unix::process::CommandExt;
 
-    use collector::files::told::PROTOCOL;
+    use collector::files::told::{PROGRESS_ENV, PROTOCOL, Progress, Reason};
     use recording_files::full_disk::{Disk, fill, free};
     use recording_files::lifecycle::Recording;
     use recording_files::parts::Parts;
@@ -43,6 +43,96 @@ mod tests {
             String::from_utf8(output.stdout).unwrap(),
             format!("{PROTOCOL}\nrecording\n")
         );
+    }
+
+    #[test]
+    fn progress_distinguishes_sampling_appending_and_the_final_flush() {
+        // Goal: a supervisor can tell which work is still in flight after a good tick.
+        // Method: request progress for two writes, then inspect the final checkpoint and seal.
+        let scratch = Scratch::new("files-progress");
+
+        let output = timed(&scratch.path.join("recording"), 2)
+            .env(PROGRESS_ENV, "1")
+            .output()
+            .unwrap();
+
+        assert!(output.status.success(), "{output:?}");
+        let text = String::from_utf8(output.stdout).unwrap();
+        let reports: Vec<_> = text.lines().filter_map(Progress::parse).collect();
+        assert_eq!(reports.len(), 5, "{text}");
+        assert_eq!(reports[0].reason, Reason::Writing);
+        assert_eq!(reports[1].reason, Reason::Recording);
+        assert!(reports[1].appended > 0);
+        assert_eq!(reports[2].reason, Reason::Writing);
+        assert!(reports[2].sampled > reports[1].sampled);
+        assert_eq!(reports[2].appended, reports[1].appended);
+        assert_eq!(reports[3].appended, reports[2].sampled);
+        assert_eq!(reports[4].durable, reports[3].appended);
+        assert_eq!(reports[4].sealed, reports[3].appended);
+        assert_eq!(reports[4].backlog_ns, 0);
+    }
+
+    #[test]
+    fn progress_repeats_after_a_full_pipe_loses_the_first_transition() {
+        // Goal: a supervisor that stopped reading can recover without another state change.
+        // Method: share the nonblocking pipe, fill it after the greeting, then drain it after
+        // the first transition. Only the repeated snapshots can say recording now.
+        use std::io::{ErrorKind, Read, Write};
+        let scratch = Scratch::new("files-progress-pipe");
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        let mut child = timed(&scratch.path.join("recording"), 5)
+            .env(PROGRESS_ENV, "1")
+            .stdout(writer.try_clone().unwrap())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut output = BufReader::new(reader);
+        let mut greeting = String::new();
+        output.read_line(&mut greeting).unwrap();
+        assert_eq!(greeting.trim_end(), PROTOCOL);
+
+        let mut bytes = 0;
+        for size in [512, 1] {
+            for _ in 0..4096 {
+                match writer.write(&[b'x'; 512][..size]) {
+                    Ok(written) => bytes += written,
+                    Err(error) if error.kind() == ErrorKind::WouldBlock => break,
+                    Err(error) => panic!("{error}"),
+                }
+            }
+        }
+        drop(writer);
+        let diagnostic = "telling the app failed";
+        let mut errors = BufReader::new(child.stderr.take().unwrap()).lines();
+        let mut dropped = 0;
+        for line in errors.by_ref() {
+            let line = line.unwrap();
+            dropped += usize::from(line.contains(diagnostic));
+            if line.ends_with(" records") {
+                break;
+            }
+        }
+        assert_eq!(dropped, 1);
+        let mut filler = vec![0; bytes];
+        output.read_exact(&mut filler).unwrap();
+        assert!(filler.iter().all(|&byte| byte == b'x'));
+        let lines: Vec<_> = output.lines().map(Result::unwrap).collect();
+        let reports: Vec<_> = lines
+            .iter()
+            .filter_map(|line| Progress::parse(line))
+            .collect();
+
+        assert!(child.wait().unwrap().success());
+        assert!(!errors.any(|line| line.unwrap().contains(diagnostic)));
+        assert!(!lines.iter().any(|line| line == "recording"));
+        assert!(
+            reports
+                .iter()
+                .any(|report| report.reason == Reason::Recording
+                    && report.appended > 1
+                    && report.durable < report.appended)
+        );
+        assert!(reports.last().unwrap().durable >= 5);
     }
 
     #[test]
@@ -241,17 +331,26 @@ mod tests {
         // Method: record on a small disk image, fill the disk, then free it, and read the lines
         // the process wrote at each change.
         let disk = Disk::attached("pause", 8).unwrap();
-        let running = Running::start(&disk.mount().join("recording"));
-        assert_eq!(running.line_past_greeting(), Some("recording".to_owned()));
+        let running = Running::started(
+            Command::new(COLLECTOR)
+                .env(PROGRESS_ENV, "1")
+                .arg("--files")
+                .arg(disk.mount().join("recording")),
+        );
+        let first = running.until_progress(Reason::Recording, 30);
         let filler = disk.mount().join("filler");
         fill(&filler).unwrap();
 
-        let paused = running.line(Duration::from_secs(30));
+        let paused = running.until_progress(Reason::DiskFull, 30);
         free(&filler).unwrap();
-        let resumed = running.line(Duration::from_secs(150));
+        let resumed = running.until_progress(Reason::Recording, 150);
 
-        assert_eq!(paused.as_deref(), Some("paused: the disk is full"));
-        assert_eq!(resumed.as_deref(), Some("recording"));
+        assert!(paused.appended >= first.appended);
+        assert!(paused.sampled > paused.appended);
+        assert!(paused.lost_ticks > first.lost_ticks);
+        assert!(resumed.appended > paused.sampled);
+        assert_eq!(resumed.appended, resumed.sampled);
+        assert!(resumed.lost_ticks >= paused.lost_ticks);
     }
 
     #[test]
@@ -427,6 +526,22 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(50));
             }
             None
+        }
+
+        fn until_progress(&self, reason: Reason, seconds: u64) -> Progress {
+            let deadline = Instant::now() + Duration::from_secs(seconds);
+            for _ in 0..512 {
+                let Some(line) = self.line(deadline.saturating_duration_since(Instant::now()))
+                else {
+                    break;
+                };
+                if let Some(report) = Progress::parse(&line)
+                    && report.reason == reason
+                {
+                    return report;
+                }
+            }
+            panic!("did not see {reason:?} within {seconds} s");
         }
 
         /// The next line the process writes within `limit`, or `None` where none came, since the

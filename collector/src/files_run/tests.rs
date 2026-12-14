@@ -229,7 +229,10 @@ fn the_sweep_names_the_part_that_took_the_tick() {
                 &run.collector,
                 &mut run.appender,
                 &checkpoints,
-                tick,
+                super::TickDue {
+                    tick,
+                    next_deadline: u64::MAX,
+                },
                 &times,
             )
             .unwrap();
@@ -248,6 +251,47 @@ fn the_sweep_names_the_part_that_took_the_tick() {
     checkpoints.finish().unwrap();
 }
 
+#[test]
+fn a_failed_append_replaces_the_good_state_and_retries_with_the_same_sources() {
+    // Goal: a write refusal with free space is a gap and cannot leave the app saying recording.
+    // Method: close the first part, refuse new files for two ticks, then restore write access.
+    use collector::files::told::Reason;
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut run = AcquisitionRun::open("gap-retry");
+    let checkpoints = run.checkpoints();
+    let open = run.directory.0.join("open");
+    let steps = [
+        (1, 0o700, Reason::Recording, 1, 0),
+        (2, 0o500, Reason::Gap, 1, 1),
+        (3, 0o500, Reason::Gap, 1, 2),
+        (5, 0o700, Reason::Recording, 5, 3),
+    ];
+
+    for (tick, mode, reason, appended, lost) in steps {
+        run.appender.close();
+        std::fs::set_permissions(&open, PermissionsExt::from_mode(mode)).unwrap();
+        let times = run
+            .acquisition
+            .record_read(&mut run.collector, run.timebase)
+            .unwrap();
+        let due = super::TickDue {
+            tick,
+            next_deadline: u64::MAX,
+        };
+        run.acquisition
+            .record_append(&run.collector, &mut run.appender, &checkpoints, due, &times)
+            .unwrap();
+
+        let report = run.acquisition.reporter.current;
+        assert_eq!(report.sampled, tick);
+        assert_eq!(report.appended, appended);
+        assert_eq!(report.reason, reason);
+        assert_eq!(report.lost_ticks, lost);
+    }
+    checkpoints.finish().unwrap();
+}
+
 /// An acquisition appending to a recording of its own, which it removes when dropped.
 struct AcquisitionRun {
     acquisition: super::Acquisition,
@@ -255,7 +299,7 @@ struct AcquisitionRun {
     appender: Appender,
     timebase: Timebase,
     recording: Recording,
-    _directory: ScratchDirectory,
+    directory: ScratchDirectory,
 }
 
 impl AcquisitionRun {
@@ -286,7 +330,7 @@ impl AcquisitionRun {
             appender,
             timebase,
             recording,
-            _directory: directory,
+            directory,
         }
     }
 

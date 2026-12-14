@@ -7,8 +7,8 @@ use std::io;
 use std::os::fd::FromRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use collector::clock::ObservationTimes;
@@ -34,6 +34,7 @@ use recording_files::second::Second;
 use crate::stop;
 
 mod checkpoint;
+mod progress;
 
 #[cfg(any(test, feature = "incident-probe"))]
 mod incident;
@@ -71,7 +72,8 @@ pub fn run(options: &FilesOptions) -> io::Result<()> {
         mut acquisition,
     } = run_start(path, timebase, run_builder)?;
     let sealing = Arc::new(AtomicBool::new(true));
-    let seal_thread = run_seal_thread(sealer, timebase, unsaved_told, &sealing)?;
+    let seals = Arc::clone(&acquisition.reporter.seals);
+    let seal_thread = run_seal_thread(sealer, timebase, unsaved_told, &sealing, seals)?;
     let checkpoints = checkpoint::Checkpoints::start(&appender, timebase, recording.startup_sync());
     let recorded = checkpoints.and_then(|checkpoints| {
         let run = acquisition.record(
@@ -85,7 +87,9 @@ pub fn run(options: &FilesOptions) -> io::Result<()> {
         // The tracker follows no process once the ticks end. Bound the processes the report
         // counts before waiting for a checkpoint or sealing the run's last file.
         let last = run_report::marker_child();
-        let meter = checkpoints.finish()?;
+        let meter = checkpoints
+            .finish()
+            .inspect_err(|_| acquisition.reporter.checkpoint_failed())?;
         run.map(|()| (meter, last))
     });
     appender.end();
@@ -94,6 +98,7 @@ pub fn run(options: &FilesOptions) -> io::Result<()> {
         .map_err(|_| io::Error::other("the seal thread panicked"))?;
     // A seal thread that ended ends the acquisition too, so its reason comes first.
     let (checkpoint_meter, last_marker) = passes.and(recorded)?;
+    acquisition.reporter.finished();
     acquisition.meter.absorb(&checkpoint_meter)?;
     acquisition.meter.absorb(&sealing_meter)?;
     let marks = Marks {
@@ -169,6 +174,12 @@ fn run_start(
     };
     let appender = Appender::new(&recording, run, &start)?;
     let acquisition = Acquisition::new(&collector, meter, processes::own_pid()?);
+    acquisition
+        .reporter
+        .seals
+        .lock()
+        .map_err(|_| io::ErrorKind::Other)?
+        .observe(&sealer);
     #[cfg(any(test, feature = "incident-probe"))]
     let acquisition = acquisition.with_probe(probe);
     Ok(Started {
@@ -199,6 +210,7 @@ fn run_seal_thread(
     timebase: Timebase,
     unsaved_told: bool,
     sealing: &Arc<AtomicBool>,
+    seals: Arc<Mutex<progress::Seals>>,
 ) -> io::Result<std::thread::JoinHandle<(io::Result<()>, Meter)>> {
     let sealing = Arc::clone(sealing);
     std::thread::Builder::new()
@@ -206,7 +218,7 @@ fn run_seal_thread(
         .spawn(move || {
             let _sealing = Sealing(&sealing);
             let mut meter = Meter::default();
-            let passes = seal_loop(&mut sealer, timebase, unsaved_told, &mut meter);
+            let passes = seal_loop(&mut sealer, timebase, unsaved_told, &mut meter, &seals);
             (passes, meter)
         })
 }
@@ -292,6 +304,8 @@ fn input_watch() {
 struct Acquisition {
     #[cfg(any(test, feature = "incident-probe"))]
     probe: Option<incident::Probe>,
+    reporter: progress::Reporter,
+    append_times: progress::AppendTimes,
     fill: SecondFill,
     dictionary: FilesDictionary,
     second: Second,
@@ -310,11 +324,16 @@ struct Acquisition {
     part_last: Option<u32>,
 }
 
-/// What recording a tick did: the number it gave the tick, what appending its second did, and
-/// the tick that follows it.
+/// The tick read and the first deadline after it.
+#[derive(Clone, Copy)]
+struct TickDue {
+    tick: u64,
+    next_deadline: u64,
+}
+
+/// The tick recorded and the first tick still ahead after appending.
 struct TickRecorded {
     tick: u64,
-    outcome: Outcome,
     following: u64,
 }
 
@@ -323,6 +342,8 @@ impl Acquisition {
     /// `recording_pid`.
     fn new(collector: &Collector, meter: Meter, recording_pid: i32) -> Self {
         Self {
+            reporter: progress::Reporter::new(),
+            append_times: progress::AppendTimes::default(),
             fill: SecondFill::new(collector, recording_pid),
             #[cfg(any(test, feature = "incident-probe"))]
             probe: None,
@@ -363,7 +384,6 @@ impl Acquisition {
         let timebase = checkpoints.timebase;
         let schedule = Schedule::starting_now(timebase.ticks(TICK_PERIOD_NS)?)?;
         let mut tick = 1;
-        let mut told_last = None;
         for _step in 0..u64::MAX {
             let Some(recorded) = self.record_tick(
                 collector,
@@ -376,7 +396,6 @@ impl Acquisition {
             else {
                 return Ok(());
             };
-            told_last = record_outcome_report(recorded.tick, recorded.outcome, told_last);
             if !sealing.load(Ordering::Acquire) {
                 return Err(io::Error::other("the seal thread ended"));
             }
@@ -417,7 +436,11 @@ impl Acquisition {
         if let Some(probe) = &mut self.probe {
             probe.observe(tick, collector);
         }
-        let outcome = self.record_append(collector, appender, checkpoints, tick, &times)?;
+        let due = TickDue {
+            tick,
+            next_deadline: schedule.deadline(tick.strict_add(1)),
+        };
+        self.record_append(collector, appender, checkpoints, due, &times)?;
         #[cfg(any(test, feature = "incident-probe"))]
         if let Some(probe) = &mut self.probe {
             probe.converted(tick, self.fill.exit_cpu().iter().map(Into::into));
@@ -425,24 +448,23 @@ impl Acquisition {
         let following = schedule.first_ahead_of(now()).max(tick + 1);
         self.record_count(collector, timebase, requested, late, following)?;
         self.last_tick = tick;
-        Ok(Some(TickRecorded {
-            tick,
-            outcome,
-            following,
-        }))
+        Ok(Some(TickRecorded { tick, following }))
     }
 
-    /// Fills tick `tick`, read at `times`, into the second and appends it to the open file,
+    /// Fills the tick due, read at `times`, into the second and appends it to the open file,
     /// charging the work to appending, and gives what appending did.
     fn record_append(
         &mut self,
         collector: &Collector,
         appender: &mut Appender,
         checkpoints: &checkpoint::Checkpoints,
-        tick: u64,
+        due: TickDue,
         times: &ObservationTimes,
     ) -> io::Result<Outcome> {
+        let tick = due.tick;
         let Self {
+            reporter,
+            append_times,
             fill,
             dictionary,
             second,
@@ -450,11 +472,24 @@ impl Acquisition {
             part_last,
             ..
         } = self;
-        checkpoints.sampled(times.awake_ns)?;
+        let checkpoint = checkpoints
+            .sampled(times.awake_ns)
+            .inspect_err(|_| reporter.checkpoint_failed())?;
         meter.measure(Source::Appending, || {
             fill.fill(second, collector, tick, times, ProgramReference::number);
+            reporter.writing(
+                tick,
+                fill.lost_values(),
+                collector.interfaces.failed(),
+                checkpoint,
+            );
+            let start = clock::now();
             let outcome = appender.append(second, |entry| dictionary.program(entry));
-            checkpoints.observe(appender, &second.tick, outcome)?;
+            append_times.observe(start, clock::now(), due.next_deadline);
+            reporter.outcome(
+                outcome,
+                checkpoints.observe(appender, &second.tick, outcome),
+            )?;
             let position = appender.position(tick);
             assert_eq!(position.part.is_some(), outcome == Outcome::Written);
             fill.locate(position);
@@ -532,6 +567,7 @@ impl Acquisition {
         timebase: Timebase,
         marks: Marks<'_>,
     ) -> io::Result<()> {
+        self.append_times.report(out, timebase)?;
         let whole = match &self.whole {
             Some(whole) if whole.ticks() > 0 => whole,
             _ => return writeln!(out, "whole run: no tick past the first to report"),
@@ -606,41 +642,6 @@ fn report_children_spent(
     }
 }
 
-/// Reports a gap, and tells the app the recording's state where `outcome` changes it from the
-/// state it was last told, `told_last`, giving the state it has been told now. The change goes to
-/// the diagnostics too, so the log keeps it whatever the app does with the line.
-fn record_outcome_report(tick: u64, outcome: Outcome, told_last: Option<Told>) -> Option<Told> {
-    let told = match outcome {
-        Outcome::Written => Told::Recording,
-        Outcome::Paused => Told::Paused("the disk is full"),
-        Outcome::ReserveUnavailable => Told::Paused("the recording's disk reserve is unavailable"),
-        Outcome::Backlog => Told::Paused("waiting for room in the open directory"),
-        Outcome::Gap { error, cleanup } => {
-            diagnostics::error(format_args!(
-                "collector: tick {tick} is a gap, its write failed with {error:?}, and taking \
-                 its file back to its last whole second failed with {cleanup:?}"
-            ));
-            return told_last;
-        }
-    };
-    if told_last == Some(told) {
-        return told_last;
-    }
-    match told {
-        Told::Recording => {
-            diagnostics::error(format_args!("collector: tick {tick} records"));
-            tell(&[told::RECORDING]);
-        }
-        Told::Paused(reason) => {
-            diagnostics::error(format_args!(
-                "collector: tick {tick} paused the recording, {reason}"
-            ));
-            tell(&[told::PAUSED, reason]);
-        }
-    }
-    Some(told)
-}
-
 /// The error that ends a run whose start failed with `failure`, keeping the kind of a failed
 /// step, so a full disk at start reads as one.
 pub fn start_error(failure: Failure) -> io::Error {
@@ -667,13 +668,6 @@ pub fn stopped_line(error: &io::Error) -> String {
 pub fn stopped_text(reason: &str) -> String {
     let line = format!("{}{}", told::STOPPED, reason.replace('\n', " "));
     collector::text_cut(&line, told::LINE_BYTES_MAX - 1).to_owned()
-}
-
-/// What the app was last told of the recording.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Told {
-    Recording,
-    Paused(&'static str),
 }
 
 /// Makes writes to the standard output give up rather than wait where it is a pipe, which the
@@ -706,9 +700,9 @@ pub fn told_output_prepare() -> io::Result<()> {
 /// started the process reads what it is doing. The line is laid out on the stack and written
 /// at once, so it arrives whole and writing it allocates nothing, unlike `std::io::stdout`, whose
 /// buffer is made at its first use. A line the pipe has no room for, since the app is not
-/// reading, is dropped and reported, and the recording goes on, since an app that stopped
-/// reading is no reason to stop recording.
+/// reading, is dropped. The next progress report repeats the current state.
 pub fn tell(parts: &[&str]) {
+    static REPORTED: AtomicBool = AtomicBool::new(false);
     let mut line = [0_u8; told::LINE_BYTES_MAX];
     let mut length = 0;
     for part in parts {
@@ -722,7 +716,9 @@ pub fn tell(parts: &[&str]) {
     // SAFETY: descriptor 1 stays open for the process's life, and the `ManuallyDrop` never
     // closes it.
     let mut output = std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(1) });
-    if let Err(error) = io::Write::write_all(&mut *output, &line[..=length]) {
+    if let Err(error) = io::Write::write_all(&mut *output, &line[..=length])
+        && !REPORTED.swap(true, Ordering::Relaxed)
+    {
         diagnostics::error(format_args!(
             "collector: telling the app failed with {error}"
         ));
@@ -746,6 +742,7 @@ fn seal_loop(
     timebase: Timebase,
     mut unsaved_told: bool,
     meter: &mut Meter,
+    seals: &Mutex<progress::Seals>,
 ) -> io::Result<()> {
     let looks = PASS_PERIOD.as_millis() / STOP_LOOK.as_millis();
     let mut began = std::time::Instant::now();
@@ -770,6 +767,10 @@ fn seal_loop(
                 sealer.pass(&now, &mut no_steps)
             };
             assert!(passed.is_ok(), "only a test's steps crash a pass");
+            seals
+                .lock()
+                .map_err(|_| io::ErrorKind::Other)?
+                .observe(sealer);
             sealer_reported(sealer, &mut unsaved_told);
             Ok(())
         })?;
