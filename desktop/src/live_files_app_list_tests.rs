@@ -224,14 +224,16 @@ fn the_apps_page_counts_the_processes_whose_cpu_time_the_files_did_not_know() {
                 json!("Surge.app"),
                 json!(2),
                 json!({"known": 2_000_000_000, "measured_members": 1,
-                    "unavailable_members": 1, "overflowed": false}),
+                    "unavailable_members": 1, "overflowed": false,
+                    "evidence": {"measured": 1, "missing": 1, "refused": 0, "dropped": 0}}),
                 json!(200.0)
             ),
             (
                 json!("Quiet.app"),
                 json!(1),
-                json!({"known": 0, "measured_members": 0,
-                    "unavailable_members": 1, "overflowed": false}),
+                json!({"known": null, "measured_members": 0,
+                    "unavailable_members": 1, "overflowed": false,
+                    "evidence": {"measured": 0, "missing": 1, "refused": 0, "dropped": 0}}),
                 Value::Null
             ),
         ]
@@ -483,6 +485,158 @@ fn the_apps_page_s_picker_lists_the_apps_the_files_hold(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn the_picker_and_group_show_partial_zero_and_explain_an_absent_rate(cx: &mut TestAppContext) {
+    // Goal: a refused rate reads differently from a measured zero with incomplete coverage.
+    // Method: open the App picker with an App missing both energy readings and one CPU
+    // reading, and look at the App and executable cells.
+    let recording = app_with_refusals("app-picker-refusals");
+    let (page, mut context) = window_from_files_on(cx, "apps", recording, MORNING + 6);
+    page.update(&mut context, |page, cx| {
+        page.picker = Some(Picker::App);
+        page.rebuild();
+        cx.notify();
+    });
+
+    page_shown_whole(&page, &mut context);
+
+    assert!(context.debug_bounds("0% *").is_some());
+    assert!(context.debug_bounds("Refused").is_some());
+    let cell = context.debug_bounds("0% *").unwrap();
+    context.simulate_mouse_move(cell.center(), None, gpui::Modifiers::none());
+    context.run_until_parked();
+    context
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    context.run_until_parked();
+    let help = "* subtotal\nCPU % · 1 measured · 1 refused\nPower · 0 measured · 2 refused\n\
+        Energy · 0 measured · 2 refused";
+    assert!(context.debug_bounds(help).is_some());
+    let readings = page.read_with(&context, |page, _| page.reading_executables()[0].metrics());
+    assert_eq!(readings[0], "0.0% *");
+    assert_eq!(readings[4], "Refused");
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
+#[test]
+fn a_dropped_process_marks_subtotals_without_becoming_a_member_of_every_app() {
+    // Goal: a dropped row affects the completeness of both Apps and their ranking once.
+    // Method: read two single-process Apps with three dropped rows. Check the list, the
+    // selected App's group and the Top Apps card at the same tick.
+    let path = recording_with_drops("apps-with-dropped-rows");
+    let mut chart = FilesChart::new(path);
+    let read = |chart: &mut FilesChart, route| {
+        chart
+            .read(
+                route,
+                Laid::Newest(Range::Last(4)),
+                wall_second(MORNING + 6),
+                &app_chosen(Some(&bundle_key(STEADY))),
+            )
+            .unwrap();
+    };
+
+    read(&mut chart, "apps");
+    let list = &chart.app_list.as_ref().unwrap().listed;
+    for app in list["apps"].as_array().unwrap() {
+        assert_eq!(app["members"], 1);
+        assert_eq!(app["cpu_ns"]["evidence"]["dropped"], 3);
+    }
+    let group = &chart.executables[0];
+    assert_eq!(group.instances, 1);
+    assert_eq!(group.metrics()[0], "50.0% *");
+
+    read(&mut chart, "cpu");
+    let ranking = &chart.rankings.as_ref().unwrap().top.metrics[0];
+    assert_eq!(ranking.entries.len(), 2);
+    assert_eq!(ranking.partial, 2);
+    assert_eq!(ranking.evidence.dropped, 3);
+    assert_eq!(ranking.evidence.measured, 2);
+}
+
+#[gpui::test]
+fn the_app_disk_legend_does_not_assign_dropped_processes_to_the_app(cx: &mut TestAppContext) {
+    // Goal: a dropped row makes the disk reading partial without inflating the App's members.
+    // Method: show the busiest of two Apps with three dropped rows. Inspect its disk legend.
+    let recording = recording_with_drops("apps-with-dropped-rows-chart");
+    let (page, mut context) = window_from_files_on(cx, "apps", recording, MORNING + 6);
+    super::hold_tests::show_every_chart(&mut context);
+
+    let legend = "chart-legend:live-app-disk:Surge:2 MB/s · known subtotal";
+    assert!(context.debug_bounds(legend).is_some());
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
+fn recording_with_drops(label: &str) -> PathBuf {
+    use recording_files::machine::code;
+    use recording_files::second::{MachineValue, Series};
+
+    let path = recording_path(label);
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    let mut second = Second::new();
+    for tick in 0..6 {
+        tick_at(&mut second, MORNING + tick, tick);
+        second.machine.push(MachineValue {
+            series: Series {
+                reading: code("process_rows_left_out"),
+                instance: 0,
+            },
+            value: 3,
+        });
+        second
+            .processes
+            .push(app_process(0, process_values(&STEADY_READINGS)));
+        second
+            .processes
+            .push(app_process(1, process_values(&SURGE_READINGS)));
+        assert_eq!(appender.append(&second, two_apps), Outcome::Written);
+    }
+    appender.close();
+    path
+}
+
+fn app_with_refusals(label: &str) -> PathBuf {
+    use recording_files::second::{Absence, Usage};
+
+    let mut first = Usage::read([0; PROCESS_READINGS]);
+    first.withhold(ENERGY_NJ, Absence::Refused);
+    let mut second = first;
+    second.withhold(USER_NS, Absence::Refused);
+    let processes = [
+        (101, 1, first, Attribution::App),
+        (102, 1, second, Attribution::App),
+    ];
+    super::apps_tests::recording_of_usages(label, &processes)
+}
+
+#[test]
+fn the_selected_app_explains_a_refused_measure_and_a_partial_zero() {
+    // Goal: a refused reading has no value and a partial zero only covers measured members.
+    // Method: read an App whose two processes lack energy and one lacks CPU usage, then
+    // inspect the cards the selected App would display.
+    let path = app_with_refusals("app-refused-counts");
+    let mut chart = FilesChart::new(path);
+    chart
+        .read(
+            "apps",
+            Laid::Newest(Range::Last(4)),
+            wall_second(MORNING + 6),
+            &app_chosen(None),
+        )
+        .unwrap();
+
+    let list = chart.app_list.unwrap().listed;
+    let app = &list["apps"][0];
+    let cards = crate::live_app_views::app_cards(Some(app));
+
+    assert_eq!(cards[0].reading, "0%");
+    assert_eq!(cards[0].note, "Subtotal · 1 refused");
+    assert_eq!(cards[3].reading, "Unavailable");
+    assert_eq!(cards[3].note, "2 refused");
+    assert!(app["energy_nj"]["known"].is_null());
+}
+
+#[gpui::test]
 fn the_apps_page_s_cards_read_the_chosen_app_from_the_files(cx: &mut TestAppContext) {
     // Goal: the Apps page's cards read the App the user chose at the newest second the files hold
     // (TASK-224.6 scenario 9).
@@ -611,8 +765,8 @@ fn the_apps_page_s_note_on_process_grouping_counts_the_chosen_app_s_processes_fr
     assert_eq!(
         note,
         "Process groups gather the selected App's processes by executable name, so a row may \
-        stand for several processes and is not a PID. * marks a reading some of the group's \
-        processes lack. At this second the recording holds 1 process of the App, of which the \
+        stand for several processes and is not a PID. * marks a subtotal when readings \
+        are incomplete. At this second the recording holds 1 process of the App, of which the \
         table covers 1."
     );
     crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);

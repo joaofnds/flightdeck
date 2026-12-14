@@ -25,17 +25,12 @@ pub struct Executable {
 #[derive(Debug, Default, PartialEq)]
 pub struct Subtotal {
     pub known: u64,
-    pub measured: u32,
-    pub unavailable: u32,
-    pub overflowed: bool,
+    pub evidence: recording_files::read::Evidence,
 }
 
 impl Subtotal {
     pub fn value(&self) -> Option<u64> {
-        if self.overflowed {
-            return None;
-        }
-        if self.measured == 0 {
+        if self.evidence.measured == 0 {
             return None;
         }
         Some(self.known)
@@ -120,7 +115,7 @@ impl Executable {
     }
 
     /// The cells of the prototype's table: CPU to one decimal, memory in GiB to two, power as the
-    /// Process power card writes it, wakeups to one, and a dash for a reading that is missing.
+    /// Process power card writes it, wakeups to one, and a loss reason where available.
     pub(crate) fn metrics(&self) -> [String; COLUMNS.len()] {
         let power = self.energy_nj.value().and_then(|energy_nj| {
             model::rates::energy_watts(model::rates::EnergyRate {
@@ -221,11 +216,25 @@ impl LiveDashboard {
             };
         let [cpu, resident, footprint, disk, power, wakeups, threads] = metrics;
 
-        crate::live_panel_table::row(format!("executable-{index}"), last, &self.app_table_scroll)
+        let row = crate::live_panel_table::row(
+            format!("executable-{index}"),
+            last,
+            &self.app_table_scroll,
+        );
+        let counts = [
+            group.cpu_ns.evidence,
+            group.resident_bytes.evidence,
+            group.footprint_bytes.evidence,
+            group.disk_io_bytes.evidence,
+            group.energy_nj.evidence,
+            group.idle_wakeups.evidence,
+            group.threads.evidence,
+        ];
+        crate::live_app_views::row_coverage(row, COLUMNS.into_iter().zip(counts))
             .accessibility_id(format!("flightdeck.executable.{}", group.key))
             .role(gpui::Role::Button)
             .aria_label(format!(
-                "{}; {} instances; loaded process page subtotal; {selection_help}",
+                "{}; {} instances; {selection_help}",
                 group.name, group.instances,
             ))
             .aria_selected(selected)
@@ -280,13 +289,9 @@ impl LiveDashboard {
     }
 }
 
-/// A reading marked with `*` when some of the group's processes lack it.
+/// The measured subtotal or the reason the group has no reading.
 fn partial(subtotal: &Subtotal, reading: String) -> String {
-    if subtotal.unavailable > 0 {
-        return format!("{reading} *");
-    }
-
-    reading
+    crate::live_app_views::covered_cell(reading, &subtotal.evidence)
 }
 
 /// The prototype's `fmt`: grouped thousands, a fixed number of decimals, and a dash for a

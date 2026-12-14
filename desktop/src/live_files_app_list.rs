@@ -155,13 +155,23 @@ fn measure(reading: Option<&OwnerReading>) -> Result<Value, FilesError> {
     let Some(reading) = reading else {
         return Ok(Value::Null);
     };
-    let known = reading_sum(reading.sum)?;
-    Ok(json!({
+    let measured = reading_known(reading.known);
+    let known = (measured > 0)
+        .then(|| reading_sum(reading.sum))
+        .transpose()?;
+    let mut result = json!({
         "known": known,
-        "measured_members": reading_known(reading.known),
+        "measured_members": measured,
         "unavailable_members": reading.unknown,
         "overflowed": false,
-    }))
+    });
+    // The usual complete row already carries its measured count. Allocate the breakdown
+    // only where there is a loss to explain.
+    if reading.evidence.incomplete() {
+        result["evidence"] =
+            crate::live_projection::files_projection::evidence_counts(&reading.evidence);
+    }
+    Ok(result)
 }
 
 /// The processes of an App `reading` read, those whose reading the second knew and those it did

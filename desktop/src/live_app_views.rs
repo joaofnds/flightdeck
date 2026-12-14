@@ -2,6 +2,7 @@ use std::cmp::Ordering;
 
 use gpui::{AnyElement, Context, Focusable, IntoElement, SharedString, div, prelude::*, px, rgb};
 use num_traits::ToPrimitive;
+use recording_files::read::Evidence;
 use serde_json::Value;
 
 use crate::charts::{BLUE, GREEN, MUTED, ORANGE, YELLOW};
@@ -163,8 +164,8 @@ impl LiveDashboard {
         let mut parts = Vec::with_capacity(3);
         parts.push(
             "Process groups gather the selected App's processes by executable name, so a row \
-            may stand for several processes and is not a PID. * marks a reading some of the \
-            group's processes lack."
+            may stand for several processes and is not a PID. * marks a subtotal when \
+            readings are incomplete."
                 .to_owned(),
         );
         if let (Some(app), Some(groups)) = (self.current_app(), self.files_executables()) {
@@ -333,14 +334,22 @@ impl LiveDashboard {
             texts[DISK_READING_INDEX + 2]
         );
 
-        crate::live_panel_table::row(format!("app-choice-{index}"), last, &self.app_list.scroll)
+        let row = crate::live_panel_table::row(
+            format!("app-choice-{index}"),
+            last,
+            &self.app_list.scroll,
+        );
+        let counts = AppColumn::ALL
+            .into_iter()
+            .map(|column| (column.heading(), column.evidence(app)));
+        row_coverage(row, counts)
             .accessibility_id(format!("flightdeck.app.{}.{}", key.kind, key.bytes_hex))
             .role(gpui::Role::Button)
             .aria_label(format!(
                 "{}; {} members; CPU {}",
                 text(&app["display_name"]),
                 text(&app["members"]),
-                value_rate(&app["cpu_percent_one_core"], "%")
+                texts[2]
             ))
             .aria_selected(selected)
             .when(highlighted, |row| {
@@ -531,35 +540,45 @@ fn app_is(app: &Value, key: &AppKey) -> bool {
 /// and GPU time, which Flightdeck records for no App.
 pub(crate) fn app_cards(app: Option<&Value>) -> Vec<summary::Card> {
     let reading = |read: fn(&Value) -> String| app.map_or_else(|| "Unavailable".into(), read);
-    let card = |label: &str, reading, note: &str, color| summary::Card {
-        label: label.into(),
-        reading,
-        note: note.into(),
-        color,
-        source: summary::Source::Built,
+    let card = |label: &str, reading, measure: &str, note: &str, color| {
+        let mut note = note.to_owned();
+        if let Some(app) = app {
+            summary::card_evidence(&app[measure]["evidence"], &mut note);
+        }
+        summary::Card {
+            label: label.into(),
+            reading,
+            note,
+            color,
+            source: summary::Source::Built,
+        }
     };
     vec![
         card(
             "CPU",
             reading(|app| value_rate(&app["cpu_percent_one_core"], "%")),
+            "cpu_ns",
             "100% = one core",
             BLUE,
         ),
         card(
             "Resident memory",
-            reading(|app| measure_memory(&app["resident_bytes"])),
+            reading(|app| AppColumn::Resident.cell(app)),
+            "resident_bytes",
             "Resident; includes shared pages",
             GREEN,
         ),
         card(
             "Disk I/O",
-            reading(measure_disk_rate),
+            reading(|app| AppColumn::Disk.cell(app)),
+            "disk_io_bytes",
             "Selected app",
             YELLOW,
         ),
         card(
             "Process power",
             reading(|app| value_quantity(&app["energy_watts"], "W")),
+            "energy_nj",
             "Selected app",
             ORANGE,
         ),
@@ -662,22 +681,68 @@ fn value_disk_rate(value: &Value) -> String {
     }
 }
 
-fn measure_disk_rate(app: &Value) -> String {
-    let measure = &app["disk_io_bytes"];
-    let reading = match measure_value(measure) {
-        Ok(Some(_)) => value_disk_rate(&app["disk_io_bps"]),
-        Ok(None) => "Unavailable".into(),
-        Err(error) => return error,
-    };
-    let Some(unavailable) = measure["unavailable_members"].as_u64() else {
-        return "Missing unavailable coverage".into();
-    };
+/// Show the counts behind the short cell labels on demand, in column order.
+pub(crate) fn row_coverage(
+    row: gpui::Stateful<gpui::Div>,
+    counts: impl Iterator<Item = (&'static str, Evidence)>,
+) -> gpui::Stateful<gpui::Div> {
+    let mut details = Vec::new();
+    let mut partial = false;
+    for (heading, evidence) in counts {
+        if evidence.incomplete() {
+            partial |= evidence.measured > 0;
+            let text = crate::live_rankings::coverage_text(&evidence);
+            details.push(format!("{heading} · {text}"));
+        }
+    }
+    if details.is_empty() {
+        return row;
+    }
+    if partial {
+        details.insert(0, "* subtotal".to_owned());
+    }
+    let help = details.join("\n");
+    row.aria_description(help.clone()).tooltip(move |_, cx| {
+        cx.new(|_| crate::live_chart_view::ChartHelp(help.clone()))
+            .into()
+    })
+}
 
-    if unavailable > 0 {
+/// Mark only measured subtotals. A cell with no value names the loss instead.
+pub(crate) fn covered_cell(reading: String, evidence: &Evidence) -> String {
+    if !evidence.incomplete() {
+        return reading;
+    }
+    if evidence.measured > 0 {
         return format!("{reading} *");
     }
+    if evidence.refused > 0 {
+        return "Refused".into();
+    }
+    if evidence.missing > 0 {
+        return "Missing".into();
+    }
+    "Dropped".into()
+}
 
-    reading
+/// Only incomplete measures carry a breakdown in the list.
+fn app_evidence(measure: &Value) -> Evidence {
+    let counts = &measure["evidence"];
+    Evidence {
+        measured: measure["measured_members"].as_u64().unwrap_or_default(),
+        missing: counts["missing"].as_u64().unwrap_or_default(),
+        refused: counts["refused"].as_u64().unwrap_or_default(),
+        dropped: counts["dropped"].as_u64().unwrap_or_default(),
+    }
+}
+
+fn measure_disk_rate(app: &Value) -> String {
+    let measure = &app["disk_io_bytes"];
+    match measure_value(measure) {
+        Ok(Some(_)) => value_disk_rate(&app["disk_io_bps"]),
+        Ok(None) => "Unavailable".into(),
+        Err(error) => error,
+    }
 }
 
 /// A column of the Apps list, by which the list can be sorted.
@@ -719,18 +784,32 @@ impl AppColumn {
         }
     }
 
+    /// The evidence behind each reading, shared by watts and joules.
+    fn evidence(self, app: &Value) -> Evidence {
+        let measure = match self {
+            Self::Name | Self::Members => return Evidence::default(),
+            Self::Cpu => "cpu_ns",
+            Self::Resident => "resident_bytes",
+            Self::Footprint => "footprint_bytes",
+            Self::Power | Self::Energy => "energy_nj",
+            Self::Disk => "disk_io_bytes",
+        };
+        app_evidence(&app[measure])
+    }
+
     /// The text of `app`'s cell in the column.
     fn cell(self, app: &Value) -> String {
-        match self {
-            Self::Name => app_name(app),
-            Self::Members => text(&app["members"]),
+        let reading = match self {
+            Self::Name => return app_name(app),
+            Self::Members => return text(&app["members"]),
             Self::Cpu => value_rate(&app["cpu_percent_one_core"], "%"),
             Self::Resident => measure_memory(&app["resident_bytes"]),
             Self::Footprint => measure_memory(&app["footprint_bytes"]),
             Self::Power => value_rate(&app["energy_watts"], "W"),
             Self::Energy => value_rate(&app["energy_joules"], "J"),
             Self::Disk => measure_disk_rate(app),
-        }
+        };
+        covered_cell(reading, &self.evidence(app))
     }
 
     /// The reading of `app` its cell in the column shows, or None where the cell shows none.
@@ -1044,17 +1123,9 @@ fn app_order_directed(ordering: Ordering, order: AppOrder) -> Ordering {
 }
 
 fn measure_memory(value: &Value) -> String {
-    let reading = match measure_value(value) {
+    match measure_value(value) {
         Ok(value) => memory(value),
         Err(error) => error,
-    };
-    if value["unavailable_members"]
-        .as_u64()
-        .is_some_and(|count| count > 0)
-    {
-        format!("{reading} *")
-    } else {
-        reading
     }
 }
 

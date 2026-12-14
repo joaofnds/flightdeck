@@ -65,15 +65,18 @@ impl FilesChart {
         let Some(reading) = owner_reading(&ranked, &owner) else {
             return Ok(None);
         };
-        // The files count a process once for each second of the point it was in, so only a
-        // point of one second counts processes.
+        // Omitted rows have no known owner. They can make a subtotal incomplete without
+        // being members of this App or group. Over a span one member may also occur twice.
+        let counts = reading.evidence;
+        let losses =
+            u128::from(counts.missing) + u128::from(counts.refused) + u128::from(counts.dropped);
         let coverage = match (second_count, reading.known) {
-            (1, Some(measured)) => DiskCoverage::Counted {
+            (1, Some(measured)) if losses == u128::from(reading.unknown) => DiskCoverage::Counted {
                 measured,
                 unavailable: reading.unknown,
             },
             _ => DiskCoverage::Uncounted {
-                partial: reading.unknown > 0,
+                partial: counts.incomplete(),
             },
         };
         Ok(Some(coverage))

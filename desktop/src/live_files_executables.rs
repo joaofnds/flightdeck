@@ -124,9 +124,7 @@ fn subtotal(reading: &OwnerReading) -> Result<Subtotal, FilesError> {
     let known = reading_sum(reading.sum)?;
     Ok(Subtotal {
         known,
-        measured: counted(reading_known(reading.known))?,
-        unavailable: counted(reading.unknown)?,
-        overflowed: false,
+        evidence: reading.evidence,
     })
 }
 
