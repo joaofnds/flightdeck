@@ -1664,7 +1664,11 @@ next would let a spike's pages leave the footprint instead of staying as its hig
 not built. It would not bound the footprint either, since a load that fills every buffer at once
 touches them all at once, as at `kern.maxproc` processes (The 64 MiB cap).
 
-**The 64 MiB cap.** The collector's files mode, acquisition included, every source on and with no
+**The 64 MiB cap.** The [memory limits](implementation-plan.md#recorder-and-builder-memory)
+apply 64 MiB to normal use and set separate limits for capacity and startup repair.
+The measurements below tested earlier builds against 64 MiB at every load.
+
+The collector's files mode, acquisition included, every source on and with no
 ring, peaked at 36.5 MB beside 1,033 processes, and at 46.0 MB in a run whose load passed 4
 (*measured* on 2026-12-02, recording-research.md, The recording process's footprint), against the
 cap's 67.1 MB. The format's share is 18.8 MB at this Mac's load and 48.1 MB, 45.9 MiB, at the most a
@@ -1702,10 +1706,8 @@ did, without any growth, where it meets a busier second or minute, because each
 buffer keeps the pages its largest use touched (Pages a spike touched). No whole hour of heavy
 builds ran on 93314941 or later, since it loads this Mac for the hour. The last, on the build of
 12de17d2, which sealed in the recording process, peaked at 77.6 MB (recording-research.md, An hour
-of a heavy build). The cap is made to hold at any load together with the user's memory budget, which
-needs the same sizing (the owner's ruling of 2026-12-03). Forks, not the processes alive, fill the
-largest of those buffers, the open file's tables by a file's rows: a process that lived a moment
-takes a row as a long-lived one does.
+of a heavy build). Forks can fill the open file's tables even with few processes alive at once.
+A short-lived process takes a row just as a long-lived one does.
 
 After the first successful append to each new part, the run's program dictionary frees
 unused entries. It keeps names read since the previous rollover, names referenced by that

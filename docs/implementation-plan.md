@@ -50,7 +50,7 @@ For each Flightdeck process, including the builder, and their simultaneous total
 | Measure | Workload and existing target |
 | --- | --- |
 | Recording | At most 5% of one core per awake minute at rest and at 1,000 forks/s. Report 100 and 1,744 forks/s too. Under 0.1% missed awake ticks over a day. Under 5% missed starts during a build with zero drops from a full event list. |
-| Memory and CPU | Recorder and builder each at most 64 MiB, including peak use. Check buffer arithmetic at the host limit and measure under churn and an hour of builds. Desktop within 1 GiB. Hidden app below 0.1% of one core even on recorder failure, visible Overview below 3%. |
+| Memory and CPU | Recorder and builder each peak at or below 64 MiB in normal use. Apply the [memory limits](#recorder-and-builder-memory) for capacity and repair. Desktop within 1 GiB. Hidden app below 0.1% of one core even on recorder failure, visible Overview below 3%. |
 | Storage | At 1,000 processes, under 1.5 GB kept for a day and under 4 GiB written per day. Measure a real 24 hours including open files, sealing, summaries, retries and filesystem costs. Separate physical writes from logical bytes. |
 | Interaction | Overview and Apps with rankings, 1,320 × 900 points, at least 1,000 processes, 15 and 60 minutes. Reopen after 1 minute, 20 minutes and over an hour hidden. Reopen, range switch, hold, hover, scroll into view and append to live frame each within 100 ms at p95. No stale first frame on reopen. |
 | Longer ranges | After the switch, reopen and switch with ranking within 100 ms through one day and 500 ms at 30 days, p95. Report a week and 90 days. Keep first, warm and verified cold results separate. |
@@ -58,6 +58,20 @@ For each Flightdeck process, including the builder, and their simultaneous total
 The existing product requirements for drawing every page from files and extending the range picker set the ranked desktop timings above. Reconfirm those thresholds in the active work record before collecting the baseline. The [reader benchmarks](recording-format.md#reading-costs) time a different workload. Track both series separately. The [185 ms first ranked day read](architecture-audit.md#what-the-desktop-would-pay-for-reads) is a warning for O3, outside R7's short-range workload. Keep the [recording budget](../README.md#collector) on a one-core basis. Use 20 trials per interaction and condition, keep all values, report median, 19th ordered value for p95 and worst. Include timeouts as misses. Compare run-to-run spread before attributing small changes. Record page-cache conditions. An uncached copy is a proxy for a cold start.
 
 Timestamp event, observation, append, watch, query, frame construction and actual presentation separately. Count observations that never reach a frame. A callback before rendering cannot prove presentation. Validate with frame capture on a real Mac and label proxies. **Proposed additional targets** are p95 under 250 ms from observation to presentation and under 50 ms for warm inspection. These measure different intervals and leave the existing limits intact. Keep energy and wakeup deltas visible until absolute budgets are agreed.
+
+#### Recorder and builder memory
+
+Choose the workload before each run. Measure peak physical footprint separately for each process, including startup, rollover, sealing and shutdown. Sample both processes together to measure their combined cost. Their independent peaks can occur at different times.
+
+| Workload | Physical footprint limit |
+| --- | --- |
+| Normal use, including ordinary restart, rest, 100, 1,000 and 1,744 forks/s, an hour of heavy builds and routine hour and day summaries | 64 MiB each |
+| Capacity, including maximum process lists with churn and full event batches, repeated seals, multipart history and dense summaries | 96 MiB each |
+| Startup repair that reconciles damaged history | 192 MiB for the recorder alone during repair and for at most 60 seconds after recording resumes |
+
+Outside the repair window, 96 MiB is the absolute ceiling. The normal tests still have to pass at 64 MiB. Within 60 seconds of resuming normal recording after repair or the end of a capacity burst, the same process must return to 64 MiB or less. Check current footprint at the deadline and the peak from then through at least one further seal and shutdown. Keep the lifetime peak too. A restart invalidates the return test. Exercise repeated damage and the largest supported columns.
+
+Check buffer reservations independently. Compute the maximum live bytes requested at each supported host limit from actual type sizes and buffer capacities. Allow 160 MiB for regular recorder startup buffers at 12,000 process slots and 512 MiB for the construction of one hour or day builder. Larger hosts need an explicit calculation before any increase. Bound temporary repair memory separately, including concurrent decodes, growing buffers, codec workspaces and competing copies. Guard against increases in these bounds. Stacks, native allocations and allocator overhead count toward physical footprint. Preserve event capacity, names, one-second sampling and recovery guarantees.
 
 ## Phase 1. Process history
 
@@ -282,7 +296,7 @@ Review caught a false alarm for a foreign copy, lost counts after interrupted li
 
 ### Switch decision
 
-**R7. Preflight the candidate (D1).** Require P1–P5, R1–R6, Q1–Q2 and preflight measurements on the same candidate. Measure recorder and builder peak footprints, desktop peak, the recording and window CPU targets, and all 15- and 60-minute interactions in the measurement contract. Require all to pass in isolation. Use synthetic capacity fixtures and an actual hour of builds. A proxy cannot close a missing interaction. O1 confirms installed behavior, daily bytes and awake tick loss. C2 owns the separate build discovery target and O3 owns longer ranges. This covers B1–B8.
+**R7. Preflight the candidate (D1).** Require P1–P5, R1–R6, Q1–Q2 and preflight measurements on the same candidate. Verify [recorder and builder memory](#recorder-and-builder-memory), desktop peak, the recording and window CPU targets, and all 15- and 60-minute interactions in the measurement contract. Require all to pass in isolation. Use synthetic capacity fixtures and an actual hour of builds. A proxy cannot close a missing interaction. O1 confirms installed behavior, daily bytes and awake tick loss. C2 owns the separate build discovery target and O3 owns longer ranges. This covers B1–B8.
 
 Repeat the incident while sealing and changing views. Run the existing [check and capacity jobs](../.github/workflows/check.yml) and retain equivalent files-mode checks as legacy paths retire. Inventory every packaged helper and dependency. Prove one files collector, files-only page reads, no dependence on the old ring, persister, Store or Polars, and update the operating diagram and usage guide. Preserve the pinned desktop dependencies. Exercise high process limits, sleep, bounded agent logs and recovery after three quick recorder exits. Rehearse upgrade and rollback on isolated copies before considering a release.
 

@@ -406,8 +406,9 @@ unsealed.
 ## Cost and budget
 
 The recording process gets at most 5% of one core over each awake minute, at rest and at 1,000
-forks a second ([implementation-plan.md](implementation-plan.md)), and 64 MiB of memory
-([recording-format.md](recording-format.md), What the recording process allocates). The run's
+forks a second. Its peak physical footprint in normal use must stay within 64 MiB. The
+[memory limits](implementation-plan.md#recorder-and-builder-memory) cover capacity, damaged
+history and the return to normal use in the same process. The run's
 report weighs its CPU against that 5% (`BUDGET_SHARE_OF_A_CORE` in
 `collector/src/run_report.rs`). Source meters measure thread CPU, not elapsed driver-call
 latency. Use current reports for current cost: older dated research
