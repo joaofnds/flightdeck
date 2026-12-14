@@ -203,6 +203,10 @@ impl<Builder: Build> Sealer<Builder> {
         let Some(retry) = self.retry(listed) else {
             return self.recovered_at.is_some_and(|start| start < cutoff);
         };
+        // A misnamed copy is foreign to the recording, just as in backlog_report.
+        if retry.next == u64::MAX {
+            return false;
+        }
         let Some(stamp) = retry.newest else {
             cleanup.deferred();
             return false;

@@ -660,8 +660,10 @@ fn an_open_file_whose_header_names_another_part_is_left_alone() {
     let notices = notices_of(&mut started);
     assert!(notices.contains(&super::Notice::OpenFileMisnamed));
     assert_eq!(started.sealer.seals_dropped(), 0, "{notices:?}");
-    assert!(copy.exists());
     assert_eq!(minute_files, 1);
+    started.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    assert!(copy.exists());
+    assert_eq!(started.sealer.cleanup(), Some(super::Cleanup::default()));
 }
 
 #[test]
