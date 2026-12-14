@@ -1,0 +1,168 @@
+use std::ffi::{c_char, c_int, c_void};
+use std::io;
+
+use super::{FAIL_MAP, Rows, Storage, UNMAPPED};
+use crate::open_file::DecodedFile;
+
+unsafe extern "C" {
+    fn getpagesize() -> c_int;
+    fn mincore(address: *const c_void, length: usize, pages: *mut c_char) -> c_int;
+}
+
+fn mapped(capacity: usize) -> Rows<u64> {
+    Rows::mapped(capacity).unwrap()
+}
+
+/// `EINVAL` of `<sys/errno.h>` in the macOS 27.2 SDK.
+const EINVAL: i32 = 22;
+
+/// The mappings this thread unmaps in `work`, with its `failing_map`th map failing in `mmap`,
+/// counted from one.
+fn unmaps_in(failing_map: Option<usize>, work: impl FnOnce()) -> usize {
+    FAIL_MAP.set(failing_map.unwrap_or(0));
+    UNMAPPED.set(0);
+
+    work();
+
+    assert_eq!(FAIL_MAP.get(), 0, "the failing map was never reached");
+    UNMAPPED.get()
+}
+
+/// Which of the pages of `rows`' mapping hold memory, one flag a page.
+fn resident(rows: &Rows<u64>) -> Vec<bool> {
+    let Storage::Mapped(mapping) = &rows.storage else {
+        panic!("the rows are in the heap");
+    };
+    // SAFETY: `getpagesize` reads a constant of the process.
+    let page_bytes = usize::try_from(unsafe { getpagesize() }).unwrap();
+    let mut pages = vec![c_char::default(); mapping.size().div_ceil(page_bytes)];
+    // SAFETY: the range is the mapping's own, and `pages` has a flag for each of its pages.
+    let checked = unsafe {
+        mincore(
+            mapping.start.as_ptr().cast(),
+            mapping.size(),
+            pages.as_mut_ptr(),
+        )
+    };
+    assert_eq!(checked, 0);
+    pages.iter().map(|&page| page & 1 != 0).collect()
+}
+
+// Goal: a mapped list holds what a `Vec` holds through every change a read makes. Method: the
+// same pushes, resizes and cuts on both, compared after each.
+#[test]
+fn mapped_rows_hold_what_heap_rows_hold() {
+    let mut heap = Rows::new();
+    let mut map = mapped(64);
+
+    for rows in [&mut heap, &mut map] {
+        rows.push(1);
+        rows.resize(5, 2);
+        rows[0] = 3;
+        rows.truncate(4);
+        rows.push(4);
+    }
+
+    assert_eq!(heap, map);
+    assert_eq!(map.as_slice(), &[3, 2, 2, 2, 4]);
+}
+
+// Goal: cutting a mapped list back forgets its rows, and longer cuts change nothing. Method:
+// truncate past the length, then clear, and push again.
+#[test]
+fn mapped_rows_cut_back_and_refill() {
+    let mut rows = mapped(8);
+    rows.resize(3, 7);
+
+    rows.truncate(5);
+    assert_eq!(rows.len(), 3);
+    rows.clear();
+    rows.push(9);
+
+    assert_eq!(rows.as_slice(), &[9]);
+}
+
+// Goal: a mapped list keeps its capacity rather than growing. Method: fill it, then push once
+// more.
+#[test]
+#[should_panic(expected = "length_new <= self.capacity")]
+fn mapped_rows_refuse_a_row_past_their_capacity() {
+    let mut rows = mapped(2);
+    rows.resize(2, 0);
+    assert_eq!(rows.capacity(), 2);
+
+    rows.push(0);
+}
+
+// Goal: heap rows grow as a `Vec` does. Method: push past an empty list's capacity.
+#[test]
+fn heap_rows_grow_past_their_capacity() {
+    let mut rows = Rows::with_capacity(1);
+
+    rows.push(1_u64);
+    rows.push(2);
+
+    assert!(rows.capacity() >= 2);
+    assert_eq!(rows.as_slice(), &[1, 2]);
+}
+
+// Goal: a mapping takes no memory for the pages its rows never write. Method: ask the system
+// which pages of a fresh mapping, and of one with its first row written, hold memory. Whether a
+// written page stays in memory is the system's choice, so only the untouched pages are checked.
+#[test]
+fn mapped_rows_take_no_pages_they_never_write() {
+    let mut rows = mapped(1 << 20);
+    assert!(resident(&rows).iter().all(|&page| !page));
+
+    rows.push(1);
+
+    assert!(resident(&rows)[1..].iter().all(|&page| !page));
+}
+
+// Goal: a mapping no slice could span, or of nothing, is refused before any system call.
+// Method: ask for a capacity whose size overflows and for none.
+#[test]
+fn mapping_refuses_sizes_no_slice_spans() {
+    for capacity in [
+        0,
+        usize::MAX,
+        usize::MAX / 8,
+        (isize::MAX.unsigned_abs() / 8) + 1,
+    ] {
+        let refused = Rows::<u64>::mapped(capacity).err().unwrap();
+
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidInput, "{capacity}");
+        assert_eq!(refused.raw_os_error(), None, "{capacity}");
+    }
+}
+
+// Goal: recovery's file reports a map the system refuses and gives back the maps it already
+// made. Method: make the third of its three maps ask `mmap` for no bytes, which the system
+// refuses, and count the unmaps on this thread.
+#[test]
+fn recovery_file_gives_back_its_maps_when_one_fails() {
+    let mut refused = None;
+
+    let unmapped = unmaps_in(Some(3), || refused = DecodedFile::for_recovery().err());
+
+    let refused = refused.unwrap();
+    assert_eq!(refused.raw_os_error(), Some(EINVAL));
+    assert_eq!(refused.kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(unmapped, 2);
+}
+
+// Goal: recovery's file gives back each of its maps once it drops, and none before. Method:
+// count the unmaps on this thread while the file lives and after it drops.
+#[test]
+fn recovery_file_gives_back_its_maps_when_dropped() {
+    let mut unmapped_while_open = None;
+
+    let unmapped = unmaps_in(None, || {
+        let file = DecodedFile::for_recovery().unwrap();
+        unmapped_while_open = Some(UNMAPPED.get());
+        drop(file);
+    });
+
+    assert_eq!(unmapped_while_open, Some(0));
+    assert_eq!(unmapped, 3);
+}

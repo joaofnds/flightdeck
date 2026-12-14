@@ -8,7 +8,7 @@ use std::ops::Range;
 use super::{
     FORMAT_VERSION, GaugeTable, Gauges, ITEM_COALITION, ITEM_COALITION_ROW, ITEM_EVENT, ITEM_EXIT,
     ITEM_LABEL, ITEM_MACHINE, ITEM_PROCESS, ITEM_PROCESS_ROW, ITEM_PROGRAM, ITEM_TICK, OPEN_MAGIC,
-    OpenHeader, PIECE_LAST, RECORD_HEADER, RECORD_PIECE, STATE_ATTRIBUTION, STATE_IDLE,
+    OpenHeader, PIECE_LAST, RECORD_HEADER, RECORD_PIECE, Rows, STATE_ATTRIBUTION, STATE_IDLE,
 };
 use crate::bounds::{
     COALITION_ROWS_MAX, EVENTS_MAX, FACTS_BYTES_MAX, LABEL_TEXT_BYTES_MAX, LABELS_MAX,
@@ -134,9 +134,9 @@ pub struct DecodedFile {
     pub tables: OpenTables,
     pub seconds: Vec<DecodedSecond>,
     pub machine: Vec<MachineValue>,
-    pub process_rows: Vec<DecodedProcess>,
-    pub coalition_rows: Vec<DecodedCoalition>,
-    pub events: Vec<DecodedEvent>,
+    pub process_rows: Rows<DecodedProcess>,
+    pub coalition_rows: Rows<DecodedCoalition>,
+    pub events: Rows<DecodedEvent>,
     keep_events: bool,
     /// The lengths of the row lists where the last whole second ended, as the tables keep theirs.
     whole: RowLengths,
@@ -227,10 +227,15 @@ impl Default for OpenTables {
 }
 
 impl DecodedFile {
+    /// The payload of the three fixed row mappings for one file.
+    pub(crate) const RECOVERY_ROW_BYTES: usize = PROCESS_ROWS_MAX * size_of::<DecodedProcess>()
+        + COALITION_ROWS_MAX * size_of::<DecodedCoalition>()
+        + EVENTS_MAX * size_of::<DecodedEvent>();
+
     #[must_use]
     pub fn new() -> Self {
         Self {
-            events: Vec::with_capacity(EVENTS_MAX),
+            events: Rows::with_capacity(EVENTS_MAX),
             keep_events: true,
             ..Self::for_readings()
         }
@@ -243,12 +248,24 @@ impl DecodedFile {
             tables: OpenTables::with_capacity(|_| 0),
             seconds: Vec::new(),
             machine: Vec::new(),
-            process_rows: Vec::new(),
-            coalition_rows: Vec::new(),
-            events: Vec::new(),
+            process_rows: Rows::new(),
+            coalition_rows: Rows::new(),
+            events: Rows::new(),
             keep_events: true,
             whole: RowLengths::default(),
         }
+    }
+
+    /// Startup may hold the open prefix and one minute together. Reserve the row limits
+    /// without touching unused pages and return the mappings as each file drops.
+    pub(crate) fn for_recovery() -> std::io::Result<Self> {
+        const { assert!(2 * Self::RECOVERY_ROW_BYTES <= 104 * 1_024 * 1_024) };
+        Ok(Self {
+            process_rows: Rows::mapped(PROCESS_ROWS_MAX)?,
+            coalition_rows: Rows::mapped(COALITION_ROWS_MAX)?,
+            events: Rows::mapped(EVENTS_MAX)?,
+            ..Self::for_detail()
+        })
     }
 
     /// Charts check the entire tick but never inspect individual events.
@@ -257,9 +274,9 @@ impl DecodedFile {
             tables: OpenTables::new(),
             seconds: Vec::with_capacity(SECONDS_MAX),
             machine: Vec::with_capacity(SECONDS_MAX * MACHINE_VALUES_PER_SECOND_MAX),
-            process_rows: Vec::with_capacity(PROCESS_ROWS_MAX),
-            coalition_rows: Vec::with_capacity(COALITION_ROWS_MAX),
-            events: Vec::new(),
+            process_rows: Rows::with_capacity(PROCESS_ROWS_MAX),
+            coalition_rows: Rows::with_capacity(COALITION_ROWS_MAX),
+            events: Rows::new(),
             keep_events: false,
             whole: RowLengths::default(),
         }

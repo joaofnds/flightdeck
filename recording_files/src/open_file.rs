@@ -22,6 +22,7 @@ use crate::second::{
 use crate::varint::Writer;
 
 mod reader;
+mod rows;
 #[cfg(test)]
 mod tests;
 
@@ -30,6 +31,9 @@ pub use reader::{
     FileProgram, OpenFileReader, OpenTables, Recovered,
 };
 pub(crate) use reader::{OpenRead, Visit};
+pub use rows::Rows;
+#[cfg(test)]
+pub(crate) use rows::peak_mappings_in;
 
 /// The magic an open file's header starts with.
 pub const OPEN_MAGIC: [u8; 8] = *b"FDOPEN03";

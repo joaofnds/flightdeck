@@ -7,7 +7,7 @@ use super::{
     Appended, DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader, OpenRead, OpenTables,
 };
 use crate::allocator_count::allocator_calls_in;
-use crate::bounds::RECORD_HEAD_BYTES;
+use crate::bounds::{PROCESS_ROWS_MAX, RECORD_HEAD_BYTES};
 use crate::second::{
     Absence, Attribution, EventKind, ExitNoticed, Label, MachineValue, PROCESS_READINGS,
     PROGRAM_UNREAD, ProcessIdentity, ProgramUnavailable, RESIDENT_BYTES, Second, SecondCoalition,
@@ -219,6 +219,51 @@ fn a_second_reads_back_as_it_was_written() {
     );
     assert_eq!(file.tables.processes.len(), 4);
     assert_eq!(file.tables.labels.len(), 1);
+}
+
+#[test]
+fn a_recovery_read_keeps_the_rows_an_ordinary_read_keeps() {
+    // Goal: the mapped rows recovery reads into hold what the heap rows of every other read
+    // hold, a torn last second dropped from both.
+    // Method: write three seconds with coalitions and an event, tear the last, and compare a
+    // recovery read with an ordinary one.
+    let mut second = Second::new();
+    let mut writer = OpenFileWriter::new();
+    let mut sink = Vec::new();
+    writer.begin(&header(), &mut sink).unwrap();
+    for offset in 0..3 {
+        second_at(&mut second, offset, 3);
+        second.coalitions.push(SecondCoalition {
+            coalition: 41,
+            usage: Usage::read([1, 0, 30, 0, 0, 0, 0, 0, 0]),
+        });
+        if offset == 1 {
+            second.events.push(SecondEvent {
+                exit: None,
+                number: 9,
+                kind: EventKind::Exit(ExitNoticed::OnExit),
+                identity: identity(77),
+                program: 1_005,
+            });
+        }
+        writer.append(&second, programs, &mut sink).unwrap();
+    }
+    sink.truncate(sink.len() - 3);
+    let mut recovery = DecodedFile::for_recovery().unwrap();
+
+    let recovered = OpenFileReader::new().read(sink.as_slice(), &mut recovery);
+
+    let (ordinary, ordinary_recovered) = read(&sink);
+    assert_eq!(recovered, ordinary_recovered);
+    assert_eq!(recovery.seconds, ordinary.seconds);
+    assert_eq!(recovery.process_rows, ordinary.process_rows);
+    assert_eq!(recovery.coalition_rows, ordinary.coalition_rows);
+    assert_eq!(recovery.events, ordinary.events);
+    assert_eq!(recovery.seconds.len(), 2);
+    assert_eq!(recovery.process_rows.len(), 6);
+    assert_eq!(recovery.coalition_rows.len(), 2);
+    assert_eq!(recovery.events.len(), 1);
+    assert_eq!(recovery.process_rows.capacity(), PROCESS_ROWS_MAX);
 }
 
 #[test]

@@ -454,6 +454,171 @@ fn a_second_interrupted_rename_recovers_an_isolated_minute_without_the_open_head
     seal.check_restarts();
 }
 
+#[test]
+fn an_unusable_isolated_copy_cannot_hide_the_suffix_before_or_after_it() {
+    // Goal: recover the suffix even beside a torn copy or one with only the open prefix.
+    // Method: list each unusable copy before and after the suffix and recover twice.
+    for after_full in [false, true] {
+        let seal = isolated_suffix();
+        let torn = isolated_full_bytes(&seal)[..64].to_vec();
+        isolate_copy(&seal, &torn, after_full);
+        seal.check_restarts();
+
+        let seal = isolated_suffix();
+        isolate_copy(&seal, &source_minute_bytes(&seal), after_full);
+        seal.check_restarts();
+    }
+}
+
+#[test]
+fn an_unusable_isolated_copy_cannot_hide_a_minute_without_the_open_header() {
+    // Goal: the headerless path ignores a torn copy listed before or after the minute.
+    // Method: break the source header, interrupt the repair and add a torn copy.
+    for after_full in [false, true] {
+        let seal = InterruptedSeal::new();
+        restamp(&seal, 0);
+        flip_byte(&seal.source, 0);
+        interrupt_repair(&seal);
+        let torn = isolated_full_bytes(&seal)[..64].to_vec();
+
+        isolate_copy(&seal, &torn, after_full);
+
+        seal.check_restarts();
+    }
+}
+
+#[test]
+fn temporary_recovery_buffers_stay_within_their_reserved_space() {
+    // Goal: bound requested bytes independently of the physical pages a repair touches.
+    // Method: measure full tables and the minute header with its codec, then include
+    // the two row mappings and allow for growth of each variable length buffer.
+    use crate::allocator_count::bytes_kept_by;
+    use crate::bounds::{
+        COALITION_ROWS_MAX, COLUMN_BYTES_MAX, COLUMNS_MAX, MACHINE_VALUES_PER_SECOND_MAX,
+        PROCESS_ROWS_MAX, SECONDS_MAX,
+    };
+    use crate::second::{MachineValue, Series};
+
+    let mut full = None;
+    let file = bytes_kept_by(|| full = Some(DecodedFile::new()));
+    drop(full);
+    let mut minute = None;
+    let header = bytes_kept_by(|| minute = Some(MinuteFile::with_header_room()));
+    let rows = DecodedFile::RECOVERY_ROW_BYTES;
+    let tables_and_values = usize::try_from(file).unwrap() - rows;
+    // One series may have been added when the decoder finds too many values.
+    let placement = PROCESS_ROWS_MAX.max(COALITION_ROWS_MAX) * size_of::<u32>()
+        + COLUMNS_MAX * (size_of::<Series>() + size_of::<u16>())
+        + SECONDS_MAX * (MACHINE_VALUES_PER_SECOND_MAX + 1) * size_of::<(u32, MachineValue)>();
+
+    // During growth the old buffer and a replacement up to twice its size can coexist.
+    let growing = 2 * tables_and_values + 2 * COLUMN_BYTES_MAX + placement;
+    let reserved = 2 * rows + usize::try_from(header).unwrap() + 3 * growing;
+
+    assert!(reserved <= 448 * 1_024 * 1_024, "{reserved} bytes");
+}
+
+#[test]
+fn two_usable_isolated_histories_block_a_repair() {
+    // Goal: preserve the source and both copies when the suffix is ambiguous.
+    // Method: isolate a second copy and count simultaneous mappings at both starts.
+    let seal = isolated_suffix();
+    isolate_copy(&seal, &isolated_full_bytes(&seal), true);
+    let damaged = isolated_inodes(&seal);
+
+    for run in [[3; 16], [4; 16]] {
+        let peak = crate::open_file::peak_mappings_in(|| {
+            let process = Process::start(&seal.path, &seal.mac, run, &mut no_steps).unwrap();
+            assert_eq!(process.sealer.seals_dropped(), 1);
+        });
+
+        // Three row lists each for the open prefix and one candidate.
+        assert_eq!(peak, 6);
+        assert!(seal.source.exists());
+        assert_eq!(isolated_inodes(&seal), damaged);
+    }
+}
+
+/// The final tick survives only in an isolated minute, and the open source is torn.
+fn isolated_suffix() -> InterruptedSeal {
+    let seal = InterruptedSeal::new();
+    restamp(&seal, 0);
+    truncate(&seal.source, length(&seal.source) - 1);
+    interrupt_repair(&seal);
+    seal
+}
+
+/// The name of an isolated copy changes when it is dated, and its inode does not.
+fn isolated_inodes(seal: &InterruptedSeal) -> Vec<u64> {
+    use std::os::unix::fs::MetadataExt;
+
+    let mut inodes: Vec<u64> = std::fs::read_dir(seal.path.join("damaged"))
+        .unwrap()
+        .map(|entry| entry.unwrap().metadata().unwrap().ino())
+        .collect();
+    inodes.sort_unstable();
+    inodes
+}
+
+fn isolated_full(seal: &InterruptedSeal) -> PathBuf {
+    let minutes: Vec<PathBuf> = std::fs::read_dir(seal.path.join("damaged"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| MinuteFile::read(&File::open(path).unwrap()).is_ok())
+        .collect();
+    let [full] = minutes.as_slice() else {
+        panic!("one isolated minute");
+    };
+    full.clone()
+}
+
+fn isolated_full_bytes(seal: &InterruptedSeal) -> Vec<u8> {
+    std::fs::read(isolated_full(seal)).unwrap()
+}
+
+/// A valid minute of the source's own ticks, so it adds nothing to the source.
+fn source_minute_bytes(seal: &InterruptedSeal) -> Vec<u8> {
+    let mut original = DecodedFile::for_detail();
+    OpenFileReader::new().read(&File::open(&seal.source).unwrap(), &mut original);
+    let mut bytes = Vec::new();
+    crate::minute::MinuteEncoder::new()
+        .encode(&original, 0, &mut bytes)
+        .unwrap();
+    bytes
+}
+
+/// Give the two candidates their final names first. Fill the inodes in the order
+/// the directory lists them so the test works with either listing order.
+fn isolate_copy(seal: &InterruptedSeal, bytes: &[u8], after_full: bool) {
+    use crate::names::Name;
+    use std::os::unix::fs::MetadataExt;
+
+    let damaged = seal.path.join("damaged");
+    let full = isolated_full(seal);
+    let mut name = Name::damaged_parse(full.file_name().unwrap().to_str().unwrap()).unwrap();
+    let temporary = damaged.join("copy");
+    name.inode = File::create_new(&temporary)
+        .unwrap()
+        .metadata()
+        .unwrap()
+        .ino();
+    let copy = damaged.join(name.name().as_str());
+    std::fs::rename(temporary, &copy).unwrap();
+
+    let first = std::fs::read_dir(&damaged)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path == &copy || path == &full)
+        .unwrap();
+    if (first == full) == after_full {
+        std::fs::write(copy, bytes).unwrap();
+    } else {
+        let complete = std::fs::read(&full).unwrap();
+        std::fs::write(copy, complete).unwrap();
+        std::fs::write(full, bytes).unwrap();
+    }
+}
+
 fn interrupt_repair(seal: &InterruptedSeal) {
     let mut damage = |step| {
         if step == Step::MinuteRenamed {

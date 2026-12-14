@@ -9,6 +9,7 @@ use super::{
 };
 use crate::lifecycle::owned_private;
 use crate::names::Isolated;
+use crate::open_file::{DecodedFile, OpenFileReader, OpenTables};
 
 pub(super) const SAVED_MAX: usize = OPEN_ENTRIES_MAX * 2;
 
@@ -100,18 +101,20 @@ impl<Builder: Build> Sealer<Builder> {
 
     /// An interrupted repair can leave the earlier minute as the only copy of a suffix.
     /// Never pick between competing histories or trust an isolation name on its own.
+    /// Keep the first usable file open. Release its rows before decoding another
+    /// candidate, then reread the same file if it was the only usable one.
     pub(super) fn isolated_minute(
         &mut self,
         target: &FileName,
         source: Option<&File>,
-    ) -> io::Result<Option<Box<super::DecodedFile>>> {
+    ) -> io::Result<Option<Box<DecodedFile>>> {
         let FileName::Minute { run, part, .. } = *target else {
             return Err(io::ErrorKind::InvalidInput.into());
         };
         if !self.isolation_complete {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        let mut found = None;
+        let mut found: Option<(File, Option<Box<DecodedFile>>)> = None;
         for saved in &self.saved_inodes {
             if saved.run != run || saved.part != part {
                 continue;
@@ -131,24 +134,29 @@ impl<Builder: Build> Sealer<Builder> {
             if file.metadata()?.ino() != saved.inode {
                 return Err(io::ErrorKind::InvalidData.into());
             }
-            let rows = match source {
-                None => super::Verification::standalone(&file, target)?,
-                Some(open) => {
-                    super::Verification::joined(open, &file, &mut self.reader, &self.tables)?
-                }
-            };
-            let Some(rows) = rows else {
-                continue;
-            };
-            if source.is_some() && rows.seconds.len() <= self.tables.ticks.len() {
+            if let Some((_, rows)) = &mut found {
+                *rows = None;
+            }
+            let usable =
+                isolated_minute_rows(&file, target, source, &mut self.reader, &self.tables)?;
+            if usable.is_none() {
                 continue;
             }
             if found.is_some() {
                 return Err(io::ErrorKind::InvalidData.into());
             }
-            found = Some(rows);
+            found = Some((file, usable));
         }
-        Ok(found)
+        match found {
+            None => Ok(None),
+            Some((_, Some(rows))) => Ok(Some(rows)),
+            Some((file, None)) => {
+                match isolated_minute_rows(&file, target, source, &mut self.reader, &self.tables)? {
+                    Some(rows) => Ok(Some(rows)),
+                    None => Err(io::ErrorKind::InvalidData.into()),
+                }
+            }
+        }
     }
 
     pub(super) fn damage(&mut self, name: &Name) -> io::Result<()> {
@@ -387,4 +395,20 @@ impl<Builder: Build> Sealer<Builder> {
             }
         });
     }
+}
+
+/// Decode one isolated copy, and keep it only where it can supply rows: on its own, or
+/// joined to the source when it holds more ticks than the source.
+fn isolated_minute_rows(
+    file: &File,
+    target: &FileName,
+    source: Option<&File>,
+    reader: &mut OpenFileReader,
+    tables: &OpenTables,
+) -> io::Result<Option<Box<DecodedFile>>> {
+    let Some(open) = source else {
+        return super::Verification::standalone(file, target);
+    };
+    let rows = super::Verification::joined(open, file, reader, tables)?;
+    Ok(rows.filter(|rows| rows.seconds.len() > tables.ticks.len()))
 }

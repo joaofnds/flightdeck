@@ -97,7 +97,7 @@ impl Verification {
         reader: &mut OpenFileReader,
         tables: &OpenTables,
     ) -> io::Result<Option<Box<DecodedFile>>> {
-        let mut prefix = DecodedFile::for_detail();
+        let mut prefix = DecodedFile::for_recovery()?;
         let recovered = reader.read(source, &mut prefix);
         if let Some(kind) = recovered.unreadable {
             return Err(kind.into());
@@ -105,7 +105,7 @@ impl Verification {
         if recovered.whole_length != tables.whole_length {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        let mut full = Box::new(DecodedFile::for_detail());
+        let mut full = Box::new(DecodedFile::for_recovery()?);
         let decoded = MinuteFile::read(existing)
             .and_then(|mut minute| minute.decode_rows(existing, &mut full));
         match decoded {
@@ -179,7 +179,7 @@ impl Verification {
     /// With no open header, check the unique minute's identity and raw rows. Its summaries
     /// and retention stamp can be regenerated independently.
     pub(super) fn standalone(file: &File, name: &FileName) -> io::Result<Option<Box<DecodedFile>>> {
-        let mut rows = Box::new(DecodedFile::for_detail());
+        let mut rows = Box::new(DecodedFile::for_recovery()?);
         let checked = MinuteFile::read(file).and_then(|mut minute| {
             same_part(name, minute.header())?;
             minute.decode_rows(file, &mut rows)

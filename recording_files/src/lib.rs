@@ -47,6 +47,22 @@ pub mod varint;
 pub use crc::crc32c;
 pub use read_at::ReadAt;
 
+type CleanupReporter = fn(&'static str, &std::io::Error);
+static CLEANUP_ERROR: std::sync::OnceLock<CleanupReporter> = std::sync::OnceLock::new();
+
+/// Install the recorder's nonblocking writer for errors reported by destructors.
+pub fn report_cleanup_errors(report: CleanupReporter) {
+    assert!(CLEANUP_ERROR.set(report).is_ok());
+}
+
+fn cleanup_error(action: &'static str, error: &std::io::Error) {
+    if let Some(report) = CLEANUP_ERROR.get() {
+        report(action, error);
+    } else {
+        eprintln!("{action} failed with {error}");
+    }
+}
+
 /// What every decoder returns for bytes it will not use: a value past a bound, past the end of
 /// its buffer, or past the range of its type, a CRC that differs, or an encoding it does not
 /// know. A reader draws what the refused bytes held as a gap, and never panics on them.

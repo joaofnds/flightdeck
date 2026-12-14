@@ -11,8 +11,8 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
 
 use crate::directory::{Directory, Listing, Synced};
 use crate::names::{Name, date_name, day_of_date};
@@ -134,14 +134,6 @@ struct RecordingLock {
     file: File,
 }
 
-static UNLOCK_ERROR: OnceLock<fn(&io::Error)> = OnceLock::new();
-
-/// Install the recording process's nonblocking diagnostic writer once at startup.
-/// An unlock failure leaves the kernel to release the lock on the last close.
-pub fn report_unlock_errors(report: fn(&io::Error)) {
-    assert!(UNLOCK_ERROR.set(report).is_ok());
-}
-
 impl RecordingLock {
     fn new(file: File) -> Self {
         Self {
@@ -157,11 +149,7 @@ impl Drop for RecordingLock {
         if self.owner == std::process::id()
             && let Err(error) = self.file.unlock()
         {
-            if let Some(report) = UNLOCK_ERROR.get() {
-                report(&error);
-            } else {
-                eprintln!("releasing the recording lock failed with {error}");
-            }
+            crate::cleanup_error("releasing the recording lock", &error);
         }
     }
 }

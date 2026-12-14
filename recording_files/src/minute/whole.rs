@@ -13,7 +13,7 @@ use crate::convert::{u32_from_usize, usize_from_u32};
 use crate::minute::MinuteFile;
 use crate::open_file::{
     DecodedCoalition, DecodedEvent, DecodedFile, DecodedProcess, DecodedSecond, FileProcess,
-    FileProgram,
+    FileProgram, Rows,
 };
 use crate::read_at::ReadAt;
 use crate::second::{
@@ -422,7 +422,7 @@ trait OwnerRow<const READINGS: usize>: Copy {
     fn usage_mut(&mut self) -> &mut Usage<READINGS>;
 
     /// The file's rows of this kind, its seconds and its count of owners of this kind.
-    fn of(file: &mut DecodedFile) -> (&mut Vec<Self>, &mut [DecodedSecond], usize);
+    fn of(file: &mut DecodedFile) -> (&mut Rows<Self>, &mut [DecodedSecond], usize);
 
     /// A second's range of the rows of this kind.
     fn range(second: &mut DecodedSecond) -> &mut Range<u32>;
@@ -461,7 +461,7 @@ impl OwnerRow<PROCESS_READINGS> for DecodedProcess {
         &mut self.usage
     }
 
-    fn of(file: &mut DecodedFile) -> (&mut Vec<Self>, &mut [DecodedSecond], usize) {
+    fn of(file: &mut DecodedFile) -> (&mut Rows<Self>, &mut [DecodedSecond], usize) {
         let owners = file.tables.processes.len();
         (&mut file.process_rows, &mut file.seconds, owners)
     }
@@ -503,7 +503,7 @@ impl OwnerRow<COALITION_READINGS> for DecodedCoalition {
         &mut self.usage
     }
 
-    fn of(file: &mut DecodedFile) -> (&mut Vec<Self>, &mut [DecodedSecond], usize) {
+    fn of(file: &mut DecodedFile) -> (&mut Rows<Self>, &mut [DecodedSecond], usize) {
         let owners = file.tables.coalitions.len();
         (&mut file.coalition_rows, &mut file.seconds, owners)
     }
