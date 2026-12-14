@@ -188,10 +188,8 @@ impl<Builder: Build> Sealer<Builder> {
         {
             oldest = oldest.min(stamp);
         }
-        self.backlog = (count > 0).then_some(Notice::SealBacklog {
-            count,
-            oldest_seconds: self.clock.stamp().saturating_sub(oldest),
-        });
+        self.backlog_count_pending = count;
+        self.backlog_age_seconds = self.clock.stamp().saturating_sub(oldest);
     }
 
     /// The cached time may postpone a scan, never authorize an unlink. Deletion

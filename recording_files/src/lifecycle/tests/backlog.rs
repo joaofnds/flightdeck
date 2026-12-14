@@ -6,6 +6,52 @@ use crate::lifecycle::Notice;
 use crate::lifecycle::harness::read_seconds;
 
 #[test]
+fn a_renamed_minute_counts_only_once_its_directory_is_synced() {
+    // Goal: a visible minute can still be lost before the directory sync.
+    // Method: interrupt one pass after rename and the next after sync but before cleanup.
+    let scratch = Scratch::new("sealed-tick");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
+    seconds(&mut process, &mut mac, 0, 4, 20);
+
+    let mut stop_after = |at| {
+        let interrupted = process.sealer.pass(&mac.reading(), &mut |step| {
+            if step == at {
+                return Err(super::Crash);
+            }
+            Ok(())
+        });
+        assert!(interrupted.is_err());
+        process.sealer.sealed_tick()
+    };
+
+    assert_eq!(stop_after(super::Step::MinuteRenamed), 0);
+    assert_eq!(stop_after(super::Step::MinuteDirectorySynced), 2);
+}
+
+#[test]
+fn sealing_an_older_part_late_keeps_the_highest_durable_tick() {
+    // Goal: a retry cannot move the reported tick backwards.
+    // Method: make the first part unreadable while the second seals, then retry it.
+    let scratch = Scratch::new("seal-order");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
+    seconds(&mut process, &mut mac, 0, 7, 20);
+    let first = open_part(&path, 0);
+    mode_set(&first, 0o000);
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    assert_eq!(process.sealer.sealed_tick(), 5);
+    mode_set(&first, 0o600);
+
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+
+    assert!(!first.exists());
+    assert_eq!(process.sealer.sealed_tick(), 5);
+}
+
+#[test]
 fn an_unpublished_cutoff_never_authorizes_cleanup() {
     // Goal: a reader and the remover use the same published clock after sleep.
     // Method: block clock replacement and unblock it on the next pass.
@@ -59,6 +105,10 @@ fn the_oldest_unattempted_part_has_an_age() {
         count: 1,
         oldest_seconds: 120,
     }));
+    assert_eq!(process.sealer.backlog_age_seconds(), 120);
+    assert!(notices_of(&mut process).is_empty());
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    assert_eq!(process.sealer.backlog_age_seconds(), 0);
 }
 
 #[test]
@@ -116,17 +166,26 @@ fn a_fourth_failed_seal_recovers_without_another_restart() {
     drop(first);
     let mut next = Process::start(&path, &mac, run(2), &mut no_steps).unwrap();
     assert_eq!(next.sealer.seals_dropped(), 1);
+    assert_eq!(next.sealer.sealed_tick(), 0);
     assert!(next.sealer.has_deferred_seals());
     mode_set(&closed, 0o600);
     seconds(&mut next, &mut mac, 0, 2, 60);
 
     next.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
     assert!(closed.exists());
+    let calls = crate::allocator_count::allocator_calls_in(|| {
+        assert!(next.sealer.has_deferred_seals());
+        assert_eq!(next.sealer.backlog_age_seconds(), 120);
+        assert_eq!(next.sealer.sealed_tick(), 0);
+    });
+    assert_eq!(calls, 0);
     mac.wait(60);
     next.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
 
     assert!(!closed.exists());
     assert!(!next.sealer.has_deferred_seals());
+    assert_eq!(next.sealer.backlog_age_seconds(), 0);
+    assert_eq!(next.sealer.sealed_tick(), 0);
     let saved = read_seconds(&path, &|_| false);
     assert_eq!(saved.len(), 6);
     assert!(saved.values().all(|count| *count == 1));

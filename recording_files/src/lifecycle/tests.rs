@@ -1275,6 +1275,7 @@ fn a_stop_s_pass_seals_the_run_s_last_file_and_leaves_the_rest_to_the_next_start
     let mut open = names(&path.join("open"));
     open.sort();
     assert_eq!(minute_parts(&path), [2]);
+    assert_eq!(process.sealer.sealed_tick(), 2);
     assert_eq!(open.len(), 2, "{open:?}");
     assert!(
         open.iter().all(|name| extension(name) == "open"),

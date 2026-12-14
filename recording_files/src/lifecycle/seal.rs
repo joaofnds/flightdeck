@@ -261,7 +261,9 @@ pub struct Sealer<Builder: Build> {
     seal_tries: Vec<retry::Retry>,
     /// Newest checked tick from this attempt, even if publication then fails.
     attempt_stamp: Option<u64>,
-    backlog: Option<Notice>,
+    sealed_tick: u64,
+    backlog_age_seconds: u64,
+    backlog_count_pending: usize,
     pass_number: u64,
     last_attempt: Option<([u8; 16], u32)>,
     notices: Vec<Notice>,
@@ -335,7 +337,9 @@ impl<Builder: Build> Sealer<Builder> {
             last_attempt: None,
             seal_tries: Vec::with_capacity(OPEN_ENTRIES_MAX),
             attempt_stamp: None,
-            backlog: None,
+            sealed_tick: 0,
+            backlog_age_seconds: 0,
+            backlog_count_pending: 0,
             notices: Vec::with_capacity(NOTICES_MAX),
             hour_last: wall_hour(now),
             foreign: 0,
@@ -379,6 +383,20 @@ impl<Builder: Build> Sealer<Builder> {
         self.builder_of_another_build
     }
 
+    /// Highest tick sealed in this run, zero before the first seal. Older parts
+    /// may still await a retry.
+    #[must_use]
+    pub fn sealed_tick(&self) -> u64 {
+        self.sealed_tick
+    }
+
+    /// Age of the oldest part awaiting a seal at the end of the last pass,
+    /// zero when the backlog is empty.
+    #[must_use]
+    pub fn backlog_age_seconds(&self) -> u64 {
+        self.backlog_age_seconds
+    }
+
     /// The seals deferred since the start, including those since repaired.
     #[must_use]
     pub fn seals_dropped(&self) -> u64 {
@@ -390,8 +408,12 @@ impl<Builder: Build> Sealer<Builder> {
         for notice in self.notices.drain(..) {
             report(notice);
         }
-        if let Some(backlog) = self.backlog.take() {
-            report(backlog);
+        let count = std::mem::take(&mut self.backlog_count_pending);
+        if count > 0 {
+            report(Notice::SealBacklog {
+                count,
+                oldest_seconds: self.backlog_age_seconds,
+            });
         }
     }
 
@@ -662,12 +684,24 @@ impl<Builder: Build> Sealer<Builder> {
                 self.notice(Notice::MinuteRebuilt { run, part });
             }
         }
-        sync_noted(&day, &mut self.notices)?;
+        self.seal_sync(&day)?;
         steps(Step::MinuteDirectorySynced)?;
         self.minute_sealed(&day, wall_minute / 60)?;
         self.retire(name)?;
         steps(Step::OpenDeleted)?;
         Ok(SealEnd::Done)
+    }
+
+    /// Once the directory entry is durable, a later cleanup failure cannot
+    /// undo the seal. A retry of an older part must not move progress back.
+    fn seal_sync(&mut self, day: &Directory) -> io::Result<()> {
+        sync_noted(day, &mut self.notices)?;
+        if self.tables.run == self.run
+            && let Some(last) = self.tables.ticks.last()
+        {
+            self.sealed_tick = self.sealed_tick.max(last.tick);
+        }
+        Ok(())
     }
 
     fn replace(
