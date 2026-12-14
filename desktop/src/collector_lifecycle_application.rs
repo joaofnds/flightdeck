@@ -181,10 +181,21 @@ fn dashboard_tick(dashboard: &mut LiveDashboard, cx: &mut Context<LiveDashboard>
     }
     let collection = cx.global_mut::<Collection>();
     let previous = collection.session.status();
+    let progress = dashboard
+        .settings
+        .open
+        .then(|| collection.session.progress().copied());
     collection.session.tick();
-    if previous != collection.session.status() {
+    if previous != collection.session.status()
+        || progress.is_some_and(|last| last.as_ref() != collection.session.progress())
+    {
         cx.notify();
     }
+}
+
+pub fn collector_progress(cx: &App) -> Option<&collector::files::told::Progress> {
+    cx.try_global::<Collection>()
+        .and_then(|collection| collection.session.progress())
 }
 
 pub fn collector_status(cx: &App) -> Option<(String, bool)> {

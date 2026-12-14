@@ -90,8 +90,12 @@ impl LiveDashboard {
             .py(px(24.0))
             .gap(px(32.0))
             .child(settings_header())
+            .when(crate::live_launch::collector_status(cx).is_some(), |page| {
+                page.child(self.native_notice(cx))
+            })
             .child(self.settings_view_appearance(cx))
             .child(self.settings_view_retention(cx))
+            .children(crate::live_launch::collector_progress(cx).map(settings_view_progress))
     }
 
     fn settings_view_appearance(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -336,6 +340,56 @@ fn settings_header() -> impl IntoElement {
                 .mt(px(3.0))
                 .text_color(rgb(MUTED))
                 .child("Appearance and behavior."),
+        )
+}
+
+fn settings_view_progress(report: &collector::files::told::Progress) -> impl IntoElement + use<> {
+    let tick = |position: u64| match position {
+        0 => "none".to_owned(),
+        number => number.to_string(),
+    };
+    let positions = format!(
+        "Latest tick sampled {}, appended {}, durable {}, sealed {}.",
+        tick(report.sampled),
+        tick(report.appended),
+        tick(report.durable),
+        tick(report.sealed),
+    );
+    let losses = format!(
+        "Oldest pending write or seal {} ms. Lost ticks {}. Lost values {}.",
+        report.backlog_ns.div_ceil(1_000_000),
+        report.lost_ticks,
+        report.lost_values,
+    );
+    div()
+        .id("recording-progress")
+        .debug_selector(|| "recording-progress".into())
+        .accessibility_id("flightdeck.recording-progress")
+        .role(gpui::Role::Group)
+        .aria_label(format!("Live recording this run. {positions} {losses}"))
+        .w_full()
+        .max_w(px(760.0))
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(
+            div()
+                .text_size(px(16.0))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child("Live recording this run"),
+        )
+        .child(
+            div()
+                .debug_selector(|| positions.clone())
+                .text_size(px(14.0))
+                .child(positions),
+        )
+        .child(
+            div()
+                .debug_selector(|| losses.clone())
+                .text_size(px(14.0))
+                .text_color(rgb(MUTED))
+                .child(losses),
         )
 }
 

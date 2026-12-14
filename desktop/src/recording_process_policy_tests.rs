@@ -239,7 +239,7 @@ fn a_process_that_says_it_records_shows_no_notice() {
     // Method: let a started process write that it is recording, and read the status.
     let mut policy = running_since(Duration::ZERO);
 
-    policy.told("recording");
+    policy.told(Duration::ZERO, "recording");
 
     assert_eq!(policy.status(SECOND), None);
 }
@@ -271,11 +271,11 @@ fn a_full_disk_shows_the_recording_paused_until_the_process_says_it_records_agai
     // resumes on its own.
     // Method: let a recording process write that it paused and then that it records.
     let mut policy = running_since(Duration::ZERO);
-    policy.told("recording");
+    policy.told(Duration::ZERO, "recording");
 
-    policy.told("paused: the disk is full");
+    policy.told(Duration::ZERO, "paused: the disk is full");
     let paused = policy.status(SECOND);
-    policy.told("recording");
+    policy.told(Duration::ZERO, "recording");
     let resumed = policy.status(SECOND);
 
     assert_eq!(
@@ -290,14 +290,14 @@ fn a_repaired_minute_clears_the_warning_without_resuming_a_pause() {
     // Goal: a repair clears the unsaved warning while the disk can still be full.
     // Method: repair during a pause, then resume without restarting the recording.
     let mut policy = running_since(Duration::ZERO);
-    policy.told("recording");
-    policy.told("unsaved");
+    policy.told(Duration::ZERO, "recording");
+    policy.told(Duration::ZERO, "unsaved");
     assert!(policy.status(SECOND).is_some());
-    policy.told("paused: the disk is full");
+    policy.told(Duration::ZERO, "paused: the disk is full");
 
-    policy.told("saved");
+    policy.told(Duration::ZERO, "saved");
     let paused = policy.status(SECOND);
-    policy.told("recording");
+    policy.told(Duration::ZERO, "recording");
 
     assert_eq!(
         paused,
@@ -312,17 +312,17 @@ fn an_unrepaired_minute_shows_until_exit_and_a_pause_comes_first() {
     // Method: let a recording process write that a minute is unsaved, that it records, that it
     // paused and that it records again, then exit and start again.
     let mut policy = running_since(Duration::ZERO);
-    policy.told("unsaved");
-    policy.told("recording");
+    policy.told(Duration::ZERO, "unsaved");
+    policy.told(Duration::ZERO, "recording");
 
     let unsaved = policy.status(SECOND);
-    policy.told("paused: the disk is full");
+    policy.told(Duration::ZERO, "paused: the disk is full");
     let paused = policy.status(SECOND);
-    policy.told("recording");
+    policy.told(Duration::ZERO, "recording");
     let resumed = policy.status(SECOND);
     policy.exited(60 * SECOND, "exited with code 1");
     let now = started_when_due(&mut policy, 60 * SECOND);
-    policy.told("recording");
+    policy.told(now, "recording");
     let started_again = policy.status(now);
 
     let notice = "Recording, but a minute could not be saved. Flightdeck will try again.";
@@ -340,9 +340,9 @@ fn a_line_the_policy_does_not_know_changes_nothing() {
     // Goal: output the app does not understand never changes what it shows.
     // Method: let a recording process write a line of no known form.
     let mut policy = running_since(Duration::ZERO);
-    policy.told("recording");
+    policy.told(Duration::ZERO, "recording");
 
-    let action = policy.told("running 1 test");
+    let action = policy.told(Duration::ZERO, "running 1 test");
 
     assert_eq!(action, Action::None);
     assert_eq!(policy.status(SECOND), None);
@@ -358,7 +358,7 @@ fn a_process_of_another_build_is_ended_and_stops_the_recording_with_that_reason(
     assert_eq!(policy.step(Duration::ZERO), Action::Start);
     policy.started(Duration::ZERO);
 
-    let action = policy.told("recording");
+    let action = policy.told(Duration::ZERO, "recording");
     policy.exited(SECOND, "ended on signal 15");
 
     assert_eq!(action, Action::End);
@@ -400,7 +400,7 @@ fn running_since(now: Duration) -> Policy {
     let mut policy = Policy::new();
     assert_eq!(policy.step(now), Action::Start);
     policy.started(now);
-    assert_eq!(policy.told(PROTOCOL), Action::None);
+    assert_eq!(policy.told(now, PROTOCOL), Action::None);
     policy
 }
 
@@ -412,7 +412,7 @@ fn quick_exits(count: u32, line: &str) -> Policy {
     let mut now = Duration::ZERO;
     for _exit in 0..count {
         now = started_when_due(&mut policy, now);
-        assert_eq!(policy.told(line), Action::None);
+        assert_eq!(policy.told(now, line), Action::None);
         now += 5 * SECOND;
         policy.exited(now, "exited with code 1");
     }
@@ -425,10 +425,202 @@ fn started_when_due(policy: &mut Policy, mut now: Duration) -> Duration {
     for _second in 0..600 {
         if policy.step(now) == Action::Start {
             policy.started(now);
-            assert_eq!(policy.told(PROTOCOL), Action::None);
+            assert_eq!(policy.told(now, PROTOCOL), Action::None);
             return now;
         }
         now += SECOND;
     }
     panic!("the policy asked for no start within ten minutes");
+}
+
+#[test]
+fn a_stalled_append_and_a_silent_recorder_warn_separately_and_recover() {
+    // Goal: A healthy write stays quiet, but neither a blocked append nor silence looks healthy.
+    // Method: Stop the reports at each stage, step across three seconds and resume.
+    let mut policy = running_since(Duration::ZERO);
+    policy.told(Duration::ZERO, "recording");
+    policy.told(Duration::ZERO, "progress 1 recording 1 1 1 0 0 0 0 0 0");
+    policy.told(Duration::ZERO, "progress 1 writing 2 1 1 0 0 0 0 0 0");
+
+    assert_eq!(policy.status(2 * SECOND), None);
+    assert_eq!(
+        policy.status(3 * SECOND),
+        Some((
+            "Recording stalled while writing tick 2 for 3 s".into(),
+            false
+        ))
+    );
+    policy.told(4 * SECOND, "progress 1 recording 2 2 1 0 0 0 0 0 0");
+    assert_eq!(policy.status(5 * SECOND), None);
+    assert_eq!(
+        policy.status(7 * SECOND),
+        Some(("No recording progress for 3 s after tick 2".into(), false))
+    );
+}
+
+#[test]
+fn a_new_write_keeps_the_last_problem_until_the_next_result() {
+    // Goal: The user sees the cause even across an in-flight write or a missed transition.
+    // Method: Interleave typed outcomes with legacy lines, then recover with historical losses.
+    for (fields, warning) in [
+        ("gap 2 1 1 0 0 1 0 0 0", "Recording gap"),
+        (
+            "disk-full 2 1 1 0 0 1 0 0 0",
+            "Recording paused: the disk is full",
+        ),
+        (
+            "reserve 2 1 1 0 0 1 0 0 0",
+            "Recording paused: the disk reserve",
+        ),
+        (
+            "backlog 2 1 1 0 0 1 0 0 0",
+            "Recording paused: waiting for room",
+        ),
+        ("checkpoint 2 1 1 0 0 1 0 0 0", "Recording checkpoint"),
+        ("recording 2 2 1 0 0 1 0 1 0", "Recording, but a minute"),
+        (
+            "recording 2 2 1 0 0 1 0 0 1",
+            "Network interface scan failed",
+        ),
+    ] {
+        let mut policy = running_since(Duration::ZERO);
+        policy.told(SECOND, &format!("progress 1 {fields}"));
+        let failed = policy.status(SECOND).unwrap();
+
+        policy.told(SECOND, "recording");
+        policy.told(2 * SECOND, "progress 1 writing 3 2 1 0 0 1 0 0 0");
+
+        assert!(failed.0.starts_with(warning), "{failed:?}");
+        assert_eq!(policy.status(2 * SECOND), Some(failed));
+        policy.told(2 * SECOND, "progress 1 recording 3 3 2 0 0 1 0 0 0");
+        assert_eq!(policy.status(2 * SECOND), None);
+        assert_eq!(policy.progress().unwrap().lost_ticks, 1);
+    }
+}
+
+#[test]
+fn stale_and_malformed_reports_neither_clear_a_warning_nor_reset_its_clock() {
+    // Goal: Replays and corrupt input cannot make a stuck recorder look healthy.
+    // Method: Regress a counter, replay a sample, then let a fresh run start over.
+    let mut policy = running_since(Duration::ZERO);
+    let stopped = "progress 1 gap 9 8 7 6 0 1 2 0 0";
+    policy.told(SECOND, stopped);
+    let failed = policy.status(SECOND);
+
+    for line in [
+        "progress 1 recording 8 8 7 6 0 1 2 0 0",
+        "progress 1 writing 10 7 7 6 0 1 2 0 0",
+        "progress 1 recording 10 10 6 6 0 1 2 0 0",
+        "progress 1 recording 10 10 7 5 0 1 2 0 0",
+        "progress 1 recording 10 10 7 6 0 0 2 0 0",
+        "progress 1 recording 10 10 7 6 0 1 1 0 0",
+        "progress 1 recording 10",
+        stopped,
+    ] {
+        policy.told(3 * SECOND, line);
+        assert_eq!(policy.status(3 * SECOND), failed);
+        assert_eq!(policy.progress().unwrap().sampled, 9);
+    }
+
+    assert!(
+        policy
+            .status(4 * SECOND)
+            .unwrap()
+            .0
+            .starts_with("No recording progress")
+    );
+    policy.exited(5 * SECOND, "ended on signal 9");
+    let started = started_when_due(&mut policy, 5 * SECOND);
+    assert_eq!(policy.progress(), None);
+    policy.told(started, "progress 1 recording 1 1 0 0 0 0 0 0 0");
+    assert_eq!(policy.status(started), None);
+}
+
+#[test]
+fn the_watchdog_and_final_seal_can_update_a_tick_without_moving_its_clock() {
+    // Goal: An overdue checkpoint and later confirmation both reach the app.
+    // Method: Let the watchdog report between a write and failure on the same tick.
+    let mut policy = running_since(Duration::ZERO);
+    policy.told(SECOND, "progress 1 writing 7 6 5 4 1000 0 0 0 0");
+    policy.told(2 * SECOND, "paused: recording checkpoint overdue");
+    policy.told(2 * SECOND, "recording");
+
+    assert_eq!(
+        policy.status(5 * SECOND),
+        Some((
+            "Recording paused: recording checkpoint overdue".into(),
+            false
+        ))
+    );
+    policy.told(6 * SECOND, "progress 1 checkpoint 7 7 5 4 1000 0 0 0 0");
+    assert!(
+        policy
+            .status(6 * SECOND)
+            .unwrap()
+            .0
+            .starts_with("Recording checkpoint")
+    );
+    policy.told(8 * SECOND, "progress 1 checkpoint 7 7 7 7 0 0 0 0 0");
+
+    assert_eq!(policy.progress().unwrap().sealed, 7);
+    assert_eq!(policy.progress().unwrap().durable, 7);
+    assert!(
+        policy
+            .status(9 * SECOND)
+            .unwrap()
+            .0
+            .starts_with("No recording progress")
+    );
+}
+
+#[test]
+fn a_pause_or_unsaved_line_survives_a_missing_report() {
+    // Goal: An independent transition still warns if the accompanying snapshot never arrives.
+    // Method: Drop a pause snapshot, resume during a scan failure and clear one fault at a time.
+    let mut policy = running_since(Duration::ZERO);
+    policy.told(SECOND, "progress 1 recording 1 1 1 1 0 0 0 0 0");
+    policy.told(2 * SECOND, "progress 1 writing 2 1 1 1 0 0 0 0 0");
+    policy.told(2 * SECOND, "paused: the disk is full");
+    policy.told(2 * SECOND, "unsaved");
+
+    assert_eq!(
+        policy.status(2 * SECOND),
+        Some(("Recording paused: the disk is full".to_owned(), false))
+    );
+    policy.told(3 * SECOND, "recording");
+    assert!(policy.status(3 * SECOND).unwrap().0.contains("try again"));
+    policy.told(3 * SECOND, "progress 1 recording 3 3 1 1 0 1 0 1 1");
+    let both = policy.status(3 * SECOND).unwrap().0;
+    assert!(both.contains("Network interface scan failed"));
+    assert!(both.contains("try again"));
+    policy.told(3 * SECOND, "saved");
+    assert!(!policy.status(3 * SECOND).unwrap().0.contains("try again"));
+    policy.told(4 * SECOND, "progress 1 recording 4 4 3 1 0 1 0 0 0");
+    assert_eq!(policy.status(4 * SECOND), None);
+}
+
+#[test]
+fn new_samples_do_not_hide_a_writer_that_never_advances() {
+    // Goal: Successful sampling alone cannot keep an append stall from surfacing.
+    // Method: Deliver only write starts and one impossible success, then catch up.
+    let mut policy = running_since(Duration::ZERO);
+    policy.told(SECOND, "progress 1 recording 1 1 1 1 0 0 0 0 0");
+    for tick in 2..=5 {
+        policy.told(
+            tick * SECOND,
+            &format!("progress 1 writing {tick} 1 1 1 0 0 0 0 0"),
+        );
+    }
+
+    policy.told(5 * SECOND, "progress 1 recording 5 1 1 1 0 0 0 0 0");
+
+    assert!(
+        policy
+            .status(5 * SECOND)
+            .unwrap()
+            .0
+            .starts_with("Recording stalled")
+    );
+    policy.told(6 * SECOND, "progress 1 recording 6 6 5 1 0 4 0 0 0");
+    assert_eq!(policy.status(6 * SECOND), None);
 }

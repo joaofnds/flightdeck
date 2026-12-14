@@ -2,7 +2,7 @@
 //! since the app began supervising, so a test steps them as it likes.
 use std::time::Duration;
 
-use collector::files::told;
+use collector::files::told::{self, Progress, Reason};
 
 #[cfg(test)]
 #[path = "recording_process_policy_tests.rs"]
@@ -19,6 +19,9 @@ const QUICK_EXIT_LIMIT: Duration = Duration::from_secs(10);
 const QUICK_EXITS_MAX: u32 = 3;
 /// How long a started process may say nothing past its protocol before the window says so.
 const SILENCE_LIMIT: Duration = Duration::from_secs(10);
+/// Allow two missed one-second samples before reporting a stall on the third.
+const STALL_LIMIT: Duration = Duration::from_secs(3);
+const DEFERRED: &str = "Recording, but a minute could not be saved. Flightdeck will try again.";
 /// The longest reason kept, so a process cannot grow the app's memory with one line.
 const REASON_BYTES_MAX: usize = 512;
 
@@ -74,6 +77,17 @@ enum Told {
     Recording,
     /// Paused, for the reason the process gave.
     Paused(String),
+    Watching(Watch),
+}
+
+/// Only helpers that have sent progress are expected to keep sending it.
+struct Watch {
+    latest: Progress,
+    received: Duration,
+    /// A write in flight has no result yet. Keep the last warning until it does.
+    warning: Option<String>,
+    /// A pause can arrive even if the corresponding report cannot fit in the pipe.
+    pause: Option<String>,
 }
 
 impl Policy {
@@ -113,7 +127,7 @@ impl Policy {
     /// that it paused and why, whether a minute is unsaved, or why it is about to stop.
     /// A first line of another protocol asks for the process to end, and a later line of
     /// no known form changes nothing.
-    pub fn told(&mut self, line: &str) -> Action {
+    pub fn told(&mut self, now: Duration, line: &str) -> Action {
         let State::Running {
             greeted,
             told,
@@ -135,18 +149,41 @@ impl Policy {
             ));
             return Action::End;
         }
-        if line == told::RECORDING {
-            *told = Told::Recording;
-        } else if let Some(why) = line.strip_prefix(told::PAUSED) {
-            *told = Told::Paused(reason_bounded(why));
+        if let Some(why) = line.strip_prefix(told::STOPPED) {
+            *stopping = Some(reason_bounded(why));
+        } else if let Some(latest) = Progress::parse(line) {
+            told.report(now, latest, unsaved);
         } else if line == told::UNSAVED {
             *unsaved = true;
         } else if line == told::SAVED {
             *unsaved = false;
-        } else if let Some(why) = line.strip_prefix(told::STOPPED) {
-            *stopping = Some(reason_bounded(why));
+        } else if let Told::Watching(watch) = told {
+            if let Some(why) = line.strip_prefix(told::PAUSED) {
+                watch.pause = Some(reason_bounded(why));
+            } else if line == told::RECORDING
+                && watch
+                    .pause
+                    .as_ref()
+                    .is_some_and(|why| !why.starts_with("recording checkpoint "))
+            {
+                watch.pause = None;
+            }
+        } else if line == told::RECORDING {
+            *told = Told::Recording;
+        } else if let Some(why) = line.strip_prefix(told::PAUSED) {
+            *told = Told::Paused(reason_bounded(why));
         }
         Action::None
+    }
+
+    pub fn progress(&self) -> Option<&Progress> {
+        match &self.state {
+            State::Running {
+                told: Told::Watching(watch),
+                ..
+            } => Some(&watch.latest),
+            _ => None,
+        }
     }
 
     /// The app cannot follow the running process, because of `reason`, so the recording stops
@@ -215,6 +252,11 @@ impl Policy {
     pub fn status(&self, now: Duration) -> Option<(String, bool)> {
         match &self.state {
             State::Running {
+                told: Told::Watching(watch),
+                unsaved,
+                ..
+            } => watch.status(now, *unsaved).map(|warning| (warning, false)),
+            State::Running {
                 told: Told::Recording,
                 unsaved: false,
                 ..
@@ -223,10 +265,7 @@ impl Policy {
                 told: Told::Recording,
                 unsaved: true,
                 ..
-            } => Some((
-                "Recording, but a minute could not be saved. Flightdeck will try again.".to_owned(),
-                false,
-            )),
+            } => Some((DEFERRED.to_owned(), false)),
             State::Running {
                 told: Told::Paused(reason),
                 ..
@@ -246,6 +285,122 @@ impl Policy {
             State::Stopped { reason } => Some((format!("Recording stopped: {reason}"), true)),
         }
     }
+}
+
+impl Told {
+    fn report(&mut self, now: Duration, latest: Progress, unsaved: &mut bool) {
+        let received = if let Self::Watching(watch) = self {
+            let Some(received) = watch.received_at(&latest, now) else {
+                return;
+            };
+            if latest.reason == Reason::Writing {
+                watch.latest = latest;
+                watch.received = received;
+                *unsaved |= latest.deferred;
+                return;
+            }
+            received
+        } else {
+            now
+        };
+        let mut pause = None;
+        let warning = if latest.reason == Reason::Writing {
+            *unsaved |= latest.deferred;
+            match self {
+                Self::Paused(reason) => {
+                    pause = Some(std::mem::take(reason));
+                    None
+                }
+                Self::Nothing if latest.appended == 0 => Some(status_starting(Duration::ZERO)),
+                _ => None,
+            }
+        } else {
+            *unsaved = latest.deferred;
+            report_warning(&latest)
+        };
+        *self = Self::Watching(Watch {
+            latest,
+            received,
+            warning,
+            pause,
+        });
+    }
+}
+
+impl Watch {
+    /// A final seal or a failed checkpoint can change the last tick without a new sample.
+    /// Neither restarts the silence timer. A replay or a counter going back changes nothing.
+    fn received_at(&self, next: &Progress, now: Duration) -> Option<Duration> {
+        let last = &self.latest;
+        if next.sampled < last.sampled
+            || next.appended < last.appended
+            || next.durable < last.durable
+            || next.sealed < last.sealed
+            || next.lost_ticks < last.lost_ticks
+            || next.lost_values < last.lost_values
+            || next == last
+        {
+            return None;
+        }
+        if last.reason == Reason::Writing
+            && next.reason == Reason::Writing
+            && next.appended == last.appended
+        {
+            return Some(self.received);
+        }
+        if next.sampled > last.sampled
+            || (last.reason == Reason::Writing && next.reason != Reason::Writing)
+        {
+            return Some(now);
+        }
+        (next.reason == last.reason || next.reason == Reason::Checkpoint).then_some(self.received)
+    }
+
+    fn status(&self, now: Duration, unsaved: bool) -> Option<String> {
+        if let Some(reason) = &self.pause {
+            return Some(format!("Recording paused: {reason}"));
+        }
+        let mut message = self.warning.clone();
+        if unsaved {
+            match &mut message {
+                None => message = Some(DEFERRED.to_owned()),
+                Some(warning) => {
+                    warning.push_str(" A minute is unsaved. Flightdeck will try again.");
+                }
+            }
+        }
+        let elapsed = now.saturating_sub(self.received);
+        if elapsed < STALL_LIMIT {
+            return message;
+        }
+        let tick = self.latest.sampled;
+        let seconds = elapsed.as_secs();
+        let stall = if self.latest.reason == Reason::Writing {
+            format!("Recording stalled while writing tick {tick} for {seconds} s")
+        } else {
+            format!("No recording progress for {seconds} s after tick {tick}")
+        };
+        Some(match message {
+            Some(warning) => format!("{stall}. {warning}"),
+            None => stall,
+        })
+    }
+}
+
+fn report_warning(report: &Progress) -> Option<String> {
+    let message = match report.reason {
+        Reason::Writing => unreachable!("a write in flight keeps the previous warning"),
+        Reason::Recording if report.interfaces_failed => {
+            "Network interface scan failed. Other readings are still recording."
+        }
+        Reason::Recording => return None,
+        Reason::Gap => "Recording gap. Flightdeck could not write the latest sample.",
+        Reason::DiskFull => "Recording paused: the disk is full",
+        Reason::Reserve => "Recording paused: the disk reserve is unavailable",
+        Reason::Backlog => "Recording paused: waiting for room in the open directory",
+        Reason::Checkpoint => "Recording checkpoint failed. Recent samples may be unsaved.",
+    };
+    Some(message.to_owned())
 }
 
 /// The notice of a restart, for `reason`, with `left` of its wait to go. The whole seconds left

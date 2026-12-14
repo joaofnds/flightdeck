@@ -22,7 +22,7 @@ mod preferences;
 #[path = "recording_process.rs"]
 mod recording_process;
 
-pub use collection::{collector_status, retry_collector};
+pub use collection::{collector_progress, collector_status, retry_collector};
 
 pub(crate) fn animate_fans(cx: &App) -> bool {
     preferences::animate_fans(cx)

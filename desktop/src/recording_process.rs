@@ -17,11 +17,10 @@ mod policy;
 
 #[cfg(test)]
 #[path = "recording_process_tests.rs"]
-mod tests;
+pub(super) mod tests;
 
-/// The lines kept that the app has not taken yet. The process writes one at each change of its
-/// state, so the app, which takes them every tick, never falls this far behind, and each line is
-/// at most `told::LINE_BYTES_MAX`, so what they hold has a bound.
+/// The lines kept that the app has not taken yet. Each tick drains at most this many lines,
+/// each of at most `told::LINE_BYTES_MAX`, including progress before and after each append.
 const LINES_MAX: usize = 64;
 /// How long the app lets a process it asked to stop seal its last file before its group is
 /// killed.
@@ -47,6 +46,7 @@ impl Configuration {
     fn command(&self) -> Command {
         let mut command = Command::new(&self.binary);
         command
+            .env(told::PROGRESS_ENV, "1")
             .arg("--files")
             .arg(&self.recording)
             .arg("--until-input-ends");
@@ -60,6 +60,8 @@ pub(super) struct RecordingProcess {
     running: Option<Running>,
     /// The moment the app began supervising, which the policy's times count from.
     began: Instant,
+    /// Time of the last tick, so a change due to elapsed time alone can wake the window.
+    observed: Duration,
 }
 
 /// A recording process, the input it stops at the end of, which only the app holds, what it
@@ -91,7 +93,7 @@ enum Ending {
 
 /// What the reader of the process's output passes on.
 enum Heard {
-    Line(String),
+    Line(Duration, String),
     /// Output that is not a line of the protocol, after which the reader stops.
     Unreadable(String),
 }
@@ -103,6 +105,7 @@ impl RecordingProcess {
             policy: Policy::new(),
             running: None,
             began: Instant::now(),
+            observed: Duration::ZERO,
         }
     }
 
@@ -110,6 +113,7 @@ impl RecordingProcess {
     /// or that the app cannot follow a step further, and starts one where the policy says.
     pub fn tick(&mut self) {
         let now = self.began.elapsed();
+        self.observed = now;
         if let Some(mut running) = self.running.take() {
             let reapable = match running.ending {
                 Ending::Following => {
@@ -134,7 +138,11 @@ impl RecordingProcess {
     }
 
     pub fn status(&self) -> Option<(String, bool)> {
-        self.policy.status(self.began.elapsed())
+        self.policy.status(self.observed)
+    }
+
+    pub fn progress(&self) -> Option<&told::Progress> {
+        self.policy.progress()
     }
 
     pub fn retry(&mut self) {
@@ -252,9 +260,10 @@ impl RecordingProcess {
             unreachable!("the standard input and output were piped");
         };
         let (sender, heard) = std::sync::mpsc::sync_channel(LINES_MAX);
+        let began = self.began;
         let reader = std::thread::Builder::new()
             .name("recording-lines".to_owned())
-            .spawn(move || start_read(output, &sender));
+            .spawn(move || start_read(output, began, &sender));
         let mut running = Running {
             child,
             _input: input,
@@ -285,7 +294,7 @@ impl Drop for RecordingProcess {
 /// Reads the process's lines until it closes its standard output, passing each on, each read
 /// bounded by the protocol's longest line. Output that is no line of the protocol, past the bound
 /// or not text, or a failed read, is passed on as unreadable, and reading stops there.
-fn start_read(output: ChildStdout, sender: &SyncSender<Heard>) {
+fn start_read(output: ChildStdout, began: Instant, sender: &SyncSender<Heard>) {
     let mut reader = BufReader::new(output);
     let mut line = Vec::with_capacity(told::LINE_BYTES_MAX);
     for _line in 0..u64::MAX {
@@ -294,7 +303,7 @@ fn start_read(output: ChildStdout, sender: &SyncSender<Heard>) {
         let read = (&mut reader).take(bound).read_until(b'\n', &mut line);
         let heard = match read {
             Ok(0) => return,
-            Ok(_) => start_read_heard(&mut line),
+            Ok(_) => start_read_heard(&mut line, began.elapsed()),
             Err(error) => Heard::Unreadable(format!("reading its output failed: {error}")),
         };
         let last = matches!(heard, Heard::Unreadable(_));
@@ -306,14 +315,14 @@ fn start_read(output: ChildStdout, sender: &SyncSender<Heard>) {
 }
 
 /// What `line`, read up to a newline or the protocol's bound, says.
-fn start_read_heard(line: &mut Vec<u8>) -> Heard {
+fn start_read_heard(line: &mut Vec<u8>, received: Duration) -> Heard {
     if line.last() == Some(&b'\n') {
         line.pop();
     } else if line.len() == told::LINE_BYTES_MAX {
         return Heard::Unreadable(format!("a line passes {} bytes", told::LINE_BYTES_MAX));
     }
     match std::str::from_utf8(line) {
-        Ok(text) => Heard::Line(text.to_owned()),
+        Ok(text) => Heard::Line(received, text.to_owned()),
         Err(_) => Heard::Unreadable("a line is not text".to_owned()),
     }
 }
@@ -371,7 +380,7 @@ fn tick_drained_lines(running: &Running, policy: &mut Policy) -> bool {
 
 fn tick_heard_one(heard: Heard, policy: &mut Policy) -> Action {
     match heard {
-        Heard::Line(line) => policy.told(&line),
+        Heard::Line(received, line) => policy.told(received, &line),
         Heard::Unreadable(reason) => {
             policy.refuse(&format!(
                 "Flightdeck cannot read its recording process: {reason}"
@@ -460,8 +469,12 @@ fn exited_unreaped(pid: u32) -> io::Result<bool> {
     if waited != 0 {
         return Err(io::Error::last_os_error());
     }
-    // With WNOHANG, a child that has not exited leaves the pid zero.
-    Ok(information.si_pid != 0)
+    // macOS may also report a stopped child. It still owns the recording and may resume.
+    Ok(information.si_pid != 0
+        && matches!(
+            information.si_code,
+            libc::CLD_EXITED | libc::CLD_KILLED | libc::CLD_DUMPED
+        ))
 }
 
 /// Sends `signal` to every process of `group`. A group with no process left to signal is no

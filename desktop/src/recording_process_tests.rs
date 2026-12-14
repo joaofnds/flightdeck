@@ -21,6 +21,7 @@ fn a_started_recording_shows_no_notice_once_the_process_records() {
 
     assert_eq!(starting, Some(("Starting the recording".to_owned(), false)));
     assert!(recording, "{:?}", session.status());
+    assert!(session.progress().is_some_and(|report| report.appended > 0));
     session.quit().unwrap();
 }
 
@@ -373,7 +374,7 @@ fn killed_app_recording(app: &mut std::process::Child) {
 
 /// The recording process on `recording`, found from outside the app as `leaders_of` finds it,
 /// waiting up to 10 s for it to appear.
-fn leader_of(recording: &std::path::Path) -> u32 {
+pub(in super::super) fn leader_of(recording: &std::path::Path) -> u32 {
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
         let leaders = leaders_of(recording);
@@ -447,7 +448,7 @@ fn quitting_the_app_over_a_recording_process_leaves_no_process(cx: &mut gpui::Te
 /// The collector the app of this test's build starts. Cargo puts a test in its profile's `deps`
 /// and the programs of that profile, both workspaces' alike, one directory up, where the app finds
 /// its helpers.
-fn collector_built() -> PathBuf {
+pub(in super::super) fn collector_built() -> PathBuf {
     let test = std::env::current_exe().unwrap();
     let deps = test.parent().unwrap();
     assert_eq!(deps.file_name(), Some(std::ffi::OsStr::new("deps")));
@@ -509,7 +510,7 @@ fn ticks_until(
     }
 }
 
-fn signal(pid: u32, signal: libc::c_int) {
+pub(in super::super) fn signal(pid: u32, signal: libc::c_int) {
     // SAFETY: the test's own session started the process, which no other test signals.
     let sent = unsafe { libc::kill(i32::try_from(pid).unwrap(), signal) };
     assert_eq!(sent, 0);
@@ -637,4 +638,55 @@ mod full_disk {
             Some(("Recording stopped: the disk is full".to_owned(), true))
         );
     }
+}
+
+#[gpui::test]
+fn the_window_shows_hidden_recording_failures_and_the_latest_progress(
+    cx: &mut gpui::TestAppContext,
+) {
+    // Goal: A failure heard while hidden appears immediately on opening, with its detail.
+    // Method: Feed the supervisor a partial sample, then open a real page and its Settings.
+    let scratch = Scratch::new("hidden-progress");
+    let mut session = RecordingProcess::new(scratch.configuration());
+    session.policy.started(Duration::ZERO);
+    for line in [
+        super::told::PROTOCOL,
+        "recording",
+        "progress 1 recording 9 9 8 7 1250000000 1 32 0 1",
+    ] {
+        session.policy.told(Duration::ZERO, line);
+    }
+    cx.update(|app| super::super::collection::install(Box::new(session), app));
+
+    let window = cx.update(|app| {
+        app.open_window(gpui::WindowOptions::default(), |_, app| {
+            crate::native_workflows::create_dashboard_from_files(
+                "memory".into(),
+                None,
+                scratch.configuration().recording,
+                Box::new(std::time::SystemTime::now),
+                app,
+            )
+        })
+        .unwrap()
+    });
+    let mut context = gpui::VisualTestContext::from_window(window.into(), cx);
+    context.run_until_parked();
+
+    assert!(context.debug_bounds("collector-status").is_some());
+    context.dispatch_action(crate::native_workflows::OpenSettings);
+    context.run_until_parked();
+    assert!(context.debug_bounds("collector-status").is_some());
+    assert!(context.debug_bounds("recording-progress").is_some());
+    assert!(
+        context
+            .debug_bounds("Latest tick sampled 9, appended 9, durable 8, sealed 7.")
+            .is_some()
+    );
+    assert!(
+        context
+            .debug_bounds("Oldest pending write or seal 1250 ms. Lost ticks 1. Lost values 32.")
+            .is_some()
+    );
+    cx.update(gpui::App::shutdown);
 }

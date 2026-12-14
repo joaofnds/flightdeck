@@ -150,6 +150,7 @@ impl LiveDashboard {
         if let Some((status, retry)) = crate::live_launch::collector_status(cx) {
             let mut collector = gpui::div()
                 .id("collector-status")
+                .debug_selector(|| "collector-status".into())
                 .role(gpui::Role::Status)
                 .accessibility_id("flightdeck.collector-status")
                 .aria_label(status.clone())
