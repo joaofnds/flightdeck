@@ -67,7 +67,7 @@ fn the_same_incident_reads_from_open_and_sealed_files() {
 }
 
 #[test]
-fn all_unknown_contributions_keep_the_production_ranking() {
+fn an_all_unknown_range_has_no_mean_even_with_an_empty_tick() {
     // Goal: a zero sum alone cannot distinguish inactivity from missing baselines.
     // Method: read one tick with unknown changes and a second tick without the processes.
     let path = scratch::directory().join("unknown");
@@ -89,7 +89,7 @@ fn all_unknown_contributions_keep_the_production_ranking() {
     inspect(&path, &[41, 42], START..START + 2, &mut output).unwrap();
     let report = String::from_utf8(output).unwrap();
     assert_eq!(report.matches("tick\t1796119201000000000\t").count(), 1);
-    assert!(report.contains("rank\trange\t-\tapp\tfd_probe_pair\tcpu_ns\t0\t0\t2\t0\n"));
+    assert!(report.contains("rank\trange\t-\tapp\tfd_probe_pair\tcpu_ns\t0\t0\t2\t-\n"));
     assert!(
         report
             .contains("rank\ttick\t1796119200000000000\tapp\tfd_probe_pair\tcpu_ns\t0\t0\t2\t-\n")
