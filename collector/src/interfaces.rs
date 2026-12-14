@@ -8,6 +8,17 @@ use crate::push_without_growing;
 pub struct Interfaces {
     buffer: Vec<u8>,
     readings: Vec<Interface>,
+    failed: bool,
+}
+
+/// A routing dump can outgrow its buffer even when recording has plenty of disk space.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadError {
+    DumpTooLarge(usize),
+    Native(i32),
+    InvalidMessage,
+    InvalidLink(u16),
+    InvalidName,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -32,18 +43,9 @@ pub struct Name {
 
 impl Name {
     /// Takes `name`, or an error where it is past `IFNAMSIZ` bytes or not UTF-8.
-    fn new(name: &[u8]) -> io::Result<Self> {
-        if name.len() > IFNAMSIZ {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("an interface name of {} bytes, past {IFNAMSIZ}", name.len()),
-            ));
-        }
-        if let Err(error) = std::str::from_utf8(name) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("an interface name that is not UTF-8, {error}"),
-            ));
+    fn new(name: &[u8]) -> Result<Self, ReadError> {
+        if name.len() > IFNAMSIZ || std::str::from_utf8(name).is_err() {
+            return Err(ReadError::InvalidName);
         }
 
         let mut bytes = [0; IFNAMSIZ];
@@ -111,6 +113,7 @@ impl Interfaces {
         Self {
             buffer: vec![0; dump_size],
             readings: Vec::with_capacity(interface_count_max(dump_size)),
+            failed: false,
         }
     }
 
@@ -130,27 +133,37 @@ impl Interfaces {
         &self.readings
     }
 
-    pub fn read(&mut self) -> io::Result<()> {
+    /// Distinguishes a failed scan from a complete scan with no external interfaces.
+    #[must_use]
+    pub fn failed(&self) -> bool {
+        self.failed
+    }
+
+    pub fn read(&mut self) -> Result<(), ReadError> {
         assert!(self.readings.capacity() >= interface_count_max(self.buffer.len()));
 
-        let filled = self.read_fill_buffer()?;
-        let Some(dump) = self.buffer.get(..filled) else {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("sysctl wrote {filled} bytes into {}", self.buffer.len()),
-            ));
-        };
+        let filled = self.read_fill_buffer();
+        self.read_dump(filled)
+    }
 
+    /// Discard both the previous scan and any partial result from a malformed dump.
+    fn read_dump(&mut self, filled: Result<usize, ReadError>) -> Result<(), ReadError> {
         self.readings.clear();
-        read_messages(dump, &mut self.readings)?;
-
+        let result = filled.and_then(|size| {
+            let dump = self.buffer.get(..size).ok_or(ReadError::InvalidMessage)?;
+            read_messages(dump, &mut self.readings)
+        });
+        self.failed = result.is_err();
+        if self.failed {
+            self.readings.clear();
+        }
         assert!(self.readings.len() <= interface_count_max(self.buffer.len()));
-        Ok(())
+        result
     }
 
     /// Fills the buffer with the routing dump of every interface and returns the bytes the
     /// kernel wrote. A dump past the buffer is an error, since the buffer does not grow.
-    fn read_fill_buffer(&mut self) -> io::Result<usize> {
+    fn read_fill_buffer(&mut self) -> Result<usize, ReadError> {
         // A buffer of no bytes would have the kernel report the dump's size and write none.
         assert!(!self.buffer.is_empty());
 
@@ -181,52 +194,34 @@ impl Interfaces {
             return Ok(size);
         }
 
-        let error = io::Error::last_os_error();
-        if error.raw_os_error() == Some(ENOMEM) {
-            return Err(io::Error::new(
-                io::ErrorKind::QuotaExceeded,
-                format!("the interface dump outgrew its {} bytes", self.buffer.len()),
-            ));
+        match io::Error::last_os_error().raw_os_error() {
+            Some(ENOMEM) => Err(ReadError::DumpTooLarge(self.buffer.len())),
+            Some(error) => Err(ReadError::Native(error)),
+            None => unreachable!("last_os_error always captures an errno"),
         }
-        Err(error)
     }
 }
 
 /// Reads into `readings` the interface each message of `dump` names, skipping loopback and the
 /// messages of other kinds. A message the dump cannot hold, or that names no interface, is
 /// an error.
-fn read_messages(dump: &[u8], readings: &mut Vec<Interface>) -> io::Result<()> {
+fn read_messages(dump: &[u8], readings: &mut Vec<Interface>) -> Result<(), ReadError> {
     assert!(readings.is_empty());
 
     let mut offset = 0;
     while offset < dump.len() {
         let Some(header) = dump.get(offset..offset + MESSAGE_PREFIX_SIZE) else {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!(
-                    "the interface dump ends {} bytes into a message",
-                    dump.len() - offset
-                ),
-            ));
+            return Err(ReadError::InvalidMessage);
         };
         let length = usize::from(u16::from_ne_bytes([
             header[MESSAGE_LENGTH_OFFSET],
             header[MESSAGE_LENGTH_OFFSET + 1],
         ]));
         if length < MESSAGE_PREFIX_SIZE {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("a routing message gave its length as {length} bytes"),
-            ));
+            return Err(ReadError::InvalidMessage);
         }
         let Some(message) = dump.get(offset..offset + length) else {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!(
-                    "a routing message of {length} bytes runs past the {} left of the dump",
-                    dump.len() - offset
-                ),
-            ));
+            return Err(ReadError::InvalidMessage);
         };
 
         if c_int::from(header[MESSAGE_TYPE_OFFSET]) == RTM_IFINFO2 {
@@ -243,18 +238,12 @@ fn read_messages(dump: &[u8], readings: &mut Vec<Interface>) -> io::Result<()> {
 
 /// Reads the interface `message` names, or `None` for loopback, whose traffic is not
 /// external.
-fn read_interface(message: &[u8]) -> io::Result<Option<Interface>> {
+fn read_interface(message: &[u8]) -> Result<Option<Interface>, ReadError> {
     assert!(message.len() >= MESSAGE_PREFIX_SIZE);
     assert_eq!(RTM_IFINFO2, c_int::from(message[MESSAGE_TYPE_OFFSET]));
 
     let Some(link) = message.get(size_of::<IfMsghdr2>()..) else {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!(
-                "an interface's message of {} bytes is shorter than its header",
-                message.len()
-            ),
-        ));
+        return Err(ReadError::InvalidMessage);
     };
     let info = unsafe { message.as_ptr().cast::<IfMsghdr2>().read_unaligned() };
     if info.flags & IFF_LOOPBACK != 0 {
@@ -262,20 +251,11 @@ fn read_interface(message: &[u8]) -> io::Result<Option<Interface>> {
     }
 
     let Some(&name_length) = link.get(offset_of!(SockaddrDl, nlen)) else {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("interface {} has no link address", info.index),
-        ));
+        return Err(ReadError::InvalidLink(info.index));
     };
     let name_offset = offset_of!(SockaddrDl, data);
     let Some(name) = link.get(name_offset..name_offset + usize::from(name_length)) else {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!(
-                "interface {}'s name of {name_length} bytes runs past its message",
-                info.index
-            ),
-        ));
+        return Err(ReadError::InvalidLink(info.index));
     };
 
     let data = info.data;
@@ -489,7 +469,7 @@ mod tests {
     }
 
     /// Reads `dump` into room for every interface it could hold.
-    fn read_dump(dump: &[u8]) -> io::Result<Vec<Interface>> {
+    fn read_dump(dump: &[u8]) -> Result<Vec<Interface>, ReadError> {
         let mut readings = Vec::with_capacity(interface_count_max(dump.len()));
         read_messages(dump, &mut readings)?;
         Ok(readings)
@@ -564,7 +544,7 @@ mod tests {
 
         let read = read_dump(&dump);
 
-        assert_eq!(io::ErrorKind::InvalidData, read.unwrap_err().kind());
+        assert_eq!(ReadError::InvalidMessage, read.unwrap_err());
     }
 
     #[test]
@@ -579,7 +559,7 @@ mod tests {
 
         let read = read_dump(&dump);
 
-        assert_eq!(io::ErrorKind::InvalidData, read.unwrap_err().kind());
+        assert_eq!(ReadError::InvalidMessage, read.unwrap_err());
     }
 
     #[test]
@@ -592,7 +572,7 @@ mod tests {
 
         let read = read_dump(&dump);
 
-        assert_eq!(io::ErrorKind::InvalidData, read.unwrap_err().kind());
+        assert_eq!(ReadError::InvalidMessage, read.unwrap_err());
     }
 
     #[test]
@@ -607,7 +587,7 @@ mod tests {
 
         let read = read_dump(&dump);
 
-        assert_eq!(io::ErrorKind::InvalidData, read.unwrap_err().kind());
+        assert_eq!(ReadError::InvalidMessage, read.unwrap_err());
     }
 
     #[test]
@@ -621,7 +601,7 @@ mod tests {
 
         let read = read_dump(&dump);
 
-        assert_eq!(io::ErrorKind::InvalidData, read.unwrap_err().kind());
+        assert_eq!(ReadError::InvalidLink(0), read.unwrap_err());
     }
 
     #[test]
@@ -637,7 +617,7 @@ mod tests {
 
         let read = read_dump(&dump);
 
-        assert_eq!(io::ErrorKind::InvalidData, read.unwrap_err().kind());
+        assert_eq!(ReadError::InvalidLink(0), read.unwrap_err());
     }
 
     #[test]
@@ -648,7 +628,7 @@ mod tests {
 
         let read = read_dump(&dump);
 
-        assert_eq!(io::ErrorKind::InvalidData, read.unwrap_err().kind());
+        assert_eq!(ReadError::InvalidName, read.unwrap_err());
     }
 
     #[test]
@@ -659,7 +639,79 @@ mod tests {
 
         let read = read_dump(&dump);
 
-        assert_eq!(io::ErrorKind::InvalidData, read.unwrap_err().kind());
+        assert_eq!(ReadError::InvalidName, read.unwrap_err());
+    }
+
+    #[test]
+    fn a_malformed_dump_loses_all_its_interfaces() {
+        // Goal: a bad final message cannot expose a partial scan or allocate an error.
+        // Method: follow a valid interface with a malformed name and count allocator calls.
+        let mut dump = message(RTM_IFINFO2, 0, b"en0");
+        dump.extend(message(RTM_IFINFO2, 0, &[0xff]));
+        let mut interfaces = Interfaces::with_dump_size(dump.len());
+        interfaces.buffer.copy_from_slice(&dump);
+        let calls = crate::allocator_count::allocator_calls_in(|| {
+            assert_eq!(
+                interfaces.read_dump(Ok(dump.len())),
+                Err(ReadError::InvalidName)
+            );
+        });
+
+        assert_eq!(calls, 0);
+        assert!(interfaces.failed());
+        assert!(interfaces.readings().is_empty());
+    }
+
+    #[test]
+    fn a_full_interface_buffer_does_not_interrupt_other_sources() {
+        // Goal: an oversized dump leaves a gap for network counters alone.
+        // Method: shrink the buffer for two ticks. Keep the same interface on complete scans
+        // so the test is independent of which links the Mac brings up or takes down.
+        use recording_files::machine::code;
+        use recording_files::second::Second;
+
+        let timebase = crate::clock::Timebase::read().unwrap();
+        let mut collector =
+            crate::collector::Collector::new(timebase, std::time::Duration::ZERO).unwrap();
+        let mut meter = crate::cost::Meter::default();
+        let mut fill =
+            crate::files::SecondFill::new(&collector, crate::processes::own_pid().unwrap());
+        let mut second = Second::new();
+
+        let links = read_dump(&message(RTM_IFINFO2, 0, b"en0")).unwrap();
+        for tick in 0..5 {
+            let failed = matches!(tick, 1 | 2);
+            let size = if failed {
+                MESSAGE_PREFIX_SIZE
+            } else {
+                DUMP_SIZE
+            };
+            collector.interfaces.buffer.resize(size, 0);
+            collector.processes.clear();
+            let times = crate::recording::observation_times(timebase).unwrap();
+            collector.read(&mut meter).unwrap();
+            assert_eq!(collector.interfaces.failed(), failed);
+            if failed {
+                assert!(collector.interfaces.readings().is_empty());
+            } else {
+                collector.interfaces.readings.clone_from(&links);
+            }
+            fill.fill(&mut second, &collector, tick, &times, |reference| {
+                reference.number()
+            });
+
+            let recorded = |name| {
+                second
+                    .machine
+                    .iter()
+                    .any(|value| value.series.reading == code(name))
+            };
+            assert!(!second.processes.is_empty());
+            assert_eq!(recorded("cpu_user_ticks"), tick > 0);
+            assert_eq!(recorded("interfaces_seen"), !failed);
+            assert_eq!(recorded("interfaces_left_out"), !failed);
+            assert_eq!(recorded("interface_received_bytes"), tick == 4);
+        }
     }
 
     #[test]
@@ -670,9 +722,14 @@ mod tests {
         let mut interfaces = Interfaces::with_dump_size(MESSAGE_PREFIX_SIZE);
         let capacity = interfaces.buffer.capacity();
 
-        let read = interfaces.read();
+        let calls = crate::allocator_count::allocator_calls_in(|| {
+            assert_eq!(
+                interfaces.read(),
+                Err(ReadError::DumpTooLarge(MESSAGE_PREFIX_SIZE))
+            );
+        });
 
-        assert_eq!(io::ErrorKind::QuotaExceeded, read.unwrap_err().kind());
+        assert_eq!(calls, 0);
         assert_eq!(capacity, interfaces.buffer.capacity());
     }
 

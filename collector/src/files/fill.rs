@@ -272,7 +272,9 @@ impl SecondFill {
     ) {
         self.fill_machine_cpus(machine, collector);
         self.fill_machine_memory(machine, collector);
-        self.fill_machine_interfaces(machine, collector.interfaces.readings());
+        if !collector.interfaces.failed() {
+            self.fill_machine_interfaces(machine, collector.interfaces.readings());
+        }
         if let Some(reading) = collector
             .ioreport
             .as_ref()

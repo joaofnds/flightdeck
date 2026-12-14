@@ -248,7 +248,6 @@ impl Collector {
         let events_capacity = self.events.capacity();
 
         meter.measure(Source::Machine, || self.machine.read())?;
-        meter.measure(Source::Interfaces, || self.interfaces.read())?;
         self.read_inner_optional(meter)?;
 
         meter.measure(Source::Processes, || {
@@ -295,6 +294,17 @@ impl Collector {
     }
 
     fn read_inner_optional(&mut self, meter: &mut Meter) -> io::Result<()> {
+        meter.measure(Source::Interfaces, || {
+            let failed_before = self.interfaces.failed();
+            if let Err(error) = self.interfaces.read() {
+                if !failed_before {
+                    crate::diagnostics::error(format_args!(
+                        "collector: interface scan failed: {error:?}"
+                    ));
+                }
+            }
+            Ok(())
+        })?;
         if let Some(ioreport) = &mut self.ioreport {
             meter.measure(Source::IOReport, || {
                 if let Err(error) = ioreport.read() {
