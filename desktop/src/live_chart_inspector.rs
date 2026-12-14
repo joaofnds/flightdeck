@@ -688,19 +688,25 @@ fn chart_summaries(panel: &Panel, view: Option<TimeWindow>) -> Vec<SampleSummary
             let mut available = 0_u32;
             let mut partial = 0_u32;
             let mut total = 0_usize;
+            // A stacked line's reach belongs to the whole stack, not to this row.
+            let extremes = line
+                .extremes
+                .as_ref()
+                .filter(|_| !crate::charts::stacked(panel, line));
             let values = line.values.iter().take(crate::data::LIVE_SAMPLE_LIMIT);
             for (index, value) in values.enumerate() {
                 let on_plot = chart_summaries_on_plot(panel, index);
                 let value = value.filter(|value| on_plot && value.is_finite());
+                let incomplete = line.loss(index).is_some();
                 if on_plot {
                     total += 1;
                 }
                 if let Some(value) = value {
                     sum += f64::from(value);
                     available += 1;
-                    partial += u32::from(line.loss(index).is_some());
+                    partial += u32::from(incomplete);
                 }
-                let reading = chart_summaries_reading(panel, line, index, value, view);
+                let reading = chart_data_highest(panel, extremes, index, value, view, incomplete);
                 maximum = chart_data_higher(maximum, reading);
             }
             let mean = if available == 0 {
@@ -768,30 +774,6 @@ fn chart_stack_total_reading(lines: &[&crate::data::Line], index: usize) -> Opti
     }
 
     Some(added)
-}
-
-/// The highest reading the sample `value` at `index` of `line` stands for. A stacked line's reach
-/// is the stack's total and not its own.
-fn chart_summaries_reading(
-    panel: &Panel,
-    line: &crate::data::Line,
-    index: usize,
-    value: Option<f32>,
-    view: Option<TimeWindow>,
-) -> Option<SampleMaximum> {
-    let extremes = line
-        .extremes
-        .as_ref()
-        .filter(|_| !crate::charts::stacked(panel, line));
-
-    chart_data_highest(
-        panel,
-        extremes,
-        index,
-        value,
-        view,
-        line.loss(index).is_some(),
-    )
 }
 
 /// The higher of `value` and what `extremes` name at `index`, and the reading that read it, among
