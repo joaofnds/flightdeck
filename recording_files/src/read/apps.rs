@@ -355,7 +355,9 @@ impl FileOwners {
         for owner in 0..file.keys.len() {
             let mut summary: Option<OwnerSummary> = None;
             file.owner_readings(owner, all.clone(), None, |point_index, reading, known| {
-                owners_totals[point_index].add(reading.sum);
+                if reading.high.is_some() {
+                    owners_totals[point_index].add(reading.sum);
+                }
                 let into = summary.get_or_insert(OwnerSummary {
                     summary: AppSummary::default(),
                     known: Some(0),
@@ -733,6 +735,7 @@ fn of_sort(kind: Kind, totals: SpanTotals, ranked: &mut [RankedOwner]) {
 /// less the time the range withheld it in, none where that is all of it; and a gauge's highest
 /// reading.
 fn rank_reading(kind: Kind, totals: SpanTotals, summary: &AppSummary) -> Option<Reading> {
+    let high = summary.high?;
     match kind {
         Kind::Counter => {
             let known_ns = totals.elapsed_ns.strict_sub(summary.withheld);
@@ -741,7 +744,7 @@ fn rank_reading(kind: Kind, totals: SpanTotals, summary: &AppSummary) -> Option<
                 elapsed: known_ns,
             })
         }
-        Kind::Gauge | Kind::Float => summary.high.map(|high| high.reading),
+        Kind::Gauge | Kind::Float => Some(high.reading),
     }
 }
 

@@ -40,6 +40,49 @@ pub(super) const STEADY: &str = "/Applications/Steady.app";
 pub(super) const SURGE: &str = "/Applications/Surge.app";
 
 #[test]
+fn refused_energy_is_a_gap_in_other_while_measured_inactivity_is_zero() {
+    // Goal: a chart can tell refused energy from a measured zero, even in Other.
+    // Method: compare two wholly refused members, one idle and one refused, then
+    // both idle, in the same open file and after its minute is sealed.
+    let scratch = Scratch::new("other-refused");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let first = mac.wall_ns / SECOND_NS;
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    let mut second = Second::new();
+    for tick in 1..=3 {
+        second_at(&mut second, &mac, tick, 2);
+        for row in &mut second.processes[usize::try_from(tick - 1).unwrap()..] {
+            row.usage
+                .withhold(crate::second::ENERGY_NJ, crate::second::Absence::Refused);
+        }
+        assert_eq!(process.appender.append(&second, two_apps), Outcome::Written);
+        mac.wait(1);
+    }
+    let check = || {
+        let points = app_points(
+            &mut Reader::new(),
+            &path,
+            first..first + 3,
+            Level::Second,
+            (ENERGY, &[]),
+        );
+        assert_eq!(points.value(0, OwnerLine::Other), None);
+        assert_eq!(points.value(1, OwnerLine::Other), Some(0.0));
+        assert_eq!(points.value(2, OwnerLine::Other), Some(0.0));
+    };
+
+    check();
+    mac.wait(MINUTE);
+    record_apps(&mut process, &mut mac, (USER_NS, 4..5), |_| {
+        [Ran::Not, Ran::Not]
+    });
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    assert_eq!(minute_files(&path), 1);
+    check();
+}
+
+#[test]
 fn the_recovered_app_gets_only_the_change_between_two_named_samples() {
     // Goal: a refused lookup cannot hide later CPU or move an uncertain change to the App.
     // Method: read the same three ticks from the open file and the sealed minute.

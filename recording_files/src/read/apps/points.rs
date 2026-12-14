@@ -84,7 +84,9 @@ impl OwnerPoints {
                     continue;
                 };
                 file.owner_readings(key_index, taken.clone(), None, |point_index, summary, _| {
-                    others[point_index.strict_sub(taken.start)].remove(summary.sum);
+                    if summary.high.is_some() {
+                        others[point_index.strict_sub(taken.start)].remove(summary.sum);
+                    }
                     of_point(&mut points, first(point_index), drawn.len()).drawn[line]
                         .get_or_insert_default()
                         .merge(kind, summary)
@@ -134,6 +136,7 @@ impl OwnerPoints {
         match line {
             OwnerLine::Drawn(place) => {
                 let summary = point.drawn[place].as_ref()?;
+                summary.high?;
                 owner_mean(kind, point.totals, (summary.sum, summary.withheld))
             }
             OwnerLine::Other => owner_mean(kind, point.totals, (point.other?, 0)),
