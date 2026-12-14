@@ -2,6 +2,7 @@
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use recording_files::directory::{Directory, Listing};
 use recording_files::lifecycle;
@@ -10,12 +11,16 @@ use recording_files::retention::{Clock, RetentionPeriod};
 
 use super::{Identity, control::Control, format, private};
 
+#[cfg(test)]
+#[path = "upgrade_tests.rs"]
+mod tests;
+
 pub struct Upgrade {
     pub(super) older: PathBuf,
     pub(super) files: PathBuf,
     pub(super) source: Option<Source>,
     pub(super) destination: Option<[u8; 24]>,
-    pub(super) checked: Option<(RetentionPeriod, std::time::Instant)>,
+    pub(super) checked: Option<(RetentionPeriod, Instant)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -29,6 +34,10 @@ pub(super) struct Source {
 impl Upgrade {
     /// Finish policy handoff before a new writer can apply its default.
     pub fn begin(older: &Path, files: &Path) -> io::Result<Self> {
+        Self::begin_with(older, files, &mut SystemTimer)
+    }
+
+    fn begin_with(older: &Path, files: &Path, timer: &mut impl Timer) -> io::Result<Self> {
         if !older.ends_with("flightdeck.recording")
             || !files.ends_with("recording")
             || older.parent() != files.parent()
@@ -39,7 +48,7 @@ impl Upgrade {
         let older = std::path::absolute(older)?;
         let files = std::path::absolute(files)?;
         let (source, destination) = if exists(&older)? {
-            let (source, destination) = migrate(&older, &files)?;
+            let (source, destination) = migrate(&older, &files, timer)?;
             (Some(source), Some(destination))
         } else if exists(&files.join(super::receipt::NAME))? {
             let root = Directory::open(&files)?;
@@ -77,15 +86,16 @@ pub(super) fn destination_id(directory: &Directory) -> io::Result<[u8; 24]> {
     Ok(id)
 }
 
-fn migrate(older: &Path, files: &Path) -> io::Result<(Source, [u8; 24])> {
+fn migrate(older: &Path, files: &Path, timer: &mut impl Timer) -> io::Result<(Source, [u8; 24])> {
     let source = Source::read(older)?;
     let period = previous_period(older)?;
-    if exists(&older.join("recorder.control"))? {
+    let _locks = if exists(&older.join("recorder.control"))? {
         single_file(&older.join("recorder.control"))?;
         Control::request_recording_stop_across_builds(older)?;
-    }
-
-    let _locks = exclusive(older)?;
+        migrate_exclusive_after_stop(older, source, period, timer)?
+    } else {
+        exclusive(older)?
+    };
     if source != Source::read(older)? || period != previous_period(older)? {
         return Err(invalid());
     }
@@ -121,6 +131,88 @@ fn migrate(older: &Path, files: &Path) -> io::Result<(Source, [u8; 24])> {
         return Err(invalid());
     }
     Ok((source, destination))
+}
+
+// A recorder of 0.3.54 releases its locks about two seconds after the stop.
+// Wait holding none of them, so its ordered release never waits on this launch.
+fn migrate_exclusive_after_stop(
+    older: &Path,
+    source: Source,
+    period: RetentionPeriod,
+    timer: &mut impl Timer,
+) -> io::Result<Vec<private::FileLock>> {
+    let deadline = timer.now() + STOP_RELEASE_WAIT;
+    let mut pinned = migrate_pinned_locks(older)?;
+    for attempt in 0..STOP_RELEASE_ATTEMPTS_MAX {
+        if attempt > 0 {
+            let remaining = deadline.saturating_duration_since(timer.now());
+            if remaining.is_zero() {
+                break;
+            }
+            timer.sleep(STOP_RELEASE_POLL.min(remaining));
+            // A sleep can overrun. Locks that came free past the wait are not taken.
+            if timer.now() > deadline {
+                break;
+            }
+            if source != Source::read(older)? || period != previous_period(older)? {
+                return Err(invalid());
+            }
+        }
+        if let Some(locks) = migrate_exclusive_pinned(older, &mut pinned)? {
+            if timer.now() > deadline {
+                break;
+            }
+            return Ok(locks);
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::TimedOut,
+        "the previous recorder kept its locks 10 seconds after it was asked to stop",
+    ))
+}
+
+// Names the file at each role lock path at the stop, before any try, so a lock behind a busy
+// one is pinned too. A missing path is pinned at its first access.
+fn migrate_pinned_locks(root: &Path) -> io::Result<[Option<(u64, u64)>; LOCKS.len()]> {
+    let mut pinned = [None; LOCKS.len()];
+    for (name, pin) in LOCKS.into_iter().zip(pinned.iter_mut()) {
+        let path = root.join(name);
+        if exists(&path)? {
+            single_file(&path)?;
+            let metadata = path.symlink_metadata()?;
+            *pin = Some((metadata.dev(), metadata.ino()));
+        }
+    }
+    Ok(pinned)
+}
+
+// Takes the role locks as `exclusive` does, or none where another open holds one. Each path
+// must keep the file it was pinned to, since a recorder still holds the lock of a file renamed
+// or unlinked from it, which a new file at the path would not show.
+fn migrate_exclusive_pinned(
+    root: &Path,
+    pinned: &mut [Option<(u64, u64)>; LOCKS.len()],
+) -> io::Result<Option<Vec<private::FileLock>>> {
+    let mut locks = Vec::with_capacity(LOCKS.len());
+    for (name, pin) in LOCKS.into_iter().zip(pinned.iter_mut()) {
+        let path = root.join(name);
+        if exists(&path)? {
+            single_file(&path)?;
+        } else if pin.is_some() {
+            return Err(invalid());
+        }
+        let (identity, lock) = private::FileLock::try_lock_identified(&path)?;
+        let metadata = path.symlink_metadata()?;
+        if *pin.get_or_insert(identity) != identity || (metadata.dev(), metadata.ino()) != identity
+        {
+            return Err(invalid());
+        }
+        let Some(lock) = lock else {
+            return Ok(None);
+        };
+        locks.push(lock);
+    }
+    Ok(Some(locks))
 }
 
 // The first append precedes the first seal. Leave a durable time origin
@@ -212,6 +304,28 @@ impl Source {
                 .map_err(|_| invalid())?
                 .as_nanos(),
         })
+    }
+}
+
+const STOP_RELEASE_WAIT: Duration = Duration::from_secs(10);
+const STOP_RELEASE_POLL: Duration = Duration::from_millis(100);
+// Twice the attempts the wait needs, so a clock that stops cannot extend it.
+const STOP_RELEASE_ATTEMPTS_MAX: u32 = 200;
+
+trait Timer {
+    fn now(&self) -> Instant;
+    fn sleep(&mut self, duration: Duration);
+}
+
+struct SystemTimer;
+
+impl Timer for SystemTimer {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn sleep(&mut self, duration: Duration) {
+        std::thread::sleep(duration);
     }
 }
 

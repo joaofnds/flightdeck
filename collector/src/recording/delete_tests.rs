@@ -1,5 +1,5 @@
 use super::*;
-use crate::recording::{Identity, format, random_identity};
+use crate::recording::{Identity, legacy_fixture};
 use std::os::unix::fs::symlink;
 
 struct Fixture {
@@ -10,46 +10,11 @@ struct Fixture {
 
 impl Fixture {
     fn new(protocol: u32) -> Self {
-        let parent =
-            scratch::directory().join(identity_text(random_identity().unwrap()).to_string());
-        private::create_private_dir(&parent).unwrap();
-        let old = parent.join("flightdeck.recording");
-        private::create_private_dir(&old).unwrap();
-        let identity = Identity([1, 2]);
-        if protocol == 4 {
-            format::create(&old, identity).unwrap();
-        } else {
-            let text = format!(
-                "flightdeck-recording-1\n00000003\n00000003\n{}\n",
-                identity_text(identity)
-            );
-            private::atomic_write(&old, "identity", text.as_bytes()).unwrap();
-        }
-        let mut now = age::fixture(&old);
-        for name in tree::DIRECTORIES {
-            if name != "retired" {
-                private::create_private_dir(&old.join(name)).unwrap();
-            }
-        }
-        now.continuous_ns += 3_600_000_000_000;
-        for (name, kind) in [
-            ("foreground", 1_u32),
-            ("maintenance", 2),
-            ("namespace-state", 0),
-        ] {
-            let mut bytes = vec![0; if kind == 0 { 256 } else { 4096 }];
-            bytes[..8].copy_from_slice(if kind == 0 { b"FDNSP002" } else { b"FDTXN002" });
-            bytes[8..12].copy_from_slice(&1_u32.to_be_bytes());
-            bytes[12..16].copy_from_slice(&kind.to_be_bytes());
-            bytes[16..24].copy_from_slice(&identity.0[0].to_be_bytes());
-            bytes[24..32].copy_from_slice(&identity.0[1].to_be_bytes());
-            private::atomic_write(&old, name, &bytes).unwrap();
-        }
-        private::atomic_write(&old.join("retention"), "period", b"60").unwrap();
+        let legacy = legacy_fixture::legacy(protocol);
         Self {
-            old,
-            files: parent.join("recording"),
-            now,
+            old: legacy.old,
+            files: legacy.files,
+            now: legacy.now,
         }
     }
 

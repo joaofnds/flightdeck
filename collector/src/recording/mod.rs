@@ -8,6 +8,8 @@ pub mod child;
 pub mod control;
 mod delete;
 mod format;
+#[cfg(test)]
+mod legacy_fixture;
 mod older_rings;
 pub mod private;
 mod receipt;

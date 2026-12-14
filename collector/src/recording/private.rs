@@ -126,12 +126,26 @@ impl Drop for FileLock {
 
 impl FileLock {
     pub fn try_lock(path: &Path) -> io::Result<Self> {
-        let file = open_private_file(path, true)?;
+        Self::try_lock_file(open_private_file(path, true)?)
+    }
+
+    fn try_lock_file(file: File) -> io::Result<Self> {
         if unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) } != 0 {
             return Err(io::Error::last_os_error());
         }
-
         Ok(Self { file })
+    }
+
+    /// Identify even a busy lock so a retry cannot switch to a different file.
+    pub(super) fn try_lock_identified(path: &Path) -> io::Result<((u64, u64), Option<Self>)> {
+        let file = open_private_file(path, true)?;
+        let metadata = file.metadata()?;
+        let identity = (metadata.dev(), metadata.ino());
+        match Self::try_lock_file(file) {
+            Ok(lock) => Ok((identity, Some(lock))),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok((identity, None)),
+            Err(error) => Err(error),
+        }
     }
 
     /// Asks whether another open of `path` holds its lock, without taking the lock, so the

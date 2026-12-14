@@ -86,8 +86,9 @@ feature also shows how long the hovers made in it took. A timed window and a win
 control socket each need `--files`, so neither records into the user's own recording.
 
 A default launch asks the previous recorder in
-`~/Library/Application Support/Flightdeck/flightdeck.recording` to stop. Quit that
-recorder and retry if it is still busy. The app verifies the previous preference and
+`~/Library/Application Support/Flightdeck/flightdeck.recording` to stop. It allows up to
+ten seconds for the previous recorder to finish saving. If the wait expires, quit the
+old app, let it finish saving and retry. The app verifies the previous preference and
 keeps any explicit period already saved in Settings. It reads legacy metadata only.
 Both recordings use the chosen period, each on its own clock. Uncertain age or ownership
 keeps the older directory. See [how retirement works](../docs/collector.md#the-recording-an-older-version-kept)
