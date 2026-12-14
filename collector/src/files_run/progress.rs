@@ -221,12 +221,13 @@ mod tests {
         reporter.publish_to(|parts| lines.push(parts.concat()));
         assert_eq!(lines, ["cleanup 1 0 1 0 0"]);
         reporter.current.sampled = 1;
+        reporter.current.appended = 1;
         reporter.publish_to(|_| {});
         lines.clear();
         reporter.publish_to(|parts| lines.push(parts.concat()));
 
         assert_eq!(lines.len(), 2);
-        assert!(lines[0].starts_with("progress 1 recording 1 "));
+        assert_eq!(super::Progress::parse(&lines[0]), Some(reporter.current));
         assert_eq!(lines[1], "cleanup 1 0 1 0 0");
     }
 
