@@ -208,6 +208,30 @@ fn an_existing_link_cannot_redirect_a_bundle_write() {
 }
 
 #[test]
+fn a_copy_of_the_bundle_descriptor_cannot_block_the_next_build() {
+    // Goal: a concurrent fork cannot hold the output lock past success or failure.
+    // Method: keep a copy open through a build, a refused rebuild and an immediate retry.
+    let fixture = Fixture::new();
+    let output = &fixture.inputs.output;
+    std::fs::create_dir(output).unwrap();
+    let bundle = std::fs::File::open(output).unwrap();
+    let copy = bundle.try_clone().unwrap();
+    super::build_with_lock(&fixture.inputs, &bundle).unwrap();
+    let extra = output.join("Contents/Helpers/extra");
+    write_executable(&extra, b"unexpected");
+
+    let refused = create_from(&fixture.inputs).unwrap_err();
+    assert_eq!(refused.kind(), std::io::ErrorKind::InvalidData);
+    let refused = super::build_with_lock(&fixture.inputs, &bundle).unwrap_err();
+    assert_eq!(refused.kind(), std::io::ErrorKind::InvalidData);
+    drop(bundle);
+    std::fs::remove_file(extra).unwrap();
+
+    create_from(&fixture.inputs).unwrap();
+    drop(copy);
+}
+
+#[test]
 fn a_concurrent_packager_cannot_replace_the_bundle() {
     // Goal: a second build cannot race the helper inventory of the first.
     // Method: hold the output lock during a second build, then release it and retry.

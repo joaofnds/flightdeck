@@ -136,11 +136,27 @@ fn create_from(inputs: &Inputs) -> io::Result<()> {
         validate_executable(&helper_of(&inputs.executable, name)?)?;
     }
 
-    let contents = inputs.output.join("Contents");
     std::fs::create_dir_all(&inputs.output)?;
     inspect_path(&inputs.output, true)?;
     let bundle = std::fs::File::open(&inputs.output)?;
+    build_with_lock(inputs, &bundle)
+}
+
+fn build_with_lock(inputs: &Inputs, bundle: &std::fs::File) -> io::Result<()> {
     bundle.try_lock()?;
+    // A concurrent fork can keep the descriptor alive after either build outcome.
+    let written = write_bundle(inputs);
+    match (written, bundle.unlock()) {
+        (Err(build), Err(unlock)) => Err(io::Error::new(
+            build.kind(),
+            format!("{build}. Releasing the bundle lock also failed with {unlock}"),
+        )),
+        (result, Ok(())) | (Ok(()), result) => result,
+    }
+}
+
+fn write_bundle(inputs: &Inputs) -> io::Result<()> {
+    let contents = inputs.output.join("Contents");
     let retired = inspect_output(&contents, true)?;
     let packaged = contents.join("MacOS/flightdeck");
     std::fs::create_dir_all(contents.join("MacOS"))?;
