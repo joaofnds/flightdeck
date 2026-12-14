@@ -98,7 +98,7 @@ pub fn run(options: &FilesOptions) -> io::Result<()> {
         .join()
         .map_err(|_| io::Error::other("the seal thread panicked"))?;
     // A seal thread that ended ends the acquisition too, so its reason comes first.
-    acquisition.reporter.finished();
+    acquisition.reporter.publish();
     let (checkpoint_meter, last_marker) = passes.and(recorded)?;
     acquisition.meter.absorb(&checkpoint_meter)?;
     acquisition.meter.absorb(&sealing_meter)?;

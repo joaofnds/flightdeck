@@ -113,13 +113,11 @@ impl Reporter {
         self.publish();
     }
 
-    pub(super) fn finished(&mut self) {
-        if self.current.sampled != 0 {
-            self.publish();
-        }
+    pub(super) fn publish(&mut self) {
+        self.publish_to(tell);
     }
 
-    fn publish(&mut self) {
+    fn publish_to(&mut self, mut send: impl FnMut(&[&str])) {
         let seals = self
             .seals
             .lock()
@@ -136,12 +134,14 @@ impl Reporter {
 
         if self.requested {
             let mut buffer = [0; told::LINE_BYTES_MAX];
-            tell(&[self.current.encode(&mut buffer)]);
+            if self.current.sampled != 0 {
+                send(&[self.current.encode(&mut buffer)]);
+            }
             // Repeat after each result, so even a dropped all-clear repairs itself.
             if self.current.reason != Reason::Writing
                 && let Some(cleanup) = cleanup
             {
-                tell(&[told::cleanup_encode(&cleanup, &mut buffer)]);
+                send(&[told::cleanup_encode(&cleanup, &mut buffer)]);
             }
         }
     }
@@ -207,6 +207,30 @@ mod tests {
     use recording_files::lifecycle::Outcome;
 
     #[test]
+    fn cleanup_repeats_even_if_the_first_sample_never_arrives() {
+        // Goal: a completed pass is independent of the first tick and of missed reports.
+        // Method: publish before sampling, then ignore a result and read the next one.
+        let mut reporter = Reporter::new();
+        reporter.requested = true;
+        reporter.seals.lock().unwrap().cleanup = Some(super::Cleanup {
+            remaining: 1,
+            ..super::Cleanup::default()
+        });
+        let mut lines = Vec::new();
+
+        reporter.publish_to(|parts| lines.push(parts.concat()));
+        assert_eq!(lines, ["cleanup 1 0 1 0 0"]);
+        reporter.current.sampled = 1;
+        reporter.publish_to(|_| {});
+        lines.clear();
+        reporter.publish_to(|parts| lines.push(parts.concat()));
+
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].starts_with("progress 1 recording 1 "));
+        assert_eq!(lines[1], "cleanup 1 0 1 0 0");
+    }
+
+    #[test]
     fn only_an_outstanding_seal_ages_between_passes() {
         // Goal: a blocked pass cannot freeze backlog age, even for a newly closed part.
         // Method: advance continuous time from a zero-age backlog, then from an empty one.
@@ -267,7 +291,7 @@ mod tests {
             continuous_ns: 0,
         };
         reporter.seals.lock().unwrap().tick = 1;
-        reporter.finished();
+        reporter.publish();
         assert_eq!(reporter.current.durable, 1);
         assert_eq!(reporter.current.sealed, 1);
         assert_eq!(reporter.current.reason, Reason::Checkpoint);
