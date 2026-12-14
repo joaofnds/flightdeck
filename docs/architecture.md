@@ -16,7 +16,7 @@ process writes and every reader decodes.
 flowchart LR
     Mac[macOS counters] --> Collector[recording process: collector --files]
     App[flightdeck app] -->|starts, restarts, stops at quit| Collector
-    Collector -->|one line at each change of state| App
+    Collector -->|state changes, tick progress and cleanup results| App
     Collector -->|appends each second| Open[open files]
     Collector -->|seals each minute| Minutes[minute files]
     Collector -->|starts one per build| Builder[recording_build]
@@ -44,13 +44,16 @@ hour and the day file of each ended day, and deletes what the retention period n
 restarts: each start recovers what the run before it left unsealed. One process records a
 recording at a time, through the recording's lock.
 
-The process tells the app each change of its state in one line on its standard output: the
-protocol it speaks, that it records, that appending paused and why, that a minute is left
-unsealed until the next start, and why it is about to stop
-([`told.rs`](../collector/src/files/told.rs)). The app restarts a process that exited after a
-wait of 1 s that doubles at each exit in a row, up to 300 s, and a run of 300 s starts the waits
-again. Three exits in a row, each within 10 s of its start, stop the recording until the user
-retries, and a process that has said nothing past its protocol for 10 s makes the window say so
+The collector sends state changes on standard output. The desktop also requests
+[tick progress and the last cleanup result](recording-format.md#retention). These repeat
+independently so a missed notification can recover. A failed cleanup does not imply a
+failed append. Only the files supply page readings. The bundle check verifies that
+`collector` and `recording_build` are the only programs in `Contents/Helpers`.
+
+After an exit, the app waits one second before restarting the collector. The wait doubles
+after each successive exit up to 300 seconds. A run of 300 seconds resets it.
+Three successive exits within ten seconds of startup stop recording until the user retries.
+After ten seconds without a message beyond the greeting, the window reports the delay
 ([`recording_process_policy.rs`](../desktop/src/recording_process_policy.rs)). A first line of
 another protocol, from a process of another build, ends that process. A Quit asks the process
 to stop with SIGTERM, so it seals its last file, and kills its process group if it has not

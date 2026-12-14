@@ -288,6 +288,31 @@ Repeat the incident while sealing and changing views. Run the existing [check an
 
 **Stop the switch** on silent loss, a mixed view, an unreadable retained recording without a recovery route, a missed applicable budget or an unverified preflight. Keep working on isolated fixes. Installation, publication and changes to the user's running monitor need separate authorization. Installed observations are recorded under O1 and O2. They cannot be prerequisites for building their own release.
 
+### R7 private preflight
+
+**Stop the switch.** The [preflight record](https://github.com/joaofnds/boards/issues/520) covers `3953649b` on Mac17,8, macOS 27.2.1, Rust 1.98.0 and AC power. The figures below come from that revision unless explicitly marked otherwise. The short trials support continued private work. They do not establish the paired workload, presentation or battery budgets.
+
+**Package.** A reused build of `bf50abeb` passed validation with 82,871,664 bytes of retired executables still in Helpers. Rebuilding the same output with `3953649b` left only `collector` and `recording_build`. The [packager](../desktop/src/bundle.rs) refuses unknown helpers, redirected output paths and competing builds. It checks the identity of each retired executable before removing it. An interrupted staged copy can be rebuilt. The bundle and build executables matched byte for byte. All three linked only system libraries. Neither lockfile listed Polars, persister, ringbuf, shared_memory or store. The desktop pin stayed at `c4ef90c5`.
+
+**Local checks.** An isolated archive passed `just check test-recording-capacity` with 1,981 workspace, 1,321 desktop, 1,356 automation and two optimized capacity test executions, plus the text backend and bundle checks. The desktop still reports the [block 0.1.6 warning](https://github.com/joaofnds/boards/issues/508). The test bundle ran directly with private `--files` roots. No login registration, installation or publication.
+
+**Recording and viewing.** The packaged app started one collector child in each sampled mode. I used `proc_pid_rusage` every 250 ms, converted CPU time with the Mach timebase and read the lifetime maximum physical footprint at the last sample. The simultaneous footprint is the largest sampled sum. The hidden and visible trials used separate runs of the same bundle. Other checks ran concurrently.
+
+| Observation | Result | Limits of the observation |
+| --- | --- | --- |
+| Direct `--agent`, 63.6 s sampled | Desktop 0.026% of a core and 15.3 MiB peak. Collector 2.56% by its meter and 34.8 MiB peak. Simultaneous 49.5 MiB. | All 65 ticks durable with no slips. The collector missed 389 of 5,220 starts (7.45%) with zero full-list drops. This warrants a controlled comparison against the 5% build target. Track discovery in [#386](https://github.com/joaofnds/boards/issues/386). |
+| Agent failure | A 1,048,577-byte log was trimmed to zero. Three quick helper exits stopped further launches. Hidden CPU was 0.025% for 20.2 s after the stop. | GPUI tests exercised Retry. Direct agent launch omits launchd and real window restoration. |
+| Timed Overview, 1,320 × 900 points | Desktop 0.90% of a core over 61.1 s and 230 MiB peak. Collector 2.36% by its meter. Simultaneous 252.9 MiB. | 66 ticks and 66 chart draws. The last 64 reported p95 tick to watch of 27.65 ms, watch to draw of 6.36 ms and paired total of 32.68 ms. Actual presentation remains unknown. |
+| Standalone collector after checks | All 65 ticks appended, checkpointed and sealed. Zero slips. 2.64% of a core, 28.3 MiB peak, 794,624 bytes written and 536,327 bytes in minute files. | 142 of 142 starts detected. Last scan read 670 processes with 354 refusals. No inference about a day or sustained churn. |
+
+**Storage and reads.** With 1,000 generated processes and 25% changing, the format estimated 1,582,078,790 bytes per day, above the 1.5 GB goal. The estimate repeats templates. O1 needs actual daily retention and writes. Two builds from 60 minute files and two from 24 hour files produced identical outputs within each pair, with no reported omissions. Peak builder footprints were 31.2 and 15.6 MiB respectively. Sealing three synthetic minutes with 8,000 changing processes took 12 parts and peaked at 28.3 MiB for the benchmark alone. Neither this nor host limits of 12,000 and 8,000 establish full collector capacity. The [reader benchmark](../recording_files/src/bin/recording_bench.rs) at 1,320 pixels with one thread and App seconds gave 31.5 and 99.1 ms p95 over 20 warm reads of 15 and 60 minutes. The same benchmark binary during earlier checks gave 30.5 and 121.9 ms. These timings omit presentation and use a separate App read path.
+
+**Incident and recovery.** The [phase 0 recipes](phase-0.md#reproduction) produced identical sorted open and sealed reports, and identical raw and paged details, for both name orders and the same-name pair. The ordinary recordings had no sampled change for 16 early jobs using 777.71 ms of parent-measured CPU. The opt-in trial matched all 34 verified lifetime totals to the probe by PID, unique ID and version. Keep those trials separate. During a seal the hidden automation window switched between Apps and Overview and between 15 and 60 minutes twelve times. All 16 jobs appeared in both reads, each without a baseline. The final offscreen frame settled. Both rollover fixtures matched all 56 bucket comparisons.
+
+An ordinary private snapshot reopened under the prior writer `258a4e15` and twice under the candidate with the same incident digest. A sibling rollback left the extended trial's manifest intact. The tests covered upgrade metadata and refusal paths. A full rehearsal with the published legacy reader and the installed layout remains open.
+
+**Next evidence.** Use an isolated test Mac for alternating baseline and candidate runs, including battery, sleep and wake, the full process-limit fixture, an hour of builds, fork bursts and delayed writes. Measure the combined resource and workload costs. Capture actual first and presented frames for all ranked interactions at both ranges after 1 minute, 20 minutes and over an hour hidden. Keep all 20 trials per condition including timeouts. Repeat the incident, full migration and rollback on that candidate. An unverified gate keeps the switch closed.
+
 ## Phase 3. Historical queries
 
 **Owner and scope.** The desktop lead owns [dashboard requests](../desktop/src/live_dashboard.rs), the [files chart](../desktop/src/live_files_chart.rs) and publication of the visible view. The reader owner supplies bounded results. Bring Q1's first consumer and Q2 forward for the switch. Expand across routes after the proof. Leave acquisition and drawing rules alone.
@@ -355,7 +380,7 @@ Keep the native renderer, independent collector, append path and immutable files
 
 ## Execution index
 
-**Next decision.** R6 is complete for private trials. The [cleanup exception](#r3-cleanup-exception) allows the R7 preflight to proceed. Keep the default unchanged until that preflight passes.
+**Next decision.** [R7 remains open](#r7-private-preflight). Keep the default unchanged while the controlled workload and presentation checks remain outstanding.
 
 **Coordinate before assigning work.** Confirm the active owner and revision for the files switch, retention, lifecycle, App totals and resource measurements in the current project tracker. Reuse verified work. Do not reassign existing work or change the release sequence from this index. The switch brings the files pages to users. Ranges beyond one hour follow it. Per-process byte counters and the build discovery check remain v1 work. The wider inventory follows v1. Coordinate the proof with the active recording work before implementation. Keep implementation evidence on the corresponding authorized work item, with a safe reference here.
 
@@ -377,7 +402,7 @@ Keep the native renderer, independent collector, append path and immutable files
 | R4 | E3 | Codex | Verified in private recordings | [153b8423 through 543974fd, review findings fixed](#r4-verification) | Repeat on the R7 candidate and measure whole-process costs. |
 | R5 | E3, P4 | Codex | Verified in private recordings | [25373182 through 69fd1d87, review findings fixed](#r5-verification) | Repeat on the R7 candidate and measure costs on real recordings. |
 | R6 | E3 | Codex | Verified in private recordings | [fa67507f through faea34f5, review findings fixed](#r6-verification) | Repeat with the packaged helpers on the R7 candidate. |
-| R7 | P5, R1–R6 | Lead | Required before switch | [Blocked](phase-0.md) | Repeat all eight blocking cases on one candidate. |
+| R7 | P5, R1–R6 | Lead | Switch blocked | [3953649b private preflight](#r7-private-preflight) | Complete the measurement contract on one candidate. |
 | O1 | R7, release authorization | Release owner | Awaiting release | Pending | Verify the installed build identity and process tree. |
 | Q3 | Q1–Q2, R4–R5 | Desktop | Proposed | Pending | Trace reads per route. |
 | Q4 | Q3, R7, files switch released | Desktop | Proposed | Pending | Replay the older spike from Live. |
@@ -401,4 +426,4 @@ At each handoff update the row with the actual owner, status, revision, evidence
 
 ### Handoff prompt
 
-> Read `docs/implementation-plan.md` and `docs/phase-0.md`. Check the current authorization and active owners. P1 through P5, Q1, Q2 and R1 through R6 are complete for private trials. The R3 cleanup exception applies only to current process recordings. The authorized R7 preflight requires one candidate, all eight blocking cases and the full measurement contract. Keep the prior reader available and extended exits isolated. Installation and release need separate authorization.
+> Read `docs/implementation-plan.md` and `docs/phase-0.md`. Check the current authorization and active owners. P1 through P5, Q1, Q2 and R1 through R6 are complete for private trials. The R3 cleanup exception applies only to current process recordings. Resume the R7 private preflight at the outstanding checks. Require all eight blocking cases and the full measurement contract on one candidate. Keep the prior reader available and extended exits isolated. Installation and release need separate authorization.

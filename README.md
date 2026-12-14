@@ -32,12 +32,13 @@ cargo build --release -p collector --bin collector --bin recording_build
 `--seconds N` stops after N ticks, and `--until-input-ends` stops once standard input ends,
 which the app that starts the process holds open and never writes, so the process ends with
 the app however the app ends. Ctrl-C and SIGTERM stop it too. Each stop seals the run's last
-file. One line on standard output tells the app each change of the recording's state: the
-protocol it speaks, that it records, that appending paused and why, such as a full disk, that
-a minute is left unsealed until the next start, and why it is about to stop
-(`collector/src/files/told.rs`). Its diagnostics go to standard error through a bounded queue
-and a writer thread of their own, so a slow destination loses reports rather than stopping a
-tick. When the run ends it reports what it cost and counted over its ticks past the first,
+file. Standard output reports recording state changes. To see the same tick positions and
+cleanup results the desktop receives, set `FLIGHTDECK_RECORDING_PROGRESS=1` when starting
+the collector. Each [cleanup report](docs/recording-format.md#retention) describes the last
+pass. Repeated counts refer to the same pass until the next one finishes. The collector
+sends diagnostics to standard error through a bounded queue and a separate writer thread.
+A slow destination can lose reports without interrupting collection.
+When the run ends it reports what it cost and counted over its ticks past the first,
 the processes it missed, counted against the pid sequence between two marker children it
 starts, the CPU its builders spent and the bytes it wrote.
 

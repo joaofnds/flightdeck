@@ -20,7 +20,15 @@ Every launch records through one recording process, the collector, which the app
 default launch records into `~/Library/Application Support/Flightdeck/recording` and draws every
 page from those files. Only one recording process records a recording at a time. The status
 line says when the recording is starting, paused, restarting after a failure or stopped, and
-offers Retry once it stops. The app starts the helpers built beside it, so after `just bundle`,
+offers Retry once it stops.
+
+If cleanup is pending or failed, open Settings and look under Recording. The last pass
+shows how many expired files it removed and how many it could confirm remain. An unknown
+count means the pass could not check every candidate. A shorter retention period hides
+expired readings on the next query. Reclaiming the space can take several minutes or
+longer, since one pass removes at most 4,096 files and mixed files keep their newer ticks.
+
+The app starts the helpers built beside it, so after `just bundle`,
 which builds the app and its helpers into `target/release`, the following commands run from the
 repository root:
 

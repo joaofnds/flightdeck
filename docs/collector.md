@@ -42,7 +42,7 @@ flowchart TB
   seal -->|starts one per build| builder["recording_build"]
   builder --> periods[("Hour and day files")]
   app["Desktop app"] -->|starts, stops at quit| collector
-  collector -->|one line at each change of state| app
+  collector -->|state changes, tick progress and cleanup results| app
   open --> app
   minutes --> app
   periods --> app
@@ -55,9 +55,11 @@ recording at a time, through the recording's lock.
 One acquisition thread asks the kernel for readings and appends each tick's second to the open
 file. A seal thread passes once a minute: it turns the open files into minute files, starts
 `recording_build` as a process of its own to build the hour file of each ended hour and the day
-file of each ended day, and deletes what the retention period no longer keeps. A separate
-diagnostic thread writes reports from a bounded queue, so a blocked output destination cannot
-stop acquisition. Where the app asks, one more thread reads the standard input the app holds
+file of each ended day, and removes up to 4,096 expired files per pass. The reader applies
+the cutoff even while a large cleanup continues. The app reports failures and outstanding
+work from the [latest pass](recording-format.md#retention). A separate diagnostic thread
+writes reports from a bounded queue, so a blocked destination cannot stop acquisition.
+Where the app asks, one more thread reads the standard input the app holds
 open and stops the run when it ends. Marker children at the start and end of a run supply the
 pids that bound the count of processes it missed.
 
