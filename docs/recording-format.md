@@ -1341,14 +1341,15 @@ the bundle's `Contents/Helpers` for a packaged app, and beside its own executabl
 where a build of both workspaces puts every program of one profile. `just desktop-files FILES`
 builds them in one profile and runs the window.
 
-- **What the process tells the app.** One line on its standard output at each change, each at
-  most 512 bytes with its newline (`PIPE_BUF`), laid out on the stack and written at once, so it
-  arrives whole and allocates nothing. Where the output is a pipe, a write that finds it full
-  gives up and is reported, so an app that stops reading never stops a tick. The words live in
-  one module of the collector, `collector::files::told`, which both sides use:
-  - `flightdeck recording process 1`, first, naming the protocol;
-  - `recording`, once its first second is written, and again when appending resumes;
-  - `paused: <reason>` for a full disk, an unavailable reserve or a full open directory.
+- **What the process tells the app.** The collector writes each line on standard output in
+  one write of at most 512 bytes including its newline (`PIPE_BUF`). The stack buffer needs no
+  allocation. The pipe is nonblocking. If full, the write drops the line and recording goes
+  on. Only the first failed notification in a run costs a diagnostic. Both sides use
+  [the same protocol](../collector/src/files/told.rs). A command-line run gets these lines.
+  - `flightdeck recording process 1` comes first and names the protocol.
+  - `recording` follows the first written second and each resumption.
+  - `paused: <reason>` reports a failed write, a full disk, an unavailable reserve, a full
+    open directory or a checkpoint problem.
   - `unsaved` when the first deferred repair appears.
   - `saved` when no deferred repair remains.
   - `stopped: <reason>`, as its last line before it exits, where the reason is "another recording
@@ -1356,14 +1357,49 @@ builds them in one profile and runs the window.
     `EDQUOT`, at start too), "the recording was removed or moved while it recorded", or the
     error's own words, cut to fit the line.
 
-  The process writes each pause and resume to its diagnostics as well. Past the first line, a line
-  of any other form changes nothing the app shows.
+  The collector logs a change once, including a write failure that costs several ticks.
+  After the greeting the app ignores unknown lines.
+- **Progress.** The desktop sets `FLIGHTDECK_RECORDING_PROGRESS=1`. The process also sends
+  [a snapshot](../collector/src/files/told/progress.rs) before each append, after its result,
+  and after the final checkpoint and seal pass. Each snapshot stands alone. The next one
+  repairs a missed notification without a replay queue or a read from disk.
+
+  ```text
+  progress 1 reason sampled appended durable sealed backlog_ns lost_ticks lost_values deferred interfaces_failed
+  ```
+
+  The four positions are the highest tick sampled, appended, confirmed by a strong
+  checkpoint and published in a directory-synced minute for this run. The first tick is
+  one. Zero means no such tick yet. A high position says nothing about earlier gaps.
+  `backlog_ns` is the larger of the oldest unconfirmed write's awake age and the oldest
+  outstanding seal's age as of the last pass, advanced by continuous time since that pass.
+  A seal can be pending before its first retry. A clean stop seals the last part only.
+
+  `lost_ticks` counts skipped deadlines and sampled ticks that could not be appended.
+  `lost_values` adds machine values, process and coalition rows, disk and interface entries,
+  and start, exec and exit events dropped at collection limits. These totals persist for
+  the run. They exclude unobserved short processes and denied reads. The two final flags are
+  0 or 1. They separately report a deferred seal and an unsuccessful interface scan.
+
+  The reason is `writing` until the append returns, then `recording`, `gap`, `disk-full`,
+  `reserve` or `backlog`. A checkpoint failure gives `checkpoint`. A gap retries on the
+  next tick. A failed interface scan clears just that scan's readings. The next good scan
+  establishes a new network baseline. Other sources keep recording.
+- **Visibility.** Settings shows the latest positions, backlog age and run totals. After
+  three seconds without progress the desktop distinguishes a stalled write from silence
+  after a completed tick. Repeated attempts with no append and no result cannot restart
+  that timer. The supervisor continues with the window closed. Reopening shows the current
+  warning and recovery clears it. An older helper that supplies only transitions retains
+  the startup timeout and pause notices.
 - **What the process reports of itself.** When a run ends, the process writes to its standard error
   what it cost and counted over its ticks past the first (`collector::run_report`): its share of a
   core, the CPU of each source a second, with appending each second and the seal thread's passes
   among them, the CPU of the builder
   processes it waited for, the bytes it wrote to disk, and the processes that started over the
-  run and were never found. The first tick warms the collector up and no report counts it.
+  run and were never found. These costs exclude the first tick. A separate line times
+  all append attempts, including warmup. It gives the longest attempt, how many crossed the
+  next deadline and how many began after that deadline was already due. The process reports
+  these even when an unsuccessful checkpoint ends the run.
 - **What the app refuses.** A first line of another protocol, from a collector of another build, a
   line past 512 bytes or not text, a failed read of the pipe, a reader thread that did not start,
   and a failed `waitid` each make the app end the process and stop the recording at once with
@@ -1393,8 +1429,8 @@ builds them in one profile and runs the window.
   reason the process wrote last, or how it exited where it wrote none, such as a kill, and a
   Retry, which starts it at once with three tries again. A pause's reason is never taken for the
   reason a process stopped. Each reason the app keeps is cut to 512 bytes at a character.
-- **Paused.** The window shows the reported reason until recording resumes. The appender
-  retries on a new wall minute.
+- **Paused.** The window shows the reported reason until recording resumes. After the disk,
+  reserve or open directory runs out of room, the appender retries on a new wall minute.
 - **Unsaved.** The window says Flightdeck will retry until the process reports that no
   deferred repairs remain. A pause takes precedence. A resume alone cannot clear this warning.
 - **Quit.** The app's quit sends `SIGTERM` to the process alone. The process ends any build under
