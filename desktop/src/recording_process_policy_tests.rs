@@ -624,3 +624,65 @@ fn new_samples_do_not_hide_a_writer_that_never_advances() {
     policy.told(6 * SECOND, "progress 1 recording 6 6 5 1 0 4 0 0 0");
     assert_eq!(policy.status(6 * SECOND), None);
 }
+
+#[test]
+fn cleanup_warnings_survive_recording_progress_and_clear_on_a_successful_pass() {
+    // Goal: Clean samples and damaged cleanup reports cannot make an overdue cleanup look done.
+    // Method: Interleave a failure, a partial pass, a known backlog and a successful pass.
+    let mut policy = running_since(Duration::ZERO);
+    policy.told(Duration::ZERO, "recording");
+    policy.told(Duration::ZERO, "cleanup 1 4 2 1 1");
+    policy.told(SECOND, "progress 1 recording 1 1 1 1 0 0 0 0 0");
+    policy.told(SECOND, "cleanup 1 0 0 0");
+
+    assert_eq!(
+        policy.status(SECOND),
+        Some(("Cleanup of expired files failed.".into(), false))
+    );
+    for report in ["cleanup 1 0 0 1 0", "cleanup 1 0 3 0 0"] {
+        policy.told(SECOND, report);
+        assert_eq!(
+            policy.status(SECOND),
+            Some(("Cleanup of expired files is pending.".into(), false))
+        );
+    }
+    policy.told(SECOND, "cleanup 1 3 0 0 0");
+    assert_eq!(policy.status(SECOND), None);
+}
+
+#[test]
+fn cleanup_reports_do_not_mask_a_recording_stall() {
+    // Goal: The user sees both faults and each clears only on its own recovery.
+    // Method: Deliver only cleanup reports for three seconds after a sample.
+    let mut policy = running_since(Duration::ZERO);
+    policy.told(SECOND, "progress 1 recording 1 1 1 1 0 0 0 0 0");
+    policy.told(4 * SECOND, "cleanup 1 0 0 1 1");
+
+    let combined = policy.status(4 * SECOND).unwrap().0;
+
+    assert_eq!(
+        combined,
+        "No recording progress for 3 s after tick 1\nCleanup of expired files failed."
+    );
+    policy.told(4 * SECOND, "cleanup 1 0 0 0 0");
+    assert_eq!(
+        policy.status(4 * SECOND),
+        Some(("No recording progress for 3 s after tick 1".into(), false))
+    );
+}
+
+#[test]
+fn a_restarted_recorder_has_no_cleanup_result_until_its_own_first_pass() {
+    // Goal: Never present an earlier run's backlog or invent a result for an older helper.
+    // Method: Restart after an incomplete scan and receive only a recording progress report.
+    let mut policy = running_since(Duration::ZERO);
+    policy.told(SECOND, "cleanup 1 4 2 1 0");
+    assert_eq!(policy.cleanup().unwrap().remaining, 2);
+
+    policy.exited(SECOND, "exited with code 1");
+    let now = started_when_due(&mut policy, SECOND);
+    policy.told(now, "progress 1 recording 1 1 1 1 0 0 0 0 0");
+
+    assert_eq!(policy.cleanup(), None);
+    assert_eq!(policy.status(now), None);
+}

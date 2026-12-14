@@ -145,6 +145,10 @@ impl RecordingProcess {
         self.policy.progress()
     }
 
+    pub fn cleanup(&self) -> Option<&recording_files::lifecycle::Cleanup> {
+        self.policy.cleanup()
+    }
+
     pub fn retry(&mut self) {
         self.policy.retry(self.began.elapsed());
     }

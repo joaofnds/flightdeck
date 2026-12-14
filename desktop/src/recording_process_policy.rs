@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use collector::files::told::{self, Progress, Reason};
+use recording_files::lifecycle::Cleanup;
 
 #[cfg(test)]
 #[path = "recording_process_policy_tests.rs"]
@@ -61,6 +62,8 @@ enum State {
         greeted: bool,
         /// What it wrote last of its state.
         told: Told,
+        /// A pass may finish before the first sample. Older processes never report cleanup.
+        cleanup: Option<Cleanup>,
         /// Whether a minute still awaits a retry, independent of any pause.
         unsaved: bool,
         /// The reason it gave for the exit to come, where it wrote one.
@@ -117,6 +120,7 @@ impl Policy {
             started: now,
             greeted: false,
             told: Told::Nothing,
+            cleanup: None,
             unsaved: false,
             stopping: None,
             refused: None,
@@ -124,13 +128,14 @@ impl Policy {
     }
 
     /// The running process wrote `line`: first the protocol it speaks, then that it records,
-    /// that it paused and why, whether a minute is unsaved, or why it is about to stop.
+    /// that it paused and why, whether a minute is unsaved, cleanup results, or why it will stop.
     /// A first line of another protocol asks for the process to end, and a later line of
     /// no known form changes nothing.
     pub fn told(&mut self, now: Duration, line: &str) -> Action {
         let State::Running {
             greeted,
             told,
+            cleanup,
             unsaved,
             stopping,
             ..
@@ -153,6 +158,8 @@ impl Policy {
             *stopping = Some(reason_bounded(why));
         } else if let Some(latest) = Progress::parse(line) {
             told.report(now, latest, unsaved);
+        } else if let Some(pass) = told::cleanup_parse(line) {
+            *cleanup = Some(pass);
         } else if line == told::UNSAVED {
             *unsaved = true;
         } else if line == told::SAVED {
@@ -182,6 +189,13 @@ impl Policy {
                 told: Told::Watching(watch),
                 ..
             } => Some(&watch.latest),
+            _ => None,
+        }
+    }
+
+    pub fn cleanup(&self) -> Option<&Cleanup> {
+        match &self.state {
+            State::Running { cleanup, .. } => cleanup.as_ref(),
             _ => None,
         }
     }
@@ -247,34 +261,31 @@ impl Policy {
         };
     }
 
-    /// The notice the window shows at `now`, and whether it offers a retry, or none while the
-    /// recording is under way.
+    /// The notice the window shows at `now`, and whether it offers a retry.
     pub fn status(&self, now: Duration) -> Option<(String, bool)> {
         match &self.state {
             State::Running {
-                told: Told::Watching(watch),
+                told,
                 unsaved,
-                ..
-            } => watch.status(now, *unsaved).map(|warning| (warning, false)),
-            State::Running {
-                told: Told::Recording,
-                unsaved: false,
-                ..
-            } => None,
-            State::Running {
-                told: Told::Recording,
-                unsaved: true,
-                ..
-            } => Some((DEFERRED.to_owned(), false)),
-            State::Running {
-                told: Told::Paused(reason),
-                ..
-            } => Some((format!("Recording paused: {reason}"), false)),
-            State::Running {
-                told: Told::Nothing,
                 started,
+                cleanup,
                 ..
-            } => Some((status_starting(now.saturating_sub(*started)), false)),
+            } => {
+                let recording = match told {
+                    Told::Watching(watch) => watch.status(now, *unsaved),
+                    Told::Recording => unsaved.then(|| DEFERRED.to_owned()),
+                    Told::Paused(reason) => Some(format!("Recording paused: {reason}")),
+                    Told::Nothing => Some(status_starting(now.saturating_sub(*started))),
+                };
+                let warning = cleanup.as_ref().and_then(status_cleanup);
+                let notice = match (recording, warning) {
+                    (Some(message), Some(warning)) => format!("{message}\n{warning}"),
+                    (Some(message), None) => message,
+                    (None, Some(warning)) => warning.to_owned(),
+                    (None, None) => return None,
+                };
+                Some((notice, false))
+            }
             State::Waiting { reason: None, .. } => {
                 Some(("Starting the recording".to_owned(), false))
             }
@@ -284,6 +295,16 @@ impl Policy {
             } => Some((status_restart(until.saturating_sub(now), reason), false)),
             State::Stopped { reason } => Some((format!("Recording stopped: {reason}"), true)),
         }
+    }
+}
+
+fn status_cleanup(pass: &Cleanup) -> Option<&'static str> {
+    if pass.failed {
+        Some("Cleanup of expired files failed.")
+    } else if pass.incomplete || pass.remaining > 0 {
+        Some("Cleanup of expired files is pending.")
+    } else {
+        None
     }
 }
 

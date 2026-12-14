@@ -647,31 +647,14 @@ fn the_window_shows_hidden_recording_failures_and_the_latest_progress(
     // Goal: A failure heard while hidden appears immediately on opening, with its detail.
     // Method: Feed the supervisor a partial sample, then open a real page and its Settings.
     let scratch = Scratch::new("hidden-progress");
-    let mut session = RecordingProcess::new(scratch.configuration());
-    session.policy.started(Duration::ZERO);
-    for line in [
-        super::told::PROTOCOL,
-        "recording",
-        "progress 1 recording 9 9 8 7 1250000000 1 32 0 1",
-    ] {
-        session.policy.told(Duration::ZERO, line);
-    }
-    cx.update(|app| super::super::collection::install(Box::new(session), app));
-
-    let window = cx.update(|app| {
-        app.open_window(gpui::WindowOptions::default(), |_, app| {
-            crate::native_workflows::create_dashboard_from_files(
-                "memory".into(),
-                None,
-                scratch.configuration().recording,
-                Box::new(std::time::SystemTime::now),
-                app,
-            )
-        })
-        .unwrap()
-    });
-    let mut context = gpui::VisualTestContext::from_window(window.into(), cx);
-    context.run_until_parked();
+    let mut context = open_after_reports(
+        cx,
+        &scratch,
+        &[
+            "recording",
+            "progress 1 recording 9 9 8 7 1250000000 1 32 0 1",
+        ],
+    );
 
     assert!(context.debug_bounds("collector-status").is_some());
     context.dispatch_action(crate::native_workflows::OpenSettings);
@@ -689,4 +672,79 @@ fn the_window_shows_hidden_recording_failures_and_the_latest_progress(
             .is_some()
     );
     cx.update(gpui::App::shutdown);
+}
+
+#[gpui::test]
+fn the_window_shows_hidden_cleanup_before_the_first_tick(cx: &mut gpui::TestAppContext) {
+    // Goal: Opening a hidden window shows the latest cleanup even before the first sample.
+    // Method: Feed two cleanup passes to the supervisor and open the dashboard and Settings.
+    let scratch = Scratch::new("hidden-cleanup");
+    let mut context = open_after_reports(
+        cx,
+        &scratch,
+        &["recording", "cleanup 1 1 0 0 0", "cleanup 1 12 3 1 0"],
+    );
+
+    assert!(context.debug_bounds("collector-status").is_some());
+    context.dispatch_action(crate::native_workflows::OpenSettings);
+    context.run_until_parked();
+    assert!(
+        context
+            .debug_bounds("Last live cleanup removed 12 expired files. At least 3 remain.")
+            .is_some()
+    );
+    assert!(context.debug_bounds("recording-progress").is_none());
+    cx.update(gpui::App::shutdown);
+}
+
+#[gpui::test]
+fn a_completed_cleanup_leaves_only_the_settings_detail(cx: &mut gpui::TestAppContext) {
+    // Goal: The user can see what was removed after the cleanup warning clears.
+    // Method: Follow a failed pass with a complete one before opening the window.
+    let scratch = Scratch::new("hidden-complete");
+    let mut context = open_after_reports(
+        cx,
+        &scratch,
+        &["recording", "cleanup 1 0 1 0 1", "cleanup 1 1 0 0 0"],
+    );
+
+    assert!(context.debug_bounds("collector-status").is_none());
+    context.dispatch_action(crate::native_workflows::OpenSettings);
+    context.run_until_parked();
+    assert!(
+        context
+            .debug_bounds("Last live cleanup removed 1 expired file. None remain.")
+            .is_some()
+    );
+    cx.update(gpui::App::shutdown);
+}
+
+fn open_after_reports(
+    cx: &mut gpui::TestAppContext,
+    scratch: &Scratch,
+    lines: &[&str],
+) -> gpui::VisualTestContext {
+    let mut session = RecordingProcess::new(scratch.configuration());
+    session.policy.started(Duration::ZERO);
+    session.policy.told(Duration::ZERO, super::told::PROTOCOL);
+    for line in lines {
+        session.policy.told(Duration::ZERO, line);
+    }
+    cx.update(|app| super::super::collection::install(Box::new(session), app));
+
+    let window = cx.update(|app| {
+        app.open_window(gpui::WindowOptions::default(), |_, app| {
+            crate::native_workflows::create_dashboard_from_files(
+                "memory".into(),
+                None,
+                scratch.configuration().recording,
+                Box::new(std::time::SystemTime::now),
+                app,
+            )
+        })
+        .unwrap()
+    });
+    let context = gpui::VisualTestContext::from_window(window.into(), cx);
+    context.run_until_parked();
+    context
 }

@@ -8,6 +8,7 @@ use std::path::Path;
 
 use gpui::{Context, IntoElement, Stateful, div, prelude::*, px, rgb};
 use recording_files::directory::Directory;
+use recording_files::lifecycle::Cleanup;
 use recording_files::retention::RetentionPeriod;
 
 use crate::charts::{self, BLUE, MUTED, ORANGE, PANEL, TEXT};
@@ -225,6 +226,9 @@ impl LiveDashboard {
                 self.settings_retention_notice()
                     .map(settings_view_retention_notice),
             )
+            .children(
+                crate::live_launch::collector_cleanup(cx).map(settings_view_retention_cleanup),
+            )
     }
 
     fn settings_view_retention_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -404,4 +408,27 @@ fn settings_view_retention_notice(notice: String) -> impl IntoElement {
         .text_size(px(13.0))
         .text_color(rgb(ORANGE))
         .child(notice)
+}
+
+fn settings_view_retention_cleanup(pass: &Cleanup) -> impl IntoElement + use<> {
+    let removed = pass.removed;
+    let files = if removed == 1 { "file" } else { "files" };
+    let remaining = match (pass.remaining, pass.incomplete) {
+        (0, true) => "Remaining count unknown.".to_owned(),
+        (0, false) if pass.failed => "No known expired files remain.".to_owned(),
+        (0, false) => "None remain.".to_owned(),
+        (1, true) => "At least 1 remains.".to_owned(),
+        (1, false) => "1 remains.".to_owned(),
+        (count, true) => format!("At least {count} remain."),
+        (count, false) => format!("{count} remain."),
+    };
+    let detail = format!("Last live cleanup removed {removed} expired {files}. {remaining}");
+    div()
+        .id("retention-cleanup")
+        .debug_selector(|| detail.clone())
+        .role(gpui::Role::Status)
+        .aria_label(detail.clone())
+        .text_size(px(14.0))
+        .text_color(rgb(MUTED))
+        .child(detail)
 }
