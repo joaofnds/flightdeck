@@ -553,8 +553,11 @@ fn line_value_as_read(reading: u16, second: &SecondReadings<'_>) -> Option<f64> 
 /// which leaves out an interface the tick before did not read, such as one that came up since, and
 /// one whose counter went back, rather than break the line where the others were read.
 fn line_value_network(counter: u16, second: &SecondReadings<'_>) -> Option<f64> {
-    // No interface read at all reads none sent, as the viewer's point_traffic does.
-    let change = readings_of(second.machine, counter)
+    let values = readings_of(second.machine, counter);
+    if values.is_empty() {
+        return None;
+    }
+    let change = values
         .iter()
         .try_fold(0_u64, |sum, value| sum.checked_add(change_of(value)?))?;
     rate(change, second)

@@ -627,6 +627,16 @@ fn the_power_remainder_is_the_system_power_less_the_gpu_power() {
 }
 
 #[test]
+fn a_network_counter_with_no_delta_is_not_a_measured_zero() {
+    // Goal: a reset or a new interface leaves a gap until it has a measured change.
+    // Method: compare an elapsed tick without a change with one that measured no traffic.
+    let idle = vec![value("interface_received_bytes", 0, 0)];
+
+    assert_eq!(read(Line::NetworkReceived, vec![]), None);
+    assert_eq!(read(Line::NetworkReceived, idle), Some(0.0));
+}
+
+#[test]
 fn a_network_line_sums_the_changes_per_second_the_second_holds() {
     // Goal: the network charts draw the sum of the changes per second the second holds, so an
     // interface the second holds no change of, as at its first tick in a run, adds nothing and
