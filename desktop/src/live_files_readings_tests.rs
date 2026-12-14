@@ -98,12 +98,14 @@ fn the_app_s_disk_chart_of_spans_notes_no_subtotal_where_the_files_knew_every_pr
 ) {
     // Goal: where the Apps page's disk chart reads spans, it reads a point whose processes the
     // files knew the bytes of as the App's whole bytes, with no note of a subtotal.
-    // Method: append ticks 0 to 5 of Surge's one process, open the Apps page over the files,
-    // pick an hour in a window 650 points wide, which draws a point for each ten seconds, and
-    // look for the disk chart's legend readings.
-    let processes = [(101, 1, SECOND_NS, Attribution::App)];
-    let recording = recording_of_processes("the_app_s_disk_chart_of_spans_known", &processes);
-    let (page, mut context) = window_from_files_on(cx, "apps", recording, MORNING + 6);
+    // Method: start with a baseline, then read the next span, where every tick has elapsed
+    // time. Pick an hour in a window 650 points wide and inspect the disk chart's legend.
+    let recording = super::apps_tests::recording_of_apps(
+        ("the_app_s_disk_chart_of_spans_known", 12),
+        recording_files::second::USER_NS,
+        [0, SECOND_NS],
+    );
+    let (page, mut context) = window_from_files_on(cx, "apps", recording, MORNING + 12);
     page.update(&mut context, |page, cx| {
         page.set_range(Range::minutes(60), cx);
     });
