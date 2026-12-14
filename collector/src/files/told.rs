@@ -1,6 +1,7 @@
 //! What the recording process tells the app that started it, one line on its standard output
-//! at each change of its state (docs/recording-format.md, What the process tells the app). The
-//! process writes these and the app reads them, so both take them from here.
+//! for each change of state or requested progress report (docs/recording-format.md, What the
+//! process tells the app). The process writes these and the app reads them, so both take them
+//! from here.
 
 /// The first line, naming the protocol, so an app that reads a recording process of another
 /// build says so rather than misread it.
@@ -20,3 +21,12 @@ pub const STOPPED: &str = "stopped: ";
 pub const LINE_BYTES_MAX: usize = 512;
 
 const _: () = assert!(PROTOCOL.len() < LINE_BYTES_MAX);
+
+#[cfg(test)]
+mod tests;
+
+mod progress;
+pub use progress::{Progress, Reason};
+
+/// Set to "1" by supervisors that can read progress in addition to the protocol 1 transitions.
+pub const PROGRESS_ENV: &str = "FLIGHTDECK_RECORDING_PROGRESS";
