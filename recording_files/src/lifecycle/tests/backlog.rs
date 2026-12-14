@@ -105,10 +105,10 @@ fn the_oldest_unattempted_part_has_an_age() {
         count: 1,
         oldest_seconds: 120,
     }));
-    assert_eq!(process.sealer.backlog_age_seconds(), 120);
+    assert_eq!(process.sealer.backlog_age_seconds(), Some(120));
     assert!(notices_of(&mut process).is_empty());
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
-    assert_eq!(process.sealer.backlog_age_seconds(), 0);
+    assert_eq!(process.sealer.backlog_age_seconds(), None);
 }
 
 #[test]
@@ -175,7 +175,7 @@ fn a_fourth_failed_seal_recovers_without_another_restart() {
     assert!(closed.exists());
     let calls = crate::allocator_count::allocator_calls_in(|| {
         assert!(next.sealer.has_deferred_seals());
-        assert_eq!(next.sealer.backlog_age_seconds(), 120);
+        assert_eq!(next.sealer.backlog_age_seconds(), Some(120));
         assert_eq!(next.sealer.sealed_tick(), 0);
     });
     assert_eq!(calls, 0);
@@ -184,7 +184,7 @@ fn a_fourth_failed_seal_recovers_without_another_restart() {
 
     assert!(!closed.exists());
     assert!(!next.sealer.has_deferred_seals());
-    assert_eq!(next.sealer.backlog_age_seconds(), 0);
+    assert_eq!(next.sealer.backlog_age_seconds(), None);
     assert_eq!(next.sealer.sealed_tick(), 0);
     let saved = read_seconds(&path, &|_| false);
     assert_eq!(saved.len(), 6);

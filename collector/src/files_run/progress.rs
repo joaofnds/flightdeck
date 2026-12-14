@@ -14,20 +14,28 @@ use super::{TICK_PERIOD_NS, checkpoint::Position, tell};
 pub(super) struct Seals {
     tick: u64,
     deferred: bool,
-    age_ns: u64,
+    backlog: Option<(u64, u64)>,
 }
 
 impl Seals {
-    pub(super) fn observe(&mut self, sealer: &Sealer<ChildBuild>) {
+    pub(super) fn observe(&mut self, sealer: &Sealer<ChildBuild>, continuous_ns: u64) {
         self.tick = sealer.sealed_tick();
         self.deferred = sealer.has_deferred_seals();
-        self.age_ns = sealer.backlog_age_seconds().saturating_mul(TICK_PERIOD_NS);
+        self.backlog = sealer
+            .backlog_age_seconds()
+            .map(|age| (continuous_ns, age.saturating_mul(TICK_PERIOD_NS)));
+    }
+
+    fn age_ns(&self, now_ns: u64) -> u64 {
+        self.backlog
+            .map_or(0, |(at, age)| age.saturating_add(now_ns.saturating_sub(at)))
     }
 }
 
 pub(super) struct Reporter {
     pub(super) seals: Arc<Mutex<Seals>>,
     pub(super) current: Progress,
+    pub(super) checkpoint: Position,
     requested: bool,
     previous: Option<Reason>,
 }
@@ -37,6 +45,7 @@ impl Reporter {
         Self {
             seals: Arc::default(),
             current: Progress::default(),
+            checkpoint: Position::default(),
             requested: std::env::var_os(told::PROGRESS_ENV).is_some_and(|value| value == "1"),
             previous: None,
         }
@@ -47,15 +56,20 @@ impl Reporter {
         tick: u64,
         lost_values: u64,
         interfaces_failed: bool,
-        checkpoint: Position,
-    ) {
+        checkpoint: io::Result<Position>,
+    ) -> io::Result<()> {
         let skipped = tick.strict_sub(self.current.sampled).strict_sub(1);
         self.current.sampled = tick;
         self.current.lost_ticks = self.current.lost_ticks.strict_add(skipped);
         self.current.lost_values = self.current.lost_values.saturating_add(lost_values);
         self.current.interfaces_failed = interfaces_failed;
+        self.checkpoint = checkpoint.inspect_err(|_| {
+            self.current.lost_ticks = self.current.lost_ticks.strict_add(1);
+            self.checkpoint_failed();
+        })?;
         self.current.reason = Reason::Writing;
-        self.publish(checkpoint);
+        self.publish();
+        Ok(())
     }
 
     pub(super) fn outcome(
@@ -76,42 +90,41 @@ impl Reporter {
         } else {
             self.current.lost_ticks = self.current.lost_ticks.strict_add(1);
         }
-        let position = checkpoint.inspect_err(|_| self.checkpoint_failed())?;
+        self.checkpoint = checkpoint.inspect_err(|_| self.checkpoint_failed())?;
         if self.previous != Some(reason) {
             transition(tick, outcome);
             self.previous = Some(reason);
         }
         self.current.reason = reason;
-        self.publish(position);
+        self.publish();
         Ok(())
     }
 
     pub(super) fn checkpoint_failed(&mut self) {
         self.current.reason = Reason::Checkpoint;
-        self.send();
+        self.publish();
     }
 
     pub(super) fn finished(&mut self) {
-        self.publish(Position {
-            durable: self.current.appended,
-            age_ns: 0,
-        });
+        if self.current.sampled != 0 {
+            self.publish();
+        }
     }
 
-    fn publish(&mut self, checkpoint: Position) {
+    fn publish(&mut self) {
         let seals = self
             .seals
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.current.sealed = seals.tick;
         self.current.deferred = seals.deferred;
-        self.current.durable = checkpoint.durable;
-        self.current.backlog_ns = checkpoint.age_ns.max(seals.age_ns);
+        self.current.durable = self.checkpoint.durable;
+        self.current.backlog_ns = self
+            .checkpoint
+            .age_ns
+            .max(seals.age_ns(self.checkpoint.continuous_ns));
         drop(seals);
-        self.send();
-    }
 
-    fn send(&self) {
         if self.requested {
             let mut buffer = [0; told::LINE_BYTES_MAX];
             tell(&[self.current.encode(&mut buffer)]);
@@ -164,15 +177,18 @@ impl AppendTimes {
         }
     }
 
-    pub(super) fn report(&self, out: &mut impl io::Write, timebase: Timebase) -> io::Result<()> {
-        writeln!(
-            out,
-            "append: {} attempts, longest {} ns, {} crossed next deadline, {} started late",
-            self.attempts,
-            timebase.nanoseconds(self.longest)?,
-            self.crossed,
-            self.already_late
-        )
+    pub(super) fn report(&self, timebase: Timebase) {
+        let longest = match timebase.nanoseconds(self.longest) {
+            Ok(ns) => ns,
+            Err(error) => {
+                diagnostics::error(format_args!("collector: timing appends failed: {error}"));
+                return;
+            }
+        };
+        diagnostics::error(format_args!(
+            "append: {} attempts, longest {longest} ns, {} crossed next deadline, {} started late",
+            self.attempts, self.crossed, self.already_late
+        ));
     }
 }
 
@@ -180,6 +196,23 @@ impl AppendTimes {
 mod tests {
     use super::{AppendTimes, Position, Reason, Reporter};
     use recording_files::lifecycle::Outcome;
+
+    #[test]
+    fn only_an_outstanding_seal_ages_between_passes() {
+        // Goal: a blocked pass cannot freeze backlog age, even for a newly closed part.
+        // Method: advance continuous time from a zero-age backlog, then from an empty one.
+        let mut seals = super::Seals {
+            backlog: Some((20, 0)),
+            ..super::Seals::default()
+        };
+
+        assert_eq!(seals.age_ns(18), 0);
+        assert_eq!(seals.age_ns(50), 30);
+        seals.backlog = Some((50, 30));
+        assert_eq!(seals.age_ns(80), 60);
+        seals.backlog = None;
+        assert_eq!(seals.age_ns(100), 0);
+    }
 
     #[test]
     fn only_a_deadline_reached_during_the_append_counts_against_the_writer() {
@@ -199,6 +232,39 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_checkpoint_before_the_next_append_still_counts_the_sample() {
+        // Goal: a checkpoint failure loses a sampled tick even if it prevents the append.
+        // Method: fail between acquisition and writing. Report the late sync at shutdown.
+        let mut reporter = Reporter::new();
+        let pending = Position {
+            durable: 0,
+            age_ns: 10,
+            continuous_ns: 0,
+        };
+        reporter.writing(1, 0, false, Ok(pending)).unwrap();
+        reporter.outcome(Outcome::Written, Ok(pending)).unwrap();
+
+        let failed = reporter.writing(3, 5, true, Err(std::io::ErrorKind::TimedOut.into()));
+
+        assert!(failed.is_err());
+        assert_eq!(reporter.current.sampled, 3);
+        assert_eq!(reporter.current.appended, 1);
+        assert_eq!(reporter.current.lost_ticks, 2);
+        assert_eq!(reporter.current.lost_values, 5);
+        assert_eq!(reporter.current.durable, 0);
+        reporter.checkpoint = Position {
+            durable: 1,
+            age_ns: 0,
+            continuous_ns: 0,
+        };
+        reporter.seals.lock().unwrap().tick = 1;
+        reporter.finished();
+        assert_eq!(reporter.current.durable, 1);
+        assert_eq!(reporter.current.sealed, 1);
+        assert_eq!(reporter.current.reason, Reason::Checkpoint);
+    }
+
+    #[test]
     fn a_stalled_append_leaves_the_previous_position_visible_until_confirmation() {
         // Goal: a failed checkpoint can never make a pending tick look durable.
         // Method: withhold the second result after a good write. Then fail its checkpoint.
@@ -206,19 +272,23 @@ mod tests {
         let pending = Position {
             durable: 0,
             age_ns: 7,
+            continuous_ns: 0,
         };
-        reporter.writing(1, 2, false, pending);
+        reporter.writing(1, 2, false, Ok(pending)).unwrap();
         reporter.outcome(Outcome::Written, Ok(pending)).unwrap();
 
-        reporter.writing(
-            2,
-            1,
-            true,
-            Position {
-                durable: 1,
-                age_ns: 0,
-            },
-        );
+        reporter
+            .writing(
+                2,
+                1,
+                true,
+                Ok(Position {
+                    durable: 1,
+                    age_ns: 0,
+                    continuous_ns: 0,
+                }),
+            )
+            .unwrap();
 
         assert_eq!(reporter.current.reason, Reason::Writing);
         assert_eq!(reporter.current.sampled, 2);

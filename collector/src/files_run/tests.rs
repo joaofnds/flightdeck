@@ -248,7 +248,9 @@ fn the_sweep_names_the_part_that_took_the_tick() {
         assert_eq!(sample.position.run, [1; 16]);
         assert_eq!(sample.observed.wall_ns, wall_ns);
     }
-    checkpoints.finish().unwrap();
+    checkpoints
+        .finish(&mut super::checkpoint::Position::default())
+        .unwrap();
 }
 
 #[test]
@@ -289,7 +291,9 @@ fn a_failed_append_replaces_the_good_state_and_retries_with_the_same_sources() {
         assert_eq!(report.reason, reason);
         assert_eq!(report.lost_ticks, lost);
     }
-    checkpoints.finish().unwrap();
+    checkpoints
+        .finish(&mut super::checkpoint::Position::default())
+        .unwrap();
 }
 
 /// An acquisition appending to a recording of its own, which it removes when dropped.
@@ -357,7 +361,9 @@ impl AcquisitionRun {
                 || read_at,
             )
             .unwrap();
-        checkpoints.finish().unwrap();
+        checkpoints
+            .finish(&mut super::checkpoint::Position::default())
+            .unwrap();
         result.unwrap()
     }
 }

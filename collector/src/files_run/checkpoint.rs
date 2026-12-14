@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use collector::clock::Timebase;
+use collector::clock::{ObservationTimes, Timebase};
 use collector::cost::{Meter, Source};
 use collector::diagnostics;
 use collector::files::told;
@@ -85,13 +85,13 @@ impl Checkpoints {
         })
     }
 
-    pub(super) fn sampled(&self, awake_ns: u64) -> io::Result<Position> {
+    pub(super) fn sampled(&self, times: &ObservationTimes) -> io::Result<Position> {
         let mut state = self.state.lock().map_err(|_| io::ErrorKind::Other)?;
-        state.sampled(awake_ns)?;
+        state.sampled(times.awake_ns)?;
         if state.progress.oldest_ns.is_none() {
             self.watchdog.wake();
         }
-        Ok(state.progress.position(awake_ns))
+        Ok(state.progress.position(times))
     }
 
     pub(super) fn observe(
@@ -106,9 +106,9 @@ impl Checkpoints {
         if was_empty && state.pending_since_ns.is_some() {
             self.worker.thread().unpark();
         }
-        let now_ns = observation_times(self.timebase)?.awake_ns;
-        let observed = state.finish_append(now_ns);
-        let position = state.progress.position(now_ns);
+        let now = observation_times(self.timebase)?;
+        let observed = state.finish_append(now.awake_ns);
+        let position = state.progress.position(&now);
         drop(state);
         if observed.is_err() || self.worker.is_finished() {
             tell(&[told::PAUSED, "waiting for a recording checkpoint"]);
@@ -117,7 +117,7 @@ impl Checkpoints {
         Ok(position)
     }
 
-    pub(super) fn finish(self) -> io::Result<Meter> {
+    pub(super) fn finish(self, position: &mut Position) -> io::Result<Meter> {
         self.state
             .lock()
             .map_err(|_| io::ErrorKind::Other)?
@@ -147,6 +147,11 @@ impl Checkpoints {
             .as_ref()
             .ok()
             .map(|times| progress.age_ns(times.awake_ns));
+        // A strong sync that finished past its deadline still confirmed its own batch.
+        position.durable = progress.durable_tick;
+        if let Ok(times) = &now {
+            *position = progress.position(times);
+        }
         let oldest = age.map_or_else(|| "unknown".to_owned(), |ns| format!("{ns} ns"));
         let longest_ns = progress.longest_ns.max(age.unwrap_or_default());
         let flushed = flushed.and_then(|meter| now.map(|_| meter));
@@ -275,17 +280,19 @@ impl State {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(super) struct Position {
     pub(super) durable: u64,
     pub(super) age_ns: u64,
+    pub(super) continuous_ns: u64,
 }
 
 impl Progress {
-    fn position(&self, now_ns: u64) -> Position {
+    fn position(&self, times: &ObservationTimes) -> Position {
         Position {
             durable: self.durable_tick,
-            age_ns: self.age_ns(now_ns),
+            age_ns: self.age_ns(times.awake_ns),
+            continuous_ns: times.continuous_ns,
         }
     }
 

@@ -88,17 +88,18 @@ pub fn run(options: &FilesOptions) -> io::Result<()> {
         // counts before waiting for a checkpoint or sealing the run's last file.
         let last = run_report::marker_child();
         let meter = checkpoints
-            .finish()
+            .finish(&mut acquisition.reporter.checkpoint)
             .inspect_err(|_| acquisition.reporter.checkpoint_failed())?;
         run.map(|()| (meter, last))
     });
     appender.end();
+    acquisition.append_times.report(timebase);
     let (passes, sealing_meter) = seal_thread
         .join()
         .map_err(|_| io::Error::other("the seal thread panicked"))?;
     // A seal thread that ended ends the acquisition too, so its reason comes first.
-    let (checkpoint_meter, last_marker) = passes.and(recorded)?;
     acquisition.reporter.finished();
+    let (checkpoint_meter, last_marker) = passes.and(recorded)?;
     acquisition.meter.absorb(&checkpoint_meter)?;
     acquisition.meter.absorb(&sealing_meter)?;
     let marks = Marks {
@@ -179,7 +180,7 @@ fn run_start(
         .seals
         .lock()
         .map_err(|_| io::ErrorKind::Other)?
-        .observe(&sealer);
+        .observe(&sealer, now.continuous_ns);
     #[cfg(any(test, feature = "incident-probe"))]
     let acquisition = acquisition.with_probe(probe);
     Ok(Started {
@@ -472,9 +473,7 @@ impl Acquisition {
             part_last,
             ..
         } = self;
-        let checkpoint = checkpoints
-            .sampled(times.awake_ns)
-            .inspect_err(|_| reporter.checkpoint_failed())?;
+        let checkpoint = checkpoints.sampled(times);
         meter.measure(Source::Appending, || {
             fill.fill(second, collector, tick, times, ProgramReference::number);
             reporter.writing(
@@ -482,7 +481,7 @@ impl Acquisition {
                 fill.lost_values(),
                 collector.interfaces.failed(),
                 checkpoint,
-            );
+            )?;
             let start = clock::now();
             let outcome = appender.append(second, |entry| dictionary.program(entry));
             append_times.observe(start, clock::now(), due.next_deadline);
@@ -567,7 +566,6 @@ impl Acquisition {
         timebase: Timebase,
         marks: Marks<'_>,
     ) -> io::Result<()> {
-        self.append_times.report(out, timebase)?;
         let whole = match &self.whole {
             Some(whole) if whole.ticks() > 0 => whole,
             _ => return writeln!(out, "whole run: no tick past the first to report"),
@@ -770,7 +768,7 @@ fn seal_loop(
             seals
                 .lock()
                 .map_err(|_| io::ErrorKind::Other)?
-                .observe(sealer);
+                .observe(sealer, now.continuous_ns);
             sealer_reported(sealer, &mut unsaved_told);
             Ok(())
         })?;

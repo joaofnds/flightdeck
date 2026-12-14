@@ -262,7 +262,7 @@ pub struct Sealer<Builder: Build> {
     /// Newest checked tick from this attempt, even if publication then fails.
     attempt_stamp: Option<u64>,
     sealed_tick: u64,
-    backlog_age_seconds: u64,
+    backlog_age_seconds: Option<u64>,
     backlog_count_pending: usize,
     pass_number: u64,
     last_attempt: Option<([u8; 16], u32)>,
@@ -338,7 +338,7 @@ impl<Builder: Build> Sealer<Builder> {
             seal_tries: Vec::with_capacity(OPEN_ENTRIES_MAX),
             attempt_stamp: None,
             sealed_tick: 0,
-            backlog_age_seconds: 0,
+            backlog_age_seconds: None,
             backlog_count_pending: 0,
             notices: Vec::with_capacity(NOTICES_MAX),
             hour_last: wall_hour(now),
@@ -391,9 +391,9 @@ impl<Builder: Build> Sealer<Builder> {
     }
 
     /// Age of the oldest part awaiting a seal at the end of the last pass,
-    /// zero when the backlog is empty.
+    /// or none when the backlog is empty.
     #[must_use]
-    pub fn backlog_age_seconds(&self) -> u64 {
+    pub fn backlog_age_seconds(&self) -> Option<u64> {
         self.backlog_age_seconds
     }
 
@@ -410,9 +410,12 @@ impl<Builder: Build> Sealer<Builder> {
         }
         let count = std::mem::take(&mut self.backlog_count_pending);
         if count > 0 {
+            let Some(oldest_seconds) = self.backlog_age_seconds else {
+                unreachable!("every backlog has an age");
+            };
             report(Notice::SealBacklog {
                 count,
-                oldest_seconds: self.backlog_age_seconds,
+                oldest_seconds,
             });
         }
     }
