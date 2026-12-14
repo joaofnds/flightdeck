@@ -19,6 +19,35 @@ use crate::open_file::{
 };
 use crate::second::{Label, MachineValue, Second, Series};
 
+#[test]
+fn a_measured_zero_and_a_missing_reading_remain_distinct_in_a_subtotal() {
+    // Goal: a subtotal keeps the contribution and the reason it is incomplete.
+    // Method: add one missing reading to a measured zero, then try a count that cannot fit.
+    let mut total = super::Evidence {
+        measured: 1,
+        ..Default::default()
+    };
+    let missing = super::Evidence {
+        missing: 1,
+        ..Default::default()
+    };
+
+    assert!(!total.incomplete());
+    total.merge(&missing).unwrap();
+
+    assert!(total.incomplete());
+    assert_eq!(total.measured, 1);
+    assert_eq!(total.missing, 1);
+    let excess = super::Evidence {
+        measured: 1,
+        missing: u64::MAX,
+        ..Default::default()
+    };
+    let before = total;
+    assert_eq!(total.merge(&excess), Err(crate::Refusal));
+    assert_eq!(total, before);
+}
+
 /// 2026-12-01 at 10:00 UTC.
 const MORNING: u64 = 1_796_119_200;
 

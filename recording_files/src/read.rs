@@ -25,6 +25,8 @@ use crate::retention::{Clock, RetentionPeriod, stamp_of};
 
 mod apps;
 mod decoder;
+mod evidence;
+pub use evidence::Evidence;
 pub mod incident;
 mod open_cache;
 mod plan;
