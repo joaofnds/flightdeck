@@ -273,10 +273,7 @@ fn card(summary: &Value, definition: &Specification) -> Card {
     let mut note = note.to_owned();
     let reading = match source {
         Reading::AllCores => {
-            if let Some(levels) = crate::live_inventory::performance_levels(summary) {
-                let cores = levels[0].logical_cpus + levels[1].logical_cpus;
-                note = format!("All {cores} cores");
-            }
+            card_cores(summary, &mut note);
             crate::live_projection::quantity(summary, "cpu_percent", "%", 1.0)
         }
         Reading::Quantity(key, unit, divisor) => {
@@ -335,6 +332,13 @@ fn card(summary: &Value, definition: &Specification) -> Card {
         note,
         color,
         source: Source::of(source),
+    }
+}
+
+fn card_cores(summary: &Value, note: &mut String) {
+    if let Some(levels) = crate::live_inventory::performance_levels(summary) {
+        let cores = levels[0].logical_cpus + levels[1].logical_cpus;
+        *note = format!("All {cores} cores");
     }
 }
 
