@@ -454,7 +454,7 @@ Keep the native renderer, independent collector, append path and immutable files
 | Q4 | Q3, R7, files switch released | Desktop | Proposed | Pending | Replay the older spike from Live. |
 | V1 | Q3, P5 | Desktop | Proposed | Pending | Find the three-second burst at two widths. |
 | C1 | O2, after v1 | Acquisition | Proposed | Pending | Compare the inventory with observed source coverage. |
-| C2 | E3, P2 for identity changes | Acquisition | Proposed | Pending | Test discovery during a sweep. |
+| C2 | E3, P2 for identity changes | Acquisition | Investigation open | [2a27ec66 discovery and shutdown trials](process-discovery.md) | Verify coverage across all build descendants and separate buffered starts at Quit from jobs never observed. |
 | C3 | C1 | Acquisition | Proposed | Pending | Fail one sensor and swap two channel identities. |
 | C6 | E3, user decision on sensitive data | Product and recording | Proposed | Pending | Define detail, consent, redaction and expiry on synthetic inputs. |
 | C4 | C1, P4, C6 | Acquisition | Proposed | Pending | Test descriptor reuse and refusal. |
