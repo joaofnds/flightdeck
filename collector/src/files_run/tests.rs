@@ -4,7 +4,7 @@ use std::time::Duration;
 use collector::clock::Timebase;
 use collector::collector::Collector;
 use collector::cost::Meter;
-use collector::files::facts_encode_of;
+use collector::files::{FilesDictionary, facts_encode_of};
 use collector::processes;
 use collector::schedule::Schedule;
 use recording_files::bounds::FACTS_BYTES_MAX;
@@ -313,7 +313,11 @@ impl AcquisitionRun {
         );
         let timebase = Timebase::read().unwrap();
         let recording = Recording::open(&directory.0).unwrap();
-        let collector = Collector::new(timebase, Duration::ZERO).unwrap();
+        let mut meter = Meter::default();
+        let mut dictionary = FilesDictionary::new();
+        let (collector, _) =
+            Collector::new_with_identity(timebase, Duration::ZERO, &mut meter, &mut dictionary)
+                .unwrap();
         let run = Run {
             identity: [1; 16],
             boot: super::reading(timebase).unwrap().boot,
@@ -327,7 +331,7 @@ impl AcquisitionRun {
         };
         let appender = Appender::new(&recording, run, &start).unwrap();
         let acquisition =
-            super::Acquisition::new(&collector, Meter::default(), processes::own_pid().unwrap());
+            super::Acquisition::new(&collector, meter, dictionary, processes::own_pid().unwrap());
         Self {
             acquisition,
             collector,

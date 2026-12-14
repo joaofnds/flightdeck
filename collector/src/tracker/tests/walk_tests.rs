@@ -104,7 +104,7 @@ fn a_walk_takes_no_exited_process_s_unreaped_pid_for_a_new_one() {
     let mut meter = Meter::default();
     let index = known_index(exited_pid, tracker.known.len()).unwrap();
     assert_eq!(tracker.scans, tracker.known[index].found_in);
-    tracker.known[index].exited = true;
+    tracker.known[index].watch.exited = true;
     tracker.newest = exited_pid - 1;
     tracker.drain_observations().for_each(drop);
 

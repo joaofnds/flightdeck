@@ -17,6 +17,8 @@ use crate::smc::{FANS_MAX, Smc};
 use crate::system::System;
 use crate::tracker::{Counts, EVENTS_PER_TICK_MAX, Event, EventIdentity, Limits, Tracker};
 
+mod startup;
+
 pub struct Collector {
     timebase: Timebase,
     listing: Vec<i32>,
@@ -34,9 +36,15 @@ pub struct Collector {
     pub process_gpu_ns: Vec<Option<u64>>,
     pub processes: Sweep,
     pub identities: programs::sweep::Sweep,
+    /// Acquires the identity of each process the tracker finds, apart from `identities`, whose
+    /// diagnostics then describe the scheduled sweep alone.
+    event_capture: programs::sweep::Sweep,
     pub coalitions: Coalitions,
+    /// Scratch for a fresh listing after a dropped start. The sweep still needs its own list.
+    coalition_listing: Vec<i32>,
     events: Vec<Event>,
     event_identities: Vec<EventIdentity>,
+    swept: Vec<SweptChunk>,
     /// What the tracker had counted when the previous tick was read.
     counts_previous: Counts,
     /// What the tracker counted in the last tick.
@@ -44,6 +52,19 @@ pub struct Collector {
     cpu_limit: usize,
     process_limit: usize,
     coalition_limit: usize,
+}
+
+/// Bound the work between chances to discover a short-lived process. An empty poll costs
+/// one nonblocking `kevent` call.
+const PIDS_PER_POLL: usize = 32;
+
+/// Where one chunk of the identity sweep ended: its last pid, and the count of events the tracker
+/// had admitted in the tick when the sweep had read every pid up to it. An event at that count or
+/// past it was read after the sweep read each pid of the chunk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SweptChunk {
+    pub(crate) last_pid: i32,
+    pub(crate) events_admitted: usize,
 }
 
 /// The most of each kind of reading a tick holds, fixed when the collector starts.
@@ -62,6 +83,34 @@ pub struct Capacities {
 
 impl Collector {
     pub fn new(timebase: Timebase, look_interval: Duration) -> io::Result<Self> {
+        Self::new_following(timebase, look_interval, None)
+    }
+
+    /// Opens the collector as `new` does, and follows the tracker while the slow sources open,
+    /// naming the programs of the processes it finds in `dictionary` and charging `meter`, so
+    /// the first tick holds the processes that started and ended in that time. Gives the pids
+    /// of the tracker's first listing too, which the following may have replaced.
+    pub fn new_with_identity(
+        timebase: Timebase,
+        look_interval: Duration,
+        meter: &mut Meter,
+        dictionary: &mut (dyn ProgramDictionary + Send),
+    ) -> io::Result<(Self, Vec<i32>)> {
+        let mut first_listing = Vec::new();
+        let following_with = startup::Capture {
+            meter,
+            dictionary,
+            first_listing: &mut first_listing,
+        };
+        let collector = Self::new_following(timebase, look_interval, Some(following_with))?;
+        Ok((collector, first_listing))
+    }
+
+    fn new_following(
+        timebase: Timebase,
+        look_interval: Duration,
+        following_with: Option<startup::Capture<'_>>,
+    ) -> io::Result<Self> {
         let limits = Limits {
             process_limit: processes::process_limit()?,
             events_per_tick_max: EVENTS_PER_TICK_MAX,
@@ -72,24 +121,47 @@ impl Collector {
         // holds, with a coalition past it reported as an error.
         let coalition_limit = limits.process_limit + limits.events_per_tick_max;
 
+        let listing = processes::pid_list(limits.process_limit);
+        let mut tracker = Tracker::new(timebase, look_interval, limits)?;
+        let mut event_capture = programs::sweep::Sweep::new(1);
+        let open = || startup::Sources::open(timebase, cpu_limit);
+        let sources = if let Some(capture) = following_with {
+            capture
+                .first_listing
+                .extend_from_slice(tracker.last_listing());
+            let following = startup::Following {
+                timebase,
+                tracker: &mut tracker,
+                event_capture: &mut event_capture,
+                meter: capture.meter,
+                dictionary: capture.dictionary,
+            };
+            startup::follow_while(following, open)?
+        } else {
+            open()?
+        };
+
         let mut collector = Self {
             timebase,
-            listing: processes::pid_list(limits.process_limit),
-            tracker: Tracker::new(timebase, look_interval, limits)?,
-            machine: Machine::new(cpu_limit)?,
-            interfaces: Interfaces::default(),
-            ioreport: new_source("IOReport", IOReport::open(timebase, cpu_limit)),
-            smc: new_source("SMC", Smc::open()),
-            battery: new_battery(),
-            disks: new_disks(),
-            system: System::open(),
+            listing,
+            tracker,
+            machine: sources.machine,
+            interfaces: sources.interfaces,
+            ioreport: sources.ioreport,
+            smc: sources.smc,
+            battery: sources.battery,
+            disks: sources.disks,
+            system: sources.system,
             process_gpu_ns: Vec::with_capacity(limits.process_limit),
             processes: Sweep::new(limits.process_limit),
             identities: programs::sweep::Sweep::new(limits.process_limit),
+            event_capture,
             coalitions: Coalitions::new(timebase, coalition_limit),
+            coalition_listing: processes::pid_list(limits.process_limit),
             // The tracker holds at most this many events a tick, so a tick's events fit.
             events: Vec::with_capacity(limits.events_per_tick_max),
             event_identities: Vec::with_capacity(limits.events_per_tick_max),
+            swept: Vec::with_capacity(limits.process_limit.div_ceil(PIDS_PER_POLL)),
             counts_previous: Counts::default(),
             counts_tick: Counts::default(),
             cpu_limit,
@@ -124,6 +196,13 @@ impl Collector {
         assert!(self.event_identities.capacity() >= EVENTS_PER_TICK_MAX);
 
         &self.event_identities
+    }
+
+    /// Where each chunk of the last tick's identity sweep ended, in order of pid, none after a
+    /// tick read without identities.
+    #[must_use]
+    pub(crate) fn swept_chunks(&self) -> &[SweptChunk] {
+        &self.swept
     }
 
     /// What the tracker counted in the last tick, such as the events it dropped.
@@ -167,8 +246,23 @@ impl Collector {
     ) -> io::Result<()> {
         self.tracker.set_event_room(event_room);
         self.identities.clear();
+        self.event_capture.clear();
+        self.tracker.follow_until_with_identity(
+            deadline,
+            meter,
+            &mut self.event_capture,
+            dictionary,
+        )
+    }
+
+    /// Take one pending batch without waiting between source reads.
+    pub fn poll_with_identity(
+        &mut self,
+        meter: &mut Meter,
+        dictionary: &mut dyn ProgramDictionary,
+    ) -> io::Result<()> {
         self.tracker
-            .follow_until_with_identity(deadline, meter, &mut self.identities, dictionary)
+            .poll_with_identity(meter, &mut self.event_capture, dictionary)
     }
 
     pub fn read(&mut self, meter: &mut Meter) -> io::Result<()> {
@@ -248,19 +342,19 @@ impl Collector {
         let events_capacity = self.events.capacity();
 
         meter.measure(Source::Machine, || self.machine.read())?;
-        self.read_inner_optional(meter)?;
+        self.read_inner_poll(meter, dictionary.as_deref_mut())?;
+        self.read_inner_optional(meter, dictionary.as_deref_mut())?;
 
-        meter.measure(Source::Processes, || {
-            self.read_processes(dictionary.as_deref_mut())
-        })?;
         if let Some(dictionary) = dictionary {
-            self.tracker.observe_with_identity(
-                &self.listing,
+            self.read_processes_with_identity(
                 meter,
-                &mut self.identities,
                 dictionary,
+                |tracker, capture, meter, dictionary| {
+                    tracker.poll_with_identity(meter, capture, dictionary)
+                },
             )?;
         } else {
+            meter.measure(Source::Processes, || self.read_processes())?;
             self.tracker.observe(&self.listing, meter)?;
         }
         meter.measure(Source::Events, || {
@@ -281,7 +375,7 @@ impl Collector {
             read_coalitions(
                 &self.events,
                 self.counts_tick.dropped_starts,
-                &self.listing,
+                &mut self.coalition_listing,
                 &mut self.coalitions,
             )
         })?;
@@ -293,7 +387,25 @@ impl Collector {
         Ok(())
     }
 
-    fn read_inner_optional(&mut self, meter: &mut Meter) -> io::Result<()> {
+    /// Polls the tracker between two sources the identity path reads, and does nothing on the
+    /// numeric path, `dictionary` `None`.
+    fn read_inner_poll(
+        &mut self,
+        meter: &mut Meter,
+        dictionary: Option<&mut (dyn ProgramDictionary + '_)>,
+    ) -> io::Result<()> {
+        if let Some(dictionary) = dictionary {
+            self.poll_with_identity(meter, dictionary)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn read_inner_optional<'dictionary>(
+        &mut self,
+        meter: &mut Meter,
+        mut dictionary: Option<&mut (dyn ProgramDictionary + 'dictionary)>,
+    ) -> io::Result<()> {
         meter.measure(Source::Interfaces, || {
             let failed_before = self.interfaces.failed();
             if let Err(error) = self.interfaces.read() {
@@ -305,6 +417,7 @@ impl Collector {
             }
             Ok(())
         })?;
+        self.read_inner_poll(meter, dictionary.as_deref_mut())?;
         if let Some(ioreport) = &mut self.ioreport {
             meter.measure(Source::IOReport, || {
                 if let Err(error) = ioreport.read() {
@@ -314,6 +427,7 @@ impl Collector {
                 }
                 Ok(())
             })?;
+            self.read_inner_poll(meter, dictionary.as_deref_mut())?;
         }
         if let Some(smc) = &mut self.smc {
             meter.measure(Source::Smc, || {
@@ -324,27 +438,73 @@ impl Collector {
                 }
                 Ok(())
             })?;
+            self.read_inner_poll(meter, dictionary)?;
         }
         Ok(())
     }
 
-    fn read_processes<'dictionary>(
-        &mut self,
-        dictionary: Option<&mut (dyn ProgramDictionary + 'dictionary)>,
-    ) -> io::Result<()> {
+    fn read_processes(&mut self) -> io::Result<()> {
         processes::list_pids(&mut self.listing)?;
 
-        if let Some(dictionary) = dictionary {
-            self.identities.run(
-                self.timebase,
-                &mut self.processes,
-                &mut self.listing,
+        self.identities.clear();
+        self.swept.clear();
+        self.processes.run(self.timebase, &self.listing)
+    }
+
+    /// Lists the processes, compares the listing with what the tracker knows, then sweeps
+    /// their identities and usage `PIDS_PER_POLL` pids at a time with a `poll` of the tracker
+    /// after each chunk. The comparison comes first, since a listing compared after a poll
+    /// misses the processes that poll found and would have the next listing start them again.
+    /// Only the listing and the sweep are charged to processes, since a poll charges its own.
+    fn read_processes_with_identity(
+        &mut self,
+        meter: &mut Meter,
+        dictionary: &mut dyn ProgramDictionary,
+        mut poll: impl FnMut(
+            &mut Tracker,
+            &mut programs::sweep::Sweep,
+            &mut Meter,
+            &mut dyn ProgramDictionary,
+        ) -> io::Result<()>,
+    ) -> io::Result<()> {
+        meter.measure(Source::Processes, || {
+            processes::list_pids(&mut self.listing)?;
+            self.identities
+                .begin(&mut self.processes, &mut self.listing);
+            Ok(())
+        })?;
+        self.tracker.observe_with_identity(
+            &self.listing,
+            meter,
+            &mut self.event_capture,
+            dictionary,
+        )?;
+
+        self.swept.clear();
+        for chunk in self.listing.chunks(PIDS_PER_POLL) {
+            meter.measure(Source::Processes, || {
+                self.identities
+                    .run_chunk(self.timebase, &mut self.processes, chunk, dictionary)
+            })?;
+            let swept = SweptChunk {
+                last_pid: chunk[chunk.len() - 1],
+                events_admitted: self.tracker.events_admitted(),
+            };
+            if let Some(previous) = self.swept.last() {
+                assert!(previous.last_pid < swept.last_pid);
+                assert!(previous.events_admitted <= swept.events_admitted);
+            }
+            push_without_growing(&mut self.swept, swept);
+            poll(
+                &mut self.tracker,
+                &mut self.event_capture,
+                meter,
                 dictionary,
-            )
-        } else {
-            self.identities.clear();
-            self.processes.run(self.timebase, &self.listing)
+            )?;
         }
+
+        self.identities.end(&self.processes, &self.listing);
+        Ok(())
     }
 }
 
@@ -392,12 +552,12 @@ fn read_counts_added(counts_previous: &mut Counts, counts: Counts) -> Counts {
     added
 }
 
-/// Adds the coalition of each process `events` saw start, and of every process in `listing`
-/// when the tick dropped a start, then reads every coalition held.
+/// Adds the coalition of each process `events` saw start. If a start was dropped,
+/// lists the live processes into `listing` and adds their coalitions too.
 fn read_coalitions(
     events: &[Event],
     dropped_starts: u64,
-    listing: &[i32],
+    listing: &mut Vec<i32>,
     coalitions: &mut Coalitions,
 ) -> io::Result<()> {
     assert!(events.len() <= EVENTS_PER_TICK_MAX);
@@ -411,9 +571,10 @@ fn read_coalitions(
             coalitions.add(*id)?;
         }
     }
-    // A dropped start takes its coalition with it, so a tick that dropped one adds the
-    // coalition of every process listed, as startup does.
+    // A poll after the sweep's listing can drop a start. The tracker already knows the
+    // process, so the next tick's listing need not announce its coalition again.
     if dropped_starts > 0 {
+        processes::list_pids(listing)?;
         add_listed_coalitions(listing, coalitions)?;
     }
 
@@ -436,6 +597,11 @@ fn add_listed_coalitions(listing: &[i32], coalitions: &mut Coalitions) -> io::Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cost::Snapshot;
+    use crate::files::FilesDictionary;
+    use crate::identity::ProcessIdentity;
+    use crate::test_process::OwnedChild;
+    use crate::tracker::EventObservation;
 
     /// The pids of the processes running now, in a list with room for every process macOS
     /// runs.
@@ -443,6 +609,260 @@ mod tests {
         let mut listing = processes::pid_list(processes::process_limit().unwrap());
         processes::list_pids(&mut listing).unwrap();
         listing
+    }
+
+    /// A collector with no SMC or `IOReport`, as CI's virtual machine has, that looks for new
+    /// processes at every fork.
+    fn collector_now() -> Collector {
+        let timebase = Timebase::read().unwrap();
+        let mut collector = Collector::new(timebase, Duration::ZERO).unwrap();
+        collector.smc = None;
+        collector.ioreport = None;
+        collector
+    }
+
+    /// Hold a child on its input until the sweep reaches the next chunk.
+    fn held_child() -> OwnedChild {
+        OwnedChild::spawn(
+            std::process::Command::new("/bin/cat")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null()),
+        )
+    }
+
+    /// The most polls a test makes for one event about its child, since a busy Mac can fill a
+    /// poll's batch with other processes' events.
+    const POLLS_MAX: u32 = 1_000;
+
+    /// Polls `tracker` until it admits an event `awaited` accepts, at most `POLLS_MAX` times.
+    /// Only the events admitted since the call count, since an earlier owner of the awaited pid
+    /// may have left its own, and none is drained, so the sweep's marks keep their order.
+    fn poll_until(
+        tracker: &mut Tracker,
+        capture: &mut programs::sweep::Sweep,
+        meter: &mut Meter,
+        dictionary: &mut dyn ProgramDictionary,
+        awaited: impl Fn(&Event) -> bool,
+    ) -> io::Result<()> {
+        let first = tracker.events_admitted();
+        for _ in 0..POLLS_MAX {
+            tracker.poll_with_identity(meter, capture, dictionary)?;
+            if tracker.observations()[first..]
+                .iter()
+                .any(|observation| awaited(&observation.event))
+            {
+                return Ok(());
+            }
+        }
+        panic!(
+            "no awaited event after {POLLS_MAX} polls: {:?}",
+            &tracker.observations()[first..]
+        );
+    }
+
+    fn starts_of(events: &[Event], pid: i32) -> usize {
+        events
+            .iter()
+            .filter(|event| matches!(event, Event::Start { pid: started, .. } if *started == pid))
+            .count()
+    }
+
+    #[test]
+    fn polls_the_tracker_after_every_chunk_of_the_sweep() {
+        // Goal: the identity sweep gives the tracker a turn every `PIDS_PER_POLL` pids and once
+        // after the last, so no stretch of the sweep leaves forks waiting longer than a chunk.
+        // Method: sweep every process with a poll that only counts its calls.
+        let mut collector = collector_now();
+        let mut dictionary = FilesDictionary::new();
+        let mut polls = 0;
+
+        collector
+            .read_processes_with_identity(&mut Meter::default(), &mut dictionary, |_, _, _, _| {
+                polls += 1;
+                Ok(())
+            })
+            .unwrap();
+
+        let listed = collector.listed_pids().len();
+        assert!(listed > PIDS_PER_POLL);
+        assert_eq!(listed.div_ceil(PIDS_PER_POLL), polls);
+        assert_eq!(listed, collector.identities.observations().len());
+    }
+
+    #[test]
+    fn marks_each_chunk_with_its_last_pid_and_the_events_admitted_before_its_poll() {
+        // Goal: the fill dates a notice against the sweep of its pid, so each chunk's mark holds
+        // the chunk's last pid and the events the tracker admitted before the poll after it.
+        // Method: sweep every process with real polls, fork a held child at the first so the
+        // later polls can admit its events, and compare the marks with the chunks swept and the
+        // counts each poll saw as it began.
+        let mut collector = collector_now();
+        let mut dictionary = FilesDictionary::new();
+        let mut child = None;
+        let mut admitted = Vec::new();
+
+        collector
+            .read_processes_with_identity(
+                &mut Meter::default(),
+                &mut dictionary,
+                |tracker, capture, meter, dictionary| {
+                    admitted.push(tracker.events_admitted());
+                    if child.is_none() {
+                        child = Some(held_child());
+                    }
+                    tracker.poll_with_identity(meter, capture, dictionary)
+                },
+            )
+            .unwrap();
+
+        let lasts: Vec<i32> = collector
+            .listed_pids()
+            .chunks(PIDS_PER_POLL)
+            .map(|chunk| chunk[chunk.len() - 1])
+            .collect();
+        let swept = collector.swept_chunks();
+        let mut held = child.unwrap();
+        drop(held.child.stdin.take());
+        assert!(held.wait(Duration::from_secs(10)).success());
+        assert_eq!(
+            lasts,
+            swept.iter().map(|chunk| chunk.last_pid).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            admitted,
+            swept
+                .iter()
+                .map(|chunk| chunk.events_admitted)
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn records_a_process_that_starts_and_exits_during_the_sweep() {
+        // Goal: a process that starts after the tick's listing and exits before the sweep ends
+        // is recorded, with its program's identity, as it would be during a wait.
+        // Method: fork a held child between the sweep's first two chunks and end it between
+        // the next two, polling the real tracker there until it drains the child's start, then
+        // its exit.
+        let mut collector = collector_now();
+        let mut dictionary = FilesDictionary::new();
+        let mut child = None;
+        let mut pid = 0;
+
+        collector
+            .read_processes_with_identity(
+                &mut Meter::default(),
+                &mut dictionary,
+                |tracker, capture, meter, dictionary| {
+                    if pid == 0 {
+                        let held = held_child();
+                        pid = held.child.id().cast_signed();
+                        child = Some(held);
+                        poll_until(tracker, capture, meter, dictionary, |event| {
+                            matches!(event, Event::Start { pid: started, .. } if *started == pid)
+                        })
+                    } else if let Some(mut held) = child.take() {
+                        drop(held.child.stdin.take());
+                        assert!(held.wait(Duration::from_secs(10)).success());
+                        poll_until(tracker, capture, meter, dictionary, |event| {
+                            matches!(event, Event::Exit { pid: ended, .. } if *ended == pid)
+                        })
+                    } else {
+                        tracker.poll_with_identity(meter, capture, dictionary)
+                    }
+                },
+            )
+            .unwrap();
+
+        let drained: Vec<EventObservation> = collector.tracker.drain_observations().collect();
+        assert!(child.is_none());
+        let start = drained
+            .iter()
+            .find(|item| matches!(item.event, Event::Start { pid: found, .. } if found == pid))
+            .unwrap_or_else(|| panic!("no start for child {pid}: {drained:?}"));
+        assert!(matches!(
+            start.identity.creation,
+            crate::tracker::EventCreation::Program(ProcessIdentity::Measured { .. }, _)
+        ));
+    }
+
+    #[test]
+    fn records_one_start_for_a_process_a_poll_found_during_the_sweep() {
+        // Goal: the tick's listing, older than any poll of its sweep, never makes a process a
+        // poll found look unknown, so the next tick does not record its start again.
+        // Method: fork a held child between the sweep's first two chunks and poll the real
+        // tracker there until it admits the child's start, then read the next tick while the
+        // child still runs and count its starts there.
+        let mut collector = collector_now();
+        let mut dictionary = FilesDictionary::new();
+        let mut child = None;
+        collector
+            .read_processes_with_identity(
+                &mut Meter::default(),
+                &mut dictionary,
+                |tracker, capture, meter, dictionary| {
+                    if child.is_none() {
+                        let held = held_child();
+                        let pid = held.child.id().cast_signed();
+                        child = Some(held);
+                        poll_until(tracker, capture, meter, dictionary, |event| {
+                            matches!(event, Event::Start { pid: started, .. } if *started == pid)
+                        })
+                    } else {
+                        tracker.poll_with_identity(meter, capture, dictionary)
+                    }
+                },
+            )
+            .unwrap();
+        let mut held = child.unwrap();
+        // The tick that took the start drains it, as `read` does at the end of the sweep.
+        assert_eq!(
+            1,
+            starts_of(
+                &collector.tracker.drain_events().collect::<Vec<_>>(),
+                held.child.id().cast_signed()
+            )
+        );
+
+        collector
+            .read_with_identity(&mut Meter::default(), &mut dictionary)
+            .unwrap();
+
+        assert_eq!(
+            0,
+            starts_of(collector.events(), held.child.id().cast_signed())
+        );
+        drop(held.child.stdin.take());
+        assert!(held.wait(Duration::from_secs(10)).success());
+    }
+
+    #[test]
+    fn charges_each_chunk_of_the_sweep_before_its_poll() {
+        // Goal: each chunk's charge to processes ends before its poll, which charges its own
+        // sources, so no poll is charged to processes too.
+        // Method: sweep every process with a poll that takes a snapshot of the meter, and check
+        // processes was charged between every two polls.
+        let timebase = Timebase::read().unwrap();
+        let mut collector = collector_now();
+        let mut dictionary = FilesDictionary::new();
+        let mut snapshots = Vec::new();
+
+        collector
+            .read_processes_with_identity(
+                &mut Meter::default(),
+                &mut dictionary,
+                |_, _, meter, _| {
+                    snapshots.push(Snapshot::take(meter, timebase)?);
+                    Ok(())
+                },
+            )
+            .unwrap();
+
+        assert!(snapshots.len() > 1);
+        for pair in snapshots.windows(2) {
+            let cost = pair[1].cost_since(&pair[0]).unwrap();
+            assert!(cost.ms_per_second(Source::Processes) > 0.0);
+        }
     }
 
     #[test]
@@ -515,7 +935,7 @@ mod tests {
         };
         let mut coalitions = Coalitions::new(timebase, 1);
 
-        read_coalitions(&[start], 0, &[], &mut coalitions).unwrap();
+        read_coalitions(&[start], 0, &mut Vec::new(), &mut coalitions).unwrap();
 
         let readings = &coalitions.readings;
         assert_eq!(
@@ -534,10 +954,10 @@ mod tests {
         // Method: read the coalitions of a tick with every process listed, no event, and no
         // start dropped.
         let timebase = Timebase::read().unwrap();
-        let listing = listing_now();
+        let mut listing = listing_now();
         let mut coalitions = Coalitions::new(timebase, listing.capacity());
 
-        read_coalitions(&[], 0, &listing, &mut coalitions).unwrap();
+        read_coalitions(&[], 0, &mut listing, &mut coalitions).unwrap();
 
         assert!(coalitions.readings.is_empty());
     }
@@ -550,10 +970,10 @@ mod tests {
         // start dropped. launchd's coalition holds only launchd and the kernel, so no start
         // names it.
         let timebase = Timebase::read().unwrap();
-        let listing = listing_now();
+        let mut listing = listing_now();
         let mut coalitions = Coalitions::new(timebase, listing.capacity());
 
-        read_coalitions(&[], 1, &listing, &mut coalitions).unwrap();
+        read_coalitions(&[], 1, &mut listing, &mut coalitions).unwrap();
 
         let launchd = coalitions::coalition_of(1).unwrap().unwrap();
         let readings = &coalitions.readings;
@@ -561,24 +981,38 @@ mod tests {
     }
 
     #[test]
+    fn a_dropped_start_after_the_sweep_listing_recovers_its_coalition() {
+        // Goal: a poll can find a new coalition after the tick listed its processes and
+        // lose the start to a full event list. The coalition still reaches this tick.
+        // Method: leave launchd out of the old listing and give recovery no retained start.
+        let timebase = Timebase::read().unwrap();
+        let mut listing = processes::pid_list(processes::process_limit().unwrap());
+        listing.push(std::process::id().cast_signed());
+        let mut coalitions = Coalitions::new(timebase, listing.capacity());
+        let launchd = coalitions::coalition_of(1).unwrap().unwrap();
+
+        read_coalitions(&[], 1, &mut listing, &mut coalitions).unwrap();
+
+        assert!(listing.contains(&1));
+        assert!(
+            coalitions
+                .readings
+                .iter()
+                .any(|reading| reading.id == launchd)
+        );
+    }
+
+    #[test]
     fn reconciles_a_coalition_from_a_start_the_tracker_actually_dropped() {
         // Goal: a tick recovers a coalition whose Start the tracker could not retain.
-        // Method: drop launchd's Start, then read a collector with an empty coalition store.
+        // Method: start without watches so the two listed processes are new to the tracker.
+        // Drop launchd's Start, then read a collector with an empty coalition store.
         let timebase = Timebase::read().unwrap();
         let mut collector = Collector::new(timebase, Duration::from_hours(1)).unwrap();
         collector.smc = None;
         collector.ioreport = None;
         collector.coalitions = Coalitions::new(timebase, collector.coalition_limit);
-        collector.tracker = Tracker::new(
-            timebase,
-            Duration::from_hours(1),
-            Limits {
-                process_limit: processes::process_limit().unwrap(),
-                events_per_tick_max: 1,
-            },
-        )
-        .unwrap();
-        collector.tracker.drain_events().for_each(drop);
+        collector.tracker = crate::tracker::tests::tracker_with_event_capacity(1);
         collector.counts_previous = collector.tracker.counts();
         let own = std::process::id().cast_signed();
         let launchd = coalitions::coalition_of(1).unwrap().unwrap();

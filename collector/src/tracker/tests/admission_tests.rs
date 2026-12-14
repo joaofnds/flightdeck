@@ -31,7 +31,7 @@ fn skips_payload_for_an_already_exited_process_when_its_start_fills_the_tick() {
     assert_eq!(1, added.dropped_exits);
     assert_eq!(0, added.dropped_starts);
     assert_eq!(0, added.dropped_execs);
-    assert!(tracker.known[usize::try_from(pid).unwrap()].exited);
+    assert!(tracker.known[usize::try_from(pid).unwrap()].watch.exited);
     assert!(!tracker.known[usize::try_from(pid).unwrap()].watch.active);
     assert_eq!(0, allocations);
     assert_eq!(attempted, tracker.exit_diagnostics().attempted);
@@ -213,7 +213,7 @@ fn follow_until_exited(tracker: &mut Tracker, pid: i32) {
     let index = usize::try_from(pid).unwrap();
     for _attempt in 0..tests::STEPS_MAX {
         tests::follow_for(tracker, &mut Meter::default(), tests::STEP_MS);
-        if tracker.known[index].exited {
+        if tracker.known[index].watch.exited {
             return;
         }
     }
@@ -335,7 +335,11 @@ fn retains_the_observation_prefix_and_counts_each_rejected_kind_once() {
     assert_eq!(1, added.dropped_starts);
     assert_eq!(1, added.dropped_execs);
     assert_eq!(1, added.dropped_exits);
-    assert!(tracker.known[usize::try_from(first_pid).unwrap()].exited);
+    assert!(
+        tracker.known[usize::try_from(first_pid).unwrap()]
+            .watch
+            .exited
+    );
     assert!(
         !tracker.known[usize::try_from(first_pid).unwrap()]
             .watch

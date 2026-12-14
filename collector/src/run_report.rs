@@ -414,8 +414,8 @@ fn marker_child_reap(pid: i32) -> io::Result<u64> {
 /// The pids of `listing`, the first scan's, in increasing order, each once, where a listing
 /// comes in no set order and may hold a pid twice.
 #[must_use]
-pub fn live_at_first_scan(listing: &[i32]) -> Vec<i32> {
-    let mut live_at_first_scan = listing.to_vec();
+pub fn live_at_first_scan(listing: Vec<i32>) -> Vec<i32> {
+    let mut live_at_first_scan = listing;
     live_at_first_scan.sort_unstable();
     live_at_first_scan.dedup();
     live_at_first_scan

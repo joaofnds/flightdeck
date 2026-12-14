@@ -11,8 +11,11 @@ pub(super) struct Watch {
     unique_id: u64,
     verified: bool,
     pub(super) active: bool,
+    /// The last watch reported an exit, including an already exited process at registration.
+    pub(super) exited: bool,
 }
 
+// Keep the flags together so the replacement ID fits the existing per-pid budget.
 const _: () = assert!(size_of::<Known>() == 40);
 
 impl Tracker {
@@ -25,8 +28,8 @@ impl Tracker {
                 io::Error::other("process watch registration generations exhausted")
             })?;
             self.watch_generation = generation;
-            let address = usize::try_from(generation).map_err(io::Error::other)?;
-            change.udata = std::ptr::without_provenance_mut(address);
+            self.known[change.ident].started_unique_id = 0;
+            change.udata = usize::try_from(generation).map_err(io::Error::other)?;
             let creation = read_watch_creation(pid, &mut self.watch_diagnostics);
             self.known[change.ident].watch = match creation {
                 Some(creation) => Watch {
@@ -34,6 +37,7 @@ impl Tracker {
                     unique_id: creation.unique_id,
                     verified: true,
                     active: true,
+                    exited: false,
                 },
                 None => Watch {
                     generation,
@@ -72,7 +76,7 @@ impl Tracker {
             assert!(watch.active);
             assert_eq!(
                 watch.generation,
-                u64::try_from(change.udata.addr()).map_err(io::Error::other)?
+                u64::try_from(change.udata).map_err(io::Error::other)?
             );
             if receipt.data != 0 {
                 watch.active = false;
@@ -89,13 +93,42 @@ impl Tracker {
 }
 
 impl Known {
+    /// Whether the process at `pid`, read afresh, is the lifetime this pid's live, verified
+    /// watch follows, or one a start already reported while an older owner's watch held the
+    /// pid, so a start a listing or a walk queues for it again names no new process. An exec
+    /// keeps the unique ID and changes the version, so only the unique ID is compared. A pid
+    /// with neither costs no read, and an identity that cannot be read counts as new.
+    pub(super) fn follows(&mut self, pid: i32, diagnostics: &mut WatchDiagnostics) -> bool {
+        let watched = self.watch.active && self.watch.verified;
+        if watched || self.started_unique_id != 0 {
+            let unique_id = match read_watch_creation(pid, diagnostics) {
+                Some(creation) => creation.unique_id,
+                None => 0,
+            };
+            let same_watched = watched && unique_id == self.watch.unique_id;
+            if unique_id == 0 {
+                false
+            } else if same_watched || unique_id == self.started_unique_id {
+                true
+            } else {
+                if watched {
+                    // The older owner's watch keeps the pid until its exit is read.
+                    self.started_unique_id = unique_id;
+                }
+                false
+            }
+        } else {
+            false
+        }
+    }
+
     pub(super) fn take_exit(&mut self, generation: u64) -> Option<u64> {
         if !self.watch.active || self.watch.generation != generation {
             return None;
         }
 
         self.watch.active = false;
-        self.exited = true;
+        self.watch.exited = true;
 
         self.watch.verified.then_some(self.watch.unique_id)
     }
@@ -103,8 +136,8 @@ impl Known {
 
 impl Watch {
     #[cfg(test)]
-    pub(super) fn token(&self) -> *mut std::ffi::c_void {
-        std::ptr::without_provenance_mut(usize::try_from(self.generation).unwrap())
+    pub(super) fn token(&self) -> usize {
+        usize::try_from(self.generation).unwrap()
     }
 
     fn verify(&mut self, creation: Option<ProcessCreation>) {
@@ -134,7 +167,7 @@ fn read_watch_creation(pid: i32, diagnostics: &mut WatchDiagnostics) -> Option<P
 pub(super) fn notice_creation(known: &[Known], notice: &Kevent) -> io::Result<Option<u64>> {
     let index = known_index(pid_of(notice.ident)?, known.len())?;
     let watch = &known[index].watch;
-    let generation = u64::try_from(notice.udata.addr()).map_err(io::Error::other)?;
+    let generation = u64::try_from(notice.udata).map_err(io::Error::other)?;
     if watch.active {
         if watch.verified {
             if generation == watch.generation {
@@ -163,9 +196,9 @@ mod tests {
 
         assert_eq!(known.take_exit(6), None);
         assert!(known.watch.active);
-        assert!(!known.exited);
+        assert!(!known.watch.exited);
         assert_eq!(known.take_exit(7), Some(11));
-        assert!(known.exited);
+        assert!(known.watch.exited);
         assert!(!known.watch.active);
         assert_eq!(known.take_exit(7), None);
     }
@@ -269,10 +302,10 @@ mod tests {
         let mut known = [Known::default(); 2];
         known[1].watch = verified_watch();
         let mut notice = watch(1);
-        notice.udata = std::ptr::without_provenance_mut(6);
+        notice.udata = 6;
 
         assert_eq!(None, notice_creation(&known, &notice).unwrap());
-        notice.udata = std::ptr::without_provenance_mut(7);
+        notice.udata = 7;
         assert_eq!(Some(11), notice_creation(&known, &notice).unwrap());
     }
 
@@ -346,7 +379,7 @@ mod tests {
         // Method: invalidate each independent registration precondition around the same token.
         let mut known = [Known::default(); 2];
         let mut notice = watch(1);
-        notice.udata = std::ptr::without_provenance_mut(7);
+        notice.udata = 7;
         known[1].watch = verified_watch();
         known[1].watch.active = false;
         assert_eq!(None, notice_creation(&known, &notice).unwrap());
@@ -386,12 +419,92 @@ mod tests {
         assert_eq!(crate::programs::CreationError::Gone(3), failure.error);
     }
 
+    #[test]
+    fn reports_a_relisted_pid_whose_lifetime_differs_from_its_watch_as_a_start() {
+        // Goal: a pid omitted from one listing and back in the next is a new start when its
+        // process is not the lifetime the live watch verified, as after pid reuse, and once the
+        // old owner's queued exit is read, the next listing watches the new process without
+        // starting it again.
+        // Method: watch a held child, make its watch name another unique ID as an old owner's
+        // would, relist it, read that owner's exit, and list it again.
+        let relisted = super::super::tests::start_tests::starts_after_relisting_once_changed(
+            |tracker, pid| {
+                let index = known_index(pid, tracker.known.len()).unwrap();
+                let watch = &mut tracker.known[index].watch;
+                assert!(watch.active);
+                assert!(watch.verified);
+                watch.unique_id ^= 1;
+            },
+            |tracker, pid| {
+                let index = known_index(pid, tracker.known.len()).unwrap();
+                let generation = tracker.known[index].watch.generation;
+                assert!(tracker.known[index].take_exit(generation).is_some());
+            },
+        );
+
+        assert_eq!(
+            super::super::tests::start_tests::Relisted {
+                reintroduced: 1,
+                listed_again: 0,
+                watched: true,
+            },
+            relisted
+        );
+    }
+
+    /// A known pid whose live, verified watch follows the process with `unique_id`.
+    fn following(unique_id: u64) -> Known {
+        Known {
+            watch: Watch {
+                unique_id,
+                ..verified_watch()
+            },
+            ..Known::default()
+        }
+    }
+
+    fn own_creation() -> (i32, ProcessCreation) {
+        let pid = std::process::id().cast_signed();
+        let mut creation = Err(crate::programs::CreationError::NotRead);
+        crate::programs::read_creation(pid, false, &mut creation);
+        (pid, creation.unwrap())
+    }
+
+    #[test]
+    fn follows_no_process_whose_identity_cannot_be_read() {
+        // Goal: an unreadable identity proves no lifetime, so the start stays.
+        // Method: ask about a pid past any macOS hands out, which no process holds.
+        let mut diagnostics = WatchDiagnostics::default();
+
+        let followed = following(11).follows(crate::processes::PID_MAX, &mut diagnostics);
+
+        assert!(!followed);
+        assert_eq!(1, diagnostics.unavailable);
+    }
+
+    #[test]
+    fn reads_no_identity_for_a_pid_without_a_live_verified_watch() {
+        // Goal: a start at a pid no verified watch follows, the normal case, costs no read.
+        // Method: ask through an inactive and an unverified watch naming this process.
+        let (pid, creation) = own_creation();
+        let mut diagnostics = WatchDiagnostics::default();
+        let mut inactive = following(creation.unique_id);
+        inactive.watch.active = false;
+        let mut unverified = following(creation.unique_id);
+        unverified.watch.verified = false;
+
+        assert!(!inactive.follows(pid, &mut diagnostics));
+        assert!(!unverified.follows(pid, &mut diagnostics));
+        assert_eq!(0, diagnostics.reads);
+    }
+
     fn verified_watch() -> Watch {
         Watch {
             generation: 7,
             unique_id: 11,
             verified: true,
             active: true,
+            exited: false,
         }
     }
 }

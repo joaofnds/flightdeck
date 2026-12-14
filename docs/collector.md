@@ -35,6 +35,7 @@ flowchart TB
   hw --> read
   coal --> read
   events --> wait
+  events --> read
 
   append --> open[("Open files")]
   open --> seal
@@ -63,6 +64,16 @@ Where the app asks, one more thread reads the standard input the app holds
 open and stops the run when it ends. Marker children at the start and end of a run supply the
 pids that bound the count of processes it missed.
 
+At startup the recorder saves the tracker's first PID listing before any rescan can
+replace it. While the acquisition thread opens the hardware sources, a temporary
+thread follows forks, execs and exits on the same kqueue the recorder will use for
+the rest of the run. It borrows the tracker and the recording's program dictionary
+until the two threads join. The first tick includes those events. The temporary
+thread checks for completion between waits with 5 ms deadlines and stops after at
+most 2,000 waits. Processing the last batch of events can take the join past its
+deadline. The initial scan itself and the remaining work to open the recording can
+still miss short jobs.
+
 ## One tick
 
 ```mermaid
@@ -81,7 +92,12 @@ sequenceDiagram
   K-->>C: timer: the tick's deadline
   C->>K: read battery, disks, system readings
   C->>K: read machine, interfaces, IOReport, SMC
-  C->>K: read every process, then the coalitions
+  C->>K: reconcile the PID listing
+  loop up to 32 processes at a time
+    C->>K: read usage and identity
+    C->>K: take one pending event batch without waiting
+  end
+  C->>K: read the coalitions
   C->>F: fill the tick's second and append it
   Note over S: once a minute, seal the open files
 ```
@@ -98,10 +114,34 @@ When the deadline fires, the collector takes the tick's clocks and reads, in thi
 battery, which it refreshes only once every 60 seconds; the disks; the system readings, such
 as the load average, open files, thermal pressure, GPU memory and each core's clocks;
 the machine's counters; the network interfaces; IOReport's frequency
-states and the GPU's energy; and the SMC's temperatures and fans. Then it lists every pid,
-reads each process's usage, drains the process events of the tick, and reads the resource
-coalitions those processes belong to. Every reading of the tick carries the same tick number
-and the clocks taken at its start, so readings of one second join on equality.
+states and the GPU's energy; and the SMC's temperatures and fans. Then it lists every pid
+and reconciles that listing with the tracker before reading the processes in PID order.
+Otherwise a listing taken before a fork could undo a later discovery and cause a second
+start for the same process on the next tick. The collector drains the tick's events and
+reads the resource coalitions those processes belong to. Every reading of the tick carries
+the same tick number and the clocks taken at its start, so readings of one second join on
+equality.
+
+Between source reads and after each group of up to 32 processes the recorder takes
+one batch of up to 64 kernel notices without waiting. Each batch follows the same
+rules as a wake between ticks, including the limit on retained events. The tracker
+uses separate scratch space so these reads cannot add rows or diagnostics to the
+scheduled process sweep. A job that finishes and is reaped entirely inside one call
+or during the final writes may still go unseen. The [discovery trials](process-discovery.md)
+measure these gaps separately from loss due to a full event list.
+
+The recorder marks the last PID and the number of events already held after each
+group, before the next poll. When a process changes programs or a PID is reused,
+those marks tell the recorder which name it read last. The sweep keeps the name it
+actually saw. A later notice can supply the name for an exit on the next tick.
+If a PID disappears from a listing and returns, the tracker checks its kernel
+unique ID before counting another start. It can match either the verified watch
+or a replacement already seen while the previous owner's exit was still queued.
+The tracker installs the replacement's watch once the earlier watch ends.
+
+When the event list fills, a dropped start can belong to a process born after the
+scheduled listing. The recorder takes a fresh listing for coalition recovery in
+that case, leaving the sweep's PID order intact.
 
 New process and App GPU readings are unavailable. The GPU driver's client counters name
 only a PID, which cannot establish the owning process after PID reuse. The collector

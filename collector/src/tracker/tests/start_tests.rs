@@ -599,10 +599,14 @@ fn preserves_a_queued_exec_registration_across_a_temporarily_missing_listing() {
         .unwrap();
     wait_for_exec_version(pid, before.unwrap());
 
+    // A returning PID ahead of the walk is still the watched process. Moving the
+    // search past it would also skip the next new PID.
+    tracker.newest = pid - 1;
     tracker.observe(&[], &mut meter).unwrap();
     tracker.observe(&[pid], &mut meter).unwrap();
     assert!(tracker.changes.is_empty());
-    tracker.drain_observations().for_each(drop);
+    assert_eq!(pid - 1, tracker.newest);
+    let reintroduced = starts_of(&mut tracker, pid);
     let observation = wait_for_exec(
         &mut tracker,
         &mut meter,
@@ -613,11 +617,63 @@ fn preserves_a_queued_exec_registration_across_a_temporarily_missing_listing() {
     tests::release(&mut child.0);
     child.0.wait().unwrap();
 
-    assert!(!registration.is_null());
+    assert_ne!(0, registration);
+    assert_eq!(
+        0, reintroduced,
+        "a second start for the process the watch follows"
+    );
     assert!(matches!(
         observation.identity.creation,
         EventCreation::Program(ProcessIdentity::Measured { .. }, _)
     ));
+}
+
+/// What relisting a held child made: its starts at the reintroduction and at the listing after
+/// it, and whether a watch follows it after both.
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::tracker) struct Relisted {
+    pub(in crate::tracker) reintroduced: usize,
+    pub(in crate::tracker) listed_again: usize,
+    pub(in crate::tracker) watched: bool,
+}
+
+/// Watches a held child, lets `change` alter the tracker, omits the child's pid from one
+/// listing and reintroduces it in the next, lets `between` alter the tracker, and lists it again.
+pub(in crate::tracker) fn starts_after_relisting_once_changed(
+    change: impl FnOnce(&mut Tracker, i32),
+    between: impl FnOnce(&mut Tracker, i32),
+) -> Relisted {
+    let mut tracker = tests::tracker(Duration::from_hours(1));
+    let mut meter = Meter::default();
+    let mut child = tests::ExitChild(tests::spawn_held("/bin/cat", &[]));
+    let pid = child.0.id().cast_signed();
+    tracker.observe(&[pid], &mut meter).unwrap();
+    tracker.drain_observations().for_each(drop);
+    change(&mut tracker, pid);
+
+    tracker.observe(&[], &mut meter).unwrap();
+    tracker.observe(&[pid], &mut meter).unwrap();
+    let reintroduced = starts_of(&mut tracker, pid);
+    between(&mut tracker, pid);
+    tracker.observe(&[pid], &mut meter).unwrap();
+    let listed_again = starts_of(&mut tracker, pid);
+    let watched = tracker.known[usize::try_from(pid).unwrap()].watch.active;
+    tests::release(&mut child.0);
+    child.0.wait().unwrap();
+
+    Relisted {
+        reintroduced,
+        listed_again,
+        watched,
+    }
+}
+
+/// How many starts for `pid` the tracker holds, draining every observation.
+fn starts_of(tracker: &mut Tracker, pid: i32) -> usize {
+    tracker
+        .drain_observations()
+        .filter(|item| matches!(item.event, Event::Start { pid: found, .. } if found == pid))
+        .count()
 }
 
 fn wait_for_exec_version(pid: i32, before: ProcessCreation) {

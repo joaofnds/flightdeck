@@ -49,6 +49,43 @@ fn associates_each_unique_pid_with_its_numeric_reading() {
 }
 
 #[test]
+fn sweeps_a_listing_in_chunks_as_one_sweep() {
+    // Goal: a sweep read a few pids at a time keeps metadata, usage and diagnostics one-to-one
+    // in pid order, as a sweep read at once does.
+    // Method: sweep repeated unordered PIDs two at a time through a real identity dictionary.
+    let mut harness = Harness::new(4);
+
+    harness.run_in_chunks(&[9, 2, 9, 4], 2, Ok(fixture::process()), |_, _, _| {});
+
+    assert_eq!(harness.listing, [2, 4, 9]);
+    assert_eq!(
+        harness
+            .sweep
+            .observations()
+            .iter()
+            .zip(&harness.numeric.readings)
+            .map(|(identity, process)| (identity.pid, process.pid))
+            .collect::<Vec<_>>(),
+        [(2, 2), (4, 4), (9, 9)]
+    );
+    assert_eq!(harness.sweep.parents().len(), 3);
+    assert_eq!(harness.sweep.diagnostics().measured, 3);
+}
+
+#[test]
+#[should_panic(expected = "assertion failed")]
+fn refuses_a_chunk_that_reads_a_pid_again() {
+    // Goal: a chunk never reads a pid at or before one the sweep read, so its rows stay sorted
+    // and each pid has one row.
+    // Method: read two pids, then repeat the last one in a separate chunk.
+    let mut harness = Harness::new(4);
+    harness.run_in_chunks(&[4, 7], 1, Ok(fixture::process()), |_, _, _| {});
+    let mut amend = |_: i32, _: &mut Acquisition, _: &mut [u8; 4096]| {};
+
+    harness.run_chunk(&[7], Ok(fixture::process()), &mut amend);
+}
+
+#[test]
 fn retains_the_parent_with_its_child_when_the_path_is_unavailable() {
     // Sweep repeated, unordered PIDs and deny the path of the child with a known parent.
     let mut harness = Harness::new(4);
@@ -357,7 +394,7 @@ fn propagates_an_unexpected_numeric_error_without_publishing_a_partial_row() {
 
     let result = harness.sweep.run_with(
         &mut harness.numeric,
-        &mut harness.listing,
+        &harness.listing,
         &mut harness.dictionary,
         |_, _, _| Err(io::Error::from_raw_os_error(22)),
     );

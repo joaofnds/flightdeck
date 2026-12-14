@@ -9,6 +9,7 @@ use super::{FilesDictionary, Room, SecondFill};
 use crate::battery::{Battery, BatteryReading, BatterySource, Error, READ_INTERVAL_NS};
 use crate::clock::ObservationTimes;
 use crate::coalitions::Coalition;
+use crate::collector::SweptChunk;
 use crate::identity::{
     IdentityAvailability, IdentityObservation, IdentityUnavailable, ProcessCreation,
     ProcessIdentity, ProgramBytes, ProgramReference, UsageAvailability,
@@ -151,6 +152,8 @@ struct TickRead {
     event_identities: Vec<EventIdentity>,
     /// The pids the tracker last listed.
     listing: Vec<i32>,
+    /// Where each chunk of the sweep ended, none for a tick whose events all came before it.
+    swept: Vec<SweptChunk>,
 }
 
 impl TickRead {
@@ -165,6 +168,28 @@ impl TickRead {
         self.event_identities.push(EventIdentity {
             pid,
             creation: EventCreation::Program(identity, None),
+        });
+        self
+    }
+
+    fn start(mut self, pid: i32, identity: ProcessIdentity) -> Self {
+        self.events.push(Event::Start {
+            pid,
+            coalition: None,
+        });
+        self.event_identities.push(EventIdentity {
+            pid,
+            creation: EventCreation::Program(identity, None),
+        });
+        self
+    }
+
+    /// Ends a chunk of the sweep at `last_pid`, so the events added after it were read after
+    /// the sweep read the chunk's pids.
+    fn swept(mut self, last_pid: i32) -> Self {
+        self.swept.push(SweptChunk {
+            last_pid,
+            events_admitted: self.events.len(),
         });
         self
     }
@@ -218,6 +243,7 @@ fn second_of(fill: &mut SecondFill, read: &TickRead, tick: u64) -> Second {
         events: &read.events,
         event_identities: &read.event_identities,
         listing: &read.listing,
+        swept: &read.swept,
     };
     fill.fill_processes(&mut second, &read, tick, &|reference| reference.number());
     second

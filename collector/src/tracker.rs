@@ -318,6 +318,12 @@ pub struct Tracker {
     failed: bool,
 }
 
+// The startup thread borrows the tracker while the acquisition thread opens the sources.
+const _: () = {
+    const fn assert_send<T: Send>() {}
+    assert_send::<Tracker>();
+};
+
 struct ProgramCapture<'a> {
     identities: &'a mut crate::programs::sweep::Sweep,
     dictionary: &'a mut dyn ProgramDictionary,
@@ -329,7 +335,10 @@ struct Known {
     /// so the next listing takes a process a walk found as one it knew.
     found_in: u64,
     watch: watches::Watch,
-    exited: bool,
+    /// The unique ID of the process a start already reported at this pid while an older
+    /// owner's watch still held it, zero for none, so the listing after that owner's exit
+    /// watches the process without starting it again.
+    started_unique_id: u64,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -447,9 +456,13 @@ struct Kevent {
     flags: u16,
     fflags: u32,
     data: isize,
-    udata: *mut c_void,
+    /// The header's `void *udata`. The tracker stores only a watch's generation in it, zero
+    /// for none, and never dereferences it, so a pointer-wide integer keeps the ABI and leaves
+    /// the tracker free to move to another thread.
+    udata: usize,
 }
 
+const _: () = assert!(size_of::<usize>() == size_of::<*mut c_void>());
 const _: () = assert!(size_of::<Kevent>() == 32);
 const _: () = assert!(offset_of!(Kevent, ident) == 0);
 const _: () = assert!(offset_of!(Kevent, filter) == 8);
@@ -466,7 +479,7 @@ impl Kevent {
             flags,
             fflags: filter_flags,
             data,
-            udata: std::ptr::null_mut(),
+            udata: 0,
         }
     }
 }
@@ -592,45 +605,15 @@ impl Tracker {
         );
 
         loop {
-            let first = self.events.len();
-            let (woke, count) = match self.follow_until_wake(meter) {
-                Ok(woken) => woken,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {
-                    // A signal ended the wait before it returned an event, so the tracker holds
-                    // what it held before the wait, with its timers armed, and can still be read.
-                    assert!(self.timers.is_empty());
-                    self.failed = false;
-                    return Err(error);
-                }
-                Err(error) => return Err(error),
+            let Some(woke) =
+                self.follow_until_wake(meter, capture.as_deref_mut(), Self::follow_until_wait)?
+            else {
+                // Only an interruption of the wait itself leaves the tracker resumable.
+                assert!(self.timers.is_empty());
+                self.failed = false;
+                return Err(io::ErrorKind::Interrupted.into());
             };
-            assert!(self.timers.is_empty());
-
-            self.follow_until_read_execs(
-                first..self.events.len(),
-                count,
-                meter,
-                capture.as_deref_mut(),
-            )?;
-            self.read_exits(meter, Noticed::OnExit)?;
-            self.throttle.woke(woke);
-
-            match self.throttle.step(clock::now()) {
-                Step::Look(cause) => {
-                    match cause {
-                        Cause::Leading => self.counts.leading_walks += 1,
-                        Cause::Trailing => self.counts.trailing_walks += 1,
-                    }
-                    self.look(meter, capture.as_deref_mut())?;
-                }
-                Step::ArmAt(at_ticks) => {
-                    push_without_growing(
-                        &mut self.timers,
-                        follow_until_timer(LOOK_TIMER, at_ticks)?,
-                    );
-                }
-                Step::Wait => {}
-            }
+            assert!(self.timers.len() < TIMER_COUNT_MAX);
 
             if woke.due {
                 assert!(self.starts.is_empty());
@@ -641,6 +624,61 @@ impl Tracker {
                 return Ok(());
             }
         }
+    }
+
+    pub fn poll_with_identity(
+        &mut self,
+        meter: &mut Meter,
+        identities: &mut crate::programs::sweep::Sweep,
+        dictionary: &mut dyn ProgramDictionary,
+    ) -> io::Result<()> {
+        self.poll_inner(
+            meter,
+            Some(&mut ProgramCapture {
+                identities,
+                dictionary,
+            }),
+            Self::poll_wait,
+        )
+    }
+
+    /// Handles the one batch `wait` takes as `follow_until_inner` handles a wake, but arms no
+    /// deadline and leaves the timers still to arm for the next wait. A deadline's wake ends
+    /// nothing here, since only a wait that an earlier signal ended left a deadline armed.
+    fn poll_inner(
+        &mut self,
+        meter: &mut Meter,
+        capture: Option<&mut ProgramCapture<'_>>,
+        wait: impl FnMut(&mut Self) -> io::Result<usize>,
+    ) -> io::Result<()> {
+        assert!(!self.failed, "a call to the tracker failed before");
+        assert!(self.timers.len() < TIMER_COUNT_MAX);
+        self.failed = true;
+
+        // A poll has no deadline to reach. If the wait was interrupted the next poll can
+        // take the batch, and either way acquisition continues.
+        self.follow_until_wake(meter, capture, wait)?;
+
+        assert!(self.starts.is_empty());
+        assert!(self.exits.is_empty());
+        // The next wait adds its deadline to the timers left to arm.
+        assert!(self.timers.len() < TIMER_COUNT_MAX);
+        self.failed = false;
+        Ok(())
+    }
+
+    /// Takes the events the queue holds now, waiting for none and arming no timer.
+    fn poll_wait(&mut self) -> io::Result<usize> {
+        let none_pending = Timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        take_events(
+            self.queue.as_raw_fd(),
+            &[],
+            &mut self.eventlist,
+            Some(&none_pending),
+        )
     }
 
     pub fn observe(&mut self, listing: &[i32], meter: &mut Meter) -> io::Result<()> {
@@ -706,6 +744,19 @@ impl Tracker {
         assert!(self.starts.is_empty());
         assert!(self.exits.is_empty());
         self.events.drain(..)
+    }
+
+    /// The count of events admitted since the last drain, each at its place in the next drain.
+    #[must_use]
+    pub(crate) fn events_admitted(&self) -> usize {
+        assert!(!self.failed, "a call to the tracker failed before");
+        self.events.len()
+    }
+
+    /// The events admitted since the last drain, which a test reads without draining them.
+    #[cfg(test)]
+    pub(crate) fn observations(&self) -> &[EventObservation] {
+        &self.events
     }
 
     #[cfg(test)]
@@ -797,11 +848,11 @@ impl Tracker {
 
             known.found_in = self.scans;
             if listed_before {
-                if known.exited {
+                if known.watch.exited {
                     push_without_growing(&mut self.reuse_candidates, (pid, index));
                 }
             } else {
-                known.exited = false;
+                known.watch.exited = false;
                 push_without_growing(&mut self.changes, watch(index));
                 if reporting {
                     push_without_growing(&mut self.starts, pid);
@@ -811,7 +862,6 @@ impl Tracker {
 
         // A pid adds a watch or becomes a candidate, never both, so the candidates' watches fit.
         assert!(self.changes.len() + self.reuse_candidates.len() <= listing.len());
-        self.newest = walk::newest_after(self.newest, &self.starts);
         self.forks_looked = self.counts.forks;
         Ok(())
     }
@@ -820,15 +870,49 @@ impl Tracker {
         assert!(self.changes.len() + self.reuse_candidates.len() <= self.changes.capacity());
 
         for &(pid, index) in &self.reuse_candidates {
-            assert!(self.known[index].exited);
+            assert!(self.known[index].watch.exited);
             assert_eq!(self.scans, self.known[index].found_in);
             if processes::is_alive(pid)? {
-                self.known[index].exited = false;
+                self.known[index].watch.exited = false;
                 push_without_growing(&mut self.changes, watch(index));
                 push_without_growing(&mut self.starts, pid);
             }
         }
 
+        Ok(())
+    }
+
+    /// Ends a wake that returned `count` events, recorded from `first` on: reads its execs and
+    /// exits, then looks for new processes or defers the look as the throttle steps.
+    fn follow_until_wake_end(
+        &mut self,
+        first: usize,
+        (woke, count): (Wake, usize),
+        meter: &mut Meter,
+        mut capture: Option<&mut ProgramCapture<'_>>,
+    ) -> io::Result<()> {
+        self.follow_until_read_execs(
+            first..self.events.len(),
+            count,
+            meter,
+            capture.as_deref_mut(),
+        )?;
+        self.read_exits(meter, Noticed::OnExit)?;
+        self.throttle.woke(woke);
+
+        match self.throttle.step(clock::now()) {
+            Step::Look(cause) => {
+                match cause {
+                    Cause::Leading => self.counts.leading_walks += 1,
+                    Cause::Trailing => self.counts.trailing_walks += 1,
+                }
+                self.look(meter, capture)?;
+            }
+            Step::ArmAt(at_ticks) => {
+                push_without_growing(&mut self.timers, follow_until_timer(LOOK_TIMER, at_ticks)?);
+            }
+            Step::Wait => {}
+        }
         Ok(())
     }
 
@@ -873,6 +957,19 @@ impl Tracker {
         }
 
         meter.measure(Source::StartReads, || {
+            // A listing that missed a known process, or a walk, can queue it again.
+            let mut kept = 0;
+            for position in 0..self.starts.len() {
+                let pid = self.starts[position];
+                let index = known_index(pid, self.known.len())?;
+                if !self.known[index].follows(pid, &mut self.watch_diagnostics) {
+                    self.starts[kept] = pid;
+                    kept += 1;
+                }
+            }
+            self.starts.truncate(kept);
+            self.newest = walk::newest_after(self.newest, &self.starts);
+
             for pid in self.starts.drain(..) {
                 assert!(pid >= 0);
                 record(
@@ -915,12 +1012,11 @@ impl Tracker {
                 let known = &mut self.known[index];
                 let watched = match noticed {
                     Noticed::OnExit => {
-                        let generation =
-                            u64::try_from(notice.udata.addr()).map_err(io::Error::other)?;
+                        let generation = u64::try_from(notice.udata).map_err(io::Error::other)?;
                         known.take_exit(generation)
                     }
                     Noticed::AlreadyExited => {
-                        known.exited = true;
+                        known.watch.exited = true;
                         None
                     }
                 };
@@ -1008,22 +1104,38 @@ impl Tracker {
         }
     }
 
-    /// Waits for one wake and handles its events, charged to events, giving what woke the
-    /// tracker and how many events the wait returned, or `Interrupted` where a signal ended the
-    /// wait first while the tracker held no observation.
-    fn follow_until_wake(&mut self, meter: &mut Meter) -> io::Result<(Wake, usize)> {
-        meter.measure(Source::Events, || {
-            let count = self.follow_until_wake_through_signals(Self::follow_until_wait)?;
-            let woke = follow_until_handle(
-                &self.eventlist[..count],
-                &mut self.events,
-                self.event_room,
-                &mut self.event_scratch,
-                &mut self.counts,
-                &mut self.exits,
-            )?;
-            Ok((woke, count))
-        })
+    /// Takes and handles one batch. Only a signal before the wait returned a batch gives
+    /// `None`. After that point even an interruption can leave partial work in the tracker.
+    fn follow_until_wake(
+        &mut self,
+        meter: &mut Meter,
+        capture: Option<&mut ProgramCapture<'_>>,
+        wait: impl FnMut(&mut Self) -> io::Result<usize>,
+    ) -> io::Result<Option<Wake>> {
+        let first = self.events.len();
+        let batch = meter
+            .measure(Source::Events, || {
+                let count = match self.follow_until_wake_through_signals(wait) {
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => return Ok(None),
+                    result => result?,
+                };
+                let woke = follow_until_handle(
+                    &self.eventlist[..count],
+                    &mut self.events,
+                    self.event_room,
+                    &mut self.event_scratch,
+                    &mut self.counts,
+                    &mut self.exits,
+                )?;
+                Ok(Some((woke, count)))
+            })
+            .map_err(wake_failure)?;
+        let Some((woke, count)) = batch else {
+            return Ok(None);
+        };
+        self.follow_until_wake_end(first, (woke, count), meter, capture)
+            .map_err(wake_failure)?;
+        Ok(Some(woke))
     }
 
     /// An interrupted wait can end the run before the tick drains its events. When any are
@@ -1051,39 +1163,69 @@ impl Tracker {
     /// armed either way.
     fn follow_until_wait(&mut self) -> io::Result<usize> {
         assert!(self.timers.len() <= TIMER_COUNT_MAX);
-        assert!(EVENTS_PER_WAIT_MAX <= self.eventlist.len());
-        let timer_count = c_int::try_from(self.timers.len()).map_err(io::Error::other)?;
-        let event_count_max = c_int::try_from(EVENTS_PER_WAIT_MAX).map_err(io::Error::other)?;
-
-        let count = unsafe {
-            kevent(
-                self.queue.as_raw_fd(),
-                self.timers.as_ptr(),
-                timer_count,
-                self.eventlist.as_mut_ptr(),
-                event_count_max,
-                std::ptr::null(),
-            )
-        };
-        let Ok(count) = usize::try_from(count) else {
-            let error = io::Error::last_os_error();
-            if error.kind() == io::ErrorKind::Interrupted {
-                self.timers.clear();
-            }
-            return Err(error);
-        };
-
-        self.timers.clear();
-        if count <= EVENTS_PER_WAIT_MAX {
-            // The caller reads the events up to `count`, which the list holds.
-            assert!(count <= self.eventlist.len());
-            Ok(count)
-        } else {
-            Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("kevent returned {count} events for room of {EVENTS_PER_WAIT_MAX}"),
-            ))
+        let taken = take_events(
+            self.queue.as_raw_fd(),
+            &self.timers,
+            &mut self.eventlist,
+            None,
+        );
+        match &taken {
+            Err(error) if error.kind() != io::ErrorKind::Interrupted => {}
+            _ => self.timers.clear(),
         }
+        taken
+    }
+}
+
+/// Reserve Interrupted for a resumable wait. A failure ends the run, so its message may
+/// allocate. Preserve the underlying error for the recording report.
+fn wake_failure(error: io::Error) -> io::Error {
+    if error.kind() == io::ErrorKind::Interrupted {
+        io::Error::other(format!(
+            "processing a tracker wake was interrupted: {error}"
+        ))
+    } else {
+        error
+    }
+}
+
+/// Applies `changes` to `queue` and takes up to `EVENTS_PER_WAIT_MAX` of its events into
+/// `eventlist`, waiting for the first up to `wait_limit`, giving how many it took, or
+/// `Interrupted` where a signal ended the wait first.
+fn take_events(
+    queue: c_int,
+    changes: &[Kevent],
+    eventlist: &mut [Kevent],
+    wait_limit: Option<&Timespec>,
+) -> io::Result<usize> {
+    assert!(changes.len() <= TIMER_COUNT_MAX);
+    assert!(EVENTS_PER_WAIT_MAX <= eventlist.len());
+    let change_count = c_int::try_from(changes.len()).map_err(io::Error::other)?;
+    let event_count_max = c_int::try_from(EVENTS_PER_WAIT_MAX).map_err(io::Error::other)?;
+
+    let count = unsafe {
+        kevent(
+            queue,
+            changes.as_ptr(),
+            change_count,
+            eventlist.as_mut_ptr(),
+            event_count_max,
+            wait_limit.map_or(std::ptr::null(), std::ptr::from_ref),
+        )
+    };
+    let Ok(count) = usize::try_from(count) else {
+        return Err(io::Error::last_os_error());
+    };
+
+    if count <= EVENTS_PER_WAIT_MAX {
+        // The caller reads the events up to `count`, which the list holds.
+        assert!(count <= eventlist.len());
+        Ok(count)
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("kevent returned {count} events for room of {EVENTS_PER_WAIT_MAX}"),
+        ))
     }
 }
 
@@ -1479,9 +1621,10 @@ fn follow_until_timer(ident: usize, deadline_ticks: u64) -> io::Result<Kevent> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     mod admission_tests;
     mod interrupt_tests;
+    mod poll_tests;
     pub(super) mod start_tests;
     mod walk_tests;
     use super::*;
@@ -1504,10 +1647,16 @@ mod tests {
         Tracker::new(Timebase::read().unwrap(), look_interval, limits()).unwrap()
     }
 
-    fn tracker_with_event_capacity(events_per_tick_max: usize) -> Tracker {
+    pub(crate) fn tracker_with_event_capacity(events_per_tick_max: usize) -> Tracker {
+        tracker_alone(Duration::from_hours(1), events_per_tick_max)
+    }
+
+    /// A tracker on a kqueue of its own, which watches no process until the test has it watch
+    /// one, holding no event.
+    fn tracker_alone(look_interval: Duration, events_per_tick_max: usize) -> Tracker {
         let mut tracker = Tracker::new(
             Timebase::read().unwrap(),
-            Duration::from_hours(1),
+            look_interval,
             Limits {
                 events_per_tick_max,
                 ..limits()
@@ -2470,13 +2619,15 @@ mod tests {
     fn reports_a_live_process_at_a_pid_whose_process_exited_as_a_start() {
         // Goal: a pid a listing holds again after its process exited, and which names a live
         // process, is reported as a start, since macOS gave the pid to a new process.
-        // Method: mark this test process's pid exited, as an exit the tracker read would, and
-        // observe this Mac's listing, which holds it. No test can make macOS reuse a pid.
+        // Method: mark this test process's pid exited and its watch ended, as an exit the
+        // tracker read would, and observe this Mac's listing, which holds it. No test can make
+        // macOS reuse a pid.
         let mut tracker = tracker(INTERVAL);
         let listing = current_listing();
         let pid = std::process::id().cast_signed();
         let index = known_index(pid, tracker.known.len()).unwrap();
-        tracker.known[index].exited = true;
+        tracker.known[index].watch.exited = true;
+        tracker.known[index].watch.active = false;
 
         tracker.observe(&listing, &mut Meter::default()).unwrap();
 

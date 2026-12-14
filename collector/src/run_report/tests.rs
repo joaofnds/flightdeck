@@ -28,9 +28,9 @@ fn keeps_each_pid_live_at_the_first_scan_once_in_order() {
     // Goal: the first scan's listing, which comes in no set order and may hold a pid
     // twice as the tracker allows, reaches the count sorted and with each pid once.
     // Method: take a listing in decreasing order that holds one pid twice.
-    let listing = [103, 101, 103];
+    let listing = vec![103, 101, 103];
 
-    let live_at_first_scan = live_at_first_scan(&listing);
+    let live_at_first_scan = live_at_first_scan(listing);
 
     assert_eq!(vec![101, 103], live_at_first_scan);
 }

@@ -152,9 +152,11 @@ fn run_start(
         Err(refusal) => return Err(io::Error::other(refusal.to_string())),
     };
     let first_marker = run_report::marker_child().map(|marker| marker.pid);
-    let mut collector = Collector::new(timebase, Duration::ZERO)?;
-    let live_at_first_scan = run_report::live_at_first_scan(collector.tracker.last_listing());
     let mut meter = Meter::default();
+    let mut dictionary = FilesDictionary::new();
+    let (mut collector, first_listing) =
+        Collector::new_with_identity(timebase, Duration::ZERO, &mut meter, &mut dictionary)?;
+    let live_at_first_scan = run_report::live_at_first_scan(first_listing);
     collector.read_system(&mut meter)?;
     let mut facts = vec![0; FACTS_BYTES_MAX];
     let facts_length = facts_encode_of(&collector, &mut facts);
@@ -174,7 +176,7 @@ fn run_start(
         facts: &facts[..facts_length],
     };
     let appender = Appender::new(&recording, run, &start)?;
-    let acquisition = Acquisition::new(&collector, meter, processes::own_pid()?);
+    let acquisition = Acquisition::new(&collector, meter, dictionary, processes::own_pid()?);
     acquisition
         .reporter
         .seals
@@ -339,16 +341,21 @@ struct TickRecorded {
 }
 
 impl Acquisition {
-    /// The acquisition of `collector`, whose start charged `meter`, in the process
-    /// `recording_pid`.
-    fn new(collector: &Collector, meter: Meter, recording_pid: i32) -> Self {
+    /// The acquisition of `collector`, whose start charged `meter` and named programs in
+    /// `dictionary`, in the process `recording_pid`.
+    fn new(
+        collector: &Collector,
+        meter: Meter,
+        dictionary: FilesDictionary,
+        recording_pid: i32,
+    ) -> Self {
         Self {
             reporter: progress::Reporter::new(),
             append_times: progress::AppendTimes::default(),
             fill: SecondFill::new(collector, recording_pid),
             #[cfg(any(test, feature = "incident-probe"))]
             probe: None,
-            dictionary: FilesDictionary::new(),
+            dictionary,
             second: Second::new(),
             meter,
             whole: None,
@@ -549,8 +556,11 @@ impl Acquisition {
     ) -> io::Result<ObservationTimes> {
         let times = collector::recording::observation_times(timebase)?;
         collector.read_battery(times.continuous_ns, &mut self.meter)?;
+        collector.poll_with_identity(&mut self.meter, &mut self.dictionary)?;
         collector.read_disks(times.continuous_ns, &mut self.meter)?;
+        collector.poll_with_identity(&mut self.meter, &mut self.dictionary)?;
         collector.read_system(&mut self.meter)?;
+        collector.poll_with_identity(&mut self.meter, &mut self.dictionary)?;
         collector.read_with_identity(&mut self.meter, &mut self.dictionary)?;
         collector.prepare_process_gpu();
         Ok(times)

@@ -35,15 +35,41 @@ impl Harness {
         &mut self,
         pids: &[i32],
         numeric: Result<Process, Unreadable>,
+        amend: impl FnMut(i32, &mut Acquisition, &mut [u8; 4096]),
+    ) {
+        self.run_in_chunks(pids, pids.len().max(1), numeric, amend);
+    }
+
+    /// Sweeps `pids` as `run_amended` does, `chunk_count` pids a call to `run_with`.
+    pub fn run_in_chunks(
+        &mut self,
+        pids: &[i32],
+        chunk_count: usize,
+        numeric: Result<Process, Unreadable>,
         mut amend: impl FnMut(i32, &mut Acquisition, &mut [u8; 4096]),
     ) {
         self.listing.clear();
         self.listing.extend_from_slice(pids);
+        self.sweep.begin(&mut self.numeric, &mut self.listing);
+        let listing = std::mem::take(&mut self.listing);
+        for chunk in listing.chunks(chunk_count) {
+            self.run_chunk(chunk, numeric, &mut amend);
+        }
+        self.sweep.end(&self.numeric, &listing);
+        self.listing = listing;
+    }
+
+    pub fn run_chunk(
+        &mut self,
+        pids: &[i32],
+        numeric: Result<Process, Unreadable>,
+        amend: &mut impl FnMut(i32, &mut Acquisition, &mut [u8; 4096]),
+    ) {
         let calls = &mut self.calls;
         self.sweep
             .run_with(
                 &mut self.numeric,
-                &mut self.listing,
+                pids,
                 &mut self.dictionary,
                 |pid, scratch, output| {
                     *calls += 1;

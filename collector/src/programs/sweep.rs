@@ -63,6 +63,34 @@ impl Sweep {
         pids: &mut Vec<i32>,
         dictionary: &mut dyn ProgramDictionary,
     ) -> io::Result<()> {
+        self.begin(numeric, pids);
+        self.run_chunk(timebase, numeric, pids, dictionary)?;
+        self.end(numeric, pids);
+        Ok(())
+    }
+
+    /// Sorts `pids`, drops its repeats and clears the last sweep, so `run_chunk` can read
+    /// `pids` a chunk at a time, in order, before `end` checks the sweep read them all.
+    pub(crate) fn begin(&mut self, numeric: &mut processes::Sweep, pids: &mut Vec<i32>) {
+        assert!(pids.len() <= self.observations.capacity());
+        assert!(pids.len() <= self.parents.capacity());
+        assert!(pids.len() <= numeric.readings.capacity());
+
+        pids.sort_unstable();
+        pids.dedup();
+
+        self.clear();
+        numeric.clear();
+    }
+
+    /// Reads `pids`, a chunk of those `begin` sorted, each past every pid read since.
+    pub(crate) fn run_chunk(
+        &mut self,
+        timebase: Timebase,
+        numeric: &mut processes::Sweep,
+        pids: &[i32],
+        dictionary: &mut dyn ProgramDictionary,
+    ) -> io::Result<()> {
         self.run_with(numeric, pids, dictionary, |pid, scratch, output| {
             let mut reading = None;
             acquire(pid, false, scratch, output, || {
@@ -74,6 +102,17 @@ impl Sweep {
                 None => unreachable!("acquire always reads numeric data once"),
             }
         })
+    }
+
+    /// Checks that the chunks since `begin` read each of `pids` once.
+    pub(crate) fn end(&self, numeric: &processes::Sweep, pids: &[i32]) {
+        assert_eq!(self.observations.len(), pids.len());
+        assert_eq!(self.parents.len(), pids.len());
+        assert_eq!(self.diagnostics.count(), crate::u64_from_usize(pids.len()));
+        assert_eq!(
+            numeric.readings.len() + crate::usize_from_u32(numeric.refused + numeric.gone),
+            pids.len()
+        );
     }
 
     /// Acquires at discovery, before the caller loses the readable process path.
@@ -102,7 +141,7 @@ impl Sweep {
     fn run_with(
         &mut self,
         numeric: &mut processes::Sweep,
-        pids: &mut Vec<i32>,
+        pids: &[i32],
         dictionary: &mut dyn ProgramDictionary,
         mut read: impl FnMut(
             i32,
@@ -110,17 +149,14 @@ impl Sweep {
             &mut Acquisition,
         ) -> io::Result<Result<Process, Unreadable>>,
     ) -> io::Result<()> {
-        assert!(pids.len() <= self.observations.capacity());
-        assert!(pids.len() <= self.parents.capacity());
-        assert!(pids.len() <= numeric.readings.capacity());
+        assert!(self.observations.len() + pids.len() <= self.observations.capacity());
+        assert!(self.observations.len() + pids.len() <= self.parents.capacity());
 
-        pids.sort_unstable();
-        pids.dedup();
-
-        self.clear();
-        numeric.clear();
-
-        for &pid in pids.iter() {
+        for &pid in pids {
+            // Rows stay sorted by pid, one a pid, for readers that search them.
+            if let Some(last) = self.observations.last() {
+                assert!(last.pid < pid);
+            }
             let mut acquired = Acquisition::EMPTY;
             let reading = read(pid, &mut self.scratch, &mut acquired)?;
             self.diagnostics.readiness_unavailable += u64::from(acquired.readiness.is_err());
@@ -142,12 +178,12 @@ impl Sweep {
             push_without_growing(&mut self.observations, observation);
         }
 
-        assert_eq!(self.observations.len(), pids.len());
-        assert_eq!(self.parents.len(), self.observations.len());
-        assert_eq!(self.diagnostics.count(), crate::u64_from_usize(pids.len()));
+        let observed = self.observations.len();
+        assert_eq!(self.parents.len(), observed);
+        assert_eq!(self.diagnostics.count(), crate::u64_from_usize(observed));
         assert_eq!(
             numeric.readings.len() + crate::usize_from_u32(numeric.refused + numeric.gone),
-            pids.len()
+            observed
         );
 
         Ok(())

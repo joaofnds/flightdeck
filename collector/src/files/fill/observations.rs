@@ -164,10 +164,16 @@ impl SecondFill {
             .map(|index| tables.starts[index]);
         item.identify(id.unique_id, id.pid_version, start, parent);
         if let Some(program) = read.program().map(|program| program.number()) {
+            let retained = |index| {
+                tables
+                    .image(index, *id)
+                    .filter(|image| image.last_tick == tick)
+                    .or_else(|| tables.swept_image(index, *id))
+            };
             item.image = Some(
                 entry
-                    .and_then(|index| tables.image(index, *id))
-                    .filter(|image| image.program == program && image.last_tick == tick)
+                    .and_then(retained)
+                    .filter(|image| image.program == program)
                     .unwrap_or(Image::at(id.pid_version, program, tick)),
             );
         }

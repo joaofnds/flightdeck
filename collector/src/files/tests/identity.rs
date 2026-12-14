@@ -85,6 +85,18 @@ fn a_replacement_start_cannot_date_the_watched_process() {
 }
 
 fn inspect(fill: &mut SecondFill, read: &TickRead, boot: u128, tick: u64) -> Vec<Observation> {
+    inspect_after(fill, read, boot, tick, |_, _| {})
+}
+
+/// The evidence of `read` at tick `tick`, after `located` has seen the located second, as a
+/// new part reclaims the dictionary there.
+fn inspect_after(
+    fill: &mut SecondFill,
+    read: &TickRead,
+    boot: u128,
+    tick: u64,
+    located: impl FnOnce(&Second, &SecondFill),
+) -> Vec<Observation> {
     let mut second = second_of(fill, read, tick);
     second.tick.tick = tick;
     second.tick.awake_ns = 1_000_000_000;
@@ -94,6 +106,7 @@ fn inspect(fill: &mut SecondFill, read: &TickRead, boot: u128, tick: u64) -> Vec
         part: Some(5),
         tick,
     });
+    located(&second, fill);
     let parent = Parent {
         unique_id: 99.try_into().unwrap(),
         original_pid_version: 6,
@@ -357,6 +370,167 @@ fn an_older_notice_cannot_erase_the_newer_sweep() {
     }
 }
 
+/// What a tick takes after the sweep read its pids.
+type Later = fn(TickRead) -> TickRead;
+
+#[test]
+fn a_notice_after_the_pids_chunk_names_the_process_that_exits_next_tick() {
+    // Goal: a program read after the sweep read its pid is newer than the sweep's, so an exec
+    // or a new owner of the pid between two chunks keeps its name until it exits.
+    // Method: sweep one image, then take an exec, or an exit and a replacement's start, after
+    // the pid's chunk, and exit the newer process in the next tick.
+    let cases: [(Later, ProcessCreation); 2] = [
+        (
+            |read| read.exec(42, measured(creation(7, 2), 3)),
+            creation(7, 2),
+        ),
+        (
+            |read| {
+                read.exit(42, creation(7, 1), usage(30, 0))
+                    .start(42, measured(creation(8, 1), 3))
+            },
+            creation(8, 1),
+        ),
+    ];
+    for (later, ended) in cases {
+        let mut run = fill();
+        let swept = TickRead::default()
+            .live(process(42, 20), measured(creation(7, 1), 2))
+            .swept(42);
+        second_of(&mut run, &later(swept), 1);
+        let exit = TickRead::default().exit(42, ended, usage(90, 0));
+
+        second_of(&mut run, &exit, 2);
+
+        assert_eq!(run.exit_cpu()[0].program(), Ok(3));
+    }
+}
+
+#[test]
+fn a_notice_after_a_path_only_sweep_names_the_process_that_exits_next_tick() {
+    // Goal: a name the sweep read without counters gives way to a later exec as a full read
+    // does.
+    // Method: name both programs in a tick of other pids and reclaim, so only this tick's
+    // references hold them, then sweep one pid's name with its usage refused, take an exec
+    // after its chunk, reclaim as a new part does, read the sweep's evidence, and exit the new
+    // image in the next tick.
+    let mut dictionary = FilesDictionary::new();
+    let swept = intern(&mut dictionary, b"swept", None);
+    let exec = intern(&mut dictionary, b"exec", None);
+    let mut run = fill();
+    let earlier = TickRead::default()
+        .live(process(41, 20), measured(creation(5, 1), swept))
+        .live(process(43, 20), measured(creation(6, 1), exec));
+    let second = second_of(&mut run, &earlier, 0);
+    dictionary.reclaim(&second, &run);
+    let mut read = TickRead::default();
+    let mut name = observed(42, measured(creation(7, 1), swept));
+    name.usage = UsageAvailability::Refused;
+    read.identities.push(name);
+    read.listing.push(42);
+    let read = read.swept(42).exec(42, measured(creation(7, 2), exec));
+    let sample = inspect_after(&mut run, &read, 11, 1, |second, run| {
+        dictionary.reclaim(second, run);
+    })[0];
+    let exit = TickRead::default().exit(42, creation(7, 2), usage(90, 0));
+
+    second_of(&mut run, &exit, 2);
+
+    let image = sample.image.unwrap();
+    assert_eq!(image.program, swept);
+    assert_eq!(dictionary.program(image.program).executable_name, b"swept");
+    assert_eq!(run.exit_cpu()[0].program(), Ok(exec));
+}
+
+#[test]
+fn a_later_exec_keeps_the_whole_interval_of_the_swept_image() {
+    // Goal: an exec read after the sweep names the next image without cutting the interval
+    // the sweep measured for the image it read.
+    // Method: sweep one image in two ticks, take an exec after its chunk in the second, then
+    // exit the new image in the third.
+    let mut run = fill();
+    let first = TickRead::default().live(process(42, 20), measured(creation(7, 1), 2));
+    let later = TickRead::default()
+        .live(process(42, 30), measured(creation(7, 1), 2))
+        .swept(42)
+        .exec(42, measured(creation(7, 2), 3));
+    inspect(&mut run, &first, 11, 1);
+    let sample = inspect(&mut run, &later, 11, 2)[0];
+    let exit = TickRead::default().exit(42, creation(7, 2), usage(90, 0));
+
+    second_of(&mut run, &exit, 3);
+
+    assert_eq!(
+        sample.image,
+        Some(Image {
+            pid_version: 1,
+            program: 2,
+            first_tick: 1,
+            last_tick: 2,
+        })
+    );
+    assert_eq!(run.exit_cpu()[0].program(), Ok(3));
+}
+
+#[test]
+fn a_notice_before_the_pids_chunk_keeps_the_sweep() {
+    // Goal: only the chunk that holds a pid dates its sweep, so a notice taken after an earlier
+    // chunk still predates the sweep's read of the pid.
+    // Method: end a chunk below pid 42, take an older exec, end the chunk holding 42, and exit
+    // the swept image in the next tick.
+    let mut run = fill();
+    let read = TickRead::default()
+        .live(process(42, 20), measured(creation(7, 2), 3))
+        .swept(41)
+        .exec(42, measured(creation(7, 1), 2))
+        .swept(50);
+    second_of(&mut run, &read, 1);
+    let exit = TickRead::default().exit(42, creation(7, 2), usage(90, 0));
+
+    second_of(&mut run, &exit, 2);
+
+    assert_eq!(run.exit_cpu()[0].program(), Ok(3));
+}
+
+#[test]
+fn an_unnamed_notice_after_the_sweep_gives_its_image_no_older_name() {
+    // Goal: a later exec whose name failed leaves its image unnamed rather than named as the
+    // swept image.
+    // Method: sweep one image, take an exec with its name refused after its chunk, and exit the
+    // new image in the next tick.
+    let mut run = fill();
+    let refused = ProcessIdentity::Unavailable {
+        creation: Some(creation(7, 2)),
+        reason: IdentityUnavailable::Refused,
+    };
+    let read = TickRead::default()
+        .live(process(42, 20), measured(creation(7, 1), 2))
+        .swept(42)
+        .exec(42, refused);
+    second_of(&mut run, &read, 1);
+    let exit = TickRead::default().exit(42, creation(7, 2), usage(90, 0));
+
+    second_of(&mut run, &exit, 2);
+
+    assert!(run.exit_cpu()[0].program().is_err());
+}
+
+#[test]
+fn an_exit_after_a_later_exec_in_the_same_tick_names_the_new_image() {
+    // Goal: a process that execs and exits between two chunks is named by its exec.
+    // Method: sweep one image, take an exec and the new image's exit after its chunk.
+    let mut run = fill();
+    let read = TickRead::default()
+        .live(process(42, 20), measured(creation(7, 1), 2))
+        .swept(42)
+        .exec(42, measured(creation(7, 2), 3))
+        .exit(42, creation(7, 2), usage(90, 0));
+
+    second_of(&mut run, &read, 1);
+
+    assert_eq!(run.exit_cpu()[0].program(), Ok(3));
+}
+
 #[test]
 fn a_replacement_does_not_consume_the_previous_owners_name() {
     // Goal: preserve the old image across a failed path even if the next sweep reuses the PID.
@@ -433,4 +607,67 @@ fn an_unverified_sweep_cannot_detach_a_name_from_its_start_guard() {
     let second = second_of(&mut run, &ended, 3);
 
     assert_eq!(second.events[0].program, PROGRAM_UNREAD);
+}
+
+/// A tick that sweeps pid 42's name as `identity` with its usage refused.
+fn path_only(identity: ProcessIdentity) -> TickRead {
+    let mut read = TickRead::default();
+    let mut name = observed(42, identity);
+    name.usage = UsageAvailability::Refused;
+    read.identities.push(name);
+    read.listing.push(42);
+    read
+}
+
+#[test]
+fn a_path_only_sweep_and_its_exit_in_one_tick_give_one_interval() {
+    // Goal: an exit drained in the tick whose sweep read the name without counters dates the
+    // image as the sweep's evidence does, from the tick it was first named.
+    // Method: name one image in a full read, then sweep its name with usage refused and drain
+    // its exit in the next tick.
+    let mut run = fill();
+    let named = measured(creation(7, 1), 2);
+    let first = TickRead::default().live(process(42, 20), named);
+    let later = path_only(named).exit(42, creation(7, 1), usage(90, 0));
+    inspect(&mut run, &first, 11, 1);
+
+    let items = inspect(&mut run, &later, 11, 2);
+
+    let interval = Some(Image {
+        pid_version: 1,
+        program: 2,
+        first_tick: 1,
+        last_tick: 2,
+    });
+    assert_eq!(items[0].image, interval);
+    assert_eq!(items[1].image, interval);
+}
+
+#[test]
+fn a_later_exec_and_exit_keep_the_interval_of_a_path_only_sweep() {
+    // Goal: an exec read after a sweep that read the name without counters, and the exit of
+    // the new image, leave the swept image's interval whole.
+    // Method: name one image in a full read, then sweep its name with usage refused, take an
+    // exec after its chunk and the new image's exit in the next tick.
+    let mut run = fill();
+    let named = measured(creation(7, 1), 2);
+    let first = TickRead::default().live(process(42, 20), named);
+    let later = path_only(named)
+        .swept(42)
+        .exec(42, measured(creation(7, 2), 3))
+        .exit(42, creation(7, 2), usage(90, 0));
+    inspect(&mut run, &first, 11, 1);
+
+    let items = inspect(&mut run, &later, 11, 2);
+
+    assert_eq!(
+        items[0].image,
+        Some(Image {
+            pid_version: 1,
+            program: 2,
+            first_tick: 1,
+            last_tick: 2,
+        })
+    );
+    assert_eq!(run.exit_cpu()[0].program(), Ok(3));
 }

@@ -162,7 +162,7 @@ fn walk_pids(pids: Pids<'_>, mut newest: i32) -> io::Result<Walked> {
         pid = pid_after(pid);
         let index = known_index(pid, known.len())?;
         let found_now = known[index].found_in == scans;
-        if found_now && !known[index].exited {
+        if found_now && !known[index].watch.exited {
             continue;
         }
         if !processes::pid_held(pid)? {
@@ -180,7 +180,7 @@ fn walk_pids(pids: Pids<'_>, mut newest: i32) -> io::Result<Walked> {
         accounted_to_last_found = accounted;
         newest = pid;
         known[index].found_in = scans;
-        known[index].exited = false;
+        known[index].watch.exited = false;
         push_without_growing(changes, watch(index));
         push_without_growing(starts, pid);
     }
