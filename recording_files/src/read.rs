@@ -81,6 +81,7 @@ pub struct Points {
     /// Each point's value of each line, point by point, in the order of `lines`: a reading, or a
     /// span's first reading.
     values: Vec<Option<f64>>,
+    evidence: Vec<Evidence>,
     /// Each span's highest reading of each line, in the order of `values`, at a level of
     /// summaries.
     highs: Vec<Option<High>>,
@@ -237,6 +238,7 @@ impl Points {
             spans: Vec::new(),
             span_ticks: Vec::new(),
             values: Vec::new(),
+            evidence: Vec::new(),
             highs: Vec::new(),
             facts: None,
             gaps: Vec::new(),
@@ -425,7 +427,8 @@ impl Points {
     }
 
     /// The Apps of the reading `name` names, of those the read took, ranked under `measure`, such
-    /// as the Apps of the reading a page holds. Only that tick counts, even when the clock repeats a second.
+    /// as the Apps of the reading a page holds. Only that tick counts, even when the clock repeats
+    /// a second.
     ///
     /// # Panics
     ///
@@ -602,6 +605,12 @@ impl Points {
         self.values[self.position(index, line)]
     }
 
+    /// Observations behind this line over the point's entire span.
+    #[must_use]
+    pub fn evidence(&self, index: usize, line: Line) -> Evidence {
+        self.evidence[self.position(index, line)]
+    }
+
     /// Where the value of `line`, which the points hold, at point `index` lies in `values`.
     fn position(&self, index: usize, line: Line) -> usize {
         let Some(position) = self.lines.iter().position(|&each| each == line) else {
@@ -632,7 +641,11 @@ impl Points {
 
     /// The whole-Mac readings the lines read.
     fn readings(&self) -> Vec<u16> {
-        self.readings_of(|_| true)
+        let mut readings = self.readings_of(|_| true);
+        readings.extend(crate::lines::counts::LOSS_READINGS);
+        readings.sort_unstable();
+        readings.dedup();
+        readings
     }
 
     /// The whole-Mac readings of the lines that read their readings' labels too.
@@ -661,6 +674,7 @@ impl Points {
         self.spans.clear();
         self.span_ticks.clear();
         self.values.clear();
+        self.evidence.clear();
         self.highs.clear();
         self.facts = None;
         self.gaps.clear();
@@ -711,10 +725,15 @@ impl Points {
                 tick: tick.tick,
             });
             for (&line, &gap) in points.lines.iter().zip(&gaps) {
-                points.values.push(if gap {
-                    None
+                let value = (!gap).then(|| line_value(line, &readings)).flatten();
+                points.values.push(value);
+                points.evidence.push(if gap {
+                    Evidence {
+                        refused: 1,
+                        ..Evidence::default()
+                    }
                 } else {
-                    line_value(line, &readings)
+                    readings.evidence(line, value.is_some())
                 });
             }
         }
@@ -773,6 +792,8 @@ impl Points {
             if seconds.contains(&(place.wall_ns / SECOND_NS)) {
                 let start = index.strict_mul(lines);
                 self.places.push(*place);
+                self.evidence
+                    .extend_from_slice(&other.evidence[start..start.strict_add(lines)]);
                 self.values
                     .extend_from_slice(&other.values[start..start.strict_add(lines)]);
             }
@@ -797,6 +818,15 @@ impl Points {
             .flat_map(|&index| {
                 let start = index.strict_mul(lines);
                 self.values[start..start.strict_add(lines)].iter().copied()
+            })
+            .collect();
+        self.evidence = order
+            .iter()
+            .flat_map(|&index| {
+                let start = index.strict_mul(lines);
+                self.evidence[start..start.strict_add(lines)]
+                    .iter()
+                    .copied()
             })
             .collect();
         self.places = places;

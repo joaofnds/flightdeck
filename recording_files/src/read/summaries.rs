@@ -13,16 +13,25 @@ use super::{
     AppsAsked, Asked, DayListing, FileDecoder, FileFacts, Gap, GroupsAsked, High, Minute, Points,
     Reader, ReadingName, Untaken, facts_newer, minute_seconds, of_file_facts, owners_read,
 };
+use crate::Refusal;
 use crate::convert::{u64_from_usize, usize_from_u32};
 use crate::directory::Directory;
 use crate::level::Level;
 use crate::lines::Line;
+use crate::lines::counts::{self, Count};
+
 use crate::machine::Kind;
 use crate::minute::ids;
 use crate::names::FileName;
 use crate::period::{Period, PeriodFile, Source};
 use crate::summary::{Name, Named, Reading, SeriesSummary, Summarized};
 use crate::{ReadAt, ReadError};
+
+#[derive(Clone, Copy, Default)]
+struct LineSpan {
+    values: SeriesSummary<ReadingName>,
+    count: Count,
+}
 
 /// The spans of a read and, for each, the summary of each line of its points as far as the
 /// files read so far give it.
@@ -32,7 +41,7 @@ pub(super) struct Spans {
     level: Level,
     seconds: Range<u64>,
     lines: Vec<Line>,
-    summaries: BTreeMap<u64, Vec<SeriesSummary<ReadingName>>>,
+    summaries: BTreeMap<u64, Vec<LineSpan>>,
     ticks: BTreeMap<u64, u64>,
     /// The seconds of each line that a file holds and the read could not take.
     gaps: Vec<Gap>,
@@ -85,7 +94,7 @@ impl Spans {
             left,
             self.summaries
                 .len()
-                .strict_mul(size_of::<(u64, Vec<SeriesSummary<ReadingName>>)>()),
+                .strict_mul(size_of::<(u64, Vec<LineSpan>)>()),
         )?;
         charge(left, allocated(&self.lines))?;
         charge(left, allocated(&self.gaps))?;
@@ -106,7 +115,7 @@ impl Spans {
 
     /// Takes in the spans, gaps and facts of `file`, the spans of the lines of these that a
     /// sealed file gave.
-    fn take(&mut self, file: &Self) {
+    fn take(&mut self, file: &Self) -> Result<(), ReadError> {
         assert_eq!(file.asked(), self.asked());
         for (&start, &ticks) in &file.ticks {
             self.add_ticks(start, ticks);
@@ -114,7 +123,10 @@ impl Spans {
         self.owners.extend(file.owners.iter().cloned());
         for (&start, summaries) in &file.summaries {
             for (position, summary) in summaries.iter().enumerate() {
-                self.merge(start, position, summary);
+                if let Some(target) = self.line(start, position) {
+                    target.values.merge(Kind::Float, &summary.values);
+                    target.count.merge(&summary.count)?;
+                }
             }
         }
         self.incomplete |= file.incomplete;
@@ -122,6 +134,7 @@ impl Spans {
         if let Some(facts) = &file.facts {
             facts_newer(&mut self.facts, facts);
         }
+        Ok(())
     }
 
     /// Takes in wall seconds `seconds` of the lines at `positions` as a gap.
@@ -138,17 +151,17 @@ impl Spans {
     /// Takes in the summary of line number `position` over a span of the files, as long as or
     /// shorter than the read's, that starts at wall second `start`. Spans of the level align to
     /// the epoch, so a shorter span lies within one of the read's.
-    fn merge(&mut self, start: u64, position: usize, summary: &SeriesSummary<ReadingName>) {
+    fn line(&mut self, start: u64, position: usize) -> Option<&mut LineSpan> {
         if !self.seconds.contains(&start) {
-            return;
+            return None;
         }
         let span = self.level.span_seconds();
         let lines = self.lines.len();
         let summaries = self
             .summaries
             .entry(start.strict_div(span).strict_mul(span)) // floors to its span's start
-            .or_insert_with(|| vec![SeriesSummary::default(); lines]);
-        summaries[position].merge(Kind::Float, summary);
+            .or_insert_with(|| vec![LineSpan::default(); lines]);
+        Some(&mut summaries[position])
     }
 
     fn add_ticks(&mut self, second: u64, ticks: u64) {
@@ -168,7 +181,7 @@ impl Spans {
     }
 
     /// Takes in each reading and gap of `seconds`, the points of an open file's seconds.
-    fn add_seconds(&mut self, seconds: &Points) {
+    fn add_seconds(&mut self, seconds: &Points) -> Result<(), ReadError> {
         assert_eq!(seconds.asked(), self.asked());
         self.owners.extend(seconds.owners.iter().cloned());
         self.incomplete |= seconds.incomplete;
@@ -180,19 +193,26 @@ impl Spans {
             let name = seconds.place(index).name();
             self.add_ticks(name.wall_second, 1);
             for position in 0..self.lines.len() {
-                if let Some(value) = seconds.value(index, self.lines[position]) {
-                    let mut summary = SeriesSummary::default();
-                    summary.add(
+                let line = self.lines[position];
+                let Some(target) = self.line(name.wall_second, position) else {
+                    continue;
+                };
+                target.count.merge(&Count {
+                    ticks: 1,
+                    evidence: seconds.evidence(index, line),
+                })?;
+                if let Some(value) = seconds.value(index, line) {
+                    target.values.add(
                         Kind::Float,
                         Named {
                             reading: Reading::line(value),
                             name,
                         },
                     );
-                    self.merge(name.wall_second, position, &summary);
                 }
             }
         }
+        Ok(())
     }
 
     /// Keep a baseline-only tick visible as a span with no measured value.
@@ -202,11 +222,17 @@ impl Spans {
         points.incomplete = self.incomplete;
         points.gaps_take(&self.gaps, &self.seconds);
         points.gaps_sort();
-        let none = vec![SeriesSummary::default(); self.lines.len()];
+        let none = vec![LineSpan::default(); self.lines.len()];
         for (&start, &ticks) in &self.ticks {
             points.spans.push(start);
             points.span_ticks.push(ticks);
-            for summary in self.summaries.get(&start).unwrap_or(&none) {
+            for line in self.summaries.get(&start).unwrap_or(&none) {
+                let mut evidence = line.count.evidence;
+                evidence.missing = evidence
+                    .missing
+                    .strict_add(ticks.strict_sub(line.count.ticks));
+                points.evidence.push(evidence);
+                let summary = &line.values;
                 points
                     .values
                     .push(summary.first.map(|first| first.reading.line_value()));
@@ -218,6 +244,47 @@ impl Spans {
         }
         points.facts = self.facts;
         points.owners = self.owners;
+    }
+
+    /// Require the tick counts in the shared row to match the checked file totals.
+    /// Each line can have fewer contributing ticks, for example when a CPU disappears.
+    fn counts_take(
+        &mut self,
+        column: (crate::column::Entry, &[u8]),
+        step: u64,
+    ) -> Result<(), ReadError> {
+        let start = self.seconds.start;
+        let width = self.seconds.end.strict_sub(start);
+        let spans = crate::convert::usize_from_u64(width.strict_div(step));
+        let mut totals = BTreeMap::<u64, Count>::new();
+        counts::each(column, spans, |line, index, count| {
+            let second = start.strict_add(u64_from_usize(index).strict_mul(step));
+            let span = self.level.span_seconds();
+            let key = second.strict_sub(second.strict_rem(span));
+            if let Some(line) = line {
+                for position in 0..self.lines.len() {
+                    if self.lines[position] == line {
+                        let target = self.line(second, position).ok_or(Refusal)?;
+                        target.count.merge(count)?;
+                        if target.count.ticks > self.ticks.get(&key).copied().unwrap_or(0) {
+                            return Err(Refusal);
+                        }
+                    }
+                }
+            } else {
+                totals.entry(key).or_default().merge(count)?;
+            }
+            Ok(())
+        })?;
+        if totals.len() != self.ticks.len() {
+            return Err(ReadError::Refused);
+        }
+        for (start, count) in totals {
+            if self.ticks.get(&start) != Some(&count.ticks) {
+                return Err(ReadError::Refused);
+            }
+        }
+        Ok(())
     }
 
     /// The ranges must partition the period totals, including spans with no
@@ -267,7 +334,11 @@ impl Spans {
                     && s.offset.strict_add(elapsed) == name.wall_second % 60
             })
         };
-        for summary in self.summaries.values().flatten() {
+        for line in self.summaries.values().flatten() {
+            let summary = &line.values;
+            if summary.first.is_some() != (line.count.evidence.measured > 0) {
+                return Err(ReadError::Refused);
+            }
             if [summary.first, summary.high]
                 .into_iter()
                 .flatten()
@@ -524,7 +595,7 @@ impl Reader {
                 if !file.preferred(&available, &mut remaining) {
                     continue;
                 }
-                spans.take(&file.spans);
+                spans.take(&file.spans)?;
                 // Keep bounded proofs even when a read reaches years of day files.
                 if charge(&mut cache_left, allocated(&file.coverage.sources)).is_ok() {
                     kept.push(file);
@@ -546,7 +617,7 @@ impl Reader {
             .chain(closed)
         {
             if remaining.contains(minute) {
-                spans.add_seconds(file);
+                spans.add_seconds(file)?;
             }
         }
         spans.points(points);
@@ -713,7 +784,7 @@ impl FileDecoder {
         *spans = Spans::of(spans.level, spans.seconds.clone(), request.asked());
         spans.kept_from = request.kept_from;
         spans.first_stamp = seconds.first_stamp;
-        spans.add_seconds(&seconds);
+        spans.add_seconds(&seconds)?;
         Ok(())
     }
 
@@ -746,6 +817,7 @@ impl FileDecoder {
             |_| run,
             |summarized, each| minute.summaries_each(file, summarized, each),
         )?;
+        spans.counts_take(minute.column(file, counts::MINUTE_COUNTS)?, 10)?;
         let mut read = Vec::new();
         for owners in owners_read(spans.asked()) {
             read.push(Arc::new(self.read_apps_spans_minute(file, owners)?));
@@ -764,7 +836,7 @@ fn summaries_minute_columns(asked: Asked<'_>) -> Vec<u64> {
         .iter()
         .map(|line| ids::line_summary(ids::TEN_SECONDS, line.code()))
         .collect();
-    columns.push(ids::SECONDS);
+    columns.extend([ids::SECONDS, counts::MINUTE_COUNTS]);
     for (measure, owners) in owners_read(asked) {
         // A read of an App's process groups finds the App among the Apps first.
         columns.push(ids::APPS);
@@ -798,6 +870,8 @@ fn period_spans_take(
         |name_run| runs[usize_from_u32(name_run)],
         |summarized, each| reader.summaries_each(file, level, summarized, each),
     )?;
+    let step = period.levels()[1].span_seconds();
+    spans.counts_take(reader.column(file, counts::PERIOD_COUNTS)?, step)?;
     let mut read = Vec::new();
     for owners in owners_read(spans.asked()) {
         read.push(Arc::new(read_apps_spans_period(
@@ -837,7 +911,9 @@ fn summaries_take(
             });
             for &position in &positions {
                 if spans.lines[position].instance() == instance {
-                    spans.merge(span_start, position, &named);
+                    if let Some(target) = spans.line(span_start, position) {
+                        target.values.merge(Kind::Float, &named);
+                    }
                 }
             }
         })?;

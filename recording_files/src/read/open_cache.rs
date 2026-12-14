@@ -205,6 +205,7 @@ impl Points {
             allocated(&self.spans),
             allocated(&self.span_ticks),
             allocated(&self.values),
+            allocated(&self.evidence),
             allocated(&self.highs),
             allocated(&self.gaps),
             allocated(&self.owners),

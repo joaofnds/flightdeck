@@ -591,3 +591,55 @@ fn a_read_of_seconds_wider_than_any_chart_reads_panics() {
         )
         .unwrap();
 }
+
+#[test]
+fn an_idle_interface_and_a_reset_keep_their_counts_through_each_build() {
+    // Goal: a chart can explain a partial zero after the seal, hour and day builds.
+    // Method: record one idle interface then a tick lacking its delta. Check exact
+    // and reduced reads before closing the part and after building the ended day.
+    let scratch = Scratch::new("network-evidence");
+    let path = recording_path(&scratch.0);
+    let mut mac = mac_at(MIDNIGHT - 10);
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    let mut second = Second::new();
+    for tick in 1..=2 {
+        cpu_second_at(&mut second, &mac, tick);
+        if tick == 1 {
+            second.machine.push(crate::second::MachineValue {
+                series: crate::second::Series {
+                    reading: crate::machine::code("interface_received_bytes"),
+                    instance: 0,
+                },
+                value: 0,
+            });
+        }
+        assert_eq!(process.append(&second), Outcome::Written);
+        mac.wait(1);
+    }
+    let check = || {
+        let line = Line::NetworkReceived;
+        let mut points = Points::new(&[line]);
+        let mut reader = Reader::new();
+        for level in Level::ALL {
+            reader
+                .read_at(&path, MIDNIGHT - HOUR..MIDNIGHT, level, &mut points)
+                .unwrap();
+            assert_eq!(points.value(0, line), Some(0.0));
+            let counts = points.evidence(0, line);
+            assert_eq!(counts.measured, 1, "{level:?}");
+            if level == Level::Second {
+                assert_eq!(counts.missing, 0);
+                assert_eq!(points.value(1, line), None);
+                assert_eq!(points.evidence(1, line).missing, 1);
+            } else {
+                assert_eq!(counts.missing, 1, "{level:?}");
+            }
+        }
+    };
+    check();
+    mac.wait(8);
+    drop(process);
+    let _next = Process::start(&path, &mac, [2; 16], &mut no_steps).unwrap();
+    assert!(files(&path).iter().any(|(_, name)| name.ends_with(".day")));
+    check();
+}
