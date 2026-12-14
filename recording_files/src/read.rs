@@ -351,9 +351,7 @@ impl Points {
 
     /// The process groups of the App the points were made to rank the groups of, of the reading
     /// `name` names, of those the read took, ranked under `measure`, such as the groups of the
-    /// reading a page holds. The files keep a run part's owners a wall second at a time, so where
-    /// the run part read two ticks in the reading's second, as when its clock went back, the
-    /// ranking takes both.
+    /// reading a page holds. Only that tick counts, even when the clock repeats a second.
     ///
     /// # Panics
     ///
@@ -365,9 +363,10 @@ impl Points {
     ) -> Result<RankedOwners, ReadError> {
         let app = self.groups_app(measure);
         let files = self.owners.iter().filter(|file| file.read(&name));
-        RankedOwners::of(
+        RankedOwners::at(
             (measure, Owners::GroupsOf(app)),
             files,
+            &name,
             &self.read_in(name.wall_second..name.wall_second.strict_add(1)),
         )
     }
@@ -426,9 +425,7 @@ impl Points {
     }
 
     /// The Apps of the reading `name` names, of those the read took, ranked under `measure`, such
-    /// as the Apps of the reading a page holds. The files keep a run part's owners a wall second
-    /// at a time, so where the run part read two ticks in the reading's second, as when its clock
-    /// went back, the ranking takes both.
+    /// as the Apps of the reading a page holds. Only that tick counts, even when the clock repeats a second.
     ///
     /// # Panics
     ///
@@ -440,9 +437,10 @@ impl Points {
     ) -> Result<RankedOwners, ReadError> {
         self.apps_measure_assert(measure);
         let files = self.owners.iter().filter(|file| file.read(&name));
-        RankedOwners::of(
+        RankedOwners::at(
             (measure, self.apps.owners()),
             files,
+            &name,
             &self.read_in(name.wall_second..name.wall_second.strict_add(1)),
         )
     }
