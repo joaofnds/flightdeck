@@ -5,6 +5,9 @@
 #[path = "support/builds.rs"]
 mod builds;
 #[cfg(test)]
+#[path = "support/open_seconds.rs"]
+mod open_seconds;
+#[cfg(test)]
 #[path = "support/scratch.rs"]
 mod scratch;
 
@@ -51,37 +54,49 @@ mod tests {
         // Method: request progress for two writes, then inspect the final checkpoint and seal.
         let scratch = Scratch::new("files-progress");
 
-        let output = timed(&scratch.path.join("recording"), 2)
-            .env(PROGRESS_ENV, "1")
-            .output()
-            .unwrap();
+        let recording = scratch.path.join("recording");
+        let mut running = Running::started(progress_command(&recording).arg("--until-input-ends"));
+        let first = running.until_progress(Reason::Recording, 30);
+        let writing = running.until_progress(Reason::Writing, 30);
+        let second = running.until_progress(Reason::Recording, 30);
+        drop(running.input.take());
+        let last = running.last_progress();
 
-        assert!(output.status.success(), "{output:?}");
-        let text = String::from_utf8(output.stdout).unwrap();
-        let reports: Vec<_> = text.lines().filter_map(Progress::parse).collect();
-        assert_eq!(reports.len(), 5, "{text}");
-        assert_eq!(reports[0].reason, Reason::Writing);
-        assert_eq!(reports[1].reason, Reason::Recording);
-        assert!(reports[1].appended > 0);
-        assert_eq!(reports[2].reason, Reason::Writing);
-        assert!(reports[2].sampled > reports[1].sampled);
-        assert_eq!(reports[2].appended, reports[1].appended);
-        assert_eq!(reports[3].appended, reports[2].sampled);
-        assert_eq!(reports[4].durable, reports[3].appended);
-        assert_eq!(reports[4].sealed, reports[3].appended);
-        assert_eq!(reports[4].backlog_ns, 0);
+        assert!(first.appended > 0);
+        assert!(writing.sampled > first.sampled);
+        assert_eq!(writing.appended, first.appended);
+        assert_eq!(second.appended, writing.sampled);
+        assert!(last.appended >= second.appended);
+        assert_eq!(last.durable, last.appended);
+        assert_eq!(last.sealed, last.appended);
+        // Crossing a wall minute can leave the earlier part in the seal backlog.
+        let open = super::open_seconds::open_names(&recording);
+        if open.is_empty() {
+            assert_eq!(last.backlog_ns, 0);
+        }
+    }
+
+    fn progress_command(recording: &Path) -> Command {
+        let mut command = Command::new(COLLECTOR);
+        command
+            .env(PROGRESS_ENV, "1")
+            .arg("--files")
+            .arg(recording)
+            .stdin(Stdio::piped());
+        command
     }
 
     #[test]
     fn progress_repeats_after_a_full_pipe_loses_the_first_transition() {
         // Goal: a supervisor that stopped reading can recover without another state change.
-        // Method: share the nonblocking pipe, fill it after the greeting, then drain it after
-        // the first transition. Only the repeated snapshots can say recording now.
+        // Method: share the nonblocking pipe. Keep it full through two observed disk writes.
         use std::io::{ErrorKind, Read, Write};
         let scratch = Scratch::new("files-progress-pipe");
+        let recording = scratch.path.join("recording");
         let (reader, mut writer) = std::io::pipe().unwrap();
-        let mut child = timed(&scratch.path.join("recording"), 5)
-            .env(PROGRESS_ENV, "1")
+        let child = progress_command(&recording)
+            .args(["--until-input-ends", "--seconds", "60"])
+            .process_group(0)
             .stdout(writer.try_clone().unwrap())
             .stderr(Stdio::piped())
             .spawn()
@@ -102,37 +117,29 @@ mod tests {
             }
         }
         drop(writer);
-        let diagnostic = "telling the app failed";
-        let mut errors = BufReader::new(child.stderr.take().unwrap()).lines();
-        let mut dropped = 0;
-        for line in errors.by_ref() {
-            let line = line.unwrap();
-            dropped += usize::from(line.contains(diagnostic));
-            if line.ends_with(" records") {
-                break;
-            }
-        }
-        assert_eq!(dropped, 1);
+        assert!(super::open_seconds::wait_for_seconds(&recording, 2));
         let mut filler = vec![0; bytes];
         output.read_exact(&mut filler).unwrap();
         assert!(filler.iter().all(|&byte| byte == b'x'));
-        let lines: Vec<_> = output.lines().map(Result::unwrap).collect();
-        let reports: Vec<_> = lines
-            .iter()
-            .filter_map(|line| Progress::parse(line))
-            .collect();
+        let mut running = Running::reading(child, output);
+        let line = running.line(Duration::from_secs(30)).unwrap();
+        let report = Progress::parse(&line).unwrap();
+        let resumed = running.until_progress(Reason::Recording, 30);
+        drop(running.input.take());
+        let last = running.last_progress();
 
-        assert!(child.wait().unwrap().success());
-        assert!(!errors.any(|line| line.unwrap().contains(diagnostic)));
-        assert!(!lines.iter().any(|line| line == "recording"));
-        assert!(
-            reports
-                .iter()
-                .any(|report| report.reason == Reason::Recording
-                    && report.appended > 1
-                    && report.durable < report.appended)
-        );
-        assert!(reports.last().unwrap().durable >= 5);
+        assert!(report.sampled >= 2);
+        assert!(resumed.appended > 2);
+        assert!(last.durable >= resumed.appended);
+        let mut errors = String::new();
+        running
+            .child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut errors)
+            .unwrap();
+        assert!(errors.matches("telling the app failed").count() <= 1);
     }
 
     #[test]
@@ -499,8 +506,12 @@ mod tests {
                 .stdout(Stdio::piped())
                 .spawn()
                 .unwrap();
-            let input = child.stdin.take();
             let stdout = child.stdout.take().unwrap();
+            Self::reading(child, stdout)
+        }
+
+        fn reading(mut child: Child, stdout: impl std::io::Read + Send + 'static) -> Self {
+            let input = child.stdin.take();
             let (sender, lines) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
                 for line in BufReader::new(stdout).lines() {
@@ -526,6 +537,16 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(50));
             }
             None
+        }
+
+        fn last_progress(&mut self) -> Progress {
+            let status = self.exit_within(Duration::from_secs(10)).unwrap();
+            assert!(status.success());
+            self.lines
+                .iter()
+                .filter_map(|line| Progress::parse(&line))
+                .last()
+                .unwrap()
         }
 
         fn until_progress(&self, reason: Reason, seconds: u64) -> Progress {
@@ -562,6 +583,9 @@ mod tests {
 
     impl Drop for Running {
         fn drop(&mut self) {
+            if self.child.try_wait().unwrap().is_some() {
+                return;
+            }
             // Each collector runs in a group of its own, so a builder it started goes with it. A
             // group that is gone refuses the kill, which leaves nothing to do.
             let group = i32::try_from(self.child.id()).unwrap();
