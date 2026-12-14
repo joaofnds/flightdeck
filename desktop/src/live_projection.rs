@@ -608,6 +608,7 @@ fn panel_lines<O: Observations + ?Sized>(
             fill: reading.fill,
             extremes: panel_extremes(specification, reading, points)?,
             losses,
+            combined: None,
         });
     }
 

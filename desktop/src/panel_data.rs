@@ -99,4 +99,7 @@ pub struct Line {
     /// Points with incomplete evidence, in index order. Complete lines allocate nothing here.
     #[serde(skip)]
     pub losses: Vec<(usize, recording_files::read::Evidence)>,
+    /// Which App points combine several ticks, shared by lines of the same measure.
+    #[serde(skip)]
+    pub combined: Option<Arc<[bool]>>,
 }

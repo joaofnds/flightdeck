@@ -681,16 +681,16 @@ macro_rules! span_mean_cases {
 span_mean_cases! {
     a_hovered_span_of_the_overview_s_cpu_by_app_reads_each_app_s_mean, "overview",
         "live-cpu-apps-plot", USER_NS, [SECOND_NS / 2, 2 * SECOND_NS],
-        "chart-tooltip-row:live-cpu-apps:2:Surge:40%";
+        "chart-tooltip-row:live-cpu-apps:2:Surge:40% combined";
     a_hovered_span_of_the_cpu_page_s_cpu_by_app_reads_each_app_s_mean, "cpu",
         "live-cpu-apps-plot", USER_NS, [SECOND_NS / 2, 2 * SECOND_NS],
-        "chart-tooltip-row:live-cpu-apps:2:Surge:40%";
+        "chart-tooltip-row:live-cpu-apps:2:Surge:40% combined";
     a_hovered_span_of_the_overview_s_memory_by_app_reads_each_app_s_mean, "overview",
         "live-memory-app-resident-plot", RESIDENT_BYTES, [1 << 29, 1 << 31],
-        "chart-tooltip-row:live-memory-app-resident:1:Surge:410 MiB";
+        "chart-tooltip-row:live-memory-app-resident:1:Surge:410 MiB combined";
     a_hovered_span_of_the_memory_page_s_memory_by_app_reads_each_app_s_mean, "memory",
         "live-memory-app-resident-plot", RESIDENT_BYTES, [1 << 29, 1 << 31],
-        "chart-tooltip-row:live-memory-app-resident:1:Surge:410 MiB";
+        "chart-tooltip-row:live-memory-app-resident:1:Surge:410 MiB combined";
 }
 
 /// Rests the pointer on `second` of the chart whose plot is `plot`, as a person hovers it.

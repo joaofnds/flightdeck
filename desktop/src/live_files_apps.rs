@@ -2,6 +2,7 @@
 //! its own, and the others together as Other, from the Apps the read of the page's lines took.
 use std::borrow::Cow;
 use std::ops::Range;
+use std::sync::Arc;
 
 use num_traits::ToPrimitive;
 use recording_files::ReadError;
@@ -569,6 +570,7 @@ impl OwnersDrawn {
                 .collect(),
         };
         let mut panel = panels_panel(&self.specification, domain, &observations, coordinates)?;
+        observations.mark_combined(&mut panel, &self.specification.lines);
         self.own_put(&mut panel);
         Ok(panel)
     }
@@ -635,6 +637,29 @@ struct OwnerObservations<'drawn> {
     points: &'drawn [(usize, OwnerPoints)],
     /// The place of each of `points` at each of the page's points, in the order of `points`.
     places: Vec<Vec<Option<usize>>>,
+}
+
+impl OwnerObservations<'_> {
+    /// An owner point can combine ticks even at the finest level when the wall clock repeats.
+    /// The whole Mac's dashed total still reads the individual tick there.
+    fn mark_combined(&self, panel: &mut Panel, readings: &[Reading]) {
+        for ((measure, points), places) in self.points.iter().zip(&self.places) {
+            let mut combined = None;
+            for (index, place) in places.iter().enumerate() {
+                if place.is_some_and(|place| points.ticks(place) > 1) {
+                    combined.get_or_insert_with(|| vec![false; places.len()])[index] = true;
+                }
+            }
+            if let Some(combined) = combined {
+                let combined: Arc<[bool]> = combined.into();
+                for (line, reading) in panel.lines.iter_mut().zip(readings) {
+                    if reading.key == MEASURES[*measure].name {
+                        line.combined = Some(Arc::clone(&combined));
+                    }
+                }
+            }
+        }
+    }
 }
 
 impl Observations for OwnerObservations<'_> {

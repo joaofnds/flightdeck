@@ -84,8 +84,8 @@ fn the_app_s_disk_chart_of_spans_notes_a_subtotal_without_counting_processes(
     narrowed_to_spans(&page, &mut context, 650.0);
 
     let readings = [
-        "chart-legend:live-app-disk:Surge:0 B/s · known subtotal",
-        "chart-reading:live-app-disk:0 B/s *",
+        "chart-legend:live-app-disk:Surge:0 B/s combined · known subtotal",
+        "chart-reading:live-app-disk:0 B/s combined *",
     ]
     .map(|selector| context.debug_bounds(selector).is_some());
     assert_eq!(readings, [true, true]);
@@ -113,8 +113,8 @@ fn the_app_s_disk_chart_of_spans_notes_no_subtotal_where_the_files_knew_every_pr
     narrowed_to_spans(&page, &mut context, 650.0);
 
     let legends = [
-        "chart-legend:live-app-disk:Surge:0 B/s",
-        "chart-legend:live-app-disk:Surge:0 B/s · known subtotal",
+        "chart-legend:live-app-disk:Surge:0 B/s combined",
+        "chart-legend:live-app-disk:Surge:0 B/s combined · known subtotal",
     ]
     .map(|selector| context.debug_bounds(selector).is_some());
     assert_eq!(legends, [true, false]);

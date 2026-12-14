@@ -209,7 +209,8 @@ fn the_cpu_legend_marks_each_partial_app_and_other_as_a_subtotal(cx: &mut TestAp
         ],
     );
 
-    let (page, mut context) = super::tests::window_from_files_on(cx, "cpu", path, MORNING + 6);
+    let (page, mut context) =
+        super::tests::window_from_files_on(cx, "cpu", path.clone(), MORNING + 6);
     super::hold_tests::show_every_chart(&mut context);
     let amount = page.read_with(&context, |page, _| {
         let chart = page
@@ -227,6 +228,12 @@ fn the_cpu_legend_marks_each_partial_app_and_other_as_a_subtotal(cx: &mut TestAp
     ] {
         assert!(context.debug_bounds(label).is_some(), "{label}");
     }
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+
+    let (page, mut context) = super::tests::window_from_files_on(cx, "apps", path, MORNING + 6);
+    super::hold_tests::show_every_chart(&mut context);
+    let reading = "chart-reading:live-app-cpu:50% subtotal";
+    assert!(context.debug_bounds(reading).is_some());
     crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
 }
 

@@ -191,7 +191,7 @@ impl LiveDashboard {
             return app_chart_reading(panel, index);
         }
 
-        chart_reading(panel, |line| self.chart_value(panel, line, index))
+        chart_reading(panel, index, |line| self.chart_value(panel, line, index))
     }
 
     /// What `line` of `panel` reads at the reading the page shows: its point at `index`, or what
@@ -217,7 +217,10 @@ impl LiveDashboard {
             .get(line)
             .and_then(|line| line.unit.as_deref())
             .unwrap_or(&panel.unit);
-        let reading = line_reading(panel, value, unit);
+        let mut reading = line_reading(panel, value, unit);
+        if value.is_some() && chart_line_combined(panel, line, index) {
+            reading.push_str(" combined");
+        }
         if !is_process_disk(panel) {
             if value.is_some() && chart_line_incomplete(panel, line, index) {
                 return format!("{reading} subtotal");
@@ -262,9 +265,12 @@ impl LiveDashboard {
 
     fn chart_disk_headline_line(&self, panel: &Panel, line: usize, index: Option<usize>) -> String {
         let value = chart_line_value(panel, line, index);
-        let reading = line_reading(panel, value, &panel.unit);
+        let mut reading = line_reading(panel, value, &panel.unit);
         if value.is_none() {
             return reading;
+        }
+        if chart_line_combined(panel, line, index) {
+            reading.push_str(" combined");
         }
 
         let Some(coverage) = self.chart_disk_coverage(panel, line, index) else {
@@ -705,7 +711,8 @@ impl LiveDashboard {
             let key = chart_legend_key(panel, line_index);
             let reading = self.chart_line_reading(panel, line_index, index);
             let show = panel.lines.len() <= LEGEND_VALUE_LINES_MAX
-                || chart_line_incomplete(panel, line_index, index);
+                || chart_line_incomplete(panel, line_index, index)
+                || chart_line_combined(panel, line_index, index);
             let shown = show.then_some(reading.as_str());
             let label = Self::chart_legends_label(panel, line_index, shown);
             legends = legends.child(
@@ -987,7 +994,9 @@ fn app_chart_reading(panel: &Panel, index: Option<usize>) -> String {
     let apps = (0..panel.lines.len()).filter(|line| panel.lines[*line].dashed != Some(true));
     let mut total = None;
     let mut incomplete = false;
+    let mut combined = false;
     for line in apps {
+        combined |= chart_line_combined(panel, line, index);
         incomplete |= chart_line_incomplete(panel, line, index);
         if let Some(value) = chart_line_value(panel, line, index) {
             total = Some(total.unwrap_or(0.0) + value);
@@ -998,11 +1007,9 @@ fn app_chart_reading(panel: &Panel, index: Option<usize>) -> String {
         || "Unavailable".into(),
         |total| {
             let total = crate::live_projection::quantity_text(total, &panel.unit);
-            if incomplete {
-                format!("{total} subtotal")
-            } else {
-                format!("{total} all Apps")
-            }
+            let scope = if incomplete { "subtotal" } else { "all Apps" };
+            let span = if combined { " combined" } else { "" };
+            format!("{total} {scope}{span}")
         },
     )
 }
@@ -1092,7 +1099,11 @@ impl Render for ChartHelp {
     }
 }
 
-fn chart_reading(panel: &Panel, line_value: impl Fn(usize) -> Option<f32>) -> String {
+fn chart_reading(
+    panel: &Panel,
+    index: Option<usize>,
+    line_value: impl Fn(usize) -> Option<f32>,
+) -> String {
     let value = if panel.id == "live-power-breakdown" {
         line_value(0)
             .zip(line_value(1))
@@ -1113,7 +1124,27 @@ fn chart_reading(panel: &Panel, line_value: impl Fn(usize) -> Option<f32>) -> St
     } else {
         &panel.unit
     };
-    line_reading(panel, value, unit)
+    let mut reading = line_reading(panel, value, unit);
+    if value.is_some() {
+        if chart_line_combined(panel, 0, index) {
+            reading.push_str(" combined");
+        }
+        if chart_line_incomplete(panel, 0, index)
+            || (panel.id == "live-power-breakdown" && chart_line_incomplete(panel, 1, index))
+        {
+            reading.push_str(" subtotal");
+        }
+    }
+    reading
+}
+
+fn chart_line_combined(panel: &Panel, line: usize, index: Option<usize>) -> bool {
+    let (Some(line), Some(index)) = (panel.lines.get(line), index) else {
+        return false;
+    };
+    line.combined
+        .as_ref()
+        .is_some_and(|combined| combined.get(index) == Some(&true))
 }
 
 fn chart_line_incomplete(panel: &Panel, line: usize, index: Option<usize>) -> bool {

@@ -778,6 +778,8 @@ fn check_held_app(
         assert_eq!(top.metrics[0].entries[0].rate, Some(percent));
     };
     page.read_with(&context, check_card);
+    let combined = "chart-legend:live-cpu-apps:Steady:50% combined";
+    assert!(context.debug_bounds(combined).is_some());
     narrowed_to_spans(&page, &mut context, 450.0);
     page.read_with(&context, check_card);
     let card = context.debug_bounds(selector).unwrap();
