@@ -102,7 +102,7 @@ fn migrate(older: &Path, files: &Path, timer: &mut impl Timer) -> io::Result<(So
 
     super::tree::controls(older, source.identity)?;
     let root = lifecycle::root_open(files).map_err(io::Error::other)?;
-    root.file().try_lock()?;
+    let _root_lock = private::FileLock::try_lock_open(root.file())?;
     let destination = destination_id(&root)?;
     let saved = saved_period(files, &root)?;
     // A receipt can predate the rename. Its existence proves a clock
@@ -113,7 +113,9 @@ fn migrate(older: &Path, files: &Path, timer: &mut impl Timer) -> io::Result<(So
     }
     let chosen = saved.unwrap_or(period);
     let _writer = if saved.is_none() || !exists(&files.join("clock"))? {
-        Some(root.lock(&Name::text("lock"))?)
+        Some(private::FileLock::adopt_locked(
+            root.lock(&Name::text("lock"))?,
+        ))
     } else {
         None
     };

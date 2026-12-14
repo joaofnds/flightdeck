@@ -132,7 +132,7 @@ impl Upgrade {
         let source = receipt.source;
         let target = self.target(source);
         let files = self.files_directory()?;
-        files.file().try_lock()?;
+        let _files_lock = private::FileLock::try_lock_open(files.file())?;
         if exists(&target)? || exists(&self.files.join(RECEIPT))? || self.period()? != period {
             return Err(invalid());
         }
@@ -175,7 +175,7 @@ impl Upgrade {
                     ));
                 }
                 let files = self.files_directory()?;
-                files.file().try_lock()?;
+                let _files_lock = private::FileLock::try_lock_open(files.file())?;
                 if self.period()? != period {
                     return Err(invalid());
                 }
@@ -190,7 +190,7 @@ impl Upgrade {
 
     fn clear(&self, receipt: &Receipt) -> io::Result<()> {
         let files = self.files_directory()?;
-        files.file().try_lock()?;
+        let _files_lock = private::FileLock::try_lock_open(files.file())?;
         let path = self.files.join(RECEIPT);
         if Receipt::read(&self.files, self.destination()?)?.bytes != receipt.bytes
             || exists(&self.target(receipt.source))?

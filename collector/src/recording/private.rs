@@ -129,6 +129,17 @@ impl FileLock {
         Self::try_lock_file(open_private_file(path, true)?)
     }
 
+    /// Locks the open that `file` belongs to through a copy of its descriptor, as for a
+    /// directory the caller keeps open, so the drop releases the lock rather than the close.
+    pub(super) fn try_lock_open(file: &File) -> io::Result<Self> {
+        Self::try_lock_file(file.try_clone()?)
+    }
+
+    /// Takes over a file whose open already holds its lock, so the drop releases it.
+    pub(super) fn adopt_locked(file: File) -> Self {
+        Self { file }
+    }
+
     fn try_lock_file(file: File) -> io::Result<Self> {
         if unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) } != 0 {
             return Err(io::Error::last_os_error());
@@ -445,6 +456,8 @@ mod durability_tests;
 mod tests {
     use super::*;
     use crate::allocator_count::allocator_calls_in;
+    use recording_files::directory::Directory;
+    use recording_files::names::Name;
     use std::fs::{self, OpenOptions};
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     use std::process::Command;
@@ -468,6 +481,58 @@ mod tests {
 
         drop(copy);
         fs::remove_dir_all(root).unwrap();
+        drop(taken_again.unwrap());
+    }
+
+    #[test]
+    fn a_released_directory_lock_is_free_while_a_copy_of_its_descriptor_stays_open() {
+        // Goal: the lock a handoff or a retirement takes on a recording root refuses another open
+        // while held, and no copy of its descriptor keeps it held after the release.
+        // Method: lock a root through its open directory, take it again from another open, then
+        // keep a copy and the directory itself open across the release and take it once more.
+        let root = scratch::directory().join(format!(
+            "flightdeck-released-directory-lock-copy-{}",
+            std::process::id()
+        ));
+        create_private_dir(&root).unwrap();
+        let directory = Directory::open(&root).unwrap();
+        let lock = FileLock::try_lock_open(directory.file()).unwrap();
+        let copy = lock.file.try_clone().unwrap();
+        let busy = Directory::open(&root).unwrap().file().try_lock();
+
+        drop(lock);
+        let taken_again = Directory::open(&root).unwrap().file().try_lock();
+
+        drop(copy);
+        drop(directory);
+        fs::remove_dir_all(root).unwrap();
+        assert!(matches!(busy, Err(fs::TryLockError::WouldBlock)));
+        taken_again.unwrap();
+    }
+
+    #[test]
+    fn a_released_adopted_lock_is_free_while_a_copy_of_its_descriptor_stays_open() {
+        // Goal: the files writer's lock a handoff holds refuses another open while held, and no
+        // copy of its descriptor keeps it held after the release.
+        // Method: adopt the lock a directory gives, take it again from another open, then keep a
+        // copy across the release and take it once more.
+        let root = scratch::directory().join(format!(
+            "flightdeck-released-adopted-lock-copy-{}",
+            std::process::id()
+        ));
+        create_private_dir(&root).unwrap();
+        let directory = Directory::open(&root).unwrap();
+        let lock = FileLock::adopt_locked(directory.lock(&Name::text("lock")).unwrap());
+        let copy = lock.file.try_clone().unwrap();
+        let busy = directory.lock(&Name::text("lock"));
+
+        drop(lock);
+        let taken_again = directory.lock(&Name::text("lock"));
+
+        drop(copy);
+        drop(directory);
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(busy.unwrap_err().kind(), io::ErrorKind::WouldBlock);
         drop(taken_again.unwrap());
     }
 
