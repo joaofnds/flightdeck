@@ -76,6 +76,41 @@ mod tests {
         }
     }
 
+    #[test]
+    fn refusing_a_corrupt_period_reports_cleanup_separately_from_recording() {
+        // Goal: a refused retention policy must never look like all disk space was reclaimed.
+        // Method: read the final pass after an invalid policy and after restoring the default.
+        let scratch = Scratch::new("files-cleanup-policy");
+        let recording = scratch.path.join("recording");
+        drop(Recording::open(&recording).unwrap());
+        let period = recording.join("period");
+        std::fs::write(&period, b"broken").unwrap();
+
+        let invalid = timed(&recording, 1)
+            .env(PROGRESS_ENV, "1")
+            .output()
+            .unwrap();
+        std::fs::remove_file(period).unwrap();
+        let recovered = timed(&recording, 1)
+            .env(PROGRESS_ENV, "1")
+            .output()
+            .unwrap();
+
+        assert!(invalid.status.success(), "{invalid:?}");
+        assert!(recovered.status.success(), "{recovered:?}");
+        let failure = String::from_utf8(invalid.stdout).unwrap();
+        assert!(failure.lines().any(|line| line == "recording"));
+        assert!(
+            failure.lines().any(|line| line == "cleanup 1 0 0 1 1"),
+            "{failure}"
+        );
+        let healthy = String::from_utf8(recovered.stdout).unwrap();
+        assert!(
+            healthy.lines().any(|line| line == "cleanup 1 0 0 0 0"),
+            "{healthy}"
+        );
+    }
+
     fn progress_command(recording: &Path) -> Command {
         let mut command = Command::new(COLLECTOR);
         command

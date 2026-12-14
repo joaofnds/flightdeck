@@ -81,3 +81,43 @@ fn progress_requires_a_complete_known_report() {
         assert_eq!(Progress::parse(invalid), None, "{invalid}");
     }
 }
+
+#[test]
+fn cleanup_counts_and_failures_fit_one_nonallocating_write() {
+    // Goal: a full cleanup batch can report an incomplete count without allocating.
+    // Method: round trip the widest count and validate the field order against a literal.
+    let cleanup = recording_files::lifecycle::Cleanup {
+        removed: 4096,
+        remaining: u64::MAX,
+        incomplete: true,
+        failed: false,
+    };
+    let mut buffer = [0; LINE_BYTES_MAX];
+
+    let calls = crate::allocator_count::allocator_calls_in(|| {
+        let line = super::cleanup_encode(&cleanup, &mut buffer);
+        assert_eq!(line, "cleanup 1 4096 18446744073709551615 1 0");
+        assert_eq!(super::cleanup_parse(line), Some(cleanup));
+        assert!(line.len() < LINE_BYTES_MAX);
+    });
+
+    assert_eq!(calls, 0);
+}
+
+#[test]
+fn malformed_cleanup_reports_cannot_clear_a_warning() {
+    // Goal: a partial, future or impossible report never looks like a drained pass.
+    // Method: corrupt one field, count, version or delimiter at a time.
+    for line in [
+        "cleanup 2 0 0 0 0",
+        "cleanup 1 0 0 0",
+        "cleanup 1 0 0 0 0 0",
+        "cleanup 1 0 0 0 2",
+        "cleanup 1 0 0 2 0",
+        "cleanup 1 4097 0 0 0",
+        "cleanup 1 +0 0 0 0",
+        "cleanup 1 0 18446744073709551616 0 0",
+    ] {
+        assert_eq!(super::cleanup_parse(line), None, "{line}");
+    }
+}

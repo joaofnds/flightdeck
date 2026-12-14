@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use collector::clock::Timebase;
 use collector::diagnostics;
 use collector::files::told::{self, Progress, Reason};
-use recording_files::lifecycle::{ChildBuild, Outcome, Sealer};
+use recording_files::lifecycle::{ChildBuild, Cleanup, Outcome, Sealer};
 
 use super::{TICK_PERIOD_NS, checkpoint::Position, tell};
 
@@ -15,11 +15,13 @@ pub(super) struct Seals {
     tick: u64,
     deferred: bool,
     backlog: Option<(u64, u64)>,
+    cleanup: Option<Cleanup>,
 }
 
 impl Seals {
     pub(super) fn observe(&mut self, sealer: &Sealer<ChildBuild>, continuous_ns: u64) {
         self.tick = sealer.sealed_tick();
+        self.cleanup = sealer.cleanup();
         self.deferred = sealer.has_deferred_seals();
         self.backlog = sealer
             .backlog_age_seconds()
@@ -129,11 +131,18 @@ impl Reporter {
             .checkpoint
             .age_ns
             .max(seals.age_ns(self.checkpoint.continuous_ns));
+        let cleanup = seals.cleanup;
         drop(seals);
 
         if self.requested {
             let mut buffer = [0; told::LINE_BYTES_MAX];
             tell(&[self.current.encode(&mut buffer)]);
+            // Repeat after each result, so even a dropped all-clear repairs itself.
+            if self.current.reason != Reason::Writing
+                && let Some(cleanup) = cleanup
+            {
+                tell(&[told::cleanup_encode(&cleanup, &mut buffer)]);
+            }
         }
     }
 }

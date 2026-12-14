@@ -1,5 +1,7 @@
 use std::io::Write;
 
+use recording_files::lifecycle::{Cleanup, DELETIONS_PER_PASS_MAX};
+
 use super::LINE_BYTES_MAX;
 
 /// A snapshot of this run. Positions are tick numbers, or zero before the first such tick.
@@ -87,6 +89,42 @@ impl Progress {
         }
         Some(report)
     }
+}
+
+const CLEANUP_PREFIX: &str = "cleanup 1 ";
+
+/// Keep the retention pass separate from per-tick progress. Older helpers can still
+/// report recording progress, and a delayed cleanup never indicates a failed append.
+pub fn cleanup_encode<'a>(cleanup: &Cleanup, buffer: &'a mut [u8; LINE_BYTES_MAX]) -> &'a str {
+    encode_line(
+        buffer,
+        format_args!(
+            "{CLEANUP_PREFIX}{} {} {} {}",
+            cleanup.removed,
+            cleanup.remaining,
+            u8::from(cleanup.incomplete),
+            u8::from(cleanup.failed),
+        ),
+    )
+}
+
+/// Accept only a whole pass result. An unknown line cannot clear an existing warning.
+#[must_use]
+pub fn cleanup_parse(line: &str) -> Option<Cleanup> {
+    if line.len() >= LINE_BYTES_MAX {
+        return None;
+    }
+    let mut fields = line.strip_prefix(CLEANUP_PREFIX)?.split(' ');
+    let cleanup = Cleanup {
+        removed: parse_number(fields.next()?)?,
+        remaining: parse_number(fields.next()?)?,
+        incomplete: parse_flag(fields.next()?)?,
+        failed: parse_flag(fields.next()?)?,
+    };
+    if cleanup.removed > crate::u64_from_usize(DELETIONS_PER_PASS_MAX) || fields.next().is_some() {
+        return None;
+    }
+    Some(cleanup)
 }
 
 fn encode_line<'a>(

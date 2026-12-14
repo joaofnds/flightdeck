@@ -26,7 +26,7 @@ const _: () = assert!(PROTOCOL.len() < LINE_BYTES_MAX);
 mod tests;
 
 mod progress;
-pub use progress::{Progress, Reason};
+pub use progress::{Progress, Reason, cleanup_encode, cleanup_parse};
 
 /// Set to "1" by supervisors that can read progress in addition to the protocol 1 transitions.
 pub const PROGRESS_ENV: &str = "FLIGHTDECK_RECORDING_PROGRESS";
