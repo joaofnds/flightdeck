@@ -145,6 +145,22 @@ fn second_apps_rank(
     Ok(())
 }
 
+/// A failed column can lose every owner name. The other columns still name the rows
+/// that need the explanation. The loss supplies no members and no measured zero.
+pub(super) fn column_loss(apps: &RankedOwners) -> Option<recording_files::read::OwnerReading> {
+    let evidence = apps.evidence();
+    if !apps.ranked().is_empty() || !evidence.incomplete() {
+        return None;
+    }
+    Some(recording_files::read::OwnerReading {
+        value: None,
+        sum: 0,
+        known: Some(0),
+        unknown: 0,
+        evidence,
+    })
+}
+
 /// `count`, a count of one second's Apps or processes, in the width a card counts in, refused as
 /// bytes of the files that fail their checks where it is wider, since no Mac runs that many.
 pub(super) fn counted(count: impl TryInto<u32>) -> Result<u32, FilesError> {

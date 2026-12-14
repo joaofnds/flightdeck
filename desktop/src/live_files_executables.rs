@@ -81,10 +81,14 @@ pub fn second_executables(
 
     let mut groups: Vec<Executable> = Vec::new();
     let mut places: BTreeMap<Vec<u8>, usize> = BTreeMap::new();
+    let mut losses = Vec::new();
     for column in &TABLE_COLUMNS {
         let ranked = seconds
             .ranked_groups_of(measure_index(column.measure), reading)
             .map_err(FilesError::Read)?;
+        if let Some(loss) = super::rankings::column_loss(&ranked) {
+            losses.push((column, loss));
+        }
         for group in ranked.ranked() {
             let index = *places.entry(group.key.clone()).or_insert_with(|| {
                 groups.push(second_executables_group(group.kind, &group.key, &ranked));
@@ -97,6 +101,11 @@ pub fn second_executables(
         }
     }
 
+    for (column, loss) in losses {
+        for group in &mut groups {
+            *(column.subtotal)(group) = subtotal(&loss)?;
+        }
+    }
     Ok(groups)
 }
 

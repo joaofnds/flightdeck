@@ -55,11 +55,15 @@ fn listed_apps(
     let mut apps: Vec<ListedApp> = Vec::new();
     let mut places: BTreeMap<(KeyKind, Vec<u8>), usize> = BTreeMap::new();
     let mut ungrouped_members: u64 = 0;
+    let mut losses = Vec::new();
     for (place, name) in APP_LIST_MEASURES.into_iter().enumerate() {
         let measure = measure_index(name);
         let ranked = seconds
             .ranked_apps_of(measure, reading)
             .map_err(FilesError::Read)?;
+        if let Some(loss) = super::rankings::column_loss(&ranked) {
+            losses.push((place, loss));
+        }
         for app in ranked.ranked() {
             let reading = ranked.reading(app);
             if app.kind == KeyKind::Ungrouped {
@@ -76,6 +80,11 @@ fn listed_apps(
         }
     }
 
+    for (place, loss) in losses {
+        for app in &mut apps {
+            app.readings[place] = Some(loss);
+        }
+    }
     Ok((apps, ungrouped_members))
 }
 

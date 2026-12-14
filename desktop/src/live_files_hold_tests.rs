@@ -1286,6 +1286,48 @@ fn a_held_second_whose_column_is_damaged_shows_no_reading_of_it(cx: &mut TestApp
     close_dashboard_window(&mut context, &page);
 }
 
+#[test]
+fn a_damaged_group_column_explains_the_app_and_executable_readings_it_lost() {
+    // Goal: a refused measure names its loss even if its column could provide no owner names.
+    // Method: seal Steady and Surge, damage the process groups' energy column and hold
+    // Steady. Inspect the App's power card, the group row and their remaining counts.
+    let path = recording_of_apps(("apps-damaged-group-column", 6), USER_NS, [SECOND_NS, 0]);
+    process_started(&Recording::open(&path).unwrap(), MORNING + 120);
+    let measure = crate::live_projection::measure_index("energy_nj");
+    column_damaged(
+        &minute_file(&path, [1; 16], MORNING),
+        ids::group_seconds(measure),
+    );
+    let mut chart = FilesChart::new(path);
+    let key = bundle_key(STEADY);
+    let mut chosen = super::tests::app_chosen(Some(&key));
+    chosen.second = Some(MORNING + 5);
+    let window = TimeWindow {
+        first: MORNING,
+        span: 6,
+    };
+
+    chart
+        .read(
+            "apps",
+            Laid::Held(window),
+            wall_second(MORNING + 120),
+            &chosen,
+        )
+        .unwrap();
+
+    let list = &chart.app_list.as_ref().unwrap().listed;
+    let app = &list["apps"][0];
+    let cards = crate::live_app_views::app_cards(Some(app));
+    assert_eq!(cards[0].reading, "100%");
+    assert_eq!(cards[3].reading, "Unavailable");
+    assert_eq!(cards[3].note, "1 refused");
+    assert_eq!(app["members"], 1);
+    let executable = &chart.executables[0];
+    assert_eq!(executable.instances, 1);
+    assert_eq!(executable.metrics()[4], "Refused");
+}
+
 macro_rules! one_file_hold_cases {
     ($($name:ident: $route:literal;)*) => {$(
         #[gpui::test]
