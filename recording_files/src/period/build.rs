@@ -381,6 +381,25 @@ impl<I: Input> Inputs<I> {
         })
     }
 
+    fn sources<S: ReadAt + ?Sized>(&mut self, source: &S, minutes: &mut Vec<Source>) -> bool {
+        let proof = self.reader.sources(source, minutes);
+        self.noted(proof).is_ok()
+    }
+
+    fn counts<S: ReadAt + ?Sized>(
+        &mut self,
+        source: &S,
+        place: usize,
+        counts: &mut Counts,
+    ) -> bool {
+        let result = self.reader.counts(source).and_then(|column| {
+            counts
+                .take_input(I::OUTPUT, place, column)
+                .map_err(ReadError::from)
+        });
+        self.noted(result).is_ok()
+    }
+
     fn reread<S: ReadAt + ?Sized>(&mut self, source: &S) -> Result<(), Refusal> {
         let read = self.reader.reread(source);
         self.noted(read)
@@ -515,6 +534,7 @@ pub struct PeriodBuilder<I: Input> {
     /// its Apps and then of its process groups each, in the order `owner_column` gives.
     owners_read: Vec<bool>,
     owners: Vec<OwnerSpan>,
+    member_counts: Vec<u8>,
     details: Vec<Detail>,
     /// The columns of kept inputs that failed their checks while the build wrote the period's.
     columns_failed: u64,
@@ -612,6 +632,11 @@ impl<I: Input> PeriodBuilder<I> {
             series: Vec::with_capacity(MACHINE_CHUNK_INSTANCES.strict_mul(spans)),
             owners_read: Vec::with_capacity(inputs.strict_mul(OWNER_COLUMNS)),
             owners: Vec::with_capacity(CHUNK_OWNERS.strict_mul(spans)),
+            member_counts: Vec::with_capacity(
+                OWNERS_MAX
+                    .strict_mul(spans)
+                    .strict_mul(super::members::BYTES_MAX),
+            ),
             details: Vec::with_capacity(spans),
             columns_failed: 0,
         }
@@ -831,7 +856,8 @@ impl<I: Input> PeriodBuilder<I> {
         self.oldest_stamp = u64::MAX;
         self.minutes.clear();
         self.counts.clear();
-        let mut complete = true;
+        let mut all_sources = true;
+        let mut all_counts = true;
         for kept in &mut self.kept {
             if !kept.live {
                 continue;
@@ -859,34 +885,12 @@ impl<I: Input> PeriodBuilder<I> {
             // remain useful to a reader that has no retention cutoff.
             let oldest = self.input.reader.oldest_stamp(sources[kept.source]);
             self.oldest_stamp = self.oldest_stamp.min(self.input.noted(oldest).unwrap_or(0));
-            if complete {
-                let proof = self
-                    .input
-                    .reader
-                    .sources(sources[kept.source], &mut self.minutes);
-                complete = self.input.noted(proof).is_ok();
-                let result = self
-                    .input
-                    .reader
-                    .counts(sources[kept.source])
-                    .and_then(|column| {
-                        self.counts
-                            .take_input(period, kept.place, column)
-                            .map_err(ReadError::from)
-                    });
-                complete &= self.input.noted(result).is_ok();
-            }
+            let source = sources[kept.source];
+            all_sources = all_sources && self.input.sources(source, &mut self.minutes);
+            all_counts = all_counts && self.input.counts(source, kept.place, &mut self.counts);
             kept.runs = start..self.run_map.len();
             places |= 1_u64.strict_shl(u32_from_usize(kept.place));
-            // An input's totals lie within its sum bound, and a period takes at most its inputs'
-            // bound of them, so a period's totals stay within its own (bounds.rs).
-            for (span, totals) in self.input.totals().iter().enumerate() {
-                for (level_totals, &level) in self.totals.iter_mut().zip(period.levels()) {
-                    let target = &mut level_totals[period.span_of(level, kept.place, span)];
-                    target.seconds = target.seconds.strict_add(totals.seconds);
-                    target.elapsed_ns = target.elapsed_ns.strict_add(totals.elapsed_ns);
-                }
-            }
+            inputs_read_totals(period, kept.place, self.input.totals(), &mut self.totals);
             let all = &mut self.summarized;
             self.input.summarized(|summarized| {
                 if let Err(at) = all.binary_search(&summarized) {
@@ -894,8 +898,10 @@ impl<I: Input> PeriodBuilder<I> {
                 }
             });
         }
-        if !complete {
+        if !all_counts {
             self.counts.clear();
+        }
+        if !all_sources {
             self.minutes.clear();
         }
         places
@@ -1120,10 +1126,12 @@ impl<I: Input> PeriodBuilder<I> {
             },
             owners_read,
             owners: merged,
+            member_counts,
             details,
             ..
         } = self;
         frames.clear();
+        member_counts.clear();
         let mut failed = 0_u64;
         let rank = ids::owner(level, groups, measure, Part::Rank);
         writer.column(out, rank, FORM_SIGNED, |values| {
@@ -1156,16 +1164,47 @@ impl<I: Input> PeriodBuilder<I> {
                     );
                     failed = failed.strict_add(u64::from(read.is_err()));
                 }
-                owners_emit((merged, spans), values, (frames, details))?;
+                owners_emit((merged, spans), values, (frames, details), member_counts)?;
             }
             Ok(owners.strict_mul(spans).strict_mul(2))
         })?;
         self.columns_failed = self.columns_failed.strict_add(failed);
+        self.owners_write_details((level, measure, groups), owners.strict_mul(spans), out)
+    }
+
+    fn owners_write_details(
+        &mut self,
+        (level, measure, groups): (Level, usize, bool),
+        count: usize,
+        out: &mut impl WriteAt,
+    ) -> io::Result<()> {
         let ids = FramesIds {
             index: ids::owner(level, groups, measure, Part::Index),
             frames: ids::owner(level, groups, measure, Part::Frames),
         };
-        self.writer.frames(out, ids, &self.frames)
+        self.writer.frames(out, ids, &self.frames)?;
+        let evidence = ids::owner(level, groups, measure, Part::Evidence);
+        self.writer.column(out, evidence, FORM_NAMES, |values| {
+            values.bytes(&self.member_counts)?;
+            Ok(count)
+        })
+    }
+}
+
+fn inputs_read_totals(
+    period: Period,
+    place: usize,
+    input: &[SpanTotals],
+    output: &mut [Vec<SpanTotals>],
+) {
+    // An input's totals lie within its sum bound, and a period takes at most its inputs'
+    // bound of them, so a period's totals stay within its own (bounds.rs).
+    for (span, totals) in input.iter().enumerate() {
+        for (level_totals, &level) in output.iter_mut().zip(period.levels()) {
+            let target = &mut level_totals[period.span_of(level, place, span)];
+            target.seconds = target.seconds.strict_add(totals.seconds);
+            target.elapsed_ns = target.elapsed_ns.strict_add(totals.elapsed_ns);
+        }
     }
 }
 
@@ -1553,10 +1592,12 @@ fn owners_emit(
     (merged, spans): (&[OwnerSpan], usize),
     values: &mut Writer<'_>,
     (frames, details): (&mut FramesWriter, &mut Vec<Detail>),
+    counts: &mut Vec<u8>,
 ) -> Result<(), Refusal> {
     for owner in merged.chunks(spans) {
         for span in owner {
             values.signed(span.summary.sum)?;
+            super::members::append(counts, &span.summary.evidence)?;
         }
         for span in owner {
             values.unsigned(span.summary.withheld)?;

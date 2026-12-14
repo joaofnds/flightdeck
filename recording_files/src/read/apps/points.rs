@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::{FileOwners, OwnerMeasure, OwnersTotal};
+use super::{Evidence, FileOwners, FileReadings, OwnerMeasure, OwnersTotal};
 use crate::apps::KeyKind;
 use crate::convert::{f64_from_i64, f64_from_u64};
 use crate::level::Level;
@@ -37,6 +37,8 @@ struct OwnerPoint {
     totals: SpanTotals,
     drawn: Vec<Option<AppSummary>>,
     other: Option<i64>,
+    evidence: Evidence,
+    losses: Evidence,
 }
 
 impl OwnerPoints {
@@ -63,6 +65,18 @@ impl OwnerPoints {
         let kind = MEASURES[measure].kind;
         let mut points: BTreeMap<u64, OwnerPoint> = BTreeMap::new();
         for file in files.iter().filter(|file| file.holds((measure, owners))) {
+            if let FileReadings::Loss {
+                second, evidence, ..
+            } = &file.readings
+            {
+                if seconds.contains(second) {
+                    let first = second.strict_sub(second.strict_rem(level.span_seconds()));
+                    of_point(&mut points, first, drawn.len())
+                        .losses
+                        .merge(evidence)?;
+                }
+                continue;
+            }
             let taken = file.taken(seconds);
             // Floors a point's second to its span's first.
             let first = |point_index: usize| {
@@ -83,24 +97,24 @@ impl OwnerPoints {
                 let Some(key_index) = file.keys.iter().position(|key| key == owner) else {
                     continue;
                 };
-                file.owner_readings(key_index, taken.clone(), None, |point_index, summary, _| {
-                    if summary.high.is_some() {
-                        others[point_index.strict_sub(taken.start)].remove(summary.sum);
-                    }
+                file.owner_readings(key_index, taken.clone(), None, |point_index, summary| {
+                    others[point_index.strict_sub(taken.start)].remove(summary);
                     of_point(&mut points, first(point_index), drawn.len()).drawn[line]
                         .get_or_insert_default()
                         .merge(kind, summary)
                 })?;
             }
             for (point_index, point_others) in taken.zip(others) {
-                if point_others.count > 0 {
+                let point = of_point(&mut points, first(point_index), drawn.len());
+                point.evidence.merge(&point_others.evidence)?;
+                if point_others.evidence.measured > 0 {
                     let sum = i64::try_from(point_others.sum).map_err(|_| Refusal)?;
-                    let point = of_point(&mut points, first(point_index), drawn.len());
                     let other = point.other.get_or_insert(0);
                     *other = other.checked_add(sum).ok_or(Refusal)?;
                 }
             }
         }
+        of_losses(&mut points)?;
         Ok(Self {
             measure,
             points: points.into_iter().collect(),
@@ -110,6 +124,12 @@ impl OwnerPoints {
     #[must_use]
     pub fn count(&self) -> usize {
         self.points.len()
+    }
+
+    /// How many distinct ticks this point combines, even if the clock repeated a second.
+    #[must_use]
+    pub fn ticks(&self, index: usize) -> u64 {
+        self.points[index].1.totals.seconds
     }
 
     /// The first wall second point `index` stands for.
@@ -124,6 +144,18 @@ impl OwnerPoints {
         self.points
             .binary_search_by_key(&second, |(first, _)| *first)
             .ok()
+    }
+
+    /// The process observations a line includes, also where none yielded a value.
+    #[must_use]
+    pub fn evidence(&self, index: usize, line: OwnerLine) -> Evidence {
+        let point = &self.points[index].1;
+        match line {
+            OwnerLine::Drawn(place) => point.drawn[place]
+                .as_ref()
+                .map_or(point.losses, |summary| summary.evidence),
+            OwnerLine::Other => point.evidence,
+        }
     }
 
     /// What `line` reads at point `index`: a counter's change per second over the point's
@@ -144,6 +176,17 @@ impl OwnerPoints {
     }
 }
 
+/// A dropped process or unreadable column can affect any one of the drawn owners.
+fn of_losses(points: &mut BTreeMap<u64, OwnerPoint>) -> Result<(), Refusal> {
+    for point in points.values_mut() {
+        point.evidence.merge(&point.losses)?;
+        for summary in point.drawn.iter_mut().flatten() {
+            summary.evidence.merge(&point.losses)?;
+        }
+    }
+    Ok(())
+}
+
 /// The point of `points` whose first wall second is `first`, added with no reading where it holds
 /// none, of a chart that draws `drawn` owners.
 fn of_point(points: &mut BTreeMap<u64, OwnerPoint>, first: u64, drawn: usize) -> &mut OwnerPoint {
@@ -151,6 +194,8 @@ fn of_point(points: &mut BTreeMap<u64, OwnerPoint>, first: u64, drawn: usize) ->
         totals: SpanTotals::default(),
         drawn: vec![None; drawn],
         other: None,
+        evidence: Evidence::default(),
+        losses: Evidence::default(),
     })
 }
 

@@ -365,6 +365,8 @@ pub struct AppSecond {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AppSummary {
     pub sum: i64,
+    /// The process observations contributing to this subtotal, including losses.
+    pub evidence: crate::read::Evidence,
     /// A counter's elapsed nanoseconds, or a gauge's seconds, in which every member's value was
     /// withheld.
     pub withheld: u64,
@@ -417,6 +419,24 @@ impl AppSummary {
         Ok(())
     }
 
+    /// One member is measured exactly when its value could contribute to a high.
+    /// Baselines can add missing members without increasing withheld time.
+    pub(crate) fn check_evidence(&self) -> Result<(), Refusal> {
+        let counts = &self.evidence;
+        let missing = counts
+            .missing
+            .checked_add(counts.refused)
+            .and_then(|total| total.checked_add(counts.dropped))
+            .ok_or(Refusal)?;
+        if (counts.measured > 0) != self.high.is_some()
+            || missing < self.partial
+            || (counts.measured == 0 && (missing == 0 || self.sum != 0))
+        {
+            return Err(Refusal);
+        }
+        Ok(())
+    }
+
     /// Checks that each of the summary's sums lies within `sum_max`, the bound of the file
     /// that keeps it (bounds.rs, `MINUTE_SUM_MAX`).
     pub fn check(&self, sum_max: u64) -> Result<(), Refusal> {
@@ -432,6 +452,7 @@ impl AppSummary {
         self.sum = self.sum.checked_add(other.sum).ok_or(Refusal)?;
         self.withheld = self.withheld.checked_add(other.withheld).ok_or(Refusal)?;
         self.partial = self.partial.checked_add(other.partial).ok_or(Refusal)?;
+        self.evidence.merge(&other.evidence)?;
         let mut high = SeriesSummary {
             first: None,
             high: self.high,
@@ -482,6 +503,7 @@ pub fn app_summary_decode(cursor: &mut Cursor<'_>) -> Result<(AppSummary, usize)
     };
     Ok((
         AppSummary {
+            evidence: crate::read::Evidence::default(),
             sum,
             withheld,
             partial,

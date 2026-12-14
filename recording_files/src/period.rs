@@ -30,6 +30,7 @@ use crate::varint::{Cursor, VARINT_BYTES_MAX, Writer};
 use crate::{ReadError, Refusal};
 
 mod build;
+mod members;
 mod sources;
 pub(crate) use sources::Source;
 #[cfg(test)]
@@ -208,11 +209,12 @@ pub enum Part {
     Rank,
     Index,
     Frames,
+    Evidence,
 }
 
 impl Part {
     /// Every part, in the order of their columns.
-    pub const ALL: [Self; 3] = [Self::Rank, Self::Index, Self::Frames];
+    pub const ALL: [Self; 4] = [Self::Rank, Self::Index, Self::Frames, Self::Evidence];
 }
 
 /// The tables every hour or day file holds whatever its levels: its runs, Apps and process
@@ -304,6 +306,7 @@ pub mod ids {
             Part::Rank => 0,
             Part::Index => 1,
             Part::Frames => 2,
+            Part::Evidence => 3,
         };
         assert!(measure < crate::summary::MEASURES.len());
         block(level) | (section << 48) | (crate::convert::u64_from_usize(measure) << 8) | part
@@ -315,7 +318,7 @@ pub mod ids {
     pub fn owner_of(level: Level, id: u64) -> Option<(bool, usize, Part)> {
         for groups in [false, true] {
             for measure in 0..crate::summary::MEASURES.len() {
-                for part in [Part::Rank, Part::Index, Part::Frames] {
+                for part in Part::ALL {
                     if owner(level, groups, measure, part) == id {
                         return Some((groups, measure, part));
                     }
@@ -1174,6 +1177,14 @@ impl PeriodFile {
         let spans = shape.spans();
         self.ranks_read(source, level, (measure, groups), ..rows.end)?;
         self.frames_index(source, level, (measure, groups))?;
+        let counted = self.members_read(source, level, (measure, groups))?;
+        let mut counts = counted.then(|| Cursor::new(&self.output));
+        if let Some(cursor) = &mut counts {
+            for _ in 0..rows.start.strict_mul(spans) {
+                members::decode(cursor)?;
+            }
+        }
+        let whole = rows.end == self.owners_kept(groups);
         let mut places = self
             .frame_index
             .ranges([rows.start, rows.end.saturating_sub(1)].into_iter());
@@ -1197,30 +1208,18 @@ impl PeriodFile {
                 .ranks
                 .get(owner.strict_mul(spans)..owner.strict_add(1).strict_mul(spans))
                 .ok_or(Refusal)?;
-            let mut absent_ranked = false;
-            let row = (count, shape);
             detail_row_decode(
                 &self.frame_output,
-                row,
+                (count, shape),
                 &mut self.details,
-                &mut |span, detail| {
-                    let rank = ranks[span];
-                    if detail.present {
-                        let summary = AppSummary {
-                            sum: rank.sum,
-                            withheld: rank.withheld,
-                            partial: detail.partial,
-                            high: detail.high,
-                        };
-                        each(owner, span, &summary);
-                    } else if rank != Rank::default() {
-                        absent_ranked = true;
-                    }
-                },
+                &mut |_, _| {},
             )?;
-            if absent_ranked {
-                return Err(ReadError::Refused);
-            }
+            members::read_row(ranks, &self.details, &mut counts, |span, summary| {
+                each(owner, span, summary);
+            })?;
+        }
+        if whole && counts.is_some_and(|cursor| !cursor.is_empty()) {
+            return Err(ReadError::Refused);
         }
         Ok(())
     }

@@ -1773,26 +1773,19 @@ fn processes_and_events_out_of_order_read_back() {
     assert_eq!(read.seconds, open.seconds);
 }
 
-/// The length and CRC32C of each minute `sealed` writes from the open files the seal tests use,
-/// pinned when the seal began summarizing the lines a page reads, and their CRC32C again when the
-/// groups' seconds took a column id of their own, which left each length as it was. Before the
-/// seal was chunked,
-/// the seal that decoded the whole minute wrote each to the byte but the minute of 2,000
-/// processes: its CPU
-/// column, 632,750 bytes decompressed, goes to zstd in five chunks, whose block splitter then cuts
-/// a block otherwise, and took 89 bytes more (docs/recording-format.md, Encodings).
+/// The length and CRC32C of each chunked seal, including the optional member
+/// and machine coverage columns. The adjacent test compares both seal paths.
 const SEALED: [(&str, usize, u32); 5] = [
-    ("sixty seconds of twelve processes", 11_140, 813_465_485),
-    ("withheld readings", 6_016, 3_411_966_933),
-    ("400 whole-Mac series a second", 38_558, 893_914_554),
-    ("sixty seconds of 2,000 processes", 476_238, 3_423_107_453),
-    ("1,200 Apps", 128_610, 2_533_732_667),
+    ("sixty seconds of twelve processes", 10_906, 828_021_982),
+    ("withheld readings", 5_934, 1_098_803_375),
+    ("400 whole-Mac series a second", 38_899, 1_739_918_572),
+    ("sixty seconds of 2,000 processes", 476_041, 3_330_421_451),
+    ("1,200 Apps", 132_013, 281_842_489),
 ];
 
 #[test]
-fn a_chunked_seal_writes_the_whole_minute_seal_s_bytes_but_for_long_columns() {
-    // Goal: sealing a chunk of a minute at a time writes the minute file the whole-minute seal
-    // wrote, but for the frames of columns longer than a chunk, so the format stays as it was.
+fn the_chunked_seal_keeps_the_pinned_encoding_of_each_minute() {
+    // Goal: a change to the seal's output must be noticed, even in an optional column.
     // Method: seal the open files the other seal tests use, one of 2,000 processes, whose
     // readings take five passes over the open file, and one of 1,200 Apps, whose summaries take
     // two, and compare each file's length and CRC32C with those pinned.

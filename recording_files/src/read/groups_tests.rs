@@ -159,12 +159,22 @@ fn the_groups_of_one_second_read_with_their_known_and_unknown_members() {
         sum: 50_000_000,
         known: Some(1),
         unknown: 0,
+        evidence: super::Evidence {
+            measured: 1,
+            missing: 0,
+            ..super::Evidence::default()
+        },
     };
     let helper = OwnerReading {
         value: None,
         sum: 0,
         known: Some(0),
         unknown: 1,
+        evidence: super::Evidence {
+            measured: 0,
+            missing: 1,
+            ..super::Evidence::default()
+        },
     };
     assert_eq!(readings, [(STEADY_MAIN, main), (STEADY_HELPER, helper)]);
 }

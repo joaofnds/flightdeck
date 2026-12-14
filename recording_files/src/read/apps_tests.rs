@@ -5,7 +5,9 @@ use model::programs::Program;
 
 use super::gaps_tests::{column_damaged, minute_file_of};
 use super::tests::open_header;
-use super::{OwnerLine, OwnerPoints, OwnerReading, Points, RankedOwners, Reader, ReadingName};
+use super::{
+    Evidence, OwnerLine, OwnerPoints, OwnerReading, Points, RankedOwners, Reader, ReadingName,
+};
 use crate::allocator_count::bytes_kept_by;
 use crate::apps::KeyKind;
 use crate::directory::tests::Scratch;
@@ -40,6 +42,66 @@ pub(super) const STEADY: &str = "/Applications/Steady.app";
 pub(super) const SURGE: &str = "/Applications/Surge.app";
 
 #[test]
+fn the_same_member_counts_explain_a_subtotal_at_every_level() {
+    // Goal: a change in chart width cannot turn an incomplete subtotal into a measured total.
+    // Method: seal one measured member with one each missing, refused and dropped. Read the
+    // App, its group and Other from the ended minute, hour and day.
+    use crate::second::{Absence, ENERGY_NJ};
+    let scratch = Scratch::new("evidence-levels");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MIDNIGHT - 2 * MINUTE - 30);
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    let mut second = Second::new();
+    second_at(&mut second, &mac, 1, 4);
+    second.processes[0].usage.values[ENERGY_NJ] = 90;
+    second.processes[1]
+        .usage
+        .withhold(ENERGY_NJ, Absence::WentBack);
+    second.processes[2]
+        .usage
+        .withhold(ENERGY_NJ, Absence::Refused);
+    second.processes[3]
+        .usage
+        .withhold(ENERGY_NJ, Absence::Overflow);
+    assert_eq!(process.appender.append(&second, two_apps), Outcome::Written);
+    mac.wait(1);
+    record_apps(&mut process, &mut mac, (USER_NS, 2..191), |_| {
+        [Ran::Not, Ran::Not]
+    });
+    for _ in 0..3 {
+        process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    }
+    assert!(holds(&path, |name| matches!(name, FileName::Day { .. })));
+
+    let expected = Evidence {
+        measured: 1,
+        missing: 1,
+        refused: 1,
+        dropped: 1,
+    };
+    for level in Level::ALL {
+        let mut points = Points::with_apps(&[], &[ENERGY])
+            .with_groups((KeyKind::Bundle, STEADY.into()), &[ENERGY]);
+        Reader::new()
+            .read_at(&path, MIDNIGHT - HOUR..MIDNIGHT, level, &mut points)
+            .unwrap();
+        let apps = points.ranked_apps(ENERGY).unwrap();
+        let groups = points.ranked_groups(ENERGY).unwrap();
+
+        assert_eq!(apps.evidence(), expected, "{level:?}");
+        assert_eq!(groups.evidence(), expected, "{level:?}");
+        assert_eq!(readings(&apps)[0].1.sum, 90);
+        let other = points.app_points(ENERGY, &[]).unwrap();
+        assert_eq!(other.evidence(0, OwnerLine::Other), expected);
+        let drawn = points
+            .app_points(ENERGY, &[(KeyKind::Bundle, STEADY.into())])
+            .unwrap();
+        assert_eq!(drawn.evidence(0, OwnerLine::Drawn(0)), expected);
+        assert_eq!(drawn.evidence(0, OwnerLine::Other), Evidence::default());
+    }
+}
+
+#[test]
 fn refused_energy_is_a_gap_in_other_while_measured_inactivity_is_zero() {
     // Goal: a chart can tell refused energy from a measured zero, even in Other.
     // Method: compare two wholly refused members, one idle and one refused, then
@@ -70,6 +132,27 @@ fn refused_energy_is_a_gap_in_other_while_measured_inactivity_is_zero() {
         assert_eq!(points.value(0, OwnerLine::Other), None);
         assert_eq!(points.value(1, OwnerLine::Other), Some(0.0));
         assert_eq!(points.value(2, OwnerLine::Other), Some(0.0));
+        let counts = |measured, refused| Evidence {
+            measured,
+            refused,
+            ..Evidence::default()
+        };
+        for index in 0..3 {
+            let measured = u64::try_from(index).unwrap();
+            assert_eq!(
+                points.evidence(index, OwnerLine::Other),
+                counts(measured, 2 - measured)
+            );
+        }
+        let apps = ranked_apps(
+            &mut Reader::new(),
+            &path,
+            first..first + 3,
+            Level::Second,
+            ENERGY,
+        );
+        assert_eq!(apps.evidence(), counts(3, 3));
+        assert_eq!(readings(&apps)[0].1.evidence, counts(3, 3));
     };
 
     check();
@@ -241,6 +324,11 @@ fn a_page_s_read_ranks_its_apps_under_each_measure_it_asks() {
         sum,
         known: Some(10),
         unknown: 0,
+        evidence: Evidence {
+            measured: 10,
+            missing: 0,
+            ..Evidence::default()
+        },
     };
     let memory = [
         (SURGE, reading(1e9, 2_000_000_000)),
@@ -306,12 +394,22 @@ fn a_minute_whose_groups_seconds_fail_their_checks_adds_no_app_and_keeps_its_lin
         sum: 3_000_000_000,
         known: Some(10),
         unknown: 0,
+        evidence: Evidence {
+            measured: 10,
+            refused: 10,
+            ..Evidence::default()
+        },
     };
     let surge = OwnerReading {
         value: Some(0.0),
         sum: 0,
         known: Some(10),
         unknown: 0,
+        evidence: Evidence {
+            measured: 10,
+            refused: 10,
+            ..Evidence::default()
+        },
     };
     assert_eq!(
         (
@@ -324,10 +422,8 @@ fn a_minute_whose_groups_seconds_fail_their_checks_adds_no_app_and_keeps_its_lin
 }
 
 #[test]
-fn the_apps_points_find_no_point_at_a_second_of_a_minute_whose_groups_seconds_fail() {
-    // Goal: the Apps' points name the point that starts at a wall second they hold, and none at a
-    // second whose minute's App columns failed their checks though the Mac's lines hold it, so a
-    // reader of one second, as the Energy page's readouts are, takes no older second's reading.
+fn a_refused_second_keeps_its_place_and_has_no_app_value() {
+    // Goal: an unavailable reading keeps its reason and cannot show an older value.
     // Method: record Steady and Surge each second, seal the ended minutes, flip a byte of the
     // second minute's column of the groups' CPU seconds, read the ten seconds either side of that
     // minute's start, and find the Apps' points at the last second before it and at its first.
@@ -344,8 +440,10 @@ fn the_apps_points_find_no_point_at_a_second_of_a_minute_whose_groups_seconds_fa
 
     assert_eq!(
         (apps.index_at(first + 59), apps.index_at(first + 60)),
-        (Some(9), None)
+        (Some(9), Some(10))
     );
+    assert_eq!(apps.value(10, OwnerLine::Other), None);
+    assert_eq!(apps.evidence(10, OwnerLine::Other).refused, 1);
 }
 
 #[test]
@@ -410,12 +508,22 @@ fn the_apps_of_one_second_read_with_their_known_and_unknown_members() {
         sum: 300_000_000,
         known: Some(1),
         unknown: 0,
+        evidence: Evidence {
+            measured: 1,
+            missing: 0,
+            ..Evidence::default()
+        },
     };
     let surge = OwnerReading {
         value: None,
         sum: 0,
         known: Some(0),
         unknown: 1,
+        evidence: Evidence {
+            measured: 0,
+            missing: 1,
+            ..Evidence::default()
+        },
     };
     assert_eq!(readings, [(STEADY, steady), (SURGE, surge)]);
 }
@@ -486,6 +594,7 @@ fn the_held_app_and_group_rank_only_the_named_tick_of_a_repeated_second() {
             .read_at(&path, first..first + 1, Level::Second, &mut points)
             .unwrap();
         let both = points.ranked_apps(CPU).unwrap();
+        assert_eq!(points.app_points(CPU, &[]).unwrap().ticks(0), 2);
         assert_eq!(readings(&both)[0].1.value, Some(500_000_000.0));
         for (tick, value) in [(1, 1e9), (2, 0.0)] {
             let name = ReadingName {
@@ -546,9 +655,8 @@ fn the_apps_of_seconds_past_the_read_rank_none() {
 }
 
 #[test]
-fn an_app_ranked_from_the_summaries_of_spans_knows_no_count_of_its_processes() {
-    // Goal: an App ranked over spans the files summarized reads no count of its processes, since
-    // a summary keeps none, rather than a count of zero.
+fn an_app_ranked_from_the_summaries_counts_each_measured_member() {
+    // Goal: a summarized App keeps the same member count as the exact read.
     // Method: record Steady's CPU time for 130 seconds, seal the ended minutes, and rank ten
     // seconds of the first sealed minute at the ten-second level.
     let scratch = Scratch::new("read-apps-span-known");
@@ -574,7 +682,7 @@ fn an_app_ranked_from_the_summaries_of_spans_knows_no_count_of_its_processes() {
         .iter()
         .map(|app| apps.reading(app).known)
         .collect();
-    assert_eq!(known, [None]);
+    assert_eq!(known, [Some(10)]);
 }
 
 #[test]

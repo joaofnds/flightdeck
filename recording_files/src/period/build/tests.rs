@@ -263,6 +263,57 @@ fn app_row(file: &mut PeriodFile, bytes: &[u8], name: &[u8]) -> usize {
 }
 
 #[test]
+fn the_hour_keeps_the_source_of_a_minute_without_counts() {
+    // Goal: a reader can still account for the original minute when its line counts are lost.
+    // Method: remove the count column from a sealed minute. Build the hour from a real file,
+    // whose inode the manifest can certify, and read the single source and its tick back.
+    use crate::directory::tests::Scratch;
+    use crate::lines::counts;
+    use crate::minute::MINUTE_MAGIC;
+    let minute = minute_file_of((1, HOUR * 60), [0], |_| vec![tool(0, 5, 1)]);
+    let (mut columns, fields) = columns_of(&minute, MINUTE_MAGIC);
+    columns.retain(|column| column.id != counts::MINUTE_COUNTS);
+    let bytes = columns_written(&(columns, fields), MINUTE_MAGIC).unwrap();
+    let scratch = Scratch::new("source-without-counts");
+    let path = scratch.0.join("minute");
+    std::fs::write(&path, bytes).unwrap();
+    let minute = std::fs::File::open(&path).unwrap();
+    let mut hour = Vec::new();
+    HourBuilder::hour()
+        .build(
+            &[&minute],
+            PeriodName {
+                start: HOUR,
+                stamp: 99,
+            },
+            &mut hour,
+        )
+        .unwrap();
+    let mut file = PeriodFile::read(hour.as_slice(), Period::Hour).unwrap();
+    let mut sources = Vec::new();
+    file.sources(hour.as_slice(), &mut sources).unwrap();
+    assert_eq!(sources.len(), 1);
+    assert_eq!((sources[0].minute, sources[0].tick), (HOUR * 60, 1_000));
+    let (entry, _) = file.column(hour.as_slice(), counts::PERIOD_COUNTS).unwrap();
+    assert_eq!(entry.value_count, 0);
+}
+
+#[test]
+fn an_hour_keeps_counts_even_when_it_cannot_certify_the_source_inode() {
+    // Goal: counts and the source manifest can fail independently in either direction.
+    // Method: build from bytes that carry all counts but lack an inode.
+    use crate::lines::counts;
+    let (hour, _) = hour_built(
+        HOUR,
+        &[minute_file_of((1, HOUR * 60), [0], |_| vec![tool(0, 5, 1)])],
+    );
+    let mut file = PeriodFile::read(hour.as_slice(), Period::Hour).unwrap();
+    assert!(file.sources(hour.as_slice(), &mut Vec::new()).is_err());
+    let (entry, _) = file.column(hour.as_slice(), counts::PERIOD_COUNTS).unwrap();
+    assert!(entry.value_count > 0);
+}
+
+#[test]
 fn two_runs_in_one_wall_minute_merge_into_its_summaries() {
     // Goal: an hour's minute summary covers every run that read the minute: its sums add, its
     // highest names the run and second that read it, and an App one run did not see takes the

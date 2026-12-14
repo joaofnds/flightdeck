@@ -1,0 +1,153 @@
+//! One observation per process row. The seal already keeps these absences and
+//! attributions, so it need not read process counters again to explain a subtotal.
+use super::{MinuteFile, SPANS};
+use crate::bounds::{PROCESS_ROWS_MAX, PROGRAMS_MAX};
+use crate::column::FORM_NAMES;
+use crate::convert::usize_from_u32;
+use crate::machine::Kind;
+use crate::read::Evidence;
+use crate::second::{Absence, Attribution, PROCESS_READINGS, ProgramUnavailable};
+use crate::summary::{MEASURES, Measure};
+use crate::varint::Cursor;
+use crate::{ReadAt, ReadError};
+
+pub(crate) const MEMBERS: u64 = (3 << 56) | (2 << 32);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Member {
+    Measured,
+    Missing,
+    Refused,
+    Dropped,
+}
+
+impl Member {
+    fn code(self) -> u64 {
+        match self {
+            Self::Measured => 0,
+            Self::Missing => 1,
+            Self::Refused => 2,
+            Self::Dropped => 3,
+        }
+    }
+
+    /// A combined measure counts a member once even when both inputs failed.
+    pub(crate) fn of(
+        measure: &Measure,
+        absences: &[Option<Absence>; PROCESS_READINGS],
+        attribution: Attribution,
+        baseline: bool,
+    ) -> Self {
+        let counter = measure.kind == Kind::Counter;
+        let has = |reason| {
+            measure
+                .readings
+                .iter()
+                .any(|&reading| absences[reading] == Some(reason))
+        };
+        if has(Absence::Overflow)
+            || counter && attribution == Attribution::ProgramUnread(ProgramUnavailable::Exhausted)
+        {
+            Self::Dropped
+        } else if has(Absence::Refused)
+            || counter && attribution == Attribution::ProgramUnread(ProgramUnavailable::Refused)
+        {
+            Self::Refused
+        } else if counter && (attribution != Attribution::App || baseline)
+            || measure
+                .readings
+                .iter()
+                .any(|&reading| absences[reading].is_some())
+        {
+            Self::Missing
+        } else {
+            Self::Measured
+        }
+    }
+
+    pub(crate) fn add(self, evidence: &mut Evidence) {
+        let count = match self {
+            Self::Measured => &mut evidence.measured,
+            Self::Missing => &mut evidence.missing,
+            Self::Refused => &mut evidence.refused,
+            Self::Dropped => &mut evidence.dropped,
+        };
+        *count = count.strict_add(1);
+    }
+}
+
+const STATUS_BITS: usize = MEASURES.len() * 2 + 3;
+const _: () = assert!(STATUS_BITS < 32);
+
+fn shift(measure: usize) -> usize {
+    measure.strict_mul(2).strict_add(3)
+}
+const _: () = assert!(SPANS <= 8);
+
+/// The low three bits give the span. Each measure uses two more bits.
+pub(super) fn status(
+    span: u32,
+    absences: &[Option<Absence>; PROCESS_READINGS],
+    attribution: Attribution,
+    baseline: bool,
+) -> u64 {
+    let mut value = u64::from(span);
+    for (index, measure) in MEASURES.iter().enumerate() {
+        let member = Member::of(measure, absences, attribution, baseline);
+        value |= member.code() << shift(index);
+    }
+    value
+}
+
+impl MinuteFile {
+    /// Hands the requested owner, tick, span and status to the reader once for
+    /// each member. A minute from before the optional column returns false.
+    pub(crate) fn members(
+        &mut self,
+        file: &(impl ReadAt + ?Sized),
+        (measure, groups): (usize, bool),
+        owners: usize,
+        mut each: impl FnMut(usize, usize, usize, Member),
+    ) -> Result<bool, ReadError> {
+        if self.columns.entry(MEMBERS).is_none() {
+            return Ok(false);
+        }
+        let seconds = self.header.seconds;
+        let (entry, bytes) = self.column(file, MEMBERS)?;
+        let rows = usize_from_u32(entry.value_count);
+        if entry.form != FORM_NAMES || rows > PROCESS_ROWS_MAX || owners > PROGRAMS_MAX + 1 {
+            return Err(ReadError::Refused);
+        }
+        let mut cursor = Cursor::new(bytes);
+        let mut read = 0_usize;
+        while read < rows {
+            let app = cursor.index(PROGRAMS_MAX + 1)?;
+            let group = cursor.index(PROGRAMS_MAX + 1)?;
+            let owner = if groups { group } else { app };
+            let count = cursor.index(seconds.strict_add(1))?;
+            if owner >= owners || count == 0 || count > rows.strict_sub(read) {
+                return Err(ReadError::Refused);
+            }
+            read = read.strict_add(count);
+            for _ in 0..count {
+                let tick = cursor.index(seconds)?;
+                let status = cursor.unsigned_u32()?;
+                let span = usize_from_u32(status & 7);
+                if span >= SPANS || status >> STATUS_BITS != 0 {
+                    return Err(ReadError::Refused);
+                }
+                let member = match (status >> shift(measure)) & 3 {
+                    0 => Member::Measured,
+                    1 => Member::Missing,
+                    2 => Member::Refused,
+                    _ => Member::Dropped,
+                };
+                each(owner, tick, span, member);
+            }
+        }
+        if !cursor.is_empty() {
+            return Err(ReadError::Refused);
+        }
+        Ok(true)
+    }
+}

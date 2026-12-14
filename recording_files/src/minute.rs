@@ -9,6 +9,7 @@ use crate::summary::{AppSecond, MEASURES};
 
 mod decode;
 mod encode;
+pub(crate) mod members;
 #[cfg(test)]
 mod tests;
 mod whole;
@@ -266,7 +267,8 @@ const FIXED_COLUMNS: usize = SECONDS_COLUMNS
     + COALITION_COLUMNS
     + EVENT_COLUMNS
     + APP_SUMMARY_COLUMNS
-    + GROUP_SECONDS_COLUMNS;
+    + GROUP_SECONDS_COLUMNS
+    + 1; // Per-member availability across all App and group measures.
 
 /// Adds one member's value under `measure` to its App's second: known where every reading the
 /// measure sums is present and, for a rate, where the App takes the member's changes. Refuses a

@@ -18,6 +18,7 @@ use crate::bounds::{
 use crate::column::{ColumnFile, Entry};
 use crate::compression::Decompressor;
 use crate::convert::u64_from_usize;
+use crate::read::Evidence;
 use crate::read_at::ReadAt;
 use crate::second::{MachineValue, Series};
 use crate::summary::{
@@ -52,6 +53,7 @@ pub struct MinuteFile {
     /// The buffers a whole read places a minute's rows through, held across files so a read of
     /// minute after minute allocates nothing for one no larger than one it read.
     pub(super) placement: PlacementBuffers,
+    members: Vec<[Evidence; SPANS]>,
 }
 
 /// What a whole read of a minute file holds while it places the file's rows by second.
@@ -75,6 +77,7 @@ impl MinuteFile {
             stored: Vec::new(),
             output: Vec::new(),
             placement: PlacementBuffers::default(),
+            members: Vec::new(),
         };
         file.reread(source)?;
         Ok(file)
@@ -89,6 +92,7 @@ impl MinuteFile {
         Self {
             stored: Vec::with_capacity(COLUMN_BYTES_MAX),
             output: Vec::with_capacity(COLUMN_BYTES_MAX),
+            members: Vec::with_capacity(PROGRAMS_MAX + 1),
             ..Self::with_header_room()
         }
     }
@@ -105,6 +109,7 @@ impl MinuteFile {
             stored: Vec::new(),
             output: Vec::new(),
             placement: PlacementBuffers::default(),
+            members: Vec::new(),
         }
     }
 
@@ -227,17 +232,16 @@ impl MinuteFile {
         (measure, groups): (usize, bool),
         owners: usize,
     ) -> Result<Vec<[Option<AppSummary>; SPANS]>, ReadError> {
-        let seconds = self.header.seconds;
-        let (entry, bytes) = self.column(source, app_summary_id(measure, groups))?;
         let mut summaries = vec![[None; SPANS]; owners.min(PROGRAMS_MAX + 1)];
-        let read = OwnerRows {
+        self.app_summaries_rows(
+            source,
+            (measure, groups),
             owners,
-            rows: 0..owners,
-            seconds,
-        };
-        owners_decode(bytes, &entry, read, &mut |owner, span, summary| {
-            summaries[owner][span] = Some(*summary);
-        })?;
+            0..owners,
+            |owner, span, summary| {
+                summaries[owner][span] = Some(*summary);
+            },
+        )?;
         Ok(summaries)
     }
 
@@ -248,14 +252,7 @@ impl MinuteFile {
         (measure, groups): (usize, bool),
         owners: usize,
     ) -> Result<(), ReadError> {
-        let seconds = self.header.seconds;
-        let (entry, bytes) = self.column(source, app_summary_id(measure, groups))?;
-        let read = OwnerRows {
-            owners,
-            rows: 0..owners,
-            seconds,
-        };
-        owners_decode(bytes, &entry, read, &mut |_, _, _| {}).map_err(ReadError::from)
+        self.app_summaries_rows(source, (measure, groups), owners, 0..owners, |_, _, _| {})
     }
 
     /// Hands `each` the summary of measure `measure` of each App, or process group, of the rows
@@ -270,14 +267,46 @@ impl MinuteFile {
         rows: Range<usize>,
         mut each: impl FnMut(usize, usize, &AppSummary),
     ) -> Result<(), ReadError> {
-        let seconds = self.header.seconds;
-        let (entry, bytes) = self.column(source, app_summary_id(measure, groups))?;
+        if owners > PROGRAMS_MAX + 1 || rows.start > rows.end || rows.end > owners {
+            return Err(ReadError::Refused);
+        }
+        let mut counts = std::mem::take(&mut self.members);
+        counts.clear();
+        counts.resize(rows.len(), [Evidence::default(); SPANS]);
+        let counted = self.members(
+            source,
+            (measure, groups),
+            owners,
+            |owner, _, span, member| {
+                if rows.contains(&owner) {
+                    member.add(&mut counts[owner.strict_sub(rows.start)][span]);
+                }
+            },
+        );
+        self.members = counts;
+        let counted = counted?;
         let read = OwnerRows {
             owners,
             rows,
-            seconds,
+            seconds: self.header.seconds,
         };
-        owners_decode(bytes, &entry, read, &mut each).map_err(ReadError::from)
+        let id = app_summary_id(measure, groups);
+        let entry = *self.columns.entry(id).ok_or(Refusal)?;
+        self.columns.column_read(
+            source,
+            &entry,
+            &mut self.decompressor,
+            &mut self.stored,
+            &mut self.output,
+        )?;
+        owners_decode(
+            &self.output,
+            &entry,
+            read,
+            counted.then_some(&self.members),
+            &mut each,
+        )?;
+        Ok(())
     }
 
     /// Hands `each` each second, with its index in the file's seconds, in which a process group
@@ -450,6 +479,7 @@ fn owners_decode(
     bytes: &[u8],
     entry: &Entry,
     read: OwnerRows,
+    counts: Option<&[[Evidence; SPANS]]>,
     each: &mut impl FnMut(usize, usize, &AppSummary),
 ) -> Result<(), Refusal> {
     let OwnerRows {
@@ -468,12 +498,16 @@ fn owners_decode(
             match cursor.unsigned()? {
                 0 => {}
                 1 => {
-                    let (summary, count) = app_summary_decode(&mut cursor)?;
+                    let (mut summary, count) = app_summary_decode(&mut cursor)?;
                     summary.check(MINUTE_SUM_MAX)?;
                     if let Some(high) = summary.high {
                         name_check(high.name, span, seconds)?;
                     }
                     if owner >= rows.start {
+                        if let Some(counts) = counts {
+                            summary.evidence = counts[owner.strict_sub(rows.start)][span];
+                            summary.check_evidence()?;
+                        }
                         each(owner, span, &summary);
                     }
                     read = read.strict_add(count);

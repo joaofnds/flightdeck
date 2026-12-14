@@ -477,6 +477,7 @@ impl MinuteEncoder {
         })?;
         self.encode_passes_columns_app_tables(tables, out)?;
         self.encode_passes_columns_app_summaries(tables, rows, out)?;
+        self.encode_passes_columns_members(tables, out)?;
         self.encode_passes_columns_machine_summaries(tables, out)?;
         self.encode_passes_columns_line_summaries(out)?;
         column_streamed!(
@@ -1013,6 +1014,59 @@ impl MinuteEncoder {
                 StagePass::Again,
             )?;
         }
+    }
+
+    /// One availability column shared by Apps, process groups and all their measures.
+    fn encode_passes_columns_members(
+        &mut self,
+        tables: &OpenTables,
+        out: &mut impl WriteAt,
+    ) -> io::Result<()> {
+        let processes = &self.processes;
+        let grouping = &self.grouping;
+        let absences = &self.process_absences;
+        let attribution = &self.process_attributions;
+        column_streamed!(
+            self.writer,
+            out,
+            super::members::MEMBERS,
+            FORM_NAMES,
+            |segments| {
+                for (process, &present) in processes.presence.iter().enumerate() {
+                    if present == 0 {
+                        continue;
+                    }
+                    let rows = processes.places(process);
+                    let bytes = rows
+                        .len()
+                        .strict_mul(2)
+                        .strict_add(3)
+                        .strict_mul(VARINT_BYTES_MAX);
+                    segments.segment(bytes, |values| {
+                        values.unsigned(u64::from(grouping.process_app[process]))?;
+                        values.unsigned(u64::from(grouping.process_group[process]))?;
+                        values.unsigned(u64_from_usize(rows.len()))?;
+                        let mut left = present;
+                        for row in rows.clone() {
+                            let index = left.trailing_zeros();
+                            left &= left.strict_sub(1);
+                            let tick = &tables.ticks[usize_from_u32(index)];
+                            let span = minute_offset(tick.wall_ns) / 10;
+                            values.unsigned(u64::from(index))?;
+                            values.unsigned(super::members::status(
+                                span,
+                                &absences[row],
+                                attribution[row],
+                                tick.elapsed_ns.is_none(),
+                            ))?;
+                        }
+                        Ok(rows.len())
+                    })?;
+                }
+                Ok(())
+            }
+        );
+        Ok(())
     }
 
     /// One column a whole-Mac reading of its summaries: for each of its instances, the

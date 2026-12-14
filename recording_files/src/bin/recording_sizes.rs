@@ -186,6 +186,7 @@ fn period_group(entry: &Entry) -> String {
     let owner = if groups { "groups" } else { "apps" };
     let part = match part {
         Part::Rank => "ranking",
+        Part::Evidence => "member counts",
         Part::Index => "frames index",
         Part::Frames if entry.stored == STORED_FRAMES => "frames",
         Part::Frames => "frames (one stream)",
