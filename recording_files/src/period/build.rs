@@ -218,6 +218,14 @@ impl Input for MinuteFile {
         measure: (usize, bool),
         owners: usize,
     ) -> Result<(), ReadError> {
+        if owners != 0
+            && self
+                .columns()
+                .entry(crate::minute::members::MEMBERS)
+                .is_none()
+        {
+            return Err(ReadError::Refused);
+        }
         self.app_summaries_check(source, measure, owners)
     }
 
@@ -333,7 +341,12 @@ impl Input for PeriodFile {
         if owners != self.owners_kept(measure.1) {
             return Err(ReadError::Refused);
         }
-        self.owner_summaries_check(source, Period::Day.input_level(), measure)
+        let level = Period::Day.input_level();
+        let evidence = ids::owner(level, measure.1, measure.0, Part::Evidence);
+        if owners != 0 && self.columns().entry(evidence).is_none() {
+            return Err(ReadError::Refused);
+        }
+        self.owner_summaries_check(source, level, measure)
     }
 
     fn owners_each<S: ReadAt + ?Sized>(

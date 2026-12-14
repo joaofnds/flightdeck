@@ -314,6 +314,30 @@ fn an_hour_keeps_counts_even_when_it_cannot_certify_the_source_inode() {
 }
 
 #[test]
+fn a_build_never_reports_partial_member_counts_as_complete() {
+    // Goal: a counted owner and an older one in the same span cannot silently share
+    // the newer one's count. The reader needs to go back to the original ticks.
+    // Method: remove the availability column from one run of a split minute and from
+    // an hour. Each parent must report the affected columns as incomplete.
+    use crate::minute::{MINUTE_MAGIC, members};
+    let mut inputs = minutes(HOUR);
+    let (mut columns, fields) = columns_of(&inputs[0], MINUTE_MAGIC);
+    columns.retain(|column| column.id != members::MEMBERS);
+    inputs[0] = columns_written(&(columns, fields), MINUTE_MAGIC).unwrap();
+    let (_, incomplete) = hour_built(HOUR, &inputs);
+    assert!(incomplete.columns > 0);
+
+    let (hour, _) = hour_built(HOUR, &minutes(HOUR));
+    let magic = Period::Hour.magic();
+    let (mut columns, fields) = columns_of(&hour, magic);
+    let missing = ids::owner(Period::Day.input_level(), false, 0, Part::Evidence);
+    columns.retain(|column| column.id != missing);
+    let input = columns_written(&(columns, fields), magic).unwrap();
+    let (_, incomplete) = day_built(&[input]);
+    assert_eq!(incomplete.columns, 1);
+}
+
+#[test]
 fn two_runs_in_one_wall_minute_merge_into_its_summaries() {
     // Goal: an hour's minute summary covers every run that read the minute: its sums add, its
     // highest names the run and second that read it, and an App one run did not see takes the
