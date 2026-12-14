@@ -952,6 +952,11 @@ impl ColumnFile {
         scratch: &mut Vec<u8>,
         output: &mut Vec<u8>,
     ) -> Result<(), ReadError> {
+        // Frames have a larger limit because they are read one row at a time.
+        // Reject them before sizing either buffer for a whole column.
+        if entry.stored == STORED_FRAMES {
+            return Err(ReadError::Refused);
+        }
         match self.stored(entry) {
             Some(stored) => Ok(Self::column_from(stored, entry, decompressor, output)?),
             None => Self::column(source, entry, decompressor, scratch, output),
