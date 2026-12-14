@@ -102,7 +102,7 @@ fn line_value_disks_every(machine: &[MachineValue], counter: u16) -> Option<&[Ma
     }
     let disks = readings_of(machine, code("disk_failed"));
     let changes = readings_of(machine, counter);
-    if disks.len() != changes.len() {
+    if disks.is_empty() || disks.len() != changes.len() {
         return None;
     }
     for (disk, change) in disks.iter().zip(changes) {

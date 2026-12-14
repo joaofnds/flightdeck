@@ -61,6 +61,47 @@ fn a_damaged_column_draws_the_lines_that_read_it_as_a_gap_of_its_minute() {
 }
 
 #[test]
+fn corrupt_loss_columns_leave_the_measured_values_and_refuse_the_counts() {
+    // Goal: a damaged count cannot make a partial reading look complete.
+    // Method: seal one idle interface and one dropped process row. Damage the two
+    // status columns, then ask for both network and App readings at that tick.
+    let scratch = Scratch::new("damaged-count");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    let mut second = Second::new();
+    cpu_second_at(&mut second, &mac, 1);
+    let series = [
+        "interface_received_bytes",
+        "interfaces_seen",
+        "process_rows_left_out",
+    ]
+    .map(|name| Series {
+        reading: code(name),
+        instance: 0,
+    });
+    for (series, value) in series.into_iter().zip([0, 1, 1]) {
+        second.machine.push(MachineValue { series, value });
+    }
+    assert_eq!(process.append(&second), Outcome::Written);
+    mac.wait(DAY);
+    drop(process);
+    let _next = Process::start(&path, &mac, [2; 16], &mut no_steps).unwrap();
+    for &column in &series[1..] {
+        minute_column_damaged(&path, ids::machine(column));
+    }
+    let measure = super::apps_tests::CPU;
+    let line = Line::NetworkReceived;
+    let mut points = Points::with_apps(&[line], &[measure]);
+    Reader::new()
+        .read_at(&path, DAMAGED, Level::Second, &mut points)
+        .unwrap();
+    assert_eq!(points.value(0, line), Some(0.0));
+    assert_eq!(points.evidence(0, line).refused, 1);
+    assert_eq!(points.ranked_apps(measure).unwrap().evidence().refused, 1);
+}
+
+#[test]
 fn a_damaged_labels_column_draws_the_lines_that_read_labels_as_a_gap_of_its_minute() {
     // Goal: the labels column, which gives each frequency state its clock, costs only the lines
     // that read labels where it fails its checks, for the seconds of its file, as any other
@@ -1003,4 +1044,53 @@ fn within<T: Clone>(drawn: &[(u64, T)], minutes: &BTreeSet<u64>) -> Vec<(u64, T)
         .filter(|(second, _)| minutes.contains(&(second / MINUTE)))
         .cloned()
         .collect()
+}
+
+#[test]
+fn a_dropped_process_row_reaches_the_held_and_reduced_app_totals_once() {
+    // Goal: a dropped row leaves evidence even if it has no surviving owner.
+    // Method: write an otherwise empty tick with two dropped process rows, check
+    // the exact hold and Other, and repeat at every level after the day build.
+    let scratch = Scratch::new("dropped-process");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING - MINUTE);
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    let mut second = Second::new();
+    cpu_second_at(&mut second, &mac, 1);
+    second.machine.push(MachineValue {
+        series: Series {
+            reading: code("process_rows_left_out"),
+            instance: 0,
+        },
+        value: 2,
+    });
+    assert_eq!(process.append(&second), Outcome::Written);
+    let check = || {
+        let measure = super::apps_tests::CPU;
+        let mut points = Points::with_apps(&[], &[measure]);
+        for level in Level::ALL {
+            Reader::new()
+                .read_at(&path, MORNING..MORNING + HOUR, level, &mut points)
+                .unwrap();
+            let ranked = points.ranked_apps(measure).unwrap();
+            assert_eq!(ranked.evidence().dropped, 2, "{level:?}");
+            let other = points.app_points(measure, &[]).unwrap();
+            assert_eq!(
+                other.evidence(0, super::OwnerLine::Other),
+                ranked.evidence()
+            );
+            assert_eq!(other.value(0, super::OwnerLine::Other), None);
+            if level == Level::Second {
+                let held = points
+                    .ranked_apps_of(measure, points.place(0).name())
+                    .unwrap();
+                assert_eq!(held.evidence(), ranked.evidence());
+            }
+        }
+    };
+    check();
+    mac.wait(DAY);
+    drop(process);
+    let _next = Process::start(&path, &mac, [2; 16], &mut no_steps).unwrap();
+    check();
 }

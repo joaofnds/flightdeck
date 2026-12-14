@@ -1,8 +1,11 @@
 //! Evidence behind a whole-Mac line and losses that affect an entire tick.
-use super::{Line, SecondReadings, line_readings, reading_value, readings_of};
-use crate::convert::u64_from_usize;
+use super::{LINES_MAX, Line, SecondReadings, line_readings, reading_value, readings_of};
+use crate::Refusal;
+use crate::column::{Entry, FORM_NAMES, Segments};
+use crate::convert::{u64_from_usize, usize_from_u32, usize_from_u64};
 use crate::machine::code;
 use crate::read::Evidence;
+use crate::varint::{Cursor, VARINT_BYTES_MAX, Writer};
 
 pub(crate) const LOSS_READINGS: [u16; 5] = [
     code("interfaces_seen"),
@@ -13,27 +16,32 @@ pub(crate) const LOSS_READINGS: [u16; 5] = [
 ];
 
 impl SecondReadings<'_> {
-    fn count(&self, reading: u16) -> u64 {
-        match reading_value(self.machine, reading) {
-            None => 0,
-            Some(value) => u64::from(u32::try_from(value).unwrap_or(u32::MAX)),
+    fn count(&self, reading: u16, result: &mut Evidence) -> u64 {
+        if !self.refused.contains(&reading) {
+            let Some(value) = reading_value(self.machine, reading) else {
+                return 0;
+            };
+            if let Ok(count) = u32::try_from(value) {
+                return u64::from(count);
+            }
         }
+        result.refused = result.refused.strict_add(1);
+        0
     }
 
     pub(crate) fn process_losses(&self) -> Evidence {
-        Evidence {
-            dropped: self.count(code("process_rows_left_out")),
-            ..Evidence::default()
-        }
+        let mut result = Evidence::default();
+        result.dropped = self.count(code("process_rows_left_out"), &mut result);
+        result
     }
 
     pub(crate) fn evidence(&self, line: Line, measured: bool) -> Evidence {
         let mut result = Evidence {
             measured: u64::from(measured),
             missing: u64::from(!measured),
-            dropped: self.count(code("machine_values_left_out")),
-            refused: 0,
+            ..Evidence::default()
         };
+        result.dropped = self.count(code("machine_values_left_out"), &mut result);
         let readings = line_readings(line);
         if matches!(
             line,
@@ -46,35 +54,33 @@ impl SecondReadings<'_> {
         ) {
             let present = u64_from_usize(readings_of(self.machine, readings[0]).len());
             result.measured = if measured { present } else { 0 };
-            let expected = self.count(code("interfaces_seen")).max(present).max(1);
+            let expected = self
+                .count(code("interfaces_seen"), &mut result)
+                .max(present)
+                .max(1);
             result.missing = expected.strict_sub(result.measured);
             result.dropped = result
                 .dropped
-                .strict_add(self.count(code("interfaces_left_out")));
+                .strict_add(self.count(code("interfaces_left_out"), &mut result));
         } else if readings.contains(&code("disk_failed")) {
             let disks = readings_of(self.machine, code("disk_failed"));
             let failed = disks.iter().filter(|disk| disk.value != 0).count();
-            result.refused = u64_from_usize(failed);
+            let mut refused = u64_from_usize(failed);
             if reading_value(self.machine, code("disks_scan_state")).is_some_and(|state| state != 0)
             {
-                result.refused = result.refused.strict_add(1);
+                refused = refused.strict_add(1);
             }
-            if result.refused > 0 {
+            if refused > 0 {
+                result.refused = result.refused.strict_add(refused);
                 result.missing = 0;
             }
             result.dropped = result
                 .dropped
-                .strict_add(self.count(code("disks_left_out")));
+                .strict_add(self.count(code("disks_left_out"), &mut result));
         }
         result
     }
 }
-
-use super::LINES_MAX;
-use crate::Refusal;
-use crate::column::{Entry, FORM_NAMES, Segments};
-use crate::convert::usize_from_u32;
-use crate::varint::{Cursor, VARINT_BYTES_MAX, Writer};
 
 pub(crate) const MINUTE_COUNTS: u64 = (4 << 56) | (2 << 32);
 pub(crate) const PERIOD_COUNTS: u64 = 5 << 56;
@@ -176,6 +182,24 @@ impl Counts {
         }
         Ok(1)
     }
+
+    pub(crate) fn take_input(
+        &mut self,
+        period: crate::period::Period,
+        place: usize,
+        column: (Entry, &[u8]),
+    ) -> Result<(), Refusal> {
+        let spans = match period {
+            crate::period::Period::Hour => crate::minute::SPANS,
+            crate::period::Period::Day => 360,
+        };
+        let within = self.spans.strict_div(usize_from_u64(period.places()));
+        let start = place.strict_mul(within);
+        each(column, spans, |line, index, count| {
+            let span = index.strict_mul(within).strict_div(spans); // floors
+            self.add(line, start.strict_add(span), count)
+        })
+    }
 }
 
 pub(crate) fn each(
@@ -232,26 +256,4 @@ pub(crate) fn each(
         return Err(Refusal);
     }
     Ok(())
-}
-
-impl Counts {
-    pub(crate) fn take_input(
-        &mut self,
-        period: crate::period::Period,
-        place: usize,
-        column: (Entry, &[u8]),
-    ) -> Result<(), Refusal> {
-        let spans = match period {
-            crate::period::Period::Hour => crate::minute::SPANS,
-            crate::period::Period::Day => 360,
-        };
-        let within = self
-            .spans
-            .strict_div(crate::convert::usize_from_u64(period.places()));
-        let start = place.strict_mul(within);
-        each(column, spans, |line, index, count| {
-            let span = index.strict_mul(within).strict_div(spans); // floors
-            self.add(line, start.strict_add(span), count)
-        })
-    }
 }

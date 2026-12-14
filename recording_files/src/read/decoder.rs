@@ -63,6 +63,9 @@ impl FileDecoder {
         )?;
         let asked: Vec<_> = owners_read(points.asked()).collect();
         let mut columns = vec![ids::APPS, ids::GROUPS];
+        if !asked.is_empty() {
+            columns.push(crate::minute::members::MEMBERS);
+        }
         columns.extend(
             asked
                 .iter()
@@ -70,13 +73,9 @@ impl FileDecoder {
         );
         self.minute.load(file, &columns)?;
         for owner in asked {
-            minute.owners.extend(owners_kept(self.read_owners_minute(
-                file,
-                owner,
-                points.kept_from,
-            ))?);
+            let read = self.read_owners_minute(file, owner, points.kept_from);
+            minute.owners_take(owner, read)?;
         }
-        minute.incomplete = minute.owners.len() != owners_read(points.asked()).count();
         Ok(minute)
     }
 }
@@ -88,16 +87,49 @@ pub(super) fn rows_owners<'a>(
     decoded: &DecodedFile,
     asked: impl IntoIterator<Item = OwnerMeasure<'a>>,
     retention: (u64, i64),
-    left: &mut usize,
-) -> Result<Vec<Arc<FileOwners>>, ReadError> {
-    let mut owners = Vec::new();
+    (points, left): (&mut Points, &mut usize),
+) -> Result<(), ReadError> {
+    use super::open_cache::{allocated, charge};
+    points.charge_open(left)?;
     for owner in asked {
         let grouping = grouping.get_or_insert_with(AppGrouping::new);
-        if let Some(result) = owners_kept(read_apps_rows(grouping, decoded, owner, retention))? {
-            super::open_cache::charge(left, result.kept_bytes())?;
-            owners.push(result);
+        let first = points.owners.len();
+        let before = allocated(&points.owners);
+        points.owners_take(owner, read_apps_rows(grouping, decoded, owner, retention))?;
+        charge(left, allocated(&points.owners).strict_sub(before))?;
+        for added in &points.owners[first..] {
+            charge(left, added.kept_bytes())?;
         }
     }
-    super::open_cache::charge(left, super::open_cache::allocated(&owners))?;
-    Ok(owners)
+    Ok(())
+}
+
+impl Points {
+    /// A refused column has no reliable member count. Count each affected
+    /// tick once for this measure, including ticks sharing a wall second.
+    fn owners_take(
+        &mut self,
+        owner: OwnerMeasure<'_>,
+        read: Result<FileOwners, ReadError>,
+    ) -> Result<(), ReadError> {
+        if let Some(result) = owners_kept(read)? {
+            self.owners.push(result);
+        } else {
+            self.incomplete = true;
+            let lost = super::Evidence {
+                refused: 1,
+                ..super::Evidence::default()
+            };
+            for place in &self.places {
+                let name = place.name();
+                self.owners.push(Arc::new(FileOwners::loss(
+                    owner,
+                    name.wall_second,
+                    Some(&name),
+                    lost,
+                )));
+            }
+        }
+        Ok(())
+    }
 }

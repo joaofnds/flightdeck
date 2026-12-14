@@ -716,26 +716,18 @@ impl Points {
             points.first_stamp = points.first_stamp.min(stamp);
             let machine = &file.machine
                 [usize_from_u32(second.machine.start)..usize_from_u32(second.machine.end)];
-            let readings = SecondReadings::new(tick, machine, levels, &labels);
-            points.places.push(Place {
+            let readings =
+                SecondReadings::new(tick, machine, levels, &labels).with_refused(refused);
+            let place = Place {
                 wall_ns: tick.wall_ns,
                 boot: file.tables.boot,
                 run: file.tables.run,
                 part: file.tables.part,
                 tick: tick.tick,
-            });
-            for (&line, &gap) in points.lines.iter().zip(&gaps) {
-                let value = (!gap).then(|| line_value(line, &readings)).flatten();
-                points.values.push(value);
-                points.evidence.push(if gap {
-                    Evidence {
-                        refused: 1,
-                        ..Evidence::default()
-                    }
-                } else {
-                    readings.evidence(line, value.is_some())
-                });
-            }
+            };
+            points.places.push(place);
+            points.of_file_losses(&place.name(), &readings.process_losses());
+            points.of_file_lines(&readings, &gaps);
         }
         if !points.places.is_empty() {
             let minute = (file.tables.wall_minute, file.tables.run, file.tables.part);
@@ -751,6 +743,35 @@ impl Points {
             }
         }
         Ok(points)
+    }
+
+    fn of_file_lines(&mut self, readings: &SecondReadings<'_>, gaps: &[bool]) {
+        for (&line, &gap) in self.lines.iter().zip(gaps) {
+            let value = (!gap).then(|| line_value(line, readings)).flatten();
+            self.values.push(value);
+            self.evidence.push(if gap {
+                Evidence {
+                    refused: 1,
+                    ..Evidence::default()
+                }
+            } else {
+                readings.evidence(line, value.is_some())
+            });
+        }
+    }
+
+    fn of_file_losses(&mut self, name: &ReadingName, losses: &Evidence) {
+        if losses.incomplete() {
+            let asked = (&self.lines[..], &self.apps, self.groups.as_ref());
+            for owner in owners_read(asked) {
+                self.owners.push(Arc::new(FileOwners::loss(
+                    owner,
+                    name.wall_second,
+                    Some(name),
+                    *losses,
+                )));
+            }
+        }
     }
 
     /// Points of the lines of these points that hold no reading and a gap of each line over wall
@@ -1518,15 +1539,14 @@ impl Reader {
         };
         let offset_ns = self.open_window.open_offset_ns(&read.file().tables);
         let mut file = points.of_file(read.file(), &[], offset_ns)?;
-        file.charge_open(left)?;
-        file.owners = rows_owners(
+        rows_owners(
             &mut self.decoder.grouping,
             read.file(),
             owners_read(points.asked()),
             (points.kept_from, offset_ns),
-            left,
+            (&mut file, left),
         )?;
-        file.incomplete = stopped || file.owners.len() != owners_read(points.asked()).count();
+        file.incomplete |= stopped;
         Ok(Some((minute, file)))
     }
 

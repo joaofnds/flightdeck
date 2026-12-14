@@ -670,6 +670,42 @@ fn disks(counters: &[(&str, [i64; 2])]) -> Vec<MachineValue> {
 }
 
 #[test]
+fn a_complete_scan_with_no_usable_disk_cannot_measure_idle_io() {
+    // Goal: a dropped disk alone gives no reading. A measured idle pair still gives a subtotal.
+    // Method: compare the same loss with and without two idle disks.
+    let dropped = value("disks_left_out", 0, 1);
+    let mut machine = disks(&[("disk_read_bytes", [0, 0])]);
+    machine.push(dropped);
+    let machine = sorted(machine);
+    let readings = second(&FOLLOWING, &machine, None);
+    assert_eq!(line_value(Line::DiskRead, &readings), Some(0.0));
+    assert_eq!(readings.evidence(Line::DiskRead, true).dropped, 1);
+    assert_eq!(
+        read(
+            Line::DiskRead,
+            vec![value("disks_scan_state", 0, 0), dropped]
+        ),
+        None
+    );
+}
+
+#[test]
+fn invalid_loss_counts_refuse_the_counter_without_inventing_a_loss() {
+    // Goal: an invalid count cannot turn into billions of missed observations.
+    // Method: read a negative overflow count alongside a valid idle interface.
+    let machine = sorted(vec![
+        value("machine_values_left_out", 0, -1),
+        value("interface_received_bytes", 0, 0),
+    ]);
+    let readings = second(&FOLLOWING, &machine, None);
+    let evidence = readings.evidence(Line::NetworkReceived, true);
+    assert_eq!(
+        (evidence.measured, evidence.refused, evidence.dropped),
+        (1, 1, 0)
+    );
+}
+
+#[test]
 fn a_disk_line_sums_every_disk_s_change_per_second() {
     // Goal: the storage charts draw the sum of every disk's change per second, as the viewer's
     // point_totals sums them.

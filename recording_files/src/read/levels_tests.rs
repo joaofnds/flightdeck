@@ -640,6 +640,8 @@ fn an_idle_interface_and_a_reset_keep_their_counts_through_each_build() {
     mac.wait(8);
     drop(process);
     let _next = Process::start(&path, &mac, [2; 16], &mut no_steps).unwrap();
-    assert!(files(&path).iter().any(|(_, name)| name.ends_with(".day")));
+    assert!(files(&path).iter().any(|(directory, name)| {
+        matches!(name_parse(directory, name), Ok(FileName::Day { .. }))
+    }));
     check();
 }

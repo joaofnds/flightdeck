@@ -283,6 +283,17 @@ impl Spans {
             if self.ticks.get(&start) != Some(&count.ticks) {
                 return Err(ReadError::Refused);
             }
+            if count.evidence.incomplete() {
+                let asked = (&self.lines[..], &self.apps, self.groups.as_ref());
+                for owner in owners_read(asked) {
+                    self.owners.push(Arc::new(FileOwners::loss(
+                        owner,
+                        start,
+                        None,
+                        count.evidence,
+                    )));
+                }
+            }
         }
         Ok(())
     }
@@ -837,6 +848,9 @@ fn summaries_minute_columns(asked: Asked<'_>) -> Vec<u64> {
         .map(|line| ids::line_summary(ids::TEN_SECONDS, line.code()))
         .collect();
     columns.extend([ids::SECONDS, counts::MINUTE_COUNTS]);
+    if owners_read(asked).next().is_some() {
+        columns.push(crate::minute::members::MEMBERS);
+    }
     for (measure, owners) in owners_read(asked) {
         // A read of an App's process groups finds the App among the Apps first.
         columns.push(ids::APPS);

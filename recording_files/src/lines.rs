@@ -152,6 +152,7 @@ pub struct SecondReadings<'second> {
     machine: &'second [MachineValue],
     levels: Option<[u32; 2]>,
     labels: &'second [Label],
+    refused: &'second [u16],
 }
 
 impl<'second> SecondReadings<'second> {
@@ -178,7 +179,13 @@ impl<'second> SecondReadings<'second> {
             machine,
             levels,
             labels,
+            refused: &[],
         }
+    }
+
+    pub(crate) fn with_refused(mut self, refused: &'second [u16]) -> Self {
+        self.refused = refused;
+        self
     }
 }
 
