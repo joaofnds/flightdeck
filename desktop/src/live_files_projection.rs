@@ -754,7 +754,7 @@ impl Observations for FilesPoints<'_> {
         }
     }
 
-    fn value(&self, reading: &Reading, index: usize) -> Result<Option<f32>, String> {
+    fn value(&self, reading: &Reading, index: usize) -> Result<(Option<f32>, Evidence), String> {
         let Some(line) = line_of(reading.resource, reading.key, reading.channel) else {
             unreachable!("the files hold no {} line", reading.key);
         };
@@ -762,7 +762,8 @@ impl Observations for FilesPoints<'_> {
         // A line's value is finite, and no line a page reads comes near an f32's largest, so
         // narrowing it only rounds.
         let value = self.points.value(self.first + index, line);
-        Ok(value.and_then(|value| value.to_f32()))
+        let evidence = self.points.evidence(self.first + index, line);
+        Ok((value.and_then(|value| value.to_f32()), evidence))
     }
 
     /// The highest reading of the span a point stands for, named as the files name it. A point of

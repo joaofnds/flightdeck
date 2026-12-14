@@ -96,4 +96,7 @@ pub struct Line {
     /// one reading, and `None` leaves each value standing for itself alone.
     #[serde(skip)]
     pub extremes: Option<LineExtremes>,
+    /// Points with incomplete evidence, in index order. Complete lines allocate nothing here.
+    #[serde(skip)]
+    pub losses: Vec<(usize, recording_files::read::Evidence)>,
 }

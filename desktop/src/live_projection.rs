@@ -3,6 +3,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use num_traits::ToPrimitive;
+use recording_files::read::Evidence;
 use serde_json::Value;
 
 use crate::data::{Line, LineExtremes, LineReach, Panel, Peak};
@@ -66,6 +67,7 @@ pub fn reading_value(
 
     Ok(points
         .value(reading, 0)?
+        .0
         .map(|value| value / reading.divisor))
 }
 
@@ -461,8 +463,8 @@ trait Observations {
     /// The wall clock of observation `index`, in nanoseconds.
     fn wall_ns(&self, index: usize) -> Result<u64, String>;
 
-    /// What `reading` reads at observation `index`, before its divisor.
-    fn value(&self, reading: &Reading, index: usize) -> Result<Option<f32>, String>;
+    /// What `reading` reads at observation `index`, before its divisor, and the evidence behind it.
+    fn value(&self, reading: &Reading, index: usize) -> Result<(Option<f32>, Evidence), String>;
 
     /// How high `reading` reached over what observation `index` stands for, before its divisor, or
     /// `None` where it stands only for itself.
@@ -478,8 +480,11 @@ impl Observations for SummaryPoints<'_> {
         integer(&self.readings[index]["wall_ns"])
     }
 
-    fn value(&self, reading: &Reading, index: usize) -> Result<Option<f32>, String> {
-        panel_reading_value(reading, &self.readings[index])
+    fn value(&self, reading: &Reading, index: usize) -> Result<(Option<f32>, Evidence), String> {
+        Ok((
+            panel_reading_value(reading, &self.readings[index])?,
+            Evidence::default(),
+        ))
     }
 
     /// A summary stands for its own second alone, so it reaches no higher than it reads.
@@ -577,8 +582,12 @@ fn panel_lines<O: Observations + ?Sized>(
     let mut lines = Vec::with_capacity(specification.lines.len());
     for reading in &specification.lines {
         let mut values = Vec::with_capacity(points.count());
+        let mut losses = Vec::new();
         for index in 0..points.count() {
-            let value = points.value(reading, index)?;
+            let (value, evidence) = points.value(reading, index)?;
+            if evidence.incomplete() {
+                losses.push((index, evidence));
+            }
             values.push(value.map(|value| value / reading.divisor));
         }
         lines.push(Line {
@@ -598,6 +607,7 @@ fn panel_lines<O: Observations + ?Sized>(
             ),
             fill: reading.fill,
             extremes: panel_extremes(specification, reading, points)?,
+            losses,
         });
     }
 

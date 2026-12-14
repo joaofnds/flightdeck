@@ -646,7 +646,7 @@ impl Observations for OwnerObservations<'_> {
         self.drawn.wall_ns(index)
     }
 
-    fn value(&self, reading: &Reading, index: usize) -> Result<Option<f32>, String> {
+    fn value(&self, reading: &Reading, index: usize) -> Result<(Option<f32>, Evidence), String> {
         let owners = self
             .points
             .iter()
@@ -656,15 +656,14 @@ impl Observations for OwnerObservations<'_> {
             return self.drawn.value(reading, index);
         };
         let Some(place) = self.places[owners][index] else {
-            return Ok(None);
+            return Ok((None, Evidence::default()));
         };
 
         let line = reading.channel.map_or(OwnerLine::Other, OwnerLine::Drawn);
         // An owner's mean is finite and narrows as a line's value does.
-        Ok(self.points[owners]
-            .1
-            .value(place, line)
-            .and_then(|value| value.to_f32()))
+        let points = &self.points[owners].1;
+        let value = points.value(place, line).and_then(|value| value.to_f32());
+        Ok((value, points.evidence(place, line)))
     }
 
     /// None, since a chart by owner keeps no Data table of its lines' highest readings.

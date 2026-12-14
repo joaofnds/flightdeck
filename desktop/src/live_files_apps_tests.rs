@@ -189,6 +189,47 @@ fn the_cpu_page_s_chart_by_app_ranks_only_the_spans_it_draws() {
     assert_eq!(names, Some(vec!["Other".to_owned(), "Steady".to_owned()]));
 }
 
+#[gpui::test]
+fn the_cpu_legend_marks_each_partial_app_and_other_as_a_subtotal(cx: &mut TestAppContext) {
+    // Goal: a chart cannot present partial CPU as every process's work.
+    // Method: leave one measured and one refused process in each of Steady and Other,
+    // then read both legends and the combined amount on the rendered CPU chart.
+    let mut values = [0; PROCESS_READINGS];
+    values[USER_NS] = 500_000_000;
+    let known = Usage::read(values);
+    let mut refused = known;
+    refused.withhold(USER_NS, Absence::Refused);
+    let path = recording_of_usages(
+        "partial-app-and-other",
+        &[
+            (100, 0, known, Attribution::App),
+            (101, 0, refused, Attribution::App),
+            (102, PROGRAM_UNREAD, known, Attribution::App),
+            (103, PROGRAM_UNREAD, refused, Attribution::App),
+        ],
+    );
+
+    let (page, mut context) = super::tests::window_from_files_on(cx, "cpu", path, MORNING + 6);
+    super::hold_tests::show_every_chart(&mut context);
+    let amount = page.read_with(&context, |page, _| {
+        let chart = page
+            .panels
+            .iter()
+            .find(|panel| panel.id == "live-cpu-apps")
+            .unwrap();
+        page.chart_accessibility_reading(chart).1
+    });
+
+    assert!(amount.contains("; 100% subtotal;"), "{amount}");
+    for label in [
+        "chart-legend:live-cpu-apps:Steady:50% subtotal",
+        "chart-legend:live-cpu-apps:Other:50% subtotal",
+    ] {
+        assert!(context.debug_bounds(label).is_some(), "{label}");
+    }
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
 #[test]
 fn the_cpu_page_s_chart_by_app_draws_the_processes_of_no_app_as_other() {
     // Goal: the CPU page's chart by App draws no line for the processes whose program the

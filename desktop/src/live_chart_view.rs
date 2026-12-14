@@ -219,6 +219,9 @@ impl LiveDashboard {
             .unwrap_or(&panel.unit);
         let reading = line_reading(panel, value, unit);
         if !is_process_disk(panel) {
+            if value.is_some() && chart_line_incomplete(panel, line, index) {
+                return format!("{reading} subtotal");
+            }
             return reading;
         }
 
@@ -701,7 +704,9 @@ impl LiveDashboard {
         for (line_index, line) in panel.lines.iter().take(16).enumerate() {
             let key = chart_legend_key(panel, line_index);
             let reading = self.chart_line_reading(panel, line_index, index);
-            let shown = (panel.lines.len() <= LEGEND_VALUE_LINES_MAX).then_some(reading.as_str());
+            let show = panel.lines.len() <= LEGEND_VALUE_LINES_MAX
+                || chart_line_incomplete(panel, line_index, index);
+            let shown = show.then_some(reading.as_str());
             let label = Self::chart_legends_label(panel, line_index, shown);
             legends = legends.child(
                 div()
@@ -981,7 +986,9 @@ fn is_app_chart(id: &str) -> bool {
 fn app_chart_reading(panel: &Panel, index: Option<usize>) -> String {
     let apps = (0..panel.lines.len()).filter(|line| panel.lines[*line].dashed != Some(true));
     let mut total = None;
+    let mut incomplete = false;
     for line in apps {
+        incomplete |= chart_line_incomplete(panel, line, index);
         if let Some(value) = chart_line_value(panel, line, index) {
             total = Some(total.unwrap_or(0.0) + value);
         }
@@ -991,7 +998,11 @@ fn app_chart_reading(panel: &Panel, index: Option<usize>) -> String {
         || "Unavailable".into(),
         |total| {
             let total = crate::live_projection::quantity_text(total, &panel.unit);
-            format!("{total} all Apps")
+            if incomplete {
+                format!("{total} subtotal")
+            } else {
+                format!("{total} all Apps")
+            }
         },
     )
 }
@@ -1103,6 +1114,15 @@ fn chart_reading(panel: &Panel, line_value: impl Fn(usize) -> Option<f32>) -> St
         &panel.unit
     };
     line_reading(panel, value, unit)
+}
+
+fn chart_line_incomplete(panel: &Panel, line: usize, index: Option<usize>) -> bool {
+    let (Some(line), Some(index)) = (panel.lines.get(line), index) else {
+        return false;
+    };
+    line.losses
+        .binary_search_by_key(&index, |(place, _)| *place)
+        .is_ok()
 }
 
 fn chart_line_value(panel: &Panel, line: usize, index: Option<usize>) -> Option<f32> {
