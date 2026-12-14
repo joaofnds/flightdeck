@@ -83,7 +83,7 @@ impl OwnerPoints {
                 let Some(key_index) = file.keys.iter().position(|key| key == owner) else {
                     continue;
                 };
-                file.owner_readings(key_index, taken.clone(), |point_index, summary, _| {
+                file.owner_readings(key_index, taken.clone(), None, |point_index, summary, _| {
                     others[point_index.strict_sub(taken.start)].remove(summary.sum);
                     of_point(&mut points, first(point_index), drawn.len()).drawn[line]
                         .get_or_insert_default()

@@ -417,6 +417,57 @@ fn the_apps_of_a_reading_are_those_of_the_run_that_read_it() {
     assert_eq!(keys(&apps), [STEADY]);
 }
 
+#[test]
+fn the_held_app_and_group_rank_only_the_named_tick_of_a_repeated_second() {
+    // Goal: a hold distinguishes two changes even in the same part and wall second.
+    // Method: roll back the clock between full CPU and idle. Compare each hold with
+    // the combined range, then repeat after sealing.
+    let scratch = Scratch::new("held-tick");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let first = mac.wall_ns / SECOND_NS;
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record_apps(&mut process, &mut mac, (USER_NS, 1..2), |_| {
+        [Ran::Using(SECOND_NS), Ran::Not]
+    });
+    mac.step_wall(-1);
+    record_apps(&mut process, &mut mac, (USER_NS, 2..3), |_| {
+        [Ran::Using(0), Ran::Not]
+    });
+
+    let mut reader = Reader::new();
+    let mut check = || {
+        let mut points =
+            Points::with_apps(&[], &[CPU]).with_groups((KeyKind::Bundle, STEADY.into()), &[CPU]);
+        reader
+            .read_at(&path, first..first + 1, Level::Second, &mut points)
+            .unwrap();
+        let both = points.ranked_apps(CPU).unwrap();
+        assert_eq!(readings(&both)[0].1.value, Some(500_000_000.0));
+        for (tick, value) in [(1, 1e9), (2, 0.0)] {
+            let name = ReadingName {
+                wall_second: first,
+                run: [1; 16],
+                part: 0,
+                tick,
+            };
+            let apps = points.ranked_apps_of(CPU, name).unwrap();
+            let groups = points.ranked_groups_of(CPU, name).unwrap();
+            assert_eq!(apps.elapsed_ns(), SECOND_NS);
+            assert_eq!(readings(&apps)[0].1.value, Some(value));
+            assert_eq!(readings(&groups)[0].1.value, Some(value));
+        }
+    };
+    check();
+    mac.wait(MINUTE);
+    record_apps(&mut process, &mut mac, (USER_NS, 3..4), |_| {
+        [Ran::Not, Ran::Not]
+    });
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    assert_eq!(minute_files(&path), 1);
+    check();
+}
+
 /// The count of minute files the recording at `path` holds.
 fn minute_files(path: &Path) -> usize {
     let named = files(path)

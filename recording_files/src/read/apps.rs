@@ -354,7 +354,7 @@ impl FileOwners {
         let mut whole = Vec::with_capacity(file.keys.len());
         for owner in 0..file.keys.len() {
             let mut summary: Option<OwnerSummary> = None;
-            file.owner_readings(owner, all.clone(), |point_index, reading, known| {
+            file.owner_readings(owner, all.clone(), None, |point_index, reading, known| {
                 owners_totals[point_index].add(reading.sum);
                 let into = summary.get_or_insert(OwnerSummary {
                     summary: AppSummary::default(),
@@ -431,6 +431,7 @@ impl FileOwners {
         &self,
         owner: usize,
         taken: Range<usize>,
+        tick: Option<u64>,
         mut each: impl FnMut(usize, &AppSummary, Option<u64>) -> Result<(), Refusal>,
     ) -> Result<(), ReadError> {
         let kind = MEASURES[self.measure].kind;
@@ -454,6 +455,9 @@ impl FileOwners {
                     readings.start.strict_add(first)..readings.start.strict_add(end)
                 {
                     let file_tick = &ticks[usize_from_u32(tick_indexes[reading_index])];
+                    if tick.is_some_and(|held| held != file_tick.name.tick) {
+                        continue;
+                    }
                     let second = seconds[reading_index];
                     let mut summary = AppSummary::default();
                     summary.add(kind, second, file_tick.elapsed_ns, file_tick.name)?;
@@ -580,6 +584,25 @@ impl RankedOwners {
         files: impl IntoIterator<Item = &'a Arc<FileOwners>>,
         seconds: &Range<u64>,
     ) -> Result<Self, ReadError> {
+        Self::select((measure, owners), files, None, seconds)
+    }
+
+    /// The named tick alone, even when the clock repeats a second in a single part.
+    pub(super) fn at<'a>(
+        owner_measure: OwnerMeasure<'_>,
+        files: impl IntoIterator<Item = &'a Arc<FileOwners>>,
+        name: &ReadingName,
+        seconds: &Range<u64>,
+    ) -> Result<Self, ReadError> {
+        Self::select(owner_measure, files, Some(name.tick), seconds)
+    }
+
+    fn select<'a>(
+        (measure, owners): OwnerMeasure<'_>,
+        files: impl IntoIterator<Item = &'a Arc<FileOwners>>,
+        tick: Option<u64>,
+        seconds: &Range<u64>,
+    ) -> Result<Self, ReadError> {
         let kind = MEASURES[measure].kind;
         let mut totals = SpanTotals::default();
         let mut ranked: Vec<RankedOwner> = Vec::new();
@@ -589,11 +612,26 @@ impl RankedOwners {
             .filter(|file| file.holds((measure, owners)))
         {
             let taken = file.taken(seconds);
-            for point in &file.points[taken.clone()] {
-                totals.add(point.totals)?;
+            if let Some(held) = tick {
+                let FileReadings::Seconds { ticks, .. } = &file.readings else {
+                    continue;
+                };
+                let Some(found) = ticks.iter().find(|entry| {
+                    entry.name.tick == held && taken.contains(&usize_from_u32(entry.point_index))
+                }) else {
+                    continue;
+                };
+                totals.add(SpanTotals {
+                    seconds: 1,
+                    elapsed_ns: found.elapsed_ns.unwrap_or_default(),
+                })?;
+            } else {
+                for point in &file.points[taken.clone()] {
+                    totals.add(point.totals)?;
+                }
             }
             // A file the range holds whole ranks each owner by its summary over the file.
-            let whole = taken.len() == file.points.len();
+            let whole = tick.is_none() && taken.len() == file.points.len();
             for (index, key) in file.keys.iter().enumerate() {
                 let mut place = None;
                 let mut rank = |summary: &AppSummary, known: Option<u64>| {
@@ -611,7 +649,7 @@ impl RankedOwners {
                         rank(&summary.summary, summary.known)?;
                     }
                 } else {
-                    file.owner_readings(index, taken.clone(), |_, summary, known| {
+                    file.owner_readings(index, taken.clone(), tick, |_, summary, known| {
                         rank(summary, known)
                     })?;
                 }
