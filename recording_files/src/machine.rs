@@ -87,7 +87,7 @@ const fn readings(code: u16, name: &'static str, kind: Kind, instances: u32) -> 
 /// bounds and what the recording process spent. A CPU's ticks take its CPU as their instance, an
 /// interface's counters its interface, a frequency state's time its state, a core's state time
 /// the core times 256 plus the state, a fan its fan and a disk's counters its disk.
-pub const MACHINE_READINGS: [MachineReading; 78] = [
+pub const MACHINE_READINGS: [MachineReading; 79] = [
     reading(1, "gpu_energy_nj", Counter),
     reading(2, "power_watts", Float),
     reading(3, "soc_celsius", Float),
@@ -171,6 +171,8 @@ pub const MACHINE_READINGS: [MachineReading; 78] = [
     reading(107, "recording_cpu_ns", Counter),
     reading(108, "recording_footprint_bytes", Gauge),
     reading(109, "coalition_rows_left_out", Gauge),
+    // Interfaces present this tick with a slot in the run, including any without a change.
+    reading(110, "interfaces_seen", Gauge),
 ];
 
 const _: () = {

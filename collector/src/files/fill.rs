@@ -4,7 +4,9 @@
 //! memory macOS gives untouched, so a run touches the pages of what it reads and allocates nothing
 //! after.
 use model::apps::{Creation, ProgramRead, Unavailable, derive_app_attribution};
-use recording_files::bounds::{LABEL_TEXT_BYTES_MAX, SECOND_EVENTS_MAX};
+use recording_files::bounds::{
+    LABEL_TEXT_BYTES_MAX, MACHINE_VALUES_PER_SECOND_MAX, SECOND_EVENTS_MAX,
+};
 use recording_files::facts::{Facts, Level, facts_encode};
 use recording_files::machine::{
     CORE_STATE_STRIDE, DISKS_MAX, DisksScan, INTERFACES_MAX, STATES_MAX, code,
@@ -19,6 +21,8 @@ use recording_files::second::{
 use super::ExitCPU;
 use recording_files::lifecycle::AppendPosition;
 
+#[cfg(test)]
+mod coverage_tests;
 mod observations;
 use crate::clock::ObservationTimes;
 use crate::coalitions::Coalition;
@@ -239,13 +243,8 @@ impl SecondFill {
                 .and_then(|(_, continuous)| times.continuous_ns.checked_sub(continuous)),
             sources: 0,
         };
-        let mut machine = MachineValues {
-            second,
-            tick,
-            left_out: 0,
-        };
+        let mut machine = MachineValues::new(second, tick);
         self.fill_machine(&mut machine, collector, times);
-        let machine_left_out = machine.left_out;
         let read = ProcessesRead {
             processes: &collector.processes.readings,
             identities: collector.identities.observations(),
@@ -253,26 +252,15 @@ impl SecondFill {
             event_identities: collector.event_identities(),
             listing: collector.listed_pids(),
         };
-        self.fill_processes(second, &read, tick, &program_number);
-        self.fill_coalitions(second, &collector.coalitions.readings, tick);
-        let recording_left_out = self.fill_recording(second, tick);
-        let mut machine = MachineValues {
-            second,
-            tick,
-            left_out: machine_left_out + recording_left_out,
-        };
-        machine.gauge(
-            code("process_rows_left_out"),
-            0,
-            Some(self.process_rows_left_out),
-        );
-        machine.gauge(
+        self.fill_processes(machine.second, &read, tick, &program_number);
+        self.fill_coalitions(machine.second, &collector.coalitions.readings, tick);
+        machine.left_out += self.fill_recording(machine.second, tick);
+        machine.count(code("process_rows_left_out"), self.process_rows_left_out);
+        machine.count(
             code("coalition_rows_left_out"),
-            0,
-            Some(self.coalition_rows_left_out),
+            self.coalition_rows_left_out,
         );
-        let left_out = machine.left_out;
-        machine.gauge(code("machine_values_left_out"), 0, Some(left_out));
+        machine.finish();
         self.previous = Some((tick, times.continuous_ns));
     }
 
@@ -284,7 +272,7 @@ impl SecondFill {
     ) {
         self.fill_machine_cpus(machine, collector);
         self.fill_machine_memory(machine, collector);
-        self.fill_machine_interfaces(machine, collector);
+        self.fill_machine_interfaces(machine, collector.interfaces.readings());
         if let Some(reading) = collector
             .ioreport
             .as_ref()
@@ -401,9 +389,13 @@ impl SecondFill {
     }
 
     /// Each interface's counters under its instance, which its label names by index and name.
-    fn fill_machine_interfaces(&mut self, machine: &mut MachineValues<'_>, collector: &Collector) {
+    fn fill_machine_interfaces(
+        &mut self,
+        machine: &mut MachineValues<'_>,
+        interfaces: &[crate::interfaces::Interface],
+    ) {
         let mut left_out = 0_u64;
-        for interface in collector.interfaces.readings() {
+        for interface in interfaces {
             let found = slot_met(
                 &mut self.interfaces,
                 |slot| slot.index == interface.index && slot.name == interface.name,
@@ -446,7 +438,9 @@ impl SecondFill {
             slot.counters = now;
             slot.at = machine.tick + 1;
         }
-        machine.gauge(code("interfaces_left_out"), 0, Some(left_out));
+        let seen = u64::from(u32_of(interfaces.len())) - left_out;
+        machine.count(code("interfaces_seen"), seen);
+        machine.count(code("interfaces_left_out"), left_out);
     }
 
     /// The GPU's energy and its time in each state, and each core's time in each state, labeled
@@ -508,7 +502,7 @@ impl SecondFill {
             crate::disks::ScanState::Exhausted => DisksScan::Exhausted,
             crate::disks::ScanState::Partial => DisksScan::Partial,
         };
-        machine.gauge(code("disks_scan_state"), 0, Some(state.value()));
+        machine.count(code("disks_scan_state"), state.value());
         let mut left_out = 0_u64;
         for disk in &disks.records[..disks.count] {
             let found = slot_met(
@@ -528,7 +522,7 @@ impl SecondFill {
             let instance = u32_of(slot);
             self.fill_machine_disk(machine, disk, slot, instance);
         }
-        machine.gauge(code("disks_left_out"), 0, Some(left_out));
+        machine.count(code("disks_left_out"), left_out);
     }
 
     fn fill_machine_disk(
@@ -589,11 +583,7 @@ impl SecondFill {
     /// row for it or the row withholds the reading. Returns the values left out, a CPU time past
     /// an `i64` or a value past the second's room.
     pub(crate) fn fill_recording(&self, second: &mut Second, tick: u64) -> u64 {
-        let mut machine = MachineValues {
-            second,
-            tick,
-            left_out: 0,
-        };
+        let mut machine = MachineValues::new(second, tick);
         let Some(row) = self
             .processes
             .row_of_pid(machine.second, self.recording_pid, tick)
@@ -1629,16 +1619,34 @@ struct MachineValues<'second> {
     second: &'second mut Second,
     tick: u64,
     left_out: u64,
+    counts: [(u16, u64); COUNTS_MAX],
+    count: usize,
 }
 
-impl MachineValues<'_> {
+// Two interface counts, two disk counts, five process and event counts and two row counts.
+// The machine loss count itself follows them.
+const COUNTS_MAX: usize = 2 + 2 + 5 + 2;
+const _: () = assert!(COUNTS_MAX < MACHINE_VALUES_PER_SECOND_MAX);
+
+impl<'second> MachineValues<'second> {
+    fn new(second: &'second mut Second, tick: u64) -> Self {
+        assert!(second.machine.capacity() >= MACHINE_VALUES_PER_SECOND_MAX);
+        Self {
+            second,
+            tick,
+            left_out: 0,
+            counts: [(0, 0); COUNTS_MAX],
+            count: 0,
+        }
+    }
+
     /// Whether a table last read at `at` was read at the tick before.
     fn follows(&self, at: u64) -> bool {
         at != 0 && at == self.tick
     }
 
     fn push(&mut self, reading: u16, instance: u32, value: i64) {
-        if self.second.machine.len() < self.second.machine.capacity() {
+        if self.second.machine.len() < MACHINE_VALUES_PER_SECOND_MAX {
             self.second.machine.push(MachineValue {
                 series: Series { reading, instance },
                 value,
@@ -1648,10 +1656,35 @@ impl MachineValues<'_> {
         }
     }
 
+    /// Keep the counts apart until the last value is in, so even a full tick can say
+    /// how much it lost.
+    fn count(&mut self, reading: u16, count: u64) {
+        self.counts[self.count] = (reading, count);
+        self.count += 1;
+    }
+
+    /// Count displaced values as well as those refused earlier.
+    fn finish(mut self) {
+        let values = &mut self.second.machine;
+        let room = MACHINE_VALUES_PER_SECOND_MAX.strict_sub(self.count.strict_add(1));
+        if values.len() > room {
+            self.left_out += u64::from(u32_of(values.len() - room));
+            values.truncate(room);
+        }
+        for index in 0..self.count {
+            let (reading, count) = self.counts[index];
+            self.gauge(reading, 0, Some(count));
+        }
+        self.gauge(code("machine_values_left_out"), 0, Some(self.left_out));
+    }
+
     /// A counter's change from `before`, none where there is no value before or it went back.
     fn counter(&mut self, reading: u16, instance: u32, before: Option<u64>, now: u64) {
-        if let Some(Ok(change)) = before.map(|before| change(before, now)) {
-            self.push(reading, instance, change);
+        match before.map(|before| change(before, now)) {
+            Some(Ok(change)) => self.push(reading, instance, change),
+            Some(Err(Absence::Overflow)) => self.left_out += 1,
+            Some(Err(Absence::WentBack)) | None => {}
+            Some(Err(_)) => unreachable!("a counter change can only reset or overflow"),
         }
     }
 
@@ -1749,20 +1782,15 @@ fn fill_machine_system(machine: &mut MachineValues<'_>, reading: &crate::system:
 /// The processes the tick could not read, and the events the tracker dropped, by kind, as the
 /// tick's counts, which are their own changes.
 fn fill_machine_counts(machine: &mut MachineValues<'_>, collector: &Collector) {
-    machine.gauge(
+    machine.count(
         code("processes_refused"),
-        0,
-        Some(u64::from(collector.processes.refused)),
+        u64::from(collector.processes.refused),
     );
-    machine.gauge(
-        code("processes_gone"),
-        0,
-        Some(u64::from(collector.processes.gone)),
-    );
+    machine.count(code("processes_gone"), u64::from(collector.processes.gone));
     let counts = collector.counts_tick();
-    machine.gauge(code("dropped_starts"), 0, Some(counts.dropped_starts));
-    machine.gauge(code("dropped_execs"), 0, Some(counts.dropped_execs));
-    machine.gauge(code("dropped_exits"), 0, Some(counts.dropped_exits));
+    machine.count(code("dropped_starts"), counts.dropped_starts);
+    machine.count(code("dropped_execs"), counts.dropped_execs);
+    machine.count(code("dropped_exits"), counts.dropped_exits);
 }
 
 /// The machine's facts as an open file's header holds them, written into `buffer`, and the bytes
