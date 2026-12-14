@@ -4,7 +4,7 @@
 //! A tick, event or row starts with wall ns, run, part and tick. A tick adds awake and
 //! continuous ns, process rows left out, dropped starts, execs and exits, then refused
 //! and gone counts across the host. A missing count prints as "-". Reject duplicate wall
-//! seconds since the production ranks would combine ticks from the same run part.
+//! nanoseconds because the rank format identifies each tick by wall ns alone.
 //! Events and rows add pid, unique id, pid version, start awake ns and
 //! the probe name or "-". Events end with kind, number and notice codes from the file.
 //! An extended exit adds a lifetime line with the same place and process, event number,
@@ -264,8 +264,8 @@ fn inspect_ticks(
         if !seconds.contains(&wall_second) {
             continue;
         }
-        if !seen.insert(wall_second) {
-            return Err(io::Error::other("ambiguous wall second in incident"));
+        if !seen.insert(tick.wall_ns) {
+            return Err(io::Error::other("ambiguous wall nanosecond in incident"));
         }
         let place = format!(
             "{}\t{run:032x}\t{}\t{}",

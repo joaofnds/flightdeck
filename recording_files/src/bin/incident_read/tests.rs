@@ -97,10 +97,37 @@ fn an_all_unknown_range_has_no_mean_even_with_an_empty_tick() {
 }
 
 #[test]
-fn two_ticks_in_one_wall_second_are_ambiguous_for_rankings() {
+fn two_ticks_in_one_wall_second_have_separate_incident_rankings() {
     // Goal: a combined second must not be reported twice as independent tick ranks.
     // Method: record a later tick one nanosecond after the first.
     let path = scratch::directory().join("same-second");
+    let directory = path.join("open");
+    fs::create_dir_all(&directory).unwrap();
+    let open = directory.join(open_name(START / 60, RUN, 0).as_str());
+    let mut next = probes();
+    next.events.clear();
+    next.processes[1].usage.values[USER_NS] = 0;
+    next.tick.tick += 1;
+    next.tick.awake_ns += 1;
+    next.tick.continuous_ns += 1;
+    next.tick.wall_ns += 1;
+    fs::write(&open, recording(&[probes(), next])).unwrap();
+    let report = read(&path);
+    for kind in ["app", "group"] {
+        for (offset, mean) in [(0, 7), (1, 0)] {
+            let time = START * 1_000_000_000 + offset;
+            assert!(report.contains(&format!(
+                "rank\ttick\t{time}\t{kind}\tfd_probe_pair\tcpu_ns\t{mean}\t1\t1\t{mean}\n"
+            )));
+        }
+    }
+}
+
+#[test]
+fn the_incident_format_cannot_distinguish_two_ranks_at_the_same_nanosecond() {
+    // Goal: a rank identifies its tick only by wall nanoseconds.
+    // Method: keep the timestamp identical while advancing the tick number.
+    let path = scratch::directory().join("same-instant");
     let directory = path.join("open");
     fs::create_dir_all(&directory).unwrap();
     let open = directory.join(open_name(START / 60, RUN, 0).as_str());
@@ -109,10 +136,9 @@ fn two_ticks_in_one_wall_second_are_ambiguous_for_rankings() {
     next.tick.tick += 1;
     next.tick.awake_ns += 1;
     next.tick.continuous_ns += 1;
-    next.tick.wall_ns += 1;
     fs::write(open, recording(&[probes(), next])).unwrap();
     let error = inspect(&path, &[41], START..START + 1, &mut Vec::new()).unwrap_err();
-    assert!(error.to_string().contains("ambiguous wall second"));
+    assert!(error.to_string().contains("ambiguous wall nanosecond"));
 }
 
 #[test]
