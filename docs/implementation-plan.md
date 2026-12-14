@@ -448,7 +448,7 @@ Keep the native renderer, independent collector, append path and immutable files
 | R4 | E3 | Codex | Verified in private recordings | [153b8423 through 543974fd, review findings fixed](#r4-verification) | Repeat on the R7 candidate and measure whole-process costs. |
 | R5 | E3, P4 | Codex | Verified in private recordings | [25373182 through 69fd1d87, review findings fixed](#r5-verification) | Repeat on the R7 candidate and measure costs on real recordings. |
 | R6 | E3 | Codex | Verified in private recordings | [fa67507f through faea34f5, review findings fixed](#r6-verification) | Repeat with the packaged helpers on the R7 candidate. |
-| R7 | P5, R1–R6 | Lead | Switch blocked | [3953649b private preflight](#r7-private-preflight) | Complete the measurement contract on one candidate. |
+| R7 | P5, R1–R6 | Lead | Switch blocked | [3953649b private preflight](#r7-private-preflight), [2a27ec66 AC benchmarks](r7-ac.md) | Verify discovery, presentation and reopen behavior. Complete the measurement contract on one candidate. |
 | O1 | R7, release authorization | Release owner | Awaiting release | Pending | Verify the installed build identity and process tree. |
 | Q3 | Q1–Q2, R4–R5 | Desktop | Proposed | Pending | Trace reads per route. |
 | Q4 | Q3, R7, files switch released | Desktop | Proposed | Pending | Replay the older spike from Live. |
