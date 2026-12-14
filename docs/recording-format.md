@@ -145,7 +145,10 @@ Each tick reads what the collector reads (docs/collector.md, One tick). One seco
   coalition and how it was noticed, and the events the tracker dropped, by kind. A trial can
   also carry [evidence at exit](#optional-exit-evidence).
 - **The counts** of processes refused and gone, and of the whole-Mac values, interfaces, disks
-  and process rows left out at their bounds.
+  and process rows left out at their bounds. The collector stages up to eleven counts
+  separately. It reserves their places and one for `machine_values_left_out` before
+  finishing the tick. That last count includes values displaced to make room for the
+  counts themselves. The limit stays at 4,096 whole-Mac values.
 
 How the collector fills each part (`collector/src/files/fill.rs`). The tests beside it
 (`collector/src/files/tests.rs`, `tests/exits.rs` and `tests/identity.rs`) fill seconds from
@@ -170,7 +173,10 @@ source into a second and checks it against that read:
   as its number and the name as its text. A disk is its driver's and its medium's registry ids
   together: its label on `disk_read_bytes` holds the driver's id and the disk's name, and its
   label on `disk_written_bytes` the medium's id. Past 1,024 interfaces or 256 disks in a run,
-  the rest are left out and counted.
+  the rest are left out and counted. Gauge 110, `interfaces_seen`, counts the interfaces
+  included in the scan, even those without a usable change. A reset on one of two
+  interfaces leaves a subtotal from the other. Two resets leave a gap. A complete
+  disk scan needs at least one disk with a change to measure zero I/O.
 - **A core's frequency state** is labeled with its clock in kHz, where the clock tables give one
   for the core's count of states. The GPU's states have no clock.
 - **The events** take the tracker's numbers, from 1 in a run. Kind 1 is a start, 2 an exec and 3 an
@@ -251,6 +257,10 @@ numbers do not increase, so a second out of order would cost every second after 
 A reading is named by its wall second, run, part and tick number, and every tie in this document
 is broken in that order: earliest wall second, then the run whose 128 bits sort first, then the
 lowest part, then the lowest tick number.
+
+A held App or executable takes the members and elapsed time of that exact tick.
+The ranking, the Apps list and the links between them keep the name across a
+resize. A chart point that averages both ticks labels the reading “combined”.
 
 ## The open file
 
@@ -404,11 +414,12 @@ columns one page reads next to each other, so a reader merges them into one read
   the hour and day files built from it, though its seconds still draw them.
 
 **Column order.** The App and process group tables come first, then every App measure's summaries,
-then every process group measure's, then the whole-Mac summaries, the readings' before the lines',
-and only then the seconds, each process group's seconds, the identity tables, the whole-Mac
-readings, the per-process and per-coalition columns and the events. A page of an hour or more reads
-each minute file of the current hour for its tables and summaries, which then lie right after the
-header, in its first read or one more, and never reads past them into the seconds it does not draw.
+then every process group measure's and the member statuses. Next come the whole-Mac
+summaries, the readings' before the lines', and the line counts. Then come the seconds,
+each process group's seconds, the identity tables, the whole-Mac
+readings, the per-process and per-coalition columns and the events. A page of an hour or
+more reads the current hour's minute files for their tables and summaries. It also checks
+the tick column against the source ranges and uses exact readings when a summary fails.
 
 *Measured* on 2026-12-07 on minute files the collector wrote on this Mac, of 18 CPUs and 36
 interfaces: 891 columns, 702 of them whole-Mac readings and 145 summaries, 75 of the readings, 50
@@ -418,8 +429,8 @@ of the lines and 20 of the App and process group measures, in a header of 28.7 K
 **Reading one series** is one read of the first 64 KiB, which holds the prefix and a directory of
 this size, a second read only where the header is longer, then one read of the columns a page
 needs, checked against their CRC32C before they are decompressed. A chart by App or by process over
-its newest sixteen minutes reads, from each minute file, the App and process group tables, then
-that measure's column of the process groups' seconds, which lie after the seconds. A chart by App
+its newest sixteen minutes reads each minute's App and process group tables, the member
+statuses where present and that measure's column of the process groups' seconds. A chart by App
 sums each App's groups, and a chart of an App by process decodes the column only through that App's
 groups, which lie together since the group table is sorted by App. Neither reads a process row, so
 a failed process column costs neither, and a failed column of the groups' seconds costs only its
@@ -531,7 +542,7 @@ table.
 **Column order** keeps the columns one chart reads together.
 
 1. The run, App and process group tables, followed by the optional oldest stamp and source
-   ranges shared by both levels.
+   ranges, then the line counts shared by both levels.
 2. Each level, the coarsest first. A chart of a day reads an hour file's minute columns,
    which lie nearest its header.
    1. the columns of each whole-Mac reading, holding its instances' summaries over the level's
@@ -540,13 +551,13 @@ table.
       instances, so a reading or a line of more instances takes a column for each chunk, next to
       each other;
    2. for each App measure, in the order CPU, memory, disk, power, then the other measures, its
-      ranking, its frames index and its frames;
-   3. the same for process groups.
+      ranking, its frames index, its frames and its member counts.
+   3. The same for process groups.
 
 **A ranking** holds, for each App in table order, each span's sum of the App's changes or values,
-and then each span's elapsed time, or seconds, in which every member's value was withheld. That is
-all a chart line of an App needs: its mean over a span is its sum over the span's denominator less
-what it withheld. A page ranks every App from the rankings alone, which are small.
+and then each span's elapsed time, or seconds, in which every member's value was withheld.
+The mean divides the sum by the span's denominator less what it withheld. The member
+counts distinguish an idle App from one with no measured contribution.
 
 **A frames column** holds a row for each App: whether the App had a member in each span, and, for
 each span it had one in, the count of members whose value was not known and its highest, value and
@@ -738,7 +749,8 @@ highest and a hold of the reading it kept give the same value.
 each minute, the count of seconds it holds and the sum of their elapsed times, for the seconds that
 have one. A merge adds every file's span counts and sums. So an App with no row in a file adds
 nothing to its own sums but still takes that file's counts and elapsed time into its denominator,
-which is the rule's "an App with no process adds zero".
+so time without a process still affects the mean of a measured App. A denominator alone
+cannot establish that the App was idle.
 
 **For each App and each process group, and each measure** (CPU, power, disk read, disk written,
 disk read and written, idle wakeups, page-ins, resident memory, memory footprint, threads):
@@ -751,7 +763,51 @@ disk read and written, idle wakeups, page-ins, resident memory, memory footprint
   that count;
 - the highest per-second value, as a change and an elapsed time or as a value, and its name, by
   the same tie-break;
-- the count of members whose change was not known, so a page can say a value is partial.
+- the count of members whose change was unknown and the evidence below.
+
+### Counts behind a reading
+
+A measured contribution can be zero. A missing contribution includes a reset or a
+counter without a baseline. A refusal comes from the source or a failed file check.
+A drop records a capacity loss. A subtotal keeps its measured value and reports
+its losses. Without a measurement, the reading stays absent. Other subtracts the
+selected owners' contributions and counts. A process that vanished before the
+sweep counts as missing. A denied read counts as refused. These and dropped rows
+have no known owner, so they qualify each affected subtotal and count once in
+the overall loss. They do not increase an individual App's membership.
+
+If a column fails and its member count is unknowable, each affected tick counts
+as one refusal for that measure. If a whole source disappears, the number of
+lost ticks is unknown. A surviving span overlapping the gap carries one refusal
+for incomplete coverage. Whole-Mac overflow applies to the tick because the
+writer cannot identify which lines lost inputs.
+
+The following optional columns use the names form and unsigned varints.
+
+- **Minute members** `(3 << 56) | (2 << 32)`. The directory counts process rows.
+  For each process with rows, write its App index, group index and row count,
+  followed by a tick index and status for each row. The low three bits give the
+  ten-second span. Each measure in table order takes two bits above them, with
+  0 measured, 1 missing, 2 refused and 3 dropped. A combined measure counts
+  the member once, with a drop taking precedence over refusal and then absence.
+- **Hour and day members** use part 3 of each owner measure at each level.
+  In owner order, then span order, write the measured count shifted left three
+  bits. Bits 2, 1 and 0 indicate positive missing, refused and dropped counts.
+  Append the indicated counts in that order. The directory counts owner spans.
+- **Line counts** use `(4 << 56) | (2 << 32)` in a minute and `5 << 56` in an
+  hour or day. The directory counts rows. Each row begins with line code and
+  instance. The first pair, 0 and 0, carries losses affecting all process totals.
+  Each row covers six or 360 ten-second spans, or 144 ten-minute spans in a day.
+  Write the tick count for each span. A positive count is followed by measured,
+  missing, refused and dropped counts. The first row must agree with the file's
+  tick totals. A line absent on some ticks gains one missing reading per absent
+  tick. Network measurements count interfaces with changes.
+
+Missing or damaged line counts force a read of finer sources. A build keeps
+independent proof of its inputs even if their counts fail. An older minute's
+group seconds retain known and unknown member counts, but cannot recover the
+original reason for each absence. The reader reduces dense fallback rows to
+ten-second spans before retaining them. It keeps sparse rows when they are smaller.
 
 **Across runs.** A minute file holds its own run's part, an hour file merges every file of the hour,
 a day file merges the day's hour files, and a reader of the current hour merges the minute files of
@@ -904,7 +960,7 @@ past one: it opens a new file with the next part, or it leaves something out and
 | Frequency states of a core or the GPU | 64 | `ACTIVE_STATES_MAX` of the IOReport reader. |
 | Network interfaces a run meets | 1,024 | The interfaces past it are left out and counted. |
 | Physical disks a run meets | 256 | The disks past it are left out and counted. |
-| Whole-Mac values in a second | 4,096 | The values past it are left out and counted. |
+| Whole-Mac values in a second | 4,096 | The counts take priority. Values displaced or past the limit are counted. |
 | Fans | 10 | `FANS_MAX` of the SMC reader. |
 | A name or a path | 4,095 bytes | The program path bound of `collector/src/identity.rs`. |
 | A varint | 10 bytes, within its type's range | |
