@@ -3,43 +3,48 @@
 use std::io;
 
 use super::{
-    Build, Crash, DELETIONS_PER_PASS_MAX, MINUTES_PER_DAY, Notice, OpenListed, PassStep,
-    RetentionPeriod, Sealer, Step, Steps, date_name, name_parse, sync_noted,
+    Build, Cleanup, Crash, MINUTES_PER_DAY, Notice, OpenListed, PassStep, RetentionPeriod, Sealer,
+    Step, Steps, date_name, name_parse, sync_noted,
 };
 
 impl<Builder: Build> Sealer<Builder> {
     pub(super) fn expire_closed(
         &mut self,
         period: RetentionPeriod,
+        cleanup: &mut Cleanup,
         steps: Steps<'_>,
-    ) -> Result<usize, Crash> {
+    ) -> Result<(), Crash> {
         let closed_below = self.shared.closed_below();
-        let mut removed = 0_usize;
         for index in 0..self.opens.entries.len() {
-            if removed == DELETIONS_PER_PASS_MAX {
+            if cleanup.full() {
+                cleanup.incomplete = true;
                 break;
             }
             let listed = self.opens.entries[index];
             if listed.run == self.run && listed.part >= closed_below {
                 continue;
             }
-            if !self.check_expiry(listed, self.clock.kept_from(period)) {
+            if !self.check_expiry(listed, self.clock.kept_from(period), cleanup) {
                 continue;
             }
-            match self.expire_part(listed, period) {
+            match self.expire_part(listed, period, cleanup) {
                 Ok(true) => {
-                    removed = removed.strict_add(1);
+                    cleanup.removed = cleanup.removed.strict_add(1);
                     steps(Step::RetentionDeleted)?;
                 }
                 Ok(false) => {}
-                Err(error) => self.notice(Notice::Failed {
-                    step: PassStep::Delete,
-                    error: error.kind(),
-                }),
+                Err(error) => {
+                    cleanup.deferred();
+                    self.notice(Notice::Failed {
+                        step: PassStep::Delete,
+                        error: error.kind(),
+                    });
+                }
             }
         }
-        if removed > 0 {
+        if cleanup.removed > 0 {
             if let Err(error) = sync_noted(&self.open, &mut self.notices) {
+                cleanup.failed = true;
                 self.notice(Notice::Failed {
                     step: PassStep::Delete,
                     error: error.kind(),
@@ -47,10 +52,15 @@ impl<Builder: Build> Sealer<Builder> {
             }
             self.opens_list();
         }
-        Ok(removed)
+        Ok(())
     }
 
-    fn expire_part(&mut self, listed: OpenListed, period: RetentionPeriod) -> io::Result<bool> {
+    fn expire_part(
+        &mut self,
+        listed: OpenListed,
+        period: RetentionPeriod,
+        cleanup: &mut Cleanup,
+    ) -> io::Result<bool> {
         let file = self.open.open_regular(&listed.name)?;
         let recovered = self.reader.read_tables(&file, &mut self.tables);
         if let Some(error) = recovered.unreadable {
@@ -63,6 +73,7 @@ impl<Builder: Build> Sealer<Builder> {
                 .open_check(&self.tables)
                 .is_err()
         {
+            cleanup.deferred();
             return Ok(false);
         }
         let newest = self.newest_place(&self.tables)?;
@@ -79,13 +90,25 @@ impl<Builder: Build> Sealer<Builder> {
                     .minute_stamp(&day, minute, listed.run, listed.part)?
                     .is_some()
                 {
+                    cleanup.deferred();
                     return Ok(false);
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
-        self.open.remove(&listed.name)?;
-        Ok(true)
+        match self.open.remove(&listed.name) {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => {
+                cleanup.remaining = cleanup.remaining.strict_add(1);
+                cleanup.failed = true;
+                self.notice(Notice::Failed {
+                    step: PassStep::Delete,
+                    error: error.kind(),
+                });
+                Ok(false)
+            }
+        }
     }
 }

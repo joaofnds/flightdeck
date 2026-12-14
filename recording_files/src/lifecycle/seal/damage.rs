@@ -4,8 +4,8 @@ use std::io;
 use std::os::unix::fs::MetadataExt;
 
 use super::{
-    Build, Directory, FileName, Name, Notice, OPEN_ENTRIES_MAX, PassStep, RetentionPeriod,
-    STAMP_MAX, Sealer, name_parse, remove_noted, sync_noted,
+    Build, Cleanup, Directory, FileName, Name, Notice, OPEN_ENTRIES_MAX, PassStep, Removal,
+    RetentionPeriod, STAMP_MAX, Sealer, name_parse, sync_noted,
 };
 use crate::lifecycle::owned_private;
 use crate::names::Isolated;
@@ -284,29 +284,25 @@ impl<Builder: Build> Sealer<Builder> {
     }
 
     /// Count saved evidence before recovery and expire it independently of day listings.
-    pub(super) fn damaged_list(&mut self, period: Option<RetentionPeriod>, room: usize) -> usize {
+    pub(super) fn damaged_list(&mut self, expiry: Option<(RetentionPeriod, &mut Cleanup)>) {
         self.isolation_complete = true;
-        match self.damaged_visit(period, room) {
-            Ok(deleted) => deleted,
-            Err(error) => {
-                self.isolation_complete = false;
-                self.saved = SAVED_MAX;
-                self.notice(Notice::Failed {
-                    step: PassStep::Listing,
-                    error: error.kind(),
-                });
-                0
-            }
+        if let Err(error) = self.damaged_visit(expiry) {
+            self.isolation_complete = false;
+            self.saved = SAVED_MAX;
+            self.notice(Notice::Failed {
+                step: PassStep::Listing,
+                error: error.kind(),
+            });
         }
     }
 
-    fn damaged_visit(&mut self, period: Option<RetentionPeriod>, room: usize) -> io::Result<usize> {
+    fn damaged_visit(&mut self, expiry: Option<(RetentionPeriod, &mut Cleanup)>) -> io::Result<()> {
         self.saved_inodes.clear();
         let directory = match self.root.open_real_directory(&Name::text("damaged")) {
             Ok(directory) => directory,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 self.saved = 0;
-                return Ok(0);
+                return Ok(());
             }
             Err(error) => return Err(error),
         };
@@ -344,22 +340,20 @@ impl<Builder: Build> Sealer<Builder> {
         self.isolation_complete &= !listed.past_bound;
         self.saved = if listed.past_bound { SAVED_MAX } else { count };
         self.listed(Ok(listed));
-        if period.is_none() && saved > 0 {
+        if let Some((period, cleanup)) = expiry {
+            self.remove_evidence(&directory, period, cleanup);
+        } else if saved > 0 {
             self.notice(Notice::IsolatedFiles { count: saved });
         }
-        Ok(self.remove_evidence(&directory, period, room))
+        Ok(())
     }
 
     fn remove_evidence(
         &mut self,
         directory: &Directory,
-        period: Option<RetentionPeriod>,
-        room: usize,
-    ) -> usize {
-        let Some(period) = period else {
-            return 0;
-        };
-        let mut removed = 0_usize;
+        period: RetentionPeriod,
+        cleanup: &mut Cleanup,
+    ) {
         self.saved_inodes.retain(|entry| {
             // An undated link already existed at startup.
             let stamp = if entry.stamp == STAMP_MAX {
@@ -367,16 +361,16 @@ impl<Builder: Build> Sealer<Builder> {
             } else {
                 entry.stamp
             };
-            if removed < room
-                && self.clock.expired(stamp, period)
-                && remove_noted(&self.root, directory, &entry.name(), &mut self.notices)
-            {
-                removed = removed.strict_add(1);
-                return false;
+            if !self.clock.expired(stamp, period) {
+                return true;
             }
-            true
+            match cleanup.unlink(&self.root, directory, &entry.name(), &mut self.notices) {
+                Removal::Kept => true,
+                Removal::Removed | Removal::Absent => {
+                    self.saved = self.saved.strict_sub(1);
+                    false
+                }
+            }
         });
-        self.saved = self.saved.strict_sub(removed);
-        removed
     }
 }

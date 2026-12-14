@@ -361,6 +361,9 @@ fn fail_isolation_and_run_retention(seal: &InterruptedSeal) {
         .sealer
         .pass(&seal.mac.reading(), &mut no_steps)
         .unwrap();
+    let cleanup = process.sealer.cleanup().unwrap();
+    assert!(cleanup.failed && cleanup.incomplete);
+    assert_eq!(cleanup.remaining, 0);
 }
 
 #[test]
@@ -721,6 +724,7 @@ fn an_unreadable_column_after_a_clean_cut_is_kept_until_expiry() {
         .pass(&seal.mac.reading(), &mut no_steps)
         .unwrap();
     assert_eq!(std::fs::read_dir(saved).unwrap().count(), 0);
+    assert!(process.sealer.cleanup().unwrap().removed >= 2);
 }
 
 #[test]

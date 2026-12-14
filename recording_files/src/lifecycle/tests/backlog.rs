@@ -2,8 +2,8 @@ use super::{
     MORNING, Mac, Process, mode_set, no_steps, notices_of, open_part, recording_path, run, seconds,
 };
 use crate::directory::tests::Scratch;
-use crate::lifecycle::Notice;
 use crate::lifecycle::harness::read_seconds;
+use crate::lifecycle::{Cleanup, Notice};
 
 #[test]
 fn a_renamed_minute_counts_only_once_its_directory_is_synced() {
@@ -80,8 +80,17 @@ fn an_unpublished_cutoff_never_authorizes_cleanup() {
             ..
         }
     )));
+    assert_eq!(
+        process.sealer.cleanup(),
+        Some(Cleanup {
+            failed: true,
+            incomplete: true,
+            ..Cleanup::default()
+        })
+    );
     std::fs::remove_dir(path.join(".clock.tmp")).unwrap();
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    assert!(!process.sealer.cleanup().unwrap().failed);
     assert!(
         before
             .iter()
@@ -135,6 +144,7 @@ fn interrupted_cleanup_leaves_the_new_cutoff_visible() {
     mac.wait(240);
     mac.step_wall(-86_400);
 
+    let before = process.sealer.cleanup();
     let interrupted = process.sealer.pass(&mac.reading(), &mut |step| {
         if step == super::Step::RetentionDeleted {
             return Err(super::Crash);
@@ -143,6 +153,7 @@ fn interrupted_cleanup_leaves_the_new_cutoff_visible() {
     });
 
     assert!(interrupted.is_err());
+    assert_eq!(process.sealer.cleanup(), before);
     reader.read_seconds(&path, range, &mut points).unwrap();
     assert_eq!(points.count(), 0);
 }
@@ -210,22 +221,37 @@ fn an_expired_closed_part_leaves_even_while_its_day_refuses_renames() {
     super::period_set(&path, 60);
     mac.wait(20);
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
-    assert!(closed.exists());
+    let kept_at_cutoff = closed.exists();
     mac.wait(1);
     mac.step_wall(-86_400);
     std::fs::write(path.join("period"), b"broken").unwrap();
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
-    assert!(closed.exists());
-    assert!(
-        notices_of(&mut process)
-            .iter()
-            .any(|n| matches!(n, Notice::PeriodUnread(_)))
-    );
+    let kept_without_period = closed.exists();
+    let notices = notices_of(&mut process);
+    let deferred = process.sealer.cleanup();
 
     super::period_set(&path, 60);
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
 
     mode_set(&day, 0o700);
+    assert!(kept_at_cutoff);
+    assert!(kept_without_period);
+    assert!(notices.iter().any(|n| matches!(n, Notice::PeriodUnread(_))));
+    assert_eq!(
+        deferred,
+        Some(Cleanup {
+            failed: true,
+            incomplete: true,
+            ..Cleanup::default()
+        })
+    );
+    assert_eq!(
+        process.sealer.cleanup(),
+        Some(Cleanup {
+            removed: 1,
+            ..Cleanup::default()
+        })
+    );
     assert!(!closed.exists());
     assert!(current.exists());
 }
@@ -257,6 +283,15 @@ fn a_full_batch_of_refused_names_cannot_hide_a_later_file_in_the_same_day() {
 
     assert!(!last.exists());
     assert_eq!(super::names(&day).len(), 4_096);
+    assert_eq!(
+        process.sealer.cleanup(),
+        Some(Cleanup {
+            removed: 1,
+            remaining: 4_096,
+            incomplete: false,
+            failed: true
+        })
+    );
 }
 
 #[test]
@@ -294,6 +329,26 @@ fn failed_unlinks_cannot_spend_the_budget_of_a_writable_day() {
     assert_eq!(removed, 1);
     assert!(!second.exists());
     assert_eq!(super::names(&first).len(), 4_096);
+    assert!(notices_of(&mut process).contains(&Notice::NoticesDropped));
+    assert_eq!(
+        process.sealer.cleanup(),
+        Some(Cleanup {
+            removed: 1,
+            remaining: 4_096,
+            incomplete: false,
+            failed: true
+        })
+    );
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    assert_eq!(
+        process.sealer.cleanup(),
+        Some(Cleanup {
+            removed: 4_096,
+            ..Cleanup::default()
+        })
+    );
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    assert_eq!(process.sealer.cleanup(), Some(Cleanup::default()));
 }
 
 #[test]
@@ -315,10 +370,69 @@ fn a_newer_file_in_an_earlier_day_cannot_strand_4097_expired_minutes() {
         std::fs::write(second.join(name(part, 1).as_str()), []).unwrap();
     }
 
-    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    assert_eq!(process.sealer.cleanup(), None);
+    let calls = crate::allocator_count::allocator_calls_in(|| {
+        process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+        assert!(process.sealer.cleanup().is_some());
+    });
+    assert_eq!(calls, 0);
     assert_eq!(super::names(&second).len(), 1);
+    assert!(notices_of(&mut process).contains(&Notice::DeletionLimit));
+    let cleanup = process.sealer.cleanup().unwrap();
+    assert_eq!(cleanup.removed, 4_096);
+    assert_eq!(cleanup.remaining, 1);
+    assert!(!cleanup.incomplete);
+    assert!(!cleanup.failed);
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
 
+    assert_eq!(
+        process.sealer.cleanup(),
+        Some(Cleanup {
+            removed: 1,
+            ..Cleanup::default()
+        })
+    );
     assert!(kept.exists());
     assert!(!second.exists());
+}
+
+#[test]
+fn reaching_the_limit_leaves_later_days_unassessed() {
+    // Goal: a full batch can leave an unknown number of files in later days.
+    // Method: put exactly one batch in the first day and one more minute in the second.
+    let scratch = Scratch::new("expiry-later-day");
+    let path = recording_path(&scratch.0);
+    let mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
+    let first = path.join("2026-12-01");
+    let second = path.join("2026-12-02");
+    std::fs::create_dir(&first).unwrap();
+    std::fs::create_dir(&second).unwrap();
+    for part in 0..4_096 {
+        let name = crate::names::minute_name(MORNING / 60, run(2), part, 1);
+        std::fs::write(first.join(name.as_str()), []).unwrap();
+    }
+    let last = crate::names::minute_name(MORNING / 60 + 1_440, run(2), 4_096, 1);
+    std::fs::write(second.join(last.as_str()), []).unwrap();
+
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+
+    assert_eq!(
+        process.sealer.cleanup(),
+        Some(Cleanup {
+            removed: 4_096,
+            remaining: 0,
+            incomplete: true,
+            failed: false
+        })
+    );
+    assert!(second.join(last.as_str()).exists());
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    assert_eq!(
+        process.sealer.cleanup(),
+        Some(Cleanup {
+            removed: 1,
+            ..Cleanup::default()
+        })
+    );
 }

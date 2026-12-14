@@ -1,7 +1,7 @@
 //! An old run can fail alongside the same part number in the current run. Keep both
 //! on a bounded schedule, and let summary builds proceed after the initial attempts.
 use super::{
-    Build, Crash, Failure, Notice, OpenListed, SEALS_PER_PASS_MAX, SealEnd, Sealer, Steps,
+    Build, Cleanup, Crash, Failure, Notice, OpenListed, SEALS_PER_PASS_MAX, SealEnd, Sealer, Steps,
     TRIES_MAX,
 };
 
@@ -194,10 +194,19 @@ impl<Builder: Build> Sealer<Builder> {
 
     /// The cached time may postpone a scan, never authorize an unlink. Deletion
     /// rechecks the entire input. Unreadable sources wait for their scheduled retry.
-    pub(super) fn check_expiry(&self, listed: OpenListed, cutoff: u64) -> bool {
-        match self.retry(listed) {
-            Some(retry) => retry.newest.is_some_and(|stamp| stamp < cutoff),
-            None => self.recovered_at.is_some_and(|start| start < cutoff),
-        }
+    pub(super) fn check_expiry(
+        &self,
+        listed: OpenListed,
+        cutoff: u64,
+        cleanup: &mut Cleanup,
+    ) -> bool {
+        let Some(retry) = self.retry(listed) else {
+            return self.recovered_at.is_some_and(|start| start < cutoff);
+        };
+        let Some(stamp) = retry.newest else {
+            cleanup.deferred();
+            return false;
+        };
+        stamp < cutoff
     }
 }

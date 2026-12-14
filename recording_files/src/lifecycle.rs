@@ -41,7 +41,7 @@ pub use child::{
     BUILD_DEADLINE, BuilderOfAnotherBuild, ChildBuild, OTHER_BUILD_EXIT_STATUS,
     RECORDING_PATH_BYTES_MAX,
 };
-pub use seal::{Failure, Notice, PassStep, Sealer};
+pub use seal::{Cleanup, Failure, Notice, PassStep, Sealer};
 
 /// The most day directories a recording holds, entries a day directory holds, and entries
 /// `open/` holds, that the process lists (docs/recording-format.md, Listing directories).

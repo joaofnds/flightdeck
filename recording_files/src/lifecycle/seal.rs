@@ -13,7 +13,7 @@ use super::{
     OPEN_ENTRIES_MAX, PENDING_DAYS_MAX, PENDING_HOURS_MAX, Recording, Run, SEALS_PER_PASS_MAX,
     Shared, Step, Steps, TRIES_MAX, child,
 };
-use crate::convert::usize_from_u64;
+use crate::convert::{u64_from_usize, usize_from_u64};
 use crate::directory::{Directory, ENOTEMPTY, Listed, Listing, Synced, file_sync};
 use crate::minute::MinuteEncoder;
 use crate::names::{
@@ -226,6 +226,58 @@ impl From<Crash> for Failure {
     }
 }
 
+/// Physical cleanup in the last retention pass, independent of the logical cutoff.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cleanup {
+    /// Expired files successfully unlinked.
+    pub removed: u64,
+    /// Known expired files left in place, a lower bound when incomplete.
+    pub remaining: u64,
+    /// Some candidates could not be assessed within this pass.
+    pub incomplete: bool,
+    /// A cleanup operation failed or had to be deferred for safety.
+    pub failed: bool,
+}
+
+enum Removal {
+    Removed,
+    Absent,
+    Kept,
+}
+
+impl Cleanup {
+    fn full(self) -> bool {
+        self.removed == u64_from_usize(DELETIONS_PER_PASS_MAX)
+    }
+
+    fn deferred(&mut self) {
+        self.failed = true;
+        self.incomplete = true;
+    }
+
+    /// Keep a refused name in the count even when the notice buffer filled.
+    fn unlink(
+        &mut self,
+        root: &Directory,
+        directory: &Directory,
+        name: &Name,
+        notices: &mut Vec<Notice>,
+    ) -> Removal {
+        if !self.full() {
+            match remove_noted(root, directory, name, notices) {
+                Removal::Removed => {
+                    self.removed = self.removed.strict_add(1);
+                    return Removal::Removed;
+                }
+                Removal::Absent => return Removal::Absent,
+                Removal::Kept => self.failed = true,
+            }
+        }
+        self.remaining = self.remaining.strict_add(1);
+        Removal::Kept
+    }
+}
+
 /// Seals a recording's open files and keeps its hour and day files and retention, through
 /// buffers and lists taken at its start.
 pub struct Sealer<Builder: Build> {
@@ -262,6 +314,7 @@ pub struct Sealer<Builder: Build> {
     /// Newest checked tick from this attempt, even if publication then fails.
     attempt_stamp: Option<u64>,
     sealed_tick: u64,
+    cleanup: Option<Cleanup>,
     backlog_age_seconds: Option<u64>,
     backlog_count_pending: usize,
     pass_number: u64,
@@ -338,6 +391,7 @@ impl<Builder: Build> Sealer<Builder> {
             seal_tries: Vec::with_capacity(OPEN_ENTRIES_MAX),
             attempt_stamp: None,
             sealed_tick: 0,
+            cleanup: None,
             backlog_age_seconds: None,
             backlog_count_pending: 0,
             notices: Vec::with_capacity(NOTICES_MAX),
@@ -388,6 +442,12 @@ impl<Builder: Build> Sealer<Builder> {
     #[must_use]
     pub fn sealed_tick(&self) -> u64 {
         self.sealed_tick
+    }
+
+    /// The last completed retention pass, absent until the first one finishes.
+    #[must_use]
+    pub fn cleanup(&self) -> Option<Cleanup> {
+        self.cleanup
     }
 
     /// Age of the oldest part awaiting a seal at the end of the last pass,
@@ -480,13 +540,18 @@ impl<Builder: Build> Sealer<Builder> {
         self.opens_list();
         self.build_pending_hour(now, steps)?;
         self.build_pending_day(now, steps)?;
+        let mut cleanup = Cleanup::default();
         match self.publish_clock() {
-            Ok(()) => self.retention(steps)?,
-            Err(error) => self.notice(Notice::Failed {
-                step: PassStep::ClockWrite,
-                error: error.kind(),
-            }),
+            Ok(()) => self.retention(&mut cleanup, steps)?,
+            Err(error) => {
+                cleanup.deferred();
+                self.notice(Notice::Failed {
+                    step: PassStep::ClockWrite,
+                    error: error.kind(),
+                });
+            }
         }
+        self.cleanup = Some(cleanup);
         self.backlog_report();
         self.reserve_keep();
         Ok(())
@@ -518,7 +583,7 @@ impl<Builder: Build> Sealer<Builder> {
     }
 
     fn recover(&mut self, now: &ClockReading, steps: Steps<'_>) -> Result<(), Failure> {
-        self.damaged_list(None, 0);
+        self.damaged_list(None);
         self.earlier_boot_first();
         let opens_count = self.opens.entries.len();
         for index in 0..opens_count {
@@ -1260,26 +1325,30 @@ impl<Builder: Build> Sealer<Builder> {
 
     /// A step back on the wall clock can put fresh minutes in an earlier day.
     /// Check every day under one deletion budget, regardless of the order of its dates.
-    fn retention(&mut self, steps: Steps<'_>) -> Result<(), Crash> {
+    fn retention(&mut self, cleanup: &mut Cleanup, steps: Steps<'_>) -> Result<(), Crash> {
         if !self.opens.complete {
+            cleanup.deferred();
             return Ok(());
         }
 
         let period = match RetentionPeriod::read(&self.root) {
             Ok(period) => period,
             Err(error) => {
+                cleanup.deferred();
                 self.notice(Notice::PeriodUnread(error.kind()));
                 return Ok(());
             }
         };
-        let mut deleted = self.expire_closed(period, steps)?;
+        self.expire_closed(period, cleanup, steps)?;
         if !self.opens.complete {
+            cleanup.deferred();
             return Ok(());
         }
-        deleted = deleted.strict_add(
-            self.damaged_list(Some(period), DELETIONS_PER_PASS_MAX.strict_sub(deleted)),
-        );
+        self.damaged_list(Some((period, cleanup)));
         self.days_list();
+        if !self.isolation_complete || !self.days.complete {
+            cleanup.deferred();
+        }
         self.days.entries.sort_unstable();
         for index in 0..self.days.entries.len() {
             let day_number = self.days.entries[index];
@@ -1289,6 +1358,7 @@ impl<Builder: Build> Sealer<Builder> {
                 // A day deleted since the listing holds nothing to delete.
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => {
+                    cleanup.deferred();
                     self.notice(Notice::Failed {
                         step: PassStep::DayOpen,
                         error: error.kind(),
@@ -1296,8 +1366,9 @@ impl<Builder: Build> Sealer<Builder> {
                     continue;
                 }
             };
-            let kept = self.expire_day(&day, &date, period, &mut deleted, steps)?;
-            if deleted >= DELETIONS_PER_PASS_MAX {
+            let kept = self.expire_day(&day, &date, period, cleanup, steps)?;
+            if cleanup.full() {
+                cleanup.incomplete |= index.strict_add(1) < self.days.entries.len();
                 self.notice(Notice::DeletionLimit);
                 return Ok(());
             }
@@ -1310,6 +1381,7 @@ impl<Builder: Build> Sealer<Builder> {
                 // listing, so the day keeps it and the next day may hold expired files.
                 Err(error) if error.raw_os_error() == Some(ENOTEMPTY) => {}
                 Err(error) => {
+                    cleanup.failed = true;
                     self.notice(Notice::Failed {
                         step: PassStep::DayDelete,
                         error: error.kind(),
@@ -1327,48 +1399,47 @@ impl<Builder: Build> Sealer<Builder> {
         day: &Directory,
         date: &Name,
         period: RetentionPeriod,
-        deleted: &mut usize,
+        cleanup: &mut Cleanup,
         steps: Steps<'_>,
     ) -> Result<bool, Crash> {
         let mut failed = 0_usize;
         for _ in 0..DAY_ENTRIES_MAX.div_ceil(DELETIONS_PER_PASS_MAX) {
-            let (kept, more) = self.retention_listed(day, date, period, failed);
+            let (kept, overflow) = self.retention_listed(day, date, period, failed, cleanup);
             for name in &self.deletions {
-                if *deleted == DELETIONS_PER_PASS_MAX {
-                    return Ok(true);
-                }
-                if remove_noted(&self.root, day, name, &mut self.notices) {
-                    *deleted = deleted.strict_add(1);
-                    steps(Step::RetentionDeleted)?;
-                } else {
-                    failed = failed.strict_add(1);
+                match cleanup.unlink(&self.root, day, name, &mut self.notices) {
+                    Removal::Removed => steps(Step::RetentionDeleted)?,
+                    Removal::Absent => {}
+                    Removal::Kept => failed = failed.strict_add(1),
                 }
             }
-            if !more || *deleted == DELETIONS_PER_PASS_MAX {
+            if overflow == 0 || cleanup.full() {
+                cleanup.remaining = cleanup.remaining.strict_add(overflow);
                 return Ok(kept || failed > 0);
             }
         }
         Ok(true)
     }
 
-    /// Whether this day keeps any files and whether another batch is needed.
+    /// Whether this day keeps fresh files and how many expired names exceed this batch.
     fn retention_listed(
         &mut self,
         day: &Directory,
         date: &Name,
         period: RetentionPeriod,
         mut skip: usize,
-    ) -> (bool, bool) {
+        cleanup: &mut Cleanup,
+    ) -> (bool, u64) {
         self.deletions.clear();
         let deletions = &mut self.deletions;
         let clock = self.clock;
         let mut kept = false;
-        let mut more = false;
+        let mut overflow = 0_u64;
         let listed = self.listing.list(day, DAY_ENTRIES_MAX, |name| {
             let Ok(parsed) = name_parse(date.as_str(), name) else {
                 return;
             };
             let Some(stamp) = retention_stamp(&parsed, &self.opens.entries) else {
+                cleanup.deferred();
                 return;
             };
             if !clock.expired(stamp, period) {
@@ -1378,11 +1449,14 @@ impl<Builder: Build> Sealer<Builder> {
             } else if deletions.len() < DELETIONS_PER_PASS_MAX {
                 deletions.push(parsed.name());
             } else {
-                more = true;
+                overflow = overflow.strict_add(1);
             }
         });
+        if !listed.as_ref().is_ok_and(|listing| !listing.past_bound) {
+            cleanup.deferred();
+        }
         self.listed(listed);
-        (kept, more)
+        (kept, overflow)
     }
 
     /// Lists the day directories of the recording into `days`.
@@ -1648,7 +1722,7 @@ fn remove_noted(
     directory: &Directory,
     name: &Name,
     notices: &mut Vec<Notice>,
-) -> bool {
+) -> Removal {
     let removed = match directory.remove(name) {
         Err(error) if error.kind() == io::ErrorKind::StorageFull => {
             match root.remove(&Name::text("reserve")) {
@@ -1659,18 +1733,19 @@ fn remove_noted(
         other => other,
     };
     if let Err(error) = removed {
-        if error.kind() != io::ErrorKind::NotFound {
-            notice_push(
-                notices,
-                Notice::Failed {
-                    step: PassStep::Delete,
-                    error: error.kind(),
-                },
-            );
+        if error.kind() == io::ErrorKind::NotFound {
+            return Removal::Absent;
         }
-        return false;
+        notice_push(
+            notices,
+            Notice::Failed {
+                step: PassStep::Delete,
+                error: error.kind(),
+            },
+        );
+        return Removal::Kept;
     }
-    true
+    Removal::Removed
 }
 
 /// What a day's directory holds, for the search of a start.
