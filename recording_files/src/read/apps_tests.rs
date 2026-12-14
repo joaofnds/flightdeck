@@ -372,6 +372,71 @@ fn a_refused_app_only_read_reports_the_missing_evidence() {
 }
 
 #[test]
+fn an_empty_group_bitmap_cannot_hide_a_recorded_member() {
+    // Goal: a missing group row cannot make a process disappear without a refusal.
+    // Method: clear both presence words but retain the availability of the withheld member.
+    check_conflicting_group_seconds(&[0, 0]);
+}
+
+#[test]
+fn a_group_cannot_claim_measured_inactivity_for_a_missing_member() {
+    // Goal: a known zero must agree with the recorded availability of that member.
+    // Method: report the tick as present with one known, zero unknown and a zero sum.
+    check_conflicting_group_seconds(&[1, 0, 1, 0, 0]);
+}
+
+/// Seal one missing energy reading, then replace only its group's seconds,
+/// including their value count and checksum. Both views must refuse that tick.
+fn check_conflicting_group_seconds(replacement: &[u8]) {
+    use crate::second::{Absence, ENERGY_NJ};
+    use crate::test_files::{columns_of, columns_written};
+    let scratch = Scratch::new("conflicting-group");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let first = mac.wall_ns / SECOND_NS;
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    let mut second = Second::new();
+    second_at(&mut second, &mac, 1, 1);
+    second.processes[0]
+        .usage
+        .withhold(ENERGY_NJ, Absence::WentBack);
+    assert_eq!(process.appender.append(&second, two_apps), Outcome::Written);
+    mac.wait(MINUTE);
+    record_apps(&mut process, &mut mac, (USER_NS, 2..3), |_| {
+        [Ran::Not, Ran::Not]
+    });
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let minute = minute_file_of(&path, first / MINUTE);
+    let (mut columns, fields) = columns_of(&std::fs::read(&minute).unwrap(), MINUTE_MAGIC);
+    let column = columns
+        .iter_mut()
+        .find(|column| column.id == ids::group_seconds(ENERGY))
+        .unwrap();
+    assert_eq!(column.bytes, [1, 0, 0, 1]);
+    column.bytes = replacement.to_vec();
+    column.count = u32::try_from(replacement.len()).unwrap();
+    let bytes = columns_written(&(columns, fields), MINUTE_MAGIC).unwrap();
+    std::fs::write(&minute, bytes).unwrap();
+
+    let mut points =
+        Points::with_apps(&[], &[ENERGY]).with_groups((KeyKind::Bundle, STEADY.into()), &[ENERGY]);
+    Reader::new()
+        .read_at(&path, first..first + 1, Level::Second, &mut points)
+        .unwrap();
+    let apps = points.ranked_apps(ENERGY).unwrap();
+    let groups = points.ranked_groups(ENERGY).unwrap();
+
+    let expected = Evidence {
+        refused: 1,
+        ..Evidence::default()
+    };
+    assert_eq!(apps.evidence(), expected);
+    assert_eq!(groups.evidence(), expected);
+    assert!(readings(&apps).is_empty());
+    assert!(readings(&groups).is_empty());
+}
+
+#[test]
 fn a_minute_whose_groups_seconds_fail_their_checks_adds_no_app_and_keeps_its_lines() {
     // Goal: a minute file whose App columns fail their checks adds no App to the page, and its
     // lines read as they would (docs/recording-format.md, The minute file).

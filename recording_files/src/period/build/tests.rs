@@ -338,6 +338,40 @@ fn a_build_never_reports_partial_member_counts_as_complete() {
 }
 
 #[test]
+fn the_hour_refuses_a_zero_without_a_measured_member() {
+    // Goal: a zero in a frame needs a measured member, just as a group second does.
+    // Method: turn the single measured CPU observation into a missing one, leaving its
+    // recorded zero intact. Rewrite the column with a matching checksum.
+    check_conflicting_members(0, &[4, 1]);
+}
+
+#[test]
+fn the_hour_refuses_members_in_an_absent_span() {
+    // Goal: a frame cannot silently discard members of a span marked absent.
+    // Method: give the empty span after the tool stopped one measured observation.
+    check_conflicting_members(1, &[8]);
+}
+
+fn check_conflicting_members(span: usize, replacement: &[u8]) {
+    let minute = minute_file_of((1, HOUR * 60), [0], |_| vec![tool(0, 0, 1)]);
+    let (hour, _) = hour_built(HOUR, &[minute]);
+    let magic = Period::Hour.magic();
+    let (mut columns, fields) = columns_of(&hour, magic);
+    let id = ids::owner(Level::Minute, true, 0, Part::Evidence);
+    let column = columns.iter_mut().find(|column| column.id == id).unwrap();
+    assert_eq!(column.bytes[..2], [8, 0]);
+    column
+        .bytes
+        .splice(span..=span, replacement.iter().copied());
+    let bytes = columns_written(&(columns, fields), magic).unwrap();
+    let mut hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
+
+    let read = hour.owner_summaries(bytes.as_slice(), Level::Minute, (0, true));
+
+    assert_eq!(read, Err(crate::ReadError::Refused));
+}
+
+#[test]
 fn two_runs_in_one_wall_minute_merge_into_its_summaries() {
     // Goal: an hour's minute summary covers every run that read the minute: its sums add, its
     // highest names the run and second that read it, and an App one run did not see takes the

@@ -935,31 +935,44 @@ impl FileDecoder {
 
         let seconds = tables.ticks.len();
         let mut sums = vec![Observed::default(); keys.len().strict_mul(seconds)];
+        let mut members = read_owners_minute_members(
+            minute,
+            file,
+            (measure, kept),
+            &summed,
+            &tables.ticks,
+            &mut sums,
+        )?;
         let mut added = Ok(());
         let held = minute.group_seconds_rows(
             file,
             measure,
             kept,
             summed.rows.clone(),
-            |group, tick_index, one| {
-                let owner = usize_from_u32(summed.owner_of[group.strict_sub(summed.rows.start)]);
-                let sum = &mut sums[owner.strict_mul(seconds).strict_add(tick_index)];
+            |group, tick, one| {
+                let row = group.strict_sub(summed.rows.start);
+                if let Some(counts) = &mut members {
+                    let at = row.strict_mul(seconds).strict_add(tick);
+                    let baseline = MEASURES[measure].kind == Kind::Counter
+                        && tables.ticks[tick].elapsed_ns.is_none();
+                    added = added.and(counts[at].take(one, baseline));
+                }
+                let owner = usize_from_u32(summed.owner_of[row]);
+                let sum = &mut sums[owner.strict_mul(seconds).strict_add(tick)];
                 added = added.and(read_owners_minute_add(&mut sum.second, one));
             },
         )?;
         added?;
+        if members
+            .is_some_and(|counts| counts.iter().any(|count| *count != GroupMembers::default()))
+        {
+            return Err(ReadError::Refused);
+        }
         if !held {
             // A file sealed before the seal wrote the groups' seconds holds none, which reads as
             // a gap (docs/recording-format.md, Versions).
             return Ok(FileOwners::none(measure));
         }
-
-        minute.members(file, (measure, true), kept, |group, tick, _, member| {
-            if summed.rows.contains(&group) {
-                let owner = usize_from_u32(summed.owner_of[group.strict_sub(summed.rows.start)]);
-                sums[owner.strict_mul(seconds).strict_add(tick)].observe(member);
-            }
-        })?;
         let readings = read_owners_minute_readings(&sums, keys.len(), seconds);
         FileOwners::seconds(
             (measure, asked),
@@ -969,6 +982,74 @@ impl FileDecoder {
             (kept_from, tables.retention_offset_ns),
         )
     }
+}
+
+/// Check each group's tick before combining groups into an App. An absent
+/// bitmap bit must also have no recorded members.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct GroupMembers {
+    measured: u16,
+    unavailable: u16,
+}
+
+const _: () = assert!(crate::bounds::SECOND_PROCESSES_MAX < 1 << 16);
+
+impl GroupMembers {
+    fn add(&mut self, member: Member) -> Result<(), Refusal> {
+        let count = match member {
+            Member::Measured => &mut self.measured,
+            Member::Missing | Member::Refused | Member::Dropped => &mut self.unavailable,
+        };
+        *count = count.checked_add(1).ok_or(Refusal)?;
+        Ok(())
+    }
+
+    fn take(&mut self, second: AppSecond, baseline: bool) -> Result<(), Refusal> {
+        // A counter with no preceding tick has no rate, even when its raw value was read.
+        let measured = if baseline { 0 } else { second.known };
+        let total = second.known.strict_add(second.unknown);
+        if u32::from(self.measured) != measured
+            || u32::from(self.unavailable) != total.strict_sub(measured)
+        {
+            return Err(Refusal);
+        }
+        *self = Self::default();
+        Ok(())
+    }
+}
+
+fn read_owners_minute_members(
+    minute: &mut crate::minute::MinuteFile,
+    file: &(impl ReadAt + ?Sized),
+    (measure, kept): (usize, usize),
+    summed: &GroupsSummed,
+    ticks: &[Tick],
+    sums: &mut [Observed],
+) -> Result<Option<Vec<GroupMembers>>, ReadError> {
+    if minute
+        .columns()
+        .entry(crate::minute::members::MEMBERS)
+        .is_none()
+    {
+        return Ok(None);
+    }
+    let seconds = ticks.len();
+    let mut counts = vec![GroupMembers::default(); summed.rows.len().strict_mul(seconds)];
+    let mut added = Ok(());
+    let counted = minute.members(file, (measure, true), kept, |group, tick, span, member| {
+        if summed.rows.contains(&group) {
+            let row = group.strict_sub(summed.rows.start);
+            let owner = usize_from_u32(summed.owner_of[row]);
+            if span != usize_from_u32(crate::minute::minute_offset(ticks[tick].wall_ns) / 10) {
+                added = Err(Refusal);
+                return;
+            }
+            added = added.and(counts[row.strict_mul(seconds).strict_add(tick)].add(member));
+            sums[owner.strict_mul(seconds).strict_add(tick)].observe(member);
+        }
+    })?;
+    added?;
+    Ok(counted.then_some(counts))
 }
 
 /// The process groups' rows a read of a minute's owners sums into each owner's seconds, and the
