@@ -469,7 +469,8 @@ impl MinuteEncoder {
         let column_count = FIXED_COLUMNS
             .strict_add(self.series.len())
             .strict_add(readings)
-            .strict_add(self.lines.columns_count());
+            .strict_add(self.lines.columns_count())
+            .strict_add(1);
         let spans = span_totals(tables)?;
         self.writer.begin(column_count, |fields| {
             header_encode(tables, stamp, &spans, fields)
@@ -478,6 +479,13 @@ impl MinuteEncoder {
         self.encode_passes_columns_app_summaries(tables, rows, out)?;
         self.encode_passes_columns_machine_summaries(tables, out)?;
         self.encode_passes_columns_line_summaries(out)?;
+        column_streamed!(
+            self.writer,
+            out,
+            crate::lines::counts::MINUTE_COUNTS,
+            FORM_NAMES,
+            |segments| { self.lines.counts.segments(segments) }
+        );
         self.encode_passes_columns_seconds(tables, rows, &mut plan, out)?;
         self.encode_passes_columns_tables(tables, out)?;
         self.encode_passes_columns_machine(tables, out)?;

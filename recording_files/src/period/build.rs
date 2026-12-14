@@ -27,6 +27,7 @@ use crate::convert::{
 };
 use crate::frames::FramesWriter;
 use crate::level::Level;
+use crate::lines::counts::{self, Counts};
 use crate::lines::{LINE_CODES_COUNT, LINES_MAX};
 use crate::machine::{Kind, MACHINE_READINGS};
 use crate::minute::{MinuteFile, SPANS, SpanTotals};
@@ -82,6 +83,10 @@ pub trait Input {
     /// What tells it from another input of its place: a minute file's run and part, none for
     /// an hour file, of which a day takes one an hour.
     fn identity(&self) -> ([u8; 16], u32);
+    fn counts(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+    ) -> Result<(crate::column::Entry, &[u8]), ReadError>;
     fn runs_each<S: ReadAt + ?Sized>(
         &mut self,
         source: &S,
@@ -152,6 +157,13 @@ impl Input for MinuteFile {
 
     fn oldest_stamp(&mut self, source: &(impl ReadAt + ?Sized)) -> Result<u64, ReadError> {
         MinuteFile::oldest_stamp(self, source)
+    }
+
+    fn counts(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+    ) -> Result<(crate::column::Entry, &[u8]), ReadError> {
+        self.column(source, counts::MINUTE_COUNTS)
     }
 
     fn sources(
@@ -256,6 +268,13 @@ impl Input for PeriodFile {
 
     fn oldest_stamp(&mut self, source: &(impl ReadAt + ?Sized)) -> Result<u64, ReadError> {
         PeriodFile::oldest_stamp(self, source)
+    }
+
+    fn counts(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+    ) -> Result<(crate::column::Entry, &[u8]), ReadError> {
+        self.column(source, counts::PERIOD_COUNTS)
     }
 
     fn sources(
@@ -474,6 +493,7 @@ struct OwnerSpan {
 pub struct PeriodBuilder<I: Input> {
     oldest_stamp: u64,
     minutes: Vec<Source>,
+    counts: Counts,
     period: Period,
     input: Inputs<I>,
     writer: ColumnFileWriter,
@@ -553,6 +573,7 @@ impl<I: Input> PeriodBuilder<I> {
             period,
             oldest_stamp: 0,
             minutes: Vec::with_capacity(period.ranges_max()),
+            counts: Counts::new(spans),
             input: Inputs {
                 reader: I::with_room(),
                 unreadable: None,
@@ -693,6 +714,7 @@ impl<I: Input> PeriodBuilder<I> {
                 ),
             )
             .strict_add(TABLE_IDS.len())
+            .strict_add(1)
     }
 
     /// Writes the tables and then each level's whole-Mac and owner columns, in the order of
@@ -703,6 +725,10 @@ impl<I: Input> PeriodBuilder<I> {
         out: &mut impl WriteAt,
     ) -> io::Result<()> {
         self.tables_write(out)?;
+        self.writer
+            .column(out, counts::PERIOD_COUNTS, FORM_NAMES, |writer| {
+                self.counts.write(writer)
+            })?;
         for &level in self.period.levels() {
             for index in 0..self.summarized.len() {
                 self.machine_write(sources, (level, index), out)?;
@@ -804,6 +830,7 @@ impl<I: Input> PeriodBuilder<I> {
         let mut places = 0_u64;
         self.oldest_stamp = u64::MAX;
         self.minutes.clear();
+        self.counts.clear();
         let mut complete = true;
         for kept in &mut self.kept {
             if !kept.live {
@@ -838,6 +865,16 @@ impl<I: Input> PeriodBuilder<I> {
                     .reader
                     .sources(sources[kept.source], &mut self.minutes);
                 complete = self.input.noted(proof).is_ok();
+                let result = self
+                    .input
+                    .reader
+                    .counts(sources[kept.source])
+                    .and_then(|column| {
+                        self.counts
+                            .take_input(period, kept.place, column)
+                            .map_err(ReadError::from)
+                    });
+                complete &= self.input.noted(result).is_ok();
             }
             kept.runs = start..self.run_map.len();
             places |= 1_u64.strict_shl(u32_from_usize(kept.place));
@@ -858,6 +895,7 @@ impl<I: Input> PeriodBuilder<I> {
             });
         }
         if !complete {
+            self.counts.clear();
             self.minutes.clear();
         }
         places

@@ -9,6 +9,7 @@ use crate::Refusal;
 use crate::bounds::{LABELS_MAX, MACHINE_SERIES_MAX, MACHINE_VALUES_PER_SECOND_MAX};
 use crate::column::Segments;
 use crate::convert::usize_from_u32;
+use crate::lines::counts::{Count, Counts};
 use crate::lines::{LINES_MAX, Line, SecondReadings, line_each, line_value};
 use crate::machine::Kind;
 use crate::minute::{SPANS, minute_offset};
@@ -31,6 +32,7 @@ pub(super) struct LinesRoom {
     second: Vec<MachineValue>,
     labels: Vec<Label>,
     pub(super) lines: Vec<LineSpans>,
+    pub(super) counts: Counts,
 }
 
 impl LinesRoom {
@@ -40,6 +42,7 @@ impl LinesRoom {
             second: Vec::with_capacity(MACHINE_VALUES_PER_SECOND_MAX),
             labels: Vec::with_capacity(LABELS_MAX),
             lines: Vec::with_capacity(LINES_MAX),
+            counts: Counts::new(SPANS),
         }
     }
 
@@ -59,12 +62,14 @@ impl LinesRoom {
             second,
             labels,
             lines,
+            counts,
         } = self;
         summarize_runs(machine, runs);
         labels.clear();
         labels.extend_from_slice(&tables.labels);
         labels.sort_unstable_by_key(|label| label.series);
         lines.clear();
+        counts.clear();
         for (index, tick) in tables.ticks.iter().enumerate() {
             summarize_gather(series, machine, index, runs, second)?;
             let readings = SecondReadings::new(tick, second, levels, labels);
@@ -74,11 +79,26 @@ impl LinesRoom {
                 part: tables.part,
                 tick: tick.tick,
             };
+            let span = usize_from_u32(name.offset.strict_div(10)); // floors
+            counts.add(
+                None,
+                span,
+                &Count {
+                    ticks: 1,
+                    evidence: readings.process_losses(),
+                },
+            )?;
             let mut drawn = Ok(());
             line_each(&readings, |line| {
-                if let Some(value) = line_value(line, &readings) {
-                    drawn = drawn.and_then(|()| summarize_add(lines, line, name, value));
-                }
+                drawn = drawn.and_then(|()| {
+                    let value = line_value(line, &readings);
+                    let evidence = readings.evidence(line, value.is_some());
+                    counts.add(Some(line), span, &Count { ticks: 1, evidence })?;
+                    if let Some(value) = value {
+                        summarize_add(lines, line, name, value)?;
+                    }
+                    Ok(())
+                });
             });
             drawn?;
         }

@@ -5,6 +5,7 @@ use crate::convert::{f64_from_i64, f64_from_u64};
 use crate::machine::{CPUS_MAX, FANS_MAX, Kind, code, machine_reading};
 use crate::second::{Label, MachineValue, Tick};
 
+pub(crate) mod counts;
 mod cpu;
 mod disks;
 #[cfg(test)]
