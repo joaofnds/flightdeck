@@ -8,7 +8,7 @@ use recording_files::ReadError;
 use recording_files::apps::KeyKind;
 use recording_files::lines::Line;
 use recording_files::machine::Kind;
-use recording_files::read::{OwnerLine, OwnerPoints, Points};
+use recording_files::read::{Evidence, OwnerLine, OwnerPoints, Points, RankedOwners};
 use recording_files::summary::MEASURES;
 
 use super::super::{
@@ -363,12 +363,6 @@ pub fn readout_app_measures(route: &str) -> Vec<usize> {
     AppChart::of(route).map(AppChart::measure_index).collect()
 }
 
-/// The measure of `MEASURES` whose Apps the Process power card of page `route` adds up, none where
-/// the page has no such card.
-fn apps_power_measure(route: &str) -> Option<usize> {
-    (route == "energy").then(|| measure_index("energy_nj"))
-}
-
 /// Adds to the measures `charts` a read ranks its Apps under for its charts each measure its
 /// readouts ask for, `readouts`, that the charts do not.
 pub fn app_measures_join(charts: &mut Vec<usize>, readouts: &[usize]) {
@@ -379,24 +373,31 @@ pub fn app_measures_join(charts: &mut Vec<usize>, readouts: &[usize]) {
     }
 }
 
-/// The power every App spent at point `index` of `points`, in watts, which the readouts of page
-/// `route` read, none where they read none or the Apps hold no reading of that point's second.
-pub fn readout_apps_watts(
-    route: &str,
-    points: &Points,
-    index: usize,
-) -> Result<Option<f64>, ReadError> {
-    let Some(measure) = apps_power_measure(route) else {
-        return Ok(None);
-    };
-    assert!(points.app_measures().contains(&measure));
+/// Process power at a single tick, taken from every entry of the exact ranking
+/// before the Top apps card limits its list.
+#[derive(Debug, PartialEq)]
+pub struct AppsPower {
+    pub watts: Option<f64>,
+    pub evidence: Evidence,
+}
 
-    let apps = points.app_points(measure, &[])?;
-    let place = apps.index_at(points.wall_second(index));
-    // Nanojoules per second.
-    Ok(place
-        .and_then(|place| apps.value(place, OwnerLine::Other))
-        .map(|nanojoules| nanojoules / 1e9))
+impl AppsPower {
+    pub fn of(apps: &RankedOwners) -> Result<Self, ReadError> {
+        let evidence = apps.evidence();
+        let watts = if evidence.measured == 0 || apps.elapsed_ns() == 0 {
+            None
+        } else {
+            let energy = apps.ranked().iter().try_fold(0_u64, |total, owner| {
+                let added =
+                    u64::try_from(apps.reading(owner).sum).map_err(|_| ReadError::Refused)?;
+                total.checked_add(added).ok_or(ReadError::Refused)
+            })?;
+            // Nanojoules over nanoseconds give watts.
+            let elapsed = apps.elapsed_ns().to_f64().ok_or(ReadError::Refused)?;
+            Some(energy.to_f64().ok_or(ReadError::Refused)? / elapsed)
+        };
+        Ok(Self { watts, evidence })
+    }
 }
 
 /// The place in `MEASURES` of the measure named `name`.

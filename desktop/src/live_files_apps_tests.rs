@@ -412,6 +412,114 @@ process_power_cases! {
 }
 
 #[test]
+fn the_process_power_card_keeps_the_held_tick_when_the_clock_repeats() {
+    // Goal: a full watt and an idle tick at the same second each stay exact.
+    // Method: hold each tick on the Energy page before and after the minute seals.
+    let path = recording_path("held-process-power");
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    let mut second = Second::new();
+    for (tick, energy) in [(0, 0), (1, SECOND_NS), (2, 0)] {
+        tick_at(&mut second, MORNING + tick.min(1), tick);
+        apps_processes_push(&mut second, ENERGY_NJ, [Some(energy), None]);
+        assert_eq!(appender.append(&second, two_apps), Outcome::Written);
+    }
+    appender.close();
+    let mut chart = FilesChart::new(path);
+    let mut watts = |tick| {
+        let mut chosen = app_chosen(None);
+        chosen.second = Some(MORNING + 1);
+        chosen.name = Some(ReadingName {
+            wall_second: MORNING + 1,
+            run: [1; 16],
+            part: 0,
+            tick,
+        });
+        let window = TimeWindow {
+            first: MORNING,
+            span: 3,
+        };
+        chart
+            .read(
+                "energy",
+                Laid::Held(window),
+                wall_second(MORNING + 3),
+                &chosen,
+            )
+            .unwrap();
+        chart.summary.as_ref().unwrap()[APPS_POWER_KEY].as_f64()
+    };
+
+    let open = [watts(1), watts(2)];
+    super::hold_tests::process_started(&recording, MORNING + 120);
+    let sealed = [watts(1), watts(2)];
+
+    assert_eq!(open, [Some(1.0), Some(0.0)]);
+    assert_eq!(sealed, open);
+}
+
+#[test]
+fn the_process_power_card_distinguishes_a_subtotal_and_a_gap_from_idle() {
+    // Goal: a missing reading does not silently contribute zero power.
+    // Method: read two idle processes, then a loss, then two losses, then two refusals.
+    let path = recording_path("files-power-refused");
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    let mut second = Second::new();
+    for (tick, unavailable, cause) in [
+        (0, 0, Absence::NoBaseline),
+        (1, 0, Absence::Gone),
+        (2, 1, Absence::Gone),
+        (3, 2, Absence::Gone),
+        (4, 2, Absence::Refused),
+    ] {
+        tick_at(&mut second, MORNING + tick, tick);
+        apps_processes_push(&mut second, ENERGY_NJ, [Some(0), Some(0)]);
+        for process in second.processes.iter_mut().take(unavailable) {
+            process.usage.withhold(ENERGY_NJ, cause);
+        }
+        assert_eq!(appender.append(&second, two_apps), Outcome::Written);
+    }
+    appender.close();
+    let mut chart = FilesChart::new(path);
+    let mut card = |tick| {
+        let mut chosen = app_chosen(None);
+        chosen.second = Some(MORNING + tick);
+        let window = TimeWindow {
+            first: MORNING,
+            span: 5,
+        };
+        chart
+            .read(
+                "energy",
+                Laid::Held(window),
+                wall_second(MORNING + 5),
+                &chosen,
+            )
+            .unwrap();
+        let summary = chart.summary.as_ref().unwrap();
+        let cards = crate::live_views::summary::cards_of_summary("energy", summary);
+        cards
+            .into_iter()
+            .find(|card| card.label == "Process power")
+            .unwrap()
+    };
+
+    let idle = card(1);
+    let partial = card(2);
+    let missing = card(3);
+    let refused = card(4);
+
+    assert_eq!(idle.reading, "0 W");
+    assert_eq!(partial.reading, idle.reading);
+    assert_eq!(partial.note, "Subtotal · 1 missing");
+    assert_eq!(missing.reading, "Unavailable");
+    assert_eq!(missing.note, "2 missing");
+    assert_eq!(refused.reading, "Unavailable");
+    assert_eq!(refused.note, "2 refused");
+}
+
+#[test]
 fn the_energy_page_reads_no_power_of_the_apps_at_a_newest_second_after_a_missed_tick() {
     // Goal: the Energy page's Process power card reads nothing where the Apps hold no energy of
     // the second the readouts read, and not the power of an older second, since the first tick

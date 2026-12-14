@@ -9,7 +9,7 @@ use num_traits::ToPrimitive;
 use recording_files::level::Level;
 use recording_files::lines::{CpuLevel, Line, LoadWindow};
 use recording_files::machine::FANS_MAX;
-use recording_files::read::{FileFacts, Place, Points, ReadingName};
+use recording_files::read::{Evidence, FileFacts, Place, Points, ReadingName};
 use serde_json::{Value, json};
 
 use super::{
@@ -24,10 +24,9 @@ mod apps;
 pub(crate) mod tests;
 
 pub use apps::{
-    APP_LIST_MEASURES, APP_LIST_ROUTE, ChosenGroups, OwnersDrawn, app_display_name,
+    APP_LIST_MEASURES, APP_LIST_ROUTE, AppsPower, ChosenGroups, OwnersDrawn, app_display_name,
     app_measures_join, app_name, measure_index, page_app_groups, page_app_measures,
     page_app_totals, page_apps, page_group_measures, page_total_lines, readout_app_measures,
-    readout_apps_watts,
 };
 
 /// The Overview's plots' width at the default window, in a Retina display's device pixels
@@ -229,15 +228,18 @@ pub fn readout_lines() -> Vec<Line> {
 }
 
 /// What the readouts read of point `index` of `points`, which hold `readout_lines`, keyed as the
-/// summary of a second keys them, with the power every App spent at that point `apps_watts` and the
+/// summary of a second keys them, with the power every App spent at that point and the
 /// Mac's uptime there.
 #[must_use]
-pub fn readout_summary(points: &Points, index: usize, apps_watts: Option<f64>) -> Value {
+pub fn readout_summary(points: &Points, index: usize, power: Option<&AppsPower>) -> Value {
     let beside = BesideLines {
         facts: points.facts(),
-        apps_watts,
+        apps_watts: power.and_then(|power| power.watts),
     };
     let mut summary = readout_summary_of(&beside, |line| points.value(index, line));
+    if let Some(power) = power {
+        summary["apps_power_evidence"] = evidence_counts(&power.evidence);
+    }
     // Whole seconds since boot, both clocks floored to the second, none where the boot is unknown
     // or later.
     let boot_second = points
@@ -246,6 +248,15 @@ pub fn readout_summary(points: &Points, index: usize, apps_watts: Option<f64>) -
     let uptime_seconds = boot_second.and_then(|boot| points.wall_second(index).checked_sub(boot));
     summary["uptime_seconds"] = Value::from(uptime_seconds);
     summary
+}
+
+pub(crate) fn evidence_counts(evidence: &Evidence) -> Value {
+    json!({
+        "measured": evidence.measured,
+        "missing": evidence.missing,
+        "refused": evidence.refused,
+        "dropped": evidence.dropped,
+    })
 }
 
 /// What the readouts read beside the files' lines: the facts of the Mac that recorded them and

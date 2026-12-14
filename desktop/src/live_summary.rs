@@ -322,7 +322,10 @@ fn card(summary: &Value, definition: &Specification) -> Card {
             color = thermal_color(summary);
             crate::live_thermal_pressure::thermal_pressure_text(summary).into()
         }
-        Reading::AppsPower => crate::live_projection::quantity(summary, APPS_POWER_KEY, "W", 1.0),
+        Reading::AppsPower => {
+            card_evidence(&summary["apps_power_evidence"], &mut note);
+            crate::live_projection::quantity(summary, APPS_POWER_KEY, "W", 1.0)
+        }
     };
     if reading == "Unavailable" || reading == crate::live_dashboard::LOADING {
         color = MUTED;
@@ -335,6 +338,23 @@ fn card(summary: &Value, definition: &Specification) -> Card {
         color,
         source: Source::of(source),
     }
+}
+
+/// Keep the usual note for a complete reading and explain losses at the point of use.
+fn card_evidence(evidence: &Value, note: &mut String) {
+    let mut losses = Vec::new();
+    for cause in ["missing", "refused", "dropped"] {
+        if let Some(count @ 1..) = evidence[cause].as_u64() {
+            losses.push(format!("{count} {cause}"));
+        }
+    }
+    if losses.is_empty() {
+        return;
+    }
+    if evidence["measured"].as_u64().is_some_and(|count| count > 0) {
+        losses.insert(0, "Subtotal".to_owned());
+    }
+    *note = losses.join(" · ");
 }
 
 /// The note under a temperature card: how busy the same die is.

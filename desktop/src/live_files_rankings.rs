@@ -8,7 +8,7 @@ use recording_files::apps::KeyKind;
 use recording_files::read::{Points, RankedOwners, ReadingName};
 
 use super::FilesError;
-use crate::live_projection::{app_name, measure_index};
+use crate::live_projection::{AppsPower, app_name, measure_index};
 use crate::live_rankings::{App, Entry, Metric, RANKED_METRICS, RANKS_MAX, Ranking, TopApps};
 use crate::live_request::{AppKey, app_key_bytes, app_key_bytes_hex};
 
@@ -16,6 +16,7 @@ use crate::live_request::{AppKey, app_key_bytes, app_key_bytes_hex};
 #[derive(Debug, PartialEq)]
 pub struct SecondApps {
     pub top: TopApps,
+    pub power: Option<AppsPower>,
     pub reading: ReadingName,
 }
 
@@ -61,7 +62,17 @@ pub fn second_apps(
         ungrouped_members,
         metrics,
     };
-    Ok(Some(SecondApps { top, reading }))
+    let index = crate::live_app_charts::Metric::Power.ranking_index();
+    let power = ranked[index]
+        .as_ref()
+        .map(AppsPower::of)
+        .transpose()
+        .map_err(FilesError::Read)?;
+    Ok(Some(SecondApps {
+        top,
+        power,
+        reading,
+    }))
 }
 
 /// How many Apps `ranked` counts at its second and how many processes of no App, the most any of

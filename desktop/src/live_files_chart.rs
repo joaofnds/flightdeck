@@ -30,8 +30,8 @@ use crate::live_projection::{
     APP_LIST_ROUTE, BesideLines, COMPUTER_ROUTE, ChosenGroups, FILES_ROUTES, OVERVIEW_PLOT_PIXELS,
     OwnersDrawn, Shown, app_measures_join, files_point_index, files_point_seconds, newest_end,
     page_app_groups, page_app_measures, page_app_totals, page_apps, page_group_measures,
-    page_lines, page_panels, readout_app_measures, readout_apps_watts, readout_lines,
-    readout_summary, readout_summary_of,
+    page_lines, page_panels, readout_app_measures, readout_lines, readout_summary,
+    readout_summary_of,
 };
 use crate::live_rankings::TopApps;
 use crate::live_request::{AppKey, Request};
@@ -1171,12 +1171,9 @@ impl FilesChart {
         } else if route == COMPUTER_ROUTE {
             (self.computer_summary(), None, None)
         } else {
-            let summary = self.readouts()?;
-            (
-                Some(summary),
-                second_apps(self.seconds_points(), shown)?,
-                None,
-            )
+            let rankings = second_apps(self.seconds_points(), shown)?;
+            let summary = self.readouts(rankings.as_ref());
+            (Some(summary), rankings, None)
         };
         // Where the newest seconds listed no App, as once the collector stopped, the page draws the
         // first App the charts' newest second lists, whose process groups they read again.
@@ -1720,21 +1717,20 @@ impl FilesChart {
     /// line reads the highest the charts' spans keep of the reading the page named, and every other
     /// reading is none. The chip's levels are then those the charts name, since a second with no
     /// reading has no Mac of its own.
-    fn readouts(&self) -> Result<Value, FilesError> {
+    fn readouts(&self, rankings: Option<&SecondApps>) -> Value {
         let seconds = self.seconds_points();
         let Some(shown) = shown_of(seconds, self.read_second, self.read_name) else {
             let beside = BesideLines {
                 facts: self.points.facts(),
                 apps_watts: None,
             };
-            return Ok(readout_summary_of(&beside, |line| {
-                self.readouts_named_high(line)
-            }));
+            return readout_summary_of(&beside, |line| self.readouts_named_high(line));
         };
 
-        let apps_watts =
-            readout_apps_watts(self.route, seconds, shown).map_err(FilesError::Read)?;
-        Ok(readout_summary(seconds, shown, apps_watts))
+        let power = rankings
+            .filter(|_| self.route == "energy")
+            .and_then(|apps| apps.power.as_ref());
+        readout_summary(seconds, shown, power)
     }
 
     /// The facts the Computer page shows, keyed as the summary of a second keys them: those of the
