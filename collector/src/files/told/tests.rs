@@ -13,11 +13,16 @@ fn progress_fits_one_pipe_write_without_allocating() {
         Reason::Backlog,
         Reason::Checkpoint,
     ] {
+        let appended = if reason == Reason::Recording {
+            u64::MAX
+        } else {
+            u64::MAX.strict_sub(1)
+        };
         let progress = Progress {
             sampled: u64::MAX,
-            appended: u64::MAX,
-            durable: u64::MAX,
-            sealed: u64::MAX,
+            appended,
+            durable: appended,
+            sealed: appended,
             backlog_ns: u64::MAX,
             lost_ticks: u64::MAX,
             lost_values: u64::MAX,
@@ -60,6 +65,9 @@ fn progress_requires_a_complete_known_report() {
     for invalid in [
         "progress 2 disk-full 7 6 5 4 3 2 1 1 0",
         "progress 1 unknown 7 6 5 4 3 2 1 1 0",
+        "progress 1 recording 10 8 7 6 0 1 2 0 0",
+        "progress 1 writing 7 7 5 4 3 2 1 1 0",
+        "progress 1 recording 0 0 0 0 0 0 0 0 0",
         "progress 1 disk-full 7 6 5 4 3 2 1 1",
         "progress 1 disk-full 7 6 5 4 3 2 1 1 0 0",
         "progress 1 disk-full 7 6 5 4 3 2 1 2 0",

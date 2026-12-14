@@ -85,8 +85,13 @@ impl Progress {
             deferred: parse_flag(fields.next()?)?,
             interfaces_failed: parse_flag(fields.next()?)?,
         };
+        let consistent = match report.reason {
+            Reason::Recording => report.sampled > 0 && report.appended == report.sampled,
+            Reason::Checkpoint => report.appended <= report.sampled,
+            _ => report.appended < report.sampled,
+        };
         if fields.next().is_some()
-            || report.appended > report.sampled
+            || !consistent
             || report.durable > report.appended
             || report.sealed > report.appended
         {
