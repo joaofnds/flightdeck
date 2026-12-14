@@ -7,12 +7,14 @@ use crate::machine::code;
 use crate::read::Evidence;
 use crate::varint::{Cursor, VARINT_BYTES_MAX, Writer};
 
-pub(crate) const LOSS_READINGS: [u16; 5] = [
+pub(crate) const LOSS_READINGS: [u16; 7] = [
     code("interfaces_seen"),
     code("interfaces_left_out"),
     code("disks_left_out"),
     code("machine_values_left_out"),
     code("process_rows_left_out"),
+    code("processes_refused"),
+    code("processes_gone"),
 ];
 
 impl SecondReadings<'_> {
@@ -31,7 +33,11 @@ impl SecondReadings<'_> {
 
     pub(crate) fn process_losses(&self) -> Evidence {
         let mut result = Evidence::default();
+        // A PID that disappeared or refused the sweep never supplied a process row.
         result.dropped = self.count(code("process_rows_left_out"), &mut result);
+        result.missing = self.count(code("processes_gone"), &mut result);
+        let refused = self.count(code("processes_refused"), &mut result);
+        result.refused = result.refused.strict_add(refused);
         result
     }
 

@@ -1048,22 +1048,28 @@ fn within<T: Clone>(drawn: &[(u64, T)], minutes: &BTreeSet<u64>) -> Vec<(u64, T)
 
 #[test]
 fn a_dropped_process_row_reaches_the_held_and_reduced_app_totals_once() {
-    // Goal: a dropped row leaves evidence even if it has no surviving owner.
-    // Method: write an otherwise empty tick with two dropped process rows, check
-    // the exact hold and Other, and repeat at every level after the day build.
+    // Goal: each lost process leaves evidence even if it has no surviving owner.
+    // Method: write only the counts of omitted rows, refused PIDs and vanished PIDs.
+    // Check the exact hold and Other, then repeat at every level after the day build.
     let scratch = Scratch::new("dropped-process");
     let path = recording_path(&scratch.0);
     let mut mac = Mac::booted_at(MORNING - MINUTE);
     let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
     let mut second = Second::new();
     cpu_second_at(&mut second, &mac, 1);
-    second.machine.push(MachineValue {
-        series: Series {
-            reading: code("process_rows_left_out"),
-            instance: 0,
-        },
-        value: 2,
-    });
+    for (name, value) in [
+        ("process_rows_left_out", 2),
+        ("processes_refused", 3),
+        ("processes_gone", 4),
+    ] {
+        second.machine.push(MachineValue {
+            series: Series {
+                reading: code(name),
+                instance: 0,
+            },
+            value,
+        });
+    }
     assert_eq!(process.append(&second), Outcome::Written);
     let check = || {
         let measure = super::apps_tests::CPU;
@@ -1073,7 +1079,13 @@ fn a_dropped_process_row_reaches_the_held_and_reduced_app_totals_once() {
                 .read_at(&path, MORNING..MORNING + HOUR, level, &mut points)
                 .unwrap();
             let ranked = points.ranked_apps(measure).unwrap();
-            assert_eq!(ranked.evidence().dropped, 2, "{level:?}");
+            let expected = super::Evidence {
+                measured: 0,
+                missing: 4,
+                refused: 3,
+                dropped: 2,
+            };
+            assert_eq!(ranked.evidence(), expected, "{level:?}");
             let other = points.app_points(measure, &[]).unwrap();
             assert_eq!(
                 other.evidence(0, super::OwnerLine::Other),

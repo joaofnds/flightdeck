@@ -518,6 +518,50 @@ fn the_picker_and_group_show_partial_zero_and_explain_an_absent_rate(cx: &mut Te
 }
 
 #[test]
+fn the_process_power_card_counts_sweep_refusals_even_without_a_process_row() {
+    // Goal: a refused PID leaves the measured process power as a subtotal.
+    // Method: record one idle process and a refused PID with no row. Read Process power.
+    use recording_files::machine::code;
+    use recording_files::second::{MachineValue, Series};
+
+    let path = recording_path("app-power-refused-pid");
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    let mut second = Second::new();
+    for tick in 0..6 {
+        tick_at(&mut second, MORNING + tick, tick);
+        second.machine.push(MachineValue {
+            series: Series {
+                reading: code("processes_refused"),
+                instance: 0,
+            },
+            value: 1,
+        });
+        second.processes.push(app_process(0, [0; PROCESS_READINGS]));
+        assert_eq!(appender.append(&second, two_apps), Outcome::Written);
+    }
+    appender.close();
+    let mut chart = FilesChart::new(path);
+    chart
+        .read(
+            "energy",
+            Laid::Newest(Range::Last(4)),
+            wall_second(MORNING + 6),
+            &app_chosen(None),
+        )
+        .unwrap();
+
+    let summary = chart.summary.as_ref().unwrap();
+    let cards = crate::live_views::summary::cards_of_summary("energy", summary);
+    let power = cards
+        .iter()
+        .find(|card| card.label == "Process power")
+        .unwrap();
+    assert_eq!(power.reading, "0 W");
+    assert_eq!(power.note, "Subtotal · 1 refused");
+}
+
+#[test]
 fn a_dropped_process_marks_subtotals_without_becoming_a_member_of_every_app() {
     // Goal: a dropped row affects the completeness of both Apps and their ranking once.
     // Method: read two single-process Apps with three dropped rows. Check the list, the
