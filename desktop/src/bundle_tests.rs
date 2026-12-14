@@ -217,7 +217,8 @@ fn a_concurrent_packager_cannot_replace_the_bundle() {
     bundle.try_lock().unwrap();
 
     let competing = create_from(&fixture.inputs);
-    drop(bundle);
+    // A concurrent fork can briefly keep the descriptor alive after close.
+    bundle.unlock().unwrap();
 
     assert!(competing.is_err());
     create_from(&fixture.inputs).unwrap();
