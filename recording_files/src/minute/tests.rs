@@ -1880,6 +1880,8 @@ fn each_column_id_names_the_column_it_was_made_for() {
     let mut made = vec![
         (ids::APPS, Column::Apps),
         (ids::GROUPS, Column::Groups),
+        (ids::MEMBERS, Column::Members),
+        (ids::LINE_COUNTS, Column::LineCounts),
         (ids::SECONDS, Column::Seconds),
         (ids::PROGRAMS, Column::Programs),
         (ids::PROCESSES, Column::Processes),

@@ -136,6 +136,8 @@ fn minute_group(id: u64) -> String {
         }
         Column::MachineSummary { .. } => "summaries: whole Mac".to_owned(),
         Column::LineSummary { .. } => "summaries: whole-Mac lines".to_owned(),
+        Column::Members => "summaries: member statuses".to_owned(),
+        Column::LineCounts => "summaries: line counts".to_owned(),
         Column::Seconds => "seconds".to_owned(),
         Column::GroupSeconds(measure) => format!("seconds: group {}", measure_name(measure)),
         Column::Programs => "identity: programs".to_owned(),
@@ -168,6 +170,9 @@ fn period_group(entry: &Entry) -> String {
         period_ids::RUNS => return "tables: runs".to_owned(),
         period_ids::APPS => return "tables: apps".to_owned(),
         period_ids::GROUPS => return "tables: groups".to_owned(),
+        period_ids::OLDEST_STAMP => return "coverage: oldest stamp".to_owned(),
+        period_ids::SOURCES => return "coverage: source ranges".to_owned(),
+        period_ids::LINE_COUNTS => return "summaries: line counts".to_owned(),
         _ => {}
     }
     let Some(level) = period_ids::level_of(entry.id) else {

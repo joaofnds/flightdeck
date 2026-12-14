@@ -243,6 +243,7 @@ pub mod ids {
     pub const GROUPS: u64 = (2 << 56) | 1;
     pub const OLDEST_STAMP: u64 = 3 << 56;
     pub const SOURCES: u64 = 4 << 56;
+    pub const LINE_COUNTS: u64 = crate::lines::counts::PERIOD_COUNTS;
 
     /// The first byte of every id of `level`'s columns, the coarsest level's the smallest, so
     /// the coarser level's columns lie nearer the header.

@@ -52,6 +52,8 @@ pub mod ids {
 
     pub const APPS: u64 = 1 << 56;
     pub const GROUPS: u64 = (1 << 56) | 1;
+    pub const MEMBERS: u64 = super::members::MEMBERS;
+    pub const LINE_COUNTS: u64 = crate::lines::counts::MINUTE_COUNTS;
     pub const SECONDS: u64 = 5 << 56;
     pub const PROGRAMS: u64 = 6 << 56;
     pub const PROCESSES: u64 = (6 << 56) | 1;
@@ -125,6 +127,8 @@ pub mod ids {
     pub enum Column {
         Apps,
         Groups,
+        Members,
+        LineCounts,
         AppSummary { resolution: u64, measure: usize },
         GroupSummary { resolution: u64, measure: usize },
         MachineSummary { resolution: u64, reading: u16 },
@@ -153,6 +157,8 @@ pub mod ids {
         let fixed = [
             (APPS, Column::Apps),
             (GROUPS, Column::Groups),
+            (MEMBERS, Column::Members),
+            (LINE_COUNTS, Column::LineCounts),
             (SECONDS, Column::Seconds),
             (PROGRAMS, Column::Programs),
             (PROCESSES, Column::Processes),
@@ -268,7 +274,7 @@ const FIXED_COLUMNS: usize = SECONDS_COLUMNS
     + EVENT_COLUMNS
     + APP_SUMMARY_COLUMNS
     + GROUP_SECONDS_COLUMNS
-    + 1; // Per-member availability across all App and group measures.
+    + 2; // The member statuses and line counts shared by all measures.
 
 /// Adds one member's value under `measure` to its App's second: known where every reading the
 /// measure sums is present and, for a rate, where the App takes the member's changes. Refuses a

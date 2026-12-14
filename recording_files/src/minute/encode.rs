@@ -469,8 +469,7 @@ impl MinuteEncoder {
         let column_count = FIXED_COLUMNS
             .strict_add(self.series.len())
             .strict_add(readings)
-            .strict_add(self.lines.columns_count())
-            .strict_add(1);
+            .strict_add(self.lines.columns_count());
         let spans = span_totals(tables)?;
         self.writer.begin(column_count, |fields| {
             header_encode(tables, stamp, &spans, fields)
@@ -480,13 +479,9 @@ impl MinuteEncoder {
         self.encode_passes_columns_members(tables, out)?;
         self.encode_passes_columns_machine_summaries(tables, out)?;
         self.encode_passes_columns_line_summaries(out)?;
-        column_streamed!(
-            self.writer,
-            out,
-            crate::lines::counts::MINUTE_COUNTS,
-            FORM_NAMES,
-            |segments| { self.lines.counts.segments(segments) }
-        );
+        column_streamed!(self.writer, out, ids::LINE_COUNTS, FORM_NAMES, |segments| {
+            self.lines.counts.segments(segments)
+        });
         self.encode_passes_columns_seconds(tables, rows, &mut plan, out)?;
         self.encode_passes_columns_tables(tables, out)?;
         self.encode_passes_columns_machine(tables, out)?;
@@ -1026,46 +1021,40 @@ impl MinuteEncoder {
         let grouping = &self.grouping;
         let absences = &self.process_absences;
         let attribution = &self.process_attributions;
-        column_streamed!(
-            self.writer,
-            out,
-            super::members::MEMBERS,
-            FORM_NAMES,
-            |segments| {
-                for (process, &present) in processes.presence.iter().enumerate() {
-                    if present == 0 {
-                        continue;
-                    }
-                    let rows = processes.places(process);
-                    let bytes = rows
-                        .len()
-                        .strict_mul(2)
-                        .strict_add(3)
-                        .strict_mul(VARINT_BYTES_MAX);
-                    segments.segment(bytes, |values| {
-                        values.unsigned(u64::from(grouping.process_app[process]))?;
-                        values.unsigned(u64::from(grouping.process_group[process]))?;
-                        values.unsigned(u64_from_usize(rows.len()))?;
-                        let mut left = present;
-                        for row in rows.clone() {
-                            let index = left.trailing_zeros();
-                            left &= left.strict_sub(1);
-                            let tick = &tables.ticks[usize_from_u32(index)];
-                            let span = minute_offset(tick.wall_ns) / 10;
-                            values.unsigned(u64::from(index))?;
-                            values.unsigned(super::members::status(
-                                span,
-                                &absences[row],
-                                attribution[row],
-                                tick.elapsed_ns.is_none(),
-                            ))?;
-                        }
-                        Ok(rows.len())
-                    })?;
+        column_streamed!(self.writer, out, ids::MEMBERS, FORM_NAMES, |segments| {
+            for (process, &present) in processes.presence.iter().enumerate() {
+                if present == 0 {
+                    continue;
                 }
-                Ok(())
+                let rows = processes.places(process);
+                let bytes = rows
+                    .len()
+                    .strict_mul(2)
+                    .strict_add(3)
+                    .strict_mul(VARINT_BYTES_MAX);
+                segments.segment(bytes, |values| {
+                    values.unsigned(u64::from(grouping.process_app[process]))?;
+                    values.unsigned(u64::from(grouping.process_group[process]))?;
+                    values.unsigned(u64_from_usize(rows.len()))?;
+                    let mut left = present;
+                    for row in rows.clone() {
+                        let index = left.trailing_zeros();
+                        left &= left.strict_sub(1);
+                        let tick = &tables.ticks[usize_from_u32(index)];
+                        let span = minute_offset(tick.wall_ns) / 10;
+                        values.unsigned(u64::from(index))?;
+                        values.unsigned(super::members::status(
+                            span,
+                            &absences[row],
+                            attribution[row],
+                            tick.elapsed_ns.is_none(),
+                        ))?;
+                    }
+                    Ok(rows.len())
+                })?;
             }
-        );
+            Ok(())
+        });
         Ok(())
     }
 
