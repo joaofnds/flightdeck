@@ -18,6 +18,34 @@ const FIFTEEN_MINUTES: Card = Card {
 };
 
 #[test]
+fn an_empty_stack_on_a_clock_draws_no_values() {
+    // Goal: a stacked chart stays empty while a resized window has no points in range.
+    // Method: prepare a clocked App chart with no readings and the empty view's index zero.
+    let mut panel: Panel = serde_json::from_value(serde_json::json!({
+        "id": "apps", "title": "Apps", "unit": "%", "kind": "line", "stack": true,
+        "positions": [], "lines": [{"name": "Other", "color": "#5794f2", "values": []}]
+    }))
+    .unwrap();
+    panel.window = Some(TimeWindow {
+        first: FIRST,
+        span: 900,
+    });
+    let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(720.0), px(100.0)));
+    let inspection = Inspection {
+        lower: 0,
+        selected: 0,
+        upper: 0,
+    };
+    let mut drawn = Vec::new();
+
+    prepare_lines(&panel, bounds, inspection, &[], |_, values, _| {
+        drawn.extend_from_slice(values);
+    });
+
+    assert_eq!(drawn, [None]);
+}
+
+#[test]
 fn a_span_the_window_holds_whole_draws_as_the_mean_of_its_readings_at_its_end() {
     // Goal: five seconds of readings draw as one point, at their mean, where the span ends.
     // Method: chart fifteen minutes on a 720-pixel plot, with five readings of 10 to 50 in one

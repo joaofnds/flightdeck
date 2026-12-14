@@ -307,7 +307,8 @@ fn prepare_lines_partial_spans(
     let span_seconds = clock.span_seconds(width);
     let spans: Vec<(usize, u64)> = (inspection.lower..=inspection.upper)
         .filter_map(|index| {
-            let second = clock.second_of(positions[index])?;
+            // An empty chart still has a view at index zero until its readings arrive.
+            let second = clock.second_of(*positions.get(index)?)?;
             // Floors, to the span the reading's first second lies in.
             Some((index, clock.covered(second).start / span_seconds))
         })
