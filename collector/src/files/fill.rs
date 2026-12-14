@@ -89,6 +89,7 @@ pub struct SecondFill {
     process_rows_left_out: u64,
     /// The coalitions of the tick past the second's room.
     coalition_rows_left_out: u64,
+    lost_values: u64,
     /// The pid of the process that records, whose own row is what the recording costs.
     recording_pid: i32,
 }
@@ -217,6 +218,7 @@ impl SecondFill {
             event_number: 0,
             process_rows_left_out: 0,
             coalition_rows_left_out: 0,
+            lost_values: 0,
             recording_pid,
         }
     }
@@ -260,8 +262,14 @@ impl SecondFill {
             code("coalition_rows_left_out"),
             self.coalition_rows_left_out,
         );
-        machine.finish();
+        self.lost_values = machine.finish();
         self.previous = Some((tick, times.continuous_ns));
+    }
+
+    /// Readings, rows, devices and events dropped in the last fill, zero before the first.
+    #[must_use]
+    pub fn lost_values(&self) -> u64 {
+        self.lost_values
     }
 
     fn fill_machine(
@@ -1630,6 +1638,17 @@ struct MachineValues<'second> {
 const COUNTS_MAX: usize = 2 + 2 + 5 + 2;
 const _: () = assert!(COUNTS_MAX < MACHINE_VALUES_PER_SECOND_MAX);
 
+// A process that disappeared or refused a read supplied no value to drop.
+const LOSS_COUNTS: [u16; 7] = [
+    code("dropped_starts"),
+    code("dropped_execs"),
+    code("dropped_exits"),
+    code("process_rows_left_out"),
+    code("coalition_rows_left_out"),
+    code("interfaces_left_out"),
+    code("disks_left_out"),
+];
+
 impl<'second> MachineValues<'second> {
     fn new(second: &'second mut Second, tick: u64) -> Self {
         assert!(second.machine.capacity() >= MACHINE_VALUES_PER_SECOND_MAX);
@@ -1666,18 +1685,23 @@ impl<'second> MachineValues<'second> {
     }
 
     /// Count displaced values as well as those refused earlier.
-    fn finish(mut self) {
+    fn finish(mut self) -> u64 {
         let values = &mut self.second.machine;
         let room = MACHINE_VALUES_PER_SECOND_MAX.strict_sub(self.count.strict_add(1));
         if values.len() > room {
             self.left_out += u64::from(u32_of(values.len() - room));
             values.truncate(room);
         }
+        let mut dropped = 0_u64;
         for index in 0..self.count {
             let (reading, count) = self.counts[index];
+            if LOSS_COUNTS.contains(&reading) {
+                dropped = dropped.saturating_add(count);
+            }
             self.gauge(reading, 0, Some(count));
         }
         self.gauge(code("machine_values_left_out"), 0, Some(self.left_out));
+        dropped.saturating_add(self.left_out)
     }
 
     /// A counter's change from `before`, none where there is no value before or it went back.

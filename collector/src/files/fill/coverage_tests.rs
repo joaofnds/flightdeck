@@ -23,7 +23,7 @@ fn the_count_of_values_lost_survives_a_full_tick() {
         }
         machine.count(code("process_rows_left_out"), 2);
         machine.count(code("coalition_rows_left_out"), 3);
-        machine.finish();
+        assert_eq!(machine.finish(), 9);
     });
 
     assert_eq!(calls, 0);
@@ -31,6 +31,56 @@ fn the_count_of_values_lost_survives_a_full_tick() {
     assert_eq!(value(&second, "machine_values_left_out"), Some(4));
     assert_eq!(value(&second, "process_rows_left_out"), Some(2));
     assert_eq!(value(&second, "coalition_rows_left_out"), Some(3));
+}
+
+#[test]
+fn loss_counts_only_dropped_events_rows_and_devices() {
+    // Goal: a refused process or failed scan cannot inflate the number of values dropped.
+    // Method: assign a different bit to each loss count and include unrelated readings.
+    let mut second = Second::new();
+    let mut machine = MachineValues::new(&mut second, 1);
+    machine.count(code("dropped_starts"), 2);
+    machine.count(code("dropped_execs"), 4);
+    machine.count(code("dropped_exits"), 8);
+    machine.count(code("process_rows_left_out"), 16);
+    machine.count(code("coalition_rows_left_out"), 32);
+    machine.count(code("interfaces_left_out"), 64);
+    machine.count(code("disks_left_out"), 128);
+    machine.count(code("processes_refused"), 256);
+    machine.count(code("processes_gone"), 512);
+    machine.count(code("interfaces_seen"), 1024);
+    machine.count(code("disks_scan_state"), 1);
+
+    assert_eq!(machine.finish(), 254);
+}
+
+#[test]
+fn loss_never_wraps_to_a_small_count() {
+    // Goal: a supervisor still sees a loss when the total exceeds its counter.
+    // Method: combine the largest event count with a dropped row.
+    let mut second = Second::new();
+    let mut machine = MachineValues::new(&mut second, 1);
+    machine.count(code("dropped_starts"), u64::MAX);
+    machine.count(code("process_rows_left_out"), 1);
+
+    assert_eq!(machine.finish(), u64::MAX);
+}
+
+#[test]
+fn the_latest_tick_replaces_the_previous_loss_count() {
+    // Goal: a supervisor adding each tick's losses counts a lost value exactly once.
+    // Method: follow a gauge too large to record with a representable one.
+    let timebase = crate::clock::Timebase::read().unwrap();
+    let mut collector = Collector::new(timebase, std::time::Duration::ZERO).unwrap();
+    let mut fill = SecondFill::new(&collector, crate::processes::own_pid().unwrap());
+    let mut second = Second::new();
+    assert_eq!(fill.lost_values(), 0);
+    for (tick, files, expected) in [(0, u64::MAX, 1), (1, 10, 0)] {
+        collector.system.reading.open_files = Some(files);
+        let times = crate::recording::observation_times(timebase).unwrap();
+        fill.fill(&mut second, &collector, tick, &times, |_| unreachable!());
+        assert_eq!(fill.lost_values(), expected);
+    }
 }
 
 fn fill() -> SecondFill {
