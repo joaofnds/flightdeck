@@ -1,6 +1,6 @@
 # Which process starts reach a recording?
 
-**Stop the switch.** A process can be missing from history even if every sampled tick is durable. Flightdeck can fail to discover a short job. It can also discover a job and quit before transferring its start to a tick. The collector's single missed-start count includes both.
+**Stop the switch.** In the releases tested below, a process could be missing from history even if every sampled tick was durable. Flightdeck could fail to discover a short job or quit before transferring its observed start to a tick. The collector's single missed-start count included both. The [current shutdown behavior](collector.md#stopping-and-failing) protects buffered events. Discovery during startup and sampling remains a separate problem.
 
 **Unsettled for the [original Apps run](r7-ac.md#ranked-interaction).** The estimate of 874 missed starts out of 1,630 has no independent list of jobs, lifetimes or pending events. The experiment below deliberately uses those group sizes to test whether shutdown alone can produce a loss that large. It cannot identify what happened in that earlier run or attribute the result to Apps.
 
@@ -19,7 +19,7 @@ With the candidate's automation desktop hidden, three parents launched 252 child
 
 The first 756 jobs ran between ticks 1 and 2. The next 874 started about 1.12 s after tick 1 and were reaped by 1.74 s after tick 1. All four recordings had zero full-list drops. The host totals include unrelated jobs. The identity matches count only the generated children. These desktop runs measured what reached disk. Only the separate 60-child probe below inspected the tracker buffer.
 
-The desktop's [Quit path](../desktop/src/recording_process.rs#L402) sends SIGTERM. When that interrupts [the tracker wait](../collector/src/tracker.rs#L594), the tracker still holds events. The [stop check](../collector/src/files_run.rs#L530) ends [the tick](../collector/src/files_run.rs#L429) before the [event drain](../collector/src/collector.rs#L266) and append. The final marker still runs [after acquisition ends](../collector/src/files_run.rs#L89). The report credits [starts from completed ticks](../collector/src/files_run.rs#L589), including warm-up. Jobs seen only during the interrupted wait fall inside the measurement interval but outside the last recorded tick.
+The desktop's [Quit path](../desktop/src/recording_process.rs#L402) sends SIGTERM. In the two releases tested, the tracker returned when that signal interrupted its wait, even with events still buffered. The [stop check](../collector/src/files_run.rs#L530) ended [the tick](../collector/src/files_run.rs#L429) before the [event drain](../collector/src/collector.rs#L266) and append. The final marker ran [after acquisition ended](../collector/src/files_run.rs#L89). The report credited [starts from completed ticks](../collector/src/files_run.rs#L589), including warm-up. Jobs seen only during the interrupted wait fell inside the measurement interval but outside the last recorded tick.
 
 A disposable probe inspected the undrained tracker after the final marker. In each of two early stops it still held 61 starts, including all 60 known children matched by PID, unique ID and version. Neither recording contained any of their events. After one additional tick both controls contained all 60 starts and exits, with none of the 60 still pending. Both unmodified collectors and two pairs of desktop trials showed the same on-disk result for 60 children. This rules out PID estimation error and event-list capacity as explanations for the missing test children.
 
@@ -49,7 +49,7 @@ for delay in 0 1 1 0; do
 done
 ```
 
-On this Mac the four pairs of tick count and start count were `2 0`, `3 1`, `3 1`, `2 0`. Verify that the child ran after tick 2 and that only the delayed stops completed tick 3. Startup time varies. The tiny check filters by PID alone. The larger trials above verify identity independently.
+On this Mac the four pairs of tick count and start count before the fix were `2 0`, `3 1`, `3 1`, `2 0`. With the fix, expect one start in every trial if the collector observed the child. Even an immediate stop then completes tick 3. A delayed stop may also complete tick 4 if more events arrived. Verify that the child ran after tick 2, since startup time varies. The tiny check filters by PID alone. The larger trials above verify identity independently.
 
 ## Confirmed during discovery
 

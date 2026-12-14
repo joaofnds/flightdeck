@@ -201,8 +201,13 @@ line the pipe has no room for is dropped and reported, and the recording goes on
 
 Ctrl-C and SIGTERM ask the run to stop, and so does the end of a `--seconds` run, or, given
 `--until-input-ends`, the end of the standard input, which the app holds open and never writes,
-so the kernel ends the run however the app ends. On a stop the acquisition thread ends its ticks,
-and the seal thread makes one more pass, the stop's pass, which seals the run's last file. The
+so the kernel ends the run however the app ends. If a signal interrupts the wait with process
+events already in hand, the collector finishes that tick at its original deadline. This can
+add the rest of a second to Quit. The tick records the events with the identities captured
+when the collector saw them, even for a process that has since exited. An interrupted wait
+with no events can end at once. A stop during a read lets that tick finish.
+
+After the last tick the seal thread makes one more pass, which seals the run's last file. The
 collector then writes its report and exits. The first stop request sets an alarm of 150 seconds
 (`STOP_LIMIT_SECONDS` in `collector/src/recording/mod.rs`), whose default action ends the
 process, so a collector stuck in a tick lets go of its recording. The app's quit waits 5 s

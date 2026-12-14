@@ -430,9 +430,13 @@ const LOOK_TIMER: usize = 2;
 /// The timers a wait arms at most, the deadline and the deferred look, each once.
 const TIMER_COUNT_MAX: usize = 2;
 const EVENTS_PER_WAIT_MAX: usize = 64;
+/// A normal stop sends one or two signals. Bound retries even if signals keep arriving
+/// faster than the kernel can return the deadline event.
+const INTERRUPTS_PER_WAIT_MAX: u32 = 256;
 
 const _: () = assert!(DEADLINE_TIMER != LOOK_TIMER);
 const _: () = assert!(EVENTS_PER_WAIT_MAX > 0);
+const _: () = assert!(INTERRUPTS_PER_WAIT_MAX > 0);
 
 /// One change to a kqueue, or one event it reports, as `struct kevent` declares it.
 #[repr(C)]
@@ -1006,10 +1010,10 @@ impl Tracker {
 
     /// Waits for one wake and handles its events, charged to events, giving what woke the
     /// tracker and how many events the wait returned, or `Interrupted` where a signal ended the
-    /// wait first.
+    /// wait first while the tracker held no observation.
     fn follow_until_wake(&mut self, meter: &mut Meter) -> io::Result<(Wake, usize)> {
         meter.measure(Source::Events, || {
-            let count = self.follow_until_wait()?;
+            let count = self.follow_until_wake_through_signals(Self::follow_until_wait)?;
             let woke = follow_until_handle(
                 &self.eventlist[..count],
                 &mut self.events,
@@ -1020,6 +1024,26 @@ impl Tracker {
             )?;
             Ok((woke, count))
         })
+    }
+
+    /// An interrupted wait can end the run before the tick drains its events. When any are
+    /// pending, resume the same wait with the original timers still armed. At the retry limit
+    /// return a distinct error because the recorder treats an interruption on Quit as success.
+    fn follow_until_wake_through_signals(
+        &mut self,
+        mut wait: impl FnMut(&mut Self) -> io::Result<usize>,
+    ) -> io::Result<usize> {
+        for _interrupt in 0..INTERRUPTS_PER_WAIT_MAX {
+            match wait(self) {
+                Err(error)
+                    if error.kind() == io::ErrorKind::Interrupted && !self.events.is_empty() => {}
+                waited => return waited,
+            }
+        }
+        // The error ends the run, so its message may allocate.
+        Err(io::Error::other(format!(
+            "{INTERRUPTS_PER_WAIT_MAX} signals ended one wait while the tracker held observations"
+        )))
     }
 
     /// Arms the timers and waits for events, giving how many the list holds, or `Interrupted`
@@ -1457,6 +1481,7 @@ fn follow_until_timer(ident: usize, deadline_ticks: u64) -> io::Result<Kevent> {
 #[cfg(test)]
 mod tests {
     mod admission_tests;
+    mod interrupt_tests;
     pub(super) mod start_tests;
     mod walk_tests;
     use super::*;

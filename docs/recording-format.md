@@ -1450,7 +1450,9 @@ builds them in one profile and runs the window.
 - **Unsaved.** The window says Flightdeck will retry until the process reports that no
   deferred repairs remain. A pause takes precedence. A resume alone cannot clear this warning.
 - **Quit.** The app's quit sends `SIGTERM` to the process alone. The process ends any build under
-  way and starts none, seals the run's last file in the stop's pass (Which thread seals), writes its
+  way and starts none. If the signal interrupts a wait with process events in hand, the collector
+  finishes the scheduled tick at its original deadline so those events reach the final checkpoint.
+  The process seals the run's last file in the stop's pass (Which thread seals), writes its
   report and exits. The app waits up to 5 s for that exit, then sends the group `SIGKILL`, so no
   process of it, a builder included, outlives the app. The quit fails where the process did not exit
   0 by itself, a kill at 5 s included, and the app writes why to its standard error as it quits. The
