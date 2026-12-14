@@ -5,6 +5,11 @@ use collector::diagnostics;
 
 fn main() {
     diagnostics::install();
+    recording_files::lifecycle::report_unlock_errors(|error| {
+        diagnostics::error(format_args!(
+            "collector: releasing the recording lock: {error}"
+        ));
+    });
     if let Err(error) = files_run::told_output_prepare() {
         diagnostics::error(format_args!(
             "collector: preparing the app's lines: {error}"

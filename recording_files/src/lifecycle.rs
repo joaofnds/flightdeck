@@ -11,8 +11,8 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use crate::directory::{Directory, Listing, Synced};
 use crate::names::{Name, date_name, day_of_date};
@@ -125,7 +125,45 @@ pub struct Recording {
     /// allocates nothing.
     path_name: CString,
     startup_sync: Synced,
-    _lock: File,
+    _lock: RecordingLock,
+}
+
+/// A fork can keep a descriptor alive past the writer's last close.
+struct RecordingLock {
+    owner: u32,
+    file: File,
+}
+
+static UNLOCK_ERROR: OnceLock<fn(&io::Error)> = OnceLock::new();
+
+/// Install the recording process's nonblocking diagnostic writer once at startup.
+/// An unlock failure leaves the kernel to release the lock on the last close.
+pub fn report_unlock_errors(report: fn(&io::Error)) {
+    assert!(UNLOCK_ERROR.set(report).is_ok());
+}
+
+impl RecordingLock {
+    fn new(file: File) -> Self {
+        Self {
+            owner: std::process::id(),
+            file,
+        }
+    }
+}
+
+impl Drop for RecordingLock {
+    fn drop(&mut self) {
+        // A child dropping its inherited copy must leave the parent's lock held.
+        if self.owner == std::process::id()
+            && let Err(error) = self.file.unlock()
+        {
+            if let Some(report) = UNLOCK_ERROR.get() {
+                report(&error);
+            } else {
+                eprintln!("releasing the recording lock failed with {error}");
+            }
+        }
+    }
 }
 
 impl Recording {
@@ -164,12 +202,20 @@ impl Recording {
 
     fn open_root(path: &Path, root: Directory) -> Result<Self, StartRefusal> {
         let lock = match root.lock(&Name::text("lock")) {
-            Ok(lock) => lock,
+            Ok(file) => RecordingLock::new(file),
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                 return Err(StartRefusal::LockHeld);
             }
             Err(error) => return Err(StartRefusal::Io(error)),
         };
+        Self::open_locked(path, root, lock)
+    }
+
+    fn open_locked(
+        path: &Path,
+        root: Directory,
+        lock: RecordingLock,
+    ) -> Result<Self, StartRefusal> {
         let open_name = Name::text("open");
         let open_made = match root.make_directory(&open_name) {
             Ok(()) => true,

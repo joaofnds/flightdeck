@@ -3,7 +3,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use super::harness::{
     Mac, Process, extension, files, names, period_set, read_seconds, recording_path, second_at,
 };
-use super::{Crash, Outcome, Recording, StartRefusal, Step, no_steps};
+use super::{Crash, Outcome, Recording, RecordingLock, StartRefusal, Step, no_steps};
 use crate::directory::tests::{Scratch, umask_permissive};
 use crate::names::{FileName, day_of_date, name_parse};
 use crate::period::{Period, PeriodFile};
@@ -84,6 +84,80 @@ fn a_second_process_on_the_recording_finds_the_lock_held() {
 
     assert!(matches!(second, Err(StartRefusal::LockHeld)));
     drop(first);
+}
+
+#[test]
+fn a_dropped_recording_frees_its_lock_while_a_copy_of_its_descriptor_stays_open() {
+    // Goal: a recording process that ends frees the recording for the next start, even where
+    // another descriptor of its lock's open outlives it, as one a child process inherits would.
+    // Method: open a recording, keep a copy of its lock descriptor, check that a second open is
+    // refused, drop the recording and open it again while the copy stays open.
+    let scratch = Scratch::new("lock-copy");
+    let path = recording_path(&scratch.0);
+    let first = Recording::open(&path).unwrap();
+    let copy = lock_copy(&first);
+    assert!(matches!(
+        Recording::open(&path),
+        Err(StartRefusal::LockHeld)
+    ));
+
+    drop(first);
+    let reopened = Recording::open(&path);
+
+    assert!(reopened.is_ok(), "{:?}", reopened.err());
+    drop(copy);
+}
+
+#[test]
+fn a_recording_dropped_outside_its_lock_s_owner_leaves_the_lock_held() {
+    // Goal: a child process that drops a recording it inherited from its parent leaves the
+    // parent's lock held.
+    // Method: open a recording, keep a copy of its lock descriptor as the parent's, mark the lock
+    // as another process's, as a child sees it, drop the recording and open it again.
+    let scratch = Scratch::new("lock-owner");
+    let path = recording_path(&scratch.0);
+    let mut inherited = Recording::open(&path).unwrap();
+    let parent = lock_copy(&inherited);
+    let Recording {
+        _lock: RecordingLock { owner, .. },
+        ..
+    } = &mut inherited;
+    *owner = std::process::id().wrapping_add(1);
+
+    drop(inherited);
+    let reopened = Recording::open(&path);
+
+    assert!(matches!(reopened, Err(StartRefusal::LockHeld)));
+    drop(parent);
+}
+
+/// Another descriptor of the open that holds `recording`'s lock.
+fn lock_copy(recording: &Recording) -> std::fs::File {
+    let Recording {
+        _lock: RecordingLock { file, .. },
+        ..
+    } = recording;
+    file.try_clone().unwrap()
+}
+
+#[test]
+fn a_refused_open_releases_the_lock_while_a_copy_of_its_descriptor_stays_open() {
+    // Goal: a refused start leaves a corrected recording ready for an immediate retry.
+    // Method: keep a copy across the check of an unsafe open directory, then repair its mode.
+    let scratch = Scratch::new("refused-lock-copy");
+    let path = recording_path(&scratch.0);
+    drop(Recording::open(&path).unwrap());
+    let root = super::root_open(&path).unwrap();
+    let lock = RecordingLock::new(root.lock(&crate::names::Name::text("lock")).unwrap());
+    let copy = lock.file.try_clone().unwrap();
+    mode_set(&path.join("open"), 0o755);
+
+    let refused = Recording::open_locked(&path, root, lock);
+    assert!(matches!(refused, Err(StartRefusal::DirectoryRefused)));
+    mode_set(&path.join("open"), 0o700);
+
+    drop(Recording::open(&path).unwrap());
+    drop(copy);
 }
 
 #[test]
