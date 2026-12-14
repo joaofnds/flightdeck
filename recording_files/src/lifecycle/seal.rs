@@ -246,7 +246,7 @@ enum Removal {
 }
 
 impl Cleanup {
-    fn full(self) -> bool {
+    fn full(&self) -> bool {
         self.removed == u64_from_usize(DELETIONS_PER_PASS_MAX)
     }
 
@@ -1403,8 +1403,10 @@ impl<Builder: Build> Sealer<Builder> {
         steps: Steps<'_>,
     ) -> Result<bool, Crash> {
         let mut failed = 0_usize;
+        let mut previously_seen = 0_u64;
         for _ in 0..DAY_ENTRIES_MAX.div_ceil(DELETIONS_PER_PASS_MAX) {
-            let (kept, overflow) = self.retention_listed(day, date, period, failed, cleanup);
+            let (kept, overflow, readable) =
+                self.retention_listed(day, date, period, failed, cleanup);
             for name in &self.deletions {
                 match cleanup.unlink(&self.root, day, name, &mut self.notices) {
                     Removal::Removed => steps(Step::RetentionDeleted)?,
@@ -1412,15 +1414,24 @@ impl<Builder: Build> Sealer<Builder> {
                     Removal::Kept => failed = failed.strict_add(1),
                 }
             }
+            if !readable {
+                // A failed re-list cannot disprove the previous batch's overflow.
+                let unseen = previously_seen.saturating_sub(u64_from_usize(self.deletions.len()));
+                cleanup.remaining = cleanup.remaining.strict_add(overflow.max(unseen));
+                return Ok(true);
+            }
             if overflow == 0 || cleanup.full() {
                 cleanup.remaining = cleanup.remaining.strict_add(overflow);
                 return Ok(kept || failed > 0);
             }
+            previously_seen = overflow;
         }
+        cleanup.remaining = cleanup.remaining.strict_add(previously_seen);
+        cleanup.incomplete = true;
         Ok(true)
     }
 
-    /// Whether this day keeps fresh files and how many expired names exceed this batch.
+    /// Return whether fresh files remain, the expired overflow and whether the read succeeded.
     fn retention_listed(
         &mut self,
         day: &Directory,
@@ -1428,7 +1439,7 @@ impl<Builder: Build> Sealer<Builder> {
         period: RetentionPeriod,
         mut skip: usize,
         cleanup: &mut Cleanup,
-    ) -> (bool, u64) {
+    ) -> (bool, u64, bool) {
         self.deletions.clear();
         let deletions = &mut self.deletions;
         let clock = self.clock;
@@ -1452,11 +1463,12 @@ impl<Builder: Build> Sealer<Builder> {
                 overflow = overflow.strict_add(1);
             }
         });
+        let readable = listed.is_ok();
         if !listed.as_ref().is_ok_and(|listing| !listing.past_bound) {
             cleanup.deferred();
         }
         self.listed(listed);
-        (kept, overflow)
+        (kept, overflow, readable)
     }
 
     /// Lists the day directories of the recording into `days`.

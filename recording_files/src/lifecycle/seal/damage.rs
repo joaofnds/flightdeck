@@ -336,21 +336,31 @@ impl<Builder: Build> Sealer<Builder> {
                 saved = saved.strict_add(1);
                 self.saved_inodes.push(entry);
             }
-        })?;
+        });
+        let listed = match listed {
+            Ok(listed) => listed,
+            Err(error) => {
+                if let Some((period, cleanup)) = expiry {
+                    self.expire_evidence(None, period, cleanup);
+                }
+                return Err(error);
+            }
+        };
         self.isolation_complete &= !listed.past_bound;
         self.saved = if listed.past_bound { SAVED_MAX } else { count };
         self.listed(Ok(listed));
         if let Some((period, cleanup)) = expiry {
-            self.remove_evidence(&directory, period, cleanup);
+            self.expire_evidence(Some(&directory), period, cleanup);
         } else if saved > 0 {
             self.notice(Notice::IsolatedFiles { count: saved });
         }
         Ok(())
     }
 
-    fn remove_evidence(
+    /// Count verified expired evidence on a partial read, but leave every inode in place.
+    fn expire_evidence(
         &mut self,
-        directory: &Directory,
+        directory: Option<&Directory>,
         period: RetentionPeriod,
         cleanup: &mut Cleanup,
     ) {
@@ -364,6 +374,10 @@ impl<Builder: Build> Sealer<Builder> {
             if !self.clock.expired(stamp, period) {
                 return true;
             }
+            let Some(directory) = directory else {
+                cleanup.remaining = cleanup.remaining.strict_add(1);
+                return true;
+            };
             match cleanup.unlink(&self.root, directory, &entry.name(), &mut self.notices) {
                 Removal::Kept => true,
                 Removal::Removed | Removal::Absent => {

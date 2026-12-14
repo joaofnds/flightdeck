@@ -305,6 +305,9 @@ impl Directory {
 thread_local! {
     /// Fail one sync on this test's thread before it reaches the filesystem.
     pub(crate) static PLAIN_SYNC: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// For listings with the selected bound, fail before visiting the next name after N.
+    pub(crate) static FAIL_LIST_AFTER: std::cell::Cell<(usize, usize)> =
+        const { std::cell::Cell::new((0, 0)) };
     pub(crate) static FAIL_SYNC: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -433,6 +436,17 @@ impl Listing {
                 if count == bound {
                     listed.past_bound = true;
                     return Ok(listed);
+                }
+                #[cfg(test)]
+                if let (selected, left) = FAIL_LIST_AFTER.get()
+                    && selected != 0
+                    && selected == bound
+                {
+                    if left == 0 {
+                        FAIL_LIST_AFTER.set((0, 0));
+                        return Err(io::ErrorKind::Interrupted.into());
+                    }
+                    FAIL_LIST_AFTER.set((selected, left.strict_sub(1)));
                 }
                 count = count.strict_add(1);
                 match name {

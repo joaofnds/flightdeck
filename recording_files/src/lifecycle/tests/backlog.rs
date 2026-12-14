@@ -278,9 +278,16 @@ fn a_full_batch_of_refused_names_cannot_hide_a_later_file_in_the_same_day() {
         .path();
     std::fs::remove_dir(&last).unwrap();
     std::fs::write(&last, []).unwrap();
+    crate::directory::FAIL_LIST_AFTER.set((crate::lifecycle::DAY_ENTRIES_MAX, 4_097));
 
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
 
+    let interrupted = process.sealer.cleanup().unwrap();
+    assert!(interrupted.incomplete);
+    assert!(interrupted.failed);
+    assert_eq!(interrupted.remaining, 4_097);
+    assert!(last.exists());
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
     assert!(!last.exists());
     assert_eq!(super::names(&day).len(), 4_096);
     assert_eq!(

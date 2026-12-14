@@ -362,7 +362,8 @@ fn fail_isolation_and_run_retention(seal: &InterruptedSeal) {
         .pass(&seal.mac.reading(), &mut no_steps)
         .unwrap();
     let cleanup = process.sealer.cleanup().unwrap();
-    assert!(cleanup.failed && cleanup.incomplete);
+    assert!(cleanup.failed);
+    assert!(cleanup.incomplete);
     assert_eq!(cleanup.remaining, 0);
 }
 
@@ -719,6 +720,17 @@ fn an_unreadable_column_after_a_clean_cut_is_kept_until_expiry() {
     });
     assert!(reported);
     seal.mac.wait(90_000);
+    crate::directory::FAIL_LIST_AFTER.set((super::OPEN_ENTRIES_MAX * 2, 1));
+    process
+        .sealer
+        .pass(&seal.mac.reading(), &mut no_steps)
+        .unwrap();
+    let partial = process.sealer.cleanup().unwrap();
+    assert!(partial.failed);
+    assert!(partial.incomplete);
+    assert_eq!(partial.remaining, 1);
+    assert_eq!(std::fs::read_dir(&saved).unwrap().count(), 2);
+
     process
         .sealer
         .pass(&seal.mac.reading(), &mut no_steps)
