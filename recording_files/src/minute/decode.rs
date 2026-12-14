@@ -495,7 +495,13 @@ fn owners_decode(
     for owner in 0..rows.end {
         for span in 0..SPANS {
             read = read.strict_add(1);
+            let evidence = counts
+                .zip(owner.checked_sub(rows.start))
+                .map(|(counts, row)| counts[row][span]);
             match cursor.unsigned()? {
+                0 if evidence.is_some_and(|count| count != Evidence::default()) => {
+                    return Err(Refusal);
+                }
                 0 => {}
                 1 => {
                     let (mut summary, count) = app_summary_decode(&mut cursor)?;
@@ -504,8 +510,8 @@ fn owners_decode(
                         name_check(high.name, span, seconds)?;
                     }
                     if owner >= rows.start {
-                        if let Some(counts) = counts {
-                            summary.evidence = counts[owner.strict_sub(rows.start)][span];
+                        if let Some(counts) = evidence {
+                            summary.evidence = counts;
                             summary.check_evidence()?;
                         }
                         each(owner, span, &summary);

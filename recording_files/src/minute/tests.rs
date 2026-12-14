@@ -805,6 +805,25 @@ fn a_seal_of_a_minute_of_every_line_allocates_nothing() {
 }
 
 #[test]
+fn an_empty_app_summary_cannot_hide_a_recorded_member() {
+    // Goal: a damaged summary cannot silently discard the measurements or losses of a member.
+    // Method: keep the one tool's member rows, write its spans as absent with matching CRCs,
+    // and try to read its CPU summaries.
+    use super::{MINUTE_MAGIC, ids};
+    use crate::test_files::columns_written;
+    let valid = sealed(&open_minute(2, 1));
+    let (mut columns, fields) = columns_of(&valid, MINUTE_MAGIC);
+    let id = ids::app_summary(ids::TEN_SECONDS, 0);
+    let column = columns.iter_mut().find(|column| column.id == id).unwrap();
+    column.bytes = vec![0; SPANS];
+    column.count = u32::try_from(SPANS).unwrap();
+    let bytes = columns_written(&(columns, fields), MINUTE_MAGIC).unwrap();
+    let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
+    let read = minute.app_summaries(bytes.as_slice(), (0, false), 1);
+    assert_eq!(read, Err(crate::ReadError::Refused));
+}
+
+#[test]
 fn an_app_s_summary_sums_its_members_and_leaves_out_withheld_changes() {
     // Goal: an App's CPU over a span sums every member whose change is known, leaves out a
     // withheld change and one across an exec, and counts them as partial.
