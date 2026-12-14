@@ -237,6 +237,11 @@ pub fn readout_summary(points: &Points, index: usize, power: Option<&AppsPower>)
         apps_watts: power.and_then(|power| power.watts),
     };
     let mut summary = readout_summary_of(&beside, |line| points.value(index, line));
+    let counts = &mut summary["evidence"];
+    for readout in &READOUTS {
+        let evidence = points.evidence(index, readout.line());
+        readout_summary_put(counts, readout, evidence_counts(&evidence));
+    }
     if let Some(power) = power {
         summary["apps_power_evidence"] = evidence_counts(&power.evidence);
     }

@@ -322,11 +322,9 @@ fn card(summary: &Value, definition: &Specification) -> Card {
             color = thermal_color(summary);
             crate::live_thermal_pressure::thermal_pressure_text(summary).into()
         }
-        Reading::AppsPower => {
-            card_evidence(&summary["apps_power_evidence"], &mut note);
-            crate::live_projection::quantity(summary, APPS_POWER_KEY, "W", 1.0)
-        }
+        Reading::AppsPower => crate::live_projection::quantity(summary, APPS_POWER_KEY, "W", 1.0),
     };
+    card_evidence(card_counts(summary, source), &mut note);
     if reading == "Unavailable" || reading == crate::live_dashboard::LOADING {
         color = MUTED;
     }
@@ -340,8 +338,36 @@ fn card(summary: &Value, definition: &Specification) -> Card {
     }
 }
 
+/// Match a readout with the same resource and channel as its value.
+fn card_counts(summary: &Value, source: Reading) -> &Value {
+    let counts = &summary["evidence"];
+    match source {
+        Reading::AllCores => &counts["cpu_percent"],
+        Reading::Quantity(key, ..) | Reading::DieTemperature(key, _) => &counts[key],
+        Reading::Resource(resource, key, ..) => &counts[resource][key],
+        Reading::Charging => &counts["battery"]["charging"],
+        Reading::Health => &counts["battery"]["health_percent"],
+        Reading::Level(index) => &counts["cpu_level_percent"][index],
+        Reading::LoadAverage => &counts["load_average"][0],
+        Reading::Pressure => &counts["pressure"],
+        Reading::Thermal => &counts["thermal_pressure"],
+        Reading::AppsPower => &summary["apps_power_evidence"],
+        Reading::MemoryInUse => {
+            // Each component sees the same overflow report. Show that loss once.
+            [
+                "memory_app_bytes",
+                "memory_wired_bytes",
+                "memory_compressed_bytes",
+            ]
+            .into_iter()
+            .find(|key| summary[*key].is_null())
+            .map_or(&counts["memory_app_bytes"], |key| &counts[key])
+        }
+    }
+}
+
 /// Keep the usual note for a complete reading and explain losses at the point of use.
-fn card_evidence(evidence: &Value, note: &mut String) {
+pub(crate) fn card_evidence(evidence: &Value, note: &mut String) {
     let mut losses = Vec::new();
     for cause in ["missing", "refused", "dropped"] {
         if let Some(count @ 1..) = evidence[cause].as_u64() {

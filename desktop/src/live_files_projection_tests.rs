@@ -822,3 +822,63 @@ fn whole_mac_charts() -> Vec<Specification> {
     }
     charts
 }
+
+#[test]
+fn the_network_card_explains_a_reset_and_a_partial_zero() {
+    // Goal: a user can tell a measured idle second from a reset or a subtotal.
+    // Method: read two interfaces that reset together, then recover one at a time
+    // without receiving any bytes. Compare the Receive card at each tick.
+    let path = recording_path("network-readout");
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    let mut second = Second::new();
+    for measured in 0..=2 {
+        let tick = u64::from(measured) + 1;
+        tick_at(&mut second, MORNING + tick, tick);
+        second.machine.push(MachineValue {
+            series: Series {
+                reading: code("interfaces_seen"),
+                instance: 0,
+            },
+            value: 2,
+        });
+        for instance in 0..measured {
+            second.machine.push(MachineValue {
+                series: Series {
+                    reading: code("interface_received_bytes"),
+                    instance,
+                },
+                value: 0,
+            });
+        }
+        let outcome = appender.append(&second, |_| unreachable!("no processes"));
+        assert_eq!(outcome, Outcome::Written);
+    }
+    appender.close();
+    let mut points = Points::new(&super::readout_lines());
+    Reader::new()
+        .read(
+            &path,
+            MORNING..MORNING + 4,
+            OVERVIEW_PLOT_PIXELS,
+            &mut points,
+        )
+        .unwrap();
+    let receive = |index| {
+        let summary = super::readout_summary(&points, index, None);
+        let cards = crate::live_views::summary::cards_of_summary("network", &summary);
+        cards
+            .into_iter()
+            .find(|card| card.label == "Receive")
+            .unwrap()
+    };
+
+    let (reset, partial, idle) = (receive(0), receive(1), receive(2));
+
+    assert_eq!(reset.reading, "Unavailable");
+    assert_eq!(reset.note, "2 missing");
+    assert_eq!(partial.note, "Subtotal · 1 missing");
+    assert_eq!(partial.reading, idle.reading);
+    assert_ne!(idle.reading, reset.reading);
+    assert_eq!(idle.note, "External interfaces");
+}
