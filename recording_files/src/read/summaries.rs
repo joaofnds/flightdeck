@@ -45,6 +45,7 @@ pub(super) struct Spans {
     ticks: BTreeMap<u64, u64>,
     /// The seconds of each line that a file holds and the read could not take.
     gaps: Vec<Gap>,
+    unread: Vec<Range<u64>>,
     incomplete: bool,
     /// The facts of the newest open or minute file the read took, and that file's minute, run
     /// and part. Hour and day files keep no facts.
@@ -76,6 +77,7 @@ impl Spans {
             summaries: BTreeMap::new(),
             ticks: BTreeMap::new(),
             gaps: Vec::new(),
+            unread: Vec::new(),
             incomplete: false,
             facts: None,
             apps: apps.clone(),
@@ -137,15 +139,60 @@ impl Spans {
         Ok(())
     }
 
-    /// Takes in wall seconds `seconds` of the lines at `positions` as a gap.
-    fn gap(&mut self, positions: impl IntoIterator<Item = usize>, seconds: &Range<u64>) {
-        self.incomplete |= seconds.start < self.seconds.end && self.seconds.start < seconds.end;
-        for position in positions {
+    /// An unread source may have contributed to any line or owner in its interval.
+    fn gap(&mut self, seconds: &Range<u64>, left: &mut usize) -> Result<(), ReadError> {
+        if seconds.start >= self.seconds.end || self.seconds.start >= seconds.end {
+            return Ok(());
+        }
+        charge(left, size_of::<Gap>().strict_mul(self.lines.len()))?;
+        charge(left, size_of::<Range<u64>>())?;
+        self.incomplete = true;
+        self.unread.push(seconds.clone());
+        for &line in &self.lines {
             self.gaps.push(Gap {
-                line: self.lines[position],
+                line,
                 seconds: seconds.clone(),
             });
         }
+        Ok(())
+    }
+
+    /// The number of lost ticks is unknown. Mark each affected span once,
+    /// even if more than one file could have supplied its missing readings.
+    fn mark_unread(&mut self, left: &mut usize) -> Result<(), ReadError> {
+        self.unread.sort_unstable_by_key(|range| range.start);
+        let width = self.level.span_seconds();
+        let mut gaps = self.unread.iter().peekable();
+        let refused = super::Evidence {
+            refused: 1,
+            ..super::Evidence::default()
+        };
+        for &start in self.ticks.keys() {
+            while gaps.next_if(|gap| gap.end <= start).is_some() {}
+            if gaps
+                .peek()
+                .is_none_or(|gap| gap.start >= start.strict_add(width))
+            {
+                continue;
+            }
+            let lines = self
+                .summaries
+                .entry(start)
+                .or_insert_with(|| vec![LineSpan::default(); self.lines.len()]);
+            for line in lines {
+                line.count.evidence.merge(&refused)?;
+            }
+            let asked = (&self.lines[..], &self.apps, self.groups.as_ref());
+            for owner in owners_read(asked) {
+                let loss = FileOwners::loss(owner, start, None, refused);
+                charge(
+                    left,
+                    loss.kept_bytes().strict_add(size_of::<Arc<FileOwners>>()),
+                )?;
+                self.owners.push(Arc::new(loss));
+            }
+        }
+        Ok(())
     }
 
     /// Takes in the summary of line number `position` over a span of the files, as long as or
@@ -400,11 +447,7 @@ impl DayRead {
             .collect();
         self.gaps.extend(missing.into_iter().map(minute_seconds));
         for seconds in &self.gaps {
-            if seconds.start < spans.seconds.end && spans.seconds.start < seconds.end {
-                let bytes = size_of::<Gap>().strict_mul(spans.lines.len());
-                charge(left, bytes)?;
-                spans.gap(0..spans.lines.len(), seconds);
-            }
+            spans.gap(seconds, left)?;
         }
         Ok(())
     }
@@ -582,8 +625,7 @@ impl Reader {
         let (opens, parts) = self.read_opens(root, plan, points)?;
         // An open file the listing left out may hold any minute of the plan, of any day.
         if parts.past_bound {
-            charge(left, size_of::<Gap>().strict_mul(spans.lines.len()))?;
-            spans.gap(0..spans.lines.len(), plan.seconds());
+            spans.gap(plan.seconds(), left)?;
         }
         let mut kept = Vec::new();
         let mut cache_left = POINT_BYTES_MAX;
@@ -617,8 +659,7 @@ impl Reader {
         kept.retain(|file| parts.stable(file.name));
         self.summarized = kept;
         for seconds in &refused {
-            charge(left, size_of::<Gap>().strict_mul(spans.lines.len()))?;
-            spans.gap(0..spans.lines.len(), seconds);
+            spans.gap(seconds, left)?;
         }
 
         let closed = self.closed.iter().map(|part| (&part.minute, &part.points));
@@ -628,9 +669,13 @@ impl Reader {
             .chain(closed)
         {
             if remaining.contains(minute) {
+                if file.incomplete {
+                    spans.gap(&minute_seconds(minute.0), left)?;
+                }
                 spans.add_seconds(file)?;
             }
         }
+        spans.mark_unread(left)?;
         spans.points(points);
         Ok(())
     }

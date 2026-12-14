@@ -17,6 +17,39 @@ const START: u64 = MORNING + 5;
 const RANGE: Range<u64> = MORNING..MORNING + HOUR;
 
 #[test]
+fn a_lost_part_marks_the_surviving_zero_in_its_span() {
+    // Goal: a zero from an intact part is a subtotal when its sibling was lost.
+    // Method: seal three parts, lose the middle one and compare the affected
+    // span of machine and App values with the same span before the loss.
+    let scratch = Scratch::new("partial-span");
+    let path = recording_path(&scratch.0);
+    let mut mac = mac_at(START);
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record_parts(&mut process, &mut mac, [0, 100, 0].into_iter());
+    mac.wait(HOUR);
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let mut reader = Reader::new();
+    let mut points = scan(&mut reader, &path, Level::TenSeconds);
+    assert_eq!(points.evidence(0, LINE).refused, 0);
+    let (date, minute) = files(&path)
+        .into_iter()
+        .find(|(date, file)| matches!(name_parse(date, file), Ok(FileName::Minute { part: 1, .. })))
+        .unwrap();
+    std::fs::remove_file(path.join(date).join(minute)).unwrap();
+    for mut reader in [reader, Reader::new()] {
+        reader
+            .read_at(&path, RANGE, Level::TenSeconds, &mut points)
+            .unwrap();
+        assert!(points.incomplete());
+        assert_eq!(points.value(0, LINE), Some(0.0));
+        assert_eq!(points.evidence(0, LINE).refused, 1);
+        assert_eq!(points.ranked_apps(CPU).unwrap().evidence().refused, 1);
+        let other = points.app_points(CPU, &[]).unwrap();
+        assert_eq!(other.evidence(0, crate::read::OwnerLine::Other).refused, 1);
+    }
+}
+
+#[test]
 fn the_peak_in_part_121_survives_partial_hour_and_day_builds() {
     // Goal: a build that leaves out five parts cannot lose their spike or change App totals.
     // Method: close every tick, put the only spike in part 121 and group an exact scan
