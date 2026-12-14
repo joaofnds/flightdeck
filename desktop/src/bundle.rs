@@ -1,8 +1,8 @@
 use std::io;
-use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
-use collector::helpers::{bundle_contents, helper_of};
+use collector::helpers::{BUNDLE_HELPERS, bundle_contents, helper_of};
 
 pub fn create() -> Result<(), Box<dyn std::error::Error>> {
     let executable = std::env::current_exe()?;
@@ -137,6 +137,11 @@ fn create_from(inputs: &Inputs) -> io::Result<()> {
     }
 
     let contents = inputs.output.join("Contents");
+    std::fs::create_dir_all(&inputs.output)?;
+    inspect_path(&inputs.output, true)?;
+    let bundle = std::fs::File::open(&inputs.output)?;
+    bundle.try_lock()?;
+    let retired = inspect_output(&contents, true)?;
     let packaged = contents.join("MacOS/flightdeck");
     std::fs::create_dir_all(contents.join("MacOS"))?;
     std::fs::create_dir_all(contents.join("Resources"))?;
@@ -150,7 +155,101 @@ fn create_from(inputs: &Inputs) -> io::Result<()> {
     for (name, bytes) in RESOURCES {
         std::fs::write(contents.join(name), bytes)?;
     }
+    retire(&retired)?;
     validate_bundle(&packaged, Some(inputs.identity)).map(|_identity| ())
+}
+
+/// Keep the old file open so a replacement cannot reuse its identity during the build.
+struct Retired {
+    path: PathBuf,
+    file: std::fs::File,
+}
+
+fn retire(retired: &[Retired]) -> io::Result<()> {
+    for old in retired {
+        let before = old.file.metadata()?;
+        let now = old.path.symlink_metadata()?;
+        if (before.dev(), before.ino()) != (now.dev(), now.ino()) {
+            return Err(unexpected_entry(&old.path));
+        }
+        std::fs::remove_file(&old.path)?;
+    }
+    Ok(())
+}
+
+fn inspect_path(path: &Path, directory: bool) -> io::Result<()> {
+    match path.symlink_metadata() {
+        Ok(metadata) if directory && metadata.is_dir() => Ok(()),
+        Ok(metadata) if !directory && metadata.is_file() && metadata.nlink() == 1 => Ok(()),
+        Ok(_) => Err(unexpected_entry(path)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Only a rebuild may replace a staged copy or retire the previous pipeline.
+/// Check every destination before the first write.
+fn inspect_output(contents: &Path, rebuilding: bool) -> io::Result<Vec<Retired>> {
+    const RETIRED: [&str; 2] = ["recorder", "persister"];
+    let helpers = contents.join(BUNDLE_HELPERS);
+    let bundle = contents.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    inspect_path(bundle, true)?;
+    inspect_path(contents, true)?;
+    for directory in ["MacOS", "Resources", BUNDLE_HELPERS] {
+        inspect_path(&contents.join(directory), true)?;
+    }
+    let staged = contents.join("MacOS/flightdeck.staged");
+    inspect_path(&staged, false)?;
+    if !rebuilding && staged.try_exists()? {
+        return Err(unexpected_entry(&staged));
+    }
+    for file in ["MacOS/flightdeck", "Info.plist"] {
+        inspect_path(&contents.join(file), false)?;
+    }
+    for (name, _) in RESOURCES {
+        inspect_path(&contents.join(name), false)?;
+    }
+
+    let mut retired = Vec::new();
+    if !helpers.try_exists()? {
+        return Ok(retired);
+    }
+    let limit = 2 * HELPERS.len() + RETIRED.len();
+    for (index, entry) in std::fs::read_dir(helpers)?.take(limit + 1).enumerate() {
+        let entry = entry?;
+        let name = entry.file_name();
+        if index == limit || !entry.file_type()?.is_file() {
+            return Err(unexpected_entry(&entry.path()));
+        }
+        let path = entry.path();
+        inspect_path(&path, false)?;
+        if HELPERS.iter().any(|expected| name == *expected) {
+            continue;
+        }
+        if rebuilding
+            && HELPERS
+                .iter()
+                .any(|expected| name == format!("{expected}.staged").as_str())
+        {
+            continue;
+        }
+        if !rebuilding || !RETIRED.iter().any(|previous| name == *previous) {
+            return Err(unexpected_entry(&path));
+        }
+        validate_executable(&path)?;
+        retired.push(Retired {
+            file: std::fs::File::open(&path)?,
+            path,
+        });
+    }
+    Ok(retired)
+}
+
+fn unexpected_entry(path: &Path) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("Unexpected bundle entry at {}", path.display()),
+    )
 }
 
 /// Copies an executable beside its place and renames it over the old one. macOS kills a
@@ -175,6 +274,7 @@ fn validate_bundle(executable: &Path, required: Option<Identity>) -> io::Result<
         ));
     };
 
+    inspect_output(contents, false)?;
     // The helpers are checked where the packaged app looks for them.
     for name in HELPERS {
         validate_executable(&helper_of(executable, name)?)?;

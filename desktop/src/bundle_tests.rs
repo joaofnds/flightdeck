@@ -77,6 +77,172 @@ fn a_bundle_carries_the_builder_of_hour_and_day_files() {
 }
 
 #[test]
+fn rebuilding_a_bundle_retires_the_previous_recording_helpers() {
+    // Goal: a reused output directory ships exactly the programs this build starts.
+    // Method: add both former helpers, check the stale bundle, then rebuild in place.
+    let fixture = Fixture::new();
+    create_from(&fixture.inputs).unwrap();
+    let contents = fixture.inputs.output.join("Contents");
+    let helpers = contents.join("Helpers");
+    for name in ["persister", "recorder"] {
+        write_executable(&helpers.join(name), b"previous build");
+    }
+
+    let stale = validate_bundle(&contents.join("MacOS/flightdeck"), None);
+    create_from(&fixture.inputs).unwrap();
+
+    assert!(stale.is_err());
+    assert_eq!(std::fs::read_dir(helpers).unwrap().count(), 2);
+    validate_bundle(&contents.join("MacOS/flightdeck"), None).unwrap();
+}
+
+#[test]
+fn an_unexpected_helper_blocks_replacement_and_is_left_alone() {
+    // Goal: packaging cannot ship or delete an unknown program.
+    // Method: leave a third executable alongside the helpers and change the input app.
+    let fixture = Fixture::new();
+    create_from(&fixture.inputs).unwrap();
+    let contents = fixture.inputs.output.join("Contents");
+    let extra = contents.join("Helpers/unknown");
+    write_executable(&extra, b"private");
+    write_executable(&fixture.inputs.executable, b"replacement");
+
+    let rebuilt = create_from(&fixture.inputs);
+
+    assert!(rebuilt.is_err());
+    assert!(validate_bundle(&contents.join("MacOS/flightdeck"), None).is_err());
+    assert_eq!(std::fs::read(extra).unwrap(), b"private");
+    assert_eq!(
+        std::fs::read(contents.join("MacOS/flightdeck")).unwrap(),
+        b"app"
+    );
+}
+
+#[test]
+fn a_link_to_another_build_cannot_authorize_helper_removal() {
+    // Goal: rebuilding must never follow a link to a different helper directory.
+    // Method: point Helpers at a neighbor with a program under an old name.
+    let fixture = Fixture::new();
+    let contents = fixture.inputs.output.join("Contents");
+    std::fs::create_dir_all(&contents).unwrap();
+    let other = fixture.root.join("neighbor");
+    std::fs::create_dir(&other).unwrap();
+    write_executable(&other.join("recorder"), b"keep");
+    std::os::unix::fs::symlink(&other, contents.join("Helpers")).unwrap();
+
+    let result = create_from(&fixture.inputs);
+
+    assert!(result.is_err());
+    assert_eq!(std::fs::read(other.join("recorder")).unwrap(), b"keep");
+    assert_eq!(std::fs::read_dir(other).unwrap().count(), 1);
+}
+
+#[test]
+fn packaging_refuses_redirected_application_directories() {
+    // Goal: a link inside the bundle cannot redirect replacement into a neighboring bundle.
+    // Method: substitute a link to the original directory before rebuilding.
+    for name in ["MacOS", "Resources"] {
+        let fixture = Fixture::new();
+        create_from(&fixture.inputs).unwrap();
+        let contents = fixture.inputs.output.join("Contents");
+        let other = fixture.root.join(name);
+        std::fs::rename(contents.join(name), &other).unwrap();
+        std::os::unix::fs::symlink(&other, contents.join(name)).unwrap();
+        write_executable(&fixture.inputs.executable, b"replacement");
+
+        let checked = validate_bundle(&contents.join("MacOS/flightdeck"), None);
+        let rebuilt = create_from(&fixture.inputs);
+
+        assert!(checked.is_err(), "{name}");
+        assert!(rebuilt.is_err(), "{name}");
+        assert_eq!(
+            std::fs::read(contents.join("MacOS/flightdeck")).unwrap(),
+            b"app"
+        );
+    }
+}
+
+#[test]
+fn an_interrupted_helper_copy_is_replaced_on_retry() {
+    // Goal: a staged copy cannot ship or prevent the next build from finishing.
+    // Method: stop before the rename and retry with new bytes.
+    let fixture = Fixture::new();
+    create_from(&fixture.inputs).unwrap();
+    let contents = fixture.inputs.output.join("Contents");
+    let staged = contents.join("Helpers/collector.staged");
+    std::fs::write(&staged, b"part").unwrap();
+    write_executable(&fixture.root.join("collector"), b"new");
+
+    assert!(validate_bundle(&contents.join("MacOS/flightdeck"), None).is_err());
+    create_from(&fixture.inputs).unwrap();
+
+    assert!(!staged.exists());
+    assert_eq!(
+        std::fs::read(contents.join("Helpers/collector")).unwrap(),
+        b"new"
+    );
+}
+
+#[test]
+fn an_existing_link_cannot_redirect_a_bundle_write() {
+    // Goal: neither a resource nor a partial copy should overwrite another file.
+    // Method: hard link a neighbor at each in-place write destination.
+    for path in [
+        "Helpers/collector.staged",
+        "MacOS/flightdeck.staged",
+        "Info.plist",
+        "Resources/schematic_rotor.png",
+    ] {
+        let fixture = Fixture::new();
+        let other = fixture.root.join("neighbor");
+        std::fs::write(&other, b"private").unwrap();
+        let target = fixture.inputs.output.join("Contents").join(path);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::hard_link(&other, target).unwrap();
+
+        let result = create_from(&fixture.inputs);
+
+        assert!(result.is_err(), "{path}");
+        assert_eq!(std::fs::read(other).unwrap(), b"private");
+    }
+}
+
+#[test]
+fn a_concurrent_packager_cannot_replace_the_bundle() {
+    // Goal: a second build cannot race the helper inventory of the first.
+    // Method: hold the output lock during a second build, then release it and retry.
+    let fixture = Fixture::new();
+    create_from(&fixture.inputs).unwrap();
+    let bundle = std::fs::File::open(&fixture.inputs.output).unwrap();
+    bundle.try_lock().unwrap();
+
+    let competing = create_from(&fixture.inputs);
+    drop(bundle);
+
+    assert!(competing.is_err());
+    create_from(&fixture.inputs).unwrap();
+}
+
+#[test]
+fn a_replacement_under_a_retired_name_is_preserved() {
+    // Goal: the earlier inventory cannot authorize removing a different file.
+    // Method: substitute a new file under the old path between inspection and retirement.
+    let fixture = Fixture::new();
+    create_from(&fixture.inputs).unwrap();
+    let contents = fixture.inputs.output.join("Contents");
+    let path = contents.join("Helpers/recorder");
+    write_executable(&path, b"old");
+    let retired = super::inspect_output(&contents, true).unwrap();
+    std::fs::rename(&path, fixture.root.join("moved")).unwrap();
+    write_executable(&path, b"new");
+
+    let result = super::retire(&retired);
+
+    assert!(result.is_err());
+    assert_eq!(std::fs::read(path).unwrap(), b"new");
+}
+
+#[test]
 fn packaged_check_rejects_a_corrupted_resource() {
     // Goal: the artifact's own validation catches an incomplete or stale resource copy.
     // Method: replace packaged artwork after assembly without changing the build inputs.
