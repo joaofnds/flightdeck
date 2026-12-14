@@ -367,6 +367,42 @@ fn append_fans(recording: &Recording, first: u64, speeds: [&[f64]; 3]) {
 }
 
 #[test]
+fn a_pressure_loss_follows_its_minute_past_a_leading_gap() {
+    // Goal: a timeline reports partial evidence on the cell that shows the affected state.
+    // Method: omit pressure on one tick and read critical on the next. Place their minute
+    // between two blank cells in a day of memory pressure.
+    let path = recording_path("files-day-partial-state");
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    let mut second = Second::new();
+    for tick in 0..2 {
+        cpu_second_at(&mut second, MORNING + tick, tick);
+        if tick == 1 {
+            second.machine.push(files_value("memory_pressure", 0, 2.0));
+        }
+        let outcome = appender.append(&second, |_| unreachable!("no process is appended"));
+        assert_eq!(outcome, Outcome::Written);
+    }
+    appender.close();
+    let day = MORNING - 60..MORNING - 60 + 86_400;
+    let mut points = Points::new(&page_lines("overview", Shown::Every));
+    Reader::new()
+        .read(&path, day.clone(), OVERVIEW_PLOT_PIXELS, &mut points)
+        .unwrap();
+
+    let panel = chart(&points, day, "live-memory-pressure");
+
+    let line = &panel.lines[0];
+    assert_eq!(line.values[..3], [None, Some(2.0), None]);
+    let evidence = recording_files::read::Evidence {
+        measured: 1,
+        missing: 1,
+        ..Default::default()
+    };
+    assert_eq!(line.losses, [(1, evidence)]);
+}
+
+#[test]
 fn a_chart_of_states_over_a_day_draws_a_cell_for_each_minute() {
     // Goal: a chart of states over a day draws a cell for each minute of its range, since a day
     // has more seconds than its plot has pixels, and a cell for each second would hold 86,400.

@@ -103,3 +103,16 @@ pub struct Line {
     #[serde(skip)]
     pub combined: Option<Arc<[bool]>>,
 }
+
+impl Line {
+    /// Evidence for a point that lost observations, including a point with no value.
+    pub fn loss(&self, index: usize) -> Option<&recording_files::read::Evidence> {
+        let Ok(at) = self
+            .losses
+            .binary_search_by_key(&index, |(place, _)| *place)
+        else {
+            return None;
+        };
+        Some(&self.losses[at].1)
+    }
+}

@@ -1166,6 +1166,8 @@ fn timeline_cells<O: Observations + ?Sized>(
     let count = usize::try_from(cell_count).map_err(|error| error.to_string())?;
     let mut cells = vec![None; count];
     let mut reaches = vec![None; count];
+    let line = &panel.lines[0];
+    let mut losses = (!line.losses.is_empty()).then(|| vec![None; count]);
     let mut places = coordinates
         .places
         .as_ref()
@@ -1179,17 +1181,7 @@ fn timeline_cells<O: Observations + ?Sized>(
         let cell = usize::try_from(offset / cell_seconds).map_err(|error| error.to_string())?;
         assert!(cell < count);
         if Some(cell) != selected {
-            // A point that stands for a stretch shows the worst state the stretch reached, since
-            // a state has no mean and a short spell in a worse one is what the chart is for. The
-            // cell names the reading that read it only where the point draws another reading.
-            let own = state(panel.lines[0].values[index]);
-            let reach = panel.lines[0]
-                .extremes
-                .as_ref()
-                .and_then(|extremes| extremes[index]);
-            let highest_state = reach.and_then(|reach| state(Some(reach.high)));
-            let value = highest_state.or(own);
-            let named = reach.filter(|_| highest_state.is_some() && highest_state != own);
+            let (value, named) = timeline_cells_state(line, index, &state);
             let stretch = if second < domain.recent_first {
                 domain.stride.min(domain.recent_first - second)
             } else {
@@ -1201,6 +1193,9 @@ fn timeline_cells<O: Observations + ?Sized>(
             let covered = cell..cell + stretch;
             cells[covered.clone()].fill(value);
             reaches[covered.clone()].fill(named);
+            if let Some(losses) = &mut losses {
+                losses[covered.clone()].fill(line.loss(index));
+            }
             if let (Some(places), Some(read)) = (&mut places, &coordinates.places) {
                 places[covered].fill(read[index]);
             }
@@ -1211,6 +1206,13 @@ fn timeline_cells<O: Observations + ?Sized>(
     }
 
     "timeline".clone_into(&mut panel.kind);
+    if let Some(losses) = losses {
+        panel.lines[0].losses = losses
+            .into_iter()
+            .enumerate()
+            .filter_map(|(cell, loss)| loss.map(|evidence| (cell, *evidence)))
+            .collect();
+    }
     panel.lines[0].values = cells;
     panel.lines[0].extremes = Some(reaches);
     panel.places = places.map(Into::into);
@@ -1219,6 +1221,20 @@ fn timeline_cells<O: Observations + ?Sized>(
     panel.segments = None;
     panel.selected_index = selected;
     Ok(())
+}
+
+/// A state has no mean, so show the worst state the stretch reached. Name its reading only
+/// where it differs from what the point itself read.
+fn timeline_cells_state(
+    line: &Line,
+    index: usize,
+    state: impl Fn(Option<f32>) -> Option<f32>,
+) -> (Option<f32>, Option<LineReach>) {
+    let own = state(line.values[index]);
+    let reach = line.extremes.as_ref().and_then(|extremes| extremes[index]);
+    let highest = reach.and_then(|reach| state(Some(reach.high)));
+    let named = reach.filter(|_| highest.is_some() && highest != own);
+    (highest.or(own), named)
 }
 
 /// Where each of `cell_count` equal cells across a chart's range stands, at its middle.

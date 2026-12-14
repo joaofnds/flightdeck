@@ -1,4 +1,6 @@
 use gpui::{Entity, TestAppContext, VisualTestContext};
+use recording_files::lifecycle::{Outcome, Recording};
+use recording_files::second::Second;
 use recording_files::second::{Absence, Attribution, DISK_WRITTEN_BYTES, PROCESS_READINGS, Usage};
 
 use super::app_list_tests::bundle_key;
@@ -8,8 +10,38 @@ use super::tests::{
 };
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::close_dashboard_window;
+use crate::live_projection::files_projection::tests::{appender_start, recording_path, tick_at};
 use crate::live_request::app_key_bytes_hex;
 use crate::time_range::Range;
+
+#[gpui::test]
+fn two_disk_observations_in_one_second_do_not_count_as_two_processes(cx: &mut TestAppContext) {
+    // Goal: a chart combining two ticks cannot count the same process twice.
+    // Method: read Steady's process twice in one wall second, refuse one disk counter in
+    // the second tick and look for the combined subtotal without a process count.
+    let path = recording_path("app-disk-combined-ticks");
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    let mut second = Second::new();
+    for tick in 0..3 {
+        tick_at(&mut second, MORNING + tick.min(1), tick);
+        let mut process = super::apps_tests::app_process(0, [0; PROCESS_READINGS]);
+        if tick == 2 {
+            process.usage.withhold(DISK_WRITTEN_BYTES, Absence::Refused);
+        }
+        second.processes.push(process);
+        let outcome = appender.append(&second, super::groups_tests::steady_groups);
+        assert_eq!(outcome, Outcome::Written);
+    }
+    appender.close();
+    let (page, mut context) = window_from_files_on(cx, "apps", path, MORNING + 2);
+
+    page_shown_whole(&page, &mut context);
+
+    let legend = "chart-legend:live-app-disk:Steady:0 B/s combined · known subtotal";
+    assert!(context.debug_bounds(legend).is_some());
+    close_dashboard_window(&mut context, &page);
+}
 
 #[gpui::test]
 fn the_app_s_disk_chart_notes_no_coverage_where_the_files_knew_every_process(

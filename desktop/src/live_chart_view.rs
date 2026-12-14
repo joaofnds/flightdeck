@@ -299,7 +299,14 @@ impl LiveDashboard {
         if !self.files_drew(panel) {
             return None;
         }
-        self.files_disk_coverage(&panel.id, line, index?)
+        let coverage = self.files_disk_coverage(&panel.id, line, index?)?;
+        // A repeated wall second can count the same process on several ticks.
+        if chart_line_combined(panel, line, index) {
+            return Some(DiskCoverage::Uncounted {
+                partial: coverage.partial(),
+            });
+        }
+        Some(coverage)
     }
 
     fn chart_events(
@@ -1151,9 +1158,7 @@ fn chart_line_incomplete(panel: &Panel, line: usize, index: Option<usize>) -> bo
     let (Some(line), Some(index)) = (panel.lines.get(line), index) else {
         return false;
     };
-    line.losses
-        .binary_search_by_key(&index, |(place, _)| *place)
-        .is_ok()
+    line.loss(index).is_some()
 }
 
 fn chart_line_value(panel: &Panel, line: usize, index: Option<usize>) -> Option<f32> {

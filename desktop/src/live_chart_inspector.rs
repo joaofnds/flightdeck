@@ -36,6 +36,8 @@ struct SampleSummary {
     mean: Option<f32>,
     maximum: Option<SampleMaximum>,
     available: u32,
+    /// Available samples with only some of their contributors measured.
+    partial: u32,
     total: usize,
 }
 
@@ -44,6 +46,7 @@ struct SampleSummary {
 struct SampleMaximum {
     value: f32,
     place: Option<Peak>,
+    partial: bool,
 }
 
 /// The most lines a chart's table gives a row.
@@ -567,15 +570,43 @@ fn chart_data_cells(
     summary: &SampleSummary,
 ) -> [String; 6] {
     let unit = line.unit.as_deref().unwrap_or(&panel.unit);
+    let available = format!("{} / {}", summary.available, summary.total);
+    let available = if summary.partial > 0 {
+        format!("{available} · {} partial", summary.partial)
+    } else {
+        available
+    };
 
     [
         line.name.clone(),
         selected,
-        super::line_reading(panel, summary.mean, unit),
-        super::line_reading(panel, summary.maximum.map(|maximum| maximum.value), unit),
+        chart_data_amount(panel, unit, summary.mean, summary.partial > 0),
+        chart_data_maximum(panel, unit, summary.maximum),
         chart_data_read_at(summary.maximum),
-        format!("{} / {}", summary.available, summary.total),
+        available,
     ]
+}
+
+fn chart_data_amount(panel: &Panel, unit: &str, value: Option<f32>, partial: bool) -> String {
+    let mut reading = super::line_reading(panel, value, unit);
+    if partial && value.is_some() {
+        reading.push_str(if panel.kind == "timeline" {
+            " partial"
+        } else {
+            " subtotal"
+        });
+    }
+    reading
+}
+
+fn chart_data_maximum(panel: &Panel, unit: &str, maximum: Option<SampleMaximum>) -> String {
+    let value = maximum.map(|maximum| maximum.value);
+    chart_data_amount(
+        panel,
+        unit,
+        value,
+        maximum.is_some_and(|maximum| maximum.partial),
+    )
 }
 
 /// What the Data table's row of a stack's whole says: how far it reached and when, since the rows
@@ -585,7 +616,7 @@ fn chart_data_total_cells(panel: &Panel, total: SampleMaximum) -> [String; 6] {
         CHART_DATA_TOTAL.into(),
         String::new(),
         String::new(),
-        super::line_reading(panel, Some(total.value), &panel.unit),
+        chart_data_maximum(panel, &panel.unit, Some(total)),
         chart_data_read_at(Some(total)),
         String::new(),
     ]
@@ -655,6 +686,7 @@ fn chart_summaries(panel: &Panel, view: Option<TimeWindow>) -> Vec<SampleSummary
             let mut sum = 0.0_f64;
             let mut maximum = None;
             let mut available = 0_u32;
+            let mut partial = 0_u32;
             let mut total = 0_usize;
             let values = line.values.iter().take(crate::data::LIVE_SAMPLE_LIMIT);
             for (index, value) in values.enumerate() {
@@ -666,6 +698,7 @@ fn chart_summaries(panel: &Panel, view: Option<TimeWindow>) -> Vec<SampleSummary
                 if let Some(value) = value {
                     sum += f64::from(value);
                     available += 1;
+                    partial += u32::from(line.loss(index).is_some());
                 }
                 let reading = chart_summaries_reading(panel, line, index, value, view);
                 maximum = chart_data_higher(maximum, reading);
@@ -679,6 +712,7 @@ fn chart_summaries(panel: &Panel, view: Option<TimeWindow>) -> Vec<SampleSummary
                 mean,
                 maximum,
                 available,
+                partial,
                 total,
             }
         })
@@ -712,7 +746,8 @@ fn chart_stack_total(panel: &Panel, view: Option<TimeWindow>) -> Option<SampleMa
     let mut maximum = None;
     for index in 0..count {
         let added = chart_stack_total_reading(&lines, index);
-        let reading = chart_data_highest(panel, Some(extremes), index, added, view);
+        let partial = lines.iter().any(|line| line.loss(index).is_some());
+        let reading = chart_data_highest(panel, Some(extremes), index, added, view, partial);
         maximum = chart_data_higher(maximum, reading);
     }
 
@@ -749,7 +784,14 @@ fn chart_summaries_reading(
         .as_ref()
         .filter(|_| !crate::charts::stacked(panel, line));
 
-    chart_data_highest(panel, extremes, index, value, view)
+    chart_data_highest(
+        panel,
+        extremes,
+        index,
+        value,
+        view,
+        line.loss(index).is_some(),
+    )
 }
 
 /// The higher of `value` and what `extremes` name at `index`, and the reading that read it, among
@@ -761,6 +803,7 @@ fn chart_data_highest(
     index: usize,
     value: Option<f32>,
     view: Option<TimeWindow>,
+    partial: bool,
 ) -> Option<SampleMaximum> {
     let in_view = |peak: &Peak| view.is_some_and(|view| view.contains(peak.wall_second));
     let place = panel
@@ -769,13 +812,18 @@ fn chart_data_highest(
         .and_then(|places| places.get(index).copied());
     let own = value
         .filter(|_| place.is_none_or(|place| in_view(&place)))
-        .map(|value| SampleMaximum { value, place });
+        .map(|value| SampleMaximum {
+            value,
+            place,
+            partial,
+        });
     let reach = extremes
         .and_then(|extremes| extremes.get(index).copied().flatten())
         .filter(|reach| in_view(&reach.peak))
         .map(|reach| SampleMaximum {
             value: reach.high,
             place: Some(reach.peak),
+            partial,
         });
 
     chart_data_higher(reach, own)
@@ -877,6 +925,64 @@ mod tests {
         ]);
 
         panel
+    }
+
+    #[test]
+    fn a_partial_zero_qualifies_the_data_row_and_its_available_count() {
+        // Goal: a zero from only some contributors is distinguishable from measured inactivity.
+        // Method: inspect a line with a measured zero and a refused contribution at one tick.
+        let mut panel = clocked_panel(1000, &[Some(0.0)]);
+        let partial = recording_files::read::Evidence {
+            measured: 1,
+            refused: 1,
+            ..Default::default()
+        };
+        panel.lines[0].losses.push((0, partial));
+
+        let summaries = chart_summaries(&panel, panel.window);
+        let cells = chart_data_cells(&panel, &panel.lines[0], String::new(), &summaries[0]);
+
+        assert_eq!(cells[2], "0% subtotal");
+        assert_eq!(cells[3], "0% subtotal");
+        assert_eq!(cells[5], "1 / 1 · 1 partial");
+    }
+
+    #[test]
+    fn a_partial_sample_changes_the_mean_but_leaves_a_complete_peak_alone() {
+        // Goal: the maximum reports its own coverage even when the mean includes subtotals.
+        // Method: inspect a partial zero followed by a fully measured 20% and a gap.
+        let mut panel = clocked_panel(1000, &[Some(0.0), Some(20.0), None]);
+        let partial = recording_files::read::Evidence {
+            measured: 1,
+            dropped: 1,
+            ..Default::default()
+        };
+        panel.lines[0].losses.push((0, partial));
+
+        let summaries = chart_summaries(&panel, panel.window);
+        let cells = chart_data_cells(&panel, &panel.lines[0], String::new(), &summaries[0]);
+
+        assert_eq!(cells[2], "10% subtotal");
+        assert_eq!(cells[3], "20%");
+        assert_eq!(cells[5], "2 / 3 · 1 partial");
+    }
+
+    #[test]
+    fn the_stack_maximum_keeps_a_partial_contribution_at_its_peak() {
+        // Goal: a stack's Total row cannot turn a subtotal into a complete maximum.
+        // Method: lose one contributor on the bottom line when the stack reaches 95%.
+        let mut panel = stacked_panel();
+        let partial = recording_files::read::Evidence {
+            measured: 1,
+            missing: 1,
+            ..Default::default()
+        };
+        panel.lines[0].losses.push((1, partial));
+
+        let maximum = chart_stack_total(&panel, REACHING_VIEW).unwrap();
+        let cells = super::chart_data_total_cells(&panel, maximum);
+
+        assert_eq!(cells[3], "95% subtotal");
     }
 
     #[test]
