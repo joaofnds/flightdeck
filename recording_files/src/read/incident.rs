@@ -25,6 +25,8 @@ pub use lifetime::{Counter, LifetimeCPU};
 pub use memory::{INCIDENT_BYTES_MAX, OPEN_CACHE_BYTES_MAX};
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod watched_tests;
 
 use parts::Parts;
 
@@ -353,12 +355,17 @@ fn page_row(
     let index = match (sample, event) {
         (Some(row), _) => row.process,
         (_, Some(exit)) if exit.kind == 3 => exit.process,
+        (_, Some(image)) if matches!(image.kind, 1 | 2) => {
+            page_row_image_start(file, place, image.process, selection, focus);
+            return Ok(None);
+        }
         _ => return Ok(None),
     };
     let process = &file.tables.processes[usize_from_u32(index)];
+    let watched = event.and_then(|exit| exit.exit?.watched_unique_id);
     if focus
         .as_ref()
-        .is_some_and(|focus| !focus.takes(place, &process.identity))
+        .is_some_and(|focus| !focus.takes(place, &process.identity, watched))
     {
         return Ok(None);
     }
@@ -397,6 +404,24 @@ fn page_row(
     }
 
     Ok(matched.then_some(row))
+}
+
+/// A start or an exec names the program without a sample, so it can select the lifetime
+/// but is never a row.
+fn page_row_image_start(
+    file: &DecodedFile,
+    place: &Place,
+    index: u32,
+    selection: &Selection<'_>,
+    focus: &mut Option<Focus>,
+) {
+    let Some(focus) = focus else {
+        return;
+    };
+    let process = &file.tables.processes[usize_from_u32(index)];
+    if focus.takes(place, &process.identity, None) {
+        focus.image_start(&process.identity, selection.matches(file, process.program));
+    }
 }
 
 /// Only the immediately preceding tick can disqualify an otherwise valid sampled change.

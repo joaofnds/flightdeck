@@ -135,6 +135,21 @@ struct ProcessTables {
     /// The images this tick's sweep read where a notice read after it named the pid's next
     /// process, at most one an event, kept for this tick's evidence and dictionary alone.
     swept_images: Vec<SweptImage>,
+    /// Only where the run records exit evidence, empty otherwise: each entry's last read that a
+    /// creation named, which a read naming none leaves in place, so an exit whose final read
+    /// fails still shows what its process was seen to use. Apart from `counters`, which the
+    /// changes are taken from.
+    observed_unique_ids: Vec<u64>,
+    observed_starts: Vec<u64>,
+    observed_user_ns: Vec<u64>,
+    observed_system_ns: Vec<u64>,
+    /// Whether reads that named this entry's creation contradicted each other, by start or by a
+    /// CPU time going back, so no read of that creation bounds its lifetime.
+    observed_disputed: Vec<bool>,
+    /// Position plus one in `observed_replaced` of the read a read of another creation took the
+    /// place of this tick, zero for none, `u16::MAX` if full.
+    observed_displaced: Vec<u16>,
+    observed_replaced: Vec<ObservedCPU>,
 }
 
 /// An interface the run met: its index and name, which together name it, and its counters at
@@ -658,6 +673,7 @@ impl SecondFill {
         assert!(read.events.len() <= second.events.capacity());
         self.processes.replaced.clear();
         self.processes.swept_images.clear();
+        self.processes.observed_replaced.clear();
         self.process_rows_left_out = 0;
         for process in read.processes {
             let identity = observation_of(read.identities, process.pid);
@@ -720,6 +736,11 @@ impl SecondFill {
         let values = tables.usage(pid_index, previous, start, &read, Absence::Overflow);
         let attribution = attribution_of(previous, creation, program);
         tables.remember(pid_index, creation, start, program.ok(), tick);
+        if !tables.observed_unique_ids.is_empty()
+            && let Some(creation) = creation
+        {
+            tables.observe(pid_index, creation, &process.usage);
+        }
         let identity = identity_of(process.pid, creation, start);
         tables.row_index(pid_index, second.processes.len(), tick);
         second.processes.push(SecondProcess {
@@ -731,10 +752,10 @@ impl SecondFill {
     }
 
     /// Only private recordings may contain the extended events until readers ship.
-    #[cfg(any(test, feature = "incident-probe"))]
     pub fn enable_exit_evidence(&mut self) {
         assert_eq!(self.event_number, 0);
         self.record_exit_evidence = true;
+        self.processes.observed_enable();
     }
 
     /// One lifetime observation per exit of the last fill, independent of process row room.
@@ -787,33 +808,14 @@ impl SecondFill {
                     let EventCreation::Exit(exit) = source.creation else {
                         unreachable!("an exit's identity is an exit's");
                     };
-                    // An exit with no verified creation names nothing a sweep could match.
-                    let sweep = exit
-                        .watched_creation()
-                        .ok()
-                        .and_then(|_| observation_of(read.identities, *pid));
-                    let program = self.processes.observed_program(
+                    let exited = (*pid, *noticed, last);
+                    self.fill_processes_events_exit(
+                        second,
                         read,
-                        (*pid, sweep),
-                        &exit,
-                        last,
-                        tick,
+                        exited,
+                        (&exit, tick),
                         program_number,
                     );
-                    let lifetime =
-                        ExitCPU::new(self.event_number, *pid, *noticed, &exit, last, program);
-                    let row = self.fill_processes_exit(
-                        second,
-                        (*pid, sweep),
-                        &exit,
-                        last,
-                        lifetime.program(),
-                        tick,
-                    );
-                    second
-                        .events
-                        .push(lifetime.event(&row, self.record_exit_evidence));
-                    crate::push_without_growing(&mut self.exit_cpu, lifetime);
                     continue;
                 }
             };
@@ -825,6 +827,45 @@ impl SecondFill {
                 exit: None,
             });
         }
+    }
+
+    /// The event of the exit of `pid`, noticed as it was, with its final usage `last`, its
+    /// lifetime CPU and the row of its final usage.
+    fn fill_processes_events_exit(
+        &mut self,
+        second: &mut Second,
+        read: &ProcessesRead<'_>,
+        (pid, noticed, last): (
+            i32,
+            crate::tracker::Noticed,
+            &Result<crate::processes::Usage, Unreadable>,
+        ),
+        (exit, tick): (&crate::tracker::ExitSource, u64),
+        program_number: &impl Fn(ProgramReference) -> u32,
+    ) {
+        // An exit with no verified creation names nothing a sweep could match.
+        let sweep = exit
+            .watched_creation()
+            .ok()
+            .and_then(|_| observation_of(read.identities, pid));
+        let program =
+            self.processes
+                .observed_program(read, (pid, sweep), exit, last, tick, program_number);
+        let lifetime = ExitCPU::new(self.event_number, pid, noticed, exit, last, program);
+        // Before the exit's row forgets the pid's read.
+        let observed = if self.record_exit_evidence && lifetime.cpu().is_err() {
+            exit.watched_unique_id
+                .filter(|&id| id != 0)
+                .and_then(|id| self.processes.observed_cpu(pid, id, exit, last))
+        } else {
+            None
+        };
+        let row =
+            self.fill_processes_exit(second, (pid, sweep), exit, last, lifetime.program(), tick);
+        second
+            .events
+            .push(lifetime.event(&row, self.record_exit_evidence, observed));
+        crate::push_without_growing(&mut self.exit_cpu, lifetime);
     }
 
     /// The identity and program of a start's or an exec's process, with its start where the
@@ -1016,6 +1057,13 @@ impl ProcessTables {
             replaced: Vec::with_capacity(EVENTS_PER_TICK_MAX),
             displaced: vec![0; entries],
             swept_images: Vec::with_capacity(EVENTS_PER_TICK_MAX),
+            observed_unique_ids: Vec::new(),
+            observed_starts: Vec::new(),
+            observed_user_ns: Vec::new(),
+            observed_system_ns: Vec::new(),
+            observed_disputed: Vec::new(),
+            observed_displaced: Vec::new(),
+            observed_replaced: Vec::new(),
         }
     }
 
@@ -1058,6 +1106,9 @@ impl ProcessTables {
         self.read_at[entry] = 0;
         self.named_unique_ids[entry] = 0;
         self.named_at[entry] = 0;
+        if let Some(unique_id) = self.observed_unique_ids.get_mut(entry) {
+            *unique_id = 0;
+        }
         self.rows_at[entry] = 0;
         self.slots[slot] = u32_of(entry) + 1;
         self.taken_end = self.taken_end.max(entry + 1);
@@ -1082,6 +1133,9 @@ impl ProcessTables {
             }
             self.displaced[entry] = 0;
             self.program_events[entry] = [0; 2];
+            if let Some(displaced) = self.observed_displaced.get_mut(entry) {
+                *displaced = 0;
+            }
             let kept = [
                 self.listed_at[entry],
                 self.read_at[entry],
@@ -1518,6 +1572,106 @@ impl ProcessTables {
         Err(reason.unwrap_or(ProgramUnavailable::Unsupported))
     }
 
+    /// Takes the room for each entry's last read that a creation named, which only a run that
+    /// records exit evidence keeps.
+    fn observed_enable(&mut self) {
+        assert!(self.observed_unique_ids.is_empty());
+        let entries = self.pids.len();
+        self.observed_unique_ids = vec![0; entries];
+        self.observed_starts = vec![0; entries];
+        self.observed_user_ns = vec![0; entries];
+        self.observed_system_ns = vec![0; entries];
+        self.observed_disputed = vec![false; entries];
+        self.observed_displaced = vec![0; entries];
+        self.observed_replaced = Vec::with_capacity(EVENTS_PER_TICK_MAX);
+    }
+
+    /// Keeps `usage`, the read of `creation` at pid `index`, as its last, and the read of another
+    /// creation it takes the place of for an exit of that one later in the tick. Past the room,
+    /// that exit has none.
+    fn observe(
+        &mut self,
+        index: usize,
+        creation: ProcessCreation,
+        usage: &crate::processes::Usage,
+    ) {
+        assert_ne!(creation.unique_id, 0);
+        let kept = self.observed_at(index);
+        if kept.unique_id == creation.unique_id {
+            self.observed_disputed[index] |= Self::observe_contradicts(kept, usage);
+        } else {
+            self.observed_disputed[index] = false;
+        }
+        if kept.unique_id != 0 && kept.unique_id != creation.unique_id {
+            if self.observed_replaced.len() == self.observed_replaced.capacity() {
+                self.observed_displaced[index] = u16::MAX;
+            } else {
+                self.observed_replaced.push(kept);
+                self.observed_displaced[index] = u16_of(self.observed_replaced.len());
+            }
+        }
+        self.observed_unique_ids[index] = creation.unique_id;
+        self.observed_starts[index] = usage.awake_ns_at_start;
+        self.observed_user_ns[index] = usage.user_ns;
+        self.observed_system_ns[index] = usage.system_ns;
+    }
+
+    /// Whether `usage` cannot be a later read of the process `kept` read, since its start differs
+    /// or a CPU time went back.
+    fn observe_contradicts(kept: ObservedCPU, usage: &crate::processes::Usage) -> bool {
+        kept.start != usage.awake_ns_at_start
+            || usage.user_ns < kept.user_ns
+            || usage.system_ns < kept.system_ns
+    }
+
+    /// The last read kept at pid `index`, of unique id zero where none is.
+    fn observed_at(&self, index: usize) -> ObservedCPU {
+        ObservedCPU {
+            unique_id: self.observed_unique_ids[index],
+            start: self.observed_starts[index],
+            user_ns: self.observed_user_ns[index],
+            system_ns: self.observed_system_ns[index],
+            disputed: self.observed_disputed[index],
+        }
+    }
+
+    /// The user and system time of the last read at `pid` that named the process with unique id
+    /// `unique_id`, its own or the one a read of another creation took the place of this tick,
+    /// none where none is kept or the final read's start disagrees with the read's.
+    fn observed_cpu(
+        &self,
+        pid: i32,
+        unique_id: u64,
+        exit: &crate::tracker::ExitSource,
+        last: &Result<crate::processes::Usage, Unreadable>,
+    ) -> Option<[u64; 2]> {
+        assert_ne!(unique_id, 0);
+        assert!(!self.observed_unique_ids.is_empty());
+        let index = crate::usize_from_u32(self.slots[self.slot_of(pid)].checked_sub(1)?);
+        let observed = if self.observed_unique_ids[index] == unique_id {
+            self.observed_at(index)
+        } else {
+            let place = usize::from(self.observed_displaced[index].checked_sub(1)?);
+            let replaced = *self.observed_replaced.get(place)?;
+            if replaced.unique_id != unique_id {
+                return None;
+            }
+            replaced
+        };
+        if observed.disputed {
+            return None;
+        }
+        let final_start = last
+            .as_ref()
+            .ok()
+            .filter(|_| !exit.overflow.start)
+            .map(|usage| usage.awake_ns_at_start);
+        if final_start.is_some_and(|final_start| final_start != observed.start) {
+            return None;
+        }
+        Some([observed.user_ns, observed.system_ns])
+    }
+
     /// An exit can add another row for this PID after an exec. Only the sweep
     /// independently dated the process while it was live.
     fn live_start(&self, identity: &ProcessIdentity, tick: u64) -> Option<u64> {
@@ -1584,6 +1738,17 @@ struct SweptImage {
     entry: usize,
     unique_id: u64,
     image: Image,
+}
+
+/// The creation and start of a read, and the user and system time it saw, as the native read
+/// gives them whole.
+#[derive(Clone, Copy)]
+struct ObservedCPU {
+    unique_id: u64,
+    start: u64,
+    user_ns: u64,
+    system_ns: u64,
+    disputed: bool,
 }
 
 /// A pid's read that a live read of another creation took the place of in this tick.

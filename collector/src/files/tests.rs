@@ -20,6 +20,7 @@ use crate::tracker::{Event, EventCreation, EventIdentity, Noticed};
 
 mod exits;
 mod identity;
+mod minimum;
 
 const BATTERY: BatteryReading = BatteryReading {
     source_continuous_ns: 0,

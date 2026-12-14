@@ -1,14 +1,17 @@
 //! Reconcile one creation. Observation clocks bracket the lifetime.
 //! A wall clock alone cannot prove containment across sleep or a clock adjustment.
+use std::num::NonZeroU64;
+
 use super::{Observation, Place, ProcessIdentity, Record, Refusal};
-use crate::exit::ExitEvidence;
+use crate::exit::{ExitCPU, ExitEvidence};
 use crate::second::{Absence, Attribution, PROCESS_READINGS, SYSTEM_NS, Tick, USER_NS, Usage};
 
 /// Lifetime counters belong to the process. Even a verified remainder cannot be
 /// assigned to an individual second, executable or App.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct LifetimeCPU {
-    /// An exit for this creation, including one after it changed programs.
+    /// An exit for this creation, including one after it changed programs and one only
+    /// its watch names after the identity read at exit failed.
     pub exited: bool,
     pub start_awake_ns: Option<u64>,
     pub exit_awake_ns: Option<u64>,
@@ -22,6 +25,10 @@ pub struct LifetimeCPU {
 pub struct Counter {
     /// The one final reading, even if the selection cuts the lifetime.
     pub lifetime_ns: Option<u64>,
+    /// What an earlier read saw when the final read failed. The paired user and system
+    /// readings give a lower bound for this process alone. Neither contributes to rates,
+    /// unplaced CPU or App totals.
+    pub minimum_ns: Option<u64>,
     /// Changes with both ends and ownership established inside the selection.
     pub located_ns: Option<u64>,
     /// Only when the recording brackets the lifetime and changes do not overlap.
@@ -37,6 +44,7 @@ pub(super) struct Focus {
     work: LifetimeCPU,
     matched: bool,
     exit_tick: Option<u64>,
+    verified: bool,
     first_sample: Option<u64>,
     latest_sample: Option<u64>,
     latest_change_start: Option<u64>,
@@ -55,6 +63,7 @@ impl Focus {
             work: LifetimeCPU::default(),
             matched: false,
             exit_tick: None,
+            verified: false,
             first_sample: None,
             latest_sample: None,
             latest_change_start: None,
@@ -66,8 +75,23 @@ impl Focus {
         }
     }
 
-    pub(super) fn takes(&self, place: &Place, identity: &ProcessIdentity) -> bool {
-        self.boot == place.boot && self.identity.unique_id == identity.unique_id
+    /// A row without a kernel ID belongs to the creation only through the exit's watch,
+    /// which the file accepts only beside an identity it could not read.
+    pub(super) fn takes(
+        &self,
+        place: &Place,
+        identity: &ProcessIdentity,
+        watched: Option<NonZeroU64>,
+    ) -> bool {
+        if self.boot != place.boot {
+            return false;
+        }
+
+        if identity.unique_id == 0 {
+            watched.is_some_and(|watched| watched.get() == self.identity.unique_id)
+        } else {
+            self.identity.unique_id == identity.unique_id
+        }
     }
 
     pub(super) fn tick(&mut self, place: &Place, tick: &Tick) {
@@ -81,31 +105,57 @@ impl Focus {
         }
     }
 
-    pub(super) fn observe(&mut self, row: &Observation, matched: bool) -> Result<bool, Refusal> {
-        self.matched |= matched;
-        let identity = row.identity;
-        let work = &mut self.work;
-        let start = match &row.record {
-            Record::Exit {
-                evidence: Some(exit),
-                ..
-            } => exit.cpu.as_ref().ok().and_then(|cpu| cpu.start_awake_ns),
-            _ => None,
+    /// A named start or exec shows which program the creation ran, so it can select the
+    /// lifetime. It is neither a row nor a sample and leaves every counter alone.
+    pub(super) fn image_start(&mut self, identity: &ProcessIdentity, matched: bool) {
+        let start = (identity.start_awake_ns != 0).then_some(identity.start_awake_ns);
+        if self.agrees(identity, start) {
+            self.matched |= matched;
         }
-        .or_else(|| (identity.start_awake_ns != 0).then_some(identity.start_awake_ns));
+    }
+
+    /// Whether evidence agrees with the selected creation. Evidence that contradicts it is a
+    /// conflict and selects nothing.
+    fn agrees(&mut self, identity: &ProcessIdentity, start: Option<u64>) -> bool {
+        let work = &mut self.work;
+        // A watch names a creation. Its PID must still agree with the one selected.
         if identity.pid != self.identity.pid
+            || identity.unique_id == 0 && identity.pid <= 0
             || start.is_some_and(|start| {
                 self.identity.start_awake_ns != 0 && self.identity.start_awake_ns != start
                     || work.start_awake_ns.is_some_and(|known| known != start)
             })
         {
             work.conflict = true;
-            return Ok(false);
+            return false;
         }
 
         if let Some(start) = start {
             work.start_awake_ns = Some(start);
         }
+        true
+    }
+
+    pub(super) fn observe(&mut self, row: &Observation, matched: bool) -> Result<bool, Refusal> {
+        // A contradicting row still selects, so its conflict reaches the user.
+        self.matched |= matched;
+        let identity = row.identity;
+        let start = match &row.record {
+            Record::Exit {
+                evidence: Some(exit),
+                ..
+            } => match exit.cpu {
+                ExitCPU::Verified(cpu) => cpu.start_awake_ns,
+                ExitCPU::Minimum { .. } | ExitCPU::Unavailable(_) => None,
+            },
+            _ => None,
+        }
+        .or_else(|| (identity.start_awake_ns != 0).then_some(identity.start_awake_ns));
+        if !self.agrees(&identity, start) {
+            return Ok(false);
+        }
+
+        let work = &mut self.work;
         let run = *self.first_run.get_or_insert(row.place.run);
         if run != row.place.run || identity.pid_version != self.identity.pid_version || !matched {
             work.partial = true;
@@ -117,7 +167,8 @@ impl Focus {
                     work.conflict = true;
                 }
                 if let Some(exit) = evidence {
-                    work.exit(exit, self.span_start, row.awake_ns);
+                    work.exit(exit, self.span_start, row.awake_ns, self.verified);
+                    self.verified |= matches!(exit.cpu, ExitCPU::Verified(_));
                 }
             }
             Record::Sample {
@@ -242,6 +293,12 @@ impl Focus {
             work.conflict |= counter.conflict;
             work.partial |= counter.unplaced_ns.is_none();
         }
+        // Any second exit, such as a verified one beside a minimum, is a conflict. Never
+        // show a minimum from conflicting evidence, nor one counter's minimum without its pair.
+        if work.conflict {
+            work.user.minimum_ns = None;
+            work.system.minimum_ns = None;
+        }
 
         Some(self.work)
     }
@@ -269,13 +326,33 @@ impl LifetimeCPU {
         };
     }
 
-    fn exit(&mut self, evidence: &ExitEvidence, span_start: u64, observed: u64) {
+    fn exit(&mut self, evidence: &ExitEvidence, span_start: u64, observed: u64, verified: bool) {
         if let Ok(exit) = evidence.exit_awake_ns {
             self.exit_awake_ns = Some(exit);
         }
-        if let Ok(cpu) = evidence.cpu {
-            self.user.lifetime_ns = self.user.lifetime_ns.or(cpu.user_ns);
-            self.system.lifetime_ns = self.system.lifetime_ns.or(cpu.system_ns);
+        match evidence.cpu {
+            ExitCPU::Verified(cpu) => {
+                // A second reading cannot fill in a counter that overflowed in the first.
+                // Keep the pair only if the two readings agree, including missing counters.
+                if verified {
+                    if (self.user.lifetime_ns, self.system.lifetime_ns)
+                        != (cpu.user_ns, cpu.system_ns)
+                    {
+                        self.user.lifetime_ns = None;
+                        self.system.lifetime_ns = None;
+                    }
+                } else {
+                    self.user.lifetime_ns = cpu.user_ns;
+                    self.system.lifetime_ns = cpu.system_ns;
+                }
+            }
+            ExitCPU::Minimum {
+                user_ns, system_ns, ..
+            } => {
+                self.user.minimum(user_ns);
+                self.system.minimum(system_ns);
+            }
+            ExitCPU::Unavailable(_) => {}
         }
 
         if self.start_awake_ns.is_none_or(|start| start < span_start)
@@ -287,6 +364,12 @@ impl LifetimeCPU {
 }
 
 impl Counter {
+    /// Two different minimums for one creation conflict.
+    fn minimum(&mut self, value: u64) {
+        self.conflict |= self.minimum_ns.is_some_and(|known| known != value);
+        self.minimum_ns = Some(value);
+    }
+
     fn sample(
         &mut self,
         usage: &Usage<PROCESS_READINGS>,
@@ -317,6 +400,13 @@ impl Counter {
     }
 
     fn finish(&mut self, bracketed: bool) {
+        if let (Some(total), Some(minimum)) = (self.lifetime_ns, self.minimum_ns) {
+            self.conflict |= minimum > total;
+        }
+        // The last reading includes every change located before it.
+        if let (Some(located), Some(minimum)) = (self.located_ns, self.minimum_ns) {
+            self.conflict |= located > minimum;
+        }
         if let Some(total) = self.lifetime_ns {
             let remainder = total.checked_sub(self.located_ns.unwrap_or_default());
             self.conflict |= remainder.is_none();

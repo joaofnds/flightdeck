@@ -107,6 +107,10 @@ or a collector restart has none.
 through exit. It includes the work already counted in changes between ticks. A process
 that ran entirely between ticks can have a measured lifetime total and no sampled rate.
 
+An **observed minimum** is the cumulative CPU time measured at the last trusted
+reading of a process whose final total is unavailable. The process may have used
+more CPU before it exited. A measured zero is different from a missing reading.
+
 **Peak**: a reading that went well past the readings beside it. A chart keeps the exact
 reading, so its Data table gives each line's highest reading and holds it, even where another
 run read the same wall second.

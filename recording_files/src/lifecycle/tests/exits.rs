@@ -5,7 +5,7 @@ use super::{
     Crash, MORNING, Mac, Outcome, Process, Scratch, Second, Step, files, names, no_steps,
     open_part, recording_path, run, second_at,
 };
-use crate::exit::{ExitEvidence, FinalCPU, Image, Parent};
+use crate::exit::{ExitCPU, ExitEvidence, FinalCPU, Image, Parent};
 use crate::lifecycle::Failure;
 use crate::minute::MinuteFile;
 use crate::open_file::DecodedFile;
@@ -60,7 +60,7 @@ fn measured_exit(mac: &Mac, tick: u64) -> ExitEvidence {
             original_pid_version: 3,
         }),
         exit_awake_ns: Ok(mac.continuous_ns - 1),
-        cpu: Ok(FinalCPU {
+        cpu: ExitCPU::Verified(FinalCPU {
             user_ns: Some(200_000_000),
             system_ns: Some(100_000_000),
             start_awake_ns: Some(0),

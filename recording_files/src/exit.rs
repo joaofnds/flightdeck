@@ -16,7 +16,7 @@ pub struct ExitEvidence {
     pub pid_version: Option<i32>,
     pub parent: Option<Parent>,
     pub exit_awake_ns: Result<u64, ExitTimeUnavailable>,
-    pub cpu: Result<FinalCPU, FinalCPUUnavailable>,
+    pub cpu: ExitCPU,
     pub image: Result<Image, ProgramUnavailable>,
 }
 
@@ -24,6 +24,20 @@ pub struct ExitEvidence {
 pub struct Parent {
     pub unique_id: NonZeroU64,
     pub original_pid_version: i32,
+}
+
+/// The CPU a process ran for over its lifetime, as far as its exit evidence shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExitCPU {
+    Verified(FinalCPU),
+    /// Cumulative nanoseconds an earlier read of the watched process saw. The final read
+    /// failed for `reason`, so the lifetime total is at least this and may be more.
+    Minimum {
+        user_ns: u64,
+        system_ns: u64,
+        reason: FinalCPUUnavailable,
+    },
+    Unavailable(FinalCPUUnavailable),
 }
 
 /// Cumulative nanoseconds from the final usage read. An absent field overflowed.
@@ -62,6 +76,8 @@ pub enum FinalCPUUnavailable {
 const PAYLOAD_BYTES_MAX: usize = 4 + 8 * VARINT_BYTES_MAX + 2 * 5;
 pub(crate) const EXIT_BYTES_MAX: usize = 1 + PAYLOAD_BYTES_MAX;
 const _: () = assert!(PAYLOAD_BYTES_MAX < 128);
+// A minimum's tag, reason, detail and two counters fit where three verified counters do.
+const _: () = assert!(3 + 2 * VARINT_BYTES_MAX <= 1 + 3 * VARINT_BYTES_MAX);
 const _: () = assert!(size_of::<Option<ExitEvidence>>() <= 120);
 
 impl ExitEvidence {
@@ -119,16 +135,31 @@ impl ExitEvidence {
         Ok(exit)
     }
 
-    fn read_cpu(cursor: &mut Cursor<'_>) -> Result<Result<FinalCPU, FinalCPUUnavailable>, Refusal> {
-        let reason = match cursor.byte()? {
+    fn read_cpu(cursor: &mut Cursor<'_>) -> Result<ExitCPU, Refusal> {
+        match cursor.byte()? {
             mask @ 0..=7 => {
                 let mut field = |bit| (mask & bit == 0).then(|| cursor.unsigned()).transpose();
-                return Ok(Ok(FinalCPU {
+                Ok(ExitCPU::Verified(FinalCPU {
                     user_ns: field(1)?,
                     system_ns: field(2)?,
                     start_awake_ns: field(4)?,
-                }));
+                }))
             }
+            14 => {
+                let code = cursor.byte()?;
+                let reason = Self::read_cpu_reason(cursor, code)?;
+                Ok(ExitCPU::Minimum {
+                    user_ns: cursor.unsigned()?,
+                    system_ns: cursor.unsigned()?,
+                    reason,
+                })
+            }
+            code => Ok(ExitCPU::Unavailable(Self::read_cpu_reason(cursor, code)?)),
+        }
+    }
+
+    fn read_cpu_reason(cursor: &mut Cursor<'_>, code: u8) -> Result<FinalCPUUnavailable, Refusal> {
+        let reason = match code {
             8 => FinalCPUUnavailable::UsageRefused,
             9 => FinalCPUUnavailable::UsageGone,
             10 => FinalCPUUnavailable::NoExitWitness,
@@ -138,7 +169,7 @@ impl ExitEvidence {
             _ => return Err(Refusal),
         };
 
-        Ok(Err(reason))
+        Ok(reason)
     }
 
     fn read_reason(code: u8) -> Result<ProgramUnavailable, Refusal> {
@@ -190,7 +221,7 @@ impl ExitEvidence {
 
     fn write_cpu(&self, writer: &mut Writer<'_>) -> Result<(), Refusal> {
         match self.cpu {
-            Ok(cpu) => {
+            ExitCPU::Verified(cpu) => {
                 let mask = u8::from(cpu.user_ns.is_none())
                     | (u8::from(cpu.system_ns.is_none()) << 1)
                     | (u8::from(cpu.start_awake_ns.is_none()) << 2);
@@ -203,12 +234,31 @@ impl ExitEvidence {
                 }
                 Ok(())
             }
-            Err(FinalCPUUnavailable::UsageRefused) => writer.byte(8),
-            Err(FinalCPUUnavailable::UsageGone) => writer.byte(9),
-            Err(FinalCPUUnavailable::NoExitWitness) => writer.byte(10),
-            Err(FinalCPUUnavailable::UnverifiedWatch) => writer.byte(11),
-            Err(FinalCPUUnavailable::DifferentCreation) => writer.byte(12),
-            Err(FinalCPUUnavailable::Creation(reason)) => {
+            ExitCPU::Minimum {
+                user_ns,
+                system_ns,
+                reason,
+            } => {
+                writer.byte(14)?;
+                Self::write_cpu_reason(reason, writer)?;
+                writer.unsigned(user_ns)?;
+                writer.unsigned(system_ns)
+            }
+            ExitCPU::Unavailable(reason) => Self::write_cpu_reason(reason, writer),
+        }
+    }
+
+    fn write_cpu_reason(
+        reason: FinalCPUUnavailable,
+        writer: &mut Writer<'_>,
+    ) -> Result<(), Refusal> {
+        match reason {
+            FinalCPUUnavailable::UsageRefused => writer.byte(8),
+            FinalCPUUnavailable::UsageGone => writer.byte(9),
+            FinalCPUUnavailable::NoExitWitness => writer.byte(10),
+            FinalCPUUnavailable::UnverifiedWatch => writer.byte(11),
+            FinalCPUUnavailable::DifferentCreation => writer.byte(12),
+            FinalCPUUnavailable::Creation(reason) => {
                 writer.byte(13)?;
                 writer.byte(Attribution::ProgramUnread(reason).code())
             }
@@ -244,7 +294,7 @@ impl ExitEvidence {
             return Err(Refusal);
         }
 
-        if let Ok(cpu) = &self.cpu
+        if let ExitCPU::Verified(cpu) = &self.cpu
             && cpu
                 .start_awake_ns
                 .is_some_and(|start| start != identity.start_awake_ns)
@@ -269,7 +319,7 @@ impl ExitEvidence {
             return Err(Refusal);
         }
 
-        if let (Ok(cpu), Ok(exit)) = (&self.cpu, self.exit_awake_ns)
+        if let (ExitCPU::Verified(cpu), Ok(exit)) = (&self.cpu, self.exit_awake_ns)
             && cpu.start_awake_ns.is_some_and(|start| start > exit)
         {
             return Err(Refusal);
@@ -294,22 +344,48 @@ impl ExitEvidence {
             return Err(Refusal);
         }
 
+        self.check_cpu()
+    }
+
+    fn check_cpu(&self) -> Result<(), Refusal> {
+        let matched = self.pid_version.is_some();
+        let watched = self.watched_unique_id.is_some();
         // A nonzero native exit clock can overflow nanoseconds and still prove exit.
         let witnessed = matches!(
             self.exit_awake_ns,
             Ok(1..) | Err(ExitTimeUnavailable::Overflow)
         );
-        match self.cpu {
-            Ok(_) if matched && witnessed => Ok(()),
-            Err(FinalCPUUnavailable::UsageRefused | FinalCPUUnavailable::UsageGone)
+        let reason = match self.cpu {
+            ExitCPU::Verified(_) if matched && witnessed => return Ok(()),
+            // The watch's kernel ID ties the earlier read to this process, never the pid
+            // alone, and a reason that names another process or no verified watch would
+            // move that process's CPU onto this one. An unmatched exit's image failure comes
+            // from its creation read, so a changed image says the watch changed as well.
+            ExitCPU::Minimum { reason, .. }
+                if watched
+                    && (matched || self.image != Err(ProgramUnavailable::Changed))
+                    && !matches!(
+                        reason,
+                        FinalCPUUnavailable::DifferentCreation
+                            | FinalCPUUnavailable::UnverifiedWatch
+                            | FinalCPUUnavailable::Creation(ProgramUnavailable::Changed)
+                    ) =>
+            {
+                reason
+            }
+            ExitCPU::Unavailable(reason) => reason,
+            ExitCPU::Verified(_) | ExitCPU::Minimum { .. } => return Err(Refusal),
+        };
+        match reason {
+            FinalCPUUnavailable::UsageRefused | FinalCPUUnavailable::UsageGone
                 if self.exit_awake_ns == Err(ExitTimeUnavailable::Unread) =>
             {
                 Ok(())
             }
-            Err(FinalCPUUnavailable::Creation(_)) if !matched => Ok(()),
-            Err(FinalCPUUnavailable::NoExitWitness) if matched && !witnessed => Ok(()),
-            Err(FinalCPUUnavailable::UnverifiedWatch) if !watched => Ok(()),
-            Err(FinalCPUUnavailable::DifferentCreation) if watched && !matched => Ok(()),
+            FinalCPUUnavailable::Creation(_) if !matched => Ok(()),
+            FinalCPUUnavailable::NoExitWitness if matched && !witnessed => Ok(()),
+            FinalCPUUnavailable::UnverifiedWatch if !watched => Ok(()),
+            FinalCPUUnavailable::DifferentCreation if watched && !matched => Ok(()),
             _ => Err(Refusal),
         }
     }

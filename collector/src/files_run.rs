@@ -1,6 +1,7 @@
 //! The collector's files mode:
-//! `collector --files PATH [--seconds N] [--until-input-ends]` records into the recording at
-//! `PATH` as docs/recording-format.md lays it out.
+//! `collector --files PATH [--seconds N] [--until-input-ends] [--trial-exit-cpu]` records into the
+//! recording at `PATH` as docs/recording-format.md lays it out. `--trial-exit-cpu` records into a
+//! fresh private recording named `files` with the exit CPU evidence only such a trial may hold.
 //! The acquisition thread appends each tick's second to the open file, and a seal thread passes
 //! once a minute. The app passes `--files` where its launch is given `--files`.
 use std::io;
@@ -70,7 +71,7 @@ pub fn run(options: &FilesOptions) -> io::Result<()> {
         unsaved_told,
         mut appender,
         mut acquisition,
-    } = run_start(path, timebase, run_builder)?;
+    } = run_start(path, options.trial_exit_cpu, timebase, run_builder)?;
     let sealing = Arc::new(AtomicBool::new(true));
     let seals = Arc::clone(&acquisition.reporter.seals);
     let seal_thread = run_seal_thread(sealer, timebase, unsaved_told, &sealing, seals)?;
@@ -129,23 +130,23 @@ struct Started {
     acquisition: Acquisition,
 }
 
-/// Opens the recording at `path` and allocates what the run records with, its builder of hour and
-/// day files from `builder`.
+/// Opens the recording at `path`, a fresh private one where `trial_exit_cpu` asks or the incident
+/// probe watches, and allocates what the run records with, its builder of hour and day files from
+/// `builder`.
 fn run_start(
     path: &Path,
+    trial_exit_cpu: bool,
     timebase: Timebase,
     builder: impl FnOnce(&Path) -> io::Result<ChildBuild>,
 ) -> io::Result<Started> {
     #[cfg(any(test, feature = "incident-probe"))]
     let probe = incident::Probe::configured();
     #[cfg(any(test, feature = "incident-probe"))]
-    let opened = match probe {
-        Some(_) => Recording::create_trial(path),
-        None => Recording::open(path),
-    };
+    let probe_configured = probe.is_some();
     #[cfg(not(any(test, feature = "incident-probe")))]
-    let opened = Recording::open(path);
-    let recording = match opened {
+    let probe_configured = false;
+    let isolation = Isolation::of(trial_exit_cpu, probe_configured);
+    let recording = match recording_open(path, isolation) {
         Ok(recording) => recording,
         Err(StartRefusal::Io(error)) => return Err(error),
         // The message is allocated as the run ends, which the memory rule allows.
@@ -176,7 +177,13 @@ fn run_start(
         facts: &facts[..facts_length],
     };
     let appender = Appender::new(&recording, run, &start)?;
-    let acquisition = Acquisition::new(&collector, meter, dictionary, processes::own_pid()?);
+    let acquisition = Acquisition::new(
+        &collector,
+        meter,
+        dictionary,
+        processes::own_pid()?,
+        isolation,
+    );
     acquisition
         .reporter
         .seals
@@ -195,6 +202,35 @@ fn run_start(
         appender,
         acquisition,
     })
+}
+
+/// Where a run records: into the recording at its path, or into a fresh private recording, the
+/// only kind that may hold exit evidence until its readers ship.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Isolation {
+    Ordinary,
+    Trial,
+}
+
+impl Isolation {
+    /// A trial where the run asks for exit CPU evidence or the incident probe watches it, and
+    /// ordinary otherwise.
+    fn of(trial_exit_cpu: bool, probe_configured: bool) -> Self {
+        if trial_exit_cpu || probe_configured {
+            Self::Trial
+        } else {
+            Self::Ordinary
+        }
+    }
+}
+
+/// Opens the recording at `path` as `isolation` asks: a trial makes a fresh private directory
+/// named `files`, and refuses any other.
+fn recording_open(path: &Path, isolation: Isolation) -> Result<Recording, StartRefusal> {
+    match isolation {
+        Isolation::Ordinary => Recording::open(path),
+        Isolation::Trial => Recording::create_trial(path),
+    }
 }
 
 /// The marker children the run started before its first scan and after its last tick, and the
@@ -342,17 +378,24 @@ struct TickRecorded {
 
 impl Acquisition {
     /// The acquisition of `collector`, whose start charged `meter` and named programs in
-    /// `dictionary`, in the process `recording_pid`.
+    /// `dictionary`, in the process `recording_pid`, into a recording opened as `isolation` asks.
+    /// Only a trial records exit evidence, since only a trial's recording is fresh and private.
     fn new(
         collector: &Collector,
         meter: Meter,
         dictionary: FilesDictionary,
         recording_pid: i32,
+        isolation: Isolation,
     ) -> Self {
+        let mut fill = SecondFill::new(collector, recording_pid);
+        match isolation {
+            Isolation::Ordinary => {}
+            Isolation::Trial => fill.enable_exit_evidence(),
+        }
         Self {
             reporter: progress::Reporter::new(),
             append_times: progress::AppendTimes::default(),
-            fill: SecondFill::new(collector, recording_pid),
+            fill,
             #[cfg(any(test, feature = "incident-probe"))]
             probe: None,
             dictionary,
@@ -368,12 +411,7 @@ impl Acquisition {
 
     #[cfg(any(test, feature = "incident-probe"))]
     fn with_probe(mut self, probe: Option<incident::Probe>) -> Self {
-        #[cfg(feature = "incident-probe")]
-        if probe.is_some() {
-            self.fill.enable_exit_evidence();
-        }
         self.probe = probe;
-
         self
     }
 
@@ -831,18 +869,26 @@ pub struct FilesOptions {
     pub seconds: Option<u64>,
     /// Whether the run stops when its standard input ends, which the app that starts it asks.
     pub until_input_ends: bool,
+    /// Whether the run records exit CPU evidence into a fresh private recording, which only a trial
+    /// may hold until readers ship it.
+    pub trial_exit_cpu: bool,
 }
 
 /// The options in `arguments`: the recording `--files` names, the ticks `--seconds` asks for,
-/// and `--until-input-ends`. `--files` is required, each flag is given at most once, and
-/// `--seconds` asks for at least one tick.
+/// `--until-input-ends` and `--trial-exit-cpu`. `--files` is required, each flag is given at most
+/// once, and `--seconds` asks for at least one tick.
 pub fn options(arguments: &[String]) -> Result<FilesOptions, String> {
     let usage = || {
-        "usage: collector --files PATH [--seconds N] [--until-input-ends], N at least 1".to_owned()
+        concat!(
+            "usage: collector --files PATH [--seconds N] [--until-input-ends] ",
+            "[--trial-exit-cpu], N at least 1"
+        )
+        .to_owned()
     };
     let mut path = None;
     let mut seconds = None;
     let mut until_input_ends = false;
+    let mut trial_exit_cpu = false;
     let mut words = arguments.iter();
     for _word in 0..arguments.len() {
         let Some(flag) = words.next() else {
@@ -857,6 +903,7 @@ pub fn options(arguments: &[String]) -> Result<FilesOptions, String> {
                 }
             }
             "--until-input-ends" if !until_input_ends => until_input_ends = true,
+            "--trial-exit-cpu" if !trial_exit_cpu => trial_exit_cpu = true,
             _ => return Err(usage()),
         }
     }
@@ -864,5 +911,6 @@ pub fn options(arguments: &[String]) -> Result<FilesOptions, String> {
         path,
         seconds,
         until_input_ends,
+        trial_exit_cpu,
     })
 }

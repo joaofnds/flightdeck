@@ -163,13 +163,21 @@ that group. Use **Search all groups** if the job is missing from the current tab
 A pin limits the search to one reading. **Whole range** restores the plotted interval.
 The interval stays fixed while you search. The list shows up to 128 matches, eight
 at a time. Narrow the search to find a job beyond the limit. The boot and kernel ID
-distinguish processes that reused a PID.
+distinguish processes that reused a PID. A recorded start or executable change
+can identify a short job even if it ended before the next sample.
 
 Select a result to inspect its CPU evidence. **Located** is time attributed by samples.
 **Unplaced** is the remaining verified CPU time that cannot be assigned to a second or
 App. The rate uses only measured changes. A job that ran between ticks can have
-lifetime CPU and no sampled rate. Ordinary recordings lack verified final counters,
-so those totals remain unavailable. **Back to results** reads the interval again.
+lifetime CPU and no sampled rate. In a [trial recording](../README.md#collector),
+the final reading is the CPU that macOS reported for the matching process at
+exit. Its [system time can differ](../docs/process-discovery.md#exit-accounting)
+from the value the parent receives when it collects the exit status.
+**At least** gives the last observed cumulative CPU when the final reading could
+not be verified. The process may have run longer. This minimum can include work
+outside the selected range. It never contributes to **Unplaced**, rates or App
+totals. **Unavailable** means there is no trustworthy value to show. Ordinary
+recordings omit lifetime evidence. **Back to results** reads the interval again.
 **Back to Apps** or Escape returns to the charts. Search and inspection share the
 group reader's background worker.
 

@@ -71,6 +71,7 @@ fn the_files_mode_takes_a_recording_and_its_seconds() {
             path: "a".into(),
             seconds: Some(5),
             until_input_ends: false,
+            trial_exit_cpu: false,
         })
     );
 }
@@ -87,8 +88,191 @@ fn the_files_mode_takes_a_stop_at_the_end_of_its_input() {
             path: "a".into(),
             seconds: None,
             until_input_ends: true,
+            trial_exit_cpu: false,
         })
     );
+}
+
+#[test]
+fn the_files_mode_takes_a_trial_of_exit_cpu() {
+    // Goal: a person can ask a run to record exit CPU evidence without the incident probe's
+    // jobs manifest or feature.
+    // Method: parse `--trial-exit-cpu` after the recording.
+    let parsed = options_of(&["--files", "a/files", "--trial-exit-cpu"]);
+
+    assert_eq!(
+        parsed,
+        Ok(super::FilesOptions {
+            path: "a/files".into(),
+            seconds: None,
+            until_input_ends: false,
+            trial_exit_cpu: true,
+        })
+    );
+}
+
+#[test]
+fn the_files_mode_refuses_a_trial_of_exit_cpu_asked_twice() {
+    // Goal: each flag is given at most once, so a repeated trial flag is a usage error.
+    // Method: parse `--trial-exit-cpu` given twice.
+    let parsed = options_of(&["--files", "a/files", "--trial-exit-cpu", "--trial-exit-cpu"]);
+
+    assert!(parsed.is_err(), "{parsed:?}");
+}
+
+#[test]
+fn an_ordinary_run_records_into_the_recording_as_before() {
+    // Goal: with neither the trial flag nor the incident probe, a run opens the recording at its
+    // path as it always has.
+    // Method: choose the isolation of a run with neither.
+    let isolation = super::Isolation::of(false, false);
+
+    assert_eq!(isolation, super::Isolation::Ordinary);
+}
+
+#[test]
+fn a_trial_of_exit_cpu_records_into_a_private_recording() {
+    // Goal: the trial flag alone isolates the run, so its exit evidence never reaches a
+    // recording a reader opens.
+    // Method: choose the isolation of a run with the flag and no probe.
+    let isolation = super::Isolation::of(true, false);
+
+    assert_eq!(isolation, super::Isolation::Trial);
+}
+
+#[test]
+fn an_incident_probe_records_into_a_private_recording() {
+    // Goal: the incident probe keeps the isolation it had before the trial flag existed.
+    // Method: choose the isolation of a run the probe watches without the flag.
+    let isolation = super::Isolation::of(false, true);
+
+    assert_eq!(isolation, super::Isolation::Trial);
+}
+
+#[test]
+fn an_ordinary_run_reopens_a_recording_it_made() {
+    // Goal: the default keeps recording into the recording already at its path.
+    // Method: open the same path twice as an ordinary run.
+    let directory = ScratchDirectory::new("ordinary-reopen");
+    let path = directory.recording();
+    drop(super::recording_open(&path, super::Isolation::Ordinary).unwrap());
+
+    let reopened = super::recording_open(&path, super::Isolation::Ordinary);
+
+    assert!(reopened.is_ok());
+}
+
+#[test]
+fn a_trial_refuses_a_recording_that_already_exists() {
+    // Goal: a trial writes its exit evidence only into a directory it made, so it never adds
+    // to a recording a reader may open.
+    // Method: make an ordinary recording, then start a trial at its path.
+    let directory = ScratchDirectory::new("trial-existing");
+    let path = directory.recording();
+    drop(super::recording_open(&path, super::Isolation::Ordinary).unwrap());
+
+    let opened = super::recording_open(&path, super::Isolation::Trial);
+
+    let kind = match opened {
+        Err(super::StartRefusal::Io(error)) => Some(error.kind()),
+        _ => None,
+    };
+    assert_eq!(kind, Some(std::io::ErrorKind::AlreadyExists));
+}
+
+#[test]
+fn a_trial_refuses_a_recording_not_named_files() {
+    // Goal: a trial records only into a directory named `files`, as the probe's trials do.
+    // Method: start a trial at a fresh path with another name.
+    let directory = ScratchDirectory::new("trial-name");
+
+    let opened = super::recording_open(&directory.0.join("other"), super::Isolation::Trial);
+
+    assert!(
+        matches!(opened, Err(super::StartRefusal::DirectoryRefused)),
+        "{:?}",
+        opened.err()
+    );
+}
+
+#[test]
+fn a_trial_records_exit_evidence_with_an_exit() {
+    // Goal: a trial run's exits carry their CPU evidence with no jobs manifest or feature.
+    // Method: read a tick with a child of the test alive, reap the child, which the kernel
+    // reports as an exit before the reaping returns, and read the next tick.
+    let evidence = exit_evidence_of_a_child("trial-evidence", super::Isolation::Trial);
+
+    assert_eq!(evidence, Some(true));
+}
+
+#[test]
+fn an_ordinary_run_records_no_exit_evidence() {
+    // Goal: the default recording keeps the exit events its readers read today.
+    // Method: read a tick with a child of the test alive, reap the child, which the kernel
+    // reports as an exit before the reaping returns, and read the next tick.
+    let evidence = exit_evidence_of_a_child("ordinary-evidence", super::Isolation::Ordinary);
+
+    assert_eq!(evidence, Some(false));
+}
+
+/// Whether the exit of a child the run saw alive carried exit evidence, or `None` where the run
+/// recorded no exit of it.
+fn exit_evidence_of_a_child(name: &str, isolation: super::Isolation) -> Option<bool> {
+    let mut child = OwnedChild::sleeping();
+    let mut run = AcquisitionRun::open(name, isolation);
+    let schedule = Schedule::starting_now(1).unwrap();
+    run.tick(&schedule, 1, schedule.deadline(1));
+    child.end();
+
+    run.tick(&schedule, 2, schedule.deadline(2));
+
+    run.acquisition
+        .second
+        .events
+        .iter()
+        .find(|event| {
+            event.identity.pid == child.pid
+                && matches!(event.kind, recording_files::second::EventKind::Exit(_))
+        })
+        .map(|event| event.exit.is_some())
+}
+
+/// A child of the test, killed and reaped however the test ends, so none outlives it.
+struct OwnedChild {
+    process: std::process::Child,
+    pid: i32,
+}
+
+impl OwnedChild {
+    /// A child that sleeps until it is killed, or a minute at most.
+    fn sleeping() -> Self {
+        let process = std::process::Command::new("/bin/sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let pid = i32::try_from(process.id()).unwrap();
+        Self { process, pid }
+    }
+
+    /// Kills the child and reaps it.
+    fn end(&mut self) {
+        self.process.kill().unwrap();
+        self.process.wait().unwrap();
+    }
+}
+
+impl Drop for OwnedChild {
+    fn drop(&mut self) {
+        // A reaped child gives its status again, so only a child still running is ended.
+        if matches!(self.process.try_wait(), Ok(None)) {
+            let ended = self.process.kill().and_then(|()| self.process.wait());
+            // A second panic while the test unwinds would abort the run, so only a test that
+            // passed reports a failure to end its child.
+            if !std::thread::panicking() {
+                ended.unwrap();
+            }
+        }
+    }
 }
 
 #[test]
@@ -200,7 +384,7 @@ fn a_tick_read_long_after_its_deadline_takes_the_number_of_the_tick_it_was_read_
     // whose time it was read in, so the ticks it missed are a gap in the numbers and no change in
     // its second spans them as one interval (docs/recording-format.md, What one second holds).
     // Method: on a clock the test sets, read tick 1 on time and tick 2 an hour of ticks late.
-    let mut run = AcquisitionRun::open("late-tick");
+    let mut run = AcquisitionRun::open("late-tick", super::Isolation::Ordinary);
     let schedule = Schedule::starting_now(1).unwrap();
     run.tick(&schedule, 1, schedule.deadline(1));
 
@@ -215,7 +399,7 @@ fn a_tick_read_long_after_its_deadline_takes_the_number_of_the_tick_it_was_read_
 fn the_sweep_names_the_part_that_took_the_tick() {
     // Goal: a user can locate a sample after the wall clock rolls back within a minute.
     // Method: append two real sweeps to the same minute in reverse wall order.
-    let mut run = AcquisitionRun::open("identity-part");
+    let mut run = AcquisitionRun::open("identity-part", super::Isolation::Ordinary);
     let checkpoints = run.checkpoints();
     let boot = super::reading(run.timebase).unwrap().boot;
     for (tick, wall_ns, part) in [(1, 2_000_000_000, 0), (2, 1_000_000_000, 1)] {
@@ -260,9 +444,9 @@ fn a_failed_append_replaces_the_good_state_and_retries_with_the_same_sources() {
     use collector::files::told::Reason;
     use std::os::unix::fs::PermissionsExt;
 
-    let mut run = AcquisitionRun::open("gap-retry");
+    let mut run = AcquisitionRun::open("gap-retry", super::Isolation::Ordinary);
     let checkpoints = run.checkpoints();
-    let open = run.directory.0.join("open");
+    let open = run.directory.recording().join("open");
     let steps = [
         (1, 0o700, Reason::Recording, 1, 0),
         (2, 0o500, Reason::Gap, 1, 1),
@@ -307,12 +491,11 @@ struct AcquisitionRun {
 }
 
 impl AcquisitionRun {
-    fn open(name: &str) -> Self {
-        let directory = ScratchDirectory(
-            scratch::directory().join(format!("fd-files-run-{}-{name}", std::process::id())),
-        );
+    /// A run into a recording made as `isolation` asks in a scratch directory named for `name`.
+    fn open(name: &str, isolation: super::Isolation) -> Self {
+        let directory = ScratchDirectory::new(name);
         let timebase = Timebase::read().unwrap();
-        let recording = Recording::open(&directory.0).unwrap();
+        let recording = super::recording_open(&directory.recording(), isolation).unwrap();
         let mut meter = Meter::default();
         let mut dictionary = FilesDictionary::new();
         let (collector, _) =
@@ -330,8 +513,13 @@ impl AcquisitionRun {
             facts: &facts[..facts_length],
         };
         let appender = Appender::new(&recording, run, &start).unwrap();
-        let acquisition =
-            super::Acquisition::new(&collector, meter, dictionary, processes::own_pid().unwrap());
+        let acquisition = super::Acquisition::new(
+            &collector,
+            meter,
+            dictionary,
+            processes::own_pid().unwrap(),
+            isolation,
+        );
         Self {
             acquisition,
             collector,
@@ -373,6 +561,20 @@ impl AcquisitionRun {
 }
 
 struct ScratchDirectory(PathBuf);
+
+impl ScratchDirectory {
+    /// A new empty directory in the scratch directory, named for `name` and this process.
+    fn new(name: &str) -> Self {
+        let path = scratch::directory().join(format!("fd-files-run-{}-{name}", std::process::id()));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+
+    /// The recording a run makes in the directory, named `files` as a trial requires.
+    fn recording(&self) -> PathBuf {
+        self.0.join("files")
+    }
+}
 
 impl Drop for ScratchDirectory {
     fn drop(&mut self) {

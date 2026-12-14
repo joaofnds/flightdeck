@@ -24,6 +24,7 @@ pub(super) const INSPECTION_BYTES_MAX: usize =
         + size_of::<Inspection>()
         + size_of::<Work>()
         + size_of::<Answer>()
+        + size_of::<Detail>()
         + 4 * crate::live_request::APP_KEY_BYTES_MAX
         + super::PATH_BYTES_MAX
         + 4 * crate::native_text::TEXT_BYTES_MAX;
@@ -49,7 +50,7 @@ pub(super) struct Inspection {
     matches: Option<Rc<Matches>>,
     first: usize,
     selected: Option<Member>,
-    detail: Option<Detail>,
+    detail: Option<Box<Detail>>,
     error: Option<ReadError>,
 }
 
@@ -65,7 +66,7 @@ enum Request {
 
 enum Answer {
     Found(Matches),
-    Inspected(Detail),
+    Inspected(Box<Detail>),
 }
 
 struct Work {
@@ -349,10 +350,10 @@ impl Work {
             let page = incident.page()?;
             let Some(next) = page.continuation else {
                 let cpu = page.lifetime.ok_or(ReadError::Refused)?;
-                return Ok(Some(Answer::Inspected(Detail {
+                return Ok(Some(Answer::Inspected(Box::new(Detail {
                     sampled: page.sampled,
                     cpu,
-                })));
+                }))));
             };
             incident = next;
         }

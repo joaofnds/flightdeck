@@ -42,6 +42,22 @@ When the run ends it reports what it cost and counted over its ticks past the fi
 the processes it missed, counted against the pid sequence between two marker children it
 starts, the CPU its builders spent and the bytes it wrote.
 
+To inspect lifetime CPU after processes exit, start a separate recording with a
+fresh directory named `files`. Only open it with this build or a compatible newer
+one. An older collector can discard history when recovering an unfamiliar exit.
+
+```sh
+trial=$(mktemp -d)
+printf '%s\n' "$trial/files"
+./target/release/collector --files "$trial/files" --trial-exit-cpu --seconds 60
+```
+
+In this build, choose **File → Open Recording** and select the printed directory.
+In [Apps → Find process](desktop/README.md), a verified exit gives the final CPU
+time. When the last reliable reading was taken while the process was running,
+the inspector shows [a minimum](docs/recording-format.md#optional-exit-evidence).
+The default recording format stays compatible with earlier collectors.
+
 After every wake that carries a fork, the collector asks each pid past the newest it knows
 whether a process holds it, and lists every pid when the pids it asked up to the last new
 process it found, less those of processes it already knew, are fewer than the forks since it

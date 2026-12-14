@@ -922,7 +922,14 @@ fn legacy_and_extended_exits_share_a_tick() {
     assert!(!recovered.stopped_early);
     assert_eq!(file.events.len(), 2);
     assert_eq!(file.events[0].exit, None);
-    assert_eq!(file.events[1].exit.unwrap().cpu.unwrap().user_ns, Some(200));
+    assert_eq!(
+        file.events[1].exit.unwrap().cpu,
+        crate::exit::ExitCPU::Verified(crate::exit::FinalCPU {
+            user_ns: Some(200),
+            system_ns: Some(100),
+            start_awake_ns: Some(7),
+        })
+    );
 }
 
 #[test]

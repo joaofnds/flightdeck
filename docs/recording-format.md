@@ -304,8 +304,10 @@ payload      one zstd frame of raw_length bytes, made with ZSTD_compress2
 
 ### Optional exit evidence
 
-Only a collector built with `incident-probe` and given `FLIGHTDECK_INCIDENT_JOBS` writes this
-extension. Use a fresh directory named `files` under a private [trial](phase-0.md#reproduction).
+Use `collector --files PATH --trial-exit-cpu` to record extended exits. A collector
+built with `incident-probe` and given `FLIGHTDECK_INCIDENT_JOBS` also writes this
+extension. Both require a fresh directory named `files` under a private
+[trial](phase-0.md#reproduction).
 An existing directory, another final name or an ACL on the new directory fails startup. Never
 open the trial with an older collector. Its recovery can discard everything from the first
 extended tick onward. A current ordinary collector can recover the trial and writes the old
@@ -328,6 +330,12 @@ zigzagged versions.
    awake start time, in that order from the low bit. Each clear bit contributes a value in
    nanoseconds, including measured zero. Tags 8 through 12 mean refused, gone, no exit witness,
    unverified watch and changed creation. Tag 13 adds a creation failure reason.
+   Tag 14 stores an observed minimum. It carries the failure code and any creation
+   reason, then two unsigned varints for cumulative user and system nanoseconds
+   at the last trusted live reading. Zero is a valid observation. A minimum requires
+   a nonzero watched kernel ID. An unverified watch or a conflicting creation cannot
+   support it. Readers predating tag 14 can reject even a trial with otherwise
+   familiar extended events.
 4. Image. Tag 0 precedes the inclusive first and last ticks of observations of the program
    named by the process entry. These ticks do not date the exec. Otherwise the tag is the
    failure reason. Both reason fields use the program codes 2 through 7 for refused, gone,
@@ -335,7 +343,11 @@ zigzagged versions.
 
 The enclosing file and tick identify the boot, run, part and observation time. A measured
 total needs a matching watch and an exit witness. Never add it to sampled changes or use it
-as a rate. A missing parent makes no claim about the parent process.
+as a rate. The same restriction applies to an observed minimum. Subtracting sampled
+changes from a minimum cannot establish the remaining lifetime CPU. When the image
+at exit is unknown, the watch can connect the exit to a selected process on the same
+boot by PID and kernel ID. It cannot identify the program running at exit.
+A missing parent makes no claim about the parent process.
 
 ### When a write fails
 

@@ -1,4 +1,4 @@
-//! Find process lifetimes with a sample or exit in the displayed interval.
+//! Find process lifetimes named by samples, starts, execs or exits in the displayed interval.
 use std::ops::Range;
 use std::path::Path;
 
@@ -30,8 +30,15 @@ pub struct Matches {
     pub members: Vec<Member>,
     /// More distinct members matched. A narrower search can reach them.
     pub truncated: bool,
-    /// Some matching rows lacked the kernel identity needed to select a lifetime.
+    /// Some matching observations lacked the kernel identity needed to select a lifetime.
     pub unidentified: bool,
+}
+
+/// The members while a search reads, and for each whether only a start or exec has named it
+/// so far. A sample or an exit replaces the identity an earlier start or exec saw.
+struct Found {
+    matches: Matches,
+    image_started: Vec<bool>,
 }
 
 pub const MEMBERS_MAX: usize = 128;
@@ -70,10 +77,7 @@ pub fn search(
     let parts = Parts::read(path, &seconds, held.as_ref())?;
     let mut reader = OpenFileReader::new();
     let mut file = DecodedFile::for_detail();
-    let mut matches = Matches {
-        members: Vec::with_capacity(MEMBERS_MAX),
-        ..Matches::default()
-    };
+    let mut found = Found::new();
     let text = text.trim();
     let pid = text.parse::<i32>().ok();
     let name = text.to_lowercase();
@@ -98,7 +102,7 @@ pub fn search(
                 return Ok(None);
             }
             if includes(tables, tick, &seconds, held, parts.kept_from()) {
-                matches.observe_second(&file, second, &groups, unnamed, pid);
+                found.observe_second(&file, second, &groups, unnamed, pid);
             }
         }
     }
@@ -109,12 +113,7 @@ pub fn search(
     if parts != Parts::read(path, &seconds, held.as_ref())? {
         return Err(ReadError::Refused);
     }
-    if let Some(pid) = pid {
-        matches
-            .members
-            .sort_unstable_by_key(|member| member.identity.pid != pid);
-    }
-    Ok(Some(matches))
+    Ok(Some(found.finish(pid)))
 }
 
 fn includes(
@@ -137,21 +136,28 @@ fn includes(
         && stamp_of(tables.retention_offset_ns, tick.continuous_ns) >= kept_from
 }
 
+/// Each process a sample, start, exec or exit names, and whether a start or exec named it.
+/// Those find a job that exited before any sample, while its exit may lack the identity
+/// to name it.
 fn search_processes<'a>(
     file: &'a DecodedFile,
     second: &DecodedSecond,
-) -> impl Iterator<Item = FileProcess> + 'a {
+) -> impl Iterator<Item = (FileProcess, bool)> + 'a {
     let samples = second
         .processes
         .clone()
-        .map(|index| file.process_rows[usize_from_u32(index)].process);
-    let exits = second.events.clone().filter_map(|index| {
+        .map(|index| (file.process_rows[usize_from_u32(index)].process, false));
+    let events = second.events.clone().filter_map(|index| {
         let event = &file.events[usize_from_u32(index)];
-        (event.kind == 3).then_some(event.process)
+        match event.kind {
+            1 | 2 => Some((event.process, true)),
+            3 => Some((event.process, false)),
+            _ => None,
+        }
     });
     samples
-        .chain(exits)
-        .map(|index| file.tables.processes[usize_from_u32(index)])
+        .chain(events)
+        .map(|(index, started)| (file.tables.processes[usize_from_u32(index)], started))
 }
 
 type GroupKey<'a> = (KeyKind, &'a [u8], &'a [u8]);
@@ -204,7 +210,29 @@ impl Group {
     }
 }
 
-impl Matches {
+impl Found {
+    fn new() -> Self {
+        Self {
+            matches: Matches {
+                members: Vec::with_capacity(MEMBERS_MAX),
+                ..Matches::default()
+            },
+            image_started: Vec::with_capacity(MEMBERS_MAX),
+        }
+    }
+
+    /// Exact PIDs come first. The flags end here, so the sort cannot leave them stale.
+    fn finish(self, pid: Option<i32>) -> Matches {
+        assert_eq!(self.image_started.len(), self.matches.members.len());
+        let mut matches = self.matches;
+        if let Some(pid) = pid {
+            matches
+                .members
+                .sort_unstable_by_key(|member| member.identity.pid != pid);
+        }
+        matches
+    }
+
     fn observe_second(
         &mut self,
         file: &DecodedFile,
@@ -213,12 +241,12 @@ impl Matches {
         unnamed: Candidate<'_>,
         pid: Option<i32>,
     ) {
-        for FileProcess { identity, program } in search_processes(file, second) {
+        for (FileProcess { identity, program }, image_started) in search_processes(file, second) {
             let candidate = program.map_or(unnamed, |index| groups[usize_from_u32(index)]);
             if let Some((key, name_matches)) = candidate
                 && (name_matches || pid == Some(identity.pid))
             {
-                self.observe(key, file.tables.boot, identity, pid);
+                self.observe(key, file.tables.boot, identity, pid, image_started);
             }
         }
     }
@@ -229,42 +257,54 @@ impl Matches {
         boot: u128,
         identity: ProcessIdentity,
         pid: Option<i32>,
+        image_started: bool,
     ) {
         if identity.unique_id == 0 {
-            self.unidentified = true;
+            self.matches.unidentified = true;
             return;
         }
 
-        let Err(mut index) = self
+        let position = self
+            .matches
             .members
             .binary_search_by_key(&(boot, identity.unique_id, key), |member| {
                 (member.boot, member.identity.unique_id, member.group.key())
-            })
-        else {
-            return;
+            });
+        let mut index = match position {
+            Ok(index) => {
+                if self.image_started[index] && !image_started {
+                    self.matches.members[index].identity = identity;
+                    self.image_started[index] = false;
+                }
+                return;
+            }
+            Err(index) => index,
         };
 
         // Keep exact PID matches reachable even when many names contain the same digits.
-        if self.members.len() == MEMBERS_MAX {
-            self.truncated = true;
+        if self.matches.members.len() == MEMBERS_MAX {
+            self.matches.truncated = true;
             if pid != Some(identity.pid) {
                 return;
             }
             let Some(replaced) = self
+                .matches
                 .members
                 .iter()
                 .rposition(|member| member.identity.pid != identity.pid)
             else {
                 return;
             };
-            self.members.remove(replaced);
+            self.matches.members.remove(replaced);
+            self.image_started.remove(replaced);
             if replaced < index {
                 index = index.strict_sub(1);
             }
         }
 
+        self.image_started.insert(index, image_started);
         let (kind, app, executable) = key;
-        self.members.insert(
+        self.matches.members.insert(
             index,
             Member {
                 group: Group {

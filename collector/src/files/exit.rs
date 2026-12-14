@@ -6,7 +6,7 @@ use recording_files::second::{
 };
 
 use super::Image;
-use crate::identity::ProcessCreation;
+use crate::identity::{IdentityUnavailable, ProcessCreation};
 use crate::processes::{ExitTimeUnavailable, Unreadable, Usage};
 use crate::tracker::{ExitSource, FinalCPUUnavailable, Noticed};
 
@@ -83,7 +83,18 @@ impl ExitCPU {
         })
     }
 
-    pub(super) fn event(&self, row: &(ProcessIdentity, u32), extended: bool) -> SecondEvent {
+    /// `observed` is the user and system time the last live read of the watched process saw,
+    /// which the extended evidence keeps as a minimum where the final read failed.
+    pub(super) fn event(
+        &self,
+        row: &(ProcessIdentity, u32),
+        extended: bool,
+        observed: Option<[u64; 2]>,
+    ) -> SecondEvent {
+        if observed.is_some() {
+            assert!(extended);
+            assert!(self.cpu().is_err());
+        }
         let noticed = match self.noticed {
             Noticed::OnExit => ExitNoticed::OnExit,
             Noticed::AlreadyExited => ExitNoticed::AlreadyExited,
@@ -101,13 +112,20 @@ impl ExitCPU {
             let watched = self.source.watched_creation().ok();
             event.identity = super::fill::identity_of(self.pid, watched, row.0.start_awake_ns);
             event.program = self.program().unwrap_or(PROGRAM_UNREAD);
-            event.exit = Some(self.evidence(watched));
+            event.exit = Some(self.evidence(watched, observed));
         }
 
         event
     }
 
-    fn evidence(&self, watched: Option<ProcessCreation>) -> recorded::ExitEvidence {
+    fn evidence(
+        &self,
+        watched: Option<ProcessCreation>,
+        observed: Option<[u64; 2]>,
+    ) -> recorded::ExitEvidence {
+        if observed.is_some() {
+            assert!(self.source.watched_unique_id.is_some_and(|id| id != 0));
+        }
         let parent = watched
             .and(self.source.parent)
             .map(|parent| recorded::Parent {
@@ -122,14 +140,24 @@ impl ExitCPU {
             }),
             None => Err(recorded::ExitTimeUnavailable::Unread),
         };
-        let cpu = self
-            .cpu()
-            .map(|cpu| recorded::FinalCPU {
+        // A failed usage read can hide that another creation ran at the pid, and then a live
+        // read of the watched one says nothing of the process that exited.
+        let watch_disputed = self.source.watched_creation() == Err(IdentityUnavailable::Changed);
+        let cpu = match (self.cpu(), observed) {
+            (Ok(cpu), _) => recorded::ExitCPU::Verified(recorded::FinalCPU {
                 user_ns: cpu.user_ns.ok(),
                 system_ns: cpu.system_ns.ok(),
                 start_awake_ns: cpu.start_awake_ns.ok(),
-            })
-            .map_err(Self::evidence_unavailable);
+            }),
+            (Err(reason), Some([user_ns, system_ns])) if !watch_disputed => {
+                recorded::ExitCPU::Minimum {
+                    user_ns,
+                    system_ns,
+                    reason: Self::evidence_unavailable(reason),
+                }
+            }
+            (Err(reason), _) => recorded::ExitCPU::Unavailable(Self::evidence_unavailable(reason)),
+        };
 
         recorded::ExitEvidence {
             watched_unique_id: self.source.watched_unique_id.and_then(NonZeroU64::new),

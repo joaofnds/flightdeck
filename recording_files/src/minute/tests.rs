@@ -2189,7 +2189,14 @@ fn an_extended_minute_keeps_lifetime_cpu_separate_from_changes() {
     minute.decode_whole(bytes.as_slice(), &mut file).unwrap();
 
     assert_eq!(file.events[0].kind, 3);
-    assert_eq!(file.events[0].exit.unwrap().cpu.unwrap().user_ns, Some(200));
+    assert_eq!(
+        file.events[0].exit.unwrap().cpu,
+        crate::exit::ExitCPU::Verified(crate::exit::FinalCPU {
+            user_ns: Some(200),
+            system_ns: Some(100),
+            start_awake_ns: Some(7),
+        })
+    );
     assert_eq!(file.process_rows[0].usage.values[USER_NS], 0);
 }
 

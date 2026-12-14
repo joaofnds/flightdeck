@@ -46,7 +46,7 @@ fn only_the_exit_holds_the_lifetime_evidence_when_a_live_row_already_exists() {
                 original_pid_version: -1,
             }),
             exit_awake_ns: Ok(900_000_000),
-            cpu: Ok(recorded::FinalCPU {
+            cpu: recorded::ExitCPU::Verified(recorded::FinalCPU {
                 user_ns: Some(270_000_000),
                 system_ns: Some(30_000_000),
                 start_awake_ns: Some(0),
@@ -93,7 +93,7 @@ fn a_different_watch_cannot_supply_a_sampled_change() {
             pid_version: None,
             parent: None,
             exit_awake_ns: Err(recorded::ExitTimeUnavailable::Unread),
-            cpu: Err(recorded::FinalCPUUnavailable::DifferentCreation),
+            cpu: recorded::ExitCPU::Unavailable(recorded::FinalCPUUnavailable::DifferentCreation),
             image: Err(ProgramUnavailable::Changed),
         })
     );
@@ -232,7 +232,7 @@ fn a_refused_program_and_overflowing_exit_clock_keep_both_counters() {
         evidence.exit_awake_ns,
         Err(recorded::ExitTimeUnavailable::Overflow)
     );
-    assert_eq!(evidence.cpu.unwrap().user_ns, Some(u64::MAX));
+    assert_eq!(verified(evidence.cpu).user_ns, Some(u64::MAX));
     assert_eq!(
         user_time(&second.processes[0]),
         Err(Some(Absence::Overflow))
@@ -306,7 +306,7 @@ fn a_counter_overflow_keeps_the_other_counter_and_marks_the_change() {
     assert_eq!(cpu.system_ns, Err(crate::files::TimeOverflow));
     assert_eq!(
         second.events[0].exit.unwrap().cpu,
-        Ok(recorded::FinalCPU {
+        recorded::ExitCPU::Verified(recorded::FinalCPU {
             user_ns: Some(100),
             system_ns: None,
             start_awake_ns: Some(0),
@@ -343,7 +343,7 @@ fn a_missing_start_clock_keeps_the_live_row_and_both_final_counters() {
     assert_eq!(second.processes.len(), 1);
     assert_eq!(second.events[0].identity.start_awake_ns, 17);
     assert_eq!(
-        second.events[0].exit.unwrap().cpu.unwrap().start_awake_ns,
+        verified(second.events[0].exit.unwrap().cpu).start_awake_ns,
         None
     );
     let cpu = fill.exit_cpu()[0].cpu().unwrap();
@@ -393,7 +393,7 @@ fn a_refused_usage_read_keeps_the_independent_program_evidence() {
     );
     assert_eq!(
         evidence.cpu,
-        Err(recorded::FinalCPUUnavailable::UsageRefused)
+        recorded::ExitCPU::Unavailable(recorded::FinalCPUUnavailable::UsageRefused)
     );
     assert_eq!(
         evidence.exit_awake_ns,
@@ -405,7 +405,7 @@ fn a_refused_usage_read_keeps_the_independent_program_evidence() {
 
 #[test]
 fn the_open_recording_keeps_a_watched_image_without_claiming_final_cpu() {
-    // Goal: a missing exit witness leaves the name and its interval intact.
+    // Goal: a missing exit witness leaves the name, its interval and the live CPU intact.
     // Method: read the name in an earlier tick and reopen a later exit with a live clock.
     let mut run = fill();
     run.enable_exit_evidence();
@@ -457,7 +457,11 @@ fn the_open_recording_keeps_a_watched_image_without_claiming_final_cpu() {
     );
     assert_eq!(
         evidence.cpu,
-        Err(recorded::FinalCPUUnavailable::NoExitWitness)
+        recorded::ExitCPU::Minimum {
+            user_ns: 40,
+            system_ns: 0,
+            reason: recorded::FinalCPUUnavailable::NoExitWitness,
+        }
     );
     assert_eq!(
         evidence.exit_awake_ns,
@@ -556,11 +560,19 @@ fn a_full_exit_batch_fits_without_allocating_and_clears_on_the_next_tick() {
         );
         assert_eq!(exit.event_number, second.events[index].number);
         assert_eq!(
-            second.events[index].exit.unwrap().cpu.unwrap().user_ns,
+            verified(second.events[index].exit.unwrap().cpu).user_ns,
             Some(crate::u64_from_usize(index + 1))
         );
     }
     eprintln!("bytes per exit = {}", size_of::<ExitCPU>());
     second_of(&mut fill, &TickRead::default(), 3);
     assert!(fill.exit_cpu().is_empty());
+}
+
+/// The final counters `cpu` holds, which the test expects verified.
+fn verified(cpu: recorded::ExitCPU) -> recorded::FinalCPU {
+    let recorded::ExitCPU::Verified(cpu) = cpu else {
+        panic!("expected a verified final read, got {cpu:?}");
+    };
+    cpu
 }

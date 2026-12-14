@@ -84,7 +84,7 @@ impl LiveDashboard {
                     .child(reason),
             );
         } else if let Some(member) = &panel.selected {
-            body = body.child(process_detail(member, panel.detail.as_ref()));
+            body = body.child(process_detail(member, panel.detail.as_deref()));
         } else if let Some(matches) = &panel.matches {
             body = body.child(panel.results(matches, cx));
         } else {
@@ -393,11 +393,14 @@ fn process_summary(detail: &Detail) -> Div {
     } else {
         "Complete lifetime · unplaced CPU cannot be assigned to a second or App"
     };
-    let total = cpu
-        .user
-        .lifetime_ns
-        .and_then(|user| user.checked_add(cpu.system.lifetime_ns?));
-    let total_selector = format!("process-total:{}", time(total));
+    let total = LifetimeAmount::total(
+        LifetimeAmount::of(&cpu.user),
+        LifetimeAmount::of(&cpu.system),
+    );
+    let total_selector = format!("process-total:{}", total.label(time_exact));
+    let minimum = [&cpu.user, &cpu.system]
+        .into_iter()
+        .any(|counter| matches!(LifetimeAmount::of(counter), LifetimeAmount::AtLeast(_)));
     let rate = format!(
         "{exit} · {rate} · {} measured · {} unavailable",
         sampled.measured, sampled.unavailable
@@ -415,14 +418,13 @@ fn process_summary(detail: &Detail) -> Div {
                 .flex_wrap()
                 .debug_selector(move || total_selector.clone())
                 .child(note("Lifetime CPU"))
-                .child(
-                    div()
-                        .text_size(px(20.0))
-                        .child(total.map_or_else(|| "Unavailable".into(), duration)),
-                )
-                .children(total.map(|value| note(time(Some(value))))),
+                .child(div().text_size(px(20.0)).child(total.label(duration)))
+                .when(total != LifetimeAmount::Unavailable, |row| {
+                    row.child(note(total.label(time_exact)))
+                }),
         )
-        .children(total.and_then(|value| placement(detail, value)))
+        .when(minimum, |summary| summary.child(minimum_reason()))
+        .children(total.exact().and_then(|value| placement(detail, value)))
         .child(
             div().debug_selector(move || coverage.clone()).child(
                 div().debug_selector(move || rate_selector.clone()).child(
@@ -435,9 +437,70 @@ fn process_summary(detail: &Detail) -> Div {
         .child(note(status))
 }
 
+/// What the recording proves about one lifetime counter or their sum.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LifetimeAmount {
+    /// The verified final reading.
+    Exact(u64),
+    /// An earlier reading of a process whose final reading failed.
+    AtLeast(u64),
+    Unavailable,
+}
+
+impl LifetimeAmount {
+    fn of(counter: &Counter) -> Self {
+        if let Some(ns) = counter.minimum_ns {
+            assert!(counter.lifetime_ns.is_none());
+            assert!(counter.unplaced_ns.is_none());
+            Self::AtLeast(ns)
+        } else if let Some(ns) = counter.lifetime_ns {
+            Self::Exact(ns)
+        } else {
+            Self::Unavailable
+        }
+    }
+
+    /// Only two exact counters make an exact total, and a sum past `u64` is no total.
+    fn total(user: Self, system: Self) -> Self {
+        match (user, system) {
+            (Self::Exact(user), Self::Exact(system)) => user
+                .checked_add(system)
+                .map_or(Self::Unavailable, Self::Exact),
+            (
+                Self::Exact(user) | Self::AtLeast(user),
+                Self::Exact(system) | Self::AtLeast(system),
+            ) => user
+                .checked_add(system)
+                .map_or(Self::Unavailable, Self::AtLeast),
+            (Self::Unavailable, _) | (_, Self::Unavailable) => Self::Unavailable,
+        }
+    }
+
+    fn exact(self) -> Option<u64> {
+        match self {
+            Self::Exact(ns) => Some(ns),
+            Self::AtLeast(_) | Self::Unavailable => None,
+        }
+    }
+
+    fn label(self, format: fn(u64) -> String) -> String {
+        match self {
+            Self::Exact(ns) => format(ns),
+            Self::AtLeast(ns) => format!("At least {}", format(ns)),
+            Self::Unavailable => "Unavailable".into(),
+        }
+    }
+}
+
+fn minimum_reason() -> Div {
+    let reason = "Last measured before exit · no verified total";
+    let selector = format!("process-total-reason:{reason}");
+    note(reason).debug_selector(move || selector.clone())
+}
+
 fn duration(ns: u64) -> String {
     if ns < 1000 {
-        return time(Some(ns));
+        return time_exact(ns);
     }
     let micros = ns / 1000; // Floor for the compact label. Exact counters follow.
     format!("{}.{:03} ms", micros / 1000, micros % 1000)
@@ -453,8 +516,8 @@ fn placement(detail: &Detail, total: u64) -> Option<Div> {
     let located = total.checked_sub(unplaced)?;
     let selector = format!(
         "process-split:{}:{}",
-        time(Some(located)),
-        time(Some(unplaced))
+        time_exact(located),
+        time_exact(unplaced)
     );
     let mut bar = div().flex().h(px(7.0)).rounded(px(3.0)).overflow_hidden();
     for (amount, color) in [(located, BLUE), (unplaced, ORANGE)] {
@@ -490,7 +553,7 @@ fn placement(detail: &Detail, total: u64) -> Option<Div> {
 }
 
 fn counter_values(label: &'static str, counter: &Counter) -> Div {
-    let lifetime = time(counter.lifetime_ns);
+    let lifetime = LifetimeAmount::of(counter).label(time_exact);
     let located = time(counter.located_ns);
     let unplaced = time(counter.unplaced_ns);
     let selector = format!("process-counter:{label}:{lifetime}:{located}:{unplaced}");
@@ -498,7 +561,11 @@ fn counter_values(label: &'static str, counter: &Counter) -> Div {
 }
 
 fn time(ns: Option<u64>) -> String {
-    ns.map_or_else(|| "Unavailable".into(), |value| format!("{value} ns"))
+    ns.map_or_else(|| "Unavailable".into(), time_exact)
+}
+
+fn time_exact(ns: u64) -> String {
+    format!("{ns} ns")
 }
 
 fn counter_row(

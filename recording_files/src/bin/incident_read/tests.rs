@@ -294,7 +294,7 @@ fn probes() -> Second {
 fn the_incident_report_distinguishes_final_counters_from_a_rate() {
     // Goal: a final measurement, including a zero, can be compared with the source by ID.
     // Method: read a selected process with a 7 ns change and 300 ns of lifetime CPU.
-    use recording_files::exit::{ExitEvidence, FinalCPU, Image};
+    use recording_files::exit::{ExitCPU, ExitEvidence, FinalCPU, Image};
     let path = scratch::directory().join("lifetime");
     let directory = path.join("open");
     fs::create_dir_all(&directory).unwrap();
@@ -304,7 +304,7 @@ fn the_incident_report_distinguishes_final_counters_from_a_rate() {
         pid_version: Some(1),
         parent: None,
         exit_awake_ns: Ok(1),
-        cpu: Ok(FinalCPU {
+        cpu: ExitCPU::Verified(FinalCPU {
             user_ns: Some(300),
             system_ns: Some(0),
             start_awake_ns: Some(0),
@@ -328,6 +328,47 @@ fn the_incident_report_distinguishes_final_counters_from_a_rate() {
         "ab".repeat(16)
     )));
     assert!(report.contains("fd_probe_pair\t7\t0\t3\tApp\n"));
+    assert_detail_matches_raw(&report);
+}
+
+#[test]
+fn the_incident_report_marks_a_minimum_apart_from_final_counters() {
+    // Goal: a reader of the lifetime line cannot take an observed minimum for final CPU.
+    // Method: read a selected exit whose final usage read found the process gone.
+    use recording_files::exit::{ExitCPU, ExitEvidence, FinalCPUUnavailable, Image};
+    let path = scratch::directory().join("minimum");
+    let directory = path.join("open");
+    fs::create_dir_all(&directory).unwrap();
+    let mut second = probes();
+    second.events[0].exit = Some(ExitEvidence {
+        watched_unique_id: std::num::NonZeroU64::new(102),
+        pid_version: Some(1),
+        parent: None,
+        exit_awake_ns: Err(recording_files::exit::ExitTimeUnavailable::Unread),
+        cpu: ExitCPU::Minimum {
+            user_ns: 300,
+            system_ns: 0,
+            reason: FinalCPUUnavailable::UsageGone,
+        },
+        image: Ok(Image {
+            first_tick: 1,
+            last_tick: 1,
+        }),
+    });
+    let open = directory.join(open_name(START / 60, RUN, 0).as_str());
+    fs::write(open, recording(&[second])).unwrap();
+
+    let mut output = Vec::new();
+    inspect(&path, &[42], START..START + 1, &mut output).unwrap();
+    let report = String::from_utf8(output).unwrap();
+
+    assert!(report.contains(&format!(
+        "lifetime\t{START}000000000\t{}\t0\t1\t42\t102\t1\t0\tfd_probe_pair\
+         \t1\tminimum-user-ns:300\tminimum-system-ns:0\tminimum-reason:UsageGone\
+         \tUnread\t-\t-\t1\t1\t102\n",
+        "ab".repeat(16)
+    )));
+    assert!(!report.contains("\t1\t300\t0\t"));
     assert_detail_matches_raw(&report);
 }
 

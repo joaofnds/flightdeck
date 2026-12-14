@@ -151,7 +151,7 @@ fn record_lifetime(path: &std::path::Path, mut change: impl FnMut(u64, &mut Seco
 }
 
 fn add_exit(second: &mut Second) {
-    use crate::exit::{ExitEvidence, FinalCPU, Image};
+    use crate::exit::{ExitCPU, ExitEvidence, FinalCPU, Image};
     use crate::second::{EventKind, ExitNoticed, SecondEvent};
     let start = 60 * SECOND_NS + 1;
     let mut identity = second.processes[0].identity;
@@ -161,7 +161,7 @@ fn add_exit(second: &mut Second) {
         pid_version: Some(identity.pid_version),
         parent: None,
         exit_awake_ns: Ok(second.tick.awake_ns - 1),
-        cpu: Ok(FinalCPU {
+        cpu: ExitCPU::Verified(FinalCPU {
             user_ns: Some(300_000_000),
             system_ns: Some(0),
             start_awake_ns: Some(start),
@@ -327,14 +327,10 @@ fn a_start_later_than_the_sweep_clock_cannot_confirm_the_residual() {
             let start = 62 * SECOND_NS;
             let event = &mut second.events[0];
             event.identity.start_awake_ns = start;
-            event
-                .exit
-                .as_mut()
-                .unwrap()
-                .cpu
-                .as_mut()
-                .unwrap()
-                .start_awake_ns = Some(start);
+            let crate::exit::ExitCPU::Verified(cpu) = &mut event.exit.as_mut().unwrap().cpu else {
+                unreachable!("the fixture saves a verified exit");
+            };
+            cpu.start_awake_ns = Some(start);
         }
     });
 
@@ -917,6 +913,37 @@ fn an_exit_before_the_last_change_breaks_reconciliation() {
 
     assert!(work.conflict);
     assert_eq!(work.user.unplaced_ns, None);
+}
+
+#[test]
+fn two_partial_final_readings_cannot_make_one_complete_total() {
+    // Goal: a verified total must come from one reading of both counters.
+    // Method: overflow a different counter on each of two exits for one creation.
+    use crate::exit::ExitCPU;
+    let scratch = Scratch::new("split-final");
+    let path = recording_path(&scratch.0);
+    record_lifetime(&path, |tick, second| {
+        if tick == 4 {
+            let mut other = second.events[0];
+            other.number = 2;
+            let ExitCPU::Verified(first) = &mut second.events[0].exit.as_mut().unwrap().cpu else {
+                unreachable!();
+            };
+            first.system_ns = None;
+            let ExitCPU::Verified(last) = &mut other.exit.as_mut().unwrap().cpu else {
+                unreachable!();
+            };
+            last.user_ns = None;
+            second.events.push(other);
+        }
+    });
+
+    let work = selected(&path, START..START + 4).lifetime.unwrap();
+
+    assert!(work.conflict);
+    assert_eq!(work.user.lifetime_ns, None);
+    assert_eq!(work.system.lifetime_ns, None);
+    assert_eq!(work.user.located_ns, Some(260_000_000));
 }
 
 #[test]

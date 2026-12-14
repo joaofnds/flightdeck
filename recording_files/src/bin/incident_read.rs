@@ -10,6 +10,9 @@
 //! An extended exit adds a lifetime line with the same place and process, event number,
 //! user, system, start and exit ns, parent ID and original version, first and last image
 //! ticks and watched ID. A reason replaces a missing reading. Legacy exits have no such line.
+//! Where only a minimum is known, the user, system and start fields hold
+//! "minimum-user-ns:N", "minimum-system-ns:N" and "minimum-reason:REASON", which are
+//! never numbers, so a reader that takes numeric fields as final CPU skips them.
 //! Rows end with user ns, system ns, written bytes and attribution. An absence takes the
 //! place of a number. Rank lines give scope, wall ns, owner kind, probe name, measure,
 //! sum, known, unknown and mean per second, with "-" for an unavailable field.
@@ -26,6 +29,7 @@ use std::path::{Path, PathBuf};
 use recording_files::ReadError;
 use recording_files::apps::KeyKind;
 use recording_files::directory::{Directory, Listing};
+use recording_files::exit::ExitCPU;
 use recording_files::minute::MinuteFile;
 use recording_files::names::{FileName, Name, WALL_DAY_END, date_name, name_parse};
 use recording_files::open_file::{DecodedFile, OpenFileReader, OpenTables};
@@ -350,7 +354,7 @@ fn inspect_exit(
     output: &mut impl Write,
 ) -> io::Result<()> {
     match exit.cpu {
-        Ok(cpu) => {
+        ExitCPU::Verified(cpu) => {
             for value in [cpu.user_ns, cpu.system_ns, cpu.start_awake_ns] {
                 match value {
                     Some(value) => write!(output, "\t{value}")?,
@@ -358,7 +362,15 @@ fn inspect_exit(
                 }
             }
         }
-        Err(reason) => write!(output, "\t{reason:?}\t-\t-")?,
+        ExitCPU::Minimum {
+            user_ns,
+            system_ns,
+            reason,
+        } => write!(
+            output,
+            "\tminimum-user-ns:{user_ns}\tminimum-system-ns:{system_ns}\tminimum-reason:{reason:?}"
+        )?,
+        ExitCPU::Unavailable(reason) => write!(output, "\t{reason:?}\t-\t-")?,
     }
     match exit.exit_awake_ns {
         Ok(value) => write!(output, "\t{value}")?,

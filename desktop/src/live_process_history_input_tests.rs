@@ -1,6 +1,11 @@
 use gpui::TestAppContext;
+use recording_files::exit::{
+    ExitCPU, ExitEvidence, ExitTimeUnavailable, FinalCPU, FinalCPUUnavailable, Image,
+};
 use recording_files::lifecycle::{Outcome, Recording};
-use recording_files::second::{PROCESS_READINGS, RESIDENT_BYTES, Second, USER_NS};
+use recording_files::second::{
+    EventKind, ExitNoticed, PROCESS_READINGS, RESIDENT_BYTES, Second, SecondEvent, USER_NS,
+};
 
 use super::all_groups::{GROUPS_CPU_PLOT, open_example_groups};
 use super::apps_layout::{example_process, example_program};
@@ -193,10 +198,132 @@ fn process_search_keeps_the_run_of_the_pinned_reading(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn an_exit_between_samples_has_exact_cpu_and_no_invented_rate(cx: &mut TestAppContext) {
-    // Record a worker that exited without a sample, then search all groups
-    // by name. Its final CPU must remain separate from any sampled rate.
-    use recording_files::exit::{ExitEvidence, FinalCPU, Image};
-    use recording_files::second::{EventKind, ExitNoticed, SecondEvent};
+    // Goal: a verified final reading is an exact total, kept apart from any sampled rate.
+    // Method: record a worker that exited without a sample, then inspect it.
+    let cpu = ExitCPU::Verified(FinalCPU {
+        user_ns: Some(280_000_001),
+        system_ns: Some(20_000_002),
+        start_awake_ns: Some(WORKER_START_AWAKE_NS),
+    });
+    let mut harness = inspect_exited_worker(cx, cpu);
+
+    harness.driver.expect_readings(&[
+        "process-detail:worker:42:1:42",
+        "process-coverage:0:0",
+        "process-rate:Exited · No sampled rate · 0 measured · 0 unavailable",
+        "process-split:0 ns:300000003 ns",
+        "process-total:300000003 ns",
+        "process-counter:User:280000001 ns:Unavailable:280000001 ns",
+        "process-counter:System:20000002 ns:Unavailable:20000002 ns",
+    ]);
+    assert!(!harness.driver.reading_is_visible(MINIMUM_REASON));
+    harness.teardown();
+}
+
+#[gpui::test]
+fn an_exit_without_a_verified_total_shows_the_last_measured_cpu_as_a_minimum(
+    cx: &mut TestAppContext,
+) {
+    // Goal: CPU last measured before an unverified exit reads as a lower bound, never a total.
+    // Method: record a minimum exit, then inspect it and look for an exact total or a split.
+    let cpu = ExitCPU::Minimum {
+        user_ns: 280_000_001,
+        system_ns: 20_000_002,
+        reason: FinalCPUUnavailable::UsageGone,
+    };
+    let mut harness = inspect_exited_worker(cx, cpu);
+
+    harness.driver.expect_readings(&[
+        "process-detail:worker:42:1:42",
+        "process-rate:Exited · No sampled rate · 0 measured · 0 unavailable",
+        "process-total:At least 300000003 ns",
+        MINIMUM_REASON,
+        "process-counter:User:At least 280000001 ns:Unavailable:Unavailable",
+        "process-counter:System:At least 20000002 ns:Unavailable:Unavailable",
+    ]);
+    assert!(
+        !harness
+            .driver
+            .reading_is_visible("process-total:300000003 ns")
+    );
+    assert!(
+        !harness
+            .driver
+            .reading_is_visible("process-split:0 ns:300000003 ns")
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_minimum_of_zero_is_still_a_measured_minimum(cx: &mut TestAppContext) {
+    // Goal: zero measured CPU is a reading, so it stays a lower bound and not a gap.
+    // Method: record a minimum exit whose counters were both zero.
+    let cpu = ExitCPU::Minimum {
+        user_ns: 0,
+        system_ns: 0,
+        reason: FinalCPUUnavailable::UsageRefused,
+    };
+    let mut harness = inspect_exited_worker(cx, cpu);
+
+    harness.driver.expect_readings(&[
+        "process-total:At least 0 ns",
+        MINIMUM_REASON,
+        "process-counter:User:At least 0 ns:Unavailable:Unavailable",
+        "process-counter:System:At least 0 ns:Unavailable:Unavailable",
+    ]);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_minimum_whose_sum_overflows_has_no_total(cx: &mut TestAppContext) {
+    // Goal: a lower bound never wraps or saturates into a made-up total.
+    // Method: record a minimum exit whose counters add past the largest u64.
+    let cpu = ExitCPU::Minimum {
+        user_ns: u64::MAX,
+        system_ns: 1,
+        reason: FinalCPUUnavailable::UsageGone,
+    };
+    let mut harness = inspect_exited_worker(cx, cpu);
+
+    harness.driver.expect_readings(&[
+        "process-total:Unavailable",
+        MINIMUM_REASON,
+        "process-counter:User:At least 18446744073709551615 ns:Unavailable:Unavailable",
+        "process-counter:System:At least 1 ns:Unavailable:Unavailable",
+    ]);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn an_exit_without_any_final_cpu_stays_unavailable(cx: &mut TestAppContext) {
+    // Goal: an exit with no CPU reading shows no total, no minimum and no zero in its place.
+    // Method: record an unavailable exit, then inspect it.
+    let cpu = ExitCPU::Unavailable(FinalCPUUnavailable::UsageGone);
+    let mut harness = inspect_exited_worker(cx, cpu);
+
+    harness.driver.expect_readings(&[
+        "process-detail:worker:42:1:42",
+        "process-rate:Exited · No sampled rate · 0 measured · 0 unavailable",
+        "process-total:Unavailable",
+        "process-counter:User:Unavailable:Unavailable:Unavailable",
+        "process-counter:System:Unavailable:Unavailable:Unavailable",
+    ]);
+    assert!(!harness.driver.reading_is_visible(MINIMUM_REASON));
+    assert!(!harness.driver.reading_is_visible("process-total:0 ns"));
+    harness.teardown();
+}
+
+const MINIMUM_REASON: &str = "process-total-reason:Last measured before exit · no verified total";
+const WORKER_START_AWAKE_NS: u64 = 1_100_000_000;
+
+/// Records a worker that exited between samples with `cpu` as its final CPU, then opens
+/// the recording, searches all groups for it by name and selects it.
+fn inspect_exited_worker(cx: &mut TestAppContext, cpu: ExitCPU) -> super::InputHarness {
+    // A failed final usage read also leaves the exit clock unread.
+    let exit_awake_ns = match cpu {
+        ExitCPU::Verified(_) => Ok(1_900_000_000),
+        ExitCPU::Minimum { .. } | ExitCPU::Unavailable(_) => Err(ExitTimeUnavailable::Unread),
+    };
     let path = super::InputHarness::recording();
     let recording = Recording::open(&path).unwrap();
     let mut writer = appender_start(&recording, [1; 16]);
@@ -205,7 +332,7 @@ fn an_exit_between_samples_has_exact_cpu_and_no_invented_rate(cx: &mut TestAppCo
     assert_eq!(writer.append(&tick, example_program), Outcome::Written);
     tick_at(&mut tick, OPENED_SECOND - 2, 1);
     let mut identity = example_process(42, 0, [0; PROCESS_READINGS]).identity;
-    identity.start_awake_ns = 1_100_000_000;
+    identity.start_awake_ns = WORKER_START_AWAKE_NS;
     tick.events.push(SecondEvent {
         number: 1,
         identity,
@@ -215,12 +342,8 @@ fn an_exit_between_samples_has_exact_cpu_and_no_invented_rate(cx: &mut TestAppCo
             watched_unique_id: std::num::NonZeroU64::new(identity.unique_id),
             pid_version: Some(identity.pid_version),
             parent: None,
-            exit_awake_ns: Ok(1_900_000_000),
-            cpu: Ok(FinalCPU {
-                user_ns: Some(280_000_001),
-                system_ns: Some(20_000_002),
-                start_awake_ns: Some(identity.start_awake_ns),
-            }),
+            exit_awake_ns,
+            cpu,
             image: Ok(Image {
                 first_tick: 1,
                 last_tick: 1,
@@ -237,17 +360,7 @@ fn an_exit_between_samples_has_exact_cpu_and_no_invented_rate(cx: &mut TestAppCo
     driver.context.simulate_input("WORK");
     driver.context.run_until_parked();
     driver.click("process-member:worker:42:1:42");
-
-    driver.expect_readings(&[
-        "process-detail:worker:42:1:42",
-        "process-coverage:0:0",
-        "process-rate:Exited · No sampled rate · 0 measured · 0 unavailable",
-        "process-split:0 ns:300000003 ns",
-        "process-total:300000003 ns",
-        "process-counter:User:280000001 ns:Unavailable:280000001 ns",
-        "process-counter:System:20000002 ns:Unavailable:20000002 ns",
-    ]);
-    harness.teardown();
+    harness
 }
 
 #[gpui::test]

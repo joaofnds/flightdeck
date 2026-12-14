@@ -6,7 +6,7 @@ use super::{
     allocator_calls_in, programs,
 };
 use crate::bounds::{EVENTS_MAX, SECOND_EVENTS_MAX};
-use crate::exit::{ExitEvidence, FinalCPU, Image, Parent};
+use crate::exit::{ExitCPU, ExitEvidence, FinalCPU, Image, Parent};
 use crate::open_file::Appended;
 use crate::second::{EventKind, ExitNoticed};
 
@@ -88,7 +88,7 @@ fn exit_at(index: usize) -> SecondEvent {
             original_pid_version: i32::MAX,
         }),
         exit_awake_ns: Ok(u64::MAX),
-        cpu: Ok(FinalCPU {
+        cpu: ExitCPU::Verified(FinalCPU {
             user_ns: Some(u64::MAX - number),
             system_ns: Some(u64::MAX),
             start_awake_ns: Some(start),
