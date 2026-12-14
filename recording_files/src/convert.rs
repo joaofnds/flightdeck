@@ -35,6 +35,15 @@ pub(crate) fn u32_from_usize(value: usize) -> u32 {
     }
 }
 
+/// Narrows `value`, an index the code computed below a bound a `u16` holds.
+#[must_use]
+pub(crate) fn u16_from_usize(value: usize) -> u16 {
+    match u16::try_from(value) {
+        Ok(narrowed) => narrowed,
+        Err(error) => unreachable!("{value} passes its bound: {error}"),
+    }
+}
+
 /// Converts `value`, which a `usize` holds on every 64-bit Mac.
 #[must_use]
 pub(crate) fn usize_from_u64(value: u64) -> usize {

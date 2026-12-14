@@ -5,14 +5,16 @@ use model::programs::Program;
 use super::apps_tests::{
     CPU, MINUTE, MORNING, Ran, STEADY, SURGE, drawn_and_other, holds, keys, record_programs,
 };
+use super::gaps_tests::minute_file_of;
 use super::{OwnerReading, Points, Reader};
 use crate::apps::KeyKind;
 use crate::directory::tests::Scratch;
 use crate::level::Level;
-use crate::lifecycle::harness::{Mac, Process, SECOND_NS, recording_path};
-use crate::lifecycle::no_steps;
+use crate::lifecycle::harness::{Mac, Process, SECOND_NS, recording_path, second_at};
+use crate::lifecycle::{Outcome, no_steps};
+use crate::minute::{MINUTE_MAGIC, ids};
 use crate::names::FileName;
-use crate::second::USER_NS;
+use crate::second::{Second, USER_NS};
 
 /// The executable names of Steady's two process groups.
 const STEADY_MAIN: &str = "steady";
@@ -414,5 +416,315 @@ fn two_groups(program: u32) -> Program<'static> {
     Program {
         executable_name,
         app_path: Some(app_path),
+    }
+}
+
+/// The measures of `crate::summary::MEASURES` the Apps page reads an App's groups under, in the
+/// order of its charts, each a different reading of a process.
+const DESKTOP_MEASURES: [usize; 7] = [
+    CPU,
+    RESIDENT,
+    FOOTPRINT,
+    DISK,
+    ENERGY,
+    IDLE_WAKEUPS,
+    THREADS,
+];
+const RESIDENT: usize = 1;
+const DISK: usize = 2;
+const ENERGY: usize = 3;
+const IDLE_WAKEUPS: usize = 6;
+const FOOTPRINT: usize = 8;
+const THREADS: usize = 9;
+
+#[test]
+fn an_app_s_groups_read_under_many_measures_read_as_under_each_measure_alone() {
+    // Goal: one read of a sealed minute's process groups under every measure the Apps page asks
+    // gives each measure what a read under that measure alone gives, though the measures'
+    // members differ second by second.
+    // Method: read the recording of `record_statuses` under every measure at once and compare
+    // each measure, second by second and over the range, with a read of it alone.
+    let (_scratch, path, first) = statuses_sealed("read-groups-many-measures");
+
+    let together = groups_read(&path, first..first + 2 * MINUTE, &DESKTOP_MEASURES);
+
+    assert_read_as_alone(&together, &path, first..first + 2 * MINUTE);
+}
+
+#[test]
+fn an_app_s_groups_read_under_many_measures_keep_each_measure_s_own_evidence() {
+    // Goal: one read of an App's groups under many measures counts each member under each
+    // measure by that measure's own status, so one measure's loss leaves the others measured.
+    // Method: read the recording of `record_statuses` under every measure at once and take the
+    // helper group's evidence in seconds where a measure's status is not measured.
+    let (_scratch, path, first) = statuses_sealed("read-groups-many-evidence");
+
+    let points = groups_read(&path, first..first + 2 * MINUTE, &DESKTOP_MEASURES);
+
+    let helper = |tick, measure| group_evidence(&points, measure, first + tick, STEADY_HELPER);
+    let counted = |measured, missing, refused, dropped| super::Evidence {
+        measured,
+        missing,
+        refused,
+        dropped,
+    };
+    // The run's first tick gives a counter no change and a gauge its reading.
+    assert_eq!(helper(0, CPU), counted(0, 1, 0, 0));
+    assert_eq!(helper(0, RESIDENT), counted(1, 0, 0, 0));
+    assert_eq!(helper(64, RESIDENT), counted(0, 0, 1, 0));
+    assert_eq!(helper(64, CPU), counted(1, 0, 0, 0));
+    assert_eq!(helper(67, ENERGY), counted(0, 0, 0, 1));
+    // Two helper processes, one across an exec, in one group and one tick.
+    assert_eq!(helper(71, CPU), counted(1, 1, 0, 0));
+    assert_eq!(helper(71, THREADS), counted(2, 0, 0, 0));
+}
+
+#[test]
+fn a_conflicting_later_measure_refuses_only_its_own_groups_in_a_read_of_many_measures() {
+    // Goal: where a minute's seconds of one measure disagree with its members, one read of an
+    // App's groups under many measures refuses that measure alone and reads the others.
+    // Method: seal one second of Steady's process with its energy gone back, rewrite its group's
+    // energy seconds as a measured zero, and read every measure at once and each alone.
+    use crate::second::{Absence, ENERGY_NJ};
+    let scratch = Scratch::new("read-groups-many-conflicting");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let first = mac.wall_ns / SECOND_NS;
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    let mut second = Second::new();
+    second_at(&mut second, &mac, 1, 1);
+    second.processes[0]
+        .usage
+        .withhold(ENERGY_NJ, Absence::WentBack);
+    assert_eq!(process.appender.append(&second, one_app), Outcome::Written);
+    mac.wait(MINUTE);
+    second_at(&mut second, &mac, 2, 0);
+    assert_eq!(process.appender.append(&second, one_app), Outcome::Written);
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    columns_edited(&path, first, |columns| {
+        let energy = column_of(columns, ids::group_seconds(ENERGY));
+        assert_eq!(energy.bytes, [1, 0, 0, 1]);
+        energy.bytes = vec![1, 0, 1, 0, 0];
+        energy.count = 5;
+    });
+
+    let together = groups_read(&path, first..first + 1, &DESKTOP_MEASURES);
+
+    let energy = together.ranked_groups(ENERGY).unwrap();
+    assert_eq!(energy.evidence().refused, 1);
+    assert!(energy.ranked().is_empty());
+    assert_eq!(together.ranked_groups(CPU).unwrap().evidence().measured, 1);
+    assert_read_as_alone(&together, &path, first..first + 1);
+}
+
+#[test]
+fn a_members_column_with_a_byte_past_its_members_refuses_every_measure() {
+    // Goal: a members column that holds every member whole and then a stray byte refuses its
+    // minute under each measure of one read of many, a loss in each second and no reading.
+    // Method: append a byte to the first minute's members column of the recording of
+    // `record_statuses` and read Steady's groups over that minute under every measure at once.
+    let (_scratch, path, first) = statuses_sealed("read-groups-members-malformed");
+    columns_edited(&path, first, |columns| {
+        column_of(columns, ids::MEMBERS).bytes.push(0);
+    });
+
+    let points = groups_read(&path, first..first + MINUTE, &DESKTOP_MEASURES);
+
+    assert!(points.incomplete());
+    for measure in DESKTOP_MEASURES {
+        let groups = points.ranked_groups(measure).unwrap();
+        assert_eq!(groups.evidence().refused, MINUTE, "measure {measure}");
+        assert_eq!(groups.evidence().measured, 0, "measure {measure}");
+        assert!(groups.ranked().is_empty(), "measure {measure}");
+    }
+}
+
+#[test]
+fn a_minute_sealed_before_the_members_column_reads_as_under_each_measure_alone() {
+    // Goal: a minute sealed before the seal wrote the members column reads its groups under many
+    // measures at once as under each alone, and loses no second for the missing column.
+    // Method: remove the first minute's members column from the recording of `record_statuses`
+    // and read Steady's groups over that minute under every measure at once and each alone.
+    let (_scratch, path, first) = statuses_sealed("read-groups-members-absent");
+    columns_edited(&path, first, |columns| {
+        columns.retain(|column| column.id != ids::MEMBERS);
+    });
+
+    let together = groups_read(&path, first..first + MINUTE, &DESKTOP_MEASURES);
+
+    assert!(!together.incomplete());
+    assert_eq!(keys(&together.ranked_groups(CPU).unwrap()).len(), 2);
+    assert_read_as_alone(&together, &path, first..first + MINUTE);
+}
+
+/// A recording in a new scratch directory named `name` of `record_statuses` over ticks 0 to
+/// 130, its ended minutes sealed, with its path and first wall second.
+fn statuses_sealed(name: &str) -> (Scratch, std::path::PathBuf, u64) {
+    let scratch = Scratch::new(name);
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let first = mac.wall_ns / SECOND_NS;
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record_statuses(&mut process, &mut mac, 0..130);
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    (scratch, path, first)
+}
+
+/// Records ticks `ticks` of Steady's main process, its helper and Surge, as `two_groups` names
+/// them, each with every reading, all measured but in these ticks: in the run's first tick no
+/// counter has a change; in tick 64 the helper's resident memory and Surge's threads are
+/// refused, in 65 the helper's footprint is gone, in 66 the helper crosses an exec, in 67 its
+/// energy overflows, in 68 the main process's disk writes are refused, in 69 the helper does
+/// not run, in 70 the main process's idle wakeups have no baseline, and in 71 a second helper
+/// process runs beside the first and crosses an exec.
+fn record_statuses(process: &mut Process, mac: &mut Mac, ticks: std::ops::Range<u64>) {
+    use crate::second::{
+        Absence, Attribution, DISK_READ_BYTES, DISK_WRITTEN_BYTES, ENERGY_NJ, FOOTPRINT_BYTES,
+        IDLE_WAKEUPS as IDLE_WAKEUPS_READING, PROCESS_READINGS, ProcessIdentity, RESIDENT_BYTES,
+        SYSTEM_NS, SecondProcess, THREADS as THREADS_READING, Usage,
+    };
+    let mut second = Second::new();
+    for tick in ticks {
+        second_at(&mut second, mac, tick, 0);
+        // The fourth process is the second helper.
+        for (index, program) in (0_u32..).zip([0, 1, 2, 1]) {
+            if tick == 69 && index == 1 || tick != 71 && index == 3 {
+                continue;
+            }
+            let scale = i64::from(program) + 1;
+            let mut values = [0; PROCESS_READINGS];
+            values[USER_NS] = 50_000_000 * scale;
+            values[SYSTEM_NS] = 10_000_000 * scale;
+            values[ENERGY_NJ] = 1_000_000 * scale;
+            values[IDLE_WAKEUPS_READING] = 5 * scale;
+            values[DISK_READ_BYTES] = 4_096 * scale;
+            values[DISK_WRITTEN_BYTES] = 8_192 * scale;
+            values[RESIDENT_BYTES] = (4 << 20) * scale;
+            values[FOOTPRINT_BYTES] = (3 << 20) * scale;
+            values[THREADS_READING] = 3 * scale;
+            let mut usage = Usage::read(values);
+            let mut attribution = Attribution::App;
+            match (tick, index) {
+                (64, 1) => usage.withhold(RESIDENT_BYTES, Absence::Refused),
+                (64, 2) => usage.withhold(THREADS_READING, Absence::Refused),
+                (65, 1) => usage.withhold(FOOTPRINT_BYTES, Absence::Gone),
+                (66, 1) | (71, 3) => attribution = Attribution::WithheldAcrossExec,
+                (67, 1) => usage.withhold(ENERGY_NJ, Absence::Overflow),
+                (68, 0) => usage.withhold(DISK_WRITTEN_BYTES, Absence::Refused),
+                (70, 0) => usage.withhold(IDLE_WAKEUPS_READING, Absence::NoBaseline),
+                _ => {}
+            }
+            second.processes.push(SecondProcess {
+                identity: ProcessIdentity {
+                    pid: 100 + i32::try_from(index).unwrap(),
+                    unique_id: 100 + u64::from(index),
+                    pid_version: 0,
+                    start_awake_ns: 0,
+                },
+                program,
+                usage,
+                attribution,
+            });
+        }
+        assert_eq!(
+            process.appender.append(&second, two_groups),
+            Outcome::Written
+        );
+        mac.wait(1);
+    }
+}
+
+/// Rewrites the columns of the minute file holding wall second `second` of the recording at
+/// `path` as `edit` changes them, every checksum made to match.
+fn columns_edited(
+    path: &std::path::Path,
+    second: u64,
+    edit: impl FnOnce(&mut Vec<crate::test_files::Column>),
+) {
+    use crate::test_files::{columns_of, columns_written};
+    let minute = minute_file_of(path, second / MINUTE);
+    let (mut columns, fields) = columns_of(&std::fs::read(&minute).unwrap(), MINUTE_MAGIC);
+    edit(&mut columns);
+    let bytes = columns_written(&(columns, fields), MINUTE_MAGIC).unwrap();
+    std::fs::write(&minute, bytes).unwrap();
+}
+
+/// The column of `columns` whose id is `id`.
+fn column_of(columns: &mut [crate::test_files::Column], id: u64) -> &mut crate::test_files::Column {
+    columns.iter_mut().find(|column| column.id == id).unwrap()
+}
+
+/// The points of a read at the second level of wall seconds `seconds` of the recording at
+/// `path`, ranking Steady's groups under `measures`.
+fn groups_read(
+    path: &std::path::Path,
+    seconds: std::ops::Range<u64>,
+    measures: &[usize],
+) -> Points {
+    let app = (KeyKind::Bundle, STEADY.as_bytes().to_vec());
+    let mut points = Points::new(&[]).with_groups(app, measures);
+    Reader::new()
+        .read_at(path, seconds, Level::Second, &mut points)
+        .unwrap();
+    points
+}
+
+/// Asserts that `together`, a read of `seconds` of the recording at `path` under
+/// `DESKTOP_MEASURES`, ranks Steady's groups under each measure as a read of it alone does,
+/// over the range with its evidence and in each second.
+fn assert_read_as_alone(together: &Points, path: &std::path::Path, seconds: std::ops::Range<u64>) {
+    for measure in DESKTOP_MEASURES {
+        let alone = groups_read(path, seconds.clone(), &[measure]);
+        let ranked = |points: &Points| {
+            let groups = points.ranked_groups(measure).unwrap();
+            (groups.evidence(), group_readings(&groups))
+        };
+        assert_eq!(ranked(together), ranked(&alone), "measure {measure}");
+        for second in seconds.clone() {
+            let ranked_in = |points: &Points| {
+                group_readings(
+                    &points
+                        .ranked_groups_in(measure, second..second + 1)
+                        .unwrap(),
+                )
+            };
+            assert_eq!(
+                ranked_in(together),
+                ranked_in(&alone),
+                "measure {measure}, second {second}"
+            );
+        }
+    }
+}
+
+/// The key and reading of each ranked process group, highest first.
+fn group_readings(groups: &super::RankedOwners) -> Vec<(Vec<u8>, OwnerReading)> {
+    groups
+        .ranked()
+        .iter()
+        .map(|group| (group.key.clone(), groups.reading(group)))
+        .collect()
+}
+
+/// The evidence of Steady's group `group` under `measure` in wall second `second`, none counted
+/// where the group has no reading there.
+fn group_evidence(points: &Points, measure: usize, second: u64, group: &str) -> super::Evidence {
+    let groups = points
+        .ranked_groups_in(measure, second..second + 1)
+        .unwrap();
+    groups
+        .ranked()
+        .iter()
+        .find(|owner| owner.key == group.as_bytes())
+        .map_or_else(super::Evidence::default, |owner| {
+            groups.reading(owner).evidence
+        })
+}
+
+/// Every program runs Steady's main executable from Steady's bundle.
+fn one_app(_: u32) -> Program<'static> {
+    Program {
+        executable_name: STEADY_MAIN.as_bytes(),
+        app_path: Some(STEADY.as_bytes()),
     }
 }

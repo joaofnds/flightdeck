@@ -2,7 +2,9 @@
 //! kept from one file to the next.
 use std::sync::Arc;
 
-use super::apps::{FileOwners, OwnerMeasure, owners_kept, read_apps_rows};
+use super::apps::{
+    FileOwners, OwnerMeasure, Owners, SelectedStatuses, owners_kept, read_apps_rows,
+};
 use super::{Points, owners_read};
 use crate::ReadAt;
 use crate::ReadError;
@@ -72,8 +74,17 @@ impl FileDecoder {
                 .map(|&(measure, _)| ids::group_seconds(measure)),
         );
         self.minute.load(file, &columns)?;
+        // A ranked App's groups asked under several measures read the members column once for
+        // all of them. Every other read streams it, as a single measure needs it once.
+        let gather = points
+            .asked()
+            .2
+            .is_some_and(|groups| groups.measures.len() > 1);
+        let mut selected = SelectedStatuses::default();
         for owner in asked {
-            let read = self.read_owners_minute(file, owner, points.kept_from);
+            let selected =
+                (gather && matches!(owner.1, Owners::GroupsOf(_))).then_some(&mut selected);
+            let read = self.read_owners_minute(file, owner, points.kept_from, selected);
             minute.owners_take(owner, read)?;
         }
         Ok(minute)

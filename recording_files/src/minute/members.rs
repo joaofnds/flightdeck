@@ -99,6 +99,34 @@ pub(super) fn status(
     value
 }
 
+/// One member's status as the members column holds it, checked: a span below `SPANS` and no bit
+/// past the measures' bits.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MemberStatus(u32);
+
+impl MemberStatus {
+    fn checked(status: u32) -> Result<Self, ReadError> {
+        if usize_from_u32(status & 7) >= SPANS || status >> STATUS_BITS != 0 {
+            return Err(ReadError::Refused);
+        }
+        Ok(Self(status))
+    }
+
+    pub(crate) fn span(self) -> usize {
+        usize_from_u32(self.0 & 7)
+    }
+
+    pub(crate) fn member(self, measure: usize) -> Member {
+        assert!(measure < MEASURES.len());
+        match (self.0 >> shift(measure)) & 3 {
+            0 => Member::Measured,
+            1 => Member::Missing,
+            2 => Member::Refused,
+            _ => Member::Dropped,
+        }
+    }
+}
+
 impl MinuteFile {
     /// Hands the requested owner, tick, span and status to the reader once for
     /// each member. A minute from before the optional column returns false.
@@ -108,6 +136,22 @@ impl MinuteFile {
         (measure, groups): (usize, bool),
         owners: usize,
         mut each: impl FnMut(usize, usize, usize, Member),
+    ) -> Result<bool, ReadError> {
+        assert!(measure < MEASURES.len());
+        self.member_statuses(file, groups, owners, |owner, tick, status| {
+            each(owner, tick, status.span(), status.member(measure));
+        })
+    }
+
+    /// Hands the requested owner, tick and checked status of every measure to the reader once
+    /// for each member, so a reader of several measures parses and checks the column once. A
+    /// minute from before the optional column returns false.
+    pub(crate) fn member_statuses(
+        &mut self,
+        file: &(impl ReadAt + ?Sized),
+        groups: bool,
+        owners: usize,
+        mut each: impl FnMut(usize, usize, MemberStatus),
     ) -> Result<bool, ReadError> {
         if self.columns.entry(MEMBERS).is_none() {
             return Ok(false);
@@ -131,18 +175,8 @@ impl MinuteFile {
             read = read.strict_add(count);
             for _ in 0..count {
                 let tick = cursor.index(seconds)?;
-                let status = cursor.unsigned_u32()?;
-                let span = usize_from_u32(status & 7);
-                if span >= SPANS || status >> STATUS_BITS != 0 {
-                    return Err(ReadError::Refused);
-                }
-                let member = match (status >> shift(measure)) & 3 {
-                    0 => Member::Measured,
-                    1 => Member::Missing,
-                    2 => Member::Refused,
-                    _ => Member::Dropped,
-                };
-                each(owner, tick, span, member);
+                let status = MemberStatus::checked(cursor.unsigned_u32()?)?;
+                each(owner, tick, status);
             }
         }
         if !cursor.is_empty() {
