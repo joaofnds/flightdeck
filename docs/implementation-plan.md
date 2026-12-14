@@ -311,7 +311,39 @@ Repeat the incident while sealing and changing views. Run the existing [check an
 
 An ordinary private snapshot reopened under the prior writer `258a4e15` and twice under the candidate with the same incident digest. A sibling rollback left the extended trial's manifest intact. The tests covered upgrade metadata and refusal paths. A full rehearsal with the published legacy reader and the installed layout remains open.
 
-**Next evidence.** Use an isolated test Mac for alternating baseline and candidate runs, including battery, sleep and wake, the full process-limit fixture, an hour of builds, fork bursts and delayed writes. Measure the combined resource and workload costs. Capture actual first and presented frames for all ranked interactions at both ranges after 1 minute, 20 minutes and over an hour hidden. Keep all 20 trials per condition including timeouts. Repeat the incident, full migration and rollback on that candidate. An unverified gate keeps the switch closed.
+### R7 workload and interaction measurements
+
+**Keep the switch closed.** The standalone candidate stayed within the CPU and memory budgets at 1,000 forks/s in one minute on AC. The process-limit fixture covered only part of the recorder. The desktop timer excludes display presentation.
+
+**Short jobs.** The comparison used the packaged release collectors from `84ad1965` and `3953649b` on the same Mac. Each recorded 64 ticks. About 1.5 seconds after launch the same [generator](../collector/src/bin/forkrate.rs) started a 60-second run with 6 ms children. CPU is the change in collector user plus system time over that minute divided by elapsed time. Peak physical footprint is the lifetime maximum at the last sample. Misses are the collector's marker counts for the whole host. A PID wrap prevents counting misses.
+
+| Revision | Requested forks/s | Forks completed | CPU, one core | Peak MiB | Missed starts |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `84ad1965` | 1,000 | 60,000 | 3.73% | 45.41 | Unknown |
+| `3953649b` | 1,000 | 60,000 | 3.70% | 44.25 | 10 of 60,144 |
+| `3953649b` | 100 | 6,000 | 3.24% | 27.20 | 33 of 6,124 |
+| `3953649b` | 1,744 | 104,640 | 5.11% | 52.38 | Unknown |
+
+All four runs made 64 ticks durable with zero slips and zero events dropped from a full list. The 1,744/s trial used two generators at 872/s. The 5% ceiling applies at rest and at 1,000/s. The workload alone and both 1,000/s runs completed 60,000 forks, with 3,022, 3,883 and 4,144 forks finishing after the next scheduled start respectively. An earlier baseline overlapped two synthetic collectors and was excluded. The repeat checked for competing collectors and builds at both ends. One pair cannot establish a speedup.
+
+**Build discovery.** Building the same collector with two jobs into separate empty targets took 13.04 s alone, 13.13 s alongside the baseline and 13.05 s alongside the candidate. All three builds produced identical binaries. The collectors found 360 of 360 and 348 of 348 host starts respectively. Both made 15 ticks durable with no slips or full-list drops. This short build cannot explain the earlier loss during concurrent checks or establish discovery over an hour of builds.
+
+**Process limits.** Two simultaneous release fixtures supplied a list of 12,000 processes with 8,000 readable, replacing zero or 80 identities per second. Numeric and identity reads were synthetic except for the collector itself. The tracker watched the actual host. Both fixtures made all 210 ticks durable without slips. Peak collector footprints were 50.8 and 49.8 MiB respectively. Whole-run CPU was 4.47% and 5.35% of a core during overlapping work. Repeat in isolation with the tracker under load.
+
+Each fixture stopped with 13 sealed parts and two older parts still open. The packaged collector reopened copies of each recording and sealed the remaining parts, leaving all 15 original parts sealed. Rebuilding from those parts peaked at 41.2 and 43.3 MiB for hour files and at most 20.7 MiB for day files. The hour summaries reported zero omitted inputs, columns or Apps. The [ranking cap](recording-format.md#the-tables-rows-are-capped) excluded 5,339 and 21,866 process groups respectively. These summaries cover only 210 seconds. Keep the underlying minutes when investigating individual groups.
+
+**Desktop interaction.** A separate release build with automation on the same revision opened 61 complete minutes produced by the [benchmark generator](../recording_files/src/bin/recording_bench.rs). The fixture used its minute writer with current timestamps, 1,000 processes and 25% changing. The newest minute came from the live collector with fewer readable processes. Two synthetic capacity runs shared the Mac. At 1,320 × 900 points, the test alternated between ranges 20 times in each direction per page. After each switch it held a generated second and returned to live. All 160 measurements completed on the requested page. Every hold returned the requested second. Peak reported footprint was 585.1 MiB. The session reused the page cache without controlling it.
+
+| Page and destination | Range switch in ms, median / p95 / max | Hold in ms, median / p95 / max |
+| --- | --- | --- |
+| Overview, 15 minutes | 13.45 / 16.51 / 16.77 | 13.77 / 15.78 / 15.83 |
+| Overview, 60 minutes | 43.04 / 44.40 / 44.67 | 26.39 / 35.57 / 38.73 |
+| Apps, 15 minutes | 27.57 / 28.91 / 29.45 | 32.78 / 34.42 / 36.52 |
+| Apps, 60 minutes | 38.49 / 41.41 / 59.00 | 47.23 / 51.59 / 54.63 |
+
+The [timer](../desktop/src/live_resume_metrics.rs) ends at CPU frame completion. A separate 60-minute Overview probe after 61 seconds minimized took 43.06 ms and advanced the reported second by 61. Neither probe establishes actual presentation or what a user saw first. On shutdown after the interaction series, the collector left one earlier part open. The next launch sealed it.
+
+**Next evidence.** Repeat on an isolated test Mac with alternating baseline and candidate runs on battery and AC. Include sustained builds for an hour, sleep and wake, delayed writes and combined resource costs with the app hidden and visible. Verify first and presented frames for all ranked interactions at both ranges after 1 minute, 20 minutes and over an hour hidden. Keep all 20 trials per condition including timeouts. Repeat the incident, full migration and rollback on that candidate. An unverified gate keeps the switch closed.
 
 ## Phase 3. Historical queries
 
