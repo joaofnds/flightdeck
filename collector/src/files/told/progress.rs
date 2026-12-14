@@ -35,28 +35,22 @@ const PREFIX: &str = "progress 1 ";
 impl Progress {
     /// One report without its newline. Even seven 20-digit counts leave room for the reason.
     pub fn encode<'a>(&self, buffer: &'a mut [u8; LINE_BYTES_MAX]) -> &'a str {
-        let mut remaining = &mut buffer[..];
-        let result = write!(
-            remaining,
-            "{PREFIX}{} {} {} {} {} {} {} {} {} {}",
-            self.reason.word(),
-            self.sampled,
-            self.appended,
-            self.durable,
-            self.sealed,
-            self.backlog_ns,
-            self.lost_ticks,
-            self.lost_values,
-            u8::from(self.deferred),
-            u8::from(self.interfaces_failed)
-        );
-        assert!(result.is_ok());
-        let length = LINE_BYTES_MAX.strict_sub(remaining.len());
-        assert!(length < LINE_BYTES_MAX);
-        let Ok(line) = str::from_utf8(&buffer[..length]) else {
-            unreachable!("the report holds only ASCII words and numbers");
-        };
-        line
+        encode_line(
+            buffer,
+            format_args!(
+                "{PREFIX}{} {} {} {} {} {} {} {} {} {}",
+                self.reason.word(),
+                self.sampled,
+                self.appended,
+                self.durable,
+                self.sealed,
+                self.backlog_ns,
+                self.lost_ticks,
+                self.lost_values,
+                u8::from(self.deferred),
+                u8::from(self.interfaces_failed)
+            ),
+        )
     }
 
     #[must_use]
@@ -66,13 +60,7 @@ impl Progress {
         }
         let mut fields = line.strip_prefix(PREFIX)?.split(' ');
         let reason = Reason::parse(fields.next()?)?;
-        let mut number = || {
-            let field = fields.next()?;
-            if !field.as_bytes().first()?.is_ascii_digit() {
-                return None;
-            }
-            field.parse::<u64>().ok()
-        };
+        let mut number = || parse_number(fields.next()?);
         let report = Self {
             reason,
             sampled: number()?,
@@ -99,6 +87,28 @@ impl Progress {
         }
         Some(report)
     }
+}
+
+fn encode_line<'a>(
+    buffer: &'a mut [u8; LINE_BYTES_MAX],
+    message: std::fmt::Arguments<'_>,
+) -> &'a str {
+    let mut remaining = &mut buffer[..];
+    let result = remaining.write_fmt(message);
+    assert!(result.is_ok());
+    let length = LINE_BYTES_MAX.strict_sub(remaining.len());
+    assert!(length < LINE_BYTES_MAX);
+    let Ok(line) = str::from_utf8(&buffer[..length]) else {
+        unreachable!("the report holds only ASCII words and numbers");
+    };
+    line
+}
+
+fn parse_number(field: &str) -> Option<u64> {
+    if !field.as_bytes().first()?.is_ascii_digit() {
+        return None;
+    }
+    field.parse().ok()
 }
 
 fn parse_flag(field: &str) -> Option<bool> {
