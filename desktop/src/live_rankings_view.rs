@@ -141,10 +141,17 @@ impl LiveDashboard {
         target: &Target,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let body = ranking_body().when(ranking.evidence.incomplete(), |body| {
+            let mut note = super::coverage_text(&ranking.evidence);
+            if ranking.partial > 0 {
+                note.push_str(" · * subtotal");
+            }
+            body.child(notice(&note))
+        });
         if ranking.entries.is_empty() {
             let text = ranking_empty_text(ranking, app_count);
             let selector = format!("ranking-empty:{}:{text}", ranking.metric.title());
-            return ranking_body()
+            return body
                 .debug_selector(move || selector.clone())
                 .py(px(20.0))
                 .text_size(px(11.0))
@@ -154,24 +161,23 @@ impl LiveDashboard {
                 .into_any_element();
         }
 
-        ranking_body()
-            .id(SharedString::from(format!(
-                "ranking-{}",
-                ranking.metric.title()
-            )))
-            .overflow_y_scroll()
-            .children(
-                ranking
-                    .entries
-                    .iter()
-                    .take(super::RANKS_MAX)
-                    .enumerate()
-                    .map(|(position, entry)| {
-                        let last = position + 1 == ranking.entries.len().min(super::RANKS_MAX);
-                        Self::app_ranking_entry(entry, ranking, target, last, cx)
-                    }),
-            )
-            .into_any_element()
+        body.id(SharedString::from(format!(
+            "ranking-{}",
+            ranking.metric.title()
+        )))
+        .overflow_y_scroll()
+        .children(
+            ranking
+                .entries
+                .iter()
+                .take(super::RANKS_MAX)
+                .enumerate()
+                .map(|(position, entry)| {
+                    let last = position + 1 == ranking.entries.len().min(super::RANKS_MAX);
+                    Self::app_ranking_entry(entry, ranking, target, last, cx)
+                }),
+        )
+        .into_any_element()
     }
 
     fn app_ranking_entry(
@@ -186,12 +192,12 @@ impl LiveDashboard {
         let keyboard_key = key.clone();
         let keyboard_target = target.clone();
         let metric = ranking.metric;
-        let value = value(metric, entry);
+        let mut value = value(metric, entry);
+        if entry.evidence.incomplete() {
+            value.push_str(" *");
+        }
         let selector = format!("ranking:{}:{}:{}", metric.title(), entry.app.name, value);
-        let coverage = format!(
-            "{} measured · {} unavailable",
-            entry.measured_members, entry.unavailable_members
-        );
+        let coverage = super::coverage_text(&entry.evidence);
 
         div()
             .id(SharedString::from(format!(
@@ -558,6 +564,7 @@ mod tests {
             unavailable: 3,
             overflowed: 0,
             partial: 0,
+            evidence: recording_files::read::Evidence::default(),
         }
     }
 

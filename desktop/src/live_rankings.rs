@@ -1,6 +1,24 @@
+use std::fmt::Write;
 use std::sync::Arc;
 
+use recording_files::read::Evidence;
+
 use crate::live_request::AppKey;
+
+/// Counts for a ranking or a group, including any reading lost before grouping.
+pub(crate) fn coverage_text(counts: &Evidence) -> String {
+    let mut text = format!("{} measured", counts.measured);
+    for (count, reason) in [
+        (counts.missing, "missing"),
+        (counts.refused, "refused"),
+        (counts.dropped, "dropped"),
+    ] {
+        if count > 0 && write!(text, " · {count} {reason}").is_err() {
+            unreachable!("writing into a string cannot fail");
+        }
+    }
+    text
+}
 
 #[path = "live_rankings_view.rs"]
 pub(crate) mod view;
@@ -25,6 +43,7 @@ pub struct Ranking {
     pub unavailable: u32,
     pub overflowed: u32,
     pub partial: u32,
+    pub evidence: Evidence,
 }
 
 /// The measures a ranking card shows, by index, in the order of `TopApps::metrics`.
@@ -53,8 +72,7 @@ pub struct Entry {
     /// second share its interval and rank in the same order.
     pub amount: u64,
     pub rate: Option<f64>,
-    pub measured_members: u32,
-    pub unavailable_members: u32,
+    pub evidence: Evidence,
 }
 
 #[derive(Debug, PartialEq)]

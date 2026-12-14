@@ -51,6 +51,7 @@ pub fn second_apps(
         unavailable: app_count,
         overflowed: 0,
         partial: 0,
+        evidence: recording_files::read::Evidence::default(),
     });
     for (ranking, apps) in metrics.iter_mut().zip(&ranked) {
         if let Some(apps) = apps {
@@ -107,6 +108,8 @@ fn second_apps_rank(
     apps: &RankedOwners,
     app_count: u32,
 ) -> Result<(), FilesError> {
+    // A row omitted from the tick has no known owner. Count it once across this measure.
+    ranking.evidence = apps.evidence();
     let mut ranked: u32 = 0;
     for app in apps
         .ranked()
@@ -119,7 +122,7 @@ fn second_apps_rank(
         };
 
         ranked = ranked.strict_add(1);
-        if reading.unknown > 0 {
+        if reading.evidence.incomplete() {
             ranking.partial = ranking.partial.strict_add(1);
         }
         if ranking.entries.len() < RANKS_MAX {
@@ -134,8 +137,7 @@ fn second_apps_rank(
                 }),
                 amount,
                 rate: metric_rate(ranking.metric, value),
-                measured_members: counted(reading_known(reading.known))?,
-                unavailable_members: counted(reading.unknown)?,
+                evidence: reading.evidence,
             });
         }
     }

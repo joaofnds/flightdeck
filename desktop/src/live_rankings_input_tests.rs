@@ -184,6 +184,7 @@ fn a_ranking_whose_apps_all_lack_a_reading_says_how_many_are_unavailable(cx: &mu
             .driver
             .reading_is_visible("ranking-empty:Disk I/O:Unavailable for 2 apps.")
     );
+    assert!(harness.driver.reading_is_visible("0 measured · 2 refused"));
     harness.teardown();
 }
 

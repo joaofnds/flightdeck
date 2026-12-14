@@ -784,7 +784,7 @@ fn the_top_apps_count_apart_the_apps_and_processes_the_files_could_not_measure()
         .unwrap();
 
     let mut surge = measured_entry((SURGE, "Surge"), 2 * SECOND_NS, Some(200.0));
-    surge.unavailable_members = 1;
+    surge.evidence.missing = 1;
     assert_eq!(
         chart.rankings.as_ref().map(|apps| &apps.top.metrics[0]),
         Some(&Ranking {
@@ -796,6 +796,11 @@ fn the_top_apps_count_apart_the_apps_and_processes_the_files_could_not_measure()
             unavailable: 1,
             overflowed: 0,
             partial: 1,
+            evidence: recording_files::read::Evidence {
+                measured: 2,
+                missing: 2,
+                ..Default::default()
+            },
         })
     );
 }
@@ -1157,7 +1162,9 @@ fn measured_entry((path, name): (&str, &str), amount: u64, rate: Option<f64>) ->
         }),
         amount,
         rate,
-        measured_members: 1,
-        unavailable_members: 0,
+        evidence: recording_files::read::Evidence {
+            measured: 1,
+            ..Default::default()
+        },
     }
 }
