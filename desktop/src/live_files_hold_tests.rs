@@ -722,6 +722,99 @@ fn a_held_reading_s_top_apps_rank_the_apps_of_the_run_that_read_it() {
 }
 
 #[gpui::test]
+fn two_ticks_in_one_second_open_their_own_app_and_executable_readings(cx: &mut TestAppContext) {
+    // Goal: a person who holds either of two ticks of one second sees that tick's CPU on the
+    // Top apps card and when following its link to the Apps list and executable table.
+    // Method: after a baseline, step the clock back as Steady goes idle. Hold each tick, narrow
+    // the window to read spans, follow the card's link to Steady and select the executable.
+    // Repeat after sealing the minute.
+    let path = recording_path("files-hold-two-ticks");
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    let mut second = Second::new();
+    for (tick, user_ns) in [(0, 0), (1, 1_000_000_000), (2, 0)] {
+        tick_at(&mut second, MORNING + tick.min(1), tick);
+        second.processes.push(app_process(0, cpu(user_ns)));
+        assert_eq!(appender.append(&second, steady_groups), Outcome::Written);
+    }
+    appender.close();
+
+    let check_both = |cx: &mut TestAppContext| {
+        check_held_app(cx, &path, 1, 100.0, "ranking:CPU:Steady:100.0%");
+        check_held_app(cx, &path, 2, 0.0, "ranking:CPU:Steady:0.0%");
+    };
+    check_both(cx);
+    process_started(&recording, MORNING + 120);
+    assert_eq!(std::fs::read_dir(path.join("open")).unwrap().count(), 0);
+    check_both(cx);
+}
+
+fn check_held_app(
+    cx: &mut TestAppContext,
+    path: &Path,
+    tick: u64,
+    percent: f64,
+    selector: &'static str,
+) {
+    let (page, mut context) = window_from_files_on(cx, "cpu", path.to_owned(), MORNING + 3);
+    let name = ReadingName {
+        wall_second: MORNING + 1,
+        run: [1; 16],
+        part: 0,
+        tick,
+    };
+    page.update(&mut context, |page, cx| {
+        page.set_range(Range::minutes(60), cx);
+    });
+    show_every_chart(&mut context);
+    page.update(&mut context, |page, cx| {
+        page.pin_target(Target::of_name(name), cx);
+    });
+    context.run_until_parked();
+
+    let check_card = |page: &LiveDashboard, _: &gpui::App| {
+        let (top, target) = page.ranking_reading().unwrap();
+        assert_eq!(target, Target::of_name(name));
+        assert_eq!(top.metrics[0].entries[0].rate, Some(percent));
+    };
+    page.read_with(&context, check_card);
+    narrowed_to_spans(&page, &mut context, 450.0);
+    page.read_with(&context, check_card);
+    let card = context.debug_bounds(selector).unwrap();
+    context.simulate_click(card.center(), Modifiers::none());
+    context.run_until_parked();
+
+    let check_app = |page: &LiveDashboard, _: &gpui::App| {
+        assert_eq!(page.request.app, Some(bundle_key(STEADY)));
+        assert_eq!(page.files_chart.as_ref().unwrap().shown(), Some(name));
+        let app = &page.files_app_list().unwrap()["apps"][0];
+        assert_eq!(app["cpu_percent_one_core"].as_f64(), Some(percent));
+        let group = &page.files_executables().unwrap()[0];
+        assert_eq!(group.name, "steady");
+        assert_eq!(group.metrics()[0], format!("{percent:.1}%"));
+    };
+    page.read_with(&context, check_app);
+    show_every_chart(&mut context);
+    page.read_with(&context, check_app);
+    let executable = context.debug_bounds("steady").unwrap();
+    context.simulate_click(executable.center(), Modifiers::none());
+    context.run_until_parked();
+
+    page.read_with(&context, check_app);
+    page.read_with(&context, |page, _| {
+        assert_eq!(
+            page.request.executable,
+            Some(super::groups_tests::executable_filter(b"steady"))
+        );
+        assert_eq!(
+            page.incident_status().as_deref(),
+            Some("CPU samples · 1 measured · 0 unavailable")
+        );
+    });
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn a_held_reading_s_top_apps_open_an_app_at_that_reading(cx: &mut TestAppContext) {
     // Goal: an App picked in the Top apps cards of a held reading opens at that reading, rather
     // than at the newest reading of its second, which another run may have read (GLOSSARY Hold).
