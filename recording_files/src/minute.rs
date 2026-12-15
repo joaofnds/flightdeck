@@ -9,6 +9,7 @@ use crate::summary::{AppSecond, MEASURES};
 
 mod decode;
 mod encode;
+mod hour_members;
 pub(crate) mod members;
 #[cfg(test)]
 mod tests;

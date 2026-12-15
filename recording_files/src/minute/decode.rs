@@ -8,6 +8,7 @@
 //! adds nothing.
 use std::ops::Range;
 
+use super::hour_members::{self, HourMembers};
 use super::ids::{self, Column};
 use super::{MINUTE_MAGIC, SECONDS_BITMAP_WORDS, SPANS, SpanTotals};
 use crate::apps::KeyKind;
@@ -15,7 +16,7 @@ use crate::bounds::{
     COLUMN_BYTES_MAX, FACTS_BYTES_MAX, MINUTE_SUM_MAX, NAME_BYTES_MAX, PROGRAMS_MAX,
     SECOND_PROCESSES_MAX, SECONDS_MAX,
 };
-use crate::column::{ColumnFile, Entry};
+use crate::column::{CheckedColumns, ColumnFile, Entry};
 use crate::compression::Decompressor;
 use crate::convert::u64_from_usize;
 use crate::read::Evidence;
@@ -47,6 +48,8 @@ pub struct MinuteHeader {
 pub struct MinuteFile {
     pub(super) columns: ColumnFile,
     pub(super) header: MinuteHeader,
+    hour: Vec<HourInput>,
+    source_index: Option<usize>,
     decompressor: Decompressor,
     stored: Vec<u8>,
     output: Vec<u8>,
@@ -54,7 +57,22 @@ pub struct MinuteFile {
     /// minute after minute allocates nothing for one no larger than one it read.
     pub(super) placement: PlacementBuffers,
     members: Vec<[Evidence; SPANS]>,
+    hour_members: HourMembers,
 }
+
+/// One slot per minute of an ordinary hour. Extra parts and headers larger than
+/// the slot cost another read, never another allocation.
+struct HourInput {
+    columns: CheckedColumns,
+    header: MinuteHeader,
+    kept: bool,
+}
+
+const HOUR_INPUTS_KEPT: usize = 60;
+const _: () = assert!(
+    HOUR_INPUTS_KEPT * (size_of::<HourInput>() + CheckedColumns::BYTES + FACTS_BYTES_MAX)
+        <= 8 * 1_024 * 1_024
+);
 
 /// What a whole read of a minute file holds while it places the file's rows by second.
 #[derive(Default)]
@@ -73,11 +91,14 @@ impl MinuteFile {
         let mut file = Self {
             columns: ColumnFile::new(),
             header: MinuteHeader::default(),
+            hour: Vec::new(),
+            source_index: None,
             decompressor: Decompressor::new(),
             stored: Vec::new(),
             output: Vec::new(),
             placement: PlacementBuffers::default(),
             members: Vec::new(),
+            hour_members: HourMembers::default(),
         };
         file.reread(source)?;
         Ok(file)
@@ -101,6 +122,8 @@ impl MinuteFile {
     pub(crate) fn with_header_room() -> Self {
         Self {
             columns: ColumnFile::new(),
+            hour: Vec::new(),
+            source_index: None,
             header: MinuteHeader {
                 facts: Vec::with_capacity(FACTS_BYTES_MAX),
                 ..MinuteHeader::default()
@@ -110,11 +133,74 @@ impl MinuteFile {
             output: Vec::new(),
             placement: PlacementBuffers::default(),
             members: Vec::new(),
+            hour_members: HourMembers::default(),
+        }
+    }
+
+    pub(crate) fn for_hour() -> Self {
+        Self {
+            hour_members: HourMembers::new(),
+            hour: (0..HOUR_INPUTS_KEPT)
+                .map(|_| HourInput {
+                    columns: CheckedColumns::new(),
+                    header: MinuteHeader {
+                        facts: Vec::with_capacity(FACTS_BYTES_MAX),
+                        ..MinuteHeader::default()
+                    },
+                    kept: false,
+                })
+                .collect(),
+            ..Self::with_room()
+        }
+    }
+
+    /// Source positions name immutable files only within the same build.
+    pub(crate) fn reset_hour(&mut self) {
+        self.return_header();
+        for input in &mut self.hour {
+            input.kept = false;
+        }
+        self.hour_members.clear();
+    }
+
+    pub(crate) fn read_input(
+        &mut self,
+        index: usize,
+        source: &(impl ReadAt + ?Sized),
+    ) -> Result<(), ReadError> {
+        self.return_header();
+        if let Some(input) = self.hour.get_mut(index)
+            && input.kept
+        {
+            input.columns.exchange(&mut self.columns);
+            std::mem::swap(&mut input.header, &mut self.header);
+        } else {
+            self.reread(source)?;
+            if let Some(input) = self.hour.get_mut(index) {
+                input.kept = input.columns.keep(&self.columns);
+                if input.kept {
+                    input.columns.exchange(&mut self.columns);
+                }
+            }
+        }
+        self.source_index = Some(index);
+        Ok(())
+    }
+
+    /// Put the active input back in its slot, restoring the reader's full header room.
+    fn return_header(&mut self) {
+        if let Some(index) = self.source_index.take()
+            && let Some(input) = self.hour.get_mut(index)
+            && input.kept
+        {
+            input.columns.exchange(&mut self.columns);
+            std::mem::swap(&mut input.header, &mut self.header);
         }
     }
 
     /// Reads and checks the prefix and header of another minute file into this reader.
     pub fn reread(&mut self, source: &(impl ReadAt + ?Sized)) -> Result<(), ReadError> {
+        self.return_header();
         self.columns.read(source, MINUTE_MAGIC)?;
         header_decode(self.columns.fields(), &mut self.header).map_err(ReadError::from)
     }
@@ -258,7 +344,7 @@ impl MinuteFile {
     /// Hands `each` the summary of measure `measure` of each App, or process group, of the rows
     /// `rows` of the `owners` there are, over each span it had a member in, as it decodes each.
     /// It decodes no row past them, so it checks only the column's CRC32C and those rows, and a
-    /// build hands it only a column `app_summaries_check` passed.
+    /// build either checks the column first or stages all rows until this call succeeds.
     pub fn app_summaries_rows(
         &mut self,
         source: &(impl ReadAt + ?Sized),
@@ -270,21 +356,7 @@ impl MinuteFile {
         if owners > PROGRAMS_MAX + 1 || rows.start > rows.end || rows.end > owners {
             return Err(ReadError::Refused);
         }
-        let mut counts = std::mem::take(&mut self.members);
-        counts.clear();
-        counts.resize(rows.len(), [Evidence::default(); SPANS]);
-        let counted = self.members(
-            source,
-            (measure, groups),
-            owners,
-            |owner, _, span, member| {
-                if rows.contains(&owner) {
-                    member.add(&mut counts[owner.strict_sub(rows.start)][span]);
-                }
-            },
-        );
-        self.members = counts;
-        let counted = counted?;
+        let counted = self.count_members(source, (measure, groups), owners, &rows)?;
         let read = OwnerRows {
             owners,
             rows,
@@ -307,6 +379,47 @@ impl MinuteFile {
             &mut each,
         )?;
         Ok(())
+    }
+
+    fn count_members(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        (measure, groups): (usize, bool),
+        owners: usize,
+        rows: &Range<usize>,
+    ) -> Result<bool, ReadError> {
+        if let Some(index) = self.source_index {
+            let mut hour = std::mem::take(&mut self.hour_members);
+            let counted = hour
+                .count(self, source, index, (measure, groups), owners)
+                .map(|table| {
+                    if let Some(table) = table {
+                        self.members.clear();
+                        self.members
+                            .extend(table[rows.clone()].iter().map(hour_members::expanded));
+                    }
+                    table.is_some()
+                });
+            self.hour_members = hour;
+            if counted? {
+                return Ok(true);
+            }
+        }
+        let mut counts = std::mem::take(&mut self.members);
+        counts.clear();
+        counts.resize(rows.len(), [Evidence::default(); SPANS]);
+        let counted = self.members(
+            source,
+            (measure, groups),
+            owners,
+            |owner, _, span, member| {
+                if rows.contains(&owner) {
+                    member.add(&mut counts[owner.strict_sub(rows.start)][span]);
+                }
+            },
+        );
+        self.members = counts;
+        counted
     }
 
     /// Hands `each` each second, with its index in the file's seconds, in which a process group

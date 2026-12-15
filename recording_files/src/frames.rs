@@ -47,12 +47,20 @@ pub struct FramesWriter {
 impl FramesWriter {
     #[must_use]
     pub fn new() -> Self {
+        Self::with_row_bytes(FRAME_RAW_BYTES_MAX)
+    }
+
+    /// A writer of a known row shape reserves only the bytes those rows can use.
+    pub(crate) fn with_row_bytes(bytes: usize) -> Self {
+        assert!(bytes <= FRAME_RAW_BYTES_MAX);
+        let room = FRAME_ROWS_MAX.strict_mul(Compressor::output_bound(bytes));
+        assert!(room <= FRAMES_STORED_BYTES_MAX);
         Self {
             compressor: Compressor::new(3, FRAME_RAW_BYTES_MAX),
-            raw: vec![0; FRAME_RAW_BYTES_MAX],
+            raw: vec![0; bytes],
             // Room for the most rows at their largest, which a build touches only as far as its
             // rows fill it.
-            stored: Vec::with_capacity(FRAMES_STORED_BYTES_MAX),
+            stored: Vec::with_capacity(room),
             rows: Vec::with_capacity(FRAME_ROWS_MAX),
             value_count: 0,
             decompressed_bytes: 0,

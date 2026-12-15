@@ -70,7 +70,8 @@ pub trait Input {
 
     /// A reader with room for any input of a file of `OUTPUT`.
     fn with_room() -> Self;
-    fn reread<S: ReadAt + ?Sized>(&mut self, source: &S) -> Result<(), ReadError>;
+    fn reset(&mut self) {}
+    fn reread<S: ReadAt + ?Sized>(&mut self, index: usize, source: &S) -> Result<(), ReadError>;
     /// Its start: its wall minute, or wall hour.
     fn start(&self) -> u64;
     fn stamp(&self) -> u64;
@@ -114,8 +115,8 @@ pub trait Input {
         owners: usize,
     ) -> Result<(), ReadError>;
     /// Hands `each` the summaries of `measure` of the rows `rows` of its `owners` Apps, or
-    /// process groups, reading as little of the column as it can, from a column `owners_check`
-    /// passed.
+    /// process groups. Until the whole column passes, the caller must keep these rows
+    /// separate from the period's sums.
     fn owners_each<S: ReadAt + ?Sized>(
         &mut self,
         source: &S,
@@ -140,11 +141,15 @@ impl Input for MinuteFile {
     const OWNERS_MAX: usize = PROGRAMS_MAX + 1;
 
     fn with_room() -> Self {
-        MinuteFile::with_room()
+        MinuteFile::for_hour()
     }
 
-    fn reread<S: ReadAt + ?Sized>(&mut self, source: &S) -> Result<(), ReadError> {
-        MinuteFile::reread(self, source)
+    fn reset(&mut self) {
+        self.reset_hour();
+    }
+
+    fn reread<S: ReadAt + ?Sized>(&mut self, index: usize, source: &S) -> Result<(), ReadError> {
+        self.read_input(index, source)
     }
 
     fn start(&self) -> u64 {
@@ -218,15 +223,7 @@ impl Input for MinuteFile {
         measure: (usize, bool),
         owners: usize,
     ) -> Result<(), ReadError> {
-        if owners != 0
-            && self
-                .columns()
-                .entry(crate::minute::members::MEMBERS)
-                .is_none()
-        {
-            return Err(ReadError::Refused);
-        }
-        self.app_summaries_check(source, measure, owners)
+        self.owners_each(source, measure, (owners, 0..owners), |_, _, _| {})
     }
 
     fn owners_each<S: ReadAt + ?Sized>(
@@ -236,6 +233,14 @@ impl Input for MinuteFile {
         (owners, rows): (usize, Range<usize>),
         each: impl FnMut(usize, usize, &AppSummary),
     ) -> Result<(), ReadError> {
+        if owners != 0
+            && self
+                .columns()
+                .entry(crate::minute::members::MEMBERS)
+                .is_none()
+        {
+            return Err(ReadError::Refused);
+        }
         self.app_summaries_rows(source, measure, owners, rows, each)
     }
 
@@ -262,7 +267,7 @@ impl Input for PeriodFile {
         PeriodFile::with_room(Period::Hour)
     }
 
-    fn reread<S: ReadAt + ?Sized>(&mut self, source: &S) -> Result<(), ReadError> {
+    fn reread<S: ReadAt + ?Sized>(&mut self, _index: usize, source: &S) -> Result<(), ReadError> {
         PeriodFile::reread(self, source)
     }
 
@@ -382,6 +387,8 @@ impl Input for PeriodFile {
 struct Inputs<I: Input> {
     reader: I,
     unreadable: Option<io::ErrorKind>,
+    /// A small minute column must pass to the last byte before it can affect the hour.
+    pending: Vec<(usize, usize, AppSummary)>,
 }
 
 impl<I: Input> Inputs<I> {
@@ -413,8 +420,8 @@ impl<I: Input> Inputs<I> {
         self.noted(result).is_ok()
     }
 
-    fn reread<S: ReadAt + ?Sized>(&mut self, source: &S) -> Result<(), Refusal> {
-        let read = self.reader.reread(source);
+    fn reread<S: ReadAt + ?Sized>(&mut self, index: usize, source: &S) -> Result<(), Refusal> {
+        let read = self.reader.reread(index, source);
         self.noted(read)
     }
 
@@ -485,6 +492,31 @@ impl<I: Input> Inputs<I> {
         self.noted(read)
     }
 
+    fn owners_whole<S: ReadAt + ?Sized>(
+        &mut self,
+        source: &S,
+        measure: (usize, bool),
+        owners: usize,
+        mut each: impl FnMut(usize, usize, &AppSummary),
+    ) -> Result<(), Refusal> {
+        assert_eq!(I::OUTPUT, Period::Hour);
+        assert!(owners <= CHUNK_OWNERS);
+        self.pending.clear();
+        let read = self.reader.owners_each(
+            source,
+            measure,
+            (owners, 0..owners),
+            |owner, span, summary| {
+                self.pending.push((owner, span, *summary));
+            },
+        );
+        self.noted(read)?;
+        for (owner, span, summary) in &self.pending {
+            each(*owner, *span, summary);
+        }
+        Ok(())
+    }
+
     fn summarized(&self, each: impl FnMut(Summarized)) {
         self.reader.summarized(each);
     }
@@ -521,6 +553,13 @@ struct OwnerSpan {
     present: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OwnerColumn {
+    CheckAtMerge,
+    Checked,
+    Omitted,
+}
+
 /// Builds the files of one period, through room taken once.
 pub struct PeriodBuilder<I: Input> {
     oldest_stamp: u64,
@@ -543,9 +582,9 @@ pub struct PeriodBuilder<I: Input> {
     summarized_instances: Vec<Range<usize>>,
     instances_read: Vec<bool>,
     series: Vec<SeriesSummary>,
-    /// For each kept input, whether each of its owner columns passed its checks, a measure of
+    /// For each kept input, the check of each of its owner columns, a measure of
     /// its Apps and then of its process groups each, in the order `owner_column` gives.
-    owners_read: Vec<bool>,
+    owners_read: Vec<OwnerColumn>,
     owners: Vec<OwnerSpan>,
     member_counts: Vec<u8>,
     details: Vec<Detail>,
@@ -588,6 +627,19 @@ impl DayBuilder {
     }
 }
 
+/// Each detail writes at most nine varints. Reserving just their bound leaves room
+/// for the hour's checked inputs within its construction budget.
+fn period_frames(period: Period) -> FramesWriter {
+    match period {
+        Period::Day => FramesWriter::new(),
+        Period::Hour => FramesWriter::with_row_bytes(
+            spans_most(period)
+                .strict_mul(super::DETAIL_VALUES_MAX)
+                .strict_mul(crate::varint::VARINT_BYTES_MAX),
+        ),
+    }
+}
+
 impl<I: Input> Default for PeriodBuilder<I> {
     fn default() -> Self {
         Self::new()
@@ -610,9 +662,14 @@ impl<I: Input> PeriodBuilder<I> {
             input: Inputs {
                 reader: I::with_room(),
                 unreadable: None,
+                pending: Vec::with_capacity(if period == Period::Hour {
+                    CHUNK_OWNERS * SPANS
+                } else {
+                    0
+                }),
             },
             writer: ColumnFileWriter::new(3),
-            frames: FramesWriter::new(),
+            frames: period_frames(period),
             runs: Vec::with_capacity(RUNS_MAX),
             kept: Vec::with_capacity(inputs),
             run_map: Vec::with_capacity(inputs.strict_mul(I::RUNS_MAX)),
@@ -655,9 +712,9 @@ impl<I: Input> PeriodBuilder<I> {
         }
     }
 
-    /// Builds the file of the period `name` names, from `sources`, and writes it to `out`. It
-    /// returns what it left out: each source that fails its checks, is of another period or
-    /// passes the bound, and the Apps and process groups past the file's bounds.
+    /// Builds the file of the period `name` names from sealed `sources` that stay unchanged
+    /// for the call. Writes to `out` and reports the sources that failed their checks, belong
+    /// to another period or passed the bound, and the Apps and groups past the file's bounds.
     pub fn build<S: ReadAt + ?Sized>(
         &mut self,
         sources: &[&S],
@@ -679,6 +736,7 @@ impl<I: Input> PeriodBuilder<I> {
         let PeriodName { start, stamp } = name;
         let refused = |_: Refusal| io::Error::from(io::ErrorKind::InvalidData);
         self.input.unreadable = None;
+        self.input.reader.reset();
         let mut left_out = LeftOut {
             inputs: inputs_past_bound,
             ..LeftOut::default()
@@ -794,7 +852,7 @@ impl<I: Input> PeriodBuilder<I> {
         let places = self.period.places();
         for (index, source) in sources.iter().enumerate() {
             let readable = index < self.period.inputs_max()
-                && self.input.reread(*source).is_ok()
+                && self.input.reread(index, *source).is_ok()
                 && self.input.runs_each(*source, |_| {}).is_ok();
             if !readable || self.input.start().strict_div(places) != start {
                 left_out.inputs = left_out.inputs.strict_add(1);
@@ -839,7 +897,7 @@ impl<I: Input> PeriodBuilder<I> {
             let source = sources[kept.source];
             let mut new_runs = 0_usize;
             let runs = &self.runs;
-            let counted = self.input.reread(source).and_then(|()| {
+            let counted = self.input.reread(kept.source, source).and_then(|()| {
                 self.input.runs_each(source, |run| {
                     new_runs = new_runs.strict_add(usize::from(runs.binary_search(run).is_err()));
                 })
@@ -875,7 +933,11 @@ impl<I: Input> PeriodBuilder<I> {
             if !kept.live {
                 continue;
             }
-            if self.input.reread(sources[kept.source]).is_err() {
+            if self
+                .input
+                .reread(kept.source, sources[kept.source])
+                .is_err()
+            {
                 kept.live = false;
                 left_out.inputs = left_out.inputs.strict_add(1);
                 continue;
@@ -971,9 +1033,14 @@ impl<I: Input> PeriodBuilder<I> {
         })
     }
 
-    /// Checks each owner column of each kept input once, the whole column, so the merges that
-    /// read it again a chunk of rows at a time read only those rows. Returns how many failed.
+    /// Ranking and chunked merges need a whole-column check first. When every owner maps
+    /// into a single chunk, the first merge can do that check while reading its rows.
     fn owners_gather<S: ReadAt + ?Sized>(&mut self, sources: &[&S]) -> u64 {
+        let single_chunk = self.period == Period::Hour
+            && self.keys.apps.len() <= CHUNK_OWNERS
+            && self.keys.groups.len() <= CHUNK_OWNERS
+            && !self.keys.app_map.contains(&NONE)
+            && !self.keys.group_map.contains(&NONE);
         let Self {
             input,
             kept,
@@ -984,7 +1051,7 @@ impl<I: Input> PeriodBuilder<I> {
         let mut failed = 0_u64;
         for kept in kept.iter() {
             let source = sources[kept.source];
-            let reread = kept.live && input.reread(source).is_ok();
+            let reread = kept.live && input.reread(kept.source, source).is_ok();
             for column in 0..OWNER_COLUMNS {
                 let (measure, groups) = owner_column(column);
                 let owners = if groups {
@@ -992,11 +1059,19 @@ impl<I: Input> PeriodBuilder<I> {
                 } else {
                     kept.apps.len()
                 };
+                if single_chunk && reread && (1..=CHUNK_OWNERS).contains(&owners) {
+                    owners_read.push(OwnerColumn::CheckAtMerge);
+                    continue;
+                }
                 let passed = reread
                     && input
                         .owners_check(source, (measure, groups), owners)
                         .is_ok();
-                owners_read.push(passed);
+                owners_read.push(if passed {
+                    OwnerColumn::Checked
+                } else {
+                    OwnerColumn::Omitted
+                });
                 failed = failed.strict_add(u64::from(kept.live && !passed));
             }
         }
@@ -1031,7 +1106,7 @@ impl<I: Input> PeriodBuilder<I> {
             for kept in kept.iter() {
                 let source = sources[kept.source];
                 let gathered = kept.live
-                    && input.reread(source).is_ok()
+                    && input.reread(kept.source, source).is_ok()
                     && input
                         .machine_each(source, summarized, |instance, _, _| {
                             let ours = &instances[start..];
@@ -1134,9 +1209,7 @@ impl<I: Input> PeriodBuilder<I> {
             frames,
             kept,
             run_map,
-            keys: PeriodKeys {
-                app_map, group_map, ..
-            },
+            keys,
             owners_read,
             owners: merged,
             member_counts,
@@ -1153,16 +1226,14 @@ impl<I: Input> PeriodBuilder<I> {
                 merged.clear();
                 merged.resize(chunk.len().strict_mul(spans), OwnerSpan::default());
                 for (at, kept) in kept.iter().enumerate() {
-                    let map = if groups {
-                        &group_map[kept.groups.clone()]
-                    } else {
-                        &app_map[kept.apps.clone()]
-                    };
+                    let map = keys.owner_map(kept, groups);
                     let rows = input_rows(map, &chunk);
-                    if !owners_read[owner_column_at(at, (measure, groups))] || rows.is_empty() {
+                    let column = &mut owners_read[owner_column_at(at, (measure, groups))];
+                    if *column == OwnerColumn::Omitted || rows.is_empty() {
                         continue;
                     }
                     let input_rows = InputRows {
+                        column: *column,
                         kept,
                         owner_map: map,
                         run_map: &run_map[kept.runs.clone()],
@@ -1175,6 +1246,13 @@ impl<I: Input> PeriodBuilder<I> {
                         (level, measure, groups),
                         (chunk.clone(), &mut **merged),
                     );
+                    if *column == OwnerColumn::CheckAtMerge {
+                        *column = if read.is_ok() {
+                            OwnerColumn::Checked
+                        } else {
+                            OwnerColumn::Omitted
+                        };
+                    }
                     failed = failed.strict_add(u64::from(read.is_err()));
                 }
                 owners_emit((merged, spans), values, (frames, details), member_counts)?;
@@ -1226,10 +1304,18 @@ fn inputs_read_totals(
 struct KeptInputs<'build, I: Input> {
     input: &'build mut Inputs<I>,
     kept: &'build [Kept],
-    owners_read: &'build [bool],
+    owners_read: &'build [OwnerColumn],
 }
 
 impl PeriodKeys {
+    fn owner_map(&self, kept: &Kept, groups: bool) -> &[u32] {
+        if groups {
+            &self.group_map[kept.groups.clone()]
+        } else {
+            &self.app_map[kept.apps.clone()]
+        }
+    }
+
     /// How many process groups the period keeps, or Apps.
     fn owners(&self, groups: bool) -> usize {
         if groups {
@@ -1260,7 +1346,7 @@ impl PeriodKeys {
         let mut failed = 0_u64;
         for kept in kept.iter().filter(|kept| kept.live) {
             let source = sources[kept.source];
-            if input.reread(source).is_err() {
+            if input.reread(kept.source, source).is_err() {
                 failed = failed.strict_add(1);
                 continue;
             }
@@ -1315,7 +1401,7 @@ impl PeriodKeys {
         for kept in kept.iter_mut() {
             kept.apps = app_map.len()..app_map.len();
             kept.groups = group_map.len()..group_map.len();
-            if !kept.live || input.reread(sources[kept.source]).is_err() {
+            if !kept.live || input.reread(kept.source, sources[kept.source]).is_err() {
                 continue;
             }
             let source = sources[kept.source];
@@ -1417,10 +1503,10 @@ impl PeriodKeys {
             };
             let owners = (map.len(), 0..map.len());
             for (slot, measure) in [0, 1, 2, 3].into_iter().enumerate() {
-                if !owners_read[owner_column_at(at, (measure, groups))] {
+                if owners_read[owner_column_at(at, (measure, groups))] != OwnerColumn::Checked {
                     continue;
                 }
-                if input.reread(source).is_err() {
+                if input.reread(kept.source, source).is_err() {
                     failed = failed.strict_add(1);
                     continue;
                 }
@@ -1511,7 +1597,7 @@ fn machine_write_merge<I: Input, S: ReadAt + ?Sized>(
 ) -> Result<(), Refusal> {
     let period = I::OUTPUT;
     let spans = period.spans(level);
-    input.reread(source)?;
+    input.reread(kept.source, source)?;
     input.machine_each(source, summarized, |instance, span, summary| {
         let Ok(row) = chunk.binary_search(&instance) else {
             return;
@@ -1535,6 +1621,7 @@ fn machine_write_merge<I: Input, S: ReadAt + ?Sized>(
 /// onto the period's, the map of each of its runs onto the period's, and the rows of its owners
 /// the merge reads.
 struct InputRows<'build> {
+    column: OwnerColumn,
     kept: &'build Kept,
     owner_map: &'build [u32],
     run_map: &'build [u32],
@@ -1543,7 +1630,7 @@ struct InputRows<'build> {
 
 /// Merges `measure` of one kept input's Apps, or process groups, of its rows `rows`, which
 /// cover those that fall in `chunk` of the period's rows, into `merged`, renamed to the period.
-/// The build checked the input's whole column before, and a column that failed adds nothing.
+/// A column that failed its whole check adds nothing.
 fn owners_write_merge<I: Input, S: ReadAt + ?Sized>(
     input: &mut Inputs<I>,
     source: &S,
@@ -1552,6 +1639,7 @@ fn owners_write_merge<I: Input, S: ReadAt + ?Sized>(
     (chunk, merged): (Range<usize>, &mut [OwnerSpan]),
 ) -> Result<(), Refusal> {
     let InputRows {
+        column,
         kept,
         owner_map: map,
         run_map: runs,
@@ -1560,43 +1648,44 @@ fn owners_write_merge<I: Input, S: ReadAt + ?Sized>(
     let period = I::OUTPUT;
     let spans = period.spans(level);
     let kind = MEASURES[measure].kind;
-    input.reread(source)?;
-    input.owners_each(
-        source,
-        (measure, groups),
-        (map.len(), rows),
-        |owner, span, summary| {
-            let row = map[owner];
-            if row == NONE {
-                return;
-            }
-            let row = usize_from_u32(row);
-            if !chunk.contains(&row) {
-                return;
-            }
-            let mut renamed_summary = *summary;
-            renamed_summary.high = summary
-                .high
-                .map(|named| renamed(period, named, kept.place, runs));
-            let at = row
-                .strict_sub(chunk.start)
-                .strict_mul(spans)
-                .strict_add(period.span_of(level, kept.place, span));
-            let slot = &mut merged[at];
-            if slot.present {
-                let merged = slot.summary.merge(kind, &renamed_summary);
-                assert!(
-                    merged.is_ok(),
-                    "an input's sums lie within its bound, so a period's stay within an i64"
-                );
-            } else {
-                *slot = OwnerSpan {
-                    summary: renamed_summary,
-                    present: true,
-                };
-            }
-        },
-    )
+    input.reread(kept.source, source)?;
+    let merge = |owner: usize, span: usize, summary: &AppSummary| {
+        let row = map[owner];
+        if row == NONE {
+            return;
+        }
+        let row = usize_from_u32(row);
+        if !chunk.contains(&row) {
+            return;
+        }
+        let mut renamed_summary = *summary;
+        renamed_summary.high = summary
+            .high
+            .map(|named| renamed(period, named, kept.place, runs));
+        let at = row
+            .strict_sub(chunk.start)
+            .strict_mul(spans)
+            .strict_add(period.span_of(level, kept.place, span));
+        let slot = &mut merged[at];
+        if slot.present {
+            let merged = slot.summary.merge(kind, &renamed_summary);
+            assert!(
+                merged.is_ok(),
+                "an input's sums lie within its bound, so a period's stay within an i64"
+            );
+        } else {
+            *slot = OwnerSpan {
+                summary: renamed_summary,
+                present: true,
+            };
+        }
+    };
+    if column == OwnerColumn::CheckAtMerge {
+        assert_eq!(rows, 0..map.len());
+        input.owners_whole(source, (measure, groups), map.len(), merge)
+    } else {
+        input.owners_each(source, (measure, groups), (map.len(), rows), merge)
+    }
 }
 
 /// Writes a chunk of merged owners: each span's ranking values into the ranking column, and

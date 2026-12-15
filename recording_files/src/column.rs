@@ -709,6 +709,59 @@ struct Loaded {
     at: usize,
 }
 
+/// One checked input's directory and first read. The hour builder revisits them for
+/// every column. Larger directories still go through the full reader on every visit.
+pub(crate) struct CheckedColumns {
+    fields: Vec<u8>,
+    entries: Vec<Entry>,
+    length: u64,
+    header: Vec<u8>,
+    first_length: usize,
+}
+
+impl CheckedColumns {
+    const ENTRIES: usize = 1_024;
+    const FIELDS: usize = 16 * 1_024;
+    pub(crate) const BYTES: usize =
+        Self::ENTRIES * size_of::<Entry>() + Self::FIELDS + FIRST_READ_BYTES;
+
+    pub(crate) fn new() -> Self {
+        Self {
+            fields: Vec::with_capacity(Self::FIELDS),
+            entries: Vec::with_capacity(Self::ENTRIES),
+            length: 0,
+            header: Vec::with_capacity(FIRST_READ_BYTES),
+            first_length: 0,
+        }
+    }
+
+    pub(crate) fn keep(&mut self, file: &ColumnFile) -> bool {
+        if file.entries.len() > Self::ENTRIES || file.fields.len() > Self::FIELDS {
+            return false;
+        }
+        self.fields.clear();
+        self.fields.extend_from_slice(&file.fields);
+        self.entries.clear();
+        self.entries.extend_from_slice(&file.entries);
+        self.length = file.length;
+        self.first_length = file.first_length;
+        self.header.clear();
+        self.header
+            .extend_from_slice(&file.header[..file.first_length]);
+        true
+    }
+
+    /// Return the reader's full buffers before its next read of an unchecked input.
+    pub(crate) fn exchange(&mut self, file: &mut ColumnFile) {
+        assert!(file.loaded_ranges.is_empty());
+        std::mem::swap(&mut self.fields, &mut file.fields);
+        std::mem::swap(&mut self.entries, &mut file.entries);
+        std::mem::swap(&mut self.length, &mut file.length);
+        std::mem::swap(&mut self.header, &mut file.header);
+        std::mem::swap(&mut self.first_length, &mut file.first_length);
+    }
+}
+
 impl ColumnFile {
     #[must_use]
     pub fn new() -> Self {
