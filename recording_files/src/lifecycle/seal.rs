@@ -263,12 +263,13 @@ impl Cleanup {
     fn unlink(
         &mut self,
         root: &Directory,
+        shared: &Shared,
         directory: &Directory,
         name: &Name,
         notices: &mut Vec<Notice>,
     ) -> Removal {
         if !self.full() {
-            match remove_noted(root, directory, name, notices) {
+            match remove_noted(root, shared, directory, name, notices) {
                 Removal::Removed => {
                     self.removed = self.removed.strict_add(1);
                     return Removal::Removed;
@@ -307,6 +308,8 @@ pub struct Sealer<Builder: Build> {
     encoder: MinuteEncoder,
     verification: Verification,
     opens: ListedEntries<OpenListed>,
+    /// A part closed since this listing may belong to a period about to be built.
+    closed_at_listing: u32,
     days: ListedEntries<u64>,
     inputs: Vec<Name>,
     /// The inputs a listing keeps, in their order, before they go into `inputs`.
@@ -338,11 +341,25 @@ pub struct Sealer<Builder: Build> {
 }
 
 impl<Builder: Build> Sealer<Builder> {
+    /// Recover and build the first summaries before returning. A caller with a separate
+    /// seal thread can instead call [`Self::prepare`] and hand off [`Self::build_at_start`].
+    pub fn start(
+        recording: &Recording,
+        run: Run,
+        builder: Builder,
+        now: &ClockReading,
+        steps: Steps<'_>,
+    ) -> Result<Self, Failure> {
+        let mut sealer = Self::prepare(recording, run, builder, now, steps)?;
+        sealer.build_at_start(now, steps)?;
+        Ok(sealer)
+    }
+
     /// Takes a recording after a start of the process at `now` in boot `boot`: deletes each
     /// temporary file in `open/`, seals or deletes each open file a crash or a quit left, keeps
     /// the newer of two hour or day files of one period, and finds the ended hours and days that
-    /// have no file yet.
-    pub fn start(
+    /// have no file yet. The appender can now use the settled retention clock and reserve.
+    pub fn prepare(
         recording: &Recording,
         run: Run,
         builder: Builder,
@@ -357,6 +374,25 @@ impl<Builder: Build> Sealer<Builder> {
         sealer.release_scratch();
         sealer.recovered_at = Some(sealer.clock.stamp());
         Ok(sealer)
+    }
+
+    /// Build at most one ended hour and one ended day, even for a run shorter than one pass.
+    /// Call once after [`Self::prepare`], before the first pass, with the clocks at handoff.
+    pub fn build_at_start(&mut self, now: &ClockReading, steps: Steps<'_>) -> Result<(), Crash> {
+        assert_eq!(self.pass_number, 0);
+        if self.pending_hours.is_empty() && self.pending_days.is_empty() {
+            return Ok(());
+        }
+        // A clock step can have brought the appender back into a pending hour. Take in
+        // parts it already closed, as a regular pass does before building.
+        if self.shared.closed_below() > 0 {
+            self.opens_list();
+        }
+        self.build_pending_hour(now, steps)?;
+        self.build_pending_day(now, steps)?;
+        // Removing a failed build's temporary file on a full disk can spend the reserve.
+        self.reserve_keep();
+        Ok(())
     }
 
     fn new(
@@ -385,6 +421,7 @@ impl<Builder: Build> Sealer<Builder> {
             encoder: MinuteEncoder::for_sealing()?,
             verification: Verification::new(),
             opens: ListedEntries::new(OPEN_ENTRIES_MAX),
+            closed_at_listing: 0,
             days: ListedEntries::new(DAY_DIRECTORIES_MAX),
             inputs: Vec::with_capacity(Period::Hour.inputs_max()),
             inputs_kept: Vec::with_capacity(Period::Hour.inputs_max()),
@@ -616,10 +653,6 @@ impl<Builder: Build> Sealer<Builder> {
         self.opens_list();
         self.backlog_report();
         self.discover(now);
-        // A start writes an ended hour's file and an ended day's, at most one of each, as a seal
-        // does, so a process that exits before its first pass still leaves them.
-        self.build_pending_hour(now, steps)?;
-        self.build_pending_day(now, steps)?;
         self.reserve_keep();
         if self.foreign > 0 {
             self.notice(Notice::ForeignNames(self.foreign));
@@ -646,12 +679,19 @@ impl<Builder: Build> Sealer<Builder> {
         self.listed(listed);
         for index in 0..self.deletions.len() {
             let name = self.deletions[index];
-            remove_noted(&self.root, &self.open, &name, &mut self.notices);
+            remove_noted(
+                &self.root,
+                &self.shared,
+                &self.open,
+                &name,
+                &mut self.notices,
+            );
         }
     }
 
     /// Lists the open files in `open/`, in the order of their runs and parts.
     fn opens_list(&mut self) {
+        self.closed_at_listing = self.shared.closed_below();
         self.opens.entries.clear();
         let opens = &mut self.opens.entries;
         let listed = self.listing.list(&self.open, OPEN_ENTRIES_MAX, |name| {
@@ -1190,7 +1230,9 @@ impl<Builder: Build> Sealer<Builder> {
     /// run's, which the start has tried, so the hour is built without it, as a day is built
     /// without an hour whose build was dropped. The appender shares a file's minute before it
     /// makes the file, and closes a file before it clears the minute, so every file of the run
-    /// is current or closed whenever a listing finds it.
+    /// is current or closed whenever a listing finds it. Check the closed count after
+    /// reading the current minute. If a part closed since this listing, defer the
+    /// decision until the next pass. The same rule covers the day after a slow hour.
     fn hour_ended(&self, hour: u64, now_hour: u64) -> bool {
         let current = self
             .shared
@@ -1200,7 +1242,7 @@ impl<Builder: Build> Sealer<Builder> {
             self.opens.entries.iter().any(|open| {
                 self.seal_coming(open) && open.minute_of_day / 60 == hour % HOURS_PER_DAY
             });
-        hour < now_hour && !current && !held
+        hour < now_hour && !current && !held && self.closed_at_listing == self.shared.closed_below()
     }
 
     /// Whether a seal of `open` is still to come: it is a closed file of the run whose seal has
@@ -1221,7 +1263,11 @@ impl<Builder: Build> Sealer<Builder> {
             .iter()
             .any(|pending| pending.start / HOURS_PER_DAY == day);
         let held = self.opens.entries.iter().any(|open| self.seal_coming(open));
-        day < now_day && !current && !hour_pending && !held
+        day < now_day
+            && !current
+            && !hour_pending
+            && !held
+            && self.closed_at_listing == self.shared.closed_below()
     }
 
     /// Builds the file of `period` starting at `start` from the files of its day's directory,
@@ -1430,7 +1476,7 @@ impl<Builder: Build> Sealer<Builder> {
             let (kept, overflow, readable) =
                 self.retention_listed(day, date, period, failed, cleanup);
             for name in &self.deletions {
-                match cleanup.unlink(&self.root, day, name, &mut self.notices) {
+                match cleanup.unlink(&self.root, &self.shared, day, name, &mut self.notices) {
                     Removal::Removed => steps(Step::RetentionDeleted)?,
                     Removal::Absent => {}
                     Removal::Kept => failed = failed.strict_add(1),
@@ -1665,7 +1711,7 @@ impl<Builder: Build> Sealer<Builder> {
         self.listed(Ok(listed));
         for index in 0..self.deletions.len() {
             let name = self.deletions[index];
-            remove_noted(&self.root, &day, &name, &mut self.notices);
+            remove_noted(&self.root, &self.shared, &day, &name, &mut self.notices);
         }
         Ok(found)
     }
@@ -1690,7 +1736,13 @@ impl<Builder: Build> Sealer<Builder> {
     /// deletion that fails, which the next start's deletes again, so the failure the seal or
     /// build reports is its own.
     fn temporary_delete(&mut self, name: &Name) {
-        remove_noted(&self.root, &self.open, name, &mut self.notices);
+        remove_noted(
+            &self.root,
+            &self.shared,
+            &self.open,
+            name,
+            &mut self.notices,
+        );
     }
 
     /// Deletes `name` from `open/` where it is there.
@@ -1753,19 +1805,12 @@ fn sync_noted(directory: &Directory, notices: &mut Vec<Notice>) -> io::Result<()
 /// `root` and tries once more. A failure is reported.
 fn remove_noted(
     root: &Directory,
+    shared: &Shared,
     directory: &Directory,
     name: &Name,
     notices: &mut Vec<Notice>,
 ) -> Removal {
-    let removed = match directory.remove(name) {
-        Err(error) if error.kind() == io::ErrorKind::StorageFull => {
-            match root.remove(&Name::text("reserve")) {
-                Ok(()) => directory.remove(name),
-                Err(_) => Err(error),
-            }
-        }
-        other => other,
-    };
+    let removed = space::remove_with_reserve(root, shared, || directory.remove(name));
     if let Err(error) = removed {
         if error.kind() == io::ErrorKind::NotFound {
             return Removal::Absent;

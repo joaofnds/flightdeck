@@ -433,13 +433,12 @@ mod tests {
     }
 
     #[test]
-    fn a_process_whose_input_ends_while_it_builds_leaves_no_builder() {
-        // Goal: the recording process and the builder it started both end when the app's end of
-        // the input closes, so an app that ends leaves no process, a build under way included.
+    fn a_process_records_during_a_startup_build_and_leaves_no_builder_on_stop() {
+        // Goal: a pending hour holds up neither the first recorded second nor a stop.
         // Method: leave an open file of an ended hour, so the next start builds that hour, with a
         // builder that writes without end, `yes`, beside a copy of the collector; start that
-        // collector in a group of its own, close its input once the builder runs, and look for
-        // any process left in the group.
+        // collector in a group of its own, wait for two writes while the builder runs, close the
+        // collector's input and look for any process left in the group.
         let scratch = Scratch::new("files-state-input-build");
         let recording = scratch.path.join("recording");
         open_file_of_an_ended_hour(&recording);
@@ -455,10 +454,18 @@ mod tests {
         let group = running.child.id();
         assert!(builder_runs_in(group), "no builder started");
 
+        let greeting = running.line(Duration::from_secs(10));
+        let first = running.line(Duration::from_secs(10));
+        let continued = super::open_seconds::wait_for_seconds(&recording, 2);
+        let building = builder_runs_in(group);
         drop(running.input.take());
         let status = running.exit_within(Duration::from_secs(10));
         let emptied = group_empties(group);
 
+        assert_eq!(greeting.as_deref(), Some(PROTOCOL));
+        assert_eq!(first.as_deref(), Some("recording"));
+        assert!(continued, "recording stalled during the build");
+        assert!(building, "the builder ended before the second tick");
         assert!(status.is_some_and(|status| status.success()), "{status:?}");
         assert!(emptied, "a process of the group outlived the stop");
     }

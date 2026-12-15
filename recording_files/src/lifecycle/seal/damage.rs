@@ -386,7 +386,13 @@ impl<Builder: Build> Sealer<Builder> {
                 cleanup.remaining = cleanup.remaining.strict_add(1);
                 return true;
             };
-            match cleanup.unlink(&self.root, directory, &entry.name(), &mut self.notices) {
+            match cleanup.unlink(
+                &self.root,
+                &self.shared,
+                directory,
+                &entry.name(),
+                &mut self.notices,
+            ) {
                 Removal::Kept => true,
                 Removal::Removed | Removal::Absent => {
                     self.saved = self.saved.strict_sub(1);

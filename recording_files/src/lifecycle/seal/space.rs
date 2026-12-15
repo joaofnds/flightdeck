@@ -3,7 +3,7 @@
 use std::io;
 use std::os::unix::fs::MetadataExt;
 
-use super::{Build, Failure, Name, Notice, PassStep, SealEnd, Sealer, Steps};
+use super::{Build, Directory, Failure, Name, Notice, PassStep, SealEnd, Sealer, Shared, Steps};
 
 use crate::lifecycle::reserve::{BASE_BYTES, fill};
 
@@ -95,5 +95,55 @@ impl<Builder: Build> Sealer<Builder> {
             return Err(error);
         }
         Ok(())
+    }
+}
+
+/// Cleanup can spend the base reserve even while the next summary is being built.
+pub(super) fn remove_with_reserve(
+    root: &Directory,
+    shared: &Shared,
+    mut remove: impl FnMut() -> io::Result<()>,
+) -> io::Result<()> {
+    match remove() {
+        Err(error) if error.kind() == io::ErrorKind::StorageFull => {
+            shared.reserve.report(Some(error.kind()));
+            match root.remove(&Name::text("reserve")) {
+                Ok(()) => remove(),
+                Err(_) => Err(error),
+            }
+        }
+        other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::directory::tests::Scratch;
+    use crate::lifecycle::{Outcome, Recording, harness::recording_path};
+
+    #[test]
+    fn cleanup_pauses_appends_before_retrying_with_the_base_reserve() {
+        // Goal: a builder's failed cleanup cannot leave the appender using the reserve.
+        // Method: refuse the first unlink, then inspect the shared state on the retry.
+        let scratch = Scratch::new("cleanup-reserve");
+        let path = recording_path(&scratch.0);
+        let recording = Recording::open(&path).unwrap();
+        let root = recording.root();
+        let shared = Shared::new();
+        root.create_file(&Name::text("reserve")).unwrap();
+        let mut attempts = 0;
+        remove_with_reserve(root, &shared, || {
+            attempts += 1;
+            if attempts == 1 {
+                assert_eq!(shared.reserve.pause(), None);
+                return Err(io::ErrorKind::StorageFull.into());
+            }
+            assert_eq!(shared.reserve.pause(), Some(Outcome::Paused));
+            assert!(!path.join("reserve").exists());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(attempts, 2);
     }
 }

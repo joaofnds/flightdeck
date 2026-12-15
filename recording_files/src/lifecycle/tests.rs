@@ -840,6 +840,134 @@ fn a_start_builds_an_ended_hour_before_its_first_pass() {
 }
 
 #[test]
+fn recording_can_resume_after_recovery_before_the_ended_hour_and_day_are_built() {
+    // Goal: a restart can append with its settled clock while both summaries are still pending.
+    // Method: leave a previous day's part open, recover, append a tick, then build before any pass.
+    let scratch = Scratch::new("prepared-start");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
+    period_set(&path, 7 * 86_400);
+    seconds(&mut process, &mut mac, 0, 2, 30);
+    drop(process);
+    mac.wait(86_400);
+
+    let mut restarted = prepared(&path, &mac);
+    assert!(super::harness::open_listing(&path).is_empty());
+    assert_eq!(hour_places(&path), None);
+    assert_eq!(day_places(&path), None);
+    seconds(&mut restarted, &mut mac, 0, 1, 1);
+    assert_eq!(read_seconds(&path, &|_| false).len(), 3);
+    restarted
+        .sealer
+        .build_at_start(&mac.reading(), &mut no_steps)
+        .unwrap();
+
+    assert_eq!(hour_places(&path), Some(1 << 1));
+    assert_eq!(day_places(&path), Some(1 << 10));
+    assert_eq!(restarted.sealer.cleanup(), None);
+}
+
+#[test]
+fn a_closed_part_from_a_clock_step_holds_the_startup_hour_until_the_seal() {
+    // Goal: the initial builder sees parts closed while the seal thread was starting.
+    // Method: return to the pending hour to append, then close and advance past it again.
+    let scratch = Scratch::new("prepared-step");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
+    seconds(&mut process, &mut mac, 0, 2, 30);
+    drop(process);
+    mac.wait(3_600);
+    let mut restarted = prepared(&path, &mac);
+    mac.step_wall(-3_600);
+    seconds(&mut restarted, &mut mac, 0, 1, 1);
+    restarted.appender.close();
+    mac.step_wall(3_600);
+
+    restarted
+        .sealer
+        .build_at_start(&mac.reading(), &mut no_steps)
+        .unwrap();
+
+    assert_eq!(hour_places(&path), None);
+    restarted
+        .sealer
+        .pass(&mac.reading(), &mut no_steps)
+        .unwrap();
+    assert_eq!(hour_places(&path), Some((1 << 1) | (1 << 2)));
+}
+
+#[test]
+fn closing_a_part_during_the_startup_hour_holds_the_day_until_the_seal() {
+    // Goal: a clock step during the hour build cannot leave the day short of a minute.
+    // Method: close a part in the previous day between the hour and day builds.
+    let scratch = Scratch::new("prepared-day");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
+    period_set(&path, 7 * 86_400);
+    seconds(&mut process, &mut mac, 0, 2, 30);
+    drop(process);
+    mac.wait(86_400);
+    let mut restarted = prepared(&path, &mac);
+    let mut second = Second::new();
+
+    restarted
+        .sealer
+        .build_at_start(&mac.reading(), &mut |step| {
+            if step == Step::PeriodReplacedDeleted(Period::Hour) {
+                mac.step_wall(-86_400);
+                second_at(&mut second, &mac, 0, 3);
+                let written = restarted.appender.append(&second, super::harness::programs);
+                assert_eq!(written, Outcome::Written);
+                restarted.appender.close();
+                mac.step_wall(86_400);
+            }
+            Ok(())
+        })
+        .unwrap();
+
+    assert_eq!(hour_places(&path), Some(1 << 1));
+    assert_eq!(day_places(&path), None);
+    restarted
+        .sealer
+        .pass(&mac.reading(), &mut no_steps)
+        .unwrap();
+    assert_eq!(hour_places(&path), Some((1 << 1) | (1 << 2)));
+    assert_eq!(day_places(&path), Some(1 << 10));
+}
+
+/// A second run ready to record before its seal thread starts.
+fn prepared(path: &std::path::Path, mac: &Mac) -> Process {
+    let recording = Recording::open(path).unwrap();
+    let run = super::Run {
+        identity: run(2),
+        boot: mac.boot,
+        shared: super::Shared::new(),
+    };
+    let sealer = super::Sealer::prepare(
+        &recording,
+        run.clone(),
+        super::InProcessBuild,
+        &mac.reading(),
+        &mut no_steps,
+    )
+    .unwrap();
+    let start = super::AppenderStart {
+        retention_offset_ns: sealer.clock().offset_ns(),
+        facts: &crate::test_files::FACTS_NONE,
+    };
+    let appender = super::Appender::new(&recording, run.clone(), &start).unwrap();
+    Process {
+        recording,
+        appender,
+        sealer,
+        run: run.identity,
+    }
+}
+
+#[test]
 fn a_seal_whose_rename_fails_deletes_its_temporary_file() {
     // Goal: a failed seal leaves nothing in `open/` but the open file it tries again
     // (docs/recording-format.md, When a seal step fails).

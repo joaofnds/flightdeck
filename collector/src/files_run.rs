@@ -168,7 +168,7 @@ fn run_start(
         shared: Shared::new(),
     };
     let builder = builder(path)?;
-    let mut sealer = Sealer::start(&recording, run.clone(), builder, &now, &mut no_steps)
+    let mut sealer = Sealer::prepare(&recording, run.clone(), builder, &now, &mut no_steps)
         .map_err(start_error)?;
     let mut unsaved_told = false;
     sealer_reported(&mut sealer, &mut unsaved_told);
@@ -777,7 +777,7 @@ fn record_stopped(waited: &io::Result<()>) -> bool {
         && stop::Stop::requested()
 }
 
-/// Passes once a minute, each a minute after the last began, until the run ends, then once
+/// Builds the summaries found at startup, then passes once a minute until the run ends, then once
 /// more, the stop's pass, which seals the run's last file, charging each pass to sealing in
 /// `meter`.
 /// A builder of another build than this process, which a bundle replaced while the process runs
@@ -792,6 +792,14 @@ fn seal_loop(
 ) -> io::Result<()> {
     let looks = PASS_PERIOD.as_millis() / STOP_LOOK.as_millis();
     let mut began = std::time::Instant::now();
+    // The tracker can already follow short jobs while the builder works. Count this time
+    // toward the first minute so a long build cannot push the regular seals further back.
+    meter.measure(Source::Sealing, || {
+        let built = sealer.build_at_start(&reading(timebase)?, &mut no_steps);
+        assert!(built.is_ok(), "only a test's steps crash a build");
+        sealer_reported(sealer, &mut unsaved_told);
+        Ok(())
+    })?;
     for _pass in 0..u64::MAX {
         if sealer.builder_of_another_build() {
             // The error ends the run, so its message may allocate.

@@ -1258,15 +1258,15 @@ While an open part remains, its minute's stamp cannot advance a lost clock, auth
 or enter a summary. Other verified minutes can still contribute to the hour. An incomplete
 open listing defers retention.
 
-The recovery runs before the first tick, on the thread that ticks, so a start records its first
-second only once it has sealed every open file left and built an ended hour and day: about 0.1 s
-for each full part at 1,000 forks a second, of which a stop most often leaves none or the
-previous minute's, and one behind a backlog up to 60, and about 1.5 s and 3.1 s for an hour and a
-day build. Those seconds are not recorded. The seal thread could take the recovery as
-its first pass while the first seconds are appended, but a recovery in another boot raises the
-clock to the newest second an open file holds before the new run's retention offset is taken from
-it (Retention), so the run would first read the tables of every open file to learn that second,
-and the seal thread would have to tell this run's files from those it recovers.
+Before the first tick, the acquisition thread recovers open files, settles the retention
+clock and checks the reserve. Across boots, an open file can advance the clock that sets the
+new run's retention offset. Short jobs can still be missed during this work.
+
+The seal thread builds up to one pending hour and one pending day while acquisition follows
+processes and records the first seconds. The time spent building counts toward the first
+minute between passes. A clock step can return the appender to a pending period. If a part
+closes after the seal thread lists the open files, the next pass checks the parts again
+before building any remaining summary.
 
 A start does not build when `recording_build` is not beside the collector, or when the
 recording's path passes the 1,024 bytes a builder is given: it stops with the reason, rather than
@@ -1424,7 +1424,10 @@ builds them in one profile and runs the window.
   core, the CPU of each source a second, with appending each second and the seal thread's passes
   among them, the CPU of the builder
   processes it waited for, the bytes it wrote to disk, and the processes that started over the
-  run and were never found. These costs exclude the first tick. A separate line times
+  run and were never found. The reporting interval starts after the first tick. The child
+  counter includes the entire CPU time of builders reaped in that interval. A startup builder
+  reaped earlier contributes nothing to this line. Measure from process launch to include all
+  startup costs. A separate line times
   all append attempts, including warmup. It gives the longest attempt, how many crossed the
   next deadline and how many began after that deadline was already due. The process reports
   these even when an unsuccessful checkpoint ends the run.
