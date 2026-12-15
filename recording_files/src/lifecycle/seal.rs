@@ -127,6 +127,8 @@ pub enum Notice {
 pub enum PassStep {
     /// macOS refused spare pages. The next pass offers them again.
     ReturnMemory,
+    /// A read to date the oldest waiting part failed. The pass tries once more.
+    BacklogRead,
     /// The retention clock did not read, so it started again from the wall clock.
     ClockRead,
     /// The retention clock was not saved, so the next read advances the older one.

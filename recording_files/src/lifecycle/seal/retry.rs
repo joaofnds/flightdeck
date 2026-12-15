@@ -183,10 +183,23 @@ impl<Builder: Build> Sealer<Builder> {
         // with continuous time, so one input is sufficient even after a long sleep.
         if let Some(listed) = untried
             && let Ok(file) = self.open.open_regular(&listed.name)
-            && self.reader.read_tables(&file, &mut self.tables).header
-            && let Ok(stamp) = self.newest_place(&self.tables)
         {
-            oldest = oldest.min(stamp);
+            // An operating error can leave a valid prefix whose last tick is too old.
+            // Try the same open file once more before falling back to the failure time.
+            let mut read = self.reader.read_tables(&file, &mut self.tables);
+            if let Some(error) = read.unreadable {
+                self.notice(Notice::Failed {
+                    step: super::PassStep::BacklogRead,
+                    error,
+                });
+                read = self.reader.read_tables(&file, &mut self.tables);
+            }
+            if read.unreadable.is_none()
+                && read.header
+                && let Ok(stamp) = self.newest_place(&self.tables)
+            {
+                oldest = oldest.min(stamp);
+            }
         }
         self.backlog_count_pending = count;
         self.backlog_age_seconds = (count > 0).then(|| self.clock.stamp().saturating_sub(oldest));

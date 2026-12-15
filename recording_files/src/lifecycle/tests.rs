@@ -1432,3 +1432,33 @@ fn a_refused_page_return_reports_the_error_without_allocating_or_undoing_a_seal(
     assert_eq!(minute_parts(&path), [0]);
     assert_eq!(read_seconds(&path, &|_| false).len(), 4);
 }
+
+#[test]
+fn a_short_read_cannot_date_the_backlog_by_an_earlier_tick() {
+    // At shutdown leave the first part for the backlog, then refuse the pages for its
+    // second tick. The first tick's time would overstate the age by 30 seconds.
+    let scratch = Scratch::new("backlog-pages");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
+    seconds(&mut process, &mut mac, 0, 1, 30);
+    let mut second = Second::new();
+    second_at(&mut second, &mac, 1, 9_000);
+    process.append(&second);
+    mac.wait(30);
+    seconds(&mut process, &mut mac, 2, 1, 60);
+    process.appender.end();
+
+    crate::open_file::fail_next_reuse();
+    process
+        .sealer
+        .pass_last(&mac.reading(), &mut no_steps)
+        .unwrap();
+
+    assert!(notices_of(&mut process).contains(&super::Notice::Failed {
+        step: super::PassStep::BacklogRead,
+        error: std::io::ErrorKind::InvalidInput,
+    }));
+    assert_eq!(process.sealer.backlog_age_seconds(), Some(90));
+    assert_eq!(read_seconds(&path, &|_| false).len(), 3);
+}
