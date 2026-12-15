@@ -385,6 +385,9 @@ impl LiveDashboard {
 
     pub(crate) fn restore(state: WindowState) -> Self {
         let mut dashboard = Self::new_idle(state.request, None);
+        // GPUI can report a plot under a stationary pointer as hovered on the first
+        // layout. Keep the restored second until the pointer moves in the new window.
+        dashboard.pointer = crate::live_hover::controller::PointerPlace::OutsideWindow;
         dashboard.files_restore(state.files);
         dashboard.incident = state.incident;
         dashboard.range = state.range;

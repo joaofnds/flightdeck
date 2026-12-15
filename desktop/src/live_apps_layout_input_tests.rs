@@ -99,6 +99,37 @@ fn apps_grid_empty_third_track_owns_no_history_hitbox(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn reopening_apps_waits_for_pointer_motion_before_previewing_history(cx: &mut TestAppContext) {
+    // Goal: a chart opening under a stationary pointer must still show the latest reading.
+    // Method: lay out the reopened window with the pointer over an older second, then move
+    // within the same plot and leave it, reading the App's second at each step.
+    let mut harness = open_named_worker(cx, 1320.0);
+    let driver = &mut harness.driver;
+    let plot = "live-process-group-cpu-plot";
+    let pointer = driver.held_second_position(plot, OPENED_SECOND - 3);
+
+    driver.close_and_open_window(Some(pointer));
+
+    assert!(driver.plot_bounds(plot).contains(&pointer));
+    assert_eq!(
+        driver.chart_accessibility_reading("live-app-cpu").0,
+        Some(OPENED_SECOND - 1)
+    );
+    assert!(!driver.cursor_is_visible(plot));
+    driver.hover_previous_second_on(plot);
+    assert_eq!(
+        driver.chart_accessibility_reading("live-app-cpu").0,
+        Some(OPENED_SECOND - 2)
+    );
+    driver.leave_plot(plot, PlotExit::Sidebar);
+    assert_eq!(
+        driver.chart_accessibility_reading("live-app-cpu").0,
+        Some(OPENED_SECOND - 1)
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
 fn apps_grid_hover_reads_the_hovered_second_and_restores_the_newest_on_exit(
     cx: &mut TestAppContext,
 ) {

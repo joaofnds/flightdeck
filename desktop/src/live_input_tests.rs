@@ -924,19 +924,45 @@ impl InputDriver {
         self.context.update(|window, cx| {
             window.resize(size);
             window.bounds_changed(cx);
-            // TestPlatform reports pointer zero on resize; restore its saved coordinate
-            // without a MouseMove, in the same input batch before layout is rendered.
-            window.dispatch_event(
-                gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
-                    position: pointer,
-                    delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.0), gpui::px(0.0))),
-                    modifiers: Modifiers::none(),
-                    touch_phase: gpui::TouchPhase::Moved,
-                }),
-                cx,
-            );
+            Self::retain_pointer(window, pointer, cx);
         });
         self.context.run_until_parked();
+    }
+
+    /// Reopens the page from the state the app keeps on close, with the pointer at its
+    /// reported position before GPUI lays out the new page.
+    fn close_and_open_window(&mut self, pointer: Option<gpui::Point<gpui::Pixels>>) {
+        self.context.update(|window, cx| {
+            self.view.update(cx, |dashboard, cx| {
+                let state = dashboard.window_state();
+                let native = std::mem::take(&mut dashboard.native);
+                *dashboard = LiveDashboard::restore(state);
+                dashboard.native = native;
+                cx.notify();
+            });
+            if let Some(position) = pointer {
+                Self::retain_pointer(window, position, cx);
+            }
+        });
+        self.context.run_until_parked();
+    }
+
+    /// The test window resets the pointer on resize. Supply its position before the
+    /// next layout without sending a mouse move.
+    fn retain_pointer(
+        window: &mut gpui::Window,
+        pointer: gpui::Point<gpui::Pixels>,
+        cx: &mut gpui::App,
+    ) {
+        window.dispatch_event(
+            gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+                position: pointer,
+                delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.0), gpui::px(0.0))),
+                modifiers: Modifiers::none(),
+                touch_phase: gpui::TouchPhase::Moved,
+            }),
+            cx,
+        );
     }
 
     /// Pauses a page that follows the recording, or returns a paused one to the latest reading.

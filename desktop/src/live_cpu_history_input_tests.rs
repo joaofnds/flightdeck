@@ -154,6 +154,26 @@ fn a_click_on_the_heatmap_of_a_page_opened_again_holds_the_clicked_second(cx: &m
 }
 
 #[gpui::test]
+fn a_click_without_motion_on_the_reopened_heatmap_holds_the_clicked_second(
+    cx: &mut TestAppContext,
+) {
+    // Goal: a cell can be picked before a move has previewed its reading.
+    // Method: reopen the CPU page under the pointer, then click without moving it.
+    let mut harness = open_busy(cx, [HALF_BUSY_PERCENT, HALF_BUSY_PERCENT]);
+    let driver = &mut harness.driver;
+    let clicked = OPENED_SECOND - 2;
+    let cell = driver.heatmap_cell(clicked);
+    driver.close_and_open_window(Some(cell));
+    assert!(!driver.heatmap_is_inspected());
+
+    driver.context.simulate_click(cell, Modifiers::none());
+    driver.context.run_until_parked();
+
+    assert_eq!(driver.pinned_second(), Some(clicked));
+    harness.teardown();
+}
+
+#[gpui::test]
 fn the_cells_of_the_heatmap_draw_over_their_rows_and_under_the_cursor(cx: &mut TestAppContext) {
     // Goal: a cell covers the ground of its row and the cursor covers the cells.
     // Method: draw two minutes of two half busy CPUs, then compare the draw orders of the rows'

@@ -498,7 +498,7 @@ fn closing_and_opening_the_window_over_a_hold_keeps_the_held_page(cx: &mut TestA
     harness.driver.hover_second_on("live-cpu-apps-plot", HELD);
     harness.driver.click_second_on("live-cpu-apps-plot", HELD);
 
-    harness.driver.close_and_open_window();
+    harness.driver.close_and_open_window(None);
 
     assert_eq!(harness.driver.pinned_second(), Some(HELD));
     assert_eq!(harness.driver.view_window(), drawn);
@@ -1347,19 +1347,6 @@ impl InputDriver {
         self.view.update(&mut self.context, |dashboard, cx| {
             dashboard.observe_visibility_callback(true, cx);
             dashboard.tick_presence(cx);
-        });
-        self.context.run_until_parked();
-    }
-
-    /// Closes the window and opens it again from what the app keeps of a closed window, its
-    /// state.
-    fn close_and_open_window(&mut self) {
-        self.view.update(&mut self.context, |dashboard, cx| {
-            let state = dashboard.window_state();
-            let native = std::mem::take(&mut dashboard.native);
-            *dashboard = crate::live_dashboard::LiveDashboard::restore(state);
-            dashboard.native = native;
-            cx.notify();
         });
         self.context.run_until_parked();
     }

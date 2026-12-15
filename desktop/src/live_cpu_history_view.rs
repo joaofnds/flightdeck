@@ -183,13 +183,14 @@ impl LiveDashboard {
                 }
             }));
 
-        self.cpu_history_cells_drag(cells, (time, drag_bounds), cx)
+        self.cpu_history_cells_drag(cells, Arc::clone(history), (time, drag_bounds), cx)
     }
 
     /// Lets a press on the cells start a drag, and its release anywhere end it.
     fn cpu_history_cells_drag(
         &self,
         cells: gpui::Stateful<gpui::Div>,
+        history: Arc<CPUHistory>,
         (time, measured): (TimeWindow, Rc<Cell<Bounds<gpui::Pixels>>>),
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
@@ -206,6 +207,17 @@ impl LiveDashboard {
                 gpui::MouseButton::Left,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
                     window.prevent_default();
+                    // A press can be the first input after reopening. Pick the observation
+                    // ending at this cell, which the drag's horizontal second can precede.
+                    if !this.pointer_inside_window() {
+                        this.cpu_history_hover(
+                            &history,
+                            down_bounds.get(),
+                            event.position,
+                            Instant::now(),
+                            cx,
+                        );
+                    }
                     let second = cell_second(time, down_bounds.get(), event.position.x);
                     this.drag_begin_at(HOVER_SOURCE, (second, event.position), cx);
                 }),
