@@ -50,7 +50,7 @@ For each Flightdeck process, including the builder, and their simultaneous total
 | Measure | Workload and existing target |
 | --- | --- |
 | Recording | At rest and at 1,000 forks/s, at most 5% of one core over any five awake minutes and 6% over any awake minute. Apply [both CPU limits](#recording-cpu). Report 100 and 1,744 forks/s separately. Under 0.1% missed awake ticks over a day. Under 5% missed starts during a build with zero drops from a full event list. |
-| Memory and CPU | Recorder and builder each peak at or below 64 MiB in normal use. Apply the [memory limits](#recorder-and-builder-memory) for capacity and repair. Desktop within 1 GiB. Hidden app below 0.1% of one core even on recorder failure, visible Overview below 3%. |
+| Memory and CPU | Recorder and builder each peak at or below 64 MiB in normal use. Apply the [memory limits](#recorder-and-builder-memory) for capacity and repair. Desktop within 1 GiB. [Hidden desktop](#hidden-desktop-cpu) below 0.1% of one core over any five consecutive awake minutes, even on recorder failure. Visible Overview below 3%. |
 | Storage | At 1,000 processes, under 1.5 GB kept for a day and under 4 GiB written per day. Measure a real 24 hours including open files, sealing, summaries, retries and filesystem costs. Separate physical writes from logical bytes. |
 | Interaction | Overview and Apps with rankings, 1,320 × 900 points, at least 1,000 processes, 15 and 60 minutes. Reopen after 1 minute, 20 minutes and over an hour hidden. Reopen, range switch, hold, hover, scroll into view and append to live frame each within 100 ms at p95. No stale first frame on reopen. |
 | Longer ranges | After the switch, reopen and switch with ranking within 100 ms through one day and 500 ms at 30 days, p95. Report a week and 90 days. Keep first, warm and verified cold results separate. |
@@ -66,6 +66,14 @@ Count user and system CPU time for the recorder and all its helpers together, on
 Check every rolling window, including windows that cross minute boundaries. Allow at most 15 CPU seconds in 300 awake seconds and 3.6 CPU seconds in 60 awake seconds. The shorter limit gives a restart some room to catch up. The longer limit keeps the sustained cost at 5%.
 
 Run each required workload for at least 300 awake seconds. Report the worst window at each length and bound the uncertainty at both edges, including helper lifetimes. A lower bound above either limit is a miss, even in a short run. A pass requires both upper bounds within their limits. An incomplete run or an interval that straddles a limit leaves the check open.
+
+#### Hidden desktop CPU
+
+Measure the desktop process alone while its window is closed. Test normal recording and recorder failure separately. Count user and system CPU time, including work the desktop does to handle failures and retries. Sleep pauses the clock. Opening the window or restarting the desktop ends the interval.
+
+Require less than 300 ms of CPU time in every rolling 300 awake seconds. Report the highest CPU use over any 60 awake seconds separately. A short burst counts toward the five-minute total but has no separate limit.
+
+Measure at least five consecutive awake minutes per condition. Never combine separate waits. Bound the uncertainty at both edges of each window. A lower bound of 300 ms or more fails the check. A pass requires the upper bound to stay below 300 ms throughout. Leave shorter or inconclusive observations open.
 
 #### Recorder and builder memory
 
