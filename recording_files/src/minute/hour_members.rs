@@ -17,13 +17,13 @@ const ROWS: usize = BYTES / size_of::<Counts>();
 enum Table {
     Unread,
     Stream,
-    Kept(usize),
+    Kept([usize; MEASURES.len()]),
 }
 
 #[derive(Default)]
 pub(super) struct HourMembers {
     counts: Vec<Counts>,
-    /// First row of each input's Apps and groups. Their tables have independent bounds.
+    /// Each input's Apps and groups have independent counts for each measure.
     tables: Vec<[Table; 2]>,
 }
 
@@ -82,14 +82,40 @@ impl HourMembers {
                 read?;
                 return Ok(None);
             }
-            *table = Table::Kept(start);
+            *table = Table::Kept(keep_distinct(&mut self.counts, start, owners));
         }
-        let Table::Kept(start) = *table else {
+        let Table::Kept(starts) = table else {
             return Ok(None);
         };
-        let first = start.strict_add(measure.strict_mul(owners));
+        let first = starts[measure];
         Ok(Some(&self.counts[first..first.strict_add(owners)]))
     }
+}
+
+/// Measures often have identical coverage. Keep one copy of each distinct block
+/// so later minutes still fit without another pass over their members.
+fn keep_distinct(counts: &mut Vec<Counts>, start: usize, owners: usize) -> [usize; MEASURES.len()] {
+    let mut starts = [start; MEASURES.len()];
+    let mut end = start;
+    for measure in 0..MEASURES.len() {
+        let first = start.strict_add(measure.strict_mul(owners));
+        let block = first..first.strict_add(owners);
+        assert!(end <= first);
+        let same = starts[..measure].iter().copied().find(|&previous| {
+            counts[previous..previous.strict_add(owners)] == counts[block.clone()]
+        });
+        if let Some(previous) = same {
+            starts[measure] = previous;
+        } else {
+            if end < first {
+                counts.copy_within(block, end);
+            }
+            starts[measure] = end;
+            end = end.strict_add(owners);
+        }
+    }
+    counts.truncate(end);
+    starts
 }
 
 pub(super) fn expanded(counts: &Counts) -> [Evidence; SPANS] {

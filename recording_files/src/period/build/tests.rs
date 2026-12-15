@@ -1434,6 +1434,45 @@ fn an_hour_reads_members_once_per_table_even_across_chunks() {
 }
 
 #[test]
+fn an_hour_shares_equal_member_counts_without_losing_different_measures() {
+    // Goal: a busy hour keeps each measure's evidence without rereading the members.
+    // Method: use the same minute in twelve input positions. The last tool lacks one
+    // reading in the last span. Compare every measure with an independent count.
+    use crate::minute::{MinuteFile, ids};
+    let bytes = hour_column_minute(1_600);
+    let (source, length) = counted_column(&bytes, ids::MEMBERS);
+    let mut plain = MinuteFile::read(bytes.as_slice()).unwrap();
+    let apps = plain.apps(bytes.as_slice()).unwrap().len();
+    let groups = plain.groups(bytes.as_slice(), apps).unwrap().len();
+    let tables = [(false, apps), (true, groups)];
+    let mut hour = MinuteFile::for_hour();
+
+    for index in 0..12 {
+        hour.read_input(index, &source).unwrap();
+        for (group, owners) in tables {
+            hour.app_summaries_check(&source, (0, group), owners)
+                .unwrap();
+        }
+    }
+
+    for index in [11, 0] {
+        hour.read_input(index, &source).unwrap();
+        for (group, owners) in tables {
+            for measure in 0..crate::summary::MEASURES.len() {
+                let column = (measure, group);
+                assert_eq!(
+                    hour.app_summaries(&source, column, owners).unwrap(),
+                    plain
+                        .app_summaries(bytes.as_slice(), column, owners)
+                        .unwrap()
+                );
+            }
+        }
+    }
+    assert_eq!(source.read.get(), 12 * 2 * length);
+}
+
+#[test]
 fn a_small_hour_reads_each_owner_summary_only_once_per_level() {
     // Goal: a whole column that fits in one merge needs no separate validation pass.
     // Method: count the last group's summary bytes, beyond the first read.
@@ -1442,27 +1481,41 @@ fn a_small_hour_reads_each_owner_summary_only_once_per_level() {
     assert_eq!(hour_column_reads(400, summary), 2);
 }
 
-fn hour_column_reads(programs: u32, id: u64) -> u64 {
-    let minute = minute_file_of((1, HOUR * 60), 0..60, |second| {
+fn hour_column_minute(programs: u32) -> Vec<u8> {
+    minute_file_of((1, HOUR * 60), 0..60, |second| {
         (0..programs)
             .map(|program| {
                 let value = i64::from(program) * i64::try_from(second).unwrap();
-                tool(program, value, value)
+                let mut process = tool(program, value, value);
+                if program == programs - 1 && second == 59 {
+                    process
+                        .usage
+                        .withhold(crate::second::THREADS, Absence::Refused);
+                }
+                process
             })
             .collect()
-    });
+    })
+}
+
+fn counted_column(minute: &[u8], id: u64) -> (CountingSource<'_>, u64) {
     let mut file = crate::column::ColumnFile::new();
-    file.read(minute.as_slice(), crate::minute::MINUTE_MAGIC)
-        .unwrap();
+    file.read(minute, crate::minute::MINUTE_MAGIC).unwrap();
     let column = file.entry(id).unwrap();
     let start = u64::from(column.offset);
     let length = u64::from(column.stored_bytes);
     assert!(start >= u64::try_from(crate::bounds::FIRST_READ_BYTES).unwrap());
     let source = CountingSource {
-        bytes: &minute,
+        bytes: minute,
         counted: vec![(start, start + length)],
         read: std::cell::Cell::new(0),
     };
+    (source, length)
+}
+
+fn hour_column_reads(programs: u32, id: u64) -> u64 {
+    let minute = hour_column_minute(programs);
+    let (source, length) = counted_column(&minute, id);
 
     let mut bytes = Vec::new();
     let losses = HourBuilder::hour()
