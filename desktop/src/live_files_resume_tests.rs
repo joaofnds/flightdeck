@@ -51,7 +51,9 @@ fn a_show_of_a_page_the_files_draw_is_measured_to_the_frame_that_draws_the_newes
     context.run_until_parked();
     context.update(gpui::Window::simulate_next_frame);
 
-    let sample = page.read_with(&context, |page, _| page.resume_metrics.after(before));
+    let sample = page.read_with(&context, |page, _| {
+        page.resume_metrics.after(before).unwrap()
+    });
     assert_eq!(
         sample.map(|sample| sample["sample"]["second"].clone()),
         Some((MORNING + 2).into())
@@ -98,7 +100,9 @@ fn a_show_of_a_window_hidden_as_it_began_following_macos_draws_the_newest_second
     context.run_until_parked();
     context.update(gpui::Window::simulate_next_frame);
 
-    let sample = page.read_with(&context, |page, _| page.resume_metrics.after(before));
+    let sample = page.read_with(&context, |page, _| {
+        page.resume_metrics.after(before).unwrap()
+    });
     assert_eq!(
         sample.map(|sample| sample["sample"]["second"].clone()),
         Some((MORNING + 2).into())
@@ -139,7 +143,9 @@ fn a_show_whose_read_of_the_files_failed_names_the_failure(cx: &mut TestAppConte
     context.update(gpui::Window::simulate_next_frame);
     set_mode(&path, 0o700);
 
-    let sample = page.read_with(&context, |page, _| page.resume_metrics.after(before));
+    let sample = page.read_with(&context, |page, _| {
+        page.resume_metrics.after(before).unwrap()
+    });
     let failure = FilesError::Read(ReadError::Unreadable(io::ErrorKind::PermissionDenied));
     assert_eq!(
         sample.map(|sample| sample["sample"]["files_failure"].clone()),
@@ -162,13 +168,15 @@ fn a_scroll_on_a_page_the_files_draw_is_measured_to_the_frame_that_draws_the_cha
     let (page, mut context) = overview_short_from_files(cx, "files-resume-scrolled");
 
     let before = page.update(&mut context, |page, cx| {
-        let before = page.resume_begin_scroll();
+        let before = page.resume_begin_scroll(page.resume_scroll_start().unwrap());
         scroll_to_status(page, cx);
         before
     });
     context.run_until_parked();
 
-    let sample = page.read_with(&context, |page, _| page.resume_metrics.after(before));
+    let sample = page.read_with(&context, |page, _| {
+        page.resume_metrics.after(before).unwrap()
+    });
     assert_eq!(
         sample.map(|sample| sample["sample"]["frames"].clone()),
         Some(2.into())
@@ -187,14 +195,16 @@ fn a_scroll_that_shows_no_chart_unread_is_measured_to_its_first_frame(cx: &mut T
     let (page, mut context) = overview_short_from_files(cx, "files-resume-scrolled-in-place");
 
     let before = page.update(&mut context, |page, cx| {
-        let before = page.resume_begin_scroll();
+        let before = page.resume_begin_scroll(page.resume_scroll_start().unwrap());
         page.list.scroll_to(gpui::ListOffset::default());
         cx.notify();
         before
     });
     context.run_until_parked();
 
-    let sample = page.read_with(&context, |page, _| page.resume_metrics.after(before));
+    let sample = page.read_with(&context, |page, _| {
+        page.resume_metrics.after(before).unwrap()
+    });
     assert_eq!(
         sample.map(|sample| sample["sample"]["frames"].clone()),
         Some(1.into())
@@ -220,7 +230,9 @@ fn a_page_moved_to_that_the_files_draw_is_measured_to_the_frame_that_draws_its_c
     });
     context.run_until_parked();
 
-    let sample = page.read_with(&context, |page, _| page.resume_metrics.after(before));
+    let sample = page.read_with(&context, |page, _| {
+        page.resume_metrics.after(before).unwrap()
+    });
     let route = sample.map(|sample| sample["sample"]["route"].clone());
     assert_eq!(route, Some("cpu".into()));
     close_dashboard_window(&mut context, &page);
@@ -276,11 +288,15 @@ fn a_scroll_whose_read_for_its_frame_changes_nothing_is_measured_to_that_frame(
     // that asks for, and read how many frames the sample counted.
     let (page, mut context) = overview_short_from_files(cx, "files-resume-scrolled-wider");
 
-    let before = page.update(&mut context, |page, _| page.resume_begin_scroll());
+    let before = page.update(&mut context, |page, _| {
+        page.resume_begin_scroll(page.resume_scroll_start().unwrap())
+    });
     context.simulate_resize(gpui::size(gpui::px(1328.0), gpui::px(500.0)));
     context.run_until_parked();
 
-    let sample = page.read_with(&context, |page, _| page.resume_metrics.after(before));
+    let sample = page.read_with(&context, |page, _| {
+        page.resume_metrics.after(before).unwrap()
+    });
     assert_eq!(
         sample.map(|sample| sample["sample"]["frames"].clone()),
         Some(1.into())
@@ -307,7 +323,9 @@ fn a_range_switch_on_a_page_the_files_draw_is_measured_to_its_next_frame(cx: &mu
     context.run_until_parked();
     context.update(gpui::Window::simulate_next_frame);
 
-    let sample = page.read_with(&context, |page, _| page.resume_metrics.after(before));
+    let sample = page.read_with(&context, |page, _| {
+        page.resume_metrics.after(before).unwrap()
+    });
     let sample = sample.map(|sample| sample["sample"]["route"].clone());
     assert_eq!(sample, Some("cpu".into()));
     close_dashboard_window(&mut context, &page);
@@ -334,7 +352,9 @@ fn a_hold_on_a_page_the_files_draw_is_measured_to_the_frame_of_the_held_second(
     context.run_until_parked();
     context.update(gpui::Window::simulate_next_frame);
 
-    let sample = page.read_with(&context, |page, _| page.resume_metrics.after(before));
+    let sample = page.read_with(&context, |page, _| {
+        page.resume_metrics.after(before).unwrap()
+    });
     let sample = sample.map(|sample| sample["sample"]["second"].clone());
     assert_eq!(sample, Some(MORNING.into()));
     close_dashboard_window(&mut context, &page);

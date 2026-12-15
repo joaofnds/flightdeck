@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use crate::footprint::Footprint;
 use collector::clock::Timebase;
 use collector::processes::{Usage, read_usage};
-use gpui::{Context, Window};
+use gpui::{Context, ListOffset, Window};
 use serde_json::{Value, json};
 
 use crate::live_dashboard::LiveDashboard;
@@ -19,11 +19,14 @@ pub(crate) struct ResumeMetrics {
     /// never came, such as the show of a window already visible, has no report to pass over.
     show_unreported: bool,
     frame_pending: bool,
-    result: Value,
+    result: Option<Value>,
     count: u64,
 }
 
-struct Started {
+#[derive(Debug)]
+pub(crate) struct ScrollUnmoved;
+
+pub(crate) struct Started {
     clock: Instant,
     timebase: Timebase,
     pid: i32,
@@ -39,7 +42,7 @@ struct Checkpoint {
 }
 
 /// What makes the first frame of an epoch fresh.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 enum FreshCause {
     /// Readings newer than the checkpoint's, as after a show.
     Reading,
@@ -51,6 +54,10 @@ enum FreshCause {
     Hold,
     /// The readings of every chart a scroll brought into view.
     Scroll,
+    /// The list has to draw its rebuilt rows before it can take the wheel.
+    WheelHeld,
+    /// Where the list stood when the rebuilt rows were drawn, before applying the wheel.
+    WheelReleased(ListOffset),
 }
 
 impl FreshCause {
@@ -58,7 +65,10 @@ impl FreshCause {
     /// the files, since which charts are in view is known only once a frame drew them, as after
     /// a scroll and on a page moved to.
     fn fresh_at_files_frame(self) -> bool {
-        matches!(self, FreshCause::Scroll | FreshCause::Navigation)
+        matches!(
+            self,
+            FreshCause::Scroll | FreshCause::WheelReleased(_) | FreshCause::Navigation
+        )
     }
 }
 
@@ -80,14 +90,24 @@ impl ResumeMetrics {
             return;
         }
         match Self::begin_read(checkpoint) {
-            Ok(started) => {
-                self.started = Some(started);
-                self.show_unreported = false;
-                self.frame_pending = false;
-                self.result = Value::Null;
-                self.count += 1;
-            }
+            Ok(started) => self.begin_started(started),
             Err(error) => eprintln!("Resume measurement start: {error}"),
+        }
+    }
+
+    fn begin_started(&mut self, started: Started) {
+        self.started = Some(started);
+        self.frame_pending = false;
+        self.result = None;
+        self.count += 1;
+    }
+
+    pub(crate) fn wheel_released(&mut self, from: ListOffset) {
+        if let Some(started) = &mut self.started
+            && matches!(started.fresh_cause, FreshCause::WheelHeld)
+        {
+            started.fresh_cause = FreshCause::WheelReleased(from);
+            started.render_ms = None;
         }
     }
 
@@ -117,14 +137,14 @@ impl ResumeMetrics {
         self.count
     }
 
-    pub(crate) fn after(&self, count: u64) -> Option<Value> {
-        if self.count <= count {
-            return None;
+    pub(crate) fn after(&self, count: u64) -> Result<Option<Value>, ScrollUnmoved> {
+        if self.count <= count || self.started.is_some() {
+            return Ok(None);
         }
-        if self.started.is_some() {
-            return None;
+        if self.result.is_none() {
+            return Err(ScrollUnmoved);
         }
-        Some(self.result())
+        Ok(Some(self.result()))
     }
 
     fn finish(&mut self, dashboard: &Frame) -> std::io::Result<()> {
@@ -138,7 +158,7 @@ impl ResumeMetrics {
         let after = read_usage(started.timebase, started.pid)?
             .map_err(|error| std::io::Error::other(format!("resume counters: {error:?}")))?;
         let footprint = Footprint::read()?;
-        self.result = json!({
+        self.result = Some(json!({
             "fresh_render_start_ms":started.render_ms,
             "fresh_cpu_frame_ms":elapsed.as_secs_f64() * 1000.0,
             "cpu_ms":Duration::from_nanos(after.user_ns + after.system_ns
@@ -151,7 +171,7 @@ impl ResumeMetrics {
             "route":dashboard.route, "hold_failure":dashboard.hold_failure,
             "files_failure":dashboard.files_failure,
             "scope":"Visibility or navigation through CPU frame completion; excludes GPU display",
-        });
+        }));
         self.started = None;
         Ok(())
     }
@@ -220,11 +240,23 @@ impl LiveDashboard {
         self.resume_begin(FreshCause::Hold)
     }
 
-    /// Starts a measurement epoch for a scroll the page's list just took, whose frame is fresh
-    /// once it draws the readings of every chart the scroll brought into view, and answers the
-    /// epoch count before it.
-    pub(crate) fn resume_begin_scroll(&mut self) -> u64 {
-        self.resume_begin(FreshCause::Scroll)
+    /// Takes the counters before dispatch, so the sample includes the cost of the wheel itself.
+    pub(crate) fn resume_scroll_start(&self) -> std::io::Result<Started> {
+        ResumeMetrics::begin_read(&Checkpoint {
+            renders: self.renders,
+            fresh_cause: FreshCause::Scroll,
+        })
+    }
+
+    /// Keeps the sample only where the wheel moved the list or was held for the next frame.
+    pub(crate) fn resume_begin_scroll(&mut self, mut started: Started) -> u64 {
+        let before = self.resume_metrics.count();
+        if self.wheel_hold.distance() != gpui::px(0.0) {
+            started.fresh_cause = FreshCause::WheelHeld;
+        }
+
+        self.resume_metrics.begin_started(started);
+        before
     }
 
     fn resume_begin(&mut self, fresh_cause: FreshCause) -> u64 {
@@ -247,6 +279,14 @@ impl LiveDashboard {
             return;
         }
 
+        // Opposite wheel inputs can cancel before paint. Zero distance schedules
+        // no release callback, so the first frame settles the refusal itself.
+        if matches!(started.fresh_cause, FreshCause::WheelHeld)
+            && self.wheel_hold.distance() == gpui::px(0.0)
+        {
+            self.resume_metrics.started = None;
+            return;
+        }
         started.render_ms = Some(started.clock.elapsed().as_secs_f64() * 1000.0);
         if self.incident_loading() || !self.resume_frame_ready() {
             return;
@@ -272,6 +312,17 @@ impl LiveDashboard {
         let Some(started) = &self.resume_metrics.started else {
             return;
         };
+        if started.render_ms.is_none() {
+            return;
+        }
+        // GPUI clamps scroll_by at the bottom during layout, after the wheel was released.
+        if let FreshCause::WheelReleased(from) = started.fresh_cause {
+            let top = self.list.logical_scroll_top();
+            if from.item_ix == top.item_ix && from.offset_in_item == top.offset_in_item {
+                self.resume_metrics.started = None;
+                return;
+            }
+        }
         if self.incident_loading() || !started.fresh_cause.fresh_at_files_frame() {
             return;
         }
@@ -309,7 +360,10 @@ impl LiveDashboard {
         match started.fresh_cause {
             FreshCause::Switch => true,
             // These epochs end as a frame ends, in `measure_files_frame_drawn`.
-            FreshCause::Navigation | FreshCause::Scroll => false,
+            FreshCause::Navigation
+            | FreshCause::Scroll
+            | FreshCause::WheelHeld
+            | FreshCause::WheelReleased(_) => false,
             FreshCause::Hold => self.held_reading().is_some_and(|reading| reading.complete),
             // The page reads the files in the first frame after a show.
             FreshCause::Reading => self.files_chart_read_since_hidden(),
@@ -352,7 +406,7 @@ mod tests {
         });
 
         assert!(result.is_err());
-        assert!(metrics.after(previous).is_none());
+        assert!(metrics.after(previous).unwrap().is_none());
     }
 
     #[test]
@@ -382,7 +436,7 @@ mod tests {
             .unwrap();
 
         assert!(metrics.started.is_some());
-        assert!(metrics.after(first).is_none());
+        assert!(metrics.after(first).unwrap().is_none());
     }
 
     #[test]
@@ -411,7 +465,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            metrics.after(previous).unwrap()["sample"]["hold_failure"],
+            metrics.after(previous).unwrap().unwrap()["sample"]["hold_failure"],
             "the second's minute is gone"
         );
     }

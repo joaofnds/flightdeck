@@ -58,6 +58,46 @@ measured_command_case!(
 );
 
 #[gpui::test]
+fn a_move_names_only_the_hover_it_started(cx: &mut TestAppContext) {
+    // Put an independent pointer hover in the report first. Match the requested move
+    // to its own reading and check a repeat cannot claim either timing.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.draw_readings_to(10_000);
+    driver.draw_frame();
+    let bounds = crate::charts::plot_bounds(driver.context.debug_bounds("live-cpu-plot").unwrap());
+    driver
+        .context
+        .simulate_mouse_move(bounds.center(), None, gpui::Modifiers::none());
+    driver.draw_frame();
+    let command = format!(
+        "move {} {}",
+        f32::from(bounds.right()) - 1.0,
+        f32::from(bounds.center().y)
+    );
+
+    let moved = driver.send(&command).unwrap();
+    driver.draw_frame();
+    let repeated = driver.send(&command).unwrap();
+    let report = driver.send("hovers").unwrap();
+
+    let moved: serde_json::Value = serde_json::from_str(&moved).unwrap();
+    let repeated: serde_json::Value = serde_json::from_str(&repeated).unwrap();
+    let report: serde_json::Value = serde_json::from_str(&report).unwrap();
+    let latest = report["result"]["latest"].as_array().unwrap();
+    assert_eq!(latest.len(), 2);
+    let requested = moved["result"]["hover_id"].as_u64().unwrap();
+    assert_ne!(latest[0]["hover_id"], requested);
+    assert_eq!(latest[1]["hover_id"], requested);
+    assert!(latest[1]["complete_ms"].is_number());
+    assert_eq!(
+        repeated["result"].get("hover_id"),
+        Some(&serde_json::Value::Null)
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
 fn a_window_answers_a_command_as_it_arrives(cx: &mut TestAppContext) {
     // Goal: a controlled window takes a command the moment the socket sends it, rather than at
     // a timer it wakes for between commands, so the app's CPU measured through the socket is
@@ -228,9 +268,147 @@ fn a_measured_command_s_epoch_ends_as_its_fresh_frame_finishes_drawing(cx: &mut 
 
     let (view, context) = (&harness.driver.view, &harness.driver.context);
     let sample = view.read_with(context, |dashboard, _| {
-        dashboard.resume_metrics.after(before)
+        dashboard.resume_metrics.after(before).unwrap()
     });
     assert!(sample.is_some());
+    harness.teardown();
+}
+
+#[gpui::test]
+fn profile_scroll_survives_the_late_report_of_the_app_s_own_show(cx: &mut TestAppContext) {
+    // Delay the visibility callback until after wheel dispatch. Its earlier show
+    // must not replace the measurement that belongs to the scroll.
+    let mut harness = ControlHarness::scrollable(cx);
+    let driver = &mut harness.driver;
+    driver.send("show");
+    driver.draw_frame();
+
+    driver.context.update(|window, cx| {
+        let before = super::profile_scroll(
+            &["profile-scroll", "600", "300", "24"],
+            &driver.view,
+            window,
+            cx,
+        )
+        .unwrap();
+        driver
+            .view
+            .update(cx, |page, cx| page.observe_visibility_callback(true, cx));
+        assert_eq!(driver.view.read(cx).resume_metrics.count(), before + 1);
+    });
+    harness.teardown();
+}
+
+#[gpui::test]
+fn profile_scroll_refuses_opposite_wheels_that_cancel_before_paint(cx: &mut TestAppContext) {
+    // Send an equal and opposite wheel in the same dispatch. No distance will
+    // be released and the command must finish without waiting for a timeout.
+    let mut harness = ControlHarness::scrollable(cx);
+    let driver = &mut harness.driver;
+    driver.draw_frame();
+
+    let before = driver.context.update(|window, cx| {
+        driver.view.update(cx, |page, _| page.rebuild());
+        let before = super::profile_scroll(
+            &["profile-scroll", "600", "300", "24"],
+            &driver.view,
+            window,
+            cx,
+        )
+        .unwrap();
+        let opposite = super::scroll_vertical(&["scroll", "600", "300", "-24"]).unwrap();
+        window.dispatch_event(opposite, cx);
+        before
+    });
+    driver.draw_frame();
+
+    assert!(driver.view.read_with(&driver.context, |page, _| {
+        page.resume_metrics.after(before).is_err()
+    }));
+    harness.teardown();
+}
+
+#[gpui::test]
+fn profile_scroll_waits_for_the_chart_a_held_wheel_brings_into_view(cx: &mut TestAppContext) {
+    // Goal: a chart first seen after releasing the wheel must draw its readings before the
+    // sample ends. Method: wheel down a short Overview after a rebuild and count all three
+    // frames, the rebuilt rows, the scroll and the newly read charts.
+    let mut harness = ControlHarness::scrollable(cx);
+    let driver = &mut harness.driver;
+    driver
+        .context
+        .simulate_resize(gpui::size(gpui::px(1320.0), gpui::px(500.0)));
+    driver.draw_frame();
+    assert!(driver.context.debug_bounds("live-power-plot").is_none());
+    driver
+        .view
+        .update(&mut driver.context, |page, _| page.rebuild());
+
+    let reply = driver.profile_scroll("profile-scroll 600 300 300");
+
+    let reply: serde_json::Value = serde_json::from_str(&reply).unwrap();
+    assert_eq!(reply["result"]["sample"]["frames"], 3);
+    assert!(driver.context.debug_bounds("live-power-plot").is_some());
+    harness.teardown();
+}
+
+#[gpui::test]
+fn profile_scroll_counts_the_frame_that_releases_the_wheel_before_the_scrolled_frame(
+    cx: &mut TestAppContext,
+) {
+    // Goal: a wheel held while the list draws its new rows is timed from dispatch through the
+    // frame that shows the scroll. Method: rebuild Overview before sending a small scroll, then
+    // count the frames in the reply and check where the wheel left the list.
+    let mut harness = ControlHarness::scrollable(cx);
+    let driver = &mut harness.driver;
+    driver.draw_frame();
+    driver
+        .view
+        .update(&mut driver.context, |page, _| page.rebuild());
+
+    let reply = driver.profile_scroll("profile-scroll 600 300 24");
+
+    let reply: serde_json::Value = serde_json::from_str(&reply).unwrap();
+    assert_eq!(reply["result"]["sample"]["frames"], 2);
+    let top = driver
+        .view
+        .read_with(&driver.context, |page, _| page.list.logical_scroll_top());
+    assert_eq!(top.offset_in_item, gpui::px(24.0));
+    harness.teardown();
+}
+
+#[gpui::test]
+fn profile_scroll_measures_an_immediate_wheel_to_its_first_frame(cx: &mut TestAppContext) {
+    // Goal: a wheel that needs no hold or new readings takes one frame. Method: draw
+    // Overview and scroll a short distance with its rows unchanged.
+    let mut harness = ControlHarness::scrollable(cx);
+    let driver = &mut harness.driver;
+    driver.draw_frame();
+
+    let reply = driver.profile_scroll("profile-scroll 600 300 24");
+
+    let reply: serde_json::Value = serde_json::from_str(&reply).unwrap();
+    assert_eq!(reply["result"]["sample"]["frames"], 1);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn profile_scroll_refuses_a_held_wheel_clamped_at_the_bottom(cx: &mut TestAppContext) {
+    // Goal: a wheel held at the end of the list answers that it moved nothing at the first
+    // poll. Method: draw the end of Overview, rebuild its rows and wheel farther down.
+    let mut harness = ControlHarness::scrollable(cx);
+    let driver = &mut harness.driver;
+    driver
+        .view
+        .read_with(&driver.context, |page, _| page.list.scroll_to_end());
+    driver.draw_frame();
+    driver
+        .view
+        .update(&mut driver.context, |page, _| page.rebuild());
+
+    let reply = driver.profile_scroll("profile-scroll 600 300 24");
+
+    assert_eq!(reply, failure(SCROLL_UNMOVED));
     harness.teardown();
 }
 
@@ -353,6 +531,14 @@ struct ControlHarness {
 }
 
 impl ControlHarness {
+    /// Enable profiling and fill Overview so a wheel over its charts reaches the list.
+    fn scrollable(cx: &mut TestAppContext) -> Self {
+        let mut harness = Self::setup(cx);
+        harness.driver.send("profile-resume");
+        harness.driver.draw_readings_to(10_000);
+        harness
+    }
+
     /// Opens a window on Overview over the files of a recording that holds nothing yet, its
     /// clock at wall second 10,001, that takes its commands from the driver, as a window
     /// launched with a control socket takes them from the socket.
@@ -461,6 +647,24 @@ impl ControlDriver {
     /// Sends `line` as the socket does, then answers the window's reply once the window has
     /// taken the command, or none while the command still waits.
     fn send(&mut self, line: &str) -> Option<String> {
+        match self.send_pending(line).try_recv() {
+            Ok(answer) => Some(answer),
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => panic!("the window dropped the command"),
+        }
+    }
+
+    /// Lets the window draw the frames the scroll asks for and reads the first poll's reply.
+    fn profile_scroll(&mut self, line: &str) -> String {
+        let reply = self.send_pending(line);
+
+        self.context.executor().advance_clock(super::READING_POLL);
+        self.context.run_until_parked();
+
+        reply.try_recv().unwrap()
+    }
+
+    fn send_pending(&mut self, line: &str) -> mpsc::Receiver<String> {
         let (reply, replies) = mpsc::channel();
         self.commands
             .send(Command {
@@ -470,10 +674,6 @@ impl ControlDriver {
             .unwrap();
 
         self.context.run_until_parked();
-        match replies.try_recv() {
-            Ok(answer) => Some(answer),
-            Err(mpsc::TryRecvError::Empty) => None,
-            Err(mpsc::TryRecvError::Disconnected) => panic!("the window dropped the command"),
-        }
+        replies
     }
 }

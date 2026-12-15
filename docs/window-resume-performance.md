@@ -329,10 +329,18 @@ first after that read failed, which the sample's `files_failure` then names. Aft
 `profile-navigate` it is the first frame that draws the charts in view from the files read for the
 page moved to. `profile-scroll X Y DELTA_Y` scrolls `DELTA_Y` points down at the point `X Y` as a
 scroll wheel does and returns the first frame that draws from the files every chart the scroll
-brought into view. It refuses a scroll that moves no list, since no frame follows one. A sample's
-`frames` counts the frames drawn from the timed input to the measured frame, two where the scroll
-brought a chart into view, since the page learns which charts are in view only from the frame
-that drew them.
+brought into view. Timing starts at dispatch. When the list has just rebuilt its rows, it waits
+one frame before applying the wheel distance. That frame counts toward `frames` and cannot finish
+the measurement. A newly visible chart can take a further frame to populate once the page knows
+which charts are in view. A scroll that leaves the list in place is refused, including one
+clamped at the end of the list.
+
+To measure pointer moves, match each `move X Y` reply's `hover_id` to the same ID in
+`hovers.latest` for that window. Check the route and second as well as `complete_ms`. A null
+ID means the move started no new preview, as when it stayed on the same second. A null time
+means the preview never completed successfully. Scrolling can bring a new plot under a
+stationary pointer and produce its own timing. The total count includes those hovers too.
+Read the report before its last 64 entries roll past the moves under test.
 
 For a return after a gap, minimize the window, wait out the gap while the recording process
 records, and issue `profile-cycle`. Polling `state` while the measured frame is pending forces

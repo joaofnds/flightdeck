@@ -137,7 +137,7 @@ fn hold_adopt(hovered: Preview, fresh: Preview, request: &Request) -> Preview {
         base_request: request.clone(),
         layout: None,
         header_height: None,
-        hovered_at: None,
+        hover_start: None,
         ..hovered
     }
 }

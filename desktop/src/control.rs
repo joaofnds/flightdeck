@@ -397,10 +397,7 @@ fn profile_hold(
     }))
 }
 
-/// Scrolls at the point, as a scroll wheel does, starts a measurement epoch where that moved the
-/// page's list, and answers the epoch count before it. The epoch starts once the list took the
-/// scroll, before the frame the scroll asks for, since the list only keeps its new offset then.
-/// A scroll that moved no list is refused, since no frame follows it.
+/// Times a wheel from dispatch, including a frame the list needs before it takes the wheel.
 fn profile_scroll(
     words: &[&str],
     dashboard: &Entity<LiveDashboard>,
@@ -414,13 +411,19 @@ fn profile_scroll(
         (top.item_ix, top.offset_in_item)
     };
     let scrolled_from = scroll_top(cx);
+    let held = dashboard.read(cx).wheel_hold.distance();
+    let started = dashboard
+        .read(cx)
+        .resume_scroll_start()
+        .map_err(|error| error.to_string())?;
 
     window.dispatch_event(event, cx);
-    if scroll_top(cx) == scrolled_from {
+    let distance = dashboard.read(cx).wheel_hold.distance();
+    if scroll_top(cx) == scrolled_from && (distance == held || distance == px(0.0)) {
         return Err(SCROLL_UNMOVED.to_owned());
     }
 
-    Ok(dashboard.update(cx, |dashboard, _| dashboard.resume_begin_scroll()))
+    Ok(dashboard.update(cx, |dashboard, _| dashboard.resume_begin_scroll(started)))
 }
 
 /// Refuses a measured command while measurements are off, since its epoch would never begin
@@ -443,8 +446,10 @@ async fn resume_frame(
         let result = cx
             .update(|_, cx| dashboard.read(cx).resume_metrics.after(before))
             .ok()?;
-        if let Some(result) = result {
-            return Some(json!({"ok":true, "result":result}).to_string());
+        match result {
+            Ok(Some(result)) => return Some(json!({"ok":true, "result":result}).to_string()),
+            Ok(None) => {}
+            Err(_) => return Some(failure(SCROLL_UNMOVED)),
         }
     }
     Some(failure(&format!(
@@ -577,6 +582,14 @@ fn execute(
         "help" => Ok(json!(HELP)),
         "drag" => drag(words, window, cx),
         "accessibility" => accessibility(words),
+        "move" => {
+            // A later layout can start another hover under the stationary pointer.
+            let before = dashboard.read(cx).hover_timings.started();
+            let mut answer = pointer(words, window, cx)?;
+            let after = dashboard.read(cx).hover_timings.started();
+            answer["hover_id"] = json!((after != before).then_some(after));
+            Ok(answer)
+        }
         _ => pointer(words, window, cx),
     }
 }

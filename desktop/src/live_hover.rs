@@ -47,7 +47,7 @@ pub struct Preview {
     pub retarget_geometry: bool,
     /// When the app began handling what put the pointer over the target, while the hover's
     /// timing runs.
-    pub hovered_at: Option<std::time::Instant>,
+    pub hover_start: Option<timings::HoverStart>,
 }
 
 impl Target {
@@ -96,7 +96,7 @@ impl Preview {
             layout: None,
             header_height: None,
             retarget_geometry: false,
-            hovered_at: None,
+            hover_start: None,
         }
     }
 }

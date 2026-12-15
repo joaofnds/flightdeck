@@ -35,7 +35,7 @@ impl LiveDashboard {
         }
 
         if let Some(preview) = &mut self.preview {
-            preview.hovered_at = Some(hovered_at);
+            preview.hover_start = Some(self.hover_timings.start(hovered_at));
         }
         self.hover_timed();
     }
@@ -96,16 +96,17 @@ impl LiveDashboard {
         if !preview.complete {
             return;
         }
-        let Some(hovered_at) = preview.hovered_at.take() else {
+        let Some(start) = preview.hover_start.take() else {
             return;
         };
 
         let complete = if preview.failure.is_some() {
             None
         } else {
-            Some(hovered_at.elapsed())
+            Some(start.at.elapsed())
         };
         self.hover_timings.push(HoverTiming {
+            id: start.id,
             route: preview.base_request.route.clone(),
             second: preview.target.second,
             complete,
@@ -220,11 +221,12 @@ impl LiveDashboard {
 /// Records the hover of `preview` as ended before the page held its readings, where its timing
 /// still runs.
 fn hover_unfinished(timings: &mut HoverTimings, preview: &Preview) {
-    if preview.hovered_at.is_none() {
+    let Some(start) = preview.hover_start else {
         return;
-    }
+    };
 
     timings.push(HoverTiming {
+        id: start.id,
         route: preview.base_request.route.clone(),
         second: preview.target.second,
         complete: None,

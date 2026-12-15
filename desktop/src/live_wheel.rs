@@ -23,6 +23,11 @@ pub(crate) struct WheelHold {
 }
 
 impl WheelHold {
+    #[cfg(feature = "automation")]
+    pub(crate) fn distance(&self) -> Pixels {
+        self.held.get()
+    }
+
     pub(crate) fn rows_rebuilt(&self) {
         self.rebuilds.set(self.rebuilds.get() + 1);
     }
@@ -104,6 +109,9 @@ impl LiveDashboard {
     }
 
     fn wheel_released(&mut self, distance: Pixels, cx: &mut Context<Self>) {
+        #[cfg(feature = "automation")]
+        self.resume_metrics
+            .wheel_released(self.list.logical_scroll_top());
         self.list.scroll_by(distance);
         self.reading_layout_scrolled();
         cx.notify();
