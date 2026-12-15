@@ -7,6 +7,29 @@ use super::{InputDriver, InputHarness, OPENED_SECOND};
 use crate::live_projection::files_projection::tests::{appender_start, tick_at};
 
 #[gpui::test]
+fn a_move_before_repaint_shows_the_app_under_the_pointer(cx: &mut TestAppContext) {
+    // Wake the files reader under the displayed plot, then move before GPUI draws
+    // again. The worker count and the App totals should both follow the pointer.
+    let mut harness = open_example(cx, &EXAMPLE_TICKS);
+    let position = harness.driver.second_position(APP_CPU_PLOT, 898.5 / 900.0);
+
+    append_example_ticks(
+        &harness.driver.shown_recording(),
+        [2; 16],
+        OPENED_SECOND,
+        &EXAMPLE_TICKS,
+    );
+    harness.driver.clock_second.set(OPENED_SECOND + 4);
+    harness
+        .driver
+        .move_before_repaint(position, super::LiveDashboard::files_chart_wake);
+
+    assert_eq!(harness.driver.page_shown_second(), Some(OPENED_SECOND - 2));
+    harness.driver.expect_visible(&HOVERED_DETAILS);
+    harness.teardown();
+}
+
+#[gpui::test]
 fn a_hover_on_the_app_s_chart_shows_the_hovered_second_s_app_and_process_groups(
     cx: &mut TestAppContext,
 ) {
@@ -324,9 +347,21 @@ const fn example_values(cpu: i64, resident: i64, energy: i64) -> [i64; PROCESS_R
 /// before the window's clock, in a window wide and tall enough to show the whole page.
 fn open_example(cx: &mut TestAppContext, ticks: &[&[ExampleProcess]]) -> InputHarness {
     let recording = InputHarness::recording();
-    let mut appender = appender_start(&Recording::open(&recording).unwrap(), [1; 16]);
-    let mut second = Second::new();
     let first = OPENED_SECOND - u64::try_from(ticks.len()).unwrap();
+    append_example_ticks(&recording, [1; 16], first, ticks);
+    let mut harness = InputHarness::open_over(cx, "apps", recording);
+    harness.driver.resize_window(1536.0, 4000.0);
+    harness
+}
+
+fn append_example_ticks(
+    recording: &std::path::Path,
+    run: [u8; 16],
+    first: u64,
+    ticks: &[&[ExampleProcess]],
+) {
+    let mut appender = appender_start(&Recording::open(recording).unwrap(), run);
+    let mut second = Second::new();
     for (tick, processes) in (0..).zip(ticks) {
         tick_at(&mut second, first + tick, tick);
         for &(pid, program, values) in *processes {
@@ -335,9 +370,6 @@ fn open_example(cx: &mut TestAppContext, ticks: &[&[ExampleProcess]]) -> InputHa
         assert_eq!(appender.append(&second, example_program), Outcome::Written);
     }
     appender.close();
-    let mut harness = InputHarness::open_over(cx, "apps", recording);
-    harness.driver.resize_window(1536.0, 4000.0);
-    harness
 }
 
 impl InputDriver {

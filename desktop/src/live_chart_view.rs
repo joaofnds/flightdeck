@@ -26,6 +26,67 @@ pub(crate) struct ChartLook {
     pub(crate) time: Option<charts::TimeWindow>,
 }
 
+/// A move hits the last painted plot, even when the files have advanced its axis
+/// and replaced its panel before GPUI installs the next frame's listeners.
+struct PaintedPlot {
+    panel: Rc<Panel>,
+    request: crate::live_request::Request,
+    range: crate::time_range::Range,
+    recording: Option<std::path::PathBuf>,
+    window: Option<charts::TimeWindow>,
+}
+
+impl PaintedPlot {
+    fn of(page: &LiveDashboard, panel: &Rc<Panel>) -> Self {
+        Self {
+            panel: Rc::clone(panel),
+            // Apps keeps drawing the prior group until coverage for the pick arrives.
+            request: crate::live_request::Request {
+                executable: page.displayed_group().cloned(),
+                route: page.request.route.clone(),
+                app: page.request.app.clone(),
+                second: page.request.second,
+            },
+            range: page.displayed_range(),
+            recording: page.files_shown_recording().map(ToOwned::to_owned),
+            window: page.view_window(),
+        }
+    }
+
+    fn same_page(&self, page: &LiveDashboard) -> bool {
+        self.request == page.request
+            && self.range == page.range
+            && self.recording.as_deref() == page.files_shown_recording()
+    }
+
+    fn target(
+        &self,
+        page: &LiveDashboard,
+        bounds: Bounds<gpui::Pixels>,
+        position: gpui::Point<gpui::Pixels>,
+    ) -> Option<crate::live_hover::Target> {
+        let window = page.view_window()?;
+        let at_pointer = |panel: &Panel, axis| {
+            chart_hover_state(panel, bounds, position).or_else(|| {
+                chart_hover_second(axis, bounds, position).map(crate::live_hover::Target::of_second)
+            })
+        };
+        let target = at_pointer(&self.panel, self.window)?;
+        if window.contains(target.second) {
+            return Some(target);
+        }
+
+        // At the left edge the painted second can already have rolled off.
+        // Retarget the same position on the axis that can still show a tooltip.
+        let current = page
+            .panels
+            .iter()
+            .take(16)
+            .find(|panel| panel.id == self.panel.id)?;
+        at_pointer(current, Some(window))
+    }
+}
+
 /// The source of the readings an arrow step on a chart shows.
 const CHART_STEP_SOURCE: &str = "chart-step";
 
@@ -335,8 +396,8 @@ impl LiveDashboard {
         let source = SharedString::from(panel.id.clone());
         let move_source = source.clone();
         let move_bounds = Rc::clone(&measured);
-        let move_panel = Rc::clone(panel);
-        let hover_panel = Rc::clone(panel);
+        let plot = Rc::new(PaintedPlot::of(self, panel));
+        let hover = Rc::clone(&plot);
         let drag = (source.clone(), Rc::clone(&measured));
         let target = div()
             .id("plot-hover")
@@ -353,7 +414,7 @@ impl LiveDashboard {
                 cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
                     this.chart_hover_target_moved(
                         &move_source,
-                        &move_panel,
+                        &plot,
                         &move_bounds,
                         event.position,
                         cx,
@@ -362,7 +423,7 @@ impl LiveDashboard {
             )
             .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
                 let hovered_at = Instant::now();
-                if !this.chart_anchor_matches(&hover_panel) {
+                if !this.chart_anchor_matches(&hover.panel) || !hover.same_page(this) {
                     return;
                 }
 
@@ -395,13 +456,13 @@ impl LiveDashboard {
     fn chart_hover_target_moved(
         &mut self,
         source: &SharedString,
-        panel: &Rc<Panel>,
+        plot: &PaintedPlot,
         measured: &Cell<Bounds<gpui::Pixels>>,
         position: gpui::Point<gpui::Pixels>,
         cx: &mut Context<Self>,
     ) {
         let hovered_at = Instant::now();
-        if !self.chart_anchor_matches(panel) {
+        if !plot.same_page(self) || !self.files_drew(&plot.panel) {
             return;
         }
 
@@ -410,12 +471,11 @@ impl LiveDashboard {
             cx.notify();
         }
         self.drag_move(source, measured.get(), position.x, cx);
-        if let Some(target) = chart_hover_state(panel, measured.get(), position) {
+        if let Some(target) = plot.target(self, measured.get(), position) {
             self.hover_reading_target(source.clone(), target, hovered_at, cx);
-            return;
+        } else {
+            self.clear_reading_target(source, cx);
         }
-        let second = chart_hover_second(self.view_window(), measured.get(), position);
-        self.chart_hover_update(source, second, hovered_at, cx);
     }
 
     fn chart_hover_update(

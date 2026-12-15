@@ -3,7 +3,9 @@
 use gpui::{Modifiers, TestAppContext};
 use recording_files::lifecycle::Recording;
 
-use super::{InputDriver, InputHarness, OPENED_SECOND, append_readings};
+use super::{
+    InputDriver, InputHarness, LiveDashboard, OPENED_SECOND, append_every_reading, append_readings,
+};
 use crate::live_hover::timings::tests::TimedHover;
 
 /// The bytes in a gibibyte.
@@ -32,6 +34,85 @@ const NORMAL: [(&str, u32, f64); 7] = [
     ("memory_free_bytes", 0, 24.0 * GIB),
     ("memory_pressure", 0, 0.0),
 ];
+
+#[gpui::test]
+fn a_move_before_repaint_updates_the_overview_tooltip(cx: &mut TestAppContext) {
+    // Move between the files wake and paint. The second under the pointer belongs to
+    // the displayed axis, even as the newest reading advances by three seconds.
+    let mut harness = InputHarness::setup_route(cx, "overview");
+    harness.driver.resize_window(1320.0, 3000.0);
+    harness.driver.hover_previous_second_on("live-cpu-plot");
+    let position = harness
+        .driver
+        .second_position("live-cpu-plot", 899.5 / 900.0);
+    append_every_reading(
+        &Recording::open(&harness.driver.shown_recording()).unwrap(),
+        [2; 16],
+        OPENED_SECOND,
+    );
+    harness.driver.clock_second.set(OPENED_SECOND + 3);
+
+    harness
+        .driver
+        .move_before_repaint(position, LiveDashboard::files_chart_wake);
+
+    assert!(harness.driver.reading_is_visible("chart-tooltip:live-cpu"));
+    assert_eq!(harness.driver.page_shown_second(), Some(OPENED_SECOND - 1));
+    assert_eq!(
+        harness.driver.hovers(),
+        [
+            TimedHover::complete("overview", OPENED_SECOND - 2),
+            TimedHover::complete("overview", OPENED_SECOND - 1),
+        ]
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_move_before_repaint_keeps_the_tooltip_when_the_oldest_second_rolls_off(
+    cx: &mut TestAppContext,
+) {
+    // At the left edge the former second has left the plot. Move there as the axis
+    // advances and look for the tooltip at the first second still on the plot.
+    let mut harness = InputHarness::setup_route(cx, "overview");
+    harness.driver.hover_previous_second_on("live-cpu-plot");
+    let position = harness.driver.second_position("live-cpu-plot", 0.5 / 900.0);
+    append_every_reading(
+        &Recording::open(&harness.driver.shown_recording()).unwrap(),
+        [2; 16],
+        OPENED_SECOND,
+    );
+    harness.driver.clock_second.set(OPENED_SECOND + 3);
+
+    harness
+        .driver
+        .move_before_repaint(position, LiveDashboard::files_chart_wake);
+
+    assert!(harness.driver.reading_is_visible("chart-tooltip:live-cpu"));
+    assert_eq!(
+        harness.driver.page_shown_second(),
+        Some(OPENED_SECOND + 3 - 900)
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_move_before_repaint_cannot_cross_to_another_page_s_cpu_plot(cx: &mut TestAppContext) {
+    // Both pages name their chart live-cpu. Deliver the Overview move after navigation
+    // and check the CPU page never took it as a preview.
+    let mut harness = InputHarness::setup_route(cx, "overview");
+    let position = harness
+        .driver
+        .second_position("live-cpu-plot", 898.5 / 900.0);
+
+    harness.driver.move_before_repaint(position, |page, cx| {
+        page.navigate("cpu", cx);
+        page.files_chart_wake(cx);
+    });
+
+    assert!(harness.driver.hovers().is_empty());
+    harness.teardown();
+}
 
 #[gpui::test]
 fn a_memory_hover_reads_every_quantity_of_the_hovered_second(cx: &mut TestAppContext) {
@@ -265,28 +346,48 @@ impl InputDriver {
         self.context.run_until_parked();
     }
 
+    pub(super) fn move_before_repaint(
+        &mut self,
+        position: gpui::Point<gpui::Pixels>,
+        change: impl FnOnce(&mut LiveDashboard, &mut gpui::Context<LiveDashboard>),
+    ) {
+        self.context.update(|window, cx| {
+            self.view.update(cx, change);
+            dispatch_move(window, cx, position);
+        });
+        self.draw_next_frame();
+    }
+
     /// Moves the pointer through `positions` in one batch of input, with no frame between the
     /// moves, then draws the next frame.
     fn move_in_one_batch(&mut self, positions: &[gpui::Point<gpui::Pixels>]) {
         self.context.update(|window, cx| {
             for &position in positions {
-                window.dispatch_event(
-                    gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
-                        position,
-                        pressed_button: None,
-                        modifiers: Modifiers::none(),
-                    }),
-                    cx,
-                );
+                dispatch_move(window, cx, position);
             }
         });
         self.draw_next_frame();
     }
 
     /// The hovers the control socket reports, oldest first.
-    fn hovers(&self) -> Vec<TimedHover> {
+    pub(super) fn hovers(&self) -> Vec<TimedHover> {
         self.view.read_with(&self.context, |dashboard, _| {
             TimedHover::latest(&dashboard.hover_timings)
         })
     }
+}
+
+pub(super) fn dispatch_move(
+    window: &mut gpui::Window,
+    cx: &mut gpui::App,
+    position: gpui::Point<gpui::Pixels>,
+) {
+    window.dispatch_event(
+        gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+            position,
+            pressed_button: None,
+            modifiers: Modifiers::none(),
+        }),
+        cx,
+    );
 }

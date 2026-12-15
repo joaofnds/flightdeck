@@ -14,6 +14,62 @@ use crate::live_dashboard::LiveDashboard;
 use crate::live_projection::files_projection::tests::{appender_start, tick_at};
 
 #[gpui::test]
+fn a_pending_group_change_keeps_moves_on_the_old_plot_out_of_the_new_group(
+    cx: &mut TestAppContext,
+) {
+    // Draw the worker plot while the renderer group loads and move before its
+    // coverage arrives. The two groups share the same chart identifier.
+    let mut harness = open_example_groups(cx);
+    let driver = &mut harness.driver;
+    driver.name_group("worker");
+    let position = driver.second_position(NAMED_CPU_PLOT, 898.5 / 900.0);
+
+    driver.context.update(|window, cx| {
+        driver.view.update(cx, |page, cx| {
+            page.select_executable(Some(format!(
+                "hex:{}",
+                crate::live_request::app_key_bytes_hex(b"renderer")
+            )));
+            page.files_chart_wake(cx);
+        });
+        window.refresh();
+        window.draw(cx).clear(cx);
+        assert!(driver.view.read(cx).group_updating());
+        super::hover::dispatch_move(window, cx, position);
+        assert!(driver.view.read(cx).preview.is_none());
+    });
+    driver.context.run_until_parked();
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_pending_group_hover_ends_unfinished_on_navigation(cx: &mut TestAppContext) {
+    // Navigate before the worker can complete a named group's hover and look
+    // for that hover in the report, with no successful time.
+    let mut harness = open_example_groups(cx);
+    let driver = &mut harness.driver;
+    driver.name_group("worker");
+
+    driver.context.update(|window, cx| {
+        draw_group_hover(&driver.view, OPENED_SECOND - 3, window, cx);
+        assert!(driver.view.read(cx).group_updating());
+        driver
+            .view
+            .update(cx, |page, cx| page.navigate("overview", cx));
+    });
+    driver.context.run_until_parked();
+
+    assert_eq!(
+        driver.hovers(),
+        [crate::live_hover::timings::tests::TimedHover::unfinished(
+            "apps",
+            OPENED_SECOND - 3
+        )]
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
 fn expired_group_totals_are_hidden_before_the_worker_returns(cx: &mut TestAppContext) {
     // Goal: a previous group cannot lend expired samples to a pending selection.
     // Method: expire every tick and inspect the first read before the worker can answer.

@@ -497,12 +497,19 @@ impl LiveDashboard {
         self.preview_awaiting_reply()
     }
 
+    /// End pending timings when the whole page goes away, without rebuilding it.
+    fn discard_preview(&mut self) {
+        if let Some(preview) = self.preview.take() {
+            self.hover_ended(&preview);
+        }
+        self.chart_hover = None;
+    }
+
     fn clear_readings(&mut self) {
         self.panels.clear();
         self.expanded = None;
-        self.chart_hover = None;
+        self.discard_preview();
         self.chart_inspector = None;
-        self.preview = None;
         self.cpu_inspection = None;
     }
 
@@ -532,8 +539,7 @@ impl LiveDashboard {
         self.drag = None;
         self.app_list.shown = None;
         self.hidden.clear();
-        self.chart_hover = None;
-        self.preview = None;
+        self.discard_preview();
         self.hold_let_go();
         // The new recording's page follows its newest second, so nothing stays pinned.
         self.pinning = Pinning::Unpinned;
@@ -547,9 +553,8 @@ impl LiveDashboard {
         if self.request.route != route {
             self.sections.reset();
         }
-        self.chart_hover = None;
+        self.discard_preview();
         self.chart_inspector = None;
-        self.preview = None;
         self.request.route = route.into();
         self.expanded = None;
         self.panels.clear();
