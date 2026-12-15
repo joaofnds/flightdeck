@@ -405,17 +405,21 @@ unsealed.
 
 ## Cost and budget
 
-The recording process gets at most 5% of one core over each awake minute, at rest and at 1,000
-forks a second. Its peak physical footprint in normal use must stay within 64 MiB. The
+The recorder and its helpers together get at most 5% of one core over any five awake minutes
+and 6% over any awake minute, at rest and at 1,000 forks a second. The
+[rolling checks](implementation-plan.md#recording-cpu) include startup and shutdown.
+Each process's peak physical footprint in normal use must stay within 64 MiB. The
 [memory limits](implementation-plan.md#recorder-and-builder-memory) cover capacity, damaged
 history and the return to normal use in the same process. The run's
-report weighs its CPU against that 5% (`BUDGET_SHARE_OF_A_CORE` in
-`collector/src/run_report.rs`). Source meters measure thread CPU, not elapsed driver-call
-latency. Use current reports for current cost: older dated research
+report compares the collector's own CPU over the reported ticks with the sustained 5%
+target (`BUDGET_SHARE_OF_A_CORE` in `collector/src/run_report.rs`). It reports builder CPU
+separately. Neither figure establishes compliance with the rolling limits. Source meters
+measure thread CPU. Measure elapsed driver-call latency separately. Older dated research
 describes older workloads and builds, including builds without today's source and identity
 reads. Diagnostic loss can make those reports incomplete.
 
-The budget is a target, not an enforced CPU cap. Rescan-policy changes still need collector
+The budget governs release checks. The recorder does not throttle sampling to meet it.
+Rescan-policy changes still need collector
 completeness and cost benchmarks. Whole-system power, wakeups, long-run memory and application
 latency also need separate measurements.
 

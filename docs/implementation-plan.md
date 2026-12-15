@@ -49,7 +49,7 @@ For each Flightdeck process, including the builder, and their simultaneous total
 
 | Measure | Workload and existing target |
 | --- | --- |
-| Recording | At most 5% of one core per awake minute at rest and at 1,000 forks/s. Report 100 and 1,744 forks/s too. Under 0.1% missed awake ticks over a day. Under 5% missed starts during a build with zero drops from a full event list. |
+| Recording | At rest and at 1,000 forks/s, at most 5% of one core over any five awake minutes and 6% over any awake minute. Apply [both CPU limits](#recording-cpu). Report 100 and 1,744 forks/s separately. Under 0.1% missed awake ticks over a day. Under 5% missed starts during a build with zero drops from a full event list. |
 | Memory and CPU | Recorder and builder each peak at or below 64 MiB in normal use. Apply the [memory limits](#recorder-and-builder-memory) for capacity and repair. Desktop within 1 GiB. Hidden app below 0.1% of one core even on recorder failure, visible Overview below 3%. |
 | Storage | At 1,000 processes, under 1.5 GB kept for a day and under 4 GiB written per day. Measure a real 24 hours including open files, sealing, summaries, retries and filesystem costs. Separate physical writes from logical bytes. |
 | Interaction | Overview and Apps with rankings, 1,320 × 900 points, at least 1,000 processes, 15 and 60 minutes. Reopen after 1 minute, 20 minutes and over an hour hidden. Reopen, range switch, hold, hover, scroll into view and append to live frame each within 100 ms at p95. No stale first frame on reopen. |
@@ -58,6 +58,14 @@ For each Flightdeck process, including the builder, and their simultaneous total
 The existing product requirements for drawing every page from files and extending the range picker set the ranked desktop timings above. Reconfirm those thresholds in the active work record before collecting the baseline. The [reader benchmarks](recording-format.md#reading-costs) time a different workload. Track both series separately. The [185 ms first ranked day read](architecture-audit.md#what-the-desktop-would-pay-for-reads) is a warning for O3, outside R7's short-range workload. Keep the [recording budget](../README.md#collector) on a one-core basis. Use 20 trials per interaction and condition, keep all values, report median, 19th ordered value for p95 and worst. Include timeouts as misses. Compare run-to-run spread before attributing small changes. Record page-cache conditions. An uncached copy is a proxy for a cold start.
 
 Timestamp event, observation, append, watch, query, frame construction and actual presentation separately. Count observations that never reach a frame. A callback before rendering cannot prove presentation. Validate with frame capture on a real Mac and label proxies. **Proposed additional targets** are p95 under 250 ms from observation to presentation and under 50 ms for warm inspection. These measure different intervals and leave the existing limits intact. Keep energy and wakeup deltas visible until absolute budgets are agreed.
+
+#### Recording CPU
+
+Count user and system CPU time for the recorder and all its helpers together, once each, from launch through exit. Include startup, recovery, work left by a previous run, sealing and shutdown. Charge work when it runs, even if a parent collects the child's counters later. Sleep pauses the clock.
+
+Check every rolling window, including windows that cross minute boundaries. Allow at most 15 CPU seconds in 300 awake seconds and 3.6 CPU seconds in 60 awake seconds. The shorter limit gives a restart some room to catch up. The longer limit keeps the sustained cost at 5%.
+
+Run each required workload for at least 300 awake seconds. Report the worst window at each length and bound the uncertainty at both edges, including helper lifetimes. A lower bound above either limit is a miss, even in a short run. A pass requires both upper bounds within their limits. An incomplete run or an interval that straddles a limit leaves the check open.
 
 #### Recorder and builder memory
 
@@ -338,7 +346,7 @@ An ordinary private snapshot reopened under the prior writer `258a4e15` and twic
 | `3953649b` | 100 | 6,000 | 3.24% | 27.20 | 33 of 6,124 |
 | `3953649b` | 1,744 | 104,640 | 5.11% | 52.38 | Unknown |
 
-All four runs made 64 ticks durable with zero slips and zero events dropped from a full list. The 1,744/s trial used two generators at 872/s. The 5% ceiling applies at rest and at 1,000/s. The workload alone and both 1,000/s runs completed 60,000 forks, with 3,022, 3,883 and 4,144 forks finishing after the next scheduled start respectively. An earlier baseline overlapped two synthetic collectors and was excluded. The repeat checked for competing collectors and builds at both ends. One pair cannot establish a speedup.
+All four runs made 64 ticks durable with zero slips and zero events dropped from a full list. The 1,744/s trial used two generators at 872/s. These runs used the former 5% one-minute ceiling at rest and at 1,000/s. They were too short to check the [five-minute limit](#recording-cpu). The workload alone and both 1,000/s runs completed 60,000 forks, with 3,022, 3,883 and 4,144 forks finishing after the next scheduled start respectively. An earlier baseline overlapped two synthetic collectors and was excluded. The repeat checked for competing collectors and builds at both ends. One pair cannot establish a speedup.
 
 **Build discovery.** Building the same collector with two jobs into separate empty targets took 13.04 s alone, 13.13 s alongside the baseline and 13.05 s alongside the candidate. All three builds produced identical binaries. The collectors found 360 of 360 and 348 of 348 host starts respectively. Both made 15 ticks durable with no slips or full-list drops. This short build cannot explain the earlier loss during concurrent checks or establish discovery over an hour of builds.
 

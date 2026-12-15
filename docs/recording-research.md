@@ -10,8 +10,9 @@ described at the end.
 
 - The whole machine is read at most once a second. The measurements go down to
   100 ms to show the headroom, and a later mode may read one process tree at 100 ms.
-- Collection and persistence together get 5% of one core, averaged over each minute,
-  for now (confirmed 2026-10-15). Completeness
+- The 2026-10-15 budget gave collection and persistence together 5% of one core over each
+  minute. On 2026-12-15 the [recording budget](implementation-plan.md#recording-cpu) changed
+  to 5% over any five awake minutes and 6% over any awake minute. Completeness
   comes first, then benchmarks that run on CI, then optimizing against them ("let's try
   to keep it under 5% for now and aim for completeness", 2026-10-13).
 - The collector runs without root. Root is planned as an option the user turns on in

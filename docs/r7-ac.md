@@ -23,7 +23,7 @@ Start the packaged collector with `--seconds 66`. At second two start the candid
 | 1,000 | 3.60 / 3.61 | 47.58 / 48.20 | Unknown | 3 of 60,085 | 423 / 640 / 474 |
 | 1,744 | 5.85 / 5.69 | 52.70 / 50.28 | Unknown | Unknown | 110 / 226 / 198 |
 
-The 5% ceiling applies at rest and at 1,000/s. Both recorders stayed below 64 MiB. All eight recordings made 66 ticks durable with zero slips, late appends or full-list drops. The generators completed and reaped 6,000, 60,000 and 104,640 children respectively in each condition. Late means the next scheduled start had arrived. Exclude setup pilots and an interrupted 1,744/s baseline whose log command stopped the run before the final report.
+These runs used the former 5% one-minute ceiling at rest and at 1,000/s. They were too short to check the [five-minute limit](implementation-plan.md#recording-cpu). Both recorders stayed below 64 MiB. All eight recordings made 66 ticks durable with zero slips, late appends or full-list drops. The generators completed and reaped 6,000, 60,000 and 104,640 children respectively in each condition. Late means the next scheduled start had arrived. Exclude setup pilots and an interrupted 1,744/s baseline whose log command stopped the run before the final report.
 
 At 1,000/s the recorder averaged 77.64 / 67.35 mW, with 353 / 356 interrupt wakeups, 1,114,112 / 1,597,440 disk bytes written and 6,458,653 / 7,347,481 logical bytes written. A single pair with different background activity cannot establish an energy saving or a write regression.
 

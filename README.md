@@ -22,7 +22,11 @@ each second to the open file, and a seal thread, once a minute, turns what it ho
 minute files and starts `recording_build`, a process of its own for each build, to build the
 hour file of each ended hour and the day file of each ended day
 (`collector/src/files_run.rs`). [How the collector works](docs/collector.md) describes its
-parts. The collector refuses to start without `recording_build` beside it, so build both:
+parts. The [recording budget](docs/implementation-plan.md#recording-cpu) covers both processes
+together. At rest and at 1,000 forks a second, they may use at most 5% of one core over any
+five awake minutes and 6% over any awake minute.
+
+The collector refuses to start without `recording_build` beside it, so build both:
 
 ```sh
 cargo build --release -p collector --bin collector --bin recording_build
