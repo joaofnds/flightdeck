@@ -113,8 +113,8 @@ pub struct OpenTables {
     pub retention_offset_ns: i64,
     pub facts: Vec<u8>,
     pub programs: Vec<FileProgram>,
-    pub program_text: Vec<u8>,
-    pub processes: Vec<FileProcess>,
+    pub program_text: Rows<u8>,
+    pub processes: Rows<FileProcess>,
     pub coalitions: Vec<u64>,
     pub labels: Vec<Label>,
     pub label_text: Vec<u8>,
@@ -162,7 +162,32 @@ impl OpenTables {
         Self::with_capacity(std::convert::identity)
     }
 
+    pub(crate) fn for_sealing() -> std::io::Result<Self> {
+        Ok(Self::with_rows(
+            std::convert::identity,
+            Rows::mapped(PROGRAM_TEXT_BYTES_MAX)?,
+            Rows::mapped(PROCESS_ROWS_MAX)?,
+        ))
+    }
+
+    pub(crate) fn release(&mut self) -> [std::io::Result<()>; 2] {
+        self.clear();
+        [self.program_text.release(), self.processes.release()]
+    }
+
     fn with_capacity(capacity: fn(usize) -> usize) -> Self {
+        Self::with_rows(
+            capacity,
+            Rows::with_capacity(capacity(PROGRAM_TEXT_BYTES_MAX)),
+            Rows::with_capacity(capacity(PROCESS_ROWS_MAX)),
+        )
+    }
+
+    fn with_rows(
+        capacity: fn(usize) -> usize,
+        program_text: Rows<u8>,
+        processes: Rows<FileProcess>,
+    ) -> Self {
         Self {
             run: [0; 16],
             part: 0,
@@ -171,8 +196,8 @@ impl OpenTables {
             retention_offset_ns: 0,
             facts: Vec::with_capacity(capacity(FACTS_BYTES_MAX)),
             programs: Vec::with_capacity(capacity(PROGRAMS_MAX)),
-            program_text: Vec::with_capacity(capacity(PROGRAM_TEXT_BYTES_MAX)),
-            processes: Vec::with_capacity(capacity(PROCESS_ROWS_MAX)),
+            program_text,
+            processes,
             coalitions: Vec::with_capacity(capacity(COALITION_ROWS_MAX)),
             labels: Vec::with_capacity(capacity(LABELS_MAX)),
             label_text: Vec::with_capacity(capacity(LABEL_TEXT_BYTES_MAX)),
@@ -406,11 +431,11 @@ pub(crate) trait Visit {
         &mut self,
         _executable_name: &[u8],
         _app_path: Option<&[u8]>,
-    ) -> Result<(), Refusal> {
+    ) -> Result<(), ReadError> {
         Ok(())
     }
     /// The file's next process, numbered from zero in the order the file names them.
-    fn process(&mut self, _process: FileProcess) -> Result<(), Refusal> {
+    fn process(&mut self, _process: FileProcess) -> Result<(), ReadError> {
         Ok(())
     }
     /// The file's next coalition.
@@ -458,8 +483,18 @@ impl Visit for OpenTables {
         Ok(())
     }
 
-    fn program(&mut self, executable_name: &[u8], app_path: Option<&[u8]>) -> Result<(), Refusal> {
+    fn program(
+        &mut self,
+        executable_name: &[u8],
+        app_path: Option<&[u8]>,
+    ) -> Result<(), ReadError> {
         let text = &mut self.program_text;
+        let bytes = executable_name
+            .len()
+            .strict_add(app_path.map_or(0, <[u8]>::len));
+        text.prepare(text.len().strict_add(bytes))
+            .map_err(|error| ReadError::Unreadable(error.kind()))?;
+
         let mut kept = |name: &[u8]| {
             let start = u32_from_usize(text.len());
             text.extend_from_slice(name);
@@ -474,7 +509,10 @@ impl Visit for OpenTables {
         Ok(())
     }
 
-    fn process(&mut self, process: FileProcess) -> Result<(), Refusal> {
+    fn process(&mut self, process: FileProcess) -> Result<(), ReadError> {
+        self.processes
+            .prepare(self.processes.len().strict_add(1))
+            .map_err(|error| ReadError::Unreadable(error.kind()))?;
         self.processes.push(process);
         Ok(())
     }
@@ -524,11 +562,15 @@ impl Visit for DecodedFile {
         self.tables.second(tick)
     }
 
-    fn program(&mut self, executable_name: &[u8], app_path: Option<&[u8]>) -> Result<(), Refusal> {
+    fn program(
+        &mut self,
+        executable_name: &[u8],
+        app_path: Option<&[u8]>,
+    ) -> Result<(), ReadError> {
         self.tables.program(executable_name, app_path)
     }
 
-    fn process(&mut self, process: FileProcess) -> Result<(), Refusal> {
+    fn process(&mut self, process: FileProcess) -> Result<(), ReadError> {
         self.tables.process(process)
     }
 
@@ -597,7 +639,7 @@ impl OpenRead {
     pub(crate) fn new() -> Self {
         Self {
             file: DecodedFile::for_readings(),
-            place: ReadPlace::new(),
+            place: ReadPlace::new(ReadGauges::Direct(GaugeTable::new(PROCESS_ROWS_MAX))),
         }
     }
 
@@ -621,6 +663,56 @@ struct RecordReader {
     piece: Vec<u8>,
 }
 
+/// A seal can meet a full table of event identities with very few measured gauges.
+/// Only a process with a gauge needs space for its prior values. Other readers keep
+/// their direct lookup and have no extra slot table.
+enum ReadGauges {
+    Direct(GaugeTable),
+    Packed {
+        /// One plus the position in `values`, or zero before the first gauge.
+        slots: Vec<u32>,
+        values: Rows<Gauges>,
+    },
+}
+
+impl ReadGauges {
+    fn begin(&mut self, process: u32) {
+        match self {
+            Self::Direct(table) => table.set(process, Gauges::default()),
+            Self::Packed { slots, .. } => slots[usize_from_u32(process)] = 0,
+        }
+    }
+
+    fn get(&self, process: u32) -> Gauges {
+        match self {
+            Self::Direct(table) => table.get(process),
+            Self::Packed { slots, values } => match slots[usize_from_u32(process)] {
+                0 => Gauges::default(),
+                slot => values[usize_from_u32(slot.strict_sub(1))],
+            },
+        }
+    }
+
+    fn set(&mut self, process: u32, gauges: Gauges) -> Result<(), ReadError> {
+        match self {
+            Self::Direct(table) => table.set(process, gauges),
+            Self::Packed { slots, values } => {
+                let slot = &mut slots[usize_from_u32(process)];
+                if *slot != 0 {
+                    values[usize_from_u32(slot.strict_sub(1))] = gauges;
+                } else if gauges.known != 0 {
+                    values
+                        .prepare(values.len().strict_add(1))
+                        .map_err(|error| ReadError::Unreadable(error.kind()))?;
+                    values.push(gauges);
+                    *slot = u32_from_usize(values.len());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 /// The place of a read in an open file: past the records it read, with what it counted and each
 /// process's gauges as the file last held them, which a row's gauge changes add to.
 struct ReadPlace {
@@ -628,16 +720,16 @@ struct ReadPlace {
     /// The records read, within the most a file holds.
     record_count: usize,
     counts: Counts,
-    gauges: GaugeTable,
+    gauges: ReadGauges,
 }
 
 impl ReadPlace {
-    fn new() -> Self {
+    fn new(gauges: ReadGauges) -> Self {
         Self {
             offset: 0,
             record_count: 0,
             counts: Counts::new(),
-            gauges: GaugeTable::new(PROCESS_ROWS_MAX),
+            gauges,
         }
     }
 
@@ -660,6 +752,9 @@ impl ReadPlace {
         self.offset = 0;
         self.record_count = 0;
         self.counts = Counts::new();
+        if let ReadGauges::Packed { values, .. } = &mut self.gauges {
+            values.clear();
+        }
     }
 }
 
@@ -707,13 +802,32 @@ fn counted(count: &mut usize, bound: usize) -> Result<(), Refusal> {
 impl OpenFileReader {
     #[must_use]
     pub fn new() -> Self {
+        Self::with_gauges(ReadGauges::Direct(GaugeTable::new(PROCESS_ROWS_MAX)))
+    }
+
+    pub(crate) fn for_sealing() -> std::io::Result<Self> {
+        Ok(Self::with_gauges(ReadGauges::Packed {
+            slots: vec![0; PROCESS_ROWS_MAX],
+            values: Rows::mapped(PROCESS_ROWS_MAX)?,
+        }))
+    }
+
+    pub(crate) fn release(&mut self) -> std::io::Result<()> {
+        self.place.restart();
+        match &mut self.place.gauges {
+            ReadGauges::Packed { values, .. } => values.release(),
+            ReadGauges::Direct(_) => Ok(()),
+        }
+    }
+
+    fn with_gauges(gauges: ReadGauges) -> Self {
         Self {
             records: RecordReader {
                 decompressor: Decompressor::new(),
                 record: vec![0; RECORD_HEAD_BYTES + RECORD_LENGTH_MAX],
                 piece: vec![0; PIECE_RAW_BYTES_MAX],
             },
-            place: ReadPlace::new(),
+            place: ReadPlace::new(gauges),
         }
     }
 
@@ -878,6 +992,7 @@ impl RecordReader {
             ));
             let read = if record == 0 {
                 self.header_read(kind, raw, &mut place.counts, visit)
+                    .map_err(ReadError::from)
             } else {
                 let (counts, gauges) = (&mut place.counts, &mut place.gauges);
                 self.piece_read(kind, piece, raw, counts, gauges, visit)
@@ -894,7 +1009,11 @@ impl RecordReader {
                     place.counts.second_start();
                 }
                 Ok(()) => {}
-                Err(Refusal) => break,
+                Err(ReadError::Refused) => break,
+                Err(ReadError::Unreadable(kind)) => {
+                    recovered.unreadable = Some(kind);
+                    break;
+                }
             }
         }
         place.stopped(offset, records_whole, &recovered);
@@ -1008,11 +1127,11 @@ impl RecordReader {
         piece: u8,
         raw: usize,
         counts: &mut Counts,
-        gauges: &mut GaugeTable,
+        gauges: &mut ReadGauges,
         visit: &mut impl Visit,
-    ) -> Result<(), Refusal> {
+    ) -> Result<(), ReadError> {
         if kind != RECORD_PIECE || usize::from(piece & !PIECE_LAST) != counts.next_piece {
-            return Err(Refusal);
+            return Err(ReadError::Refused);
         }
         counts.next_piece = counts.next_piece.strict_add(1);
         let mut cursor = Cursor::new(&self.piece[..raw]);
@@ -1031,11 +1150,11 @@ impl RecordReader {
             } else if items.counts.tick_seen {
                 items.item_read(tag, &mut cursor)?;
             } else {
-                return Err(Refusal);
+                return Err(ReadError::Refused);
             }
         }
         if !cursor.is_empty() {
-            return Err(Refusal);
+            return Err(ReadError::Refused);
         }
         if piece & PIECE_LAST != 0 {
             items.second_end()?;
@@ -1048,7 +1167,7 @@ impl RecordReader {
 /// visitor they go to.
 struct Items<'read, V: Visit> {
     counts: &'read mut Counts,
-    gauges: &'read mut GaugeTable,
+    gauges: &'read mut ReadGauges,
     visit: &'read mut V,
 }
 
@@ -1109,11 +1228,11 @@ impl<V: Visit> Items<'_, V> {
     }
 
     /// Reads one item of a second after its tick.
-    fn item_read(&mut self, tag: u8, cursor: &mut Cursor<'_>) -> Result<(), Refusal> {
+    fn item_read(&mut self, tag: u8, cursor: &mut Cursor<'_>) -> Result<(), ReadError> {
         let lengths = &mut self.counts.lengths;
         match tag {
-            ITEM_PROGRAM => self.program_read(cursor),
-            ITEM_PROCESS => self.process_read(cursor),
+            ITEM_PROGRAM => return self.program_read(cursor),
+            ITEM_PROCESS => return self.process_read(cursor),
             ITEM_COALITION => {
                 let coalition = cursor.unsigned()?;
                 counted(&mut lengths.coalitions, COALITION_ROWS_MAX)?;
@@ -1135,7 +1254,7 @@ impl<V: Visit> Items<'_, V> {
                 )?;
                 self.visit.machine(MachineValue { series, value })
             }
-            ITEM_PROCESS_ROW => self.process_row_read(cursor),
+            ITEM_PROCESS_ROW => return self.process_row_read(cursor),
             ITEM_COALITION_ROW => {
                 let coalition = u32_from_usize(cursor.index(lengths.coalitions)?);
                 let (usage, _attribution) =
@@ -1156,16 +1275,17 @@ impl<V: Visit> Items<'_, V> {
                         .transpose()?,
                 };
                 if !matches!(event.kind, 1..=3) {
-                    return Err(Refusal);
+                    return Err(ReadError::Refused);
                 }
                 counted(&mut lengths.events, EVENTS_MAX)?;
                 self.visit.event(&event)
             }
             _ => Err(Refusal),
         }
+        .map_err(ReadError::from)
     }
 
-    fn process_read(&mut self, cursor: &mut Cursor<'_>) -> Result<(), Refusal> {
+    fn process_read(&mut self, cursor: &mut Cursor<'_>) -> Result<(), ReadError> {
         let identity = ProcessIdentity {
             pid: cursor.signed_i32()?,
             unique_id: cursor.unsigned()?,
@@ -1179,11 +1299,11 @@ impl<V: Visit> Items<'_, V> {
         };
         let process = u32_from_usize(lengths.processes);
         counted(&mut lengths.processes, PROCESS_ROWS_MAX)?;
-        self.gauges.set(process, Gauges::default());
+        self.gauges.begin(process);
         self.visit.process(FileProcess { identity, program })
     }
 
-    fn program_read(&mut self, cursor: &mut Cursor<'_>) -> Result<(), Refusal> {
+    fn program_read(&mut self, cursor: &mut Cursor<'_>) -> Result<(), ReadError> {
         let lengths = &mut self.counts.lengths;
         let executable_name = name_read(cursor, &mut lengths.program_text, PROGRAM_TEXT_BYTES_MAX)?;
         let app_path = match cursor.byte()? {
@@ -1193,13 +1313,13 @@ impl<V: Visit> Items<'_, V> {
                 &mut lengths.program_text,
                 PROGRAM_TEXT_BYTES_MAX,
             )?),
-            _ => return Err(Refusal),
+            _ => return Err(ReadError::Refused),
         };
         counted(&mut lengths.programs, PROGRAMS_MAX)?;
         self.visit.program(executable_name, app_path)
     }
 
-    fn process_row_read(&mut self, cursor: &mut Cursor<'_>) -> Result<(), Refusal> {
+    fn process_row_read(&mut self, cursor: &mut Cursor<'_>) -> Result<(), ReadError> {
         let lengths = &mut self.counts.lengths;
         let process = u32_from_usize(cursor.index(lengths.processes)?);
         let (mut usage, attribution) = usage_read::<PROCESS_READINGS>(cursor, PROCESS_GAUGE_FIRST)?;
@@ -1217,12 +1337,14 @@ impl<V: Visit> Items<'_, V> {
             }
         }
         counted(&mut lengths.process_rows, PROCESS_ROWS_MAX)?;
-        self.gauges.set(process, next);
-        self.visit.process_row(&DecodedProcess {
-            process,
-            usage,
-            attribution,
-        })
+        self.gauges.set(process, next)?;
+        self.visit
+            .process_row(&DecodedProcess {
+                process,
+                usage,
+                attribution,
+            })
+            .map_err(ReadError::from)
     }
 }
 

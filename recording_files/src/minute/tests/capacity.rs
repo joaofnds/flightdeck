@@ -19,9 +19,9 @@ fn the_widest_exits_fit_a_whole_part_without_allocating_during_append_or_seal() 
     let mut writer = OpenFileWriter::new();
     let mut open = Vec::with_capacity(32 << 20);
     let mut sealed = Vec::with_capacity(32 << 20);
-    let mut encoder = MinuteEncoder::new();
-    let mut reader = OpenFileReader::new();
-    let mut tables = OpenTables::new();
+    let mut encoder = MinuteEncoder::for_sealing().unwrap();
+    let mut reader = OpenFileReader::for_sealing().unwrap();
+    let mut tables = OpenTables::for_sealing().unwrap();
     let header = OpenHeader {
         wall_minute: MINUTE,
         boot: 1,
@@ -51,6 +51,11 @@ fn the_widest_exits_fit_a_whole_part_without_allocating_during_append_or_seal() 
             writer.append(&second, programs, &mut open).unwrap(),
             Appended::NewPartNeeded
         ));
+        // Start with just the retained pages so the largest tables must take their room back.
+        reader.release().unwrap();
+        for result in tables.release().into_iter().chain(encoder.release()) {
+            result.unwrap();
+        }
         let recovered = reader.read_tables(open.as_slice(), &mut tables);
         assert!(!recovered.stopped_early);
         encoder
@@ -63,6 +68,7 @@ fn the_widest_exits_fit_a_whole_part_without_allocating_during_append_or_seal() 
     let mut minute = MinuteFile::read(sealed.as_slice()).unwrap();
     minute.decode_whole(sealed.as_slice(), &mut file).unwrap();
     assert_eq!(file.events.len(), EVENTS_MAX);
+    assert_eq!(sealed, super::sealed(&file));
     for (index, event) in file.events.iter().enumerate() {
         let expected = exit_at(index);
         assert_eq!(event.exit, expected.exit, "event {index}");

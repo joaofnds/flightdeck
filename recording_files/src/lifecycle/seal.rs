@@ -125,6 +125,8 @@ pub enum Notice {
 /// A step of a pass that a `Notice::Failed` names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PassStep {
+    /// macOS refused spare pages. The next pass offers them again.
+    ReturnMemory,
     /// The retention clock did not read, so it started again from the wall clock.
     ClockRead,
     /// The retention clock was not saved, so the next read advances the older one.
@@ -350,6 +352,7 @@ impl<Builder: Build> Sealer<Builder> {
         }
         let mut sealer = Self::new(recording, run, builder, now)?;
         sealer.recover(now, steps)?;
+        sealer.release_scratch();
         sealer.recovered_at = Some(sealer.clock.stamp());
         Ok(sealer)
     }
@@ -375,9 +378,9 @@ impl<Builder: Build> Sealer<Builder> {
             clock: Clock::started_at(now),
             builder,
             listing: Listing::new(),
-            reader: OpenFileReader::new(),
-            tables: OpenTables::new(),
-            encoder: MinuteEncoder::new(),
+            reader: OpenFileReader::for_sealing()?,
+            tables: OpenTables::for_sealing()?,
+            encoder: MinuteEncoder::for_sealing()?,
             verification: Verification::new(),
             opens: ListedEntries::new(OPEN_ENTRIES_MAX),
             days: ListedEntries::new(DAY_DIRECTORIES_MAX),
@@ -554,7 +557,22 @@ impl<Builder: Build> Sealer<Builder> {
         self.cleanup = Some(cleanup);
         self.backlog_report();
         self.reserve_keep();
+        self.release_scratch();
         Ok(())
+    }
+
+    /// Retention can read closed parts again after the last encode.
+    fn release_scratch(&mut self) {
+        let [text, processes] = self.tables.release();
+        let [presence, summaries] = self.encoder.release();
+        for result in [self.reader.release(), text, processes, presence, summaries] {
+            if let Err(error) = result {
+                self.notice(Notice::Failed {
+                    step: PassStep::ReturnMemory,
+                    error: error.kind(),
+                });
+            }
+        }
     }
 
     /// A retry from an earlier boot can raise the clock after a failed start has
@@ -1224,6 +1242,8 @@ impl<Builder: Build> Sealer<Builder> {
         let name = PeriodName { start, stamp };
         let temporary = period_temp_name(period, name);
         self.remove_quietly(&temporary)?;
+        // A slow builder must not keep the preceding seal's pages charged.
+        self.release_scratch();
         let request = BuildRequest {
             period,
             name,

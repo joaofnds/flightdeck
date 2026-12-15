@@ -33,7 +33,7 @@ pub use reader::{
 pub(crate) use reader::{OpenRead, Visit};
 pub use rows::Rows;
 #[cfg(test)]
-pub(crate) use rows::peak_mappings_in;
+pub(crate) use rows::{fail_next_release, fail_next_reuse, peak_mappings_in};
 
 /// The magic an open file's header starts with.
 pub const OPEN_MAGIC: [u8; 8] = *b"FDOPEN03";
@@ -99,6 +99,7 @@ pub enum Appended {
 #[derive(Clone, Copy, Default)]
 struct Counts {
     seconds: usize,
+    processes: usize,
     process_rows: usize,
     coalition_rows: usize,
     events: usize,
@@ -113,9 +114,8 @@ struct Gauges {
     known: u8,
 }
 
-/// Each process's gauges, by its number in the file, in zeroed memory, which macOS gives
-/// untouched, so a file of a thousand processes touches the pages of a thousand and not of the
-/// most a file holds.
+/// The writer indexes gauges by verified key, the direct reader by file number.
+/// macOS backs the zeroed memory only as the table is used.
 struct GaugeTable {
     values: Vec<[i64; PROCESS_GAUGES]>,
     known: Vec<u8>,
@@ -153,6 +153,8 @@ pub struct OpenFileWriter {
     piece_number: usize,
     record: Vec<u8>,
     processes: Interner<ProcessKey>,
+    /// File number for each verified key. Unknown observations have a number but no key.
+    process_numbers: Vec<u32>,
     coalitions: Interner<u64>,
     series: Interner<u64>,
     labels: Interner<u64>,
@@ -171,13 +173,9 @@ pub struct OpenFileWriter {
 /// A file entry fixes the program as well as the creation. A later successful lookup
 /// cannot name an earlier row whose lookup failed.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ProcessKey {
-    Verified {
-        identity: ProcessIdentity,
-        program: u32,
-    },
-    /// Without creation evidence even the next observation of this pid needs its own entry.
-    Unverified(u32),
+struct ProcessKey {
+    identity: ProcessIdentity,
+    program: u32,
 }
 
 const _: () = assert!(size_of::<ProcessKey>() == 32);
@@ -185,15 +183,9 @@ const _: () = assert!(SECOND_PROCESSES_MAX + SECOND_EVENTS_MAX <= PROCESS_ROWS_M
 
 impl Key for ProcessKey {
     fn hash(&self) -> u64 {
-        match self {
-            Self::Verified { identity, program } => {
-                let version = u64::from(identity.pid_version.cast_unsigned());
-                let program = u64::from(*program);
-
-                (identity.unique_id ^ version.rotate_left(40) ^ program.rotate_left(17)).hash()
-            }
-            Self::Unverified(number) => u64::from(*number).hash(),
-        }
+        let version = u64::from(self.identity.pid_version.cast_unsigned());
+        let program = u64::from(self.program);
+        (self.identity.unique_id ^ version.rotate_left(40) ^ program.rotate_left(17)).hash()
     }
 }
 
@@ -222,6 +214,7 @@ impl OpenFileWriter {
                 count_max: PROCESS_ROWS_MAX,
                 marked_max: per_second,
             }),
+            process_numbers: Vec::with_capacity(PROCESS_ROWS_MAX),
             coalitions: Interner::new(InternerRoom {
                 count_max: COALITION_ROWS_MAX,
                 marked_max: SECOND_COALITIONS_MAX,
@@ -237,12 +230,8 @@ impl OpenFileWriter {
             programs: vec![0; RUN_PROGRAMS_MAX],
             programs_since_mark: Vec::with_capacity(per_second),
             gauges: GaugeTable::new(PROCESS_ROWS_MAX),
-            // Each row and each new identity of a second saves the gauges it replaces.
-            gauges_since_mark: Vec::with_capacity(
-                SECOND_PROCESSES_MAX
-                    .strict_mul(2)
-                    .strict_add(SECOND_EVENTS_MAX),
-            ),
+            // New slots disappear on undo. Only process rows can change existing gauges.
+            gauges_since_mark: Vec::with_capacity(SECOND_PROCESSES_MAX),
             counts: Counts::default(),
             counts_at_mark: Counts::default(),
             whole_length: 0,
@@ -266,6 +255,7 @@ impl OpenFileWriter {
     pub fn begin(&mut self, header: &OpenHeader<'_>, sink: &mut impl Write) -> io::Result<()> {
         assert!(header.facts.len() <= FACTS_BYTES_MAX);
         self.processes.clear();
+        self.process_numbers.clear();
         self.coalitions.clear();
         self.series.clear();
         self.labels.clear();
@@ -325,9 +315,8 @@ impl OpenFileWriter {
             return true;
         }
         let (program_count, program_bytes) = self.fits_programs(second, programs);
-        let processes = self
+        let processes = counts
             .processes
-            .count()
             .strict_add(second.processes.len())
             .strict_add(second.events.len());
         counts.seconds < SECONDS_MAX
@@ -376,6 +365,7 @@ impl OpenFileWriter {
 
     fn undo(&mut self) {
         self.processes.undo();
+        self.process_numbers.truncate(self.processes.count());
         self.coalitions.undo();
         self.series.undo();
         self.labels.undo();
@@ -439,7 +429,7 @@ impl OpenFileWriter {
                 )?;
             }
 
-            let (number, item) = self.process_number(event.identity, event.program, programs);
+            let (number, _, item) = self.process_number(event.identity, event.program, programs);
             written = written.strict_add(self.identity_items(item, sink)?);
             written =
                 written.strict_add(self.item(sink, |writer| event_encode(event, number, writer))?);
@@ -448,45 +438,47 @@ impl OpenFileWriter {
         Ok(written.strict_add(self.flush_piece(PIECE_LAST, sink)?))
     }
 
-    /// The file's number of the process `identity` runs, and the identity items it needs.
+    /// The file number, the gauge slot for a verified key, and the items the row needs.
     fn process_number<'names>(
         &mut self,
         identity: ProcessIdentity,
         entry: u32,
         programs: &impl Fn(u32) -> Program<'names>,
-    ) -> (u32, NewIdentity<'names>) {
+    ) -> (u32, Option<u32>, NewIdentity<'names>) {
         let (program_number, program) = self.program_number(entry, programs);
-        let key = if identity.unique_id == 0 {
-            ProcessKey::Unverified(u32_from_usize(self.processes.count()))
+        let number = u32_from_usize(self.counts.processes);
+        let slot = if identity.unique_id == 0 {
+            // Even the next observation of this pid needs a new number. Never look it up.
+            None
         } else {
-            ProcessKey::Verified {
+            let key = ProcessKey {
                 identity,
                 program: program_number,
+            };
+            match self.processes.intern(key) {
+                Interned::Known(slot) => {
+                    let prior = self.process_numbers[usize_from_u32(slot)];
+                    return (
+                        prior,
+                        Some(slot),
+                        NewIdentity {
+                            program,
+                            process: None,
+                        },
+                    );
+                }
+                Interned::New(slot) => {
+                    assert_eq!(usize_from_u32(slot), self.process_numbers.len());
+                    self.process_numbers.push(number);
+                    self.gauges.set(slot, Gauges::default());
+                    Some(slot)
+                }
+                Interned::Full => unreachable!("`fits` keeps the process table within its bound"),
             }
         };
-
-        match self.processes.intern(key) {
-            Interned::Known(number) => (
-                number,
-                NewIdentity {
-                    program,
-                    process: None,
-                },
-            ),
-            Interned::New(number) => {
-                self.gauges_since_mark
-                    .push((number, self.gauges.get(number)));
-                self.gauges.set(number, Gauges::default());
-                (
-                    number,
-                    NewIdentity {
-                        program,
-                        process: Some((identity, program_number)),
-                    },
-                )
-            }
-            Interned::Full => unreachable!("`fits` keeps the process table within its bound"),
-        }
+        self.counts.processes = self.counts.processes.strict_add(1);
+        let process = Some((identity, program_number));
+        (number, slot, NewIdentity { program, process })
     }
 
     /// The file's number of the program of run dictionary entry `entry`, and the program where
@@ -562,13 +554,19 @@ impl OpenFileWriter {
         programs: &impl Fn(u32) -> Program<'names>,
         sink: &mut impl Write,
     ) -> io::Result<u64> {
-        let (number, identity) = self.process_number(process.identity, process.program, programs);
+        let (number, slot, identity) =
+            self.process_number(process.identity, process.program, programs);
         let mut written = self.identity_items(identity, sink)?;
 
-        let prior = self.gauges.get(number);
-        let (stored, next) = gauges_stored(&process.usage, prior);
-        self.gauges_since_mark.push((number, prior));
-        self.gauges.set(number, next);
+        let stored = if let Some(slot) = slot {
+            let prior = self.gauges.get(slot);
+            let (stored, next) = gauges_stored(&process.usage, prior);
+            self.gauges_since_mark.push((slot, prior));
+            self.gauges.set(slot, next);
+            stored
+        } else {
+            process.usage
+        };
         let attribution = process.attribution.code();
         written = written.strict_add(self.item(sink, |writer| {
             writer.byte(ITEM_PROCESS_ROW)?;

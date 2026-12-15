@@ -1864,6 +1864,57 @@ fn a_seal_from_the_open_file_s_passes_writes_what_a_seal_of_the_whole_minute_wri
     assert_eq!(digest(&sealed_passes), digest(&sealed(&whole)));
 }
 
+#[test]
+fn a_large_seal_after_a_small_one_keeps_every_byte_without_allocating() {
+    // Cross the first batch of each scratch buffer, then compare each refill with a
+    // whole-file seal. One column exceeds the usual 4,096 owners per pass. The second
+    // tick uses the gauges of the first.
+    static LONG_NAMES: LazyLock<Vec<String>> = LazyLock::new(|| {
+        (0..4_500)
+            .map(|entry| format!("tool-{entry}-{}", "x".repeat(30)))
+            .collect()
+    });
+    let large = open_minute_bytes(
+        2,
+        9_000,
+        |entry| Program {
+            executable_name: LONG_NAMES[usize::try_from(entry).unwrap()].as_bytes(),
+            app_path: None,
+        },
+        |_, second| {
+            for (index, process) in second.processes.iter_mut().enumerate() {
+                process.program = u32::try_from(index % 4_500).unwrap();
+            }
+        },
+    );
+    let small = open_minute_bytes(2, 3, programs, |_, _| {});
+    let mut reader = OpenFileReader::for_sealing().unwrap();
+    let mut tables = OpenTables::for_sealing().unwrap();
+    let mut encoder = MinuteEncoder::for_sealing().unwrap();
+    let mut whole = DecodedFile::new();
+
+    for source in [&large, &small, &large] {
+        let bytes = source.as_slice();
+        assert!(!OpenFileReader::new().read(bytes, &mut whole).stopped_early);
+        let expected = sealed(&whole);
+        let mut output = Vec::with_capacity(expected.len());
+
+        let calls = allocator_calls_in(|| {
+            assert!(!reader.read_tables(bytes, &mut tables).stopped_early);
+            encoder
+                .encode_open(&tables, &mut reader, bytes, 1_234, &mut output)
+                .unwrap();
+            reader.release().unwrap();
+            for result in tables.release().into_iter().chain(encoder.release()) {
+                result.unwrap();
+            }
+        });
+
+        assert_eq!(calls, 0);
+        assert_eq!(output, expected);
+    }
+}
+
 /// The length and CRC32C of `bytes`.
 fn digest(bytes: &[u8]) -> (usize, u32) {
     (bytes.len(), crate::crc::crc32c(bytes))

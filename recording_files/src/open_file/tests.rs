@@ -682,6 +682,7 @@ fn keeps_unverified_observations_of_one_pid_separate() {
     assert_eq!(file.process_rows[0].process, 0);
     assert_eq!(file.process_rows[1].process, 1);
     assert_eq!(file.events[0].process, 2);
+    assert_eq!(writer.processes.count(), 0);
 }
 
 #[test]
@@ -1035,4 +1036,40 @@ fn an_append_refuses_a_mismatched_exit_before_committing_the_tick() {
     second.events[0].identity = source.tables.processes[0].identity;
     writer.append(&second, programs, &mut bytes).unwrap();
     assert_eq!(read(&bytes).0.events, source.events[1..]);
+}
+
+#[test]
+fn retry_keeps_file_numbers_and_gauges_across_unverified_rows() {
+    // Compare the file with a clean write when the middle append interleaves an
+    // unverified row with both a new process and one whose gauges have changed.
+    let write = |fail: bool| {
+        let mut writer = OpenFileWriter::new();
+        let mut disk = FullDisk {
+            bytes: Vec::new(),
+            room: usize::MAX,
+        };
+        let mut second = Second::new();
+        writer.begin(&header(), &mut disk).unwrap();
+        for tick in 0..3 {
+            second_at(&mut second, tick, 3 + tick);
+            second.processes[0].identity.unique_id = 0;
+            second.processes[1].usage.values[RESIDENT_BYTES] = 100 + i64::try_from(tick).unwrap();
+            if fail && tick == 1 {
+                disk.room = disk.bytes.len() + 1;
+                assert!(writer.append(&second, programs, &mut disk).is_err());
+                disk.bytes
+                    .truncate(usize::try_from(writer.whole_length()).unwrap());
+                disk.room = usize::MAX;
+            }
+            writer.append(&second, programs, &mut disk).unwrap();
+        }
+        disk.bytes
+    };
+    let bytes = write(true);
+    assert_eq!(bytes, write(false));
+    let (file, recovered) = read(&bytes);
+    assert!(!recovered.stopped_early);
+    assert_eq!(file.tables.processes.len(), 7);
+    assert_eq!(file.process_rows[8].process, 1);
+    assert_eq!(file.process_rows[8].usage.values[RESIDENT_BYTES], 102);
 }

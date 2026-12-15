@@ -532,8 +532,8 @@ fn two_usable_isolated_histories_block_a_repair() {
             assert_eq!(process.sealer.seals_dropped(), 1);
         });
 
-        // Three row lists each for the open prefix and one candidate.
-        assert_eq!(peak, 6);
+        // Five permanent seal buffers and three lists each for the prefix and one candidate.
+        assert_eq!(peak, 5 + 2 * 3);
         assert!(seal.source.exists());
         assert_eq!(isolated_inodes(&seal), damaged);
     }

@@ -1372,3 +1372,63 @@ fn a_trial_rejects_an_existing_recording_substituted_after_creation() {
 
     assert!(matches!(opened, Err(StartRefusal::DirectoryRefused)));
 }
+
+#[test]
+fn a_seal_retries_the_whole_file_when_mac_os_refuses_to_reuse_pages() {
+    // Seal two large parts, failing the next reuse on the second pass. Its source must
+    // survive intact and the retry must publish all its ticks without isolating any damage.
+    let scratch = Scratch::new("reuse");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
+    let mut second = Second::new();
+    for tick in 0..2 {
+        second_at(&mut second, &mac, tick, 9_000);
+        process.append(&second);
+        mac.wait(60);
+    }
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    seconds(&mut process, &mut mac, 2, 1, 1);
+    assert_eq!(open_parts(&names(&path.join("open"))), [1, 2]);
+
+    crate::open_file::fail_next_reuse();
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+
+    assert!(
+        notices_of(&mut process).contains(&super::Notice::SealFailed {
+            part: 1,
+            error: std::io::ErrorKind::InvalidInput,
+        })
+    );
+    assert_eq!(open_parts(&names(&path.join("open"))), [1, 2]);
+    assert!(!path.join("damaged").exists());
+
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    assert_eq!(open_parts(&names(&path.join("open"))), [2]);
+    assert_eq!(minute_parts(&path), [0, 1]);
+    assert_eq!(read_seconds(&path, &|_| false).len(), 3);
+}
+
+#[test]
+fn a_refused_page_return_reports_the_error_without_allocating_or_undoing_a_seal() {
+    // Refuse the return at the end of a pass. Check both the notice and the sealed minute.
+    let scratch = Scratch::new("return-pages");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
+    seconds(&mut process, &mut mac, 0, 4, 20);
+    let now = mac.reading();
+
+    crate::open_file::fail_next_release();
+    let calls = crate::allocator_count::allocator_calls_in(|| {
+        process.sealer.pass(&now, &mut no_steps).unwrap();
+    });
+
+    assert_eq!(calls, 0);
+    assert!(notices_of(&mut process).contains(&super::Notice::Failed {
+        step: super::PassStep::ReturnMemory,
+        error: std::io::ErrorKind::InvalidInput,
+    }));
+    assert_eq!(minute_parts(&path), [0]);
+    assert_eq!(read_seconds(&path, &|_| false).len(), 4);
+}

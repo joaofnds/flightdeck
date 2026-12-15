@@ -247,17 +247,18 @@ impl MinuteFile {
         }
         let mut cursor = Cursor::new(bytes);
         for _program in 0..count {
-            let executable_name = name_read(
-                &mut cursor,
-                &mut file.tables.program_text,
-                PROGRAM_TEXT_BYTES_MAX,
-            )?;
+            let text = &mut file.tables.program_text;
+            let executable_name =
+                name_read(&mut cursor, text.len(), PROGRAM_TEXT_BYTES_MAX, |name| {
+                    text.extend_from_slice(name);
+                })?;
             let app_path = match cursor.unsigned()? {
                 0 => None,
                 1 => Some(name_read(
                     &mut cursor,
-                    &mut file.tables.program_text,
+                    text.len(),
                     PROGRAM_TEXT_BYTES_MAX,
+                    |name| text.extend_from_slice(name),
                 )?),
                 _ => return Err(ReadError::Refused),
             };
@@ -359,8 +360,9 @@ impl MinuteFile {
             let number = cursor.unsigned()?;
             let text = name_read(
                 &mut cursor,
-                &mut file.tables.label_text,
+                file.tables.label_text.len(),
                 LABEL_TEXT_BYTES_MAX,
+                |name| file.tables.label_text.extend_from_slice(name),
             )?;
             file.tables.labels.push(Label {
                 series,
@@ -384,16 +386,17 @@ fn changed_i32(before: i32, change: i64) -> Result<i32, Refusal> {
 
 fn name_read(
     cursor: &mut Cursor<'_>,
-    text: &mut Vec<u8>,
+    start: usize,
     text_max: usize,
+    append: impl FnOnce(&[u8]),
 ) -> Result<Range<u32>, Refusal> {
     let length = cursor.index(NAME_BYTES_MAX + 1)?;
-    let start = text.len();
-    if start.strict_add(length) > text_max {
+    let end = start.strict_add(length);
+    if end > text_max {
         return Err(Refusal);
     }
-    text.extend_from_slice(cursor.take(length)?);
-    Ok(u32_from_usize(start)..u32_from_usize(text.len()))
+    append(cursor.take(length)?);
+    Ok(u32_from_usize(start)..u32_from_usize(end))
 }
 
 /// A decoded file's row of one kind of owner, so one reader of the owner columns fills the rows

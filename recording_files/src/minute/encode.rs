@@ -11,6 +11,7 @@ use super::{
     APP_SUMMARY_COLUMNS, EVENT_FIELDS, FIXED_COLUMNS, MINUTE_MAGIC, PROCESS_FIELDS, SPANS,
     SpanTotals, ids, member_add, minute_offset,
 };
+use crate::ReadError;
 use crate::Refusal;
 use crate::apps::{AppGrouping, slice};
 use crate::bounds::{
@@ -25,7 +26,7 @@ use crate::facts::facts_decode;
 use crate::machine::{Kind, machine_reading};
 use crate::open_file::{
     DecodedCoalition, DecodedEvent, DecodedFile, DecodedProcess, FileProcess, OpenFileReader,
-    OpenHeader, OpenTables, Visit,
+    OpenHeader, OpenTables, Rows, Visit,
 };
 use crate::read_at::ReadAt;
 use crate::second::{
@@ -156,11 +157,15 @@ impl<Visitor: Visit> Visit for TickCheck<'_, Visitor> {
         self.visit.second(tick)
     }
 
-    fn program(&mut self, executable_name: &[u8], app_path: Option<&[u8]>) -> Result<(), Refusal> {
+    fn program(
+        &mut self,
+        executable_name: &[u8],
+        app_path: Option<&[u8]>,
+    ) -> Result<(), ReadError> {
         self.visit.program(executable_name, app_path)
     }
 
-    fn process(&mut self, process: FileProcess) -> Result<(), Refusal> {
+    fn process(&mut self, process: FileProcess) -> Result<(), ReadError> {
         self.visit.process(process)
     }
 
@@ -232,14 +237,15 @@ impl MachineStaged {
 /// The rows of one kind, process or coalition, by owner: each owner's bitmap of the seconds it
 /// has a row in, and where its rows start in the owner order, with one more for the end.
 struct Owners {
-    presence: Vec<u128>,
+    presence: Rows<u128>,
     starts: Vec<u32>,
 }
 
 impl Owners {
-    fn with_room(owners_max: usize) -> Self {
+    fn with_room(presence: Rows<u128>) -> Self {
+        let owners_max = presence.capacity();
         Self {
-            presence: Vec::with_capacity(owners_max),
+            presence,
             starts: Vec::with_capacity(owners_max.strict_add(1)),
         }
     }
@@ -377,7 +383,8 @@ pub struct MinuteEncoder {
     coalitions: Owners,
     events: Measured,
     extended_events: bool,
-    app_spans: Vec<AppSpans>,
+    app_spans: Rows<AppSpans>,
+    owners_per_pass: usize,
     app_seconds: Vec<AppSecond>,
     machine: Vec<MachineStaged>,
     lines: LinesRoom,
@@ -392,15 +399,42 @@ pub struct MinuteEncoder {
 impl MinuteEncoder {
     #[must_use]
     pub fn new() -> Self {
+        Self::with_scratch(
+            Rows::with_capacity(PROCESS_ROWS_MAX),
+            Rows::with_capacity(STAGED_OWNERS_MAX),
+            STAGED_OWNERS_MAX,
+        )
+    }
+
+    pub(crate) fn for_sealing() -> io::Result<Self> {
+        // Stage about 1.7 MiB of summaries at a time in the recorder. A single wider
+        // column still fits in full, even at the format limit.
+        Ok(Self::with_scratch(
+            Rows::mapped(PROCESS_ROWS_MAX)?,
+            Rows::mapped(STAGED_OWNERS_MAX)?,
+            4096,
+        ))
+    }
+
+    pub(crate) fn release(&mut self) -> [io::Result<()>; 2] {
+        [self.processes.presence.release(), self.app_spans.release()]
+    }
+
+    fn with_scratch(
+        presence: Rows<u128>,
+        app_spans: Rows<AppSpans>,
+        owners_per_pass: usize,
+    ) -> Self {
         Self {
             writer: StreamedColumnWriter::new(3),
             grouping: AppGrouping::new(),
             series: Vec::with_capacity(MACHINE_SERIES_MAX + MACHINE_VALUES_PER_SECOND_MAX),
-            processes: Owners::with_room(PROCESS_ROWS_MAX),
-            coalitions: Owners::with_room(COALITION_ROWS_MAX),
+            processes: Owners::with_room(presence),
+            coalitions: Owners::with_room(Rows::with_capacity(COALITION_ROWS_MAX)),
             events: Measured::default(),
             extended_events: false,
-            app_spans: Vec::with_capacity(STAGED_OWNERS_MAX),
+            app_spans,
+            owners_per_pass,
             app_seconds: Vec::with_capacity(STAGED_OWNERS_MAX),
             machine: Vec::with_capacity(STAGED_MACHINE_MAX),
             lines: LinesRoom::new(),
@@ -498,6 +532,7 @@ impl MinuteEncoder {
         tables: &OpenTables,
         rows: &mut impl MinuteRows,
     ) -> io::Result<()> {
+        self.processes.presence.prepare(tables.processes.len())?;
         self.processes.clear(tables.processes.len());
         self.coalitions.clear(tables.coalitions.len());
         self.series.clear();
@@ -825,7 +860,7 @@ impl MinuteEncoder {
         let mut end = first;
         while end < APP_SUMMARY_COLUMNS {
             let more = owners[usize::from(app_column(end).0)];
-            if staged.strict_add(more) > STAGED_OWNERS_MAX {
+            if end > first && staged.strict_add(more) > self.owners_per_pass {
                 break;
             }
             staged = staged.strict_add(more);
@@ -904,6 +939,7 @@ impl MinuteEncoder {
             .map(|column| app_owners[usize::from(app_column(column).0)])
             .sum();
         self.app_spans.clear();
+        self.app_spans.prepare(staged_owners)?;
         self.app_spans.resize(staged_owners, AppSpans::default());
         self.app_seconds.clear();
         self.app_seconds.resize(staged_owners, AppSecond::default());

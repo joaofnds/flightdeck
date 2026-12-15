@@ -166,3 +166,76 @@ fn recovery_file_gives_back_its_maps_when_dropped() {
     assert_eq!(unmapped_while_open, Some(0));
     assert_eq!(unmapped, 3);
 }
+
+// <mach/vm_statistics.h> and <mach/mach_vm.h> of the macOS SDK.
+const VM_PAGE_QUERY_PAGE_PRESENT: c_int = 0x0001;
+const VM_PAGE_QUERY_PAGE_PAGED_OUT: c_int = 0x0010;
+const VM_PAGE_QUERY_PAGE_REUSABLE: c_int = 0x0800;
+
+unsafe extern "C" {
+    static mach_task_self_: u32;
+    fn mach_vm_page_query(
+        target_map: u32,
+        offset: u64,
+        disposition: *mut c_int,
+        ref_count: *mut c_int,
+    ) -> c_int;
+}
+
+fn charged(address: usize) -> bool {
+    let mut disposition = 0;
+    let mut references = 0;
+    // SAFETY: this queries our task and writes only the two supplied integers.
+    let result = unsafe {
+        mach_vm_page_query(
+            mach_task_self_,
+            u64::try_from(address).unwrap(),
+            &raw mut disposition,
+            &raw mut references,
+        )
+    };
+    assert_eq!(result, 0);
+
+    disposition & (VM_PAGE_QUERY_PAGE_PRESENT | VM_PAGE_QUERY_PAGE_PAGED_OUT) != 0
+        && disposition & VM_PAGE_QUERY_PAGE_REUSABLE == 0
+}
+
+#[test]
+fn the_seal_returns_spare_pages_and_takes_back_only_the_pages_it_needs() {
+    // Ask the kernel about two distant pages after a large seal, a smaller one and a refill.
+    let mut rows = mapped(131_072);
+    rows.resize(rows.capacity(), 1);
+    let middle = std::ptr::from_ref(&rows[32_768]).addr();
+    let last = std::ptr::from_ref(&rows[131_071]).addr();
+
+    rows.release().unwrap();
+    assert!(!charged(middle));
+    assert!(!charged(last));
+
+    rows.prepare(32_769).unwrap();
+    rows.resize(32_769, 2);
+    assert_eq!(rows[32_768], 2);
+    assert!(charged(middle));
+    assert!(!charged(last));
+
+    rows.prepare(rows.capacity()).unwrap();
+    rows.resize(rows.capacity(), 3);
+    assert_eq!(rows[131_071], 3);
+    assert!(charged(last));
+}
+
+#[test]
+fn a_small_pass_retries_returning_pages_after_an_error() {
+    // Refuse the first return, then check the last page after a pass using only the first.
+    let mut rows = mapped(131_072);
+    rows.resize(rows.capacity(), 1);
+    let last = std::ptr::from_ref(&rows[131_071]).addr();
+    super::fail_next_release();
+    assert_eq!(
+        rows.release().unwrap_err().kind(),
+        io::ErrorKind::InvalidInput
+    );
+    rows.push(2);
+    rows.release().unwrap();
+    assert!(!charged(last));
+}

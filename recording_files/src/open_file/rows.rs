@@ -1,6 +1,7 @@
 //! A decoded file's row lists. Recovery maps each list at the format's bound up front in
 //! anonymous memory, so a pair of full minutes costs only the pages its rows write and goes back
-//! to the system as the decoded file drops, rather than staying in the heap.
+//! to the system as the decoded file drops. A seal keeps its mappings for the run, but gives
+//! macOS the pages it can discard between passes.
 use std::ffi::{c_int, c_void};
 use std::fmt;
 use std::io;
@@ -15,6 +16,10 @@ const PROT_READ: c_int = 0x01;
 const PROT_WRITE: c_int = 0x02;
 const MAP_PRIVATE: c_int = 0x0002;
 const MAP_ANON: c_int = 0x1000;
+const MADV_FREE_REUSABLE: c_int = 7;
+const MADV_FREE_REUSE: c_int = 8;
+/// Keep the first 128 KiB for small files. Take back whole batches of 4 or 16 KiB pages.
+const BATCH_BYTES: usize = 128 * 1024;
 /// `MAP_FAILED`: `(void *)-1`.
 const MAP_FAILED: *mut c_void = std::ptr::without_provenance_mut(usize::MAX);
 
@@ -28,25 +33,37 @@ unsafe extern "C" {
         offset: i64,
     ) -> *mut c_void;
     fn munmap(address: *mut c_void, length: usize) -> c_int;
+    fn madvise(address: *mut c_void, length: usize, advice: c_int) -> c_int;
 }
 
 #[cfg(test)]
 thread_local! {
+    static FAIL_ADVICE: std::cell::Cell<c_int> = const { std::cell::Cell::new(0) };
     /// Fail the Nth map on this test's thread in `mmap` itself, by asking it for no bytes.
     pub(crate) static FAIL_MAP: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The mappings this test's thread has unmapped.
     pub(crate) static UNMAPPED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static LIVE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static LIVE: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     static PEAK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn fail_next_release() {
+    FAIL_ADVICE.set(MADV_FREE_REUSABLE);
+}
+
+#[cfg(test)]
+pub(crate) fn fail_next_reuse() {
+    FAIL_ADVICE.set(MADV_FREE_REUSE);
 }
 
 /// Startup creates and drops every recovery mapping on the calling thread.
 #[cfg(test)]
 pub(crate) fn peak_mappings_in(work: impl FnOnce()) -> usize {
-    assert_eq!(LIVE.get(), 0);
+    assert_eq!(LIVE.replace(Some(0)), None);
     PEAK.set(0);
     work();
-    assert_eq!(LIVE.get(), 0);
+    assert_eq!(LIVE.replace(None), Some(0));
     PEAK.get()
 }
 
@@ -65,6 +82,8 @@ struct Mapping<T> {
     start: NonNull<T>,
     length: usize,
     capacity: usize,
+    /// Only this prefix may be written. macOS may discard the rest.
+    writable_bytes: usize,
 }
 
 // SAFETY: a mapping owns its memory alone, as a `Vec` does, so it moves and shares as its rows do.
@@ -142,6 +161,34 @@ impl<T: Copy> Rows<T> {
     pub fn clear(&mut self) {
         self.truncate(0);
     }
+
+    /// End the pass before offering any page to macOS. Even a failed call could have
+    /// released some pages, so require a successful reuse before writing there again.
+    pub(crate) fn release(&mut self) -> io::Result<()> {
+        self.clear();
+        if let Storage::Mapped(mapping) = &mut self.storage
+            && mapping.size() > BATCH_BYTES
+        {
+            // Offer the entire tail so the next pass retries any part macOS refused.
+            mapping.writable_bytes = BATCH_BYTES;
+            mapping.advise(BATCH_BYTES, mapping.size(), MADV_FREE_REUSABLE)?;
+        }
+        Ok(())
+    }
+
+    /// A write alone does not restore the footprint charge for a reusable page.
+    pub(crate) fn prepare(&mut self, length: usize) -> io::Result<()> {
+        if let Storage::Mapped(mapping) = &mut self.storage {
+            assert!(length <= mapping.capacity);
+            let bytes = length.strict_mul(size_of::<T>());
+            if bytes > mapping.writable_bytes {
+                let end = bytes.next_multiple_of(BATCH_BYTES).min(mapping.size());
+                mapping.advise(mapping.writable_bytes, end, MADV_FREE_REUSE)?;
+                mapping.writable_bytes = end;
+            }
+        }
+        Ok(())
+    }
 }
 
 impl<T> Mapping<T> {
@@ -180,9 +227,10 @@ impl<T> Mapping<T> {
             return Err(io::Error::last_os_error());
         }
         #[cfg(test)]
-        {
-            LIVE.set(LIVE.get().strict_add(1));
-            PEAK.set(PEAK.get().max(LIVE.get()));
+        if let Some(live) = LIVE.get() {
+            let count = live.strict_add(1);
+            LIVE.set(Some(count));
+            PEAK.set(PEAK.get().max(count));
         }
         let start = address.cast::<T>();
         if let Some(start) = NonNull::new(start).filter(|start| start.is_aligned()) {
@@ -190,6 +238,7 @@ impl<T> Mapping<T> {
                 start,
                 length: 0,
                 capacity,
+                writable_bytes: size,
             });
         }
         // SAFETY: the range is the one `mmap` just returned, which nothing else holds.
@@ -199,6 +248,29 @@ impl<T> Mapping<T> {
 
     fn size(&self) -> usize {
         self.capacity.strict_mul(size_of::<T>())
+    }
+
+    fn advise(&mut self, start: usize, end: usize, advice: c_int) -> io::Result<()> {
+        assert!(self.length.strict_mul(size_of::<T>()) <= start);
+        assert!(start.is_multiple_of(BATCH_BYTES));
+        assert!(start < end);
+        assert!(end <= self.size());
+
+        // SAFETY: this range lies entirely in uninitialized storage owned by this mapping.
+        let address = unsafe { self.start.as_ptr().byte_add(start).cast() };
+        #[cfg(test)]
+        let advice = if FAIL_ADVICE.get() == advice {
+            FAIL_ADVICE.set(0);
+            -1
+        } else {
+            advice
+        };
+        // SAFETY: no slice overlaps these pages. Only this owner may use them again.
+        if unsafe { madvise(address, end.strict_sub(start), advice) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+
+        Ok(())
     }
 
     fn as_slice(&self) -> &[T] {
@@ -219,6 +291,7 @@ impl<T> Mapping<T> {
         T: Copy,
     {
         assert!(length_new <= self.capacity);
+        assert!(length_new.strict_mul(size_of::<T>()) <= self.writable_bytes);
         for index in self.length..length_new {
             // SAFETY: `index < capacity`, so the place is inside the mapping and aligned.
             unsafe { self.start.as_ptr().add(index).write(row) };
@@ -244,12 +317,34 @@ unsafe fn unmap(address: *mut c_void, size: usize) {
     // SAFETY: the caller supplies the original range and has ended every borrow.
     let unmapped = unsafe { munmap(address, size) };
     if unmapped != 0 {
-        crate::cleanup_error("releasing recovery rows", &io::Error::last_os_error());
+        crate::cleanup_error("releasing mapped rows", &io::Error::last_os_error());
     }
     #[cfg(test)]
     if unmapped == 0 {
-        LIVE.set(LIVE.get().strict_sub(1));
+        LIVE.set(LIVE.get().map(|count| count.strict_sub(1)));
         UNMAPPED.set(UNMAPPED.get().strict_add(1));
+    }
+}
+
+impl Rows<u8> {
+    pub fn extend_from_slice(&mut self, bytes: &[u8]) {
+        match &mut self.storage {
+            Storage::Heap(rows) => rows.extend_from_slice(bytes),
+            Storage::Mapped(mapping) => {
+                let end = mapping.length.strict_add(bytes.len());
+                assert!(end <= mapping.writable_bytes);
+                // SAFETY: the source cannot alias our exclusive mapping. Only the initialized
+                // prefix, including these copied bytes, is exposed after updating the length.
+                unsafe {
+                    mapping
+                        .start
+                        .as_ptr()
+                        .add(mapping.length)
+                        .copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
+                }
+                mapping.length = end;
+            }
+        }
     }
 }
 
@@ -291,21 +386,15 @@ impl<'rows, T: Copy> IntoIterator for &'rows mut Rows<T> {
     }
 }
 
-impl<T: Copy + PartialEq> PartialEq for Rows<T> {
-    fn eq(&self, other: &Self) -> bool {
-        self.as_slice() == other.as_slice()
+impl<T: Copy> AsRef<[T]> for Rows<T> {
+    fn as_ref(&self) -> &[T] {
+        self.as_slice()
     }
 }
 
-impl<T: Copy + PartialEq> PartialEq<[T]> for Rows<T> {
-    fn eq(&self, other: &[T]) -> bool {
-        self.as_slice() == other
-    }
-}
-
-impl<T: Copy + PartialEq> PartialEq<Vec<T>> for Rows<T> {
-    fn eq(&self, other: &Vec<T>) -> bool {
-        self.as_slice() == other.as_slice()
+impl<T: Copy + PartialEq, Other: AsRef<[T]> + ?Sized> PartialEq<Other> for Rows<T> {
+    fn eq(&self, other: &Other) -> bool {
+        self.as_slice() == other.as_ref()
     }
 }
 
