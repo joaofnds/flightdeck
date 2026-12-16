@@ -515,6 +515,14 @@ Inject three seconds at 100% among twelve at 20%. Watch the burst in Live. When 
 
 Retain the passing 90 °C legend control with an overlapping 60 °C run. Swap ranks of identical display names and verify visibility follows identity. Check pointer, keyboard focus, pin and unpin. Verify with a visible release build and the underlying records. Correlation alone cannot establish that heat caused a slowdown.
 
+### V1 verification
+
+In a visible release build with automation, Live showed three 100% readings among twelve at 20%. At the end of the span, Data showed the latest reading at 20%, the 15-second trend at 36% and the peak at 100%. A separate reader checked the recorded seconds. The private generator restarted during the wait. The replacement recording matched every byte of the earlier readings.
+
+More than ten minutes after the burst, the 960- and 1,320-point windows both held the first peak at tick 36. Compared with tick 35, CPU rose from 20% to 100%, temperature from 60 to 90 °C and fan speed from 1,200 to 3,600 rpm. Kestrel and its worker each rose from 20% to 180% of one core. Returning to Live at each width matched the newest recorded tick. These synthetic readings demonstrate comparison across pages. They establish no cause.
+
+At 450 points the [Data table](../desktop/src/live_chart_inspector.rs) held the 90 °C reading even when another run read 60 °C in the same second. The [App lookup](../desktop/src/live_files_peaks.rs) recovered Kestrel’s 180% peak behind the span mean. After two identically named Apps dropped out of the ranking and returned in reverse order, the same bundle stayed hidden. Pointer preview, keyboard selection and release of the hold passed.
+
 ## Phase 5. Coverage
 
 Use the questions people bring to the timeline to prioritize depth within each source. What was using memory when pressure rose? Which processes were writing when disk activity spiked? Did a drop in energy use coincide with a job finishing, or did the readings stop? For each question, identify the machine reading, the App or process evidence needed to explain it and how far back both remain available. Show the limit when the recording answers only part of the question.
@@ -571,7 +579,7 @@ Keep the native renderer, independent collector, append path and immutable files
 | O1 | R7, release authorization | Release owner | Awaiting release | Pending | Verify the installed build identity and process tree. |
 | Q3 | Q1–Q2, R4–R5 | Codex | Verified in private recordings with a first-frame exception | [f83a8278, 975dac94, worker and cache checks](#q3-verification) | Keep the reopen check in R7. |
 | Q4 | Q3, R7, files switch released | Desktop | Proposed | Pending | Replay the older spike from Live. |
-| V1 | Q3, P5 | Desktop | Proposed | Pending | Find the three-second burst at two widths. |
+| V1 | Q3, P5 | Codex | Verified in private recordings | [f75dfda6, spike, hold and return to Live](#v1-verification) | Retain the overlap and rank checks. |
 | C1 | O2, after v1 | Acquisition | Proposed | Pending | Compare the inventory with observed source coverage. |
 | C2 | E3, P2 for identity changes | Acquisition | Short builds met the discovery target | [Startup, sweep, shutdown and build trials](process-discovery.md#discovery-checks) | Check coverage across all build descendants. Lifetime CPU remains unavailable for most immediately reaped jobs. |
 | C3 | C1 | Acquisition | Proposed | Pending | Fail one sensor and swap two channel identities. |
