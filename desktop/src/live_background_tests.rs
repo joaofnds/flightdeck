@@ -233,6 +233,26 @@ fn close_closes_the_window_and_the_app_goes_on_answering(cx: &mut TestAppContext
 
 #[cfg(feature = "automation")]
 #[gpui::test]
+fn quit_and_help_answer_while_the_window_is_closed(cx: &mut TestAppContext) {
+    // Goal: an app with no window still takes the two commands that need none, so a driver can
+    // end the app it closed and read what the app answers to.
+    // Method: launch a window that takes commands, send close, then send help and quit, and
+    // read both replies.
+    let mut harness = BackgroundHarness::setup(cx);
+    let commands = harness.launch_controlled();
+    harness.command(&commands, "close");
+
+    let help = harness.command(&commands, "help");
+    let quit = harness.command(&commands, "quit");
+
+    assert_eq!(help["ok"], true, "{help}");
+    assert!(help["result"].as_array().unwrap().contains(&"show".into()));
+    assert_eq!(quit, serde_json::json!({"ok": true, "result": null}));
+    harness.teardown();
+}
+
+#[cfg(feature = "automation")]
+#[gpui::test]
 fn show_opens_a_closed_window_again_on_the_page_it_was_left_on(cx: &mut TestAppContext) {
     // Goal: the show command opens a closed window again, as a click on the menu bar item does,
     // on the page the user left, and that window takes commands too.
