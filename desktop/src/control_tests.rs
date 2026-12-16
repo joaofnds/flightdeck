@@ -1992,13 +1992,13 @@ fn step_refuses_to_hold_or_end_a_step_the_charts_do_not_show(cx: &mut TestAppCon
 
 #[gpui::test]
 fn step_refuses_a_window_that_draws_no_chart(cx: &mut TestAppContext) {
-    // Goal: step back refuses while the window draws no chart to step along, as Settings
+    // Goal: step back refuses while the window draws no chart to step along, as Computer
     // draws none.
-    // Method: record three seconds of every reading, open Settings, send step back, and read
+    // Method: record three seconds of every reading, open Computer, send step back, and read
     // the reply.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("settings");
+    harness.driver.result("navigate computer");
 
     let reply = harness.driver.send("step back");
 
@@ -2417,6 +2417,135 @@ fn open_ranked_app_refuses_an_app_the_page_does_not_rank(cx: &mut TestAppContext
             "{{\"ok\":false,\"error\":\"the page ranks no App {}\"}}",
             key.as_str().unwrap()
         ))
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn page_lists_no_row_while_settings_stands_in_the_page_s_place(cx: &mut TestAppContext) {
+    // Goal: page lists only the rows the window draws, so none while Settings stands in the
+    // page's place.
+    // Method: record three seconds of every reading, count Overview's rows, open Settings, and
+    // count the rows again.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    let before = harness.driver.page();
+    harness.driver.result("settings");
+
+    let covered = harness.driver.page();
+
+    assert!(!before["rows"].as_array().unwrap().is_empty());
+    assert_eq!(covered["rows"], json!([]));
+    harness.teardown();
+}
+
+#[gpui::test]
+fn page_lists_no_row_while_the_process_search_stands_in_the_page_s_place(cx: &mut TestAppContext) {
+    // Goal: page lists only the rows the window draws, so none while the process search stands
+    // in the page's place.
+    // Method: record three seconds of every reading, open Apps, send process find, and read
+    // the rows from page.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    harness.driver.result("navigate apps");
+    harness.driver.result("process find");
+
+    let covered = harness.driver.page();
+
+    assert_eq!(covered["rows"], json!([]));
+    harness.teardown();
+}
+
+#[gpui::test]
+fn section_refuses_while_settings_stands_in_the_page_s_place(cx: &mut TestAppContext) {
+    // Goal: an action on a control of the page refuses while Settings stands in the page's
+    // place, since the window draws no control for a press to reach.
+    // Method: record three seconds of every reading, open Memory and then Settings, send
+    // section with a section of Memory, and read the reply and whether the section folded.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    harness.driver.result("navigate memory");
+    harness.driver.result("settings");
+
+    let reply = harness.driver.send("section memory-quantities closed");
+
+    assert_eq!(
+        reply.as_deref(),
+        Some(concat!(
+            r#"{"ok":false,"error":"the window shows Settings in the page's place; "#,
+            r#"leave it with navigate"}"#
+        ))
+    );
+    harness.driver.result("navigate memory");
+    assert_eq!(harness.driver.rows("memory-quantities").len(), 1);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn picker_refuses_while_the_process_search_stands_in_the_page_s_place(cx: &mut TestAppContext) {
+    // Goal: an action on a control of the page refuses while the process search stands in the
+    // page's place.
+    // Method: record three seconds of every reading, open Apps, send process find and then
+    // picker app, and read the reply.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    harness.driver.result("navigate apps");
+    harness.driver.result("process find");
+
+    let reply = harness.driver.send("picker app");
+
+    assert_eq!(
+        reply.as_deref(),
+        Some(concat!(
+            r#"{"ok":false,"error":"the window shows the process search in the page's place; "#,
+            r#"leave it with process apps"}"#
+        ))
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn chart_refuses_while_settings_stands_in_the_page_s_place(cx: &mut TestAppContext) {
+    // Goal: chart answers only a chart the window draws, so none while Settings stands in the
+    // page's place.
+    // Method: record three seconds of every reading, open CPU and then Settings, send chart
+    // with the CPU chart, and read the reply.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    harness.driver.result("navigate cpu");
+    harness.driver.result("settings");
+
+    let reply = harness.driver.send("chart live-cpu");
+
+    assert_eq!(
+        reply.as_deref(),
+        Some(concat!(
+            r#"{"ok":false,"error":"the window shows Settings in the page's place; "#,
+            r#"leave it with navigate"}"#
+        ))
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn picker_refuses_a_picker_the_page_does_not_show(cx: &mut TestAppContext) {
+    // Goal: picker refuses to open a picker whose control the page does not show, since no
+    // press reaches it.
+    // Method: record three seconds of every reading, stay on Overview, which shows neither
+    // picker, send picker with each, and read the replies.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+
+    let app = harness.driver.send("picker app");
+    let group = harness.driver.send("picker process-group");
+
+    assert_eq!(
+        app.as_deref(),
+        Some(r#"{"ok":false,"error":"the page shows no picker app"}"#)
+    );
+    assert_eq!(
+        group.as_deref(),
+        Some(r#"{"ok":false,"error":"the page shows no picker process-group"}"#)
     );
     harness.teardown();
 }

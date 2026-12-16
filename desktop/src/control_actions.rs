@@ -7,7 +7,9 @@ use std::rc::Rc;
 use gpui::{App, Bounds, Entity, Pixels, Point, Window, point, px};
 use serde_json::Value;
 
-use super::page::{LINES_MAX, ROWS_MAX, app_key_word, chart_shown, row_ranking_indexes};
+use super::page::{
+    LINES_MAX, ROWS_MAX, app_key_word, chart_shown, row_ranking_indexes, rows_covered,
+};
 use super::word;
 use crate::charts;
 use crate::live_app_views::{APP_CHOICES_MAX, AppColumn};
@@ -24,6 +26,8 @@ use crate::live_tables::PROCESS_GROUP_CHOICES_MAX;
 use crate::time_range::SHORTEST_SECONDS;
 
 /// Carries out the action `words` name, or the pointer input they name where they name no action.
+/// Refuses an action on the page while Settings or the process search stands in its place, since
+/// the window then draws no control of the page for a press to reach.
 pub(super) fn execute(
     words: &[&str],
     dashboard: &Entity<LiveDashboard>,
@@ -32,13 +36,38 @@ pub(super) fn execute(
 ) -> Result<Value, String> {
     match words.first().copied().unwrap_or("") {
         "animate-fans" => execute_animate_fans(word(words, 1)?, dashboard, window, cx),
-        "picker" => {
-            let picker = picker_word(word(words, 1)?)?;
-            dashboard.update(cx, |dashboard, cx| {
-                execute_picker(dashboard, picker, window, cx);
-            });
+        "hover" if words.get(1).copied() == Some("none") => {
+            let position = window.mouse_position();
+            let (x, y) = (f32::from(position.x), f32::from(position.y));
+            super::pointer(&["exit", &x.to_string(), &y.to_string()], window, cx)
+        }
+        "process" => execute_process(words, dashboard, window, cx),
+        "retention" => execute_retention(word(words, 1)?, dashboard, cx),
+        "settings" => {
+            dashboard.update(cx, LiveDashboard::open_settings);
             Ok(Value::Null)
         }
+        "drag-range" | "hold" | "hold-highest" | "hover" | "line" | "open-app"
+        | "open-ranked-app" | "pick-process-group" | "picker" | "search-apps" | "section"
+        | "sort-apps" | "step" | "table" => {
+            if let Some(refusal) = rows_covered(dashboard.read(cx)) {
+                return Err(refusal.into());
+            }
+
+            execute_page(words, dashboard, window, cx)
+        }
+        _ => super::pointer(words, window, cx),
+    }
+}
+
+/// Carries out the action on a control of the page that `words` name.
+fn execute_page(
+    words: &[&str],
+    dashboard: &Entity<LiveDashboard>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<Value, String> {
+    match words.first().copied().unwrap_or("") {
         "drag-range" => execute_drag_range(words, dashboard, cx),
         "hold" => {
             let second = second_shown(dashboard.read(cx), word(words, 1)?)?;
@@ -48,21 +77,26 @@ pub(super) fn execute(
         "hold-highest" => execute_hold_highest(words, dashboard, window, cx),
         "hover" => execute_hover(words, dashboard, window, cx),
         "line" => execute_line(words, dashboard, cx),
+        "open-app" => execute_open_app(word(words, 1)?, dashboard, cx),
         "open-ranked-app" => execute_open_ranked_app(word(words, 1)?, dashboard, cx),
-        "process" => execute_process(words, dashboard, window, cx),
+        "pick-process-group" => execute_pick_process_group(words, dashboard, cx),
+        "picker" => {
+            let name = word(words, 1)?;
+            let picker = picker_word(name)?;
+            if !execute_picker_shown(dashboard.read(cx), picker) {
+                return Err(format!("the page shows no picker {name}"));
+            }
+            dashboard.update(cx, |dashboard, cx| {
+                execute_picker(dashboard, picker, window, cx);
+            });
+            Ok(Value::Null)
+        }
+        "search-apps" => execute_search_apps(words, dashboard, window, cx),
         "section" => execute_section(words, dashboard, window, cx),
         "sort-apps" => execute_sort_apps(words, dashboard, cx),
         "step" => execute_step(words, dashboard, window, cx),
         "table" => execute_table(word(words, 1)?, dashboard, window, cx),
-        "retention" => execute_retention(word(words, 1)?, dashboard, cx),
-        "search-apps" => execute_search_apps(words, dashboard, window, cx),
-        "settings" => {
-            dashboard.update(cx, LiveDashboard::open_settings);
-            Ok(Value::Null)
-        }
-        "open-app" => execute_open_app(word(words, 1)?, dashboard, cx),
-        "pick-process-group" => execute_pick_process_group(words, dashboard, cx),
-        _ => super::pointer(words, window, cx),
+        action => unreachable!("execute passes on only an action on the page, not {action}"),
     }
 }
 
@@ -209,8 +243,8 @@ fn execute_hold_highest(
 }
 
 /// Moves the pointer over a second of a chart, to the middle of that second across the plot the
-/// window drew, so the page shows the second's readings as a hover does, or takes the pointer
-/// out of the window for the word none. The words give the chart's id and the second.
+/// window drew, so the page shows the second's readings as a hover does. The words give the
+/// chart's id and the second.
 fn execute_hover(
     words: &[&str],
     dashboard: &Entity<LiveDashboard>,
@@ -218,11 +252,6 @@ fn execute_hover(
     cx: &mut App,
 ) -> Result<Value, String> {
     let id = word(words, 1)?;
-    if id == "none" {
-        let position = window.mouse_position();
-        let (x, y) = (f32::from(position.x), f32::from(position.y));
-        return super::pointer(&["exit", &x.to_string(), &y.to_string()], window, cx);
-    }
     let shown = dashboard.read(cx);
     let second = second_shown(shown, word(words, 2)?)?;
     let position = execute_hover_position(shown, id, second, window, cx)?;
@@ -317,7 +346,7 @@ fn execute_process(
     if press == "find" {
         let shown = dashboard.read(cx);
         let mut rows = shown.rows.iter().take(ROWS_MAX);
-        let drawn = !shown.settings.open && !shown.inspecting_processes();
+        let drawn = rows_covered(shown).is_none();
         if !drawn || !shown.find_process_shown() || !rows.any(|row| matches!(row, Row::AppSelector))
         {
             return Err("the page shows no Find process control".into());
@@ -619,6 +648,18 @@ fn picker_word(word: &str) -> Result<Option<Picker>, String> {
         _ => Err(format!(
             "picker must be app, process-group or none, not {word}"
         )),
+    }
+}
+
+/// Whether a row of the page shows the control that opens `picker`. The control that closes the
+/// open picker is the one that opened it, so the page shows it wherever one is open.
+fn execute_picker_shown(dashboard: &LiveDashboard, picker: Option<Picker>) -> bool {
+    let mut rows = dashboard.rows.iter().take(ROWS_MAX);
+
+    match picker {
+        Some(Picker::App) => rows.any(|row| matches!(row, Row::AppSelector)),
+        Some(Picker::ProcessGroup) => rows.any(|row| matches!(row, Row::ProcessGroupBar)),
+        None => true,
     }
 }
 

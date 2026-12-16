@@ -81,9 +81,11 @@ at.
 it stands for and each line's reading there, in the order of `lines`. A chart of states answers
 each of its cells the same way. It refuses a chart no row of the page draws, such as one inside
 a folded section.
-A named action does what a press on its control does and takes no coordinates. `picker app`
-and `picker process-group` open a picker of the Apps page, and `picker none` closes whichever
-is open. Over the open App picker, `search-apps TEXT` leaves the search field holding the text,
+A named action does what a press on its control does and takes no coordinates. While Settings
+or the process search stands in the page's place the window draws none of the page's rows, so
+`page` lists none, `chart` refuses, and an action on the page refuses and names the command
+that leaves. `picker app` and `picker process-group` open a picker of the Apps page, and refuse
+on a page that shows no such picker, and `picker none` closes whichever is open. Over the open App picker, `search-apps TEXT` leaves the search field holding the text,
 `sort-apps COLUMN` presses a heading, so a second press on the column the Apps are sorted by
 turns the order around, and `open-app APP_KEY` presses the row of the App with that key.
 `pick-process-group GROUP_KEY` shows the histories of the group with the key its row answers

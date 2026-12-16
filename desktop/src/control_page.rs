@@ -34,14 +34,10 @@ impl LiveDashboard {
     /// The page as the window shows it now: where it stands in time, then each of its rows.
     pub(crate) fn page_report(&self) -> Value {
         let window = self.view_window();
-        let rows: Vec<Value> = self
-            .rows
-            .iter()
-            .take(ROWS_MAX)
-            .enumerate()
-            .filter(|(_, row)| !matches!(row, Row::Spacer(_)))
-            .map(|(index, row)| self.page_report_row(index, row))
-            .collect();
+        let rows = match rows_covered(self) {
+            Some(_) => Vec::new(),
+            None => self.page_report_rows(),
+        };
 
         json!({
             "route": self.request.route,
@@ -120,6 +116,15 @@ impl LiveDashboard {
             "notice": notice,
             "rows": rows,
         })
+    }
+
+    /// Each row of the page, in the page's order.
+    fn page_report_rows(&self) -> Vec<Value> {
+        let rows = self.rows.iter().take(ROWS_MAX).enumerate();
+
+        rows.filter(|(_, row)| !matches!(row, Row::Spacer(_)))
+            .map(|(index, row)| self.page_report_row(index, row))
+            .collect()
     }
 
     /// One row: its place in the page's list, its key, its kind and what its view draws.
@@ -616,11 +621,14 @@ impl LiveDashboard {
 }
 
 /// The chart named `id` among those a row of the page draws, which leaves out a chart the page
-/// holds inside a folded section.
+/// holds inside a folded section, and every chart while the window draws none of the rows.
 pub(super) fn chart_shown<'panels>(
     dashboard: &'panels LiveDashboard,
     id: &str,
 ) -> Result<&'panels Rc<Panel>, String> {
+    if let Some(refusal) = rows_covered(dashboard) {
+        return Err(refusal.into());
+    }
     if dashboard.panels.len() > PANELS_MAX {
         return Err(format!("the page holds more than {PANELS_MAX} charts"));
     }
@@ -690,6 +698,19 @@ fn page_report_quantities(quantities: Vec<Quantity>) -> Vec<Value> {
         .into_iter()
         .map(|(_, label, reading)| json!({"label": label, "reading": reading}))
         .collect()
+}
+
+/// Why the window draws none of the page's rows, in the words that refuse an action on them, or
+/// none where it draws them. Settings stands in the page's place while it is open, and the
+/// process search does while Settings is closed.
+pub(super) fn rows_covered(dashboard: &LiveDashboard) -> Option<&'static str> {
+    if dashboard.settings.open {
+        Some("the window shows Settings in the page's place; leave it with navigate")
+    } else if dashboard.inspecting_processes() {
+        Some("the window shows the process search in the page's place; leave it with process apps")
+    } else {
+        None
+    }
 }
 
 /// The rankings' metrics whose cards `row` shows, each by its index among them, none for a row
