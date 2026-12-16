@@ -614,7 +614,12 @@ impl LiveDashboard {
 
     /// Steps as an arrow key does, for a screen reader, and focuses the charts as a key press on
     /// them does, so that moving focus away ends the step.
-    fn chart_accessible_step(&mut self, delta: i64, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn chart_accessible_step(
+        &mut self,
+        delta: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.chart_step(delta, cx);
         self.focus_inspection(window, cx);
     }
@@ -675,7 +680,7 @@ impl LiveDashboard {
     }
 
     /// Pins the second an arrow step shows, which then reads it with its context.
-    fn chart_step_select(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn chart_step_select(&mut self, cx: &mut Context<Self>) {
         let Some(second) = self.chart_stepped_second() else {
             return;
         };
@@ -707,7 +712,7 @@ impl LiveDashboard {
     }
 
     /// The second an arrow step on a chart shows, while it shows one.
-    fn chart_stepped_second(&self) -> Option<u64> {
+    pub(crate) fn chart_stepped_second(&self) -> Option<u64> {
         let preview = self.preview.as_ref()?;
         if preview.source.as_ref() != CHART_STEP_SOURCE {
             return None;

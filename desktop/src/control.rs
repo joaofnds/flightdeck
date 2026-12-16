@@ -671,6 +671,7 @@ const HELP: &[&str] = &[
     "settings",
     "table PANEL_ID|none",
     "sort-apps app|members|cpu|resident|footprint|power|energy|disk",
+    "step back|forward|hold|end",
     "resize WIDTH HEIGHT",
     "move X Y",
     "click X Y",

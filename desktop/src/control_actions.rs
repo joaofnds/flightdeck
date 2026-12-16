@@ -48,6 +48,7 @@ pub(super) fn execute(
         "line" => execute_line(words, dashboard, cx),
         "section" => execute_section(words, dashboard, window, cx),
         "sort-apps" => execute_sort_apps(words, dashboard, cx),
+        "step" => execute_step(words, dashboard, window, cx),
         "table" => execute_table(word(words, 1)?, dashboard, window, cx),
         "retention" => execute_retention(word(words, 1)?, dashboard, cx),
         "search-apps" => execute_search_apps(words, dashboard, window, cx),
@@ -332,6 +333,43 @@ fn execute_section_shown(dashboard: &LiveDashboard, id: &str) -> Option<Section>
         Row::Disclosure(section) if section.id() == id => Some(*section),
         _ => None,
     })
+}
+
+/// Steps along the charts as the keys on a chart do: back and forward show the second before and
+/// after the one shown, as Left and Right do, hold holds the second a step shows, as Enter does,
+/// and end leaves it, as Escape does.
+fn execute_step(
+    words: &[&str],
+    dashboard: &Entity<LiveDashboard>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<Value, String> {
+    let press = word(words, 1)?;
+    match press {
+        "back" | "forward" => {
+            if dashboard.read(cx).plots.drawn_ids().is_empty() {
+                return Err("the window draws no chart to step along".into());
+            }
+        }
+        "end" | "hold" => {
+            if dashboard.read(cx).chart_stepped_second().is_none() {
+                return Err("the charts show no step".into());
+            }
+        }
+        _ => {
+            return Err(format!(
+                "unknown step {press:?}; use back, forward, hold or end"
+            ));
+        }
+    }
+
+    dashboard.update(cx, |dashboard, cx| match press {
+        "back" => dashboard.chart_accessible_step(-1, window, cx),
+        "forward" => dashboard.chart_accessible_step(1, window, cx),
+        "hold" => dashboard.chart_step_select(cx),
+        _ => dashboard.end_reading_preview(cx),
+    });
+    Ok(Value::Null)
 }
 
 /// Opens the Data table of the chart with `id`, as a press on the chart's Data button does, or

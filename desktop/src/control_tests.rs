@@ -1890,6 +1890,129 @@ fn drag_range_refuses_a_stretch_too_short_to_show(cx: &mut TestAppContext) {
     harness.teardown();
 }
 
+#[gpui::test]
+fn step_shows_the_second_beside_the_one_shown(cx: &mut TestAppContext) {
+    // Goal: step back shows the second before the one the charts show, as a Left arrow on a
+    // chart does, and step forward the one after it.
+    // Method: record three seconds of every reading, whose CPU chart has no reading at the first,
+    // open CPU, send step back twice and step forward once, and read the stepped second and the
+    // chart's reading from page after each.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    harness.driver.result("navigate cpu");
+
+    harness.driver.result("step back");
+    harness.driver.result("step back");
+    let back = harness.driver.page();
+    let back_reading = harness.driver.chart_card("live-cpu")["lines"][0]["reading"].clone();
+    harness.driver.result("step forward");
+    let forward = harness.driver.page();
+
+    assert_eq!(back["step_second"], 9_998);
+    assert!(back["hover_second"].is_null());
+    assert_eq!(back_reading, "Unavailable");
+    assert_eq!(forward["step_second"], 9_999);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn step_hold_holds_the_second_a_step_shows(cx: &mut TestAppContext) {
+    // Goal: step hold holds the second a step shows, as Enter on a chart does.
+    // Method: record three seconds of every reading, open CPU, step back once, send step hold,
+    // and read the held second and the stepped second from page.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    harness.driver.result("navigate cpu");
+    harness.driver.result("step back");
+
+    harness.driver.result("step hold");
+
+    let page = harness.driver.page();
+    assert_eq!(page["held_second"], 9_999);
+    assert!(page["step_second"].is_null());
+    harness.teardown();
+}
+
+#[gpui::test]
+fn step_end_leaves_the_second_a_step_shows(cx: &mut TestAppContext) {
+    // Goal: step end leaves the second a step shows, as Escape on a chart does, so the page
+    // shows the newest second again and holds none.
+    // Method: record three seconds of every reading, open CPU, step back twice to the second
+    // the CPU chart has no reading at, send step end, and read page.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    harness.driver.result("navigate cpu");
+    harness.driver.result("step back");
+    harness.driver.result("step back");
+
+    harness.driver.result("step end");
+
+    let page = harness.driver.page();
+    assert!(page["step_second"].is_null());
+    assert!(page["held_second"].is_null());
+    let chart = harness.driver.chart_card("live-cpu");
+    assert_eq!(chart["lines"][0]["reading"], "40%");
+    harness.teardown();
+}
+
+#[gpui::test]
+fn step_refuses_to_hold_or_end_a_step_the_charts_do_not_show(cx: &mut TestAppContext) {
+    // Goal: step hold and step end refuse while the charts show no step, as Enter and Escape
+    // on a chart then do nothing.
+    // Method: record three seconds of every reading, open CPU, and read the reply to each
+    // command sent with no step before it.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    harness.driver.result("navigate cpu");
+
+    let hold = harness.driver.send("step hold");
+    let end = harness.driver.send("step end");
+
+    let refusal = r#"{"ok":false,"error":"the charts show no step"}"#;
+    assert_eq!(hold.as_deref(), Some(refusal));
+    assert_eq!(end.as_deref(), Some(refusal));
+    harness.teardown();
+}
+
+#[gpui::test]
+fn step_refuses_a_window_that_draws_no_chart(cx: &mut TestAppContext) {
+    // Goal: step back refuses while the window draws no chart to step along, as Settings
+    // draws none.
+    // Method: record three seconds of every reading, open Settings, send step back, and read
+    // the reply.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    harness.driver.result("settings");
+
+    let reply = harness.driver.send("step back");
+
+    assert_eq!(
+        reply.as_deref(),
+        Some(r#"{"ok":false,"error":"the window draws no chart to step along"}"#)
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn step_refuses_a_word_that_names_no_step(cx: &mut TestAppContext) {
+    // Goal: step refuses a word that names no step, and says which words do.
+    // Method: record three seconds of every reading, send step with another word, and read the
+    // reply.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+
+    let reply = harness.driver.send("step sideways");
+
+    assert_eq!(
+        reply.as_deref(),
+        Some(
+            "{\"ok\":false,\"error\":\"unknown step \\\"sideways\\\"; use back, forward, hold \
+             or end\"}"
+        )
+    );
+    harness.teardown();
+}
+
 struct ControlHarness {
     driver: ControlDriver,
 }

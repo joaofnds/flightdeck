@@ -53,6 +53,7 @@ impl LiveDashboard {
             "shown_second": self.shown_second(),
             "held_second": self.pinned_second(),
             "hover_second": self.chart_hover.as_ref().map(|hover| hover.second),
+            "step_second": self.chart_stepped_second(),
             "rows": rows,
             "table": self.page_report_table(),
             "settings": self.page_report_settings(),

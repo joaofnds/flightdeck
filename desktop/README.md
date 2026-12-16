@@ -98,6 +98,9 @@ only the charts in view, so it refuses a chart below them and names the row for 
 `hold SECOND` holds a second as a click on a chart does, and
 `drag-range PANEL_ID FROM_SECOND TO_SECOND` shows the stretch between two seconds as a drag over
 the chart does. Each refuses a second outside the range the charts show.
+`step back|forward` shows the second before or after the one shown, as the Left and Right keys
+on a chart do, and `page` answers it under `step_second`. `step hold` holds that second, as
+Enter does, and `step end` leaves it, as Escape does.
 `settings` opens Settings, which `navigate ROUTE` leaves, and while it is open `page` answers
 under `settings` whether the fans move, whether the control that resets that shows, and the
 period the recording keeps its readings for. `animate-fans on|off` leaves the switch on or off
