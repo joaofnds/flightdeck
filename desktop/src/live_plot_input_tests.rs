@@ -3,6 +3,24 @@ use gpui::{TestAppContext, px};
 use super::{InputDriver, InputHarness};
 
 #[gpui::test]
+fn clicking_the_gutter_cannot_move_a_hold(cx: &mut TestAppContext) {
+    // Pin the previous second in the fixture, then click beyond the right edge of its axis.
+    let mut harness = InputHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.pin_previous_second();
+    let pinned = driver.pinned_second().unwrap();
+    let plot = driver.plot_bounds("live-energy-plot");
+    let position = gpui::point(plot.right() + px(4.0), plot.center().y);
+    driver
+        .context
+        .simulate_click(position, gpui::Modifiers::none());
+    driver.context.run_until_parked();
+
+    assert_eq!(driver.pinned_second(), Some(pinned));
+    harness.teardown();
+}
+
+#[gpui::test]
 fn a_redraw_with_nothing_new_draws_no_chart_again(cx: &mut TestAppContext) {
     // Goal: drawing the page again builds no chart's plot again when nothing a chart shows
     // changed. Method: draw the whole Overview, notify the page with nothing changed, and count

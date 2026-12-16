@@ -417,7 +417,7 @@ pub fn measure_index(name: &str) -> usize {
 /// in `MEASURES`, on the channel of its place among the owners drawn, or on none for Other.
 pub struct OwnersDrawn {
     specification: Specification,
-    /// Keys of the ranked CPU lines in order, following Other and before the machine total.
+    /// Keys for the CPU legend. Other charts save their switches by line name.
     cpu_apps: Vec<(KeyKind, Vec<u8>)>,
     /// Each measure's place in `MEASURES` and its owners' points, none where the read took no
     /// owner, as for a chart out of view.
@@ -428,8 +428,14 @@ pub struct OwnersDrawn {
     owner: Option<String>,
 }
 
-/// The App using a CPU color and the name its legend controls recognize.
-pub struct AppColor {
+/// Each measure has its own leaders. A change to one chart cannot evict another's colors.
+#[derive(Default)]
+pub struct AppColors {
+    by_measure: [Vec<AppColor>; MEASURES.len()],
+}
+
+/// The App using a color and the name its legend controls recognize.
+struct AppColor {
     app: (KeyKind, Vec<u8>),
     name: String,
 }
@@ -440,10 +446,10 @@ pub fn page_apps(
     route: &str,
     points: &Points,
     shown: &Range<u64>,
-    cpu_colors: &mut Vec<AppColor>,
+    colors: &mut AppColors,
 ) -> Result<Vec<OwnersDrawn>, ReadError> {
     AppChart::of(route)
-        .map(|chart| page_apps_chart(chart, route, points, shown, cpu_colors))
+        .map(|chart| page_apps_chart(chart, route, points, shown, colors))
         .collect()
 }
 
@@ -456,7 +462,7 @@ fn page_apps_chart(
     route: &str,
     points: &Points,
     shown: &Range<u64>,
-    cpu_colors: &mut Vec<AppColor>,
+    colors: &mut AppColors,
 ) -> Result<OwnersDrawn, ReadError> {
     let title = chart.title_on(route);
     let mut lines = vec![chart.reading(None, APP_COLORS[0], Cow::Borrowed("Other"))];
@@ -475,16 +481,10 @@ fn page_apps_chart(
         .collect();
     let app_points = points.app_points(measure, &drawn)?;
 
-    for (index, (kind, key)) in drawn.iter().enumerate() {
-        let (color, name) = if chart.measure == "cpu_ns" {
-            let color = page_apps_chart_color(chart, cpu_colors, &drawn, index);
-            (color, cpu_colors[color].name.clone())
-        } else {
-            let name = owner_line_name(app_name(*kind, key), lines.len() + 1, |name| {
-                lines.iter().any(|line| line.name == name) || chart.total_named(name)
-            });
-            (index, name)
-        };
+    let palette = &mut colors.by_measure[measure];
+    for index in 0..drawn.len() {
+        let color = page_apps_chart_color(chart, palette, &drawn, index);
+        let name = palette[color].name.clone();
         lines.push(chart.reading(Some(index), APP_COLORS[color + 1], Cow::Owned(name)));
     }
 

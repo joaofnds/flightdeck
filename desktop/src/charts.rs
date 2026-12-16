@@ -111,9 +111,9 @@ pub fn plot_without_cursor(
                     });
                 }
             }
-            // Let the new CPU point enter through the right inset as the time axis slides.
+            // Let the new line segment enter through the right inset as the time axis slides.
             let mut clip = chart;
-            if marks_cpu_point(&panel) {
+            if slides(&panel) {
                 clip.size.width += PLOT_INSETS.right;
             }
             clip_plot(clip, window, |window| match panel.kind.as_str() {
@@ -678,12 +678,7 @@ fn paint_curve(
         return;
     }
 
-    let accent = latest_cpu_point(panel, line, &curve, geometry);
     if curve.points.len() == 1 {
-        if let Some(position) = accent {
-            paint_cpu_point(position, tint, window);
-            return;
-        }
         let position = curve.points[0].top;
         window.paint_quad(fill(
             Bounds::new(position - point(px(1.5), px(1.5)), size(px(3.0), px(3.0))),
@@ -699,43 +694,11 @@ fn paint_curve(
     if let Some(stroke) = paths.stroke {
         window.paint_path(stroke, rgb(tint));
     }
-    if let Some(position) = accent {
-        paint_cpu_point(position, tint, window);
-    }
 }
 
-/// These charts draw and accept input in the right inset as a new point arrives.
-pub(crate) fn marks_cpu_point(panel: &Panel) -> bool {
-    matches!(panel.id.as_str(), "live-cpu" | "live-app-cpu")
-}
-
-/// Mark just the primary CPU line, at the same measured point its stroke reaches.
-fn latest_cpu_point(
-    panel: &Panel,
-    line: &crate::data::Line,
-    curve: &Curve,
-    geometry: &Geometry<'_>,
-) -> Option<Point<Pixels>> {
-    if !marks_cpu_point(panel) {
-        return None;
-    }
-    if panel.lines.first()?.name != line.name {
-        return None;
-    }
-    let clock = geometry.clock?;
-    let last = curve.readings.last()?;
-    if !clock.latest_complete(last.second, geometry.bounds.size.width) {
-        return None;
-    }
-    Some(curve.points.last()?.top)
-}
-
-fn paint_cpu_point(position: Point<Pixels>, tint: u32, window: &mut Window) {
-    for (radius, color) in [(px(5.5), alpha(tint, 0.24)), (px(2.75), rgb(tint))] {
-        let origin = position - point(radius, radius);
-        let bounds = Bounds::new(origin, size(radius * 2.0, radius * 2.0));
-        window.paint_quad(fill(bounds, color).corner_radii(radius));
-    }
+/// Sliding lines draw in the right inset as a new point arrives.
+pub(crate) fn slides(panel: &Panel) -> bool {
+    panel.kind == "line"
 }
 
 /// The paths of `curve`, which has at least two points: those `frame` holds for the curve
@@ -1265,12 +1228,6 @@ impl ReadingClock {
     /// other stride divides it, so a span that holds whole readings there holds them everywhere.
     fn span_seconds(&self, width: Pixels) -> u64 {
         mean_span_seconds(self.window.span, width, self.stride(self.window.first))
-    }
-
-    fn latest_complete(&self, second: u64, width: Pixels) -> bool {
-        let span = self.span_seconds(width);
-        let end = self.window.first + self.window.span;
-        self.end(second) == end - end % span
     }
 
     /// Which span of `span_seconds` every second the reading taken in `second` covers lies in, or
@@ -1844,15 +1801,13 @@ mod live_tests {
     use super::*;
 
     #[test]
-    fn the_cpu_marker_stays_on_the_last_complete_span_or_disappears_in_a_gap() {
-        // The minute ends at 63. At this width points close on even seconds.
-        let clock = ReadingClock::of(TimeWindow { first: 3, span: 60 }, None, 1);
-        let width = px(150.0);
+    fn incoming_lines_can_use_the_right_inset_while_state_cells_stay_on_the_axis() {
+        // Check the space available to paint new readings on both kinds of plot.
+        let line = kind_panel("line");
+        let states = kind_panel("timeline");
 
-        assert!(clock.latest_complete(61, width));
-        assert!(!clock.latest_complete(62, width));
-        assert!(!clock.latest_complete(59, width));
-        assert!(clock.latest_complete(62, px(300.0)));
+        assert!(slides(&line));
+        assert!(!slides(&states));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use num_traits::ToPrimitive;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -111,7 +111,6 @@ pub(crate) struct Shown {
     inspection: Inspection,
     hidden: Rc<Vec<String>>,
     time: Option<TimeWindow>,
-    follows: bool,
 }
 
 impl Shown {
@@ -126,7 +125,6 @@ impl Shown {
             panel,
             hidden,
             time,
-            follows: false,
         }
     }
 
@@ -134,7 +132,7 @@ impl Shown {
     /// the page builds a new panel for new readings, and `Rc::make_mut` copies a panel a plot
     /// holds rather than changing it in place.
     fn same(&self, other: &Self) -> bool {
-        if self.follows != other.follows || !Rc::ptr_eq(&self.panel, &other.panel) {
+        if !Rc::ptr_eq(&self.panel, &other.panel) {
             return false;
         }
 
@@ -142,10 +140,6 @@ impl Shown {
     }
 
     fn transition(&self, previous: &Plot, now: Instant) -> Option<Motion> {
-        if !self.follows || !previous.shown.follows {
-            return None;
-        }
-
         let before = previous.shown.time?;
         let after = self.time?;
         if before == after {
@@ -162,7 +156,9 @@ impl Shown {
 pub(crate) struct Plot {
     shown: Shown,
     motion: Option<Motion>,
-    timer: Option<gpui::Task<()>>,
+    #[cfg(any(test, feature = "automation"))]
+    rendered: Frame,
+    clock: Weak<PlotClock>,
     #[cfg(feature = "automation")]
     motion_frames: Rc<Cell<u64>>,
     measured: Rc<Cell<Bounds<Pixels>>>,
@@ -173,27 +169,24 @@ pub(crate) struct Plot {
 impl Render for Plot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders.set(self.renders.get() + 1);
-        let frame = self.motion.map_or(Frame::Still, |motion| {
-            if window.is_visible() && !cx.reduce_motion() {
-                motion.frame(Instant::now())
-            } else {
-                Frame::Still
+        let clock = self.clock.upgrade();
+        let frame = match (self.motion, &clock) {
+            (Some(motion), Some(clock)) if window.is_visible() && !cx.reduce_motion() => {
+                motion.frame(clock.now.get())
             }
-        });
+            _ => Frame::Still,
+        };
         let width = charts::plot_bounds(self.measured.get()).size.width;
-        if let Some(delay) = frame.delay(width, window.scale_factor()) {
+        #[cfg(any(test, feature = "automation"))]
+        {
+            self.rendered = frame;
+        }
+        if let (Some(clock), Some(delay)) = (clock, frame.delay(width, window.scale_factor())) {
             #[cfg(feature = "automation")]
             self.motion_frames.set(self.motion_frames.get() + 1);
-            let timer = cx.background_executor().timer(delay);
-            self.timer = Some(cx.spawn(async move |view, cx| {
-                timer.await;
-                if let Some(view) = view.upgrade() {
-                    view.update(cx, |_, cx| cx.notify());
-                }
-            }));
+            clock.request(delay, cx);
         } else {
             self.motion = None;
-            self.timer = None;
         }
 
         let plot = charts::plot_without_cursor(
@@ -218,14 +211,53 @@ pub(crate) struct Plots {
     following: Option<Instant>,
     #[cfg(feature = "automation")]
     motion_frames: Rc<Cell<u64>>,
-    views: RefCell<BTreeMap<String, Held>>,
+    clock: Rc<PlotClock>,
     renders: Rc<Cell<u64>>,
     curve_builds: Rc<Cell<u64>>,
+}
+
+/// One timer per dashboard. All visible plots draw the same instant, at the cadence
+/// the widest moving plot needs. Neither a timer nor a plot keeps the dashboard alive.
+struct PlotClock {
+    now: Cell<Instant>,
+    views: RefCell<BTreeMap<String, Held>>,
+    timer: RefCell<Option<(Instant, gpui::Task<()>)>>,
+}
+
+impl PlotClock {
+    fn request(self: &Rc<Self>, delay: Duration, cx: &App) {
+        let deadline = self.now.get() + delay;
+        let mut pending = self.timer.borrow_mut();
+        if pending.as_ref().is_some_and(|(due, _)| *due <= deadline) {
+            return;
+        }
+
+        let clock = Rc::downgrade(self);
+        let timer = cx.background_executor().timer(delay);
+        let task = cx.spawn(async move |cx| {
+            timer.await;
+            if let Some(clock) = clock.upgrade() {
+                cx.update(|cx| clock.advance(Instant::now(), cx));
+            }
+        });
+        *pending = Some((deadline, task));
+    }
+
+    fn advance(&self, now: Instant, cx: &mut App) {
+        self.timer.take();
+        self.now.set(now);
+        for held in self.views.borrow().values() {
+            if held.drawn && held.view.read(cx).motion.is_some() {
+                cx.notify(held.view.entity_id());
+            }
+        }
+    }
 }
 
 struct Held {
     view: Entity<Plot>,
     drawn: bool,
+    follows: bool,
 }
 
 impl Plots {
@@ -234,7 +266,11 @@ impl Plots {
             following: None,
             #[cfg(feature = "automation")]
             motion_frames: Rc::new(Cell::new(0)),
-            views: RefCell::new(BTreeMap::new()),
+            clock: Rc::new(PlotClock {
+                now: Cell::new(Instant::now()),
+                views: RefCell::default(),
+                timer: RefCell::default(),
+            }),
             renders: Rc::new(Cell::new(0)),
             curve_builds: Rc::new(Cell::new(0)),
         }
@@ -250,12 +286,30 @@ impl Plots {
         self.motion_frames.get()
     }
 
+    /// Remaining travel in seconds on each sliding chart's last rendered time axis.
+    #[cfg(feature = "automation")]
+    pub(crate) fn sliding_seconds(&self, cx: &App) -> BTreeMap<String, f32> {
+        let views = self.clock.views.borrow();
+        let mut seconds = BTreeMap::new();
+        for (id, held) in views.iter().filter(|(_, held)| held.drawn) {
+            let plot = held.view.read(cx);
+            if let Frame::Slide { remaining, .. } = plot.rendered {
+                seconds.insert(id.clone(), remaining);
+            }
+        }
+        seconds
+    }
+
     pub(crate) fn stop_motion(&self, cx: &mut App) {
-        for held in self.views.borrow().values() {
+        self.clock.timer.take();
+        for held in self.clock.views.borrow_mut().values_mut() {
+            held.follows = false;
             held.view.update(cx, |plot, _| {
-                plot.timer = None;
                 plot.motion = None;
-                plot.shown.follows = false;
+                #[cfg(any(test, feature = "automation"))]
+                {
+                    plot.rendered = Frame::Still;
+                }
             });
         }
     }
@@ -267,13 +321,13 @@ impl Plots {
 
     /// How many plots the page holds.
     pub(crate) fn held(&self) -> usize {
-        self.views.borrow().len()
+        self.clock.views.borrow().len()
     }
 
     /// The width of the widest plot the last frame drew, none where it drew none. Only a test
     /// build's charts drawn from the files read it.
     pub(crate) fn widest(&self, cx: &App) -> Option<Pixels> {
-        let views = self.views.borrow();
+        let views = self.clock.views.borrow();
         let drawn = views.values().filter(|held| held.drawn);
         drawn
             .map(|held| held.view.read(cx).measured.get().size.width)
@@ -284,7 +338,7 @@ impl Plots {
     /// Where the last frame laid out the plot of the chart `id`, none where it drew no such plot.
     #[cfg(feature = "automation")]
     pub(crate) fn measured(&self, id: &str, cx: &App) -> Option<Bounds<Pixels>> {
-        let views = self.views.borrow();
+        let views = self.clock.views.borrow();
         let held = views.get(id).filter(|held| held.drawn)?;
 
         Some(held.view.read(cx).measured.get())
@@ -293,7 +347,7 @@ impl Plots {
     /// The ids of the charts whose plots the last frame drew, those in view. Only the charts
     /// drawn from the files read them.
     pub(crate) fn drawn_ids(&self) -> std::collections::BTreeSet<String> {
-        let views = self.views.borrow();
+        let views = self.clock.views.borrow();
         let drawn = views.iter().filter(|(_, held)| held.drawn);
         drawn.map(|(id, _)| id.clone()).collect()
     }
@@ -301,7 +355,10 @@ impl Plots {
     /// Lets go of the plots the last frame did not draw, before the page draws the next.
     pub(crate) fn begin_frame(&mut self, following: Option<Instant>) {
         self.following = following;
-        let mut views = self.views.borrow_mut();
+        if following.is_none() {
+            self.clock.timer.take();
+        }
+        let mut views = self.clock.views.borrow_mut();
         views.retain(|_, held| held.drawn);
         for held in views.values_mut() {
             held.drawn = false;
@@ -313,23 +370,29 @@ impl Plots {
     /// window draws is drawn again only in the next frame.
     pub(crate) fn plot(
         &self,
-        mut shown: Shown,
+        shown: Shown,
         cx: &mut App,
     ) -> (AnyElement, Rc<Cell<Bounds<Pixels>>>) {
-        let mut views = self.views.borrow_mut();
-        shown.follows = self.following.is_some()
-            && matches!(
-                shown.panel.id.as_str(),
-                "live-cpu" | "live-cpu-apps" | "live-app-cpu" | "live-process-groups-cpu"
-            );
+        let mut views = self.clock.views.borrow_mut();
+        let follows = self.following.is_some() && charts::slides(&shown.panel);
         let (measured, curves, motion) = if let Some(held) = views.get_mut(&shown.panel.id) {
             held.drawn = true;
             let plot = held.view.read(cx);
-            if plot.shown.same(&shown) {
+            let motion = self
+                .following
+                .filter(|_| follows && held.follows)
+                .and_then(|now| shown.transition(plot, now));
+            if plot.shown.same(&shown) && motion == plot.motion {
+                held.follows = follows;
                 return (plot_held(held.view.clone()), Rc::clone(&plot.measured));
             }
 
-            let motion = self.following.and_then(|now| shown.transition(plot, now));
+            // A legend change must use the frame its cached neighbors still show.
+            if shown.time != plot.shown.time
+                && let Some(now) = self.following
+            {
+                self.clock.now.set(now);
+            }
             (Rc::clone(&plot.measured), Rc::clone(&plot.curves), motion)
         } else {
             if views.len() >= PLOTS_MAX {
@@ -344,7 +407,9 @@ impl Plots {
         let plot = Plot {
             shown,
             motion,
-            timer: None,
+            #[cfg(any(test, feature = "automation"))]
+            rendered: Frame::Still,
+            clock: Rc::downgrade(&self.clock),
             #[cfg(feature = "automation")]
             motion_frames: Rc::clone(&self.motion_frames),
             measured: Rc::clone(&measured),
@@ -355,6 +420,7 @@ impl Plots {
         let held = Held {
             view: view.clone(),
             drawn: true,
+            follows,
         };
         views.insert(id, held);
 

@@ -105,10 +105,12 @@ it stands for and each line's reading there, in the order of `lines`. A chart of
 each of its cells the same way. It refuses a chart no row of the page draws, such as one inside
 a folded section.
 
-`reduce-motion on` stops live CPU chart motion in the driven app. `reduce-motion off` restores
+`reduce-motion on` stops live chart motion in the driven app. `reduce-motion off` restores
 the macOS preference. Neither command changes system settings. In `state`, `reduce_motion`
 reports the effective preference and `motion_frames` counts plot renders that requested another
-animation frame. Several plots can render in one window frame.
+animation frame. Several plots can render in one window frame. `sliding_seconds` gives the
+fraction of a second each moving line chart has left to travel in its last render. A stopped
+chart leaves the list.
 A named action does what a press on its control does and takes no coordinates. While Settings
 or the process search stands in the page's place the window draws none of the page's rows, so
 `page` lists none, `chart` refuses, and an action on the page refuses and names the command

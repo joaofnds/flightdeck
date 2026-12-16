@@ -78,25 +78,87 @@ chart_by_app_cases! {
         ENERGY_NJ, [500_000_000, 2_000_000_000], [0.5, 2.0];
 }
 
+const RANKED_CHARTS: [(&str, &str); 4] = [
+    ("cpu", "live-cpu-apps"),
+    ("memory", "live-memory-app-resident"),
+    ("storage", "live-disk-apps"),
+    ("energy", "live-power-apps"),
+];
+
+fn ranked_readings(value: i64) -> [i64; PROCESS_READINGS] {
+    let mut values = cpu(value);
+    values[RESIDENT_BYTES] = value;
+    values[DISK_READ_BYTES] = value;
+    values[ENERGY_NJ] = value;
+    values
+}
+
 #[test]
-fn cpu_colors_follow_the_apps_when_their_ranks_reverse() {
-    // Keep each App's color as the range narrows to the two seconds when Surge led.
-    let path = recording_of_apps(
-        ("cpu-app-colors", 12),
-        USER_NS,
-        [SECOND_NS / 2, 2 * SECOND_NS],
+fn colors_follow_the_apps_when_their_ranks_reverse() {
+    // Narrow Overview's range on each resource page until Surge leads on every measure.
+    let path = recording_of_programs_running(
+        "app-colors",
+        two_apps,
+        &[
+            (0, ranked_readings(800_000_000), 0..10),
+            (0, ranked_readings(100_000_000), 10..12),
+            (1, ranked_readings(400_000_000), 0..12),
+        ],
     );
     let mut chart = FilesChart::new(path);
-    let before = cpu_by_app(&mut chart, "overview", Range::Last(12));
 
+    for (route, id) in RANKED_CHARTS {
+        let before = chart_by_app(&mut chart, "overview", id, Range::Last(12));
+        let after = chart_by_app(&mut chart, route, id, Range::Last(2));
+
+        assert_eq!(before.lines[1].name, "Steady", "{route}");
+        assert_eq!(after.lines[1].name, "Surge", "{route}");
+        assert_ne!(before.lines[1].color, before.lines[2].color, "{route}");
+        assert_eq!(after.lines[1].color, before.lines[2].color, "{route}");
+        assert_eq!(after.lines[2].color, before.lines[1].color, "{route}");
+        assert_eq!(after.lines[0].color, before.lines[0].color, "{route}");
+    }
+}
+
+#[test]
+fn reading_the_energy_leaders_cannot_evict_the_cpu_leaders_colors() {
+    // Both Editors lead CPU but miss the eight energy slots. Visit Energy between
+    // CPU ranges that swap the Editors' ranks and compare their colors by reading.
+    let mut power = cpu(0);
+    power[ENERGY_NJ] = 900_000_000;
+    let path = recording_of_programs_running(
+        "app-colors-apart",
+        apps_with_two_editors,
+        &[
+            (0, cpu(800_000_000), 0..12),
+            (1, cpu(900_000_000), 6..12),
+            (2, ranked_readings(400_000_000), 0..12),
+            (3, ranked_readings(390_000_000), 0..12),
+            (4, ranked_readings(380_000_000), 0..12),
+            (5, ranked_readings(370_000_000), 0..12),
+            (6, ranked_readings(360_000_000), 0..12),
+            (7, ranked_readings(350_000_000), 0..12),
+            (8, power, 0..12),
+            (9, power, 0..12),
+        ],
+    );
+    let mut chart = FilesChart::new(path);
+    let before = cpu_by_app(&mut chart, "cpu", Range::Last(12));
+
+    let energy = chart_by_app(&mut chart, "energy", "live-power-apps", Range::Last(12));
     let after = cpu_by_app(&mut chart, "cpu", Range::Last(2));
 
-    assert_eq!(before.lines[1].name, "Steady");
-    assert_eq!(after.lines[1].name, "Surge");
-    assert_ne!(before.lines[1].color, before.lines[2].color);
+    assert_eq!(energy.lines.len(), 9);
+    assert!(
+        !energy
+            .lines
+            .iter()
+            .any(|line| line.name.starts_with("Editor"))
+    );
+    assert_eq!(before.lines[1].values.last(), Some(&Some(80.0)));
+    assert_eq!(after.lines[1].values.last(), Some(&Some(90.0)));
     assert_eq!(after.lines[1].color, before.lines[2].color);
     assert_eq!(after.lines[2].color, before.lines[1].color);
-    assert_eq!(after.lines[0].color, before.lines[0].color);
 }
 
 #[test]
@@ -193,6 +255,7 @@ fn apps_with_two_editors(program: u32) -> Program<'static> {
         "/G.app",
         "/H.app",
         "/New.app",
+        "/Power.app",
     ];
     Program {
         executable_name: b"main",
@@ -203,6 +266,15 @@ fn apps_with_two_editors(program: u32) -> Program<'static> {
 fn cpu_by_app(
     chart: &mut FilesChart,
     route: &'static str,
+    range: Range,
+) -> std::rc::Rc<crate::data::Panel> {
+    chart_by_app(chart, route, "live-cpu-apps", range)
+}
+
+fn chart_by_app(
+    chart: &mut FilesChart,
+    route: &'static str,
+    id: &str,
     range: Range,
 ) -> std::rc::Rc<crate::data::Panel> {
     chart
@@ -216,7 +288,7 @@ fn cpu_by_app(
     chart
         .panels
         .iter()
-        .find(|panel| panel.id == "live-cpu-apps")
+        .find(|panel| panel.id == id)
         .unwrap()
         .clone()
 }

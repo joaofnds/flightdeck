@@ -1595,7 +1595,9 @@ fn reduced_motion_leaves_the_readings_available(cx: &mut TestAppContext) {
 
     harness.driver.result("reduce-motion on");
 
-    assert_eq!(harness.driver.result("state")["reduce_motion"], true);
+    let state = harness.driver.result("state");
+    assert_eq!(state["reduce_motion"], true);
+    assert_eq!(state["sliding_seconds"], serde_json::json!({}));
     assert_eq!(harness.driver.result("chart live-cpu"), chart);
     harness.driver.result("reduce-motion off");
     harness.teardown();

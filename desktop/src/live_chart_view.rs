@@ -396,20 +396,14 @@ impl LiveDashboard {
             .child(hover)
     }
 
-    // The arriving point can be hit in the inset. A stationary pointer and a pinned
-    // selection still measure time over the plot alone.
-    fn chart_selection(
-        &self,
-        source: &SharedString,
-        inset: gpui::Pixels,
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
+    // The gutter admits moving strokes, but selection and hover share the exact time axis.
+    fn chart_selection(&self, source: &SharedString, cx: &mut Context<Self>) -> gpui::Div {
         div()
             .absolute()
             .top_0()
             .bottom_0()
             .left_0()
-            .right(inset)
+            .right_0()
             .min_w(px(1.0))
             .children(self.reading_membership_observer(source.clone(), cx))
             .children(self.drag_band(source))
@@ -427,21 +421,16 @@ impl LiveDashboard {
         let plot = Rc::new(PaintedPlot::of(self, panel));
         let hover = Rc::clone(&plot);
         let drag = (source.clone(), Rc::clone(&measured));
-        let inset = if charts::marks_cpu_point(panel) {
-            charts::PLOT_INSETS.right
-        } else {
-            px(0.0)
-        };
         let target = div()
             .id("plot-hover")
             .absolute()
             .top(charts::PLOT_INSETS.top)
-            .right(charts::PLOT_INSETS.right - inset)
+            .right(charts::PLOT_INSETS.right)
             .bottom(charts::PLOT_INSETS.bottom)
             .left(charts::PLOT_INSETS.left)
             .min_w(px(1.0))
             .min_h(px(1.0))
-            .child(self.chart_selection(&source, inset, cx))
+            .child(self.chart_selection(&source, cx))
             .on_mouse_move(
                 cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
                     this.chart_hover_target_moved(
