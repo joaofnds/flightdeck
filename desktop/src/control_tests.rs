@@ -1701,6 +1701,195 @@ fn retention_refuses_the_period_of_an_opened_recording(cx: &mut TestAppContext) 
     harness.teardown();
 }
 
+#[gpui::test]
+fn hover_shows_the_readings_of_a_second_of_a_chart(cx: &mut TestAppContext) {
+    // Goal: hover shows the readings of a second on every chart, as the pointer over that second
+    // of the chart does, without holding it.
+    // Method: record three seconds of every reading, whose CPU chart has no reading at the first,
+    // open CPU, send hover with the chart's id and the first second, and read the second and the
+    // chart's reading from page.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    harness.driver.result("navigate cpu");
+
+    harness.driver.result("hover live-cpu 9998");
+
+    let page = harness.driver.page();
+    assert_eq!(page["hover_second"], 9_998);
+    assert_eq!(page["held_second"], json!(null));
+    let chart = harness.driver.chart_card("live-cpu");
+    assert_eq!(chart["lines"][0]["reading"], "Unavailable");
+    harness.teardown();
+}
+
+#[gpui::test]
+fn hover_leaves_the_chart(cx: &mut TestAppContext) {
+    // Goal: hover none ends the hover, as the pointer leaving the chart does, so the page shows
+    // the newest second's readings again.
+    // Method: record three seconds of every reading, open CPU, hover the CPU chart's first
+    // second, send hover none, and read the second and the chart's reading from page.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    harness.driver.result("navigate cpu");
+    harness.driver.result("hover live-cpu 9998");
+
+    harness.driver.result("hover none");
+
+    assert_eq!(harness.driver.page()["hover_second"], json!(null));
+    let chart = harness.driver.chart_card("live-cpu");
+    assert_eq!(chart["lines"][0]["reading"], "40%");
+    harness.teardown();
+}
+
+#[gpui::test]
+fn hover_refuses_a_second_the_chart_does_not_show(cx: &mut TestAppContext) {
+    // Goal: hover refuses a second outside the range the charts show, and names that range.
+    // Method: record three seconds of every reading, open CPU, whose charts show the fifteen
+    // minutes up to second 10,000, send hover with a later second, and read the reply.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    harness.driver.result("navigate cpu");
+
+    let reply = harness.driver.send("hover live-cpu 10001");
+
+    assert_eq!(
+        reply.as_deref(),
+        Some(r#"{"ok":false,"error":"the charts show seconds 9101 to 10000, not 10001"}"#)
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn hover_refuses_a_chart_the_window_does_not_draw(cx: &mut TestAppContext) {
+    // Goal: hover refuses a chart the page has below what the window draws, since the pointer
+    // reaches no plot there, and says how to bring its row into view.
+    // Method: record three seconds of every reading, make the window too short to draw the last
+    // row of Overview, send hover with that row's chart, and read the reply.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    harness.driver.result("resize 900 400");
+
+    let reply = harness.driver.send("hover live-correlation 9999");
+
+    assert_eq!(
+        reply.as_deref(),
+        Some(
+            "{\"ok\":false,\"error\":\"the window does not draw the chart live-correlation; \
+             bring it into view with reveal overview-analysis\"}"
+        )
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn hover_reaches_a_chart_brought_into_view(cx: &mut TestAppContext) {
+    // Goal: hover reaches a chart once reveal has brought its row into the window.
+    // Method: record three seconds of every reading, make the window too short to draw the last
+    // row of Overview, reveal that row, send hover with its chart, and read the hovered second
+    // from page.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    harness.driver.result("resize 900 400");
+    harness.driver.result("reveal overview-analysis");
+
+    harness.driver.result("hover live-correlation 9999");
+
+    assert_eq!(harness.driver.page()["hover_second"], 9_999);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn hover_refuses_a_chart_the_page_does_not_show(cx: &mut TestAppContext) {
+    // Goal: hover refuses a chart no row of the page draws.
+    // Method: record three seconds of every reading, open CPU, send hover with the id of a
+    // chart of the Memory page, and read the reply.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    harness.driver.result("navigate cpu");
+
+    let reply = harness.driver.send("hover live-memory-quantities 9999");
+
+    assert_eq!(
+        reply.as_deref(),
+        Some(r#"{"ok":false,"error":"the page shows no chart live-memory-quantities"}"#)
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn hold_holds_a_second_on_every_page(cx: &mut TestAppContext) {
+    // Goal: hold holds a second, as a click on that second of a chart does, so every page shows
+    // its readings until the latest reading lets go.
+    // Method: record three seconds of every reading, whose CPU chart has no reading at the first,
+    // open CPU, send hold with the first second, open Overview, and read the held second and
+    // the CPU chart's reading from page.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    harness.driver.result("navigate cpu");
+
+    harness.driver.result("hold 9998");
+
+    harness.driver.result("navigate overview");
+    assert_eq!(harness.driver.page()["held_second"], 9_998);
+    let chart = harness.driver.chart_card("live-cpu");
+    assert_eq!(chart["lines"][0]["reading"], "Unavailable");
+    harness.teardown();
+}
+
+#[gpui::test]
+fn hold_refuses_a_second_the_charts_do_not_show(cx: &mut TestAppContext) {
+    // Goal: hold refuses a second outside the range the charts show, which no click reaches.
+    // Method: record three seconds of every reading, whose charts show the fifteen minutes up
+    // to second 10,000, send hold with an earlier second, and read the reply.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+
+    let reply = harness.driver.send("hold 9100");
+
+    assert_eq!(
+        reply.as_deref(),
+        Some(r#"{"ok":false,"error":"the charts show seconds 9101 to 10000, not 9100"}"#)
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn drag_range_shows_the_stretch_dragged_over_a_chart(cx: &mut TestAppContext) {
+    // Goal: drag-range shows the seconds between two seconds of a chart, as a drag from one to
+    // the other over the chart does.
+    // Method: record three seconds of every reading, open CPU, send drag-range with the CPU
+    // chart's id and two seconds a hundred apart, and read the range's seconds from page.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    harness.driver.result("navigate cpu");
+
+    harness.driver.result("drag-range live-cpu 9800 9900");
+
+    let page = harness.driver.page();
+    assert_eq!(page["first_second"], 9_800);
+    assert_eq!(page["last_second"], 9_900);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn drag_range_refuses_a_stretch_too_short_to_show(cx: &mut TestAppContext) {
+    // Goal: drag-range refuses a stretch shorter than the shortest range, which a drag over a
+    // chart leaves as it was, and says how short a range may be.
+    // Method: record three seconds of every reading, open CPU, send drag-range over four
+    // seconds, and read the reply.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    harness.driver.result("navigate cpu");
+
+    let reply = harness.driver.send("drag-range live-cpu 9800 9803");
+
+    assert_eq!(
+        reply.as_deref(),
+        Some(r#"{"ok":false,"error":"a range shows at least 5 seconds, not 4"}"#)
+    );
+    harness.teardown();
+}
+
 struct ControlHarness {
     driver: ControlDriver,
 }

@@ -124,6 +124,15 @@ impl Plots {
             .reduce(Pixels::max)
     }
 
+    /// Where the last frame laid out the plot of the chart `id`, none where it drew no such plot.
+    #[cfg(feature = "automation")]
+    pub(crate) fn measured(&self, id: &str, cx: &App) -> Option<Bounds<Pixels>> {
+        let views = self.views.borrow();
+        let held = views.get(id).filter(|held| held.drawn)?;
+
+        Some(held.view.read(cx).measured.get())
+    }
+
     /// The ids of the charts whose plots the last frame drew, those in view. Only the charts
     /// drawn from the files read them.
     pub(crate) fn drawn_ids(&self) -> std::collections::BTreeSet<String> {

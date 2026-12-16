@@ -12,7 +12,7 @@ use crate::time_range::Range;
 
 /// How far the pointer may move, across or down, between a press and its release for the two
 /// to be a click rather than a drag.
-const CLICK_TRAVEL_MAX: Pixels = px(3.0);
+pub(crate) const CLICK_TRAVEL_MAX: Pixels = px(3.0);
 
 impl LiveDashboard {
     /// Starts selecting a stretch on `chart`, from the second under the pointer.

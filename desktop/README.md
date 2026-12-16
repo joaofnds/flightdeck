@@ -92,6 +92,12 @@ under `group`, and `pick-process-group all` shows every group again.
 under `section`. `line PANEL_ID hidden|shown LINE_NAME` hides or shows a line of a chart.
 `table PANEL_ID` opens a chart's Data table and `table none` closes it, and over the open table
 `hold-highest ROW_NAME` holds the second the row's highest reading was read at.
+`hover PANEL_ID SECOND` moves the pointer over that second of the chart, so the page shows its
+readings as a hover does, and `hover none` takes the pointer out of the window. The window draws
+only the charts in view, so it refuses a chart below them and names the row for `reveal`.
+`hold SECOND` holds a second as a click on a chart does, and
+`drag-range PANEL_ID FROM_SECOND TO_SECOND` shows the stretch between two seconds as a drag over
+the chart does. Each refuses a second outside the range the charts show.
 `settings` opens Settings, which `navigate ROUTE` leaves, and while it is open `page` answers
 under `settings` whether the fans move, whether the control that resets that shows, and the
 period the recording keeps its readings for. `animate-fans on|off` leaves the switch on or off

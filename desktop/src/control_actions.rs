@@ -4,19 +4,22 @@
 
 use std::rc::Rc;
 
-use gpui::{App, Entity, Window};
+use gpui::{App, Bounds, Entity, Pixels, Point, Window, point, px};
 use serde_json::Value;
 
 use super::page::{LINES_MAX, ROWS_MAX, app_key_word, chart_shown};
 use super::word;
+use crate::charts;
 use crate::live_app_views::{APP_CHOICES_MAX, AppColumn};
 use crate::live_chart_view::chart_legend_key;
 use crate::live_dashboard::{LiveDashboard, Picker, Row};
+use crate::live_range::CLICK_TRAVEL_MAX;
 use crate::live_request::AppKey;
 use crate::live_sections::Section;
 use crate::live_settings::ANIMATE_FANS_DEFAULT;
 use crate::live_settings_retention::RetentionUnit;
 use crate::live_tables::PROCESS_GROUP_CHOICES_MAX;
+use crate::time_range::SHORTEST_SECONDS;
 
 /// Carries out the action `words` name, or the pointer input they name where they name no action.
 pub(super) fn execute(
@@ -34,7 +37,14 @@ pub(super) fn execute(
             });
             Ok(Value::Null)
         }
+        "drag-range" => execute_drag_range(words, dashboard, cx),
+        "hold" => {
+            let second = second_shown(dashboard.read(cx), word(words, 1)?)?;
+            dashboard.update(cx, |dashboard, cx| dashboard.pin_second(second, cx));
+            Ok(Value::Null)
+        }
         "hold-highest" => execute_hold_highest(words, dashboard, window, cx),
+        "hover" => execute_hover(words, dashboard, window, cx),
         "line" => execute_line(words, dashboard, cx),
         "section" => execute_section(words, dashboard, window, cx),
         "sort-apps" => execute_sort_apps(words, dashboard, cx),
@@ -138,6 +148,35 @@ fn retention_press_word(word: &str) -> Result<RetentionPress, String> {
     }
 }
 
+/// Shows the stretch between two seconds of a chart, as a press on the one, a drag and a release
+/// on the other do. The words give the chart's id and the two seconds.
+fn execute_drag_range(
+    words: &[&str],
+    dashboard: &Entity<LiveDashboard>,
+    cx: &mut App,
+) -> Result<Value, String> {
+    let shown = dashboard.read(cx);
+    let chart = chart_shown(shown, word(words, 1)?)?.id.clone();
+    let from = second_shown(shown, word(words, 2)?)?;
+    let to = second_shown(shown, word(words, 3)?)?;
+    let seconds = from.abs_diff(to) + 1;
+    if seconds < SHORTEST_SECONDS {
+        return Err(format!(
+            "a range shows at least {SHORTEST_SECONDS} seconds, not {seconds}"
+        ));
+    }
+
+    // A release this near its press is a click, which holds a second, so the release stands
+    // farther off than a click travels.
+    let pressed_at = Point::default();
+    let released_at = point(CLICK_TRAVEL_MAX * 2.0, px(0.0));
+    dashboard.update(cx, |dashboard, cx| {
+        dashboard.drag_begin_at(&chart, (Some(from), pressed_at), cx);
+        dashboard.drag_end_at(&chart, (Some(to), released_at), cx);
+    });
+    Ok(Value::Null)
+}
+
 /// Presses the control of the open Data table's row that says when its highest reading was
 /// read. The words after the command's own give the row's name, a space between each.
 fn execute_hold_highest(
@@ -162,6 +201,69 @@ fn execute_hold_highest(
         dashboard.chart_inspector_hold(place, window, cx);
     });
     Ok(Value::Null)
+}
+
+/// Moves the pointer over a second of a chart, to the middle of that second across the plot the
+/// window drew, so the page shows the second's readings as a hover does, or takes the pointer
+/// out of the window for the word none. The words give the chart's id and the second.
+fn execute_hover(
+    words: &[&str],
+    dashboard: &Entity<LiveDashboard>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<Value, String> {
+    let id = word(words, 1)?;
+    if id == "none" {
+        let position = window.mouse_position();
+        let (x, y) = (f32::from(position.x), f32::from(position.y));
+        return super::pointer(&["exit", &x.to_string(), &y.to_string()], window, cx);
+    }
+    let shown = dashboard.read(cx);
+    let second = second_shown(shown, word(words, 2)?)?;
+    let position = execute_hover_position(shown, id, second, window, cx)?;
+
+    let (x, y) = (f32::from(position.x), f32::from(position.y));
+    super::execute_move(
+        &["move", &x.to_string(), &y.to_string()],
+        dashboard,
+        window,
+        cx,
+    )
+}
+
+/// The point of the window at the middle of `second` across the plot of the chart `id`, and
+/// halfway down it. Refuses a chart whose plot the window does not draw there, as one the page
+/// has below what the window shows, and names the row to bring into view.
+fn execute_hover_position(
+    dashboard: &LiveDashboard,
+    id: &str,
+    second: u64,
+    window: &Window,
+    cx: &App,
+) -> Result<Point<Pixels>, String> {
+    let mut rows = dashboard.rows.iter().take(ROWS_MAX);
+    let Some(row) = rows.find(|row| row.owns_plot(id)) else {
+        return Err(format!("the page shows no chart {id}"));
+    };
+    let Some(fraction) = dashboard
+        .view_window()
+        .and_then(|shown| shown.fraction_of(second))
+    else {
+        unreachable!("second_shown answers a second of the range the charts show");
+    };
+
+    let viewport = Bounds::new(Point::default(), window.viewport_size());
+    let drawn = dashboard.plots.measured(id, cx).map(charts::plot_bounds);
+    let position =
+        drawn.map(|plot| point(plot.origin.x + plot.size.width * fraction, plot.center().y));
+    position
+        .filter(|position| viewport.contains(position))
+        .ok_or_else(|| {
+            format!(
+                "the window does not draw the chart {id}; bring it into view with reveal {}",
+                row.layout_key()
+            )
+        })
 }
 
 /// Leaves a line of a chart hidden or shown, by a press on its legend entry where it is not so
@@ -369,6 +471,25 @@ fn app_picker_open(dashboard: &LiveDashboard) -> Result<(), String> {
     } else {
         Err("the App picker is closed; open it with picker app".into())
     }
+}
+
+/// The second `word` reads, where it lies in the range the charts show.
+fn second_shown(dashboard: &LiveDashboard, word: &str) -> Result<u64, String> {
+    let second: u64 = word
+        .parse()
+        .map_err(|error: std::num::ParseIntError| error.to_string())?;
+    let Some(window) = dashboard.view_window() else {
+        return Err("the page shows no second yet".into());
+    };
+    if !window.contains(second) {
+        let last = window.first + window.span - 1;
+        return Err(format!(
+            "the charts show seconds {} to {last}, not {second}",
+            window.first
+        ));
+    }
+
+    Ok(second)
 }
 
 /// Refuses an action on a setting while the window shows a page other than Settings.
