@@ -142,6 +142,14 @@ answers under `process`, and `process` with a word of `controls` presses that co
 goes back to Apps, `results` to the results, `whole-range` searches past the held second,
 `all-groups` past the picked group, `retry` reads again, and `previous` and `next` turn the
 pages of results.
+
+With a second held, `page` includes `process.detail.network` on the process card.
+In a [network trial](../docs/recording-research.md#c5-process-network-bytes),
+the rows show bytes received and sent in the interval ending at that tick.
+Loopback, other interfaces and unknown interfaces have separate rows. Partial
+means only some sockets could be compared. Unavailable has no rows. A measured
+zero has rows with `0 B`. Without a hold the field is null.
+
 `section SECTION open|closed` unfolds or folds the section with that id, which its row answers
 under `section`. `line PANEL_ID hidden|shown LINE_NAME` hides or shows a line of a chart.
 `table PANEL_ID` opens a chart's Data table and `table none` closes it, and over the open table

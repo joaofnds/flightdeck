@@ -56,6 +56,8 @@ const ITEM_PROCESS_ROW: u8 = 7;
 const ITEM_COALITION_ROW: u8 = 8;
 const ITEM_EVENT: u8 = 9;
 const ITEM_EXIT: u8 = 10;
+const ITEM_NETWORK: u8 = 11;
+const _: () = assert!(8 * crate::varint::VARINT_BYTES_MAX < ITEM_BYTES_MAX);
 const _: () = assert!(
     3 + 3 * crate::varint::VARINT_BYTES_MAX + crate::exit::EXIT_BYTES_MAX <= ITEM_BYTES_MAX
 );
@@ -416,6 +418,7 @@ impl OpenFileWriter {
         for process in &second.processes {
             written = written.strict_add(self.process_row(process, programs, sink)?);
         }
+        written = written.strict_add(self.append_items_network(second, sink)?);
         for coalition in &second.coalitions {
             written = written.strict_add(self.coalition_row(coalition, sink)?);
         }
@@ -436,6 +439,30 @@ impl OpenFileWriter {
         }
         self.counts.events = self.counts.events.strict_add(second.events.len());
         Ok(written.strict_add(self.flush_piece(PIECE_LAST, sink)?))
+    }
+
+    fn append_items_network(&mut self, second: &Second, sink: &mut impl Write) -> io::Result<u64> {
+        if !second.network.is_empty() && !second.tick.has_network_interval() {
+            return Err(crate::Refusal.into());
+        }
+
+        let mut written = 0_u64;
+        let mut network_first = 0;
+        for row in &second.network {
+            let index = usize_from_u32(row.row);
+            let process = second.processes.get(index).ok_or(crate::Refusal)?;
+            if index < network_first || !process.identity.can_attribute_network() {
+                return Err(crate::Refusal.into());
+            }
+            network_first = index.strict_add(1);
+            written = written.strict_add(self.item(sink, |writer| {
+                writer.byte(ITEM_NETWORK)?;
+                writer.unsigned(u64::from(row.row))?;
+                row.bytes.write(writer)
+            })?);
+        }
+
+        Ok(written)
     }
 
     /// The file number, the gauge slot for a verified key, and the items the row needs.

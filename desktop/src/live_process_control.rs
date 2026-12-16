@@ -222,5 +222,9 @@ fn report_detail(member: &Member, detail: Option<&Detail>) -> Value {
         "rate": process_summary_rate(detail),
         "status": process_summary_status(detail),
         "counters": counters,
+        "network": detail.network.as_ref().map(|network| json!({
+            "status": network.status(),
+            "rows": network.rows(),
+        })),
     })
 }

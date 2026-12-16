@@ -10,6 +10,7 @@ use gpui::{AppContext, Context, Entity, Focusable, Window};
 use recording_files::ReadError;
 use recording_files::read::incident::search::{Group, Matches, Member, search};
 use recording_files::read::incident::{Incident, LifetimeCPU, SampledCPU, Selection};
+use recording_files::second::NetworkBytes;
 
 use super::{GroupControls, IncidentReads, LiveDashboard, ReadingName, files_app_key};
 use crate::native_input::{Field, TextInput};
@@ -57,6 +58,11 @@ pub(super) struct Inspection {
 struct Detail {
     sampled: SampledCPU,
     cpu: LifetimeCPU,
+    network: Option<HeldNetwork>,
+}
+
+struct HeldNetwork {
+    bytes: Option<NetworkBytes>,
 }
 
 enum Request {
@@ -369,16 +375,25 @@ impl Work {
         };
         let mut incident =
             Incident::for_process(&self.path, selection, member.boot, &member.identity)?;
+        let mut network = self.held.map(|_| HeldNetwork { bytes: None });
         for _page in 0..incident.pages_max() {
             if cancelled() {
                 return Ok(None);
             }
             let page = incident.page()?;
+            if let Some(held) = &mut network {
+                for bytes in page.rows.iter().filter_map(|row| row.network) {
+                    if held.bytes.replace(bytes).is_some() {
+                        return Err(ReadError::Refused);
+                    }
+                }
+            }
             let Some(next) = page.continuation else {
                 let cpu = page.lifetime.ok_or(ReadError::Refused)?;
                 return Ok(Some(Answer::Inspected(Box::new(Detail {
                     sampled: page.sampled,
                     cpu,
+                    network,
                 }))));
             };
             incident = next;

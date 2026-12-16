@@ -288,6 +288,41 @@ fn a_longer_minute_does_not_override_an_intact_reading() {
     seal.check_restarts();
 }
 
+#[test]
+fn recovery_replaces_sparse_network_readings_only_through_the_last_whole_tick() {
+    // Keep an extra reading in the open prefix, a conflicting reading in the sealed prefix,
+    // and the final tick only in the longer minute.
+    use crate::second::NetworkRow;
+    let seal = InterruptedSeal::record(|second| {
+        if matches!(second.tick.tick, 8 | 31) {
+            second.network.push(NetworkRow::default());
+        }
+    });
+    let other = InterruptedSeal::record(|second| {
+        if matches!(second.tick.tick, 16 | 59) {
+            second.network.push(NetworkRow::default());
+        }
+    });
+    std::fs::copy(other.minute, &seal.minute).unwrap();
+    truncate(&seal.source, length(&seal.source) - 1);
+
+    drop(Process::start(&seal.path, &seal.mac, [2; 16], &mut no_steps).unwrap());
+    let file = File::open(&seal.minute).unwrap();
+    let mut decoded = DecodedFile::for_detail();
+    MinuteFile::read(&file)
+        .unwrap()
+        .decode_processes(&file, &mut decoded)
+        .unwrap();
+
+    assert_eq!(
+        decoded.network,
+        [8, 31, 59].map(|row| NetworkRow {
+            row,
+            ..NetworkRow::default()
+        })
+    );
+}
+
 fn restamp(seal: &InterruptedSeal, stamp: u64) {
     let mut original = DecodedFile::for_detail();
     OpenFileReader::new().read(&File::open(&seal.source).unwrap(), &mut original);
@@ -511,9 +546,11 @@ fn temporary_recovery_buffers_stay_within_their_reserved_space() {
         + COLUMNS_MAX * (size_of::<Series>() + size_of::<u16>())
         + SECONDS_MAX * (MACHINE_VALUES_PER_SECOND_MAX + 1) * size_of::<(u32, MachineValue)>();
 
-    // During growth the old buffer and a replacement up to twice its size can coexist.
+    // Both decoders can retain twice their logical lengths. Only one buffer grows at
+    // a time on the repair thread, so allow one old allocation beside its replacement.
     let growing = 2 * tables_and_values + 2 * COLUMN_BYTES_MAX + placement;
-    let reserved = 2 * rows + usize::try_from(header).unwrap() + 3 * growing;
+    let largest = tables_and_values.max(COLUMN_BYTES_MAX).max(placement);
+    let reserved = 2 * rows + usize::try_from(header).unwrap() + 2 * growing + largest;
 
     assert!(reserved <= 448 * 1_024 * 1_024, "{reserved} bytes");
 }

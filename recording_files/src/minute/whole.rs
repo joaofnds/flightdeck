@@ -3,7 +3,7 @@
 //! columns a chart draws, for a chart's read.
 use std::ops::Range;
 
-use super::{EVENT_FIELDS, PROCESS_FIELDS, SPANS, ids, minute_offset};
+use super::{EVENT_FIELDS, NETWORK_FIELDS, PROCESS_FIELDS, SPANS, ids, minute_offset};
 use crate::bounds::{
     COALITION_ROWS_MAX, EVENTS_MAX, LABEL_TEXT_BYTES_MAX, LABELS_MAX,
     MACHINE_VALUES_PER_SECOND_MAX, NAME_BYTES_MAX, PROCESS_ROWS_MAX, PROGRAM_TEXT_BYTES_MAX,
@@ -17,8 +17,8 @@ use crate::open_file::{
 };
 use crate::read_at::ReadAt;
 use crate::second::{
-    Absence, Attribution, COALITION_READINGS, Label, MachineValue, PROCESS_GAUGE_FIRST,
-    PROCESS_READINGS, ProcessIdentity, Series, Tick, Usage,
+    Absence, Attribution, COALITION_READINGS, Label, MachineValue, NetworkBytes, NetworkRow,
+    PROCESS_GAUGE_FIRST, PROCESS_READINGS, ProcessIdentity, Series, Tick, Usage,
 };
 use crate::varint::Cursor;
 use crate::{ReadError, Refusal};
@@ -77,6 +77,7 @@ impl MinuteFile {
                     | ids::PROCESS_PRESENCE
                     | ids::PROCESS_ABSENCES
                     | ids::PROCESS_ATTRIBUTION
+                    | ids::PROCESS_NETWORK
                     | ids::EVENTS
             ) || values.contains(&id)
         };
@@ -660,7 +661,8 @@ impl MinuteFile {
                 if held != PROCESS_READINGS_ALL {
                     return Err(ReadError::Refused);
                 }
-                self.attribution_read(source, &mut file.process_rows, &in_file_order)
+                self.attribution_read(source, &mut file.process_rows, &in_file_order)?;
+                self.network_read(source, file, &in_file_order)
             });
         self.placement.rows = in_file_order;
         read
@@ -854,6 +856,55 @@ impl MinuteFile {
         } else {
             Err(ReadError::Refused)
         }
+    }
+
+    fn network_read(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        file: &mut DecodedFile,
+        in_file_order: &[u32],
+    ) -> Result<(), ReadError> {
+        if self.columns.entry(ids::PROCESS_NETWORK).is_none() {
+            return Ok(());
+        }
+
+        let (entry, bytes) = self.column(source, ids::PROCESS_NETWORK)?;
+        let values = usize_from_u32(entry.value_count);
+        if entry.form != crate::column::FORM_UNSIGNED
+            || values == 0
+            || !values.is_multiple_of(NETWORK_FIELDS)
+            || values / NETWORK_FIELDS > in_file_order.len()
+        {
+            return Err(ReadError::Refused);
+        }
+
+        let mut cursor = Cursor::new(bytes);
+        let mut next = 0_usize;
+        for _row in 0..values / NETWORK_FIELDS {
+            let place = next.strict_add(cursor.index(in_file_order.len().strict_sub(next))?);
+            next = place.strict_add(1);
+            let row = in_file_order[place];
+            let owner = file.process_rows[usize_from_u32(row)].process;
+            let identity = &file.tables.processes[usize_from_u32(owner)].identity;
+            let second = file
+                .seconds
+                .partition_point(|tick| tick.processes.end <= row);
+            let tick = file.tables.ticks.get(second).ok_or(Refusal)?;
+            if !identity.can_attribute_network() || !tick.has_network_interval() {
+                return Err(ReadError::Refused);
+            }
+
+            file.push_network(&NetworkRow {
+                row,
+                bytes: NetworkBytes::read(&mut cursor)?,
+            });
+        }
+        if !cursor.is_empty() {
+            return Err(ReadError::Refused);
+        }
+
+        file.network.sort_unstable_by_key(|row| row.row);
+        Ok(())
     }
 
     /// Reads the events into `file`, which the file stores in second order.

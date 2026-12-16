@@ -152,6 +152,7 @@ fn minute_group(id: u64) -> String {
         }
         Column::ProcessAbsences => "processes: absences".to_owned(),
         Column::ProcessAttribution => "processes: attribution".to_owned(),
+        Column::ProcessNetwork => "processes: network".to_owned(),
         Column::CoalitionPresence => "coalitions: presence".to_owned(),
         Column::CoalitionValues(_) => "coalitions: values".to_owned(),
         Column::CoalitionAbsences => "coalitions: absences".to_owned(),

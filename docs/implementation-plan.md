@@ -616,7 +616,7 @@ Keep the native renderer, independent collector, append path and immutable files
 | C3 | C1 | Acquisition | Verified on M5 Pro, hardware checks pending | [Sealed replay and sustained work](#c3-verification) | Repeat on another chip family and a fanless Mac. |
 | C6 | E3, user decision on sensitive data | Product and recording | Approved 16 December 2026 | [Independent opt-ins, limits and synthetic replay](sensitive-detail.md) | Keep both sources off for users through C8. |
 | C4 | C1, P4, C6 | Acquisition | Verified in controlled memory trials | [Six held observations after exit, reuse and denial](sensitive-detail.md#c4-controlled-descriptor-history) | Verify broader coverage, persistent history and desktop replay under C7 and C8. Resolve access to unselected socket families before rollout. |
-| C5 | E3, scheduled network work | Acquisition | Proposed | Pending | Measure controlled per-process byte totals. |
+| C5 | E3, scheduled network work | Acquisition | Verified in private TCP and UDP trials | [610 matching readings and 2.92% peak rolling minute](recording-research.md#c5-process-network-bytes) | Check coverage of short connections and other providers before ordinary recording. Keep flow attribution in C7. |
 | C7 | C4, C5, C6, Q4 | Reader and desktop | Proposed | Pending | Replay concurrent transfers overnight. |
 | C8 | C4, C6, C7 | Recording | Proposed | Pending | Revoke access and inspect stored detail. |
 | O2 | O1, Q4, C2, C5, remaining v1 work and authorized v1 release | Release owner | Awaiting release | Pending | Verify the v1 build and record day-one readings. |

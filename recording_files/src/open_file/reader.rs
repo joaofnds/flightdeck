@@ -7,8 +7,9 @@ use std::ops::Range;
 
 use super::{
     FORMAT_VERSION, GaugeTable, Gauges, ITEM_COALITION, ITEM_COALITION_ROW, ITEM_EVENT, ITEM_EXIT,
-    ITEM_LABEL, ITEM_MACHINE, ITEM_PROCESS, ITEM_PROCESS_ROW, ITEM_PROGRAM, ITEM_TICK, OPEN_MAGIC,
-    OpenHeader, PIECE_LAST, RECORD_HEADER, RECORD_PIECE, Rows, STATE_ATTRIBUTION, STATE_IDLE,
+    ITEM_LABEL, ITEM_MACHINE, ITEM_NETWORK, ITEM_PROCESS, ITEM_PROCESS_ROW, ITEM_PROGRAM,
+    ITEM_TICK, OPEN_MAGIC, OpenHeader, PIECE_LAST, RECORD_HEADER, RECORD_PIECE, Rows,
+    STATE_ATTRIBUTION, STATE_IDLE,
 };
 use crate::bounds::{
     COALITION_ROWS_MAX, EVENTS_MAX, FACTS_BYTES_MAX, LABEL_TEXT_BYTES_MAX, LABELS_MAX,
@@ -21,8 +22,8 @@ use crate::convert::{u32_from_usize, u64_from_usize, usize_from_u32};
 use crate::crc::crc32c;
 use crate::read_at::ReadAt;
 use crate::second::{
-    Absence, Attribution, COALITION_READINGS, Label, MachineValue, PROCESS_GAUGE_FIRST,
-    PROCESS_GAUGES, PROCESS_READINGS, ProcessIdentity, Series, Tick, Usage,
+    Absence, Attribution, COALITION_READINGS, Label, MachineValue, NetworkBytes, NetworkRow,
+    PROCESS_GAUGE_FIRST, PROCESS_GAUGES, PROCESS_READINGS, ProcessIdentity, Series, Tick, Usage,
 };
 use crate::varint::Cursor;
 use crate::{ReadError, Refusal};
@@ -135,6 +136,7 @@ pub struct DecodedFile {
     pub seconds: Vec<DecodedSecond>,
     pub machine: Vec<MachineValue>,
     pub process_rows: Rows<DecodedProcess>,
+    pub network: Vec<NetworkRow>,
     pub coalition_rows: Rows<DecodedCoalition>,
     pub events: Rows<DecodedEvent>,
     keep_events: bool,
@@ -260,6 +262,7 @@ impl DecodedFile {
     #[must_use]
     pub fn new() -> Self {
         Self {
+            network: Vec::with_capacity(PROCESS_ROWS_MAX),
             events: Rows::with_capacity(EVENTS_MAX),
             keep_events: true,
             ..Self::for_readings()
@@ -275,6 +278,7 @@ impl DecodedFile {
             machine: Vec::new(),
             process_rows: Rows::new(),
             coalition_rows: Rows::new(),
+            network: Vec::new(),
             events: Rows::new(),
             keep_events: true,
             whole: RowLengths::default(),
@@ -301,6 +305,7 @@ impl DecodedFile {
             machine: Vec::with_capacity(SECONDS_MAX * MACHINE_VALUES_PER_SECOND_MAX),
             process_rows: Rows::with_capacity(PROCESS_ROWS_MAX),
             coalition_rows: Rows::with_capacity(COALITION_ROWS_MAX),
+            network: Vec::new(),
             events: Rows::new(),
             keep_events: false,
             whole: RowLengths::default(),
@@ -312,9 +317,17 @@ impl DecodedFile {
         self.seconds.clear();
         self.machine.clear();
         self.process_rows.clear();
+        self.network.clear();
         self.coalition_rows.clear();
         self.events.clear();
         self.whole = RowLengths::default();
+    }
+
+    pub(crate) fn push_network(&mut self, row: &NetworkRow) {
+        if self.keep_events {
+            assert!(self.network.len() < PROCESS_ROWS_MAX);
+            self.network.push(*row);
+        }
     }
 
     #[must_use]
@@ -327,6 +340,7 @@ impl DecodedFile {
             seconds: self.seconds.len(),
             machine: self.machine.len(),
             process_rows: self.process_rows.len(),
+            network: self.network.len(),
             coalition_rows: self.coalition_rows.len(),
             events: self.events.len(),
         }
@@ -339,6 +353,7 @@ impl DecodedFile {
         self.seconds.truncate(lengths.seconds);
         self.machine.truncate(lengths.machine);
         self.process_rows.truncate(lengths.process_rows);
+        self.network.truncate(lengths.network);
         self.coalition_rows.truncate(lengths.coalition_rows);
         self.events.truncate(lengths.events);
     }
@@ -391,6 +406,7 @@ struct RowLengths {
     seconds: usize,
     machine: usize,
     process_rows: usize,
+    network: usize,
     coalition_rows: usize,
     events: usize,
 }
@@ -451,6 +467,10 @@ pub(crate) trait Visit {
     }
     /// A process row, its gauges as read.
     fn process_row(&mut self, _row: &DecodedProcess) -> Result<(), Refusal> {
+        Ok(())
+    }
+    /// A sparse reading indexed by the process row within this second.
+    fn network(&mut self, _row: &NetworkRow) -> Result<(), Refusal> {
         Ok(())
     }
     fn coalition_row(&mut self, _row: &DecodedCoalition) -> Result<(), Refusal> {
@@ -592,6 +612,15 @@ impl Visit for DecodedFile {
         Ok(())
     }
 
+    fn network(&mut self, row: &NetworkRow) -> Result<(), Refusal> {
+        let start = self.seconds.last().ok_or(Refusal)?.processes.start;
+        self.push_network(&NetworkRow {
+            row: start.strict_add(row.row),
+            bytes: row.bytes,
+        });
+        Ok(())
+    }
+
     fn coalition_row(&mut self, row: &DecodedCoalition) -> Result<(), Refusal> {
         self.coalition_rows.push(*row);
         Ok(())
@@ -721,6 +750,15 @@ struct ReadPlace {
     record_count: usize,
     counts: Counts,
     gauges: ReadGauges,
+    network: NetworkTargets,
+}
+
+/// Even a visitor that skips every row must reject a network reading for an
+/// unverified process. The process table spans the file, the row table one tick.
+struct NetworkTargets {
+    has_interval: bool,
+    processes: Vec<bool>,
+    rows: Vec<bool>,
 }
 
 impl ReadPlace {
@@ -730,6 +768,11 @@ impl ReadPlace {
             record_count: 0,
             counts: Counts::new(),
             gauges,
+            network: NetworkTargets {
+                has_interval: false,
+                processes: vec![false; PROCESS_ROWS_MAX],
+                rows: vec![false; SECOND_PROCESSES_MAX],
+            },
         }
     }
 
@@ -764,6 +807,7 @@ struct Counts {
     /// The lengths where the second under way started.
     second_start: Lengths,
     next_piece: usize,
+    network_first: usize,
     tick_seen: bool,
     tick_last: Option<u64>,
     wall_minute: u64,
@@ -775,6 +819,7 @@ impl Counts {
             lengths: Lengths::default(),
             second_start: Lengths::default(),
             next_piece: 0,
+            network_first: 0,
             tick_seen: false,
             tick_last: None,
             wall_minute: 0,
@@ -784,6 +829,7 @@ impl Counts {
     fn second_start(&mut self) {
         self.second_start = self.lengths;
         self.next_piece = 0;
+        self.network_first = 0;
         self.tick_seen = false;
     }
 }
@@ -994,8 +1040,7 @@ impl RecordReader {
                 self.header_read(kind, raw, &mut place.counts, visit)
                     .map_err(ReadError::from)
             } else {
-                let (counts, gauges) = (&mut place.counts, &mut place.gauges);
-                self.piece_read(kind, piece, raw, counts, gauges, visit)
+                self.piece_read(kind, piece, raw, place, visit)
             };
             match read {
                 Ok(()) if record == 0 => {
@@ -1126,10 +1171,10 @@ impl RecordReader {
         kind: u8,
         piece: u8,
         raw: usize,
-        counts: &mut Counts,
-        gauges: &mut ReadGauges,
+        place: &mut ReadPlace,
         visit: &mut impl Visit,
     ) -> Result<(), ReadError> {
+        let counts = &mut place.counts;
         if kind != RECORD_PIECE || usize::from(piece & !PIECE_LAST) != counts.next_piece {
             return Err(ReadError::Refused);
         }
@@ -1137,7 +1182,8 @@ impl RecordReader {
         let mut cursor = Cursor::new(&self.piece[..raw]);
         let mut items = Items {
             counts,
-            gauges,
+            gauges: &mut place.gauges,
+            network: &mut place.network,
             visit,
         };
         for _item in 0..raw {
@@ -1168,6 +1214,7 @@ impl RecordReader {
 struct Items<'read, V: Visit> {
     counts: &'read mut Counts,
     gauges: &'read mut ReadGauges,
+    network: &'read mut NetworkTargets,
     visit: &'read mut V,
 }
 
@@ -1196,14 +1243,16 @@ impl<V: Visit> Items<'_, V> {
         }
         self.counts.tick_last = Some(tick);
         counted(&mut self.counts.lengths.seconds, SECONDS_MAX)?;
-        self.visit.second(Tick {
+        let tick = Tick {
             tick,
             wall_ns,
             continuous_ns,
             awake_ns,
             elapsed_ns,
             sources,
-        })
+        };
+        self.network.has_interval = tick.has_network_interval();
+        self.visit.second(tick)
     }
 
     /// Closes a second, whose rows of each kind must be within a second's bound.
@@ -1255,6 +1304,7 @@ impl<V: Visit> Items<'_, V> {
                 self.visit.machine(MachineValue { series, value })
             }
             ITEM_PROCESS_ROW => return self.process_row_read(cursor),
+            ITEM_NETWORK => self.network_read(cursor),
             ITEM_COALITION_ROW => {
                 let coalition = u32_from_usize(cursor.index(lengths.coalitions)?);
                 let (usage, _attribution) =
@@ -1285,6 +1335,27 @@ impl<V: Visit> Items<'_, V> {
         .map_err(ReadError::from)
     }
 
+    fn network_read(&mut self, cursor: &mut Cursor<'_>) -> Result<(), Refusal> {
+        let rows = self
+            .counts
+            .lengths
+            .process_rows
+            .strict_sub(self.counts.second_start.process_rows);
+        let index = cursor.index(rows)?;
+        if !self.network.has_interval
+            || index < self.counts.network_first
+            || !self.network.rows[index]
+        {
+            return Err(Refusal);
+        }
+
+        self.counts.network_first = index.strict_add(1);
+        self.visit.network(&NetworkRow {
+            row: u32_from_usize(index),
+            bytes: NetworkBytes::read(cursor)?,
+        })
+    }
+
     fn process_read(&mut self, cursor: &mut Cursor<'_>) -> Result<(), ReadError> {
         let identity = ProcessIdentity {
             pid: cursor.signed_i32()?,
@@ -1299,6 +1370,7 @@ impl<V: Visit> Items<'_, V> {
         };
         let process = u32_from_usize(lengths.processes);
         counted(&mut lengths.processes, PROCESS_ROWS_MAX)?;
+        self.network.processes[usize_from_u32(process)] = identity.can_attribute_network();
         self.gauges.begin(process);
         self.visit.process(FileProcess { identity, program })
     }
@@ -1321,7 +1393,14 @@ impl<V: Visit> Items<'_, V> {
 
     fn process_row_read(&mut self, cursor: &mut Cursor<'_>) -> Result<(), ReadError> {
         let lengths = &mut self.counts.lengths;
+        let row = lengths
+            .process_rows
+            .strict_sub(self.counts.second_start.process_rows);
+        if self.counts.network_first != 0 || row >= SECOND_PROCESSES_MAX {
+            return Err(ReadError::Refused);
+        }
         let process = u32_from_usize(cursor.index(lengths.processes)?);
+        self.network.rows[row] = self.network.processes[usize_from_u32(process)];
         let (mut usage, attribution) = usage_read::<PROCESS_READINGS>(cursor, PROCESS_GAUGE_FIRST)?;
         let prior = self.gauges.get(process);
         let mut next = prior;

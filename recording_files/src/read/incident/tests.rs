@@ -5,10 +5,67 @@ use crate::level::Level;
 use crate::lifecycle::harness::{Mac, Process, SECOND_NS, recording_path, second_at};
 use crate::lifecycle::{Outcome, no_steps};
 use crate::read::{Points, Reader};
-use crate::second::{Second, USER_NS};
+use crate::second::{NetworkBytes, NetworkRow, Second, USER_NS};
 
 const START: u64 = 1_796_119_260;
 const RUN: [u8; 16] = [1; 16];
+
+#[test]
+fn a_hold_reads_network_bytes_only_from_the_selected_process_and_tick() {
+    // Give two ticks in one wall second different network readings for the same
+    // process. Check both processes before and after the minute seals.
+    let scratch = Scratch::new("held-network");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(START - 60);
+    let mut process = Process::start(&path, &mac, RUN, &mut no_steps).unwrap();
+    let mut second = Second::new();
+    second_at(&mut second, &mac, 0, 2);
+    assert_eq!(process.append(&second), Outcome::Written);
+    mac.wait(1);
+    second_at(&mut second, &mac, 1, 2);
+    second.network.push(NetworkRow {
+        row: 1,
+        bytes: NetworkBytes::default(),
+    });
+    assert_eq!(process.append(&second), Outcome::Written);
+    mac.wait(1);
+    mac.step_wall(-1);
+    second_at(&mut second, &mac, 2, 2);
+    let bytes = NetworkBytes {
+        other_rx: 42,
+        partial: true,
+        ..NetworkBytes::default()
+    };
+    second.network.push(NetworkRow { row: 1, bytes });
+    assert_eq!(process.append(&second), Outcome::Written);
+    let inspect = |index: usize| {
+        let selection = Selection {
+            held: Some(ReadingName {
+                wall_second: START + 1,
+                run: RUN,
+                part: 0,
+                tick: 2,
+            }),
+            seconds: START + 1..START + 2,
+            ..tool()
+        };
+        let identity = &second.processes[index].identity;
+        let page = Incident::for_process(&path, selection, 1, identity)
+            .unwrap()
+            .page()
+            .unwrap();
+        assert_eq!(page.rows.len(), 1);
+        page.rows[0].network
+    };
+
+    let open = [inspect(0), inspect(1)];
+    drop(process);
+    drop(Process::start(&path, &mac, [2; 16], &mut no_steps).unwrap());
+    let sealed = [inspect(0), inspect(1)];
+
+    assert_eq!(open, [None, Some(bytes)]);
+    assert_eq!(sealed, open);
+}
 
 #[test]
 fn two_ticks_in_one_wall_second_keep_their_own_cpu() {

@@ -332,6 +332,28 @@ payload      one zstd frame of raw_length bytes, made with ZSTD_compress2
   `raw_length` over 256 KiB; a payload that does not decompress to exactly `raw_length` bytes; or
   one that does not decode. Everything before it is whole.
 
+### Optional process network bytes
+
+`collector --files PATH --trial-network` requires a fresh private directory named
+`files`. The exit CPU trial can run alongside it. Keep both away from older
+collectors. Recovery stops at an unknown item and can discard subsequent ticks.
+
+Open item 11 follows the process rows. It contains eight unsigned varints. The first
+is a zero-based process row within the tick, in strictly increasing order. Next
+come received and sent bytes for loopback, then other interfaces, then unknown
+interfaces. The final value is 1 for partial coverage or 0 otherwise. Each row
+requires positive elapsed time, a positive PID and a nonzero process unique ID.
+An absent row means unavailable. A row of zero counts records an observation.
+
+The optional unsigned minute column `(8 << 56) | (4 << 16)` uses the same fields
+in process order and then tick order. Its first field counts process rows skipped
+from the beginning of the part or from just after the previous reported row.
+The encoder checks that each pass sees the same readings. Recovery of a torn
+open file replaces the corresponding readings through its last complete tick
+and keeps the verified minute's suffix. No item or column is needed for a
+recording without readings. See [C5](recording-research.md#c5-process-network-bytes)
+for the limits of attribution.
+
 ### Optional exit evidence
 
 Use `collector --files PATH --trial-exit-cpu` to record extended exits. A collector

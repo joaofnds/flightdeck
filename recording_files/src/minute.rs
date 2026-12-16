@@ -28,6 +28,13 @@ pub const PROCESS_FIELDS: usize = 5;
 /// The values of an event in a minute's event column: second, number, process, kind, coalition
 /// and how it was noticed.
 pub const EVENT_FIELDS: usize = 6;
+/// The gap to a process row, six byte counts and a partial flag.
+const NETWORK_FIELDS: usize = 8;
+const _: () = {
+    let values = crate::bounds::PROCESS_ROWS_MAX * NETWORK_FIELDS;
+    assert!(values <= crate::bounds::COLUMN_VALUES_MAX);
+    assert!(values * crate::varint::VARINT_BYTES_MAX <= crate::bounds::COLUMN_BYTES_MAX);
+};
 /// The six base fields still count the events. An extended exit adds one bounded payload.
 const EXIT_WITH_EVIDENCE: u8 = 4;
 pub(crate) const EVENT_BYTES_MAX: usize =
@@ -65,6 +72,7 @@ pub mod ids {
     pub const PROCESS_PRESENCE: u64 = 8 << 56;
     pub const PROCESS_ABSENCES: u64 = PROCESS_PRESENCE | (2 << 16);
     pub const PROCESS_ATTRIBUTION: u64 = (8 << 56) | (3 << 16);
+    pub const PROCESS_NETWORK: u64 = PROCESS_PRESENCE | (4 << 16);
     pub const COALITION_PRESENCE: u64 = 9 << 56;
     pub const COALITION_ABSENCES: u64 = COALITION_PRESENCE | (2 << 16);
     pub const EVENTS: u64 = 10 << 56;
@@ -145,6 +153,7 @@ pub mod ids {
         ProcessValues(usize),
         ProcessAbsences,
         ProcessAttribution,
+        ProcessNetwork,
         CoalitionPresence,
         CoalitionValues(usize),
         CoalitionAbsences,
@@ -168,6 +177,7 @@ pub mod ids {
             (PROCESS_PRESENCE, Column::ProcessPresence),
             (PROCESS_ABSENCES, Column::ProcessAbsences),
             (PROCESS_ATTRIBUTION, Column::ProcessAttribution),
+            (PROCESS_NETWORK, Column::ProcessNetwork),
             (COALITION_PRESENCE, Column::CoalitionPresence),
             (COALITION_ABSENCES, Column::CoalitionAbsences),
             (EVENTS, Column::Events),

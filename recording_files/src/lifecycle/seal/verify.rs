@@ -134,6 +134,10 @@ impl Verification {
         }
         full.machine[..prefix.machine.len()].copy_from_slice(&prefix.machine);
         full.process_rows[..prefix.process_rows.len()].copy_from_slice(&prefix.process_rows);
+        let suffix = full
+            .network
+            .partition_point(|row| usize_from_u32(row.row) < prefix.process_rows.len());
+        full.network.splice(..suffix, prefix.network);
         full.coalition_rows[..prefix.coalition_rows.len()].copy_from_slice(&prefix.coalition_rows);
         full.events[..prefix.events.len()].copy_from_slice(&prefix.events);
         Ok(Some(full))

@@ -28,10 +28,12 @@ pub enum Source {
     Appending,
     /// The seal thread's passes, sealing minutes and starting builds, in the files mode.
     Sealing,
+    /// Numeric per-process socket counters, only in a private trial.
+    Network,
 }
 
 impl Source {
-    pub const ALL: [Source; 17] = [
+    pub const ALL: [Source; 18] = [
         Source::Processes,
         Source::Coalitions,
         Source::Events,
@@ -49,6 +51,7 @@ impl Source {
         Source::System,
         Source::Appending,
         Source::Sealing,
+        Source::Network,
     ];
 
     /// The sources a run recording into the recording's files reports, in the order its report
@@ -93,6 +96,7 @@ impl Source {
             Source::System => "system",
             Source::Appending => "appending",
             Source::Sealing => "sealing",
+            Source::Network => "process network",
         }
     }
 
@@ -117,6 +121,7 @@ impl Source {
             Source::System => 14,
             Source::Appending => 15,
             Source::Sealing => 16,
+            Source::Network => 17,
         }
     }
 }

@@ -13,8 +13,8 @@ use recording_files::lifecycle::{Appender, AppenderStart, Outcome, Recording, Ru
 use recording_files::machine::{CORE_STATE_STRIDE, DisksScan, Kind, code, machine_reading};
 use recording_files::read::{Points, Reader, ReadingName};
 use recording_files::second::{
-    Attribution, Label, MachineValue, PROCESS_READINGS, ProcessIdentity, Second, SecondProcess,
-    Series, Tick, Usage,
+    Attribution, Label, MachineValue, NetworkBytes, NetworkRow, PROCESS_READINGS, ProcessIdentity,
+    Second, SecondProcess, Series, Tick, Usage,
 };
 
 use super::{OVERVIEW_PLOT_PIXELS, Shown, line_of, newest_end, page_lines, page_panels};
@@ -516,6 +516,7 @@ const EVERY_READING_APPS: [(&[u8], &[u8]); 9] = [
 /// Appends ticks 0 to 2 as `append_every_reading` does, in which each of the first `apps` Apps
 /// of `EVERY_READING_APPS` runs one process, whose every reading grows a million a tick times
 /// one more than the App's place, so the Apps rank in the reverse of their order.
+/// Only Alpha has network readings, zero bytes in tick one and partial counts in tick two.
 pub(crate) fn append_every_reading_of_apps(
     recording: &Recording,
     run: [u8; 16],
@@ -552,6 +553,22 @@ pub(crate) fn append_every_reading_of_apps(
                 usage: Usage::read([reading; PROCESS_READINGS]),
                 attribution: Attribution::App,
             });
+        }
+        if apps >= 2 && tick > 0 {
+            let bytes = if tick == 1 {
+                NetworkBytes::default()
+            } else {
+                NetworkBytes {
+                    loopback_rx: 101,
+                    loopback_tx: 202,
+                    other_rx: 303,
+                    other_tx: 404,
+                    unknown_rx: 505,
+                    unknown_tx: 606,
+                    partial: true,
+                }
+            };
+            second.network.push(NetworkRow { row: 1, bytes });
         }
         let outcome = appender.append(&second, |program| {
             let (executable_name, app_path) = EVERY_READING_APPS[usize::try_from(program).unwrap()];

@@ -137,6 +137,10 @@ The [C4 trial](sensitive-detail.md#c4-controlled-descriptor-history) recovered
 files and sockets for controlled children after exit. The ordinary recording
 still lacks those process readings, so their inventory rows remain missing.
 
+The [C5 trial](recording-research.md#c5-process-network-bytes) shows numeric
+traffic for a process at a held second. The ordinary recording still has only
+interface totals. Socket counts cannot identify a file, destination or cause.
+
 **C1 remains open.** Check actual reference views and conditional fields,
 resolve uncertain units and scope, and compare the same keys with the
 [installed observations](implementation-plan.md#installed-observations) after

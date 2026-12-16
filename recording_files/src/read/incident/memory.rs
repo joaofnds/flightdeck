@@ -7,13 +7,13 @@ use crate::bounds::{
     COALITION_ROWS_MAX, COLUMN_BYTES_MAX, COLUMNS_MAX, EVENTS_MAX, FACTS_BYTES_MAX,
     HEADER_BYTES_MAX, LABEL_TEXT_BYTES_MAX, LABELS_MAX, MACHINE_VALUES_PER_SECOND_MAX,
     PIECE_RAW_BYTES_MAX, PROCESS_ROWS_MAX, PROGRAM_TEXT_BYTES_MAX, PROGRAMS_MAX, RECORD_HEAD_BYTES,
-    RECORD_LENGTH_MAX, SECONDS_MAX,
+    RECORD_LENGTH_MAX, SECOND_PROCESSES_MAX, SECONDS_MAX,
 };
 use crate::column::Entry;
 use crate::open_file::{
     DecodedCoalition, DecodedEvent, DecodedProcess, DecodedSecond, FileProcess, FileProgram,
 };
-use crate::second::{Label, MachineValue, PROCESS_GAUGES, ProcessIdentity, Tick};
+use crate::second::{Label, MachineValue, NetworkRow, PROCESS_GAUGES, ProcessIdentity, Tick};
 
 const MIB: usize = 1_024 * 1_024;
 const DECODED: usize = FACTS_BYTES_MAX
@@ -30,11 +30,10 @@ const DECODED: usize = FACTS_BYTES_MAX
 const OPEN: usize = RECORD_HEAD_BYTES
     + RECORD_LENGTH_MAX
     + PIECE_RAW_BYTES_MAX
+    + (PROCESS_ROWS_MAX + SECOND_PROCESSES_MAX) * size_of::<bool>()
     + PROCESS_ROWS_MAX * (size_of::<[i64; PROCESS_GAUGES]>() + 1);
-const MINUTE: usize = 2 * HEADER_BYTES_MAX
-    + COLUMNS_MAX * size_of::<Entry>()
-    + PROCESS_ROWS_MAX * size_of::<u32>()
-    + 2 * COLUMN_BYTES_MAX;
+const MINUTE: usize =
+    2 * HEADER_BYTES_MAX + COLUMNS_MAX * size_of::<Entry>() + PROCESS_ROWS_MAX * size_of::<u32>();
 const QUERY: usize = PAGE_ROWS_MAX * size_of::<Observation>()
     + PROCESS_ROWS_MAX * size_of::<(ProcessIdentity, [bool; 2])>()
     + PARTS_MAX * size_of::<([u8; 16], u64, u64)>();
@@ -59,6 +58,10 @@ pub const INCIDENT_BYTES_MAX: usize = 480 * MIB;
 const _: () = {
     assert!(crate::minute::DETAIL_PREFETCH_BYTES_MAX <= 8 * 1_024 * 1_024);
     assert!(PARTS_MAX <= 4_096);
-    let buffers = OPEN + 3 * (DECODED + MINUTE + QUERY + 8 * MIB);
+    let detail = DECODED + PROCESS_ROWS_MAX * size_of::<NetworkRow>();
+    // Stored and decompressed columns can both retain twice their limit, but
+    // only one can be growing and still hold its previous allocation.
+    let columns = (2 * 2 + 1) * COLUMN_BYTES_MAX;
+    let buffers = OPEN + columns + 3 * (detail + MINUTE + QUERY + 8 * MIB);
     assert!(buffers + 16 * MIB <= INCIDENT_BYTES_MAX);
 };

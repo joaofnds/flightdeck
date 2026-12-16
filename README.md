@@ -5,8 +5,8 @@ the only monitor the Mac needs. It records process and system readings once a se
 keeps them for later inspection. The aim is every reading of the machine, its processes
 and apps, its devices and its events, charts that explore any of them over any range, and
 a way to see which processes, apps and events changed with a spike, a lag or a power
-draw. Open files, sockets, per-process network, devices, inventory and most events are
-not recorded yet, and neither exploration nor that view exists. The design research is in
+draw. Ordinary recordings omit open files, sockets, per-process network traffic,
+inventory and most events. The design research is in
 [docs/recording-research.md](docs/recording-research.md). Running the collector without
 the app and reading it from Grafana are weighed in
 [docs/headless-collector-research.md](docs/headless-collector-research.md). What is known
@@ -55,6 +55,12 @@ trial=$(mktemp -d)
 printf '%s\n' "$trial/files"
 ./target/release/collector --files "$trial/files" --trial-exit-cpu --seconds 60
 ```
+
+For per-process traffic, use `--trial-network` in place of `--trial-exit-cpu` or
+combine both flags in a fresh trial. Open the recording in this build, hold a
+second on Apps and use **Find process** to see bytes received and sent. The
+[trial](docs/recording-research.md#c5-process-network-bytes) keeps numeric
+counts only. Older collectors can also discard ticks containing these counts.
 
 In this build, choose **File → Open Recording** and select the printed directory.
 In [Apps → Find process](desktop/README.md), a verified exit gives the final CPU

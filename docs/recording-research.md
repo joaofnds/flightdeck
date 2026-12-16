@@ -218,7 +218,7 @@ the decision to leave new process GPU attribution unavailable.
 | 1 s | The open-file list of every process readable without root, resolving only descriptors that are new | 1.4 ms to list, the few changes to resolve | not read yet |
 | 1 s | A few SMC keys: the SoC sensor that was hottest at startup, fans, system power | 33 µs CPU a key, paced, in C | 0.09 to 0.19 for 4 keys |
 | 1 s | Bytes and operations per disk | not measured | not read yet |
-| 1 s | Network bytes per process, through the framework under `nettop` | not measured | not read yet |
+| 1 s | Network bytes per process | [C5 private trial](#c5-process-network-bytes) | See C5 for the query and process match |
 | 10 s | The rest of the 268 SMC temperatures, on their own thread | 6 ms CPU and 52 ms wall in Go | not read yet |
 | 60 s | Battery charge and health | not measured | not read yet |
 | 60 s | Every open file and socket, resolved in full, as a keyframe | 10 to 20 ms | not read yet |
@@ -226,11 +226,11 @@ the decision to leave new process GPU attribution unavailable.
 
 Network interfaces have to be read with `sysctl` and `NET_RT_IFLIST2`, whose `if_data64`
 counts bytes in 64 bits. The `if_data` that `getifaddrs` hands back counts them in 32
-bits, which wrap every 4 GB. Per-process network bytes come from the private
-NetworkStatistics framework that `nettop` uses, and without root `nettop` reported
+bits, which wrap every 4 GB. The original probe used `nettop` and the private
+NetworkStatistics framework. Without root `nettop` reported
 processes of root and four system users beside the user's own. Running `nettop` itself
-costs about 30 ms of CPU and 5 seconds a sample, so the collector has to call the
-framework directly. On 2026-10-19 the user's account read 95 GPU clients without root
+costs about 30 ms of CPU and 5 seconds a sample. C5 reads the underlying kernel
+counters in the collector. On 2026-10-19 the user's account read 95 GPU clients without root
 with `ioreg -l -w0 -r -c AGXAccelerator`. Each carried an `IOUserClientCreator` PID/name
 and `accumulatedGPUTime` in nanoseconds. Those fields expose client counters, but do not
 establish their process ownership; the attribution decision above governs collection.
@@ -537,6 +537,101 @@ Other sources were ruled out:
   SDK ships as a library with no header and no documentation.
 - BSD process accounting records carry no pid and a command name cut to 10 characters
   (`sys/acct.h`), so they cannot be joined to the process table.
+
+### C5 process network bytes
+
+On 16 December 2026 a private recording on an M5 Pro running macOS 27.3
+showed both sides of a transfer without root. Run the release collector with
+`--files "$trial/files" --trial-network --seconds 306` under a fresh private
+directory. Open it in the matching desktop, hold a second on Apps, then find
+and open a process. The card reports bytes over the interval ending at the
+selected tick. Ordinary recordings and the first tick show Unavailable.
+
+The collector subscribes to TCP and UDP using the private
+[XNU statistics protocol](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/net/ntstat.h).
+It queries immediately after reading the tick clocks. Waiting until after
+the process sweep put one transfer in the preceding tick under load.
+The [implementation](../collector/src/network/control.rs) accepts only the
+observed update layouts. It clears the receive buffer after parsing. No
+addresses, ports, socket names or payloads go into this reading.
+
+For each socket, compare cumulative counts on adjacent ticks with the same
+source reference, provider, PID and nonzero kernel process ID. A final update
+can close the interval. Discard ambiguous ownership, counter reversals and
+rows that could name two process images. If only some sockets can be compared,
+show their counts as Partial. If none can, show Unavailable. A failed query,
+a lost final update or more than 16,384 source readings invalidates the
+baseline. A process can open and close a socket between polls without leaving
+two comparable readings. Measured covers the reported sources only.
+
+Only consistent TCP interface flags identify loopback or another interface.
+The [kernel](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/net/ntstat.c)
+can describe UDP with its last outgoing interface even when the totals include
+other traffic. Keep UDP and ambiguous TCP in Unknown interface. Other interfaces
+can include tunnels. No row proves internet use, a destination or a file write.
+The separate QUIC provider produced no rows in the probe. Its coverage and
+overlap with UDP remain unverified.
+
+#### Controlled transfer and cost
+
+Two child processes held IPv4 loopback sockets open. Starting 250 ms into
+each second, one sent 16,384 bytes over TCP and received 1,024 bytes over UDP.
+The other did the reverse. Both paused every third second. The parent checked
+the received bytes and logged cumulative counts and completion times. Compare
+successive counts against each child's recorded interval, including zeros.
+
+All 306 ticks reached six sealed parts without a slip. After the baseline,
+610 of 610 process readings matched, including 204 measured zeros. The sender
+recorded 3,325,952 bytes sent on loopback and 207,872 received on an unknown
+interface. The receiver recorded the reverse. The desktop gave the same
+counts for tick 163 before and after sealing. At tick 3, all 31 recorded
+processes with network readings matched their desktop cards, including one
+partial reading. Across all processes, 295 of 9,417 readings were partial.
+The host tracker estimated 262 missed starts out of 20,258. These checks
+establish replay of the captured readings. They cannot establish that every
+process visible to macOS was recorded.
+
+The collector charged 0.36 ms of CPU per second to the query and process
+match over ticks 2 through 306. Total collector CPU was 2.71% of one core.
+An independent meter sampled cumulative user and system time, including
+reaped children, every 100 ms from startup. The first 300 seconds averaged
+2.70%. The five successive minutes used 2.66%, 2.51%, 2.68%, 2.83% and
+2.82%. The highest rolling minute stepped by 100 ms was 2.92%. This meets
+the stricter C5 check of 5% per minute on this workload.
+
+The earlier run with the later query saw 107,623 forks against 19,418 in the
+final run. Its query and match cost 0.20 ms per second, but the collector
+reached 5.10% in the fifth minute and 5.92% over a rolling minute. The final
+run started after the project build finished. The two runs cannot isolate
+the effect of moving the query on CPU cost.
+
+The encoder reserves 131,072 entries of 64 bytes and 28,384 owner indices
+of four bytes each at startup, including in an ordinary run that could need
+to recover a trial. A tick reserves up to 28,384 readings. These are capacity
+figures. Only a trial opens the statistics socket and holds its two snapshots.
+The [capacity test](../recording_files/src/minute/tests/capacity.rs) filled a
+part with maximum-width byte counts, sealed it and checked every reading.
+Append and seal made no allocator calls in the measured section.
+
+For the [short comparison](phase-0.md#cost-comparison), the same workload
+ran alone, then with hidden and visible Overview at 1,320 × 900 points over
+15 minutes. A private launcher added only the network flag to the release
+collector. Each row covers nine seconds of the ten-second workload. CPU is
+percent of one core. Memory is the last sampled footprint in MiB.
+
+| Mode | Workload CPU | Desktop CPU | Collector CPU | Desktop MiB | Collector MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Alone | 0.030 | | | | |
+| Hidden | 0.029 | 0.027 | 4.959 | 76.3 | 21.0 |
+| Visible | 0.020 | 1.891 | 1.697 | 227.7 | 16.3 |
+
+Both recordings contained ten comparisons per child. The hidden run took
+its first baseline after the first transfer, leaving six measured exchanges.
+The visible run covered all seven. A show request timed out in a separate
+run that stayed hidden. Closing and showing the next test window succeeded.
+Host load varied during builds. These short samples cannot establish a
+slowdown or replace the five-minute check. C4 ran in memory separately.
+Combined acquisition, overnight replay and attribution to flows remain open.
 
 ## Moving the data
 
@@ -2546,7 +2641,8 @@ per-process records are kept under `target/polars_migration/` on this Mac
    over a synthetic week at screen resolution, app CPU totals/ranking over a day and
    everything at one second. Peak-load storage remains measurement 4.
 4. Bytes a day at peak load.
-5. Per-process network bytes through NetworkStatistics directly, and what it costs.
+5. [C5](#c5-process-network-bytes) measured per-process bytes from the underlying
+   kernel source. Verify coverage beyond the controlled TCP and UDP transfers.
 6. Whether coalitions group processes the way the app's notion of an app does, and how
    many coalitions the collector never learns because their processes are gone before a
    walk or a listing finds them.

@@ -7,12 +7,13 @@ use model::programs::AppKey;
 use super::{Place, ReadingName};
 use crate::apps::{KeyKind, program_of};
 use crate::bounds::{EVENTS_MAX, NAME_BYTES_MAX, PROCESS_ROWS_MAX};
-use crate::convert::{f64_from_u64, usize_from_u32};
+use crate::convert::{f64_from_u64, u32_from_usize, usize_from_u32};
 use crate::exit::ExitEvidence;
 use crate::open_file::{DecodedFile, OpenFileReader};
 use crate::retention::stamp_of;
 use crate::second::{
-    Absence, Attribution, PROCESS_READINGS, ProcessIdentity, SYSTEM_NS, Tick, USER_NS, Usage,
+    Absence, Attribution, NetworkBytes, PROCESS_READINGS, ProcessIdentity, SYSTEM_NS, Tick,
+    USER_NS, Usage,
 };
 use crate::{ReadError, Refusal};
 
@@ -72,6 +73,8 @@ pub struct Observation {
     pub continuous_ns: u64,
     pub awake_ns: u64,
     pub elapsed_ns: Option<u64>,
+    /// Bytes for this sample's interval. Exits and unmeasured samples have none.
+    pub network: Option<NetworkBytes>,
     pub record: Record,
 }
 
@@ -347,8 +350,9 @@ fn page_row(
 ) -> Result<Option<Observation>, Refusal> {
     let second = &file.seconds[tick_index];
     let count = second.processes.len();
-    let sample = (offset < count)
-        .then(|| &file.process_rows[usize_from_u32(second.processes.start).strict_add(offset)]);
+    let sample_index =
+        (offset < count).then(|| second.processes.start.strict_add(u32_from_usize(offset)));
+    let sample = sample_index.map(|index| &file.process_rows[usize_from_u32(index)]);
     let event = (offset >= count).then(|| {
         &file.events[usize_from_u32(second.events.start).strict_add(offset.strict_sub(count))]
     });
@@ -388,15 +392,14 @@ fn page_row(
         },
         _ => unreachable!("a position names a process or an event"),
     };
-    let tick = &file.tables.ticks[tick_index];
-    let row = Observation {
-        place: *place,
-        identity: process.identity,
-        continuous_ns: tick.continuous_ns,
-        awake_ns: tick.awake_ns,
-        elapsed_ns: tick.elapsed_ns,
+    let network = sample_index.and_then(|sample| page_row_network(file, sample));
+    let row = page_row_observation(
+        place,
+        &file.tables.ticks[tick_index],
+        &process.identity,
+        network,
         record,
-    };
+    );
     if let Some(focus) = focus
         && !focus.observe(&row, matched)?
     {
@@ -404,6 +407,31 @@ fn page_row(
     }
 
     Ok(matched.then_some(row))
+}
+
+fn page_row_observation(
+    place: &Place,
+    tick: &Tick,
+    identity: &ProcessIdentity,
+    network: Option<NetworkBytes>,
+    record: Record,
+) -> Observation {
+    Observation {
+        place: *place,
+        identity: *identity,
+        continuous_ns: tick.continuous_ns,
+        awake_ns: tick.awake_ns,
+        elapsed_ns: tick.elapsed_ns,
+        network,
+        record,
+    }
+}
+
+fn page_row_network(file: &DecodedFile, sample: u32) -> Option<NetworkBytes> {
+    match file.network.binary_search_by_key(&sample, |row| row.row) {
+        Ok(index) => Some(file.network[index].bytes),
+        Err(_) => None,
+    }
 }
 
 /// A start or an exec names the program without a sample, so it can select the lifetime

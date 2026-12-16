@@ -16,6 +16,7 @@ pub mod interfaces;
 pub mod ioreport;
 mod kernel;
 pub mod machine;
+pub mod network;
 pub mod processes;
 pub mod programs;
 pub mod recording;

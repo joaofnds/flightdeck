@@ -1,7 +1,7 @@
 //! The collector's files mode:
-//! `collector --files PATH [--seconds N] [--until-input-ends] [--trial-exit-cpu]` records into the
-//! recording at `PATH` as docs/recording-format.md lays it out. `--trial-exit-cpu` records into a
-//! fresh private recording named `files` with the exit CPU evidence only such a trial may hold.
+//! `collector --files PATH [--seconds N] [--until-input-ends]` records into the recording
+//! at `PATH`. Either `--trial-exit-cpu` or `--trial-network` requires a fresh private
+//! recording named `files`. Each adds only the evidence it names.
 //! The acquisition thread appends each tick's second to the open file, and a seal thread passes
 //! once a minute. The app passes `--files` where its launch is given `--files`.
 use std::io;
@@ -19,6 +19,7 @@ use collector::cost::{Meter, Source};
 use collector::diagnostics;
 use collector::files::{FilesDictionary, SecondFill, facts_encode_of, told};
 use collector::identity::ProgramReference;
+use collector::network::Network;
 use collector::processes;
 use collector::recording::retention_reading as reading;
 use collector::run_report::{self, Mark, MarkerChild, Markers, Span};
@@ -52,7 +53,6 @@ const STOP_LOOK: Duration = Duration::from_millis(200);
 /// Records into the recording `options` names for its ticks, or until a stop is requested or,
 /// where it asks, the standard input ends.
 pub fn run(options: &FilesOptions) -> io::Result<()> {
-    let path = options.path.as_path();
     let seconds = options.seconds;
     let _stop = stop::Stop::install()?;
     if options.until_input_ends {
@@ -71,7 +71,7 @@ pub fn run(options: &FilesOptions) -> io::Result<()> {
         unsaved_told,
         mut appender,
         mut acquisition,
-    } = run_start(path, options.trial_exit_cpu, timebase, run_builder)?;
+    } = run_start(options, timebase, run_builder)?;
     let sealing = Arc::new(AtomicBool::new(true));
     let seals = Arc::clone(&acquisition.reporter.seals);
     let seal_thread = run_seal_thread(sealer, timebase, unsaved_told, &sealing, seals)?;
@@ -130,12 +130,11 @@ struct Started {
     acquisition: Acquisition,
 }
 
-/// Opens the recording at `path`, a fresh private one where `trial_exit_cpu` asks or the incident
+/// Opens the recording, a fresh private one where a trial flag asks or the incident
 /// probe watches, and allocates what the run records with, its builder of hour and day files from
 /// `builder`.
 fn run_start(
-    path: &Path,
-    trial_exit_cpu: bool,
+    options: &FilesOptions,
     timebase: Timebase,
     builder: impl FnOnce(&Path) -> io::Result<ChildBuild>,
 ) -> io::Result<Started> {
@@ -145,13 +144,13 @@ fn run_start(
     let probe_configured = probe.is_some();
     #[cfg(not(any(test, feature = "incident-probe")))]
     let probe_configured = false;
-    let isolation = Isolation::of(trial_exit_cpu, probe_configured);
-    let recording = match recording_open(path, isolation) {
-        Ok(recording) => recording,
-        Err(StartRefusal::Io(error)) => return Err(error),
-        // The message is allocated as the run ends, which the memory rule allows.
-        Err(refusal) => return Err(io::Error::other(refusal.to_string())),
-    };
+    let path = options.path.as_path();
+    let isolation = Isolation::of(
+        options.trial_exit_cpu,
+        probe_configured,
+        options.trial_network,
+    );
+    let recording = recording_open(path, isolation).map_err(recording_error)?;
     let first_marker = run_report::marker_child().map(|marker| marker.pid);
     let mut meter = Meter::default();
     let mut dictionary = FilesDictionary::new();
@@ -204,20 +203,26 @@ fn run_start(
     })
 }
 
+fn recording_error(refusal: StartRefusal) -> io::Error {
+    match refusal {
+        StartRefusal::Io(error) => error,
+        other => io::Error::other(other.to_string()),
+    }
+}
+
 /// Where a run records: into the recording at its path, or into a fresh private recording, the
-/// only kind that may hold exit evidence until its readers ship.
+/// only kind that may hold new evidence until its readers ship.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Isolation {
     Ordinary,
-    Trial,
+    Trial { exit_cpu: bool, network: bool },
 }
 
 impl Isolation {
-    /// A trial where the run asks for exit CPU evidence or the incident probe watches it, and
-    /// ordinary otherwise.
-    fn of(trial_exit_cpu: bool, probe_configured: bool) -> Self {
-        if trial_exit_cpu || probe_configured {
-            Self::Trial
+    fn of(trial_exit_cpu: bool, probe_configured: bool, network: bool) -> Self {
+        let exit_cpu = trial_exit_cpu || probe_configured;
+        if exit_cpu || network {
+            Self::Trial { exit_cpu, network }
         } else {
             Self::Ordinary
         }
@@ -229,7 +234,7 @@ impl Isolation {
 fn recording_open(path: &Path, isolation: Isolation) -> Result<Recording, StartRefusal> {
     match isolation {
         Isolation::Ordinary => Recording::open(path),
-        Isolation::Trial => Recording::create_trial(path),
+        Isolation::Trial { .. } => Recording::create_trial(path),
     }
 }
 
@@ -346,6 +351,7 @@ struct Acquisition {
     reporter: progress::Reporter,
     append_times: progress::AppendTimes,
     fill: SecondFill,
+    network: Option<Network>,
     dictionary: FilesDictionary,
     second: Second,
     meter: Meter,
@@ -388,14 +394,14 @@ impl Acquisition {
         isolation: Isolation,
     ) -> Self {
         let mut fill = SecondFill::new(collector, recording_pid);
-        match isolation {
-            Isolation::Ordinary => {}
-            Isolation::Trial => fill.enable_exit_evidence(),
+        if let Isolation::Trial { exit_cpu: true, .. } = isolation {
+            fill.enable_exit_evidence();
         }
         Self {
             reporter: progress::Reporter::new(),
             append_times: progress::AppendTimes::default(),
             fill,
+            network: matches!(isolation, Isolation::Trial { network: true, .. }).then(Network::new),
             #[cfg(any(test, feature = "incident-probe"))]
             probe: None,
             dictionary,
@@ -477,7 +483,7 @@ impl Acquisition {
         let started_at = now();
         let late = Duration::from_nanos(timebase.nanoseconds(started_at.saturating_sub(deadline))?);
         let tick = schedule.tick_read(requested, started_at);
-        let times = self.record_read(collector, timebase)?;
+        let times = self.record_read(collector, timebase, tick)?;
         #[cfg(any(test, feature = "incident-probe"))]
         if let Some(probe) = &mut self.probe {
             probe.observe(tick, collector);
@@ -521,6 +527,15 @@ impl Acquisition {
         let checkpoint = checkpoints.sampled(times);
         meter.measure(Source::Appending, || {
             fill.fill(second, collector, tick, times, ProgramReference::number);
+            Ok(())
+        })?;
+        if let Some(network) = &mut self.network {
+            meter.measure(Source::Network, || {
+                network.record(second);
+                Ok(())
+            })?;
+        }
+        meter.measure(Source::Appending, || {
             reporter.writing(
                 tick,
                 fill.lost_values(),
@@ -591,8 +606,17 @@ impl Acquisition {
         &mut self,
         collector: &mut Collector,
         timebase: Timebase,
+        tick: u64,
     ) -> io::Result<ObservationTimes> {
         let times = collector::recording::observation_times(timebase)?;
+        // A slow sweep can straddle a transfer. Sample the sockets at the tick's
+        // clock, then match their numeric owners once the process rows exist.
+        if let Some(network) = &mut self.network {
+            self.meter.measure(Source::Network, || {
+                network.read(tick);
+                Ok(())
+            })?;
+        }
         collector.read_battery(times.continuous_ns, &mut self.meter)?;
         collector.poll_with_identity(&mut self.meter, &mut self.dictionary)?;
         collector.read_disks(times.continuous_ns, &mut self.meter)?;
@@ -632,7 +656,11 @@ impl Acquisition {
             "whole run, ticks",
             self.last_tick,
             &end,
-            &Source::OF_FILES,
+            if self.network.is_some() {
+                &Source::ALL
+            } else {
+                &Source::OF_FILES
+            },
         )?;
         run_report::report_missed(
             out,
@@ -880,16 +908,18 @@ pub struct FilesOptions {
     /// Whether the run records exit CPU evidence into a fresh private recording, which only a trial
     /// may hold until readers ship it.
     pub trial_exit_cpu: bool,
+    /// Record per-process socket byte deltas in a fresh private recording.
+    pub trial_network: bool,
 }
 
 /// The options in `arguments`: the recording `--files` names, the ticks `--seconds` asks for,
-/// `--until-input-ends` and `--trial-exit-cpu`. `--files` is required, each flag is given at most
+/// `--until-input-ends` and the trial flags. `--files` is required, each flag is given at most
 /// once, and `--seconds` asks for at least one tick.
 pub fn options(arguments: &[String]) -> Result<FilesOptions, String> {
     let usage = || {
         concat!(
             "usage: collector --files PATH [--seconds N] [--until-input-ends] ",
-            "[--trial-exit-cpu], N at least 1"
+            "[--trial-exit-cpu] [--trial-network], N at least 1"
         )
         .to_owned()
     };
@@ -897,6 +927,7 @@ pub fn options(arguments: &[String]) -> Result<FilesOptions, String> {
     let mut seconds = None;
     let mut until_input_ends = false;
     let mut trial_exit_cpu = false;
+    let mut trial_network = false;
     let mut words = arguments.iter();
     for _word in 0..arguments.len() {
         let Some(flag) = words.next() else {
@@ -912,6 +943,7 @@ pub fn options(arguments: &[String]) -> Result<FilesOptions, String> {
             }
             "--until-input-ends" if !until_input_ends => until_input_ends = true,
             "--trial-exit-cpu" if !trial_exit_cpu => trial_exit_cpu = true,
+            "--trial-network" if !trial_network => trial_network = true,
             _ => return Err(usage()),
         }
     }
@@ -920,5 +952,6 @@ pub fn options(arguments: &[String]) -> Result<FilesOptions, String> {
         seconds,
         until_input_ends,
         trial_exit_cpu,
+        trial_network,
     })
 }

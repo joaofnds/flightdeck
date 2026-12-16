@@ -8,20 +8,22 @@
 use std::io;
 
 use super::{
-    APP_SUMMARY_COLUMNS, EVENT_FIELDS, FIXED_COLUMNS, MINUTE_MAGIC, PROCESS_FIELDS, SPANS,
-    SpanTotals, ids, member_add, minute_offset,
+    APP_SUMMARY_COLUMNS, EVENT_FIELDS, FIXED_COLUMNS, MINUTE_MAGIC, NETWORK_FIELDS, PROCESS_FIELDS,
+    SPANS, SpanTotals, ids, member_add, minute_offset,
 };
 use crate::ReadError;
 use crate::Refusal;
 use crate::apps::{AppGrouping, slice};
 use crate::bounds::{
     COALITION_ROWS_MAX, MACHINE_SERIES_MAX, MACHINE_VALUES_PER_SECOND_MAX, MINUTE_SUM_MAX,
-    NAME_BYTES_MAX, PROCESS_ROWS_MAX, PROGRAMS_MAX, SECONDS_MAX,
+    NAME_BYTES_MAX, PROCESS_ROWS_MAX, PROGRAMS_MAX, SECOND_PROCESSES_MAX, SECONDS_MAX,
 };
 use crate::column::{
     FORM_NAMES, FORM_SIGNED, FORM_UNSIGNED, Measured, Segments, StreamedColumnWriter, WriteAt,
 };
-use crate::convert::{u32_from_usize, u64_from_usize, usize_from_u32, usize_from_u64};
+use crate::convert::{
+    u16_from_usize, u32_from_usize, u64_from_usize, usize_from_u32, usize_from_u64,
+};
 use crate::facts::facts_decode;
 use crate::machine::{Kind, machine_reading};
 use crate::open_file::{
@@ -30,8 +32,8 @@ use crate::open_file::{
 };
 use crate::read_at::ReadAt;
 use crate::second::{
-    Absence, Attribution, COALITION_READINGS, MachineValue, PROCESS_GAUGE_FIRST, PROCESS_READINGS,
-    Series, Tick,
+    Absence, Attribution, COALITION_READINGS, MachineValue, NetworkBytes, NetworkRow,
+    PROCESS_GAUGE_FIRST, PROCESS_READINGS, Series, Tick,
 };
 use crate::summary::{
     APP_SUMMARY_VALUES_MAX, AppSecond, AppSummary, MEASURES, Name, Named, Reading,
@@ -78,6 +80,7 @@ impl MinuteRows for DecodedRows<'_> {
         assert_eq!(file.seconds.len(), file.tables.ticks.len());
         let of =
             |range: &std::ops::Range<u32>| usize_from_u32(range.start)..usize_from_u32(range.end);
+        let mut network = file.network.as_slice();
         for (second, &tick) in file.seconds.iter().zip(&file.tables.ticks) {
             visit.second(tick)?;
             for &value in &file.machine[of(&second.machine)] {
@@ -85,6 +88,17 @@ impl MinuteRows for DecodedRows<'_> {
             }
             for row in &file.process_rows[of(&second.processes)] {
                 visit.process_row(row)?;
+            }
+            while let Some((row, rest)) = network.split_first() {
+                if row.row >= second.processes.end {
+                    break;
+                }
+
+                visit.network(&NetworkRow {
+                    row: row.row.checked_sub(second.processes.start).ok_or(Refusal)?,
+                    bytes: row.bytes,
+                })?;
+                network = rest;
             }
             for row in &file.coalition_rows[of(&second.coalitions)] {
                 visit.coalition_row(row)?;
@@ -94,6 +108,10 @@ impl MinuteRows for DecodedRows<'_> {
             }
             visit.second_end()?;
         }
+        if !network.is_empty() {
+            return Err(Refusal.into());
+        }
+
         Ok(())
     }
 }
@@ -117,6 +135,8 @@ impl<Source: ReadAt + ?Sized> MinuteRows for OpenFileRows<'_, Source> {
 struct TicksChecked<'pass, Rows: MinuteRows> {
     rows: &'pass mut Rows,
     tables: &'pass OpenTables,
+    network: NetworkStaged,
+    census: bool,
 }
 
 impl<Rows: MinuteRows> MinuteRows for TicksChecked<'_, Rows> {
@@ -124,14 +144,20 @@ impl<Rows: MinuteRows> MinuteRows for TicksChecked<'_, Rows> {
         let mut checked = TickCheck {
             tables: self.tables,
             seconds: 0,
+            network: &mut self.network,
+            census: self.census,
+            readings: 0,
             visit,
         };
         self.rows.pass(&mut checked)?;
-        if checked.seconds == self.tables.ticks.len() {
-            Ok(())
-        } else {
-            Err(io::ErrorKind::InvalidData.into())
+        if checked.seconds != self.tables.ticks.len()
+            || checked.readings != checked.network.rows.len()
+        {
+            return Err(io::ErrorKind::InvalidData.into());
         }
+
+        self.census = false;
+        Ok(())
     }
 }
 
@@ -141,6 +167,9 @@ struct TickCheck<'pass, Visitor: Visit> {
     tables: &'pass OpenTables,
     /// The seconds the pass has handed out.
     seconds: usize,
+    network: &'pass mut NetworkStaged,
+    census: bool,
+    readings: usize,
     visit: &'pass mut Visitor,
 }
 
@@ -154,6 +183,7 @@ impl<Visitor: Visit> Visit for TickCheck<'_, Visitor> {
             return Err(Refusal);
         }
         self.seconds = self.seconds.strict_add(1);
+        self.network.owners.clear();
         self.visit.second(tick)
     }
 
@@ -182,7 +212,47 @@ impl<Visitor: Visit> Visit for TickCheck<'_, Visitor> {
     }
 
     fn process_row(&mut self, row: &DecodedProcess) -> Result<(), Refusal> {
+        if self.census || !self.network.rows.is_empty() {
+            if self.network.owners.len() == SECOND_PROCESSES_MAX {
+                return Err(Refusal);
+            }
+
+            self.network.owners.push(row.process);
+        }
+
         self.visit.process_row(row)
+    }
+
+    fn network(&mut self, row: &NetworkRow) -> Result<(), Refusal> {
+        let second = self.seconds.checked_sub(1).ok_or(Refusal)?;
+        let index = usize_from_u32(row.row);
+        let owner = *self.network.owners.get(index).ok_or(Refusal)?;
+        let process = self
+            .tables
+            .processes
+            .get(usize_from_u32(owner))
+            .ok_or(Refusal)?;
+        if !self.tables.ticks[second].has_network_interval()
+            || !process.identity.can_attribute_network()
+            || self.readings == PROCESS_ROWS_MAX
+        {
+            return Err(Refusal);
+        }
+
+        let reading = NetworkReading {
+            second: u16_from_usize(second),
+            row: u16_from_usize(index),
+            owner,
+            bytes: row.bytes,
+        };
+        if self.census {
+            self.network.rows.push(reading);
+        } else if self.network.rows.get(self.readings) != Some(&reading) {
+            return Err(Refusal);
+        }
+
+        self.readings = self.readings.strict_add(1);
+        Ok(())
     }
 
     fn coalition_row(&mut self, row: &DecodedCoalition) -> Result<(), Refusal> {
@@ -380,6 +450,7 @@ pub struct MinuteEncoder {
     grouping: AppGrouping,
     series: Vec<Series>,
     processes: Owners,
+    network: NetworkStaged,
     coalitions: Owners,
     events: Measured,
     extended_events: bool,
@@ -430,6 +501,10 @@ impl MinuteEncoder {
             grouping: AppGrouping::new(),
             series: Vec::with_capacity(MACHINE_SERIES_MAX + MACHINE_VALUES_PER_SECOND_MAX),
             processes: Owners::with_room(presence),
+            network: NetworkStaged {
+                owners: Vec::with_capacity(SECOND_PROCESSES_MAX),
+                rows: Vec::with_capacity(PROCESS_ROWS_MAX),
+            },
             coalitions: Owners::with_room(Rows::with_capacity(COALITION_ROWS_MAX)),
             events: Measured::default(),
             extended_events: false,
@@ -455,6 +530,14 @@ impl MinuteEncoder {
         stamp: u64,
         out: &mut impl WriteAt,
     ) -> io::Result<u64> {
+        if file.network.len() > file.process_rows.len()
+            || !file
+                .network
+                .is_sorted_by(|left, right| left.row < right.row)
+        {
+            return Err(Refusal.into());
+        }
+
         self.encode_passes(&file.tables, &mut DecodedRows(file), stamp, out)
     }
 
@@ -489,7 +572,26 @@ impl MinuteEncoder {
     ) -> io::Result<u64> {
         assert!(!tables.ticks.is_empty(), "an empty minute is not saved");
         assert!(tables.ticks.len() <= SECONDS_MAX);
-        let rows = &mut TicksChecked { rows, tables };
+        self.network.rows.clear();
+        let mut checked = TicksChecked {
+            rows,
+            tables,
+            network: std::mem::take(&mut self.network),
+            census: true,
+        };
+        let result = self.encode_passes_checked(tables, &mut checked, stamp, out);
+        self.network = checked.network;
+
+        result
+    }
+
+    fn encode_passes_checked(
+        &mut self,
+        tables: &OpenTables,
+        rows: &mut TicksChecked<'_, impl MinuteRows>,
+        stamp: u64,
+        out: &mut impl WriteAt,
+    ) -> io::Result<u64> {
         let facts = facts_decode(&tables.facts)?;
         let levels = facts
             .levels
@@ -501,6 +603,7 @@ impl MinuteEncoder {
             .summarize(tables, levels, &self.series, &self.machine)?;
         let readings = summary_readings(&self.series);
         let column_count = FIXED_COLUMNS
+            .strict_add(usize::from(!rows.network.rows.is_empty()))
             .strict_add(self.series.len())
             .strict_add(readings)
             .strict_add(self.lines.columns_count());
@@ -1277,7 +1380,7 @@ impl MinuteEncoder {
     fn encode_passes_columns_processes(
         &mut self,
         tables: &OpenTables,
-        rows: &mut impl MinuteRows,
+        rows: &mut TicksChecked<'_, impl MinuteRows>,
         plan: &mut Plan,
         out: &mut impl WriteAt,
     ) -> io::Result<()> {
@@ -1290,7 +1393,7 @@ impl MinuteEncoder {
             |segments| { bitmaps_segments(owners, segments) }
         );
         self.columns_readings(tables, rows, plan, out, RowKind::Process)?;
-        let (writer, present) = (&mut self.writer, &self.process_present);
+        let (writer, present) = (&mut self.writer, &mut self.process_present);
         let absences = &self.process_absences;
         column_streamed!(
             writer,
@@ -1307,6 +1410,26 @@ impl MinuteEncoder {
             FORM_UNSIGNED,
             |segments| { attributions_segments(attributions, segments) }
         );
+        let traffic = &rows.network.rows;
+        if !traffic.is_empty() {
+            // Presence has been written. Reuse its room for the column order, leaving the
+            // readings in census order for the remaining passes to check.
+            let order = present.get_mut(..traffic.len()).ok_or(Refusal)?;
+            for (index, place) in order.iter_mut().enumerate() {
+                *place = u32_from_usize(index);
+            }
+            order.sort_unstable_by_key(|&index| {
+                let reading = &traffic[usize_from_u32(index)];
+                (reading.owner, reading.second)
+            });
+            column_streamed!(
+                writer,
+                out,
+                ids::PROCESS_NETWORK,
+                FORM_UNSIGNED,
+                |segments| { network_segments(traffic, order, &self.processes, segments) }
+            );
+        }
         Ok(())
     }
 
@@ -1418,6 +1541,51 @@ impl MinuteEncoder {
                 }
             })
     }
+}
+
+/// The census keeps the sparse readings in input order. Later passes must agree on both
+/// the row within the tick and the process that row names.
+#[derive(Default)]
+struct NetworkStaged {
+    owners: Vec<u32>,
+    rows: Vec<NetworkReading>,
+}
+
+#[derive(PartialEq, Eq)]
+struct NetworkReading {
+    owner: u32,
+    second: u16,
+    row: u16,
+    bytes: NetworkBytes,
+}
+
+const _: () = {
+    assert!(SECOND_PROCESSES_MAX <= 1 << 16);
+    assert!(SECONDS_MAX <= 1 << 16);
+    assert!(size_of::<NetworkReading>() == size_of::<NetworkRow>());
+};
+
+fn network_segments(
+    rows: &[NetworkReading],
+    order: &[u32],
+    owners: &Owners,
+    segments: &mut impl Segments,
+) -> io::Result<()> {
+    let mut next = 0_usize;
+    for &index in order {
+        let row = &rows[usize_from_u32(index)];
+        let place = owners.place(row.owner, usize::from(row.second))?;
+        let gap = place.checked_sub(next).ok_or(Refusal)?;
+        next = place.strict_add(1);
+
+        segments.segment(NETWORK_FIELDS * VARINT_BYTES_MAX, |values| {
+            values.unsigned(u64_from_usize(gap))?;
+            row.bytes.write(values)?;
+            Ok(NETWORK_FIELDS)
+        })?;
+    }
+
+    Ok(())
 }
 
 /// The rows a minute holds per owner: a process's or a coalition's.

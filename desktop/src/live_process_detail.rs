@@ -7,7 +7,7 @@ use recording_files::apps::KeyKind;
 use recording_files::read::incident::Counter;
 use recording_files::read::incident::search::{Group, Matches, Member};
 
-use super::{Detail, Inspection, LiveDashboard};
+use super::{Detail, HeldNetwork, Inspection, LiveDashboard};
 use crate::chart_axes::{clock, date_with_zone};
 use crate::charts::{BLUE, FOCUS_RING, MUTED, ORANGE, PANEL, TEXT};
 use crate::live_controls::control;
@@ -20,7 +20,7 @@ mod control;
 const PAGE: usize = 8;
 const NO_READING: &str = "No reading at this second. Choose Whole range to search nearby.";
 const SEARCHING: &str = "Searching the recording…";
-const READING_COUNTERS: &str = "Reading CPU counters…";
+const READING_COUNTERS: &str = "Reading process counters…";
 
 /// What the page shows under the search's controls.
 enum Body<'panel> {
@@ -494,6 +494,73 @@ fn process_detail(member: &Member, detail: Option<&Detail>) -> Div {
         .child(counter_row("CPU time", "Lifetime", "Located", "Unplaced"))
         .child(counter_values("User", &detail.cpu.user))
         .child(counter_values("System", &detail.cpu.system))
+        .children(detail.network.as_ref().map(HeldNetwork::view))
+}
+
+impl HeldNetwork {
+    fn status(&self) -> &'static str {
+        match &self.bytes {
+            None => "Unavailable",
+            Some(bytes) if bytes.partial => "Partial · Some sockets lack comparable readings.",
+            Some(_) => "Measured",
+        }
+    }
+
+    fn rows(&self) -> Vec<NetworkReading> {
+        let Some(bytes) = &self.bytes else {
+            return Vec::new();
+        };
+
+        [
+            ("Loopback", bytes.loopback_rx, bytes.loopback_tx),
+            ("Other interfaces", bytes.other_rx, bytes.other_tx),
+            ("Unknown interface", bytes.unknown_rx, bytes.unknown_tx),
+        ]
+        .map(|(interface, received, sent)| NetworkReading {
+            interface,
+            received: format!("{received} B"),
+            sent: format!("{sent} B"),
+        })
+        .into()
+    }
+
+    fn view(&self) -> Div {
+        let status = self.status();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .debug_selector(move || format!("process-network:{status}"))
+            .child(note(format!("Network at held second · {status}")))
+            .children(self.rows().into_iter().map(NetworkReading::view))
+    }
+}
+
+#[cfg_attr(feature = "automation", derive(serde::Serialize))]
+struct NetworkReading {
+    interface: &'static str,
+    received: String,
+    sent: String,
+}
+
+impl NetworkReading {
+    fn view(self) -> Div {
+        let Self {
+            interface,
+            received,
+            sent,
+        } = self;
+        let selector = format!("process-network:{interface}:{received}:{sent}");
+
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(px(8.0))
+            .debug_selector(move || selector.clone())
+            .child(note(interface).w(px(120.0)))
+            .child(div().flex_1().child(format!("Received {received}")))
+            .child(div().flex_1().child(format!("Sent {sent}")))
+    }
 }
 
 /// The process's executable and PID, which head its card.

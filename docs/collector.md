@@ -445,7 +445,13 @@ The costs of appending, sealing, building and deleting, measured on this Mac, ar
 
 ## Limits
 
-The collector does not yet read open files, sockets, per-process network bytes or most events.
+Ordinary recordings omit open files, socket details, per-process network bytes and most events.
+The [network trial](recording-research.md#c5-process-network-bytes) reads TCP and UDP
+counters just after taking the tick's timestamps. It joins them to process rows after
+the sweep. The report charges both steps to `process network` and encoding to appending
+and sealing. A failed query clears the baseline and closes the subscription. The
+collector tries again after 60 ticks. The rest of the recording continues.
+
 Without root, about a third of processes, those of other users such as `launchd` and
 `WindowServer`, refuse `proc_pid_rusage`. Their starts and exits still arrive through kqueue
 and part of their usage through coalition totals.

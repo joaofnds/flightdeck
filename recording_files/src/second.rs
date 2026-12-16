@@ -4,10 +4,12 @@ use std::ops::Range;
 
 pub use model::apps::ProgramUnavailable;
 
+use crate::Refusal;
 use crate::bounds::{
     LABEL_TEXT_BYTES_MAX, LABELS_MAX, MACHINE_VALUES_PER_SECOND_MAX, SECOND_COALITIONS_MAX,
     SECOND_EVENTS_MAX, SECOND_PROCESSES_MAX,
 };
+use crate::varint::{Cursor, Writer};
 
 /// The readings of a process, in the order their columns are numbered: CPU time in user and
 /// system mode, energy, instructions, super-core instructions, cycles, idle and interrupt
@@ -193,6 +195,12 @@ pub struct ProcessIdentity {
     pub start_awake_ns: u64,
 }
 
+impl ProcessIdentity {
+    pub(crate) fn can_attribute_network(&self) -> bool {
+        self.pid > 0 && self.unique_id != 0
+    }
+}
+
 /// The tick a second was read in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Tick {
@@ -206,6 +214,12 @@ pub struct Tick {
     pub elapsed_ns: Option<u64>,
     /// Which sources the tick read, a bit each.
     pub sources: u8,
+}
+
+impl Tick {
+    pub(crate) fn has_network_interval(&self) -> bool {
+        self.elapsed_ns.is_some_and(|elapsed| elapsed > 0)
+    }
 }
 
 /// A whole-Mac series: what it reads and of which instance, such as CPU 7's user ticks.
@@ -240,6 +254,54 @@ pub struct SecondProcess {
     pub program: u32,
     pub usage: Usage<PROCESS_READINGS>,
     pub attribution: Attribution,
+}
+
+/// A network reading for one process row. The row indexes the containing
+/// second's processes while collecting and the file's process rows once decoded.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NetworkRow {
+    pub row: u32,
+    pub bytes: NetworkBytes,
+}
+
+/// Bytes received and sent during this tick, split by interface classification.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NetworkBytes {
+    pub loopback_rx: u64,
+    pub loopback_tx: u64,
+    pub other_rx: u64,
+    pub other_tx: u64,
+    pub unknown_rx: u64,
+    pub unknown_tx: u64,
+    pub partial: bool,
+}
+
+impl NetworkBytes {
+    pub(crate) fn write(&self, values: &mut Writer<'_>) -> Result<(), Refusal> {
+        values.unsigned(self.loopback_rx)?;
+        values.unsigned(self.loopback_tx)?;
+        values.unsigned(self.other_rx)?;
+        values.unsigned(self.other_tx)?;
+        values.unsigned(self.unknown_rx)?;
+        values.unsigned(self.unknown_tx)?;
+        values.unsigned(u64::from(self.partial))
+    }
+
+    pub(crate) fn read(cursor: &mut Cursor<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            loopback_rx: cursor.unsigned()?,
+            loopback_tx: cursor.unsigned()?,
+            other_rx: cursor.unsigned()?,
+            other_tx: cursor.unsigned()?,
+            unknown_rx: cursor.unsigned()?,
+            unknown_tx: cursor.unsigned()?,
+            partial: match cursor.unsigned()? {
+                0 => false,
+                1 => true,
+                _ => return Err(Refusal),
+            },
+        })
+    }
 }
 
 /// A resource coalition the tick read.
@@ -324,6 +386,7 @@ pub struct Second {
     pub labels: Vec<Label>,
     pub label_text: Vec<u8>,
     pub processes: Vec<SecondProcess>,
+    pub network: Vec<NetworkRow>,
     pub coalitions: Vec<SecondCoalition>,
     pub events: Vec<SecondEvent>,
 }
@@ -345,6 +408,7 @@ impl Second {
             labels: Vec::with_capacity(LABELS_MAX),
             label_text: Vec::with_capacity(LABEL_TEXT_BYTES_MAX),
             processes: Vec::with_capacity(SECOND_PROCESSES_MAX),
+            network: Vec::with_capacity(SECOND_PROCESSES_MAX),
             coalitions: Vec::with_capacity(SECOND_COALITIONS_MAX),
             events: Vec::with_capacity(SECOND_EVENTS_MAX),
         }
@@ -355,6 +419,7 @@ impl Second {
         self.labels.clear();
         self.label_text.clear();
         self.processes.clear();
+        self.network.clear();
         self.coalitions.clear();
         self.events.clear();
     }

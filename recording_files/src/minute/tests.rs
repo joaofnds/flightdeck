@@ -18,6 +18,8 @@ use crate::second::{
 use crate::summary::{AppSecond, MEASURES, Name, Named, Reading, SeriesSummary, Summarized};
 use crate::test_files::{FACTS_TWO_LEVELS, ReadsCounted, columns_of, span_summary};
 
+mod network;
+
 /// The thread count, as an index into `MEASURES`.
 const THREADS_MEASURE: usize = 9;
 const MINUTE: u64 = 29_000_000;
@@ -1978,6 +1980,7 @@ fn each_column_id_names_the_column_it_was_made_for() {
         (ids::PROCESS_PRESENCE, Column::ProcessPresence),
         (ids::PROCESS_ABSENCES, Column::ProcessAbsences),
         (ids::PROCESS_ATTRIBUTION, Column::ProcessAttribution),
+        (ids::PROCESS_NETWORK, Column::ProcessNetwork),
         (ids::COALITION_PRESENCE, Column::CoalitionPresence),
         (ids::COALITION_ABSENCES, Column::CoalitionAbsences),
         (ids::EVENTS, Column::Events),
@@ -2156,7 +2159,36 @@ fn equal_length_exit(extended: bool) -> DecodedFile {
     file
 }
 
+fn with_network_row(row: u32) -> DecodedFile {
+    let mut file = open_minute(4, 3);
+    file.network.push(crate::second::NetworkRow {
+        row,
+        ..crate::second::NetworkRow::default()
+    });
+    file
+}
+
 changed_between_passes_cases! {
+    a_staging_pass_cannot_add_network_rows_after_the_census:
+        open_minute(4, 3), with_network_row(3), 1;
+    a_staging_pass_cannot_drop_network_rows_after_the_census:
+        with_network_row(3), open_minute(4, 3), 1;
+    a_staging_pass_cannot_move_a_network_reading_to_another_process:
+        with_network_row(3), with_network_row(4), 1;
+    a_pass_after_staging_cannot_move_a_network_reading_to_another_tick:
+        with_network_row(3), with_network_row(6), 2;
+    a_pass_after_staging_cannot_move_the_owner_of_a_network_reading:
+        with_network_row(3), {
+            let mut file = with_network_row(3);
+            file.process_rows.swap(3, 4);
+            file
+        }, 2;
+    a_pass_after_staging_cannot_change_a_network_measurement:
+        with_network_row(3), {
+            let mut file = with_network_row(3);
+            file.network[0].bytes.other_rx = 1;
+            file
+        }, 2;
     the_last_pass_cannot_put_exit_evidence_in_a_legacy_column:
         equal_length_exit(false), equal_length_exit(true), 1;
     a_pass_naming_a_whole_mac_series_the_census_did_not_list_fails:

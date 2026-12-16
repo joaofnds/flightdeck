@@ -2290,6 +2290,7 @@ fn process_open_shows_the_counters_of_a_listed_process(cx: &mut TestAppContext) 
             "placement": null,
             "rate": "No recorded exit · 1.0% of one core · 2 measured · 1 unavailable",
             "status": "Partial coverage · a complete lifetime cannot be placed in this range",
+            "network": null,
             "counters": [
                 {
                     "label": "User",
@@ -2308,6 +2309,101 @@ fn process_open_shows_the_counters_of_a_listed_process(cx: &mut TestAppContext) 
     );
     assert!(listed["detail"].is_null());
     assert_eq!(listed["caption"], "Processes 1–2 of 2");
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_held_process_shows_partial_network_bytes_by_interface_and_direction(cx: &mut TestAppContext) {
+    // Hold Alpha's second with six different counts, then compare the reported
+    // readings and the rows the window draws with the recorded bytes.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.draw_every_reading_to(10_000);
+
+    driver.open_held_process(10_000, "00000000000000000000000000000001:101");
+    let network = driver.page()["process"]["detail"]["network"].clone();
+
+    assert_eq!(
+        network,
+        json!({
+            "status": "Partial · Some sockets lack comparable readings.",
+            "rows": [
+                {"interface": "Loopback", "received": "101 B", "sent": "202 B"},
+                {"interface": "Other interfaces", "received": "303 B", "sent": "404 B"},
+                {"interface": "Unknown interface", "received": "505 B", "sent": "606 B"},
+            ],
+        })
+    );
+    assert!(
+        driver
+            .context
+            .debug_bounds("process-network:Loopback:101 B:202 B")
+            .is_some()
+    );
+    assert!(
+        driver
+            .context
+            .debug_bounds("process-network:Other interfaces:303 B:404 B")
+            .is_some()
+    );
+    assert!(
+        driver
+            .context
+            .debug_bounds("process-network:Unknown interface:505 B:606 B")
+            .is_some()
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_held_process_keeps_measured_zero_network_bytes(cx: &mut TestAppContext) {
+    // Hold Alpha's idle second before traffic begins and read the measured zeros
+    // from both the page reply and the window.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.draw_every_reading_to(10_000);
+
+    driver.open_held_process(9999, "00000000000000000000000000000001:101");
+    let network = driver.page()["process"]["detail"]["network"].clone();
+
+    assert_eq!(
+        network,
+        json!({
+            "status": "Measured",
+            "rows": [
+                {"interface": "Loopback", "received": "0 B", "sent": "0 B"},
+                {"interface": "Other interfaces", "received": "0 B", "sent": "0 B"},
+                {"interface": "Unknown interface", "received": "0 B", "sent": "0 B"},
+            ],
+        })
+    );
+    assert!(
+        driver
+            .context
+            .debug_bounds("process-network:Loopback:0 B:0 B")
+            .is_some()
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_held_process_without_network_readings_shows_unavailable(cx: &mut TestAppContext) {
+    // Hold a second with CPU and disk readings only and check that the process card
+    // reports the missing network measurement instead of counting zero bytes.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.draw_every_reading_to(10_000);
+
+    driver.open_held_process(9999, "00000000000000000000000000000001:100");
+    let network = driver.page()["process"]["detail"]["network"].clone();
+
+    assert_eq!(network, json!({"status": "Unavailable", "rows": []}));
+    assert!(
+        driver
+            .context
+            .debug_bounds("process-network:Unavailable")
+            .is_some()
+    );
     harness.teardown();
 }
 
@@ -2933,6 +3029,13 @@ struct ControlDriver {
 }
 
 impl ControlDriver {
+    fn open_held_process(&mut self, second: u64, key: &str) {
+        self.result("navigate apps");
+        self.result(&format!("hold {second}"));
+        self.result("process find");
+        self.result(&format!("process open {key}"));
+    }
+
     /// Appends the live Mac's readings of the two seconds up to `last_second` to the window's
     /// recording and moves its clock a second past them, as the recording process records them,
     /// and has the window read them at its tick.

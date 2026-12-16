@@ -72,6 +72,7 @@ fn the_files_mode_takes_a_recording_and_its_seconds() {
             seconds: Some(5),
             until_input_ends: false,
             trial_exit_cpu: false,
+            trial_network: false,
         })
     );
 }
@@ -89,6 +90,7 @@ fn the_files_mode_takes_a_stop_at_the_end_of_its_input() {
             seconds: None,
             until_input_ends: true,
             trial_exit_cpu: false,
+            trial_network: false,
         })
     );
 }
@@ -107,6 +109,7 @@ fn the_files_mode_takes_a_trial_of_exit_cpu() {
             seconds: None,
             until_input_ends: false,
             trial_exit_cpu: true,
+            trial_network: false,
         })
     );
 }
@@ -125,7 +128,7 @@ fn an_ordinary_run_records_into_the_recording_as_before() {
     // Goal: with neither the trial flag nor the incident probe, a run opens the recording at its
     // path as it always has.
     // Method: choose the isolation of a run with neither.
-    let isolation = super::Isolation::of(false, false);
+    let isolation = super::Isolation::of(false, false, false);
 
     assert_eq!(isolation, super::Isolation::Ordinary);
 }
@@ -135,18 +138,30 @@ fn a_trial_of_exit_cpu_records_into_a_private_recording() {
     // Goal: the trial flag alone isolates the run, so its exit evidence never reaches a
     // recording a reader opens.
     // Method: choose the isolation of a run with the flag and no probe.
-    let isolation = super::Isolation::of(true, false);
+    let isolation = super::Isolation::of(true, false, false);
 
-    assert_eq!(isolation, super::Isolation::Trial);
+    assert_eq!(
+        isolation,
+        super::Isolation::Trial {
+            exit_cpu: true,
+            network: false
+        }
+    );
 }
 
 #[test]
 fn an_incident_probe_records_into_a_private_recording() {
     // Goal: the incident probe keeps the isolation it had before the trial flag existed.
     // Method: choose the isolation of a run the probe watches without the flag.
-    let isolation = super::Isolation::of(false, true);
+    let isolation = super::Isolation::of(false, true, false);
 
-    assert_eq!(isolation, super::Isolation::Trial);
+    assert_eq!(
+        isolation,
+        super::Isolation::Trial {
+            exit_cpu: true,
+            network: false
+        }
+    );
 }
 
 #[test]
@@ -171,7 +186,13 @@ fn a_trial_refuses_a_recording_that_already_exists() {
     let path = directory.recording();
     drop(super::recording_open(&path, super::Isolation::Ordinary).unwrap());
 
-    let opened = super::recording_open(&path, super::Isolation::Trial);
+    let opened = super::recording_open(
+        &path,
+        super::Isolation::Trial {
+            exit_cpu: true,
+            network: false,
+        },
+    );
 
     let kind = match opened {
         Err(super::StartRefusal::Io(error)) => Some(error.kind()),
@@ -186,7 +207,13 @@ fn a_trial_refuses_a_recording_not_named_files() {
     // Method: start a trial at a fresh path with another name.
     let directory = ScratchDirectory::new("trial-name");
 
-    let opened = super::recording_open(&directory.0.join("other"), super::Isolation::Trial);
+    let opened = super::recording_open(
+        &directory.0.join("other"),
+        super::Isolation::Trial {
+            exit_cpu: true,
+            network: false,
+        },
+    );
 
     assert!(
         matches!(opened, Err(super::StartRefusal::DirectoryRefused)),
@@ -200,7 +227,13 @@ fn a_trial_records_exit_evidence_with_an_exit() {
     // Goal: a trial run's exits carry their CPU evidence with no jobs manifest or feature.
     // Method: read a tick with a child of the test alive, reap the child, which the kernel
     // reports as an exit before the reaping returns, and read the next tick.
-    let evidence = exit_evidence_of_a_child("trial-evidence", super::Isolation::Trial);
+    let evidence = exit_evidence_of_a_child(
+        "trial-evidence",
+        super::Isolation::Trial {
+            exit_cpu: true,
+            network: false,
+        },
+    );
 
     assert_eq!(evidence, Some(true));
 }
@@ -405,7 +438,7 @@ fn the_sweep_names_the_part_that_took_the_tick() {
     for (tick, wall_ns, part) in [(1, 2_000_000_000, 0), (2, 1_000_000_000, 1)] {
         let acquired = &mut run.acquisition;
         let mut times = acquired
-            .record_read(&mut run.collector, run.timebase)
+            .record_read(&mut run.collector, run.timebase, tick)
             .unwrap();
         times.wall_ns = wall_ns;
         let outcome = acquired
@@ -459,7 +492,7 @@ fn a_failed_append_replaces_the_good_state_and_retries_with_the_same_sources() {
         std::fs::set_permissions(&open, PermissionsExt::from_mode(mode)).unwrap();
         let times = run
             .acquisition
-            .record_read(&mut run.collector, run.timebase)
+            .record_read(&mut run.collector, run.timebase, tick)
             .unwrap();
         let due = super::TickDue {
             tick,
@@ -580,4 +613,35 @@ impl Drop for ScratchDirectory {
     fn drop(&mut self) {
         std::fs::remove_dir_all(&self.0).unwrap();
     }
+}
+
+#[test]
+fn network_is_an_independent_private_trial() {
+    // Goal: no network evidence reaches an ordinary recording or turns on exit CPU.
+    // Method: parse a trial, check its isolation and refuse a repeated flag.
+    let parsed = options_of(&["--files", "test/files", "--trial-network"]).unwrap();
+    let isolation = super::Isolation::of(parsed.trial_exit_cpu, false, parsed.trial_network);
+    assert_eq!(
+        isolation,
+        super::Isolation::Trial {
+            exit_cpu: false,
+            network: true
+        }
+    );
+    assert!(
+        options_of(&[
+            "--files",
+            "test/files",
+            "--trial-network",
+            "--trial-network"
+        ])
+        .is_err()
+    );
+    let directory = ScratchDirectory::new("network-existing");
+    let path = directory.recording();
+    drop(super::recording_open(&path, super::Isolation::Ordinary).unwrap());
+    assert!(
+        matches!(super::recording_open(&path, isolation), Err(super::StartRefusal::Io(error))
+        if error.kind() == std::io::ErrorKind::AlreadyExists)
+    );
 }

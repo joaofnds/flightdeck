@@ -9,9 +9,9 @@ use super::{
 use crate::allocator_count::allocator_calls_in;
 use crate::bounds::{PROCESS_ROWS_MAX, RECORD_HEAD_BYTES};
 use crate::second::{
-    Absence, Attribution, EventKind, ExitNoticed, Label, MachineValue, PROCESS_READINGS,
-    PROGRAM_UNREAD, ProcessIdentity, ProgramUnavailable, RESIDENT_BYTES, Second, SecondCoalition,
-    SecondEvent, SecondProcess, Series, THREADS, Tick, USER_NS, Usage,
+    Absence, Attribution, EventKind, ExitNoticed, Label, MachineValue, NetworkBytes, NetworkRow,
+    PROCESS_READINGS, PROGRAM_UNREAD, ProcessIdentity, ProgramUnavailable, RESIDENT_BYTES, Second,
+    SecondCoalition, SecondEvent, SecondProcess, Series, THREADS, Tick, USER_NS, Usage,
 };
 
 const MINUTE: u64 = 29_000_000;
@@ -328,6 +328,8 @@ fn appending_a_second_allocates_nothing() {
     let calls = allocator_calls_in(|| {
         for offset in 0..60 {
             second_at(&mut second, offset, 1_000);
+            second.tick.elapsed_ns = Some(1_000_000_000);
+            second.network.push(NetworkRow::default());
             writer.append(&second, programs, &mut sink).unwrap();
         }
     });
@@ -347,6 +349,8 @@ fn reading_a_minute_back_for_its_seal_allocates_nothing() {
     writer.begin(&header(), &mut bytes).unwrap();
     for offset in 0..60 {
         second_at(&mut second, offset, 1_000);
+        second.tick.elapsed_ns = Some(1_000_000_000);
+        second.network.push(NetworkRow::default());
         writer.append(&second, programs, &mut bytes).unwrap();
     }
     let mut reader = OpenFileReader::new();
@@ -361,6 +365,7 @@ fn reading_a_minute_back_for_its_seal_allocates_nothing() {
     assert_eq!(calls, 0);
     assert_eq!(file.seconds.len(), 60);
     assert_eq!(file.process_rows.len(), 60_000);
+    assert_eq!(file.network.len(), 60);
 }
 
 mod when_the_file_is_damaged {
@@ -801,6 +806,7 @@ fn assert_same_file(left: &DecodedFile, right: &DecodedFile) {
     assert_eq!(left.seconds, right.seconds);
     assert_eq!(left.machine, right.machine);
     assert_eq!(left.process_rows, right.process_rows);
+    assert_eq!(left.network, right.network);
     assert_eq!(left.coalition_rows, right.coalition_rows);
     assert_eq!(left.events, right.events);
 }
@@ -1072,4 +1078,209 @@ fn retry_keeps_file_numbers_and_gauges_across_unverified_rows() {
     assert_eq!(file.tables.processes.len(), 7);
     assert_eq!(file.process_rows[8].process, 1);
     assert_eq!(file.process_rows[8].usage.values[RESIDENT_BYTES], 102);
+}
+
+#[test]
+fn sparse_network_rows_follow_their_processes_across_seconds() {
+    // Read a measured zero and a partial reading separated by processes with no sample.
+    let mut second = Second::new();
+    let mut writer = OpenFileWriter::new();
+    let mut sink = Vec::new();
+    writer.begin(&header(), &mut sink).unwrap();
+    second_at(&mut second, 0, 3);
+    second.tick.elapsed_ns = Some(1_000_000_000);
+    second.network.push(NetworkRow::default());
+    writer.append(&second, programs, &mut sink).unwrap();
+    second_at(&mut second, 1, 2);
+    let bytes = NetworkBytes {
+        loopback_rx: 1,
+        loopback_tx: 2,
+        other_rx: 3,
+        other_tx: 4,
+        unknown_rx: 5,
+        unknown_tx: u64::MAX,
+        partial: true,
+    };
+    second.network.push(NetworkRow { row: 1, bytes });
+    writer.append(&second, programs, &mut sink).unwrap();
+
+    let (file, recovered) = read(&sink);
+
+    assert!(!recovered.stopped_early);
+    assert_eq!(
+        file.network,
+        [NetworkRow::default(), NetworkRow { row: 4, bytes }]
+    );
+}
+
+#[test]
+fn an_append_refuses_duplicate_network_rows_and_allows_a_retry() {
+    // Change the gauge in the rejected second so any state left by it spoils the retry.
+    let mut second = Second::new();
+    let mut writer = OpenFileWriter::new();
+    let mut sink = Vec::new();
+    writer.begin(&header(), &mut sink).unwrap();
+    second_at(&mut second, 0, 1);
+    writer.append(&second, programs, &mut sink).unwrap();
+    second_at(&mut second, 1, 1);
+    second.processes[0].usage.values[RESIDENT_BYTES] = 15;
+    second.network.extend([NetworkRow::default(); 2]);
+
+    let error = writer.append(&second, programs, &mut sink).unwrap_err();
+
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(writer.seconds(), 1);
+    second.network.truncate(1);
+    writer.append(&second, programs, &mut sink).unwrap();
+    let (file, recovered) = read(&sink);
+    assert!(!recovered.stopped_early);
+    assert_eq!(file.process_rows[1].usage, second.processes[0].usage);
+    assert_eq!(
+        file.network,
+        [NetworkRow {
+            row: 1,
+            ..NetworkRow::default()
+        }]
+    );
+}
+
+#[test]
+fn invalid_network_targets_leave_only_the_last_whole_second_in_every_reader() {
+    // Follow a valid reading with a malformed item in a separate checksummed piece.
+    // Even readers that discard the network values must drop the whole second.
+    let mut second = Second::new();
+    let mut writer = OpenFileWriter::new();
+    let mut sink = Vec::new();
+    writer.begin(&header(), &mut sink).unwrap();
+    second_at(&mut second, 0, 3);
+    second.tick.elapsed_ns = Some(1_000_000_000);
+    second.network.push(NetworkRow::default());
+    writer.append(&second, programs, &mut sink).unwrap();
+    let prefix = writer.whole_length();
+    second_at(&mut second, 1, 0);
+    let mut reader = OpenFileReader::new();
+    let mut file = DecodedFile::for_recovery().unwrap();
+    let mut tables = OpenTables::new();
+    let mut chart = OpenRead::new();
+
+    let mut with_suffix = |suffix: &[u8]| {
+        let mut bytes = sink.clone();
+        writer.mark();
+        writer
+            .item(&mut bytes, |out| {
+                super::tick_encode(&second, out)?;
+                // Three existing processes, then one missing its unique ID and one with PID zero.
+                out.bytes(&[3, 10, 0, 1, 1, 0, 3, 0, 6, 1, 1, 0])?;
+                out.bytes(&[7, 0, 8, 7, 1, 8, 7, 2, 8, 7, 3, 8, 7, 4, 8])?;
+                out.bytes(&[11, 1, 1, 2, 3, 4, 5, 6, 0])
+            })
+            .unwrap();
+        writer.flush_piece(0, &mut bytes).unwrap();
+        writer.item(&mut bytes, |out| out.bytes(suffix)).unwrap();
+        writer.flush_piece(super::PIECE_LAST, &mut bytes).unwrap();
+        bytes
+    };
+
+    let valid = with_suffix(&[11, 2, 0, 0, 0, 0, 0, 0, 1]);
+    assert!(!reader.read(valid.as_slice(), &mut file).stopped_early);
+    assert_eq!(file.network.len(), 3);
+    assert!(file.network[2].bytes.partial);
+
+    for suffix in [
+        &[11, 0, 0, 0, 0, 0, 0, 0, 0][..], // out of order
+        &[11, 1, 0, 0, 0, 0, 0, 0, 0],     // duplicate
+        &[11, 3, 0, 0, 0, 0, 0, 0, 0],     // missing unique ID
+        &[11, 4, 0, 0, 0, 0, 0, 0, 0],     // PID zero
+        &[11, 5, 0, 0, 0, 0, 0, 0, 0],     // past the last process
+        &[11, 2, 0, 0, 0, 0, 0, 0, 2],     // invalid partial flag
+        &[11, 2, 0, 0, 0, 0, 0, 0],        // missing partial flag
+        &[7, 0, 8],                        // process row after network
+    ] {
+        let bytes = with_suffix(suffix);
+
+        let recovered = reader.read(bytes.as_slice(), &mut file);
+        let sealed = reader.read_tables(bytes.as_slice(), &mut tables);
+        let cached = reader.read_on(bytes.as_slice(), &mut chart);
+
+        assert!(recovered.stopped_early, "suffix {suffix:?}");
+        assert_eq!(recovered.whole_length, prefix);
+        assert_eq!(file.network, [NetworkRow::default()]);
+        assert_eq!(sealed, recovered);
+        assert_eq!(cached, recovered);
+        assert_eq!(chart.file().network.capacity(), 0);
+    }
+}
+
+#[test]
+fn an_append_refuses_network_rows_without_a_verified_process() {
+    // Point at a row with an unusable PID, a missing unique ID or no process.
+    let mut second = Second::new();
+    let mut writer = OpenFileWriter::new();
+    let mut sink = Vec::new();
+    writer.begin(&header(), &mut sink).unwrap();
+    second_at(&mut second, 1, 3);
+    second.processes[0].identity.pid = -1;
+    second.processes[1].identity.pid = 0;
+    second.processes[2].identity.unique_id = 0;
+
+    for row in 0..=3 {
+        second.network.clear();
+        second.network.push(NetworkRow {
+            row,
+            ..NetworkRow::default()
+        });
+
+        let error = writer.append(&second, programs, &mut sink).unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(writer.seconds(), 0);
+    }
+}
+
+#[test]
+fn an_append_refuses_network_bytes_without_a_positive_interval() {
+    // Use a verified process after a gap and with a clock that did not advance.
+    let mut second = Second::new();
+    let mut writer = OpenFileWriter::new();
+    let mut sink = Vec::new();
+    writer.begin(&header(), &mut sink).unwrap();
+    second_at(&mut second, 0, 1);
+    second.network.push(NetworkRow::default());
+
+    for elapsed_ns in [None, Some(0)] {
+        second.tick.elapsed_ns = elapsed_ns;
+
+        let error = writer.append(&second, programs, &mut sink).unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(writer.seconds(), 0);
+    }
+}
+
+#[test]
+fn a_reader_refuses_network_bytes_without_a_positive_interval() {
+    // Write a literal process row and network reading under a valid checksum,
+    // changing only the elapsed time between a gap, zero and one nanosecond.
+    let mut second = Second::new();
+    let mut writer = OpenFileWriter::new();
+    second_at(&mut second, 0, 1);
+    let mut read_tick = |elapsed_ns| {
+        let mut bytes = Vec::new();
+        second.tick.elapsed_ns = elapsed_ns;
+        writer.begin(&header(), &mut bytes).unwrap();
+        writer.mark();
+        writer
+            .item(&mut bytes, |out| {
+                super::tick_encode(&second, out)?;
+                out.bytes(&[3, 10, 1, 1, 1, 0, 7, 0, 8])?;
+                out.bytes(&[11, 0, 0, 0, 0, 0, 0, 0, 0])
+            })
+            .unwrap();
+        writer.flush_piece(super::PIECE_LAST, &mut bytes).unwrap();
+        whole_read(&bytes).file().seconds.len()
+    };
+
+    assert_eq!(read_tick(Some(1)), 1);
+    assert_eq!(read_tick(None), 0);
+    assert_eq!(read_tick(Some(0)), 0);
 }
