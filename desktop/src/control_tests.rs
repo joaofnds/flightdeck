@@ -688,6 +688,21 @@ fn page_answers_the_chart_and_the_ranking_of_an_attribution_row(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn page_answers_the_ranking_of_the_memory_by_app_row(cx: &mut TestAppContext) {
+    // Goal: Memory's row of memory by App answers the ranking card it shows.
+    // Method: record three seconds of two Apps, open Memory, send page, and read the row's
+    // ranking.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+
+    let row = harness.driver.page_row("memory", "memory-attribution");
+
+    assert_eq!(row["rankings"][0]["measure"], "Memory");
+    assert_eq!(row["rankings"].as_array().map(Vec::len), Some(1));
+    harness.teardown();
+}
+
+#[gpui::test]
 fn page_answers_each_logical_cpu_at_the_shown_second(cx: &mut TestAppContext) {
     // Goal: the CPU page's cores answer each logical CPU's busy share and the core level it
     // belongs to, and its heatmap answers how many CPUs it draws.

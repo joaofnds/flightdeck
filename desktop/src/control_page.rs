@@ -130,6 +130,12 @@ impl LiveDashboard {
         report["index"] = json!(index);
         report["key"] = json!(row.layout_key());
         report["kind"] = json!(page_report_row_kind(row));
+        let rankings = row_ranking_indexes(row);
+        if !rankings.is_empty() {
+            let cards = rankings.into_iter();
+            report["rankings"] = cards.map(|index| self.page_report_ranking(index)).collect();
+        }
+
         report
     }
 
@@ -166,7 +172,7 @@ impl LiveDashboard {
             Row::MemoryQuantities => {
                 json!({"readings": page_report_quantities(self.memory_quantities_readings())})
             }
-            Row::OverviewRankings(slots) => self.page_report_overview_rankings(slots),
+            Row::OverviewRankings(_) => json!({}),
             Row::OverviewAppHistories(slots) => self.page_report_app_histories(slots),
             Row::OverviewAnalysis(panel) => self.page_report_analysis(panel.as_ref()),
             Row::MemoryAttribution(panel) => self.page_report_memory_attribution(panel.as_ref()),
@@ -287,16 +293,6 @@ impl LiveDashboard {
         })
     }
 
-    fn page_report_overview_rankings(&self, slots: &[usize]) -> Value {
-        let rankings: Vec<Value> = slots
-            .iter()
-            .take(rankings_view::OVERVIEW_SLOT_COUNT)
-            .map(|slot| self.page_report_ranking(rankings_view::OVERVIEW_SLOTS[*slot]))
-            .collect();
-
-        json!({"rankings": rankings})
-    }
-
     /// The ranking card of the measure at `index` among the rankings' metrics: the Apps it
     /// lists in its order, or the notice that stands for them, and what it says of readings it
     /// could not take whole.
@@ -381,7 +377,6 @@ impl LiveDashboard {
 
         json!({
             "charts": [self.page_report_chart_or(panel, &absent, notice)],
-            "rankings": [self.page_report_ranking(rankings_view::RESIDENT_RANKING_INDEX)],
         })
     }
 
@@ -394,7 +389,6 @@ impl LiveDashboard {
 
         json!({
             "charts": [self.page_report_chart_or(panel, &absent, notice)],
-            "rankings": [self.page_report_ranking(metric.ranking_index())],
         })
     }
 
@@ -696,6 +690,21 @@ fn page_report_quantities(quantities: Vec<Quantity>) -> Vec<Value> {
         .into_iter()
         .map(|(_, label, reading)| json!({"label": label, "reading": reading}))
         .collect()
+}
+
+/// The rankings' metrics whose cards `row` shows, each by its index among them, none for a row
+/// with no ranking card.
+pub(super) fn row_ranking_indexes(row: &Row) -> Vec<usize> {
+    match row {
+        Row::OverviewRankings(slots) => slots
+            .iter()
+            .take(rankings_view::OVERVIEW_SLOT_COUNT)
+            .map(|slot| rankings_view::OVERVIEW_SLOTS[*slot])
+            .collect(),
+        Row::MemoryAttribution(_) => vec![rankings_view::RESIDENT_RANKING_INDEX],
+        Row::AppAttribution(metric, _) => vec![metric.ranking_index()],
+        _ => Vec::new(),
+    }
 }
 
 /// An App's key as one word, its kind before the hexadecimal text of its bytes.
