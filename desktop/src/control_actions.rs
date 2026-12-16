@@ -2,14 +2,18 @@
 //! calls, so a test or an agent opens a picker or sorts a table without finding the control on
 //! the screen.
 
+use std::rc::Rc;
+
 use gpui::{App, Entity, Window};
 use serde_json::Value;
 
-use super::page::app_key_word;
+use super::page::{LINES_MAX, ROWS_MAX, app_key_word, chart_shown};
 use super::word;
 use crate::live_app_views::{APP_CHOICES_MAX, AppColumn};
-use crate::live_dashboard::{LiveDashboard, Picker};
+use crate::live_chart_view::chart_legend_key;
+use crate::live_dashboard::{LiveDashboard, Picker, Row};
 use crate::live_request::AppKey;
+use crate::live_sections::Section;
 use crate::live_tables::PROCESS_GROUP_CHOICES_MAX;
 
 /// Carries out the action `words` name, or the pointer input they name where they name no action.
@@ -27,12 +31,134 @@ pub(super) fn execute(
             });
             Ok(Value::Null)
         }
+        "hold-highest" => execute_hold_highest(words, dashboard, window, cx),
+        "line" => execute_line(words, dashboard, cx),
+        "section" => execute_section(words, dashboard, window, cx),
         "sort-apps" => execute_sort_apps(words, dashboard, cx),
+        "table" => execute_table(word(words, 1)?, dashboard, window, cx),
         "search-apps" => execute_search_apps(words, dashboard, window, cx),
         "open-app" => execute_open_app(word(words, 1)?, dashboard, cx),
         "pick-process-group" => execute_pick_process_group(words, dashboard, cx),
         _ => super::pointer(words, window, cx),
     }
+}
+
+/// Presses the control of the open Data table's row that says when its highest reading was
+/// read. The words after the command's own give the row's name, a space between each.
+fn execute_hold_highest(
+    words: &[&str],
+    dashboard: &Entity<LiveDashboard>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<Value, String> {
+    let name = words.get(1..).unwrap_or_default().join(" ");
+    let Some((_, table)) = dashboard.read(cx).chart_inspector_shown() else {
+        return Err("no Data table is open; open one with table PANEL_ID".into());
+    };
+    let mut rows = table.lines.iter().chain(&table.total);
+    let Some(row) = rows.find(|row| row.cells[0] == name) else {
+        return Err(format!("the Data table has no row {name}"));
+    };
+    let Some(place) = row.place else {
+        return Err(format!("the row {name} names no reading to hold"));
+    };
+
+    dashboard.update(cx, |dashboard, cx| {
+        dashboard.chart_inspector_hold(place, window, cx);
+    });
+    Ok(Value::Null)
+}
+
+/// Leaves a line of a chart hidden or shown, by a press on its legend entry where it is not so
+/// already. The words give the chart's id, the state, and then the line's name, a space between
+/// each of its words.
+fn execute_line(
+    words: &[&str],
+    dashboard: &Entity<LiveDashboard>,
+    cx: &mut App,
+) -> Result<Value, String> {
+    let id = word(words, 1)?;
+    let hidden = match word(words, 2)? {
+        "hidden" => true,
+        "shown" => false,
+        state => return Err(format!("a line is left hidden or shown, not {state}")),
+    };
+    let name = words.get(3..).unwrap_or_default().join(" ");
+    let panel = chart_shown(dashboard.read(cx), id)?;
+    let mut lines = panel.lines.iter().take(LINES_MAX);
+    let Some(index) = lines.position(|line| line.name == name) else {
+        return Err(format!("the chart {id} draws no line {name}"));
+    };
+
+    let key = chart_legend_key(panel, index);
+    dashboard.update(cx, |dashboard, cx| {
+        if dashboard.hidden.contains(&key) != hidden {
+            dashboard.toggle_chart_legend(&key, cx);
+        }
+        assert_eq!(dashboard.hidden.contains(&key), hidden);
+    });
+    Ok(Value::Null)
+}
+
+/// Leaves the section `words` name open or closed, by a press on its heading where it is not so
+/// already.
+fn execute_section(
+    words: &[&str],
+    dashboard: &Entity<LiveDashboard>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<Value, String> {
+    let id = word(words, 1)?;
+    let open = match word(words, 2)? {
+        "open" => true,
+        "closed" => false,
+        state => return Err(format!("a section is left open or closed, not {state}")),
+    };
+    let Some(section) = execute_section_shown(dashboard.read(cx), id) else {
+        return Err(format!("the page shows no section {id}"));
+    };
+
+    dashboard.update(cx, |dashboard, cx| {
+        if dashboard.sections.expanded(section) != open {
+            dashboard.toggle_section(section, window, cx);
+        }
+        assert_eq!(dashboard.sections.expanded(section), open);
+    });
+    Ok(Value::Null)
+}
+
+/// The section with `id` whose heading the page shows.
+fn execute_section_shown(dashboard: &LiveDashboard, id: &str) -> Option<Section> {
+    assert!(dashboard.rows.len() <= ROWS_MAX);
+
+    dashboard.rows.iter().find_map(|row| match row {
+        Row::Disclosure(section) if section.id() == id => Some(*section),
+        _ => None,
+    })
+}
+
+/// Opens the Data table of the chart with `id`, as a press on the chart's Data button does, or
+/// closes the open one for the word none, as a press on its Close button does.
+fn execute_table(
+    id: &str,
+    dashboard: &Entity<LiveDashboard>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<Value, String> {
+    if id == "none" {
+        dashboard.update(cx, |dashboard, cx| {
+            if dashboard.chart_inspector.is_some() {
+                dashboard.close_chart_inspector(window, cx);
+            }
+        });
+        return Ok(Value::Null);
+    }
+    let panel = Rc::clone(chart_shown(dashboard.read(cx), id)?);
+
+    dashboard.update(cx, |dashboard, cx| {
+        dashboard.open_chart_inspector(&panel, window, cx);
+    });
+    Ok(Value::Null)
 }
 
 /// Presses the heading of the App table's column that `words` name.

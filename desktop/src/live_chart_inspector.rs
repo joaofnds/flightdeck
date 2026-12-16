@@ -261,7 +261,7 @@ impl LiveDashboard {
             )
     }
 
-    fn close_chart_inspector(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close_chart_inspector(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.chart_inspector = None;
         self.focus_inspection(window, cx);
         cx.notify();
@@ -472,6 +472,15 @@ impl LiveDashboard {
         });
 
         ChartDataTable { lines, total }
+    }
+
+    /// The open Data table: its chart and what its table says, or none while none is open.
+    #[cfg(feature = "automation")]
+    pub(crate) fn chart_inspector_shown(&self) -> Option<(&Panel, ChartDataTable)> {
+        let inspector = self.chart_inspector.as_ref()?;
+        let panel = chart_inspector_panel(&self.panels, &inspector.panel_id)?;
+
+        Some((panel, self.chart_inspector_table_text(panel, inspector)))
     }
 
     fn chart_series_visible(&self, panel: &Panel, line_index: usize) -> bool {

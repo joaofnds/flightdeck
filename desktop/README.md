@@ -74,18 +74,25 @@ A row's `charts` give each chart's reading and each line's reading at the shown 
 in the card's order. A row of the process group table gives the group's name, its instances
 and each column's reading. The open App picker answers its search, the line beside it and its
 headings in one row, then a row for each App it lists, with the App's key under `app`. The open
-Process group picker answers its `choices`.
+Process group picker answers its `choices`. While a chart's Data table is open, `table` gives
+its chart, its headings and each row's cells, with the second the row's highest reading was read
+at.
 `chart PANEL_ID` answers every point the chart of that `id` draws across the range: the seconds
 it stands for and each line's reading there, in the order of `lines`. A chart of states answers
-each of its cells the same way.
+each of its cells the same way. It refuses a chart no row of the page draws, such as one inside
+a folded section.
 A named action does what a press on its control does and takes no coordinates. `picker app`
 and `picker process-group` open a picker of the Apps page, and `picker none` closes whichever
 is open. Over the open App picker, `search-apps TEXT` leaves the search field holding the text,
 `sort-apps COLUMN` presses a heading, so a second press on the column the Apps are sorted by
 turns the order around, and `open-app APP_KEY` presses the row of the App with that key.
 `pick-process-group GROUP_KEY` shows the histories of the group with the key its row answers
-under `group`, and `pick-process-group all` shows every group again. An action refuses a control
-the page does not show, such as a heading of a closed picker.
+under `group`, and `pick-process-group all` shows every group again.
+`section SECTION open|closed` unfolds or folds the section with that id, which its row answers
+under `section`. `line PANEL_ID hidden|shown LINE_NAME` hides or shows a line of a chart.
+`table PANEL_ID` opens a chart's Data table and `table none` closes it, and over the open table
+`hold-highest ROW_NAME` holds the second the row's highest reading was read at. An action refuses
+a control the page does not show, such as a heading of a closed picker.
 `hovers` reports the latest 64 chart hovers, oldest
 first, each with its page, its second and `complete_ms`, the time the app measured from
 handling the pointer move to the page holding that second's complete readings. It is null

@@ -10,6 +10,7 @@ use crate::data::Panel;
 use crate::hardware_layout::CALLOUTS;
 use crate::live_app_charts::Metric;
 use crate::live_app_views::AppColumn;
+use crate::live_chart_view::inspector::{CHART_DATA_HEADINGS, CHART_DATA_NO_LINE};
 use crate::live_chart_view::{AbsentChart, chart_legend_key};
 use crate::live_dashboard::{LiveDashboard, Picker, Row};
 use crate::live_presentation::Quantity;
@@ -18,9 +19,9 @@ use crate::live_sections::Section;
 use crate::live_tables::{ALL_PROCESS_GROUPS, PROCESS_GROUP_CHOICES_MAX};
 
 /// The rows one answer lists, matching the dashboard's own row bound.
-const ROWS_MAX: usize = 4096;
+pub(super) const ROWS_MAX: usize = 4096;
 /// The lines one chart's answer lists, as many as its legend shows.
-const LINES_MAX: usize = 16;
+pub(super) const LINES_MAX: usize = 16;
 /// The charts of a page the chart command looks through.
 const PANELS_MAX: usize = 256;
 /// The points one chart's answer lists, as many as a chart holds.
@@ -51,6 +52,38 @@ impl LiveDashboard {
             "shown_second": self.shown_second(),
             "held_second": self.pinned_second(),
             "hover_second": self.chart_hover.as_ref().map(|hover| hover.second),
+            "rows": rows,
+            "table": self.page_report_table(),
+        })
+    }
+
+    /// The open Data table: its chart, the line under its heading, its help, its headings and
+    /// each row, the stack's whole last, with the second the row's highest reading was read at,
+    /// which its control holds. Null while no table is open.
+    fn page_report_table(&self) -> Value {
+        let Some((panel, table)) = self.chart_inspector_shown() else {
+            return Value::Null;
+        };
+
+        let notice = table.lines.is_empty().then_some(CHART_DATA_NO_LINE);
+        let rows: Vec<Value> = table
+            .lines
+            .iter()
+            .chain(&table.total)
+            .map(|row| {
+                json!({
+                    "cells": row.cells,
+                    "highest_second": row.place.map(|place| place.wall_second),
+                })
+            })
+            .collect();
+        json!({
+            "chart": panel.id,
+            "title": panel.title,
+            "selected": self.chart_inspector_selected(),
+            "help": panel.help,
+            "headings": CHART_DATA_HEADINGS,
+            "notice": notice,
             "rows": rows,
         })
     }
@@ -514,12 +547,7 @@ impl LiveDashboard {
     /// each line's reading there, in the order of `lines`. A point of a chart the files did not
     /// draw answers no seconds.
     pub(crate) fn chart_report(&self, id: &str) -> Result<Value, String> {
-        if self.panels.len() > PANELS_MAX {
-            return Err(format!("the page holds more than {PANELS_MAX} charts"));
-        }
-        let Some(panel) = self.panels.iter().find(|panel| panel.id == id) else {
-            return Err(format!("the page shows no chart {id}"));
-        };
+        let panel = chart_shown(self, id)?;
 
         let lines = || panel.lines.iter().take(LINES_MAX);
         let count = lines().map(|line| line.values.len()).max().unwrap_or(0);
@@ -555,6 +583,26 @@ impl LiveDashboard {
             "readings": readings,
         })
     }
+}
+
+/// The chart named `id` among those a row of the page draws, which leaves out a chart the page
+/// holds inside a folded section.
+pub(super) fn chart_shown<'panels>(
+    dashboard: &'panels LiveDashboard,
+    id: &str,
+) -> Result<&'panels Rc<Panel>, String> {
+    if dashboard.panels.len() > PANELS_MAX {
+        return Err(format!("the page holds more than {PANELS_MAX} charts"));
+    }
+    let mut rows = dashboard.rows.iter().take(ROWS_MAX);
+    if !rows.any(|row| row.owns_plot(id)) {
+        return Err(format!("the page shows no chart {id}"));
+    }
+
+    let mut panels = dashboard.panels.iter();
+    panels
+        .find(|panel| panel.id == id)
+        .ok_or_else(|| format!("the page shows no chart {id}"))
 }
 
 /// The wall seconds cell `index` of the chart of states `panel` fills: from the second its position

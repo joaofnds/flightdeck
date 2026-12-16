@@ -1277,6 +1277,193 @@ fn pick_process_group_refuses_a_group_the_page_does_not_list(cx: &mut TestAppCon
     harness.teardown();
 }
 
+#[gpui::test]
+fn section_folds_and_unfolds_a_section_of_the_page(cx: &mut TestAppContext) {
+    // Goal: section closes a section and opens it again, as presses on its heading do, so its
+    // rows leave the page and come back.
+    // Method: record three seconds of every reading, open Memory, whose quantities start
+    // unfolded, send section closed and then open, and count the quantities' rows after each.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    harness.driver.result("navigate memory");
+
+    harness.driver.result("section memory-quantities closed");
+    let folded = harness.driver.rows("memory-quantities").len();
+    let expanded = harness.driver.rows("disclosure")[0]["expanded"].clone();
+    harness.driver.result("section memory-quantities open");
+    let unfolded = harness.driver.rows("memory-quantities").len();
+
+    assert_eq!(folded, 0);
+    assert_eq!(expanded, false);
+    assert_eq!(unfolded, 1);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn section_refuses_a_section_the_page_does_not_show(cx: &mut TestAppContext) {
+    // Goal: section refuses a section whose heading the page does not show, since no press
+    // reaches it.
+    // Method: record three seconds of every reading, open Memory, send section with a section
+    // of the Computer page, and read the reply.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    harness.driver.result("navigate memory");
+
+    let reply = harness.driver.send("section computer-reference closed");
+
+    assert_eq!(
+        reply.as_deref(),
+        Some(r#"{"ok":false,"error":"the page shows no section computer-reference"}"#)
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn line_hides_and_shows_a_line_of_a_chart(cx: &mut TestAppContext) {
+    // Goal: line hides a line of a chart and shows it again, as presses on its legend entry do.
+    // Method: record three seconds of every reading, open CPU, send line hidden and then shown
+    // with the first line of the CPU chart, and read from page whether the line is hidden after
+    // each.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    harness.driver.result("navigate cpu");
+    let name = harness.driver.chart_card("live-cpu")["lines"][0]["name"].clone();
+    let name = name.as_str().unwrap();
+
+    harness
+        .driver
+        .result(&format!("line live-cpu hidden {name}"));
+    let hidden = harness.driver.chart_card("live-cpu")["lines"][0]["hidden"].clone();
+    harness
+        .driver
+        .result(&format!("line live-cpu shown {name}"));
+    let shown = harness.driver.chart_card("live-cpu")["lines"][0]["hidden"].clone();
+
+    assert_eq!(hidden, true);
+    assert_eq!(shown, false);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn line_refuses_a_line_the_chart_does_not_draw(cx: &mut TestAppContext) {
+    // Goal: line refuses a name no line of the chart has, since its legend has no such entry.
+    // Method: record three seconds of every reading, open CPU, send line with such a name, and
+    // read the reply.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    harness.driver.result("navigate cpu");
+
+    let reply = harness.driver.send("line live-cpu hidden No such line");
+
+    assert_eq!(
+        reply.as_deref(),
+        Some(r#"{"ok":false,"error":"the chart live-cpu draws no line No such line"}"#)
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn chart_refuses_a_chart_of_a_folded_section(cx: &mut TestAppContext) {
+    // Goal: chart refuses a chart the page holds and does not draw, as inside a folded section,
+    // so it answers only what a person at the window can read.
+    // Method: record three seconds of every reading, open Energy, fold the section that holds
+    // the power breakdown, send chart with that chart's id, and read the reply.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    harness.driver.result("navigate energy");
+    harness.driver.result("section energy-context open");
+    harness.driver.result("chart live-power-breakdown");
+    harness.driver.result("section energy-context closed");
+
+    let reply = harness.driver.send("chart live-power-breakdown");
+
+    assert_eq!(
+        reply.as_deref(),
+        Some(r#"{"ok":false,"error":"the page shows no chart live-power-breakdown"}"#)
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn table_opens_the_data_table_of_a_chart(cx: &mut TestAppContext) {
+    // Goal: table opens a chart's Data table, as a press on the chart's Data button does, and
+    // page then answers the table: its chart, its headings and a row for each line, with the
+    // second its highest reading was read at.
+    // Method: record three seconds of every reading, whose CPU chart reads the same at the last
+    // two, so the earlier of them is its highest, open CPU, send table with the chart's id, and
+    // read the table from page.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    harness.driver.result("navigate cpu");
+
+    harness.driver.result("table live-cpu");
+
+    let table = harness.driver.page()["table"].clone();
+    assert_eq!(table["chart"], "live-cpu");
+    assert_eq!(table["headings"][3], "Sample maximum");
+    assert_eq!(table["rows"].as_array().unwrap().len(), 3);
+    assert_eq!(table["rows"][0]["cells"][3], "40%");
+    assert_eq!(table["rows"][0]["highest_second"], 9_999);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn table_closes_the_open_data_table(cx: &mut TestAppContext) {
+    // Goal: table none closes the open Data table, as a press on its Close button does.
+    // Method: record three seconds of every reading, open CPU and the CPU chart's Data table,
+    // send table none, and read from page that no table is open.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    harness.driver.result("navigate cpu");
+    harness.driver.result("table live-cpu");
+
+    harness.driver.result("table none");
+
+    assert_eq!(harness.driver.page()["table"], json!(null));
+    harness.teardown();
+}
+
+#[gpui::test]
+fn hold_highest_holds_the_highest_reading_of_a_row_of_the_data_table(cx: &mut TestAppContext) {
+    // Goal: hold-highest holds the second a row's highest reading was read at and closes the
+    // table, as a press on the row's Maximum read at does.
+    // Method: record three seconds of every reading, open CPU and the CPU chart's Data table,
+    // send hold-highest with the name of its first row, and read the held second and the table
+    // from page.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    harness.driver.result("navigate cpu");
+    harness.driver.result("table live-cpu");
+    let name = harness.driver.page()["table"]["rows"][0]["cells"][0].clone();
+
+    harness
+        .driver
+        .result(&format!("hold-highest {}", name.as_str().unwrap()));
+
+    let page = harness.driver.page();
+    assert_eq!(page["held_second"], 9_999);
+    assert_eq!(page["table"], json!(null));
+    harness.teardown();
+}
+
+#[gpui::test]
+fn hold_highest_refuses_while_no_data_table_is_open(cx: &mut TestAppContext) {
+    // Goal: hold-highest refuses while the page shows no Data table, and says how to open one.
+    // Method: record three seconds of every reading, open CPU, send hold-highest, and read the
+    // reply.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    harness.driver.result("navigate cpu");
+
+    let reply = harness.driver.send("hold-highest Total");
+
+    assert_eq!(
+        reply.as_deref(),
+        Some(r#"{"ok":false,"error":"no Data table is open; open one with table PANEL_ID"}"#)
+    );
+    harness.teardown();
+}
+
 struct ControlHarness {
     driver: ControlDriver,
 }
@@ -1452,6 +1639,18 @@ impl ControlDriver {
 
         let rows = page["rows"].as_array().unwrap().iter();
         rows.filter(|row| row["kind"] == kind).cloned().collect()
+    }
+
+    /// The card of the chart `id` as the page shows it now, from the row that draws it.
+    fn chart_card(&mut self, id: &str) -> serde_json::Value {
+        let page = self.page();
+
+        let rows = page["rows"].as_array().unwrap().iter();
+        let mut charts = rows.filter_map(|row| row["charts"].as_array()).flatten();
+        match charts.find(|chart| chart["id"] == id) {
+            Some(chart) => chart.clone(),
+            None => panic!("the page shows no chart {id}: {page}"),
+        }
     }
 
     /// Lets the window draw the frames the scroll asks for and reads the first poll's reply.
