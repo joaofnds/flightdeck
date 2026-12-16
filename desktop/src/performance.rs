@@ -248,6 +248,10 @@ fn parse_argument_help() -> ! {
          [--control SOCKET] (with --files; automation builds: hidden window, socket commands)"
     );
     println!("[--agent | --agent-register] [--files PATH] | --agent-unregister (the launch agent)");
+    println!(
+        "--read PATH (alone; automation builds: no window, answers the commands of the standard \
+         input about the saved recording at PATH)"
+    );
     std::process::exit(0);
 }
 

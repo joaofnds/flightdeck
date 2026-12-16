@@ -5,13 +5,23 @@ use gpui::{Bounds, Pixels, Window};
 use crate::charts::Inspection;
 use crate::data::Panel;
 
+/// The paints one process prints, so the evidence stays a few lines however long it runs.
+const PAINTS_MAX: u16 = 16;
+/// The paints printed so far.
+static PAINTS: AtomicU16 = AtomicU16::new(0);
+
+/// Prints no paint from here on, for a run whose standard output carries only its answers.
+#[cfg(feature = "automation")]
+pub fn silence() {
+    PAINTS.store(PAINTS_MAX, Ordering::Relaxed);
+}
+
 pub fn chart(panel: &Panel, inspection: Inspection, bounds: Bounds<Pixels>, window: &Window) {
-    static PAINTS: AtomicU16 = AtomicU16::new(0);
     assert!(inspection.upper < crate::data::LIVE_SAMPLE_LIMIT);
     assert!(inspection.lower <= inspection.upper);
     assert!(panel.lines.len() <= 128);
     let index = PAINTS.load(Ordering::Relaxed);
-    if index >= 16 {
+    if index >= PAINTS_MAX {
         return;
     }
     if PAINTS

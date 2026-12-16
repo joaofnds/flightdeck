@@ -1083,6 +1083,9 @@ fn number(words: &[&str], index: usize) -> Result<f32, String> {
 #[path = "control_actions.rs"]
 mod actions;
 
+#[path = "control_headless.rs"]
+pub mod headless;
+
 #[path = "control_page.rs"]
 mod page;
 

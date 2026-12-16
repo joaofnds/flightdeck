@@ -169,7 +169,8 @@ desktop-files files: sweep
 desktop-test: sweep
     cargo build --locked -p collector --bin collector --bin recording_build
     cargo test --locked --manifest-path desktop/Cargo.toml
-    cargo test --locked --manifest-path desktop/Cargo.toml --features automation --bin flightdeck
+    cargo test --locked --manifest-path desktop/Cargo.toml --features automation \
+        --bin flightdeck --test control_recording
     cargo run --locked --manifest-path desktop/Cargo.toml --bin text_backend_check -- --check
 
 # Both workspaces share one target directory, so each report has a directory of its own. The

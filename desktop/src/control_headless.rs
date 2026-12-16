@@ -1,0 +1,200 @@
+//! The pages of a saved recording, read with no app running. A window over the recording opens on
+//! GPUI's test platform, which has no screen and asks macOS for no window, and takes the commands
+//! a window takes from its control socket, so a check reads a recording's pages wherever the
+//! binary runs. Only the commands that read a page or change what it shows are taken, since the
+//! others need the app.
+use std::io::{self, BufRead, Read, Write};
+use std::path::Path;
+use std::sync::mpsc;
+
+use gpui::{TestAppContext, WindowOptions};
+use recording_files::ReadError;
+use recording_files::read::recording_check;
+use serde_json::json;
+
+use super::{
+    CommandSender, HELP, LINE_LIMIT, READING_POLL, command_channel, failure, install, success,
+};
+
+#[cfg(test)]
+#[path = "control_headless_tests.rs"]
+mod tests;
+
+/// How many times the pages look for a command's answer, each after `READING_POLL` of the
+/// window's own clock, so a command no page answers is refused rather than waited on.
+const ANSWER_POLLS_MAX: u32 = 200;
+
+/// The commands the pages take, by their first word: those that read a page or change what it
+/// shows. The others need the app, its window on a screen, its preferences or its recording
+/// process, and a command added to the window is refused here until this list names it.
+const COMMANDS: &[&str] = &[
+    "chart",
+    "drag-range",
+    "help",
+    "hold",
+    "hold-highest",
+    "hover",
+    "hovers",
+    "inspect",
+    "line",
+    "live",
+    "navigate",
+    "open-app",
+    "open-ranked-app",
+    "page",
+    "pick-process-group",
+    "picker",
+    "process",
+    "range",
+    "resize",
+    "reveal",
+    "rows",
+    "search-apps",
+    "section",
+    "sort-apps",
+    "state",
+    "step",
+    "table",
+];
+
+/// The commands one run answers, which bounds its work.
+const LINES_MAX: usize = 4096;
+
+/// Answers the commands of the standard input about the recording at `recording`, one a line,
+/// each with one line of the standard output, until the input ends.
+pub fn run(recording: &Path) -> Result<(), String> {
+    // The standard output carries the answers and nothing else.
+    crate::render_evidence::silence();
+    // GPUI's test platform warns of the stand-ins it runs on, which every run has, so the
+    // standard error carries errors alone.
+    log::set_max_level(log::LevelFilter::Error);
+    let mut pages = Pages::open(recording)?;
+
+    converse(&mut pages, io::stdin().lock(), io::stdout().lock())
+}
+
+/// Answers each line of `input` with one line of `output`, until the input ends.
+fn converse(
+    pages: &mut Pages,
+    mut input: impl BufRead,
+    mut output: impl Write,
+) -> Result<(), String> {
+    for _line in 0..LINES_MAX {
+        let mut line = String::new();
+        let read = (&mut input)
+            .take(LINE_LIMIT)
+            .read_line(&mut line)
+            .map_err(|error| format!("the commands could not be read: {error}"))?;
+        if read == 0 {
+            return Ok(());
+        }
+
+        let answer = pages.answer(line.trim());
+        writeln!(output, "{answer}")
+            .and_then(|()| output.flush())
+            .map_err(|error| format!("the answer could not be written: {error}"))?;
+    }
+
+    let rest = input
+        .fill_buf()
+        .map_err(|error| format!("the commands could not be read: {error}"))?;
+    if rest.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("one run answers at most {LINES_MAX} commands"))
+    }
+}
+
+/// A window over a saved recording, on no screen.
+pub struct Pages {
+    context: TestAppContext,
+    commands: CommandSender,
+}
+
+impl Pages {
+    /// Opens the Overview of the recording at `recording`, or says why it holds none to read.
+    pub fn open(recording: &Path) -> Result<Self, String> {
+        match recording_check(recording) {
+            Ok(()) => {}
+            Err(ReadError::Unreadable(io::ErrorKind::NotFound)) => {
+                return Err(format!("{} holds no recording", recording.display()));
+            }
+            Err(error) => return Err(format!("{}: {error:?}", recording.display())),
+        }
+
+        let context = TestAppContext::single();
+        let (commands, receiver) = command_channel();
+        let saved = recording.to_owned();
+        context
+            .update(|cx| {
+                cx.open_window(WindowOptions::default(), |_, cx| {
+                    crate::native_workflows::create_dashboard_from_saved(
+                        "overview".into(),
+                        saved,
+                        cx,
+                    )
+                })
+            })
+            .map_err(|error| format!("the pages did not open: {error}"))?;
+        context.update(|cx| install(receiver, cx));
+        context.run_until_parked();
+
+        Ok(Self { context, commands })
+    }
+
+    /// The reply to the command `line`, as a window's control socket gives it.
+    pub fn answer(&mut self, line: &str) -> String {
+        let command = line.split_whitespace().next().unwrap_or("");
+        if command == "help" {
+            return success(&json!(answer_help()));
+        }
+        if !COMMANDS.contains(&command) {
+            return failure(&answer_refusal(command));
+        }
+
+        let Some(replies) = self.commands.ask(line) else {
+            return failure("the pages have closed");
+        };
+
+        for _poll in 0..ANSWER_POLLS_MAX {
+            self.context.run_until_parked();
+            match replies.try_recv() {
+                Ok(answer) => return answer,
+                Err(mpsc::TryRecvError::Empty) => {
+                    self.context.executor().advance_clock(READING_POLL);
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    return failure("the pages have closed");
+                }
+            }
+        }
+        failure("the pages did not answer")
+    }
+}
+
+/// The commands the pages take, as the window's help words them.
+fn answer_help() -> Vec<&'static str> {
+    let taken = |help: &&str| COMMANDS.contains(&help_command(help));
+
+    HELP.iter().copied().filter(taken).collect()
+}
+
+/// Why the pages take no `command`: it is one of the window's that needs the app, or it is none.
+fn answer_refusal(command: &str) -> String {
+    if HELP.iter().any(|help| help_command(help) == command) {
+        format!("{command} needs a running app; help lists what the pages take")
+    } else {
+        format!("unknown command {command:?}; try help")
+    }
+}
+
+/// The first word of a line of the window's help, which names its command.
+fn help_command(help: &str) -> &str {
+    help.split_whitespace().next().unwrap_or("")
+}
+
+impl Drop for Pages {
+    fn drop(&mut self) {
+        self.context.quit();
+    }
+}

@@ -142,6 +142,19 @@ impl LiveDashboard {
         dashboard
     }
 
+    /// The page `route` of a window over the saved recording at `recording` alone, with no live
+    /// recording behind it, as a reader with no app running has none.
+    #[cfg(feature = "automation")]
+    pub(crate) fn new_from_saved(route: String, recording: PathBuf) -> Self {
+        let mut dashboard = Self::new_idle(Request::of_route(route), None);
+        let mut chart = FilesChart::new(recording);
+        chart.window.live = None;
+        dashboard.files_chart = Some(chart);
+        dashboard.submit();
+
+        dashboard
+    }
+
     /// What the files drew the pages with, which a window the user closes keeps for the window
     /// opened again: none where the page draws none from the files.
     pub(super) fn files_window_state(&mut self) -> Option<FilesChart> {

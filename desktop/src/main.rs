@@ -83,6 +83,35 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args().nth(1).as_deref() == Some("--bundle") {
         return bundle::create();
     }
+    if let Some(recording) = read_recording()? {
+        return read(&recording);
+    }
     let options = performance::Options::parse()?;
     live_launch::run(&options)
+}
+
+/// Answers the commands of the standard input about the pages of `recording`, with no window.
+fn read(recording: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(feature = "automation")]
+    return Ok(control::headless::run(recording)?);
+    #[cfg(not(feature = "automation"))]
+    return Err(format!(
+        "--read {} needs a build with --features automation",
+        recording.display()
+    )
+    .into());
+}
+
+/// The recording `--read PATH` names, whose pages the run answers commands about with no window:
+/// none where the launch asks for a window.
+fn read_recording() -> Result<Option<std::path::PathBuf>, String> {
+    let mut arguments = std::env::args_os().skip(1).take(3);
+    if arguments.next().as_deref() != Some(std::ffi::OsStr::new("--read")) {
+        return Ok(None);
+    }
+
+    match (arguments.next(), arguments.next()) {
+        (Some(recording), None) => Ok(Some(recording.into())),
+        _ => Err("--read takes the path of one recording and nothing else".to_owned()),
+    }
 }

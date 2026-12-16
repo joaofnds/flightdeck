@@ -513,6 +513,33 @@ fn a_window_that_showed_an_opened_recording_opens_again_on_the_live_recording(
     close_dashboard_window(&mut context, &page);
 }
 
+#[cfg(feature = "automation")]
+#[gpui::test]
+fn a_window_over_a_saved_recording_alone_keeps_it_as_it_closes(cx: &mut TestAppContext) {
+    // Goal: a window that opened over a saved recording alone keeps that recording for opening
+    // again, since no live recording stands behind it to go back to.
+    // Method: open a window over a saved recording alone, and read the recording it keeps as it
+    // closes and where that recording's readings come from.
+    let saved = recording_at("files-open-saved-alone", 50.0);
+    let opened = saved.clone();
+    let window = cx
+        .update(|cx| {
+            cx.open_window(gpui::WindowOptions::default(), |_, cx| {
+                crate::native_workflows::create_dashboard_from_saved("cpu".into(), opened, cx)
+            })
+        })
+        .unwrap();
+
+    let kept = window
+        .update(cx, |page, _, _| {
+            let state = page.window_state();
+            state.files.map(|chart| (chart.source(), chart.recording))
+        })
+        .unwrap();
+
+    assert_eq!(kept, Some((SourceMode::Recorded, saved)));
+}
+
 #[gpui::test]
 fn an_opened_recording_older_than_the_range_draws_the_range_that_ends_at_its_newest_reading(
     cx: &mut TestAppContext,

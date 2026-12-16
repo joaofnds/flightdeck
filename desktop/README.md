@@ -184,6 +184,22 @@ A CPU's busy share is read from its four tick readings together, and a level's f
 `cpus` counts, so the chart above reads 45% for all cores, 30% for Performance and 60% for Super.
 The first second of a run has no share, since a share is a change from the second before.
 
+A check that only reads a saved recording needs no app. `flightdeck-control --recording PATH`
+asks the recording's pages with no app running, no window and no socket. It starts the
+`flightdeck` beside it with `--read PATH` for the run, which answers one command per line of its
+standard input with one JSON line and ends with the input, and it never writes to the recording.
+The pages show the recording as a window that opened it does, as recorded and from its newest
+second. They take the commands that read a page or change what it shows, which `help` lists
+there, and refuse by name those that need the running app, such as `quit`, `click`, `screenshot`
+and `retention`:
+
+```sh
+target/debug/flightdeck-control --recording /tmp/stated-recording \
+  --command 'navigate cpu' --command 'hold 1700000001' --command page
+```
+
+Builds without the feature refuse `--read`.
+
 Timed interactive live windows accept `--seconds 1..1800`. Run
 `target/release/flightdeck --files /tmp/flightdeck-files --seconds 900`
 to observe a full fifteen-minute history interval in the window, or use `1800` to

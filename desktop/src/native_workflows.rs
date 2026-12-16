@@ -27,6 +27,17 @@ pub(crate) fn create_dashboard_from_files(
     })
 }
 
+/// The window over the saved recording at `recording` alone, which no live recording stands
+/// behind.
+#[cfg(feature = "automation")]
+pub(crate) fn create_dashboard_from_saved(
+    route: String,
+    recording: PathBuf,
+    cx: &mut gpui::App,
+) -> Entity<LiveDashboard> {
+    create_dashboard_with(cx, move |_| LiveDashboard::new_from_saved(route, recording))
+}
+
 pub(crate) fn restore_dashboard(
     state: crate::live_dashboard::WindowState,
     cx: &mut gpui::App,

@@ -1,0 +1,193 @@
+//! Runs the built `flightdeck-control` on a recording that states its readings, with no
+//! Flightdeck app running, as a check of a change to the pages does.
+
+#[cfg(not(feature = "automation"))]
+#[test]
+fn a_build_without_the_automation_feature_says_what_a_recording_needs() {
+    // Goal: someone who asks a build that takes no commands about a recording learns which
+    // build does, since only a build with the automation feature reads one.
+    // Method: ask the CLI of a build without the feature about a recording, and read how it
+    // ends.
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_flightdeck-control"))
+        .args(["--recording", "/tmp/none", "--command", "state"])
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(output.stdout, b"");
+    let reported = std::str::from_utf8(&output.stderr).unwrap();
+    let refusal = "--read /tmp/none needs a build with --features automation";
+    assert!(reported.contains(refusal), "{reported}");
+}
+
+#[test]
+fn a_read_of_more_than_one_recording_is_refused() {
+    // Goal: a launch that names a recording to read and anything more is refused in every
+    // build, so no word after the path is silently dropped.
+    // Method: start `flightdeck` to read two paths, and read how it ends.
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_flightdeck"))
+        .args(["--read", "/tmp/none", "/tmp/other"])
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stdout, b"");
+    let reported = std::str::from_utf8(&output.stderr).unwrap();
+    let refusal = "--read takes the path of one recording and nothing else";
+    assert!(reported.contains(refusal), "{reported}");
+}
+
+#[test]
+fn a_run_takes_a_socket_or_a_recording_and_never_both() {
+    // Goal: a run reads one source, so a check never mistakes a saved recording's reply for
+    // the running app's, and a run that names none is told what to name.
+    // Method: give the CLI both a recording and a socket, then neither, and read how each
+    // run ends.
+    let sources: [&[&str]; 2] = [
+        &["--recording", "/tmp/none", "--socket", "/tmp/none.sock"],
+        &[],
+    ];
+
+    let outputs = sources.map(|source| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_flightdeck-control"))
+            .args(source)
+            .args(["--command", "state"])
+            .output()
+            .unwrap()
+    });
+
+    for output in outputs {
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(output.stdout, b"");
+        let reported = std::str::from_utf8(&output.stderr).unwrap();
+        let refusal = "give either --socket PATH or --recording PATH";
+        assert!(reported.contains(refusal), "{reported}");
+    }
+}
+
+// Clippy lets a test unwrap only inside a module marked as a test's.
+#[cfg(test)]
+#[cfg(feature = "automation")]
+mod automation {
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Output};
+
+    use serde_json::Value;
+
+    /// Three seconds of two CPUs: in the second the slower is busy 30 of its 100 ticks and the
+    /// faster 60, and in the third 10 and 20.
+    const STATED: &str = "cpus 1 1
+    second 6000
+    second 6001
+    reading cpu_user_ticks.0 30
+    reading cpu_system_ticks.0 0
+    reading cpu_nice_ticks.0 0
+    reading cpu_idle_ticks.0 70
+    reading cpu_user_ticks.1 60
+    reading cpu_system_ticks.1 0
+    reading cpu_nice_ticks.1 0
+    reading cpu_idle_ticks.1 40
+    second 6002
+    reading cpu_user_ticks.0 40
+    reading cpu_system_ticks.0 0
+    reading cpu_nice_ticks.0 0
+    reading cpu_idle_ticks.0 160
+    reading cpu_user_ticks.1 80
+    reading cpu_system_ticks.1 0
+    reading cpu_nice_ticks.1 0
+    reading cpu_idle_ticks.1 120
+    ";
+
+    /// A new recording of `STATED` in the test process's directory, under a name no other test
+    /// takes.
+    fn stated(label: &str) -> PathBuf {
+        let recording = scratch::directory().join(format!("{label}-recording"));
+        assert_eq!(recording_files::stated::write(STATED, &recording), Ok(3));
+
+        recording
+    }
+
+    /// What `flightdeck-control` printed and how it ended, asked `commands` of `recording`.
+    fn control(recording: &Path, commands: &[&str]) -> Output {
+        let mut control = Command::new(env!("CARGO_BIN_EXE_flightdeck-control"));
+        control.arg("--recording").arg(recording);
+        for command in commands {
+            control.arg("--command").arg(command);
+        }
+
+        control.output().unwrap()
+    }
+
+    /// The replies in `output`, one for each line it printed.
+    fn replies(output: &Output) -> Vec<Value> {
+        let printed = std::str::from_utf8(&output.stdout).unwrap();
+
+        printed
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_recording_answers_what_a_page_shows_at_a_second() {
+        // Goal: a check reads what a page shows at a second of a recording through the CLI, with no
+        // Flightdeck app running and nothing printed but the replies.
+        // Method: write a recording whose second and third seconds state different CPU readings,
+        // ask the CLI for the CPU page held at the second, and read the page's CPU card.
+        let recording = stated("control-held");
+
+        let output = control(&recording, &["navigate cpu", "hold 6001", "page"]);
+
+        assert_eq!(std::str::from_utf8(&output.stderr), Ok(""));
+        assert_eq!(output.status.code(), Some(0));
+        let replies = replies(&output);
+        assert_eq!(replies.len(), 3);
+        let page = &replies[2]["result"];
+        assert_eq!(page["held_second"], 6_001);
+        assert_eq!(page["last_second"], 6_002);
+        let card = &page["rows"][0]["cards"][0];
+        assert_eq!(
+            (&card["label"], &card["reading"]),
+            (&"CPU".into(), &"45%".into())
+        );
+    }
+
+    #[test]
+    fn a_recording_reports_a_command_the_pages_refuse() {
+        // Goal: a check learns from the exit status that a command was refused, as it does from a
+        // running app, and still gets the replies of the commands around it.
+        // Method: ask the CLI to quit between two commands the pages take, and read the status and
+        // each reply.
+        let recording = stated("control-refusal");
+
+        let output = control(&recording, &["navigate cpu", "quit", "state"]);
+
+        assert_eq!(output.status.code(), Some(1));
+        let replies = replies(&output);
+        assert_eq!(replies.len(), 3);
+        assert_eq!(replies[0]["ok"], true);
+        assert_eq!(
+            replies[1]["error"],
+            "quit needs a running app; help lists what the pages take"
+        );
+        assert_eq!(replies[2]["result"]["route"], "cpu");
+    }
+
+    #[test]
+    fn a_folder_that_holds_no_recording_is_an_error() {
+        // Goal: a check that names the wrong folder is told so, and no reply stands in for one.
+        // Method: ask the CLI about a folder nothing was written to, and read what it printed.
+        let missing = scratch::directory().join("control-missing-recording");
+
+        let output = control(&missing, &["state"]);
+
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(output.stdout, b"");
+        let reported = std::str::from_utf8(&output.stderr).unwrap();
+        assert!(reported.contains("holds no recording"), "{reported}");
+        assert!(
+            reported.contains("before answering \"state\""),
+            "{reported}"
+        );
+    }
+}
