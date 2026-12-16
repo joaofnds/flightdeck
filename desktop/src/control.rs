@@ -299,6 +299,9 @@ fn install_park(parked: &mut Option<gpui::WindowId>, cx: &mut gpui::AsyncApp) {
 
 /// The reply to one command, which the app's window carries out.
 async fn install_answer(line: &str, cx: &mut gpui::AsyncApp) -> String {
+    if line.split_whitespace().next() == Some("menu-bar") {
+        return install_menu_bar(line, cx).await;
+    }
     let Some(window) = cx.update(|cx| install_window(cx)) else {
         return install_answer_closed(line, cx).await;
     };
@@ -338,12 +341,67 @@ async fn install_answer_closed(line: &str, cx: &mut gpui::AsyncApp) -> String {
     }
 }
 
-/// Opens the closed window again, and answers once macOS reports it shown, so that a `state`
-/// sent next reads the window as shown.
+/// The reply to a `menu-bar` command, which drives the app's menu bar item, put in the menu bar
+/// first where the app left it out. macOS calls the item's actions outside any GPUI update, and
+/// they update the app, so they run here, between updates.
+async fn install_menu_bar(line: &str, cx: &mut gpui::AsyncApp) -> String {
+    let words: Vec<&str> = line.split_whitespace().take(WORDS_MAX).collect();
+    let request = match menu_bar_request(&words) {
+        Ok(request) => request,
+        Err(error) => return failure(&error),
+    };
+    let controls = match cx.update(crate::live_launch::menu_bar_controls) {
+        Ok(controls) => controls,
+        Err(error) => return failure(&error),
+    };
+
+    let command = match request {
+        MenuBarRequest::Report => {
+            return success(&json!({"shown": controls.shown(), "items": controls.titles()}));
+        }
+        MenuBarRequest::Click => controls.click(),
+        MenuBarRequest::Pick(title) => controls.pick(&title),
+    };
+    match command {
+        Ok(crate::menu_bar::Command::Show) => install_shown(cx).await,
+        Ok(crate::menu_bar::Command::Quit) => success(&Value::Null),
+        Err(error) => failure(&error),
+    }
+}
+
+/// What a `menu-bar` command asks of the item.
+enum MenuBarRequest {
+    /// Whether the item stands in the menu bar, and its menu's items.
+    Report,
+    Click,
+    /// The menu's item with this title.
+    Pick(String),
+}
+
+fn menu_bar_request(words: &[&str]) -> Result<MenuBarRequest, String> {
+    match words.get(1).copied() {
+        None => Ok(MenuBarRequest::Report),
+        Some("click") => Ok(MenuBarRequest::Click),
+        Some("pick") => match words.get(2..) {
+            Some(title) if !title.is_empty() => Ok(MenuBarRequest::Pick(title.join(" "))),
+            _ => Err("menu-bar pick needs an item's title".to_owned()),
+        },
+        Some(other) => Err(format!("menu-bar takes click or pick TITLE, not {other:?}")),
+    }
+}
+
+/// Opens the closed window again, and answers once macOS reports it shown.
 async fn install_reopened(cx: &mut gpui::AsyncApp) -> String {
     if let Err(error) = cx.update(crate::live_launch::shown) {
         return failure(&error);
     }
+
+    install_shown(cx).await
+}
+
+/// Answers once macOS reports the app's window shown, so that a `state` sent next reads the
+/// window as shown.
+async fn install_shown(cx: &mut gpui::AsyncApp) -> String {
     let Some(window) = cx.update(|cx| install_window(cx)) else {
         return failure(WINDOW_CLOSED);
     };
@@ -907,6 +965,7 @@ const HELP: &[&str] = &[
     "exit X Y",
     "key KEYSTROKE",
     "accessibility increment|decrement TITLE",
+    "menu-bar [click|pick TITLE]",
     "screenshot PATH",
     "quit",
 ];

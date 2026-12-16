@@ -23,6 +23,8 @@ mod preferences;
 mod recording_process;
 
 #[cfg(feature = "automation")]
+pub(crate) use background::menu_bar_controls;
+#[cfg(feature = "automation")]
 pub(crate) use background::shown;
 pub use collection::{collector_cleanup, collector_progress, collector_status, retry_collector};
 

@@ -33,11 +33,7 @@ struct Background {
 impl Global for Background {}
 
 /// Holds the item in the menu bar for as long as the app runs.
-struct MenuBar {
-    _item: MenuBarItem,
-}
-
-impl Global for MenuBar {}
+impl Global for MenuBarItem {}
 
 pub(super) fn install(reopening: Reopening, cx: &mut App) {
     cx.set_global(Background {
@@ -62,17 +58,33 @@ pub(super) fn install(reopening: Reopening, cx: &mut App) {
 
 /// Puts Flightdeck in the menu bar, where a click shows the window and its menu quits.
 pub(super) fn install_menu_bar(cx: &mut App) {
+    if let Err(error) = install_menu_bar_item(cx) {
+        eprintln!("Flightdeck menu bar item failed: {error}");
+    }
+}
+
+fn install_menu_bar_item(cx: &mut App) -> Result<(), String> {
     let application = cx.to_async();
     let item = MenuBarItem::new(move |command| {
         application.update(|cx| match command {
             Command::Show => show(cx),
             Command::Quit => cx.quit(),
         });
-    });
-    match item {
-        Ok(item) => cx.set_global(MenuBar { _item: item }),
-        Err(error) => eprintln!("Flightdeck menu bar item failed: {error}"),
+    })?;
+
+    cx.set_global(item);
+    Ok(())
+}
+
+/// The menu bar item for a command, put in the menu bar first where a controlled app left it
+/// out, so the command drives the item a user clicks.
+#[cfg(feature = "automation")]
+pub fn menu_bar_controls(cx: &mut App) -> Result<crate::menu_bar::Controls, String> {
+    if !cx.has_global::<MenuBarItem>() {
+        install_menu_bar_item(cx)?;
     }
+
+    Ok(cx.global::<MenuBarItem>().controls())
 }
 
 /// Keeps what a live window showed when the user closes it, so the window opened again shows it.

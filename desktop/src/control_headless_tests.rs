@@ -149,6 +149,7 @@ app_command_cases! {
     answer_refuses_quit: "quit", "quit";
     answer_refuses_close: "close", "close";
     answer_refuses_show: "show", "show";
+    answer_refuses_the_menu_bar: "menu-bar click", "menu-bar";
     answer_refuses_a_screenshot: "screenshot /tmp/page.png", "screenshot";
     answer_refuses_a_click: "click 10 10", "click";
     answer_refuses_retention: "retention less", "retention";

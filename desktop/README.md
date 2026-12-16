@@ -82,9 +82,13 @@ starts a measurement epoch; `minimize` minimizes it. Each answers once macOS rep
 window shown or hidden, so a `state` sent next reads `window_visible` as the command left it,
 and answers an error where macOS reports nothing in five seconds. `close` closes the window as its close
 button does. The app goes on recording with no window, and answers every command but `show`,
-`quit` and `help` with `the window is closed; open it with show`. `show` then opens the window
-again on the page, the range and the hold the closed one was left on. A controlled app puts
-no item in the menu bar. `rows` lists the page's rows, which
+`menu-bar`, `quit` and `help` with `the window is closed; open it with show`. `show` then opens
+the window again on the page, the range and the hold the closed one was left on. A controlled
+app puts no item in the menu bar until `menu-bar` puts it there and answers whether it stands in
+the bar and the titles of its menu. `menu-bar click` clicks the item as a left click does, and
+`menu-bar pick TITLE` picks an item of its menu, such as `menu-bar pick Quit Flightdeck`. Each
+reaches the app through the item's own button and menu, and one that shows the window answers
+once macOS reports it shown. `rows` lists the page's rows, which
 `reveal ROW_KEY` scrolls to the top. `page` answers what the page shows as data, so reading a
 chart, a ranking or a card takes no screenshot: the range and the second the window shows,
 then every row in the window's order, each with its `key`, its `kind` and what its view draws.

@@ -24,6 +24,9 @@ pub enum Command {
 pub struct MenuBarItem {
     item: Retained<NSStatusItem>,
     _target: Retained<Target>,
+    /// The menu the item opens, which a command picks from.
+    #[cfg(feature = "automation")]
+    menu: Retained<NSMenu>,
 }
 
 impl MenuBarItem {
@@ -74,13 +77,95 @@ impl MenuBarItem {
         Ok(Self {
             item,
             _target: target,
+            #[cfg(feature = "automation")]
+            menu,
         })
+    }
+
+    /// The item as a command drives it, which it clicks or picks from outside any GPUI update,
+    /// as macOS does.
+    #[cfg(feature = "automation")]
+    pub fn controls(&self) -> Controls {
+        Controls {
+            item: self.item.clone(),
+            menu: self.menu.clone(),
+        }
     }
 }
 
 impl Drop for MenuBarItem {
     fn drop(&mut self) {
         NSStatusBar::systemStatusBar().removeStatusItem(&self.item);
+    }
+}
+
+/// The item for a command, which takes the item's own button and menu, so a command reaches
+/// the app through the same target and actions as the user's click. Its actions update the
+/// app, so a command calls them outside any GPUI update.
+#[cfg(feature = "automation")]
+#[derive(Clone)]
+pub struct Controls {
+    item: Retained<NSStatusItem>,
+    menu: Retained<NSMenu>,
+}
+
+#[cfg(feature = "automation")]
+impl Controls {
+    /// Whether the item stands in the menu bar.
+    pub fn shown(&self) -> bool {
+        self.item.isVisible()
+    }
+
+    /// The titles of the menu's items, without its separators, in the menu's order.
+    pub fn titles(&self) -> Vec<String> {
+        let mut titles = Vec::new();
+        for index in 0..self.menu.numberOfItems() {
+            let Some(item) = self.menu.itemAtIndex(index) else {
+                continue;
+            };
+            if !item.isSeparatorItem() {
+                titles.push(item.title().to_string());
+            }
+        }
+        titles
+    }
+
+    /// Clicks the item as a left click does, which shows the window.
+    pub fn click(&self) -> Result<Command, String> {
+        let main_thread =
+            MainThreadMarker::new().ok_or("The menu bar item is clicked on the main thread")?;
+        let button = self
+            .item
+            .button(main_thread)
+            .ok_or("The menu bar item has no button")?;
+        unsafe { button.performClick(None) };
+        Ok(Command::Show)
+    }
+
+    /// Picks the menu's item titled `title`, as the user does once the menu is open, and says
+    /// what the item asked of the app.
+    pub fn pick(&self, title: &str) -> Result<Command, String> {
+        let index = self.menu.indexOfItemWithTitle(&NSString::from_str(title));
+        // AppKit raises on an index outside the menu, and -1 names no item.
+        if index < 0 {
+            return Err(format!(
+                "the menu has no item {title:?}; it has {:?}",
+                self.titles()
+            ));
+        }
+        let item = self
+            .menu
+            .itemAtIndex(index)
+            .ok_or_else(|| format!("the menu lost its item {title:?}"))?;
+        let command = if item.action() == Some(sel!(quit:)) {
+            Command::Quit
+        } else {
+            assert_eq!(item.action(), Some(sel!(show:)));
+            Command::Show
+        };
+
+        self.menu.performActionForItemAtIndex(index);
+        Ok(command)
     }
 }
 

@@ -1179,6 +1179,29 @@ fn picker_refuses_a_picker_no_page_has(cx: &mut TestAppContext) {
     harness.teardown();
 }
 
+macro_rules! menu_bar_refusal_cases {
+    ($($name:ident: $line:expr, $error:expr;)*) => {$(
+        #[gpui::test]
+        fn $name(cx: &mut TestAppContext) {
+            // Goal: menu-bar refuses a request it cannot carry out before it puts the item in
+            // the menu bar, and says what it takes.
+            // Method: send the request and read the reply.
+            let mut harness = ControlHarness::setup(cx);
+
+            let reply = harness.driver.send($line);
+
+            assert_eq!(reply, Some(failure($error)));
+            harness.teardown();
+        }
+    )*};
+}
+
+menu_bar_refusal_cases! {
+    menu_bar_refuses_a_pick_with_no_title: "menu-bar pick", "menu-bar pick needs an item's title";
+    menu_bar_refuses_what_it_does_not_take:
+        "menu-bar wave", "menu-bar takes click or pick TITLE, not \"wave\"";
+}
+
 #[gpui::test]
 fn picker_opens_the_process_group_picker_over_its_choices(cx: &mut TestAppContext) {
     // Goal: picker process-group opens the Process group picker, and page then answers the
