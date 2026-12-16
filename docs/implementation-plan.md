@@ -16,6 +16,8 @@
 
 **Proceed with the existing architecture. Hold the switch to files until the recording and display checks below pass.**
 
+**Current decision, 16 December 2026.** The [same-name incident](#r7-incident-and-release-decision) shows which process used more CPU even after sealing and reopening ten minutes later. Only the private trial saved lifetime totals. The [hidden desktop CPU limit](#hidden-desktop-cpu) failed on the tested release candidate. The replacement still needs its own preflight.
+
 **P1 through P5, Q1, Q2 and R1 through R6 complete for private trials. R7 is required before switching the default to files.** The [baseline](phase-0.md) reproduced three failures. [P1](#p1-verification) preserves verified final CPU at conversion. [P2](#p2-verification) keeps identity and program evidence separate. [P3](#p3-verification) persists that evidence in isolated trials. [P4](#p4-verification) reconciles one process against its saved rows. [Q1](#q1-verification) moves the first group coverage query off the window thread. [Q2](#q2-verification) keeps the displayed reading and coverage together. [P5](#p5-verification) makes an individual process inspectable after exit. Ordinary recordings still lack lifetime totals. [R1](#r1-verification) protects prior history and verifies the rollback boundary. [R2](#r2-verification) verifies interrupted seals and limits unconfirmed recording time. [R3](#r3-verification) bounds retries and applies retention to live and cached results. [R4](#r4-verification) keeps chart coverage and App totals consistent through rollover, replacement and rebuild. [R5](#r5-verification) distinguishes a measured zero from a gap and keeps a held tick separate from its chart average. [R6](#r6-verification) shows when samples stop reaching disk and what survives recovery. The files transition keeps its existing owners. No installation or release follows from this decision. See the [execution index](#execution-index).
 
 The incident experiments and the [architecture audit](architecture-audit.md) examined `19c21d03`. Reproduce the cases on the revision to be changed. If a case already passes, keep the regression test and record which revision and result retired the proposed fix.
@@ -354,6 +356,31 @@ Repeat the incident while sealing and changing views. Run the existing [check an
 
 **Stop the switch** on silent loss, a mixed view, an unreadable retained recording without a recovery route, a missed applicable budget or an unverified preflight. Keep working on isolated fixes. Installation, publication and changes to the user's running monitor need separate authorization. Installed observations are recorded under O1 and O2. They cannot be prerequisites for building their own release.
 
+### R7 incident and release decision
+
+**Keep the default unchanged.** On `570de3e4` one hidden desktop used at least 329.347 ms of CPU in less than 300 awake seconds during a build on Mac17,8. The allowance is under 300 ms in any five awake minutes. The [single-agent measurement](https://github.com/joaofnds/boards/issues/520#issuecomment-7766708505) rules out that candidate. The [comparison](https://github.com/joaofnds/boards/issues/542#issuecomment-7769429586) also saw the failure after a single close. Repeated reopening is unnecessary to reproduce it. The result on `948ba6ff` is unknown.
+
+**From Live to history.** On `948ba6ff`, a release build with automation showed both [jobs named `fd_probe_pair`](../collector/src/bin/incident_workload.rs) running together. Ten minutes after exit a fresh desktop found the same two kernel IDs in the ordinary recording. The heavier job accounted for 200.032 ms of measured CPU against 17.319 ms for the lighter one. The parent measured lifetime totals of 205.959 ms and 23.786 ms respectively. The desktop identified the heavier job and correctly marked both lifetime totals unavailable.
+
+**What survived the seal.** A separate run recorded the pair in ordinary mode and with a second collector using `--trial-exit-cpu` in a private directory. Both saved the same two identities. In each recording the [incident reader](../recording_files/src/bin/incident_read.rs) returned identical sorted results from an open snapshot, after sealing and after shutdown. The ten-second interval included 20 process rows, two starts and two exits.
+
+The desktop held one second while switching between Overview and Apps 35 times across publication. All 70 state checks reported a visible window and the same selection. The Apps captures before and after matched byte for byte, with two instances and a 4.4% CPU subtotal. Returning to Live cleared the hold. These checks cannot rule out a transient between samples or measure the time to the first visible frame.
+
+**Ten minutes after exit.** A fresh desktop opened each recording. Both searches found the same two kernel IDs. All four process details matched their respective snapshots from before sealing. Holding the same second in the reopened trial again showed two instances and 4.4% CPU with partial coverage.
+
+| Job | CPU located in sampled intervals, both recordings | Lifetime CPU, private trial | Parent's independent `wait4` |
+| --- | ---: | ---: | ---: |
+| Heavier | 234.214 ms | 240.288 ms | 240.568 ms |
+| Lighter | 31.414 ms | 37.347 ms | 37.346 ms |
+
+Each job had nine measured changes and one missing baseline. Ordinary history reported partial coverage and no lifetime total. The heavier job's trial system counter was 0.280 ms below the parent's. The difference remains unexplained. Neither job was reaped immediately. Across the whole run the ordinary collector estimated 14 missed starts out of 1,671 and the trial estimated 18 out of 1,701. Both captured the pair. This comparison cannot establish general discovery coverage or single-recorder cost.
+
+**Coverage across widths.** The [rollover check](phase-0.md#independent-controls) found all five file-count spans at 300 pixels and all nine CPU spans at 360 pixels. First values, peaks, peak times and counts matched the 600- and 568-pixel controls respectively. All 56 span comparisons agreed across fresh and repeated reads before and after sealing.
+
+**Local checks.** On `948ba6ff`, `just check test-recording-capacity` passed, including regression tests for each of [B1–B8](architecture-audit.md#blocking-the-default-switch), the local bundle check and both optimized recording capacity cases. The bundle contained only `collector` and `recording_build` in Helpers. All three executables matched their release binaries byte for byte and linked only system libraries. The desktop dependency stayed at `c4ef90c5`. The [block 0.1.6 warning](https://github.com/joaofnds/boards/issues/508) remains.
+
+**What would change the decision.** Start with a pinned replacement and the failed hidden condition. Keep the existing limit. A pass there justifies the remaining [measurement contract](#measurement-contract) on that build, including the isolated agent on AC and battery, the hour of builds, sleep and wake, recovery and the full ranked presentation matrix. Repeat B1–B8, upgrade and rollback on that same candidate. Evidence from different builds cannot be pooled into a release pass.
+
 ### R7 private preflight
 
 **Stop the switch.** The [preflight record](https://github.com/joaofnds/boards/issues/520) covers `3953649b` on Mac17,8, macOS 27.2.1, Rust 1.98.0 and AC power. The figures below come from that revision unless explicitly marked otherwise. The short trials support continued private work. They do not establish the paired workload, presentation or battery budgets.
@@ -436,7 +463,9 @@ The [timer](../desktop/src/live_resume_metrics.rs) ends at CPU frame completion.
 
 ### Live motion and inspection
 
-**Proposed desktop work.** Start with the CPU chart on Overview and the same interval in Apps. Let time scroll smoothly as readings arrive. Animate the arrival of a completed point and the transition between ranges so a burst stays easy to follow. Keep labels legible, units visible and series colours tied to identity as Apps change rank. A new tick should draw attention to what changed without making the whole dashboard flash or shift.
+**Partly implemented.** `31b5c450` added scrolling live CPU charts and a one-minute range. `948ba6ff` gave the live resource charts a shared clock. The motion and cost comparison below remains separate from the files switch.
+
+Animate the arrival of a completed point and the transition between ranges so a burst stays easy to follow. Keep labels legible, units visible and series colours tied to identity as Apps change rank. A new tick should draw attention to what changed without making the whole dashboard flash or shift.
 
 Keep motion in the presentation layer. Follow the [chart decisions](chart-research.md#decisions) on even time, complete spans and gaps. Show the latest value and its age as soon as the reading is available. The trend can still end at the last complete span. Never invent intermediate measurements, move an old peak to a different time or draw through a gap. A hold stops the timeline at the selected reading. Returning to Live goes straight to the newest available data without playing back the intervening ticks.
 
@@ -504,7 +533,7 @@ Keep the native renderer, independent collector, append path and immutable files
 
 ## Execution index
 
-**Next decision.** [R7 remains open](#r7-private-preflight). Keep the default unchanged. Use the [first demonstration](#from-live-to-an-explanation) to check the path from Live to a reopened recording while sealing and changing views. Keep failed and unverified checks separate. The [live motion proposal](#live-motion-and-inspection) is independent of the switch.
+**Next decision.** [R7 remains blocked](#r7-incident-and-release-decision). Keep the default unchanged. A new preflight needs one candidate that meets the hidden CPU limit. The [live motion work](#live-motion-and-inspection) is independent of the switch.
 
 **Coordinate before assigning work.** Confirm the active owner and revision for the files switch, retention, lifecycle, App totals and resource measurements in the current project tracker. Reuse verified work. Do not reassign existing work or change the release sequence from this index. The switch brings the files pages to users. Ranges beyond one hour follow it. Per-process byte counters and the build discovery check remain v1 work. The wider inventory follows v1. Coordinate the proof with the active recording work before implementation. Keep implementation evidence on the corresponding authorized work item, with a safe reference here.
 
@@ -526,7 +555,7 @@ Keep the native renderer, independent collector, append path and immutable files
 | R4 | E3 | Codex | Verified in private recordings | [153b8423 through 543974fd, review findings fixed](#r4-verification) | Repeat on the R7 candidate and measure whole-process costs. |
 | R5 | E3, P4 | Codex | Verified in private recordings | [25373182 through 69fd1d87, review findings fixed](#r5-verification) | Repeat on the R7 candidate and measure costs on real recordings. |
 | R6 | E3 | Codex | Verified in private recordings | [fa67507f through faea34f5, review findings fixed](#r6-verification) | Repeat with the packaged helpers on the R7 candidate. |
-| R7 | P5, R1–R6 | Lead | Switch blocked | [3953649b private preflight](#r7-private-preflight), [2a27ec66 AC benchmarks](r7-ac.md) | Verify discovery, presentation and reopen behavior. Complete the measurement contract on one candidate. |
+| R7 | P5, Q1–Q2, R1–R6 | Lead, Codex preflight | Switch blocked | [570de3e4 failed hidden CPU, 948ba6ff incident evidence](#r7-incident-and-release-decision). Release review open. | Verify hidden CPU on a replacement before the full matrix. |
 | O1 | R7, release authorization | Release owner | Awaiting release | Pending | Verify the installed build identity and process tree. |
 | Q3 | Q1–Q2, R4–R5 | Desktop | Proposed | Pending | Trace reads per route. |
 | Q4 | Q3, R7, files switch released | Desktop | Proposed | Pending | Replay the older spike from Live. |
@@ -550,4 +579,4 @@ At each handoff update the row with the actual owner, status, revision, evidence
 
 ### Handoff prompt
 
-> Read `docs/implementation-plan.md` and `docs/phase-0.md`. Check the current authorization and active owners. P1 through P5, Q1, Q2 and R1 through R6 are complete for private trials. The R3 cleanup exception applies only to current process recordings. Resume the R7 private preflight with the [first demonstration](#from-live-to-an-explanation). Record what the user could see live, what survived reopening and what remains unknown. Require all eight blocking cases and the full measurement contract on one candidate. Keep the prior reader available and extended exits isolated. Installation and release need separate authorization.
+> Read the [R7 decision](#r7-incident-and-release-decision) and [baseline](phase-0.md). Check authorization and active owners. P1 through P5, Q1, Q2 and R1 through R6 are complete for private trials. The R3 cleanup exception applies only to current process recordings. Keep the prior reader available and extended exits isolated. Resume with the failed condition on a replacement candidate. Require all eight blocking cases and the full measurement contract on one candidate. Installation and release need separate authorization.
