@@ -2620,19 +2620,18 @@ impl ControlHarness {
         let (commands, receiver) = command_channel();
         let files = recording.clone();
         let window = cx.update(|cx| {
-            cx.open_window(WindowOptions::default(), |window, cx| {
-                let dashboard = crate::native_workflows::create_dashboard_from_files(
+            cx.open_window(WindowOptions::default(), |_, cx| {
+                crate::native_workflows::create_dashboard_from_files(
                     "overview".into(),
                     None,
                     files,
                     clock,
                     cx,
-                );
-                install(receiver, dashboard.clone(), window, cx);
-                dashboard
+                )
             })
             .unwrap()
         });
+        cx.update(|cx| install(receiver, cx));
         let view = window.root(cx).unwrap();
         let context = VisualTestContext::from_window(window.into(), cx);
         Self {

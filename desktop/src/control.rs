@@ -193,42 +193,79 @@ fn converse(stream: UnixStream, commands: &CommandSender) -> Result<(), String> 
     }
 }
 
-/// Runs the socket's commands on the window's foreground for as long as the window lives.
-pub fn install(
-    commands: Commands,
-    dashboard: Entity<LiveDashboard>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    window
-        .spawn(cx, async move |cx| {
-            // The window starts from the real pointer's place on the screen, which would
-            // hover whatever lies under it. A controlled window's pointer is only the socket's.
-            let outside = point(px(-1.0), px(-1.0));
-            let parked = cx.update(|window, cx| {
-                window.dispatch_event(
-                    PlatformInput::MouseExited(gpui::MouseExitEvent {
-                        position: outside,
-                        pressed_button: None,
-                        modifiers: Modifiers::default(),
-                    }),
-                    cx,
-                );
-            });
-            if parked.is_err() {
-                return;
-            }
+/// The answer to a command sent while the app has no window to carry it out.
+const WINDOW_CLOSED: &str = "the window is closed";
 
-            while let Some(command) = commands.next().await {
-                let Some(answer) = respond(&command.line, &dashboard, cx).await else {
-                    return;
-                };
-                if command.reply.send(answer).is_err() {
-                    eprintln!("Control: the connection closed before its reply");
-                }
+/// Runs the socket's commands on the app's foreground, each in the app's window, for as long as
+/// the socket lives.
+pub fn install(commands: Commands, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        // The window whose pointer the socket already took over.
+        let mut parked = None;
+        install_park(&mut parked, cx);
+        while let Some(command) = commands.next().await {
+            install_park(&mut parked, cx);
+            let answer = install_answer(&command.line, cx).await;
+            if command.reply.send(answer).is_err() {
+                eprintln!("Control: the connection closed before its reply");
             }
-        })
-        .detach();
+        }
+    })
+    .detach();
+}
+
+/// Takes the pointer out of the app's window where it is not the window `parked` names. A
+/// window starts from the real pointer's place on the screen, which would hover whatever lies
+/// under it, and a controlled window's pointer is only the socket's.
+fn install_park(parked: &mut Option<gpui::WindowId>, cx: &mut gpui::AsyncApp) {
+    let Some(window) = cx.update(|cx| install_window(cx)) else {
+        return;
+    };
+    if *parked == Some(window.window_id()) {
+        return;
+    }
+
+    let outside = point(px(-1.0), px(-1.0));
+    let exited = gpui::AnyWindowHandle::from(window).update(cx, |_, window, cx| {
+        window.dispatch_event(
+            PlatformInput::MouseExited(gpui::MouseExitEvent {
+                position: outside,
+                pressed_button: None,
+                modifiers: Modifiers::default(),
+            }),
+            cx,
+        );
+    });
+    if exited.is_ok() {
+        *parked = Some(window.window_id());
+    }
+}
+
+/// The reply to one command, which the app's window carries out.
+async fn install_answer(line: &str, cx: &mut gpui::AsyncApp) -> String {
+    let Some(window) = cx.update(|cx| install_window(cx)) else {
+        return failure(WINDOW_CLOSED);
+    };
+    let Ok(dashboard) = window.entity(cx) else {
+        return failure(WINDOW_CLOSED);
+    };
+    let context =
+        gpui::AnyWindowHandle::from(window).update(cx, |_, window, cx| window.to_async(cx));
+    let Ok(mut context) = context else {
+        return failure(WINDOW_CLOSED);
+    };
+
+    match respond(line, &dashboard, &mut context).await {
+        Some(answer) => answer,
+        None => failure(WINDOW_CLOSED),
+    }
+}
+
+/// The app's window, where it has one.
+fn install_window(cx: &App) -> Option<gpui::WindowHandle<LiveDashboard>> {
+    let window = cx.windows().first().copied()?;
+
+    window.downcast::<LiveDashboard>()
 }
 
 /// The reply to one command, or none once the window is gone.

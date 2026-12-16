@@ -191,7 +191,8 @@ fn open_window(opening: Opening, cx: &mut App) -> Result<(), String> {
         control,
     } = opening;
     let title = crate::live_source_mode::SourceMode::Live.title();
-    let hidden = control.is_some();
+    let controlled = control.is_some();
+    let hidden = controlled;
     let (bounds, display_id) = preferences::placement(size(px(1320.0), px(900.0)), cx);
     let window = WindowOptions {
         window_bounds: Some(bounds),
@@ -218,14 +219,14 @@ fn open_window(opening: Opening, cx: &mut App) -> Result<(), String> {
         crate::hardware_motion::observe_window(&dashboard, window, cx);
         background::keep_state(&dashboard, cx);
         // Controlled windows read their pages even while hidden.
-        if control.is_none() {
+        if !controlled {
             crate::live_dashboard::observe_visibility(&dashboard, window, cx);
         }
-        install_control(control, &dashboard, window, cx);
         preferences::follow(&dashboard, window, cx);
         dashboard
     })
     .map_err(|error| error.to_string())?;
+    install_control(control, cx);
 
     if !hidden {
         cx.activate(true);
@@ -255,25 +256,15 @@ fn control(options: &Options) -> Result<Option<Control>, Box<dyn std::error::Err
 }
 
 #[cfg(feature = "automation")]
-fn install_control(
-    control: Option<Control>,
-    dashboard: &gpui::Entity<LiveDashboard>,
-    window: &mut gpui::Window,
-    cx: &mut App,
-) {
+fn install_control(control: Option<Control>, cx: &mut App) {
     if let Some(control) = control {
-        crate::control::install(control, dashboard.clone(), window, cx);
+        crate::control::install(control, cx);
     }
 }
 
 /// Without the feature no control can exist, since `control` refuses the flag.
 #[cfg(not(feature = "automation"))]
-fn install_control(
-    control: Option<Control>,
-    _dashboard: &gpui::Entity<LiveDashboard>,
-    _window: &mut gpui::Window,
-    _cx: &mut App,
-) {
+fn install_control(control: Option<Control>, _cx: &mut App) {
     if let Some(control) = control {
         match control {}
     }
