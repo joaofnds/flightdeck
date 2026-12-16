@@ -116,6 +116,10 @@ fn install_live_actions(cx: &mut gpui::App) {
     });
 }
 
+/// What a second opening of a recording is told while the Open panel waits for the first.
+pub(crate) const RECORDING_OPENING: &str =
+    "A recording is already opening. Finish or cancel it before opening another.";
+
 type PromptPoll = Box<dyn FnMut() -> Poll<Result<Option<Vec<PathBuf>>, String>>>;
 
 #[derive(Default)]
@@ -182,10 +186,7 @@ impl LiveDashboard {
 
     pub fn open_recording(&mut self, cx: &mut Context<Self>) {
         if self.native.busy() {
-            self.native.notice = Some(
-                "A recording is already opening. Finish or cancel it before opening another."
-                    .into(),
-            );
+            self.native.notice = Some(RECORDING_OPENING.into());
             cx.notify();
             return;
         }
@@ -237,14 +238,16 @@ impl LiveDashboard {
 
     /// Opens the recording at `path`: the window's pages show the recording's files from its
     /// newest second, as a saved recording, or stay as they were where `path` holds no recording.
-    pub fn begin_recording(&mut self, path: PathBuf) {
+    /// Answers whether the recording opened, and the notice says why where it did not.
+    pub fn begin_recording(&mut self, path: PathBuf) -> bool {
         assert!(!self.native.busy());
         if let Err(refusal) = self.files_open(path) {
             self.native.notice = Some(refusal);
-            return;
+            return false;
         }
 
         self.native.notice = Some("Recording opened".into());
+        true
     }
 
     /// Draws the window's pages again from the live recording it opened over, where they drew a

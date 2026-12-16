@@ -362,7 +362,11 @@ async fn respond(
 
     let result = cx
         .update(|window, cx| {
-            let result = execute(&words, dashboard, window, cx);
+            let result = if words.first() == Some(&"open-recording") {
+                actions::open_recording(line, dashboard, cx)
+            } else {
+                execute(&words, dashboard, window, cx)
+            };
             draw(dashboard, window, cx);
             result
         })
@@ -758,6 +762,7 @@ const HELP: &[&str] = &[
     "line PANEL_ID hidden|shown LINE_NAME",
     "open-app APP_KEY",
     "open-ranked-app APP_KEY",
+    "open-recording PATH",
     "pick-process-group GROUP_KEY|all",
     "process find|apps|results|whole-range|all-groups|retry|previous|next",
     "process open PROCESS_KEY",

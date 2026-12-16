@@ -133,8 +133,12 @@ that window only, while a period is saved to the recording the window shows.
 `retry-recording` presses Retry recording, which the window shows beside the notice of a
 recording that stopped. `page` answers that notice under `recording`, with whether the window
 draws the retry beside it, and under `notice` the window's own notice, such as why a folder did
-not open as a recording. `state` answers the recording's notice too, under `recording_status`. An action refuses a control the page does not show, such as a heading of
-a closed picker.
+not open as a recording. `state` answers the recording's notice too, under `recording_status`.
+`open-recording PATH` opens the recording in the folder at `PATH`, as File > Open Recording does
+once the user picks that folder. `PATH` is the rest of the line, so it may hold spaces, and it
+must be absolute. Where the folder does not open, the reply's error is the notice the window
+then shows. An action refuses a control the page does not show, such as a heading of a closed
+picker.
 `hovers` reports the latest 64 chart hovers, oldest
 first, each with its page, its second and `complete_ms`, the time the app measured from
 handling the pointer move to the page holding that second's complete readings. It is null

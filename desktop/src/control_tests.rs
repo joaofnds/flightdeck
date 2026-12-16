@@ -2593,6 +2593,90 @@ fn page_answers_the_window_s_notice(cx: &mut TestAppContext) {
     harness.teardown();
 }
 
+#[gpui::test]
+fn open_recording_opens_the_recording_at_a_path(cx: &mut TestAppContext) {
+    // Goal: open-recording opens the recording at a path, as the user's choice of that folder
+    // in the Open panel does, so the pages show that recording from its newest second.
+    // Method: write three seconds of readings to a recording whose path holds spaces, send
+    // open-recording with that path, and read the reply and what page then answers.
+    let mut harness = ControlHarness::setup(cx);
+    let opened = recording_path("control opened by path");
+    append_every_reading_of_apps(&Recording::open(&opened).unwrap(), [2; 16], 5_000, 2);
+
+    let reply = harness
+        .driver
+        .send(&format!("open-recording {}", opened.display()));
+
+    let page = harness.driver.page();
+    assert_eq!(reply.as_deref(), Some(r#"{"ok":true,"result":null}"#));
+    assert_eq!(page["notice"], json!("Recording opened"));
+    assert_eq!(page["last_second"], json!(5_002));
+    harness.teardown();
+}
+
+#[gpui::test]
+fn open_recording_refuses_a_folder_that_holds_no_recording(cx: &mut TestAppContext) {
+    // Goal: open-recording answers why a folder did not open, and the window says the same.
+    // Method: send open-recording with the path of a folder that does not exist, and read the
+    // reply and the notice page answers.
+    let mut harness = ControlHarness::setup(cx);
+    let missing = recording_path("control-opened-missing");
+
+    let reply = harness
+        .driver
+        .send(&format!("open-recording {}", missing.display()));
+
+    let refusal = "Recording unchanged: the folder holds no recording";
+    assert_eq!(
+        reply,
+        Some(json!({"ok": false, "error": refusal}).to_string())
+    );
+    assert_eq!(harness.driver.page()["notice"], json!(refusal));
+    harness.teardown();
+}
+
+#[gpui::test]
+fn open_recording_refuses_a_path_that_is_not_absolute(cx: &mut TestAppContext) {
+    // Goal: open-recording refuses a path the app would resolve from its own working folder,
+    // which is not the folder of whoever sent the command, and refuses no path at all.
+    // Method: send open-recording with a relative path and with none, and read both replies.
+    let mut harness = ControlHarness::setup(cx);
+
+    let relative = harness.driver.send("open-recording recordings/kept");
+    let none = harness.driver.send("open-recording");
+
+    let refusal = r#"{"ok":false,"error":"open-recording needs an absolute path"}"#;
+    assert_eq!(relative.as_deref(), Some(refusal));
+    assert_eq!(none.as_deref(), Some(refusal));
+    harness.teardown();
+}
+
+#[gpui::test]
+fn open_recording_refuses_while_the_open_panel_is_open(cx: &mut TestAppContext) {
+    // Goal: open-recording refuses while the Open panel waits for the user's choice, as File >
+    // Open Recording does, since that choice would then open over the command's recording.
+    // Method: open the Open panel as the menu does, send open-recording with the path of a
+    // recording, and read the reply.
+    let mut harness = ControlHarness::setup(cx);
+    let opened = recording_path("control-opened-over-panel");
+    Recording::open(&opened).unwrap();
+    harness
+        .driver
+        .view
+        .update(&mut harness.driver.context, LiveDashboard::open_recording);
+
+    let reply = harness
+        .driver
+        .send(&format!("open-recording {}", opened.display()));
+
+    let refusal = "A recording is already opening. Finish or cancel it before opening another.";
+    assert_eq!(
+        reply,
+        Some(json!({"ok": false, "error": refusal}).to_string())
+    );
+    harness.teardown();
+}
+
 struct ControlHarness {
     driver: ControlDriver,
 }

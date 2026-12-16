@@ -61,6 +61,36 @@ pub(super) fn execute(
     }
 }
 
+/// Opens the recording at the path `line` names after the command's word, as the user's choice
+/// of that folder in the Open panel does, and answers the window's refusal where none opened.
+/// The path is the rest of the line, so it may hold spaces. It must be absolute, since the app
+/// would resolve any other from its own working folder and not the sender's.
+pub(super) fn open_recording(
+    line: &str,
+    dashboard: &Entity<LiveDashboard>,
+    cx: &mut App,
+) -> Result<Value, String> {
+    let path = line.trim().strip_prefix("open-recording").unwrap_or("");
+    let path = std::path::Path::new(path.trim());
+    if !path.is_absolute() {
+        return Err("open-recording needs an absolute path".into());
+    }
+
+    dashboard.update(cx, |dashboard, cx| {
+        if dashboard.native.busy() {
+            return Err(crate::native_workflows::RECORDING_OPENING.into());
+        }
+
+        let opened = dashboard.begin_recording(path.to_owned());
+        cx.notify();
+        match (&dashboard.native.notice, opened) {
+            (_, true) => Ok(Value::Null),
+            (Some(refusal), false) => Err(refusal.clone()),
+            (None, false) => unreachable!("a recording that did not open leaves its refusal"),
+        }
+    })
+}
+
 /// Carries out the action on a control of the page that `words` name.
 fn execute_page(
     words: &[&str],
