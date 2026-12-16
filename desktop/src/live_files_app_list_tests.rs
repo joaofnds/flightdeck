@@ -146,6 +146,44 @@ fn the_apps_page_s_charts_open_each_file_once_where_it_chose_no_app() {
 }
 
 #[test]
+fn a_tick_landing_after_the_charts_read_changes_the_list_only_on_the_next_read() {
+    // Goal: the list and the charts agree even where a second holds two readings.
+    // Method: read Steady's charts, then append a tick of Steady alone in the same wall
+    // second. List the reading the charts took, then let the page follow the new tick.
+    let path = recording_of_two_apps("apps_two_ticks_in_one_second");
+    let mut chart = FilesChart::new(path.clone());
+    let steady = bundle_key(STEADY);
+    let read = |chart: &mut FilesChart| {
+        chart
+            .read(
+                "apps",
+                Laid::Newest(Range::Last(4)),
+                wall_second(MORNING + 5),
+                &app_chosen(Some(&steady)),
+            )
+            .unwrap();
+    };
+    read(&mut chart);
+    assert_eq!(chart.shown().unwrap().run, [1; 16]);
+
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [2; 16]);
+    let mut second = Second::new();
+    tick_at(&mut second, MORNING + 5, 1);
+    second
+        .processes
+        .push(app_process(0, process_values(&STEADY_READINGS)));
+    assert_eq!(appender.append(&second, two_apps), Outcome::Written);
+    appender.close();
+
+    let list = chart.app_list_read().unwrap();
+    assert_eq!(list_names(&list.listed), ["Surge.app", "Steady.app"]);
+    read(&mut chart);
+    assert_eq!(chart.shown().unwrap().run, [2; 16]);
+    assert_eq!(list_names(&chart.app_list.unwrap().listed), ["Steady.app"]);
+}
+
+#[test]
 fn the_apps_page_counts_the_processes_of_no_app_apart_from_its_apps() {
     // Goal: the Apps page lists no App of the processes whose program the collector could not read,
     // and counts them apart (TASK-224.6 scenario 9).

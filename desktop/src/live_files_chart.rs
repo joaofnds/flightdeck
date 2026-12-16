@@ -1152,7 +1152,7 @@ impl FilesChart {
         let newest_wall_ns_before = self.newest_wall_ns;
         let now_second = since_epoch(now)?.as_secs();
         let groups_of = if route == APP_LIST_ROUTE {
-            self.read_groups_app(chosen.app, now_second)?
+            self.read_groups_app(now_second)?
         } else {
             None
         };
@@ -1164,13 +1164,12 @@ impl FilesChart {
 
         let cores_changed =
             route == "cpu" && self.cores_draw(&seconds, now_second, &groups_read)?;
-        let shown = self.shown();
         let (summary, rankings, app_list) = if route == APP_LIST_ROUTE {
-            (None, None, Some(self.app_list_read(shown)?))
+            (None, None, Some(self.app_list_read()?))
         } else if route == COMPUTER_ROUTE {
             (self.computer_summary(), None, None)
         } else {
-            let rankings = second_apps(self.seconds_points(), shown)?;
+            let rankings = second_apps(self.seconds_points(), self.shown())?;
             let summary = self.readouts(rankings.as_ref());
             (Some(summary), rankings, None)
         };
@@ -1462,86 +1461,56 @@ impl FilesChart {
         Ok(first)
     }
 
-    /// The App whose totals and process groups the Apps page's charts read: the App the page
-    /// chose, `app`, or where it chose none the first App its list lists. The charts read that
-    /// App alone, so the page lists every App apart from them, before they read, so that they
-    /// read each file once with the App the list gives. The list is of the chosen second where a
-    /// second is chosen, whose read lists them again where the page chose an App, and otherwise
-    /// of the newest second up to `now_second`.
+    /// The App whose totals and process groups the charts read. Only a page without a choice
+    /// needs to list the Apps before reading the charts, to find the one of highest CPU.
     fn read_groups_app(
         &mut self,
-        app: Option<&AppKey>,
         now_second: u64,
     ) -> Result<Option<(KeyKind, Vec<u8>)>, FilesError> {
-        let listed = match (app, self.read_second) {
-            (Some(app), Some(_)) => {
-                return Ok(Some(files_app_key(app).map_err(FilesError::Request)?));
-            }
-            (_, Some(chosen)) => chosen..chosen + 1,
-            (_, None) => now_second.saturating_sub(NEWEST_TRAIL_SECONDS)..now_second + 1,
-        };
-        let first = self.app_listed_first(listed)?;
-        match app {
-            Some(app) => Ok(Some(files_app_key(app).map_err(FilesError::Request)?)),
-            None => Ok(first),
+        if let Some(app) = &self.read_app {
+            return Ok(Some(files_app_key(app).map_err(FilesError::Request)?));
         }
+
+        let listed = match self.read_second {
+            Some(chosen) => chosen..chosen + 1,
+            None => now_second.saturating_sub(NEWEST_TRAIL_SECONDS)..now_second + 1,
+        };
+        self.read_app_seconds(listed)?;
+        let shown = shown_name(&self.seconds, self.read_second, self.read_name);
+        Ok(second_app_list(&self.seconds, shown)?.first)
     }
 
-    /// The Apps the Apps page lists at reading `shown`, no App where it shows none, read apart from
-    /// its charts, which read the chosen App alone. Where the page listed the newest seconds
-    /// before its charts read, the seconds read already hold that reading and the list reads no
-    /// file. A tick that landed between the two reads leaves them without it, and the list then
-    /// reads that second.
-    fn app_list_read(&mut self, shown: Option<ReadingName>) -> Result<AppList, FilesError> {
-        let Some(reading) = shown else {
-            return second_app_list(&self.seconds, shown);
-        };
-        let app_measures = readout_app_measures(APP_LIST_ROUTE);
-        let ranked = app_measures
-            .iter()
-            .all(|measure| self.seconds.app_measures().contains(measure));
-        let named =
-            (0..self.seconds.count()).any(|index| self.seconds.place(index).name() == reading);
-        if ranked && named {
-            return second_app_list(&self.seconds, shown);
+    /// Lists the Apps at the exact reading the charts show, even if another tick has landed
+    /// since the charts read. A chosen second and the newest second of a span already include
+    /// every App. For charts of seconds, only the search for a first App read them all.
+    fn app_list_read(&mut self) -> Result<AppList, FilesError> {
+        let shown = self.shown();
+        if let Some(reading) = shown
+            && self.read_second.is_none()
+            && self.points.level() == Level::Second
+        {
+            let listed = self.read_app.is_none()
+                && (0..self.seconds.count())
+                    .any(|index| self.seconds.place(index).name() == reading);
+            if !listed {
+                self.read_app_seconds(reading.wall_second..reading.wall_second + 1)?;
+            }
         }
+        second_app_list(&self.seconds, shown)
+    }
 
+    /// Reads every App for the list alone. The charts take only one App over their range.
+    fn read_app_seconds(&mut self, listed: std::ops::Range<u64>) -> Result<(), FilesError> {
         let wanted = points_of(&PointsAsked {
             lines: &[],
-            app_measures: &app_measures,
+            app_measures: &readout_app_measures(APP_LIST_ROUTE),
             app_alone: None,
             groups: None,
         });
         points_holding(&mut self.seconds, wanted);
-        let second = reading.wall_second..reading.wall_second + 1;
-        self.seconds_reader
-            .read_seconds(&self.recording, second, &mut self.seconds)
-            .map_err(FilesError::Read)?;
-        second_app_list(&self.seconds, shown)
-    }
-
-    /// The first App the files list in wall seconds `listed`, the App of highest CPU at the newest
-    /// of them the files hold, read apart from the charts so that the Apps page knows whose
-    /// process groups they draw before they read. None where those seconds hold no App, as once
-    /// the collector stopped.
-    fn app_listed_first(
-        &mut self,
-        listed: std::ops::Range<u64>,
-    ) -> Result<Option<(KeyKind, Vec<u8>)>, FilesError> {
-        let app_measures = readout_app_measures(APP_LIST_ROUTE);
-        let asked = PointsAsked {
-            lines: &[],
-            app_measures: &app_measures,
-            app_alone: None,
-            groups: None,
-        };
-        points_holding(&mut self.seconds, points_of(&asked));
         self.seconds_reader
             .read_seconds(&self.recording, listed, &mut self.seconds)
-            .map_err(FilesError::Read)?;
-
-        let shown = shown_name(&self.seconds, self.read_second, self.read_name);
-        Ok(second_app_list(&self.seconds, shown)?.first)
+            .map_err(FilesError::Read)
     }
 
     /// Reads the seconds of the charts' newest point up to `now_second`, where the charts read
