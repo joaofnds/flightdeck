@@ -156,8 +156,10 @@ generated reads and check each rule below, counters, identity, exits, the batter
 out and what the recording process spent, case by case. No test fills a live read of every
 source into a second and checks it against that read:
 
-- **Sources.** Bit 1 of a tick's sources is IOReport, 2 the SMC, 4 the battery, 8 the disks and 16
-  the system readings. A source that failed sets no bit and leaves its readings absent.
+- **Sources.** The mask uses 1 for IOReport, 2 for the SMC, 4 for a battery refresh,
+  8 for a disk snapshot and 16 for system readings. Check each value for presence.
+  The recorder sets 16 even when a system field is absent. A failed disk scan can set
+  8, so check `disks_scan_state` and each disk's `disk_failed` before using its counters.
 - **The battery** is read once a minute, and every tick holds that reading until it is a minute
   old, while only the tick that read it sets the battery's bit. A reader takes
   each second as it is, so a hold of any second finds the battery in that second's own file. The
@@ -174,7 +176,8 @@ source into a second and checks it against that read:
   together: its label on `disk_read_bytes` holds the driver's id and the disk's name, and its
   label on `disk_written_bytes` the medium's id. Past 1,024 interfaces or 256 disks in a run,
   the rest are left out and counted. Gauge 110, `interfaces_seen`, counts the interfaces
-  included in the scan, even those without a usable change. A reset on one of two
+  included in the scan, even those without a usable change. The [interface scan](../collector/src/interfaces.rs)
+  skips loopback. A reset on one of two
   interfaces leaves a subtotal from the other. Two resets leave a gap. A complete
   disk scan needs at least one disk with a change to measure zero I/O.
 - **A core's frequency state** is labeled with its clock in kHz, where the clock tables give one
