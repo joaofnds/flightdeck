@@ -172,6 +172,59 @@ fn show_times_from_the_show_it_makes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn show_answers_once_macos_reports_the_window_shown(cx: &mut TestAppContext) {
+    // Goal: a `state` sent after `show` reads the window as shown, so `show` answers only once
+    // macOS reports the show, which comes after the app asks for it.
+    // Method: hide the window, send `show`, look for its reply, then report the show as macOS
+    // does and look again.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.hide();
+    let reply = harness.driver.send_pending("show");
+    let before_report = reply.try_recv();
+
+    harness
+        .driver
+        .context
+        .simulate_visibility_change(gpui::WindowVisibility::Visible);
+    harness
+        .driver
+        .context
+        .executor()
+        .advance_clock(super::READING_POLL);
+    harness.driver.context.run_until_parked();
+
+    assert_eq!(before_report, Err(mpsc::TryRecvError::Empty));
+    assert_eq!(
+        reply.try_recv(),
+        Ok(r#"{"ok":true,"result":null}"#.to_owned())
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_show_macos_never_reports_answers_that_the_window_did_not_show(cx: &mut TestAppContext) {
+    // Goal: a show macOS never reports ends in an error the agent can read, not a wait that
+    // outlasts the CLI's.
+    // Method: hide the window, send `show`, and let the whole wait pass with no report.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.hide();
+    let reply = harness.driver.send_pending("show");
+
+    harness
+        .driver
+        .context
+        .executor()
+        .advance_clock(super::READING_POLL * super::READING_POLLS_MAX);
+    harness.driver.context.run_until_parked();
+
+    assert_eq!(
+        reply.try_recv(),
+        Ok(r#"{"ok":false,"error":"macOS did not report the window shown in 5s"}"#.to_owned())
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
 fn a_second_show_macos_reports_begins_its_own_epoch(cx: &mut TestAppContext) {
     // Goal: only the report of the app's own show is passed over, so a later show the app did
     // not make is timed from macOS's report of it. Method: send profile-resume, then `show`,

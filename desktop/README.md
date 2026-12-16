@@ -71,7 +71,9 @@ viewport, the scroll position, Settings state and animation counters. Under `inc
 they ran. `discarded_pages` counts pages completed for obsolete requests.
 `show` shows and
 focuses this window as a click on the menu bar icon does, so once `profile-resume` has run it
-starts a measurement epoch; `minimize` minimizes it. `close` closes the window as its close
+starts a measurement epoch; `minimize` minimizes it. Each answers once macOS reports the
+window shown or hidden, so a `state` sent next reads `window_visible` as the command left it,
+and answers an error where macOS reports nothing in five seconds. `close` closes the window as its close
 button does. The app goes on recording with no window, and answers every command but `show`,
 `quit` and `help` with `the window is closed; open it with show`. `show` then opens the window
 again on the page, the range and the hold the closed one was left on. A controlled app puts

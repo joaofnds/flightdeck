@@ -300,7 +300,7 @@ fn install_park(parked: &mut Option<gpui::WindowId>, cx: &mut gpui::AsyncApp) {
 /// The reply to one command, which the app's window carries out.
 async fn install_answer(line: &str, cx: &mut gpui::AsyncApp) -> String {
     let Some(window) = cx.update(|cx| install_window(cx)) else {
-        return install_answer_closed(line, cx);
+        return install_answer_closed(line, cx).await;
     };
     if line.split_whitespace().next() == Some("close") {
         let window = gpui::AnyWindowHandle::from(window);
@@ -326,9 +326,9 @@ async fn install_answer(line: &str, cx: &mut gpui::AsyncApp) -> String {
 
 /// The reply to one command sent while the app has no window: show opens the window again, as a
 /// click on the menu bar item does, and quit and help need none.
-fn install_answer_closed(line: &str, cx: &mut gpui::AsyncApp) -> String {
+async fn install_answer_closed(line: &str, cx: &mut gpui::AsyncApp) -> String {
     let result = match line.split_whitespace().next() {
-        Some("show") => cx.update(crate::live_launch::shown).map(|()| Value::Null),
+        Some("show") => return install_reopened(cx).await,
         Some("quit") => {
             cx.update(|cx| cx.quit());
             Ok(Value::Null)
@@ -340,6 +340,31 @@ fn install_answer_closed(line: &str, cx: &mut gpui::AsyncApp) -> String {
     match result {
         Ok(value) => success(&value),
         Err(error) => failure(&error),
+    }
+}
+
+/// Opens the closed window again, and answers once macOS reports it shown, so that a `state`
+/// sent next reads the window as shown.
+async fn install_reopened(cx: &mut gpui::AsyncApp) -> String {
+    if let Err(error) = cx.update(crate::live_launch::shown) {
+        return failure(&error);
+    }
+    let Some(window) = cx.update(|cx| install_window(cx)) else {
+        return failure(WINDOW_CLOSED);
+    };
+    let Ok(dashboard) = window.entity(cx) else {
+        return failure(WINDOW_CLOSED);
+    };
+    let context =
+        gpui::AnyWindowHandle::from(window).update(cx, |_, window, cx| window.to_async(cx));
+    let Ok(mut context) = context else {
+        return failure(WINDOW_CLOSED);
+    };
+
+    match visibility_reported(&dashboard, &mut context, Settled::Shown).await {
+        Some(Ok(())) => success(&Value::Null),
+        Some(Err(error)) => failure(&error),
+        None => failure(WINDOW_CLOSED),
     }
 }
 
@@ -403,21 +428,47 @@ async fn respond(
             .ok();
     }
 
+    respond_executed(line, &words, dashboard, cx).await
+}
+
+/// The reply to a command that answers once it has run, and for `show` and `minimize` once
+/// macOS reports the window as the command left it.
+async fn respond_executed(
+    line: &str,
+    words: &[&str],
+    dashboard: &Entity<LiveDashboard>,
+    cx: &mut gpui::AsyncWindowContext,
+) -> Option<String> {
     let result = cx
         .update(|window, cx| {
             let result = if words.first() == Some(&"open-recording") {
                 actions::open_recording(line, dashboard, cx)
             } else {
-                execute(&words, dashboard, window, cx)
+                execute(words, dashboard, window, cx)
             };
             draw(dashboard, window, cx);
             result
         })
         .ok()?;
+    if let (Ok(_), Some(visibility)) = (&result, reported_visibility(words))
+        && let Err(error) = visibility_reported(dashboard, cx, visibility).await?
+    {
+        return Some(failure(&error));
+    }
     Some(match result {
         Ok(value) => success(&value),
         Err(error) => failure(&error),
     })
+}
+
+/// The visibility macOS reports after the command of `words`, which the command answers only
+/// once macOS reports it, so that a `state` sent next reads the window as the command left it.
+fn reported_visibility(words: &[&str]) -> Option<Settled> {
+    match words.first().copied() {
+        Some("show") => Some(Settled::Shown),
+        Some("minimize") => Some(Settled::Hidden),
+        _ => None,
+    }
 }
 
 /// Starts the measurement epoch of a measured command that changes the page while the window
@@ -549,6 +600,28 @@ fn profile_scroll(
     Ok(dashboard.update(cx, |dashboard, _| dashboard.resume_begin_scroll(started)))
 }
 
+/// Waits for macOS's report that the window shows or hides, as `visibility` names, and says
+/// where none came, or none after the window closes.
+async fn visibility_reported(
+    dashboard: &Entity<LiveDashboard>,
+    cx: &mut gpui::AsyncWindowContext,
+    visibility: Settled,
+) -> Option<Result<(), String>> {
+    let named = if matches!(visibility, Settled::Shown) {
+        "shown"
+    } else {
+        "hidden"
+    };
+    if settle(dashboard, cx, visibility).await? {
+        return Some(Ok(()));
+    }
+
+    Some(Err(format!(
+        "macOS did not report the window {named} in {:?}",
+        READING_POLL * READING_POLLS_MAX
+    )))
+}
+
 /// Refuses a measured command while measurements are off, since its epoch would never begin
 /// and its wait for the epoch's frame would end in a timeout.
 fn profile_enabled(dashboard: &LiveDashboard) -> Result<(), String> {
@@ -583,10 +656,12 @@ async fn resume_frame(
 
 enum Settled {
     Page,
+    Shown,
     Hidden,
 }
 
-/// Waits for the requested page or for the window to hide, or none after the window closes.
+/// Waits for the requested page or for macOS's report that the window shows or hides, or none
+/// after the window closes.
 async fn settle(
     dashboard: &Entity<LiveDashboard>,
     cx: &mut gpui::AsyncWindowContext,
@@ -598,6 +673,7 @@ async fn settle(
                 let dashboard = dashboard.read(cx);
                 match settled {
                     Settled::Page => page_settled(dashboard),
+                    Settled::Shown => window.is_visible(),
                     Settled::Hidden => !window.is_visible(),
                 }
             })
