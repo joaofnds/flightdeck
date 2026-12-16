@@ -149,10 +149,9 @@ fn run_start_with(flightdeck: &Path, folder: &str, commands: &[String]) -> Resul
 
     let stream = run_socket_connect(socket_text, || run_start_running(&mut app, &log_path))?;
     run_start_answering(&stream)?;
-    println!(
-        "{}",
-        serde_json::json!({"ok": true, "result": {"socket": socket_text, "pid": app.id()}})
-    );
+    let started =
+        serde_json::json!({"ok": true, "result": {"socket": socket_text, "pid": app.id()}});
+    write_reply(std::io::stdout(), &started.to_string())?;
     run_socket_ask(stream, commands)
 }
 
@@ -242,16 +241,20 @@ fn run_ask(
         if read == 0 {
             return Err(unanswered());
         }
-        if !reply.ends_with('\n') {
+        let Some(reply) = reply.strip_suffix('\n') else {
             return Err(format!("the reply to {command:?} was cut short"));
-        }
-        print!("{reply}");
+        };
+        write_reply(std::io::stdout(), reply)?;
         if !reply.starts_with("{\"ok\":true") {
             accepted = false;
         }
     }
 
     Ok(accepted)
+}
+
+fn write_reply(mut output: impl Write, reply: &str) -> Result<(), String> {
+    writeln!(output, "{reply}").map_err(|error| format!("writing a reply: {error}"))
 }
 
 fn arguments() -> Result<(Source, Vec<String>), String> {
@@ -415,6 +418,14 @@ mod tests {
 
     /// Pages that went away, so nothing more can be written to them.
     struct Gone;
+
+    #[test]
+    fn a_closed_output_pipe_reports_a_write_error() {
+        // A consumer can stop reading before the app answers. Write to a closed pipe.
+        let error = super::write_reply(Gone, "{}").unwrap_err();
+
+        assert!(error.starts_with("writing a reply:"));
+    }
 
     impl Write for Gone {
         fn write(&mut self, _: &[u8]) -> io::Result<usize> {
