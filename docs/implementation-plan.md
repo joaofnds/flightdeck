@@ -614,8 +614,8 @@ Keep the native renderer, independent collector, append path and immutable files
 | C1 | O2, after v1 | Acquisition | Private baseline, installed comparison pending | [8a9e9ef2, sealed replay and reference readings](coverage.md) | Verify conditional fields and repeat on the installed build after O2. |
 | C2 | E3, P2 for identity changes | Acquisition | Verified in private recordings | [34/34 starts in each controlled build and no full-list drops](process-discovery.md#c2-a-build-with-known-descendants) | Keep discovery separate from CPU coverage. [Immediate reaping](process-discovery.md#c2-immediate-and-delayed-reaping) left 16 lower bounds and 16 jobs without CPU evidence. |
 | C3 | C1 | Acquisition | Verified on M5 Pro, hardware checks pending | [Sealed replay and sustained work](#c3-verification) | Repeat on another chip family and a fanless Mac. |
-| C6 | E3, user decision on sensitive data | Product and recording | Awaiting policy decision | [Synthetic replay and limits](sensitive-detail.md#synthetic-replay) | Decide whether to offer separate opt-ins for local paths and network endpoints. Keep both off through C8. |
-| C4 | C1, P4, C6 | Acquisition | Proposed | Pending | Test descriptor reuse and refusal. |
+| C6 | E3, user decision on sensitive data | Product and recording | Approved 16 December 2026 | [Independent opt-ins, limits and synthetic replay](sensitive-detail.md) | Keep both sources off for users through C8. |
+| C4 | C1, P4, C6 | Acquisition | Verified in controlled memory trials | [Six held observations after exit, reuse and denial](sensitive-detail.md#c4-controlled-descriptor-history) | Verify broader coverage, persistent history and desktop replay under C7 and C8. Resolve access to unselected socket families before rollout. |
 | C5 | E3, scheduled network work | Acquisition | Proposed | Pending | Measure controlled per-process byte totals. |
 | C7 | C4, C5, C6, Q4 | Reader and desktop | Proposed | Pending | Replay concurrent transfers overnight. |
 | C8 | C4, C6, C7 | Recording | Proposed | Pending | Revoke access and inspect stored detail. |

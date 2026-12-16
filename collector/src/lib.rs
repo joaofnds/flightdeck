@@ -4,6 +4,8 @@ pub mod clock_states;
 pub mod coalitions;
 pub mod collector;
 pub mod cost;
+#[cfg(any(test, feature = "incident-probe"))]
+pub mod descriptors;
 pub mod diagnostics;
 pub mod disks;
 pub mod files;

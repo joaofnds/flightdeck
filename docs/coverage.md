@@ -133,6 +133,10 @@ details before capture. Validation owns independent workload measurements.
 Product must decide whether remote, service, usage and non-machine readings
 belong in Flightdeck. A row grants no permission to collect sensitive data.
 
+The [C4 trial](sensitive-detail.md#c4-controlled-descriptor-history) recovered
+files and sockets for controlled children after exit. The ordinary recording
+still lacks those process readings, so their inventory rows remain missing.
+
 **C1 remains open.** Check actual reference views and conditional fields,
 resolve uncertain units and scope, and compare the same keys with the
 [installed observations](implementation-plan.md#installed-observations) after

@@ -1,0 +1,350 @@
+mod workload;
+
+use super::*;
+use recording_files::second::{Attribution, SecondProcess, Usage};
+use std::os::unix::ffi::OsStrExt;
+use workload::Workload;
+
+const BOTH: Choices = Choices {
+    files: true,
+    network: true,
+};
+
+fn sample(history: &History, tick: u64) -> (AppendPosition, Second) {
+    let now = crate::recording::observation_times(history.timebase).unwrap();
+    let mut second = Second::new();
+    second.tick.tick = tick;
+    second.tick.wall_ns = now.wall_ns;
+    second.tick.continuous_ns = now.continuous_ns;
+    for &identity in history.enrollment().iter().flatten() {
+        second.processes.push(SecondProcess {
+            identity,
+            program: 0,
+            attribution: Attribution::App,
+            usage: Usage::read([0; 18]),
+        });
+    }
+    (
+        AppendPosition {
+            boot: history.boot,
+            run: [3; 16],
+            part: Some(0),
+            tick,
+        },
+        second,
+    )
+}
+
+#[test]
+fn an_unwritten_tick_never_borrows_a_neighbouring_snapshot() {
+    // Goal: a dropped second is a gap even when the file stayed open.
+    // Method: leave out the part that only a successful append can supply.
+    let mut child = Workload::new();
+    let mut history = History::new(BOTH, &mut [child.child()]).unwrap();
+    let (mut position, second) = sample(&history, 1);
+    let place = place_of(position, &second).unwrap();
+    position.part = None;
+    history.record(position, &second);
+    assert_eq!(
+        history.report(place, history.enrollment()[0].unwrap(), Source::Files),
+        Err(Gap::Missed)
+    );
+}
+
+fn record(history: &mut History, tick: u64) -> Place {
+    let (position, second) = sample(history, tick);
+    let calls = crate::allocator_count::allocator_calls_in(|| history.record(position, &second));
+    assert_eq!(calls, 0);
+    place_of(position, &second).unwrap()
+}
+
+fn check_files(
+    history: &History,
+    child: &Workload,
+    place: Place,
+    expected: &std::path::Path,
+) -> u64 {
+    let identity = history
+        .enrollment()
+        .iter()
+        .flatten()
+        .find(|row| row.pid == child.pid())
+        .unwrap();
+    let mut found = None;
+    let mut local_socket = false;
+    let report = history
+        .reveal(
+            place,
+            *identity,
+            Source::Files,
+            |number, detail| match detail {
+                Detail::File { path, inode, .. } => {
+                    assert!(!path.eq(child.transient_path().as_os_str().as_bytes()));
+                    if number == child.descriptor() {
+                        assert!(path.eq(expected.as_os_str().as_bytes()));
+                        assert!(found.replace(inode).is_none());
+                    }
+                }
+                Detail::Local { bound, peer } => {
+                    local_socket |=
+                        peer.is_empty() && bound == child.local_path().as_os_str().as_bytes();
+                }
+                Detail::Internet { .. } => panic!("a network endpoint reached file history"),
+            },
+        )
+        .unwrap();
+    assert!(local_socket);
+    assert!(report.count >= 2);
+    found.unwrap()
+}
+
+fn check_network(history: &History, child: &Workload, place: Place, other: &Workload) {
+    let identity = history
+        .enrollment()
+        .iter()
+        .flatten()
+        .find(|row| row.pid == child.pid())
+        .unwrap();
+    let mut listener = false;
+    let mut connected = false;
+    let report = history
+        .reveal(place, *identity, Source::Network, |_, detail| {
+            let Detail::Internet {
+                local,
+                peer,
+                transport,
+                state,
+            } = detail
+            else {
+                panic!("a path reached network history")
+            };
+            assert!(!local.eq(&other.listener()));
+            assert_eq!(transport, 6);
+            if local == child.listener() {
+                listener |= peer.is_none() && state == Some(1);
+                connected |= peer == Some(child.peer()) && state == Some(4);
+            }
+        })
+        .unwrap();
+    assert!(listener);
+    assert!(connected);
+    assert_eq!(report.count, 3);
+}
+
+#[test]
+fn holds_keep_the_actual_files_and_sockets_after_both_children_exit() {
+    // Goal: neither a reused number nor a simultaneous transfer changes an earlier hold.
+    // Method: rename without closing, then reuse twice between snapshots. Reap both before looking.
+    let mut child = Workload::new();
+    let mut copy = Workload::copy();
+    let mut history = History::new(BOTH, &mut [child.child(), copy.child()]).unwrap();
+    let original = child.path().to_owned();
+    let first = record(&mut history, 1);
+    child.rename();
+    let renamed = child.path().to_owned();
+    let second = record(&mut history, 2);
+    child.replace();
+    let third = record(&mut history, 3);
+    child.finish();
+    copy.finish();
+
+    let inode = check_files(&history, &child, first, &original);
+    assert_eq!(check_files(&history, &child, second, &renamed), inode);
+    assert_ne!(check_files(&history, &child, third, child.path()), inode);
+    for place in [first, second, third] {
+        check_files(&history, &copy, place, copy.path());
+        check_network(&history, &child, place, &copy);
+        check_network(&history, &copy, place, &child);
+    }
+}
+
+#[test]
+fn an_incident_row_selects_the_same_snapshot_after_the_worker_exits() {
+    // Goal: a held process can still show the file it opened even after the process is gone.
+    // Method: read the actual place and identity back through the desktop's incident reader.
+    use model::programs::Program;
+    use recording_files::apps::KeyKind;
+    use recording_files::facts::{Facts, facts_encode};
+    use recording_files::lifecycle::{Appender, AppenderStart, Outcome, Recording, Run, Shared};
+    use recording_files::read::incident::{Incident, Selection};
+    let mut child = Workload::new();
+    let mut history = History::new(BOTH, &mut [child.child()]).unwrap();
+    let root = scratch::directory().join("descriptor-history");
+    std::fs::create_dir(&root).unwrap();
+    let path = root.join("files");
+    let recording = Recording::create_trial(&path).unwrap();
+    let run = Run {
+        boot: history.boot,
+        identity: [7; 16],
+        shared: Shared::new(),
+    };
+    let mut facts = [0; 64];
+    let length = facts_encode(&Facts::default(), &mut facts).unwrap();
+    let start = AppenderStart {
+        retention_offset_ns: 0,
+        facts: &facts[..length],
+    };
+    let mut appender = Appender::new(&recording, run, &start).unwrap();
+    let (_, second) = sample(&history, 1);
+    let name = b"controlled";
+    let outcome = appender.append(&second, |_| Program {
+        executable_name: name,
+        app_path: None,
+    });
+    assert_eq!(outcome, Outcome::Written);
+    let position = appender.position(1);
+    history.record(position, &second);
+    child.finish();
+    appender.end();
+
+    let place = place_of(position, &second).unwrap();
+    let wall = place.name().wall_second;
+    let selection = Selection {
+        kind: KeyKind::Executable,
+        app: name,
+        executable: name,
+        seconds: wall..wall + 1,
+        held: Some(place.name()),
+    };
+    let page = Incident::for_process(
+        &path,
+        selection,
+        history.boot,
+        &history.enrollment()[0].unwrap(),
+    )
+    .unwrap()
+    .page()
+    .unwrap();
+    assert!(page.continuation.is_none());
+    assert_eq!(page.rows.len(), 1);
+    let row = &page.rows[0];
+    assert_eq!(row.identity, history.enrollment()[0].unwrap());
+    check_files(&history, &child, row.place, child.path());
+}
+
+#[test]
+fn an_identity_change_or_refusal_discards_both_lists() {
+    // Goal: no unverified detail survives, even if permission is lost during the scan.
+    // Method: refuse the first check, then only the second check, then replace the identity.
+    let mut child = Workload::new();
+    let mut history = History::new(BOTH, &mut [child.child()]).unwrap();
+    let identity = history.enrollment()[0].unwrap();
+    for (tick, failure) in [
+        (1, Failure::Denied),
+        (2, Failure::Denied),
+        (3, Failure::Changed),
+    ] {
+        let (position, second) = sample(&history, tick);
+        let place = place_of(position, &second).unwrap();
+        let mut checks = 0;
+        history.capture(place, identity, second.tick.continuous_ns, |observed| {
+            checks += 1;
+            if tick > 1 && checks == 1 {
+                verify(observed)
+            } else {
+                Err(failure)
+            }
+        });
+        assert_eq!(checks, if tick == 1 { 1 } else { 2 });
+        assert!(history.files.is_empty());
+        assert!(history.network.is_empty());
+        for source in [Source::Files, Source::Network] {
+            let result = history.reveal(place, identity, source, |_, _| panic!("unverified"));
+            assert_eq!(result, Err(Gap::Failed(failure)));
+        }
+    }
+}
+
+#[test]
+fn the_two_choices_admit_only_their_own_rows() {
+    // Goal: even a known child cannot reveal a source that was off at capture.
+    // Method: ask for each source at a held tick for all four grant combinations.
+    let mut child = Workload::new();
+    let both = History::new(BOTH, &mut [child.child()]).unwrap();
+    for (files, network) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut history = History::new(Choices { files, network }, &mut [child.child()]).unwrap();
+        let place = record(&mut history, 1);
+        for (source, enabled) in [(Source::Files, files), (Source::Network, network)] {
+            let report = history.report(place, both.enrollment()[0].unwrap(), source);
+            if enabled {
+                assert!(report.unwrap().count > 0);
+            } else {
+                assert_eq!(report, Err(Gap::Off));
+            }
+        }
+        assert_eq!(!history.files.is_empty(), files);
+        assert_eq!(!history.network.is_empty(), network);
+    }
+}
+
+#[test]
+fn a_missing_process_cannot_be_backfilled_by_replaying_a_tick() {
+    // Goal: a new process or image at the same PID cannot claim an old observation.
+    // Method: change the creation, replay the tick, then try the right process on the next tick.
+    let mut child = Workload::new();
+    let mut history = History::new(BOTH, &mut [child.child()]).unwrap();
+    let (position, mut second) = sample(&history, 1);
+    let place = place_of(position, &second).unwrap();
+    let identity = history.enrollment()[0].unwrap();
+    second.processes[0].identity.unique_id += 1;
+    history.record(position, &second);
+    second.processes[0].identity = identity;
+    history.record(position, &second);
+    assert_eq!(
+        history.report(place, identity, Source::Files),
+        Err(Gap::Missed)
+    );
+    let next = record(&mut history, 2);
+    assert!(history.report(next, identity, Source::Files).is_ok());
+    let other = ProcessIdentity {
+        pid_version: identity.pid_version + 1,
+        ..identity
+    };
+    assert_eq!(history.report(next, other, Source::Files), Err(Gap::Missed));
+    let other_boot = Place {
+        boot: next.boot ^ 1,
+        ..next
+    };
+    assert_eq!(
+        history.report(other_boot, identity, Source::Files),
+        Err(Gap::Missed)
+    );
+}
+
+#[test]
+fn a_full_file_snapshot_preserves_the_earlier_hold_and_the_current_endpoints() {
+    // Goal: no source lends the other its remaining space or retains a partial result.
+    // Method: leave enough space for one small row but not a whole file snapshot.
+    let mut child = Workload::new();
+    let mut history = History::new(BOTH, &mut [child.child()]).unwrap();
+    let first = record(&mut history, 1);
+    history.files.resize(BYTES - 64, 0);
+    let second = record(&mut history, 2);
+    let identity = history.enrollment()[0].unwrap();
+    assert_eq!(history.files.len(), BYTES - 64);
+    assert_eq!(
+        history.report(second, identity, Source::Files),
+        Err(Gap::Full)
+    );
+    assert_eq!(
+        history
+            .report(second, identity, Source::Network)
+            .unwrap()
+            .count,
+        3
+    );
+    check_files(&history, &child, first, child.path());
+}
+
+#[test]
+fn one_reaped_child_cannot_prevent_a_siblings_history() {
+    // Goal: a refused enrollment cannot stop observation of the other children.
+    // Method: reap one child before enrollment, then read the other one's descriptors.
+    let mut gone = Workload::new();
+    let mut live = Workload::new();
+    gone.finish();
+    let mut history = History::new(BOTH, &mut [gone.child(), live.child()]).unwrap();
+    assert_eq!(history.enrollment()[0], Err(Failure::Gone));
+    let place = record(&mut history, 1);
+    check_files(&history, &live, place, live.path());
+}

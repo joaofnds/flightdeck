@@ -1,0 +1,237 @@
+use super::*;
+use crate::allocator_count::allocator_calls_in;
+use crate::test_process::OwnedChild;
+use std::net::TcpListener;
+use std::os::fd::OwnedFd;
+use std::os::unix::fs::MetadataExt;
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+#[test]
+fn a_child_lists_its_file_and_listener_under_separate_choices() {
+    // Lend a child a TCP listener and /dev/null, then check each choice independently.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let null = std::fs::metadata("/dev/null").unwrap();
+    let mut child = OwnedChild::spawn(
+        Command::new("/bin/cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::from(OwnedFd::from(listener)))
+            .stderr(Stdio::null()),
+    );
+    let pid = i32::try_from(child.child.id()).unwrap();
+    let mut scanner = Scanner::new();
+
+    for (files, network) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut file_seen = false;
+        let mut listener_seen = false;
+        let calls = allocator_calls_in(|| {
+            assert!(owned(pid).unwrap());
+            let coverage = scanner
+                .scan(pid, Choices { files, network }, |number, detail| {
+                    match (number, detail) {
+                        (
+                            1,
+                            Detail::Internet {
+                                local,
+                                peer: None,
+                                transport: 6,
+                                state: Some(1),
+                            },
+                        ) => {
+                            assert!(local.eq(&address));
+                            listener_seen = true;
+                        }
+                        (
+                            2,
+                            Detail::File {
+                                path,
+                                device,
+                                inode,
+                            },
+                        ) => {
+                            assert!(path.eq(b"/dev/null"));
+                            // dev_t is signed, while libproc uses the same bits as u32.
+                            assert_eq!(i64::from(device.cast_signed()), null.dev().cast_signed());
+                            assert_eq!(inode, null.ino());
+                            file_seen = true;
+                        }
+                        _ => panic!("unexpected descriptor"),
+                    }
+                })
+                .unwrap();
+            assert_eq!(coverage.missed, 0);
+            assert_eq!(coverage.denied, 0);
+        });
+
+        assert_eq!(calls, 0);
+        assert_eq!(file_seen, files);
+        assert_eq!(listener_seen, network);
+    }
+    drop(child.child.stdin.take());
+    assert!(child.wait(Duration::from_secs(5)).success());
+}
+
+#[test]
+fn connected_sockets_keep_their_own_addresses_and_ports() {
+    // Lend a child two connected loopback sockets and compare both ends with std.
+    use std::net::{TcpStream, UdpSocket};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let peer = listener.local_addr().unwrap();
+    let stream = TcpStream::connect_timeout(&peer, Duration::from_secs(5)).unwrap();
+    let stream_address = stream.local_addr().unwrap();
+    let datagram = UdpSocket::bind("[::1]:0").unwrap();
+    let other = UdpSocket::bind("[::1]:0").unwrap();
+    let destination = other.local_addr().unwrap();
+    datagram.connect(destination).unwrap();
+    let datagram_address = datagram.local_addr().unwrap();
+    let mut child = OwnedChild::spawn(
+        Command::new("/bin/cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::from(OwnedFd::from(stream)))
+            .stderr(Stdio::from(OwnedFd::from(datagram))),
+    );
+    let pid = i32::try_from(child.child.id()).unwrap();
+    let mut scanner = Scanner::new();
+    let mut seen = [false; 2];
+    let choices = Choices {
+        files: false,
+        network: true,
+    };
+    let coverage = scanner
+        .scan(pid, choices, |number, detail| {
+            let Detail::Internet {
+                local,
+                peer: Some(remote),
+                transport,
+                state,
+            } = detail
+            else {
+                panic!("expected connected socket");
+            };
+            match number {
+                1 => {
+                    assert!(local.eq(&stream_address));
+                    assert!(remote.eq(&peer));
+                    assert_eq!(transport, 6);
+                    assert_eq!(state, Some(4));
+                    seen[0] = true;
+                }
+                2 => {
+                    assert!(local.eq(&datagram_address));
+                    assert!(remote.eq(&destination));
+                    assert_eq!(transport, 17);
+                    assert_eq!(state, None);
+                    seen[1] = true;
+                }
+                _ => panic!("unexpected socket"),
+            }
+        })
+        .unwrap();
+    assert_eq!(coverage.missed, 0);
+    assert_eq!(seen, [true; 2]);
+    drop(child.child.stdin.take());
+    assert!(child.wait(Duration::from_secs(5)).success());
+}
+
+#[test]
+fn an_empty_table_differs_from_a_refusal_or_a_partial_descriptor() {
+    // Exercise libproc byte counts at both bounds and failures with the same zero return.
+    let bytes = i32::try_from((LIMIT + 1) * size_of::<ProcFdinfo>()).unwrap();
+    let calls = allocator_calls_in(|| {
+        assert_eq!(listed(0, 0), Ok(0));
+        assert_eq!(listed(0, EPERM), Err(Failure::Denied));
+        assert_eq!(listed(0, EACCES), Err(Failure::Denied));
+        assert_eq!(listed(0, ESRCH), Err(Failure::Gone));
+        assert_eq!(listed(-1, 0), Err(Failure::Unreadable));
+        assert_eq!(listed(bytes - 8, 0), Ok(LIMIT));
+        assert_eq!(listed(bytes - 1, 0), Err(Failure::Unreadable));
+        assert_eq!(listed(bytes, 0), Ok(LIMIT + 1));
+        assert_eq!(listed(bytes + 8, 0), Err(Failure::Unreadable));
+        assert_eq!(complete(791, 792), Err(Failure::Unreadable));
+        assert_eq!(complete(793, 792), Err(Failure::Unreadable));
+    });
+    assert_eq!(calls, 0);
+}
+
+#[test]
+fn a_local_socket_name_is_read_only_for_files_and_only_inside_its_length() {
+    // Give an unbound client a named peer, then corrupt its sockaddr length.
+    let mut info = [0_u8; 792];
+    info[184] = 1;
+    info[256] = 3;
+    info[535..541].copy_from_slice(&[5, 1, b'a', b'b', 255, b'z']);
+    let files = Choices {
+        files: true,
+        network: false,
+    };
+    let network = Choices {
+        files: false,
+        network: true,
+    };
+    let Ok(Reading::Selected(Detail::Local { bound, peer })) = socket::detail(&info, files) else {
+        panic!("missing local path");
+    };
+    assert!(bound.is_empty());
+    assert!(peer.eq(&[b'a', b'b', 255]));
+    info[280..283].copy_from_slice(&[3, 1, b'x']);
+    let Ok(Reading::Selected(Detail::Local { bound, peer })) = socket::detail(&info, files) else {
+        panic!("missing local pair");
+    };
+    assert!(bound.eq(b"x"));
+    assert!(peer.eq(&[b'a', b'b', 255]));
+    assert!(matches!(
+        socket::detail(&info, network),
+        Ok(Reading::Omitted)
+    ));
+    info[535] = 255;
+    assert!(matches!(
+        socket::detail(&info, files),
+        Err(Failure::Unreadable)
+    ));
+    assert!(matches!(
+        socket::detail(&info, network),
+        Ok(Reading::Omitted)
+    ));
+}
+
+#[test]
+fn the_pid_and_both_user_ids_must_match() {
+    // Change one field at a time in the ownership comparison, without another account.
+    let mut info = [0_u8; 64];
+    info[0..4].copy_from_slice(&1234_u32.to_ne_bytes());
+    info[36..40].copy_from_slice(&502_u32.to_ne_bytes());
+    info[44..48].copy_from_slice(&501_u32.to_ne_bytes());
+    assert_eq!(owned_matches(&info, 1234, 501, 502), Ok(true));
+    assert_eq!(owned_matches(&info, 1234, 501, 501), Ok(false));
+    assert_eq!(owned_matches(&info, 1234, 502, 502), Ok(false));
+    assert_eq!(owned_matches(&info, 1235, 501, 502), Err(Failure::Changed));
+}
+
+#[test]
+fn a_malformed_socket_cannot_supply_a_partial_endpoint() {
+    // Corrupt the address version, state and port of an IPv4 listener in turn.
+    let mut listener = [0_u8; 792];
+    listener[176] = 1;
+    listener[180] = 6;
+    listener[184] = 2;
+    listener[256] = 2;
+    listener[288] = 1;
+    listener[344] = 1;
+    let network = Choices {
+        files: false,
+        network: true,
+    };
+    assert!(matches!(
+        socket::detail(&listener, network),
+        Ok(Reading::Selected(_))
+    ));
+    for (offset, value) in [(288, 0), (344, 12), (270, 1)] {
+        let mut malformed = listener;
+        malformed[offset] = value;
+        assert!(matches!(
+            socket::detail(&malformed, network),
+            Err(Failure::Unreadable)
+        ));
+    }
+}

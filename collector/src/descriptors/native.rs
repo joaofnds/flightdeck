@@ -1,0 +1,237 @@
+//! Bounded descriptor snapshots from libproc. Layouts follow `sys/proc_info.h`.
+
+use super::{Choices, Coverage, Detail, Failure};
+use crate::kernel::{EPERM, ESRCH};
+use std::ffi::c_void;
+
+mod socket;
+#[cfg(test)]
+mod tests;
+
+const LIMIT: usize = 8192;
+const PROC_PIDLISTFDS: i32 = 1;
+const PROC_PIDT_SHORTBSDINFO: i32 = 13;
+const PROX_FDTYPE_VNODE: u32 = 1;
+const PROX_FDTYPE_SOCKET: u32 = 2;
+const PROC_PIDFDVNODEPATHINFO: i32 = 2;
+const PROC_PIDFDSOCKETINFO: i32 = 3;
+const EACCES: i32 = 13;
+
+// Only fixed, documented fields are read from these SDK records. Using bytes also
+// keeps opaque handles and C union fields out of Rust's type assumptions.
+type ProcBsdshortinfo = [u8; 64];
+type VnodeFdinfowithpath = [u8; 1200];
+type SocketFdinfo = [u8; 792];
+
+unsafe extern "C" {
+    fn proc_pidinfo(pid: i32, flavor: i32, argument: u64, buffer: *mut c_void, size: i32) -> i32;
+    fn proc_pidfdinfo(pid: i32, fd: i32, flavor: i32, buffer: *mut c_void, size: i32) -> i32;
+    fn getuid() -> u32;
+    fn geteuid() -> u32;
+    fn __error() -> *mut i32;
+}
+
+pub(super) struct Scanner {
+    entries: Vec<ProcFdinfo>,
+}
+
+// All bit patterns are valid, including on a short return.
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct ProcFdinfo {
+    proc_fd: i32,
+    proc_fdtype: u32,
+}
+
+const _: () = assert!(size_of::<ProcFdinfo>() == 8);
+
+enum Reading<'a> {
+    Selected(Detail<'a>),
+    Omitted,
+    Unsupported,
+}
+
+impl Scanner {
+    pub(super) fn new() -> Self {
+        // One sentinel distinguishes an exactly full snapshot from a truncated one.
+        Self {
+            entries: vec![ProcFdinfo::default(); LIMIT + 1],
+        }
+    }
+
+    pub(super) fn scan(
+        &mut self,
+        pid: i32,
+        choices: Choices,
+        mut take: impl FnMut(i32, Detail<'_>),
+    ) -> Result<Coverage, Failure> {
+        if !choices.files && !choices.network {
+            return Ok(Coverage::default());
+        }
+        let size =
+            i32::try_from(size_of_val(self.entries.as_slice())).map_err(|_| Failure::Unreadable)?;
+        // A zero return can mean an empty descriptor table or an error.
+        // SAFETY: __error points at this thread's errno. The list is writable for size bytes.
+        let (bytes, errno) = unsafe {
+            *__error() = 0;
+            let written = proc_pidinfo(
+                pid,
+                PROC_PIDLISTFDS,
+                0,
+                self.entries.as_mut_ptr().cast(),
+                size,
+            );
+            (written, *__error())
+        };
+        let count = listed(bytes, errno)?;
+        let mut coverage = Coverage {
+            listed: u32::try_from(count).map_err(|_| Failure::Unreadable)?,
+            truncated: count > LIMIT,
+            ..Coverage::default()
+        };
+        let mut file = [0; size_of::<VnodeFdinfowithpath>()];
+        let mut socket = [0; size_of::<SocketFdinfo>()];
+        for entry in &self.entries[..count.min(LIMIT)] {
+            match entry.read(pid, choices, &mut file, &mut socket) {
+                Ok(Reading::Selected(detail)) => take(entry.proc_fd, detail),
+                Ok(Reading::Omitted) => (),
+                Ok(Reading::Unsupported) => coverage.unsupported += 1,
+                Err(Failure::Denied) => coverage.denied += 1,
+                Err(_) => coverage.missed += 1,
+            }
+        }
+        Ok(coverage)
+    }
+}
+
+fn listed(bytes: i32, errno: i32) -> Result<usize, Failure> {
+    if bytes < 0 || (bytes == 0 && errno != 0) {
+        return Err(failure(errno));
+    }
+    let bytes = usize::try_from(bytes).map_err(|_| Failure::Unreadable)?;
+    if !bytes.is_multiple_of(size_of::<ProcFdinfo>()) {
+        return Err(Failure::Unreadable);
+    }
+    let count = bytes.div_ceil(size_of::<ProcFdinfo>());
+    if count > LIMIT + 1 {
+        return Err(Failure::Unreadable);
+    }
+    Ok(count)
+}
+
+fn failure(errno: i32) -> Failure {
+    match errno {
+        EPERM | EACCES => Failure::Denied,
+        ESRCH => Failure::Gone,
+        _ => Failure::Unreadable,
+    }
+}
+
+fn complete(bytes: i32, size: i32) -> Result<(), Failure> {
+    if bytes <= 0 {
+        // SAFETY: __error points at this thread's errno.
+        Err(failure(unsafe { *__error() }))
+    } else if bytes != size {
+        Err(Failure::Unreadable)
+    } else {
+        Ok(())
+    }
+}
+
+pub(super) fn owned(pid: i32) -> Result<bool, Failure> {
+    let mut info = [0; size_of::<ProcBsdshortinfo>()];
+    let size = i32::try_from(info.len()).map_err(|_| Failure::Unreadable)?;
+    // SAFETY: info is writable for size bytes. __error points at this thread's errno.
+    let bytes = unsafe {
+        *__error() = 0;
+        proc_pidinfo(
+            pid,
+            PROC_PIDT_SHORTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    complete(bytes, size)?;
+    // SAFETY: getuid and geteuid have no preconditions.
+    let (real, effective) = unsafe { (getuid(), geteuid()) };
+    owned_matches(&info, pid, real, effective)
+}
+
+fn owned_matches(
+    info: &ProcBsdshortinfo,
+    pid: i32,
+    real: u32,
+    effective: u32,
+) -> Result<bool, Failure> {
+    if word(info, 0) != pid.cast_unsigned() {
+        return Err(Failure::Changed);
+    }
+    Ok(word(info, 44) == real && word(info, 36) == effective)
+}
+
+impl ProcFdinfo {
+    fn read<'a>(
+        self,
+        pid: i32,
+        choices: Choices,
+        file: &'a mut VnodeFdinfowithpath,
+        socket: &'a mut SocketFdinfo,
+    ) -> Result<Reading<'a>, Failure> {
+        if self.proc_fd < 0 {
+            return Err(Failure::Unreadable);
+        }
+        match self.proc_fdtype {
+            PROX_FDTYPE_VNODE if !choices.files => Ok(Reading::Omitted),
+            PROX_FDTYPE_VNODE => {
+                self.info(pid, PROC_PIDFDVNODEPATHINFO, file)?;
+                let path = &file[176..]; // pvip.vip_path
+                let end = path
+                    .iter()
+                    .position(|&byte| byte == 0)
+                    .ok_or(Failure::Unreadable)?;
+                if end == 0 {
+                    return Err(Failure::Unreadable);
+                }
+                Ok(Reading::Selected(Detail::File {
+                    path: &path[..end],
+                    device: word(file, 24),
+                    inode: u64::from_ne_bytes(field(file, 32)),
+                }))
+            }
+            PROX_FDTYPE_SOCKET => {
+                // PROC_PIDLISTFDS does not distinguish Unix and Internet sockets. libproc
+                // returns both through one flavor. Only the selected family leaves this stack.
+                self.info(pid, PROC_PIDFDSOCKETINFO, socket)?;
+                socket::detail(socket, choices)
+            }
+            _ => Ok(Reading::Unsupported),
+        }
+    }
+
+    fn info(self, pid: i32, flavor: i32, info: &mut [u8]) -> Result<(), Failure> {
+        let size = i32::try_from(info.len()).map_err(|_| Failure::Unreadable)?;
+        // SAFETY: info is writable for size bytes. __error points at this thread's errno.
+        let bytes = unsafe {
+            *__error() = 0;
+            proc_pidfdinfo(pid, self.proc_fd, flavor, info.as_mut_ptr().cast(), size)
+        };
+        complete(bytes, size)?;
+        if word(info, 16) != self.proc_fdtype {
+            // proc_fileinfo.fi_type
+            return Err(Failure::Changed);
+        }
+        Ok(())
+    }
+}
+
+// Only constant offsets into complete, fixed-size SDK records reach these reads.
+fn field<const N: usize>(bytes: &[u8], offset: usize) -> [u8; N] {
+    let mut value = [0; N];
+    value.copy_from_slice(&bytes[offset..offset + N]);
+    value
+}
+
+fn word(bytes: &[u8], offset: usize) -> u32 {
+    u32::from_ne_bytes(field(bytes, offset))
+}

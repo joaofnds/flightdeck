@@ -1,8 +1,8 @@
 # What can I find out about last night's transfer?
 
-**C6 proposal, awaiting a decision.** Keep open-file paths and network endpoints
-off by default. Offer two independent choices for ongoing local recording. This
-proposal enables neither source. [C8](implementation-plan.md#phase-5-coverage)
+**C6 policy approved 16 December 2026.** Keep open-file paths and network endpoints
+off by default. Offer two independent choices for ongoing local recording.
+Both remain disabled for users. [C8](implementation-plan.md#phase-5-coverage)
 must demonstrate enforcement before either choice reaches users.
 
 At 08:00 you want to understand a 02:00 network spike. The ordinary recording
@@ -105,7 +105,7 @@ and together. Reduce coverage explicitly or revisit the limits if they do not fi
 
 An in-memory experiment used the recording [clock and retention period](../recording_files/src/retention.rs)
 at `f007bed4`, a fabricated path and IPv6 endpoint, and a fixed wall clock in one boot.
-It tested the proposed rules. It did not open files named in the fixture, observe
+It tested the policy rules. It did not open files named in the fixture, observe
 real connections or exercise a production deletion path.
 
 | Case | Result |
@@ -131,3 +131,72 @@ Search all stored and derived data and diagnostic output for controlled markers.
 Measure deletion at the deadline, after failed seals, across repeated restarts
 and after a failed removal. Test sleep and a reboot with a backwards clock.
 Until those checks pass, use synthetic or explicitly controlled test inputs only.
+
+## C4 controlled descriptor history
+
+The [collector trial](../collector/src/descriptors.rs) answers “What was open
+when this process was sampled?” after the process has exited. It keeps details in
+memory for the trial only. Closing the trial loses that history. The ordinary
+collector has no switch for it, and the desktop cannot display it yet.
+
+The trial accepts up to eight child processes. Each successful append supplies
+the boot, run, part, tick and wall time. The process row must match the enrolled
+PID, kernel unique ID, image version and start time. The scanner checks ownership
+and creation before and after the read. It discards late results once a second
+has elapsed since sampling began. A hold uses the exact place and identity read
+back by the [incident reader](../recording_files/src/read/incident.rs).
+
+The scanner lists up to 8,192 descriptors per process and checks one more for
+overflow. It counts unsupported kinds, missed reads and refusals separately.
+It decodes file paths and device and inode numbers, bound and peer Unix socket
+names, numeric TCP and UDP endpoints and TCP state. macOS returns the socket
+family and its details in one call. Even with one choice enabled, the other
+family can enter temporary memory. Only the selected details reach history.
+**Resolve this access limitation before rollout.**
+
+Each enabled choice reserves 4 MiB for rows. If a snapshot cannot fit, that
+choice loses the whole snapshot. Earlier observations and the other choice
+remain readable. All reads stop ten minutes after the trial begins. This short
+trial does not implement persistent grants, overnight storage or C8 deletion.
+
+### What the holds showed
+
+On an M5 Pro running macOS 27.3, two workers held files, TCP listeners,
+loopback connections and local sockets. One copied 5,120 bytes while the other
+renamed a file and reused its descriptor twice. After both exited, all six
+process observations at three one-second ticks matched the known resources.
+The rename preserved the inode. The replacement appeared 1.002 seconds after
+reuse. The intermediate file opened and closed between scans was absent from
+all three holds. There were zero failed descriptor reads in that run.
+In a separate test the worker closed its file after the scanner listed the
+numbers. The scanner reported one missed read and no path for that descriptor.
+Only the workload measured the copy size. An open file supplies no byte count.
+
+In a disposable test process, macOS denied process inspection after enrollment.
+Both sources returned a denial at the next tick and revealed no rows. A separate
+scan paused for 1.02 seconds returned a gap with zero retained bytes. Crossing
+the trial cutoff during a reveal stopped delivery before the next row.
+Run `cargo test --locked -p collector --lib descriptors::` for the repeatable
+history, denial, capacity and decoding checks. The OS restriction and timing
+experiments ran separately.
+
+### Cost on two controlled processes
+
+A disposable release collector fed two child processes 256 bytes each per
+second over loopback. Each child wrote its own file. After each successful
+append the collector tried files alone, network alone and both, rotating
+their order. It checked the held results outside the timed calls. The times
+include reading the process CPU clock and any concurrent collector work.
+The project checks ran during part of the trial.
+
+Across 300 ticks, each configuration found both children on every tick.
+The scanner reported zero misses, denials or truncated lists on these
+children. The combined scan calls used 9.63 ms of CPU over five minutes.
+Files alone used 8.02 ms and network alone used 4.62 ms. The collector
+process, including all three trials, used 1.79%, 2.12%, 3.23%, 2.25% and
+2.92% of one core over successive 60-tick intervals. The ordinary reader
+recovered all 300 ticks in order, including 60 still in an open part.
+
+These timings cover two controlled processes on one Mac. Before rollout,
+measure all eligible processes and storage costs against the ordinary
+recorder under the [E3 comparison](phase-0.md#cost-comparison).
