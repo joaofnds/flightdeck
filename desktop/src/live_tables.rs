@@ -5,6 +5,11 @@ use crate::live_controls::control;
 use crate::live_dashboard::{LiveDashboard, Picker, toggle};
 use crate::live_views::chrome::select;
 
+/// The picker's choice that shows the histories of every process group.
+pub(crate) const ALL_PROCESS_GROUPS: &str = "All process groups";
+/// The process groups the picker offers.
+pub(crate) const PROCESS_GROUP_CHOICES_MAX: usize = 512;
+
 const COLUMNS_MAX: usize = 32;
 const _: () = {
     assert!(COLUMNS_MAX >= 4);
@@ -83,7 +88,7 @@ impl LiveDashboard {
     /// What the picker names: the group the histories show, or that they show every group.
     pub(crate) fn process_group_selected(&self) -> String {
         let Some(key) = self.displayed_group() else {
-            return "All process groups".into();
+            return ALL_PROCESS_GROUPS.into();
         };
 
         self.reading_executables()
@@ -97,11 +102,15 @@ impl LiveDashboard {
 
     fn process_group_options(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mut options = div().flex().flex_col().gap(px(2.0)).max_w(px(360.0)).child(
-            control("All process groups")
+            control(ALL_PROCESS_GROUPS)
                 .debug_selector(|| "all-process-groups".into())
                 .on_click(cx.listener(|this, _, _, cx| this.process_group_pick(None, cx))),
         );
-        for group in self.reading_executables().iter().take(512) {
+        for group in self
+            .reading_executables()
+            .iter()
+            .take(PROCESS_GROUP_CHOICES_MAX)
+        {
             let key = group.key.clone();
             let selector = format!("process-group-option:{}", group.name);
             options = options.child(

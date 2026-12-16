@@ -46,8 +46,13 @@ impl TextInput {
 
     /// Empties the field, as cutting all its text would.
     pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.replace("", window, cx);
+    }
+
+    /// Leaves the field holding `text`, as selecting all its text and typing `text` would.
+    pub fn replace(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let length = self.text.content.encode_utf16().count();
-        self.replace_text_in_range(Some(0..length), "", window, cx);
+        self.replace_text_in_range(Some(0..length), text, window, cx);
     }
 
     fn keyboard(
