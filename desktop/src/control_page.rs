@@ -10,7 +10,7 @@ use crate::data::Panel;
 use crate::hardware_layout::CALLOUTS;
 use crate::live_app_charts::Metric;
 use crate::live_chart_view::{AbsentChart, chart_legend_key};
-use crate::live_dashboard::{LiveDashboard, Row};
+use crate::live_dashboard::{LiveDashboard, Picker, Row};
 use crate::live_presentation::Quantity;
 use crate::live_rankings::view as rankings_view;
 use crate::live_sections::Section;
@@ -104,14 +104,18 @@ impl LiveDashboard {
             Row::CPUActivity => json!({"cores": self.page_report_cores()}),
             Row::CPUHistory => json!({"history": self.page_report_history()}),
             Row::Hardware => self.page_report_hardware(),
-            Row::AppSelector
-            | Row::ProcessGroupBar
-            | Row::ProcessGroupingAbout
-            | Row::AppColumns
-            | Row::ExecutableColumns
-            | Row::App(_)
-            | Row::Executable(_)
-            | Row::Inventory => json!({}),
+            Row::AppSelector => self.page_report_app_selector(),
+            Row::ProcessGroupBar => self.page_report_process_group_bar(),
+            Row::ProcessGroupingAbout => json!({
+                "label": crate::live_app_views::PROCESS_GROUPING_LABEL,
+                "help": self.process_grouping_help(),
+            }),
+            Row::ExecutableColumns => {
+                json!({"headings": crate::live_executables::table_headings()})
+            }
+            Row::Executable(index) => self.page_report_executable(*index),
+            Row::Inventory => self.page_report_inventory(),
+            Row::AppColumns | Row::App(_) => json!({}),
             Row::Spacer(_) => unreachable!("a spacer shows nothing, so the page lists none"),
         }
     }
@@ -370,6 +374,60 @@ impl LiveDashboard {
             "observations": history.observation_count(),
             "reading": self.cpu_history_value(history),
         })
+    }
+
+    /// The App picker: the App it names, the line beside it and whether its choices are open.
+    fn page_report_app_selector(&self) -> Value {
+        json!({
+            "label": self.app_selector_label(),
+            "context": self.app_selector_context(),
+            "open": self.picker == Some(Picker::App),
+        })
+    }
+
+    /// The Process group picker: the group it names, the line beside it and whether its choices
+    /// are open.
+    fn page_report_process_group_bar(&self) -> Value {
+        json!({
+            "selected": self.process_group_selected(),
+            "state": self.process_group_state(),
+            "open": self.picker == Some(Picker::ProcessGroup),
+        })
+    }
+
+    /// The process group table's row of the group at `index`: its name, how many processes it
+    /// stands for, whether the histories show it and each column's reading, or the notice that
+    /// stands for a group the shown second does not hold.
+    fn page_report_executable(&self, index: usize) -> Value {
+        let Some(group) = self.reading_executables().get(index) else {
+            return json!({"notice": crate::live_executables::ROW_UNAVAILABLE});
+        };
+
+        let readings: Vec<Value> = crate::live_executables::COLUMNS
+            .into_iter()
+            .zip(group.metrics())
+            .map(|(label, reading)| json!({"label": label, "reading": reading}))
+            .collect();
+        json!({
+            "notice": null,
+            "group": group.key,
+            "name": group.name,
+            "instances": group.instances,
+            "selected": self.executable_row_selected(group),
+            "readings": readings,
+        })
+    }
+
+    /// The Computer page's card: the Mac it describes and each specification.
+    fn page_report_inventory(&self) -> Value {
+        let card = crate::live_views::computer_view::model_card_text(self);
+        let readings: Vec<Value> = card
+            .specifications
+            .iter()
+            .map(|(label, reading)| json!({"label": label, "reading": reading}))
+            .collect();
+
+        json!({"title": card.title, "note": card.generation, "readings": readings})
     }
 
     /// The figure of the Mac: macOS's thermal state above it, what it writes beside each

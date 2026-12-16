@@ -71,8 +71,9 @@ chart, a ranking or a card takes no screenshot: the range and the second the win
 then every row in the window's order, each with its `key`, its `kind` and what its view draws.
 A row's `charts` give each chart's reading and each line's reading at the shown second, its
 `readings` give a card's labelled readings, and its `rankings` give each ranking card's Apps
-in the card's order. The rows of the Apps page's tables and of the Computer page's inventory
-answer their key and kind only. `hovers` reports the latest 64 chart hovers, oldest
+in the card's order. A row of the process group table gives the group's name, its instances
+and each column's reading. The rows of the open App picker answer their key and kind only.
+`hovers` reports the latest 64 chart hovers, oldest
 first, each with its page, its second and `complete_ms`, the time the app measured from
 handling the pointer move to the page holding that second's complete readings. It is null
 for a hover that ended, or whose read failed, before then. `count` counts every hover since

@@ -743,6 +743,144 @@ fn page_answers_the_callouts_of_the_hardware_figure(cx: &mut TestAppContext) {
     harness.teardown();
 }
 
+#[gpui::test]
+fn page_answers_the_app_the_apps_page_shows(cx: &mut TestAppContext) {
+    // Goal: the App picker's row answers the App the page shows, the line beside the picker and
+    // that the picker is closed.
+    // Method: record three seconds of two Apps, open Apps, which shows the busier Alpha, send
+    // page, and read the picker's row.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+
+    let row = harness.driver.page_row("apps", "app-selector");
+
+    assert_eq!(row["label"], "Alpha");
+    assert_eq!(row["open"], false);
+    let context = row["context"].as_str().unwrap();
+    assert!(context.starts_with("1 process group at "), "{context}");
+    harness.teardown();
+}
+
+#[gpui::test]
+fn page_answers_the_headings_of_the_process_group_table(cx: &mut TestAppContext) {
+    // Goal: the process group table's heading row answers each column's heading in order.
+    // Method: record three seconds of two Apps, open Apps, send page, and read the heading row.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+
+    let row = harness.driver.page_row("apps", "executable-columns");
+
+    assert_eq!(
+        row["headings"],
+        json!([
+            "Process group",
+            "Instances",
+            "CPU",
+            "Resident",
+            "Footprint",
+            "Disk I/O",
+            "Power",
+            "Wakeups/s",
+            "Threads",
+        ])
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn page_answers_each_process_group_of_the_app(cx: &mut TestAppContext) {
+    // Goal: a row of the process group table answers the group's name, how many processes it
+    // stands for, whether the histories show it and each column's reading.
+    // Method: record three seconds in which Alpha runs one process, alpha, whose every reading
+    // of the third second is six million, so it reads and writes six megabytes each, open Apps,
+    // send page, and read the table's first row.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+
+    let row = harness.driver.page_row("apps", "executable");
+
+    assert_eq!(row["name"], "alpha");
+    assert_eq!(row["instances"], 1);
+    assert_eq!(row["selected"], false);
+    assert_eq!(
+        row["readings"],
+        json!([
+            {"label": "CPU", "reading": "1.2%"},
+            {"label": "Resident", "reading": "0.01 GiB"},
+            {"label": "Footprint", "reading": "0.01 GiB"},
+            {"label": "Disk I/O", "reading": "12.0 MB/s"},
+            {"label": "Power", "reading": "6 mW"},
+            {"label": "Wakeups/s", "reading": "6,000,000.0"},
+            {"label": "Threads", "reading": "6,000,000"},
+        ])
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn page_answers_the_process_group_the_histories_show(cx: &mut TestAppContext) {
+    // Goal: the Process group picker's row answers the group the histories show, the line
+    // beside the picker and that the picker is closed.
+    // Method: record three seconds of two Apps, open Apps, where no group is picked, send page,
+    // and read the picker's row.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+
+    let row = harness.driver.page_row("apps", "process-group-bar");
+
+    assert_eq!(row["selected"], "All process groups");
+    assert_eq!(row["state"], "Process histories · grouped by name, not PID");
+    assert_eq!(row["open"], false);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn page_answers_the_note_on_process_grouping(cx: &mut TestAppContext) {
+    // Goal: the control under the process group table answers its label and the note it shows,
+    // which says how much of the App the groups cover.
+    // Method: record three seconds in which Alpha runs one process, open Apps, send page, and
+    // read the control's row.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+
+    let row = harness.driver.page_row("apps", "process-grouping-about");
+
+    assert_eq!(row["label"], "About process grouping and snapshot coverage");
+    assert_eq!(
+        row["help"],
+        "Process groups gather the selected App's processes by executable name, so a row may \
+         stand for several processes and is not a PID. * marks a subtotal when readings are \
+         incomplete. At this second the recording holds 1 process of the App, of which the table \
+         covers 1."
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn page_answers_the_mac_the_computer_page_describes(cx: &mut TestAppContext) {
+    // Goal: the Computer page's card answers the Mac it describes and each specification.
+    // Method: record three seconds of a run whose facts name no model, chip or memory, open
+    // Computer, send page, and read the card's row.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+
+    let row = harness.driver.page_row("computer", "inventory");
+
+    assert_eq!(row["title"], "This Mac");
+    assert_eq!(row["note"], "Current hardware inventory");
+    assert_eq!(
+        row["readings"],
+        json!([
+            {"label": "Model identifier", "reading": "Unavailable"},
+            {"label": "Chip", "reading": "Unavailable"},
+            {"label": "CPU", "reading": "Unavailable"},
+            {"label": "GPU", "reading": "Unavailable"},
+            {"label": "Memory", "reading": "Unavailable"},
+        ])
+    );
+    harness.teardown();
+}
+
 /// The most minutes the socket's range word takes, the longest a recording keeps.
 const RANGE_MINUTES_MAX: u64 = recording_files::retention::RetentionPeriod::SECONDS_MAX / 60;
 
