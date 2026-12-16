@@ -101,6 +101,9 @@ the chart does. Each refuses a second outside the range the charts show.
 `step back|forward` shows the second before or after the one shown, as the Left and Right keys
 on a chart do, and `page` answers it under `step_second`. `step hold` holds that second, as
 Enter does, and `step end` leaves it, as Escape does.
+`range MINUTES` shows that many minutes, `range less|more` presses a step of the picker's custom
+range, and `range reset` presses the control that goes back to the last 15 minutes, which
+`page` answers under `range_resets` beside the minutes shown under `range_minutes`.
 `settings` opens Settings, which `navigate ROUTE` leaves, and while it is open `page` answers
 under `settings` whether the fans move, whether the control that resets that shows, and the
 period the recording keeps its readings for. `animate-fans on|off` leaves the switch on or off

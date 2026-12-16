@@ -48,6 +48,8 @@ impl LiveDashboard {
             "status": self.status(),
             "error": self.error,
             "range": self.range_label(),
+            "range_minutes": self.range_custom_minutes(),
+            "range_resets": self.range_resets(),
             "first_second": window.map(|window| window.first),
             "last_second": window.map(|window| window.first + window.span - 1),
             "shown_second": self.shown_second(),

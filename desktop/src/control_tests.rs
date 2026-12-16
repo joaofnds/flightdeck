@@ -2013,6 +2013,87 @@ fn step_refuses_a_word_that_names_no_step(cx: &mut TestAppContext) {
     harness.teardown();
 }
 
+#[gpui::test]
+fn range_reset_goes_back_to_the_last_fifteen_minutes(cx: &mut TestAppContext) {
+    // Goal: range reset shows the last fifteen minutes again, as the control beside the picker
+    // does while the page shows another range, and page says whether that control shows.
+    // Method: record three seconds of every reading, read the range from page, send range 5 and
+    // then range reset, and read the range from page after each.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    let first = harness.driver.page();
+
+    harness.driver.result("range 5");
+    let picked = harness.driver.page();
+    harness.driver.result("range reset");
+    let reset = harness.driver.page();
+
+    assert_eq!(first["range_resets"], false);
+    assert_eq!(picked["range_resets"], true);
+    assert_eq!(picked["range_minutes"], 5);
+    assert_eq!(reset["range_resets"], false);
+    assert_eq!(reset["range"], first["range"]);
+    assert_eq!(reset["range_minutes"], 15);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn range_more_and_less_step_the_minutes_the_picker_reads(cx: &mut TestAppContext) {
+    // Goal: range more and range less show a minute more and a minute less than the picker's
+    // custom range reads, as its two step controls do.
+    // Method: record three seconds of every reading, send range 5, then range more once and
+    // range less twice, and read the minutes from page after each direction.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    harness.driver.result("range 5");
+
+    harness.driver.result("range more");
+    let more = harness.driver.page();
+    harness.driver.result("range less");
+    harness.driver.result("range less");
+    let less = harness.driver.page();
+
+    assert_eq!(more["range_minutes"], 6);
+    assert_eq!(less["range_minutes"], 4);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn range_less_stops_at_one_minute(cx: &mut TestAppContext) {
+    // Goal: range less never shows less than one minute, where the picker's step control stops.
+    // Method: record three seconds of every reading, send range 1 and then range less, and read
+    // the minutes from page.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    harness.driver.result("range 1");
+
+    harness.driver.result("range less");
+
+    assert_eq!(harness.driver.page()["range_minutes"], 1);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn range_reset_refuses_a_page_that_shows_the_last_fifteen_minutes(cx: &mut TestAppContext) {
+    // Goal: range reset refuses while the page shows the last fifteen minutes, when the
+    // control that resets the range does not show.
+    // Method: record three seconds of every reading, send range reset before any other range,
+    // and read the reply.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+
+    let reply = harness.driver.send("range reset");
+
+    assert_eq!(
+        reply.as_deref(),
+        Some(
+            "{\"ok\":false,\"error\":\"the page shows the last 15 minutes, with no control to \
+             reset\"}"
+        )
+    );
+    harness.teardown();
+}
+
 struct ControlHarness {
     driver: ControlDriver,
 }

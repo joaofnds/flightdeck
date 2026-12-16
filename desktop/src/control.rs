@@ -617,9 +617,21 @@ fn execute_range(
     dashboard: &Entity<LiveDashboard>,
     cx: &mut App,
 ) -> Result<Value, String> {
-    let range = range_word(words)?;
+    match word(words, 1)? {
+        "less" => dashboard.update(cx, |dashboard, cx| dashboard.range_custom_step(-1, cx)),
+        "more" => dashboard.update(cx, |dashboard, cx| dashboard.range_custom_step(1, cx)),
+        "reset" => {
+            if !dashboard.read(cx).range_resets() {
+                return Err("the page shows the last 15 minutes, with no control to reset".into());
+            }
+            dashboard.update(cx, LiveDashboard::reset_range);
+        }
+        _ => {
+            let range = range_word(words)?;
+            dashboard.update(cx, |dashboard, cx| dashboard.set_range(range, cx));
+        }
+    }
 
-    dashboard.update(cx, |dashboard, cx| dashboard.set_range(range, cx));
     Ok(Value::Null)
 }
 
@@ -644,7 +656,7 @@ const HELP: &[&str] = &[
     "profile-hold SECOND",
     "profile-scroll X Y DELTA_Y",
     "profile-resume",
-    "range MINUTES",
+    "range MINUTES|less|more|reset",
     "state",
     "page",
     "chart PANEL_ID",
