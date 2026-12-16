@@ -2985,3 +2985,38 @@ impl ControlDriver {
         replies
     }
 }
+
+#[gpui::test]
+fn a_quit_removes_the_socket_the_app_made(cx: &mut TestAppContext) {
+    // Goal: a driven app leaves no file behind at the socket path it was given, however often
+    // it is started and quit.
+    // Method: serve a socket in a scratch directory, install its commands, quit the app, and
+    // look for the socket before and after.
+    let path = scratch::directory().join("quit.sock");
+    let commands = super::serve(&path).unwrap();
+    cx.update(|cx| super::install(commands, cx));
+    let served = path.exists();
+
+    cx.quit();
+
+    assert!(served);
+    assert!(!path.exists());
+}
+
+#[gpui::test]
+fn a_quit_leaves_a_socket_another_app_made_at_the_path(cx: &mut TestAppContext) {
+    // Goal: an app that quits takes no socket from the app that has since taken over its
+    // path, which goes on answering there.
+    // Method: serve a socket, replace it with another listener's as a second app does, quit
+    // the first app, and look for the socket.
+    let path = scratch::directory().join("taken.sock");
+    let commands = super::serve(&path).unwrap();
+    cx.update(|cx| super::install(commands, cx));
+    std::fs::remove_file(&path).unwrap();
+    let taken = std::os::unix::net::UnixListener::bind(&path).unwrap();
+
+    cx.quit();
+
+    assert!(path.exists());
+    drop(taken);
+}

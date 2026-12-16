@@ -5,9 +5,9 @@
 //! Screenshots render GPUI's frame offscreen, excluding native animation surfaces.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::fs::FileTypeExt;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::task::{Poll, Waker};
 use std::time::Duration;
@@ -58,6 +58,34 @@ pub struct Command {
 pub struct Commands {
     receiver: mpsc::Receiver<Command>,
     waiting: Arc<Mutex<Option<Waker>>>,
+    /// The socket the commands arrive on, where `serve` made one.
+    socket: Option<Socket>,
+}
+
+/// The socket file a run made, known by the file the file system holds at its path, so that
+/// the run removes its own socket and never one another app has since made there.
+struct Socket {
+    path: PathBuf,
+    device: u64,
+    inode: u64,
+}
+
+impl Socket {
+    /// Removes the socket as the app quits, so that a run leaves no file behind.
+    fn remove(&self) {
+        let found = match std::fs::symlink_metadata(&self.path) {
+            Ok(found) => found,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(error) => return eprintln!("Control: {}: {error}", self.path.display()),
+        };
+        if (found.dev(), found.ino()) != (self.device, self.inode) {
+            return;
+        }
+
+        if let Err(error) = std::fs::remove_file(&self.path) {
+            eprintln!("Control: {}: {error}", self.path.display());
+        }
+    }
 }
 
 /// The socket's end of the window's commands, which wakes the window's task with each.
@@ -73,6 +101,7 @@ pub fn command_channel() -> (CommandSender, Commands) {
     let commands = Commands {
         receiver,
         waiting: Arc::clone(&waiting),
+        socket: None,
     };
 
     (CommandSender { sender, waiting }, commands)
@@ -158,7 +187,14 @@ pub fn serve(path: &Path) -> Result<Commands, String> {
 
     let listener =
         UnixListener::bind(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    let (sender, commands) = command_channel();
+    let made =
+        std::fs::symlink_metadata(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let (sender, mut commands) = command_channel();
+    commands.socket = Some(Socket {
+        path: path.to_owned(),
+        device: made.dev(),
+        inode: made.ino(),
+    });
     std::thread::Builder::new()
         .name("flightdeck-control".into())
         .spawn(move || accept(&listener, &sender))
@@ -209,7 +245,14 @@ const WINDOW_CLOSED: &str = "the window is closed; open it with show";
 
 /// Runs the socket's commands on the app's foreground, each in the app's window, for as long as
 /// the socket lives.
-pub fn install(commands: Commands, cx: &mut App) {
+pub fn install(mut commands: Commands, cx: &mut App) {
+    if let Some(socket) = commands.socket.take() {
+        cx.on_app_quit(move |_| {
+            socket.remove();
+            async {}
+        })
+        .detach();
+    }
     cx.spawn(async move |cx| {
         // The window whose pointer the socket already took over.
         let mut parked = None;
