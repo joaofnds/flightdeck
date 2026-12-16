@@ -2451,16 +2451,8 @@ fn withdrawing_endpoint_access_clears_the_reveal_but_keeps_process_totals(cx: &m
     // ordinary process reading before and after, including on reselection.
     let mut harness = ControlHarness::setup(cx);
     let driver = &mut harness.driver;
-    driver.open_overnight("overnight-withdrawal", 10_000);
-    let mut endpoint =
-        recording_files::lifecycle::sensitive::Endpoint::new(&recording_path("peer-withdrawal"))
-            .unwrap();
+    let mut endpoint = driver.open_overnight_endpoint("withdrawal");
     let day = recording_files::retention::RetentionPeriod::DEFAULT;
-    let mut flow = upload_flow();
-    flow.peer = endpoint.read(21_600, day).unwrap().unwrap();
-    driver.view.update(&mut driver.context, |page, cx| {
-        page.set_test_flows(Some(vec![flow]), cx);
-    });
     let open = "process open 00000000000000000000000000000001:1001";
     driver.result(open);
     let stale_reveal = driver
@@ -2508,16 +2500,8 @@ fn endpoint_expiry_cancels_the_held_reveal_and_its_buttons(cx: &mut TestAppConte
     // cannot recover the expired observation.
     let mut harness = ControlHarness::setup(cx);
     let driver = &mut harness.driver;
-    driver.open_overnight("overnight-expiry", 10_000);
-    let mut endpoint =
-        recording_files::lifecycle::sensitive::Endpoint::new(&recording_path("peer-expiry"))
-            .unwrap();
+    let mut endpoint = driver.open_overnight_endpoint("expiry");
     let day = recording_files::retention::RetentionPeriod::DEFAULT;
-    let mut flow = upload_flow();
-    flow.peer = endpoint.read(21_600, day).unwrap().unwrap();
-    driver.view.update(&mut driver.context, |page, cx| {
-        page.set_test_flows(Some(vec![flow]), cx);
-    });
     let open = "process open 00000000000000000000000000000001:1001";
     driver.result(open);
     assert!(endpoint.read(43_199, day).unwrap().is_some());
@@ -3376,6 +3360,22 @@ impl ControlDriver {
 
         self.result(&format!("inspect {second}"));
         self.result("process find");
+    }
+
+    fn open_overnight_endpoint(
+        &mut self,
+        label: &str,
+    ) -> recording_files::lifecycle::sensitive::Endpoint {
+        self.open_overnight(&format!("overnight-{label}"), 10_000);
+        let path = recording_path(&format!("peer-{label}"));
+        let mut endpoint = recording_files::lifecycle::sensitive::Endpoint::new(&path).unwrap();
+        let mut flow = upload_flow();
+        let day = recording_files::retention::RetentionPeriod::DEFAULT;
+        flow.peer = endpoint.read(21_600, day).unwrap().unwrap();
+        self.view.update(&mut self.context, |page, cx| {
+            page.set_test_flows(Some(vec![flow]), cx);
+        });
+        endpoint
     }
 
     fn open_held_process(&mut self, second: u64, key: &str) {
