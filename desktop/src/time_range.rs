@@ -187,9 +187,8 @@ impl Range {
     }
 }
 
-/// The minutes of the ranges the picker offers, each on a page that reaches back that far: 5, 10,
-/// 15, 30 and 60 minutes, 6 hours, a day, a week and 30 days. No page reaches past an hour.
-const QUICK_MINUTES: [u64; 9] = [5, 10, 15, 30, 60, 360, 1440, 10_080, 43_200];
+/// Presets in minutes. The picker offers only those the page reaches, at most an hour today.
+const QUICK_MINUTES: [u64; 10] = [1, 5, 10, 15, 30, 60, 360, 1440, 10_080, 43_200];
 
 /// The minutes of the ranges the picker offers on a page that reaches back `reach_seconds`, those
 /// it shows whole.
@@ -898,18 +897,18 @@ mod tests {
 
     #[test]
     fn the_picker_offers_each_range_the_page_reaches() {
-        // Goal: the picker offers 5, 10, 15, 30 and 60 minutes, 6 hours, a day, a week and 30
+        // Goal: the picker offers 1, 5, 10, 15, 30 and 60 minutes, 6 hours, a day, a week and 30
         // days, each only where the page reaches back that far.
         // Method: list the choices of a page that reaches back an hour, a day less a second, a
         // day, and 30 days.
         let choices = |reach_seconds| quick_minutes(reach_seconds).collect::<Vec<_>>();
 
-        assert_eq!(choices(LOADED_SECONDS), [5, 10, 15, 30, 60]);
-        assert_eq!(choices(DAY_SECONDS - 1), [5, 10, 15, 30, 60, 360]);
-        assert_eq!(choices(DAY_SECONDS), [5, 10, 15, 30, 60, 360, 1440]);
+        assert_eq!(choices(LOADED_SECONDS), [1, 5, 10, 15, 30, 60]);
+        assert_eq!(choices(DAY_SECONDS - 1), [1, 5, 10, 15, 30, 60, 360]);
+        assert_eq!(choices(DAY_SECONDS), [1, 5, 10, 15, 30, 60, 360, 1440]);
         assert_eq!(
             choices(30 * DAY_SECONDS),
-            [5, 10, 15, 30, 60, 360, 1440, 10_080, 43_200]
+            [1, 5, 10, 15, 30, 60, 360, 1440, 10_080, 43_200]
         );
     }
 

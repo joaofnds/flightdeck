@@ -227,6 +227,7 @@ pub fn page_app_totals(
         };
         totals.push(OwnersDrawn {
             specification: total.specification(),
+            cpu_apps: Vec::new(),
             points,
             help: format!(
                 "{} Each point is the App's mean over the seconds it covers.",
@@ -264,12 +265,13 @@ impl AppChart {
         measure_index(self.measure)
     }
 
-    /// The chart's line of `line`, the Apps' line `app` of those drawn, named `name`.
-    fn reading(&self, line: OwnerLine, name: Cow<'static, str>) -> Reading {
-        let (color, channel) = match line {
-            OwnerLine::Other => (APP_COLORS[0], None),
-            OwnerLine::Drawn(app) => (APP_COLORS[app + 1], Some(app)),
-        };
+    /// An App's channel is its rank among those drawn, or none for Other.
+    fn reading(
+        &self,
+        channel: Option<usize>,
+        color: &'static str,
+        name: Cow<'static, str>,
+    ) -> Reading {
         Reading {
             name,
             channel,
@@ -415,6 +417,8 @@ pub fn measure_index(name: &str) -> usize {
 /// in `MEASURES`, on the channel of its place among the owners drawn, or on none for Other.
 pub struct OwnersDrawn {
     specification: Specification,
+    /// Keys of the ranked CPU lines in order, following Other and before the machine total.
+    cpu_apps: Vec<(KeyKind, Vec<u8>)>,
     /// Each measure's place in `MEASURES` and its owners' points, none where the read took no
     /// owner, as for a chart out of view.
     points: Vec<(usize, OwnerPoints)>,
@@ -424,15 +428,22 @@ pub struct OwnersDrawn {
     owner: Option<String>,
 }
 
+/// The App using a CPU color and the name its legend controls recognize.
+pub struct AppColor {
+    app: (KeyKind, Vec<u8>),
+    name: String,
+}
+
 /// The charts by App of page `route`, of the Apps `points` rank over wall seconds `shown`, the
 /// range the charts show, none where the page draws none.
 pub fn page_apps(
     route: &str,
     points: &Points,
     shown: &Range<u64>,
+    cpu_colors: &mut Vec<AppColor>,
 ) -> Result<Vec<OwnersDrawn>, ReadError> {
     AppChart::of(route)
-        .map(|chart| page_apps_chart(chart, route, points, shown))
+        .map(|chart| page_apps_chart(chart, route, points, shown, cpu_colors))
         .collect()
 }
 
@@ -445,9 +456,10 @@ fn page_apps_chart(
     route: &str,
     points: &Points,
     shown: &Range<u64>,
+    cpu_colors: &mut Vec<AppColor>,
 ) -> Result<OwnersDrawn, ReadError> {
     let title = chart.title_on(route);
-    let mut lines = vec![chart.reading(OwnerLine::Other, Cow::Borrowed("Other"))];
+    let mut lines = vec![chart.reading(None, APP_COLORS[0], Cow::Borrowed("Other"))];
     let measure = chart.measure_index();
     if !points.app_measures().contains(&measure) {
         return Ok(OwnersDrawn::of(chart, title, lines, Vec::new()));
@@ -461,19 +473,69 @@ fn page_apps_chart(
         .take(DRAWN_MAX)
         .map(|app| (app.kind, app.key.clone()))
         .collect();
-    for (index, (kind, key)) in drawn.iter().enumerate() {
-        let name = owner_line_name(app_name(*kind, key), lines.len() + 1, |name| {
-            lines.iter().any(|line| line.name == name) || chart.total_named(name)
-        });
-        lines.push(chart.reading(OwnerLine::Drawn(index), Cow::Owned(name)));
-    }
     let app_points = points.app_points(measure, &drawn)?;
-    Ok(OwnersDrawn::of(
-        chart,
-        title,
-        lines,
-        vec![(measure, app_points)],
-    ))
+
+    for (index, (kind, key)) in drawn.iter().enumerate() {
+        let (color, name) = if chart.measure == "cpu_ns" {
+            let color = page_apps_chart_color(chart, cpu_colors, &drawn, index);
+            (color, cpu_colors[color].name.clone())
+        } else {
+            let name = owner_line_name(app_name(*kind, key), lines.len() + 1, |name| {
+                lines.iter().any(|line| line.name == name) || chart.total_named(name)
+            });
+            (index, name)
+        };
+        lines.push(chart.reading(Some(index), APP_COLORS[color + 1], Cow::Owned(name)));
+    }
+
+    let mut owners = OwnersDrawn::of(chart, title, lines, vec![(measure, app_points)]);
+    if chart.measure == "cpu_ns" {
+        owners.cpu_apps = drawn;
+    }
+    Ok(owners)
+}
+
+/// Keep an absent App's color until all eight are taken and a new leader needs one.
+fn page_apps_chart_color(
+    chart: &AppChart,
+    colors: &mut Vec<AppColor>,
+    drawn: &[(KeyKind, Vec<u8>)],
+    index: usize,
+) -> usize {
+    assert!(drawn.len() <= DRAWN_MAX);
+    let app = &drawn[index];
+    if let Some(color) = colors.iter().position(|owner| owner.app == *app) {
+        return color;
+    }
+
+    let color = if colors.len() < DRAWN_MAX {
+        colors.len()
+    } else {
+        let Some(free) = colors.iter().position(|owner| !drawn.contains(&owner.app)) else {
+            unreachable!("at most eight Apps need a color");
+        };
+        free
+    };
+    let name = owner_line_name(app_name(app.0, &app.1), colors.len() + 2, |name| {
+        name == "Other"
+            || chart.total_named(name)
+            || colors
+                .iter()
+                .enumerate()
+                .any(|(slot, owner)| slot != color && owner.name == name)
+    });
+    let owner = AppColor {
+        app: app.clone(),
+        name,
+    };
+
+    if color == colors.len() {
+        colors.push(owner);
+    } else {
+        colors[color] = owner;
+    }
+
+    color
 }
 
 /// The name of an owner's line named `name`, numbered from 2 where `taken`, which takes at most
@@ -521,6 +583,7 @@ impl OwnersDrawn {
     ) -> Self {
         lines.extend(chart.total_reading());
         Self {
+            cpu_apps: Vec::new(),
             specification: Specification {
                 id: chart.id,
                 title,
@@ -580,6 +643,10 @@ impl OwnersDrawn {
     /// its title and on its line.
     fn own_put(&self, panel: &mut Panel) {
         panel.help = Some(self.help.clone());
+        for (line, (kind, key)) in panel.lines.iter_mut().skip(1).zip(&self.cpu_apps) {
+            let bytes = crate::live_request::app_key_bytes_hex(key);
+            line.legend_id = Some(format!("{kind:?}:{bytes}"));
+        }
         if let Some(owner) = &self.owner {
             panel.title = format!("{} · {owner}", panel.title);
             for line in &mut panel.lines {

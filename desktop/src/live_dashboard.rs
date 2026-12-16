@@ -71,6 +71,7 @@ impl LiveDashboard {
         }
         if !visible {
             self.pointer = crate::live_hover::controller::PointerPlace::OutsideWindow;
+            self.plots.stop_motion(cx);
             self.files_chart_hidden();
         }
         self.presence = self.presence.reported(visible);
@@ -160,7 +161,7 @@ pub struct LiveDashboard {
     pub(crate) inspection_focus: Option<gpui::FocusHandle>,
     pub(crate) list: ListState,
     pub(crate) wheel_hold: Rc<crate::live_wheel::WheelHold>,
-    last_status: String,
+    last_status: (String, Option<String>),
     rendered_source: Option<crate::live_source_mode::SourceMode>,
     /// The stretch of time the charts show.
     pub(crate) range: crate::time_range::Range,
@@ -361,7 +362,7 @@ impl LiveDashboard {
             inspection_focus: None,
             list: ListState::new(0, ListAlignment::Top, px(100.0)),
             wheel_hold: Rc::default(),
-            last_status: String::new(),
+            last_status: (String::new(), None),
             rendered_source: None,
             range: crate::time_range::Range::default(),
             drag: None,
@@ -421,10 +422,12 @@ impl LiveDashboard {
             self.preview_tick(cx);
         }
         self.files_chart_tick(cx);
-        let status = self.status();
-        if self.last_status != status {
-            self.last_status = status;
-            cx.notify();
+        if self.presence.visible() {
+            let status = self.source_status_at(SystemTime::now());
+            if self.last_status != status {
+                self.last_status = status;
+                cx.notify();
+            }
         }
         self.tick_deadline(cx);
     }
@@ -738,6 +741,7 @@ impl LiveDashboard {
         }
     }
 
+    #[cfg(any(test, feature = "automation"))]
     pub fn status(&self) -> String {
         self.status_at(SystemTime::now())
     }
@@ -962,7 +966,17 @@ impl Render for LiveDashboard {
         // them.
         #[cfg(feature = "automation")]
         self.measure_resume_frame(window, cx);
-        self.plots.begin_frame();
+        let following = window.is_visible()
+            && self.source() == crate::live_source_mode::SourceMode::Live
+            && self.request.second.is_none()
+            && !self.displayed_pause()
+            && self.chart_hover.is_none()
+            && self.preview.is_none()
+            && self.drag.is_none()
+            && self.chart_inspector.is_none()
+            && !cx.reduce_motion()
+            && !reduce_motion();
+        self.plots.begin_frame(following.then(Instant::now));
         self.renders += 1;
         self.files_chart_rendered(SystemTime::now());
         if self.renders == 1 {

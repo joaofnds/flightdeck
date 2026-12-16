@@ -12,6 +12,7 @@ use recording_files::second::{
 use serde_json::json;
 
 use super::super::LiveDashboard;
+use super::groups_tests::{cpu, recording_of_programs_running};
 use super::tests::{MORNING, SECOND_NS, app_chosen, page_from_files_on, wall_second};
 use super::{DrawnCharts, FilesChart, Laid};
 use crate::chart_axes::TimeWindow;
@@ -75,6 +76,149 @@ chart_by_app_cases! {
         DISK_READ_BYTES, [500_000, 2_000_000], [0.5, 2.0];
     the_overview_draws_its_energy_chart_by_app_from_the_files, "overview", "live-power-apps",
         ENERGY_NJ, [500_000_000, 2_000_000_000], [0.5, 2.0];
+}
+
+#[test]
+fn cpu_colors_follow_the_apps_when_their_ranks_reverse() {
+    // Keep each App's color as the range narrows to the two seconds when Surge led.
+    let path = recording_of_apps(
+        ("cpu-app-colors", 12),
+        USER_NS,
+        [SECOND_NS / 2, 2 * SECOND_NS],
+    );
+    let mut chart = FilesChart::new(path);
+    let before = cpu_by_app(&mut chart, "overview", Range::Last(12));
+
+    let after = cpu_by_app(&mut chart, "cpu", Range::Last(2));
+
+    assert_eq!(before.lines[1].name, "Steady");
+    assert_eq!(after.lines[1].name, "Surge");
+    assert_ne!(before.lines[1].color, before.lines[2].color);
+    assert_eq!(after.lines[1].color, before.lines[2].color);
+    assert_eq!(after.lines[2].color, before.lines[1].color);
+    assert_eq!(after.lines[0].color, before.lines[0].color);
+}
+
+#[test]
+fn cpu_colors_and_legend_names_distinguish_two_bundles_of_the_same_name() {
+    // Keep both Editors identifiable when they exchange ranks and a new leader
+    // takes the eighth App's color. Each Editor runs from a different path.
+    let path = recording_of_programs_running(
+        "cpu-app-colors-duplicate",
+        apps_with_two_editors,
+        &[
+            (0, cpu(800_000_000), 0..12),
+            (1, cpu(900_000_000), 6..12),
+            (2, cpu(400_000_000), 0..12),
+            (3, cpu(390_000_000), 0..12),
+            (4, cpu(380_000_000), 0..12),
+            (5, cpu(370_000_000), 0..12),
+            (6, cpu(360_000_000), 0..12),
+            (7, cpu(350_000_000), 0..12),
+            (8, cpu(1_200_000_000), 10..12),
+        ],
+    );
+    let mut chart = FilesChart::new(path);
+    let before = cpu_by_app(&mut chart, "overview", Range::Last(12));
+
+    let after = cpu_by_app(&mut chart, "overview", Range::Last(2));
+
+    assert_eq!(before.lines[8].name, "H");
+    assert_eq!(after.lines[1].name, "New");
+    assert_eq!(after.lines[1].color, before.lines[8].color);
+    assert_eq!(after.lines[2].values, [Some(90.0); 2]);
+    assert_eq!(after.lines[2].color, before.lines[2].color);
+    assert_eq!(after.lines[3].color, before.lines[1].color);
+    assert_eq!(after.lines[2].name, "Editor (2)");
+    assert_eq!(after.lines[3].name, "Editor");
+}
+
+#[test]
+fn a_new_editor_cannot_inherit_a_hidden_legend_entry_from_an_evicted_editor() {
+    // Replace the eighth App with a different bundle of the same name.
+    let path = recording_of_programs_running(
+        "cpu-app-colors-eviction",
+        apps_with_two_editors,
+        &[
+            (0, cpu(200_000_000), 0..10),
+            (1, cpu(500_000_000), 10..12),
+            (2, cpu(400_000_000), 0..12),
+            (3, cpu(390_000_000), 0..12),
+            (4, cpu(380_000_000), 0..12),
+            (5, cpu(370_000_000), 0..12),
+            (6, cpu(360_000_000), 0..12),
+            (7, cpu(350_000_000), 0..12),
+            (8, cpu(340_000_000), 0..12),
+        ],
+    );
+    let mut chart = FilesChart::new(path);
+    let before = cpu_by_app(&mut chart, "overview", Range::Last(12));
+    let after = cpu_by_app(&mut chart, "overview", Range::Last(2));
+
+    assert_eq!(before.lines[8].name, "Editor");
+    assert_eq!(after.lines[1].name, "Editor");
+    assert_ne!(
+        crate::live_chart_view::chart_legend_key(&before, 8),
+        crate::live_chart_view::chart_legend_key(&after, 1)
+    );
+}
+
+#[test]
+fn cpu_legend_keeps_the_second_editor_identifiable_after_the_first_leaves() {
+    // Narrow the range past the first Editor's exit and check the remaining
+    // line still answers to the name used by its legend control.
+    let path = recording_of_programs_running(
+        "cpu-app-colors-exit",
+        apps_with_two_editors,
+        &[(0, cpu(800_000_000), 0..10), (1, cpu(500_000_000), 0..12)],
+    );
+    let mut chart = FilesChart::new(path);
+    let before = cpu_by_app(&mut chart, "overview", Range::Last(12));
+
+    let after = cpu_by_app(&mut chart, "overview", Range::Last(2));
+
+    assert_eq!(before.lines[2].name, "Editor (2)");
+    assert_eq!(after.lines[1].name, before.lines[2].name);
+    assert_eq!(after.lines[1].color, before.lines[2].color);
+}
+
+fn apps_with_two_editors(program: u32) -> Program<'static> {
+    let paths = [
+        "/Applications/Editor.app",
+        "/Tools/Editor.app",
+        "/C.app",
+        "/D.app",
+        "/E.app",
+        "/F.app",
+        "/G.app",
+        "/H.app",
+        "/New.app",
+    ];
+    Program {
+        executable_name: b"main",
+        app_path: Some(paths[usize::try_from(program).unwrap()].as_bytes()),
+    }
+}
+
+fn cpu_by_app(
+    chart: &mut FilesChart,
+    route: &'static str,
+    range: Range,
+) -> std::rc::Rc<crate::data::Panel> {
+    chart
+        .read(
+            route,
+            Laid::Newest(range),
+            wall_second(MORNING + 12),
+            &app_chosen(None),
+        )
+        .unwrap();
+    chart
+        .panels
+        .iter()
+        .find(|panel| panel.id == "live-cpu-apps")
+        .unwrap()
+        .clone()
 }
 
 #[test]

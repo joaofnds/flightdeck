@@ -796,6 +796,14 @@ pub(crate) fn execute(
 ) -> Result<Value, String> {
     match words.first().copied().unwrap_or("") {
         "state" => Ok(state(dashboard.read(cx), window, cx)),
+        "reduce-motion" => {
+            match word(words, 1)? {
+                "on" => cx.set_reduce_motion(true),
+                "off" => cx.set_reduce_motion(false),
+                _ => return Err("reduce-motion takes on or off".into()),
+            }
+            Ok(Value::Null)
+        }
         "profile-resume" => {
             let enabled = dashboard.update(cx, |dashboard, _| dashboard.resume_metrics.enable());
             if enabled {
@@ -921,6 +929,7 @@ const HELP: &[&str] = &[
     "profile-hold SECOND",
     "profile-scroll X Y DELTA_Y",
     "profile-resume",
+    "reduce-motion on|off",
     "range MINUTES|less|more|reset",
     "state",
     "page",
@@ -1224,6 +1233,8 @@ fn state(dashboard: &LiveDashboard, window: &Window, cx: &App) -> Value {
         "rows": dashboard.rows.len(),
         "renders": dashboard.renders,
         "plot_renders": dashboard.plots.renders(),
+        "motion_frames": dashboard.plots.motion_frames(),
+        "reduce_motion": cx.reduce_motion() || crate::hardware_motion::reduce_motion(),
         "plots_held": dashboard.plots.held(),
         "cards": cards,
     })

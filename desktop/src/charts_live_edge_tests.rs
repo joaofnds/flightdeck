@@ -12,6 +12,35 @@ const STEADY: f32 = 10.0;
 const BURST: f32 = 100.0;
 
 #[test]
+fn a_three_second_burst_keeps_its_three_peaks_when_the_long_view_draws_the_mean() {
+    // Chart the same fifteen seconds with room for one point and then for all fifteen.
+    // Three seconds at 100% among twelve at 20% draw a mean of 36%.
+    let values = readings(0, 14, |second| {
+        if (6..9).contains(&second) {
+            BURST
+        } else {
+            20.0
+        }
+    });
+    let positions = tick_positions(15);
+    let wide = sliding_geometry(0, 15, 75.0, &positions);
+    let narrow = sliding_geometry(0, 15, 4.0, &positions);
+
+    let mean = run_curves(&values, 0..15, &narrow);
+    let detail = run_curves(&values, 0..15, &wide);
+
+    assert_eq!(mean[0].points.len(), 1);
+    assert_eq!(drawn_at(mean[0].points[0].top), (4.0, 64.0));
+    let peaks: Vec<_> = detail[0]
+        .points
+        .iter()
+        .map(|point| drawn_at(point.top))
+        .filter(|&(_, y)| y == 0.0)
+        .collect();
+    assert_eq!(peaks, [(35.0, 0.0), (40.0, 0.0), (45.0, 0.0)]);
+}
+
+#[test]
 fn a_burst_reaches_the_right_edge_once_the_span_it_fills_ends() {
     // Goal: a burst that fills a span draws at its own height at the right edge in the frame
     // after its span's last reading. Method: chart fifteen minutes of a steady 10% whose newest

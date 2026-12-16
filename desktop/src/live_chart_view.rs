@@ -134,7 +134,6 @@ impl LiveDashboard {
             trailing,
             height,
         };
-        let time_row = chart_time_row(&axes, time);
         let reading = self.chart_headline(panel, index);
 
         div()
@@ -150,7 +149,7 @@ impl LiveDashboard {
             .py(px(8.0))
             .child(Self::chart_heading(panel, cx))
             .child(chart_plot_row(&panel.id, reading, axes, chart))
-            .child(time_row)
+            .child(div().h(px(crate::chart_axes::TIME_ROW_HEIGHT)))
             .child(self.chart_legends(panel, index, cx))
             .children(panel.caption.clone().map(timeline::timeline_caption_text))
     }
@@ -397,6 +396,25 @@ impl LiveDashboard {
             .child(hover)
     }
 
+    // The arriving point can be hit in the inset. A stationary pointer and a pinned
+    // selection still measure time over the plot alone.
+    fn chart_selection(
+        &self,
+        source: &SharedString,
+        inset: gpui::Pixels,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left_0()
+            .right(inset)
+            .min_w(px(1.0))
+            .children(self.reading_membership_observer(source.clone(), cx))
+            .children(self.drag_band(source))
+    }
+
     fn chart_hover_target(
         &self,
         panel: &Rc<Panel>,
@@ -409,17 +427,21 @@ impl LiveDashboard {
         let plot = Rc::new(PaintedPlot::of(self, panel));
         let hover = Rc::clone(&plot);
         let drag = (source.clone(), Rc::clone(&measured));
+        let inset = if charts::marks_cpu_point(panel) {
+            charts::PLOT_INSETS.right
+        } else {
+            px(0.0)
+        };
         let target = div()
             .id("plot-hover")
             .absolute()
             .top(charts::PLOT_INSETS.top)
-            .right(charts::PLOT_INSETS.right)
+            .right(charts::PLOT_INSETS.right - inset)
             .bottom(charts::PLOT_INSETS.bottom)
             .left(charts::PLOT_INSETS.left)
             .min_w(px(1.0))
             .min_h(px(1.0))
-            .children(self.reading_membership_observer(move_source.clone(), cx))
-            .children(self.drag_band(&source))
+            .child(self.chart_selection(&source, inset, cx))
             .on_mouse_move(
                 cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
                     this.chart_hover_target_moved(
@@ -876,7 +898,8 @@ impl LiveDashboard {
 /// The key the page keeps a hidden line of `panel`, line `index`, under.
 pub(crate) fn chart_legend_key(panel: &Panel, index: usize) -> String {
     let line = &panel.lines[index];
-    format!("{}\t{}", panel.id, line.name)
+    let identity = line.legend_id.as_ref().unwrap_or(&line.name);
+    format!("{}\t{identity}", panel.id)
 }
 
 /// A button of a chart card's heading, as tall as the heading and set in the muted small type.
@@ -1299,22 +1322,6 @@ fn chart_plot_row(
                     .map(|labels| charts::axis_column(labels, height, charts::AxisSide::Trailing)),
             ),
     )
-}
-
-/// The time labels under the plot, inset by the value axes on either side.
-fn chart_time_row(
-    axes: &PlotAxes,
-    time: Option<crate::chart_axes::TimeWindow>,
-) -> impl IntoElement + use<> {
-    let trailing_width = axes
-        .trailing
-        .iter()
-        .fold(px(0.0), |width, labels| width + labels.width);
-    div()
-        .pl(axes.leading.width)
-        .pr(trailing_width)
-        .h(px(crate::chart_axes::TIME_ROW_HEIGHT))
-        .child(charts::time_labels(time))
 }
 
 /// The target of the cell of a chart of states the pointer at `position` is on, which is the

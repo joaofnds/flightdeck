@@ -26,6 +26,7 @@ use crate::live_cpu_history::CPUHistory;
 use crate::live_cpu_history::files::history_seconds;
 use crate::live_executables::Executable;
 use crate::live_hover::{Preview, Target};
+use crate::live_projection::files_projection::AppColor;
 use crate::live_projection::{
     APP_LIST_ROUTE, BesideLines, COMPUTER_ROUTE, ChosenGroups, FILES_ROUTES, OVERVIEW_PLOT_PIXELS,
     OwnersDrawn, Shown, app_measures_join, files_point_index, files_point_seconds, newest_end,
@@ -683,6 +684,14 @@ impl LiveDashboard {
         Some(newest_wall_ns / NANOSECONDS_PER_SECOND) // floors to the second it was taken in
     }
 
+    /// Age of the reading, measured from its own timestamp even on a chart of long means.
+    pub(crate) fn latest_age(&self, now: SystemTime) -> Option<Duration> {
+        let newest = self.files_chart_shown()?.newest_wall_ns?;
+        now.duration_since(UNIX_EPOCH)
+            .ok()?
+            .checked_sub(Duration::from_nanos(newest))
+    }
+
     /// How many seconds up to the newest a page the files draw reaches back, their retention
     /// period up to an hour, none where they draw none of its charts.
     pub(crate) fn files_reach_seconds(&self) -> Option<u64> {
@@ -897,6 +906,8 @@ pub(super) struct FilesChart {
     seconds: Points,
     /// The charts of the last read, none before it.
     panels: Vec<Rc<Panel>>,
+    /// One App key per CPU line color, shared by Overview and CPU for this recording.
+    cpu_app_colors: Vec<AppColor>,
     /// The wall seconds the charts of the last read show, empty before it.
     panels_seconds: std::ops::Range<u64>,
     /// What the readouts read of the second the page chose or else the newest second the last read
@@ -1068,6 +1079,7 @@ impl FilesChart {
             last_read: LastRead::Pending,
             newest_wall_ns: None,
             panels: Vec::new(),
+            cpu_app_colors: Vec::new(),
             panels_seconds: 0..0,
             seconds_reader: Reader::new(),
             seconds: Points::new(&readout_lines()),
@@ -1367,7 +1379,7 @@ impl FilesChart {
     /// `shown`, the range the charts show: on the Apps page those of the totals of the App whose
     /// key is `app`, the App the page chose, and those of its `groups`.
     fn read_apps(
-        &self,
+        &mut self,
         route: &str,
         app: Option<&(KeyKind, Vec<u8>)>,
         groups: &ChosenGroups,
@@ -1378,7 +1390,7 @@ impl FilesChart {
             drawn.extend(page_app_groups(&self.points, groups, shown)?);
             Ok(drawn)
         } else {
-            page_apps(route, &self.points, shown)
+            page_apps(route, &self.points, shown, &mut self.cpu_app_colors)
         }
     }
 

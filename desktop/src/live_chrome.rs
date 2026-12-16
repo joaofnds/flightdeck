@@ -303,8 +303,22 @@ impl LiveDashboard {
         })
     }
 
+    pub(crate) fn source_status_at(&self, now: std::time::SystemTime) -> (String, Option<String>) {
+        let status = self.status_at(now);
+        let age = match status.as_str() {
+            "Live" | "Waiting" if self.chart_hover.is_none() => self.latest_age(now),
+            _ => None,
+        };
+        let label = age.map(|age| match age.as_secs() {
+            0 => "<1 s ago".into(),
+            seconds @ 1..60 => format!("{seconds} s ago"),
+            seconds => format!("{} min ago", seconds / 60),
+        });
+        (status, label)
+    }
+
     fn source_pill(&self) -> impl IntoElement {
-        let status = self.status();
+        let (status, age) = self.source_status_at(std::time::SystemTime::now());
         let dot = self.source_pill_dot();
 
         div()
@@ -316,7 +330,14 @@ impl LiveDashboard {
             .text_size(px(11.0))
             .text_color(rgb(MUTED))
             .child(div().size(px(6.0)).rounded_full().bg(rgb(dot)))
-            .child(status.clone())
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w(px(50.0))
+                    .child(status.clone())
+                    .children(age),
+            )
     }
 
     /// The prototype's range picker and go-to-latest button. The picker opens a menu that also

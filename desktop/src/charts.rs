@@ -12,7 +12,7 @@ use gpui::{
     linear_color_stop, linear_gradient, point, prelude::*, px, rgb, size,
 };
 
-pub use crate::chart_axes::{AxisSide, TimeWindow, axis_column, axis_labels, time_labels};
+pub use crate::chart_axes::{AxisSide, TimeWindow, axis_column, axis_labels};
 use crate::data::{Panel, Thinning};
 
 pub const BLUE: u32 = 0x0057_94f2;
@@ -82,30 +82,16 @@ pub fn plot_without_cursor(
     hidden: Rc<Vec<String>>,
     measured: Rc<Cell<Bounds<Pixels>>>,
     time: Option<TimeWindow>,
-    held_curves: Option<Rc<HeldCurves>>,
-) -> impl IntoElement {
-    plot_cursor(
-        panel,
-        inspection,
-        hidden,
-        measured,
-        (false, time),
-        held_curves,
-    )
-}
-
-fn plot_cursor(
-    panel: Rc<Panel>,
-    inspection: Inspection,
-    hidden: Rc<Vec<String>>,
-    measured: Rc<Cell<Bounds<Pixels>>>,
-    (show_cursor, time): (bool, Option<TimeWindow>),
-    held_curves: Option<Rc<HeldCurves>>,
+    (held_curves, frame): (Rc<HeldCurves>, crate::live_plot::Frame),
 ) -> impl IntoElement {
     canvas(
-        move |bounds, _, _| measured.set(bounds),
+        |_, _, _| (),
         move |bounds, (), window, cx| {
             let chart = plot_bounds(bounds);
+            let mut axis = bounds;
+            axis.origin.x += frame.offset(chart.size.width);
+            measured.set(axis);
+            let moving = plot_bounds(axis);
             crate::render_evidence::chart(&panel, inspection, chart, window);
             if matches!(panel.kind.as_str(), "line" | "self-chart") {
                 paint_grid(
@@ -117,32 +103,34 @@ fn plot_cursor(
             if let Some(time) = time {
                 if panel.kind != "timeline" {
                     let ticks = crate::chart_axes::time_ticks(time, f32::from(chart.size.width));
-                    paint_time_grid(chart, &ticks, window);
+                    let width = moving.size.width;
+                    let origin = point(moving.origin.x, bounds.bottom());
+                    crate::chart_axes::paint_time_labels(&ticks, origin, width, window, cx);
+                    clip_plot(chart, window, |window| {
+                        paint_time_grid(moving, &ticks, window);
+                    });
                 }
             }
-            clip_plot(chart, window, |window| match panel.kind.as_str() {
+            // Let the new CPU point enter through the right inset as the time axis slides.
+            let mut clip = chart;
+            if marks_cpu_point(&panel) {
+                clip.size.width += PLOT_INSETS.right;
+            }
+            clip_plot(clip, window, |window| match panel.kind.as_str() {
                 "timeline" => paint_timeline(&panel, chart, inspection, &hidden, (window, cx)),
                 "heatmap" => paint_heatmap(&panel, chart, inspection, &hidden, window),
                 "core-bars" | "pressure" => paint_bars(&panel, chart, inspection, &hidden, window),
                 _ => {
-                    let held_curves = held_curves.as_deref();
-                    paint_lines(&panel, chart, inspection, &hidden, held_curves, window);
+                    paint_lines(
+                        &panel,
+                        moving,
+                        inspection,
+                        &hidden,
+                        Some(&held_curves),
+                        window,
+                    );
                 }
             });
-            if !show_cursor {
-                return;
-            }
-            if panel.positions.is_some() {
-                if panel.selected_index.is_none() {
-                    return;
-                }
-            }
-            let fraction = fraction_in_view(&panel, &inspection, inspection.selected);
-            let x = chart.origin.x + chart.size.width * fraction;
-            window.paint_quad(fill(
-                Bounds::new(point(x, chart.origin.y), size(px(1.0), chart.size.height)),
-                alpha(TEXT, 0.5),
-            ));
         },
     )
     .w_full()
@@ -690,7 +678,12 @@ fn paint_curve(
         return;
     }
 
+    let accent = latest_cpu_point(panel, line, &curve, geometry);
     if curve.points.len() == 1 {
+        if let Some(position) = accent {
+            paint_cpu_point(position, tint, window);
+            return;
+        }
         let position = curve.points[0].top;
         window.paint_quad(fill(
             Bounds::new(position - point(px(1.5), px(1.5)), size(px(3.0), px(3.0))),
@@ -705,6 +698,43 @@ fn paint_curve(
     }
     if let Some(stroke) = paths.stroke {
         window.paint_path(stroke, rgb(tint));
+    }
+    if let Some(position) = accent {
+        paint_cpu_point(position, tint, window);
+    }
+}
+
+/// These charts draw and accept input in the right inset as a new point arrives.
+pub(crate) fn marks_cpu_point(panel: &Panel) -> bool {
+    matches!(panel.id.as_str(), "live-cpu" | "live-app-cpu")
+}
+
+/// Mark just the primary CPU line, at the same measured point its stroke reaches.
+fn latest_cpu_point(
+    panel: &Panel,
+    line: &crate::data::Line,
+    curve: &Curve,
+    geometry: &Geometry<'_>,
+) -> Option<Point<Pixels>> {
+    if !marks_cpu_point(panel) {
+        return None;
+    }
+    if panel.lines.first()?.name != line.name {
+        return None;
+    }
+    let clock = geometry.clock?;
+    let last = curve.readings.last()?;
+    if !clock.latest_complete(last.second, geometry.bounds.size.width) {
+        return None;
+    }
+    Some(curve.points.last()?.top)
+}
+
+fn paint_cpu_point(position: Point<Pixels>, tint: u32, window: &mut Window) {
+    for (radius, color) in [(px(5.5), alpha(tint, 0.24)), (px(2.75), rgb(tint))] {
+        let origin = position - point(radius, radius);
+        let bounds = Bounds::new(origin, size(radius * 2.0, radius * 2.0));
+        window.paint_quad(fill(bounds, color).corner_radii(radius));
     }
 }
 
@@ -1237,6 +1267,12 @@ impl ReadingClock {
         mean_span_seconds(self.window.span, width, self.stride(self.window.first))
     }
 
+    fn latest_complete(&self, second: u64, width: Pixels) -> bool {
+        let span = self.span_seconds(width);
+        let end = self.window.first + self.window.span;
+        self.end(second) == end - end % span
+    }
+
     /// Which span of `span_seconds` every second the reading taken in `second` covers lies in, or
     /// `None` for a reading that covers more than one span and stands for itself.
     fn span_index(&self, second: u64, span_seconds: u64) -> Option<u64> {
@@ -1538,14 +1574,6 @@ fn axis_extent(panel: &Panel, inspection: Inspection, hidden: &[String], axis: &
     extent
 }
 
-/// Where the reading at `index` sits across the plot, from 0 at its left to 1 at its right.
-fn fraction_in_view(panel: &Panel, inspection: &Inspection, index: usize) -> f32 {
-    panel.positions.as_deref().map_or_else(
-        || number(index - inspection.lower) / number((inspection.upper - inspection.lower).max(1)),
-        |positions| positions[index],
-    )
-}
-
 /// The prototype's tick spacing: about five ticks, each 1, 2, 2.5, 5 or 10 times a power of ten.
 fn decimal_step(span: f32) -> f32 {
     assert!(span > 0.0);
@@ -1814,6 +1842,18 @@ pub(crate) mod newest_drawn;
 #[cfg(test)]
 mod live_tests {
     use super::*;
+
+    #[test]
+    fn the_cpu_marker_stays_on_the_last_complete_span_or_disappears_in_a_gap() {
+        // The minute ends at 63. At this width points close on even seconds.
+        let clock = ReadingClock::of(TimeWindow { first: 3, span: 60 }, None, 1);
+        let width = px(150.0);
+
+        assert!(clock.latest_complete(61, width));
+        assert!(!clock.latest_complete(62, width));
+        assert!(!clock.latest_complete(59, width));
+        assert!(clock.latest_complete(62, px(300.0)));
+    }
 
     #[test]
     fn the_focus_ring_is_drawn_inside_the_element_so_a_transparent_one_stays_unfilled() {

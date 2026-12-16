@@ -163,6 +163,10 @@ fn a_page_the_files_draw_reads_live_while_their_newest_second_keeps_up(cx: &mut 
 
     let status = page.read_with(cx, |page, _| page.status_at(wall_second(newest + 1)));
     assert_eq!(status, "Live");
+    let age = page.read_with(cx, |page, _| page.latest_age(wall_second(newest + 1)));
+    assert_eq!(age, Some(Duration::from_secs(1)));
+    let future = page.read_with(cx, |page, _| page.latest_age(wall_second(newest - 1)));
+    assert_eq!(future, None);
 }
 
 #[gpui::test]
@@ -178,6 +182,10 @@ fn a_page_the_files_draw_waits_once_their_newest_second_falls_behind(cx: &mut Te
 
     let status = page.read_with(cx, |page, _| page.status_at(wall_second(newest + 10)));
     assert_eq!(status, "Waiting");
+    let later = page.read_with(cx, |page, _| {
+        page.source_status_at(wall_second(newest + 11))
+    });
+    assert_eq!(later, ("Waiting".into(), Some("11 s ago".into())));
 }
 
 #[gpui::test]
@@ -581,7 +589,7 @@ fn append_load_averages(recording: &Recording, run: [u8; 16], first: u64) {
 
 #[gpui::test]
 fn a_page_the_files_draw_offers_no_range_past_an_hour(cx: &mut TestAppContext) {
-    // Goal: the range picker of a page the files draw offers 5, 10, 15, 30 and 60 minutes, and
+    // Goal: the range picker of a page the files draw offers 1, 5, 10, 15, 30 and 60 minutes, and
     // none past an hour, though the files keep a day (TASK-224 AC #4).
     // Method: open Overview over files that keep a day, the default, open the range picker, and
     // look for each quick choice up to a day.
@@ -591,6 +599,7 @@ fn a_page_the_files_draw_offers_no_range_past_an_hour(cx: &mut TestAppContext) {
     crate::live_dashboard::input_tests::menu_control_bounds(&mut context, "time-range-5m");
 
     let offered = [
+        "time-range-1m",
         "time-range-5m",
         "time-range-10m",
         "time-range-15m",
@@ -600,7 +609,7 @@ fn a_page_the_files_draw_offers_no_range_past_an_hour(cx: &mut TestAppContext) {
         "time-range-1440m",
     ]
     .map(|selector| context.debug_bounds(selector).is_some());
-    assert_eq!(offered, [true, true, true, true, true, false, false]);
+    assert_eq!(offered, [true, true, true, true, true, true, false, false]);
     crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
 }
 

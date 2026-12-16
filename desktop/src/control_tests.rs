@@ -1588,6 +1588,20 @@ fn settings_opens_settings_and_page_answers_what_it_shows(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn reduced_motion_leaves_the_readings_available(cx: &mut TestAppContext) {
+    // Compare the same chart with animation suppressed and with the system preference restored.
+    let mut harness = ControlHarness::setup(cx);
+    let chart = harness.driver.result("chart live-cpu");
+
+    harness.driver.result("reduce-motion on");
+
+    assert_eq!(harness.driver.result("state")["reduce_motion"], true);
+    assert_eq!(harness.driver.result("chart live-cpu"), chart);
+    harness.driver.result("reduce-motion off");
+    harness.teardown();
+}
+
+#[gpui::test]
 fn animate_fans_turns_the_setting_on(cx: &mut TestAppContext) {
     // Goal: animate-fans on leaves the Animate fans switch on, as a press on the switch does,
     // so the control that resets it shows, with the notice of a window that keeps no preferences.

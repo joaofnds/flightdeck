@@ -80,6 +80,9 @@ pub type Peak = recording_files::read::ReadingName;
 #[serde(rename_all = "camelCase")]
 pub struct Line {
     pub name: String,
+    /// Identity of a line whose display name can pass to a different App.
+    #[serde(skip)]
+    pub legend_id: Option<String>,
     pub color: String,
     pub values: Vec<Option<f32>>,
     pub stack: Option<bool>,

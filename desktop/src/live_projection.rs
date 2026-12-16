@@ -592,6 +592,7 @@ fn panel_lines<O: Observations + ?Sized>(
         }
         lines.push(Line {
             name: reading.name.clone().into_owned(),
+            legend_id: None,
             color: reading.color.to_owned(),
             values,
             stack: reading.stack,

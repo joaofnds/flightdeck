@@ -1,6 +1,8 @@
+use num_traits::ToPrimitive;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, Bounds, Context, Entity, IntoElement, Pixels, Render, StyleRefinement, Window,
@@ -11,8 +13,95 @@ use crate::chart_axes::TimeWindow;
 use crate::charts::{self, HeldCurves, Inspection};
 use crate::data::Panel;
 
+#[cfg(test)]
+#[path = "live_plot_motion_tests.rs"]
+mod motion_tests;
+
 /// The most charts whose plots a page holds, well above the charts of every page together.
 const PLOTS_MAX: usize = 4096;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Motion {
+    Advance { start: Instant, span: u64 },
+    Range { start: Instant },
+}
+
+impl Motion {
+    fn between(before: TimeWindow, after: TimeWindow, start: Instant) -> Option<Self> {
+        if before.span != after.span {
+            return Some(Self::Range { start });
+        }
+
+        (after.first.checked_sub(before.first) == Some(1)).then_some(Self::Advance {
+            start,
+            span: after.span,
+        })
+    }
+
+    fn frame(self, now: Instant) -> Frame {
+        match self {
+            Self::Range { start } => {
+                let progress = now.duration_since(start).as_secs_f32() / 0.18;
+                if progress < 1.0 {
+                    Frame::Reveal { progress }
+                } else {
+                    Frame::Still
+                }
+            }
+            Self::Advance { start, span } => {
+                let elapsed = now.duration_since(start).as_secs_f32();
+                if elapsed >= 0.8 {
+                    return Frame::Still;
+                }
+
+                assert!(span > 0);
+                Frame::Slide {
+                    span,
+                    remaining: 1.0 - elapsed / 0.8,
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Frame {
+    Still,
+    Reveal { progress: f32 },
+    Slide { span: u64, remaining: f32 },
+}
+
+impl Frame {
+    /// Aim for half a physical pixel per frame. A long range needs only two steps.
+    fn delay(self, width: Pixels, scale: f32) -> Option<Duration> {
+        match self {
+            Self::Still => None,
+            Self::Reveal { .. } => Some(Duration::from_millis(16)),
+            Self::Slide { span, remaining } => {
+                let whole = Self::Slide {
+                    span,
+                    remaining: 1.0,
+                };
+                let distance = f32::from(whole.offset(width)) * scale;
+                let steps = (2.0 * distance).ceil().clamp(2.0, 40.0);
+                let step = (1.0 / f64::from(steps)).min(f64::from(remaining));
+                Some(Duration::from_secs_f64((0.8 * step).max(0.008)))
+            }
+        }
+    }
+
+    pub(crate) fn offset(self, width: Pixels) -> Pixels {
+        match self {
+            Self::Still | Self::Reveal { .. } => Pixels::ZERO,
+            Self::Slide { span, remaining } => {
+                let Some(seconds) = span.to_f32() else {
+                    unreachable!("a chart span fits in f32");
+                };
+                width / seconds * remaining
+            }
+        }
+    }
+}
 
 /// What a chart's plot shows. A plot that shows the same as in the last frame keeps the
 /// primitives GPUI drew for it then, so a frame that changes nothing a chart shows, such as a
@@ -22,6 +111,7 @@ pub(crate) struct Shown {
     inspection: Inspection,
     hidden: Rc<Vec<String>>,
     time: Option<TimeWindow>,
+    follows: bool,
 }
 
 impl Shown {
@@ -36,6 +126,7 @@ impl Shown {
             panel,
             hidden,
             time,
+            follows: false,
         }
     }
 
@@ -43,11 +134,25 @@ impl Shown {
     /// the page builds a new panel for new readings, and `Rc::make_mut` copies a panel a plot
     /// holds rather than changing it in place.
     fn same(&self, other: &Self) -> bool {
-        if !Rc::ptr_eq(&self.panel, &other.panel) {
+        if self.follows != other.follows || !Rc::ptr_eq(&self.panel, &other.panel) {
             return false;
         }
 
         (self.inspection, &self.hidden, self.time) == (other.inspection, &other.hidden, other.time)
+    }
+
+    fn transition(&self, previous: &Plot, now: Instant) -> Option<Motion> {
+        if !self.follows || !previous.shown.follows {
+            return None;
+        }
+
+        let before = previous.shown.time?;
+        let after = self.time?;
+        if before == after {
+            return previous.motion;
+        }
+
+        Motion::between(before, after, now)
     }
 }
 
@@ -56,29 +161,63 @@ impl Shown {
 /// moves the curves it drew rather than building them again.
 pub(crate) struct Plot {
     shown: Shown,
+    motion: Option<Motion>,
+    timer: Option<gpui::Task<()>>,
+    #[cfg(feature = "automation")]
+    motion_frames: Rc<Cell<u64>>,
     measured: Rc<Cell<Bounds<Pixels>>>,
     curves: Rc<HeldCurves>,
     renders: Rc<Cell<u64>>,
 }
 
 impl Render for Plot {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders.set(self.renders.get() + 1);
+        let frame = self.motion.map_or(Frame::Still, |motion| {
+            if window.is_visible() && !cx.reduce_motion() {
+                motion.frame(Instant::now())
+            } else {
+                Frame::Still
+            }
+        });
+        let width = charts::plot_bounds(self.measured.get()).size.width;
+        if let Some(delay) = frame.delay(width, window.scale_factor()) {
+            #[cfg(feature = "automation")]
+            self.motion_frames.set(self.motion_frames.get() + 1);
+            let timer = cx.background_executor().timer(delay);
+            self.timer = Some(cx.spawn(async move |view, cx| {
+                timer.await;
+                if let Some(view) = view.upgrade() {
+                    view.update(cx, |_, cx| cx.notify());
+                }
+            }));
+        } else {
+            self.motion = None;
+            self.timer = None;
+        }
 
-        charts::plot_without_cursor(
+        let plot = charts::plot_without_cursor(
             Rc::clone(&self.shown.panel),
             self.shown.inspection,
             Rc::clone(&self.shown.hidden),
             Rc::clone(&self.measured),
             self.shown.time,
-            Some(Rc::clone(&self.curves)),
-        )
+            (Rc::clone(&self.curves), frame),
+        );
+        let opacity = match frame {
+            Frame::Reveal { progress } => 0.65 + 0.35 * progress,
+            _ => 1.0,
+        };
+        gpui::div().size_full().opacity(opacity).child(plot)
     }
 }
 
 /// The plots of the charts the page drew in the last frame, by panel id. A plot holds its
 /// panel's readings, so the page lets go of a plot no frame drew.
 pub(crate) struct Plots {
+    following: Option<Instant>,
+    #[cfg(feature = "automation")]
+    motion_frames: Rc<Cell<u64>>,
     views: RefCell<BTreeMap<String, Held>>,
     renders: Rc<Cell<u64>>,
     curve_builds: Rc<Cell<u64>>,
@@ -92,6 +231,9 @@ struct Held {
 impl Plots {
     pub(crate) fn new() -> Self {
         Self {
+            following: None,
+            #[cfg(feature = "automation")]
+            motion_frames: Rc::new(Cell::new(0)),
             views: RefCell::new(BTreeMap::new()),
             renders: Rc::new(Cell::new(0)),
             curve_builds: Rc::new(Cell::new(0)),
@@ -101,6 +243,21 @@ impl Plots {
     /// How many times a plot has rendered, which the page's reports give.
     pub(crate) fn renders(&self) -> u64 {
         self.renders.get()
+    }
+
+    #[cfg(feature = "automation")]
+    pub(crate) fn motion_frames(&self) -> u64 {
+        self.motion_frames.get()
+    }
+
+    pub(crate) fn stop_motion(&self, cx: &mut App) {
+        for held in self.views.borrow().values() {
+            held.view.update(cx, |plot, _| {
+                plot.timer = None;
+                plot.motion = None;
+                plot.shown.follows = false;
+            });
+        }
     }
 
     /// How many curves the plots have built, which the page's reports give.
@@ -142,7 +299,8 @@ impl Plots {
     }
 
     /// Lets go of the plots the last frame did not draw, before the page draws the next.
-    pub(crate) fn begin_frame(&self) {
+    pub(crate) fn begin_frame(&mut self, following: Option<Instant>) {
+        self.following = following;
         let mut views = self.views.borrow_mut();
         views.retain(|_, held| held.drawn);
         for held in views.values_mut() {
@@ -155,30 +313,40 @@ impl Plots {
     /// window draws is drawn again only in the next frame.
     pub(crate) fn plot(
         &self,
-        shown: Shown,
+        mut shown: Shown,
         cx: &mut App,
     ) -> (AnyElement, Rc<Cell<Bounds<Pixels>>>) {
         let mut views = self.views.borrow_mut();
-        let (measured, curves) = if let Some(held) = views.get_mut(&shown.panel.id) {
+        shown.follows = self.following.is_some()
+            && matches!(
+                shown.panel.id.as_str(),
+                "live-cpu" | "live-cpu-apps" | "live-app-cpu" | "live-process-groups-cpu"
+            );
+        let (measured, curves, motion) = if let Some(held) = views.get_mut(&shown.panel.id) {
             held.drawn = true;
             let plot = held.view.read(cx);
             if plot.shown.same(&shown) {
                 return (plot_held(held.view.clone()), Rc::clone(&plot.measured));
             }
 
-            (Rc::clone(&plot.measured), Rc::clone(&plot.curves))
+            let motion = self.following.and_then(|now| shown.transition(plot, now));
+            (Rc::clone(&plot.measured), Rc::clone(&plot.curves), motion)
         } else {
             if views.len() >= PLOTS_MAX {
                 views.clear();
             }
 
             let curves = HeldCurves::new(Rc::clone(&self.curve_builds));
-            (Rc::new(Cell::new(Bounds::default())), Rc::new(curves))
+            (Rc::new(Cell::new(Bounds::default())), Rc::new(curves), None)
         };
 
         let id = shown.panel.id.clone();
         let plot = Plot {
             shown,
+            motion,
+            timer: None,
+            #[cfg(feature = "automation")]
+            motion_frames: Rc::clone(&self.motion_frames),
             measured: Rc::clone(&measured),
             curves,
             renders: Rc::clone(&self.renders),

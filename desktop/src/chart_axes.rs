@@ -135,10 +135,17 @@ pub fn axis_column(labels: AxisLabels, height: Pixels, side: AxisSide) -> impl I
     column
 }
 
-/// Local wall-clock labels at the same ticks the plot's time grid uses.
-#[must_use]
-pub fn time_labels(time: Option<TimeWindow>) -> impl IntoElement {
-    time_labels_between(time, PLOT_INSETS.left, PLOT_INSETS.right)
+pub(crate) fn paint_time_labels(
+    ticks: &[(f32, u64)],
+    origin: gpui::Point<Pixels>,
+    width: Pixels,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    for (fraction, label) in tick_labels(ticks) {
+        let x = origin.x + width * fraction;
+        paint_label(&label, point(x, origin.y), width, (window, cx));
+    }
 }
 
 /// Local wall-clock labels for a plot that starts `left` pixels in from the labels' left edge
@@ -158,10 +165,8 @@ pub fn time_labels_between(
 
             let plot_width = bounds.size.width - left - right;
             let ticks = time_ticks(time, f32::from(plot_width));
-            for (fraction, label) in tick_labels(&ticks) {
-                let x = bounds.origin.x + left + plot_width * fraction;
-                paint_label(&label, point(x, bounds.origin.y), plot_width, (window, cx));
-            }
+            let origin = point(bounds.origin.x + left, bounds.origin.y);
+            paint_time_labels(&ticks, origin, plot_width, window, cx);
         },
     )
     .size_full()
