@@ -1,7 +1,7 @@
 //! Sends commands to Flightdeck's pages and prints each JSON reply. A running app answers on its
 //! control socket: start it with `flightdeck --control SOCKET` from a build with the
-//! `automation` feature, then run `flightdeck-control --socket SOCKET --command state`. A saved
-//! recording answers with no app running: `flightdeck-control --recording PATH --command page`
+//! `automation` feature, then run `flightctl --socket SOCKET --command state`. A saved
+//! recording answers with no app running: `flightctl --recording PATH --command page`
 //! starts the `flightdeck` beside it for the run, which opens no window and ends with the run.
 
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
@@ -18,7 +18,7 @@ fn main() -> ExitCode {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(error) => {
-            eprintln!("flightdeck-control: {error}");
+            eprintln!("flightctl: {error}");
             ExitCode::from(2)
         }
     }

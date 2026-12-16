@@ -46,14 +46,14 @@ closes shows the live recording.
 
 A build with the `automation` feature can be driven without the screen. With
 `--control SOCKET` the window opens hidden and answers one command
-per line on that Unix socket with one JSON line. `flightdeck-control` sends them.
+per line on that Unix socket with one JSON line. `flightctl` sends them.
 `just desktop-automation` builds that app with the helpers it starts beside it:
 
 ```sh
 just desktop-automation
 target/debug/flightdeck --files /tmp/flightdeck-files --control /tmp/flightdeck.sock &
-target/debug/flightdeck-control --socket /tmp/flightdeck.sock --command help
-target/debug/flightdeck-control --socket /tmp/flightdeck.sock \
+target/debug/flightctl --socket /tmp/flightdeck.sock --command help
+target/debug/flightctl --socket /tmp/flightdeck.sock \
   --command 'navigate battery' --command 'move 500 420' \
   --command state --command 'screenshot /tmp/battery.png' --command quit
 ```
@@ -176,7 +176,7 @@ usage user_ns 500000000
 TEXT
 cargo run --locked -p recording_files --bin recording_write -- \
   --readings /tmp/stated.txt --output /tmp/stated-recording
-target/debug/flightdeck-control --socket /tmp/flightdeck.sock \
+target/debug/flightctl --socket /tmp/flightdeck.sock \
   --command 'open-recording /tmp/stated-recording' --command 'chart live-cpu'
 ```
 
@@ -184,7 +184,7 @@ A CPU's busy share is read from its four tick readings together, and a level's f
 `cpus` counts, so the chart above reads 45% for all cores, 30% for Performance and 60% for Super.
 The first second of a run has no share, since a share is a change from the second before.
 
-A check that only reads a saved recording needs no app. `flightdeck-control --recording PATH`
+A check that only reads a saved recording needs no app. `flightctl --recording PATH`
 asks the recording's pages with no app running, no window and no socket. It starts the
 `flightdeck` beside it with `--read PATH` for the run, which answers one command per line of its
 standard input with one JSON line and ends with the input, and it never writes to the recording.
@@ -194,7 +194,7 @@ there, and refuse by name those that need the running app, such as `quit`, `clic
 and `retention`:
 
 ```sh
-target/debug/flightdeck-control --recording /tmp/stated-recording \
+target/debug/flightctl --recording /tmp/stated-recording \
   --command 'navigate cpu' --command 'hold 1700000001' --command page
 ```
 

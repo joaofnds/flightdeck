@@ -115,7 +115,7 @@ SHA-256 identities:
 | Executable | SHA-256 |
 | --- | --- |
 | `flightdeck` | `9a5222b5aba807cabacc8d8012a49691fcb4b7ef9f62bf6e8748ec75bc314bf9` |
-| `flightdeck-control` | `1963146e4d1f54f68bf3863e6cd111ec1895695abd6dbaa92f3e9ecc232d49cb` |
+| `flightctl` | `1963146e4d1f54f68bf3863e6cd111ec1895695abd6dbaa92f3e9ecc232d49cb` |
 | `resume_bench` | `b304d649512af600859112e0fddb8440beefebcc624b3040073a31a1a1dca871` |
 
 The fixture froze the newest 150 sealed windows of the real recording. With the CPU page
@@ -199,10 +199,10 @@ identities:
 | Executable | SHA-256 |
 | --- | --- |
 | `flightdeck` | `7fcdf50e4644f8c528ba20f27231c5192b015cc0f43fc1a65a8a0a87278e58f9` |
-| `flightdeck-control` | `1963146e4d1f54f68bf3863e6cd111ec1895695abd6dbaa92f3e9ecc232d49cb` |
+| `flightctl` | `1963146e4d1f54f68bf3863e6cd111ec1895695abd6dbaa92f3e9ecc232d49cb` |
 | `resume_bench` | `5d8277fec5fc29f4544a5eb947f31fc7fb96b63be2529805491efbf1dcbd6236` |
 | base `flightdeck` | `6913f92c01b17c23171cf30a308c9e5091bf0efc0541869a945a9d590fe1d8ff` |
-| base `flightdeck-control` | `d9f87594209bf13a9029a38222a309ff36ba8196bda0cf8470f92fd98038b19d` |
+| base `flightctl` | `d9f87594209bf13a9029a38222a309ff36ba8196bda0cf8470f92fd98038b19d` |
 
 At 60 minutes, Overview's CPU, Memory, Disk and Energy charts by App drew their Apps
 across the whole hour, and a hover on the older part of the CPU and Memory charts listed
@@ -305,14 +305,14 @@ export CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true
 cargo build --locked --release --target-dir target/files-measure -p collector \
   --bin collector --bin recording_build
 cargo build --locked --release --target-dir target/files-measure \
-  --manifest-path desktop/Cargo.toml --features automation --bin flightdeck --bin flightdeck-control
+  --manifest-path desktop/Cargo.toml --features automation --bin flightdeck --bin flightctl
 ```
 
 For native samples:
 
 ```console
 flightdeck --files FILES --control SOCKET --minutes 15 --seconds 120
-flightdeck-control --socket SOCKET --command show --command profile-resume \
+flightctl --socket SOCKET --command show --command profile-resume \
   --command 'range 5' --command profile-cycle
 ```
 
@@ -351,10 +351,10 @@ than the run, since the app quits when it elapses:
 
 ```console
 flightdeck --files FILES --control SOCKET --minutes 15 --seconds 600
-flightdeck-control --socket SOCKET --command show --command profile-resume
-flightdeck-control --socket SOCKET --command 'profile-range 60'
-flightdeck-control --socket SOCKET --command 'navigate cpu'
-flightdeck-control --socket SOCKET --command 'profile-navigate overview'
+flightctl --socket SOCKET --command show --command profile-resume
+flightctl --socket SOCKET --command 'profile-range 60'
+flightctl --socket SOCKET --command 'navigate cpu'
+flightctl --socket SOCKET --command 'profile-navigate overview'
 ```
 
 Send `profile-resume` before the timed commands: `profile-navigate`, `profile-range` and

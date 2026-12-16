@@ -1,4 +1,4 @@
-//! Runs the built `flightdeck-control` on a recording that states its readings, with no
+//! Runs the built `flightctl` on a recording that states its readings, with no
 //! Flightdeck app running, as a check of a change to the pages does.
 
 #[cfg(not(feature = "automation"))]
@@ -8,7 +8,7 @@ fn a_build_without_the_automation_feature_says_what_a_recording_needs() {
     // build does, since only a build with the automation feature reads one.
     // Method: ask the CLI of a build without the feature about a recording, and read how it
     // ends.
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_flightdeck-control"))
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_flightctl"))
         .args(["--recording", "/tmp/none", "--command", "state"])
         .output()
         .unwrap();
@@ -49,7 +49,7 @@ fn a_run_takes_a_socket_or_a_recording_and_never_both() {
     ];
 
     let outputs = sources.map(|source| {
-        std::process::Command::new(env!("CARGO_BIN_EXE_flightdeck-control"))
+        std::process::Command::new(env!("CARGO_BIN_EXE_flightctl"))
             .args(source)
             .args(["--command", "state"])
             .output()
@@ -107,9 +107,9 @@ mod automation {
         recording
     }
 
-    /// What `flightdeck-control` printed and how it ended, asked `commands` of `recording`.
+    /// What `flightctl` printed and how it ended, asked `commands` of `recording`.
     fn control(recording: &Path, commands: &[&str]) -> Output {
-        let mut control = Command::new(env!("CARGO_BIN_EXE_flightdeck-control"));
+        let mut control = Command::new(env!("CARGO_BIN_EXE_flightctl"));
         control.arg("--recording").arg(recording);
         for command in commands {
             control.arg("--command").arg(command);
