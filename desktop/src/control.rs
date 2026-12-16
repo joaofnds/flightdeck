@@ -1,6 +1,7 @@
 //! The control socket. A test or an agent drives the running window by writing one command
 //! per line to a Unix socket and reads one JSON reply per line. Its window opens hidden;
-//! only an explicit show command takes focus. Built only with the automation feature.
+//! only an explicit show command takes focus. The app outlives its window, so a command can
+//! close the window and another show it again. Built only with the automation feature.
 //! Screenshots render GPUI's frame offscreen, excluding native animation surfaces.
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -204,7 +205,7 @@ fn converse(stream: UnixStream, commands: &CommandSender) -> Result<(), String> 
 }
 
 /// The answer to a command sent while the app has no window to carry it out.
-const WINDOW_CLOSED: &str = "the window is closed";
+const WINDOW_CLOSED: &str = "the window is closed; open it with show";
 
 /// Runs the socket's commands on the app's foreground, each in the app's window, for as long as
 /// the socket lives.
@@ -216,6 +217,8 @@ pub fn install(commands: Commands, cx: &mut App) {
         while let Some(command) = commands.next().await {
             install_park(&mut parked, cx);
             let answer = install_answer(&command.line, cx).await;
+            // A show may have opened a window, which the real pointer must not hover either.
+            install_park(&mut parked, cx);
             if command.reply.send(answer).is_err() {
                 eprintln!("Control: the connection closed before its reply");
             }
@@ -254,8 +257,15 @@ fn install_park(parked: &mut Option<gpui::WindowId>, cx: &mut gpui::AsyncApp) {
 /// The reply to one command, which the app's window carries out.
 async fn install_answer(line: &str, cx: &mut gpui::AsyncApp) -> String {
     let Some(window) = cx.update(|cx| install_window(cx)) else {
-        return failure(WINDOW_CLOSED);
+        return install_answer_closed(line, cx);
     };
+    if line.split_whitespace().next() == Some("close") {
+        let window = gpui::AnyWindowHandle::from(window);
+        return match window.update(cx, |_, window, _| window.remove_window()) {
+            Ok(()) => success(&Value::Null),
+            Err(_) => failure(WINDOW_CLOSED),
+        };
+    }
     let Ok(dashboard) = window.entity(cx) else {
         return failure(WINDOW_CLOSED);
     };
@@ -268,6 +278,25 @@ async fn install_answer(line: &str, cx: &mut gpui::AsyncApp) -> String {
     match respond(line, &dashboard, &mut context).await {
         Some(answer) => answer,
         None => failure(WINDOW_CLOSED),
+    }
+}
+
+/// The reply to one command sent while the app has no window: show opens the window again, as a
+/// click on the menu bar item does, and quit and help need none.
+fn install_answer_closed(line: &str, cx: &mut gpui::AsyncApp) -> String {
+    let result = match line.split_whitespace().next() {
+        Some("show") => cx.update(crate::live_launch::shown).map(|()| Value::Null),
+        Some("quit") => {
+            cx.update(|cx| cx.quit());
+            Ok(Value::Null)
+        }
+        Some("help") => Ok(json!(HELP)),
+        _ => Err(WINDOW_CLOSED.to_owned()),
+    };
+
+    match result {
+        Ok(value) => success(&value),
+        Err(error) => failure(&error),
     }
 }
 
@@ -339,7 +368,7 @@ async fn respond(
         })
         .ok()?;
     Some(match result {
-        Ok(value) => json!({"ok": true, "result": value}).to_string(),
+        Ok(value) => success(&value),
         Err(error) => failure(&error),
     })
 }
@@ -553,6 +582,10 @@ fn draw(dashboard: &Entity<LiveDashboard>, window: &mut Window, cx: &mut App) {
     window.draw(cx).clear(cx);
 }
 
+fn success(result: &Value) -> String {
+    json!({"ok": true, "result": result}).to_string()
+}
+
 fn failure(error: &str) -> String {
     json!({"ok": false, "error": error}).to_string()
 }
@@ -710,6 +743,7 @@ const HELP: &[&str] = &[
     "rows",
     "hovers",
     "show",
+    "close",
     "minimize",
     "navigate ROUTE",
     "inspect SECOND",

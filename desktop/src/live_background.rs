@@ -18,6 +18,9 @@ pub(super) struct Reopening {
     pub hardware: bool,
     /// The files the window draws from.
     pub files: PathBuf,
+    /// Whether the app takes the control socket's commands, so the window opened again reads
+    /// its pages while hidden, as the first did.
+    pub controlled: bool,
 }
 
 struct Background {
@@ -119,6 +122,7 @@ fn reopen(cx: &mut App) -> Result<(), String> {
     let background = cx.global_mut::<Background>();
     let state = background.kept.take();
     let reopening = &background.reopening;
+    let controlled = reopening.controlled;
     let start = super::Start {
         named_page: None,
         named_range: None,
@@ -131,6 +135,7 @@ fn reopen(cx: &mut App) -> Result<(), String> {
             state,
             start,
             control: None,
+            controlled,
         },
         cx,
     )

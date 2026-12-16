@@ -22,6 +22,8 @@ mod preferences;
 #[path = "recording_process.rs"]
 mod recording_process;
 
+#[cfg(feature = "automation")]
+pub(crate) use background::shown;
 pub use collection::{collector_cleanup, collector_progress, collector_status, retry_collector};
 
 pub(crate) fn animate_fans(cx: &App) -> bool {
@@ -50,15 +52,18 @@ pub fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
     let files = files(options)?;
     let older_expiry = older_recording_switch(options, &files)?;
     let collector = session(&files)?;
-    let reopening = users_own(options).then(|| background::Reopening {
+    let controlled = control.is_some();
+    let reopening = (users_own(options) || controlled).then(|| background::Reopening {
         hardware: options.hardware,
         files: files.clone(),
+        controlled,
     });
     let preferences_path = preferences_path(options);
     let opening = Opening {
         state: None,
         start: start(options, files),
         control,
+        controlled,
     };
     let application = crate::diagnostics::application();
     crate::diagnostics::verify_text_backend(&application.text_system())?;
@@ -111,8 +116,12 @@ fn run_install(installed: Installed, cx: &mut App) {
         preferences::install(preferences_path, cx);
     }
     if let Some(reopening) = reopening {
+        // A controlled app observes a build, so it stays out of the user's menu bar.
+        let menu_bar = !reopening.controlled;
         background::install(reopening, cx);
-        background::install_menu_bar(cx);
+        if menu_bar {
+            background::install_menu_bar(cx);
+        }
     } else {
         cx.on_window_closed(|cx, _window_id| {
             if cx.windows().is_empty() {
@@ -156,14 +165,20 @@ fn start(options: &Options, files: PathBuf) -> Start {
 struct Opening {
     state: Option<crate::live_dashboard::WindowState>,
     start: Start,
+    /// The control socket's commands, which a launch that names a socket brings. Its window
+    /// opens hidden.
     control: Option<Control>,
+    /// Whether the app takes the control socket's commands, so the window reads its pages
+    /// while hidden.
+    controlled: bool,
 }
 
 /// Whether the window is the user's own, on the screen until they close it and recording into
 /// their own recording, which a launch that names no files opens. A window that observes a build,
 /// timed or under the control socket, records into files the launch names, so it never costs the
-/// user their recording. Only the user's own window outlives its closing, keeps their
-/// preferences, deletes an older version's recording and asks that recording's recorder to stop.
+/// user their recording. Only the user's own window keeps their preferences, deletes an older
+/// version's recording and asks that recording's recorder to stop. It outlives its closing, as
+/// does a window under the control socket, whose commands close it and show it again.
 fn users_own(options: &Options) -> bool {
     options.files.is_none()
 }
@@ -189,10 +204,10 @@ fn open_window(opening: Opening, cx: &mut App) -> Result<(), String> {
         state,
         start,
         control,
+        controlled,
     } = opening;
     let title = crate::live_source_mode::SourceMode::Live.title();
-    let controlled = control.is_some();
-    let hidden = controlled;
+    let hidden = control.is_some();
     let (bounds, display_id) = preferences::placement(size(px(1320.0), px(900.0)), cx);
     let window = WindowOptions {
         window_bounds: Some(bounds),

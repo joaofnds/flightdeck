@@ -88,6 +88,7 @@ fn run_prepare(
     let reopening = background::Reopening {
         hardware: options.hardware,
         files,
+        controlled: false,
     };
     let preferences_path = preferences_path(options);
     let application = crate::diagnostics::application();

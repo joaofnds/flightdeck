@@ -65,7 +65,11 @@ viewport, the scroll position, Settings state and animation counters. Under `inc
 they ran. `discarded_pages` counts pages completed for obsolete requests.
 `show` shows and
 focuses this window as a click on the menu bar icon does, so once `profile-resume` has run it
-starts a measurement epoch; `minimize` minimizes it. `rows` lists the page's rows, which
+starts a measurement epoch; `minimize` minimizes it. `close` closes the window as its close
+button does. The app goes on recording with no window, and answers every command but `show`,
+`quit` and `help` with `the window is closed; open it with show`. `show` then opens the window
+again on the page, the range and the hold the closed one was left on. A controlled app puts
+no item in the menu bar. `rows` lists the page's rows, which
 `reveal ROW_KEY` scrolls to the top. `page` answers what the page shows as data, so reading a
 chart, a ranking or a card takes no screenshot: the range and the second the window shows,
 then every row in the window's order, each with its `key`, its `kind` and what its view draws.

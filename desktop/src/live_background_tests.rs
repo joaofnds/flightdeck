@@ -210,6 +210,48 @@ fn a_click_on_the_menu_bar_icon_times_its_show_from_the_click(cx: &mut TestAppCo
     harness.teardown();
 }
 
+#[cfg(feature = "automation")]
+#[gpui::test]
+fn close_closes_the_window_and_the_app_goes_on_answering(cx: &mut TestAppContext) {
+    // Goal: the close command closes the window as the user does, and the app goes on taking
+    // commands, answering one that needs the window with how to open it again.
+    // Method: launch a window that takes commands, send close, count the windows, and send
+    // page.
+    let mut harness = BackgroundHarness::setup(cx);
+    let commands = harness.launch_controlled();
+
+    let closed = harness.command(&commands, "close");
+
+    assert_eq!(closed, serde_json::json!({"ok": true, "result": null}));
+    assert_eq!(harness.window_count(), 0);
+    assert_eq!(
+        harness.command(&commands, "page"),
+        serde_json::json!({"ok": false, "error": "the window is closed; open it with show"})
+    );
+    harness.teardown();
+}
+
+#[cfg(feature = "automation")]
+#[gpui::test]
+fn show_opens_a_closed_window_again_on_the_page_it_was_left_on(cx: &mut TestAppContext) {
+    // Goal: the show command opens a closed window again, as a click on the menu bar item does,
+    // on the page the user left, and that window takes commands too.
+    // Method: launch a window that takes commands, open the CPU page, send close and then show,
+    // count the windows, and read the route from page.
+    let mut harness = BackgroundHarness::setup(cx);
+    let commands = harness.launch_controlled();
+    harness.command(&commands, "navigate cpu");
+    harness.command(&commands, "close");
+    let closed = harness.window_count();
+
+    let shown = harness.command(&commands, "show");
+
+    assert_eq!(shown, serde_json::json!({"ok": true, "result": null}));
+    assert_eq!((closed, harness.window_count()), (0, 1));
+    assert_eq!(harness.command(&commands, "page")["result"]["route"], "cpu");
+    harness.teardown();
+}
+
 #[gpui::test]
 fn showing_after_the_window_closed_opens_it_as_the_user_left_it(cx: &mut TestAppContext) {
     // Goal: closing the window keeps its size, its page, the range picked and the series
@@ -428,6 +470,7 @@ impl BackgroundHarness {
         let reopening = Reopening {
             hardware: false,
             files,
+            controlled: false,
         };
         cx.update(|cx| {
             super::super::collection::install(Box::new(session), cx);
@@ -453,11 +496,50 @@ impl BackgroundHarness {
                 files: self.root.join("recording"),
             },
             control: None,
+            controlled: false,
         };
         self.cx
             .update(|cx| super::super::open_window(opening, cx))
             .unwrap();
         self.cx.run_until_parked();
+    }
+
+    /// Opens a live window as a launch that named a control socket does, and answers the
+    /// socket's end of its commands.
+    #[cfg(feature = "automation")]
+    fn launch_controlled(&mut self) -> crate::control::CommandSender {
+        let (sender, commands) = crate::control::command_channel();
+        let opening = super::super::Opening {
+            state: None,
+            start: super::super::Start {
+                named_page: None,
+                named_range: None,
+                seconds: None,
+                hardware: false,
+                files: self.root.join("recording"),
+            },
+            control: Some(commands),
+            controlled: true,
+        };
+        self.cx
+            .update(|cx| super::super::open_window(opening, cx))
+            .unwrap();
+        self.cx.run_until_parked();
+
+        sender
+    }
+
+    /// What the app answers `line` with, sent as the socket sends it.
+    #[cfg(feature = "automation")]
+    fn command(
+        &mut self,
+        commands: &crate::control::CommandSender,
+        line: &str,
+    ) -> serde_json::Value {
+        let replies = commands.ask(line).unwrap();
+        self.cx.run_until_parked();
+
+        serde_json::from_str(&replies.try_recv().unwrap()).unwrap()
     }
 
     fn close_windows(&mut self) {
