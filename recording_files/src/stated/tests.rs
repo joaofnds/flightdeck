@@ -12,8 +12,9 @@ fn output(label: &str) -> PathBuf {
 #[test]
 fn write_writes_the_readings_the_text_states() {
     // Goal: the recording holds each second the text states, with the readings stated for it.
-    // Method: state three seconds of one CPU, idle, then busy 30 and 60 of its 100 ticks, each of its four tick readings stated, write
-    // them, and read the CPU's busy share of each second back from the recording.
+    // Method: state three seconds of one CPU, idle, then busy 30 and 60 of its 100 ticks, each
+    // of its four tick readings stated, write them, and read the CPU's busy share of each second
+    // back from the recording.
     let output = output("readings");
     let text = "\
         # One CPU.\n\
@@ -169,7 +170,8 @@ refusal_cases! {
         "second 5\nprocess 7 a\nusage user_ns 1\nusage user_ns 2\n"
         => "line 4: user_ns is stated twice for this process";
     write_refuses_a_process_stated_twice_in_a_second:
-        "second 5\nprocess 7 a\nprocess 7 b\n" => "line 3: process 7 is stated twice in this second";
+        "second 5\nprocess 7 a\nprocess 7 b\n"
+        => "line 3: process 7 is stated twice in this second";
     write_refuses_a_word_past_a_statement_s_end:
         "second 5 6\n" => "line 1: \"6\" is past the statement's end";
     write_refuses_a_statement_cut_short:
