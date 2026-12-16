@@ -167,6 +167,10 @@ reading cpu_user_ticks.0 30
 reading cpu_system_ticks.0 0
 reading cpu_nice_ticks.0 0
 reading cpu_idle_ticks.0 70
+reading cpu_user_ticks.1 60
+reading cpu_system_ticks.1 0
+reading cpu_nice_ticks.1 0
+reading cpu_idle_ticks.1 40
 process 100 alpha /Applications/Alpha Two.app
 usage user_ns 500000000
 TEXT
@@ -176,8 +180,9 @@ target/debug/flightdeck-control --socket /tmp/flightdeck.sock \
   --command 'open-recording /tmp/stated-recording' --command 'chart live-cpu'
 ```
 
-A CPU's busy share is read from its four tick readings together, and the first second of a
-run has none, since a share is a change from the second before.
+A CPU's busy share is read from its four tick readings together, and a level's from every CPU
+`cpus` counts, so the chart above reads 45% for all cores, 30% for Performance and 60% for Super.
+The first second of a run has no share, since a share is a change from the second before.
 
 Timed interactive live windows accept `--seconds 1..1800`. Run
 `target/release/flightdeck --files /tmp/flightdeck-files --seconds 900`
