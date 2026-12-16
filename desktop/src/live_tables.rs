@@ -16,9 +16,7 @@ impl LiveDashboard {
     pub fn process_group_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let selected = self.process_group_selected();
         let selector = format!("process-group-picker:{selected}");
-        let state = self
-            .process_history_state()
-            .unwrap_or_else(|| "Process histories · grouped by name, not PID".into());
+        let state = self.process_group_state();
         let picker = div()
             .flex()
             .items_center()
@@ -62,7 +60,14 @@ impl LiveDashboard {
         bar
     }
 
-    fn process_group_selected(&self) -> String {
+    /// The line beside the picker: what the process histories cover, or why a group has none.
+    pub(crate) fn process_group_state(&self) -> String {
+        self.process_history_state()
+            .unwrap_or_else(|| "Process histories · grouped by name, not PID".into())
+    }
+
+    /// What the picker names: the group the histories show, or that they show every group.
+    pub(crate) fn process_group_selected(&self) -> String {
         let Some(key) = self.displayed_group() else {
             return "All process groups".into();
         };

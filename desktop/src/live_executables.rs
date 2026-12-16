@@ -49,6 +49,8 @@ pub const COLUMNS: [&str; 7] = [
     "Wakeups/s",
     "Threads",
 ];
+/// What stands for a row of the table whose group the shown second does not hold.
+pub(crate) const ROW_UNAVAILABLE: &str = "Executable unavailable";
 /// The reading of a cell whose reading is missing, which the prototype marks so.
 const MISSING: &str = "—";
 /// The index of Disk I/O in `COLUMNS`.
@@ -172,9 +174,8 @@ const TABLE_WIDTHS: [f32; COLUMNS.len() + 2] = [
     71.8,
 ];
 
-/// The heading of the process group table, the top of the prototype's bordered panel, which it
-/// closes too when `last`.
-pub fn table_header(last: bool, scroll: &gpui::ScrollHandle) -> impl IntoElement {
+/// The process group table's headings, in the order of its columns.
+pub(crate) fn table_headings() -> [String; COLUMNS.len() + 2] {
     let headings = ["Process group", "Instances"]
         .into_iter()
         .chain(COLUMNS)
@@ -184,9 +185,15 @@ pub fn table_header(last: bool, scroll: &gpui::ScrollHandle) -> impl IntoElement
         unreachable!("The table has one heading for each column");
     };
 
+    headings
+}
+
+/// The heading of the process group table, the top of the prototype's bordered panel, which it
+/// closes too when `last`.
+pub fn table_header(last: bool, scroll: &gpui::ScrollHandle) -> impl IntoElement {
     crate::live_panel_table::header("app-columns-executables", last, scroll).child(
         crate::live_panel_table::cells(
-            headings,
+            table_headings(),
             &TABLE_WIDTHS,
             |_, text| format!("app-column:executables:{text}"),
             crate::live_panel_table::NameCell::Text,
@@ -201,10 +208,10 @@ impl LiveDashboard {
         let Some(group) = self.reading_executables().get(index) else {
             return div()
                 .text_color(rgb(MUTED))
-                .child("Executable unavailable")
+                .child(ROW_UNAVAILABLE)
                 .into_any_element();
         };
-        let selected = self.displayed_group() == Some(&group.key);
+        let selected = self.executable_row_selected(group);
         let key = group.key.clone();
         let metrics = group.metrics();
         let disk_selector = format!("executable-disk:{}:{}", group.key, metrics[DISK_COLUMN]);
@@ -264,6 +271,11 @@ impl LiveDashboard {
 }
 
 impl LiveDashboard {
+    /// Whether the process histories show `group`, so its row is the pressed one.
+    pub(crate) fn executable_row_selected(&self, group: &Executable) -> bool {
+        self.displayed_group() == Some(&group.key)
+    }
+
     pub(crate) fn select_executable(&mut self, executable: Option<String>) {
         // Closing the picker can uncover a plot directly under the click.
         self.pointer = crate::live_hover::controller::PointerPlace::AtPick;

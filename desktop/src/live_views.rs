@@ -9,7 +9,7 @@ use crate::live_sections::Section;
 #[path = "live_chrome.rs"]
 pub(crate) mod chrome;
 #[path = "live_computer_view.rs"]
-mod computer_view;
+pub(crate) mod computer_view;
 #[path = "live_cpu_top_view.rs"]
 pub(crate) mod cpu_top_view;
 #[path = "live_summary.rs"]

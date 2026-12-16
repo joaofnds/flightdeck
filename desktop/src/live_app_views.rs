@@ -41,6 +41,9 @@ const _: () = {
     ));
 };
 
+/// What the control under the process group table is called.
+pub(crate) const PROCESS_GROUPING_LABEL: &str = "About process grouping and snapshot coverage";
+
 impl LiveDashboard {
     pub fn app_selector(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
@@ -51,16 +54,7 @@ impl LiveDashboard {
     }
 
     fn app_selector_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let label = match self.current_app() {
-            Some(app) => app_name(app),
-            None => {
-                if self.request.app.is_some() {
-                    "Selected App is not on this page".into()
-                } else {
-                    "Select an App".into()
-                }
-            }
-        };
+        let label = self.app_selector_label();
         let context = self.app_selector_context();
         let selector = format!("app-context:{context}");
 
@@ -111,9 +105,23 @@ impl LiveDashboard {
             .child(self.find_process_button(cx))
     }
 
+    /// What the App picker names: the App the page shows, or why it shows none.
+    pub(crate) fn app_selector_label(&self) -> String {
+        match self.current_app() {
+            Some(app) => app_name(app),
+            None => {
+                if self.request.app.is_some() {
+                    "Selected App is not on this page".into()
+                } else {
+                    "Select an App".into()
+                }
+            }
+        }
+    }
+
     /// The prototype's line beside the App picker: how many process groups the selected
     /// second shows, and that second.
-    fn app_selector_context(&self) -> String {
+    pub(crate) fn app_selector_context(&self) -> String {
         let Some(second) = self.shown_second() else {
             return "Waiting for readings".into();
         };
@@ -137,7 +145,7 @@ impl LiveDashboard {
     /// group and how much of the App this second's readings cover.
     pub fn process_grouping_about(&self) -> impl IntoElement {
         let help = self.process_grouping_help();
-        let label = "About process grouping and snapshot coverage";
+        let label = PROCESS_GROUPING_LABEL;
 
         div()
             .id("process-grouping-about")

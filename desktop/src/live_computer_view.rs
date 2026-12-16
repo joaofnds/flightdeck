@@ -88,19 +88,17 @@ pub(super) fn view(
     dashboard: &crate::live_dashboard::LiveDashboard,
     cx: &mut Context<crate::live_dashboard::LiveDashboard>,
 ) -> impl IntoElement {
-    let inventory = view_inventory(dashboard);
-    assert!(inventory.len() <= 16);
     div()
         .flex()
         .flex_col()
         .gap(px(14.0))
-        .child(model_card(&inventory, dashboard.source()))
+        .child(model_card(&model_card_text(dashboard)))
         .child(schematic_reference(dashboard, cx))
 }
 
 /// The model card's rows: those of the facts of the second the files show, loading until a file
 /// names them and unavailable after a read of them failed.
-fn view_inventory(dashboard: &crate::live_dashboard::LiveDashboard) -> Vec<(String, String)> {
+fn model_card_inventory(dashboard: &crate::live_dashboard::LiveDashboard) -> Vec<(String, String)> {
     if dashboard.files_read_failed() {
         crate::live_inventory::rows_unread()
     } else {
@@ -108,14 +106,37 @@ fn view_inventory(dashboard: &crate::live_dashboard::LiveDashboard) -> Vec<(Stri
     }
 }
 
-/// The card of the Mac `inventory` describes, headed by its name where Flightdeck knows one and
-/// otherwise by where its readings come from, given by `source`.
-fn model_card(inventory: &[(String, String)], source: SourceMode) -> impl IntoElement {
-    let (title, generation) = match (inventory_value(inventory, "Model identifier"), source) {
+/// What the model card says of a Mac: the heading and the line under it, then each
+/// specification with its label.
+pub(crate) struct ModelCard {
+    pub(crate) title: &'static str,
+    pub(crate) generation: &'static str,
+    pub(crate) specifications: [(&'static str, String); 5],
+}
+
+/// The model card of the Mac `dashboard` shows, headed by its name where Flightdeck knows one and
+/// otherwise by where its readings come from.
+pub(crate) fn model_card_text(dashboard: &crate::live_dashboard::LiveDashboard) -> ModelCard {
+    let inventory = model_card_inventory(dashboard);
+    assert!(inventory.len() <= 16);
+    let model = inventory_value(&inventory, "Model identifier");
+    let (title, generation) = match (model, dashboard.source()) {
         ("Mac17,8", _) => ("MacBook Pro", "16-inch · 2026"),
         (_, SourceMode::Live) => ("This Mac", "Current hardware inventory"),
         (_, SourceMode::Recorded) => ("The Mac that recorded", "Saved hardware inventory"),
     };
+
+    ModelCard {
+        title,
+        generation,
+        specifications: model_card_text_specifications(&inventory),
+    }
+}
+
+/// The card `card` describes a Mac with.
+fn model_card(card: &ModelCard) -> impl IntoElement {
+    let title = card.title;
+    let generation = card.generation;
     div()
         .id("computer-specifications")
         .debug_selector(|| "computer-specifications".into())
@@ -149,18 +170,19 @@ fn model_card(inventory: &[(String, String)], source: SourceMode) -> impl IntoEl
                         .child(generation),
                 ),
         )
-        .child(model_card_specifications(inventory))
+        .child(model_card_specifications(&card.specifications))
 }
 
-fn model_card_specifications(inventory: &[(String, String)]) -> impl IntoElement {
-    let mut specifications = div().flex().flex_col().gap(px(10.0));
+/// Each specification of the Mac `inventory` describes, with its label, in the card's order.
+fn model_card_text_specifications(inventory: &[(String, String)]) -> [(&'static str, String); 5] {
     let memory = inventory_value(inventory, "Memory");
     let memory = if inventory_value(inventory, "Architecture") == "arm64" {
         format!("{memory} unified memory")
     } else {
         memory.to_owned()
     };
-    for (label, reading) in [
+
+    [
         (
             "Model identifier",
             inventory_value(inventory, "Model identifier").to_owned(),
@@ -169,8 +191,15 @@ fn model_card_specifications(inventory: &[(String, String)]) -> impl IntoElement
         ("CPU", cores(inventory_value(inventory, "CPU cores"))),
         ("GPU", cores(inventory_value(inventory, "GPU cores"))),
         ("Memory", memory),
-    ] {
-        specifications = specifications.child(
+    ]
+}
+
+fn model_card_specifications(specifications: &[(&'static str, String); 5]) -> impl IntoElement {
+    let mut rows = div().flex().flex_col().gap(px(10.0));
+    for (label, reading) in specifications {
+        let label = *label;
+        let reading = reading.clone();
+        rows = rows.child(
             div()
                 .flex()
                 .justify_between()
@@ -202,7 +231,7 @@ fn model_card_specifications(inventory: &[(String, String)]) -> impl IntoElement
         );
     }
 
-    specifications
+    rows
 }
 
 fn schematic_reference(
