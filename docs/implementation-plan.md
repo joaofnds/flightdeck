@@ -1,25 +1,51 @@
 # Flightdeck implementation plan
 
-**Proceed with the existing architecture. Hold the switch to files until the recording and display checks below pass.** The first demonstration should answer a question a user can ask ten minutes after a stall. Which of two identically named processes did the work, how much CPU did it use, and what evidence is missing?
+**Watch your Mac work in real time. Go back to any moment in the recording and understand what happened.** Both experiences matter equally. Flightdeck should feel like a fast, native Mac app even when there are hundreds of readings to explore. [TMOG](https://www.tmog.org/) and [MacPulse](https://www.macpulse.app/) are references for the feel of live monitoring. Datadog and Grafana are references for the breadth of metrics and the depth of investigation.
+
+## From Live to an explanation
+
+**Watch.** Start a build with Overview open. Watch CPU and disk activity rise and fall as the busiest Apps change places. The charts should be a pleasure to watch even when nothing is wrong. Make the latest value easy to pick out against the trend. Use a shared time axis so the eye can follow a burst across charts without comparing timestamps by hand.
+
+**Rewind.** Hear the fans spin up and come back ten minutes later. Find when they accelerated, hold that second and look back at the load and temperatures leading up to it. Was there one brief spike, a sustained load or a series of bursts? Carry the time and range from the machine overview into Apps and down to a process, even one that has since exited. Recording continues throughout. Return to Live in one action.
+
+**Explain.** Show what changed first, which processes contributed and what the recording cannot establish. A rise in GPU use alongside an App's CPU spike is a lead. Attributing the GPU work to that App requires evidence of ownership. Likewise, an exit alone cannot tell us whether a process was killed.
+
+**First demonstration.** Watch two identically named processes run together in Live. Ten minutes later, reopen the recording. Which process did more work, how much CPU did it use and what evidence is missing? Compare the answer with the parent process's independent measurements in the [incident experiments](incident-reconstruction.md). Keep ordinary recordings and private trials with [exit evidence](recording-format.md#optional-exit-evidence) separate.
+
+## What to build first
+
+**Proceed with the existing architecture. Hold the switch to files until the recording and display checks below pass.**
 
 **P1 through P5, Q1, Q2 and R1 through R6 complete for private trials. R7 is required before switching the default to files.** The [baseline](phase-0.md) reproduced three failures. [P1](#p1-verification) preserves verified final CPU at conversion. [P2](#p2-verification) keeps identity and program evidence separate. [P3](#p3-verification) persists that evidence in isolated trials. [P4](#p4-verification) reconciles one process against its saved rows. [Q1](#q1-verification) moves the first group coverage query off the window thread. [Q2](#q2-verification) keeps the displayed reading and coverage together. [P5](#p5-verification) makes an individual process inspectable after exit. Ordinary recordings still lack lifetime totals. [R1](#r1-verification) protects prior history and verifies the rollback boundary. [R2](#r2-verification) verifies interrupted seals and limits unconfirmed recording time. [R3](#r3-verification) bounds retries and applies retention to live and cached results. [R4](#r4-verification) keeps chart coverage and App totals consistent through rollover, replacement and rebuild. [R5](#r5-verification) distinguishes a measured zero from a gap and keeps a held tick separate from its chart average. [R6](#r6-verification) shows when samples stop reaching disk and what survives recovery. The files transition keeps its existing owners. No installation or release follows from this decision. See the [execution index](#execution-index).
 
-The [incident experiments](incident-reconstruction.md) define the first demonstration. The [architecture audit](architecture-audit.md) supplies additional failure cases. Both examined `19c21d03`. Reproduce the cases on the revision to be changed. If a case already passes, keep the regression test and record which revision and result retired the proposed fix.
-
-## What to build first
+The incident experiments and the [architecture audit](architecture-audit.md) examined `19c21d03`. Reproduce the cases on the revision to be changed. If a case already passes, keep the regression test and record which revision and result retired the proposed fix.
 
 | Phase | Deliverable and decision | Estimated engineering effort |
 | --- | --- | --- |
 | [0. Baseline](#phase-0-baseline) | A repeatable incident and a cost comparison. Stop if the instrumentation changes the answer. | 4–8 days |
 | [1. Process history](#phase-1-process-history) | One real route from a verified exit to an individual process in a reopened recording. Decide if the existing format can carry the evidence within budget. | 2–4 weeks |
 | [2. Recording safety](#phase-2-recording-safety) | Correct migration, recovery, coverage, retention and health. Decide whether to switch the default. | 3–7 weeks for recording work |
-| [3. Historical queries](#phase-3-historical-queries) | Responsive exploration across the retained period, down to one tick. | 6–12 weeks across the desktop, including work begun in phases 1 and 2 |
-| [4. Investigation](#phase-4-investigation) | Find a brief peak, identify contributors and compare the surrounding readings. | 4–8 days for inspection after the query work |
+| [3. Historical queries](#phase-3-historical-queries) | Move from a flowing live view to one exact tick in history and back without losing context. | 6–12 weeks across the desktop, including work begun in phases 1 and 2 |
+| [4. Investigation](#phase-4-investigation) | Trace a change from the whole Mac to an App and process. Compare the surrounding readings and explain the limits of attribution. | 4–8 days for inspection after the query work |
 | [5. Coverage](#phase-5-coverage) | Price and add sources individually. Define which details are available after an incident. | 5–10 days per feasibility study, 4–9 days for sensor fixes, roughly 2–6 months for rich file and network detail if feasible |
 
 These are estimates for one experienced engineer, including tests. **Do not add the rows.** The eight pre-switch findings alone were estimated at 30–60 engineering days across phases 1–3. The timings overlap, especially where one fix serves the proof and the release. Re-estimate after the first demonstration. Hardware access, approvals and elapsed observation time are separate.
 
 The technical order permits isolated upgrade and recovery tests alongside the proof once the baseline is fixed. Give shared formats and the reader a single integration owner. After phase 0, a small, unprivileged file and socket feasibility study can inform the identity and storage design before it freezes. It need not block the CPU work. Keep the scheduled per-process byte counters ahead of the broader inventory. The privacy-sensitive network work has a separate decision.
+
+### How to judge progress
+
+Use the [same incident](#from-live-to-an-explanation) to judge changes across phases. These questions guide design and review. The [measurement contract](#measurement-contract) and [switch decision](#switch-decision) still govern release.
+
+| Quality | What to check |
+| --- | --- |
+| Completeness | Can we find both jobs after they exit? Count missed starts separately from missing CPU readings. |
+| Trustworthiness | Do Live, the held reading and the reopened recording agree for the same tick? Can someone tell a measured zero from a gap, and a minimum from a total? |
+| Immediacy | Can someone interrupt a transition, scrub to the spike, switch pages and resume Live while new ticks arrive? Measure through the first correct visible frame. |
+| Visual quality | Can someone follow a changing series at a glance, distinguish a burst from sustained work and still pick out the same event at a different width? Review the sequence in motion. |
+| Efficiency | How much does watching change the workload? Compare workload alone, hidden recording and visible monitoring at equal fidelity. |
+
+When a check fails, record its effect on the user and the release decision. Before another optimization experiment, name the decision its result could change and when to stop. If the result would leave the next action unchanged, keep the failure visible and return to the remaining independent checks.
 
 ## Phase 0. Baseline
 
@@ -408,6 +434,14 @@ The [timer](../desktop/src/live_resume_metrics.rs) ends at CPU frame completion.
 - **Q3. Remove repeated work (S1).** Migrate remaining routes off synchronous file work in render, navigation and watch callbacks. Cache immutable parts by generation and extend the active part only for appended rows. Reuse rankings and one App list. Fetch visible series and required readouts only. Compare exact results with full recomputation across every route, including source changes. Trace reads and joins off the UI thread, test cancellation during shutdown and run the interaction matrix. Retire each displaced path after parity.
 - **Q4. Reach retained time (S2, I4).** Replace the one-hour navigation cap with retention-aware 6-hour, day, week and 30-day presets, absolute time, pan, zoom, previous interval and return to Live. Use summaries to locate and exact minutes to inspect. Vary retention below 15 minutes and beyond a month. From Live find the leading App at a six-hour-old spike, across midnight, repeated local time, a sleep gap and expiry during a hold. Verify the same exact selection across pages. Use deterministic fixtures through 90 days for functional and capacity checks. Track real long-range performance separately in O3. Keep unverified presets out of the default picker until their checks pass.
 
+### Live motion and inspection
+
+**Proposed desktop work.** Start with the CPU chart on Overview and the same interval in Apps. Let time scroll smoothly as readings arrive. Animate the arrival of a completed point and the transition between ranges so a burst stays easy to follow. Keep labels legible, units visible and series colours tied to identity as Apps change rank. A new tick should draw attention to what changed without making the whole dashboard flash or shift.
+
+Keep motion in the presentation layer. Follow the [chart decisions](chart-research.md#decisions) on even time, complete spans and gaps. Show the latest value and its age as soon as the reading is available. The trend can still end at the last complete span. Never invent intermediate measurements, move an old peak to a different time or draw through a gap. A hold stops the timeline at the selected reading. Returning to Live goes straight to the newest available data without playing back the intervening ticks.
+
+**How to evaluate it.** Watch a quiet interval, the [three-second burst](#phase-4-investigation) and a sustained load on the same scale. Interrupt the motion with a hover, a hold and a range change. Check that the selected time still identifies the same saved reading. Compare successive frames for jumps, flicker and delayed updates, then compare CPU, GPU, energy and wakeups with motion disabled. Respect macOS Reduce Motion and stop animation work when hidden. The same values, gaps and controls must remain available with motion off.
+
 ### Q1 verification
 
 On the files Apps page, selecting a process group shows measured and unavailable CPU sample counts. The [worker](../desktop/src/live_incident.rs) owns the incident reader. It checks cancellation before opening and between pages of at most one part and 256 observations. A blocked read can still delay the next request. The window retains one active request and only the latest replacement. It accepts a final answer only for the current sequence, even if a user returns to the original selection.
@@ -436,9 +470,13 @@ On show, a transient hover ends before the first read, even when the file watch 
 
 **V1. Explain a spike (S3).** The desktop owner connects existing charts, Data tables and inspection. Preserve the established drawing rules. Display the latest reading and age separately from a completed span. Distinguish representative samples, time-weighted means and exact peaks. Use exact lookup when App summaries lack the peak. Never label an average as an individual observation.
 
-Inject three seconds at 100% among twelve at 20%. Ten minutes later, find the peak at both widths, hold its exact tick and compare CPU, temperature, fans, App and process with the preceding interval. Retain the passing 90 °C legend control with an overlapping 60 °C run. Swap ranks of identical display names and verify visibility follows identity. Check pointer, keyboard focus, pin and unpin. Verify with a visible release build and the underlying records. Correlation alone cannot establish that heat caused a slowdown.
+Inject three seconds at 100% among twelve at 20%. Watch the burst in Live. When all fifteen readings fall in one 15-second span, the trend should show 36% and the exact peak should remain 100%. Ten minutes later, find the peak at both widths, hold its exact tick and compare CPU, temperature, fans, App and process with the preceding interval. Return to Live and check that the latest reading agrees with the recording.
+
+Retain the passing 90 °C legend control with an overlapping 60 °C run. Swap ranks of identical display names and verify visibility follows identity. Check pointer, keyboard focus, pin and unpin. Verify with a visible release build and the underlying records. Correlation alone cannot establish that heat caused a slowdown.
 
 ## Phase 5. Coverage
+
+Use the questions people bring to the timeline to prioritize depth within each source. What was using memory when pressure rose? Which processes were writing when disk activity spiked? Did a drop in energy use coincide with a job finishing, or did the readings stop? For each question, identify the machine reading, the App or process evidence needed to explain it and how far back both remain available. Show the limit when the recording answers only part of the question.
 
 **C1. Inventory.** The acquisition owner maintains a row for each reading exposed by Activity Monitor, iStat Menus, the sysmon dashboards, System Information, Stats, TG Pro, Mac Performance Monitor, btop and TMOG, plus the fields needed by the three [incident questions](incident-reconstruction.md#decision-criteria-set-before-code-inspection). Record source, units, scope, cadence, identity, permissions, availability, measured cost, retention, replay check and owner. Mark each recorded with evidence, missing, or inaccessible with a tested reason. Each feasible missing reading needs a delivery owner. An inaccessible or deferred outcome remains open until its limitation is accepted.
 
@@ -466,7 +504,7 @@ Keep the native renderer, independent collector, append path and immutable files
 
 ## Execution index
 
-**Next decision.** [R7 remains open](#r7-private-preflight). Keep the default unchanged while the controlled workload and presentation checks remain outstanding.
+**Next decision.** [R7 remains open](#r7-private-preflight). Keep the default unchanged. Use the [first demonstration](#from-live-to-an-explanation) to check the path from Live to a reopened recording while sealing and changing views. Keep failed and unverified checks separate. The [live motion proposal](#live-motion-and-inspection) is independent of the switch.
 
 **Coordinate before assigning work.** Confirm the active owner and revision for the files switch, retention, lifecycle, App totals and resource measurements in the current project tracker. Reuse verified work. Do not reassign existing work or change the release sequence from this index. The switch brings the files pages to users. Ranges beyond one hour follow it. Per-process byte counters and the build discovery check remain v1 work. The wider inventory follows v1. Coordinate the proof with the active recording work before implementation. Keep implementation evidence on the corresponding authorized work item, with a safe reference here.
 
@@ -512,4 +550,4 @@ At each handoff update the row with the actual owner, status, revision, evidence
 
 ### Handoff prompt
 
-> Read `docs/implementation-plan.md` and `docs/phase-0.md`. Check the current authorization and active owners. P1 through P5, Q1, Q2 and R1 through R6 are complete for private trials. The R3 cleanup exception applies only to current process recordings. Resume the R7 private preflight at the outstanding checks. Require all eight blocking cases and the full measurement contract on one candidate. Keep the prior reader available and extended exits isolated. Installation and release need separate authorization.
+> Read `docs/implementation-plan.md` and `docs/phase-0.md`. Check the current authorization and active owners. P1 through P5, Q1, Q2 and R1 through R6 are complete for private trials. The R3 cleanup exception applies only to current process recordings. Resume the R7 private preflight with the [first demonstration](#from-live-to-an-explanation). Record what the user could see live, what survived reopening and what remains unknown. Require all eight blocking cases and the full measurement contract on one candidate. Keep the prior reader available and extended exits isolated. Installation and release need separate authorization.
