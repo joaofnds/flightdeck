@@ -40,9 +40,9 @@ pub trait BatterySource {
 }
 
 impl Battery {
-    /// Acquires the service and caches every CF key before collection begins.
+    /// Cache the CF keys once. Look up the current battery at each scheduled refresh.
     pub fn open() -> Result<Self, Error> {
-        Ok(Self::from_source(Box::new(native::Source::open()?)))
+        Ok(Self::from_source(Box::new(native::Source::keys()?)))
     }
 
     /// Takes ownership of a source before collection begins; refresh never allocates storage.
@@ -119,6 +119,7 @@ const _: () = assert!(READ_INTERVAL_NS > 0);
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct BatteryReading {
     pub source_continuous_ns: u64,
+    pub registry_id: Option<u64>,
     pub charge_current: Option<u64>,
     pub charge_maximum: Option<u64>,
     pub full_charge_capacity: Option<u64>,

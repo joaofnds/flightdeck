@@ -1,5 +1,5 @@
 use recording_files::bounds::{RUN_PROGRAMS_MAX, SECOND_COALITIONS_MAX, SECOND_PROCESSES_MAX};
-use recording_files::machine::code;
+use recording_files::machine::{code, detail};
 use recording_files::second::{
     Absence, Attribution, PROGRAM_UNREAD, ProgramUnavailable, SOURCE_BATTERY, Second, SecondProcess,
 };
@@ -24,6 +24,7 @@ mod minimum;
 
 const BATTERY: BatteryReading = BatteryReading {
     source_continuous_ns: 0,
+    registry_id: Some(81),
     charge_current: Some(0),
     charge_maximum: Some(100),
     full_charge_capacity: Some(9000),
@@ -36,16 +37,19 @@ const BATTERY: BatteryReading = BatteryReading {
     adapter_watts: None,
 };
 
-/// A battery that reads `BATTERY` until its read a minute in, and fails every read from then.
+/// The service disappears at the second refresh and is replaced at the third.
 struct StubBattery;
 
 impl BatterySource for StubBattery {
     fn read_into(&mut self, now_ns: u64, reading: &mut BatteryReading) -> Result<bool, Error> {
-        if now_ns >= READ_INTERVAL_NS {
+        if now_ns == READ_INTERVAL_NS {
             return Err(Error::Native(-1));
         }
 
         *reading = BATTERY;
+        if now_ns > READ_INTERVAL_NS {
+            reading.registry_id = Some(82);
+        }
         reading.source_continuous_ns = now_ns;
 
         Ok(true)
@@ -732,9 +736,8 @@ fn a_second_holds_the_battery_s_reading_while_it_is_fresh_and_names_it_only_wher
     // Goal: every second holds the battery's reading while it is fresh, so a
     // hold of any second finds it in that second's own file, and only the second whose tick read
     // it names the battery among its sources (docs/recording-format.md, The battery).
-    // Method: a battery that reads at 0 and fails every later read; fill the ticks at 0, a
-    // nanosecond before the next read is due, and when it is due, and take each second's cycle
-    // count and whether it names the battery.
+    // Method: hold a sample until just before refresh, fail the refresh and replace
+    // the battery. Read back the source flag, age and identity for all four ticks.
     let timebase = crate::clock::Timebase::read().unwrap();
     let mut collector =
         crate::collector::Collector::new(timebase, std::time::Duration::ZERO).unwrap();
@@ -744,7 +747,12 @@ fn a_second_holds_the_battery_s_reading_while_it_is_fresh_and_names_it_only_wher
     let mut second = Second::new();
 
     let mut seconds = Vec::new();
-    for (tick, continuous_ns) in [(0, 0), (1, READ_INTERVAL_NS - 1), (2, READ_INTERVAL_NS)] {
+    for (tick, continuous_ns) in [
+        (0, 0),
+        (1, READ_INTERVAL_NS - 1),
+        (2, READ_INTERVAL_NS),
+        (3, 2 * READ_INTERVAL_NS),
+    ] {
         collector.read_battery(continuous_ns, &mut meter).unwrap();
         let times = ObservationTimes {
             wall_ns: continuous_ns,
@@ -754,17 +762,29 @@ fn a_second_holds_the_battery_s_reading_while_it_is_fresh_and_names_it_only_wher
         fill.fill(&mut second, &collector, tick, &times, |_| {
             unreachable!("no process is read")
         });
-        let cycles = second
-            .machine
-            .iter()
-            .find(|value| value.series.reading == code("battery_cycle_count"))
-            .map(|value| value.value);
-        seconds.push((cycles, second.tick.sources & SOURCE_BATTERY != 0));
+        let value = |reading| {
+            second
+                .machine
+                .iter()
+                .find(|value| value.series.reading == reading)
+                .map(|value| value.value)
+        };
+        seconds.push((
+            value(code("battery_cycle_count")),
+            second.tick.sources & SOURCE_BATTERY != 0,
+            value(detail::BATTERY_AGE_NS),
+            value(detail::BATTERY_REGISTRY_ID),
+        ));
     }
 
     assert_eq!(
         seconds,
-        [(Some(11), true), (Some(11), false), (None, false)]
+        [
+            (Some(11), true, Some(0), Some(81)),
+            (Some(11), false, Some(59_999_999_999), Some(81)),
+            (None, false, None, None),
+            (Some(11), true, Some(0), Some(82))
+        ]
     );
 }
 

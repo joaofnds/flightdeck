@@ -1,6 +1,20 @@
 use super::*;
 
 #[test]
+fn an_unknown_pressure_cannot_start_a_transition() {
+    // Goal: only known levels can supply a change, including a return to nominal.
+    // Method: check both ends of the five levels and values outside the range.
+    assert_eq!(0, ThermalPressure::checked_level(0).unwrap());
+    assert_eq!(4, ThermalPressure::checked_level(4).unwrap());
+    for level in [5, u64::MAX] {
+        assert_eq!(
+            io::ErrorKind::InvalidData,
+            ThermalPressure::checked_level(level).unwrap_err().kind()
+        );
+    }
+}
+
+#[test]
 fn fact_text_keeps_utf8_text_up_to_its_bound() {
     // Goal: a fact's text holds what the kernel names and refuses what it cannot hold.
     // Method: build texts that are valid, empty, too long, holding a NUL and not UTF-8.
@@ -113,6 +127,7 @@ mod this_mac {
         );
         assert!(reading.open_files.unwrap() <= reading.open_files_limit.unwrap());
         assert!(reading.thermal_pressure.unwrap() <= 4);
+        assert!(reading.thermal_state.unwrap() <= 3);
         assert!(reading.gpu_memory.unwrap().in_use_bytes.is_some());
         assert!(reading.boot_wall_ns.unwrap() > 1_700_000_000_000_000_000);
         let machine = system.machine;

@@ -9,7 +9,7 @@ use recording_files::bounds::{
 };
 use recording_files::facts::{Facts, Level, facts_encode};
 use recording_files::machine::{
-    CORE_STATE_STRIDE, DISKS_MAX, DisksScan, INTERFACES_MAX, STATES_MAX, code,
+    CORE_STATE_STRIDE, DISKS_MAX, DisksScan, INTERFACES_MAX, STATES_MAX, code, detail,
 };
 use recording_files::second::{
     Absence, Attribution, COALITION_READINGS, EventKind, FOOTPRINT_BYTES, Label, MachineValue,
@@ -73,8 +73,11 @@ pub struct SecondFill {
     cpus_at: u64,
     memory: [u64; MEMORY_COUNTERS],
     memory_at: u64,
+    memory_pressure: Option<u8>,
+    thermal_pressure: Option<u8>,
+    thermal_state: Option<u8>,
     interfaces: Vec<InterfaceSlot>,
-    gpu_energy_nj: u64,
+    gpu_energy_nj: Option<u64>,
     gpu_states: [u64; ACTIVE_STATES_MAX],
     gpu_state_count: usize,
     cores: Vec<CoreSlot>,
@@ -223,8 +226,11 @@ impl SecondFill {
             cpus_at: 0,
             memory: [0; MEMORY_COUNTERS],
             memory_at: 0,
+            memory_pressure: None,
+            thermal_pressure: None,
+            thermal_state: None,
             interfaces: Vec::with_capacity(crate::usize_from_u32(INTERFACES_MAX)),
-            gpu_energy_nj: 0,
+            gpu_energy_nj: None,
             gpu_states: [0; ACTIVE_STATES_MAX],
             gpu_state_count: 0,
             cores: vec![empty_core; room.cpus],
@@ -308,7 +314,8 @@ impl SecondFill {
             .and_then(crate::ioreport::IOReport::reading)
         {
             machine.second.tick.sources |= SOURCE_IOREPORT;
-            self.fill_machine_ioreport(machine, &reading, collector.system.clock());
+            let clock = core_clocks(&collector.system, reading.cores);
+            self.fill_machine_ioreport(machine, &reading, clock);
         }
         if let Some(reading) = collector.smc.as_ref().and_then(crate::smc::Smc::reading) {
             machine.second.tick.sources |= SOURCE_SMC;
@@ -336,7 +343,20 @@ impl SecondFill {
             self.fill_machine_disks(machine, disks);
         }
         machine.second.tick.sources |= SOURCE_SYSTEM;
-        fill_machine_system(machine, &collector.system.reading);
+        let system = &collector.system.reading;
+        fill_machine_system(machine, system);
+        machine.level(
+            detail::THERMAL_STATE,
+            detail::THERMAL_STATE_CHANGED,
+            &mut self.thermal_state,
+            system.thermal_state,
+        );
+        machine.level(
+            code("thermal_pressure"),
+            detail::THERMAL_PRESSURE_CHANGED,
+            &mut self.thermal_pressure,
+            system.thermal_pressure,
+        );
         fill_machine_counts(machine, collector);
     }
 
@@ -414,7 +434,12 @@ impl SecondFill {
             crate::machine::Pressure::Warning => 1,
             crate::machine::Pressure::Critical => 2,
         };
-        machine.gauge(code("memory_pressure"), 0, Some(pressure));
+        machine.level(
+            code("memory_pressure"),
+            detail::MEMORY_PRESSURE_CHANGED,
+            &mut self.memory_pressure,
+            Some(pressure),
+        );
     }
 
     /// Each interface's counters under its instance, which its label names by index and name.
@@ -481,10 +506,39 @@ impl SecondFill {
         clock: Option<&crate::clock_states::ClockTables>,
     ) {
         let baseline = machine.follows(self.ioreport_at);
-        let before = baseline.then_some(self.gpu_energy_nj);
-        machine.counter(code("gpu_energy_nj"), 0, before, reading.gpu_energy_nj);
+        self.fill_machine_gpu(machine, reading, baseline);
+        self.fill_machine_cores(machine, reading.cores, baseline, clock);
+        self.ioreport_at = machine.tick + 1;
+    }
+
+    fn fill_machine_gpu(
+        &mut self,
+        machine: &mut MachineValues<'_>,
+        reading: &crate::ioreport::IOReportReadings<'_>,
+        baseline: bool,
+    ) {
+        if let Some(now) = reading.gpu_energy_nj {
+            machine.channel(
+                detail::GPU_CHANNEL,
+                detail::GPU_UNIT,
+                0,
+                &reading.energy_channel,
+                b"GPU Energy",
+            );
+            let before = self.gpu_energy_nj.filter(|_| baseline);
+            machine.counter(code("gpu_energy_nj"), 0, before, now);
+        }
         self.gpu_energy_nj = reading.gpu_energy_nj;
         let gpu = reading.gpu_active_ns;
+        if !gpu.is_empty() {
+            machine.channel(
+                detail::GPU_CHANNEL,
+                detail::GPU_UNIT,
+                1,
+                &reading.gpu_channel,
+                b"GPUPH",
+            );
+        }
         assert!(gpu.len() <= ACTIVE_STATES_MAX);
         let gpu_baseline = baseline && self.gpu_state_count == gpu.len();
         for (state, &now) in gpu.iter().enumerate() {
@@ -493,13 +547,36 @@ impl SecondFill {
             self.gpu_states[state] = now;
         }
         self.gpu_state_count = gpu.len();
-        assert!(reading.cores.len() <= self.cores.len());
-        for (core, states) in reading.cores.iter().enumerate() {
+    }
+
+    fn fill_machine_cores(
+        &mut self,
+        machine: &mut MachineValues<'_>,
+        cores: &[crate::ioreport::States],
+        baseline: bool,
+        clock: Option<&crate::clock_states::ClockTables>,
+    ) {
+        assert!(cores.len() <= self.cores.len());
+        for (core, states) in cores.iter().enumerate() {
             let now = states.active_ns();
             assert!(now.len() <= ACTIVE_STATES_MAX);
             let slot = &mut self.cores[core];
             let core_baseline = baseline && slot.count == now.len();
             let clocks = clock.and_then(|clock| clock.for_states(now.len()));
+            if !now.is_empty() {
+                machine.channel(
+                    detail::CORE_CHANNEL,
+                    detail::CORE_UNIT,
+                    u32_of(core),
+                    &states.channel,
+                    states.channel_name(),
+                );
+                machine.push(
+                    detail::CORE_CLOCK_INFERRED,
+                    u32_of(core),
+                    i64::from(clocks.is_some()),
+                );
+            }
             for (state, &value) in now.iter().enumerate() {
                 let instance = u32_of(core) * CORE_STATE_STRIDE + u32_of(state);
                 let series = Series {
@@ -515,7 +592,6 @@ impl SecondFill {
             }
             slot.count = now.len();
         }
-        self.ioreport_at = machine.tick + 1;
     }
 
     /// Each disk's counters under its instance, which its labels name by its driver's and its
@@ -1978,6 +2054,31 @@ impl<'second> MachineValues<'second> {
         }
     }
 
+    /// Record the original `IOReport` identity and unit alongside the normalized values.
+    fn channel(
+        &mut self,
+        reading: u16,
+        unit: u16,
+        instance: u32,
+        channel: &crate::ioreport::ChannelIdentity,
+        name: &[u8],
+    ) {
+        self.label(Series { reading, instance }, channel.driver_id, name);
+        self.push(reading, instance, channel.channel_id.cast_signed());
+        self.push(unit, instance, channel.unit.cast_signed());
+    }
+
+    /// Keep a change only when the two ticks on either side both read this level.
+    fn level(&mut self, reading: u16, changed: u16, previous: &mut Option<u8>, now: Option<u8>) {
+        if let Some(level) = now {
+            self.push(reading, 0, i64::from(level));
+            if self.second.tick.elapsed_ns.is_some() && previous.is_some_and(|old| old != level) {
+                self.push(changed, 0, i64::from(level));
+            }
+        }
+        *previous = now;
+    }
+
     /// A gauge as read, none where it was not read or passes an `i64`, which is counted.
     fn gauge(&mut self, reading: u16, instance: u32, value: Option<u64>) {
         match value.map(i64::try_from) {
@@ -2010,17 +2111,84 @@ impl<'second> MachineValues<'second> {
     }
 }
 
+fn core_clocks<'a>(
+    system: &'a crate::system::System,
+    cores: &[crate::ioreport::States],
+) -> Option<&'a crate::clock_states::ClockTables> {
+    let counts = system.machine.levels?.map(|level| level.logical_cpus);
+    let names = cores.iter().map(crate::ioreport::States::channel_name);
+    system.clock().filter(|_| core_order(counts, names))
+}
+
+/// The clock reader places slower cores first. An incomplete list could move a
+/// faster core into the slower group even after sorting the channel names.
+fn core_order<'a>([fast, slow]: [u32; 2], names: impl ExactSizeIterator<Item = &'a [u8]>) -> bool {
+    let Ok(count) = u32::try_from(names.len()) else {
+        return false;
+    };
+    fast > 0
+        && slow > 0
+        && fast.checked_add(slow) == Some(count)
+        && names.enumerate().all(|(index, name)| {
+            if u32_of(index) < slow {
+                name.starts_with(b"ECPU") || name.starts_with(b"MCPU")
+            } else {
+                name.starts_with(b"PCPU")
+            }
+        })
+}
+
 fn fill_machine_smc(machine: &mut MachineValues<'_>, reading: &crate::smc::SmcReadings<'_>) {
-    machine.float(code("power_watts"), 0, Some(f64::from(reading.power_watts)));
-    machine.float(code("soc_celsius"), 0, Some(f64::from(reading.soc_celsius)));
+    machine.push(
+        detail::SENSOR_LIST_COMPLETE,
+        0,
+        i64::from(reading.enumeration_complete),
+    );
+    for (instance, key, measured, expected) in [
+        (
+            detail::SOC,
+            reading.soc_key,
+            reading.soc_measured,
+            reading.soc_expected,
+        ),
+        (
+            detail::CPU,
+            reading.cpu_key,
+            reading.cpu_measured,
+            reading.cpu_expected,
+        ),
+        (
+            detail::GPU,
+            reading.gpu_key,
+            reading.gpu_measured,
+            reading.gpu_expected,
+        ),
+    ] {
+        assert!(measured <= expected);
+        machine.push(detail::SENSORS_EXPECTED, instance, i64::from(expected));
+        machine.push(detail::SENSORS_MEASURED, instance, i64::from(measured));
+        machine.gauge(detail::SENSOR_KEY, instance, key.map(u64::from));
+    }
+    machine.float(code("power_watts"), 0, reading.power_watts.map(f64::from));
+    machine.float(code("soc_celsius"), 0, reading.soc_celsius.map(f64::from));
     machine.float(code("cpu_celsius"), 0, reading.cpu_celsius.map(f64::from));
     machine.float(code("gpu_celsius"), 0, reading.gpu_celsius.map(f64::from));
+    machine.gauge(detail::FANS_EXPECTED, 0, reading.fan_count.map(u64::from));
     for (fan, &rpm) in reading.fan_rpm.iter().enumerate() {
-        machine.float(code("fan_rpm"), u32_of(fan), Some(f64::from(rpm)));
+        machine.float(code("fan_rpm"), u32_of(fan), rpm.map(f64::from));
     }
 }
 
 fn fill_machine_battery(machine: &mut MachineValues<'_>, battery: &crate::battery::BatteryReading) {
+    let age = machine
+        .second
+        .tick
+        .continuous_ns
+        .strict_sub(battery.source_continuous_ns);
+    machine.gauge(detail::BATTERY_AGE_NS, 0, Some(age));
+    if let Some(id) = battery.registry_id {
+        machine.push(detail::BATTERY_REGISTRY_ID, 0, id.cast_signed());
+    }
     for (name, value) in [
         ("battery_charge_current", battery.charge_current),
         ("battery_charge_maximum", battery.charge_maximum),
@@ -2051,12 +2219,10 @@ fn fill_machine_system(machine: &mut MachineValues<'_>, reading: &crate::system:
     machine.float(code("load_average_15"), 0, averages[2]);
     machine.gauge(code("open_files"), 0, reading.open_files);
     machine.gauge(code("open_files_limit"), 0, reading.open_files_limit);
-    machine.gauge(
-        code("thermal_pressure"),
-        0,
-        reading.thermal_pressure.map(u64::from),
-    );
     let gpu = reading.gpu_memory;
+    if let Some(device) = gpu {
+        machine.push(detail::GPU_REGISTRY_ID, 0, device.registry_id.cast_signed());
+    }
     machine.gauge(
         code("gpu_memory_in_use_bytes"),
         0,

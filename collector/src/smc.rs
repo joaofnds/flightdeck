@@ -1,38 +1,55 @@
 use std::ffi::{CStr, c_char, c_void};
 use std::io;
 
-use crate::kernel::{self, KernReturn, MachPort, kern_return_check};
+use crate::kernel::{self, KernReturn, MachPort};
 use crate::push_without_growing;
 
 pub struct Smc {
-    valid: bool,
-    controller: Controller,
-    power: FloatKey,
-    fans: Vec<FloatKey>,
-    soc_sensor: FloatKey,
-    cpu_sensor: Option<FloatKey>,
-    gpu_sensor: Option<FloatKey>,
-    power_watts: f32,
-    fan_rpm: Vec<f32>,
-    soc_celsius: f32,
-    cpu_celsius: Option<f32>,
-    gpu_celsius: Option<f32>,
+    controller: Option<Controller>,
+    retry_ticks: u8,
+    power: Option<FloatKey>,
+    fan_count: Option<u8>,
+    fans: Vec<Option<FloatKey>>,
+    sensors: Vec<FloatKey>,
+    enumeration_started: bool,
+    missing_indices: Vec<u32>,
+    power_watts: Option<f32>,
+    fan_rpm: Vec<Option<f32>>,
+    hottest: Hottest,
 }
 
+/// Temperature keys are big-endian four-character codes. Each family counts the float
+/// sensors discovered on this connection and those yielding a usable temperature this tick.
 pub struct SmcReadings<'a> {
-    pub power_watts: f32,
-    pub soc_celsius: f32,
-    /// The hottest sensor of the CPU's cores, or `None` where the SMC lists none.
+    pub enumeration_complete: bool,
+    pub power_watts: Option<f32>,
+    pub fan_count: Option<u8>,
+    pub fan_rpm: &'a [Option<f32>],
+    pub soc_celsius: Option<f32>,
+    pub soc_key: Option<u32>,
+    pub soc_measured: u32,
+    pub soc_expected: u32,
     pub cpu_celsius: Option<f32>,
-    /// The hottest sensor of the GPU, or `None` where the SMC lists none.
+    pub cpu_key: Option<u32>,
+    pub cpu_measured: u32,
+    pub cpu_expected: u32,
     pub gpu_celsius: Option<f32>,
-    pub fan_rpm: &'a [f32],
+    pub gpu_key: Option<u32>,
+    pub gpu_measured: u32,
+    pub gpu_expected: u32,
 }
 
 /// A returned acquisition failure, kept fixed-size until collection reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadError {
     Native(i32),
+    Matching,
+    NoService,
+    NoConnection,
+    NoChannels,
+    WrongType { key: u32, kind: u32, size: u32 },
+    FanCount(u8),
+    KeyCount(u32),
     AnswerSize(usize),
     MissingKey { key: u32, command: u8, index: u32 },
     Controller(u8),
@@ -43,9 +60,14 @@ const _: () = assert!(size_of::<ReadError>() <= 24);
 impl ReadError {
     fn kind(self) -> io::ErrorKind {
         match self {
-            Self::Native(_) | Self::Controller(_) => io::ErrorKind::Other,
-            Self::AnswerSize(_) => io::ErrorKind::InvalidData,
-            Self::MissingKey { .. } => io::ErrorKind::NotFound,
+            Self::Matching | Self::NoConnection | Self::Native(_) | Self::Controller(_) => {
+                io::ErrorKind::Other
+            }
+            Self::AnswerSize(_) | Self::WrongType { .. } | Self::FanCount(_) => {
+                io::ErrorKind::InvalidData
+            }
+            Self::KeyCount(_) => io::ErrorKind::QuotaExceeded,
+            Self::NoService | Self::NoChannels | Self::MissingKey { .. } => io::ErrorKind::NotFound,
         }
     }
 }
@@ -87,22 +109,17 @@ struct Service(MachPort);
 
 impl Service {
     /// Finds the first service `IOKit` has of the class `class`.
-    fn matching(class: &CStr) -> io::Result<Self> {
+    fn matching(class: &CStr) -> Result<Self, ReadError> {
         assert!(!class.is_empty());
 
         let matching = unsafe { IOServiceMatching(class.as_ptr()) };
         if matching.is_null() {
-            return Err(io::Error::other(format!(
-                "IOKit made no dictionary to match {class:?}"
-            )));
+            return Err(ReadError::Matching);
         }
 
         let service = unsafe { IOServiceGetMatchingService(kIOMainPortDefault, matching) };
         if service == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                format!("IOKit has no service of the class {class:?}"),
-            ));
+            return Err(ReadError::NoService);
         }
 
         Ok(Self(service))
@@ -116,8 +133,10 @@ impl Drop for Service {
         assert_ne!(0, self.0);
 
         let released = unsafe { IOObjectRelease(self.0) };
-        if let Err(error) = kern_return_check(released, "releasing an IOKit service") {
-            crate::diagnostics::error(format_args!("collector: {error}"));
+        if released != kernel::KERN_SUCCESS {
+            crate::diagnostics::error(format_args!(
+                "collector: releasing an IOKit service returned {released:#x}"
+            ));
         }
     }
 }
@@ -152,21 +171,26 @@ impl Drop for Connection {
         assert_ne!(0, self.0);
 
         let closed = unsafe { IOServiceClose(self.0) };
-        if let Err(error) = kern_return_check(closed, "closing the SMC connection") {
-            crate::diagnostics::error(format_args!("collector: {error}"));
+        if closed != kernel::KERN_SUCCESS {
+            crate::diagnostics::error(format_args!(
+                "collector: closing the SMC connection returned {closed:#x}"
+            ));
         }
     }
 }
 
 impl Connection {
-    fn open() -> io::Result<Self> {
+    fn open() -> Result<Self, ReadError> {
         let service = Service::matching(c"AppleSMCKeysEndpoint")?;
 
         let mut port = 0;
         let opened = unsafe { IOServiceOpen(service.0, kernel::task_self(), 0, &raw mut port) };
-        kern_return_check(opened, "connecting to the SMC")?;
+        if opened != kernel::KERN_SUCCESS {
+            return Err(ReadError::Native(opened));
+        }
+
         if port == 0 {
-            return Err(io::Error::other("connecting to the SMC gave no connection"));
+            return Err(ReadError::NoConnection);
         }
 
         Ok(Self(port))
@@ -193,28 +217,70 @@ impl Connection {
 }
 
 impl Controller {
-    fn hottest_sensors(&self) -> io::Result<Sensors> {
-        let key_count = self.key_count()?;
-        assert!(key_count <= KEYS_MAX);
-
-        let mut hottest = Hottest::default();
-        for index in 0..key_count {
-            let key = self.key_at(index)?;
-            if !key.is_soc_temperature() {
-                continue;
-            }
-            if !self.info(key)?.is(FLOAT) {
-                continue;
-            }
-
-            let sensor = FloatKey(key);
-            hottest = hottest.with((sensor, self.read_float(sensor)?));
-        }
-
-        hottest.sensors()
+    fn open() -> Result<Self, ReadError> {
+        Connection::open().map(Self::Connection)
     }
 
-    fn fan_count(&self) -> io::Result<u8> {
+    fn discover_power_and_fans(
+        &self,
+        power: &mut Option<FloatKey>,
+        fan_count: &mut Option<u8>,
+        fans: &mut Vec<Option<FloatKey>>,
+    ) {
+        if power.is_none() {
+            *power = discover(self.float_key(SYSTEM_POWER));
+        }
+
+        if fan_count.is_none() {
+            *fan_count = discover(self.fan_count());
+        }
+        let Some(count) = *fan_count else {
+            return;
+        };
+
+        assert!(usize::from(count) <= fans.capacity());
+        fans.resize(usize::from(count), None);
+        for (index, fan) in (0..count).zip(fans) {
+            if fan.is_none() {
+                *fan = discover(self.float_key(Key::fan_speed(index)));
+            }
+        }
+    }
+
+    /// Once the controller gives a count, revisit only indices that failed.
+    fn discover_sensors(
+        &self,
+        sensors: &mut Vec<FloatKey>,
+        started: &mut bool,
+        missing: &mut Vec<u32>,
+    ) {
+        if !*started {
+            let Some(count) = discover(self.key_count()) else {
+                return;
+            };
+            assert!(count <= KEYS_MAX);
+            assert!(missing.is_empty());
+            missing.extend(0..count);
+            *started = true;
+        }
+        missing.retain(|&index| {
+            let Some(key) = discover(self.key_at(index)) else {
+                return true;
+            };
+            if !key.is_soc_temperature() {
+                return false;
+            }
+            let Some(info) = discover(self.info(key)) else {
+                return true;
+            };
+            if info.is(FLOAT) && !sensors.contains(&FloatKey(key)) {
+                push_without_growing(sensors, FloatKey(key));
+            }
+            false
+        });
+    }
+
+    fn fan_count(&self) -> Result<u8, ReadError> {
         const { assert!(UNSIGNED_8.size == 1) };
         let [fan_count, ..] = self.read(FAN_COUNT, UNSIGNED_8)?;
         fan_count_check(fan_count)?;
@@ -222,7 +288,7 @@ impl Controller {
         Ok(fan_count)
     }
 
-    fn key_count(&self) -> io::Result<u32> {
+    fn key_count(&self) -> Result<u32, ReadError> {
         const { assert!(UNSIGNED_32.size == 4) };
         let [first, second, third, fourth, ..] = self.read(KEY_COUNT, UNSIGNED_32)?;
 
@@ -232,7 +298,7 @@ impl Controller {
         Ok(key_count)
     }
 
-    fn key_at(&self, index: u32) -> io::Result<Key> {
+    fn key_at(&self, index: u32) -> Result<Key, ReadError> {
         assert!(index < KEYS_MAX);
 
         let listed = self.ask(&Message {
@@ -244,7 +310,7 @@ impl Controller {
     }
 
     /// Checks that the SMC holds `key` as a float.
-    fn float_key(&self, key: Key) -> io::Result<FloatKey> {
+    fn float_key(&self, key: Key) -> Result<FloatKey, ReadError> {
         self.held_check(key, FLOAT)?;
         Ok(FloatKey(key))
     }
@@ -258,16 +324,16 @@ impl Controller {
 
     /// Reads `key` as a value of `info` once the SMC shows it holds one, since the SMC answers
     /// a read of a key with its bytes whatever type the read names.
-    fn read(&self, key: Key, info: KeyInfo) -> io::Result<[u8; MESSAGE_BYTES_SIZE]> {
+    fn read(&self, key: Key, info: KeyInfo) -> Result<[u8; MESSAGE_BYTES_SIZE], ReadError> {
         assert!(info.size > 0);
         assert!(info.size <= VALUE_SIZE_MAX);
 
         self.held_check(key, info)?;
-        Ok(self.bytes(key, info)?)
+        self.bytes(key, info)
     }
 
     /// Checks that the SMC holds `key` as a value of `wanted`.
-    fn held_check(&self, key: Key, wanted: KeyInfo) -> io::Result<()> {
+    fn held_check(&self, key: Key, wanted: KeyInfo) -> Result<(), ReadError> {
         let held = Held {
             key,
             info: self.info(key)?,
@@ -276,7 +342,7 @@ impl Controller {
         held_check_of(held, wanted)
     }
 
-    fn info(&self, key: Key) -> io::Result<KeyInfo> {
+    fn info(&self, key: Key) -> Result<KeyInfo, ReadError> {
         let described = self.ask(&Message {
             key: key.0,
             command: READ_KEY_INFO,
@@ -563,119 +629,220 @@ const SUCCESS: u8 = 0;
 /// The result an answer holds where the SMC has no key of the name asked for.
 const KEY_NOT_FOUND: u8 = 132;
 
+const RETRY_TICKS: u8 = 60;
+// A sweep of 165 temperature keys takes about 27 ms on an M5 Pro. Give the
+// collector a chance to follow short jobs between batches of about 3 ms.
+const SENSORS_PER_BATCH: usize = 16;
+
 impl Smc {
     pub fn open() -> io::Result<Self> {
-        Self::open_with(Controller::Connection(Connection::open()?))
+        Ok(Self::open_with(Controller::open()?)?)
     }
 
-    /// Opens the SMC that `controller` answers for.
-    fn open_with(controller: Controller) -> io::Result<Self> {
-        let power = controller.float_key(SYSTEM_POWER)?;
-        let fan_count = controller.fan_count()?;
-        let fans = (0..fan_count)
-            .map(|fan_index| controller.float_key(Key::fan_speed(fan_index)))
-            .collect::<io::Result<Vec<FloatKey>>>()?;
-        let sensors = controller.hottest_sensors()?;
-        let fan_rpm = Vec::with_capacity(fans.len());
-
-        Ok(Self {
-            valid: false,
-            controller,
-            power,
-            fans,
-            soc_sensor: sensors.soc,
-            cpu_sensor: sensors.cpu,
-            gpu_sensor: sensors.gpu,
-            power_watts: 0.0,
-            fan_rpm,
-            soc_celsius: 0.0,
-            cpu_celsius: None,
-            gpu_celsius: None,
-        })
-    }
-
-    pub fn read(&mut self) -> Result<(), ReadError> {
-        self.valid = false;
-        assert!(self.fans.len() <= usize::from(FANS_MAX));
-        assert!(self.fans.len() <= self.fan_rpm.capacity());
-
-        self.power_watts = self.controller.read_float(self.power)?;
-        self.fan_rpm.clear();
-        for &fan in &self.fans {
-            push_without_growing(&mut self.fan_rpm, self.controller.read_float(fan)?);
+    /// Initial absence and total loss both defer another open for 60 ticks.
+    #[must_use]
+    pub fn open_retrying() -> Self {
+        match Controller::open().and_then(Self::open_with) {
+            Ok(smc) => smc,
+            Err(error) => {
+                crate::diagnostics::error(format_args!("collector: SMC open failed: {error:?}"));
+                Self::disconnected()
+            }
         }
-        self.soc_celsius = self.controller.read_float(self.soc_sensor)?;
-        self.cpu_celsius = self
-            .cpu_sensor
-            .map(|sensor| self.controller.read_float(sensor))
-            .transpose()?
-            .and_then(usable_celsius);
-        self.gpu_celsius = self
-            .gpu_sensor
-            .map(|sensor| self.controller.read_float(sensor))
-            .transpose()?
-            .and_then(usable_celsius);
+    }
 
-        self.valid = true;
+    fn disconnected() -> Self {
+        Self {
+            controller: None,
+            retry_ticks: RETRY_TICKS,
+            power: None,
+            fan_count: None,
+            fans: Vec::with_capacity(usize::from(FANS_MAX)),
+            sensors: Vec::with_capacity(crate::usize_from_u32(KEYS_MAX)),
+            enumeration_started: false,
+            missing_indices: Vec::with_capacity(crate::usize_from_u32(KEYS_MAX)),
+            power_watts: None,
+            fan_rpm: Vec::with_capacity(usize::from(FANS_MAX)),
+            hottest: Hottest::default(),
+        }
+    }
+
+    fn open_with(controller: Controller) -> Result<Self, ReadError> {
+        let mut smc = Self::disconnected();
+        smc.connect(controller)?;
+
+        Ok(smc)
+    }
+
+    fn connect(&mut self, controller: Controller) -> Result<(), ReadError> {
+        assert!(self.controller.is_none());
+
+        self.power = None;
+        self.fan_count = None;
+        self.fans.clear();
+
+        controller.discover_power_and_fans(&mut self.power, &mut self.fan_count, &mut self.fans);
+        self.enumeration_started = false;
+        self.sensors.clear();
+        self.missing_indices.clear();
+        controller.discover_sensors(
+            &mut self.sensors,
+            &mut self.enumeration_started,
+            &mut self.missing_indices,
+        );
+        if self.power.is_none() && self.fans.iter().all(Option::is_none) && self.sensors.is_empty()
+        {
+            return Err(ReadError::NoChannels);
+        }
+
+        self.controller = Some(controller);
         Ok(())
     }
 
-    /// A complete reading from the latest attempt, never a partially updated buffer.
+    /// Errors describe failed channels. Other channels still have a current reading.
+    pub fn read(&mut self) -> Result<(), ReadError> {
+        self.read_with(Controller::open)
+    }
+
+    fn read_with(
+        &mut self,
+        connect: impl FnOnce() -> Result<Controller, ReadError>,
+    ) -> Result<(), ReadError> {
+        let mut status = Ok(());
+        for batch in 0..self.begin(connect, &mut status)? {
+            self.read_batch(batch, &mut status);
+        }
+        status
+    }
+
+    /// Read power and fans and return the number of temperature batches to finish this tick.
+    pub(crate) fn begin_read(&mut self, status: &mut Result<(), ReadError>) -> usize {
+        match self.begin(Controller::open, status) {
+            Ok(count) => count,
+            Err(error) => {
+                *status = Err(error);
+                0
+            }
+        }
+    }
+
+    fn begin(
+        &mut self,
+        connect: impl FnOnce() -> Result<Controller, ReadError>,
+        status: &mut Result<(), ReadError>,
+    ) -> Result<usize, ReadError> {
+        self.retry_ticks -= 1;
+        if self.retry_ticks == 0 {
+            self.retry_ticks = RETRY_TICKS;
+            if let Some(controller) = &self.controller {
+                controller.discover_sensors(
+                    &mut self.sensors,
+                    &mut self.enumeration_started,
+                    &mut self.missing_indices,
+                );
+                controller.discover_power_and_fans(
+                    &mut self.power,
+                    &mut self.fan_count,
+                    &mut self.fans,
+                );
+            } else {
+                self.connect(connect()?)?;
+            }
+        }
+
+        let Some(controller) = &self.controller else {
+            return Ok(0);
+        };
+
+        self.power_watts = self
+            .power
+            .and_then(|key| read_channel(controller, key, status));
+
+        self.fan_rpm.clear();
+        for &fan in &self.fans {
+            let rpm = fan.and_then(|key| read_channel(controller, key, status));
+            push_without_growing(&mut self.fan_rpm, rpm);
+        }
+
+        self.hottest = Hottest::default();
+        // Even a controller with only power or fans needs the final connection check.
+        Ok(self.sensors.len().div_ceil(SENSORS_PER_BATCH).max(1))
+    }
+
+    pub(crate) fn read_batch(&mut self, batch: usize, status: &mut Result<(), ReadError>) {
+        let Some(controller) = self.controller.as_ref() else {
+            unreachable!("only a connected controller returned a batch");
+        };
+        let start = batch.strict_mul(SENSORS_PER_BATCH);
+        let end = start.strict_add(SENSORS_PER_BATCH).min(self.sensors.len());
+        for &sensor in &self.sensors[start..end] {
+            let celsius = read_channel(controller, sensor, status).and_then(usable_celsius);
+            self.hottest.include(sensor, celsius);
+        }
+        if end == self.sensors.len() && self.reading().is_none() {
+            self.controller = None;
+            self.retry_ticks = RETRY_TICKS;
+        }
+    }
+
     #[must_use]
     pub fn reading(&self) -> Option<SmcReadings<'_>> {
-        self.valid.then(|| SmcReadings {
-            power_watts: self.power_watts(),
-            soc_celsius: self.soc_celsius(),
-            cpu_celsius: self.cpu_celsius(),
-            gpu_celsius: self.gpu_celsius(),
-            fan_rpm: self.fan_rpm(),
+        let Hottest { soc, cpu, gpu } = &self.hottest;
+        if self.power_watts.is_none()
+            && soc.measured == 0
+            && self.fan_rpm.iter().all(Option::is_none)
+        {
+            return None;
+        }
+
+        assert_eq!(self.fan_rpm.len(), self.fan_count.map_or(0, usize::from));
+        Some(SmcReadings {
+            enumeration_complete: self.enumeration_started && self.missing_indices.is_empty(),
+            power_watts: self.power_watts,
+            fan_count: self.fan_count,
+            fan_rpm: &self.fan_rpm,
+            soc_celsius: soc.celsius(),
+            soc_key: soc.key(),
+            soc_measured: soc.measured,
+            soc_expected: soc.expected,
+            cpu_celsius: cpu.celsius(),
+            cpu_key: cpu.key(),
+            cpu_measured: cpu.measured,
+            cpu_expected: cpu.expected,
+            gpu_celsius: gpu.celsius(),
+            gpu_key: gpu.key(),
+            gpu_measured: gpu.measured,
+            gpu_expected: gpu.expected,
         })
     }
+}
 
-    /// The power the Mac drew at the last read, in watts.
-    #[must_use]
-    fn power_watts(&self) -> f32 {
-        self.power_watts
-    }
-
-    /// The speed of each fan at the last read, in revolutions a minute.
-    #[must_use]
-    fn fan_rpm(&self) -> &[f32] {
-        // Empty until the first read, and one speed for each fan after it.
-        assert!(self.fan_rpm.len() <= self.fans.len());
-        assert!(self.fans.len() <= usize::from(FANS_MAX));
-
-        &self.fan_rpm
-    }
-
-    /// The temperature at the last read of the chip's sensor open picked, in degrees Celsius.
-    #[must_use]
-    fn soc_celsius(&self) -> f32 {
-        assert!(self.soc_sensor.0.is_soc_temperature());
-
-        self.soc_celsius
-    }
-
-    /// The temperature at the last read of the hottest sensor of the CPU's cores open picked,
-    /// in degrees Celsius, or `None` where the SMC lists no such sensor.
-    #[must_use]
-    fn cpu_celsius(&self) -> Option<f32> {
-        if let Some(sensor) = self.cpu_sensor {
-            assert!(sensor.0.is_cpu_temperature());
+fn discover<T>(result: Result<T, ReadError>) -> Option<T> {
+    match result {
+        Ok(value) => Some(value),
+        Err(error) => {
+            crate::diagnostics::error(format_args!("collector: SMC discovery failed: {error:?}"));
+            None
         }
-
-        self.cpu_celsius
     }
+}
 
-    /// The temperature at the last read of the hottest sensor of the GPU open picked, in
-    /// degrees Celsius, or `None` where the SMC lists no such sensor.
-    #[must_use]
-    fn gpu_celsius(&self) -> Option<f32> {
-        if let Some(sensor) = self.gpu_sensor {
-            assert!(sensor.0.is_gpu_temperature());
+fn read_channel(
+    controller: &Controller,
+    key: FloatKey,
+    status: &mut Result<(), ReadError>,
+) -> Option<f32> {
+    match controller.read_float(key) {
+        Ok(value) if value.is_finite() && value >= 0.0 => Some(value),
+        Ok(_) => None,
+        Err(error) => {
+            if status.is_ok() {
+                *status = Err(error);
+            } else {
+                crate::diagnostics::error(format_args!("collector: {error}"));
+            }
+            None
         }
-
-        self.gpu_celsius
     }
 }
 
@@ -691,58 +858,51 @@ pub fn usable_celsius(celsius: f32) -> Option<f32> {
     None
 }
 
-/// The sensors open picked: the hottest of the chip, and the hottest of the CPU's cores and of
-/// the GPU where the SMC lists any.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Sensors {
-    soc: FloatKey,
-    cpu: Option<FloatKey>,
-    gpu: Option<FloatKey>,
-}
-
-/// The hottest reading so far of the chip's sensors, of the CPU's cores and of the GPU, each
-/// with its sensor.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Default)]
 struct Hottest {
-    soc: Option<(FloatKey, f32)>,
-    cpu: Option<(FloatKey, f32)>,
-    gpu: Option<(FloatKey, f32)>,
+    soc: Temperatures,
+    cpu: Temperatures,
+    gpu: Temperatures,
 }
 
 impl Hottest {
-    /// What is hottest once `reading`, of a sensor of the chip, is counted.
-    fn with(self, reading: (FloatKey, f32)) -> Self {
-        let (sensor, _) = reading;
+    fn include(&mut self, sensor: FloatKey, celsius: Option<f32>) {
         assert!(sensor.0.is_soc_temperature());
 
-        let mut hottest = self;
-        hottest.soc = hottest_soc_sensor_of(self.soc, reading);
+        self.soc.include(sensor, celsius);
         if sensor.0.is_cpu_temperature() {
-            hottest.cpu = hottest_soc_sensor_of(self.cpu, reading);
+            self.cpu.include(sensor, celsius);
         }
         if sensor.0.is_gpu_temperature() {
-            hottest.gpu = hottest_soc_sensor_of(self.gpu, reading);
+            self.gpu.include(sensor, celsius);
         }
+    }
+}
 
-        hottest
+#[derive(Default)]
+struct Temperatures {
+    hottest: Option<(FloatKey, f32)>,
+    measured: u32,
+    expected: u32,
+}
+
+impl Temperatures {
+    fn include(&mut self, sensor: FloatKey, celsius: Option<f32>) {
+        self.expected += 1;
+        if let Some(value) = celsius {
+            self.measured += 1;
+            if self.hottest.is_none_or(|(_, current)| value > current) {
+                self.hottest = Some((sensor, value));
+            }
+        }
     }
 
-    /// The sensors of the readings, or an error where the SMC has no sensor of the chip. A Mac
-    /// may lack the CPU's or the GPU's, which is not an error.
-    fn sensors(self) -> io::Result<Sensors> {
-        let Some((soc, celsius)) = self.soc else {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                "the SMC has no SoC temperature sensor",
-            ));
-        };
+    fn key(&self) -> Option<u32> {
+        self.hottest.map(|(FloatKey(key), _)| key.0)
+    }
 
-        assert!(celsius.is_finite());
-        Ok(Sensors {
-            soc,
-            cpu: self.cpu.map(|(sensor, _)| sensor),
-            gpu: self.gpu.map(|(sensor, _)| sensor),
-        })
+    fn celsius(&self) -> Option<f32> {
+        self.hottest.map(|(_, value)| value)
     }
 }
 
@@ -778,68 +938,36 @@ fn ask_answered(
 }
 
 /// Checks that the SMC holds a key as a value of `wanted`, from the info `held` gives.
-fn held_check_of(held: Held, wanted: KeyInfo) -> io::Result<()> {
+fn held_check_of(held: Held, wanted: KeyInfo) -> Result<(), ReadError> {
     assert!(READ_TYPES.iter().any(|read_type| read_type.is(wanted)));
 
     if !held.info.is(wanted) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!(
-                "the SMC holds {:?} as {:?}, which is not {wanted:?}",
-                held.key, held.info
-            ),
-        ));
+        return Err(ReadError::WrongType {
+            key: held.key.0,
+            kind: held.info.kind,
+            size: held.info.size,
+        });
     }
 
     Ok(())
 }
 
 /// Checks that the SMC counts no more fans than its keys can name.
-fn fan_count_check(fan_count: u8) -> io::Result<()> {
+fn fan_count_check(fan_count: u8) -> Result<(), ReadError> {
     if fan_count > FANS_MAX {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("the SMC counts {fan_count} fans, past the {FANS_MAX} its keys can name"),
-        ));
+        return Err(ReadError::FanCount(fan_count));
     }
 
     Ok(())
 }
 
 /// Checks that the SMC lists no more keys than open lists.
-fn key_count_check(key_count: u32) -> io::Result<()> {
+fn key_count_check(key_count: u32) -> Result<(), ReadError> {
     if key_count > KEYS_MAX {
-        return Err(io::Error::new(
-            io::ErrorKind::QuotaExceeded,
-            format!("the SMC lists {key_count} keys, past the {KEYS_MAX} open lists"),
-        ));
+        return Err(ReadError::KeyCount(key_count));
     }
 
     Ok(())
-}
-
-/// The hotter of `hottest`, the hottest reading so far, and `reading`, leaving out a reading
-/// that is not a finite number.
-fn hottest_soc_sensor_of(
-    hottest: Option<(FloatKey, f32)>,
-    reading: (FloatKey, f32),
-) -> Option<(FloatKey, f32)> {
-    let (sensor, celsius) = reading;
-    assert!(sensor.0.is_soc_temperature());
-
-    if !celsius.is_finite() {
-        return hottest;
-    }
-
-    if let Some((hottest_sensor, hottest_celsius)) = hottest {
-        assert!(hottest_sensor.0.is_soc_temperature());
-        assert!(hottest_celsius.is_finite());
-        if hottest_celsius >= celsius {
-            return hottest;
-        }
-    }
-
-    Some(reading)
 }
 
 #[cfg(test)]
@@ -854,9 +982,17 @@ pub(crate) mod tests {
         fn IOObjectGetUserRetainCount(object: MachPort) -> u32;
     }
 
+    fn hottest_of(readings: &[(FloatKey, f32)]) -> Hottest {
+        let mut hottest = Hottest::default();
+        for &(sensor, value) in readings {
+            hottest.include(sensor, usable_celsius(value));
+        }
+        hottest
+    }
+
     #[test]
     fn picks_the_hottest_of_the_sensors_read() {
-        // Goal: the SoC sensor picked at open is the one reading the highest temperature.
+        // Goal: the SoC sensor picked on a read is the one reading the highest temperature.
         // Method: pick among three sensors reading 41, 63.5 and 52 degrees, the hottest second.
         let readings = [
             (FloatKey(Key::named(*b"Tp01")), 41.0),
@@ -864,7 +1000,7 @@ pub(crate) mod tests {
             (FloatKey(Key::named(*b"TP0a")), 52.0),
         ];
 
-        let hottest = readings.into_iter().fold(None, hottest_soc_sensor_of);
+        let hottest = hottest_of(&readings).soc.hottest;
 
         assert_eq!(Some((FloatKey(Key::named(*b"Tg05")), 63.5)), hottest);
     }
@@ -883,11 +1019,20 @@ pub(crate) mod tests {
             (FloatKey(Key::named(*b"Tf00")), 90.0),
         ];
 
-        let hottest = readings.into_iter().fold(Hottest::default(), Hottest::with);
+        let hottest = hottest_of(&readings);
 
-        assert_eq!(Some((FloatKey(Key::named(*b"Tf00")), 90.0)), hottest.soc);
-        assert_eq!(Some((FloatKey(Key::named(*b"Tp04")), 80.0)), hottest.cpu);
-        assert_eq!(Some((FloatKey(Key::named(*b"Tg0C")), 65.0)), hottest.gpu);
+        assert_eq!(
+            Some((FloatKey(Key::named(*b"Tf00")), 90.0)),
+            hottest.soc.hottest
+        );
+        assert_eq!(
+            Some((FloatKey(Key::named(*b"Tp04")), 80.0)),
+            hottest.cpu.hottest
+        );
+        assert_eq!(
+            Some((FloatKey(Key::named(*b"Tg0C")), 65.0)),
+            hottest.gpu.hottest
+        );
     }
 
     #[test]
@@ -897,10 +1042,10 @@ pub(crate) mod tests {
         // Method: pick among one fabric sensor.
         let readings = [(FloatKey(Key::named(*b"Tf00")), 50.0)];
 
-        let hottest = readings.into_iter().fold(Hottest::default(), Hottest::with);
+        let hottest = hottest_of(&readings);
 
-        assert_eq!(None, hottest.cpu);
-        assert_eq!(None, hottest.gpu);
+        assert_eq!(None, hottest.cpu.hottest);
+        assert_eq!(None, hottest.gpu.hottest);
     }
 
     #[test]
@@ -950,7 +1095,7 @@ pub(crate) mod tests {
             (FloatKey(Key::named(*b"Tg05")), f32::NAN),
         ];
 
-        let hottest = readings.into_iter().fold(None, hottest_soc_sensor_of);
+        let hottest = hottest_of(&readings).soc.hottest;
 
         assert_eq!(Some((FloatKey(Key::named(*b"Tp01")), 41.0)), hottest);
     }
@@ -1193,7 +1338,7 @@ pub(crate) mod tests {
     pub(super) struct FakeSmc {
         keys: Vec<Key>,
         answers: Vec<Answer>,
-        failure: Option<read_tests::Failure>,
+        failure: Option<(Key, read_tests::Failure)>,
     }
 
     /// The info and the bytes of a key the collector asks about.
@@ -1252,15 +1397,24 @@ pub(crate) mod tests {
 
         /// This SMC with `key` holding `value` in its first bytes, as whatever type it holds.
         fn with_value(mut self, key: Key, value: [u8; 4]) -> Self {
+            self.set_value(key, value);
+            self
+        }
+
+        fn set_value(&mut self, key: Key, value: [u8; 4]) {
             let answer = self.answers.iter_mut().find(|answer| answer.key == key);
             answer.unwrap().bytes[..4].copy_from_slice(&value);
-            self
+        }
+
+        fn set_type(&mut self, key: Key, info: KeyInfo) {
+            let answer = self.answers.iter_mut().find(|answer| answer.key == key);
+            answer.unwrap().info = info;
         }
 
         pub(super) fn ask(&self, question: &Message) -> Result<Message, ReadError> {
             if question.command == READ_BYTES {
-                if question.key == Key::fan_speed(1).0 {
-                    if let Some(failure) = self.failure {
+                if let Some((key, failure)) = self.failure {
+                    if question.key == key.0 {
                         return failure.answer(question);
                     }
                 }
@@ -1326,8 +1480,9 @@ pub(crate) mod tests {
 
         smc.read().unwrap();
 
-        let read: Vec<u32> = smc.fan_rpm().iter().map(|rpm| rpm.to_bits()).collect();
-        assert_eq!([1787.0_f32.to_bits(), 1936.0_f32.to_bits()], read[..]);
+        let reading = smc.reading().unwrap();
+        assert_eq!(Some(2), reading.fan_count);
+        assert_eq!([Some(1787.0), Some(1936.0)], reading.fan_rpm);
     }
 
     #[test]
@@ -1338,12 +1493,15 @@ pub(crate) mod tests {
 
         smc.read().unwrap();
 
-        assert_eq!(17.233_929_f32.to_bits(), smc.power_watts().to_bits());
+        assert_eq!(
+            17.233_929_f32.to_bits(),
+            smc.reading().unwrap().power_watts.unwrap().to_bits()
+        );
     }
 
     #[test]
     fn reads_the_hottest_sensors_of_the_chip_its_cpu_and_its_gpu() {
-        // Goal: open picks the hottest of the chip's sensors among the 3,626 keys the SMC
+        // Goal: each tick picks the hottest of the chip's sensors among the 3,626 keys the SMC
         // lists, and the hottest of the CPU's and of the GPU's, and a read takes each.
         // Method: read the M5 Pro's SMC, whose hottest are TCMb at 60.253124, Tp0C at
         // 54.203125 and Tg1k at 50.3125 degrees.
@@ -1351,10 +1509,11 @@ pub(crate) mod tests {
 
         smc.read().unwrap();
 
+        let reading = smc.reading().unwrap();
         let read = (
-            smc.soc_celsius().to_bits(),
-            smc.cpu_celsius().map(f32::to_bits),
-            smc.gpu_celsius().map(f32::to_bits),
+            reading.soc_celsius.unwrap().to_bits(),
+            reading.cpu_celsius.map(f32::to_bits),
+            reading.gpu_celsius.map(f32::to_bits),
         );
         let recorded = (
             60.253_124_f32.to_bits(),
@@ -1366,7 +1525,7 @@ pub(crate) mod tests {
 
     #[test]
     fn skips_a_chip_sensor_the_smc_holds_as_another_type_than_a_float() {
-        // Goal: open looks for the hottest sensors only among the chip's keys the SMC holds as
+        // Goal: each tick looks for the hottest sensors only among the chip's keys the SMC holds as
         // floats, since the bytes of another type read as a float are no temperature.
         // Method: give TR0Z, which the M5 Pro's SMC holds as an ioft, bytes that read as 99
         // degrees as a float. The hottest stays TCMb at 60.253124 degrees.
@@ -1375,7 +1534,10 @@ pub(crate) mod tests {
 
         smc.read().unwrap();
 
-        assert_eq!(60.253_124_f32.to_bits(), smc.soc_celsius().to_bits());
+        assert_eq!(
+            60.253_124_f32.to_bits(),
+            smc.reading().unwrap().soc_celsius.unwrap().to_bits()
+        );
     }
 
     #[test]
@@ -1457,8 +1619,9 @@ pub(crate) mod tests {
 
             smc.read().unwrap();
 
-            assert!(smc.power_watts() > 0.0, "{} W", smc.power_watts());
-            assert!(smc.power_watts() < 500.0, "{} W", smc.power_watts());
+            let power_watts = smc.reading().unwrap().power_watts.unwrap();
+            assert!(power_watts > 0.0, "{power_watts} W");
+            assert!(power_watts < 500.0, "{power_watts} W");
         }
 
         #[test]
@@ -1470,7 +1633,8 @@ pub(crate) mod tests {
 
             smc.read().unwrap();
 
-            for &rpm in smc.fan_rpm() {
+            for &speed in smc.reading().unwrap().fan_rpm {
+                let rpm = speed.unwrap();
                 assert!(rpm >= 0.0, "{rpm} rpm");
                 assert!(rpm < 10_000.0, "{rpm} rpm");
             }
@@ -1486,10 +1650,15 @@ pub(crate) mod tests {
 
             smc.read().unwrap();
 
-            let cpu = smc.cpu_celsius().unwrap();
-            let gpu = smc.gpu_celsius().unwrap();
-            assert!(cpu > 15.0 && cpu < 115.0, "{cpu} °C");
-            assert!(gpu > 15.0 && gpu < 115.0, "{gpu} °C");
+            let reading = smc.reading().unwrap();
+            let cpu = reading.cpu_celsius.unwrap();
+            let gpu = reading.gpu_celsius.unwrap();
+            let soc = reading.soc_celsius.unwrap();
+            assert!(cpu > 15.0, "{cpu} °C");
+            assert!(gpu > 15.0, "{gpu} °C");
+            assert!(soc < 115.0, "{soc} °C");
+            assert!(cpu <= soc);
+            assert!(gpu <= soc);
         }
 
         #[test]
@@ -1500,8 +1669,9 @@ pub(crate) mod tests {
 
             smc.read().unwrap();
 
-            assert!(smc.soc_celsius() > 15.0, "{} °C", smc.soc_celsius());
-            assert!(smc.soc_celsius() < 115.0, "{} °C", smc.soc_celsius());
+            let soc_celsius = smc.reading().unwrap().soc_celsius.unwrap();
+            assert!(soc_celsius > 15.0, "{soc_celsius} °C");
+            assert!(soc_celsius < 115.0, "{soc_celsius} °C");
         }
     }
 }

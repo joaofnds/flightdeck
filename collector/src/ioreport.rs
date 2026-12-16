@@ -12,7 +12,9 @@ pub struct IOReport {
 }
 
 pub struct IOReportReadings<'a> {
-    pub gpu_energy_nj: u64,
+    pub(crate) energy_channel: ChannelIdentity,
+    pub(crate) gpu_channel: ChannelIdentity,
+    pub gpu_energy_nj: Option<u64>,
     pub gpu_active_ns: &'a [u64],
     pub cores: &'a [States],
 }
@@ -23,6 +25,10 @@ pub enum ReadError {
     NullSample,
     MissingChannels,
     InvalidChannels,
+    InvalidChannelName,
+    DuplicateChannel,
+    ChannelIdentityChanged,
+    StateIdentityChanged(usize),
     ChannelCount(isize),
     ChannelLimit(isize),
     CoreLimit(usize),
@@ -75,9 +81,11 @@ impl From<ReadError> for io::Error {
 struct Reader {
     timebase: Timebase,
     channels_key: ChannelsKey,
-    gpu_energy_nj: u64,
+    raw_elements_key: Owned,
+    gpu_energy_nj: Option<u64>,
     /// The nanojoules in one unit of the GPU's energy, learned at open.
-    gpu_nj_per_unit: u64,
+    gpu_nj_per_unit: Option<u64>,
+    energy_channel: ChannelIdentity,
     gpu: States,
     /// One for each CPU the machine runs, of which the first `counts.core_states` hold the
     /// cores open found.
@@ -88,14 +96,17 @@ struct Reader {
 
 #[derive(Debug, Clone)]
 pub struct States {
+    channel_name: Box<[u8]>,
+    pub(crate) channel: ChannelIdentity,
+    seen: bool,
     active_ns: Vec<u64>,
     /// The index of each state the channel counts as active, learned once at open from the
     /// state names, since `IOReport` allocates for each name it gives.
     active_indices: Vec<i32>,
     /// The most active states learned, which both lists have room for.
     active_states_max: usize,
-    /// The states the channel reported at open, which `active_indices` index.
-    state_count: i32,
+    /// State names are encoded as 64-bit IDs, available without allocating a name per read.
+    state_ids: Vec<u64>,
 }
 
 /// The most active performance states read from one channel, three times the 20 a core of
@@ -117,11 +128,20 @@ impl States {
         assert!(active_states_max > 0);
 
         Self {
+            channel_name: Box::default(),
+            channel: ChannelIdentity::default(),
+            seen: false,
             active_ns: Vec::with_capacity(active_states_max),
             active_indices: Vec::with_capacity(active_states_max),
             active_states_max,
-            state_count: 0,
+            state_ids: Vec::new(),
         }
+    }
+
+    /// The channel learned at open, even when the last sample omitted it.
+    #[must_use]
+    pub fn channel_name(&self) -> &[u8] {
+        &self.channel_name
     }
 
     /// The time spent in each active state, in nanoseconds, at the last read.
@@ -135,6 +155,67 @@ impl States {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ChannelIdentity {
+    pub(crate) driver_id: u64,
+    pub(crate) channel_id: u64,
+    pub(crate) unit: u64,
+}
+
+impl ChannelIdentity {
+    fn of(channel: CFTypeRef) -> Self {
+        Self {
+            driver_id: unsafe { IOReportChannelGetDriverID(channel) },
+            channel_id: unsafe { IOReportChannelGetChannelID(channel) },
+            unit: unsafe { IOReportChannelGetUnit(channel) },
+        }
+    }
+
+    fn check(
+        &self,
+        channel: CFTypeRef,
+        raw_key: &Owned,
+        state_ids: &[u64],
+    ) -> Result<(), ReadError> {
+        // A legend can still name the right core while its payload belongs to another.
+        // IOReportTypes.h lays out each IOReportElement as 64 bytes, starting with the
+        // provider and channel IDs. IOStateReportValues starts with the state ID at byte 32.
+        const ELEMENT_SIZE: usize = 64;
+
+        if *self != Self::of(channel) {
+            return Err(ReadError::ChannelIdentityChanged);
+        }
+
+        let raw = unsafe { CFDictionaryGetValue(channel, raw_key.0) };
+        if raw.is_null() || unsafe { CFGetTypeID(raw) } != unsafe { CFDataGetTypeID() } {
+            return Err(ReadError::InvalidChannels);
+        }
+
+        let size = state_ids.len().max(1) * ELEMENT_SIZE;
+        let bytes = unsafe { CFDataGetBytePtr(raw) };
+        if bytes.is_null() || unsafe { CFDataGetLength(raw) } != size.cast_signed() {
+            return Err(ReadError::InvalidChannels);
+        }
+
+        let elements = unsafe { std::slice::from_raw_parts(bytes, size) };
+        for (index, element) in elements.as_chunks::<ELEMENT_SIZE>().0.iter().enumerate() {
+            if element[..8] != self.driver_id.to_ne_bytes()
+                || element[8..16] != self.channel_id.to_ne_bytes()
+            {
+                return Err(ReadError::ChannelIdentityChanged);
+            }
+
+            if let Some(id) = state_ids.get(index) {
+                if element[32..40] != id.to_ne_bytes() {
+                    return Err(ReadError::StateIdentityChanged(index));
+                }
+            }
+        }
+
+        Ok(())
+    }
+}
+
 /// The count of channels of each kind one sample held.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct ChannelCounts {
@@ -144,10 +225,9 @@ struct ChannelCounts {
 }
 
 impl ChannelCounts {
-    /// Checks that open found what a read takes, one channel of the GPU's energy, one of its
-    /// states, and at least one core.
+    /// Accept partial subscriptions, but never combine two GPU channels under one name.
     fn learn_check(&self) -> io::Result<()> {
-        if self.gpu_energy != 1 {
+        if self.gpu_energy > 1 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!(
@@ -156,7 +236,7 @@ impl ChannelCounts {
                 ),
             ));
         }
-        if self.gpu_states != 1 {
+        if self.gpu_states > 1 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!(
@@ -165,18 +245,17 @@ impl ChannelCounts {
                 ),
             ));
         }
-        if self.core_states == 0 {
+        if *self == Self::default() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "IOReport gave no core's states",
+                "IOReport gave no usable channels",
             ));
         }
 
         Ok(())
     }
 
-    /// Checks that a read found the channels open found, since a channel it missed would keep
-    /// the value of the read before.
+    /// An omitted channel needs a diagnostic even though it yielded no value to decode.
     fn read_check(&self, at_open: &ChannelCounts) -> Result<(), ReadError> {
         if self != at_open {
             return Err(ReadError::ChannelsChanged {
@@ -390,6 +469,7 @@ unsafe extern "C" {
         encoding: u32,
     ) -> CFTypeRef;
     fn CFStringGetCString(text: CFTypeRef, buffer: *mut c_char, size: isize, encoding: u32) -> u8;
+    fn CFStringGetLength(text: CFTypeRef) -> isize;
     fn CFPropertyListCreateData(
         allocator: CFTypeRef,
         property_list: CFTypeRef,
@@ -398,6 +478,7 @@ unsafe extern "C" {
         error: *mut CFTypeRef,
     ) -> CFTypeRef;
     fn CFDataGetLength(data: CFTypeRef) -> isize;
+    fn CFDataGetTypeID() -> c_ulong;
     fn CFDataGetBytePtr(data: CFTypeRef) -> *const u8;
 }
 
@@ -429,8 +510,12 @@ unsafe extern "C" {
     fn IOReportChannelGetSubGroup(channel: CFTypeRef) -> CFTypeRef;
     fn IOReportChannelGetChannelName(channel: CFTypeRef) -> CFTypeRef;
     fn IOReportChannelGetUnitLabel(channel: CFTypeRef) -> CFTypeRef;
+    fn IOReportChannelGetChannelID(channel: CFTypeRef) -> u64;
+    fn IOReportChannelGetDriverID(channel: CFTypeRef) -> u64;
+    fn IOReportChannelGetUnit(channel: CFTypeRef) -> u64;
     fn IOReportSimpleGetIntegerValue(channel: CFTypeRef, index: i32) -> i64;
     fn IOReportStateGetCount(channel: CFTypeRef) -> i32;
+    fn IOReportStateGetIDForIndex(channel: CFTypeRef, index: i32) -> u64;
     fn IOReportStateGetNameForIndex(channel: CFTypeRef, index: i32) -> CFTypeRef;
     fn IOReportStateGetResidency(channel: CFTypeRef, index: i32) -> i64;
 }
@@ -441,14 +526,14 @@ impl IOReport {
 
         let mut reader = Reader::new(timebase, cpu_limit)?;
 
-        let wanted = open_groups()?;
+        let wanted = open_groups(channels_in_group)?;
         open_keep_read_channels(&wanted, &reader.channels_key)?;
 
         let subscription = Subscription::new(&wanted)?;
 
         reader.learn(&subscription.sample()?)?;
+        reader.check_timebase()?;
 
-        assert!(reader.counts.core_states > 0);
         Ok(Self {
             valid: false,
             subscription,
@@ -459,15 +544,21 @@ impl IOReport {
     pub fn read(&mut self) -> Result<(), ReadError> {
         self.valid = false;
         let samples = self.subscription.sample()?;
-        self.reader.read(&samples)?;
-        self.valid = true;
-        Ok(())
+        let result = self.reader.read(&samples);
+        self.valid = self.reader.gpu_energy_nj.is_some()
+            || !self.gpu().active_ns().is_empty()
+            || self.cores().iter().any(|core| !core.active_ns().is_empty());
+
+        result
     }
 
-    /// A complete reading from the latest attempt, never a partially decoded sample.
+    /// Only channels decoded in full on the latest attempt, even if a sibling failed.
+    /// Missing state channels have empty times, preserving each core's original slot.
     #[must_use]
     pub fn reading(&self) -> Option<IOReportReadings<'_>> {
         self.valid.then(|| IOReportReadings {
+            energy_channel: self.reader.energy_channel,
+            gpu_channel: self.gpu().channel,
             gpu_energy_nj: self.gpu_energy_nj(),
             gpu_active_ns: self.gpu().active_ns(),
             cores: self.cores(),
@@ -476,7 +567,7 @@ impl IOReport {
 
     /// The energy the GPU had spent at the last read, in nanojoules.
     #[must_use]
-    fn gpu_energy_nj(&self) -> u64 {
+    fn gpu_energy_nj(&self) -> Option<u64> {
         self.reader.gpu_energy_nj()
     }
 
@@ -501,8 +592,10 @@ impl Reader {
         Ok(Self {
             timebase,
             channels_key: ChannelsKey::new()?,
-            gpu_energy_nj: 0,
-            gpu_nj_per_unit: 0,
+            raw_elements_key: string(c"RawElements")?,
+            gpu_energy_nj: None,
+            gpu_nj_per_unit: None,
+            energy_channel: ChannelIdentity::default(),
             gpu: States::new(ACTIVE_STATES_MAX),
             cores: (0..cpu_limit)
                 .map(|_| States::new(ACTIVE_STATES_MAX))
@@ -523,7 +616,13 @@ impl Reader {
         for channel in each(channels)? {
             match Kind::of(channel) {
                 Some(Kind::GPUEnergy) => {
-                    self.gpu_nj_per_unit = learn_nj_per_unit(channel)?;
+                    match learn_nj_per_unit(channel) {
+                        Ok(unit) => self.gpu_nj_per_unit = Some(unit),
+                        Err(error) => crate::diagnostics::error(format_args!(
+                            "collector: omitting GPU energy: {error}"
+                        )),
+                    }
+                    self.energy_channel = ChannelIdentity::of(channel);
                     counts.gpu_energy += 1;
                 }
                 Some(Kind::GPUStates) => {
@@ -538,67 +637,148 @@ impl Reader {
             }
         }
         counts.learn_check()?;
+        let cores = &mut self.cores[..counts.core_states];
+        cores.sort_unstable_by(|left, right| left.channel_name().cmp(right.channel_name()));
+        if cores
+            .windows(2)
+            .any(|pair| pair[0].channel_name() == pair[1].channel_name())
+        {
+            return Err(ReadError::DuplicateChannel.into());
+        }
+
         self.counts = counts;
 
-        assert!(self.gpu_nj_per_unit > 0);
         assert!(self.counts.core_states <= self.cores.len());
+        Ok(())
+    }
+
+    fn check_timebase(&mut self) -> io::Result<()> {
+        let ticks_24_mhz = self.timebase.checked_nanoseconds(24_000_000) == Some(1_000_000_000);
+        let gpu = (self.counts.gpu_states == 1).then_some(&mut self.gpu);
+        let mut usable = self.gpu_nj_per_unit.is_some();
+        for states in self.cores[..self.counts.core_states].iter_mut().chain(gpu) {
+            match states.channel.unit {
+                MACH_TICKS => {}
+                TICKS_24_MHZ if ticks_24_mhz => {}
+                _ => {
+                    crate::diagnostics::error(format_args!(
+                        "collector: IOReport state unit incompatible with Mach ticks: {:?}",
+                        states.channel
+                    ));
+                    states.active_indices.clear();
+                }
+            }
+            usable |= !states.active_indices.is_empty();
+        }
+
+        if !usable {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "IOReport gave no channels with usable units",
+            ));
+        }
+
         Ok(())
     }
 
     fn read(&mut self, samples: &Owned) -> Result<(), ReadError> {
-        assert!(self.gpu_nj_per_unit > 0);
-        assert_eq!(1, self.counts.gpu_energy);
-        assert_eq!(1, self.counts.gpu_states);
-        assert!(self.counts.core_states > 0);
+        assert_ne!(self.counts, ChannelCounts::default());
         assert!(self.counts.core_states <= self.cores.len());
 
-        let channels = self.channels_key.channels_of(samples)?;
+        self.gpu_energy_nj = None;
+        self.gpu.active_ns.clear();
+        for core in &mut self.cores[..self.counts.core_states] {
+            core.active_ns.clear();
+            core.seen = false;
+        }
 
+        let channels = self.channels_key.channels_of(samples)?;
+        let mut first_error = None;
         let mut counts = ChannelCounts::default();
         for channel in each(channels)? {
-            match Kind::of(channel) {
+            let result = match Kind::of(channel) {
                 Some(Kind::GPUEnergy) => {
-                    self.gpu_energy_nj = read_energy_nj(channel, self.gpu_nj_per_unit)?;
                     counts.gpu_energy += 1;
+                    self.read_energy(channel, counts.gpu_energy)
                 }
                 Some(Kind::GPUStates) => {
-                    read_active_states(self.timebase, channel, &mut self.gpu)?;
                     counts.gpu_states += 1;
+                    if self.counts.gpu_states == 0 {
+                        continue;
+                    }
+
+                    if counts.gpu_states > 1 {
+                        self.gpu.active_ns.clear();
+                        Err(ReadError::DuplicateChannel)
+                    } else {
+                        read_active_states(
+                            self.timebase,
+                            channel,
+                            &self.raw_elements_key,
+                            &mut self.gpu,
+                        )
+                    }
                 }
                 Some(Kind::CoreStates) => {
-                    let core = core_at(
-                        &mut self.cores[..self.counts.core_states],
-                        counts.core_states,
-                    )?;
-                    read_active_states(self.timebase, channel, core)?;
                     counts.core_states += 1;
+                    read_core(
+                        self.timebase,
+                        channel,
+                        &self.raw_elements_key,
+                        &mut self.cores[..self.counts.core_states],
+                    )
                 }
-                None => {}
+                None => continue,
+            };
+            if let Err(error) = result {
+                first_error.get_or_insert(error);
             }
         }
-        counts.read_check(&self.counts)?;
 
-        assert_eq!(self.gpu.active_indices.len(), self.gpu.active_ns.len());
+        if counts.core_states > self.counts.core_states {
+            return Err(ReadError::CoreLimit(self.counts.core_states));
+        }
+
+        counts.read_check(&self.counts)?;
+        first_error.map_or(Ok(()), Err)
+    }
+
+    fn read_energy(&mut self, channel: CFTypeRef, count: usize) -> Result<(), ReadError> {
+        let Some(nj_per_unit) = self.gpu_nj_per_unit else {
+            return Ok(());
+        };
+
+        if count > 1 {
+            self.gpu_energy_nj = None;
+            return Err(ReadError::DuplicateChannel);
+        }
+
+        self.energy_channel
+            .check(channel, &self.raw_elements_key, &[])?;
+        self.gpu_energy_nj = Some(read_energy_nj(channel, nj_per_unit)?);
+
         Ok(())
     }
 
-    fn gpu_energy_nj(&self) -> u64 {
-        assert!(self.gpu_nj_per_unit > 0);
+    fn gpu_energy_nj(&self) -> Option<u64> {
         // A read counts whole units of the energy, and none before it.
-        assert!(self.gpu_energy_nj.is_multiple_of(self.gpu_nj_per_unit));
+        if let Some(energy) = self.gpu_energy_nj {
+            assert!(
+                self.gpu_nj_per_unit
+                    .is_some_and(|unit| energy.is_multiple_of(unit))
+            );
+        }
 
         self.gpu_energy_nj
     }
 
     fn gpu(&self) -> &States {
-        assert_eq!(1, self.counts.gpu_states);
         assert!(self.gpu.active_ns.len() <= self.gpu.active_indices.len());
 
         &self.gpu
     }
 
     fn cores(&self) -> &[States] {
-        assert!(self.counts.core_states > 0);
         assert!(self.counts.core_states <= self.cores.len());
 
         &self.cores[..self.counts.core_states]
@@ -617,7 +797,7 @@ pub struct Fixture<W: io::Write> {
 pub fn fixture(into: &mut Fixture<impl io::Write>) -> io::Result<()> {
     let channels_key = ChannelsKey::new()?;
 
-    let wanted = open_groups()?;
+    let wanted = open_groups(channels_in_group)?;
     fixture_write(&wanted, &mut into.groups)?;
     open_keep_read_channels(&wanted, &channels_key)?;
 
@@ -654,12 +834,29 @@ fn fixture_write(object: &Owned, into: &mut impl io::Write) -> io::Result<()> {
 }
 
 /// The channels of every group a read takes from, more than a read keeps.
-fn open_groups() -> io::Result<Owned> {
-    let wanted = channels_in_group(&ENERGY_MODEL)?;
-    open_merge_group(&wanted, &GPU_PERFORMANCE_STATES)?;
-    open_merge_group(&wanted, &CPU_CORE_PERFORMANCE_STATES)?;
+fn open_groups(copy: impl Fn(&Group) -> io::Result<Owned>) -> io::Result<Owned> {
+    let mut wanted = None;
+    for group in [
+        &ENERGY_MODEL,
+        &GPU_PERFORMANCE_STATES,
+        &CPU_CORE_PERFORMANCE_STATES,
+    ] {
+        match copy(group) {
+            Ok(channels) => {
+                if let Some(first) = &wanted {
+                    open_merge_group(first, &channels);
+                } else {
+                    wanted = Some(channels);
+                }
+            }
+            Err(error) => crate::diagnostics::error(format_args!(
+                "collector: omitting IOReport group {:?}: {error}",
+                group.name
+            )),
+        }
+    }
 
-    Ok(wanted)
+    wanted.ok_or_else(|| io::Error::other("no IOReport group opened"))
 }
 
 fn channels_in_group(group: &Group) -> io::Result<Owned> {
@@ -683,14 +880,11 @@ fn channels_in_group(group: &Group) -> io::Result<Owned> {
     Owned::new(channels, "copying IOReport's channels in a group")
 }
 
-fn open_merge_group(into: &Owned, group: &Group) -> io::Result<()> {
+fn open_merge_group(into: &Owned, more: &Owned) {
     assert!(!into.0.is_null());
-
-    let more = channels_in_group(group)?;
+    assert!(!more.0.is_null());
 
     unsafe { IOReportMergeChannels(into.0, more.0, ptr::null()) };
-
-    Ok(())
 }
 
 /// Keeps in `channels` only those a read takes, so each sample copies the 20 channels an M5 Pro
@@ -740,17 +934,19 @@ fn each_channel_count_check(channel_count: isize) -> Result<(), ReadError> {
     Ok(())
 }
 
-/// The core at `index` among `cores`, or an error where `IOReport` reports more cores than
-/// `cores` holds, which is one for each CPU the machine runs at open and the cores open found
-/// at a read.
+/// The next slot at open, bounded by the machine's CPU limit.
 fn core_at(cores: &mut [States], index: usize) -> Result<&mut States, ReadError> {
     let count = cores.len();
-    // Open holds a core for each CPU, and a read the cores open found, one at least.
     assert!(count > 0);
     assert!(index <= count);
 
     cores.get_mut(index).ok_or(ReadError::CoreLimit(count))
 }
+
+/// IOReportTypes.h encodes time in the high byte. The Mach tick scale is cardinal 1.
+/// A 24 MHz tick is 1/24 of a microsecond, with the exponent -6 offset by 127.
+const MACH_TICKS: u64 = 0x0101_0000_0000_0000;
+const TICKS_24_MHZ: u64 = 0x0100_0079_8000_0018;
 
 /// Learns which of `channel`'s states count as active into `into`, whose room it does not
 /// grow, so a channel with more active states than that is an error.
@@ -760,6 +956,11 @@ fn learn_active_states(channel: CFTypeRef, into: &mut States) -> io::Result<()> 
     let state_count = unsafe { IOReportStateGetCount(channel) };
     learn_active_states_count_check(state_count)?;
 
+    into.channel_name = channel_name(channel, &mut [0; 64])?.into();
+    into.channel = ChannelIdentity::of(channel);
+    into.state_ids = (0..state_count)
+        .map(|index| unsafe { IOReportStateGetIDForIndex(channel, index) })
+        .collect();
     into.active_indices.clear();
     for index in 0..state_count {
         let name = unsafe { IOReportStateGetNameForIndex(channel, index) };
@@ -779,7 +980,6 @@ fn learn_active_states(channel: CFTypeRef, into: &mut States) -> io::Result<()> 
 
         push_without_growing(&mut into.active_indices, index);
     }
-    into.state_count = state_count;
     Ok(())
 }
 
@@ -823,34 +1023,64 @@ fn learn_active_states_count_check(state_count: i32) -> io::Result<()> {
     Ok(())
 }
 
+fn read_core(
+    timebase: Timebase,
+    channel: CFTypeRef,
+    raw_key: &Owned,
+    cores: &mut [States],
+) -> Result<(), ReadError> {
+    let mut buffer = [0; 64];
+    let name = channel_name(channel, &mut buffer)?;
+    let index = cores
+        .binary_search_by_key(&name, States::channel_name)
+        .map_err(|_| ReadError::InvalidChannelName)?;
+    let core = &mut cores[index];
+    if core.seen {
+        core.active_ns.clear();
+        return Err(ReadError::DuplicateChannel);
+    }
+
+    core.seen = true;
+    read_active_states(timebase, channel, raw_key, core)
+}
+
 /// Reads the time `channel` spent in each state `into` learned as active. A channel whose
 /// states changed since then is an error, since the learned indices name other states.
 fn read_active_states(
     timebase: Timebase,
     channel: CFTypeRef,
+    raw_key: &Owned,
     into: &mut States,
 ) -> Result<(), ReadError> {
     let state_count = unsafe { IOReportStateGetCount(channel) };
-    if state_count != into.state_count {
+    let expected = i32::try_from(into.state_ids.len()).map_err(|_| ReadError::InvalidChannels)?;
+    if state_count != expected {
         return Err(ReadError::StatesChanged {
             found: state_count,
-            expected: into.state_count,
+            expected,
         });
     }
 
     // Learning bounded the states and the active ones among them.
-    assert!(into.state_count <= STATES_MAX);
+    assert!(state_count <= STATES_MAX);
+    into.channel.check(channel, raw_key, &into.state_ids)?;
+
     assert!(into.active_indices.len() <= into.active_states_max);
-    into.active_ns.clear();
-    for &index in &into.active_indices {
-        assert!(index < into.state_count);
+    assert!(into.active_states_max <= ACTIVE_STATES_MAX);
+    let mut times = [0; ACTIVE_STATES_MAX];
+    for (time, &index) in times.iter_mut().zip(&into.active_indices) {
+        assert!(index < state_count);
         let residency = unsafe { IOReportStateGetResidency(channel, index) };
         let ticks = read_active_states_residency(residency)?;
         let nanoseconds = timebase
             .checked_nanoseconds(ticks)
             .ok_or(ReadError::NanosecondsOverflow(ticks))?;
-        push_without_growing(&mut into.active_ns, nanoseconds);
+        *time = nanoseconds;
     }
+
+    into.active_ns.clear();
+    into.active_ns
+        .extend_from_slice(&times[..into.active_indices.len()]);
 
     Ok(())
 }
@@ -927,6 +1157,28 @@ fn string(text: &CStr) -> io::Result<Owned> {
     Owned::new(created, "creating a string")
 }
 
+fn channel_name(channel: CFTypeRef, buffer: &mut [u8; 64]) -> Result<&[u8], ReadError> {
+    let text = unsafe { IOReportChannelGetChannelName(channel) };
+    if text.is_null() {
+        return Err(ReadError::InvalidChannelName);
+    }
+
+    let size = buffer.len().cast_signed();
+    let converted = unsafe { CFStringGetCString(text, buffer.as_mut_ptr().cast(), size, UTF8) };
+    if converted == 0 {
+        return Err(ReadError::InvalidChannelName);
+    }
+
+    let name = CStr::from_bytes_until_nul(buffer).map_err(|_| ReadError::InvalidChannelName)?;
+    let length = unsafe { CFStringGetLength(text) };
+    if name.is_empty() || !name.to_bytes().is_ascii() || name.count_bytes().cast_signed() != length
+    {
+        return Err(ReadError::InvalidChannelName);
+    }
+
+    Ok(name.to_bytes())
+}
+
 /// Whether `text` is a string that holds `want`. A string the buffer cannot hold is longer than
 /// `want`, which fits it, so it is not `want`.
 fn is(text: CFTypeRef, want: &CStr) -> bool {
@@ -964,6 +1216,7 @@ pub(crate) mod tests {
         ) -> CFTypeRef;
         fn CFDataCreate(allocator: CFTypeRef, bytes: *const u8, size: isize) -> CFTypeRef;
         fn CFArrayRemoveValueAtIndex(array: CFTypeRef, index: isize);
+        fn CFArrayExchangeValuesAtIndices(array: CFTypeRef, first: isize, second: isize);
         fn CFNumberCreate(allocator: CFTypeRef, kind: isize, value: *const c_void) -> CFTypeRef;
         fn CFPropertyListCreateWithData(
             allocator: CFTypeRef,
@@ -1303,17 +1556,20 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn refuses_to_learn_from_a_sample_without_the_gpus_energy() {
-        // Goal: open without the GPU's energy is an error, never a reading of no energy.
-        // Method: check a sample with no channel of the GPU's energy.
-        let counts = ChannelCounts {
-            gpu_energy: 0,
-            ..counts_on_an_m5_pro()
-        };
+    fn learns_state_channels_without_the_gpus_energy() {
+        // Goal: the loss of energy at open keeps the CPU and GPU states readable.
+        // Method: remove the energy channel from the M5 Pro sample before learning.
+        let sample = m5_pro_sample();
+        let mut reader = Reader::new(Timebase::NANOSECOND_TICKS, 18).unwrap();
+        let channels = reader.channels_key.channels_of(&sample).unwrap();
+        unsafe { CFArrayRemoveValueAtIndex(channels, 0) };
 
-        let checked = counts.learn_check();
+        reader.learn(&sample).unwrap();
+        reader.read(&sample).unwrap();
 
-        assert_eq!(io::ErrorKind::InvalidData, checked.unwrap_err().kind());
+        assert_eq!(reader.gpu_energy_nj(), None);
+        assert_eq!(reader.gpu().active_ns().len(), 15);
+        assert_eq!(reader.cores()[0].active_ns().len(), 15);
     }
 
     #[test]
@@ -1331,17 +1587,21 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn refuses_to_learn_from_a_sample_without_the_gpus_states() {
-        // Goal: open without the GPU's states is an error, never a GPU that is never active.
-        // Method: check a sample with no channel of the GPU's states.
-        let counts = ChannelCounts {
-            gpu_states: 0,
-            ..counts_on_an_m5_pro()
-        };
+    fn keeps_energy_and_cores_without_the_gpus_states() {
+        // Goal: preserve the learned channels without adopting new ones mid-run.
+        // Method: restore the GPU states only after opening a sample without them.
+        let sample = m5_pro_sample();
+        let mut reader = Reader::new(Timebase::NANOSECOND_TICKS, 18).unwrap();
+        let channels = reader.channels_key.channels_of(&sample).unwrap();
+        unsafe { CFArrayRemoveValueAtIndex(channels, 1) };
+        reader.learn(&sample).unwrap();
 
-        let checked = counts.learn_check();
+        let result = reader.read(&m5_pro_sample());
 
-        assert_eq!(io::ErrorKind::InvalidData, checked.unwrap_err().kind());
+        assert!(matches!(result, Err(ReadError::ChannelsChanged { .. })));
+        assert!(reader.gpu().active_ns().is_empty());
+        assert_eq!(reader.gpu_energy_nj(), Some(54_424_081_490_739));
+        assert_eq!(reader.cores()[0].active_ns().len(), 15);
     }
 
     #[test]
@@ -1359,17 +1619,22 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn refuses_to_learn_from_a_sample_without_a_core() {
-        // Goal: open without a core is an error, never a machine whose cores are never active.
-        // Method: check a sample with no channel of a core's states.
-        let counts = ChannelCounts {
-            core_states: 0,
-            ..counts_on_an_m5_pro()
-        };
+    fn keeps_the_gpu_without_a_core() {
+        // Goal: the GPU alone suffices at open.
+        // Method: remove the M5 Pro's cores before learning and reading its sample.
+        let sample = m5_pro_sample();
+        let mut reader = Reader::new(Timebase::NANOSECOND_TICKS, 18).unwrap();
+        let channels = reader.channels_key.channels_of(&sample).unwrap();
+        for index in (2..20).rev() {
+            unsafe { CFArrayRemoveValueAtIndex(channels, index) };
+        }
 
-        let checked = counts.learn_check();
+        reader.learn(&sample).unwrap();
+        reader.read(&sample).unwrap();
 
-        assert_eq!(io::ErrorKind::InvalidData, checked.unwrap_err().kind());
+        assert!(reader.cores().is_empty());
+        assert_eq!(reader.gpu().active_ns().len(), 15);
+        assert_eq!(reader.gpu_energy_nj(), Some(54_424_081_490_739));
     }
 
     #[test]
@@ -1423,6 +1688,21 @@ pub(crate) mod tests {
         let learned = learn_active_states(energy, &mut states);
 
         assert_eq!(io::ErrorKind::InvalidData, learned.unwrap_err().kind());
+    }
+
+    #[test]
+    fn keeps_each_cores_reading_when_channels_change_order() {
+        // Goal: a change in sample order must preserve each named core's time.
+        // Method: exchange the first two 17-state cores in the sample after open.
+        let mut reader = learned_from_m5_pro(18);
+        let sample = m5_pro_sample();
+        let channels = reader.channels_key.channels_of(&sample).unwrap();
+        unsafe { CFArrayExchangeValuesAtIndices(channels, 2, 3) };
+
+        reader.read(&sample).unwrap();
+
+        assert_eq!(reader.cores()[0].active_ns()[0], 1_475_210_549_364);
+        assert_eq!(reader.cores()[0].channel_name(), b"MCPU00");
     }
 
     #[test]
@@ -1512,7 +1792,7 @@ pub(crate) mod tests {
 
         reader.read(&m5_pro_sample()).unwrap();
 
-        assert_eq!(54_424_081_490_739, reader.gpu_energy_nj());
+        assert_eq!(Some(54_424_081_490_739), reader.gpu_energy_nj());
     }
 
     #[test]
@@ -1529,7 +1809,7 @@ pub(crate) mod tests {
 
         reader.read(&samples).unwrap();
 
-        assert_eq!(54_424_081_490_739_000, reader.gpu_energy_nj());
+        assert_eq!(Some(54_424_081_490_739_000), reader.gpu_energy_nj());
     }
 
     #[test]
@@ -1607,7 +1887,8 @@ pub(crate) mod tests {
         let mut states = States::new(ACTIVE_STATES_MAX);
         learn_active_states(gpu, &mut states).unwrap();
 
-        let read = read_active_states(Timebase::read().unwrap(), core, &mut states);
+        let raw_key = string(c"RawElements").unwrap();
+        let read = read_active_states(Timebase::read().unwrap(), core, &raw_key, &mut states);
 
         assert_eq!(io::ErrorKind::InvalidData, read.unwrap_err().kind());
     }
@@ -1833,14 +2114,14 @@ pub(crate) mod tests {
             let mut ioreport = open();
 
             ioreport.read().unwrap();
-            let before = ioreport.gpu_energy_nj();
+            let before = ioreport.gpu_energy_nj().unwrap();
             let samples = ioreport.subscription.sample().unwrap();
             let energy = first_channel(&samples, Kind::GPUEnergy);
             let units = u64::try_from(unsafe { IOReportSimpleGetIntegerValue(energy, 0) }).unwrap();
             ioreport.read().unwrap();
-            let after = ioreport.gpu_energy_nj();
+            let after = ioreport.gpu_energy_nj().unwrap();
 
-            let between = units * ioreport.reader.gpu_nj_per_unit;
+            let between = units * ioreport.reader.gpu_nj_per_unit.unwrap();
             assert!(before <= between, "{before} nJ, then {between} nJ");
             assert!(between <= after, "{between} nJ, then {after} nJ");
         }
@@ -1853,7 +2134,7 @@ pub(crate) mod tests {
 
             ioreport.read().unwrap();
 
-            assert!(ioreport.gpu_energy_nj() > 0);
+            assert!(ioreport.gpu_energy_nj().unwrap() > 0);
         }
     }
 }

@@ -132,7 +132,7 @@ impl Sources {
             machine: Machine::new(cpu_limit)?,
             interfaces: Interfaces::default(),
             ioreport: new_source("IOReport", IOReport::open(timebase, cpu_limit)),
-            smc: new_source("SMC", Smc::open()),
+            smc: Some(Smc::open_retrying()),
             battery: new_battery(),
             disks: new_disks(),
             system: System::open(),

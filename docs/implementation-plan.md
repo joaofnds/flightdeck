@@ -543,6 +543,35 @@ The [coverage inventory](coverage.md) pairs each investigation with the evidence
 
 After E3, a feasibility probe may measure which metadata is accessible on controlled local operations without retaining private details. Keep results separate from C4–C8 delivery. Repeat the E3 comparison for each source alone and together. Re-run the overnight transfer and slowdown investigations through the desktop. An inventory or a permission probe cannot close a delivery case. Queue new work for review when it changes the agreed scope.
 
+### C3 verification
+
+On 16 December 2026 a private release recorder on a Mac17,8 (M5 Pro, macOS 27.3)
+saved all 72 ticks in two minute files. Replaying the [device and sensor evidence](recording-format.md#device-and-sensor-evidence)
+found 18 core channels, both GPU channels, two fans and battery refreshes at ticks
+1 and 61. All 63 CPU and 42 GPU temperature candidates gave usable readings.
+The SoC maximum covered 164 of 165 candidates. Eight different keys supplied the
+GPU maximum. A fixed sensor chosen at startup would have missed some of those peaks.
+
+A single worker repeatedly hashed a 1 MiB buffer for 66 seconds. Each independently
+timed one-second interval contained exactly one recorded tick. The first 15 intervals
+averaged 5,628 MiB/s, 56.8 °C at the hottest CPU sensor and 1,878 RPM on fan 0.
+The last 15 averaged 5,418 MiB/s, 65.5 °C and 2,404 RPM. Thermal state and pressure
+stayed nominal throughout. The recording shows the fan speeding up as the CPU got
+hotter. It cannot establish why throughput fell.
+
+The recorder used 1.78% of one core with no slips. The SMC accounted for 2.29 ms
+of CPU per second, up from 0.12 ms at `bd02bdb3`. Re-encoding the same two parts
+without the new evidence reduced their combined size from 772,396 to 761,804 bytes.
+Background process activity differed between runs. The recorder estimated 325 missed
+starts out of 2,172 in this run and 33 out of 4,530 at baseline. These totals cannot
+isolate a change in discovery. See [C2](process-discovery.md#c2-a-build-with-known-descendants)
+for the controlled test with known children.
+
+Tests cover channel swaps, a changed core order, partial failures, recovery and a
+fanless controller. Repeat the sealed replay on another chip family and a physical
+fanless Mac. Check the family and clock inferences, native units, fan count and
+missing readings against the hardware before closing C3.
+
 ## Installed observations
 
 - **O1. Switch release.** After a separately authorized release, use the actual checked bundle. Verify install, upgrade, uninstall and cleanup, one collector at the default quality of service class, hidden login, crash restart, Finder activation, window close, deliberate Quit and Retry. Observe migration and expiry, 15- and 60-minute interactions and the recording, memory, CPU and write targets over a full day with only the installed recorder. Report unknowns separately. If a release fails, stop further rollout, protect both roots and use the rehearsed recovery route.
@@ -584,7 +613,7 @@ Keep the native renderer, independent collector, append path and immutable files
 | V1 | Q3, P5 | Codex | Verified in private recordings | [f75dfda6, spike, hold and return to Live](#v1-verification) | Retain the overlap and rank checks. |
 | C1 | O2, after v1 | Acquisition | Private baseline, installed comparison pending | [8a9e9ef2, sealed replay and reference readings](coverage.md) | Verify conditional fields and repeat on the installed build after O2. |
 | C2 | E3, P2 for identity changes | Acquisition | Verified in private recordings | [34/34 starts in each controlled build and no full-list drops](process-discovery.md#c2-a-build-with-known-descendants) | Keep discovery separate from CPU coverage. [Immediate reaping](process-discovery.md#c2-immediate-and-delayed-reaping) left 16 lower bounds and 16 jobs without CPU evidence. |
-| C3 | C1 | Acquisition | Proposed | Pending | Fail one sensor and swap two channel identities. |
+| C3 | C1 | Acquisition | Verified on M5 Pro, hardware checks pending | [Sealed replay and sustained work](#c3-verification) | Repeat on another chip family and a fanless Mac. |
 | C6 | E3, user decision on sensitive data | Product and recording | Proposed | Pending | Define detail, consent, redaction and expiry on synthetic inputs. |
 | C4 | C1, P4, C6 | Acquisition | Proposed | Pending | Test descriptor reuse and refusal. |
 | C5 | E3, scheduled network work | Acquisition | Proposed | Pending | Measure controlled per-process byte totals. |

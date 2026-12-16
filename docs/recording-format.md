@@ -161,7 +161,8 @@ source into a second and checks it against that read:
   The recorder sets 16 even when a system field is absent. A failed disk scan can set
   8, so check `disks_scan_state` and each disk's `disk_failed` before using its counters.
 - **The battery** is read once a minute, and every tick holds that reading until it is a minute
-  old, while only the tick that read it sets the battery's bit. A reader takes
+  old, while only the tick that read it sets the battery's bit. A failed refresh
+  clears the held reading and its age. A reader takes
   each second as it is, so a hold of any second finds the battery in that second's own file. The
   repeats are stored as read, as every whole-Mac reading is, and compression keeps them cheap:
   `recording_bench generate --days 1` on a Mac17,8 makes a minute file of 805,895 bytes with the
@@ -180,8 +181,9 @@ source into a second and checks it against that read:
   skips loopback. A reset on one of two
   interfaces leaves a subtotal from the other. Two resets leave a gap. A complete
   disk scan needs at least one disk with a change to measure zero I/O.
-- **A core's frequency state** is labeled with its clock in kHz, where the clock tables give one
-  for the core's count of states. The GPU's states have no clock.
+- **A core's frequency state** gets a clock label in kHz only when the core families
+  match the expected order and counts and exactly one clock table fits the active
+  state count. This is an inference. The GPU's states have no clock.
 - **The events** take the tracker's numbers, from 1 in a run. Kind 1 is a start, 2 an exec and 3 an
   exit. An exit was noticed as it happened (1) or after the process had exited (2), and a start
   or an exec holds 0. A start's coalition is 0 where the tracker read none.
@@ -231,6 +233,31 @@ before.
 
 **Never stored:** a made-up value. A failed source leaves its readings absent for that second, and
 an absent reading is a gap on the chart.
+
+### Device and sensor evidence
+
+The following whole-Mac codes describe a single tick. They survive sealing and stay
+out of hour and day averages. An absent field means unknown, including in older files.
+Interpret native 64-bit identifiers and unit codes as unsigned bit patterns.
+
+| Code | Meaning at the recorded second |
+| --- | --- |
+| 111 | Foundation thermal state, 0 nominal, 1 fair, 2 serious, 3 critical. Thermal pressure has its own five levels. |
+| 112 | Age of the battery observation in continuous nanoseconds including sleep. Zero marks a fresh sample. |
+| 113, 114 | Registry entry IDs of the battery and GPU memory provider, respectively. Compare within a boot. |
+| 115, 123 | IOReport channel ID. The label carries the driver ID and channel name. Code 115 uses the core slot. Code 123 uses 0 for GPU energy and 1 for GPU performance states. |
+| 116 | Four bytes of the winning SMC temperature key in big-endian order. Instances 0, 1 and 2 mean SoC, CPU and GPU. |
+| 117, 118 | Number of usable and discovered temperature sensors in each of those families. A partial maximum only covers the usable sensors. |
+| 119, 120, 121 | New thermal state, thermal pressure or memory pressure when adjacent observations differ. A missing observation breaks the comparison. |
+| 122 | Fan count from `FNum`. Zero means the controller reported no fans. Missing RPM leaves a gap at that fan's own index. |
+| 124, 125 | Native IOReport unit codes for the core and GPU slots in 115 and 123. State times are stored in ns and GPU energy in nJ. |
+| 126 | Per-core clock label confidence, 1 inferred or 0 unavailable. |
+| 127 | Temperature key enumeration, 1 complete or 0 incomplete. Even a complete list can have fewer usable readings than candidates. |
+
+The CPU and GPU temperature groups are inferred from key prefixes. Each temperature
+is the hottest usable value in °C for that tick. A change of key can move the peak.
+System power uses `PSTR` in watts and fan slot N uses `FNAc` in RPM with N replaced
+by the decimal slot number. Zero watts and a stopped fan are valid measurements.
 
 ### Identity, written once a file
 

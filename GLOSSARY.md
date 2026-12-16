@@ -68,13 +68,12 @@ and swap stay in use at normal too, so neither alone means the pressure is up.
 app's code, and memory written back out. macOS also counts the reads and writes of swap
 on their own, as swap-ins and swap-outs.
 
-**Thermal state**: macOS's own verdict on heat, from nominal through fair and serious to
-critical. Only critical means heat is cutting the system's performance. Fair and serious
-ask apps to cut back their work before that happens.
+**Thermal state** is the heat assessment macOS gives apps through Foundation. It runs
+from nominal through fair and serious to critical.
 
-**Thermal pressure**: the level macOS publishes for heat, from nominal through moderate,
-heavy and trapping to sleeping. Flightdeck shows it as the thermal state, since it is the
-verdict macOS gives apps.
+**Thermal pressure** is a separate system signal. Its levels run from nominal through
+moderate, heavy and trapping to sleeping. Neither scale measures temperature in degrees
+or identifies the cause of a slowdown.
 
 **SMC**: the System Management Controller, the part of the Mac that measures its
 temperatures, fan speeds and power draw. It names each reading with a four-character key.

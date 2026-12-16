@@ -8,7 +8,6 @@ pub(super) struct Source(Box<Storage>);
 const _: () = assert!(size_of::<Source>() <= 16);
 
 struct Storage {
-    service: Service,
     keys: [Owned; KEY_NAMES.len()],
 }
 
@@ -47,8 +46,7 @@ const KEY_NAMES: [&CStr; 14] = [
 const _: () = assert!(WATTS + 1 == KEY_NAMES.len());
 
 impl Source {
-    pub(super) fn open() -> Result<Self, Error> {
-        let mut source = Self::keys()?;
+    fn service() -> Result<Service, Error> {
         let matching = unsafe { IOServiceMatching(c"AppleSmartBattery".as_ptr()) };
         if matching.is_null() {
             return Err(Error::Allocation);
@@ -63,22 +61,25 @@ impl Source {
         }
 
         if iterator.0 == 0 {
-            return Err(Error::InvalidSnapshot);
+            // IOKitLib.h also returns success with a null iterator for no matches.
+            return Ok(Service(0));
         }
 
-        source.0.service = Service(unsafe { IOIteratorNext(iterator.0) });
+        let service = Service(unsafe { IOIteratorNext(iterator.0) });
 
         let extra = Service(unsafe { IOIteratorNext(iterator.0) });
+        if unsafe { IOIteratorIsValid(iterator.0) } == 0 {
+            return Err(Error::InvalidSnapshot);
+        }
         if extra.0 != 0 {
             return Err(Error::MultipleBatteries);
         }
 
-        Ok(source)
+        Ok(service)
     }
 
     pub(super) fn keys() -> Result<Self, Error> {
         let mut source = Self(Box::new(Storage {
-            service: Service(0),
             keys: std::array::from_fn(|_| Owned(ptr::null())),
         }));
 
@@ -95,7 +96,8 @@ impl Source {
     }
 
     fn read_into_snapshot(&self, now_ns: u64, reading: &mut BatteryReading) -> Result<bool, Error> {
-        if self.0.service.0 == 0 {
+        let service = Self::service()?;
+        if service.0 == 0 {
             return Ok(false);
         }
 
@@ -104,7 +106,7 @@ impl Source {
         // No Rust collection or serialization allocates after startup.
         let mut dictionary = ptr::null();
         let status = unsafe {
-            IORegistryEntryCreateCFProperties(self.0.service.0, &raw mut dictionary, ptr::null(), 0)
+            IORegistryEntryCreateCFProperties(service.0, &raw mut dictionary, ptr::null(), 0)
         };
 
         let dictionary = Owned(dictionary);
@@ -112,7 +114,14 @@ impl Source {
             return Err(Error::Native(status));
         }
 
-        self.parse_into(&dictionary, now_ns, reading)
+        let present = self.parse_into(&dictionary, now_ns, reading)?;
+        if present {
+            // A missing ID does not invalidate the other fields in this snapshot.
+            if let Ok(identity) = crate::registry::registry_id(service.0) {
+                reading.registry_id = Some(identity);
+            }
+        }
+        Ok(present)
     }
 
     pub(super) fn parse_into(
@@ -281,6 +290,7 @@ unsafe extern "C" {
     fn IOServiceMatching(name: *const c_char) -> *mut c_void;
     fn IOServiceGetMatchingServices(port: u32, matching: *mut c_void, result: *mut u32) -> i32;
     fn IOIteratorNext(iterator: u32) -> u32;
+    fn IOIteratorIsValid(iterator: u32) -> u32;
     fn IOObjectRelease(object: u32) -> i32;
     fn IORegistryEntryCreateCFProperties(
         entry: u32,

@@ -7,32 +7,42 @@ use std::io;
 pub(crate) struct Entry(u32);
 
 impl Entry {
+    /// The entry's identity across tasks for this boot.
+    pub(crate) fn registry_id(&self) -> io::Result<u64> {
+        registry_id(self.0)
+    }
+
+    /// A retained entry can still have properties after its service has detached.
+    pub(crate) fn attached(&self) -> bool {
+        unsafe { IORegistryEntryInPlane(self.0, c"IOService".as_ptr()) != 0 }
+    }
+
     /// The first entry named `name`, or an error naming `what` where the registry has none.
     pub(crate) fn named(name: &CStr, what: &str) -> io::Result<Self> {
-        Self::matching(unsafe { IOServiceNameMatching(name.as_ptr()) }, what)
+        Self::matching(unsafe { IOServiceNameMatching(name.as_ptr()) })
+            .map_err(|error| matching_error(error, what))
     }
 
     /// The first entry of class `class`, or an error naming `what` where the registry has none.
     pub(crate) fn of_class(class: &CStr, what: &str) -> io::Result<Self> {
-        Self::matching(unsafe { IOServiceMatching(class.as_ptr()) }, what)
+        Self::find_class(class).map_err(|error| matching_error(error, what))
     }
 
-    fn matching(matching: *mut c_void, what: &str) -> io::Result<Self> {
+    /// Like `of_class`, without allocating a message when a tick retries a missing source.
+    pub(crate) fn find_class(class: &CStr) -> io::Result<Self> {
+        Self::matching(unsafe { IOServiceMatching(class.as_ptr()) })
+    }
+
+    fn matching(matching: *mut c_void) -> io::Result<Self> {
         if matching.is_null() {
-            return Err(io::Error::new(
-                io::ErrorKind::OutOfMemory,
-                "the registry returned no matching dictionary",
-            ));
+            return Err(io::ErrorKind::OutOfMemory.into());
         }
 
         // IOServiceGetMatchingService consumes the matching dictionary.
         let entry = Self(unsafe { IOServiceGetMatchingService(0, matching) });
 
         if entry.0 == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                format!("the I/O Registry has no {what}"),
-            ));
+            return Err(io::ErrorKind::NotFound.into());
         }
         Ok(entry)
     }
@@ -99,6 +109,36 @@ impl Entry {
             *count = dictionary_count(dictionary.0, name);
         }
         Some(counts)
+    }
+}
+
+/// The service's identity across tasks for this boot, reported if unavailable.
+pub(crate) fn registry_id(entry: u32) -> io::Result<u64> {
+    let mut identity = 0;
+    let status = unsafe { IORegistryEntryGetRegistryEntryID(entry, &raw mut identity) };
+    if status != 0 {
+        crate::diagnostics::error(format_args!(
+            "collector: registry ID lookup failed: {status:#x}"
+        ));
+        return Err(io::ErrorKind::Other.into());
+    }
+    if identity == 0 {
+        crate::diagnostics::error(format_args!("collector: registry returned an empty ID"));
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+
+    Ok(identity)
+}
+
+fn matching_error(error: io::Error, what: &str) -> io::Error {
+    match error.kind() {
+        io::ErrorKind::NotFound => {
+            io::Error::new(error.kind(), format!("the I/O Registry has no {what}"))
+        }
+        io::ErrorKind::OutOfMemory => {
+            io::Error::new(error.kind(), "the registry returned no matching dictionary")
+        }
+        _ => error,
     }
 }
 
@@ -192,6 +232,8 @@ unsafe extern "C" {
     fn IOServiceMatching(name: *const c_char) -> *mut c_void;
     fn IOServiceGetMatchingService(port: u32, matching: *mut c_void) -> u32;
     fn IOObjectRelease(object: u32) -> i32;
+    fn IORegistryEntryGetRegistryEntryID(entry: u32, identity: *mut u64) -> i32;
+    fn IORegistryEntryInPlane(entry: u32, plane: *const c_char) -> i32;
     fn IORegistryEntryCreateCFProperty(
         entry: u32,
         key: *const c_void,

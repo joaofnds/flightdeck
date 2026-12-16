@@ -4,6 +4,36 @@
 
 use Kind::{Counter, Float, Gauge};
 
+/// Evidence for one second only. Keep these out of the summary catalog because
+/// identities, states and the age of a particular sample cannot be averaged.
+pub mod detail {
+    /// Foundation thermal state, independent of the notification pressure level.
+    pub const THERMAL_STATE: u16 = 111;
+    pub const BATTERY_AGE_NS: u16 = 112;
+    pub const BATTERY_REGISTRY_ID: u16 = 113;
+    pub const GPU_REGISTRY_ID: u16 = 114;
+    /// Channel ID, with driver ID and channel name in the series label.
+    pub const CORE_CHANNEL: u16 = 115;
+    /// Temperature instances use SOC, CPU and GPU below. Keys are four big-endian bytes.
+    pub const SENSOR_KEY: u16 = 116;
+    pub const SENSORS_MEASURED: u16 = 117;
+    pub const SENSORS_EXPECTED: u16 = 118;
+    pub const SOC: u32 = 0;
+    pub const CPU: u32 = 1;
+    pub const GPU: u32 = 2;
+    /// Changes between adjacent observations, carrying the new level.
+    pub const THERMAL_STATE_CHANGED: u16 = 119;
+    pub const THERMAL_PRESSURE_CHANGED: u16 = 120;
+    pub const MEMORY_PRESSURE_CHANGED: u16 = 121;
+    pub const FANS_EXPECTED: u16 = 122;
+    /// Instances 0 and 1 are GPU energy and performance states respectively.
+    pub const GPU_CHANNEL: u16 = 123;
+    pub const CORE_UNIT: u16 = 124;
+    pub const GPU_UNIT: u16 = 125;
+    pub const CORE_CLOCK_INFERRED: u16 = 126;
+    pub const SENSOR_LIST_COMPLETE: u16 = 127;
+}
+
 /// How a reading is summarized and drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -178,6 +208,8 @@ pub const MACHINE_READINGS: [MachineReading; 79] = [
 const _: () = {
     let mut index = 1;
     while index < MACHINE_READINGS.len() {
+        let code = MACHINE_READINGS[index].code;
+        assert!(code < detail::THERMAL_STATE || code > detail::SENSOR_LIST_COMPLETE);
         assert!(MACHINE_READINGS[index - 1].code < MACHINE_READINGS[index].code);
         index += 1;
     }

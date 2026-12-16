@@ -279,7 +279,7 @@ fn refuses_a_non_dictionary_snapshot() {
 #[test]
 fn attempts_immediately_and_after_elapsed_minutes_including_a_long_gap() {
     // Goal: elapsed continuous time controls cadence, including sleep and missed ticks.
-    // Method: use an absent native source and explicit timestamps without sleeping.
+    // Method: use an absent battery and explicit timestamps without sleeping.
     let mut battery = Fixture::battery();
 
     assert_eq!(battery.state(), State::Pending);
@@ -349,6 +349,14 @@ impl BatterySource for FakeSource {
     }
 }
 
+struct Absent;
+
+impl BatterySource for Absent {
+    fn read_into(&mut self, _: u64, _: &mut BatteryReading) -> Result<bool, Error> {
+        Ok(false)
+    }
+}
+
 struct Fixture {
     source: native::Source,
 }
@@ -361,7 +369,7 @@ impl Fixture {
     }
 
     fn battery() -> Battery {
-        Battery::from_source(Box::new(native::Source::keys().unwrap()))
+        Battery::from_source(Box::new(Absent))
     }
 
     fn dictionary(numbers: &[(&str, i64)]) -> Owned {

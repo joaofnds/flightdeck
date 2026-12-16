@@ -97,6 +97,181 @@ fn set_raw(channel: CFTypeRef, offset: usize, value: &[u8]) {
     unsafe { ptr::copy_nonoverlapping(value.as_ptr(), bytes.add(offset), value.len()) };
 }
 
+#[test]
+fn merges_the_remaining_groups_when_the_energy_model_cannot_open() {
+    // Goal: a failed group must leave both healthy groups in the subscription.
+    // Method: refuse the Energy Model and supply the M5 Pro's two state groups separately.
+    let key = ChannelsKey::new().unwrap();
+    let groups = open_groups(|group| {
+        if group.name == ENERGY_MODEL.name {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+
+        let groups = m5_pro_groups();
+        let channels = key.channels_of(&groups)?;
+        for index in (0..unsafe { CFArrayGetCount(channels) }).rev() {
+            if !group.holds(unsafe { CFArrayGetValueAtIndex(channels, index) }) {
+                unsafe { CFArrayRemoveValueAtIndex(channels, index) };
+            }
+        }
+
+        Ok(groups)
+    })
+    .unwrap();
+
+    open_keep_read_channels(&groups, &key).unwrap();
+
+    let channels = key.channels_of(&groups).unwrap();
+    assert_eq!(each(channels).unwrap().count(), 19);
+    assert!(
+        each(channels)
+            .unwrap()
+            .any(|channel| Kind::of(channel) == Some(Kind::GPUStates))
+    );
+}
+
+#[test]
+fn assigns_the_same_slots_when_open_sees_cores_backwards() {
+    // Goal: a restart must preserve each named core's instance.
+    // Method: reverse the entire M5 Pro channel array before learning the slots.
+    let mut reader = Reader::new(Timebase::NANOSECOND_TICKS, 18).unwrap();
+    let sample = m5_pro_sample();
+    let channels = reader.channels_key.channels_of(&sample).unwrap();
+    for index in 0..10 {
+        unsafe { CFArrayExchangeValuesAtIndices(channels, index, 19 - index) };
+    }
+
+    reader.learn(&sample).unwrap();
+    reader.read(&sample).unwrap();
+
+    assert_eq!(reader.cores()[0].channel_name(), b"MCPU00");
+    assert_eq!(reader.cores()[0].active_ns()[0], 1_475_210_549_364);
+    assert_eq!(reader.cores()[17].channel_name(), b"PCPU5");
+}
+
+#[test]
+fn identifies_the_channels_in_each_reading() {
+    // Goal: let the recording preserve which hardware counters it read.
+    // Method: compare all three kinds with the M5 Pro's channel legend.
+    let mut report = fixture(None);
+    report.read().unwrap();
+
+    let reading = report.reading().unwrap();
+
+    assert_eq!(reading.energy_channel.channel_id, 76_202_472_785_753);
+    assert_eq!(reading.gpu_channel.channel_id, 306_290_446_408);
+    assert_eq!(reading.cores[0].channel.driver_id, 4_294_968_777);
+    assert_eq!(reading.cores[0].channel.unit, TICKS_24_MHZ);
+}
+
+#[test]
+fn refuses_to_convert_24_mhz_ticks_with_a_nanosecond_timebase() {
+    // Goal: a mismatched timebase stops state conversion while preserving energy.
+    // Method: pass the M5 Pro's 24 MHz counters through a nanosecond timebase.
+    let mut reader = learned_from_m5_pro(18);
+
+    reader.check_timebase().unwrap();
+    reader.read(&m5_pro_sample()).unwrap();
+
+    assert!(reader.cores()[0].active_ns().is_empty());
+    assert!(reader.gpu().active_ns().is_empty());
+    assert_eq!(reader.gpu_energy_nj(), Some(54_424_081_490_739));
+}
+
+#[test]
+fn refuses_to_learn_energy_as_state_time() {
+    // Goal: bad GPU time units must leave valid CPU counters available.
+    // Method: give the GPU's states microjoules and the cores Mach ticks.
+    let mut reader = Reader::new(Timebase::NANOSECOND_TICKS, 18).unwrap();
+    let sample = m5_pro_sample();
+    for channel in each(reader.channels_key.channels_of(&sample).unwrap()).unwrap() {
+        if Kind::of(channel) == Some(Kind::CoreStates) {
+            with_unit(channel, MACH_TICKS.cast_signed());
+        }
+    }
+    with_unit(first_channel(&sample, Kind::GPUStates), UNIT_UJ);
+
+    reader.learn(&sample).unwrap();
+    reader.check_timebase().unwrap();
+    reader.read(&sample).unwrap();
+
+    assert!(reader.gpu().active_ns().is_empty());
+    assert_eq!(reader.cores()[0].active_ns().len(), 15);
+}
+
+#[test]
+fn withholds_only_energy_on_open_with_an_unknown_energy_unit() {
+    // Goal: bad energy units leave valid time counters available.
+    // Method: replace the energy unit with a time unit in the initial sample.
+    let mut reader = Reader::new(Timebase::NANOSECOND_TICKS, 1).unwrap();
+    let sample = one_core_sample(1);
+    for channel in each(reader.channels_key.channels_of(&sample).unwrap()).unwrap() {
+        with_unit(channel, MACH_TICKS.cast_signed());
+    }
+
+    reader.learn(&sample).unwrap();
+    reader.check_timebase().unwrap();
+    reader.read(&sample).unwrap();
+
+    assert_eq!(reader.gpu_energy_nj(), None);
+    assert_eq!(reader.cores()[0].active_ns(), [100; 15]);
+    assert_eq!(reader.gpu().active_ns(), [100; 15]);
+}
+
+#[test]
+fn withholds_mislabeled_raw_elements_even_with_the_same_states() {
+    // Goal: a payload from another core must never read as MCPU00's time.
+    // Method: replace MCPU00's payload with its neighbor's while leaving the legend intact.
+    let mut reader = learned_from_m5_pro(18);
+    let sample = m5_pro_sample();
+    let channels = reader.channels_key.channels_of(&sample).unwrap();
+    let core = first_channel(&sample, Kind::CoreStates);
+    let neighbor = unsafe { CFArrayGetValueAtIndex(channels, 3) };
+    let raw = string(c"RawElements").unwrap();
+    let payload = unsafe { CFDictionaryGetValue(neighbor, raw.0) };
+    unsafe { CFDictionarySetValue(core, raw.0, payload) };
+
+    let result = reader.read(&sample);
+
+    assert!(result.is_err());
+    assert!(reader.cores()[0].active_ns().is_empty());
+    assert_eq!(reader.cores()[1].active_ns()[0], 902_006_242_661);
+}
+
+#[test]
+fn withholds_only_energy_when_its_unit_changes() {
+    // Goal: a unit change must leave only energy unavailable.
+    // Method: label the energy counter in microjoules after learning nanojoules.
+    let mut reader = learned_from_m5_pro(18);
+    let sample = m5_pro_sample();
+    with_unit(first_channel(&sample, Kind::GPUEnergy), UNIT_UJ);
+
+    let result = reader.read(&sample);
+
+    assert!(result.is_err());
+    assert_eq!(reader.gpu_energy_nj(), None);
+    assert_eq!(reader.gpu().active_ns().len(), 15);
+    assert_eq!(reader.cores()[0].active_ns().len(), 15);
+}
+
+#[test]
+fn withholds_only_the_core_whose_performance_states_traded_places() {
+    // Goal: a changed performance state order must leave other cores available.
+    // Method: keep every count fixed and exchange V0P14 and V1P13.
+    let mut reader = learned_from_m5_pro(18);
+    let sample = m5_pro_sample();
+    let core = first_channel(&sample, Kind::CoreStates);
+    set_raw(core, 2 * 64 + 32, b"31P1V");
+    set_raw(core, 3 * 64 + 32, b"41P0V");
+
+    let result = reader.read(&sample);
+
+    assert!(result.is_err());
+    assert!(reader.cores()[0].active_ns().is_empty());
+    assert_eq!(reader.cores()[1].active_ns()[0], 902_006_242_661);
+    assert_eq!(reader.gpu().active_ns().len(), 15);
+}
+
 fn damage_sample(answer: &mut Option<Owned>, failure: Failure) {
     let sample = answer.as_ref().unwrap();
     let key = ChannelsKey::new().unwrap();
@@ -194,7 +369,31 @@ pub(crate) fn check_failure(failure: Failure) {
             let error = ioreport.read().unwrap_err();
             assert_eq!(error, expected(failure));
             crate::diagnostics::error(format_args!("collector: IOReport read failed: {error:?}"));
-            assert!(ioreport.reading().is_none());
+            match failure {
+                Failure::NullSample
+                | Failure::MissingChannels
+                | Failure::InvalidChannels
+                | Failure::ChannelLimit => {
+                    assert!(ioreport.reading().is_none());
+                }
+                Failure::NegativeEnergy | Failure::EnergyOverflow => {
+                    let reading = ioreport.reading().unwrap();
+                    assert_eq!(reading.gpu_energy_nj, None);
+                    assert_eq!(reading.gpu_active_ns, [100; 15]);
+                    assert_eq!(reading.cores[0].active_ns(), [100; 15]);
+                }
+                _ => {
+                    let reading = ioreport.reading().unwrap();
+                    let gpu_ns = if matches!(failure, Failure::NanosecondsOverflow) {
+                        300
+                    } else {
+                        100
+                    };
+                    assert_eq!(reading.gpu_energy_nj, Some(100));
+                    assert_eq!(reading.gpu_active_ns, [gpu_ns; 15]);
+                    assert!(reading.cores[0].active_ns().is_empty());
+                }
+            }
             assert_released(&ioreport);
         }
     });
@@ -202,18 +401,14 @@ pub(crate) fn check_failure(failure: Failure) {
     assert_eq!(calls, 0);
     assert_eq!(ioreport.reader.cores.as_ptr(), storage);
     assert_eq!(ioreport.reader.gpu.active_ns.capacity(), capacity);
-    if matches!(failure, Failure::NegativeResidency) {
-        assert_eq!(ioreport.reader.gpu_energy_nj, 100);
-        assert_eq!(ioreport.reader.gpu.active_ns, [100; 15]);
-        assert_eq!(ioreport.reader.cores[0].active_ns, [100]);
-    }
     set_read(&mut ioreport, 2);
     ioreport.read().unwrap();
     let recovered = match failure {
         Failure::EnergyOverflow => 200_000,
         _ => 200,
     };
-    assert_eq!(ioreport.reading().unwrap().gpu_energy_nj, recovered);
+    assert_eq!(ioreport.reading().unwrap().gpu_energy_nj, Some(recovered));
+    assert_eq!(ioreport.reading().unwrap().cores[0].active_ns().len(), 15);
     assert_released(&ioreport);
     println!("IOReport {failure:?}: repeated_attempts=16 rust_allocator_calls={calls}");
 }
@@ -222,7 +417,7 @@ macro_rules! failure_test {
     ($name:ident, $failure:ident) => {
         #[test]
         fn $name() {
-            // Goal: returned native/decode failures hide all partial state and retain resources.
+            // Goal: hide only the failed channels and retain resources.
             // Method: repeat a preloaded bad answer, count Rust allocations, then recover.
             crate::tests::with_diagnostics(
                 concat!("ioreport::tests::read_tests::", stringify!($name)),

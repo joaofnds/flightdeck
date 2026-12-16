@@ -1,7 +1,8 @@
 //! The Mac's readings that belong to no process, core or device: the load average, the open
-//! files, the thermal pressure, the GPU's memory and the boot time, read each tick, and the
-//! machine's facts, read once when the collector starts, since they do not change while the
-//! Mac runs.
+//! files, thermal state and pressure, GPU memory and boot time. The machine's facts are
+//! read once at startup because they stay fixed while the Mac runs.
+
+mod thermal_state;
 
 use std::ffi::{CStr, c_char, c_int};
 use std::io;
@@ -23,6 +24,8 @@ pub struct SystemReading {
     pub open_files_limit: Option<u64>,
     /// The level macOS publishes, 0 nominal through 4 sleeping.
     pub thermal_pressure: Option<u8>,
+    /// Foundation's thermal state, 0 nominal through 3 critical.
+    pub thermal_state: Option<u8>,
     pub gpu_memory: Option<GpuMemoryReading>,
     pub boot_wall_ns: Option<u64>,
 }
@@ -107,6 +110,7 @@ pub struct System {
     open_files_limit: Option<Sysctl>,
     boot_time: Option<Sysctl>,
     thermal_pressure: Option<ThermalPressure>,
+    pressure_retry: u8,
     gpu_memory: Option<GpuMemory>,
     clock: Option<ClockTables>,
     pub machine: MachineFacts,
@@ -122,7 +126,8 @@ impl System {
             open_files: open_source("kern.num_files", Sysctl::named(c"kern.num_files")),
             open_files_limit: open_source("kern.maxfiles", Sysctl::named(c"kern.maxfiles")),
             boot_time: open_source("kern.boottime", Sysctl::named(c"kern.boottime")),
-            thermal_pressure: open_source("thermal pressure", ThermalPressure::register()),
+            thermal_pressure: None,
+            pressure_retry: 0,
             gpu_memory: open_source("GPU memory", GpuMemory::open()),
             clock: open_source("clock tables", crate::clock_states::read()),
             machine: machine_facts(),
@@ -142,16 +147,33 @@ impl System {
                 .open_files_limit
                 .as_ref()
                 .and_then(|limit| reported("kern.maxfiles", read_count(limit))),
-            thermal_pressure: self
-                .thermal_pressure
-                .as_ref()
-                .and_then(|pressure| reported("thermal pressure", pressure.level())),
-            gpu_memory: self.gpu_memory.as_ref().and_then(GpuMemory::read),
+            thermal_pressure: self.pressure(),
+            thermal_state: reported("thermal state", thermal_state::read()),
+            gpu_memory: self.gpu_memory.as_mut().and_then(GpuMemory::read),
             boot_wall_ns: self
                 .boot_time
                 .as_ref()
                 .and_then(|boot_time| reported("kern.boottime", read_boot_wall_ns(boot_time))),
         };
+    }
+
+    fn pressure(&mut self) -> Option<u8> {
+        if self.pressure_retry != 0 {
+            self.pressure_retry -= 1;
+            return None;
+        }
+        if self.thermal_pressure.is_none() {
+            self.thermal_pressure = reported("thermal registration", ThermalPressure::register());
+        }
+        let level = self
+            .thermal_pressure
+            .as_ref()
+            .and_then(|pressure| reported("thermal pressure", pressure.level()));
+        if level.is_none() {
+            self.thermal_pressure = None;
+            self.pressure_retry = 59;
+        }
+        level
     }
 
     /// The power manager's clock tables, read when the source opened, or none where
@@ -363,9 +385,10 @@ impl ThermalPressure {
         let name = c"com.apple.system.thermalpressurelevel";
         let status = unsafe { notify_register_check(name.as_ptr(), &raw mut token) };
         if status != NOTIFY_STATUS_OK {
-            return Err(io::Error::other(format!(
-                "notify_register_check returned {status}"
-            )));
+            crate::diagnostics::error(format_args!(
+                "collector: notify_register_check returned {status}"
+            ));
+            return Err(io::ErrorKind::Other.into());
         }
 
         Ok(Self { token })
@@ -381,7 +404,14 @@ impl ThermalPressure {
             return Err(io::Error::from(io::ErrorKind::Other));
         }
 
-        u8::try_from(state).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))
+        Self::checked_level(state)
+    }
+
+    fn checked_level(state: u64) -> io::Result<u8> {
+        if state > 4 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        u8::try_from(state).map_err(|_| io::ErrorKind::InvalidData.into())
     }
 }
 

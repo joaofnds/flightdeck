@@ -27,7 +27,7 @@ pub struct Collector {
     pub interfaces: Interfaces,
     /// `None` where `IOReport` failed to open, as on a Mac with none of its channels.
     pub ioreport: Option<IOReport>,
-    /// `None` where the SMC failed to open, as on a Mac with no SMC.
+    /// The SMC retries a failed connection even when unavailable at startup.
     pub smc: Option<Smc>,
     pub battery: Option<Battery>,
     pub disks: Option<Disks>,
@@ -430,14 +430,21 @@ impl Collector {
             self.read_inner_poll(meter, dictionary.as_deref_mut())?;
         }
         if let Some(smc) = &mut self.smc {
-            meter.measure(Source::Smc, || {
-                if let Err(error) = smc.read() {
-                    crate::diagnostics::error(format_args!(
-                        "collector: SMC read failed: {error:?}"
-                    ));
+            let mut status = Ok(());
+            let batches = meter.measure(Source::Smc, || Ok(smc.begin_read(&mut status)))?;
+            for batch in 0..batches {
+                if let Some(dictionary) = dictionary.as_deref_mut() {
+                    self.tracker
+                        .poll_with_identity(meter, &mut self.event_capture, dictionary)?;
                 }
-                Ok(())
-            })?;
+                meter.measure(Source::Smc, || {
+                    smc.read_batch(batch, &mut status);
+                    Ok(())
+                })?;
+            }
+            if let Err(error) = status {
+                crate::diagnostics::error(format_args!("collector: SMC read failed: {error:?}"));
+            }
             self.read_inner_poll(meter, dictionary)?;
         }
         Ok(())

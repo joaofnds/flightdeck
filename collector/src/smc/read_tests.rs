@@ -1,6 +1,189 @@
 use super::*;
 use crate::allocator_count::allocator_calls_in;
 
+#[test]
+fn losing_the_key_count_preserves_power_and_retries_temperatures() {
+    // Goal: a temporary enumeration failure must not look like a chip without sensors.
+    // Method: restore #KEY after opening, then check the next scheduled discovery.
+    let mut fake = FakeSmc::m5_pro();
+    fake.failure = Some((KEY_COUNT, Failure::Native));
+    let mut smc = Smc::open_with(Controller::Fake(fake)).unwrap();
+    let Some(Controller::Fake(fake)) = &mut smc.controller else {
+        panic!("expected native-answer fixture");
+    };
+    fake.failure = None;
+    for _ in 1..60 {
+        smc.read().unwrap();
+        let reading = smc.reading().unwrap();
+        assert!(reading.power_watts.is_some());
+        assert!(!reading.enumeration_complete);
+        assert_eq!(None, reading.soc_key);
+    }
+    assert_eq!(0, allocator_calls_in(|| smc.read().unwrap()));
+    assert!(smc.reading().unwrap().enumeration_complete);
+    assert_eq!(
+        Some(u32::from_be_bytes(*b"TCMb")),
+        smc.reading().unwrap().soc_key
+    );
+}
+
+#[test]
+fn recovers_missing_power_and_fans_after_sixty_ticks_without_reopening() {
+    // Goal: a temporary discovery failure leaves temperatures live and can recover.
+    // Method: repair PSTR and FNum after discovery, then count ticks until both return.
+    let mut fake = FakeSmc::m5_pro();
+    fake.failure = Some((FAN_COUNT, Failure::Refused));
+    fake.set_type(SYSTEM_POWER, UNSIGNED_8);
+    let mut smc = Smc::open_with(Controller::Fake(fake)).unwrap();
+    let Some(Controller::Fake(fake)) = &mut smc.controller else {
+        panic!("expected native-answer fixture");
+    };
+    fake.failure = None;
+    fake.set_type(SYSTEM_POWER, FLOAT);
+
+    let calls = allocator_calls_in(|| {
+        for _ in 1..60 {
+            smc.read_with(|| panic!("reopened a working controller"))
+                .unwrap();
+            let reading = smc.reading().unwrap();
+            assert_eq!(None, reading.power_watts);
+            assert_eq!(None, reading.fan_count);
+            assert_eq!(Some(u32::from_be_bytes(*b"TCMb")), reading.soc_key);
+        }
+        smc.read_with(|| panic!("reopened a working controller"))
+            .unwrap();
+    });
+
+    assert_eq!(0, calls);
+    let reading = smc.reading().unwrap();
+    assert_eq!(Some(17.233_929), reading.power_watts);
+    assert_eq!(Some(2), reading.fan_count);
+    assert_eq!([Some(1787.0), Some(1936.0)], reading.fan_rpm);
+}
+
+#[test]
+fn replaces_a_failed_temperature_with_the_hottest_measured_candidate() {
+    // Goal: a failed winner cannot leave a stale value or an apparently complete maximum.
+    // Method: refuse Tp0C after one good tick and check the next hottest CPU reading.
+    let mut smc = m5_pro();
+    smc.read().unwrap();
+    assert_eq!(
+        Some(u32::from_be_bytes(*b"Tp0C")),
+        smc.reading().unwrap().cpu_key
+    );
+    let Some(Controller::Fake(fake)) = &mut smc.controller else {
+        panic!("expected native-answer fixture");
+    };
+    fake.failure = Some((Key::named(*b"Tp0C"), Failure::Refused));
+
+    let error = smc.read().unwrap_err();
+
+    assert_eq!(ReadError::Controller(135), error);
+    let reading = smc.reading().unwrap();
+    assert_eq!(Some(u32::from_be_bytes(*b"Tp0O")), reading.cpu_key);
+    assert_eq!(Some(53.281_25), reading.cpu_celsius);
+    assert_eq!((62, 63), (reading.cpu_measured, reading.cpu_expected));
+    assert_eq!((163, 165), (reading.soc_measured, reading.soc_expected));
+    assert_eq!((42, 42), (reading.gpu_measured, reading.gpu_expected));
+}
+
+#[test]
+fn distinguishes_a_failed_fan_count_from_a_fanless_mac() {
+    // Goal: a refused count cannot establish that the Mac has no fans.
+    // Method: compare a reported zero with a controller refusal for FNum.
+    let fanless = FakeSmc::m5_pro().with_value(FAN_COUNT, [0; 4]);
+    let mut unknown = FakeSmc::m5_pro();
+    unknown.failure = Some((FAN_COUNT, Failure::Refused));
+    let mut fanless = Smc::open_with(Controller::Fake(fanless)).unwrap();
+    let mut unknown = Smc::open_with(Controller::Fake(unknown)).unwrap();
+
+    fanless.read().unwrap();
+    unknown.read().unwrap();
+
+    assert_eq!(Some(0), fanless.reading().unwrap().fan_count);
+    assert_eq!(None, unknown.reading().unwrap().fan_count);
+    assert!(fanless.reading().unwrap().fan_rpm.is_empty());
+    assert!(unknown.reading().unwrap().fan_rpm.is_empty());
+}
+
+#[test]
+fn reconnects_once_a_minute_and_rediscovers_channels_without_allocating() {
+    // Goal: a dead source leaves a gap and recovery uses the new controller's keys.
+    // Method: lose the only channel, fail one retry, then reconnect a two-fan Mac.
+    let fake = FakeSmc::m5_pro()
+        .with_value(KEY_COUNT, [0; 4])
+        .with_value(FAN_COUNT, [0; 4]);
+    let mut smc = Smc::open_with(Controller::Fake(fake)).unwrap();
+    smc.read().unwrap();
+    assert!(smc.reading().unwrap().fan_rpm.is_empty());
+    let Some(Controller::Fake(fake)) = &mut smc.controller else {
+        panic!("expected native-answer fixture");
+    };
+    fake.failure = Some((SYSTEM_POWER, Failure::Native));
+    let replacement = Controller::Fake(FakeSmc::m5_pro());
+
+    assert_eq!(Err(ReadError::Native(-71)), smc.read());
+    let calls = allocator_calls_in(|| {
+        for _ in 1..60 {
+            smc.read_with(|| panic!("retried too soon")).unwrap();
+            assert!(smc.reading().is_none());
+        }
+        let failed = smc.read_with(|| Err(ReadError::Native(-72)));
+        assert_eq!(Err(ReadError::Native(-72)), failed);
+        for _ in 1..60 {
+            smc.read_with(|| panic!("retried too soon")).unwrap();
+            assert!(smc.reading().is_none());
+        }
+        smc.read_with(|| Ok(replacement)).unwrap();
+    });
+
+    assert_eq!(0, calls);
+    let reading = smc.reading().unwrap();
+    assert_eq!([Some(1787.0), Some(1936.0)], reading.fan_rpm);
+    assert_eq!(Some(u32::from_be_bytes(*b"TCMb")), reading.soc_key);
+}
+
+#[test]
+fn keeps_the_second_fan_in_its_slot_if_the_first_has_the_wrong_type() {
+    // Goal: a fan that cannot be read at discovery leaves the other channels intact.
+    // Method: change the first fan's type before opening the M5 Pro fixture.
+    let mut fake = FakeSmc::m5_pro();
+    fake.set_type(Key::fan_speed(0), UNSIGNED_8);
+
+    let mut smc = Smc::open_with(Controller::Fake(fake)).unwrap();
+    smc.read().unwrap();
+
+    let reading = smc.reading().unwrap();
+    assert_eq!([None, Some(1936.0)], reading.fan_rpm);
+    assert_eq!(Some(17.233_929), reading.power_watts);
+}
+
+#[test]
+fn follows_the_hottest_sensor_on_each_read() {
+    // Goal: each family follows its hottest sensor as the load moves.
+    // Method: heat two different cores after the first reading of the M5 Pro.
+    let mut smc = m5_pro();
+    smc.read().unwrap();
+    let Some(Controller::Fake(fake)) = &mut smc.controller else {
+        panic!("expected native-answer fixture");
+    };
+    fake.set_value(Key::named(*b"Tm00"), 80.0_f32.to_ne_bytes());
+    fake.set_value(Key::named(*b"Tg16"), 85.0_f32.to_ne_bytes());
+
+    smc.read().unwrap();
+
+    let reading = smc.reading().unwrap();
+    assert_eq!(Some(80.0), reading.cpu_celsius);
+    assert_eq!(Some(85.0), reading.gpu_celsius);
+    assert_eq!(Some(85.0), reading.soc_celsius);
+    assert_eq!(Some(u32::from_be_bytes(*b"Tm00")), reading.cpu_key);
+    assert_eq!(Some(u32::from_be_bytes(*b"Tg16")), reading.gpu_key);
+    assert_eq!(reading.gpu_key, reading.soc_key);
+    assert_eq!((63, 63), (reading.cpu_measured, reading.cpu_expected));
+    assert_eq!((42, 42), (reading.gpu_measured, reading.gpu_expected));
+    assert_eq!((164, 165), (reading.soc_measured, reading.soc_expected));
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Failure {
     Native,
@@ -43,10 +226,10 @@ impl Failure {
 }
 
 pub(crate) fn set_read(smc: &mut Smc, sequence: u8, failure: Option<Failure>) {
-    let Controller::Fake(fake) = &mut smc.controller else {
+    let Some(Controller::Fake(fake)) = &mut smc.controller else {
         panic!("expected native-answer fixture");
     };
-    fake.failure = failure;
+    fake.failure = failure.map(|error| (Key::fan_speed(1), error));
     for answer in &mut fake.answers {
         if answer.info.is(FLOAT) {
             let value = 10.0 * f32::from(sequence);
@@ -69,19 +252,22 @@ pub(crate) fn check_failure(failure: Failure) {
             let error = smc.read().unwrap_err();
             assert_eq!(error, failure.expected());
             crate::diagnostics::error(format_args!("collector: SMC read failed: {error:?}"));
-            assert!(smc.reading().is_none());
+            let reading = smc.reading().unwrap();
+            assert_eq!(reading.power_watts, Some(10.0));
+            assert_eq!(reading.fan_rpm, [Some(10.0), None]);
+            assert_eq!(reading.soc_celsius, Some(10.0));
+            assert_eq!(reading.cpu_celsius, Some(10.0));
+            assert_eq!(reading.gpu_celsius, Some(10.0));
         }
     });
 
     assert_eq!(calls, 0);
     assert_eq!(smc.fan_rpm.capacity(), capacity);
     assert_eq!(smc.fan_rpm.as_ptr(), storage);
-    assert_eq!(smc.power_watts.to_bits(), 10.0_f32.to_bits());
-    assert_eq!(smc.fan_rpm, [10.0]);
     set_read(&mut smc, 2, None);
     smc.read().unwrap();
     assert_eq!(
-        smc.reading().unwrap().power_watts.to_bits(),
+        smc.reading().unwrap().power_watts.unwrap().to_bits(),
         20.0_f32.to_bits()
     );
     println!("SMC {failure:?}: repeated_attempts=16 rust_allocator_calls={calls}");
@@ -91,7 +277,7 @@ macro_rules! failure_test {
     ($name:ident, $failure:ident) => {
         #[test]
         fn $name() {
-            // Goal: every returned error hides partial state without allocating or reopening.
+            // Goal: a failed fan leaves other channels readable without allocating or reopening.
             // Method: repeat native-answer failures after one success, then read fresh answers.
             crate::tests::with_diagnostics(
                 concat!("smc::tests::read_tests::", stringify!($name)),

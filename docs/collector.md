@@ -261,17 +261,25 @@ since the collector would otherwise append with no seal, build or retention behi
 of another build than the running collector, which a bundle replaced while the collector ran,
 ends the run, and the app starts the collector again from the bundle as it is.
 
-A source that fails to open at startup, such as an SMC or IOReport a Mac does not have, is left
-out and every other source is recorded. A failed battery or disk read is reported and the tick
-goes on. A returned SMC or IOReport read error is reported through the bounded diagnostic queue
-and charged to that source. Its whole reading is unavailable for that tick, including any
-values acquired before the failure. Each reader invalidates its current reading before the
-attempt and exposes it only after complete success. The collector keeps the
-connection and buffers for the next tick's attempt. A complete successful read restores SMC
-gauges immediately; IOReport rates need two consecutive successful observations and never
-bridge a failed tick. There is no retry within the tick, and a native call that does not
-return still blocks collection.
-A failed read of the machine, the interfaces, the processes or the coalitions ends the run,
+An optional source can fail while the rest of the tick continues. Check each value and
+its [recorded evidence](recording-format.md#device-and-sensor-evidence) before using it.
+An interface scan, disk scan or battery refresh can fail independently. The collector
+checks for the battery again after 60 seconds of continuous time, including sleep.
+
+The SMC reader checks the temperature candidates every tick, polling for process events
+between batches of 16 keys. A failed key leaves other temperatures, fan slots and power
+readings intact. Every 60 ticks it retries a lost connection or incomplete discovery.
+The GPU memory reader and thermal pressure listener also wait 60 ticks between attempts
+to reconnect. A native call that never returns can still block collection.
+
+IOReport learns channel names, drivers, units and ordered states when it subscribes.
+When the provider changes the order of its channels, the collector matches each to its
+original slot. A missing or mismatched channel loses its baseline. Its next good sample
+starts a new interval while other channels continue. A failed sample of the whole
+subscription breaks all its intervals. A missing subscription, a new provider or a
+changed clock table needs a recorder restart to learn the new layout.
+
+A failed read of the machine, the processes or the coalitions ends the run,
 as does a metering failure or a failed assertion, since the release build aborts on a panic.
 The collector tells the app why it stops in its last line, and the app starts it again after a
 wait that grows with each exit in a row ([recording-format.md](recording-format.md), How the app

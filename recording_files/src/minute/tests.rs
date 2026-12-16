@@ -291,6 +291,43 @@ reads_back_cases! {
 }
 
 #[test]
+fn a_changed_temperature_key_survives_sealing_without_becoming_a_summary() {
+    // Goal: a maximum names the key that won that second even if another key wins later.
+    // Method: change the CPU key between two ticks, seal and decode both, then check
+    // that the summary catalog cannot average those keys.
+    use crate::machine::detail;
+
+    let series = Series {
+        reading: detail::SENSOR_KEY,
+        instance: detail::CPU,
+    };
+    let keys = [*b"Tp0C", *b"Tm01"].map(u32::from_be_bytes);
+    let open = open_minute_with(2, 1, |offset, second| {
+        second.machine.push(MachineValue {
+            series,
+            value: i64::from(keys[usize::try_from(offset).unwrap()]),
+        });
+    });
+    let bytes = sealed(&open);
+    let mut decoded = DecodedFile::new();
+    MinuteFile::read(bytes.as_slice())
+        .unwrap()
+        .decode_whole(bytes.as_slice(), &mut decoded)
+        .unwrap();
+
+    assert_eq!(decoded.seconds.len(), 2);
+    for (second, key) in decoded.seconds.iter().zip(keys) {
+        let mut rows = second
+            .machine
+            .clone()
+            .map(|index| &decoded.machine[usize::try_from(index).unwrap()]);
+        let winner = rows.find(|row| row.series == series).unwrap();
+        assert_eq!(winner.value, i64::from(key));
+    }
+    assert!(Summarized::reading(series.reading).is_none());
+}
+
+#[test]
 fn a_series_highest_names_its_second_and_tick() {
     // Goal: a ten-second summary keeps the exact reading of its highest and names it, so a hold
     // reaches it (glossary, Peak).

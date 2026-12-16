@@ -189,3 +189,156 @@ fn an_unrepresentable_change_is_counted_as_lost_but_a_reset_is_not() {
     assert_eq!(value(&second, "interface_received_bytes"), None);
     assert_eq!(value(&second, "machine_values_left_out"), Some(1));
 }
+
+fn detail_value(second: &Second, reading: u16, instance: u32) -> Option<i64> {
+    second
+        .machine
+        .iter()
+        .find(|value| value.series == Series { reading, instance })
+        .map(|value| value.value)
+}
+
+#[test]
+fn assigning_a_clock_needs_the_expected_cores_in_both_groups() {
+    // Goal: never average a faster core into the slower group if a channel was absent at open.
+    // Method: remove the first channel, swap the groups and supply an unknown family.
+    let names = [b"MCPU00".as_slice(), b"MCPU01", b"PCPU0"];
+    assert!(core_order([1, 2], names.into_iter()));
+    assert!(!core_order([1, 2], names[1..].iter().copied()));
+    assert!(!core_order([1, 2], names.into_iter().rev()));
+    assert!(!core_order(
+        [1, 2],
+        [names[0], names[1], b"XCPU0"].into_iter()
+    ));
+}
+
+#[test]
+fn a_change_needs_two_consecutive_observed_levels() {
+    // Goal: a first observation or a gap never supplies a transition.
+    // Method: change level, hold it, miss a reading and skip a tick before cooling.
+    let mut previous = None;
+    for (level, adjacent, event) in [
+        (Some(0), false, None),
+        (Some(1), true, Some(1)),
+        (Some(1), true, None),
+        (None, true, None),
+        (Some(2), true, None),
+        (Some(3), false, None),
+        (Some(0), true, Some(0)),
+    ] {
+        let mut second = Second::new();
+        second.tick.elapsed_ns = adjacent.then_some(1_000_000_000);
+        let mut machine = MachineValues::new(&mut second, 1);
+        machine.level(
+            detail::THERMAL_STATE,
+            detail::THERMAL_STATE_CHANGED,
+            &mut previous,
+            level,
+        );
+        assert_eq!(
+            detail_value(&second, detail::THERMAL_STATE, 0),
+            level.map(i64::from)
+        );
+        assert_eq!(
+            detail_value(&second, detail::THERMAL_STATE_CHANGED, 0),
+            event
+        );
+    }
+}
+
+#[test]
+fn losing_energy_does_not_break_residency_or_bridge_the_gap() {
+    // Goal: an energy channel needs its own baseline even if GPU state times never stopped.
+    // Method: miss the second energy sample and check every delta through recovery.
+    let mut fill = fill();
+    for (tick, energy, expected) in [
+        (0, Some(3), None),
+        (1, None, None),
+        (2, Some(20), None),
+        (3, Some(25), Some(5)),
+    ] {
+        let mut second = Second::new();
+        let mut machine = MachineValues::new(&mut second, tick);
+        let reading = crate::ioreport::IOReportReadings {
+            energy_channel: crate::ioreport::ChannelIdentity {
+                driver_id: 8,
+                channel_id: 9,
+                unit: 10,
+            },
+            gpu_channel: crate::ioreport::ChannelIdentity {
+                driver_id: 11,
+                channel_id: 12,
+                unit: 13,
+            },
+            gpu_energy_nj: energy,
+            gpu_active_ns: &[tick * 15],
+            cores: &[],
+        };
+        fill.fill_machine_ioreport(&mut machine, &reading, None);
+        assert_eq!(
+            detail_value(&second, detail::GPU_CHANNEL, 0),
+            energy.map(|_| 9)
+        );
+        assert_eq!(detail_value(&second, detail::GPU_UNIT, 1), Some(13));
+        let label = second
+            .labels
+            .iter()
+            .find(|label| label.series.reading == detail::GPU_CHANNEL && label.series.instance == 1)
+            .unwrap();
+        assert_eq!(label.number, 11);
+        assert_eq!(second.label_text(label), b"GPUPH");
+        assert_eq!(value(&second, "gpu_energy_nj"), expected);
+        assert_eq!(
+            value(&second, "gpu_state_active_ns"),
+            (tick > 0).then_some(15)
+        );
+    }
+}
+
+#[test]
+fn a_failed_fan_and_missing_temperature_do_not_renumber_the_remaining_channels() {
+    // Goal: keep the current winner and its coverage, and distinguish a stopped fan from a gap.
+    // Method: change the winning CPU key while the first fan and GPU sensor are unreadable.
+    for key in [*b"Tp0C", *b"Tp1C"].map(u32::from_be_bytes) {
+        let mut second = Second::new();
+        let mut machine = MachineValues::new(&mut second, 1);
+        fill_machine_smc(
+            &mut machine,
+            &crate::smc::SmcReadings {
+                enumeration_complete: true,
+                power_watts: None,
+                fan_count: Some(2),
+                fan_rpm: &[None, Some(0.0)],
+                soc_celsius: Some(66.0),
+                soc_key: Some(key),
+                soc_measured: 1,
+                soc_expected: 3,
+                cpu_celsius: Some(66.0),
+                cpu_key: Some(key),
+                cpu_measured: 1,
+                cpu_expected: 2,
+                gpu_celsius: None,
+                gpu_key: None,
+                gpu_measured: 0,
+                gpu_expected: 1,
+            },
+        );
+        assert_eq!(detail_value(&second, code("fan_rpm"), 0), None);
+        assert_eq!(detail_value(&second, code("fan_rpm"), 1), Some(0));
+        assert_eq!(detail_value(&second, detail::FANS_EXPECTED, 0), Some(2));
+        assert_eq!(
+            detail_value(&second, detail::SENSOR_KEY, detail::CPU),
+            Some(i64::from(key))
+        );
+        assert_eq!(
+            detail_value(&second, detail::SENSORS_MEASURED, detail::CPU),
+            Some(1)
+        );
+        assert_eq!(
+            detail_value(&second, detail::SENSORS_EXPECTED, detail::CPU),
+            Some(2)
+        );
+        assert_eq!(detail_value(&second, detail::SENSOR_KEY, detail::GPU), None);
+        assert_eq!(value(&second, "gpu_celsius"), None);
+    }
+}
