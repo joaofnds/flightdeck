@@ -200,6 +200,15 @@ impl LiveDashboard {
         self.source() == SourceMode::Live
     }
 
+    /// Whether the period the recording holds did not read, so the page of an opened recording
+    /// has none to show.
+    fn settings_retention_unread(&self) -> bool {
+        matches!(
+            self.settings.retention.notice,
+            Some(RetentionNotice::Unread(_))
+        )
+    }
+
     /// What the page says went wrong with the period, none where nothing did.
     pub(crate) fn settings_retention_notice(&self) -> Option<String> {
         let notice = match self.settings.retention.notice.as_ref()? {
@@ -289,7 +298,7 @@ impl LiveDashboard {
             .map(|row| {
                 if changeable {
                     row.child(self.settings_view_retention_controls(cx))
-                } else if let Some(RetentionNotice::Unread(_)) = self.settings.retention.notice {
+                } else if self.settings_retention_unread() {
                     row
                 } else {
                     row.child(settings_view_retention_period(
