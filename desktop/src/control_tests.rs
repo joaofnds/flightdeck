@@ -2408,8 +2408,8 @@ fn a_short_connection_contributes_only_to_its_owner_and_reveals_only_locally(
     let mut other = upload;
     other.identity.unique_id = 1006;
     other.token = 3;
-    driver.view.update(&mut driver.context, |page, _| {
-        page.supply_test_flows(vec![upload, brief, other]);
+    driver.view.update(&mut driver.context, |page, cx| {
+        page.set_test_flows(Some(vec![upload, brief, other]), cx);
     });
     let open = "process open 00000000000000000000000000000001:1001";
     driver.result(open);
@@ -2446,6 +2446,145 @@ fn a_short_connection_contributes_only_to_its_owner_and_reveals_only_locally(
 }
 
 #[gpui::test]
+fn withdrawing_endpoint_access_clears_the_reveal_but_keeps_process_totals(cx: &mut TestAppContext) {
+    // Reveal the upload locally, withdraw endpoint access and compare every
+    // ordinary process reading before and after, including on reselection.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.open_overnight("overnight-withdrawal", 10_000);
+    let mut endpoint =
+        recording_files::lifecycle::sensitive::Endpoint::new(&recording_path("peer-withdrawal"))
+            .unwrap();
+    let day = recording_files::retention::RetentionPeriod::DEFAULT;
+    let mut flow = upload_flow();
+    flow.peer = endpoint.read(21_600, day).unwrap().unwrap();
+    driver.view.update(&mut driver.context, |page, cx| {
+        page.set_test_flows(Some(vec![flow]), cx);
+    });
+    let open = "process open 00000000000000000000000000000001:1001";
+    driver.result(open);
+    let stale_reveal = driver
+        .view
+        .update(&mut driver.context, |page, _| page.test_reveal_button());
+    let reveal = driver.context.debug_bounds("Reveal endpoints").unwrap();
+    driver
+        .context
+        .simulate_click(reveal.center(), gpui::Modifiers::none());
+    let revealed = driver.page();
+    assert!(!revealed.to_string().contains("192.0.2."));
+    assert!(driver.context.debug_bounds("Hide endpoints").is_some());
+    let mut expected = revealed["process"]["detail"].clone();
+    expected["transfer"]["connections"] = json!(0);
+    expected["transfer"]["unattributed_sent"] = json!("9000 B");
+    expected["transfer"]["unattributed_received"] = json!("100 B");
+
+    endpoint.revoke().unwrap();
+    assert!(endpoint.read(21_600, day).unwrap().is_none());
+    driver.view.update(&mut driver.context, |page, cx| {
+        page.set_test_flows(None, cx);
+    });
+
+    assert_eq!(driver.page()["process"]["detail"], expected);
+    assert!(driver.context.debug_bounds("Hide endpoints").is_none());
+    assert!(driver.context.debug_bounds("Reveal endpoints").is_none());
+    driver.result("process results");
+    driver.result(open);
+    assert_eq!(driver.page()["process"]["detail"], expected);
+    driver.result("process results");
+    let mut fresh = upload_flow();
+    fresh.peer = ([192, 0, 2, 9], 9999).into();
+    driver.view.update(&mut driver.context, |page, cx| {
+        page.set_test_flows(Some(vec![fresh]), cx);
+    });
+    driver.result(open);
+    driver.view.update(&mut driver.context, stale_reveal);
+    assert!(driver.context.debug_bounds("Reveal endpoints").is_some());
+    harness.teardown();
+}
+
+#[gpui::test]
+fn endpoint_expiry_cancels_the_held_reveal_and_its_buttons(cx: &mut TestAppContext) {
+    // At twelve hours the held page loses its reveal and a delayed click
+    // cannot recover the expired observation.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.open_overnight("overnight-expiry", 10_000);
+    let mut endpoint =
+        recording_files::lifecycle::sensitive::Endpoint::new(&recording_path("peer-expiry"))
+            .unwrap();
+    let day = recording_files::retention::RetentionPeriod::DEFAULT;
+    let mut flow = upload_flow();
+    flow.peer = endpoint.read(21_600, day).unwrap().unwrap();
+    driver.view.update(&mut driver.context, |page, cx| {
+        page.set_test_flows(Some(vec![flow]), cx);
+    });
+    let open = "process open 00000000000000000000000000000001:1001";
+    driver.result(open);
+    assert!(endpoint.read(43_199, day).unwrap().is_some());
+    let reveal = driver
+        .view
+        .update(&mut driver.context, |page, _| page.test_reveal_button());
+    driver.view.update(&mut driver.context, &reveal);
+    assert!(driver.context.debug_bounds("Hide endpoints").is_some());
+
+    driver.view.update(&mut driver.context, |page, cx| {
+        if endpoint.read(43_200, day).unwrap().is_none() {
+            page.set_test_flows(None, cx);
+        }
+    });
+    driver.view.update(&mut driver.context, reveal);
+
+    assert_eq!(
+        driver.page()["process"]["detail"]["transfer"]["connections"],
+        0
+    );
+    assert!(driver.context.debug_bounds("Hide endpoints").is_none());
+    driver.result("process results");
+    driver.result(open);
+    assert_eq!(
+        driver.page()["process"]["detail"]["transfer"]["connections"],
+        0
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn an_endpoint_reply_waiting_for_delivery_cannot_cross_a_same_tick_regrant(
+    cx: &mut TestAppContext,
+) {
+    // Run the background reader alone, then replace the grant before the
+    // foreground receives the report for the same process and held sample.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.open_overnight("overnight-delivery", 10_000);
+    driver.context.update(|window, cx| {
+        driver.view.update(cx, |page, cx| {
+            page.set_test_flows(Some(vec![upload_flow()]), cx);
+            page.process_press("open", "00000000000000000000000000000001:1001", window, cx)
+                .unwrap();
+            page.tick(cx);
+            assert_eq!(page.incident_report()["active"], true);
+        });
+    });
+    assert!(cx.dispatcher.tick(true));
+    assert!(!cx.dispatcher.tick(true));
+
+    driver.view.update(&mut driver.context, |page, cx| {
+        page.set_test_flows(None, cx);
+        page.set_test_flows(Some(Vec::new()), cx);
+    });
+    driver.context.run_until_parked();
+
+    let page = driver.page();
+    assert!(!page.to_string().contains("192.0.2."));
+    let transfer = &page["process"]["detail"]["transfer"];
+    assert_eq!(transfer["connections"], 0);
+    assert_eq!(transfer["unattributed_sent"], "9000 B");
+    assert!(driver.context.debug_bounds("Reveal endpoints").is_none());
+    harness.teardown();
+}
+
+#[gpui::test]
 fn the_largest_connection_can_be_on_the_second_page(cx: &mut TestAppContext) {
     // Count eight small writes and one large one. Page past the small
     // contributions to the one responsible for most of the upload.
@@ -2459,15 +2598,19 @@ fn the_largest_connection_can_be_on_the_second_page(cx: &mut TestAppContext) {
         flow.received = 0;
         flow.sent = 1;
     }
-    driver.view.update(&mut driver.context, |page, _| {
-        page.supply_test_flows(flows);
+    driver.view.update(&mut driver.context, |page, cx| {
+        page.set_test_flows(Some(flows), cx);
     });
     driver.result("process open 00000000000000000000000000000001:1001");
     let next = driver.context.debug_bounds("Next connections").unwrap();
+    let stale_reveal = driver
+        .view
+        .update(&mut driver.context, |page, _| page.test_reveal_button());
 
     driver
         .context
         .simulate_click(next.center(), gpui::Modifiers::none());
+    driver.view.update(&mut driver.context, stale_reveal);
     let transfer = driver.page()["process"]["detail"]["transfer"].clone();
     assert_eq!(transfer["unattributed_sent"], "992 B");
     assert_eq!(transfer["connections"], 9);

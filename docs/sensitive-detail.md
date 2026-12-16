@@ -2,8 +2,8 @@
 
 **C6 policy approved 16 December 2026.** Keep open-file paths and network endpoints
 off by default. Offer two independent choices for ongoing local recording.
-Both remain disabled for users. [C8](implementation-plan.md#phase-5-coverage)
-must demonstrate enforcement before either choice reaches users.
+Both remain disabled for users. The [C8 trials](#c8-controlled-privacy-checks)
+cover controlled inputs. User recording still needs the rollout checks below.
 
 At 08:00 you want to understand a 02:00 network spike. The ordinary recording
 puts device writes, interface traffic and process activity on the same timeline.
@@ -125,13 +125,6 @@ and 64 bytes of text per row, all fit in 36,886,016 bytes. With 256 bytes of tex
 This models one source with no compression, repeated full snapshots or filesystem
 overhead. It gives no guarantee of six hours of coverage on a real Mac.
 
-**C8 must still prove** denial, stopping and revocation during capture and replay,
-including an in-flight result, same-second re-enablement, a held page and restart.
-Search all stored and derived data and diagnostic output for controlled markers.
-Measure deletion at the deadline, after failed seals, across repeated restarts
-and after a failed removal. Test sleep and a reboot with a backwards clock.
-Until those checks pass, use synthetic or explicitly controlled test inputs only.
-
 ## C4 controlled descriptor history
 
 The [collector trial](../collector/src/descriptors.rs) answers “What was open
@@ -156,8 +149,9 @@ family can enter temporary memory. Only the selected details reach history.
 
 Each enabled choice reserves 4 MiB for rows. If a snapshot cannot fit, that
 choice loses the whole snapshot. Earlier observations and the other choice
-remain readable. All reads stop ten minutes after the trial begins. This short
-trial does not implement persistent grants, overnight storage or C8 deletion.
+remain readable. All reads stop ten minutes after the trial begins. The driver
+must run maintenance at least once a minute while idle and on wake to erase
+withdrawn or expired rows. Real descriptor details stay in memory.
 
 ### What the holds showed
 
@@ -259,5 +253,57 @@ With just the incident minute in a separate recording, a chart hold showed
 Q4 still needs to demonstrate finding that spike from Live and holding it
 without a separate copy. The fixture skips the intervening hours. It cannot
 establish sustained capture cost or coverage of real short connections.
-No endpoint source is enabled. Repeat with authorized sources under the E3
-comparison and verify C8 before making sensitive history available.
+No endpoint source is enabled.
+
+## C8 controlled privacy checks
+
+Stopping capture keeps an earlier authorized hold readable until it expires.
+Withdrawing a choice also invalidates that choice's saved detail. In the
+[collector tests](../collector/src/descriptors/tests.rs), revoking endpoints
+inside the first callback delivered one of three rows. The earlier file hold
+still worked. Stopping between a scan and its final identity check discarded
+the pending observation. A callback can keep a value it already received.
+
+The [disk fixture](../recording_files/src/lifecycle/sensitive.rs) uses invented
+values in separate owner-only directories. It admits up to 128 observations
+of 32 KiB per choice. It checks allocated blocks before writing and keeps
+space for cleanup. Only the test driver supplies grants and clock readings.
+
+| What the trial changed | What survived |
+| --- | --- |
+| Revoke and grant again at the same instant | The old request could neither write nor reveal the replacement row. The other choice stayed readable. |
+| Shorten retention to one minute and lengthen it again | The 59-second-old observation survived. The 60-second-old one stayed inaccessible across two reopens. |
+| Fail a seal after writing a temporary file | Both copies disappeared when reopened at twelve hours. |
+| Obstruct an expired file's removal | The affected source refused even newer detail. An idle timer retried one minute later. |
+| Interrupt cleanup of a grant update | Recovery removed the old grant before clearing the evidence of the interrupted update. |
+| Advance continuous time through sleep, move it backwards or change boots | Sleep counted toward expiry. Uncertain age discarded old detail and could not restart stopped capture. |
+
+In a separate run, three processes opened the same private directory in turn.
+Two files contained the marker after the failed seal, one at six hours and
+none at twelve hours on the controlled clock. With a one-minute period and
+one timer call per second of real time, the stopped trial removed its row
+60.056 seconds after the timer started. Only the access record remained.
+
+The [desktop tests](../desktop/src/control_tests.rs) read an invented peer
+from the reopened fixture six hours later. Withdrawing access or reaching
+twelve hours removed the peer and its controls. An earlier Reveal click
+could not expose a different page. The process still showed 9,000 B sent and
+100 B received. Automation returned counts and totals even during local reveal.
+The controlled markers were absent from the command replies, the ordinary
+replay files and the uncaptured collector, storage and desktop test output.
+The file check looked for literal bytes. It cannot detect every encoding.
+
+Repeat the checks with diagnostic output visible.
+
+```sh
+cargo test --locked -p collector --lib descriptors:: -- --no-capture
+cargo test --locked -p recording_files --lib sensitive:: -- --no-capture
+cargo test --locked --manifest-path desktop/Cargo.toml --bin flightdeck -- \
+  --no-capture endpoint connection
+```
+
+**Before rollout**, resolve the socket-family limitation in C4. Verify real
+user grants, idle and wake scheduling, and deletion through the installed
+recorder. Repeat the E3 measurements for both choices separately and together.
+The fixture establishes neither the cost of sustained recording nor coverage
+of a real machine overnight.

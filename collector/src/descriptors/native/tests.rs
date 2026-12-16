@@ -25,10 +25,11 @@ fn a_child_lists_its_file_and_listener_under_separate_choices() {
     for (files, network) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut file_seen = false;
         let mut listener_seen = false;
+        let control = Control::new(Choices { files, network });
         let calls = allocator_calls_in(|| {
             assert!(owned(pid).unwrap());
             let coverage = scanner
-                .scan(pid, Choices { files, network }, |number, detail| {
+                .scan(pid, &control, |number, detail| {
                     match (number, detail) {
                         (
                             1,
@@ -99,7 +100,7 @@ fn connected_sockets_keep_their_own_addresses_and_ports() {
         network: true,
     };
     let coverage = scanner
-        .scan(pid, choices, |number, detail| {
+        .scan(pid, &Control::new(choices), |number, detail| {
             let Detail::Internet {
                 local,
                 peer: Some(remote),

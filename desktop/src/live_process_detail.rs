@@ -6,10 +6,12 @@ use std::sync::Arc;
 use gpui::{AnyElement, Context, Div, Focusable, IntoElement, Window, div, prelude::*, px, rgb};
 use recording_files::apps::KeyKind;
 use recording_files::read::incident::Counter;
+#[cfg(all(test, feature = "automation"))]
+use recording_files::read::incident::flow::{FLOWS_MAX, Report};
 use recording_files::read::incident::flow::{Flow, Interface, Transport};
 use recording_files::read::incident::search::{Group, Matches, Member};
 
-use super::{Detail, HeldNetwork, Inspection, LiveDashboard, Transfer};
+use super::{ConnectionPage, Detail, HeldNetwork, Inspection, LiveDashboard, Transfer};
 use crate::chart_axes::{clock, date_with_zone};
 use crate::charts::{BLUE, FOCUS_RING, MUTED, ORANGE, PANEL, TEXT};
 use crate::live_controls::control;
@@ -574,7 +576,7 @@ impl Transfer {
     }
 
     fn connections(&self) -> impl Iterator<Item = (String, String)> {
-        self.report.flows[self.first..]
+        self.report.flows[self.page.first..]
             .iter()
             .take(PAGE)
             .map(|flow| {
@@ -589,12 +591,10 @@ impl Transfer {
                     "{interface} · {start} to {end} before sample · Received {} B · Sent {} B",
                     flow.received, flow.sent
                 );
-                (endpoint_label(flow, self.revealed), summary)
+                (endpoint_label(flow, self.page.revealed), summary)
             })
     }
 
-    // Only the detail that offered this button may reveal its endpoints.
-    // A discarded click must neither keep peers alive nor affect a new result.
     fn choice(
         &self,
         label: &'static str,
@@ -602,8 +602,19 @@ impl Transfer {
         reveal: bool,
         cx: &mut Context<LiveDashboard>,
     ) -> impl IntoElement + use<> {
-        let offered = Arc::downgrade(&self.report);
-        control(label).on_click(cx.listener(move |page, _, _, cx| {
+        let activate = self.choice_action(first, reveal);
+        control(label).on_click(cx.listener(move |page, _, _, cx| activate(page, cx)))
+    }
+
+    fn choice_action(
+        &self,
+        first: usize,
+        reveal: bool,
+    ) -> impl Fn(&mut LiveDashboard, &mut Context<LiveDashboard>) + use<> {
+        // A queued click belongs to one page, even after paging away and back.
+        // It must neither keep peers alive nor affect a new result.
+        let offered = Arc::downgrade(&self.page);
+        move |page, cx| {
             let mut reads = page.incident.borrow_mut();
             let Some(current) = reads
                 .inspection
@@ -614,12 +625,14 @@ impl Transfer {
             else {
                 return;
             };
-            if offered.ptr_eq(&Arc::downgrade(&current.report)) {
-                current.first = first;
-                current.revealed = reveal;
+            if offered.ptr_eq(&Arc::downgrade(&current.page)) {
+                current.page = Arc::new(ConnectionPage {
+                    first,
+                    revealed: reveal,
+                });
                 cx.notify();
             }
-        }))
+        }
     }
 
     fn view(&self, cx: &mut Context<LiveDashboard>) -> Div {
@@ -640,7 +653,7 @@ impl Transfer {
         if reading.connections == 0 {
             return section;
         }
-        let label = if self.revealed {
+        let label = if self.page.revealed {
             "Hide endpoints"
         } else {
             "Reveal endpoints"
@@ -650,14 +663,14 @@ impl Transfer {
             .flex_wrap()
             .items_center()
             .gap(px(8.0))
-            .child(self.choice(label, self.first, !self.revealed, cx));
-        let end = (self.first + PAGE).min(reading.connections);
+            .child(self.choice(label, self.page.first, !self.page.revealed, cx));
+        let end = (self.page.first + PAGE).min(reading.connections);
         buttons = buttons.child(note(format!(
             "Connections {}–{end} of {}",
-            self.first + 1,
+            self.page.first + 1,
             reading.connections
         )));
-        if let Some(first) = self.first.checked_sub(PAGE) {
+        if let Some(first) = self.page.first.checked_sub(PAGE) {
             buttons = buttons.child(self.choice("Previous connections", first, false, cx));
         }
         if end < reading.connections {
@@ -672,15 +685,60 @@ impl Transfer {
 }
 
 #[cfg(all(test, feature = "automation"))]
+impl Inspection {
+    fn test_transfer(&self) -> Option<&Transfer> {
+        self.detail.as_ref()?.network.as_ref()?.transfer.as_ref()
+    }
+}
+
+#[cfg(all(test, feature = "automation"))]
 impl LiveDashboard {
+    pub(crate) fn test_reveal_button(&self) -> impl Fn(&mut Self, &mut Context<Self>) + use<> {
+        let reads = self.incident.borrow();
+        let Some(transfer) = reads
+            .inspection
+            .as_deref()
+            .and_then(Inspection::test_transfer)
+        else {
+            unreachable!("only a held transfer offers a reveal");
+        };
+
+        assert!(!transfer.page.revealed);
+        assert!(!transfer.report.flows.is_empty());
+
+        transfer.choice_action(transfer.page.first, true)
+    }
+
+    // Every replacement starts a fresh grant, even for the same tick.
+    // process_change also cancels a result waiting for delivery to this view.
+    pub(crate) fn set_test_flows(&mut self, flows: Option<Vec<Flow>>, cx: &mut Context<Self>) {
+        if let Some(flows) = &flows {
+            assert!(flows.len() <= FLOWS_MAX);
+        }
+
+        self.process_change(cx, |panel| {
+            panel.test_flows = flows.map(Arc::new);
+            if let Some(network) = panel
+                .detail
+                .as_mut()
+                .and_then(|detail| detail.network.as_mut())
+                && let Some(transfer) = &mut network.transfer
+            {
+                transfer.report = Report {
+                    flows: Vec::new(),
+                    residual: network.bytes,
+                };
+                transfer.page = Arc::default();
+            }
+        });
+    }
+
     pub(crate) fn connection_shown(&self, index: usize, peer: &str, summary: &str) -> bool {
         self.incident
             .borrow()
             .inspection
-            .as_ref()
-            .and_then(|panel| panel.detail.as_ref())
-            .and_then(|detail| detail.network.as_ref())
-            .and_then(|network| network.transfer.as_ref())
+            .as_deref()
+            .and_then(Inspection::test_transfer)
             .and_then(|transfer| transfer.connections().nth(index))
             .is_some_and(|(label, text)| label == peer && text == summary)
     }

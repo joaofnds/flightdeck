@@ -1,0 +1,290 @@
+//! Separate directories per choice. Only the access record and complete,
+//! independently expiring observations can survive a successful maintenance pass.
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::os::unix::fs::MetadataExt;
+
+use super::{Error, Source};
+use crate::convert::u64_from_usize;
+use crate::crc32c;
+use crate::directory::{Directory, Listing, file_sync};
+use crate::lifecycle::{RecordingLock, acl, owned_private};
+use crate::names::Name;
+use crate::retention::RetentionPeriod;
+
+// The trial reserves 128 slots of 32 KiB plus metadata. Admission also checks
+// actual allocated blocks and leaves room for both temporary files and cleanup.
+const SLOTS: usize = 128;
+const PAYLOAD_MAX: usize = 32 * 1024;
+const ALLOCATED_MAX: u64 = 64 * 1024 * 1024;
+const RESERVE: u64 = 1024 * 1024;
+const ACCESS: &str = "access";
+const PENDING: &str = "pending";
+
+pub(super) struct Storage {
+    directory: Directory,
+    _lock: RecordingLock,
+    pub(super) identity: [u8; 17],
+    listing: Listing,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Access {
+    pub grant: u128,
+    pub boot: u128,
+    pub last_ns: u64,
+    pub earliest_ns: u64,
+    pub period: RetentionPeriod,
+    pub stopped: bool,
+}
+
+impl Storage {
+    pub fn open(parent: &Directory, source: Source) -> Result<Self, Error> {
+        if !owned_private(parent.file())? {
+            return Err(Error::Denied);
+        }
+        let name = Name::text(match source {
+            #[cfg(test)]
+            Source::Files => "trial-paths",
+            Source::Network => "trial-peers",
+        });
+        match parent.make_directory(&name) {
+            Ok(()) => {
+                parent.sync()?;
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
+        }
+        let directory = parent.open_real_directory(&name)?;
+        if !owned_private(directory.file())? {
+            return Err(Error::Denied);
+        }
+        let lock = directory.file().try_clone()?;
+        lock.try_lock().map_err(|_| Error::Busy)?;
+        let metadata = parent.file().metadata()?;
+        let mut identity = [0; 17];
+        identity[0] = u8::from(source == Source::Network);
+        identity[1..9].copy_from_slice(&metadata.dev().to_le_bytes());
+        identity[9..].copy_from_slice(&metadata.ino().to_le_bytes());
+        Ok(Self {
+            directory,
+            _lock: RecordingLock::new(lock),
+            identity,
+            listing: Listing::new(),
+        })
+    }
+
+    fn private(&self, file: &File) -> Result<(), Error> {
+        let metadata = file.metadata()?;
+        if metadata.uid() != self.directory.file().metadata()?.uid()
+            || metadata.mode() & 0o777 != 0o600
+            || metadata.nlink() != 1
+            || acl::acl_carried(file)?
+        {
+            return Err(Error::Denied);
+        }
+        Ok(())
+    }
+
+    fn read(&self, name: &Name) -> Result<Vec<u8>, Error> {
+        let file = self.directory.open_regular(name)?;
+        self.private(&file)?;
+        let mut bytes = Vec::new();
+        file.take(u64_from_usize(PAYLOAD_MAX + 128))
+            .read_to_end(&mut bytes)?;
+        let end = bytes.len().checked_sub(4).ok_or(Error::Damaged)?;
+        let mut expected = self.identity;
+        if name.as_str() != ACCESS {
+            expected[0] |= 2;
+        }
+        if bytes.get(..17) != Some(&expected) || bytes[end..] != crc32c(&bytes[..end]).to_le_bytes()
+        {
+            return Err(Error::Damaged);
+        }
+        bytes.truncate(end);
+        Ok(bytes)
+    }
+
+    fn write(&self, name: &Name, parts: &[&[u8]]) -> Result<(), Error> {
+        let mut bytes = self.identity.to_vec();
+        if name.as_str() == PENDING {
+            bytes[0] |= 2;
+        }
+        for part in parts {
+            bytes.extend_from_slice(part);
+        }
+        bytes.extend_from_slice(&crc32c(&bytes).to_le_bytes());
+        let mut file = self.directory.create_file(name)?;
+        self.private(&file)?;
+        file.write_all(&bytes)?;
+        file_sync(&file)?;
+        Ok(())
+    }
+
+    // An interrupted access change provides no authority to reuse old rows.
+    pub fn saved(&self) -> Result<Option<Access>, Error> {
+        let name = Name::text(ACCESS);
+        match self.directory.open_regular(&name.temporary()) {
+            Ok(_) => return Ok(None),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        let bytes = match self.read(&name) {
+            Ok(bytes) => bytes,
+            Err(Error::Missing | Error::Damaged) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if bytes.len() != 74 || bytes[73] > 1 {
+            return Ok(None);
+        }
+        let Some(period) = RetentionPeriod::from_seconds(word(&bytes[65..73])) else {
+            return Ok(None);
+        };
+        Ok(Some(Access {
+            grant: wide(&bytes[17..33]),
+            boot: wide(&bytes[33..49]),
+            last_ns: word(&bytes[49..57]),
+            earliest_ns: word(&bytes[57..65]),
+            period,
+            stopped: bytes[73] == 1,
+        }))
+    }
+
+    pub fn save(&self, access: Option<&Access>) -> Result<(), Error> {
+        if !owned_private(self.directory.file())? {
+            return Err(Error::Denied);
+        }
+        let name = Name::text(ACCESS);
+        let temporary = name.temporary();
+        if let Some(state) = access {
+            self.write(
+                &temporary,
+                &[
+                    &state.grant.to_le_bytes(),
+                    &state.boot.to_le_bytes(),
+                    &state.last_ns.to_le_bytes(),
+                    &state.earliest_ns.to_le_bytes(),
+                    &state.period.seconds().to_le_bytes(),
+                    &[u8::from(state.stopped)],
+                ],
+            )?;
+            self.directory.rename(&temporary, &self.directory, &name)?;
+        } else {
+            // The temporary record vetoes the old grant. Keep that veto
+            // until the old access record is durably gone.
+            self.remove(&name)?;
+            self.directory.sync()?;
+            self.remove(&temporary)?;
+        }
+        self.directory.sync()?;
+        Ok(())
+    }
+
+    fn remove(&self, name: &Name) -> Result<(), Error> {
+        match self.directory.remove(name) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    // No names from disk reach a removal. Only canonical decimal times
+    // and the two fixed staging names belong to this trial.
+    pub fn clean(&mut self, access: Option<&Access>) -> Result<(), Error> {
+        let mut failed = self.remove(&Name::text(PENDING)).is_err();
+        let mut times = Vec::new();
+        let mut unknown = false;
+        let found = self.listing.list(&self.directory, SLOTS + 1, |name| {
+            if name != ACCESS {
+                if let Ok(time) = name.parse::<u64>()
+                    && Name::decimal(time).as_str() == name
+                {
+                    times.push(time);
+                } else {
+                    unknown = true;
+                }
+            }
+        })?;
+        for time in times {
+            if !access.is_some_and(|state| (state.earliest_ns..=state.last_ns).contains(&time)) {
+                failed |= self.remove(&Name::decimal(time)).is_err();
+            }
+        }
+        self.directory.sync()?;
+        if failed || unknown || found.past_bound || found.not_text != 0 {
+            return Err(Error::Damaged);
+        }
+        Ok(())
+    }
+
+    pub fn seal(&mut self, state: &Access, time: u64, data: &[u8]) -> Result<(), Error> {
+        if data.len() > PAYLOAD_MAX || !self.room()? {
+            return Err(Error::Full);
+        }
+        let pending = Name::text(PENDING);
+        self.write(
+            &pending,
+            &[
+                &state.grant.to_le_bytes(),
+                &state.boot.to_le_bytes(),
+                &time.to_le_bytes(),
+                data,
+            ],
+        )?;
+        self.directory
+            .rename_exclusive(&pending, &Name::decimal(time))?;
+        self.directory.sync()?;
+        Ok(())
+    }
+
+    fn room(&mut self) -> Result<bool, Error> {
+        let mut blocks = self.directory.file().metadata()?.blocks();
+        let mut rows = 0_usize;
+        let mut names = Vec::new();
+        let listed = self.listing.list(&self.directory, SLOTS + 1, |name| {
+            if name == ACCESS {
+                names.push(Name::text(ACCESS));
+            } else if let Ok(time) = name.parse::<u64>() {
+                rows = rows.strict_add(1);
+                names.push(Name::decimal(time));
+            }
+        })?;
+        for name in names {
+            let file = self.directory.open_regular(&name)?;
+            self.private(&file)?;
+            blocks = blocks.saturating_add(file.metadata()?.blocks());
+        }
+        Ok(!listed.past_bound
+            && rows < SLOTS
+            && blocks.saturating_mul(512) <= ALLOCATED_MAX - RESERVE)
+    }
+
+    pub fn reveal(
+        &self,
+        state: &Access,
+        time: u64,
+        show: impl FnOnce(&[u8]) -> bool,
+    ) -> Result<bool, Error> {
+        let bytes = self.read(&Name::decimal(time))?;
+        if !(57..=57 + PAYLOAD_MAX).contains(&bytes.len())
+            || wide(&bytes[17..33]) != state.grant
+            || wide(&bytes[33..49]) != state.boot
+            || word(&bytes[49..57]) != time
+        {
+            return Err(Error::Damaged);
+        }
+        Ok(show(&bytes[57..]))
+    }
+}
+
+fn word(bytes: &[u8]) -> u64 {
+    let mut field = [0; 8];
+    field.copy_from_slice(bytes);
+    u64::from_le_bytes(field)
+}
+
+fn wide(bytes: &[u8]) -> u128 {
+    let mut field = [0; 16];
+    field.copy_from_slice(bytes);
+    u128::from_le_bytes(field)
+}

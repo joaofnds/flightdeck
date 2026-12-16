@@ -33,6 +33,8 @@ mod model_tests;
 mod recovery_tests;
 mod reserve;
 mod seal;
+#[cfg(feature = "fixtures")]
+pub mod sensitive;
 #[cfg(test)]
 mod tests;
 

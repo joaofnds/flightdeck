@@ -14,12 +14,23 @@ use std::io;
 use std::net::SocketAddr;
 use std::ops::Range;
 use std::process::Child;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 /// Each source requires its own opt-in.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct Choices {
     pub files: bool,
     pub network: bool,
+}
+
+impl Choices {
+    fn accepts(self, detail: &Detail<'_>) -> bool {
+        match detail {
+            Detail::Internet { .. } => self.network,
+            Detail::File { .. } | Detail::Local { .. } => self.files,
+        }
+    }
 }
 
 /// Borrowed only for an explicit reveal. Keep paths and endpoints out of diagnostics.
@@ -68,6 +79,60 @@ const SECOND_NS: u64 = 1_000_000_000;
 pub enum Source {
     Files,
     Network,
+}
+
+/// One trial's permissions can only shrink. A fresh grant needs a new history.
+pub struct Control {
+    state: AtomicU8,
+}
+
+impl Control {
+    const FILES: u8 = 1;
+    const NETWORK: u8 = 2;
+    const RUNNING: u8 = 4;
+
+    fn new(choices: Choices) -> Self {
+        let files = u8::from(choices.files) * Self::FILES;
+        let network = u8::from(choices.network) * Self::NETWORK;
+
+        Self {
+            state: AtomicU8::new(files | network | Self::RUNNING),
+        }
+    }
+
+    /// Withhold this source immediately. The next maintenance pass erases its rows.
+    pub fn revoke(&self, source: Source) {
+        let permission = match source {
+            Source::Files => Self::FILES,
+            Source::Network => Self::NETWORK,
+        };
+        self.state.fetch_and(!permission, Ordering::SeqCst);
+    }
+
+    /// End acquisition, including pending scans. Existing holds keep their grants.
+    pub fn stop(&self) {
+        self.state.fetch_and(!Self::RUNNING, Ordering::SeqCst);
+    }
+
+    fn choices(&self) -> Choices {
+        Self::permissions(self.state.load(Ordering::SeqCst))
+    }
+
+    fn acquiring(&self) -> Choices {
+        let state = self.state.load(Ordering::SeqCst);
+        if state & Self::RUNNING == 0 {
+            return Choices::default();
+        }
+
+        Self::permissions(state)
+    }
+
+    fn permissions(state: u8) -> Choices {
+        Choices {
+            files: state & Self::FILES != 0,
+            network: state & Self::NETWORK != 0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,20 +190,28 @@ impl Span {
     }
 
     fn discard(&mut self, bytes: &mut Vec<u8>) {
-        bytes[self.bytes.clone()].fill(0);
+        erase(&mut bytes[self.bytes.clone()]);
         bytes.truncate(self.bytes.start);
         self.bytes.end = self.bytes.start;
         self.count = 0;
     }
 }
 
+fn erase(bytes: &mut [u8]) {
+    // A plain fill before truncation or drop could be optimized away.
+    for byte in bytes {
+        // SAFETY: Each byte is exclusively borrowed and initialized.
+        unsafe { std::ptr::write_volatile(byte, 0) };
+    }
+}
+
 /// A private in-memory companion to one trial run. Borrow the verified child identities
 /// at startup. No command, setting or environment variable turns this on in the recorder.
 pub struct History {
-    choices: Choices,
+    control: Arc<Control>,
     boot: u128,
     timebase: Timebase,
-    began: u64,
+    began: Option<u64>,
     targets: Vec<Result<ProcessIdentity, Failure>>,
     last: Option<Place>,
     scanner: native::Scanner,
@@ -162,10 +235,10 @@ impl History {
         }
         let reading = crate::recording::retention_reading(timebase)?;
         Ok(Self {
-            choices,
+            control: Arc::new(Control::new(choices)),
             boot: reading.boot,
             timebase,
-            began: reading.continuous_ns,
+            began: Some(reading.continuous_ns),
             snapshots: Vec::with_capacity(SECONDS * targets.len()),
             targets,
             last: None,
@@ -181,19 +254,65 @@ impl History {
         &self.targets
     }
 
+    /// May be used while this history is capturing or delivering a reveal.
+    #[must_use]
+    pub fn control(&self) -> Arc<Control> {
+        Arc::clone(&self.control)
+    }
+
+    /// Run at least once a minute while stopped or between appends, and on wake.
+    pub fn maintain(&mut self) {
+        self.maintain_at(self.timebase.checked_nanoseconds(clock::now()));
+    }
+
+    fn maintain_at(&mut self, now: Option<u64>) {
+        let choices = if self.trial_time(now).is_some() {
+            self.control.choices()
+        } else {
+            self.began = None;
+            Choices::default()
+        };
+
+        if !choices.files {
+            erase(&mut self.files);
+            self.files.clear();
+        }
+        if !choices.network {
+            erase(&mut self.network);
+            self.network.clear();
+        }
+        if choices == Choices::default() {
+            self.snapshots.clear();
+        }
+    }
+
     fn now(&self) -> Option<u64> {
-        let now = self.timebase.checked_nanoseconds(clock::now())?;
-        let age = now.checked_sub(self.began)?;
+        self.trial_time(self.timebase.checked_nanoseconds(clock::now()))
+    }
+
+    fn trial_time(&self, now: Option<u64>) -> Option<u64> {
+        let now = now?;
+        let age = now.checked_sub(self.began?)?;
+
         (age < crate::u64_from_usize(SECONDS) * SECOND_NS).then_some(now)
     }
 
     /// Take one snapshot per enrolled process present in this successful append.
     /// A replayed tick or old batch can never acquire today's descriptors.
     pub fn record(&mut self, position: AppendPosition, second: &Second) {
+        self.maintain();
+        if self.control.acquiring() == Choices::default() {
+            return;
+        }
+
         let Some(place) = place_of(position, second) else {
             return;
         };
-        if place.boot != self.boot || second.tick.continuous_ns < self.began {
+        if place.boot != self.boot
+            || self
+                .began
+                .is_none_or(|began| second.tick.continuous_ns < began)
+        {
             return;
         }
         if let Some(last) = self.last
@@ -228,6 +347,10 @@ impl History {
         sampled: u64,
         mut check: impl FnMut(ProcessIdentity) -> Result<(), Failure>,
     ) {
+        if self.control.acquiring() == Choices::default() {
+            return;
+        }
+
         let Some(continuous_ns) = self.within_second(sampled) else {
             return;
         };
@@ -236,7 +359,7 @@ impl History {
         let result = check(identity).and_then(|()| {
             let coverage = self
                 .scanner
-                .scan(identity.pid, self.choices, |number, detail| match detail {
+                .scan(identity.pid, &self.control, |number, detail| match detail {
                     Detail::Internet { .. } => network.add(&mut self.network, number, detail),
                     Detail::File { .. } | Detail::Local { .. } => {
                         files.add(&mut self.files, number, detail);
@@ -246,21 +369,38 @@ impl History {
             Ok(coverage)
         });
         let late = self.within_second(sampled).is_none();
-        if result.is_err() || late {
+        let choices = self.control.acquiring();
+
+        if result.is_err() || late || !choices.files {
             files.discard(&mut self.files);
+        }
+        if result.is_err() || late || !choices.network {
             network.discard(&mut self.network);
         }
-        if late {
-            return;
+        if !late && choices != Choices::default() {
+            self.snapshots.push(Snapshot {
+                place,
+                identity,
+                continuous_ns,
+                result,
+                files,
+                network,
+            });
         }
-        self.snapshots.push(Snapshot {
-            place,
-            identity,
-            continuous_ns,
-            result,
-            files,
-            network,
-        });
+
+        self.maintain();
+    }
+
+    fn readable(&self, source: Source) -> Result<&[u8], Gap> {
+        let choices = self.control.choices();
+        let bytes = match source {
+            Source::Files if choices.files => &self.files,
+            Source::Network if choices.network => &self.network,
+            _ => return Err(Gap::Off),
+        };
+        self.now().ok_or(Gap::Expired)?;
+
+        Ok(bytes)
     }
 
     fn held(
@@ -269,12 +409,7 @@ impl History {
         identity: ProcessIdentity,
         source: Source,
     ) -> Result<(Report, &[u8]), Gap> {
-        let bytes = match source {
-            Source::Files if self.choices.files => &self.files,
-            Source::Network if self.choices.network => &self.network,
-            _ => return Err(Gap::Off),
-        };
-        self.now().ok_or(Gap::Expired)?;
+        let bytes = self.readable(source)?;
         let snapshot = self
             .snapshots
             .iter()
@@ -318,11 +453,20 @@ impl History {
         for _ in 0..report.count {
             let (number, detail) =
                 rows::next(&mut bytes).ok_or(Gap::Failed(Failure::Unreadable))?;
-            self.now().ok_or(Gap::Expired)?;
+            self.readable(source)?;
             take(number, detail);
         }
         assert!(bytes.is_empty());
+        self.readable(source)?;
+
         Ok(report)
+    }
+}
+
+impl Drop for History {
+    fn drop(&mut self) {
+        erase(&mut self.files);
+        erase(&mut self.network);
     }
 }
 

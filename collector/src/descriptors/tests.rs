@@ -1,6 +1,8 @@
+mod after_scan;
 mod workload;
 
 use super::*;
+use after_scan::after_scan;
 use recording_files::second::{Attribution, SecondProcess, Usage};
 use std::os::unix::ffi::OsStrExt;
 use workload::Workload;
@@ -220,6 +222,29 @@ fn an_incident_row_selects_the_same_snapshot_after_the_worker_exits() {
     let row = &page.rows[0];
     assert_eq!(row.identity, history.enrollment()[0].unwrap());
     check_files(&history, &child, row.place, child.path());
+    check_ordinary_recording(&path, &child);
+}
+
+// A positive control proves that the bytes inspected belong to the
+// tick we just held. The ordinary row must carry none of its resources.
+fn check_ordinary_recording(path: &std::path::Path, child: &Workload) {
+    use std::io::Read;
+    let mut entries = std::fs::read_dir(path.join("open")).unwrap();
+    let file = entries.next().unwrap().unwrap().path();
+    assert!(entries.next().is_none());
+    let mut bytes = Vec::new();
+    std::fs::File::open(file)
+        .unwrap()
+        .take(65_537)
+        .read_to_end(&mut bytes)
+        .unwrap();
+    assert!(bytes.len() <= 65_536);
+    let contains = |value: &[u8]| bytes.windows(value.len()).any(|part| part == value);
+    assert!(contains(b"controlled"));
+    assert!(!contains(child.path().as_os_str().as_bytes()));
+    assert!(!contains(child.local_path().as_os_str().as_bytes()));
+    assert!(!contains(child.listener().to_string().as_bytes()));
+    assert!(!contains(child.peer().to_string().as_bytes()));
 }
 
 #[test]
@@ -275,6 +300,163 @@ fn the_two_choices_admit_only_their_own_rows() {
         assert_eq!(!history.files.is_empty(), files);
         assert_eq!(!history.network.is_empty(), network);
     }
+}
+
+#[test]
+fn revoking_endpoints_ends_the_current_reveal_and_leaves_files_readable() {
+    // Revoke on the first of three endpoints, then revisit the same hold for each source.
+    let mut child = Workload::new();
+    let mut history = History::new(BOTH, &mut [child.child()]).unwrap();
+    let place = record(&mut history, 1);
+    let identity = history.enrollment()[0].unwrap();
+    let control = history.control();
+    let mut delivered = 0;
+
+    let result = history.reveal(place, identity, Source::Network, |_, _| {
+        delivered += 1;
+        control.revoke(Source::Network);
+    });
+
+    assert_eq!(delivered, 1);
+    assert_eq!(result, Err(Gap::Off));
+    assert_eq!(
+        history.report(place, identity, Source::Network),
+        Err(Gap::Off)
+    );
+    let calls = crate::allocator_count::allocator_calls_in(|| history.maintain());
+    assert_eq!(calls, 0);
+    assert!(history.network.is_empty());
+    check_files(&history, &child, place, child.path());
+}
+
+#[test]
+fn revoking_files_during_a_scan_suppresses_remaining_paths_only() {
+    // Withdraw access at the first path from a child with files and a local socket.
+    let child = Workload::new();
+    let control = Control::new(BOTH);
+    let mut scanner = native::Scanner::new();
+    let mut paths = 0;
+    let mut endpoints = 0;
+
+    scanner
+        .scan(child.pid(), &control, |_, detail| match detail {
+            Detail::Internet { .. } => endpoints += 1,
+            Detail::File { .. } | Detail::Local { .. } => {
+                paths += 1;
+                control.revoke(Source::Files);
+            }
+        })
+        .unwrap();
+
+    assert_eq!(paths, 1);
+    assert_eq!(endpoints, 3);
+}
+
+#[test]
+fn revocation_at_the_last_identity_check_erases_pending_and_held_files() {
+    // Withdraw access after scanning the second tick and keep the endpoints at all three.
+    let mut child = Workload::new();
+    let mut history = History::new(BOTH, &mut [child.child()]).unwrap();
+    let first = record(&mut history, 1);
+    let identity = history.enrollment()[0].unwrap();
+
+    let pending = after_scan(&mut history, 2, |control| control.revoke(Source::Files));
+    assert!(history.files.is_empty());
+    let next = record(&mut history, 3);
+
+    assert!(history.files.is_empty());
+    let places = [first, pending, next];
+    let files = places.map(|place| history.report(place, identity, Source::Files));
+    let network = places.map(|place| {
+        history
+            .report(place, identity, Source::Network)
+            .unwrap()
+            .count
+    });
+    assert_eq!(files, [Err(Gap::Off); 3]);
+    assert_eq!(network, [3; 3]);
+}
+
+#[test]
+fn stopping_discards_the_pending_scan_and_preserves_earlier_holds() {
+    // Stop after a scan and ask for the preceding, pending and following ticks.
+    let mut child = Workload::new();
+    let mut history = History::new(BOTH, &mut [child.child()]).unwrap();
+    let first = record(&mut history, 1);
+    let identity = history.enrollment()[0].unwrap();
+
+    let pending = after_scan(&mut history, 2, Control::stop);
+    let next = record(&mut history, 3);
+
+    check_files(&history, &child, first, child.path());
+    assert_eq!(
+        history
+            .report(first, identity, Source::Network)
+            .unwrap()
+            .count,
+        3
+    );
+    let sources = [Source::Files, Source::Network];
+    assert_eq!(
+        sources.map(|source| history.report(pending, identity, source)),
+        [Err(Gap::Missed); 2]
+    );
+    assert_eq!(
+        sources.map(|source| history.report(next, identity, source)),
+        [Err(Gap::Missed); 2]
+    );
+}
+
+#[test]
+fn maintenance_expires_both_sources_at_ten_minutes_even_after_stop() {
+    // Let the stopped trial reach the cutoff without another sample or a request to read.
+    let mut child = Workload::new();
+    let mut history = History::new(BOTH, &mut [child.child()]).unwrap();
+    let place = record(&mut history, 1);
+    let identity = history.enrollment()[0].unwrap();
+    history.control().stop();
+    let cutoff = history.began.unwrap() + 600 * SECOND_NS;
+    history.maintain_at(Some(cutoff - 1));
+    check_files(&history, &child, place, child.path());
+
+    history.maintain_at(Some(cutoff));
+
+    assert!(history.files.is_empty());
+    assert!(history.network.is_empty());
+    assert_eq!(
+        history.report(place, identity, Source::Files),
+        Err(Gap::Expired)
+    );
+    assert_eq!(
+        history.report(place, identity, Source::Network),
+        Err(Gap::Expired)
+    );
+}
+
+#[test]
+fn a_fresh_grant_cannot_recover_a_revoked_hold_or_its_pending_sample() {
+    // Keep the child alive, re-enroll it and replay the old append under the new grant.
+    let mut child = Workload::new();
+    let mut original = History::new(BOTH, &mut [child.child()]).unwrap();
+    let (position, second) = sample(&original, 1);
+    let place = place_of(position, &second).unwrap();
+    original.record(position, &second);
+    let identity = original.enrollment()[0].unwrap();
+    original.control().revoke(Source::Files);
+    let mut fresh = History::new(BOTH, &mut [child.child()]).unwrap();
+
+    fresh.record(position, &second);
+    let next = record(&mut fresh, 2);
+
+    assert_eq!(
+        original.report(place, identity, Source::Files),
+        Err(Gap::Off)
+    );
+    assert_eq!(
+        fresh.report(place, identity, Source::Files),
+        Err(Gap::Missed)
+    );
+    check_files(&fresh, &child, next, child.path());
 }
 
 #[test]

@@ -618,7 +618,7 @@ Keep the native renderer, independent collector, append path and immutable files
 | C4 | C1, P4, C6 | Acquisition | Verified in controlled memory trials | [Six held observations after exit, reuse and denial](sensitive-detail.md#c4-controlled-descriptor-history) | Verify broader coverage, persistent history and desktop replay under C7 and C8. Resolve access to unselected socket families before rollout. |
 | C5 | E3, scheduled network work | Acquisition | Verified in private TCP and UDP trials | [610 matching readings and 2.92% peak rolling minute](recording-research.md#c5-process-network-bytes) | Check coverage of short connections and other providers before ordinary recording. Keep flow attribution in C7. |
 | C7 | C4, C5, C6, Q4 | Reader and desktop | Controlled replay verified, integrated replay pending | [Six-hour transfer replay](sensitive-detail.md#c7-six-hour-transfer-replay) | Verify navigation from Live under Q4. Repeat with authorized sources, separately and together, before rollout. |
-| C8 | C4, C6, C7 | Recording | Proposed | Pending | Revoke access and inspect stored detail. |
+| C8 | C4, C6, C7 | Recording | Verified with controlled inputs | [Revocation, held detail and expiry across failed seals](sensitive-detail.md#c8-controlled-privacy-checks) | Keep both choices disabled. Verify grants, scheduling and deletion in the installed recorder and repeat E3 before rollout. |
 | O2 | O1, Q4, C2, C5, remaining v1 work and authorized v1 release | Release owner | Awaiting release | Pending | Verify the v1 build and record day-one readings. |
 | O3 | Q4 | Measurement | Awaiting history | Pending | Record a ranked day query on real data. |
 

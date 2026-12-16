@@ -1,6 +1,6 @@
 //! Bounded descriptor snapshots from libproc. Layouts follow `sys/proc_info.h`.
 
-use super::{Choices, Coverage, Detail, Failure};
+use super::{Choices, Control, Coverage, Detail, Failure};
 use crate::kernel::{EPERM, ESRCH};
 use std::ffi::c_void;
 
@@ -62,10 +62,10 @@ impl Scanner {
     pub(super) fn scan(
         &mut self,
         pid: i32,
-        choices: Choices,
+        control: &Control,
         mut take: impl FnMut(i32, Detail<'_>),
     ) -> Result<Coverage, Failure> {
-        if !choices.files && !choices.network {
+        if control.acquiring() == Choices::default() {
             return Ok(Coverage::default());
         }
         let size =
@@ -92,9 +92,16 @@ impl Scanner {
         let mut file = [0; size_of::<VnodeFdinfowithpath>()];
         let mut socket = [0; size_of::<SocketFdinfo>()];
         for entry in &self.entries[..count.min(LIMIT)] {
+            let choices = control.acquiring();
+            if choices == Choices::default() {
+                break;
+            }
+
             match entry.read(pid, choices, &mut file, &mut socket) {
-                Ok(Reading::Selected(detail)) => take(entry.proc_fd, detail),
-                Ok(Reading::Omitted) => (),
+                Ok(Reading::Selected(detail)) if control.acquiring().accepts(&detail) => {
+                    take(entry.proc_fd, detail);
+                }
+                Ok(Reading::Selected(_) | Reading::Omitted) => (),
                 Ok(Reading::Unsupported) => coverage.unsupported += 1,
                 Err(Failure::Denied) => coverage.denied += 1,
                 Err(_) => coverage.missed += 1,

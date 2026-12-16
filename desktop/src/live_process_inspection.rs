@@ -47,7 +47,7 @@ pub(super) struct Inspection {
     seconds: Range<u64>,
     held: Option<ReadingName>,
     #[cfg(all(test, feature = "automation"))]
-    test_flows: Arc<[Flow]>,
+    test_flows: Option<Arc<Vec<Flow>>>,
     window: Option<Range<u64>>,
     field: Entity<TextInput>,
     _subscription: gpui::Subscription,
@@ -73,11 +73,16 @@ struct HeldNetwork {
 }
 
 struct Transfer {
-    report: Arc<flow::Report>,
-    first: usize,
-    revealed: bool,
+    report: flow::Report,
+    page: Arc<ConnectionPage>,
     disk_written: Option<u64>,
     end_ns: u64,
+}
+
+#[derive(Default)]
+struct ConnectionPage {
+    first: usize,
+    revealed: bool,
 }
 
 impl HeldNetwork {
@@ -101,9 +106,8 @@ impl HeldNetwork {
             };
         self.bytes = row.network;
         self.transfer = Some(Transfer {
-            report: Arc::new(flow::reconcile(row, flows)?),
-            first: 0,
-            revealed: false,
+            report: flow::reconcile(row, flows)?,
+            page: Arc::default(),
             disk_written,
             end_ns: row.continuous_ns,
         });
@@ -130,21 +134,12 @@ struct Work {
     seconds: Range<u64>,
     held: Option<ReadingName>,
     #[cfg(all(test, feature = "automation"))]
-    test_flows: Arc<[Flow]>,
+    test_flows: Option<std::sync::Weak<Vec<Flow>>>,
     request: Request,
     cancelled: Arc<AtomicBool>,
 }
 
 impl LiveDashboard {
-    #[cfg(all(test, feature = "automation"))]
-    pub(crate) fn supply_test_flows(&mut self, flows: Vec<Flow>) {
-        let mut reads = self.incident.borrow_mut();
-        let Some(panel) = &mut reads.inspection else {
-            unreachable!("supply connections after opening process search");
-        };
-        panel.test_flows = flows.into();
-    }
-
     pub(crate) fn inspecting_processes(&self) -> bool {
         self.incident.borrow().inspection.is_some()
     }
@@ -206,7 +201,7 @@ impl LiveDashboard {
             group,
             text: String::new(),
             #[cfg(all(test, feature = "automation"))]
-            test_flows: Arc::default(),
+            test_flows: None,
             matches: None,
             first: 0,
             selected: None,
@@ -292,7 +287,7 @@ impl LiveDashboard {
             seconds: panel.seconds.clone(),
             held: panel.held,
             #[cfg(all(test, feature = "automation"))]
-            test_flows: Arc::clone(&panel.test_flows),
+            test_flows: panel.test_flows.as_ref().map(Arc::downgrade),
             request,
             cancelled: Arc::clone(&cancelled),
         };
@@ -430,7 +425,9 @@ impl Work {
         // Current recordings carry process totals only. Never manufacture a
         // connection from a descriptor snapshot or a matching disk write.
         #[cfg(all(test, feature = "automation"))]
-        let flows = self.test_flows.as_ref();
+        let grant = self.test_flows.as_ref().and_then(std::sync::Weak::upgrade);
+        #[cfg(all(test, feature = "automation"))]
+        let flows = grant.as_ref().map_or(&[][..], |flows| flows.as_slice());
         #[cfg(not(all(test, feature = "automation")))]
         let flows = &[];
         self.inspect(member, flows)

@@ -1,0 +1,251 @@
+//! Private synthetic recordings for exercising deletion independently of ordinary seals.
+use crate::retention::{ClockReading, NANOSECONDS_PER_SECOND, RetentionPeriod};
+
+mod endpoint;
+mod storage;
+#[cfg(test)]
+mod tests;
+
+pub use endpoint::Endpoint;
+
+use std::io;
+use std::rc::{Rc, Weak};
+
+use storage::{Access, Storage};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source {
+    #[cfg(test)]
+    Files,
+    Network,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Error {
+    Busy,
+    Damaged,
+    Denied,
+    Expired,
+    Full,
+    Missing,
+    PendingDeletion,
+    Stopped,
+    Storage,
+}
+
+impl From<io::Error> for Error {
+    fn from(error: io::Error) -> Self {
+        match error.kind() {
+            io::ErrorKind::NotFound => Self::Missing,
+            _ => Self::Storage,
+        }
+    }
+}
+
+struct Archive {
+    storage: Storage,
+    access: Option<Access>,
+    session: Rc<()>,
+    next_cleanup: u64,
+}
+
+struct Ticket {
+    session: Weak<()>,
+    identity: [u8; 17],
+    grant: u128,
+    boot: u128,
+    time_ns: u64,
+}
+
+impl Archive {
+    // The caller supplies the independently confirmed grant on each restart.
+    // A grant number alone cannot authorize a callback from an earlier session.
+    fn open(
+        parent: &crate::directory::Directory,
+        source: Source,
+        grant: Option<u128>,
+        now: &ClockReading,
+        period: RetentionPeriod,
+    ) -> Result<Self, Error> {
+        let storage = Storage::open(parent, source)?;
+        let mut archive = Self {
+            storage,
+            access: None,
+            session: Rc::new(()),
+            next_cleanup: now.continuous_ns,
+        };
+        let saved = archive.storage.saved()?;
+        let verified = grant.filter(|id| *id != 0 && now.boot != 0);
+        if let Some(state) = saved
+            && Some(state.grant) == verified
+            && state.boot == now.boot
+            && state.earliest_ns <= state.last_ns
+            && state.last_ns <= now.continuous_ns
+        {
+            archive.access = Some(state);
+            archive.change(now, period, state.stopped)?;
+        } else {
+            archive.revoke()?;
+        }
+        Ok(archive)
+    }
+
+    // Only an explicit opt-in with a fresh identifier can start acquisition.
+    // Reopening never upgrades a missing or ambiguous witness to a grant.
+    fn start(
+        parent: &crate::directory::Directory,
+        source: Source,
+        grant: u128,
+        now: &ClockReading,
+    ) -> Result<Self, Error> {
+        let period = RetentionPeriod::DEFAULT;
+        let mut archive = Self::open(parent, source, None, now, period)?;
+        if grant == 0 || now.boot == 0 {
+            return Err(Error::Denied);
+        }
+        archive.publish(Access {
+            grant,
+            boot: now.boot,
+            last_ns: now.continuous_ns,
+            earliest_ns: now.continuous_ns,
+            period,
+            stopped: false,
+        })?;
+        Ok(archive)
+    }
+
+    fn revoke(&mut self) -> Result<(), Error> {
+        self.session = Rc::new(());
+        self.access = None;
+        let saved = self.storage.save(None);
+        let cleaned = self.storage.clean(None);
+        saved.and(cleaned).map_err(|_| Error::PendingDeletion)
+    }
+
+    fn publish(&mut self, state: Access) -> Result<(), Error> {
+        if let Err(error) = self.storage.save(Some(&state)) {
+            self.revoke()?;
+            return Err(error);
+        }
+        self.access = Some(state);
+        self.storage
+            .clean(self.access.as_ref())
+            .map_err(|_| Error::PendingDeletion)?;
+        Ok(())
+    }
+
+    fn change(
+        &mut self,
+        now: &ClockReading,
+        period: RetentionPeriod,
+        stopped: bool,
+    ) -> Result<(), Error> {
+        let state = self.access.ok_or(Error::Denied)?;
+        if state.boot != now.boot
+            || now.continuous_ns < state.last_ns
+            || self.storage.saved()? != self.access
+        {
+            self.revoke()?;
+            return Err(Error::Denied);
+        }
+        let floor = state
+            .earliest_ns
+            .max(earliest(now, state.period))
+            .max(earliest(now, period));
+        self.publish(Access {
+            last_ns: now.continuous_ns,
+            earliest_ns: floor,
+            period,
+            stopped: stopped || state.stopped,
+            ..state
+        })
+    }
+
+    // The trial drives this from its controlled clock even after capture
+    // stops. No catch-up loop on wake. One pass checks every overdue row.
+    fn tick(&mut self, now: &ClockReading) -> Result<(), Error> {
+        if now.continuous_ns < self.next_cleanup
+            && self
+                .access
+                .is_none_or(|state| state.boot == now.boot && state.last_ns <= now.continuous_ns)
+        {
+            return Ok(());
+        }
+        self.next_cleanup = now
+            .continuous_ns
+            .saturating_add(60 * NANOSECONDS_PER_SECOND);
+        self.maintain(now)
+    }
+
+    fn maintain(&mut self, now: &ClockReading) -> Result<(), Error> {
+        let Some(state) = self.access else {
+            return self.revoke();
+        };
+        self.change(now, state.period, state.stopped)
+    }
+
+    fn stop(&mut self, now: &ClockReading) -> Result<(), Error> {
+        let state = self.access.ok_or(Error::Denied)?;
+        self.session = Rc::new(());
+        self.change(now, state.period, true)
+    }
+
+    fn begin(&mut self, now: &ClockReading) -> Result<Ticket, Error> {
+        self.maintain(now)?;
+        let state = self.access.ok_or(Error::Denied)?;
+        if state.stopped {
+            return Err(Error::Stopped);
+        }
+        Ok(Ticket {
+            session: Rc::downgrade(&self.session),
+            time_ns: now.continuous_ns,
+            grant: state.grant,
+            boot: state.boot,
+            identity: self.storage.identity,
+        })
+    }
+
+    fn seal(&mut self, now: &ClockReading, ticket: &Ticket, data: &[u8]) -> Result<(), Error> {
+        self.maintain(now)?;
+        let state = self.access.ok_or(Error::Denied)?;
+        if state.stopped {
+            return Err(Error::Stopped);
+        }
+        if !ticket.session.ptr_eq(&Rc::downgrade(&self.session)) {
+            return Err(Error::Denied);
+        }
+        if ticket.time_ns < state.earliest_ns {
+            return Err(Error::Expired);
+        }
+        self.storage.seal(&state, ticket.time_ns, data)
+    }
+
+    fn reveal(
+        &mut self,
+        now: &ClockReading,
+        hold: &Ticket,
+        show: impl FnOnce(&[u8]) -> bool,
+    ) -> Result<bool, Error> {
+        self.maintain(now)?;
+        let state = self.access.ok_or(Error::Denied)?;
+        if hold.grant != state.grant
+            || hold.boot != state.boot
+            || hold.identity != self.storage.identity
+        {
+            return Err(Error::Denied);
+        }
+        let time = hold.time_ns;
+        if time < state.earliest_ns || time > state.last_ns {
+            return Err(Error::Expired);
+        }
+        self.storage.reveal(&state, time, show)
+    }
+}
+
+fn earliest(now: &ClockReading, period: RetentionPeriod) -> u64 {
+    let duration = period
+        .seconds()
+        .min(12 * 3_600)
+        .strict_mul(NANOSECONDS_PER_SECOND);
+    now.continuous_ns.saturating_sub(duration.strict_sub(1))
+}
