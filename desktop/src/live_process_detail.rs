@@ -14,6 +14,21 @@ use crate::live_controls::control;
 use num_traits::ToPrimitive;
 
 const PAGE: usize = 8;
+const NO_READING: &str = "No reading at this second. Choose Whole range to search nearby.";
+const SEARCHING: &str = "Searching the recording…";
+const READING_COUNTERS: &str = "Reading CPU counters…";
+
+/// What the page shows under the search's controls.
+enum Body<'panel> {
+    /// The held second has no reading to search.
+    NoReading,
+    /// The read failed, for the reason given.
+    Failed(String),
+    /// The process picked from the results, and its counters once they are read.
+    Process(&'panel Member, Option<&'panel Detail>),
+    Results(&'panel Rc<Matches>),
+    Searching,
+}
 
 impl LiveDashboard {
     pub(crate) fn find_process_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -21,13 +36,19 @@ impl LiveDashboard {
             .ml_auto()
             .pl(px(8.0))
             .flex_shrink_0()
-            .when(self.view_window().is_some(), |bar| {
+            .when(self.find_process_shown(), |bar| {
                 bar.child(
                     control("Find process").on_click(cx.listener(|page, _, window, cx| {
                         page.find_processes(window, cx);
                     })),
                 )
             })
+    }
+
+    /// Whether the App row shows Find process, which it does once the charts show a range to
+    /// search.
+    pub(crate) fn find_process_shown(&self) -> bool {
+        self.view_window().is_some()
     }
 
     pub(crate) fn process_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -60,36 +81,22 @@ impl LiveDashboard {
             .child(header)
             .child(self.native_notice(cx))
             .child(filters);
-        if panel.window.is_some() && panel.held.is_none() {
-            body = body.child(note(
-                "No reading at this second. Choose Whole range to search nearby.",
-            ));
-        } else if let Some(error) = &panel.error {
-            let reason = match error {
-                recording_files::ReadError::Refused => {
-                    "Selection missing or recording changed or invalid".into()
-                }
-                recording_files::ReadError::Unreadable(kind) => {
-                    format!("Cannot read recording · {kind}")
-                }
-            };
-            body = body.child(
+        body = match panel.body() {
+            Body::NoReading => body.child(note(NO_READING)),
+            Body::Failed(reason) => body.child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(8.0))
                     .child(control("Retry").on_click(cx.listener(|page, _, _, cx| {
-                        page.process_change(cx, Inspection::reset);
+                        page.process_retry(cx);
                     })))
                     .child(reason),
-            );
-        } else if let Some(member) = &panel.selected {
-            body = body.child(process_detail(member, panel.detail.as_deref()));
-        } else if let Some(matches) = &panel.matches {
-            body = body.child(panel.results(matches, cx));
-        } else {
-            body = body.child(note("Searching the recording…"));
-        }
+            ),
+            Body::Process(member, detail) => body.child(process_detail(member, detail)),
+            Body::Results(matches) => body.child(panel.results(matches, cx)),
+            Body::Searching => body.child(note(SEARCHING)),
+        };
         Some(body.into_any_element())
     }
 
@@ -99,6 +106,84 @@ impl LiveDashboard {
             window.focus(focus, cx);
         }
         cx.notify();
+    }
+
+    /// Searches again after a read that failed, as Retry does.
+    pub(crate) fn process_retry(&mut self, cx: &mut Context<Self>) {
+        self.process_change(cx, Inspection::reset);
+    }
+
+    /// Leaves the process shown for the results it was picked from, as Back to results does.
+    pub(crate) fn process_results_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.process_search_focus(window, cx);
+        self.process_change(cx, Inspection::reset);
+    }
+
+    /// Searches the whole range the charts showed and no longer the held second alone, as Whole
+    /// range does.
+    pub(crate) fn process_whole_range(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.process_search_focus(window, cx);
+        self.process_change(cx, |panel| {
+            if let Some(whole) = panel.window.take() {
+                panel.seconds = whole;
+                panel.held = None;
+                panel.reset();
+            }
+        });
+    }
+
+    /// Searches every process group and no longer one alone, as Search all groups does.
+    pub(crate) fn process_all_groups(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.process_search_focus(window, cx);
+        self.process_change(cx, |panel| {
+            panel.group = None;
+            panel.reset();
+        });
+    }
+
+    /// Lists the results from the one at index `first`, as Previous and Next do.
+    pub(crate) fn process_results_from(
+        &mut self,
+        first: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.process_search_focus(window, cx);
+        self.process_change(cx, |panel| panel.first = first);
+    }
+
+    /// Shows the process of the result at `index`, as a press on its row does.
+    pub(crate) fn process_open(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.process_search_focus(window, cx);
+        self.process_change(cx, |panel| panel.select(index));
+    }
+
+    /// Whether the search still lists `results`, which a press on a control of an older list
+    /// must not act on.
+    fn process_results_listed(&self, results: &std::rc::Weak<Matches>) -> bool {
+        let reads = self.incident.borrow();
+        let listed = reads
+            .inspection
+            .as_ref()
+            .and_then(|panel| panel.matches.as_ref());
+
+        match (results.upgrade(), listed) {
+            (Some(results), Some(listed)) => Rc::ptr_eq(&results, listed),
+            _ => false,
+        }
+    }
+
+    /// Focuses the search field, as every press on a control of the search does.
+    fn process_search_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let reads = self.incident.borrow();
+        if let Some(panel) = &reads.inspection {
+            window.focus(&panel.field.focus_handle(cx), cx);
+        }
     }
 
     fn process_change(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Inspection)) {
@@ -139,52 +224,64 @@ impl Inspection {
             .flex_wrap()
             .gap(px(12.0))
             .child(self.field.clone());
-        let focus = self.field.focus_handle(cx);
-        if self.selected.is_some() && self.error.is_none() {
-            let focus = focus.clone();
-            filters = filters.child(control("Back to results").on_click(cx.listener(
-                move |page, _, window, cx| {
-                    window.focus(&focus, cx);
-                    page.process_change(cx, Inspection::reset);
-                },
-            )));
+        if self.results_back_shown() {
+            filters = filters.child(control("Back to results").on_click(
+                cx.listener(|page, _, window, cx| page.process_results_back(window, cx)),
+            ));
         }
         if self.window.is_some() {
-            let focus = focus.clone();
-            filters = filters.child(control("Whole range").on_click(cx.listener(
-                move |page, _, window, cx| {
-                    window.focus(&focus, cx);
-                    page.process_change(cx, |panel| {
-                        if let Some(window) = panel.window.take() {
-                            panel.seconds = window;
-                            panel.held = None;
-                            panel.reset();
-                        }
-                    });
-                },
-            )));
+            filters =
+                filters.child(control("Whole range").on_click(
+                    cx.listener(|page, _, window, cx| page.process_whole_range(window, cx)),
+                ));
         }
-        if let Some(group) = &self.group {
-            filters = filters
-                .child(control("Search all groups").on_click(cx.listener(
-                    move |page, _, window, cx| {
-                        window.focus(&focus, cx);
-                        page.process_change(cx, |panel| {
-                            panel.group = None;
-                            panel.reset();
-                        });
-                    },
-                )))
-                .child(
-                    note(format!("Group · {}", group_name(group)))
-                        .truncate()
-                        .min_w_0(),
-                );
-        } else {
-            filters = filters.child(note("All Apps · including recorded exits"));
+        if self.group.is_some() {
+            filters =
+                filters.child(control("Search all groups").on_click(
+                    cx.listener(|page, _, window, cx| page.process_all_groups(window, cx)),
+                ));
         }
 
-        filters
+        let searched = note(self.searched());
+        filters.child(searched.when(self.group.is_some(), |note| note.truncate().min_w_0()))
+    }
+
+    /// Whether the page shows Back to results, which it does over a process it read.
+    fn results_back_shown(&self) -> bool {
+        self.selected.is_some() && self.error.is_none()
+    }
+
+    /// Whose processes the search covers, in the words beside its controls.
+    fn searched(&self) -> String {
+        match &self.group {
+            Some(group) => format!("Group · {}", group_name(group)),
+            None => "All Apps · including recorded exits".into(),
+        }
+    }
+
+    /// What the page shows under the search's controls.
+    fn body(&self) -> Body<'_> {
+        if self.window.is_some() && self.held.is_none() {
+            return Body::NoReading;
+        }
+        if let Some(error) = &self.error {
+            return Body::Failed(match error {
+                recording_files::ReadError::Refused => {
+                    "Selection missing or recording changed or invalid".into()
+                }
+                recording_files::ReadError::Unreadable(kind) => {
+                    format!("Cannot read recording · {kind}")
+                }
+            });
+        }
+        if let Some(member) = &self.selected {
+            return Body::Process(member, self.detail.as_deref());
+        }
+
+        match &self.matches {
+            Some(matches) => Body::Results(matches),
+            None => Body::Searching,
+        }
     }
 
     fn result_row(member: &Member, index: usize) -> gpui::Stateful<Div> {
@@ -199,11 +296,7 @@ impl Inspection {
             "{name} · {owner} · PID {pid} · ID {} · boot {:032x}",
             member.identity.unique_id, member.boot
         );
-        let context = if owner == name {
-            format!("Boot {:032x}", member.boot)
-        } else {
-            owner
-        };
+        let context = Self::result_row_context(member);
         div()
             .id(("process", index))
             .role(gpui::Role::Button)
@@ -238,37 +331,34 @@ impl Inspection {
             )
     }
 
-    fn results(&self, matches: &Rc<Matches>, cx: &mut Context<LiveDashboard>) -> Div {
-        let members = &matches.members;
-        let end = members.len().min(self.first + PAGE);
-        let mut caption = if members.is_empty() {
-            "No matching processes in this interval".into()
+    /// The line under a result's name: the App that owns the process, or its boot where the
+    /// App's name is the process's own.
+    fn result_row_context(member: &Member) -> String {
+        let owner = owner_name(&member.group);
+        if owner == group_name(&member.group) {
+            format!("Boot {:032x}", member.boot)
         } else {
-            format!("Processes {}–{} of {}", self.first + 1, end, members.len())
-        };
-        if matches.truncated {
-            caption.push_str("+ · narrow by name or PID");
+            owner
         }
-        if matches.unidentified {
-            caption.push_str(" · rows without a stable identity excluded");
-        }
+    }
+
+    fn results(&self, matches: &Rc<Matches>, cx: &mut Context<LiveDashboard>) -> Div {
+        let listed = self.results_listed(matches);
         let mut header = div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap(px(8.0))
-            .child(note(caption));
-        for (label, offset) in [
-            ("Previous", self.first.checked_sub(PAGE)),
-            ("Next", (end < members.len()).then_some(end)),
+            .child(note(self.results_caption(matches)));
+        for (label, first) in [
+            ("Previous", self.results_previous()),
+            ("Next", self.results_next(matches)),
         ] {
-            if let Some(offset) = offset {
-                header = header.child(self.choice(
+            if let Some(first) = first {
+                header = header.child(Self::choice(
                     matches,
                     cx,
-                    move |panel| {
-                        panel.first = offset;
-                    },
+                    move |page, window, cx| page.process_results_from(first, window, cx),
                     control(label),
                 ));
             }
@@ -279,34 +369,67 @@ impl Inspection {
             .flex_shrink_0()
             .gap(px(4.0))
             .child(header);
-        for (index, member) in members.iter().enumerate().take(end).skip(self.first) {
+        let members = matches.members.iter().enumerate();
+        for (index, member) in members.take(listed.end).skip(listed.start) {
             let row = Self::result_row(member, index);
-            list = list.child(self.choice(matches, cx, move |panel| panel.select(index), row));
+            list = list.child(Self::choice(
+                matches,
+                cx,
+                move |page, window, cx| page.process_open(index, window, cx),
+                row,
+            ));
         }
         list
     }
 
+    /// The indexes of the results the page lists of `matches`, a page of them from the first
+    /// it shows.
+    fn results_listed(&self, matches: &Matches) -> std::ops::Range<usize> {
+        self.first..matches.members.len().min(self.first + PAGE)
+    }
+
+    /// The line over the results, which counts them and says what the search left out.
+    fn results_caption(&self, matches: &Matches) -> String {
+        let count = matches.members.len();
+        let mut caption = if count == 0 {
+            "No matching processes in this interval".into()
+        } else {
+            let last = self.results_listed(matches).end;
+            format!("Processes {}–{last} of {count}", self.first + 1)
+        };
+        if matches.truncated {
+            caption.push_str("+ · narrow by name or PID");
+        }
+        if matches.unidentified {
+            caption.push_str(" · rows without a stable identity excluded");
+        }
+
+        caption
+    }
+
+    /// The index Previous lists the results from, none on the first page.
+    fn results_previous(&self) -> Option<usize> {
+        self.first.checked_sub(PAGE)
+    }
+
+    /// The index Next lists the results of `matches` from, none on the last page.
+    fn results_next(&self, matches: &Matches) -> Option<usize> {
+        let end = self.results_listed(matches).end;
+
+        (end < matches.members.len()).then_some(end)
+    }
+
+    /// Gives `button` the press `change`, which acts only while the page still lists `matches`.
     fn choice(
-        &self,
         matches: &Rc<Matches>,
         cx: &mut Context<LiveDashboard>,
-        change: impl Fn(&mut Inspection) + 'static,
+        change: impl Fn(&mut LiveDashboard, &mut Window, &mut Context<LiveDashboard>) + 'static,
         button: gpui::Stateful<Div>,
     ) -> gpui::Stateful<Div> {
-        let shown = Rc::downgrade(matches);
-        let focus = self.field.focus_handle(cx);
+        let listed = Rc::downgrade(matches);
         button.on_click(cx.listener(move |page, _, window, cx| {
-            if let Some(shown) = shown.upgrade() {
-                window.focus(&focus, cx);
-                page.process_change(cx, |panel| {
-                    if panel
-                        .matches
-                        .as_ref()
-                        .is_some_and(|current| Rc::ptr_eq(&shown, current))
-                    {
-                        change(panel);
-                    }
-                });
+            if page.process_results_listed(&listed) {
+                change(page, window, cx);
             }
         }))
     }
@@ -338,7 +461,7 @@ fn note(text: impl Into<gpui::SharedString>) -> Div {
 fn process_detail(member: &Member, detail: Option<&Detail>) -> Div {
     let Some(detail) = detail else {
         // A refresh may find that even the selected identity has expired.
-        return div().child(note("Reading CPU counters…"));
+        return div().child(note(READING_COUNTERS));
     };
     let name = group_name(&member.group);
     let pid = member.identity.pid;
@@ -346,7 +469,6 @@ fn process_detail(member: &Member, detail: Option<&Detail>) -> Div {
         "process-detail:{name}:{pid}:{}:{}",
         member.boot, member.identity.unique_id
     );
-    let title = format!("{name} · PID {pid}");
     let owner = owner_name(&member.group);
     div()
         .flex()
@@ -356,12 +478,13 @@ fn process_detail(member: &Member, detail: Option<&Detail>) -> Div {
         .gap(px(8.0))
         .bg(rgb(PANEL))
         .rounded(px(8.0))
-        .child(div().text_size(px(16.0)).child(title))
+        .child(
+            div()
+                .text_size(px(16.0))
+                .child(process_detail_title(member)),
+        )
         .when(owner != name, |card| card.child(note(owner)))
-        .child(note(format!(
-            "Kernel ID {} · Boot {:032x}",
-            member.identity.unique_id, member.boot
-        )))
+        .child(note(process_detail_identity(member)))
         .debug_selector(move || selector.clone())
         .child(process_summary(detail))
         .child(counter_row("CPU time", "Lifetime", "Located", "Unplaced"))
@@ -369,42 +492,31 @@ fn process_detail(member: &Member, detail: Option<&Detail>) -> Div {
         .child(counter_values("System", &detail.cpu.system))
 }
 
+/// The process's executable and PID, which head its card.
+fn process_detail_title(member: &Member) -> String {
+    let name = group_name(&member.group);
+
+    format!("{name} · PID {}", member.identity.pid)
+}
+
+/// The identity the kernel gave the process and the boot it ran in.
+fn process_detail_identity(member: &Member) -> String {
+    format!(
+        "Kernel ID {} · Boot {:032x}",
+        member.identity.unique_id, member.boot
+    )
+}
+
 fn process_summary(detail: &Detail) -> Div {
-    let cpu = &detail.cpu;
     let sampled = detail.sampled;
-    let exit = if cpu.exited {
-        "Exited"
-    } else {
-        "No recorded exit"
-    };
-    let exit_selector = format!("process-exit:{exit}");
-    let rate = sampled.percent_one_core().map_or_else(
-        || "No sampled rate".into(),
-        |value| format!("{value:.1}% of one core"),
-    );
+    let exit_selector = format!("process-exit:{}", process_summary_exit(detail));
     let coverage = format!(
         "process-coverage:{}:{}",
         sampled.measured, sampled.unavailable
     );
-    let status = if cpu.conflict {
-        "Conflicting evidence · totals and changes may disagree"
-    } else if cpu.partial {
-        "Partial coverage · a complete lifetime cannot be placed in this range"
-    } else {
-        "Complete lifetime · unplaced CPU cannot be assigned to a second or App"
-    };
-    let total = LifetimeAmount::total(
-        LifetimeAmount::of(&cpu.user),
-        LifetimeAmount::of(&cpu.system),
-    );
+    let total = process_summary_total(detail);
     let total_selector = format!("process-total:{}", total.label(time_exact));
-    let minimum = [&cpu.user, &cpu.system]
-        .into_iter()
-        .any(|counter| matches!(LifetimeAmount::of(counter), LifetimeAmount::AtLeast(_)));
-    let rate = format!(
-        "{exit} · {rate} · {} measured · {} unavailable",
-        sampled.measured, sampled.unavailable
-    );
+    let rate = process_summary_rate(detail);
     let rate_selector = format!("process-rate:{rate}");
     div()
         .flex()
@@ -423,8 +535,10 @@ fn process_summary(detail: &Detail) -> Div {
                     row.child(note(total.label(time_exact)))
                 }),
         )
-        .when(minimum, |summary| summary.child(minimum_reason()))
-        .children(total.exact().and_then(|value| placement(detail, value)))
+        .when(process_summary_minimum(detail), |summary| {
+            summary.child(minimum_reason())
+        })
+        .children(placement_split(detail).and_then(placement))
         .child(
             div().debug_selector(move || coverage.clone()).child(
                 div().debug_selector(move || rate_selector.clone()).child(
@@ -434,7 +548,59 @@ fn process_summary(detail: &Detail) -> Div {
                 ),
             ),
         )
-        .child(note(status))
+        .child(note(process_summary_status(detail)))
+}
+
+/// Whether the recording saw the process exit.
+fn process_summary_exit(detail: &Detail) -> &'static str {
+    if detail.cpu.exited {
+        "Exited"
+    } else {
+        "No recorded exit"
+    }
+}
+
+/// The user and system CPU time of the process's lifetime together.
+fn process_summary_total(detail: &Detail) -> LifetimeAmount {
+    LifetimeAmount::total(
+        LifetimeAmount::of(&detail.cpu.user),
+        LifetimeAmount::of(&detail.cpu.system),
+    )
+}
+
+/// Whether either counter is an observed minimum, which the summary then gives the reason for.
+fn process_summary_minimum(detail: &Detail) -> bool {
+    [&detail.cpu.user, &detail.cpu.system]
+        .into_iter()
+        .any(|counter| matches!(LifetimeAmount::of(counter), LifetimeAmount::AtLeast(_)))
+}
+
+/// The line that says whether the process exited, its sampled rate, and how many of its
+/// readings were measured.
+fn process_summary_rate(detail: &Detail) -> String {
+    let sampled = detail.sampled;
+    let rate = sampled.percent_one_core().map_or_else(
+        || "No sampled rate".into(),
+        |value| format!("{value:.1}% of one core"),
+    );
+
+    format!(
+        "{} · {rate} · {} measured · {} unavailable",
+        process_summary_exit(detail),
+        sampled.measured,
+        sampled.unavailable
+    )
+}
+
+/// How far the recording covers the process's lifetime.
+fn process_summary_status(detail: &Detail) -> &'static str {
+    if detail.cpu.conflict {
+        "Conflicting evidence · totals and changes may disagree"
+    } else if detail.cpu.partial {
+        "Partial coverage · a complete lifetime cannot be placed in this range"
+    } else {
+        "Complete lifetime · unplaced CPU cannot be assigned to a second or App"
+    }
 }
 
 /// What the recording proves about one lifetime counter or their sum.
@@ -492,10 +658,11 @@ impl LifetimeAmount {
     }
 }
 
+const MINIMUM_REASON: &str = "Last measured before exit · no verified total";
+
 fn minimum_reason() -> Div {
-    let reason = "Last measured before exit · no verified total";
-    let selector = format!("process-total-reason:{reason}");
-    note(reason).debug_selector(move || selector.clone())
+    let selector = format!("process-total-reason:{MINIMUM_REASON}");
+    note(MINIMUM_REASON).debug_selector(move || selector.clone())
 }
 
 fn duration(ns: u64) -> String {
@@ -506,14 +673,22 @@ fn duration(ns: u64) -> String {
     format!("{}.{:03} ms", micros / 1000, micros % 1000)
 }
 
-/// Only a fully reconciled pair of counters can partition a lifetime.
-fn placement(detail: &Detail, total: u64) -> Option<Div> {
+/// The CPU time of the process's lifetime the recording places in a second, and the rest of
+/// it. Only a fully reconciled pair of counters can partition a lifetime.
+fn placement_split(detail: &Detail) -> Option<(u64, u64)> {
     let cpu = &detail.cpu;
+    let total = process_summary_total(detail).exact()?;
     if total == 0 || cpu.partial || cpu.conflict {
         return None;
     }
     let unplaced = cpu.user.unplaced_ns?.checked_add(cpu.system.unplaced_ns?)?;
     let located = total.checked_sub(unplaced)?;
+
+    Some((located, unplaced))
+}
+
+fn placement((located, unplaced): (u64, u64)) -> Option<Div> {
+    let [located_label, unplaced_label] = placement_labels((located, unplaced));
     let selector = format!(
         "process-split:{}:{}",
         time_exact(located),
@@ -541,23 +716,34 @@ fn placement(detail: &Detail, total: u64) -> Option<Div> {
                 div()
                     .flex()
                     .justify_between()
-                    .child(
-                        note(format!("Located · {}", duration(located)))
-                            .text_color(rgb(FOCUS_RING)),
-                    )
-                    .child(
-                        note(format!("Unplaced · {}", duration(unplaced))).text_color(rgb(ORANGE)),
-                    ),
+                    .child(note(located_label).text_color(rgb(FOCUS_RING)))
+                    .child(note(unplaced_label).text_color(rgb(ORANGE))),
             ),
     )
 }
 
+/// The words under the bar that splits a lifetime's CPU time into what the recording places
+/// in a second and what it does not.
+fn placement_labels((located, unplaced): (u64, u64)) -> [String; 2] {
+    [
+        format!("Located · {}", duration(located)),
+        format!("Unplaced · {}", duration(unplaced)),
+    ]
+}
+
 fn counter_values(label: &'static str, counter: &Counter) -> Div {
-    let lifetime = LifetimeAmount::of(counter).label(time_exact);
-    let located = time(counter.located_ns);
-    let unplaced = time(counter.unplaced_ns);
+    let [lifetime, located, unplaced] = counter_values_texts(counter);
     let selector = format!("process-counter:{label}:{lifetime}:{located}:{unplaced}");
     counter_row(label, lifetime, located, unplaced).debug_selector(move || selector.clone())
+}
+
+/// What a counter's row reads under Lifetime, Located and Unplaced.
+fn counter_values_texts(counter: &Counter) -> [String; 3] {
+    [
+        LifetimeAmount::of(counter).label(time_exact),
+        time(counter.located_ns),
+        time(counter.unplaced_ns),
+    ]
 }
 
 fn time(ns: Option<u64>) -> String {
