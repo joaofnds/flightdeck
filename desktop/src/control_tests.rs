@@ -881,6 +881,76 @@ fn page_answers_the_mac_the_computer_page_describes(cx: &mut TestAppContext) {
     harness.teardown();
 }
 
+#[gpui::test]
+fn chart_answers_every_point_a_chart_draws_across_its_range(cx: &mut TestAppContext) {
+    // Goal: one command answers each point a chart draws, with the seconds it stands for and
+    // each line's reading there, so the shape of a line is read without the screen.
+    // Method: record three seconds whose twelve Performance CPUs are 25% busy and six Super
+    // CPUs 70%, which is 40% of all eighteen, the first of them a run's first tick, which has
+    // no rate, and send chart with the CPU chart's name.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+
+    let chart = harness.driver.result("chart live-cpu");
+
+    assert_eq!(chart["title"], "CPU activity");
+    assert_eq!(chart["lines"], json!(["All cores", "Performance", "Super"]));
+    assert_eq!(
+        chart["points"],
+        json!([
+            {
+                "first_second": 9_998,
+                "last_second": 9_998,
+                "readings": ["Unavailable", "Unavailable", "Unavailable"],
+            },
+            {"first_second": 9_999, "last_second": 9_999, "readings": ["40%", "25%", "70%"]},
+            {"first_second": 10_000, "last_second": 10_000, "readings": ["40%", "25%", "70%"]},
+        ])
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn chart_answers_each_cell_of_a_chart_of_states(cx: &mut TestAppContext) {
+    // Goal: the chart command answers a chart of states by the state each second shows, as it
+    // answers a line chart by its readings.
+    // Method: record three seconds whose memory pressure is critical, send chart with the
+    // memory pressure chart's name, and read the newest three cells of the range.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+
+    let chart = harness.driver.result("chart live-memory-pressure");
+
+    assert_eq!(chart["kind"], "timeline");
+    let cells = chart["points"].as_array().unwrap();
+    assert_eq!(
+        cells[cells.len() - 3..],
+        [
+            json!({"first_second": 9_998, "last_second": 9_998, "readings": ["Critical"]}),
+            json!({"first_second": 9_999, "last_second": 9_999, "readings": ["Critical"]}),
+            json!({"first_second": 10_000, "last_second": 10_000, "readings": ["Critical"]}),
+        ]
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn chart_refuses_a_chart_the_page_does_not_show(cx: &mut TestAppContext) {
+    // Goal: asking for a chart the page lacks fails by name, so a misspelt chart is not read
+    // as an empty one.
+    // Method: record three seconds, stay on Overview, and send chart with a name no chart has.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+
+    let reply = harness.driver.send("chart live-nothing").unwrap();
+
+    assert_eq!(
+        reply,
+        r#"{"ok":false,"error":"the page shows no chart live-nothing"}"#
+    );
+    harness.teardown();
+}
+
 /// The most minutes the socket's range word takes, the longest a recording keeps.
 const RANGE_MINUTES_MAX: u64 = recording_files::retention::RetentionPeriod::SECONDS_MAX / 60;
 
@@ -1072,7 +1142,12 @@ impl ControlDriver {
 
     /// What the page shows, as the socket's page command answers it.
     fn page(&mut self) -> serde_json::Value {
-        let reply = self.send("page").unwrap();
+        self.result("page")
+    }
+
+    /// What the socket answers `line` with, a command it carries out.
+    fn result(&mut self, line: &str) -> serde_json::Value {
+        let reply = self.send(line).unwrap();
         let reply: serde_json::Value = serde_json::from_str(&reply).unwrap();
         assert_eq!(reply["ok"], true, "{reply}");
 

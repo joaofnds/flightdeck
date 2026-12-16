@@ -541,6 +541,7 @@ fn execute(
         "range" => execute_range(words, dashboard, cx),
         "rows" => Ok(rows(dashboard.read(cx))),
         "page" => Ok(dashboard.read(cx).page_report()),
+        "chart" => dashboard.read(cx).chart_report(word(words, 1)?),
         "hovers" => Ok(dashboard.read(cx).hover_timings.report()),
         "show" => {
             dashboard.update(cx, |dashboard, cx| dashboard.window_show(window, cx));
@@ -637,6 +638,7 @@ const HELP: &[&str] = &[
     "range MINUTES",
     "state",
     "page",
+    "chart PANEL_ID",
     "rows",
     "hovers",
     "show",

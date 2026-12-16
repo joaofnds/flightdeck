@@ -19,6 +19,10 @@ use crate::live_sections::Section;
 const ROWS_MAX: usize = 4096;
 /// The lines one chart's answer lists, as many as its legend shows.
 const LINES_MAX: usize = 16;
+/// The charts of a page the chart command looks through.
+const PANELS_MAX: usize = 256;
+/// The points one chart's answer lists, as many as a chart holds.
+const POINTS_MAX: usize = crate::data::LIVE_SAMPLE_LIMIT;
 /// The charts one row's answer lists, as many as the widest row draws side by side.
 const ROW_CHARTS_MAX: usize = 3;
 
@@ -450,6 +454,68 @@ impl LiveDashboard {
             "animation_failure": self.hardware_state.animation_failure(),
         })
     }
+}
+
+impl LiveDashboard {
+    /// Every point the chart named `id` draws across the range: the seconds each stands for and
+    /// each line's reading there, in the order of `lines`. A point of a chart the files did not
+    /// draw answers no seconds.
+    pub(crate) fn chart_report(&self, id: &str) -> Result<Value, String> {
+        if self.panels.len() > PANELS_MAX {
+            return Err(format!("the page holds more than {PANELS_MAX} charts"));
+        }
+        let Some(panel) = self.panels.iter().find(|panel| panel.id == id) else {
+            return Err(format!("the page shows no chart {id}"));
+        };
+
+        let lines = || panel.lines.iter().take(LINES_MAX);
+        let count = lines().map(|line| line.values.len()).max().unwrap_or(0);
+        let points: Vec<Value> = (0..count.min(POINTS_MAX))
+            .map(|index| self.chart_report_point(panel, index))
+            .collect();
+        let names: Vec<&str> = lines().map(|line| line.name.as_str()).collect();
+        Ok(json!({
+            "id": panel.id,
+            "title": panel.title,
+            "kind": panel.kind,
+            "unit": panel.unit,
+            "lines": names,
+            "points": points,
+        }))
+    }
+
+    fn chart_report_point(&self, panel: &Panel, index: usize) -> Value {
+        let seconds = if panel.kind == "timeline" {
+            chart_report_cell_seconds(panel, index)
+        } else if self.files_drew(panel) {
+            self.files_point_span(index)
+        } else {
+            None
+        };
+        let readings: Vec<String> = (0..panel.lines.len().min(LINES_MAX))
+            .map(|line| self.chart_line_reading(panel, line, Some(index)))
+            .collect();
+
+        json!({
+            "first_second": seconds.as_ref().map(|seconds| seconds.start),
+            "last_second": seconds.as_ref().map(|seconds| seconds.end - 1),
+            "readings": readings,
+        })
+    }
+}
+
+/// The wall seconds cell `index` of the chart of states `panel` fills: from the second its position
+/// lies in, for as long as one of its readings covers there. None where the chart has no such
+/// cell or spans no time.
+fn chart_report_cell_seconds(panel: &Panel, index: usize) -> Option<std::ops::Range<u64>> {
+    let position = *panel.positions.as_deref()?.get(index)?;
+    let first = panel.window?.second_at(position)?;
+    let covered = match panel.thinning {
+        Some(thinning) if first < thinning.detail_first => thinning.seconds,
+        _ => panel.reading_seconds,
+    };
+
+    Some(first..first + covered)
 }
 
 /// The name of the kind of `row`, which says what its answer holds.

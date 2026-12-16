@@ -73,6 +73,9 @@ A row's `charts` give each chart's reading and each line's reading at the shown 
 `readings` give a card's labelled readings, and its `rankings` give each ranking card's Apps
 in the card's order. A row of the process group table gives the group's name, its instances
 and each column's reading. The rows of the open App picker answer their key and kind only.
+`chart PANEL_ID` answers every point the chart of that `id` draws across the range: the seconds
+it stands for and each line's reading there, in the order of `lines`. A chart of states answers
+each of its cells the same way.
 `hovers` reports the latest 64 chart hovers, oldest
 first, each with its page, its second and `complete_ms`, the time the app measured from
 handling the pointer move to the page holding that second's complete readings. It is null

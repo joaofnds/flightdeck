@@ -734,6 +734,14 @@ impl LiveDashboard {
         self.files_chart_shown().is_some() || self.files_read_failed()
     }
 
+    /// The wall seconds point `index` of the charts the files drew stands for, its reading's second
+    /// or its span: none where they drew no such point.
+    #[cfg(feature = "automation")]
+    pub(crate) fn files_point_span(&self, index: usize) -> Option<std::ops::Range<u64>> {
+        let chart = self.files_chart_shown()?;
+        files_point_seconds(&chart.points, &chart.panels_seconds, index)
+    }
+
     /// The page whose charts the files draw, none where they draw none: one of `FILES_ROUTES` in
     /// a window macOS shows, from the moment macOS reports it shown until it reports it hidden.
     /// The files are the live Mac of a window given `--files`.
