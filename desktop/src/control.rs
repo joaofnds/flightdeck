@@ -309,12 +309,7 @@ async fn install_answer(line: &str, cx: &mut gpui::AsyncApp) -> String {
             Err(_) => failure(WINDOW_CLOSED),
         };
     }
-    let Ok(dashboard) = window.entity(cx) else {
-        return failure(WINDOW_CLOSED);
-    };
-    let context =
-        gpui::AnyWindowHandle::from(window).update(cx, |_, window, cx| window.to_async(cx));
-    let Ok(mut context) = context else {
+    let Some((dashboard, mut context)) = install_context(window, cx) else {
         return failure(WINDOW_CLOSED);
     };
 
@@ -352,12 +347,7 @@ async fn install_reopened(cx: &mut gpui::AsyncApp) -> String {
     let Some(window) = cx.update(|cx| install_window(cx)) else {
         return failure(WINDOW_CLOSED);
     };
-    let Ok(dashboard) = window.entity(cx) else {
-        return failure(WINDOW_CLOSED);
-    };
-    let context =
-        gpui::AnyWindowHandle::from(window).update(cx, |_, window, cx| window.to_async(cx));
-    let Ok(mut context) = context else {
+    let Some((dashboard, mut context)) = install_context(window, cx) else {
         return failure(WINDOW_CLOSED);
     };
 
@@ -366,6 +356,20 @@ async fn install_reopened(cx: &mut gpui::AsyncApp) -> String {
         Some(Err(error)) => failure(&error),
         None => failure(WINDOW_CLOSED),
     }
+}
+
+/// The page of `window` and a context that carries commands out in it, or none once the window
+/// is gone.
+fn install_context(
+    window: gpui::WindowHandle<LiveDashboard>,
+    cx: &mut gpui::AsyncApp,
+) -> Option<(Entity<LiveDashboard>, gpui::AsyncWindowContext)> {
+    let dashboard = window.entity(cx).ok()?;
+    let context = gpui::AnyWindowHandle::from(window)
+        .update(cx, |_, window, cx| window.to_async(cx))
+        .ok()?;
+
+    Some((dashboard, context))
 }
 
 /// The app's window, where it has one.
