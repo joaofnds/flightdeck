@@ -43,6 +43,7 @@ pub(super) fn execute(
         }
         "process" => execute_process(words, dashboard, window, cx),
         "retention" => execute_retention(word(words, 1)?, dashboard, cx),
+        "retry-recording" => execute_retry_recording(cx),
         "settings" => {
             dashboard.update(cx, LiveDashboard::open_settings);
             Ok(Value::Null)
@@ -358,6 +359,18 @@ fn execute_process(
     dashboard.update(cx, |dashboard, cx| {
         dashboard.process_press(press, &text, window, cx)
     })?;
+    Ok(Value::Null)
+}
+
+/// Presses Retry recording, which the window shows beside the notice of a recording that
+/// stopped.
+fn execute_retry_recording(cx: &mut App) -> Result<Value, String> {
+    let shown = matches!(crate::live_launch::collector_status(cx), Some((_, true)));
+    if !shown {
+        return Err("the window shows no Retry recording control".into());
+    }
+
+    crate::live_launch::retry_collector(cx);
     Ok(Value::Null)
 }
 

@@ -122,8 +122,11 @@ period the recording keeps its readings for. `animate-fans on|off` leaves the sw
 and `animate-fans reset` presses the control that resets it. `retention less|more` presses the
 control before or after the period's amount, and `retention minutes|hours|days` states the period
 in that unit. A window opened with `--files` keeps no preferences, so Animate fans changes for
-that window only, while a period is saved to the recording the window shows. An action refuses
-a control the page does not show, such as a heading of a closed picker.
+that window only, while a period is saved to the recording the window shows.
+`retry-recording` presses Retry recording, which the window shows beside the notice of a
+recording that stopped, and `state` answers that notice under `recording_status`, with whether
+it offers the retry. An action refuses a control the page does not show, such as a heading of
+a closed picker.
 `hovers` reports the latest 64 chart hovers, oldest
 first, each with its page, its second and `complete_ms`, the time the app measured from
 handling the pointer move to the page holding that second's complete readings. It is null

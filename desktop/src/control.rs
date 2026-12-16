@@ -523,7 +523,7 @@ fn screenshot(window: &Window, path: &str, settled: bool) -> String {
     }
 }
 
-fn execute(
+pub(crate) fn execute(
     words: &[&str],
     dashboard: &Entity<LiveDashboard>,
     window: &mut Window,
@@ -682,6 +682,7 @@ const HELP: &[&str] = &[
     "process open PROCESS_KEY",
     "process search [TEXT]",
     "retention less|more|minutes|hours|days",
+    "retry-recording",
     "search-apps [TEXT]",
     "section SECTION open|closed",
     "settings",

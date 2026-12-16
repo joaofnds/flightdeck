@@ -2550,6 +2550,24 @@ fn picker_refuses_a_picker_the_page_does_not_show(cx: &mut TestAppContext) {
     harness.teardown();
 }
 
+#[gpui::test]
+fn retry_recording_refuses_while_the_window_shows_no_retry(cx: &mut TestAppContext) {
+    // Goal: retry-recording refuses while the window shows no Retry recording control, which
+    // only a recording that stopped shows.
+    // Method: open a recording Flightdeck did not record, so no collector runs, send
+    // retry-recording, and read the reply.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+
+    let reply = harness.driver.send("retry-recording");
+
+    assert_eq!(
+        reply.as_deref(),
+        Some(r#"{"ok":false,"error":"the window shows no Retry recording control"}"#)
+    );
+    harness.teardown();
+}
+
 struct ControlHarness {
     driver: ControlDriver,
 }
