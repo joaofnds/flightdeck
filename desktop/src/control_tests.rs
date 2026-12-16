@@ -2677,6 +2677,90 @@ fn open_recording_refuses_while_the_open_panel_is_open(cx: &mut TestAppContext) 
     harness.teardown();
 }
 
+#[gpui::test]
+fn a_window_over_a_stated_recording_shows_the_readings_stated(cx: &mut TestAppContext) {
+    // Goal: a check names the readings it expects of a driven window, since the window shows
+    // what a text stated to the recording's writer and nothing the live Mac read.
+    // Method: state three seconds of a slower and a faster CPU, busy 10 and 40 of their 100
+    // ticks and then 20 and 60, write the recording, open it by command and read the CPU chart.
+    let mut harness = ControlHarness::setup(cx);
+    let stated = recording_path("control-stated");
+    let cpu_stated = |cpu: u32, busy: u32| {
+        format!(
+            "reading cpu_user_ticks.{cpu} {busy}\nreading cpu_system_ticks.{cpu} 0\n\
+             reading cpu_nice_ticks.{cpu} 0\nreading cpu_idle_ticks.{cpu} {}\n",
+            100 - busy
+        )
+    };
+    let seconds = [(6_000, [0, 0]), (6_001, [10, 40]), (6_002, [20, 60])]
+        .map(|(second, [slower, faster])| {
+            let cpus = [cpu_stated(0, slower), cpu_stated(1, faster)].concat();
+            format!("second {second}\n{cpus}")
+        })
+        .concat();
+    let text = format!("cpus 1 1\n{seconds}");
+    assert_eq!(recording_files::stated::write(&text, &stated), Ok(3));
+
+    harness
+        .driver
+        .result(&format!("open-recording {}", stated.display()));
+
+    let chart = harness.driver.result("chart live-cpu");
+    assert_eq!(chart["lines"], json!(["All cores", "Performance", "Super"]));
+    assert_eq!(
+        chart["points"],
+        json!([
+            {"first_second": 6_000, "last_second": 6_000,
+             "readings": ["Unavailable", "Unavailable", "Unavailable"]},
+            {"first_second": 6_001, "last_second": 6_001, "readings": ["25%", "10%", "40%"]},
+            {"first_second": 6_002, "last_second": 6_002, "readings": ["40%", "20%", "60%"]},
+        ])
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_window_over_a_stated_recording_ranks_the_apps_stated(cx: &mut TestAppContext) {
+    // Goal: a check names the Apps it expects of a driven window and what each used, since the
+    // window ranks the processes a text stated to the recording's writer.
+    // Method: state three seconds of a process in an App whose path holds a space, at half a
+    // core, and of one outside any App, at a quarter, write the recording, open it by command
+    // and read the CPU ranking of Overview.
+    let mut harness = ControlHarness::setup(cx);
+    let stated = recording_path("control-stated-apps");
+    let text = [6_000, 6_001, 6_002]
+        .map(|second| {
+            format!(
+                "second {second}\n\
+                 process 100 alpha /Applications/Alpha Two.app\nusage user_ns 500000000\n\
+                 process 101 beta\nusage user_ns 250000000\n"
+            )
+        })
+        .concat();
+    assert_eq!(recording_files::stated::write(&text, &stated), Ok(3));
+
+    harness
+        .driver
+        .result(&format!("open-recording {}", stated.display()));
+
+    let rankings = harness.driver.page_row("overview", "overview-rankings");
+    let ranked: Vec<_> = rankings["rankings"][0]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| (entry["app"].clone(), entry["reading"].clone()))
+        .collect();
+    assert_eq!(rankings["rankings"][0]["measure"], "CPU");
+    assert_eq!(
+        ranked,
+        [
+            (json!("Alpha Two"), json!("50.0%")),
+            (json!("beta"), json!("25.0%"))
+        ]
+    );
+    harness.teardown();
+}
+
 struct ControlHarness {
     driver: ControlDriver,
 }

@@ -39,6 +39,7 @@ pub mod read;
 mod read_at;
 pub mod retention;
 pub mod second;
+pub mod stated;
 pub mod summary;
 #[cfg(test)]
 mod test_files;

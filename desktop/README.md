@@ -150,6 +150,34 @@ GPUI's frame offscreen at its scale factor. Native Metal fan animation is a sepa
 a visible window capture. The socket screenshot waits up to five seconds for the readings and
 reports in `settled` whether they arrived. Builds without the feature refuse `--control`.
 
+A driven window records the live Mac, whose readings differ on every run. Where a check must
+name the readings it expects, write a recording that states them and open it by command.
+`recording_write` writes one from a text of statements, which
+[`recording_files/src/stated.rs`](../recording_files/src/stated.rs) lists: the seconds, the
+whole-Mac readings of each by name, and the processes each read with what they used. The window
+then shows those readings and nothing the Mac read:
+
+```sh
+cat > /tmp/stated.txt <<'TEXT'
+cpus 1 1
+second 1700000000
+second 1700000001
+reading cpu_user_ticks.0 30
+reading cpu_system_ticks.0 0
+reading cpu_nice_ticks.0 0
+reading cpu_idle_ticks.0 70
+process 100 alpha /Applications/Alpha Two.app
+usage user_ns 500000000
+TEXT
+cargo run --locked -p recording_files --bin recording_write -- \
+  --readings /tmp/stated.txt --output /tmp/stated-recording
+target/debug/flightdeck-control --socket /tmp/flightdeck.sock \
+  --command 'open-recording /tmp/stated-recording' --command 'chart live-cpu'
+```
+
+A CPU's busy share is read from its four tick readings together, and the first second of a
+run has none, since a share is a change from the second before.
+
 Timed interactive live windows accept `--seconds 1..1800`. Run
 `target/release/flightdeck --files /tmp/flightdeck-files --seconds 900`
 to observe a full fifteen-minute history interval in the window, or use `1800` to
