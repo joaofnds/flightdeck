@@ -578,16 +578,25 @@ fn execute(
         "help" => Ok(json!(HELP)),
         "drag" => drag(words, window, cx),
         "accessibility" => accessibility(words),
-        "move" => {
-            // A later layout can start another hover under the stationary pointer.
-            let before = dashboard.read(cx).hover_timings.started();
-            let mut answer = pointer(words, window, cx)?;
-            let after = dashboard.read(cx).hover_timings.started();
-            answer["hover_id"] = json!((after != before).then_some(after));
-            Ok(answer)
-        }
+        "move" => execute_move(words, dashboard, window, cx),
         _ => actions::execute(words, dashboard, window, cx),
     }
+}
+
+/// Moves the pointer to the point of words `move X Y`, and answers the id of the hover the move
+/// started, null where it started none.
+fn execute_move(
+    words: &[&str],
+    dashboard: &Entity<LiveDashboard>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<Value, String> {
+    // A later layout can start another hover under the stationary pointer.
+    let before = dashboard.read(cx).hover_timings.started();
+    let mut answer = pointer(words, window, cx)?;
+    let after = dashboard.read(cx).hover_timings.started();
+    answer["hover_id"] = json!((after != before).then_some(after));
+    Ok(answer)
 }
 
 fn execute_inspect(
