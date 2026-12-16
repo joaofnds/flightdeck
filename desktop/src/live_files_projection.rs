@@ -445,7 +445,30 @@ fn files_panels(
     let coordinates = files_panels_coordinates(&drawn, &domain)?;
     for specification in specifications {
         let panel = if shown.shows(specification.id) {
-            super::panels_panel(specification, &domain, &drawn, &coordinates)?
+            let mut panel = super::panels_panel(specification, &domain, &drawn, &coordinates)?;
+            if points.level() != Level::Second {
+                for (line, reading) in panel.lines.iter_mut().zip(&specification.lines) {
+                    let Some(source) = line_of(reading.resource, reading.key, reading.channel)
+                    else {
+                        unreachable!("the files hold no {} line", reading.key);
+                    };
+                    line.machine = Some((source, reading.divisor));
+                    if specification.stack && reading.stack != Some(false) {
+                        line.layer = Some(
+                            (drawn.first..drawn.end)
+                                .map(|index| {
+                                    let high = points.high(index, source)?;
+                                    Some(LineReach {
+                                        high: high.value.to_f32()? / reading.divisor,
+                                        peak: high.name,
+                                    })
+                                })
+                                .collect(),
+                        );
+                    }
+                }
+            }
+            panel
         } else {
             super::empty_panel(specification)?
         };

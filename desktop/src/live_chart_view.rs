@@ -207,6 +207,15 @@ impl LiveDashboard {
         let Some(target) = self.reading_target() else {
             return panel.selected_index;
         };
+        // A named peak can be a different tick than the representative sample.
+        // Read it from the selected tick. The cursor still follows the span.
+        if target.name().is_some()
+            && self.files_read_spans()
+            && panel.kind != "timeline"
+            && !panel.lines.iter().any(|line| line.owner.is_some())
+        {
+            return None;
+        }
         self.chart_files_index(panel, target.second, target.name())
     }
 
@@ -265,6 +274,14 @@ impl LiveDashboard {
         if index.is_some() {
             return chart_line_value(panel, line, index);
         }
+        if let Some(source) = panel.lines.get(line)?.machine
+            && self
+                .reading_target()
+                .and_then(crate::live_hover::Target::name)
+                .is_some()
+        {
+            return self.files_named_value(source);
+        }
         let summary = self.shown_summary();
         match crate::live_projection::reading_value(&self.request.route, &panel.id, line, summary) {
             Ok(value) => value,
@@ -276,6 +293,42 @@ impl LiveDashboard {
     }
 
     pub(crate) fn chart_line_reading(
+        &self,
+        panel: &Panel,
+        line: usize,
+        index: Option<usize>,
+    ) -> String {
+        if let Some(series) = panel.lines.get(line)
+            && let Some(name) = self
+                .reading_target()
+                .and_then(crate::live_hover::Target::name)
+        {
+            if let Some(source) = series.machine
+                && self.files_read_spans()
+            {
+                let unit = series.unit.as_deref().unwrap_or(&panel.unit);
+                return line_reading(panel, self.files_named_value(source), unit);
+            }
+            if let Some(owner) = series.owner
+                && (self.files_read_spans() || chart_line_combined(panel, line, index))
+            {
+                let Some(selected) = owner.selected.filter(|peak| peak.place == name) else {
+                    return "Unavailable".into();
+                };
+                let unit = series.unit.as_deref().unwrap_or(&panel.unit);
+                let reading = line_reading(panel, Some(selected.value), unit);
+                return if selected.partial {
+                    format!("{reading} subtotal")
+                } else {
+                    reading
+                };
+            }
+        }
+        self.chart_sample_reading(panel, line, index)
+    }
+
+    /// The sample itself, even when the legend is inspecting an exact tick inside it.
+    pub(crate) fn chart_sample_reading(
         &self,
         panel: &Panel,
         line: usize,

@@ -355,6 +355,14 @@ pub(crate) fn quantity_text(value: f32, unit: &str) -> String {
     if unit.starts_with('%') {
         return format!("{number}{unit}");
     }
+    if number == "1"
+        && matches!(
+            unit.as_str(),
+            "work items" | "files" | "threads" | "sockets"
+        )
+    {
+        return format!("{number} {}", unit.trim_end_matches('s'));
+    }
     format!("{number} {unit}")
 }
 
@@ -610,6 +618,9 @@ fn panel_lines<O: Observations + ?Sized>(
             extremes: panel_extremes(specification, reading, points)?,
             losses,
             combined: None,
+            owner: None,
+            machine: None,
+            layer: None,
         });
     }
 

@@ -33,6 +33,38 @@ impl InputHarness {
     }
 }
 
+#[cfg(feature = "automation")]
+#[gpui::test]
+fn the_drawn_data_row_includes_the_completed_mean_the_command_reports(cx: &mut TestAppContext) {
+    // GPUI looks up only static selectors. The text includes a local clock.
+    static SELECTOR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+    // At dialog layout time the plots have not yet drawn again. The last plot width
+    // must still be available, just as it is when the command reads the finished frame.
+    let recording = InputHarness::recording();
+    append_readings(
+        &Recording::open(&recording).unwrap(),
+        [1; 16],
+        OPENED_SECOND - 60,
+        &[&[("power_watts", 0, 8.0)][..]; 60],
+    );
+    let mut harness = InputHarness::open_over(cx, "energy", recording);
+    harness.driver.chart_control("chart-data:live-energy");
+
+    let driver = &mut harness.driver;
+    let detail = driver.view.read_with(&driver.context, |page, cx| {
+        let (_, table) = page.chart_inspector_shown(cx).unwrap();
+        table.lines[0].detail.clone()
+    });
+    assert!(detail.contains("weighted mean 8 W"), "{detail}");
+    let selector = SELECTOR.get_or_init(|| detail);
+    assert!(
+        driver.context.debug_bounds(selector).is_some(),
+        "{selector}"
+    );
+    harness.teardown();
+}
+
 #[gpui::test]
 fn chart_data_opens_the_visible_series_statistics_and_closes(cx: &mut TestAppContext) {
     // Open the production Data control and read the composed sample statistics, then dismiss it.
@@ -41,7 +73,7 @@ fn chart_data_opens_the_visible_series_statistics_and_closes(cx: &mut TestAppCon
     harness.driver.chart_control("chart-data:live-energy");
 
     assert!(harness.driver.reading_is_visible("Sample mean"));
-    assert!(harness.driver.reading_is_visible("Sample maximum"));
+    assert!(harness.driver.reading_is_visible("Peak"));
     assert!(harness.driver.reading_is_visible("Available samples"));
     assert!(harness.driver.reading_is_visible("49 W"));
     assert!(harness.driver.reading_is_visible("90 W"));

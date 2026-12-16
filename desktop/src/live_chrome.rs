@@ -52,6 +52,14 @@ fn chrome_note(route: &str, source: SourceMode) -> &'static str {
     }
 }
 
+pub(crate) fn reading_age(age: std::time::Duration) -> String {
+    match age.as_secs() {
+        0 => "<1 s ago".into(),
+        seconds @ 1..60 => format!("{seconds} s ago"),
+        seconds => format!("{} min ago", seconds / 60),
+    }
+}
+
 impl LiveDashboard {
     /// The colour of the dot beside the source pill: green where the page follows the newest
     /// reading with one in hand, and muted otherwise.
@@ -309,11 +317,7 @@ impl LiveDashboard {
             "Live" | "Waiting" if self.chart_hover.is_none() => self.latest_age(now),
             _ => None,
         };
-        let label = age.map(|age| match age.as_secs() {
-            0 => "<1 s ago".into(),
-            seconds @ 1..60 => format!("{seconds} s ago"),
-            seconds => format!("{} min ago", seconds / 60),
-        });
+        let label = age.map(reading_age);
         (status, label)
     }
 

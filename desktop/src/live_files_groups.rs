@@ -324,7 +324,7 @@ impl GroupChart {
         }
 
         Ok(OwnersDrawn {
-            cpu_apps: Vec::new(),
+            keys: groups.drawn.clone(),
             specification: Specification {
                 id: (groups.chart_id)(self),
                 title: self.title,

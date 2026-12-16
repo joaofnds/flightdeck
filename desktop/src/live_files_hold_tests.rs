@@ -227,6 +227,106 @@ fn a_held_second_two_runs_read_shows_the_reading_the_hold_names(cx: &mut TestApp
     close_dashboard_window(&mut context, &page);
 }
 
+#[cfg(feature = "automation")]
+#[gpui::test]
+fn an_app_peak_names_the_tick_behind_a_span_mean(cx: &mut TestAppContext) {
+    // Find Surge's first 200% tick in the Data table where the trend reads 40%.
+    let path = recording_of_apps(
+        ("files-app-peak", 30),
+        USER_NS,
+        [SECOND_NS / 2, 2 * SECOND_NS],
+    );
+    let (page, mut context) = window_from_files_on(cx, "cpu", path, MORNING + 30);
+    let peak = ReadingName {
+        wall_second: MORNING + 28,
+        run: [1; 16],
+        part: 0,
+        tick: 28,
+    };
+    page.update(&mut context, |page, cx| {
+        page.set_range(Range::minutes(60), cx);
+    });
+    narrowed_to_spans(&page, &mut context, 450.0);
+    assert!(
+        context
+            .debug_bounds("chart-legend:live-cpu-apps:Surge:40% combined")
+            .is_some()
+    );
+
+    let data = context.debug_bounds("chart-data:live-cpu-apps").unwrap();
+    context.simulate_click(data.center(), Modifiers::none());
+    context.run_until_parked();
+
+    page.read_with(&context, |page, cx| {
+        let (panel, table) = page.chart_inspector_shown(cx).unwrap();
+        let surge = panel
+            .lines
+            .iter()
+            .find(|line| line.name == "Surge")
+            .unwrap();
+        assert_eq!(surge.values.last(), Some(&Some(40.0)));
+        let row = table
+            .lines
+            .iter()
+            .find(|row| row.cells[0] == "Surge")
+            .unwrap();
+        assert_eq!(row.place, Some(peak));
+        assert_eq!(row.cells[3], "200%");
+        assert!(row.detail.contains("Latest 200%"), "{}", row.detail);
+    });
+
+    // The first keyboard stop is Steady. Other has no contributing processes.
+    context.simulate_keystrokes("tab tab enter");
+    context.run_until_parked();
+
+    page.read_with(&context, |page, _| {
+        assert_eq!(page.shown_second(), Some(peak.wall_second));
+        assert_eq!(page.reading_target().and_then(Target::name), Some(peak));
+    });
+    assert!(
+        context
+            .debug_bounds("chart-legend:live-cpu-apps:Surge:200%")
+            .is_some()
+    );
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_peak_behind_a_complete_span_keeps_its_own_temperature(cx: &mut TestAppContext) {
+    // The span starts at 60 °C. Both runs report the second, but only the first reaches 90 °C.
+    let recording = recording_path("files-hold-interior-peak");
+    let opened = Recording::open(&recording).unwrap();
+    let clock = now_second() / 10 * 10;
+    let mut seconds = [(60.0, 0); 4];
+    seconds[2] = (90.0, 0);
+    append_readouts(&opened, clock - 30, seconds);
+    append_run_readouts(&opened, [2; 16], clock - 28, [(60.0, 0)]);
+    append_run_readouts(&opened, [3; 16], clock - 1, [(50.0, 0)]);
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording, clock);
+    page.update(&mut context, |page, cx| {
+        page.set_range(Range::minutes(60), cx);
+    });
+    narrowed_to_spans(&page, &mut context, 450.0);
+
+    context.simulate_resize(gpui::size(gpui::px(450.0), gpui::px(6000.0)));
+    context.run_until_parked();
+    let data = context
+        .debug_bounds("chart-data:live-cpu-temperature")
+        .unwrap();
+    context.simulate_click(data.center(), Modifiers::none());
+    context.run_until_parked();
+    context.simulate_keystrokes("tab enter");
+    context.run_until_parked();
+
+    assert!(page.read_with(&context, |page, _| page.files_read_spans()));
+    assert_eq!(
+        page.read_with(&context, |page, _| page.shown_second()),
+        Some(clock - 28)
+    );
+    assert_peak_legend(&mut context);
+    close_dashboard_window(&mut context, &page);
+}
+
 #[gpui::test]
 fn a_span_s_highest_picked_in_the_data_table_holds_the_reading_the_files_named(
     cx: &mut TestAppContext,
@@ -238,7 +338,7 @@ fn a_span_s_highest_picked_in_the_data_table_holds_the_reading_the_files_named(
     // run 2's reading of the middle second at 60 degrees, which sorts after run 1's. Open the CPU
     // page over the files with the range at an hour in a window 450 points wide, which reads
     // ten-second spans, pick the CPU line's highest in the temperature chart's Data table, and
-    // read the second shown and its temperature.
+    // read the second shown and its temperature in the summary and the legend.
     let recording = recording_path("files-hold-span-highest");
     let opened = Recording::open(&recording).unwrap();
     let clock = now_second() / 10 * 10;
@@ -261,6 +361,7 @@ fn a_span_s_highest_picked_in_the_data_table_holds_the_reading_the_files_named(
         (page.shown_second(), celsius)
     });
     assert_eq!(shown, (Some(clock - 2), Some(90.0)));
+    assert_peak_legend(&mut context);
     close_dashboard_window(&mut context, &page);
 }
 
@@ -409,13 +510,18 @@ fn a_second_s_highest_picked_in_the_data_table_shows_in_the_chart_s_legend(
         "chart-maximum:live-cpu-temperature:CPU",
     );
 
+    assert_peak_legend(&mut context);
+    close_dashboard_window(&mut context, &page);
+}
+
+fn assert_peak_legend(context: &mut VisualTestContext) {
     let legends = [
         "chart-legend:live-cpu-temperature:CPU:90 °C",
         "chart-legend:live-cpu-temperature:CPU:60 °C",
     ]
     .map(|selector| context.debug_bounds(selector).is_some());
+
     assert_eq!(legends, [true, false]);
-    close_dashboard_window(&mut context, &page);
 }
 
 #[gpui::test]
@@ -697,6 +803,63 @@ fn a_held_second_the_files_hold_no_reading_of_ranks_no_apps() {
 }
 
 #[test]
+fn a_group_peak_names_the_busier_run_of_a_repeated_second() {
+    // Both runs read Steady at the same seconds. Its chart combines them
+    // into 60%, but the Data row must hold the second run's first 100%.
+    let path = recording_of_two_runs(
+        "files-group-peak",
+        &[
+            (MORNING, 0, cpu(200_000_000)),
+            (MORNING, 0, cpu(1_000_000_000)),
+        ],
+    );
+    let mut chart = FilesChart::new(path);
+    chart.inspected = Some("live-process-groups-cpu".to_owned());
+
+    chart
+        .read(
+            "apps",
+            runs_held(),
+            wall_second(MORNING + 7),
+            &Chosen {
+                second: Some(MORNING + 1),
+                name: Some(ReadingName {
+                    wall_second: MORNING + 1,
+                    run: [1; 16],
+                    part: 0,
+                    tick: 1,
+                }),
+                ..run_1_held(Some(&bundle_key(STEADY)))
+            },
+        )
+        .unwrap();
+
+    let panel = chart
+        .panels
+        .iter()
+        .find(|panel| panel.id == "live-process-groups-cpu")
+        .unwrap();
+    let line = &panel.lines[0];
+    assert_eq!(line.values.last(), Some(&Some(60.0)));
+    let selected = line.owner.unwrap().selected.unwrap();
+    assert_eq!(selected.place.run, [1; 16]);
+    assert_eq!(selected.value.to_bits(), 20.0_f32.to_bits());
+    assert_eq!(
+        line.owner.unwrap().peak,
+        Some(crate::data::OwnerPeak {
+            value: 100.0,
+            place: ReadingName {
+                wall_second: MORNING + 1,
+                run: [2; 16],
+                part: 0,
+                tick: 1
+            },
+            partial: false,
+        })
+    );
+}
+
+#[test]
 fn a_held_reading_s_top_apps_rank_the_apps_of_the_run_that_read_it() {
     // Goal: where two runs read the held second, the Top apps cards rank the Apps of the reading
     // the hold names alone, rather than both runs' Apps together (GLOSSARY Hold; TASK-224.7
@@ -782,8 +945,12 @@ fn check_held_app(
         assert_eq!(top.metrics[0].entries[0].rate, Some(percent));
     };
     page.read_with(&context, check_card);
-    let combined = "chart-legend:live-cpu-apps:Steady:50% combined";
-    assert!(context.debug_bounds(combined).is_some());
+    let legend = match tick {
+        1 => "chart-legend:live-cpu-apps:Steady:100%",
+        2 => "chart-legend:live-cpu-apps:Steady:0%",
+        _ => unreachable!(),
+    };
+    assert!(context.debug_bounds(legend).is_some());
     narrowed_to_spans(&page, &mut context, 450.0);
     page.read_with(&context, check_card);
     let card = context.debug_bounds(selector).unwrap();

@@ -637,11 +637,7 @@ fn a_maximums_control_stands_under_its_heading(cx: &mut TestAppContext) {
 
     harness.driver.click_control("chart-data:live-cpu");
 
-    let heading = harness
-        .driver
-        .context
-        .debug_bounds("Maximum read at")
-        .unwrap();
+    let heading = harness.driver.context.debug_bounds("Peak time").unwrap();
     let control = harness
         .driver
         .context

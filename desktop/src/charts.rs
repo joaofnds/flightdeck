@@ -4,6 +4,9 @@
 //! drawn one way. Why, and the drawings weighed and ruled out, are in `docs/chart-research.md`;
 //! read it before changing how a chart draws its readings.
 
+#[path = "charts_trend.rs"]
+pub(crate) mod trend;
+
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 

@@ -20,6 +20,8 @@ use super::{FilesPoints, Shown, files_whole_spans, line_of};
 
 #[path = "live_files_groups.rs"]
 mod groups;
+#[path = "live_files_peaks.rs"]
+mod peaks;
 
 pub use groups::{ChosenGroups, page_app_groups, page_group_measures};
 
@@ -227,7 +229,7 @@ pub fn page_app_totals(
         };
         totals.push(OwnersDrawn {
             specification: total.specification(),
-            cpu_apps: Vec::new(),
+            keys: app.cloned().into_iter().collect(),
             points,
             help: format!(
                 "{} Each point is the App's mean over the seconds it covers.",
@@ -417,8 +419,8 @@ pub fn measure_index(name: &str) -> usize {
 /// in `MEASURES`, on the channel of its place among the owners drawn, or on none for Other.
 pub struct OwnersDrawn {
     specification: Specification,
-    /// Keys for the CPU legend. Other charts save their switches by line name.
-    cpu_apps: Vec<(KeyKind, Vec<u8>)>,
+    /// Owner keys in channel order, shared by the trend and exact lookup.
+    keys: Vec<(KeyKind, Vec<u8>)>,
     /// Each measure's place in `MEASURES` and its owners' points, none where the read took no
     /// owner, as for a chart out of view.
     points: Vec<(usize, OwnerPoints)>,
@@ -497,9 +499,7 @@ fn page_apps_chart(
     }
 
     let mut owners = OwnersDrawn::of(chart, title, lines, series);
-    if chart.measure == "cpu_ns" {
-        owners.cpu_apps = drawn;
-    }
+    owners.keys = drawn;
     Ok(owners)
 }
 
@@ -591,7 +591,7 @@ impl OwnersDrawn {
     ) -> Self {
         lines.extend(chart.total_reading());
         Self {
-            cpu_apps: Vec::new(),
+            keys: Vec::new(),
             specification: Specification {
                 id: chart.id,
                 title,
@@ -642,18 +642,27 @@ impl OwnersDrawn {
         };
         let mut panel = panels_panel(&self.specification, domain, &observations, coordinates)?;
         observations.mark_combined(&mut panel, &self.specification.lines);
+        for (line, reading) in panel.lines.iter_mut().zip(&self.specification.lines) {
+            if reading.dashed {
+                let key = line_of(reading.resource, reading.key, reading.channel);
+                line.machine = key.map(|key| (key, reading.divisor));
+            } else {
+                line.owner = Some(crate::data::OwnerData::default());
+            }
+        }
         self.own_put(&mut panel);
         Ok(panel)
     }
 
-    /// Puts the chart's own help in `panel`, since its points are the Apps' means and it keeps no
-    /// Data table of their highest readings, and where it draws one owner, that owner's name in
-    /// its title and on its line.
+    /// Puts the chart's help and legend keys in the panel, and names the chosen App.
     fn own_put(&self, panel: &mut Panel) {
         panel.help = Some(self.help.clone());
-        for (line, (kind, key)) in panel.lines.iter_mut().skip(1).zip(&self.cpu_apps) {
-            let bytes = crate::live_request::app_key_bytes_hex(key);
-            line.legend_id = Some(format!("{kind:?}:{bytes}"));
+        // A numbered name can pass to another App or executable as ranks change.
+        for (line, reading) in panel.lines.iter_mut().zip(&self.specification.lines) {
+            if let Some((kind, key)) = reading.channel.and_then(|index| self.keys.get(index)) {
+                let bytes = crate::live_request::app_key_bytes_hex(key);
+                line.legend_id = Some(format!("{}:{kind:?}:{bytes}", reading.key));
+            }
         }
         if let Some(owner) = &self.owner {
             panel.title = format!("{} · {owner}", panel.title);
@@ -766,9 +775,14 @@ impl Observations for OwnerObservations<'_> {
         Ok((value, points.evidence(place, line)))
     }
 
-    /// None, since a chart by owner keeps no Data table of its lines' highest readings.
-    fn reach(&self, _reading: &Reading, _index: usize) -> Result<Option<LineReach>, String> {
-        Ok(None)
+    /// The dashed whole-Mac line keeps its own peaks. An owner's peak belongs
+    /// to the individual line even in a stack, so the Data table reads it separately.
+    fn reach(&self, reading: &Reading, index: usize) -> Result<Option<LineReach>, String> {
+        if reading.dashed {
+            self.drawn.reach(reading, index)
+        } else {
+            Ok(None)
+        }
     }
 }
 
@@ -794,4 +808,11 @@ fn readout_measures_prepare_series_only_for_visible_charts() {
         .map(|chart| chart.specification.id)
         .collect();
     assert_eq!(prepared, ["live-cpu-apps"]);
+}
+
+#[test]
+fn an_empty_app_chart_has_no_owner_to_hide() {
+    let totals = page_app_totals(&Points::new(&[]), None).unwrap();
+    let panel = totals[0].empty_panel().unwrap();
+    assert!(panel.lines[0].legend_id.is_none());
 }

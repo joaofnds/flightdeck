@@ -7,6 +7,7 @@ use gpui::{
 use num_traits::ToPrimitive;
 
 use crate::chart_axes::TimeWindow;
+use crate::charts::trend::{Mean, Trends};
 use crate::charts::{GRID, MUTED, PANEL};
 use crate::data::{LineExtremes, Panel, Peak};
 use crate::live_controls::control;
@@ -61,6 +62,8 @@ pub(crate) struct ChartDataTable {
 pub(crate) struct ChartDataRow {
     /// The text of each cell, in the order of `CHART_DATA_HEADINGS`.
     pub(crate) cells: [String; 6],
+    /// Latest reading and the completed means drawn on this plot.
+    pub(crate) detail: String,
     /// The reading the row's maximum names, which its control holds.
     pub(crate) place: Option<Peak>,
     /// Where the row's control stands among the table's keyboard stops.
@@ -72,8 +75,8 @@ pub(crate) const CHART_DATA_HEADINGS: [&str; 6] = [
     "Series",
     "Selected",
     "Sample mean",
-    "Sample maximum",
-    "Maximum read at",
+    "Peak",
+    "Peak time",
     "Available samples",
 ];
 /// What the table says in the place of its rows while every line of the chart is hidden.
@@ -208,11 +211,9 @@ impl LiveDashboard {
             }))
             .child(self.chart_inspector_table(panel, inspector, cx))
             .child(div().text_color(rgb(MUTED)).child(
-                "Recorded samples in the visible chart. A sample that covers several seconds \
-                counts toward the mean once, and toward the maximum by the highest reading of \
-                those seconds where the chart keeps it. A layer of a stack and an App keep only \
-                their samples. They do not recover peaks between readings. Picking when a maximum \
-                was read holds that reading on every page.",
+                "Sample mean counts each available sample once. The trend weights samples by \
+                the seconds they cover. Select a maximum’s time to hold its exact reading on \
+                every page.",
             ))
     }
 
@@ -410,10 +411,13 @@ impl LiveDashboard {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let headings = CHART_DATA_HEADINGS.map(String::from);
-        let mut table = div()
-            .min_w(px(720.0))
-            .child(chart_data_row(headings, None).font_weight(gpui::FontWeight::SEMIBOLD));
-        let text = self.chart_inspector_table_text(panel, inspector);
+        let mut table = div().min_w(px(720.0)).child(
+            chart_data_row(headings, None)
+                .border_b_1()
+                .border_color(rgb(GRID))
+                .font_weight(gpui::FontWeight::SEMIBOLD),
+        );
+        let text = self.chart_inspector_table_text(panel, inspector, cx);
         let no_line = text.lines.is_empty();
         for row in text.lines {
             table = table.child(Self::chart_inspector_table_row(panel, inspector, row, cx));
@@ -440,7 +444,21 @@ impl LiveDashboard {
             Self::chart_inspector_maximum(panel, &row.cells[0], place, stop, cx)
         });
 
-        chart_data_row(row.cells, maximum)
+        div()
+            .border_b_1()
+            .border_color(rgb(GRID))
+            .child(chart_data_row(row.cells, maximum))
+            .when(!row.detail.is_empty(), |element| {
+                element.child(
+                    div()
+                        .px(px(8.0))
+                        .py(px(6.0))
+                        .text_size(px(12.0))
+                        .text_color(rgb(MUTED))
+                        .debug_selector(|| row.detail.clone())
+                        .child(row.detail),
+                )
+            })
     }
 
     /// What the table of `panel` says: a row for each line the chart shows, then the row of its
@@ -449,8 +467,19 @@ impl LiveDashboard {
         &self,
         panel: &Panel,
         inspector: &ChartInspector,
+        cx: &gpui::App,
     ) -> ChartDataTable {
-        let index = self.chart_inspection_index(panel);
+        let look = self.chart_look(panel);
+        let trends = self.plots.last_width(&panel.id, cx).and_then(|width| {
+            Trends::new(
+                panel,
+                look.inspection,
+                &look.hidden,
+                width,
+                self.files_newest_second()?,
+            )
+        });
+        let index = look.index;
         let lines = panel.lines.iter().take(CHART_LINES_MAX).enumerate();
         let lines = lines
             .filter(|(line_index, _)| self.chart_series_visible(panel, *line_index))
@@ -458,6 +487,7 @@ impl LiveDashboard {
                 let summary = &inspector.summaries[line_index];
                 let selected = self.chart_line_reading(panel, line_index, index);
                 ChartDataRow {
+                    detail: self.chart_detail(panel, line_index, summary, trends.as_ref()),
                     cells: chart_data_cells(panel, line, selected, summary),
                     place: summary.maximum.and_then(|maximum| maximum.place),
                     stop_index: line_index,
@@ -466,6 +496,7 @@ impl LiveDashboard {
             .collect();
         let total = self.chart_inspector_total(panel, inspector);
         let total = total.map(|total| ChartDataRow {
+            detail: String::new(),
             cells: chart_data_total_cells(panel, total),
             place: total.place,
             stop_index: inspector.summaries.len(),
@@ -474,13 +505,93 @@ impl LiveDashboard {
         ChartDataTable { lines, total }
     }
 
+    /// Explain the line at its own scale, even where it stacks on another line.
+    fn chart_detail(
+        &self,
+        panel: &Panel,
+        index: usize,
+        summary: &SampleSummary,
+        trends: Option<&Trends<'_>>,
+    ) -> String {
+        if panel.kind == "timeline" {
+            return String::new();
+        }
+        let line = &panel.lines[index];
+        let unit = line.unit.as_deref().unwrap_or(&panel.unit);
+        let mut parts = Vec::new();
+        if let Some(latest) = self.chart_latest(panel, index) {
+            parts.push(latest);
+        }
+        if panel.places.is_none() && self.files_read_spans() {
+            parts.push(if line.owner.is_some() {
+                "Combined samples are span means".into()
+            } else {
+                "Representative samples (first available in each span)".into()
+            });
+        }
+        if panel.places.is_some() && line.combined.is_some() {
+            parts.push("Combined samples average repeated ticks".into());
+        }
+        if let Some(trends) = trends {
+            let last = trends.mean(line, None);
+            let peak = summary
+                .maximum
+                .and_then(|maximum| maximum.place)
+                .and_then(|place| trends.mean(line, Some(place.wall_second)));
+            if let Some(mean) = &last {
+                parts.push(chart_mean(panel, unit, mean, "Last"));
+            }
+            if peak != last
+                && let Some(mean) = peak
+            {
+                parts.push(chart_mean(panel, unit, &mean, "At peak"));
+            }
+        }
+        parts.join("   ·   ")
+    }
+
+    /// The latest tick can lie beyond the last point drawn. Never call a span that tick.
+    fn chart_latest(&self, panel: &Panel, index: usize) -> Option<String> {
+        let name = self.files_latest_name()?;
+        let newest = name.wall_second;
+        let line = &panel.lines[index];
+        let value = if let Some(owner) = line.owner {
+            let last = owner.latest?;
+            if last.place != name {
+                return Some(format!(
+                    "Last seen at {}",
+                    clock(last.place.wall_second, true)
+                ));
+            }
+            let unit = line.unit.as_deref().unwrap_or(&panel.unit);
+            chart_data_amount(panel, unit, Some(last.value), last.partial)
+        } else if let Some(places) = &panel.places {
+            let last = places.len().checked_sub(1)?;
+            if places[last] != name || super::chart_line_combined(panel, index, Some(last)) {
+                return None;
+            }
+            self.chart_line_reading(panel, index, Some(last))
+        } else {
+            let unit = line.unit.as_deref().unwrap_or(&panel.unit);
+            chart_data_amount(panel, unit, self.files_latest_value(line.machine?), false)
+        };
+        let latest = format!("Latest {value} at {}", clock(newest, true));
+        if self.source() == crate::live_source_mode::SourceMode::Live
+            && let Some(age) = self.files_latest_age()
+        {
+            let age = crate::live_views::chrome::reading_age(age);
+            return Some(format!("{latest} ({age})"));
+        }
+        Some(latest)
+    }
+
     /// The open Data table: its chart and what its table says, or none while none is open.
     #[cfg(feature = "automation")]
-    pub(crate) fn chart_inspector_shown(&self) -> Option<(&Panel, ChartDataTable)> {
+    pub(crate) fn chart_inspector_shown(&self, cx: &gpui::App) -> Option<(&Panel, ChartDataTable)> {
         let inspector = self.chart_inspector.as_ref()?;
         let panel = chart_inspector_panel(&self.panels, &inspector.panel_id)?;
 
-        Some((panel, self.chart_inspector_table_text(panel, inspector)))
+        Some((panel, self.chart_inspector_table_text(panel, inspector, cx)))
     }
 
     fn chart_series_visible(&self, panel: &Panel, line_index: usize) -> bool {
@@ -617,6 +728,12 @@ fn split_reading(reading: &str) -> (&str, Option<&str>) {
     (value, Some(rest.trim_start_matches(" · ").trim()))
 }
 
+fn chart_mean(panel: &Panel, unit: &str, mean: &Mean, label: &str) -> String {
+    let value = super::line_reading(panel, Some(mean.value), unit);
+    let at = clock(mean.first, true);
+    format!("{label} {} s weighted mean {value} from {at}", mean.seconds)
+}
+
 /// What the Data table's row of `line` says, beside what its selected second reads.
 fn chart_data_cells(
     panel: &Panel,
@@ -690,12 +807,7 @@ fn chart_data_row(
     values: [String; 6],
     mut maximum: Option<gpui::Stateful<gpui::Div>>,
 ) -> gpui::Div {
-    let mut row = div()
-        .flex()
-        .items_center()
-        .border_b_1()
-        .border_color(rgb(GRID))
-        .py(px(9.0));
+    let mut row = div().flex().items_center().py(px(8.0));
     for (column, value) in values.into_iter().enumerate() {
         let cell = div()
             .flex_1()
@@ -747,7 +859,8 @@ fn chart_summaries(panel: &Panel, view: Option<TimeWindow>) -> Vec<SampleSummary
             let extremes = line
                 .extremes
                 .as_ref()
-                .filter(|_| !crate::charts::stacked(panel, line));
+                .filter(|_| !crate::charts::stacked(panel, line))
+                .or(line.layer.as_ref());
             let values = line.values.iter().take(crate::data::LIVE_SAMPLE_LIMIT);
             for (index, value) in values.enumerate() {
                 let on_plot = chart_summaries_on_plot(panel, index);
@@ -763,6 +876,16 @@ fn chart_summaries(panel: &Panel, view: Option<TimeWindow>) -> Vec<SampleSummary
                 }
                 let reading = chart_data_highest(panel, extremes, index, value, view, incomplete);
                 maximum = chart_data_higher(maximum, reading);
+            }
+            if let Some(owner) = line.owner {
+                maximum = owner
+                    .peak
+                    .filter(|peak| view.is_some_and(|view| view.contains(peak.place.wall_second)))
+                    .map(|peak| SampleMaximum {
+                        value: peak.value,
+                        place: Some(peak.place),
+                        partial: peak.partial,
+                    });
             }
             let mean = if available == 0 {
                 None
@@ -1195,6 +1318,49 @@ mod tests {
         );
         panel.places = Some(seconds.map(place_at).collect());
         panel
+    }
+
+    #[test]
+    fn a_spike_has_a_completed_weighted_mean_and_an_independent_peak() {
+        // 1,005..1,020 is one aligned span on this plot. The next span is still open.
+        let mut values = [Some(20.0); 21];
+        values[11..14].fill(Some(100.0));
+        let panel = clocked_panel(121, &values);
+        let line = &panel.lines[0];
+        let inspection = crate::live_chart_view::chart_inspection(&panel, None);
+        let trends = super::Trends::new(&panel, inspection, &[], px(270.0), 1020).unwrap();
+
+        let summaries = chart_summaries(&panel, panel.window);
+        let peak = summaries[0].maximum.unwrap();
+        assert_eq!(peak.value.to_bits(), 100.0_f32.to_bits());
+        assert_eq!(peak.place, Some(place_at(1011)));
+        let last = trends.mean(line, None).unwrap();
+        assert_eq!(last.first, 1005);
+        assert_eq!(last.seconds, 15);
+        assert_eq!(last.value.to_bits(), 36.0_f32.to_bits());
+        assert_eq!(trends.mean(line, Some(1011)), Some(last));
+        assert_eq!(trends.mean(line, Some(1020)), None);
+        // A rounded window can extend past the last tick of a growing summary.
+        let growing = super::Trends::new(&panel, inspection, &[], px(270.0), 1018).unwrap();
+        assert_eq!(growing.mean(line, Some(1011)), None);
+    }
+
+    #[test]
+    fn a_gap_or_change_of_run_cannot_complete_a_mean() {
+        // Break the span once with a hole and once with a different recording run.
+        for change_run in [false, true] {
+            let mut panel = clocked_panel(121, &[Some(20.0); 21]);
+            if change_run {
+                let mut segments = vec![0; 21];
+                segments[11..].fill(1);
+                panel.segments = Some(segments);
+            } else {
+                panel.lines[0].values[11] = None;
+            }
+            let inspection = crate::live_chart_view::chart_inspection(&panel, None);
+            let trends = super::Trends::new(&panel, inspection, &[], px(270.0), 1020).unwrap();
+            assert_eq!(trends.mean(&panel.lines[0], None), None);
+        }
     }
 
     #[test]

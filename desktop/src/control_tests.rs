@@ -1492,10 +1492,13 @@ fn table_opens_the_data_table_of_a_chart(cx: &mut TestAppContext) {
 
     let table = harness.driver.page()["table"].clone();
     assert_eq!(table["chart"], "live-cpu");
-    assert_eq!(table["headings"][3], "Sample maximum");
+    assert_eq!(table["headings"][3], "Peak");
     assert_eq!(table["rows"].as_array().unwrap().len(), 3);
     assert_eq!(table["rows"][0]["cells"][3], "40%");
     assert_eq!(table["rows"][0]["highest_second"], 9_999);
+    assert_eq!(table["rows"][0]["highest_tick"]["second"], 9_999);
+    let detail = table["rows"][0]["detail"].as_str().unwrap();
+    assert!(detail.contains("Latest 40%"), "{detail}");
     harness.teardown();
 }
 
@@ -1518,7 +1521,7 @@ fn table_closes_the_open_data_table(cx: &mut TestAppContext) {
 #[gpui::test]
 fn hold_highest_holds_the_highest_reading_of_a_row_of_the_data_table(cx: &mut TestAppContext) {
     // Goal: hold-highest holds the second a row's highest reading was read at and closes the
-    // table, as a press on the row's Maximum read at does.
+    // table, as a press on the row's Peak time does.
     // Method: record three seconds of every reading, open CPU and the CPU chart's Data table,
     // send hold-highest with the name of its first row, and read the held second and the table
     // from page.

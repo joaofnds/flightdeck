@@ -28,6 +28,7 @@ impl Queue {
 #[derive(PartialEq)]
 struct Selection {
     route: &'static str,
+    inspected: Option<String>,
     laid: Laid,
     app: Option<AppKey>,
     executable: Option<String>,
@@ -131,6 +132,7 @@ impl LiveDashboard {
         let chosen = Chosen::of(&self.request, self.preview.as_ref(), self.hold.as_ref());
         Selection {
             route,
+            inspected: self.inspected_owners().map(str::to_owned),
             laid: self
                 .held_window()
                 .map_or(Laid::Newest(self.range), Laid::Held),
@@ -290,6 +292,7 @@ pub(super) fn open_job(
         chart,
         Arc::new(Selection {
             route,
+            inspected: None,
             laid: Laid::Newest(range),
             app: None,
             executable: None,
@@ -315,6 +318,7 @@ impl Job {
             next.cores.cpus = chart.cores.cpus;
         }
         next.route = selection.route;
+        next.inspected.clone_from(&selection.inspected);
         next.panels_seconds.clone_from(&chart.panels_seconds);
         next.newest_wall_ns = chart.newest_wall_ns;
         next.app_colors.clone_from(&chart.app_colors);

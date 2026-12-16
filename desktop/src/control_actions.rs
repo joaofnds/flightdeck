@@ -250,7 +250,7 @@ fn execute_hold_highest(
     cx: &mut App,
 ) -> Result<Value, String> {
     let name = words.get(1..).unwrap_or_default().join(" ");
-    let Some((_, table)) = dashboard.read(cx).chart_inspector_shown() else {
+    let Some((_, table)) = dashboard.read(cx).chart_inspector_shown(cx) else {
         return Err("no Data table is open; open one with table PANEL_ID".into());
     };
     let mut rows = table.lines.iter().chain(&table.total);

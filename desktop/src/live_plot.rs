@@ -335,6 +335,14 @@ impl Plots {
             .reduce(Pixels::max)
     }
 
+    /// Dialogs are built before this frame lays out its rows. At that point `begin_frame`
+    /// has kept precisely the last frame's plots and cleared their drawn flags.
+    pub(crate) fn last_width(&self, id: &str, cx: &App) -> Option<Pixels> {
+        let views = self.clock.views.borrow();
+        let bounds = views.get(id)?.view.read(cx).measured.get();
+        (bounds.size.width > Pixels::ZERO).then(|| charts::plot_bounds(bounds).size.width)
+    }
+
     /// Where the last frame laid out the plot of the chart `id`, none where it drew no such plot.
     #[cfg(feature = "automation")]
     pub(crate) fn measured(&self, id: &str, cx: &App) -> Option<Bounds<Pixels>> {

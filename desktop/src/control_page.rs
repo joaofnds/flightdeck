@@ -60,7 +60,7 @@ impl LiveDashboard {
             "hover_second": self.chart_hover.as_ref().map(|hover| hover.second),
             "step_second": self.chart_stepped_second(),
             "rows": rows,
-            "table": self.page_report_table(),
+            "table": self.page_report_table(cx),
             "settings": self.page_report_settings(cx),
             "process": self.process_report(),
         })
@@ -101,8 +101,8 @@ impl LiveDashboard {
     /// The open Data table: its chart, the line under its heading, its help, its headings and
     /// each row, the stack's whole last, with the second the row's highest reading was read at,
     /// which its control holds. Null while no table is open.
-    fn page_report_table(&self) -> Value {
-        let Some((panel, table)) = self.chart_inspector_shown() else {
+    fn page_report_table(&self, cx: &App) -> Value {
+        let Some((panel, table)) = self.chart_inspector_shown(cx) else {
             return Value::Null;
         };
 
@@ -114,7 +114,14 @@ impl LiveDashboard {
             .map(|row| {
                 json!({
                     "cells": row.cells,
+                    "detail": row.detail,
                     "highest_second": row.place.map(|place| place.wall_second),
+                    "highest_tick": row.place.map(|place| json!({
+                        "second": place.wall_second,
+                        "run": place.run,
+                        "part": place.part,
+                        "tick": place.tick,
+                    })),
                 })
             })
             .collect();
@@ -620,7 +627,7 @@ impl LiveDashboard {
             None
         };
         let readings: Vec<String> = (0..panel.lines.len().min(LINES_MAX))
-            .map(|line| self.chart_line_reading(panel, line, Some(index)))
+            .map(|line| self.chart_sample_reading(panel, line, Some(index)))
             .collect();
 
         json!({

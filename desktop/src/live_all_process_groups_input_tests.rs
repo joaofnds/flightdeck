@@ -150,16 +150,15 @@ fn the_data_table_and_a_legend_toggle_of_the_process_group_charts_keep_their_rea
     harness
         .driver
         .click("chart-legend:live-process-groups-cpu:worker:240%");
-    let hidden = harness.driver.hidden_lines();
-    assert!(
-        hidden
-            .iter()
-            .any(|key| key == "live-process-groups-cpu\tworker")
+    assert_eq!(
+        harness.driver.hidden_lines("live-process-groups-cpu"),
+        ["worker"]
     );
     assert!(
-        !hidden
-            .iter()
-            .any(|key| key.starts_with("live-process-groups-disk\t"))
+        harness
+            .driver
+            .hidden_lines("live-process-groups-disk")
+            .is_empty()
     );
     harness.driver.expect_worker_legends(&NEWEST_LEGENDS);
     harness.teardown();
@@ -357,9 +356,15 @@ impl InputDriver {
         })
     }
 
-    fn hidden_lines(&self) -> Vec<String> {
-        self.view
-            .read_with(&self.context, |dashboard, _| dashboard.hidden.clone())
+    fn hidden_lines(&self, id: &str) -> Vec<String> {
+        self.view.read_with(&self.context, |dashboard, _| {
+            let panel = dashboard
+                .panels
+                .iter()
+                .find(|panel| panel.id == id)
+                .unwrap();
+            dashboard.chart_look(panel).hidden.to_vec()
+        })
     }
 
     fn expect_worker_legends(&mut self, legends: &[&'static str]) {

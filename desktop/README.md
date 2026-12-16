@@ -106,8 +106,11 @@ in the card's order. A row of the process group table gives the group's name, it
 and each column's reading. The open App picker answers its search, the line beside it and its
 headings in one row, then a row for each App it lists, with the App's key under `app`. The open
 Process group picker answers its `choices`. While a chart's Data table is open, `table` gives
-its chart, its headings and each row's cells, with the second the row's highest reading was read
-at.
+its chart, headings and rows. A row's `cells` distinguish the selected value, sample mean and
+peak. Its `detail` gives the latest reading and its age in Live, describes what a sample
+represents and gives the completed time-weighted means when available. `highest_second` gives
+the peak's wall second. `highest_tick` also names its `run` (16 bytes), `part` and `tick` so two
+readings in the same `second` can be told apart. Both are null without an identified peak.
 `chart PANEL_ID` answers every point the chart of that `id` draws across the range: the seconds
 it stands for and each line's reading there, in the order of `lines`. A chart of states answers
 each of its cells the same way. It refuses a chart no row of the page draws, such as one inside

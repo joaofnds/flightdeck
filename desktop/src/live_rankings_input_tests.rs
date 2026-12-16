@@ -334,6 +334,40 @@ fn apps_of_one_name_have_independent_legend_toggles(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_hidden_bundle_stays_hidden_when_two_apps_of_one_name_swap_ranks(cx: &mut TestAppContext) {
+    // Hide /B/Foo.app in second place, then narrow the range until eight other Apps
+    // displace both bundles. Narrow again so /B returns first, still hidden.
+    let first = SAME_NAMED[0].0;
+    let second = SAME_NAMED[1].0;
+    let memory = |gibibytes: i64| Reads {
+        resident_bytes: gibibytes << 30,
+        ..STEADY_READS
+    };
+    let leaders = [(first, memory(5)), (second, memory(4))];
+    let others = ["C", "D", "E", "F", "G", "H", "I", "J"].map(|name| ((name, None), memory(3)));
+    let reversed = [(first, STEADY_READS), (second, memory(2))];
+    let ticks: [&[(Owner, Reads)]; 7] = [
+        &leaders, &others, &reversed, &reversed, &reversed, &reversed, &reversed,
+    ];
+    let mut harness = open_ranked(cx, "memory", &ticks);
+    harness.driver.click_resident_legend(FOO_LEGENDS[1]);
+
+    harness.driver.show_last_seconds(6);
+    harness.driver.show_last_seconds(5);
+
+    assert!(
+        harness
+            .driver
+            .reading_is_visible("chart-legend:live-memory-app-resident:Foo:2 GiB")
+    );
+    assert_eq!(
+        harness.driver.resident_legends_hidden(["Foo", "Foo (2)"]),
+        [true, false]
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
 fn resident_legend_switches_toggle_independently_from_the_keyboard(cx: &mut TestAppContext) {
     // Goal: Space and Return on a legend switch hide and show its App alone.
     // Method: open Memory over Steady and Surge, release Space on Steady's switch, Return on
@@ -604,7 +638,19 @@ impl InputDriver {
 
     /// Whether the chart by App of the Memory page hides each line of `names`.
     fn resident_legends_hidden<const COUNT: usize>(&self, names: [&str; COUNT]) -> [bool; COUNT] {
-        names.map(|name| self.resident_legend_is_hidden(name))
+        self.view.read_with(&self.context, |dashboard, _| {
+            let panel = dashboard
+                .panels
+                .iter()
+                .find(|panel| panel.id == crate::live_app_charts::RESIDENT_PANEL_ID)
+                .unwrap();
+            let hidden = dashboard.chart_look(panel).hidden;
+
+            names.map(|name| {
+                assert!(panel.lines.iter().any(|line| line.name == name), "{name}");
+                hidden.iter().any(|line| line == name)
+            })
+        })
     }
 
     /// Focuses the chart with a right click, which selects nothing, and steps it left.
@@ -675,13 +721,11 @@ impl InputDriver {
         self.context.run_until_parked();
     }
 
-    fn resident_legend_is_hidden(&self, name: &str) -> bool {
-        self.view.read_with(&self.context, |dashboard, _| {
-            dashboard.hidden.contains(&format!(
-                "{}\t{name}",
-                crate::live_app_charts::RESIDENT_PANEL_ID
-            ))
-        })
+    fn show_last_seconds(&mut self, seconds: u64) {
+        self.view.update(&mut self.context, |dashboard, cx| {
+            dashboard.set_range(crate::time_range::Range::Last(seconds), cx);
+        });
+        self.context.run_until_parked();
     }
 }
 

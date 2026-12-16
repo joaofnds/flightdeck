@@ -75,6 +75,23 @@ pub struct LineReach {
 /// run, part and tick.
 pub type Peak = recording_files::read::ReadingName;
 
+/// A point on an App or process group line may combine ticks. Only the exact
+/// reading from the Data table's lookup can be held as that line's maximum.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct OwnerData {
+    pub peak: Option<OwnerPeak>,
+    pub latest: Option<OwnerPeak>,
+    /// The named tick when the plotted point covers a span.
+    pub selected: Option<OwnerPeak>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OwnerPeak {
+    pub value: f32,
+    pub place: Peak,
+    pub partial: bool,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[cfg_attr(test, derive(serde::Serialize))]
 #[serde(rename_all = "camelCase")]
@@ -105,6 +122,14 @@ pub struct Line {
     /// Which App points combine several ticks, shared by lines of the same measure.
     #[serde(skip)]
     pub combined: Option<Arc<[bool]>>,
+    #[serde(skip)]
+    pub owner: Option<OwnerData>,
+    /// Which recording line and scale supply the individual ticks behind a span.
+    #[serde(skip)]
+    pub machine: Option<(recording_files::lines::Line, f32)>,
+    /// A stack layer's own peaks, separate from the reach drawn for the stack.
+    #[serde(skip)]
+    pub layer: Option<LineExtremes>,
 }
 
 impl Line {

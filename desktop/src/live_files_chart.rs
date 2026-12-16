@@ -533,6 +533,7 @@ impl LiveDashboard {
         let route = self.files_page_route();
         let mut drawn = self.plots.drawn_ids();
         drawn.extend(self.chart_inspector_panel_id().map(str::to_owned));
+        let inspected = self.inspected_owners().map(str::to_owned);
         let Some(chart) = &mut self.files_chart else {
             return;
         };
@@ -551,12 +552,22 @@ impl LiveDashboard {
         let chosen = Chosen::of(&self.request, self.preview.as_ref(), self.hold.as_ref());
         // A read that changes nothing leaves the page as this frame drew it, such as one for a
         // plot width whose spans are those of the width the charts were read for.
-        if chart.read_for_frame(&chosen)
+        if (chart.read_for_frame(&chosen) && (inspected.is_none() || inspected == chart.inspected))
             || route.is_none_or(|route| !self.files_schedule(route, false, cx))
         {
             #[cfg(feature = "automation")]
             self.measure_files_frame_drawn();
         }
+    }
+
+    fn inspected_owners(&self) -> Option<&str> {
+        let id = self.chart_inspector_panel_id()?;
+        let panel = self.panels.iter().find(|panel| panel.id == id)?;
+        panel
+            .lines
+            .iter()
+            .any(|line| line.owner.is_some())
+            .then_some(id)
     }
 
     /// Times the second the last changed read drew to this frame, which draws it at `rendered`.
@@ -727,6 +738,40 @@ impl LiveDashboard {
             Some(second) => Some(second),
             None => self.files_newest_second(),
         }
+    }
+
+    pub(crate) fn files_latest_name(&self) -> Option<ReadingName> {
+        self.files_chart_shown()?.latest_name
+    }
+
+    pub(crate) fn files_latest_age(&self) -> Option<Duration> {
+        let chart = self.files_chart_shown()?;
+        self.latest_age((chart.window.clock)())
+    }
+
+    /// The current and held ticks can be in different files. Neither is the
+    /// representative sample at the beginning of a ten-second span.
+    pub(crate) fn files_latest_value(&self, source: (Line, f32)) -> Option<f32> {
+        let chart = self.files_chart_shown()?;
+        let (_, value) = chart
+            .latest_values
+            .iter()
+            .find(|(line, _)| *line == source.0)?;
+        Some((*value)? / source.1)
+    }
+
+    pub(crate) fn files_named_value(&self, source: (Line, f32)) -> Option<f32> {
+        let chart = self.files_chart_shown()?;
+        let name = self.reading_target()?.name()?;
+        if chart.read_name != Some(name) {
+            return None;
+        }
+        let seconds = chart.seconds_points();
+        let value = match shown_of(seconds, chart.read_second, Some(name)) {
+            Some(index) => seconds.value(index, source.0),
+            None => chart.readouts_named_high(source.0),
+        };
+        Some(value?.to_f32()? / source.1)
     }
 
     /// The newest second a page the files draw follows, which Pause holds: the second of the
@@ -952,6 +997,8 @@ pub(super) struct Page {
     /// The charts the last read covered, including those ready to scroll into view.
     /// None where it read every chart of the page.
     read_shown: Option<BTreeSet<String>>,
+    /// Only the open Data table needs exact readings behind the owner means.
+    inspected: Option<String>,
     /// The App the page chose that the last read read for, none where it chose none.
     read_app: Option<AppKey>,
     /// The executable whose group of the App's processes the page named that the last read read
@@ -977,6 +1024,8 @@ pub(super) struct Page {
     last_read: LastRead,
     /// When the tick took the newest reading the last read found, none where it found none.
     newest_wall_ns: Option<u64>,
+    latest_name: Option<ReadingName>,
+    latest_values: Vec<(Line, Option<f32>)>,
     /// The reader of the seconds the readouts and the bars read where the charts read spans or a
     /// second is chosen, and the heatmap reads where the charts read spans and none is chosen,
     /// apart from the charts' reader, since a read at another level reads other columns. It finds
@@ -1143,6 +1192,7 @@ impl Page {
             points: Points::new(&page_lines("overview", Shown::Every)),
             read_pixels: OVERVIEW_PLOT_PIXELS,
             read_shown: None,
+            inspected: None,
             read_app: None,
             read_executable: None,
             read_second: None,
@@ -1152,6 +1202,8 @@ impl Page {
             opening_wake: false,
             last_read: LastRead::Pending,
             newest_wall_ns: None,
+            latest_name: None,
+            latest_values: Vec::new(),
             app_colors: AppColors::default(),
             panels_seconds: 0..0,
             seconds_reader: work::Cache::default(),
@@ -1383,7 +1435,7 @@ impl FilesChart {
         apps: &[OwnersDrawn],
         seconds: std::ops::Range<u64>,
     ) -> Result<bool, FilesError> {
-        let panels = page_panels(
+        let mut panels = page_panels(
             route,
             &self.points,
             apps,
@@ -1391,6 +1443,42 @@ impl FilesChart {
             self.read_charts(),
         )
         .map_err(FilesError::Chart)?;
+        if let Some(id) = self.page.inspected.as_deref()
+            && let Some(chart) = apps.iter().find(|chart| chart.id() == id)
+            && let Some(panel) = panels.iter_mut().find(|panel| panel.id == id)
+        {
+            let page = &mut self.page;
+            let mut lookup = chart.peak_request(&page.points);
+            if let Some(exact) = &mut lookup {
+                page.seconds_reader
+                    .get()
+                    .read_at(&page.recording, seconds.clone(), Level::Second, exact)
+                    .map_err(FilesError::Read)?;
+            }
+
+            chart
+                .put_peaks(Rc::make_mut(panel), &page.points, lookup.as_ref(), &seconds)
+                .map_err(FilesError::Read)?;
+        }
+        if self.read_name.is_some()
+            && let Some(name) = self.shown()
+        {
+            let exact = if self.points.level() == Level::Second {
+                &self.points
+            } else {
+                self.seconds_points()
+            };
+            for chart in apps {
+                if let Some(panel) = panels.iter_mut().find(|panel| panel.id == chart.id())
+                    && panel.lines.iter().any(|line| line.owner.is_some())
+                {
+                    chart
+                        .put_selected(Rc::make_mut(panel), exact, &name)
+                        .map_err(FilesError::Read)?;
+                }
+            }
+        }
+
         let changed = self.panels != panels;
         if changed {
             self.panels = panels;
@@ -1558,10 +1646,26 @@ impl FilesChart {
         } else {
             self.read_newest_seconds(now_second, groups.app, |_, first, end| first..end)?
         };
+        self.keep_latest();
         if let Some(chosen) = self.read_second {
             self.read_chosen_second(chosen, groups.app)?;
         }
         Ok(first)
+    }
+
+    /// Keep the newest tick before a hold reuses the seconds buffer.
+    fn keep_latest(&mut self) {
+        let page = &mut self.page;
+        page.latest_values.clear();
+        let spans = page.points.level() != Level::Second;
+        let points = if spans { &page.seconds } else { &page.points };
+        page.latest_name = shown_name(points, None, None);
+        if spans && let Some(last) = points.count().checked_sub(1) {
+            for &line in page.points.lines() {
+                let value = points.value(last, line).and_then(|value| value.to_f32());
+                page.latest_values.push((line, value));
+            }
+        }
     }
 
     /// Reads the files of the charts' range `seconds` at `level`, with the seconds the readouts
@@ -1783,9 +1887,17 @@ impl FilesChart {
     /// Points that hold what the readouts and the bars read of the seconds, with the process
     /// groups of App `groups_of` the readouts read.
     fn seconds_wanted(&self, groups_of: Option<&(KeyKind, Vec<u8>)>) -> Points {
-        let lines = self.seconds_lines_read();
-        let app_measures = readout_app_measures(self.route);
-        let group_measures = readout_group_measures(self.route);
+        let mut lines = self.seconds_lines_read();
+        let mut app_measures = readout_app_measures(self.route);
+        if self.points.level() != Level::Second {
+            lines_join(&mut lines, self.points.lines().to_vec());
+            app_measures_join(&mut app_measures, self.points.app_measures());
+        }
+        let mut group_measures = readout_group_measures(self.route);
+        if self.read_name.is_some() && self.points.level() != Level::Second {
+            // Group charts can separate disk reads from writes and show page-ins.
+            app_measures_join(&mut group_measures, self.points.group_measures());
+        }
         points_of(&PointsAsked {
             lines: &lines,
             app_measures: &app_measures,
@@ -1829,6 +1941,13 @@ impl FilesChart {
         seconds_of(&self.page.points, &self.page.seconds, self.read_second)
     }
 
+    fn repeated_second(&self, second: u64) -> bool {
+        let Some(last) = shown_of(&self.points, Some(second), None) else {
+            return false;
+        };
+        last > 0 && self.points.wall_second(last - 1) == second
+    }
+
     /// Second-resolution plots already carry the readouts for every tick.
     /// Resolve a pointer move against those same rows, including a real gap.
     fn select_in_range(&mut self, route: &str, chosen: &Chosen<'_>) -> bool {
@@ -1839,6 +1958,8 @@ impl FilesChart {
             || self.opening_wake
             || self.last_read != LastRead::Succeeded
             || self.points.level() != Level::Second
+            // An owner point can pool several ticks. The worker must separate them.
+            || chosen.name.is_some_and(|name| self.repeated_second(name.wall_second))
             || self.read_app.as_ref() != chosen.app
             || self.read_executable.as_deref() != chosen.executable
             || (self.read_second, self.read_name) == (chosen.second, chosen.name)
