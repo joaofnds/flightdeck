@@ -824,8 +824,8 @@ pub(super) struct FilesChart {
     points: Points,
     /// The plot width the last read read for.
     read_pixels: u32,
-    /// The charts of page `route` the last read read for, as the window's `shown` named them,
-    /// none where it read every chart of the page.
+    /// The charts the last read covered, including those ready to scroll into view.
+    /// None where it read every chart of the page.
     read_shown: Option<BTreeSet<String>>,
     /// The App the page chose that the last read read for, none where it chose none.
     read_app: Option<AppKey>,
@@ -908,8 +908,7 @@ struct FilesWindow {
     /// the widest span no wider than one pixel's time of. The Overview's at the default window
     /// before a frame measured one.
     plot_pixels: u32,
-    /// The charts the last frame that drew one drew, those in view, whose lines alone the charts
-    /// of their page read. None before a frame drew one, and then every chart of the page reads.
+    /// The charts in view the last time a frame drew any. Before then every chart reads.
     shown: Option<DrawnCharts>,
     timings: FilesTimings,
 }
@@ -1152,7 +1151,6 @@ impl FilesChart {
         let groups = chosen_groups(chosen.executable).map_err(FilesError::Request)?;
         let newest_wall_ns_before = self.newest_wall_ns;
         let now_second = since_epoch(now)?.as_secs();
-        let group_measures = page_group_measures(self.read_charts(), &groups);
         let groups_of = if route == APP_LIST_ROUTE {
             self.read_groups_app(chosen.app, now_second)?
         } else {
@@ -1160,11 +1158,12 @@ impl FilesChart {
         };
         let groups_read = GroupsRead {
             app: groups_of.as_ref(),
-            measures: &group_measures,
+            chosen: &groups,
         };
         let mut seconds = self.read_range(laid, now_second, &groups_read)?;
 
-        let cores_changed = route == "cpu" && self.cores_draw(&seconds, now_second)?;
+        let cores_changed =
+            route == "cpu" && self.cores_draw(&seconds, now_second, &groups_read)?;
         let shown = self.shown();
         let (summary, rankings, app_list) = if route == APP_LIST_ROUTE {
             (None, None, Some(self.app_list_read(shown)?))
@@ -1181,11 +1180,11 @@ impl FilesChart {
             .clone()
             .or_else(|| app_list.as_ref()?.first.clone());
         if app != groups_of {
-            let groups = GroupsRead {
+            let first_app = GroupsRead {
                 app: app.as_ref(),
-                measures: &group_measures,
+                ..groups_read
             };
-            seconds = self.read_range(laid, now_second, &groups)?;
+            seconds = self.read_range(laid, now_second, &first_app)?;
         }
         let executables = second_executables(self.seconds_points(), self.shown())?;
         let apps = self
@@ -1233,8 +1232,8 @@ impl FilesChart {
         Ok(changed)
     }
 
-    /// Keeps as what the read reads for page `route`, what the page `chosen`, the charts the last
-    /// frame drew and its plot width, and reads how far back the files keep readings.
+    /// Keep the requested charts, selection and plot width even if reading retention fails,
+    /// so the frame that shows the failure waits for the next tick.
     fn read_for(&mut self, route: &'static str, chosen: &Chosen<'_>) -> Result<(), FilesError> {
         self.read_route(route);
         self.read_shown = self.window.drawn_of(route).cloned();
@@ -1374,6 +1373,8 @@ impl FilesChart {
         // seconds fit, under `REACH_SECONDS_MAX`.
         if level == Level::Second && self.points.count() > crate::data::LIVE_SAMPLE_LIMIT {
             level = Level::TenSeconds;
+            // The extra ranked charts were for the read of individual seconds alone.
+            self.read_shown = self.window.drawn_of(self.route).cloned();
             first = self.read_files_at(level, seconds, groups)?;
         }
         // A point of a span names no reading within it, so where the charts read spans, the newest
@@ -1402,8 +1403,18 @@ impl FilesChart {
         seconds: &std::ops::Range<u64>,
         groups: &GroupsRead<'_>,
     ) -> Result<u64, FilesError> {
+        // A scroll paints before the page learns which charts came into view. Keep the
+        // ranked charts together so that first frame has their lines, including both
+        // directions of disk traffic where the table reads only their sum.
+        if level == Level::Second
+            && groups.app.is_some()
+            && let Some(charts) = &mut self.read_shown
+        {
+            groups.chosen.include_ranked_charts(charts);
+        }
+
         let mut lines = page_lines(self.route, self.read_charts());
-        let mut group_measures = groups.measures.to_vec();
+        let mut group_measures = page_group_measures(self.read_charts(), groups.chosen);
         if level == Level::Second {
             lines_join(&mut lines, self.seconds_lines_read());
             app_measures_join(&mut group_measures, &readout_group_measures(self.route));
@@ -1671,6 +1682,7 @@ impl FilesChart {
         &mut self,
         seconds: &std::ops::Range<u64>,
         now_second: u64,
+        groups: &GroupsRead<'_>,
     ) -> Result<bool, FilesError> {
         let last_second = seconds.end - 1;
         let cpus = match self.cores_draw_read(last_second)? {
@@ -1679,13 +1691,7 @@ impl FilesChart {
         };
 
         self.cores.cpus = cpus;
-        let groups_of = self.points.grouped_app().cloned();
-        let group_measures = self.points.group_measures().to_vec();
-        let groups = GroupsRead {
-            app: groups_of.as_ref(),
-            measures: &group_measures,
-        };
-        self.read_files(seconds, now_second, &groups)?;
+        self.read_files(seconds, now_second, groups)?;
         match self.cores_draw_read(last_second)? {
             CoresDrawn::Drawn(changed) => Ok(changed),
             CoresDrawn::Short(_) => Err(FilesError::Chart(
@@ -1866,11 +1872,10 @@ struct GroupsAsked<'a> {
     measures: &'a [usize],
 }
 
-/// The App whose process groups a read takes, none where it takes none, and the measures the
-/// charts draw them under.
+/// The App whose process groups a read takes, if any, and which groups the page chose.
 struct GroupsRead<'a> {
     app: Option<&'a (KeyKind, Vec<u8>)>,
-    measures: &'a [usize],
+    chosen: &'a ChosenGroups,
 }
 
 /// What a read asks points to hold: the lines, the measures of `MEASURES` it ranks the Apps

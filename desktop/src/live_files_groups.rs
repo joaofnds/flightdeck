@@ -1,6 +1,7 @@
 //! The Apps page's charts of the chosen App by process group: its groups on lines of their own,
 //! or the one group the page names, from the groups the read of the page took.
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::ops::Range;
 
 use recording_files::ReadError;
@@ -21,6 +22,15 @@ pub enum ChosenGroups {
     /// A group the files keep under no name, that of processes whose executable's name is empty or
     /// unavailable, whose charts the files draw none of.
     Unnamed,
+}
+
+impl ChosenGroups {
+    /// Only the page showing all groups ranks them against one another.
+    pub fn include_ranked_charts(&self, charts: &mut BTreeSet<String>) {
+        if matches!(self, Self::Every) {
+            charts.extend(GROUP_CHARTS.iter().map(|chart| chart.id.to_owned()));
+        }
+    }
 }
 
 /// A chart of the chosen App by process group.

@@ -578,49 +578,81 @@ fn the_apps_page_draws_the_groups_of_an_app_chosen_after_it_drew_another_s() {
 }
 
 #[test]
-fn a_chart_by_process_group_draws_its_groups_once_it_scrolls_into_view() {
-    // Goal: a chart by process group out of view at one read draws its groups at the read after
-    // it scrolls into view, since the read then takes its measure (TASK-224.6 scenario 10).
-    // Method: append ticks 0 to 5 of Steady's two processes, whose resident memory reads zero,
-    // read the Apps page with only the CPU chart by group in view and Steady chosen, then with
-    // the resident memory chart in view too, and read that chart's lines.
-    let path = recording_of_groups(
-        "a_chart_by_process_group_draws_its_groups_once_it_scrolls",
-        &[(0, 500_000_000), (1, 250_000_000)],
-    );
+fn ranked_process_charts_have_their_readings_on_the_first_frame_after_a_scroll() {
+    // Goal: a refresh at the top leaves every ranked chart ready for the first frame below it.
+    // Method: read with only CPU in view, then expose all the groups without another read.
+    // Disk needs both directions, while power and wakeups also appear in the table.
+    let mut readings = disk(2_000_000, 1_000_000);
+    readings[ENERGY_NJ] = 1_500_000_000;
+    readings[IDLE_WAKEUPS] = 40;
+    let path = recording_of_programs("ranked_process_charts", steady_groups, &[(0, readings)]);
     let mut chart = FilesChart::new(path);
-    let now = wall_second(MORNING + 6);
     let steady = bundle_key(STEADY);
-    let cpu = "live-process-groups-cpu".to_owned();
-    let resident = "live-process-groups-resident".to_owned();
+    let chosen = app_chosen(Some(&steady));
     chart.window.shown = Some(DrawnCharts {
         route: "apps",
-        ids: [cpu.clone()].into(),
-    });
-    chart
-        .read(
-            "apps",
-            Laid::Newest(Range::Last(4)),
-            now,
-            &app_chosen(Some(&steady)),
-        )
-        .unwrap();
-    chart.window.shown = Some(DrawnCharts {
-        route: "apps",
-        ids: [cpu, resident.clone()].into(),
+        ids: ["live-process-groups-cpu".to_owned()].into(),
     });
 
     chart
         .read(
             "apps",
             Laid::Newest(Range::Last(4)),
-            now,
-            &app_chosen(Some(&steady)),
+            wall_second(MORNING + 6),
+            &chosen,
         )
         .unwrap();
+    chart.window.shown = Some(DrawnCharts {
+        route: "apps",
+        ids: group_chart_ids(&chart).into_iter().collect(),
+    });
 
-    let expected = ["steady", "steady helper"].map(|name| (name.to_owned(), vec![Some(0.0); 4]));
-    assert_eq!(app_lines(&chart, &resident), Some(expected.into()));
+    assert_eq!(
+        app_lines(&chart, "live-process-groups-disk"),
+        Some(vec![
+            ("steady read".to_owned(), vec![Some(2.0); 4]),
+            ("steady written".to_owned(), vec![Some(1.0); 4]),
+        ])
+    );
+    assert_eq!(
+        app_lines(&chart, "live-process-groups-power"),
+        Some(vec![("steady".to_owned(), vec![Some(1.5); 4])])
+    );
+    assert_eq!(
+        app_lines(&chart, "live-process-groups-wakeups"),
+        Some(vec![("steady".to_owned(), vec![Some(40.0); 4])])
+    );
+    assert!(chart.read_for_frame(&chosen));
+}
+
+#[test]
+fn ranked_process_charts_read_only_visible_spans() {
+    // Goal: widening the read for a scroll through seconds leaves summary reads bounded.
+    // Method: show CPU over ten-second spans, then ask if the read covered disk too.
+    let path = recording_of_groups("ranked_process_charts_read_only_visible_spans", &[(0, 1)]);
+    let mut chart = FilesChart::new(path);
+    let steady = bundle_key(STEADY);
+    let chosen = app_chosen(Some(&steady));
+    chart.window.plot_pixels = 90;
+    chart.window.shown = Some(DrawnCharts {
+        route: "apps",
+        ids: ["live-process-groups-cpu".to_owned()].into(),
+    });
+
+    chart
+        .read(
+            "apps",
+            Laid::Newest(Range::Last(900)),
+            wall_second(MORNING + 6),
+            &chosen,
+        )
+        .unwrap();
+    chart.window.shown = Some(DrawnCharts {
+        route: "apps",
+        ids: ["live-process-groups-disk".to_owned()].into(),
+    });
+
+    assert!(!chart.read_for_frame(&chosen));
 }
 
 #[test]

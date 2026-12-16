@@ -1689,6 +1689,28 @@ fn a_page_moved_to_reads_every_chart_of_its_own() {
 }
 
 #[test]
+fn a_failed_page_switch_waits_for_the_next_tick() {
+    // Goal: a failed first read belongs to the new page even before it draws any plots.
+    // Method: read only the Overview's CPU chart, move the recording away, then open Apps.
+    let (path, newest) = recording_of_a_morning_run("files-chart-failed-switch");
+    let mut chart = FilesChart::new(path.clone());
+    chart.window.shown = Some(DrawnCharts {
+        route: "overview",
+        ids: BTreeSet::from(["live-cpu".into()]),
+    });
+    let range = Laid::Newest(Range::History);
+    let now = wall_second(newest);
+    let chosen = app_chosen(None);
+    chart.read("overview", range, now, &chosen).unwrap();
+    std::fs::rename(&path, recording_path("files-chart-moved-away")).unwrap();
+
+    let read = chart.read("apps", range, now, &chosen);
+
+    assert!(read.is_err());
+    assert!(chart.read_for_frame(&chosen));
+}
+
+#[test]
 fn a_read_that_fails_is_the_read_for_the_frame_it_was_asked_for() {
     // Goal: a frame asks for a read only where the last read was not for what it drew, so a read
     // that fails waits for the next tick or wake rather than being asked for again at every
