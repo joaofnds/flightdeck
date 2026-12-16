@@ -1,0 +1,140 @@
+# What can a recording explain?
+
+**Private baseline for [C1](implementation-plan.md#phase-5-coverage), 16 December 2026.**
+The files recorder at `8a9e9ef2` saved enough evidence to compare the CPU and memory
+of individual jobs, including some that had already exited. The largest gap for an
+overnight investigation is ownership of network traffic. A disk write and an upload
+in the same second can belong to different processes.
+
+| Question at a held second | Replay together | Where the answer stops |
+| --- | --- | --- |
+| [What ran when the Mac froze?](incident-reconstruction.md) | Compare CPU busy time and memory pressure with each App's footprint and CPU. Open the executable group, separate lifetimes by boot and kernel ID, and check starts, image changes, exits and absences. | A short job can escape discovery or have no CPU baseline. An exit notice does not say who killed a process. Verified lifetime CPU, minimums and parent evidence require the [separate exit trial](recording-format.md#optional-exit-evidence). |
+| What filled the disk while the network was busy? | Compare physical reads and writes with non-loopback interface traffic, then inspect process read and write deltas. | The interface scan skips loopback. The ordinary recording lacks volume free space, process network bytes, open files, sockets and endpoints. Disk traffic alone cannot show retained file size or establish which file supplied an upload. |
+| Why did sustained work slow down? | Align load, active clocks, GPU activity, temperatures, fan speeds, thermal pressure and power with independently timed units of work. | The recorder lacks work progress and stable temperature sensor keys. It cannot prove throttling from a correlation. |
+| Did energy use fall when a job ended? | Compare system watts, GPU watts and attributed energy with the exit notice, elapsed time and presence of each value. | A missing counter or a source failure is a gap. A battery sample can be held for 60 seconds. Only two of the 70 ticks refreshed it. |
+
+## Look up a reading
+
+1. Filter [reference readings](coverage-sources.csv) by source, scope or owner. For
+   the three investigations, select `Incident`, then `Freeze`, `Transfer` or `Slowdown`.
+2. Look up each key in [recording evidence](coverage-recording.csv) for the native
+   unit, identity, acquisition source, cadence, replay count and shared cost. A
+   `+` separates required keys. The operation depends on the reading. For example,
+   process CPU percent is 100 times the sum of user and system nanoseconds divided
+   by elapsed nanoseconds. Both counters must cover the interval.
+3. Apply the access and history rules below. A reference row describes a quantity
+   at a scope. Repeated devices, users, Apps and sensors are dimensions of that row.
+   The same quantity can occur in several tools and panels. Row counts cannot
+   measure the percentage of the product that is complete.
+
+**Recorded** means this run replayed the quantity or the inputs for it. It makes
+no claim about identical smoothing, window length, vendor formulas, every device
+or a matching desktop control. **Missing** means the ordinary recording lacks
+evidence for the requested quantity, identity or time basis. Keys beside a missing
+reading show the closest evidence and keep the gap open. For example, coalition
+GPU time cannot identify an App. The [collector](collector.md#one-tick) withholds
+process GPU attribution because a driver PID can be reused. A blank key has no
+demonstrated counterpart. Missing readings have no verified cadence, access, cost,
+retention or successful replay. **Inaccessible** requires a reproducible refusal
+with the OS, hardware, permission and reason recorded. None is claimed here.
+
+### Access and history
+
+All recording keys were read as an ordinary user on one M5 Pro running macOS
+27.3 (26C62). No elevation or new permissions were requested. This establishes
+access on that host only. Individual tasks can refuse access. Optional sources
+depend on the hardware and OS. No sensor value or process identity is guaranteed
+on the next tick.
+
+Use the [continuous clock](../collector/src/recording/mod.rs) for uptime. Subtracting
+the initial boot timestamp from wall time would count later clock adjustments.
+The [source bits](recording-format.md#what-one-second-holds) cover five sources.
+Check the scan state, each disk's failure flag and the individual counters before
+adding disk changes. The system bit alone cannot establish that a field was read.
+An interface reset can leave a subtotal. Select interfaces by index and name
+before adding their changes. Loopback never enters those totals.
+
+The [retention period](recording-format.md#retention) applies to all stored keys,
+including the underlying rows of derived readings. The [default](../recording_files/src/retention.rs)
+is 86,400 seconds. Detail lasts while the corresponding open or minute file is
+retained and readable. Hour and day summaries cannot reconstruct process rows.
+The [files chart](../desktop/src/live_files_chart.rs) limits ordinary navigation
+to one hour. A default day's history can therefore contain a six-hour-old tick
+the picker cannot reach. Only the 70 seconds below were replayed for this check.
+
+## Repeat the observation
+
+Use an empty private parent directory and a release build with both helpers together.
+Run `collector --files "$parent/files" --seconds 70` without trial flags. Record
+the build revision, host, the recorder's final report and the range of wall seconds.
+After a clean stop, check the recorder's own PID on the stationary recording.
+Use Unix seconds, with `from` just before launch and `to` after the last tick.
+
+```sh
+incident_read --directory "$parent/files" --pids "$pid" --from "$from" --to "$to" |
+  awk -F '\t' '{ count[$1]++ } END { for (kind in count) print kind, count[kind] }'
+```
+
+This returned 70 ticks and 70 process rows. For the full counts below, use
+the [incident reader's traversal](../recording_files/src/bin/incident_read.rs)
+before PID filtering. The command above only checks one process. A separate
+diagnostic counted fields in the production reader's decoded data.
+Check file names and headers, read each part once
+and reject torn or duplicate input. This sample sealed two parts of 27 and 43
+ticks with 70 durable ticks, zero slips, 55,180 process rows, 50,740 coalition
+rows and 6,298 events. Within each part, intersect nonzero kernel IDs on exits
+with IDs on rows carrying user CPU, system CPU and resident bytes. The two
+parts had 25 and 223 such IDs respectively. The inventory stores counts only.
+
+| Key | Replay check and meaning of the count |
+| --- | --- |
+| F, T | Decode [facts](../recording_files/src/facts.rs) per part. Check run, boot and part, then [tick clocks and source bits](../recording_files/src/second.rs). Elapsed time needs a predecessor. Test bit 4 for a fresh battery read. |
+| M | In each [decoded second](../recording_files/src/open_file/reader.rs), count ticks containing at least one instance of the [machine code](../recording_files/src/machine.rs). All 79 appeared. A counter generally first appears on tick two. |
+| P, C | Count rows where `usage.has(index)` holds for each of the 18 [process columns](../recording_files/src/second.rs) and nine [coalition columns](../collector/src/files/fill.rs). Count explicit absences separately. Of 55,180 rows, 51,707 carried user CPU and 3,473 carried a reason instead. |
+| I | Count populated process and program entries, attributed rows, and labels across the two parts. Require a nonzero unique ID for an image version. PID alone is a lookup hint. Labels can recur in both files. Use the interface index and name, both disk IDs, and the core and state pair for frequency. |
+| E | Count event kinds, sequence numbers, start coalitions and exit notices. The sealed rows had 2,674 starts, 958 execs and 2,666 exits. The separate marker check reported 2,709 starts and 35 missed, with zero drops from a full event list. No exit had an extended payload. |
+| L | Call [Reader::read_seconds](../recording_files/src/read.rs) across both files and count present `Points::value` results per [line](../recording_files/src/lines.rs). Check CPU 0 and fans 0 and 1 as representative instances. Class names follow the recorded level order. |
+| A, G | Request all ten [measures](../recording_files/src/summary.rs). Count ranked App keys with a positive known count, then repeat for executable groups within the unbundled `collector` App. Zero usage with a known contributor counts. A missing contributor does not. |
+
+The recorder reported 1.99% of one core over ticks 2 through 70. CPU figures in
+the CSV are milliseconds per second for an entire source. Count each source
+once. The tracker breakdown was events 0.55, scans 0.34, starts 0.28, execs
+0.14, watches 0.17 and exits 0.11. The process sweep and tracker share identity
+work. Battery rounded to 0.00. Header setup, bookkeeping and reader work have
+no isolated measurement here. These figures describe this workload only.
+
+## Reference boundaries
+
+The comparison uses labels, report keys, source code and published examples.
+No reference app was installed for the comparison. A declared field can be
+conditional or internal. Neither the source counts nor the recording counts
+establish that a particular menu was visible.
+
+| Reference | Rows | How to check the reference column |
+| --- | ---: | --- |
+| [Activity Monitor](https://support.apple.com/guide/activity-monitor/welcome/mac) 10.14 | 112 | Apple guide or the named English localization table in the app's Resources directory, including optional columns. |
+| [System Information](https://support.apple.com/guide/system-information/get-system-information-syspr35536/mac) 11.0 | 1,053 | Of 51 report types, 15 were sampled for key presence only. 154 keys matched reports. The other 899 are declarations only. Under `/System/Library/SystemProfiler`, use the named reporter's `.spreporter/Contents/Resources/` and check `SPProperties.plist` or `Localizable.loctable`. |
+| sysmon at `e92d642` | 399 | In `grafana/dashboards/<name>.json` use panel ID and query letter. The Mac dashboard has 131 targets plus chip and model. Input names omit `sysmon_`. Other rows cover service health and the Claude and Codex usage dashboards, including table columns. Only query definitions were inspected. |
+| [Stats](https://github.com/exelban/stats/tree/v3.1.4) | 139 | Tag and module path. Remote and accessory readings depend on configuration. |
+| [iStat Menus 7](https://bjango.com/mac/istatmenus/) | 83 | Product examples, media kit and version history. Cropped submenus and sensor variants remain open. |
+| [TG Pro](https://www.tunabellysoftware.com/support/tgpro_tutorial/) | 16 | Guide and M5 Pro example. Verify drive support and fan identity on the target hardware. |
+| [TMOG](https://www.tmog.org/) | 105 | Mac screenshots and [release notes](https://www.tmog.org/release-notes.html). Secondary dialogs and optional columns still need a walk-through. |
+| [btop](https://github.com/aristocratos/btop/tree/v1.4.8) | 74 | Tag and macOS source path. Its used memory adds active and wired pages. Its GPU memory estimate uses system pages. |
+| [Mac Performance Monitor](https://github.com/Zesty0wl/mac-performance-monitor/tree/v2.9.0.317) | 457 | Zesty0wl build 317, tag and path. Confirm which model fields reach the UI and which require helpers. |
+
+## Who owns the gaps?
+
+Acquisition maintains the inventory. Reader owns derived lines and rankings.
+For missing readings, the owner column routes investigation under the
+[coverage plan](implementation-plan.md#phase-5-coverage). C2 covers process
+identity and accounting, C3 machine and device sources, C4 descriptors, C5
+traffic by process and C7 flow reconstruction. C6 and C8 govern sensitive
+details before capture. Validation owns independent workload measurements.
+Product must decide whether remote, service, usage and non-machine readings
+belong in Flightdeck. A row grants no permission to collect sensitive data.
+
+**C1 remains open.** Check actual reference views and conditional fields,
+resolve uncertain units and scope, and compare the same keys with the
+[installed observations](implementation-plan.md#installed-observations) after
+v1. Record refusals separately from untested fields. Keep each limitation open
+until accepted. Recheck the affected rows when a source, identity or format changes.

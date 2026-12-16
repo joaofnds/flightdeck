@@ -1,0 +1,231 @@
+Key,Unit,Identity,Source,Cadence,Form,Replayed,Population,Source CPU ms per second
+F.model,text,Mac,Facts,run start,header,2,2 parts,unmeasured
+F.chip,text,Mac,Facts,run start,header,2,2 parts,unmeasured
+F.architecture,text,Mac,Facts,run start,header,2,2 parts,unmeasured
+F.cpu_cores,count,Mac,Facts,run start,header,2,2 parts,unmeasured
+F.gpu_cores,count,Mac,Facts,run start,header,2,2 parts,unmeasured
+F.memory_bytes,B,Mac,Facts,run start,header,2,2 parts,unmeasured
+F.levels,names + counts,Mac,Facts,run start,header,2,2 parts,unmeasured
+F.boot_wall_ns,ns,Mac,Facts,run start,header,2,2 parts,unmeasured
+M.gpu_energy_nj,nJ,Mac,IOReport,1 s,delta,69,70 ticks,5.66
+M.power_watts,W,Mac,SMC,1 s,sample,70,70 ticks,0.16
+M.soc_celsius,°C,Mac,SMC,1 s,sample,70,70 ticks,0.16
+M.cpu_celsius,°C,Mac,SMC,1 s,sample,70,70 ticks,0.16
+M.gpu_celsius,°C,Mac,SMC,1 s,sample,70,70 ticks,0.16
+M.memory_total_bytes,B,Mac,Machine,1 s,sample,70,70 ticks,0.04
+M.memory_free_bytes,B,Mac,Machine,1 s,sample,70,70 ticks,0.04
+M.memory_active_bytes,B,Mac,Machine,1 s,sample,70,70 ticks,0.04
+M.memory_inactive_bytes,B,Mac,Machine,1 s,sample,70,70 ticks,0.04
+M.memory_speculative_bytes,B,Mac,Machine,1 s,sample,70,70 ticks,0.04
+M.memory_wired_bytes,B,Mac,Machine,1 s,sample,70,70 ticks,0.04
+M.memory_compressed_bytes,B,Mac,Machine,1 s,sample,70,70 ticks,0.04
+M.memory_anonymous_bytes,B,Mac,Machine,1 s,sample,70,70 ticks,0.04
+M.memory_file_backed_bytes,B,Mac,Machine,1 s,sample,70,70 ticks,0.04
+M.memory_purgeable_bytes,B,Mac,Machine,1 s,sample,70,70 ticks,0.04
+M.swap_total_bytes,B,Mac,Machine,1 s,sample,70,70 ticks,0.04
+M.swap_used_bytes,B,Mac,Machine,1 s,sample,70,70 ticks,0.04
+M.swapped_in_bytes,B,Mac,Machine,1 s,delta,69,70 ticks,0.04
+M.swapped_out_bytes,B,Mac,Machine,1 s,delta,69,70 ticks,0.04
+M.memory_pageins,count,Mac,Machine,1 s,delta,69,70 ticks,0.04
+M.memory_pageouts,count,Mac,Machine,1 s,delta,69,70 ticks,0.04
+M.memory_compressions,count,Mac,Machine,1 s,delta,69,70 ticks,0.04
+M.memory_decompressions,count,Mac,Machine,1 s,delta,69,70 ticks,0.04
+M.memory_pressure,state,Mac,Machine,1 s,sample,70,70 ticks,0.04
+M.cpu_user_ticks,ticks,CPU index,Machine,1 s,delta,69,70 ticks,0.04
+M.cpu_system_ticks,ticks,CPU index,Machine,1 s,delta,69,70 ticks,0.04
+M.cpu_nice_ticks,ticks,CPU index,Machine,1 s,delta,69,70 ticks,0.04
+M.cpu_idle_ticks,ticks,CPU index,Machine,1 s,delta,69,70 ticks,0.04
+M.interface_received_bytes,B,interface index + name,Interfaces,1 s,delta,69,70 ticks,0.12
+M.interface_sent_bytes,B,interface index + name,Interfaces,1 s,delta,69,70 ticks,0.12
+M.interface_received_packets,count,interface index + name,Interfaces,1 s,delta,69,70 ticks,0.12
+M.interface_sent_packets,count,interface index + name,Interfaces,1 s,delta,69,70 ticks,0.12
+M.interface_receive_errors,count,interface index + name,Interfaces,1 s,delta,69,70 ticks,0.12
+M.interface_send_errors,count,interface index + name,Interfaces,1 s,delta,69,70 ticks,0.12
+M.interface_receive_drops,count,interface index + name,Interfaces,1 s,delta,69,70 ticks,0.12
+M.interfaces_left_out,count,Mac,Interfaces,1 s,sample,70,70 ticks,0.12
+M.gpu_state_active_ns,ns,GPU state index,IOReport,1 s,delta,69,70 ticks,5.66
+M.core_state_active_ns,ns,core + state index,IOReport,1 s,delta,69,70 ticks,5.66
+M.fan_rpm,rpm,fan index,SMC,1 s,sample,70,70 ticks,0.16
+M.battery_charge_current,source units,internal battery,Battery,60 s held,sample,70,70 ticks,0.00 rounded
+M.battery_charge_maximum,source units,internal battery,Battery,60 s held,sample,70,70 ticks,0.00 rounded
+M.battery_full_charge_capacity,source units,internal battery,Battery,60 s held,sample,70,70 ticks,0.00 rounded
+M.battery_design_capacity,source units,internal battery,Battery,60 s held,sample,70,70 ticks,0.00 rounded
+M.battery_cycle_count,count,internal battery,Battery,60 s held,sample,70,70 ticks,0.00 rounded
+M.battery_charging,boolean,internal battery,Battery,60 s held,sample,70,70 ticks,0.00 rounded
+M.battery_external_power,boolean,internal battery,Battery,60 s held,sample,70,70 ticks,0.00 rounded
+M.battery_voltage_mv,mV,internal battery,Battery,60 s held,sample,70,70 ticks,0.00 rounded
+M.battery_current_ma,mA,internal battery,Battery,60 s held,sample,70,70 ticks,0.00 rounded
+M.battery_adapter_watts,W,internal battery,Battery,60 s held,sample,70,70 ticks,0.00 rounded
+M.disk_read_bytes,B,driver + media IDs,Disks,1 s,delta,69,70 ticks,0.47
+M.disk_written_bytes,B,driver + media IDs,Disks,1 s,delta,69,70 ticks,0.47
+M.disk_reads,count,driver + media IDs,Disks,1 s,delta,69,70 ticks,0.47
+M.disk_writes,count,driver + media IDs,Disks,1 s,delta,69,70 ticks,0.47
+M.disk_read_ns,ns,driver + media IDs,Disks,1 s,delta,69,70 ticks,0.47
+M.disk_write_ns,ns,driver + media IDs,Disks,1 s,delta,69,70 ticks,0.47
+M.disk_read_errors,count,driver + media IDs,Disks,1 s,delta,69,70 ticks,0.47
+M.disk_write_errors,count,driver + media IDs,Disks,1 s,delta,69,70 ticks,0.47
+M.disk_failed,boolean,driver + media IDs,Disks,1 s,sample,70,70 ticks,0.47
+M.disks_scan_state,state,Mac,Disks,1 s,sample,70,70 ticks,0.47
+M.load_average_1,load,Mac,System,1 s,sample,70,70 ticks,0.12
+M.load_average_5,load,Mac,System,1 s,sample,70,70 ticks,0.12
+M.load_average_15,load,Mac,System,1 s,sample,70,70 ticks,0.12
+M.open_files,count,Mac,System,1 s,sample,70,70 ticks,0.12
+M.open_files_limit,count,Mac,System,1 s,sample,70,70 ticks,0.12
+M.thermal_pressure,state,Mac,System,1 s,sample,70,70 ticks,0.12
+M.gpu_memory_in_use_bytes,B,Mac,System,1 s,sample,70,70 ticks,0.12
+M.gpu_memory_allocated_bytes,B,Mac,System,1 s,sample,70,70 ticks,0.12
+M.disks_left_out,count,Mac,Disks,1 s,sample,70,70 ticks,0.47
+M.processes_refused,count,Mac,Processes,1 s,sample,70,70 ticks,7.51
+M.processes_gone,count,Mac,Processes,1 s,sample,70,70 ticks,7.51
+M.dropped_starts,count,Mac,Tracker,1 s,tick count,70,70 ticks,see breakdown
+M.dropped_execs,count,Mac,Tracker,1 s,tick count,70,70 ticks,see breakdown
+M.dropped_exits,count,Mac,Tracker,1 s,tick count,70,70 ticks,see breakdown
+M.machine_values_left_out,count,Mac,Recorder,1 s,sample,70,70 ticks,shared
+M.process_rows_left_out,count,Mac,Processes,1 s,sample,70,70 ticks,7.51
+M.recording_cpu_ns,ns,recorder,Recorder,1 s,delta,69,70 ticks,shared
+M.recording_footprint_bytes,B,recorder,Recorder,1 s,sample,70,70 ticks,shared
+M.coalition_rows_left_out,count,Mac,Coalitions,1 s,sample,70,70 ticks,2.31
+M.interfaces_seen,count,Mac,Interfaces,1 s,sample,70,70 ticks,0.12
+P.user_ns,ns,boot + unique ID (PID alone if unknown),Processes,1 s,delta,51707,55180 rows,7.51
+P.system_ns,ns,boot + unique ID (PID alone if unknown),Processes,1 s,delta,51707,55180 rows,7.51
+P.energy_nj,nJ,boot + unique ID (PID alone if unknown),Processes,1 s,delta,51707,55180 rows,7.51
+P.instructions,count,boot + unique ID (PID alone if unknown),Processes,1 s,delta,51707,55180 rows,7.51
+P.super_instructions,count,boot + unique ID (PID alone if unknown),Processes,1 s,delta,51707,55180 rows,7.51
+P.cycles,count,boot + unique ID (PID alone if unknown),Processes,1 s,delta,51707,55180 rows,7.51
+P.idle_wakeups,count,boot + unique ID (PID alone if unknown),Processes,1 s,delta,51707,55180 rows,7.51
+P.interrupt_wakeups,count,boot + unique ID (PID alone if unknown),Processes,1 s,delta,51707,55180 rows,7.51
+P.pageins,count,boot + unique ID (PID alone if unknown),Processes,1 s,delta,51707,55180 rows,7.51
+P.disk_read_bytes,B,boot + unique ID (PID alone if unknown),Processes,1 s,delta,51707,55180 rows,7.51
+P.disk_written_bytes,B,boot + unique ID (PID alone if unknown),Processes,1 s,delta,51707,55180 rows,7.51
+P.faults,count,boot + unique ID (PID alone if unknown),Processes,1 s,delta,51459,55180 rows,7.51
+P.context_switches,count,boot + unique ID (PID alone if unknown),Processes,1 s,delta,51459,55180 rows,7.51
+P.mach_syscalls,count,boot + unique ID (PID alone if unknown),Processes,1 s,delta,51459,55180 rows,7.51
+P.unix_syscalls,count,boot + unique ID (PID alone if unknown),Processes,1 s,delta,51459,55180 rows,7.51
+P.resident_bytes,B,boot + unique ID (PID alone if unknown),Processes,1 s,sample,53685,55180 rows,7.51
+P.footprint_bytes,B,boot + unique ID (PID alone if unknown),Processes,1 s,sample,53685,55180 rows,7.51
+P.threads,count,boot + unique ID (PID alone if unknown),Processes,1 s,sample,52514,55180 rows,7.51
+C.tasks_started,count,coalition ID,Coalitions,1 s,delta,50013,50740 rows,2.31
+C.tasks_exited,count,coalition ID,Coalitions,1 s,delta,50013,50740 rows,2.31
+C.cpu_ns,ns,coalition ID,Coalitions,1 s,delta,50013,50740 rows,2.31
+C.interrupt_wakeups,count,coalition ID,Coalitions,1 s,delta,50013,50740 rows,2.31
+C.idle_wakeups,count,coalition ID,Coalitions,1 s,delta,50013,50740 rows,2.31
+C.disk_read_bytes,B,coalition ID,Coalitions,1 s,delta,50013,50740 rows,2.31
+C.disk_written_bytes,B,coalition ID,Coalitions,1 s,delta,50013,50740 rows,2.31
+C.gpu_ns,ns,coalition ID,Coalitions,1 s,delta,50013,50740 rows,2.31
+C.energy_nj,nJ,coalition ID,Coalitions,1 s,delta,50013,50740 rows,2.31
+E.start,event,run + event number,Tracker,event,notice,2674,6298 events,see breakdown
+E.exec,event,run + event number,Tracker,event,notice,958,6298 events,see breakdown
+E.exit,event,run + event number,Tracker,event,notice,2666,6298 events,see breakdown
+L.CpuBusy,%,Mac,Reader,query,line,69,70 points,derived
+L.CpuLevelBusy(Fastest),%,CPU class,Reader,query,line,69,70 points,derived
+L.CpuLevelBusy(Slower),%,CPU class,Reader,query,line,69,70 points,derived
+L.CpuLevelFrequency(Fastest),GHz,CPU class,Reader,query,line,68,70 points,derived
+L.CpuLevelFrequency(Slower),GHz,CPU class,Reader,query,line,69,70 points,derived
+L.CpuBusySum,%,Mac,Reader,query,line,69,70 points,derived
+L.LogicalCpus,count,Mac,Reader,query,line,69,70 points,derived
+L.LogicalCpuBusy(0),%,CPU index,Reader,query,line,69,70 points,derived
+L.LoadAverage(One),load,Mac,Reader,query,line,70,70 points,derived
+L.LoadAverage(Five),load,Mac,Reader,query,line,70,70 points,derived
+L.LoadAverage(Fifteen),load,Mac,Reader,query,line,70,70 points,derived
+L.OpenFiles,count,Mac,Reader,query,line,70,70 points,derived
+L.OpenFilesShare,%,Mac,Reader,query,line,70,70 points,derived
+L.CpuCelsius,°C,Mac,Reader,query,line,70,70 points,derived
+L.GpuActive,%,Mac,Reader,query,line,69,70 points,derived
+L.GpuPower,W,Mac,Reader,query,line,69,70 points,derived
+L.GpuMemoryInUse,B,Mac,Reader,query,line,70,70 points,derived
+L.GpuMemoryAllocated,B,Mac,Reader,query,line,70,70 points,derived
+L.GpuCelsius,°C,Mac,Reader,query,line,70,70 points,derived
+L.MemoryApp,B,Mac,Reader,query,line,70,70 points,derived
+L.MemoryWired,B,Mac,Reader,query,line,70,70 points,derived
+L.MemoryCompressed,B,Mac,Reader,query,line,70,70 points,derived
+L.MemoryTotal,B,Mac,Reader,query,line,70,70 points,derived
+L.MemoryUsed,B,Mac,Reader,query,line,70,70 points,derived
+L.MemoryPressure,state,Mac,Reader,query,line,70,70 points,derived
+L.SwapUsed,B,Mac,Reader,query,line,70,70 points,derived
+L.SwapTotal,B,Mac,Reader,query,line,70,70 points,derived
+L.SwapIn,B/s,Mac,Reader,query,line,69,70 points,derived
+L.SwapOut,B/s,Mac,Reader,query,line,69,70 points,derived
+L.Pageins,count/s,Mac,Reader,query,line,69,70 points,derived
+L.Compressions,count/s,Mac,Reader,query,line,69,70 points,derived
+L.Decompressions,count/s,Mac,Reader,query,line,69,70 points,derived
+L.MemoryFree,B,Mac,Reader,query,line,70,70 points,derived
+L.MemoryFileBacked,B,Mac,Reader,query,line,70,70 points,derived
+L.MemoryPurgeable,B,Mac,Reader,query,line,70,70 points,derived
+L.Power,W,Mac,Reader,query,line,70,70 points,derived
+L.PowerRemainder,W,Mac,Reader,query,line,69,70 points,derived
+L.SocCelsius,°C,Mac,Reader,query,line,70,70 points,derived
+L.FanSpeed(0),rpm,fan index,Reader,query,line,70,70 points,derived
+L.FanSpeed(1),rpm,fan index,Reader,query,line,70,70 points,derived
+L.FanMean,rpm,Mac,Reader,query,line,70,70 points,derived
+L.ThermalPressure,state,Mac,Reader,query,line,70,70 points,derived
+L.NetworkReceived,B/s,Mac,Reader,query,line,69,70 points,derived
+L.NetworkSent,B/s,Mac,Reader,query,line,69,70 points,derived
+L.NetworkReceivedPackets,count/s,Mac,Reader,query,line,69,70 points,derived
+L.NetworkSentPackets,count/s,Mac,Reader,query,line,69,70 points,derived
+L.NetworkReceiveErrors,count/s,Mac,Reader,query,line,69,70 points,derived
+L.NetworkSendErrors,count/s,Mac,Reader,query,line,69,70 points,derived
+L.DiskRead,B/s,Mac,Reader,query,line,69,70 points,derived
+L.DiskWritten,B/s,Mac,Reader,query,line,69,70 points,derived
+L.DiskReads,count/s,Mac,Reader,query,line,69,70 points,derived
+L.DiskWrites,count/s,Mac,Reader,query,line,69,70 points,derived
+L.DiskReadLatency,ms,Mac,Reader,query,line,68,70 points,derived
+L.DiskWriteLatency,ms,Mac,Reader,query,line,69,70 points,derived
+L.DiskReadErrors,count/s,Mac,Reader,query,line,69,70 points,derived
+L.DiskWriteErrors,count/s,Mac,Reader,query,line,69,70 points,derived
+L.DiskReadWritten,B/s,Mac,Reader,query,line,69,70 points,derived
+L.BatteryCharge,%,internal battery,Reader,query,line,70,70 points,derived
+L.BatteryPower,W,internal battery,Reader,query,line,70,70 points,derived
+L.BatteryCharging,boolean,internal battery,Reader,query,line,70,70 points,derived
+L.BatteryHealth,%,internal battery,Reader,query,line,70,70 points,derived
+L.BatteryCycles,count,internal battery,Reader,query,line,70,70 points,derived
+L.BatteryAdapter,W,internal battery,Reader,query,line,70,70 points,derived
+L.RecordingCpu,%,recorder,Reader,query,line,69,70 points,derived
+L.RecordingFootprint,B,recorder,Reader,query,line,70,70 points,derived
+A.cpu_ns,ns,bundle path or executable,Ranking,query,known contributors,510,App keys over 70 ticks,derived
+A.resident_bytes,B,bundle path or executable,Ranking,query,known contributors,542,App keys over 70 ticks,derived
+A.disk_bytes,B,bundle path or executable,Ranking,query,known contributors,510,App keys over 70 ticks,derived
+A.energy_nj,nJ,bundle path or executable,Ranking,query,known contributors,510,App keys over 70 ticks,derived
+A.disk_read_bytes,B,bundle path or executable,Ranking,query,known contributors,510,App keys over 70 ticks,derived
+A.disk_written_bytes,B,bundle path or executable,Ranking,query,known contributors,510,App keys over 70 ticks,derived
+A.idle_wakeups,count,bundle path or executable,Ranking,query,known contributors,510,App keys over 70 ticks,derived
+A.pageins,count,bundle path or executable,Ranking,query,known contributors,510,App keys over 70 ticks,derived
+A.footprint_bytes,B,bundle path or executable,Ranking,query,known contributors,542,App keys over 70 ticks,derived
+A.threads,count,bundle path or executable,Ranking,query,known contributors,512,App keys over 70 ticks,derived
+T.run,ID,run + tick,Recorder,part,header,2,2 parts,shared
+T.boot,ID,run + tick,Recorder,part,header,2,2 parts,shared
+T.part,index,run + tick,Recorder,part,header,2,2 parts,shared
+T.tick,sequence,run + tick,Recorder,1 s,sample,70,70 ticks,shared
+T.wall_ns,ns,run + tick,Recorder,1 s,sample,70,70 ticks,shared
+T.awake_ns,ns,run + tick,Recorder,1 s,sample,70,70 ticks,shared
+T.continuous_ns,ns,run + tick,Recorder,1 s,sample,70,70 ticks,shared
+T.elapsed_ns,ns,run + tick,Recorder,1 s,sample,69,70 ticks,shared
+T.sources,bit mask,run + tick,Recorder,1 s,sample,70,70 ticks,shared
+I.pid,ID,boot + unique ID (PID alone if unknown),Processes,observation,identity,9028,9028 process entries,sweep + tracker
+I.unique_id,ID,boot + unique ID (PID alone if unknown),Processes,observation,identity,4857,9028 process entries,sweep + tracker
+I.pid_version,version,boot + unique ID (PID alone if unknown),Processes,observation,identity,4857,9028 process entries,sweep + tracker
+I.start_awake_ns,ns,boot + unique ID (PID alone if unknown),Processes,observation,identity,2826,9028 process entries,sweep + tracker
+I.program,index,boot + unique ID (PID alone if unknown),Processes,observation,identity,4789,9028 process entries,sweep + tracker
+I.executable_name,name,bundle path or executable,Processes,observation,program,1156,1156 program entries,sweep + tracker
+I.app_path,path,bundle path or executable,Processes,observation,program,243,1156 program entries,sweep + tracker
+I.attribution,state,boot + unique ID (PID alone if unknown),Processes,1 s,App assigned,53402,55180 rows,sweep + tracker
+E.number,sequence,run + event number,Tracker,event,order,6298,6298 events,see breakdown
+E.coalition,ID,run + event number,Tracker,event,start association,1493,2674 starts,see breakdown
+E.noticed,code,run + event number,Tracker,event,exit notice,2666,2666 exits,see breakdown
+I.interface,index + name,interface index + name,Interfaces,as seen,table,64,2 parts,0.12
+I.core_clock,kHz,core + state index,System,as seen,table,600,2 parts,0.12
+I.disk_driver,ID + name,driver + media IDs,Disks,as seen,table,2,2 parts,0.47
+I.disk_media,ID,driver + media IDs,Disks,as seen,table,2,2 parts,0.47
+I.coalition,ID,resource coalition,Coalitions,as seen,table,1451,2 parts,2.31
+G.cpu_ns,ns,executable within App,Ranking,query,known contributors,1,groups in collector App,derived
+G.resident_bytes,B,executable within App,Ranking,query,known contributors,1,groups in collector App,derived
+G.disk_bytes,B,executable within App,Ranking,query,known contributors,1,groups in collector App,derived
+G.energy_nj,nJ,executable within App,Ranking,query,known contributors,1,groups in collector App,derived
+G.disk_read_bytes,B,executable within App,Ranking,query,known contributors,1,groups in collector App,derived
+G.disk_written_bytes,B,executable within App,Ranking,query,known contributors,1,groups in collector App,derived
+G.idle_wakeups,count,executable within App,Ranking,query,known contributors,1,groups in collector App,derived
+G.pageins,count,executable within App,Ranking,query,known contributors,1,groups in collector App,derived
+G.footprint_bytes,B,executable within App,Ranking,query,known contributors,1,groups in collector App,derived
+G.threads,count,executable within App,Ranking,query,known contributors,1,groups in collector App,derived
+P.user_ns_absence,reason,process row,Processes,1 s,withheld,3473,55180 rows,7.51
+P.system_ns_absence,reason,process row,Processes,1 s,withheld,3473,55180 rows,7.51
+T.battery_fresh,bit,run + tick,Battery,60 s,fresh read,2,70 ticks,0.00 rounded

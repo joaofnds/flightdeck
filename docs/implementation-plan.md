@@ -529,6 +529,8 @@ Use the questions people bring to the timeline to prioritize depth within each s
 
 **C1. Inventory.** The acquisition owner maintains a row for each reading exposed by Activity Monitor, iStat Menus, the sysmon dashboards, System Information, Stats, TG Pro, Mac Performance Monitor, btop and TMOG, plus the fields needed by the three [incident questions](incident-reconstruction.md#decision-criteria-set-before-code-inspection). Record source, units, scope, cadence, identity, permissions, availability, measured cost, retention, replay check and owner. Mark each recorded with evidence, missing, or inaccessible with a tested reason. Each feasible missing reading needs a delivery owner. An inaccessible or deferred outcome remains open until its limitation is accepted.
 
+The [coverage inventory](coverage.md) pairs each investigation with the evidence a private recording can replay. Check the remaining reference views and compare with installed readings after O2 before closing C1.
+
 | Acceptance and owner | Production change and deciding test |
 | --- | --- |
 | **C2. Processes** · acquisition (S4) | Separate missed discovery from lost accounting in E1. Exercise births during a sweep, immediate reaping and a build with known children. Test parent identity, event order, dropped notices and independently readable fields. Report starts seen over actual starts, full-buffer losses and CPU coverage separately. Meet the build target defined in phase 0. |
@@ -580,7 +582,7 @@ Keep the native renderer, independent collector, append path and immutable files
 | Q3 | Q1–Q2, R4–R5 | Codex | Verified in private recordings with a first-frame exception | [f83a8278, 975dac94, worker and cache checks](#q3-verification) | Keep the reopen check in R7. |
 | Q4 | Q3, R7, files switch released | Desktop | Proposed | Pending | Replay the older spike from Live. |
 | V1 | Q3, P5 | Codex | Verified in private recordings | [f75dfda6, spike, hold and return to Live](#v1-verification) | Retain the overlap and rank checks. |
-| C1 | O2, after v1 | Acquisition | Proposed | Pending | Compare the inventory with observed source coverage. |
+| C1 | O2, after v1 | Acquisition | Private baseline, installed comparison pending | [8a9e9ef2, sealed replay and reference readings](coverage.md) | Verify conditional fields and repeat on the installed build after O2. |
 | C2 | E3, P2 for identity changes | Acquisition | Short builds met the discovery target | [Startup, sweep, shutdown and build trials](process-discovery.md#discovery-checks) | Check coverage across all build descendants. Lifetime CPU remains unavailable for most immediately reaped jobs. |
 | C3 | C1 | Acquisition | Proposed | Pending | Fail one sensor and swap two channel identities. |
 | C6 | E3, user decision on sensitive data | Product and recording | Proposed | Pending | Define detail, consent, redaction and expiry on synthetic inputs. |
