@@ -148,11 +148,28 @@ fn run_start_with(flightdeck: &Path, folder: &str, commands: &[String]) -> Resul
         .map_err(|error| format!("{}: {error}", flightdeck.display()))?;
 
     let stream = run_socket_connect(socket_text, || run_start_running(&mut app, &log_path))?;
+    run_start_answering(&stream)?;
     println!(
         "{}",
         serde_json::json!({"ok": true, "result": {"socket": socket_text, "pid": app.id()}})
     );
     run_socket_ask(stream, commands)
+}
+
+/// Asks the app on `stream` for its commands and says where it did not answer, since an app
+/// whose window never opened, as on a Mac with no window server, still takes connections.
+fn run_start_answering(mut stream: &UnixStream) -> Result<(), String> {
+    writeln!(stream, "help").map_err(|error| error.to_string())?;
+    let mut reply = String::new();
+    BufReader::new(stream)
+        .take(REPLY_LIMIT)
+        .read_line(&mut reply)
+        .map_err(|error| error.to_string())?;
+    if reply.starts_with("{\"ok\":true") {
+        return Ok(());
+    }
+
+    Err(format!("the app took no commands: {}", reply.trim_end()))
 }
 
 /// Waits the pause between two tries of the socket, and says where the app ended before it
@@ -280,13 +297,16 @@ fn arguments() -> Result<(Source, Vec<String>), String> {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{self, ErrorKind, Write};
-    use std::os::unix::net::UnixListener;
+    use std::io::{self, BufRead, BufReader, ErrorKind, Write};
+    use std::os::unix::net::{UnixListener, UnixStream};
 
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
 
-    use super::{CONNECT_ATTEMPTS_MAX, REPLY_LIMIT, run_ask, run_socket_connect, run_start_with};
+    use super::{
+        CONNECT_ATTEMPTS_MAX, REPLY_LIMIT, run_ask, run_socket_connect, run_start_answering,
+        run_start_with,
+    };
 
     /// A stand-in for `flightdeck` at `folder`, which logs the arguments it was given and ends
     /// with status 3 before it takes any command.
@@ -358,6 +378,39 @@ mod tests {
 
         assert!(error.contains("SUN_LEN"), "{error}");
         assert!(!folder.exists());
+    }
+
+    #[test]
+    fn run_start_reports_an_app_that_takes_connections_but_never_answers() {
+        // Goal: a start reports success only once the app answers a command, since an app
+        // whose window never opened, as with no window server, still accepts connections.
+        // Method: answer the start's first command as the app's socket does when its window
+        // never replies, then as it does when it replies, and read each result.
+        let unanswered = r#"{"ok":false,"error":"no reply from the window: timed out"}"#;
+        let answered = r#"{"ok":true,"result":["help"]}"#;
+
+        let results = [unanswered, answered].map(|reply| {
+            let (mut app, start) = UnixStream::pair().unwrap();
+            let answering = std::thread::spawn(move || {
+                let mut asked = String::new();
+                BufReader::new(&app).read_line(&mut asked).unwrap();
+                writeln!(app, "{reply}").unwrap();
+                asked
+            });
+            let result = run_start_answering(&start);
+            (result, answering.join().unwrap())
+        });
+
+        let [(refused, refused_asked), (accepted, accepted_asked)] = results;
+        assert_eq!(
+            refused,
+            Err(format!("the app took no commands: {unanswered}"))
+        );
+        assert_eq!(accepted, Ok(()));
+        assert_eq!(
+            (refused_asked.as_str(), accepted_asked.as_str()),
+            ("help\n", "help\n")
+        );
     }
 
     /// Pages that went away, so nothing more can be written to them.
