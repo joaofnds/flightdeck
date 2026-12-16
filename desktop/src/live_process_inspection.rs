@@ -86,11 +86,7 @@ impl LiveDashboard {
         self.incident.borrow_mut().cancel_inspection();
     }
 
-    pub(in crate::live_dashboard) fn find_processes(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn find_processes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(chart) = self.files_chart_shown() else {
             return;
         };

@@ -59,6 +59,7 @@ impl LiveDashboard {
             "rows": rows,
             "table": self.page_report_table(),
             "settings": self.page_report_settings(),
+            "process": self.process_report(),
         })
     }
 
@@ -449,12 +450,14 @@ impl LiveDashboard {
         })
     }
 
-    /// The App picker: the App it names, the line beside it and whether its choices are open.
+    /// The App picker: the App it names, the line beside it, whether its choices are open and
+    /// whether Find process shows beside it.
     fn page_report_app_selector(&self) -> Value {
         json!({
             "label": self.app_selector_label(),
             "context": self.app_selector_context(),
             "open": self.picker == Some(Picker::App),
+            "find_process": self.find_process_shown(),
         })
     }
 

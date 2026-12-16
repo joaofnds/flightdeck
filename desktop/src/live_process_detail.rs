@@ -13,6 +13,10 @@ use crate::charts::{BLUE, FOCUS_RING, MUTED, ORANGE, PANEL, TEXT};
 use crate::live_controls::control;
 use num_traits::ToPrimitive;
 
+#[cfg(feature = "automation")]
+#[path = "live_process_control.rs"]
+mod control;
+
 const PAGE: usize = 8;
 const NO_READING: &str = "No reading at this second. Choose Whole range to search nearby.";
 const SEARCHING: &str = "Searching the recording…";

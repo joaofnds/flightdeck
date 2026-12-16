@@ -46,6 +46,7 @@ pub(super) fn execute(
         "hold-highest" => execute_hold_highest(words, dashboard, window, cx),
         "hover" => execute_hover(words, dashboard, window, cx),
         "line" => execute_line(words, dashboard, cx),
+        "process" => execute_process(words, dashboard, window, cx),
         "section" => execute_section(words, dashboard, window, cx),
         "sort-apps" => execute_sort_apps(words, dashboard, cx),
         "step" => execute_step(words, dashboard, window, cx),
@@ -295,6 +296,36 @@ fn execute_line(
         }
         assert_eq!(dashboard.hidden.contains(&key), hidden);
     });
+    Ok(Value::Null)
+}
+
+/// Presses a control of the process search. The second word names it: find opens the search
+/// from Apps, search leaves its field holding the words after it, open presses the row of the
+/// result whose key the next word gives, and any other word presses the control page answers
+/// under that word.
+fn execute_process(
+    words: &[&str],
+    dashboard: &Entity<LiveDashboard>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<Value, String> {
+    let press = word(words, 1)?;
+    let text = words.get(2..).unwrap_or_default().join(" ");
+    if press == "find" {
+        let shown = dashboard.read(cx);
+        let mut rows = shown.rows.iter().take(ROWS_MAX);
+        let drawn = !shown.settings.open && !shown.inspecting_processes();
+        if !drawn || !shown.find_process_shown() || !rows.any(|row| matches!(row, Row::AppSelector))
+        {
+            return Err("the page shows no Find process control".into());
+        }
+        dashboard.update(cx, |dashboard, cx| dashboard.find_processes(window, cx));
+        return Ok(Value::Null);
+    }
+
+    dashboard.update(cx, |dashboard, cx| {
+        dashboard.process_press(press, &text, window, cx)
+    })?;
     Ok(Value::Null)
 }
 
