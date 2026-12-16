@@ -16,13 +16,18 @@ impl LiveDashboard {
     /// The buttons beside the picker: back to the last 15 minutes while zoomed, and to the
     /// latest reading while paused.
     pub(crate) fn range_buttons(&self, latest: AnyElement, cx: &mut Context<Self>) -> Div {
-        let zoomed = self.displayed_range() != Range::History;
         div()
             .flex()
             .items_center()
             .gap(px(4.0))
-            .children(zoomed.then(|| Self::reset_button(cx)))
+            .children(self.range_resets().then(|| Self::reset_button(cx)))
             .child(latest)
+    }
+
+    /// Whether the page shows the control that goes back to the last 15 minutes, which it does
+    /// while it shows any other range.
+    pub(crate) fn range_resets(&self) -> bool {
+        self.displayed_range() != Range::History
     }
 
     fn reset_button(cx: &mut Context<Self>) -> impl IntoElement {
@@ -91,7 +96,7 @@ impl LiveDashboard {
     }
 
     fn custom_range(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let minutes = crate::time_range::whole_minutes(self.picker_window());
+        let minutes = self.range_custom_minutes();
         div()
             .flex()
             .items_center()
@@ -104,26 +109,21 @@ impl LiveDashboard {
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .child(Self::step_button(
-                        "time-custom-less",
-                        "−",
-                        minutes.saturating_sub(1),
-                        cx,
-                    ))
+                    .child(Self::step_button("time-custom-less", "−", -1, cx))
                     .child(
                         div()
                             .min_w(px(56.0))
                             .text_center()
                             .child(format!("{minutes} min")),
                     )
-                    .child(Self::step_button("time-custom-more", "+", minutes + 1, cx)),
+                    .child(Self::step_button("time-custom-more", "+", 1, cx)),
             )
     }
 
     fn step_button(
         label: &'static str,
         glyph: &'static str,
-        minutes: u64,
+        minutes_delta: i64,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         div()
@@ -139,9 +139,23 @@ impl LiveDashboard {
             .bg(rgb(RAISED))
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.set_range(Range::minutes(minutes.max(1)), cx);
+                this.range_custom_step(minutes_delta, cx);
             }))
             .child(glyph)
+    }
+
+    /// Shows `minutes_delta` minutes more than the picker's custom range reads, and never under
+    /// one minute.
+    pub(crate) fn range_custom_step(&mut self, minutes_delta: i64, cx: &mut Context<Self>) {
+        let minutes = self.range_custom_minutes();
+        let stepped = minutes.saturating_add_signed(minutes_delta).max(1);
+
+        self.set_range(Range::minutes(stepped), cx);
+    }
+
+    /// The minutes the picker's custom range reads, those the charts show.
+    pub(crate) fn range_custom_minutes(&self) -> u64 {
+        crate::time_range::whole_minutes(self.picker_window())
     }
 
     /// The seconds the picker reads, the charts' own, or the range laid against second 0 until
