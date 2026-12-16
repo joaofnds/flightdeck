@@ -207,8 +207,13 @@ impl LiveDashboard {
             unreachable!("only a window the files draw opens their live recording again");
         };
 
+        // A window that opened over no live recording keeps the saved one it shows.
+        let Some(live) = chart.window.live.clone() else {
+            return;
+        };
+
         self.incident.borrow_mut().invalidate();
-        chart.reopen(chart.window.live.clone());
+        chart.reopen(live);
         self.range = self.range.for_another_recording();
     }
 
@@ -915,8 +920,8 @@ pub(crate) type Clock = Box<dyn Fn() -> SystemTime>;
 /// recording keeps too.
 struct FilesWindow {
     /// The recording the window opened over, the live Mac's, which it draws again once it shows
-    /// no recording the user opened.
-    live: PathBuf,
+    /// no recording the user opened: none where it opened over a saved recording alone.
+    live: Option<PathBuf>,
     /// The clock whose second the range of each read ends at while the page follows the Mac.
     clock: Clock,
     /// What wakes the page when the files change, none before the app gives it.
@@ -1024,7 +1029,7 @@ impl FilesChart {
     fn new(recording: PathBuf) -> Self {
         Self {
             window: FilesWindow {
-                live: recording.clone(),
+                live: Some(recording.clone()),
                 clock: Box::new(SystemTime::now),
                 signal: None,
                 plot_pixels: OVERVIEW_PLOT_PIXELS,
@@ -1068,7 +1073,7 @@ impl FilesChart {
     /// Where the readings of the files come from: the live Mac's recording the window opened over,
     /// or a recording the user opened in its place.
     fn source(&self) -> SourceMode {
-        if self.recording == self.window.live {
+        if self.window.live.as_ref() == Some(&self.recording) {
             SourceMode::Live
         } else {
             SourceMode::Recorded
