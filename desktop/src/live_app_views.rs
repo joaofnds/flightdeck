@@ -75,20 +75,7 @@ impl LiveDashboard {
                         select(&label, 300.0)
                             .debug_selector(|| "app-select".to_owned())
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.picker = toggle(this.picker, Picker::App);
-                                this.app_list.shown = None;
-                                // A person opens the picker to find an App, so its search
-                                // starts empty, over the first ten, and takes their keystrokes
-                                // at once.
-                                if this.picker == Some(Picker::App) {
-                                    let Some(search) = &this.app_list.search else {
-                                        unreachable!("create_dashboard_with sets the App search");
-                                    };
-                                    search.update(cx, |search, cx| search.clear(window, cx));
-                                    window.focus(&search.focus_handle(cx), cx);
-                                }
-                                this.rebuild();
-                                cx.notify();
+                                this.app_picker_press(window, cx);
                             })),
                     ),
             )
@@ -103,6 +90,23 @@ impl LiveDashboard {
                     .child(context),
             )
             .child(self.find_process_button(cx))
+    }
+
+    /// Opens the App picker, or closes it where it was open, as a press on it does.
+    pub(crate) fn app_picker_press(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        self.picker = toggle(self.picker, Picker::App);
+        self.app_list.shown = None;
+        // A person opens the picker to find an App, so its search starts empty, over the first
+        // ten, and takes their keystrokes at once.
+        if self.picker == Some(Picker::App) {
+            let Some(search) = &self.app_list.search else {
+                unreachable!("create_dashboard_with sets the App search");
+            };
+            search.update(cx, |search, cx| search.clear(window, cx));
+            window.focus(&search.focus_handle(cx), cx);
+        }
+        self.rebuild();
+        cx.notify();
     }
 
     /// What the App picker names: the App the page shows, or why it shows none.
@@ -279,7 +283,8 @@ impl LiveDashboard {
         self.app_open(key);
     }
 
-    fn app_open(&mut self, key: AppKey) {
+    /// Shows the App with `key` and closes the picker, as a press on the App's row does.
+    pub(crate) fn app_open(&mut self, key: AppKey) {
         self.request.app = Some(key);
         self.request.executable = None;
         self.picker = None;
@@ -318,23 +323,41 @@ impl LiveDashboard {
         true
     }
 
-    /// The picker's row of the App at `index`, which closes the table's panel when `last`.
-    pub fn app_row(&self, index: usize, last: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// What the picker's row of the App at `index` draws, or the notice that stands for a row
+    /// whose App the shown second does not hold or whose key cannot be read.
+    pub(crate) fn app_row_text(&self, index: usize) -> Result<AppRow<'_>, String> {
         let Some(app) = self.app_at(index) else {
-            return unavailable("App row unavailable");
+            return Err("App row unavailable".into());
         };
-        let key = match app_key(app) {
-            Ok(key) => key,
-            Err(error) => return unavailable(&error),
-        };
-        let selected = self.request.app.as_ref() == Some(&key);
+        let key = app_key(app)?;
+
         let highlighted = self
             .app_list
             .shown
             .as_ref()
             .and_then(AppChoices::highlighted_key)
             == Some(&app["key"]);
-        let texts = AppColumn::ALL.map(|column| column.cell(app));
+        Ok(AppRow {
+            app,
+            selected: self.request.app.as_ref() == Some(&key),
+            key,
+            highlighted,
+            texts: AppColumn::ALL.map(|column| column.cell(app)),
+        })
+    }
+
+    /// The picker's row of the App at `index`, which closes the table's panel when `last`.
+    pub fn app_row(&self, index: usize, last: bool, cx: &mut Context<Self>) -> AnyElement {
+        let AppRow {
+            app,
+            key,
+            selected,
+            highlighted,
+            texts,
+        } = match self.app_row_text(index) {
+            Ok(row) => row,
+            Err(notice) => return unavailable(&notice),
+        };
         let disk_selector = format!(
             "app-disk:{}:{}:{}",
             key.kind,
@@ -407,7 +430,7 @@ impl LiveDashboard {
             row = row.child(self.app_list_columns_button(cell, column, cx));
         }
 
-        let count_line = self.app_list.shown.as_ref().map(AppChoices::count_line);
+        let count_line = self.app_list_count_line();
         let matched = self.app_list.shown.as_ref().is_none_or(AppChoices::matched);
 
         div()
@@ -477,13 +500,7 @@ impl LiveDashboard {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let heading = column.heading();
-        let label = if self.app_list.order.column != column {
-            heading.to_owned()
-        } else if self.app_list.order.descending {
-            format!("{heading} \u{2193}")
-        } else {
-            format!("{heading} \u{2191}")
-        };
+        let label = self.app_list_heading(column);
 
         cell.id(SharedString::from(format!("app-heading-{heading}")))
             .role(gpui::Role::Button)
@@ -492,12 +509,34 @@ impl LiveDashboard {
             .tab_stop(true)
             .focus(crate::charts::focus_ring)
             .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.app_list.order = this.app_list.order.clicked(column);
-                this.rebuild();
-                cx.notify();
-            }))
+            .on_click(cx.listener(move |this, _, _, cx| this.app_list_sort(column, cx)))
             .child(label)
+    }
+
+    /// What the heading of `column` reads: its name, with an arrow where the Apps are sorted by
+    /// it, down for the most first.
+    pub(crate) fn app_list_heading(&self, column: AppColumn) -> String {
+        let heading = column.heading();
+        if self.app_list.order.column != column {
+            heading.to_owned()
+        } else if self.app_list.order.descending {
+            format!("{heading} \u{2193}")
+        } else {
+            format!("{heading} \u{2191}")
+        }
+    }
+
+    /// The line beside the search field, how many Apps match and how many the picker lists, or
+    /// none before the shown second's Apps arrive.
+    pub(crate) fn app_list_count_line(&self) -> Option<String> {
+        self.app_list.shown.as_ref().map(AppChoices::count_line)
+    }
+
+    /// Sorts the picker's Apps as a press on the heading of `column` does.
+    pub(crate) fn app_list_sort(&mut self, column: AppColumn, cx: &mut Context<Self>) {
+        self.app_list.order = self.app_list.order.clicked(column);
+        self.rebuild();
+        cx.notify();
     }
 
     fn app_at(&self, index: usize) -> Option<&Value> {
@@ -768,7 +807,7 @@ pub enum AppColumn {
 
 impl AppColumn {
     /// The App table's columns, in the order of their cells.
-    const ALL: [Self; 8] = [
+    pub(crate) const ALL: [Self; 8] = [
         Self::Name,
         Self::Members,
         Self::Cpu,
@@ -779,7 +818,7 @@ impl AppColumn {
         Self::Disk,
     ];
 
-    fn heading(self) -> &'static str {
+    pub(crate) fn heading(self) -> &'static str {
         match self {
             Self::Name => "App",
             Self::Members => "Members",
@@ -836,6 +875,19 @@ impl AppColumn {
             },
         }
     }
+}
+
+/// What the picker's row of one App draws.
+pub(crate) struct AppRow<'app> {
+    /// The App as the files list it at the shown second.
+    pub(crate) app: &'app Value,
+    pub(crate) key: AppKey,
+    /// Whether the page shows this App.
+    pub(crate) selected: bool,
+    /// Whether Return opens this App.
+    pub(crate) highlighted: bool,
+    /// The text of each cell, in the order of `AppColumn::ALL`.
+    pub(crate) texts: [String; 8],
 }
 
 /// The App picker's search field, which keeps only the Apps whose name contains its text.

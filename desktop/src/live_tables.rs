@@ -34,9 +34,7 @@ impl LiveDashboard {
                             select(&selected, 244.6)
                                 .debug_selector(|| "process-group-picker".into())
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.picker = toggle(this.picker, Picker::ProcessGroup);
-                                    this.rebuild();
-                                    cx.notify();
+                                    this.process_group_picker_press(cx);
                                 })),
                         ),
                     ),
@@ -58,6 +56,22 @@ impl LiveDashboard {
             bar = bar.child(self.process_group_options(cx));
         }
         bar
+    }
+
+    /// Opens the Process group picker, or closes it where it was open, as a press on it does.
+    pub(crate) fn process_group_picker_press(&mut self, cx: &mut Context<Self>) {
+        self.picker = toggle(self.picker, Picker::ProcessGroup);
+        self.rebuild();
+        cx.notify();
+    }
+
+    /// Shows the histories of the process group with key `group`, or of every group for none,
+    /// and closes the picker, as a press on the picker's choice does.
+    pub(crate) fn process_group_pick(&mut self, group: Option<String>, cx: &mut Context<Self>) {
+        self.picker = None;
+        self.select_executable(group);
+        self.rebuild();
+        cx.notify();
     }
 
     /// The line beside the picker: what the process histories cover, or why a group has none.
@@ -85,12 +99,7 @@ impl LiveDashboard {
         let mut options = div().flex().flex_col().gap(px(2.0)).max_w(px(360.0)).child(
             control("All process groups")
                 .debug_selector(|| "all-process-groups".into())
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.picker = None;
-                    this.select_executable(None);
-                    this.rebuild();
-                    cx.notify();
-                })),
+                .on_click(cx.listener(|this, _, _, cx| this.process_group_pick(None, cx))),
         );
         for group in self.reading_executables().iter().take(512) {
             let key = group.key.clone();
@@ -99,10 +108,7 @@ impl LiveDashboard {
                 control(&group.name)
                     .debug_selector(move || selector.clone())
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.picker = None;
-                        this.select_executable(Some(key.clone()));
-                        this.rebuild();
-                        cx.notify();
+                        this.process_group_pick(Some(key.clone()), cx);
                     })),
             );
         }
