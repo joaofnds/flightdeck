@@ -66,7 +66,13 @@ they ran. `discarded_pages` counts pages completed for obsolete requests.
 `show` shows and
 focuses this window as a click on the menu bar icon does, so once `profile-resume` has run it
 starts a measurement epoch; `minimize` minimizes it. `rows` lists the page's rows, which
-`reveal ROW_KEY` scrolls to the top. `hovers` reports the latest 64 chart hovers, oldest
+`reveal ROW_KEY` scrolls to the top. `page` answers what the page shows as data, so reading a
+chart, a ranking or a card takes no screenshot: the range and the second the window shows,
+then every row in the window's order, each with its `key`, its `kind` and what its view draws.
+A row's `charts` give each chart's reading and each line's reading at the shown second, its
+`readings` give a card's labelled readings, and its `rankings` give each ranking card's Apps
+in the card's order. The rows of the Apps page's tables and of the Computer page's inventory
+answer their key and kind only. `hovers` reports the latest 64 chart hovers, oldest
 first, each with its page, its second and `complete_ms`, the time the app measured from
 handling the pointer move to the page holding that second's complete readings. It is null
 for a hover that ended, or whose read failed, before then. `count` counts every hover since

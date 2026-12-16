@@ -540,6 +540,7 @@ fn execute(
         }
         "range" => execute_range(words, dashboard, cx),
         "rows" => Ok(rows(dashboard.read(cx))),
+        "page" => Ok(dashboard.read(cx).page_report()),
         "hovers" => Ok(dashboard.read(cx).hover_timings.report()),
         "show" => {
             dashboard.update(cx, |dashboard, cx| dashboard.window_show(window, cx));
@@ -550,13 +551,7 @@ fn execute(
             Ok(Value::Null)
         }
         "navigate" => navigate(word(words, 1)?, dashboard, cx),
-        "inspect" => {
-            let second = word(words, 1)?
-                .parse::<u64>()
-                .map_err(|error| error.to_string())?;
-            dashboard.update(cx, |dashboard, cx| dashboard.inspect(second, cx));
-            Ok(Value::Null)
-        }
+        "inspect" => execute_inspect(words, dashboard, cx),
         "live" => {
             dashboard.update(cx, |dashboard, cx| {
                 if dashboard.request.second.is_some() {
@@ -594,6 +589,19 @@ fn execute(
     }
 }
 
+fn execute_inspect(
+    words: &[&str],
+    dashboard: &Entity<LiveDashboard>,
+    cx: &mut App,
+) -> Result<Value, String> {
+    let second = word(words, 1)?
+        .parse::<u64>()
+        .map_err(|error| error.to_string())?;
+
+    dashboard.update(cx, |dashboard, cx| dashboard.inspect(second, cx));
+    Ok(Value::Null)
+}
+
 fn execute_range(
     words: &[&str],
     dashboard: &Entity<LiveDashboard>,
@@ -628,6 +636,7 @@ const HELP: &[&str] = &[
     "profile-resume",
     "range MINUTES",
     "state",
+    "page",
     "rows",
     "hovers",
     "show",
@@ -940,6 +949,9 @@ fn number(words: &[&str], index: usize) -> Result<f32, String> {
     }
     Ok(value)
 }
+
+#[path = "control_page.rs"]
+mod page;
 
 #[cfg(test)]
 #[path = "control_tests.rs"]

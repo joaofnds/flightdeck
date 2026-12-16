@@ -1,0 +1,443 @@
+//! What a page shows, as data. The socket's `page` command answers every row of the page in the
+//! window's order, each with the readings its view draws, so a test or an agent reads a chart, a
+//! table or a card without the screen.
+
+use std::rc::Rc;
+
+use serde_json::{Value, json};
+
+use crate::data::Panel;
+use crate::hardware_layout::CALLOUTS;
+use crate::live_app_charts::Metric;
+use crate::live_chart_view::{AbsentChart, chart_legend_key};
+use crate::live_dashboard::{LiveDashboard, Row};
+use crate::live_presentation::Quantity;
+use crate::live_rankings::view as rankings_view;
+use crate::live_sections::Section;
+
+/// The rows one answer lists, matching the dashboard's own row bound.
+const ROWS_MAX: usize = 4096;
+/// The lines one chart's answer lists, as many as its legend shows.
+const LINES_MAX: usize = 16;
+/// The charts one row's answer lists, as many as the widest row draws side by side.
+const ROW_CHARTS_MAX: usize = 3;
+
+impl LiveDashboard {
+    /// The page as the window shows it now: where it stands in time, then each of its rows.
+    pub(crate) fn page_report(&self) -> Value {
+        let window = self.view_window();
+        let rows: Vec<Value> = self
+            .rows
+            .iter()
+            .take(ROWS_MAX)
+            .enumerate()
+            .filter(|(_, row)| !matches!(row, Row::Spacer(_)))
+            .map(|(index, row)| self.page_report_row(index, row))
+            .collect();
+
+        json!({
+            "route": self.request.route,
+            "status": self.status(),
+            "error": self.error,
+            "range": self.range_label(),
+            "first_second": window.map(|window| window.first),
+            "last_second": window.map(|window| window.first + window.span - 1),
+            "shown_second": self.shown_second(),
+            "held_second": self.pinned_second(),
+            "hover_second": self.chart_hover.as_ref().map(|hover| hover.second),
+            "rows": rows,
+        })
+    }
+
+    /// One row: its place in the page's list, its key, its kind and what its view draws.
+    fn page_report_row(&self, index: usize, row: &Row) -> Value {
+        let mut report = self.page_report_row_content(row);
+        assert!(report.is_object());
+
+        report["index"] = json!(index);
+        report["key"] = json!(row.layout_key());
+        report["kind"] = json!(page_report_row_kind(row));
+        report
+    }
+
+    /// What the view of `row` draws.
+    fn page_report_row_content(&self, row: &Row) -> Value {
+        match row {
+            Row::Summary => json!({"cards": self.page_report_cards()}),
+            Row::Charts { panels, .. } | Row::ContextCharts { panels, .. } => {
+                json!({"charts": self.page_report_charts(panels.iter())})
+            }
+            Row::Heading(title) => {
+                json!({"title": title, "note": crate::live_views::heading_note(title)})
+            }
+            Row::Disclosure(section) => self.page_report_disclosure(*section),
+            Row::OverviewStatus => self.page_report_overview_status(),
+            Row::Temperature {
+                sensor_key,
+                label,
+                panel,
+                ..
+            } => {
+                let quantities = self.temperature_quantities(sensor_key, label);
+                self.page_report_card(panel.as_ref(), quantities)
+            }
+            Row::BatteryState(panel) => {
+                self.page_report_card(panel.as_ref(), self.battery_details_quantities())
+            }
+            Row::SystemContext(panel) => {
+                self.page_report_card(panel.as_ref(), self.system_context_quantities())
+            }
+            Row::EnergyCooling { fans, thermal } => {
+                self.page_report_cooling(fans.as_ref(), thermal.as_ref())
+            }
+            Row::MemoryQuantities => {
+                json!({"readings": page_report_quantities(self.memory_quantities_readings())})
+            }
+            Row::OverviewRankings(slots) => self.page_report_overview_rankings(slots),
+            Row::OverviewAppHistories(slots) => self.page_report_app_histories(slots),
+            Row::OverviewAnalysis(panel) => self.page_report_analysis(panel.as_ref()),
+            Row::MemoryAttribution(panel) => self.page_report_memory_attribution(panel.as_ref()),
+            Row::AppAttribution(metric, panel) => {
+                self.page_report_app_attribution(*metric, panel.as_ref())
+            }
+            Row::CPUTop(panel) => self.page_report_cpu_top(panel.as_ref()),
+            Row::CPUActivity => json!({"cores": self.page_report_cores()}),
+            Row::CPUHistory => json!({"history": self.page_report_history()}),
+            Row::Hardware => self.page_report_hardware(),
+            Row::AppSelector
+            | Row::ProcessGroupBar
+            | Row::ProcessGroupingAbout
+            | Row::AppColumns
+            | Row::ExecutableColumns
+            | Row::App(_)
+            | Row::Executable(_)
+            | Row::Inventory => json!({}),
+            Row::Spacer(_) => unreachable!("a spacer shows nothing, so the page lists none"),
+        }
+    }
+
+    fn page_report_cards(&self) -> Vec<Value> {
+        self.summary_cards()
+            .iter()
+            .map(|card| json!({"label": card.label, "reading": card.reading, "note": card.note}))
+            .collect()
+    }
+
+    fn page_report_disclosure(&self, section: Section) -> Value {
+        json!({
+            "section": section.id(),
+            "title": section.title(),
+            "expanded": self.sections.expanded(section),
+        })
+    }
+
+    fn page_report_charts<'panels>(
+        &self,
+        panels: impl Iterator<Item = &'panels Rc<Panel>>,
+    ) -> Vec<Value> {
+        panels
+            .take(ROW_CHARTS_MAX)
+            .map(|panel| self.page_report_chart(panel))
+            .collect()
+    }
+
+    /// One chart's card: its heading, the reading it names at the shown second, and each line of
+    /// its legend with that line's reading there.
+    fn page_report_chart(&self, panel: &Panel) -> Value {
+        let index = self.chart_inspection_index(panel);
+        let lines: Vec<Value> = panel
+            .lines
+            .iter()
+            .take(LINES_MAX)
+            .enumerate()
+            .map(|(line_index, line)| {
+                json!({
+                    "name": line.name,
+                    "reading": self.chart_line_reading(panel, line_index, index),
+                    "hidden": self.hidden.contains(&chart_legend_key(panel, line_index)),
+                })
+            })
+            .collect();
+
+        json!({
+            "id": panel.id,
+            "title": panel.title,
+            "kind": panel.kind,
+            "unit": panel.unit,
+            "reading": self.chart_headline(panel, index),
+            "caption": panel.caption,
+            "lines": lines,
+        })
+    }
+
+    /// The chart of `panel`, or where the row has none, the notice the window shows in the
+    /// place of the chart `absent`.
+    fn page_report_chart_or(
+        &self,
+        panel: Option<&Rc<Panel>>,
+        absent: &AbsentChart,
+        notice: &str,
+    ) -> Value {
+        match panel {
+            Some(panel) => self.page_report_chart(panel),
+            None => json!({"id": absent.id, "title": absent.title, "notice": notice}),
+        }
+    }
+
+    /// A row that sets a card of labelled readings beside the chart of `panel`, where it has
+    /// one.
+    fn page_report_card(&self, panel: Option<&Rc<Panel>>, quantities: Vec<Quantity>) -> Value {
+        json!({
+            "charts": self.page_report_charts(panel.into_iter()),
+            "readings": page_report_quantities(quantities),
+        })
+    }
+
+    fn page_report_overview_status(&self) -> Value {
+        let panels = self.overview_status_panels();
+
+        json!({
+            "charts": self.page_report_charts(panels.into_iter().flatten()),
+            "readings": page_report_quantities(self.overview_cooling_quantities()),
+        })
+    }
+
+    fn page_report_cooling(&self, fans: Option<&Rc<Panel>>, thermal: Option<&Rc<Panel>>) -> Value {
+        json!({
+            "charts": self.page_report_charts(fans.into_iter().chain(thermal)),
+            "readings": page_report_quantities(self.energy_cooling_quantities()),
+        })
+    }
+
+    fn page_report_overview_rankings(&self, slots: &[usize]) -> Value {
+        let rankings: Vec<Value> = slots
+            .iter()
+            .take(rankings_view::OVERVIEW_SLOT_COUNT)
+            .map(|slot| self.page_report_ranking(rankings_view::OVERVIEW_SLOTS[*slot]))
+            .collect();
+
+        json!({"rankings": rankings})
+    }
+
+    /// The ranking card of the measure at `index` among the rankings' metrics: the Apps it
+    /// lists in its order, or the notice that stands for them, and what it says of readings it
+    /// could not take whole.
+    fn page_report_ranking(&self, index: usize) -> Value {
+        let metric = crate::live_rankings::RANKED_METRICS[index];
+        let measure = rankings_view::metric_name(metric);
+        let rankings = match self.ranking_reading() {
+            Ok((rankings, _)) => rankings,
+            Err(error) => {
+                return json!({
+                    "measure": measure, "notice": error, "coverage": null, "entries": [],
+                });
+            }
+        };
+
+        let ranking = &rankings.metrics[index];
+        let notice = ranking
+            .entries
+            .is_empty()
+            .then(|| rankings_view::ranking_empty_text(ranking, rankings.app_count));
+        let entries: Vec<Value> = ranking
+            .entries
+            .iter()
+            .take(crate::live_rankings::RANKS_MAX)
+            .map(|entry| {
+                json!({
+                    "app": rankings_view::ranking_name(&entry.app.name),
+                    "key": page_report_app_key(&entry.app.key),
+                    "reading": rankings_view::entry_reading(metric, entry),
+                    "coverage": crate::live_rankings::coverage_text(&entry.evidence),
+                })
+            })
+            .collect();
+        json!({
+            "measure": measure,
+            "notice": notice,
+            "coverage": rankings_view::ranking_coverage(ranking),
+            "entries": entries,
+        })
+    }
+
+    fn page_report_app_histories(&self, slots: &[usize]) -> Value {
+        let charts: Vec<Value> = slots
+            .iter()
+            .take(ROW_CHARTS_MAX)
+            .map(|slot| {
+                let (id, title) = crate::live_app_charts::overview_app_history_slot(*slot);
+                self.page_report_chart_or(
+                    self.overview_app_histories_panel(id),
+                    &AbsentChart { id, title },
+                    crate::live_app_charts::HISTORY_UNAVAILABLE,
+                )
+            })
+            .collect();
+
+        json!({"charts": charts})
+    }
+
+    fn page_report_analysis(&self, panel: Option<&Rc<Panel>>) -> Value {
+        let readings = self.overview_utilization();
+        let absent = crate::live_views::utilization::ABSENT;
+        let utilization: Vec<Value> = readings
+            .utilizations
+            .iter()
+            .map(|share| json!({"name": share.name, "reading": share.reading(absent)}))
+            .collect();
+
+        json!({
+            "utilization": utilization,
+            "memory_pressure": readings.pressure,
+            "thermal_state": readings.thermal,
+            "charts": self.page_report_charts(panel.into_iter()),
+        })
+    }
+
+    fn page_report_memory_attribution(&self, panel: Option<&Rc<Panel>>) -> Value {
+        let absent = AbsentChart {
+            id: crate::live_app_charts::RESIDENT_PANEL_ID,
+            title: crate::live_app_charts::RESIDENT_TITLE,
+        };
+        let notice = crate::live_app_charts::RESIDENT_UNAVAILABLE;
+
+        json!({
+            "charts": [self.page_report_chart_or(panel, &absent, notice)],
+            "rankings": [self.page_report_ranking(rankings_view::RESIDENT_RANKING_INDEX)],
+        })
+    }
+
+    fn page_report_app_attribution(&self, metric: Metric, panel: Option<&Rc<Panel>>) -> Value {
+        let absent = AbsentChart {
+            id: metric.panel_id(),
+            title: metric.title(),
+        };
+        let notice = crate::live_app_charts::ATTRIBUTION_UNAVAILABLE;
+
+        json!({
+            "charts": [self.page_report_chart_or(panel, &absent, notice)],
+            "rankings": [self.page_report_ranking(metric.ranking_index())],
+        })
+    }
+
+    fn page_report_cpu_top(&self, panel: Option<&Rc<Panel>>) -> Value {
+        let notice = match panel {
+            Some(_) => None,
+            None => Some(crate::live_views::cpu_top_view::HISTORY_UNAVAILABLE),
+        };
+
+        json!({
+            "charts": self.page_report_charts(panel.into_iter()),
+            "notice": notice,
+            "cores": self.page_report_cores(),
+            "history": self.page_report_history(),
+        })
+    }
+
+    /// The bars of the logical CPUs at the shown second: each core level's name with how many
+    /// CPUs it holds, then each CPU's busy share, or the notice that stands for them.
+    fn page_report_cores(&self) -> Value {
+        let Some(activity) = self.cpu_activity_drawn() else {
+            let notice = crate::live_cpu::ACTIVITY_UNAVAILABLE;
+            return json!({"notice": notice, "groups": [], "cpus": []});
+        };
+
+        let levels = self.performance_levels();
+        let groups: Vec<Value> = crate::live_cpu::core_groups(activity.cpus.len(), levels.as_ref())
+            .iter()
+            .map(|group| json!({"title": group.title, "cpus": group.cpus}))
+            .collect();
+        let cpus: Vec<Value> = activity
+            .cpus
+            .iter()
+            .take(crate::live_cpu::CPUS_MAX)
+            .map(|cpu| json!({"cpu": cpu.cpu, "busy_percent": cpu.busy_percent}))
+            .collect();
+        json!({"notice": null, "groups": groups, "cpus": cpus})
+    }
+
+    /// The heatmap of the logical CPUs over time: how many CPUs and observations it draws and
+    /// what it reads where it is inspected, or the notice that stands for it.
+    fn page_report_history(&self) -> Value {
+        let Some(history) = self.cpu_history_drawn() else {
+            let notice = crate::live_cpu_history::view::HISTORY_UNAVAILABLE;
+            return json!({"notice": notice, "cpus": 0, "observations": 0, "reading": null});
+        };
+
+        json!({
+            "notice": null,
+            "cpus": history.cpus().len(),
+            "observations": history.observation_count(),
+            "reading": self.cpu_history_value(history),
+        })
+    }
+
+    /// The figure of the Mac: macOS's thermal state above it, what it writes beside each
+    /// component, and what kept a reading from it.
+    fn page_report_hardware(&self) -> Value {
+        let (readings, failures) = self.live_hardware_readings();
+        let callouts: Vec<Value> = CALLOUTS
+            .into_iter()
+            .map(|callout| {
+                let (reading, note) = crate::hardware::label_values(callout, &readings);
+                json!({"title": callout.title(), "reading": reading, "note": note})
+            })
+            .collect();
+        let failures: Vec<String> = failures.into_iter().flatten().collect();
+
+        json!({
+            "thermal_state": readings.thermal,
+            "callouts": callouts,
+            "failures": failures,
+            "animation_failure": self.hardware_state.animation_failure(),
+        })
+    }
+}
+
+/// The name of the kind of `row`, which says what its answer holds.
+fn page_report_row_kind(row: &Row) -> &'static str {
+    match row {
+        Row::Summary => "summary",
+        Row::OverviewStatus => "overview-status",
+        Row::Temperature { .. } => "temperature",
+        Row::BatteryState(_) => "battery-state",
+        Row::OverviewRankings(_) => "overview-rankings",
+        Row::OverviewAppHistories(_) => "overview-app-histories",
+        Row::OverviewAnalysis(_) => "overview-analysis",
+        Row::MemoryAttribution(_) => "memory-attribution",
+        Row::MemoryQuantities => "memory-quantities",
+        Row::AppAttribution(_, _) => "app-attribution",
+        Row::AppSelector => "app-selector",
+        Row::ProcessGroupBar => "process-group-bar",
+        Row::ProcessGroupingAbout => "process-grouping-about",
+        Row::AppColumns => "app-columns",
+        Row::ExecutableColumns => "executable-columns",
+        Row::CPUTop(_) => "cpu-top",
+        Row::CPUActivity => "cpu-activity",
+        Row::CPUHistory => "cpu-history",
+        Row::SystemContext(_) => "system-context",
+        Row::Charts { .. } => "charts",
+        Row::ContextCharts { .. } => "context-charts",
+        Row::EnergyCooling { .. } => "energy-cooling",
+        Row::Heading(_) => "heading",
+        Row::Disclosure(_) => "disclosure",
+        Row::Hardware => "hardware",
+        Row::App(_) => "app",
+        Row::Executable(_) => "executable",
+        Row::Inventory => "inventory",
+        Row::Spacer(_) => "spacer",
+    }
+}
+
+/// Each labelled reading of a card, in the card's order.
+fn page_report_quantities(quantities: Vec<Quantity>) -> Vec<Value> {
+    quantities
+        .into_iter()
+        .map(|(_, label, reading)| json!({"label": label, "reading": reading}))
+        .collect()
+}
+
+/// An App's key as one word, its kind before the hexadecimal text of its bytes.
+fn page_report_app_key(key: &crate::live_request::AppKey) -> String {
+    format!("{}:{}", key.kind, key.bytes_hex)
+}

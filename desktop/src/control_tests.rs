@@ -8,6 +8,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use gpui::{Entity, TestAppContext, VisualTestContext, WindowOptions};
 use recording_files::lifecycle::{Outcome, Recording};
 use recording_files::second::Second;
+use serde_json::json;
 
 use super::{
     Command, CommandSender, HOLD_UNCHARTED, MEASUREMENTS_OFF, SCROLL_UNMOVED, command_channel,
@@ -15,7 +16,7 @@ use super::{
 };
 use crate::live_dashboard::LiveDashboard;
 use crate::live_projection::files_projection::tests::{
-    appender_start, cpu_second_at, recording_path,
+    append_every_reading_of_apps, appender_start, cpu_second_at, recording_path,
 };
 
 macro_rules! measured_command_case {
@@ -478,6 +479,270 @@ fn range_picks_a_day_as_the_picker_does(cx: &mut TestAppContext) {
     harness.teardown();
 }
 
+#[gpui::test]
+fn page_answers_each_row_with_the_readings_the_window_shows(cx: &mut TestAppContext) {
+    // Goal: the socket answers what a page shows as data, each row in the window's order with the
+    // readings its view draws, so reading a chart takes no screenshot. Method: record two seconds
+    // whose second tick reads CPU 0 busy 10% and CPU 1 busy 20% and no temperature, send page,
+    // and read Overview's first two rows.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_readings_to(10_000);
+
+    let page = harness.driver.page();
+
+    assert_eq!(page["route"], "overview");
+    assert_eq!(page["shown_second"], 10_000);
+    let summary = &page["rows"][0];
+    assert_eq!(summary["key"], "summary");
+    assert_eq!(summary["kind"], "summary");
+    assert_eq!(
+        summary["cards"][0],
+        json!({"label": "CPU", "reading": "Unavailable", "note": "1 missing"})
+    );
+    let charts = &page["rows"][1];
+    assert_eq!(charts["key"], "charts-live-cpu");
+    assert_eq!(charts["kind"], "charts");
+    let chart = &charts["charts"][0];
+    assert_eq!(chart["id"], "live-cpu");
+    assert_eq!(chart["title"], "CPU activity");
+    assert_eq!(chart["reading"], "15%");
+    assert_eq!(
+        chart["lines"],
+        json!([
+            {"name": "All cores", "reading": "15%", "hidden": false},
+            {"name": "Performance", "reading": "10%", "hidden": false},
+            {"name": "Super", "reading": "20%", "hidden": false},
+        ])
+    );
+    harness.teardown();
+}
+
+macro_rules! page_readings_case {
+    ($name:ident, $route:expr, $kind:expr, $readings:expr) => {
+        #[gpui::test]
+        fn $name(cx: &mut TestAppContext) {
+            // Goal: a card of labelled readings answers each label with its reading at the shown
+            // second, so no reading of a page takes the screen to read.
+            // Method: record three seconds of every reading, open the route, send page, and read
+            // the labelled readings of the route's first row of the kind.
+            let mut harness = ControlHarness::setup(cx);
+            harness.driver.draw_every_reading_to(10_000);
+
+            let row = harness.driver.page_row($route, $kind);
+
+            assert_eq!(row["readings"], $readings);
+            harness.teardown();
+        }
+    };
+}
+
+page_readings_case!(
+    page_answers_overview_s_cooling_and_battery_readings,
+    "overview",
+    "overview-status",
+    json!([
+        {"label": "SoC temperature", "reading": "44.2 °C"},
+        {"label": "Fan channel 0", "reading": "1,000 rpm"},
+        {"label": "Fan channel 1", "reading": "1,400 rpm"},
+        {"label": "Battery charge", "reading": "75.0%"},
+    ])
+);
+page_readings_case!(
+    page_answers_the_cpu_sensor_s_temperature,
+    "cpu",
+    "temperature",
+    json!([{"label": "CPU core sensor", "reading": "61.5 °C"}])
+);
+page_readings_case!(
+    page_answers_the_gpu_sensor_s_temperature,
+    "gpu",
+    "temperature",
+    json!([{"label": "GPU sensor", "reading": "52.2 °C"}])
+);
+page_readings_case!(
+    page_answers_the_mac_s_uptime,
+    "cpu",
+    "system-context",
+    json!([{"label": "Uptime", "reading": "Unavailable"}])
+);
+page_readings_case!(
+    page_answers_the_memory_quantities,
+    "memory",
+    "memory-quantities",
+    json!([
+        {"label": "App memory", "reading": "7.5 GiB"},
+        {"label": "Wired", "reading": "2.8 GiB"},
+        {"label": "Compressed", "reading": "1.4 GiB"},
+        {"label": "Cached", "reading": "Unavailable"},
+        {"label": "Free", "reading": "Unavailable"},
+        {"label": "Memory pressure", "reading": "Critical"},
+    ])
+);
+page_readings_case!(
+    page_answers_each_fan_s_speed,
+    "energy",
+    "energy-cooling",
+    json!([
+        {"label": "Fan channel 0", "reading": "1,000 rpm"},
+        {"label": "Fan channel 1", "reading": "1,400 rpm"},
+    ])
+);
+page_readings_case!(
+    page_answers_the_battery_s_details,
+    "battery",
+    "battery-state",
+    json!([
+        {"label": "Health", "reading": "Unavailable"},
+        {"label": "Cycles", "reading": "Unavailable"},
+        {"label": "Adapter rating", "reading": "Unavailable"},
+    ])
+);
+
+#[gpui::test]
+fn page_answers_the_charts_a_card_row_draws(cx: &mut TestAppContext) {
+    // Goal: a row that sets charts beside a card answers those charts too, so the state a
+    // timeline shows is read with the card's readings.
+    // Method: record three seconds of every reading, whose memory pressure is critical, send
+    // page, and read the charts of Overview's status row.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+
+    let row = harness.driver.page_row("overview", "overview-status");
+
+    assert_eq!(row["charts"][0]["id"], "live-memory-pressure");
+    assert_eq!(row["charts"][0]["reading"], "Critical");
+    assert_eq!(row["charts"][1]["id"], "live-thermal");
+    harness.teardown();
+}
+
+#[gpui::test]
+fn page_answers_the_apps_a_ranking_card_lists(cx: &mut TestAppContext) {
+    // Goal: a ranking card answers each App it lists with its reading, in the card's order.
+    // Method: record three seconds in which Alpha uses twice the CPU time of Every, 1.2% of a
+    // core against 0.6%, send page, and read Overview's CPU ranking.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+
+    let row = harness.driver.page_row("overview", "overview-rankings");
+
+    let ranking = &row["rankings"][0];
+    assert_eq!(ranking["measure"], "CPU");
+    assert_eq!(ranking["notice"], json!(null));
+    let entries: Vec<_> = ranking["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| (entry["app"].clone(), entry["reading"].clone()))
+        .collect();
+    assert_eq!(
+        entries,
+        [
+            (json!("Alpha"), json!("1.2%")),
+            (json!("Every"), json!("0.6%"))
+        ]
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn page_answers_the_share_in_use_of_each_resource(cx: &mut TestAppContext) {
+    // Goal: the utilization panel answers each resource's share in use and macOS's verdicts.
+    // Method: record three seconds whose Performance CPUs are 25% busy and Super CPUs 70%,
+    // with 12.5 of 34.4 GB of memory and 0.7 of 2.1 GB of swap in use, send page, and read
+    // Overview's analysis row.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+
+    let row = harness.driver.page_row("overview", "overview-analysis");
+
+    assert_eq!(
+        row["utilization"],
+        json!([
+            {"name": "Performance cores", "reading": "25%"},
+            {"name": "Super cores", "reading": "70%"},
+            {"name": "GPU", "reading": "12%"},
+            {"name": "Memory", "reading": "36%"},
+            {"name": "Swap", "reading": "33%"},
+        ])
+    );
+    assert_eq!(row["memory_pressure"], "Critical");
+    assert_eq!(row["thermal_state"], "Trapping");
+    harness.teardown();
+}
+
+#[gpui::test]
+fn page_answers_the_chart_and_the_ranking_of_an_attribution_row(cx: &mut TestAppContext) {
+    // Goal: a row that sets a chart by App beside its ranking answers both.
+    // Method: record three seconds of two Apps, open CPU, send page, and read its CPU by app
+    // row.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+
+    let row = harness.driver.page_row("cpu", "app-attribution");
+
+    assert_eq!(row["charts"][0]["id"], "live-cpu-apps");
+    assert_eq!(row["charts"][0]["notice"], json!(null));
+    assert_eq!(row["rankings"][0]["measure"], "CPU");
+    assert_eq!(row["rankings"][0]["entries"][0]["app"], "Alpha");
+    harness.teardown();
+}
+
+#[gpui::test]
+fn page_answers_each_logical_cpu_at_the_shown_second(cx: &mut TestAppContext) {
+    // Goal: the CPU page's cores answer each logical CPU's busy share and the core level it
+    // belongs to, and its heatmap answers how many CPUs it draws.
+    // Method: record three seconds of twelve Performance CPUs 25% busy and six Super CPUs 70%
+    // busy, open CPU, send page, and read its top row.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+
+    let row = harness.driver.page_row("cpu", "cpu-top");
+
+    assert_eq!(row["charts"][0]["id"], "live-cpu");
+    assert_eq!(row["cores"]["notice"], json!(null));
+    assert_eq!(
+        row["cores"]["groups"],
+        json!([
+            {"title": "Performance cores · 12", "cpus": 12},
+            {"title": "Super cores · 6", "cpus": 6},
+        ])
+    );
+    assert_eq!(row["cores"]["cpus"].as_array().unwrap().len(), 18);
+    assert_eq!(
+        row["cores"]["cpus"][0],
+        json!({"cpu": 0, "busy_percent": 25.0})
+    );
+    assert_eq!(
+        row["cores"]["cpus"][17],
+        json!({"cpu": 17, "busy_percent": 70.0})
+    );
+    assert_eq!(row["history"]["notice"], json!(null));
+    assert_eq!(row["history"]["cpus"], 18);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn page_answers_the_callouts_of_the_hardware_figure(cx: &mut TestAppContext) {
+    // Goal: the MacBook figure answers each callout it writes beside a component, and macOS's
+    // thermal state above them.
+    // Method: record three seconds whose fan 0 turns at 1,000.5 rpm and whose CPU sensor reads
+    // 61.5 °C, send page, and read Overview's hardware row.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+
+    let row = harness.driver.page_row("overview", "hardware");
+
+    assert_eq!(row["thermal_state"], "Trapping");
+    assert_eq!(
+        row["callouts"][0],
+        json!({"title": "FAN 0", "reading": "1,000 rpm", "note": "Running"})
+    );
+    assert_eq!(row["callouts"][2]["title"], "CPU");
+    assert_eq!(row["callouts"][2]["reading"], "61.5 °C");
+    assert_eq!(row["failures"], json!([]));
+    harness.teardown();
+}
+
 /// The most minutes the socket's range word takes, the longest a recording keeps.
 const RANGE_MINUTES_MAX: u64 = recording_files::retention::RetentionPeriod::SECONDS_MAX / 60;
 
@@ -623,6 +888,19 @@ impl ControlDriver {
         self.context.run_until_parked();
     }
 
+    /// Appends three seconds up to `last_second` that hold every reading of the live Mac, and
+    /// a process each of Every.app and Alpha.app, Alpha's every reading growing twice as fast,
+    /// to the window's recording, moves its clock a second past them and has the window read
+    /// them at its tick.
+    fn draw_every_reading_to(&mut self, last_second: u64) {
+        let recording = Recording::open(&self.recording).unwrap();
+        append_every_reading_of_apps(&recording, [1; 16], last_second - 2, 2);
+        self.clock_second.set(last_second + 1);
+        self.view.update(&mut self.context, LiveDashboard::tick);
+        self.view.update(&mut self.context, |_, cx| cx.notify());
+        self.context.run_until_parked();
+    }
+
     /// Draws one frame of the window, as the frame macOS asks for does, and no frame after it.
     fn draw_frame(&mut self) {
         self.context.update(|window, cx| {
@@ -651,6 +929,29 @@ impl ControlDriver {
             Ok(answer) => Some(answer),
             Err(mpsc::TryRecvError::Empty) => None,
             Err(mpsc::TryRecvError::Disconnected) => panic!("the window dropped the command"),
+        }
+    }
+
+    /// What the page shows, as the socket's page command answers it.
+    fn page(&mut self) -> serde_json::Value {
+        let reply = self.send("page").unwrap();
+        let reply: serde_json::Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(reply["ok"], true, "{reply}");
+
+        reply["result"].clone()
+    }
+
+    /// The first row of `kind` the page of `route` shows, as the socket's page command answers
+    /// it once the window has opened the route.
+    fn page_row(&mut self, route: &str, kind: &str) -> serde_json::Value {
+        let navigated = self.send(&format!("navigate {route}")).unwrap();
+        assert!(navigated.starts_with(r#"{"ok":true"#), "{navigated}");
+        let page = self.page();
+        let rows = page["rows"].as_array().unwrap();
+
+        match rows.iter().find(|row| row["kind"] == kind) {
+            Some(row) => row.clone(),
+            None => panic!("{route} shows no {kind} row: {page}"),
         }
     }
 
