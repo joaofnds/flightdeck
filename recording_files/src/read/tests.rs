@@ -208,7 +208,7 @@ fn an_open_file_a_seal_deleted_after_the_listing_holds_no_second() {
 
     let mut left = super::open_cache::POINT_BYTES_MAX;
     let read =
-        Reader::new().read_opens_file(&open, &gone, &points, &mut OpenRead::new(), &mut left);
+        Reader::new().read_opens_file(&open, &gone, &points, &mut OpenRead::new(), &mut left, None);
 
     assert!(matches!(read, Ok(None)), "{:?}", read.err());
 }
@@ -690,6 +690,41 @@ fn a_second_read_of_the_range_reads_only_the_open_files_again() {
 }
 
 #[test]
+fn losing_the_owner_after_listing_stops_the_read_until_a_new_owner_takes_over() {
+    // Drop the only owner before opening either sealed minute. A later
+    // request must still be interrupted until the reader has a new owner.
+    let scratch = Scratch::new("read-cancel");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING - 60);
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    let mut written = Vec::new();
+    record(&mut process, &mut mac, 0..121, &mut written);
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let owner = std::sync::Arc::new(());
+    let weak = std::sync::Arc::downgrade(&owner);
+    let mut last = Some(owner);
+    let mut reader = Reader::watched(move |step| {
+        if matches!(step, super::ReadStep::DayListed(_)) {
+            drop(last.take());
+        }
+    });
+    reader.cancel_with(weak);
+    let range = MORNING..MORNING + 120;
+    let mut points = Points::new(&[Line::CpuBusy]);
+
+    let first = reader.read_seconds(&path, range.clone(), &mut points);
+
+    let interrupted = ReadError::Unreadable(io::ErrorKind::Interrupted);
+    assert_eq!(first, Err(interrupted));
+    assert_eq!(reader.files_read(), 0);
+    assert_eq!(reader.newest_second(&path, range.end), Err(interrupted));
+    let owner = std::sync::Arc::new(());
+    reader.cancel_with(std::sync::Arc::downgrade(&owner));
+    reader.read_seconds(&path, range, &mut points).unwrap();
+    assert_eq!(drawn(&points, Line::CpuBusy), &written[..120]);
+}
+
+#[test]
 fn a_read_of_seconds_keeps_only_the_sealed_files_it_read() {
     // Goal: the decoded seconds a reader keeps are bounded by what its last read took, so a page
     // that moves across the recording keeps no more than one range's minute files (TASK-224 AC
@@ -850,7 +885,7 @@ fn the_chart_bounds_open_decoders_across_restarts() {
     let open = Directory::open(&path.join("open")).unwrap();
     let (name, mut decoder) = reader.opens.pop().unwrap();
     let mut remaining = 10_000;
-    let limited = reader.read_opens_file(&open, &name, &points, &mut decoder, &mut remaining);
+    let limited = reader.read_opens_file(&open, &name, &points, &mut decoder, &mut remaining, None);
     assert!(matches!(
         limited,
         Err(ReadError::Unreadable(io::ErrorKind::OutOfMemory))

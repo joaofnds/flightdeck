@@ -101,17 +101,34 @@ pub(super) fn rows_owners<'a>(
     (points, left): (&mut Points, &mut usize),
 ) -> Result<(), ReadError> {
     use super::open_cache::{allocated, charge};
+    // Keep source losses in place. Replace each prior ranking with one
+    // including the append, using the same measure order as the first read.
+    let previous: Vec<_> = points
+        .owners
+        .extract_if(.., |file| file.has_ticks())
+        .collect();
+    let mut previous = previous.iter();
     points.charge_open(left)?;
+    let mut asked = asked.into_iter().peekable();
+    if asked.peek().is_none() {
+        return Ok(());
+    }
+    let grouping = grouping.get_or_insert_with(AppGrouping::new);
+    grouping.group(&decoded.tables);
     for owner in asked {
-        let grouping = grouping.get_or_insert_with(AppGrouping::new);
         let first = points.owners.len();
         let before = allocated(&points.owners);
-        points.owners_take(owner, read_apps_rows(grouping, decoded, owner, retention))?;
+        let kept = previous.next().map(Arc::as_ref);
+        points.owners_take(
+            owner,
+            read_apps_rows(grouping, decoded, owner, retention, kept),
+        )?;
         charge(left, allocated(&points.owners).strict_sub(before))?;
         for added in &points.owners[first..] {
             charge(left, added.kept_bytes())?;
         }
     }
+    assert!(previous.next().is_none());
     Ok(())
 }
 

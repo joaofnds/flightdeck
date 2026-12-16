@@ -572,6 +572,7 @@ impl Reader {
         missing: &mut BTreeSet<Minute>,
     ) -> Result<(), ReadError> {
         for name in plan.evidence(listing.listed) {
+            self.owner.check()?;
             let inode = listing.inodes[&name];
             let cached = self
                 .evidence
@@ -622,19 +623,15 @@ impl Reader {
         let mut spans = Spans::new(plan, points);
         // A seal renames a minute file in before it deletes its open file, so reading the open
         // files before listing the days finds each minute in at least one of the two.
-        let (opens, parts) = self.read_opens(root, plan, points)?;
+        let parts = self.read_opens(root, plan, points)?;
         // An open file the listing left out may hold any minute of the plan, of any day.
         if parts.past_bound {
             spans.gap(plan.seconds(), left)?;
         }
         let mut kept = Vec::new();
         let mut cache_left = POINT_BYTES_MAX;
-        let available = self.intact_opens(&opens);
-        let mut remaining: BTreeSet<_> = opens
-            .iter()
-            .map(|(minute, _)| *minute)
-            .chain(self.closed.iter().map(|part| part.minute))
-            .collect();
+        let available = self.intact_opens();
+        let mut remaining: BTreeSet<_> = self.open_points.iter().map(|part| part.minute).collect();
         let refused = self.days_listed(root, plan, |reader, listing| {
             let mut attempt = *left;
             let Some(mut day) =
@@ -645,6 +642,7 @@ impl Reader {
             *left = attempt;
             day.gaps_take(&available, &mut spans, left)?;
             for file in day.files {
+                reader.owner.check()?;
                 if !file.preferred(&available, &mut remaining) {
                     continue;
                 }
@@ -662,22 +660,18 @@ impl Reader {
             spans.gap(seconds, left)?;
         }
 
-        let closed = self.closed.iter().map(|part| (&part.minute, &part.points));
-        for (minute, file) in opens
-            .iter()
-            .map(|(minute, file)| (minute, file))
-            .chain(closed)
-        {
-            if remaining.contains(minute) {
-                if file.incomplete {
-                    spans.gap(&minute_seconds(minute.0), left)?;
+        for part in &self.open_points {
+            self.owner.check()?;
+            if remaining.contains(&part.minute) {
+                if part.points.incomplete {
+                    spans.gap(&minute_seconds(part.minute.0), left)?;
                 }
-                spans.add_seconds(file)?;
+                spans.add_seconds(&part.points)?;
             }
         }
         spans.mark_unread(left)?;
         spans.points(points);
-        Ok(())
+        self.owner.check()
     }
 
     /// Try a day before its hours, and an hour before its minutes. A refused
@@ -761,6 +755,7 @@ impl Reader {
         name: FileName,
         missing: &mut BTreeSet<Minute>,
     ) -> Result<SummarizedFile, ReadError> {
+        self.owner.check()?;
         let level = plan.spans_level(&name);
         let cutoff = plan.stamp_kept_min;
         let kept = self.summarized.iter().position(|file| {

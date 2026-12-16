@@ -42,6 +42,242 @@ pub(super) const STEADY: &str = "/Applications/Steady.app";
 pub(super) const SURGE: &str = "/Applications/Surge.app";
 
 #[test]
+fn reading_an_unchanged_open_part_reuses_the_app_readings() {
+    // Count the process rows ranked while narrowing a range within one open part.
+    let scratch = Scratch::new("open-reread");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let first = mac.wall_ns / SECOND_NS;
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record_apps(&mut process, &mut mac, (USER_NS, 1..5), |_| {
+        [Ran::Using(10), Ran::Using(20)]
+    });
+    let mut reader = Reader::new();
+    let mut points = Points::with_apps(&[Line::CpuBusy], &[CPU, MEMORY]);
+    reader
+        .read_seconds(&path, first..first + 4, &mut points)
+        .unwrap();
+
+    super::apps::OPEN_ROWS.set(0);
+    reader
+        .read_seconds(&path, first + 2..first + 4, &mut points)
+        .unwrap();
+
+    assert_eq!(points.count(), 2);
+    assert_eq!(readings(&points.ranked_apps(CPU).unwrap())[0].1.sum, 40);
+    assert_eq!(super::apps::OPEN_ROWS.get(), 0);
+}
+
+#[test]
+fn a_new_interface_label_leaves_earlier_app_rankings_reusable() {
+    // Introduce en0 on the fifth tick. An App-only request needs to rank
+    // just that tick's process row and must agree with a fresh read.
+    let scratch = Scratch::new("open-label");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING - MINUTE);
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    let mut reader = Reader::new();
+    let read =
+        |reader: &mut Reader| ranked_apps(reader, &path, MORNING..MORNING + 5, Level::Second, CPU);
+    let mut second = Second::new();
+    for tick in 1..5 {
+        second_at(&mut second, &mac, tick, 1);
+        assert_eq!(process.appender.append(&second, two_apps), Outcome::Written);
+        mac.wait(1);
+    }
+    let before = read(&mut reader);
+    second_at(&mut second, &mac, 5, 1);
+    second.machine[0].series.reading = crate::machine::code("interface_received_bytes");
+    second.label_text.extend_from_slice(b"en0");
+    second.labels.push(crate::second::Label {
+        series: second.machine[0].series,
+        number: 0,
+        text: 0..3,
+    });
+    assert_eq!(process.appender.append(&second, two_apps), Outcome::Written);
+    let expected = read(&mut Reader::new());
+
+    super::apps::OPEN_ROWS.set(0);
+    let updated = read(&mut reader);
+
+    assert_eq!(super::apps::OPEN_ROWS.get(), 1);
+    assert_ne!(readings(&before), readings(&updated));
+    assert_eq!(readings(&updated), readings(&expected));
+}
+
+#[test]
+fn an_append_ranks_only_new_process_rows_even_when_app_keys_shift() {
+    // Introduce Steady ahead of Surge on a repeated wall second. Compare the
+    // range and every held tick to a fresh read, including the selected App.
+    let scratch = Scratch::new("open-append");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let first = mac.wall_ns / SECOND_NS;
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    let mut reader = Reader::new();
+    let read = |reader: &mut Reader| {
+        let mut points = Points::with_apps(&[Line::CpuBusy], &[CPU, MEMORY])
+            .with_groups((KeyKind::Bundle, SURGE.into()), &[CPU]);
+        reader
+            .read_seconds(&path, first..first + 60, &mut points)
+            .unwrap();
+        points
+    };
+    record_apps(&mut process, &mut mac, (USER_NS, 1..5), |_| {
+        [Ran::Not, Ran::Using(20)]
+    });
+    let before = read(&mut reader);
+    mac.step_wall(-1);
+    record_apps(&mut process, &mut mac, (USER_NS, 5..6), |_| {
+        [Ran::Using(30), Ran::Withheld]
+    });
+    let expected = read(&mut Reader::new());
+
+    super::apps::OPEN_ROWS.set(0);
+    let updated = read(&mut reader);
+
+    assert_eq!(super::apps::OPEN_ROWS.get(), 6);
+    assert_eq!(keys(&before.ranked_apps(CPU).unwrap()), [SURGE]);
+    assert_eq!(updated.count(), 5);
+    assert_eq!(updated.values, expected.values);
+    assert_eq!(updated.evidence, expected.evidence);
+    for measure in [CPU, MEMORY] {
+        assert_eq!(
+            readings(&updated.ranked_apps(measure).unwrap()),
+            readings(&expected.ranked_apps(measure).unwrap())
+        );
+    }
+    for index in 0..updated.count() {
+        let name = updated.place(index).name();
+        assert_eq!(
+            readings(&updated.ranked_groups_of(CPU, name).unwrap()),
+            readings(&expected.ranked_groups_of(CPU, name).unwrap())
+        );
+        assert_eq!(
+            readings(&updated.ranked_apps_of(CPU, name).unwrap()),
+            readings(&expected.ranked_apps_of(CPU, name).unwrap())
+        );
+    }
+}
+
+#[test]
+fn a_summary_takes_the_last_append_before_reusing_a_closed_part() {
+    // Cross a minute boundary between reads. Two of the six new rows
+    // belong to the part that was active on the earlier read.
+    let scratch = Scratch::new("open-closed");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    let mut reader = Reader::new();
+    let first = mac.wall_ns / SECOND_NS;
+    let range = first..first + 70;
+    record_apps(&mut process, &mut mac, (USER_NS, 1..59), |_| {
+        [Ran::Using(10), Ran::Not]
+    });
+    let before = ranked_apps(&mut reader, &path, range.clone(), Level::Second, CPU);
+    record_apps(&mut process, &mut mac, (USER_NS, 59..65), |_| {
+        [Ran::Using(20), Ran::Not]
+    });
+    let summary =
+        |reader: &mut Reader| ranked_apps(reader, &path, range.clone(), Level::TenSeconds, CPU);
+    let expected = summary(&mut Reader::new());
+
+    super::apps::OPEN_ROWS.set(0);
+    let updated = summary(&mut reader);
+
+    assert_eq!(super::apps::OPEN_ROWS.get(), 6);
+    assert_eq!(readings(&before)[0].1.sum, 580);
+    assert_eq!(readings(&updated)[0].1.sum, 700);
+    assert_eq!(readings(&updated), readings(&expected));
+}
+
+#[test]
+fn a_replacement_between_listing_and_open_invalidates_both_revisions() {
+    // Replace one open part with another of the same name and tick count.
+    // Resume at the file read so the reader still has the first listing.
+    let write = |scratch: &Scratch, cpu| {
+        let path = recording_path(&scratch.0);
+        let mut mac = Mac::booted_at(MORNING);
+        let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+        record_apps(&mut process, &mut mac, (USER_NS, 1..3), |_| {
+            [Ran::Using(cpu), Ran::Not]
+        });
+        path
+    };
+    let scratch = Scratch::new("open-generation");
+    let second = Scratch::new("open-replacement");
+    let path = write(&scratch, 10);
+    let other = write(&second, 30);
+    let mut reader = Reader::new();
+    let mut points = Points::with_apps(&[], &[CPU]);
+    reader
+        .read_seconds(&path, MORNING..MORNING + 120, &mut points)
+        .unwrap();
+    let revisions = (reader.files_revision(), reader.open_revision());
+    let (name, mut decoder) = reader.opens.pop().unwrap();
+    let kept = reader.open_points.pop();
+    let original = path.join("open");
+    let open = crate::directory::Directory::open(&original).unwrap();
+    let file = &names(&original)[0];
+    std::fs::rename(other.join("open").join(file), original.join(file)).unwrap();
+
+    let mut left = super::open_cache::POINT_BYTES_MAX;
+    let (_, mut updated) = reader
+        .read_opens_file(&open, &name, &points, &mut decoder, &mut left, kept)
+        .unwrap()
+        .unwrap();
+    updated.seconds = MORNING..MORNING + 120;
+
+    assert_eq!(readings(&points.ranked_apps(CPU).unwrap())[0].1.sum, 20);
+    assert_eq!(readings(&updated.ranked_apps(CPU).unwrap())[0].1.sum, 60);
+    assert_ne!(reader.files_revision(), revisions.0);
+    assert_ne!(reader.open_revision(), revisions.1);
+}
+
+#[test]
+fn a_failed_leading_read_cannot_hide_a_replacement_on_the_next_read() {
+    // Warm both sides of a minute boundary. Replace the first file after
+    // listing with a copy of the second, whose header names the wrong part.
+    let scratch = Scratch::new("leading-replacement");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING - 2);
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record_apps(&mut process, &mut mac, (USER_NS, 1..4), |_| {
+        [Ran::Using(10), Ran::Not]
+    });
+    let open = path.join("open");
+    let (first, _) = open_file_of_minute(&open, MORNING / MINUTE);
+    let (next, _) = open_file_of_minute(&open, MORNING / MINUTE + 1);
+    let replacement = path.join("replacement");
+    std::fs::copy(open.join(next), &replacement).unwrap();
+    let mut reader = Reader::watched(move |step| {
+        if step == super::ReadStep::LeadingListed {
+            std::fs::rename(&replacement, open.join(&first)).unwrap();
+        }
+    });
+    let range = MORNING + 58..MORNING + 70;
+    let mut points = Points::with_apps(&[], &[CPU]);
+    reader
+        .read_seconds(&path, range.clone(), &mut points)
+        .unwrap();
+    assert_eq!(points.count(), 3);
+
+    let tracked = reader.read_at_tracking(
+        &path,
+        range.clone(),
+        Level::TenSeconds,
+        &mut points,
+        range.clone(),
+    );
+    assert!(matches!(tracked, Err(crate::ReadError::Refused)));
+    reader.read_seconds(&path, range, &mut points).unwrap();
+
+    assert!(points.incomplete());
+    assert_eq!(points.count(), 1);
+    assert_eq!(readings(&points.ranked_apps(CPU).unwrap())[0].1.sum, 10);
+}
+
+#[test]
 fn the_same_member_counts_explain_a_subtotal_at_every_level() {
     // Goal: a change in chart width cannot turn an incomplete subtotal into a measured total.
     // Method: seal one measured member with one each missing, refused and dropped. Read the

@@ -206,6 +206,37 @@ impl Observed {
 }
 
 impl FileOwners {
+    pub(super) fn has_ticks(&self) -> bool {
+        matches!(self.readings, FileReadings::Seconds { .. })
+    }
+
+    /// An append may add programs sorting before the old ones. Reindex the
+    /// saved observations by key before checking totals over the whole part.
+    fn rows_before_append(
+        &self,
+        keys: &[(KeyKind, Vec<u8>)],
+        readings: &mut Vec<(u32, u32, Observed)>,
+    ) -> Result<usize, ReadError> {
+        let FileReadings::Seconds {
+            ticks,
+            tick_indexes,
+            seconds,
+        } = &self.readings
+        else {
+            unreachable!("only open tick readings can be extended");
+        };
+        assert_eq!(tick_indexes.len(), seconds.len());
+        readings.reserve(seconds.len());
+        let mut current = (0_u32..).zip(keys);
+        for (key, bounds) in self.keys.iter().zip(self.starts.windows(2)) {
+            let (owner, _) = current.find(|(_, next)| *next == key).ok_or(Refusal)?;
+            for index in usize_from_u32(bounds[0])..usize_from_u32(bounds[1]) {
+                readings.push((owner, tick_indexes[index], seconds[index]));
+            }
+        }
+        Ok(ticks.len())
+    }
+
     /// Buffer payload retained for this file and measure. Count each key's
     /// allocation, since the same long bundle paths can occur under every measure.
     pub(super) fn kept_bytes(&self) -> usize {
@@ -894,15 +925,20 @@ pub(super) fn owners_kept(
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static OPEN_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The owners under measure `measure` of the rows `decoded` holds of an open file, each second a
 /// point, grouped by `grouping` by the seal's rule: the owners `owners`.
 pub(super) fn read_apps_rows(
-    grouping: &mut AppGrouping,
+    grouping: &AppGrouping,
     decoded: &DecodedFile,
     (measure, owners): OwnerMeasure<'_>,
     retention: (u64, i64),
+    previous: Option<&FileOwners>,
 ) -> Result<FileOwners, ReadError> {
-    grouping.group(&decoded.tables);
     let text = &decoded.tables.program_text;
     let apps = grouping.apps.iter();
     let apps = apps.map(|app| (app.kind, slice(text, &app.key).to_vec()));
@@ -916,10 +952,19 @@ pub(super) fn read_apps_rows(
     };
     let mut owner_seconds = vec![Observed::default(); keys.len()];
     let mut readings = Vec::new();
-    for (tick_index, second) in (0_u32..).zip(&decoded.seconds) {
+    let first = match previous {
+        Some(file) => {
+            assert!(file.holds((measure, owners)));
+            file.rows_before_append(&keys, &mut readings)?
+        }
+        None => 0,
+    };
+    for (tick_index, second) in (0_u32..).zip(&decoded.seconds).skip(first) {
         owner_seconds.fill(Observed::default());
         let process_rows =
             usize_from_u32(second.processes.start)..usize_from_u32(second.processes.end);
+        #[cfg(test)]
+        OPEN_ROWS.set(OPEN_ROWS.get().strict_add(process_rows.len()));
         for row in &decoded.process_rows[process_rows] {
             let owner = usize_from_u32(process_owner[usize_from_u32(row.process)]);
             if rows.contains(&owner) {

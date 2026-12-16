@@ -63,6 +63,21 @@ impl Reader {
         self.directories.revision
     }
 
+    /// An atomic replacement can happen after listing. It invalidates a hold
+    /// and an incident even when the new ticks have the old names.
+    pub(super) fn opened_generation(&mut self, name: FileName, inode: u64) -> bool {
+        let listed = self.open_inodes.insert(name, inode);
+        if listed == Some(inode) {
+            return true;
+        }
+        // A leading read can fail before the chart takes its cached points.
+        // Never leave the previous inode's readings under the new generation.
+        self.open_points.retain(|part| part.name != name);
+        self.directories.revision = self.directories.revision.strict_add(1);
+        self.revision.number = self.revision.number.strict_add(1);
+        false
+    }
+
     /// An atomic replacement can have the same length and tick count.
     pub(super) fn keep_open_generations(
         &mut self,
@@ -74,7 +89,7 @@ impl Reader {
                 .is_some_and(|inode| self.open_inodes.get(name) == Some(inode))
         };
         self.opens.retain(|(name, _)| same(name));
-        self.closed.retain(|part| same(&part.name));
+        self.open_points.retain(|part| same(&part.name));
         if self
             .open_inodes
             .keys()
@@ -92,7 +107,7 @@ impl Reader {
     /// Keep the revision and the caller's points in case the new page fails.
     pub fn discard_open_parts(&mut self) {
         self.opens.clear();
-        self.closed.clear();
+        self.open_points.clear();
     }
 
     /// Changes when the open parts contributing to the last `read_at_tracking` change.
@@ -138,22 +153,17 @@ impl Reader {
     pub(super) fn observe_opens(
         &mut self,
         exact: &std::ops::Range<u64>,
-        opens: &[(Minute, Points)],
         mut ticks: Vec<(Minute, usize)>,
     ) {
-        let closed = self.closed.iter().map(|part| (&part.minute, &part.points));
-        let parts = opens
-            .iter()
-            .map(|(minute, file)| (minute, file))
-            .chain(closed);
-        for (minute, file) in parts {
-            let count = file
+        for part in &self.open_points {
+            let count = part
+                .points
                 .places
                 .iter()
                 .filter(|place| exact.contains(&(place.wall_ns / SECOND_NS)))
                 .count();
             if count > 0 {
-                ticks.push((*minute, count));
+                ticks.push((part.minute, count));
             }
         }
         ticks.sort_unstable();

@@ -784,7 +784,7 @@ fn read_with_file_gone(
                 std::fs::rename(&file, &hidden).unwrap();
             }
             ReadStep::Gone(_) => std::fs::rename(&hidden, &file).unwrap(),
-            ReadStep::DayListed(_) => {}
+            ReadStep::DayListed(_) | ReadStep::LeadingListed => {}
         }
     });
     let mut points = Points::new(lines);
