@@ -8,9 +8,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui::{AppContext, Context, Entity, Focusable, Window};
 use recording_files::ReadError;
+use recording_files::read::incident::flow::{self, Flow};
 use recording_files::read::incident::search::{Group, Matches, Member, search};
-use recording_files::read::incident::{Incident, LifetimeCPU, SampledCPU, Selection};
-use recording_files::second::NetworkBytes;
+use recording_files::read::incident::{
+    Incident, LifetimeCPU, Observation, Record, SampledCPU, Selection,
+};
+use recording_files::second::{DISK_WRITTEN_BYTES, NetworkBytes};
 
 use super::{GroupControls, IncidentReads, LiveDashboard, ReadingName, files_app_key};
 use crate::native_input::{Field, TextInput};
@@ -43,6 +46,8 @@ pub(super) struct Inspection {
     kept_from: Result<Option<u64>, ReadError>,
     seconds: Range<u64>,
     held: Option<ReadingName>,
+    #[cfg(all(test, feature = "automation"))]
+    test_flows: Arc<[Flow]>,
     window: Option<Range<u64>>,
     field: Entity<TextInput>,
     _subscription: gpui::Subscription,
@@ -63,6 +68,47 @@ struct Detail {
 
 struct HeldNetwork {
     bytes: Option<NetworkBytes>,
+    transfer: Option<Transfer>,
+    sampled: bool,
+}
+
+struct Transfer {
+    report: Arc<flow::Report>,
+    first: usize,
+    revealed: bool,
+    disk_written: Option<u64>,
+    end_ns: u64,
+}
+
+impl HeldNetwork {
+    fn observe(&mut self, row: &Observation, flows: &[Flow]) -> Result<(), ReadError> {
+        let Record::Sample { usage, .. } = &row.record else {
+            return Ok(());
+        };
+        // A sweep and an exit can straddle exec in this same lifetime.
+        // No single image owns that interval. Keep the independent CPU card.
+        if self.sampled {
+            self.bytes = None;
+            self.transfer = None;
+            return Ok(());
+        }
+        self.sampled = true;
+        let disk_written =
+            if row.elapsed_ns.is_some_and(|elapsed| elapsed > 0) && usage.has(DISK_WRITTEN_BYTES) {
+                u64::try_from(usage.values[DISK_WRITTEN_BYTES]).ok()
+            } else {
+                None
+            };
+        self.bytes = row.network;
+        self.transfer = Some(Transfer {
+            report: Arc::new(flow::reconcile(row, flows)?),
+            first: 0,
+            revealed: false,
+            disk_written,
+            end_ns: row.continuous_ns,
+        });
+        Ok(())
+    }
 }
 
 enum Request {
@@ -83,11 +129,22 @@ struct Work {
     kept_from: Result<Option<u64>, ReadError>,
     seconds: Range<u64>,
     held: Option<ReadingName>,
+    #[cfg(all(test, feature = "automation"))]
+    test_flows: Arc<[Flow]>,
     request: Request,
     cancelled: Arc<AtomicBool>,
 }
 
 impl LiveDashboard {
+    #[cfg(all(test, feature = "automation"))]
+    pub(crate) fn supply_test_flows(&mut self, flows: Vec<Flow>) {
+        let mut reads = self.incident.borrow_mut();
+        let Some(panel) = &mut reads.inspection else {
+            unreachable!("supply connections after opening process search");
+        };
+        panel.test_flows = flows.into();
+    }
+
     pub(crate) fn inspecting_processes(&self) -> bool {
         self.incident.borrow().inspection.is_some()
     }
@@ -148,6 +205,8 @@ impl LiveDashboard {
             _subscription: subscription,
             group,
             text: String::new(),
+            #[cfg(all(test, feature = "automation"))]
+            test_flows: Arc::default(),
             matches: None,
             first: 0,
             selected: None,
@@ -232,6 +291,8 @@ impl LiveDashboard {
             kept_from: panel.kept_from,
             seconds: panel.seconds.clone(),
             held: panel.held,
+            #[cfg(all(test, feature = "automation"))]
+            test_flows: Arc::clone(&panel.test_flows),
             request,
             cancelled: Arc::clone(&cancelled),
         };
@@ -366,6 +427,16 @@ impl Work {
             }
             Request::Inspect(member) => member,
         };
+        // Current recordings carry process totals only. Never manufacture a
+        // connection from a descriptor snapshot or a matching disk write.
+        #[cfg(all(test, feature = "automation"))]
+        let flows = self.test_flows.as_ref();
+        #[cfg(not(all(test, feature = "automation")))]
+        let flows = &[];
+        self.inspect(member, flows)
+    }
+
+    fn inspect(&self, member: &Member, flows: &[Flow]) -> Result<Option<Answer>, ReadError> {
         let selection = Selection {
             kind: member.group.kind,
             app: &member.group.app,
@@ -375,17 +446,19 @@ impl Work {
         };
         let mut incident =
             Incident::for_process(&self.path, selection, member.boot, &member.identity)?;
-        let mut network = self.held.map(|_| HeldNetwork { bytes: None });
+        let mut network = self.held.map(|_| HeldNetwork {
+            bytes: None,
+            transfer: None,
+            sampled: false,
+        });
         for _page in 0..incident.pages_max() {
-            if cancelled() {
+            if self.cancelled.load(Ordering::Relaxed) {
                 return Ok(None);
             }
             let page = incident.page()?;
             if let Some(held) = &mut network {
-                for bytes in page.rows.iter().filter_map(|row| row.network) {
-                    if held.bytes.replace(bytes).is_some() {
-                        return Err(ReadError::Refused);
-                    }
+                for row in &page.rows {
+                    held.observe(row, flows)?;
                 }
             }
             let Some(next) = page.continuation else {

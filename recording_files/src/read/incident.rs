@@ -17,6 +17,7 @@ use crate::second::{
 };
 use crate::{ReadError, Refusal};
 
+pub mod flow;
 mod lifetime;
 mod memory;
 mod parts;

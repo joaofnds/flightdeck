@@ -1,13 +1,15 @@
 //! A process is selected by its boot and kernel identity. The PID is a
 //! search term, never the key used to read its counters.
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{AnyElement, Context, Div, Focusable, IntoElement, Window, div, prelude::*, px, rgb};
 use recording_files::apps::KeyKind;
 use recording_files::read::incident::Counter;
+use recording_files::read::incident::flow::{Flow, Interface, Transport};
 use recording_files::read::incident::search::{Group, Matches, Member};
 
-use super::{Detail, HeldNetwork, Inspection, LiveDashboard};
+use super::{Detail, HeldNetwork, Inspection, LiveDashboard, Transfer};
 use crate::chart_axes::{clock, date_with_zone};
 use crate::charts::{BLUE, FOCUS_RING, MUTED, ORANGE, PANEL, TEXT};
 use crate::live_controls::control;
@@ -97,7 +99,7 @@ impl LiveDashboard {
                     })))
                     .child(reason),
             ),
-            Body::Process(member, detail) => body.child(process_detail(member, detail)),
+            Body::Process(member, detail) => body.child(process_detail(member, detail, cx)),
             Body::Results(matches) => body.child(panel.results(matches, cx)),
             Body::Searching => body.child(note(SEARCHING)),
         };
@@ -462,7 +464,11 @@ fn note(text: impl Into<gpui::SharedString>) -> Div {
         .child(text.into())
 }
 
-fn process_detail(member: &Member, detail: Option<&Detail>) -> Div {
+fn process_detail(
+    member: &Member,
+    detail: Option<&Detail>,
+    cx: &mut Context<LiveDashboard>,
+) -> Div {
     let Some(detail) = detail else {
         // A refresh may find that even the selected identity has expired.
         return div().child(note(READING_COUNTERS));
@@ -494,7 +500,7 @@ fn process_detail(member: &Member, detail: Option<&Detail>) -> Div {
         .child(counter_row("CPU time", "Lifetime", "Located", "Unplaced"))
         .child(counter_values("User", &detail.cpu.user))
         .child(counter_values("System", &detail.cpu.system))
-        .children(detail.network.as_ref().map(HeldNetwork::view))
+        .children(detail.network.as_ref().map(|held| held.view(cx)))
 }
 
 impl HeldNetwork {
@@ -524,7 +530,7 @@ impl HeldNetwork {
         .into()
     }
 
-    fn view(&self) -> Div {
+    fn view(&self, cx: &mut Context<LiveDashboard>) -> Div {
         let status = self.status();
         div()
             .flex()
@@ -533,6 +539,171 @@ impl HeldNetwork {
             .debug_selector(move || format!("process-network:{status}"))
             .child(note(format!("Network at held second · {status}")))
             .children(self.rows().into_iter().map(NetworkReading::view))
+            .children(self.transfer.as_ref().map(|transfer| transfer.view(cx)))
+    }
+}
+
+#[cfg_attr(feature = "automation", derive(serde::Serialize))]
+struct TransferReading {
+    unattributed_received: String,
+    unattributed_sent: String,
+    disk_written: String,
+    connections: usize,
+}
+
+impl Transfer {
+    fn reading(&self) -> TransferReading {
+        let remaining = self.report.residual;
+        let bytes = |count: Option<u128>| {
+            count.map_or_else(|| "Unavailable".to_owned(), |value| format!("{value} B"))
+        };
+        TransferReading {
+            unattributed_received: bytes(remaining.map(|counts| {
+                u128::from(counts.loopback_rx)
+                    + u128::from(counts.other_rx)
+                    + u128::from(counts.unknown_rx)
+            })),
+            unattributed_sent: bytes(remaining.map(|counts| {
+                u128::from(counts.loopback_tx)
+                    + u128::from(counts.other_tx)
+                    + u128::from(counts.unknown_tx)
+            })),
+            disk_written: bytes(self.disk_written.map(u128::from)),
+            connections: self.report.flows.len(),
+        }
+    }
+
+    fn connections(&self) -> impl Iterator<Item = (String, String)> {
+        self.report.flows[self.first..]
+            .iter()
+            .take(PAGE)
+            .map(|flow| {
+                let interface = match flow.interface {
+                    Interface::Loopback => "Loopback",
+                    Interface::Other => "Other interfaces",
+                    Interface::Unknown => "Unknown interface",
+                };
+                let start = before_sample(self.end_ns.strict_sub(flow.start_ns));
+                let end = before_sample(self.end_ns.strict_sub(flow.end_ns));
+                let summary = format!(
+                    "{interface} · {start} to {end} before sample · Received {} B · Sent {} B",
+                    flow.received, flow.sent
+                );
+                (endpoint_label(flow, self.revealed), summary)
+            })
+    }
+
+    // Only the detail that offered this button may reveal its endpoints.
+    // A discarded click must neither keep peers alive nor affect a new result.
+    fn choice(
+        &self,
+        label: &'static str,
+        first: usize,
+        reveal: bool,
+        cx: &mut Context<LiveDashboard>,
+    ) -> impl IntoElement + use<> {
+        let offered = Arc::downgrade(&self.report);
+        control(label).on_click(cx.listener(move |page, _, _, cx| {
+            let mut reads = page.incident.borrow_mut();
+            let Some(current) = reads
+                .inspection
+                .as_mut()
+                .and_then(|panel| panel.detail.as_mut())
+                .and_then(|detail| detail.network.as_mut())
+                .and_then(|network| network.transfer.as_mut())
+            else {
+                return;
+            };
+            if offered.ptr_eq(&Arc::downgrade(&current.report)) {
+                current.first = first;
+                current.revealed = reveal;
+                cx.notify();
+            }
+        }))
+    }
+
+    fn view(&self, cx: &mut Context<LiveDashboard>) -> Div {
+        let reading = self.reading();
+        let remaining = format!(
+            "Unattributed to a connection · Received {} · Sent {}",
+            reading.unattributed_received, reading.unattributed_sent
+        );
+        let mut section = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(note(remaining))
+            .child(note(format!(
+                "Disk writes · {} · No file link established",
+                reading.disk_written
+            )));
+        if reading.connections == 0 {
+            return section;
+        }
+        let label = if self.revealed {
+            "Hide endpoints"
+        } else {
+            "Reveal endpoints"
+        };
+        let mut buttons = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.0))
+            .child(self.choice(label, self.first, !self.revealed, cx));
+        let end = (self.first + PAGE).min(reading.connections);
+        buttons = buttons.child(note(format!(
+            "Connections {}–{end} of {}",
+            self.first + 1,
+            reading.connections
+        )));
+        if let Some(first) = self.first.checked_sub(PAGE) {
+            buttons = buttons.child(self.choice("Previous connections", first, false, cx));
+        }
+        if end < reading.connections {
+            buttons = buttons.child(self.choice("Next connections", end, false, cx));
+        }
+        section = section.child(buttons);
+        for (peer, summary) in self.connections() {
+            section = section.child(note(peer)).child(note(summary));
+        }
+        section
+    }
+}
+
+#[cfg(all(test, feature = "automation"))]
+impl LiveDashboard {
+    pub(crate) fn connection_shown(&self, index: usize, peer: &str, summary: &str) -> bool {
+        self.incident
+            .borrow()
+            .inspection
+            .as_ref()
+            .and_then(|panel| panel.detail.as_ref())
+            .and_then(|detail| detail.network.as_ref())
+            .and_then(|network| network.transfer.as_ref())
+            .and_then(|transfer| transfer.connections().nth(index))
+            .is_some_and(|(label, text)| label == peer && text == summary)
+    }
+}
+
+// This is the only rendering of peer data. Keep it out of the command
+// reading and selectors, including when a local reveal is active.
+fn endpoint_label(flow: &Flow, visible: bool) -> String {
+    if !visible {
+        return "Endpoint hidden".to_owned();
+    }
+    let transport = match flow.transport {
+        Transport::Tcp => "TCP",
+        Transport::Udp => "UDP",
+    };
+    format!("{transport} {}", flow.peer)
+}
+
+fn before_sample(ns: u64) -> String {
+    if ns.is_multiple_of(1_000_000) {
+        format!("{} ms", ns / 1_000_000)
+    } else {
+        time_exact(ns)
     }
 }
 

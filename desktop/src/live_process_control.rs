@@ -210,7 +210,7 @@ fn report_detail(member: &Member, detail: Option<&Detail>) -> Value {
             json!({"label": label, "lifetime": lifetime, "located": located, "unplaced": unplaced})
         });
 
-    json!({
+    let mut report = json!({
         "notice": null,
         "title": process_detail_title(member),
         "owner": (owner != name).then_some(owner),
@@ -226,5 +226,13 @@ fn report_detail(member: &Member, detail: Option<&Detail>) -> Value {
             "status": network.status(),
             "rows": network.rows(),
         })),
-    })
+    });
+    if let Some(transfer) = detail
+        .network
+        .as_ref()
+        .and_then(|held| held.transfer.as_ref())
+    {
+        report["transfer"] = json!(transfer.reading());
+    }
+    report
 }

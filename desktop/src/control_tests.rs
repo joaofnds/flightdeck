@@ -2313,6 +2313,199 @@ fn process_open_shows_the_counters_of_a_listed_process(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn a_six_hour_replay_selects_the_old_owner_and_keeps_the_copy_separate(cx: &mut TestAppContext) {
+    // At the newest tick PID 101 is a replacement. Ask for the simultaneous
+    // transfers six hours earlier, then read each process from the sealed minute.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.open_overnight("overnight-transfer", 10_000);
+    let search = driver.page()["process"].clone();
+
+    assert_eq!(search["results"].as_array().unwrap().len(), 5, "{search}");
+    for (id, received, sent, written) in [
+        (1001, "100 B", "9000 B", "0 B"),
+        (1002, "7000 B", "200 B", "0 B"),
+        (1003, "600 B", "600 B", "0 B"),
+        (1004, "0 B", "0 B", "8192 B"),
+        (1005, "11 B", "22 B", "0 B"),
+    ] {
+        driver.result(&format!(
+            "process open 00000000000000000000000000000001:{id}"
+        ));
+        let transfer = driver.page()["process"]["detail"]["transfer"].clone();
+        assert_eq!(transfer["unattributed_received"], received);
+        assert_eq!(transfer["unattributed_sent"], sent);
+        assert_eq!(transfer["disk_written"], written);
+        driver.result("process results");
+    }
+    harness.teardown();
+}
+
+#[gpui::test]
+fn two_images_in_one_tick_keep_the_process_card_without_assigning_traffic(cx: &mut TestAppContext) {
+    // At the next tick the replacement execs. Check that the two samples
+    // neither erase its CPU card nor inherit the prior owner's traffic.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.open_overnight("overnight-exec", 10_001);
+
+    driver.result("process open 00000000000000000000000000000001:1006");
+    let detail = driver.page()["process"]["detail"].clone();
+
+    assert_eq!(detail["title"], "Replacement · PID 101");
+    assert_eq!(detail["network"]["status"], "Unavailable");
+    assert!(detail["counters"].is_array());
+    assert!(detail.get("transfer").is_none());
+    harness.teardown();
+}
+
+fn upload_flow() -> recording_files::read::incident::flow::Flow {
+    use recording_files::read::incident::flow::{Flow, Interface, Transport};
+    Flow {
+        place: recording_files::read::Place {
+            boot: 1,
+            run: [7; 16],
+            part: 0,
+            tick: 2,
+            wall_ns: 10_000_000_000_000,
+        },
+        identity: recording_files::second::ProcessIdentity {
+            pid: 101,
+            unique_id: 1001,
+            pid_version: 1,
+            start_awake_ns: 1,
+        },
+        token: 1,
+        start_ns: 1_000_000_000,
+        end_ns: 2_000_000_000,
+        transport: Transport::Tcp,
+        peer: ([192, 0, 2, 1], 443).into(),
+        interface: Interface::Other,
+        received: 100,
+        sent: 8000,
+    }
+}
+
+#[gpui::test]
+fn a_short_connection_contributes_only_to_its_owner_and_reveals_only_locally(
+    cx: &mut TestAppContext,
+) {
+    // At the incident, provide direct measurements for two connections and
+    // an unrelated owner. Reveal in the view and compare the command replies.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.open_overnight("overnight-connections", 10_000);
+    let upload = upload_flow();
+    let brief = recording_files::read::incident::flow::Flow {
+        token: 2,
+        start_ns: 1_800_000_000,
+        end_ns: 1_820_000_000,
+        peer: ([192, 0, 2, 2], 443).into(),
+        received: 0,
+        sent: 500,
+        ..upload
+    };
+    let mut other = upload;
+    other.identity.unique_id = 1006;
+    other.token = 3;
+    driver.view.update(&mut driver.context, |page, _| {
+        page.supply_test_flows(vec![upload, brief, other]);
+    });
+    let open = "process open 00000000000000000000000000000001:1001";
+    driver.result(open);
+    let before = driver.page()["process"].clone();
+    let transfer = &before["detail"]["transfer"];
+    assert_eq!(transfer["unattributed_sent"], "500 B");
+    assert_eq!(transfer["unattributed_received"], "0 B");
+    assert_eq!(
+        transfer,
+        &json!({
+            "unattributed_sent": "500 B", "unattributed_received": "0 B",
+            "disk_written": "0 B", "connections": 2,
+        })
+    );
+    assert!(!before.to_string().contains("192.0.2."));
+    let interval = "Other interfaces · 200 ms to 180 ms before sample · Received 0 B · Sent 500 B";
+    driver.view.update(&mut driver.context, |page, _| {
+        assert!(page.connection_shown(1, "Endpoint hidden", interval));
+    });
+    let reveal = driver.context.debug_bounds("Reveal endpoints").unwrap();
+
+    driver
+        .context
+        .simulate_click(reveal.center(), gpui::Modifiers::none());
+    assert_eq!(driver.page()["process"], before);
+    assert!(driver.context.debug_bounds("Hide endpoints").is_some());
+    driver.view.update(&mut driver.context, |page, _| {
+        assert!(page.connection_shown(1, "TCP 192.0.2.2:443", interval));
+    });
+    driver.result("process results");
+    driver.result(open);
+    assert!(driver.context.debug_bounds("Reveal endpoints").is_some());
+    harness.teardown();
+}
+
+#[gpui::test]
+fn the_largest_connection_can_be_on_the_second_page(cx: &mut TestAppContext) {
+    // Count eight small writes and one large one. Page past the small
+    // contributions to the one responsible for most of the upload.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.open_overnight("overnight-paging", 10_000);
+    let upload = upload_flow();
+    let mut flows = vec![upload; 9];
+    for (token, flow) in (2..=9).zip(&mut flows[..8]) {
+        flow.token = token;
+        flow.received = 0;
+        flow.sent = 1;
+    }
+    driver.view.update(&mut driver.context, |page, _| {
+        page.supply_test_flows(flows);
+    });
+    driver.result("process open 00000000000000000000000000000001:1001");
+    let next = driver.context.debug_bounds("Next connections").unwrap();
+
+    driver
+        .context
+        .simulate_click(next.center(), gpui::Modifiers::none());
+    let transfer = driver.page()["process"]["detail"]["transfer"].clone();
+    assert_eq!(transfer["unattributed_sent"], "992 B");
+    assert_eq!(transfer["connections"], 9);
+    driver.view.update(&mut driver.context, |page, _| {
+        assert!(page.connection_shown(
+            0,
+            "Endpoint hidden",
+            "Other interfaces · 1000 ms to 0 ms before sample · Received 100 B · Sent 8000 B"
+        ));
+    });
+    assert!(
+        driver
+            .context
+            .debug_bounds("Previous connections")
+            .is_some()
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_held_process_leaves_unlinked_bytes_unattributed(cx: &mut TestAppContext) {
+    // Compare the sum of three interface classes with a concurrent disk write.
+    // No evidence links those bytes to a particular connection or file.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.draw_every_reading_to(10_000);
+
+    driver.open_held_process(10_000, "00000000000000000000000000000001:101");
+    let transfer = driver.page()["process"]["detail"]["transfer"].clone();
+
+    assert_eq!(transfer["unattributed_received"], "909 B");
+    assert_eq!(transfer["unattributed_sent"], "1212 B");
+    assert_eq!(transfer["disk_written"], "6000000 B");
+    assert_eq!(transfer["connections"], 0);
+    harness.teardown();
+}
+
+#[gpui::test]
 fn a_held_process_shows_partial_network_bytes_by_interface_and_direction(cx: &mut TestAppContext) {
     // Hold Alpha's second with six different counts, then compare the reported
     // readings and the rows the window draws with the recorded bytes.
@@ -3029,6 +3222,19 @@ struct ControlDriver {
 }
 
 impl ControlDriver {
+    fn open_overnight(&mut self, label: &str, second: u64) {
+        let root = recording_path(label);
+        std::fs::create_dir(&root).unwrap();
+        let files = root.join("files");
+        recording_files::overnight::write(&files, 10_000).unwrap();
+        self.clock_second.set(31_601);
+        self.result(&format!("open-recording {}", files.display()));
+        self.result("navigate apps");
+
+        self.result(&format!("inspect {second}"));
+        self.result("process find");
+    }
+
     fn open_held_process(&mut self, second: u64, key: &str) {
         self.result("navigate apps");
         self.result(&format!("hold {second}"));

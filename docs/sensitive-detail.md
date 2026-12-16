@@ -7,9 +7,9 @@ must demonstrate enforcement before either choice reaches users.
 
 At 08:00 you want to understand a 02:00 network spike. The ordinary recording
 puts device writes, interface traffic and process activity on the same timeline.
-C5 would add each process's sent and received bytes where available.
-To see the file a process had
-open or the peer it was connected to, the corresponding choice had to be on at
+The [C5 trial](recording-research.md#c5-process-network-bytes) adds each process's
+sent and received bytes where available. To see the file a process had open
+or the peer it was connected to, the corresponding choice had to be on at
 02:00. Turning it on now cannot fill the gap. Even with both choices on, a file
 and a connection observed together do not prove which bytes crossed that connection.
 
@@ -200,3 +200,64 @@ recovered all 300 ticks in order, including 60 still in an open part.
 These timings cover two controlled processes on one Mac. Before rollout,
 measure all eligible processes and storage costs against the ordinary
 recorder under the [E3 comparison](phase-0.md#cost-comparison).
+
+## C7 six-hour transfer replay
+
+The private replay contains four samples. The newest is six hours after the
+incident. The desktop read the selected second from a sealed minute and found
+five processes working at once. All counts below are bytes during that second.
+
+| Process | Received | Sent | Disk writes | Evidence |
+| --- | ---: | ---: | ---: | --- |
+| Upload | 100 | 9,000 | 0 | Other interfaces |
+| Download | 7,000 | 200 | 0 | Other interfaces |
+| Local | 600 | 600 | 0 | Loopback |
+| Copy | 0 | 0 | 8,192 | Process total across an exec |
+| Brief | 11 | 22 | 0 | Partial, interface unknown |
+
+The interface counters showed 7,900 B received and 9,800 B sent. Their scope
+differs from socket payloads. Subtracting one from the other would give a
+misleading remainder. Likewise, the copy's disk writes establish no link to
+the upload. The next sample has two images of a new owner of PID 101. Its
+CPU card remains readable with no transfer assigned. Six hours later this
+owner still shows no network reading for the gap.
+
+The recording contains no endpoints. Without a connection measurement, every
+measured process byte remains unattributed to a connection. With no process
+measurement the remainder is unavailable. Partial readings account only for
+the sockets measured.
+
+A separate desktop test supplied synthetic connection measurements in memory.
+The reader matches the boot, run, part, tick, wall time and process identity.
+It checks each interval against the sample and process lifetime. It subtracts
+bytes separately for each direction and interface class. Repeated connection
+identities and counts above a comparable total fail the check.
+
+Two connections accounted for 8,000 B and 500 B sent by Upload, leaving 500 B
+unattributed. The second lasted 20 ms, from 200 ms to 180 ms before the sample.
+The local reveal showed the peer only for the selected detail. Automation
+returned the same totals and connection count before and after the reveal.
+Paging keeps every counted connection accessible and conceals peers again.
+
+To repeat the numeric replay, build with `just desktop-automation` and use a
+new `files` directory under a private temporary directory.
+
+```sh
+root=$(mktemp -d)
+cargo run --locked -p recording_files --features fixtures --bin overnight -- \
+  --directory "$root/files" --second 1797433681
+target/debug/flightctl --recording "$root/files" \
+  --command 'navigate apps' --command 'inspect 1797433681' \
+  --command 'process find' --command 'process open 00000000000000000000000000000001:1001' \
+  --command page
+```
+
+The command selects a known second directly. On the full recording, requesting
+361 minutes left one hour visible and the chart refused a hold six hours back.
+With just the incident minute in a separate recording, a chart hold showed
+7.9 kB/s received and 9.8 kB/s sent and followed the selection into Apps.
+Q4 still needs to demonstrate finding that spike from Live and holding it
+without a separate copy. The fixture skips the intervening hours. It cannot
+establish sustained capture cost or coverage of real short connections.
+No endpoint source is enabled. Repeat with authorized sources under the E3
+comparison and verify C8 before making sensitive history available.

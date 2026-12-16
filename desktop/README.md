@@ -150,6 +150,13 @@ Loopback, other interfaces and unknown interfaces have separate rows. Partial
 means only some sockets could be compared. Unavailable has no rows. A measured
 zero has rows with `0 B`. Without a hold the field is null.
 
+For a single process sample, `process.detail.transfer` reports disk writes,
+the number of matched connections and measured bytes left unattributed in
+each direction. Unavailable totals stay unavailable. The reply never includes
+peers or connection intervals. The [six-hour replay](../docs/sensitive-detail.md#c7-six-hour-transfer-replay)
+uses `inspect SECOND` to select a known Unix second outside the visible chart
+range before opening process search.
+
 `section SECTION open|closed` unfolds or folds the section with that id, which its row answers
 under `section`. `line PANEL_ID hidden|shown LINE_NAME` hides or shows a line of a chart.
 `table PANEL_ID` opens a chart's Data table and `table none` closes it, and over the open table
