@@ -489,11 +489,23 @@ The [buffer budgets](../recording_files/src/read/incident/memory.rs) allow 480 M
 
 **The first visible reading matters.** The [page reader](../desktop/src/live_files_chart.rs) checks the requested page before replacing the recording. With an unreadable day under a readable root and two runs at the same second, the window kept the exact held run, its links, plot, range and source through the first draw and the next tick. A valid open showed the new values before a tick. Durations carry over. A dragged interval belongs to one recording and resets on a switch.
 
-The [group view](../desktop/src/live_incident.rs) retains one displayed selection during a new coverage read. It marks an update in progress or a failed update and lets Go to latest cancel a requested pin. Frame tests crossed gaps in both directions, pinned a preview before and after the reply, switched from an interval to its final tick, replaced pending requests and recovered a failed worker read. An append between dispatch and execution changed both the plotted points and the counts. Checking for it costs another chart read on the window thread. Q3 covers that work. Opening another recording also drops cached open rows, so a failed open can cost a refill.
+The [group view](../desktop/src/live_incident.rs) retains one displayed selection during a new coverage read. It marks an update in progress or a failed update and lets Go to latest cancel a requested pin. Frame tests crossed gaps in both directions, pinned a preview before and after the reply, switched from an interval to its final tick, replaced pending requests and recovered a failed worker read. An append between dispatch and execution changed both the plotted points and the counts. The [Q3 worker](#q3-verification) checks for that append before publishing the group. Opening another recording also drops cached open rows, so a failed open can cost a refill.
 
 On show, a transient hover ends before the first read, even when the file watch wakes first. Tests advanced the live recording while hidden and verified the newest live reading or the exact pinned reading on the first draw. A failed refresh showed no old points. The CPU timer includes waiting for group coverage and ends before GPU presentation.
 
 **The 100 ms p95 target remains unverified.** On Mac17,8 with macOS 27.2.1 and Rust 1.98.0, a release build with automation displayed Overview at 1,320 × 900 points and 2× scale. The final collector tick read 672 processes. After 1.63 seconds minimized, the first captured live frame advanced one second and the pinned frame retained its reading. From sending Show to the first window frame available to ScreenCaptureKit, the two trials took 567 and 571 ms respectively. From the app's show measurement start through CPU frame completion they took 18.1 and 13.5 ms. The capture interval includes the restore and any delay before capture resumed. It cannot establish what was visible during that gap. The [agent reopen workload](#measurement-contract) with longer histories and hidden periods remains pending for R7.
+
+### Q3 verification
+
+**One page read runs at a time.** The [page worker](../desktop/src/live_files_work.rs) takes the readers and watch while the window keeps the displayed page. A changed route or selection replaces the pending request. Wakes during a read request one further pass. Closing the window cancels work between files. A file already being decoded can finish. Opening a recording checks the requested page before replacing the old one.
+
+The [reader](../recording_files/src/read.rs) reuses immutable parts by generation and extends an intact open part from its prior tick count. A change to the recording, retention cutoff, relevant labels or requested series can require a fresh read. Tests counted the process rows visited after an append and checked rankings when new App keys changed the order. The Apps page reuses the columns used to pick the first App only for that exact tick. A readout can request a measure without building a hidden chart's series.
+
+**Private verification.** Across all 11 routes, [page tests](../desktop/src/live_files_chart_tests.rs) compared plots, readouts, rankings, App lists, groups and the selected reading with a fresh reader after an append and a recording change. A release build with automation loaded all 44 combinations of route, 15 or 60 minutes and 960 or 1,320 points wide, once live and once from a saved recording. The recordings covered only part of each range. The window kept its pin after a refused open and quit with a read pending.
+
+**Immediate hover.** When the page already holds exact seconds, it can rank the pointed second in memory so the value and links follow the cursor in the same frame. The worker still checks the recording for changes, including loss of access, and can rank that second again. On a chart of spans the cursor waits with the prior values until the exact reading arrives.
+
+**First frame exception.** A restored window waits for a worker before showing its charts. If macOS asks for a frame before reporting visibility, that first draw can also wait. This preserves [reopen freshness](#reopen-freshness). Ordinary navigation, watch callbacks and subsequent draws return without waiting for a file read. The [control counters](../desktop/README.md) check worker activity. They do not measure display latency or settle R7.
 
 ## Phase 4. Investigation
 
@@ -557,7 +569,7 @@ Keep the native renderer, independent collector, append path and immutable files
 | R6 | E3 | Codex | Verified in private recordings | [fa67507f through faea34f5, review findings fixed](#r6-verification) | Repeat with the packaged helpers on the R7 candidate. |
 | R7 | P5, Q1–Q2, R1–R6 | Lead, Codex preflight | Switch blocked | [570de3e4 failed hidden CPU, 948ba6ff incident evidence](#r7-incident-and-release-decision). Release review open. | Verify hidden CPU on a replacement before the full matrix. |
 | O1 | R7, release authorization | Release owner | Awaiting release | Pending | Verify the installed build identity and process tree. |
-| Q3 | Q1–Q2, R4–R5 | Desktop | Proposed | Pending | Trace reads per route. |
+| Q3 | Q1–Q2, R4–R5 | Codex | Verified in private recordings with a first-frame exception | [f83a8278, 975dac94, worker and cache checks](#q3-verification) | Keep the reopen check in R7. |
 | Q4 | Q3, R7, files switch released | Desktop | Proposed | Pending | Replay the older spike from Live. |
 | V1 | Q3, P5 | Desktop | Proposed | Pending | Find the three-second burst at two widths. |
 | C1 | O2, after v1 | Acquisition | Proposed | Pending | Compare the inventory with observed source coverage. |
