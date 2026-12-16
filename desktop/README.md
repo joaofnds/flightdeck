@@ -52,16 +52,23 @@ control socket, and no bundle takes the release identity from a build that would
 per line on that Unix socket with one JSON line. `flightctl` sends them, and waits up to
 five seconds for the socket of an app that is still starting. `show` puts the window on the
 screen for whoever wants to watch the commands at work.
-`just desktop-automation` builds the app, `flightctl` and the helpers the app starts beside it:
+`just desktop-automation` builds the app, `flightctl` and the helpers the app starts beside it.
+`flightctl --start FOLDER` starts the app with a hidden window, recording into
+`FOLDER/recording`, taking commands on `FOLDER/control.sock` and writing its output to
+`FOLDER/flightdeck.log`. It answers the socket and the app's pid, then the replies to any
+commands given with it, and leaves the app running, so later runs drive it through
+`--socket` until `quit`. It refuses a folder whose app still takes commands, and a folder
+whose socket path is longer than macOS allows. Remove the folder once the app has quit:
 
 ```sh
 just desktop-automation
-target/debug/flightdeck --files /tmp/flightdeck-files --control /tmp/flightdeck.sock &
-target/debug/flightctl --socket /tmp/flightdeck.sock --command help
-target/debug/flightctl --socket /tmp/flightdeck.sock \
-  --command 'navigate battery' --command 'move 500 420' \
-  --command state --command 'screenshot /tmp/battery.png' --command quit
+target/debug/flightctl --start /tmp/fd --command help
+target/debug/flightctl --socket /tmp/fd/control.sock \
+  --command 'navigate battery' --command state \
+  --command 'screenshot /tmp/fd/battery.png' --command quit
 ```
+
+Starting the binary by hand, `flightdeck --files FILES --control SOCKET`, does the same.
 
 `state` reports the route, the selected and hovered seconds, the live status, recording
 health and retry availability as shown in the window, the
@@ -183,7 +190,7 @@ usage user_ns 500000000
 TEXT
 cargo run --locked -p recording_files --bin recording_write -- \
   --readings /tmp/stated.txt --output /tmp/stated-recording
-target/debug/flightctl --socket /tmp/flightdeck.sock \
+target/debug/flightctl --socket /tmp/fd/control.sock \
   --command 'open-recording /tmp/stated-recording' --command 'chart live-cpu'
 ```
 

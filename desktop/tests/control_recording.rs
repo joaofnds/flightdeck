@@ -38,13 +38,15 @@ fn a_read_of_more_than_one_recording_is_refused() {
 }
 
 #[test]
-fn a_run_takes_a_socket_or_a_recording_and_never_both() {
+fn a_run_takes_one_source() {
     // Goal: a run reads one source, so a check never mistakes a saved recording's reply for
-    // the running app's, and a run that names none is told what to name.
-    // Method: give the CLI both a recording and a socket, then neither, and read how each
-    // run ends.
-    let sources: [&[&str]; 2] = [
+    // the running app's, never starts an app beside the one it meant to drive, and a run that
+    // names none is told what to name.
+    // Method: give the CLI both a recording and a socket, a start and a socket, then nothing,
+    // and read how each run ends.
+    let sources: [&[&str]; 3] = [
         &["--recording", "/tmp/none", "--socket", "/tmp/none.sock"],
+        &["--start", "/tmp/none", "--socket", "/tmp/none.sock"],
         &[],
     ];
 
@@ -60,7 +62,7 @@ fn a_run_takes_a_socket_or_a_recording_and_never_both() {
         assert_eq!(output.status.code(), Some(2));
         assert_eq!(output.stdout, b"");
         let reported = std::str::from_utf8(&output.stderr).unwrap();
-        let refusal = "give either --socket PATH or --recording PATH";
+        let refusal = "give one of --socket PATH, --recording PATH or --start FOLDER";
         assert!(reported.contains(refusal), "{reported}");
     }
 }

@@ -1,12 +1,15 @@
-//! Sends commands to Flightdeck's pages and prints each JSON reply. A running app answers on its
-//! control socket: start it with `flightdeck --control SOCKET` from a build with the
-//! `automation` feature, then run `flightctl --socket SOCKET --command state`. A saved
-//! recording answers with no app running: `flightctl --recording PATH --command page`
-//! starts the `flightdeck` beside it for the run, which opens no window and ends with the run.
+//! Sends commands to Flightdeck's pages and prints each JSON reply. `flightctl --start FOLDER`
+//! starts the `flightdeck` beside it with a hidden window, recording into the folder, and
+//! leaves it running for `flightctl --socket FOLDER/control.sock --command state` and the
+//! commands after it, until `quit`. A saved recording answers with no app running:
+//! `flightctl --recording PATH --command page` starts the `flightdeck` beside it for the run,
+//! which opens no window and ends with the run.
 
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::net::UnixStream;
-use std::process::{Command, ExitCode, Stdio};
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::{Child, Command, ExitCode, Stdio};
 use std::time::Duration;
 
 /// The commands one run may send, which bounds its work.
@@ -37,6 +40,7 @@ fn run() -> Result<bool, String> {
     match source {
         Source::Socket(socket) => run_socket(&socket, &commands),
         Source::Recording(recording) => run_recording(&recording, &commands),
+        Source::Start(folder) => run_start(&folder, &commands),
     }
 }
 
@@ -46,10 +50,20 @@ enum Source {
     Socket(String),
     /// Those of the saved recording at this path, with no app running.
     Recording(String),
+    /// Those of an app this run starts in this folder and leaves running.
+    Start(String),
 }
 
 fn run_socket(socket: &str, commands: &[String]) -> Result<bool, String> {
-    let stream = run_socket_connect(socket, || std::thread::sleep(CONNECT_PAUSE))?;
+    let stream = run_socket_connect(socket, || {
+        std::thread::sleep(CONNECT_PAUSE);
+        Ok(())
+    })?;
+    run_socket_ask(stream, commands)
+}
+
+/// Asks the app on `stream` each command in order.
+fn run_socket_ask(stream: UnixStream, commands: &[String]) -> Result<bool, String> {
     let writer = stream.try_clone().map_err(|error| error.to_string())?;
 
     run_ask(
@@ -62,8 +76,12 @@ fn run_socket(socket: &str, commands: &[String]) -> Result<bool, String> {
 
 /// Connects to the control socket an app listens on. An app started a moment ago has not made
 /// its socket yet, and may still have the socket an earlier run left at its path, so a socket
-/// that is missing or refuses is tried again after each `pause`, up to the bound.
-fn run_socket_connect(socket: &str, mut pause: impl FnMut()) -> Result<UnixStream, String> {
+/// that is missing or refuses is tried again after each `pause`, up to the bound, and a `pause`
+/// that fails ends the trying with its error.
+fn run_socket_connect(
+    socket: &str,
+    mut pause: impl FnMut() -> Result<(), String>,
+) -> Result<UnixStream, String> {
     let mut attempts = 0;
     loop {
         attempts += 1;
@@ -75,7 +93,7 @@ fn run_socket_connect(socket: &str, mut pause: impl FnMut()) -> Result<UnixStrea
             Err(error) if attempts == CONNECT_ATTEMPTS_MAX => {
                 return Err(format!("{socket}: {error}; no app took commands there"));
             }
-            Err(_) => pause(),
+            Err(_) => pause()?,
         }
     }
 }
@@ -88,12 +106,80 @@ fn run_socket_connect_starting(error: &std::io::Error) -> bool {
     )
 }
 
+/// Starts the `flightdeck` beside this binary in `folder`, asks it the commands, and leaves it
+/// running.
+fn run_start(folder: &str, commands: &[String]) -> Result<bool, String> {
+    run_start_with(&beside("flightdeck")?, folder, commands)
+}
+
+/// Starts `flightdeck` with a hidden window that records into `folder/recording`, takes
+/// commands on `folder/control.sock` and writes its output to `folder/flightdeck.log`, waits
+/// until it takes commands, prints the socket, then asks it the commands. The app runs in a
+/// process group of its own, so it outlives this run and the shell that started it.
+fn run_start_with(flightdeck: &Path, folder: &str, commands: &[String]) -> Result<bool, String> {
+    let folder = Path::new(folder);
+    let socket = folder.join("control.sock");
+    let socket_text = socket.to_str().ok_or("the folder's path is not text")?;
+    match UnixStream::connect(&socket) {
+        Ok(_) => {
+            return Err(format!(
+                "an app already takes commands at {socket_text}; send it quit or pick another \
+                 folder"
+            ));
+        }
+        Err(error) if run_socket_connect_starting(&error) => {}
+        Err(error) => return Err(format!("{socket_text}: {error}")),
+    }
+    std::fs::create_dir_all(folder).map_err(|error| format!("{}: {error}", folder.display()))?;
+    let log_path = folder.join("flightdeck.log");
+    let log = std::fs::File::create(&log_path)
+        .map_err(|error| format!("{}: {error}", log_path.display()))?;
+    let output = log.try_clone().map_err(|error| error.to_string())?;
+    let mut app = Command::new(flightdeck)
+        .arg("--files")
+        .arg(folder.join("recording"))
+        .arg("--control")
+        .arg(&socket)
+        .stdin(Stdio::null())
+        .stdout(output)
+        .stderr(log)
+        .process_group(0)
+        .spawn()
+        .map_err(|error| format!("{}: {error}", flightdeck.display()))?;
+
+    let stream = run_socket_connect(socket_text, || run_start_running(&mut app, &log_path))?;
+    println!(
+        "{}",
+        serde_json::json!({"ok": true, "result": {"socket": socket_text, "pid": app.id()}})
+    );
+    run_socket_ask(stream, commands)
+}
+
+/// Waits the pause between two tries of the socket, and says where the app ended before it
+/// took commands, since its socket will then never answer.
+fn run_start_running(app: &mut Child, log: &Path) -> Result<(), String> {
+    std::thread::sleep(CONNECT_PAUSE);
+    match app.try_wait() {
+        Ok(None) => Ok(()),
+        Ok(Some(status)) => Err(format!(
+            "flightdeck ended with {status} before it took commands; its output is in {}",
+            log.display()
+        )),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// The binary named `name` beside this one.
+fn beside(name: &str) -> Result<std::path::PathBuf, String> {
+    Ok(std::env::current_exe()
+        .map_err(|error| error.to_string())?
+        .with_file_name(name))
+}
+
 /// Starts the `flightdeck` beside this binary on `recording`, which answers from the
 /// recording's pages with no window, asks it the commands and waits for it to end.
 fn run_recording(recording: &str, commands: &[String]) -> Result<bool, String> {
-    let flightdeck = std::env::current_exe()
-        .map_err(|error| error.to_string())?
-        .with_file_name("flightdeck");
+    let flightdeck = beside("flightdeck")?;
     let mut pages = Command::new(&flightdeck)
         .args(["--read", recording])
         .stdin(Stdio::piped())
@@ -154,6 +240,7 @@ fn run_ask(
 fn arguments() -> Result<(Source, Vec<String>), String> {
     let mut socket = None;
     let mut recording = None;
+    let mut start = None;
     let mut commands = Vec::new();
     let mut arguments = std::env::args().skip(1).take(2 * COMMANDS_MAX + 4);
     while let Some(flag) = arguments.next() {
@@ -163,21 +250,25 @@ fn arguments() -> Result<(Source, Vec<String>), String> {
         match flag.as_str() {
             "--socket" => socket = Some(value),
             "--recording" => recording = Some(value),
+            "--start" => start = Some(value),
             "--command" => commands.push(value),
             _ => {
                 return Err(format!(
-                    "unknown flag {flag}; use --socket PATH or --recording PATH, then \
-                     --command LINE"
+                    "unknown flag {flag}; use --socket PATH, --recording PATH or \
+                     --start FOLDER, then --command LINE"
                 ));
             }
         }
     }
-    let source = match (socket, recording) {
-        (Some(socket), None) => Source::Socket(socket),
-        (None, Some(recording)) => Source::Recording(recording),
-        _ => return Err("give either --socket PATH or --recording PATH".into()),
+    let source = match (socket, recording, start) {
+        (Some(socket), None, None) => Source::Socket(socket),
+        (None, Some(recording), None) => Source::Recording(recording),
+        (None, None, Some(folder)) => Source::Start(folder),
+        _ => {
+            return Err("give one of --socket PATH, --recording PATH or --start FOLDER".into());
+        }
     };
-    if commands.is_empty() {
+    if commands.is_empty() && !matches!(source, Source::Start(_)) {
         return Err("give at least one --command".into());
     }
     if commands.len() > COMMANDS_MAX {
@@ -192,7 +283,82 @@ mod tests {
     use std::io::{self, ErrorKind, Write};
     use std::os::unix::net::UnixListener;
 
-    use super::{CONNECT_ATTEMPTS_MAX, REPLY_LIMIT, run_ask, run_socket_connect};
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+
+    use super::{CONNECT_ATTEMPTS_MAX, REPLY_LIMIT, run_ask, run_socket_connect, run_start_with};
+
+    /// A stand-in for `flightdeck` at `folder`, which logs the arguments it was given and ends
+    /// with status 3 before it takes any command.
+    fn failing_app(folder: &Path) -> PathBuf {
+        std::fs::create_dir(folder).unwrap();
+        let app = folder.join("app");
+        std::fs::write(&app, "#!/bin/sh\necho \"started with $*\"\nexit 3\n").unwrap();
+        std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o755)).unwrap();
+        app
+    }
+
+    #[test]
+    fn run_start_reports_an_app_that_ends_before_taking_commands() {
+        // Goal: a start that fails says so at once and points at the app's own words, and the
+        // app records into the folder's own files, never the user's recording.
+        // Method: start a stand-in that logs its arguments and ends, and read the error, how
+        // long the start took, and the log.
+        let scratch = scratch::directory().join("e");
+        let app = failing_app(&scratch);
+        let folder = scratch.join("r");
+        let started = std::time::Instant::now();
+
+        let error = run_start_with(&app, folder.to_str().unwrap(), &[]).unwrap_err();
+
+        let log = std::fs::read_to_string(folder.join("flightdeck.log")).unwrap();
+        assert!(error.contains("exit status: 3"), "{error}");
+        assert!(error.contains("flightdeck.log"), "{error}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert_eq!(
+            log,
+            format!(
+                "started with --files {} --control {}\n",
+                folder.join("recording").display(),
+                folder.join("control.sock").display()
+            )
+        );
+    }
+
+    #[test]
+    fn run_start_refuses_a_folder_whose_app_still_takes_commands() {
+        // Goal: a second start in a folder never takes over the socket of the app already
+        // driven there.
+        // Method: listen at the folder's socket, start there, and read the error and whether
+        // the stand-in ran.
+        let scratch = scratch::directory().join("f");
+        let app = failing_app(&scratch);
+        let folder = scratch.join("r");
+        std::fs::create_dir(&folder).unwrap();
+        let listening = UnixListener::bind(folder.join("control.sock")).unwrap();
+
+        let error = run_start_with(&app, folder.to_str().unwrap(), &[]).unwrap_err();
+
+        assert!(error.contains("an app already takes commands"), "{error}");
+        drop(listening);
+        assert!(!folder.join("flightdeck.log").exists());
+    }
+
+    #[test]
+    fn run_start_refuses_a_folder_too_deep_for_a_socket_before_starting_the_app() {
+        // Goal: a folder whose socket path macOS cannot bind is reported before an app starts
+        // that could never take commands.
+        // Method: start in a folder whose path is longer than a socket path may be, and read
+        // the error and whether the stand-in ran.
+        let scratch = scratch::directory().join("d");
+        let app = failing_app(&scratch);
+        let folder = scratch.join("d".repeat(104));
+
+        let error = run_start_with(&app, folder.to_str().unwrap(), &[]).unwrap_err();
+
+        assert!(error.contains("SUN_LEN"), "{error}");
+        assert!(!folder.exists());
+    }
 
     /// Pages that went away, so nothing more can be written to them.
     struct Gone;
@@ -288,6 +454,7 @@ mod tests {
 
         let stream = run_socket_connect(path, || {
             listeners.push(UnixListener::bind(&socket).unwrap());
+            Ok(())
         });
 
         assert!(stream.is_ok(), "{stream:?}");
@@ -306,8 +473,14 @@ mod tests {
         drop(UnixListener::bind(&left).unwrap());
         let (mut missing_pauses, mut left_pauses) = (0, 0);
 
-        let absent = run_socket_connect(missing.to_str().unwrap(), || missing_pauses += 1);
-        let refused = run_socket_connect(left.to_str().unwrap(), || left_pauses += 1);
+        let absent = run_socket_connect(missing.to_str().unwrap(), || {
+            missing_pauses += 1;
+            Ok(())
+        });
+        let refused = run_socket_connect(left.to_str().unwrap(), || {
+            left_pauses += 1;
+            Ok(())
+        });
 
         let absent = absent.map(|_| ()).unwrap_err();
         assert!(absent.starts_with(missing.to_str().unwrap()), "{absent}");
@@ -328,7 +501,10 @@ mod tests {
         let under = file.join("control.sock");
         let mut pauses = 0;
 
-        let stream = run_socket_connect(under.to_str().unwrap(), || pauses += 1);
+        let stream = run_socket_connect(under.to_str().unwrap(), || {
+            pauses += 1;
+            Ok(())
+        });
 
         assert!(stream.is_err());
         assert_eq!(pauses, 0);
