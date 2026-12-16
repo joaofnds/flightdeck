@@ -49,6 +49,36 @@ struct SampleMaximum {
     partial: bool,
 }
 
+/// What the table of a chart says.
+pub(crate) struct ChartDataTable {
+    /// The row of each line the chart shows, in the legend's order.
+    pub(crate) lines: Vec<ChartDataRow>,
+    /// The row of the stack's whole, where the chart names what it reached.
+    pub(crate) total: Option<ChartDataRow>,
+}
+
+/// One row of the table.
+pub(crate) struct ChartDataRow {
+    /// The text of each cell, in the order of `CHART_DATA_HEADINGS`.
+    pub(crate) cells: [String; 6],
+    /// The reading the row's maximum names, which its control holds.
+    pub(crate) place: Option<Peak>,
+    /// Where the row's control stands among the table's keyboard stops.
+    stop_index: usize,
+}
+
+/// The heading of each column of the table.
+pub(crate) const CHART_DATA_HEADINGS: [&str; 6] = [
+    "Series",
+    "Selected",
+    "Sample mean",
+    "Sample maximum",
+    "Maximum read at",
+    "Available samples",
+];
+/// What the table says in the place of its rows while every line of the chart is hidden.
+pub(crate) const CHART_DATA_NO_LINE: &str = "No visible series. Enable one in the chart legend.";
+
 /// The most lines a chart's table gives a row.
 const CHART_LINES_MAX: usize = 16;
 /// The most rows the table can give: a line's for each of its lines, then the stack's total.
@@ -138,11 +168,7 @@ impl LiveDashboard {
         inspector: &ChartInspector,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let second = self
-            .reading_target()
-            .map(|target| target.second)
-            .or_else(|| self.shown_second());
-        let selected = second.map_or_else(|| "Unavailable".into(), |second| clock(second, true));
+        let selected = self.chart_inspector_selected();
         div()
             .id("chart-data-dialog")
             .role(gpui::Role::Dialog)
@@ -173,7 +199,7 @@ impl LiveDashboard {
                 &inspector.close_stop,
                 cx,
             ))
-            .child(div().mt(px(12.0)).child(format!("Selected {selected}")))
+            .child(div().mt(px(12.0)).child(selected))
             .children(panel.help.as_ref().map(|help| {
                 div()
                     .mt(px(10.0))
@@ -188,6 +214,17 @@ impl LiveDashboard {
                 their samples. They do not recover peaks between readings. Picking when a maximum \
                 was read holds that reading on every page.",
             ))
+    }
+
+    /// The line under the dialog's heading: the second its Selected column reads.
+    pub(crate) fn chart_inspector_selected(&self) -> String {
+        let second = self
+            .reading_target()
+            .map(|target| target.second)
+            .or_else(|| self.shown_second());
+        let selected = second.map_or_else(|| "Unavailable".into(), |second| clock(second, true));
+
+        format!("Selected {selected}")
     }
 
     fn chart_inspector_heading(
@@ -372,60 +409,69 @@ impl LiveDashboard {
         inspector: &ChartInspector,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let mut table = div().min_w(px(720.0)).child(
-            chart_data_row(
-                [
-                    "Series".into(),
-                    "Selected".into(),
-                    "Sample mean".into(),
-                    "Sample maximum".into(),
-                    "Maximum read at".into(),
-                    "Available samples".into(),
-                ],
-                None,
-            )
-            .font_weight(gpui::FontWeight::SEMIBOLD),
-        );
-        let index = self.chart_inspection_index(panel);
-        let mut visible_count = 0;
-        let lines = panel.lines.iter().take(CHART_LINES_MAX);
-        for (line_index, line) in lines.enumerate() {
-            if !self.chart_series_visible(panel, line_index) {
-                continue;
-            }
-
-            visible_count += 1;
-            let summary = &inspector.summaries[line_index];
-            let place = summary.maximum.and_then(|maximum| maximum.place);
-            let maximum = place.map(|place| {
-                let stop = &inspector.maximum_stops[line_index];
-                Self::chart_inspector_maximum(panel, &line.name, place, stop, cx)
-            });
-            table = table.child(chart_data_row(
-                chart_data_cells(
-                    panel,
-                    line,
-                    self.chart_line_reading(panel, line_index, index),
-                    summary,
-                ),
-                maximum,
-            ));
+        let headings = CHART_DATA_HEADINGS.map(String::from);
+        let mut table = div()
+            .min_w(px(720.0))
+            .child(chart_data_row(headings, None).font_weight(gpui::FontWeight::SEMIBOLD));
+        let text = self.chart_inspector_table_text(panel, inspector);
+        let no_line = text.lines.is_empty();
+        for row in text.lines {
+            table = table.child(Self::chart_inspector_table_row(panel, inspector, row, cx));
         }
-        if visible_count == 0 {
-            table = table.child("No visible series. Enable one in the chart legend.");
+        if no_line {
+            table = table.child(CHART_DATA_NO_LINE);
         }
-        if let Some(total) = self.chart_inspector_total(panel, inspector) {
-            let maximum = total.place.map(|place| {
-                let stop = &inspector.maximum_stops[inspector.summaries.len()];
-                Self::chart_inspector_maximum(panel, CHART_DATA_TOTAL, place, stop, cx)
-            });
-            table = table.child(chart_data_row(
-                chart_data_total_cells(panel, total),
-                maximum,
-            ));
+        if let Some(total) = text.total {
+            table = table.child(Self::chart_inspector_table_row(panel, inspector, total, cx));
         }
 
         table.my(px(16.0))
+    }
+
+    /// One row of the table, with the control that holds its maximum where it names a reading.
+    fn chart_inspector_table_row(
+        panel: &Panel,
+        inspector: &ChartInspector,
+        row: ChartDataRow,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let maximum = row.place.map(|place| {
+            let stop = &inspector.maximum_stops[row.stop_index];
+            Self::chart_inspector_maximum(panel, &row.cells[0], place, stop, cx)
+        });
+
+        chart_data_row(row.cells, maximum)
+    }
+
+    /// What the table of `panel` says: a row for each line the chart shows, then the row of its
+    /// stack's whole where it has one.
+    fn chart_inspector_table_text(
+        &self,
+        panel: &Panel,
+        inspector: &ChartInspector,
+    ) -> ChartDataTable {
+        let index = self.chart_inspection_index(panel);
+        let lines = panel.lines.iter().take(CHART_LINES_MAX).enumerate();
+        let lines = lines
+            .filter(|(line_index, _)| self.chart_series_visible(panel, *line_index))
+            .map(|(line_index, line)| {
+                let summary = &inspector.summaries[line_index];
+                let selected = self.chart_line_reading(panel, line_index, index);
+                ChartDataRow {
+                    cells: chart_data_cells(panel, line, selected, summary),
+                    place: summary.maximum.and_then(|maximum| maximum.place),
+                    stop_index: line_index,
+                }
+            })
+            .collect();
+        let total = self.chart_inspector_total(panel, inspector);
+        let total = total.map(|total| ChartDataRow {
+            cells: chart_data_total_cells(panel, total),
+            place: total.place,
+            stop_index: inspector.summaries.len(),
+        });
+
+        ChartDataTable { lines, total }
     }
 
     fn chart_series_visible(&self, panel: &Panel, line_index: usize) -> bool {
