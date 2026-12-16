@@ -97,7 +97,7 @@ impl Retention {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum RetentionUnit {
+pub(crate) enum RetentionUnit {
     Minutes,
     Hours,
     Days,
@@ -177,9 +177,26 @@ impl LiveDashboard {
         cx.notify();
     }
 
+    /// Takes one from the period's amount, as a press on the control before the amount does.
+    pub(crate) fn keep_readings_for_less(&mut self, cx: &mut Context<Self>) {
+        let shown = self.settings.retention.shown;
+        self.set_retention(shown.with_amount(shown.amount - 1), cx);
+    }
+
+    /// Adds one to the period's amount, as a press on the control after the amount does.
+    pub(crate) fn keep_readings_for_longer(&mut self, cx: &mut Context<Self>) {
+        let shown = self.settings.retention.shown;
+        self.set_retention(shown.with_amount(shown.amount + 1), cx);
+    }
+
+    /// States the period in `unit`, as a press on the unit's control does.
+    pub(crate) fn keep_readings_in(&mut self, unit: RetentionUnit, cx: &mut Context<Self>) {
+        self.set_retention(self.settings.retention.shown.in_unit(unit), cx);
+    }
+
     /// Whether the page may change the period of the recording it saves to, which it leaves as it
     /// is in a recording the user opened.
-    fn settings_retention_changeable(&self) -> bool {
+    pub(crate) fn settings_retention_changeable(&self) -> bool {
         self.source() == SourceMode::Live
     }
 
@@ -293,17 +310,13 @@ impl LiveDashboard {
             .child(
                 settings_retention_control("retention-decrease", "Keep readings for less")
                     .child("−")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_retention(shown.with_amount(shown.amount - 1), cx);
-                    })),
+                    .on_click(cx.listener(|this, _, _, cx| this.keep_readings_for_less(cx))),
             )
             .child(settings_view_retention_amount(shown))
             .child(
                 settings_retention_control("retention-increase", "Keep readings for longer")
                     .child("+")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_retention(shown.with_amount(shown.amount + 1), cx);
-                    })),
+                    .on_click(cx.listener(|this, _, _, cx| this.keep_readings_for_longer(cx))),
             )
             .children(
                 RetentionUnit::ALL.map(|unit| Self::settings_view_retention_unit(unit, shown, cx)),
@@ -326,9 +339,7 @@ impl LiveDashboard {
                     .font_weight(gpui::FontWeight::SEMIBOLD)
             })
             .child(unit.label())
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.set_retention(shown.in_unit(unit), cx);
-            }))
+            .on_click(cx.listener(move |this, _, _, cx| this.keep_readings_in(unit, cx)))
     }
 }
 

@@ -56,7 +56,12 @@ impl LiveDashboard {
         self.set_fan_animation(!self.settings.animate_fans, cx);
     }
 
-    fn restore_fan_animation(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+    /// Puts the setting back to its default, as a press on its reset control does.
+    pub(crate) fn restore_fan_animation(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
         self.set_fan_animation(ANIMATE_FANS_DEFAULT, cx);
         if let Some(focus) = &self.settings.animation_focus {
             window.focus(focus, cx);
@@ -292,7 +297,7 @@ fn settings_view_appearance_row_label_reset_icon() -> impl IntoElement {
     .size(px(16.0))
 }
 
-fn animation_value(enabled: bool) -> &'static str {
+pub(crate) fn animation_value(enabled: bool) -> &'static str {
     if enabled { "On" } else { "Off" }
 }
 
@@ -393,12 +398,17 @@ fn settings_view_progress(report: &collector::files::told::Progress) -> impl Int
         )
 }
 
-fn settings_motion_status() -> impl IntoElement {
-    let status = if crate::hardware_motion::reduce_motion() {
+/// What the page says of when the fans move.
+pub(crate) fn settings_motion_text() -> &'static str {
+    if crate::hardware_motion::reduce_motion() {
         "Reduce Motion is on in macOS, so fans and airflow stay still."
     } else {
         "Animation pauses when Flightdeck is inactive and follows Reduce Motion in macOS."
-    };
+    }
+}
+
+fn settings_motion_status() -> impl IntoElement {
+    let status = settings_motion_text();
 
     div()
         .debug_selector(|| "settings-reduce-motion".into())
