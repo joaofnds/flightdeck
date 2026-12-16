@@ -6,6 +6,86 @@
 
 ## Discovery checks
 
+### C2. A build with known descendants
+
+The [build target](implementation-plan.md#measurement-contract) allows fewer
+than 5% missed starts and no full-list drops. Three controlled builds of
+Zstandard 1.5.7 passed. Every build process had one recorded start.
+In the ordinary run without suspension, the 30 compilers and linker used
+4.564 CPU seconds between them. **None had a measured CPU change in history.**
+A start can explain what ran while the Mac was busy even when the recorder
+cannot tell how much of that activity belonged to the job.
+
+Each private recording used `76475694`, Rust 1.98.0, Mac17,8 and macOS 27.3.
+After tick 1, an independent parent launched a coordinator. Two workers each
+compiled 15 files. The coordinator then linked the library. The 34 processes
+include the coordinator, both workers, every compiler and the linker. The host
+estimate also counts unrelated activity.
+
+| 11-second recording | Starts by PID and kernel ID | Full-list drops | Jobs with a CPU change | Host misses by marker |
+| --- | ---: | ---: | ---: | ---: |
+| Ordinary, watched before resume | 34/34 | 0 | 3/34 | 0/110 |
+| Ordinary, running at launch | 34/34 | 0 | 2/34 | 2/643 |
+| Exit trial, running at launch | 34/34 | 0 | 2/34 | 96/4,669 |
+
+All 33 ticks reached sealed files with no omitted rows. In each run the
+[incident reader](../recording_files/src/bin/incident_read.rs) found one later
+exit notice per PID. Only three exits carried a matching kernel ID in the first
+run and one in the second. The private `--trial-exit-cpu` run retained all
+34 watch IDs, three verified totals with matching parents, five lower bounds
+and 26 unavailable totals. One start preceded the program change. Its next
+exec matched the launched PID version under the same kernel ID.
+
+To repeat the build, use the locked `zstd-sys` sources. Sort the C files from
+`zstd/lib/{common,compress,decompress,dictBuilder}` by path and alternate them
+between the workers. Use Xcode's Clang with `-fintegrated-cc1 -O2 -DZSTD_DISABLE_ASM`,
+the library and common include paths, the macOS SDK and a 14.0 deployment target.
+Invoke `ld -dylib` directly for arm64 with the SDK and `-lSystem`. Each parent
+records every successful spawn, checks the child's kernel ID and parent fields
+with `proc_pidinfo` flavor 17, and collects its status and CPU with `wait4`.
+Sum only compiler and linker CPU because a worker's wait result includes its children.
+
+For the complete count, start each process suspended, register `NOTE_FORK`
+and `NOTE_EXIT` before resuming it and reject a fork by any compiler or linker.
+A shell spawning a child exercised the fork check. Repeat without suspension
+to check timing. The latter watches attach after launch and could miss an
+earlier fork. No compiler or linker reported a fork. These results cover this build tree.
+They cannot certify every descendant of an arbitrary Cargo invocation.
+
+### C2. Immediate and delayed reaping
+
+The [E1 recipe](phase-0.md#reproduction) on the same revision and Mac ran
+eight pairs twice per waiting policy, swapping executable names. Each
+16-second recording had eight jobs between sweeps and eight crossing one
+sweep. All 64 jobs had one start, then an exit with the matching watched ID.
+One job first appeared under an earlier image and its exec supplied the
+expected name and version. No tick dropped a notice or omitted a process row.
+
+| Parent wait | Starts | Verified CPU | Minimum only | CPU unavailable | Measured changes | Matched parents at exit |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Immediate | 32/32 | 0 | 16 | 16 | 0 | 0 |
+| Delayed | 32/32 | 32 | 0 | 0 | 16 | 32 |
+
+All immediate final reads returned `UsageGone`. Only jobs crossing a sweep
+kept a lower bound. Their last live counters matched replay exactly. The
+parents measured 1,708,131 µs across all 32 jobs. With delayed reaping,
+replay matched all final probe counters and all 16 changes field by field.
+The totals were 1,602,732,684 ns at the probe and 1,607,337 µs at reap.
+Twelve system counters were 71,834 to 845,959 ns lower at the probe. The
+other 52 counters agreed within 1 µs. The difference remains unexplained.
+Ordinary recordings do not enable this exit evidence.
+
+The [sweep check](../collector/src/collector.rs) starts a child between
+chunks, reads its identity, then reaps it before polling for its exit.
+It requires one ordered pair, the correct parent at start and the child's
+watch ID at exit. The [admission check](../collector/src/tracker/tests/admission_tests.rs)
+fills two slots and counts each rejected kind while preserving event order.
+The [acquisition](../collector/src/programs/acquisition_tests.rs) and
+[exit checks](../collector/src/files/tests/exits.rs) keep independent readings
+when the parent changes, access fails or one counter overflows.
+
+### Earlier discovery trials
+
 These trials used private recordings on Mac17,8 running macOS 27.2.1 and Rust 1.98.0. The comparison starts at `05977de9`, which already preserves buffered events at shutdown. A separate parent recorded each fork, PID, kernel unique ID, PID version and reap time. Each child slept 1 ms. The parent matched those identities against Start events from the incident reader. A matching PID alone can include a job whose program the collector could no longer read.
 
 The following measurements isolated the acquisition change before the additional check on which program to retain across an exec. Each group ran once per build. Background activity varied. The counts apply to these children and do not estimate the Mac's usual loss rate.
@@ -150,4 +230,4 @@ In the 924-miss run, there were 3,931 PID positions between markers. Subtracting
 
 In three additional builds, a wrapper logged its PID and kernel unique ID before replacing itself with the compiler or linker driver. All 20 Rust compiler, 31 C compiler and four linker driver invocations per build matched start events on disk by those two fields. The image version can change on exec. The unmodified candidate, unmodified baseline and instrumented candidate reported 0 of 372, 0 of 390 and 0 of 364 host starts missed, respectively. The wrapper changes timing and covers only processes launched through it.
 
-**Unsettled.** The [build target](implementation-plan.md#measurement-contract) remains unverified across all build descendants. Deciding where the original losses occurred would require independent birth and reap times, the tracker events still pending at stop and the completed events for the same workload. The historical host estimate alone cannot supply them.
+**Unsettled for these Cargo builds.** The historical host estimate cannot identify the missing descendants or when the losses occurred. The [controlled build](#c2-a-build-with-known-descendants) uses an independent count.

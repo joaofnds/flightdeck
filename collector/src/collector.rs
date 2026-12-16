@@ -601,7 +601,7 @@ mod tests {
     use crate::files::FilesDictionary;
     use crate::identity::ProcessIdentity;
     use crate::test_process::OwnedChild;
-    use crate::tracker::EventObservation;
+    use crate::tracker::EventCreation;
 
     /// The pids of the processes running now, in a list with room for every process macOS
     /// runs.
@@ -740,14 +740,16 @@ mod tests {
     #[test]
     fn records_a_process_that_starts_and_exits_during_the_sweep() {
         // Goal: a process that starts after the tick's listing and exits before the sweep ends
-        // is recorded, with its program's identity, as it would be during a wait.
+        // keeps its parent and a single start followed by the same child's exit.
         // Method: fork a held child between the sweep's first two chunks and end it between
-        // the next two, polling the real tracker there until it drains the child's start, then
-        // its exit.
+        // the next two. Reap it before polling for its exit, then check both notices in
+        // one drain against the identities read while the child was alive.
         let mut collector = collector_now();
         let mut dictionary = FilesDictionary::new();
         let mut child = None;
         let mut pid = 0;
+        let mut expected = Err(programs::CreationError::NotRead);
+        let parent = programs::parent_of_owned_child();
 
         collector
             .read_processes_with_identity(
@@ -757,6 +759,7 @@ mod tests {
                     if pid == 0 {
                         let held = held_child();
                         pid = held.child.id().cast_signed();
+                        programs::read_creation(pid, false, &mut expected);
                         child = Some(held);
                         poll_until(tracker, capture, meter, dictionary, |event| {
                             matches!(event, Event::Start { pid: started, .. } if *started == pid)
@@ -774,16 +777,29 @@ mod tests {
             )
             .unwrap();
 
-        let drained: Vec<EventObservation> = collector.tracker.drain_observations().collect();
         assert!(child.is_none());
-        let start = drained
-            .iter()
-            .find(|item| matches!(item.event, Event::Start { pid: found, .. } if found == pid))
-            .unwrap_or_else(|| panic!("no start for child {pid}: {drained:?}"));
-        assert!(matches!(
-            start.identity.creation,
-            crate::tracker::EventCreation::Program(ProcessIdentity::Measured { .. }, _)
-        ));
+        let unique_id = expected.unwrap().unique_id;
+        let mut events = collector
+            .tracker
+            .drain_observations()
+            .filter(|item| item.identity.pid == pid && !matches!(item.event, Event::Exec { .. }));
+        let start = events.next().unwrap();
+        assert!(matches!(start.event, Event::Start { pid: found, .. } if found == pid));
+        let EventCreation::Program(ProcessIdentity::Measured { creation, .. }, observed) =
+            start.identity.creation
+        else {
+            panic!("missing program for {start:?}");
+        };
+        assert_eq!(unique_id, creation.unique_id);
+        assert_eq!(Some(parent), observed);
+
+        let exit = events.next().unwrap();
+        assert!(matches!(exit.event, Event::Exit { pid: found, .. } if found == pid));
+        let EventCreation::Exit(source) = exit.identity.creation else {
+            panic!("missing exit source for {exit:?}");
+        };
+        assert_eq!(Some(unique_id), source.watched_unique_id);
+        assert!(events.next().is_none());
     }
 
     #[test]
