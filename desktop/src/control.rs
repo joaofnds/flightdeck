@@ -586,7 +586,7 @@ fn execute(
             answer["hover_id"] = json!((after != before).then_some(after));
             Ok(answer)
         }
-        _ => pointer(words, window, cx),
+        _ => actions::execute(words, dashboard, window, cx),
     }
 }
 
@@ -647,6 +647,11 @@ const HELP: &[&str] = &[
     "inspect SECOND",
     "live",
     "reveal ROW_KEY",
+    "picker app|process-group|none",
+    "open-app APP_KEY",
+    "pick-process-group GROUP_KEY|all",
+    "search-apps [TEXT]",
+    "sort-apps app|members|cpu|resident|footprint|power|energy|disk",
     "resize WIDTH HEIGHT",
     "move X Y",
     "click X Y",
@@ -951,6 +956,9 @@ fn number(words: &[&str], index: usize) -> Result<f32, String> {
     }
     Ok(value)
 }
+
+#[path = "control_actions.rs"]
+mod actions;
 
 #[path = "control_page.rs"]
 mod page;

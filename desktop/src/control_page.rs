@@ -9,11 +9,13 @@ use serde_json::{Value, json};
 use crate::data::Panel;
 use crate::hardware_layout::CALLOUTS;
 use crate::live_app_charts::Metric;
+use crate::live_app_views::AppColumn;
 use crate::live_chart_view::{AbsentChart, chart_legend_key};
 use crate::live_dashboard::{LiveDashboard, Picker, Row};
 use crate::live_presentation::Quantity;
 use crate::live_rankings::view as rankings_view;
 use crate::live_sections::Section;
+use crate::live_tables::{ALL_PROCESS_GROUPS, PROCESS_GROUP_CHOICES_MAX};
 
 /// The rows one answer lists, matching the dashboard's own row bound.
 const ROWS_MAX: usize = 4096;
@@ -119,7 +121,8 @@ impl LiveDashboard {
             }
             Row::Executable(index) => self.page_report_executable(*index),
             Row::Inventory => self.page_report_inventory(),
-            Row::AppColumns | Row::App(_) => json!({}),
+            Row::AppColumns => self.page_report_app_columns(),
+            Row::App(index) => self.page_report_app(*index),
             Row::Spacer(_) => unreachable!("a spacer shows nothing, so the page lists none"),
         }
     }
@@ -254,7 +257,7 @@ impl LiveDashboard {
             .map(|entry| {
                 json!({
                     "app": rankings_view::ranking_name(&entry.app.name),
-                    "key": page_report_app_key(&entry.app.key),
+                    "key": app_key_word(&entry.app.key),
                     "reading": rankings_view::entry_reading(metric, entry),
                     "coverage": crate::live_rankings::coverage_text(&entry.evidence),
                 })
@@ -389,13 +392,63 @@ impl LiveDashboard {
         })
     }
 
-    /// The Process group picker: the group it names, the line beside it and whether its choices
-    /// are open.
+    /// The open App picker's search, the line beside it and each heading of its table.
+    fn page_report_app_columns(&self) -> Value {
+        let headings = AppColumn::ALL.map(|column| self.app_list_heading(column));
+
+        json!({
+            "search": self.app_list.search_text,
+            "count": self.app_list_count_line(),
+            "headings": headings,
+        })
+    }
+
+    /// The open App picker's row of the App at `index`: its key and name, whether the page shows
+    /// it, whether Return opens it and each column's reading, or the notice that stands for a
+    /// row with no App to show.
+    fn page_report_app(&self, index: usize) -> Value {
+        let row = match self.app_row_text(index) {
+            Ok(row) => row,
+            Err(notice) => return json!({"notice": notice}),
+        };
+
+        let headings = AppColumn::ALL.map(AppColumn::heading);
+        let readings: Vec<Value> = headings
+            .into_iter()
+            .zip(&row.texts)
+            .skip(1)
+            .map(|(label, reading)| json!({"label": label, "reading": reading}))
+            .collect();
+        json!({
+            "notice": null,
+            "app": app_key_word(&row.key),
+            "name": row.texts[0],
+            "selected": row.selected,
+            "highlighted": row.highlighted,
+            "readings": readings,
+        })
+    }
+
+    /// The Process group picker: the group it names, the line beside it, whether its choices
+    /// are open and the choices it lists while they are.
     fn page_report_process_group_bar(&self) -> Value {
+        let open = self.picker == Some(Picker::ProcessGroup);
+        let mut choices: Vec<&str> = Vec::new();
+        if open {
+            let groups = self.reading_executables().iter();
+            choices.push(ALL_PROCESS_GROUPS);
+            choices.extend(
+                groups
+                    .take(PROCESS_GROUP_CHOICES_MAX)
+                    .map(|group| group.name.as_str()),
+            );
+        }
+
         json!({
             "selected": self.process_group_selected(),
             "state": self.process_group_state(),
-            "open": self.picker == Some(Picker::ProcessGroup),
+            "open": open,
+            "choices": choices,
         })
     }
 
@@ -562,6 +615,6 @@ fn page_report_quantities(quantities: Vec<Quantity>) -> Vec<Value> {
 }
 
 /// An App's key as one word, its kind before the hexadecimal text of its bytes.
-fn page_report_app_key(key: &crate::live_request::AppKey) -> String {
+pub(super) fn app_key_word(key: &crate::live_request::AppKey) -> String {
     format!("{}:{}", key.kind, key.bytes_hex)
 }

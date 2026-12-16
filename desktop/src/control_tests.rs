@@ -999,6 +999,284 @@ fn the_window_s_wait_for_commands_ends_once_the_socket_lets_go_of_them(cx: &mut 
     assert!(ended.get());
 }
 
+#[gpui::test]
+fn picker_opens_the_app_picker(cx: &mut TestAppContext) {
+    // Goal: picker app opens the App picker, as a press on it does, over a row for each App of
+    // the shown second.
+    // Method: record three seconds of two Apps, open Apps, send picker app, and read from page
+    // that the picker is open and how many Apps it lists.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    harness.driver.result("navigate apps");
+
+    harness.driver.result("picker app");
+
+    assert_eq!(harness.driver.rows("app-selector")[0]["open"], true);
+    assert_eq!(harness.driver.rows("app").len(), 2);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn page_answers_the_search_and_headings_of_the_open_app_picker(cx: &mut TestAppContext) {
+    // Goal: the open App picker's heading row answers its search, the line beside it and each
+    // heading, the one the Apps are sorted by with its arrow.
+    // Method: record three seconds of two Apps, open Apps and its picker, send page, and read
+    // the heading row.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    harness.driver.result("navigate apps");
+    harness.driver.result("picker app");
+
+    let row = &harness.driver.rows("app-columns")[0];
+
+    assert_eq!(row["search"], "");
+    assert_eq!(row["count"], "2 Apps");
+    assert_eq!(
+        row["headings"],
+        json!([
+            "App",
+            "Members",
+            "CPU % \u{2193}",
+            "Resident",
+            "Footprint",
+            "Power",
+            "Energy",
+            "Disk I/O",
+        ])
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn page_answers_each_app_the_open_picker_lists(cx: &mut TestAppContext) {
+    // Goal: each row of the open App picker answers its App's key and name, whether the page
+    // shows it, whether Return opens it, and each column's reading, the busiest App first.
+    // Method: record three seconds of two Apps, Alpha twice as busy, open Apps and its picker,
+    // send page, and read the App rows.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    harness.driver.result("navigate apps");
+    harness.driver.result("picker app");
+
+    let rows = harness.driver.rows("app");
+
+    assert_eq!(rows[0]["name"], "Alpha");
+    assert_eq!(rows[0]["selected"], true);
+    assert_eq!(rows[0]["highlighted"], true);
+    assert_eq!(
+        rows[0]["readings"][1],
+        json!({"label": "CPU %", "reading": "1.2%"})
+    );
+    assert_eq!(rows[1]["name"], "Every");
+    assert_eq!(rows[1]["selected"], false);
+    assert_eq!(rows[1]["highlighted"], false);
+    assert_eq!(
+        rows[1]["readings"][1],
+        json!({"label": "CPU %", "reading": "0.6%"})
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn picker_closes_the_open_picker(cx: &mut TestAppContext) {
+    // Goal: picker none closes the picker that is open, so the page lists no App to choose.
+    // Method: record three seconds of two Apps, open Apps and its picker, send picker none, and
+    // read from page that the picker is closed and lists no App.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    harness.driver.result("navigate apps");
+    harness.driver.result("picker app");
+
+    harness.driver.result("picker none");
+
+    assert_eq!(harness.driver.rows("app-selector")[0]["open"], false);
+    assert_eq!(harness.driver.rows("app").len(), 0);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn picker_refuses_a_picker_no_page_has(cx: &mut TestAppContext) {
+    // Goal: picker refuses a word that names no picker, and says which words do.
+    // Method: send picker with such a word and read the reply.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+
+    let reply = harness.driver.send("picker range");
+
+    assert_eq!(
+        reply.as_deref(),
+        Some(r#"{"ok":false,"error":"picker must be app, process-group or none, not range"}"#)
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn picker_opens_the_process_group_picker_over_its_choices(cx: &mut TestAppContext) {
+    // Goal: picker process-group opens the Process group picker, and page then answers the
+    // choices it lists, every group first and then each group of the App.
+    // Method: record three seconds of two Apps, open Apps, which shows Alpha and its one group,
+    // send picker process-group, and read the picker's row from page.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    harness.driver.result("navigate apps");
+
+    harness.driver.result("picker process-group");
+
+    let row = &harness.driver.rows("process-group-bar")[0];
+    assert_eq!(row["open"], true);
+    assert_eq!(row["choices"], json!(["All process groups", "alpha"]));
+    harness.teardown();
+}
+
+#[gpui::test]
+fn sort_apps_sorts_the_open_picker_by_a_column(cx: &mut TestAppContext) {
+    // Goal: sort-apps sorts the open picker's Apps as a press on the column's heading does, so
+    // a second press on the column they are sorted by lists the least first.
+    // Method: record three seconds of two Apps, Alpha twice as busy, open Apps and its picker,
+    // which lists the busiest first, send sort-apps cpu, and read the headings and Apps.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    harness.driver.result("navigate apps");
+    harness.driver.result("picker app");
+
+    harness.driver.result("sort-apps cpu");
+
+    assert_eq!(
+        harness.driver.rows("app-columns")[0]["headings"][2],
+        "CPU % \u{2191}"
+    );
+    let rows = harness.driver.rows("app");
+    assert_eq!(rows[0]["name"], "Every");
+    assert_eq!(rows[1]["name"], "Alpha");
+    harness.teardown();
+}
+
+#[gpui::test]
+fn sort_apps_refuses_while_the_app_picker_is_closed(cx: &mut TestAppContext) {
+    // Goal: sort-apps refuses while the page shows no heading to press, and says how to show
+    // them.
+    // Method: record three seconds of two Apps, open Apps, whose picker starts closed, send
+    // sort-apps, and read the reply.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    harness.driver.result("navigate apps");
+
+    let reply = harness.driver.send("sort-apps cpu");
+
+    assert_eq!(
+        reply.as_deref(),
+        Some(r#"{"ok":false,"error":"the App picker is closed; open it with picker app"}"#)
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn search_apps_lists_only_the_apps_its_text_names(cx: &mut TestAppContext) {
+    // Goal: search-apps types its text into the open picker's search field, so the picker lists
+    // only the Apps whose name contains it and says how many match.
+    // Method: record three seconds of Alpha and Every, open Apps and its picker, send
+    // search-apps with part of Every's name, and read the search, its count and the Apps.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    harness.driver.result("navigate apps");
+    harness.driver.result("picker app");
+
+    harness.driver.result("search-apps ver");
+
+    let columns = &harness.driver.rows("app-columns")[0];
+    assert_eq!(columns["search"], "ver");
+    assert_eq!(columns["count"], "1 App matches");
+    let rows = harness.driver.rows("app");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["name"], "Every");
+    harness.teardown();
+}
+
+#[gpui::test]
+fn open_app_shows_the_app_the_picker_lists_under_a_key(cx: &mut TestAppContext) {
+    // Goal: open-app shows the App with its key and closes the picker, as a press on the App's
+    // row does.
+    // Method: record three seconds of Alpha and Every, open Apps, which shows Alpha, and its
+    // picker, send open-app with the key Every's row answers, and read the picker's row.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    harness.driver.result("navigate apps");
+    harness.driver.result("picker app");
+    let every = harness.driver.rows("app")[1]["app"].clone();
+
+    harness
+        .driver
+        .result(&format!("open-app {}", every.as_str().unwrap()));
+
+    let selector = &harness.driver.rows("app-selector")[0];
+    assert_eq!(selector["label"], "Every");
+    assert_eq!(selector["open"], false);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn open_app_refuses_an_app_the_picker_does_not_list(cx: &mut TestAppContext) {
+    // Goal: open-app refuses a key no row of the open picker has, since no press reaches such
+    // an App.
+    // Method: record three seconds of two Apps, open Apps and its picker, send open-app with a
+    // key of neither, and read the reply.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    harness.driver.result("navigate apps");
+    harness.driver.result("picker app");
+
+    let reply = harness.driver.send("open-app bundle:00");
+
+    assert_eq!(
+        reply.as_deref(),
+        Some(r#"{"ok":false,"error":"the App picker lists no App bundle:00"}"#)
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn pick_process_group_shows_the_histories_of_one_group(cx: &mut TestAppContext) {
+    // Goal: pick-process-group shows the histories of the group with its key, as a press on the
+    // group's choice does, and its word all shows every group again.
+    // Method: record three seconds of two Apps, open Apps, which shows every group of Alpha,
+    // send pick-process-group with the key the group's row answers and then with all, and read
+    // what the picker names after each.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    harness.driver.result("navigate apps");
+    let group = harness.driver.rows("executable")[0]["group"].clone();
+
+    harness
+        .driver
+        .result(&format!("pick-process-group {}", group.as_str().unwrap()));
+    let picked = harness.driver.rows("process-group-bar")[0]["selected"].clone();
+    harness.driver.result("pick-process-group all");
+    let every = harness.driver.rows("process-group-bar")[0]["selected"].clone();
+
+    assert_eq!(picked, "alpha");
+    assert_eq!(every, "All process groups");
+    harness.teardown();
+}
+
+#[gpui::test]
+fn pick_process_group_refuses_a_group_the_page_does_not_list(cx: &mut TestAppContext) {
+    // Goal: pick-process-group refuses a key no group of the shown App has, since the picker
+    // offers no such choice.
+    // Method: record three seconds of two Apps, open Apps, send pick-process-group with a key
+    // of no group, and read the reply.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    harness.driver.result("navigate apps");
+
+    let reply = harness.driver.send("pick-process-group no such group");
+
+    assert_eq!(
+        reply.as_deref(),
+        Some(r#"{"ok":false,"error":"the page lists no process group no such group"}"#)
+    );
+    harness.teardown();
+}
+
 struct ControlHarness {
     driver: ControlDriver,
 }
@@ -1166,6 +1444,14 @@ impl ControlDriver {
             Some(row) => row.clone(),
             None => panic!("{route} shows no {kind} row: {page}"),
         }
+    }
+
+    /// Each row of `kind` the page shows now, as the socket's page command answers it.
+    fn rows(&mut self, kind: &str) -> Vec<serde_json::Value> {
+        let page = self.page();
+
+        let rows = page["rows"].as_array().unwrap().iter();
+        rows.filter(|row| row["kind"] == kind).cloned().collect()
     }
 
     /// Lets the window draw the frames the scroll asks for and reads the first poll's reply.
