@@ -44,11 +44,15 @@ leaves the user's recording alone.
 File > Open Recording opens another recording read-only, and the window opened again after it
 closes shows the live recording.
 
-A build with the `automation` feature can be driven without the screen. With
+Whoever works on the app can drive it without the screen. The `automation` feature builds
+that in, and it is on by default, so every build takes commands but the bundle's, which
+`just bundle` builds without default features. The app a release ships therefore answers no
+control socket, and no bundle takes the release identity from a build that would. With
 `--control SOCKET` the window opens hidden and answers one command
 per line on that Unix socket with one JSON line. `flightctl` sends them, and waits up to
-five seconds for the socket of an app that is still starting.
-`just desktop-automation` builds that app with the helpers it starts beside it:
+five seconds for the socket of an app that is still starting. `show` puts the window on the
+screen for whoever wants to watch the commands at work.
+`just desktop-automation` builds the app, `flightctl` and the helpers the app starts beside it:
 
 ```sh
 just desktop-automation
@@ -199,7 +203,7 @@ target/debug/flightctl --recording /tmp/stated-recording \
   --command 'navigate cpu' --command 'hold 1700000001' --command page
 ```
 
-Builds without the feature refuse `--read`.
+A build without the feature, as the bundle's is, refuses `--read`.
 
 Timed interactive live windows accept `--seconds 1..1800`. Run
 `target/release/flightdeck --files /tmp/flightdeck-files --seconds 900`

@@ -32,7 +32,8 @@ bundle identity="build": sweep
     [ "{{ identity }}" = release ] || [ "{{ identity }}" = build ] || \
         { echo "identity is release or build, not {{ identity }}" >&2; exit 1; }
     cargo build --locked --release -p collector --bin collector --bin recording_build
-    cargo build --locked --release --manifest-path desktop/Cargo.toml --bin flightdeck
+    cargo build --locked --release --manifest-path desktop/Cargo.toml --no-default-features \
+        --bin flightdeck
     target/release/flightdeck --bundle {{ if identity == "release" { "--release" } else { "" } }}
     target/Flightdeck.app/Contents/MacOS/flightdeck --bundle --check {{ if identity == "release" { "--release" } else { "" } }}
 
@@ -140,23 +141,25 @@ test-recording-capacity: sweep
 desktop-fmt:
     cargo fmt --manifest-path desktop/Cargo.toml --check
 
-# The control socket builds only with the automation feature, so lint with it as well. Code
-# under cfg(debug_assertions) differs between debug and release, and the shipped app and the
-# opt-in release test cells build in release, so lint each feature set in both profiles.
+# The control socket builds only with the automation feature, which every build has but the
+# bundle's, so lint without it as well. Code under cfg(debug_assertions) differs between debug
+# and release, and the shipped app and the opt-in release test cells build in release, so lint
+# each feature set in both profiles.
 # Lint the desktop workspace.
 desktop-clippy: sweep
     cargo clippy --locked --manifest-path desktop/Cargo.toml --all-targets -- --deny warnings
-    cargo clippy --locked --manifest-path desktop/Cargo.toml --all-targets --features automation \
-        -- --deny warnings
+    cargo clippy --locked --manifest-path desktop/Cargo.toml --all-targets \
+        --no-default-features -- --deny warnings
     cargo clippy --locked --release --manifest-path desktop/Cargo.toml --all-targets \
         -- --deny warnings
     cargo clippy --locked --release --manifest-path desktop/Cargo.toml --all-targets \
-        --features automation -- --deny warnings
+        --no-default-features -- --deny warnings
 
-# Build a test build of the app with the automation feature, and the helpers it starts beside it.
+# Build a test build of the app, which takes commands, with flightctl, which sends them, and the
+# helpers the app starts beside it.
 desktop-automation: sweep
     cargo build --locked -p collector --bin collector --bin recording_build
-    cargo build --locked --manifest-path desktop/Cargo.toml --features automation
+    cargo build --locked --manifest-path desktop/Cargo.toml
 
 # Run a test build's window, recording into FILES and charting them, built from one commit.
 desktop-files files: sweep
@@ -165,12 +168,14 @@ desktop-files files: sweep
 
 # Test the desktop workspace, then check its text backend. The tests of the recording process
 # start the root workspace's files-mode collector, with recording_build beside it, from the
-# profile they were built in, so the recipe builds those first.
+# profile they were built in, so the recipe builds those first. The tests without the automation
+# feature go first, since each run of the tests builds target/debug/flightdeck anew, and the
+# build the recipe leaves there is then the one that takes commands.
 desktop-test: sweep
     cargo build --locked -p collector --bin collector --bin recording_build
-    cargo test --locked --manifest-path desktop/Cargo.toml
-    cargo test --locked --manifest-path desktop/Cargo.toml --features automation \
+    cargo test --locked --manifest-path desktop/Cargo.toml --no-default-features \
         --bin flightdeck --test control_recording
+    cargo test --locked --manifest-path desktop/Cargo.toml
     cargo run --locked --manifest-path desktop/Cargo.toml --bin text_backend_check -- --check
 
 # Both workspaces share one target directory, so each report has a directory of its own. The

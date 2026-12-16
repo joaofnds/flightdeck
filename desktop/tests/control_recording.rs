@@ -16,7 +16,7 @@ fn a_build_without_the_automation_feature_says_what_a_recording_needs() {
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(output.stdout, b"");
     let reported = std::str::from_utf8(&output.stderr).unwrap();
-    let refusal = "--read /tmp/none needs a build with --features automation";
+    let refusal = "--read /tmp/none needs a build with the automation feature";
     assert!(reported.contains(refusal), "{reported}");
 }
 

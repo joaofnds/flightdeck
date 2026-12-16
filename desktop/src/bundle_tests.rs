@@ -406,3 +406,18 @@ fn identifier_of(info: &std::path::Path) -> String {
     assert!(output.status.success());
     String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
+
+#[cfg(feature = "automation")]
+#[test]
+fn a_build_that_takes_commands_carries_no_release_identity() {
+    // Goal: the app a release ships takes no commands, since only whoever works on the app
+    // drives it by command.
+    // Method: ask a build with the automation feature for the release identity, and read its
+    // refusal.
+    let identity = super::create_release();
+
+    assert_eq!(
+        identity,
+        Err("A build that takes commands packages no bundle under the release identity")
+    );
+}

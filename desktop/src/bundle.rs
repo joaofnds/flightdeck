@@ -51,9 +51,12 @@ pub fn create() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// The release identity, which only a release build carries, so no test build is ever taken for
-/// the app users install.
+/// The release identity, which only a release build that takes no commands carries, so no test
+/// build is ever taken for the app users install, and that app answers no control socket.
 fn create_release() -> Result<Identity, &'static str> {
+    if cfg!(feature = "automation") {
+        return Err("A build that takes commands packages no bundle under the release identity");
+    }
     if cfg!(debug_assertions) {
         return Err("A test build packages no bundle under the release identity");
     }

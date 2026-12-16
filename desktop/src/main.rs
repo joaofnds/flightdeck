@@ -96,7 +96,7 @@ fn read(recording: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
     return Ok(control::headless::run(recording)?);
     #[cfg(not(feature = "automation"))]
     return Err(format!(
-        "--read {} needs a build with --features automation",
+        "--read {} needs a build with the automation feature, which the bundle leaves out",
         recording.display()
     )
     .into());

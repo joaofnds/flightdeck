@@ -579,9 +579,9 @@ impl Drop for Scratch {
     }
 }
 
-/// The full disk's tests and what they need. The desktop's tests run twice, the second time with
-/// automation, and the pause test waits up to a minute for the next wall minute, so these tests
-/// run in the first only.
+/// The full disk's tests and what they need. The desktop's tests run twice, once with automation
+/// and once without, and the pause test waits up to a minute for the next wall minute, so these
+/// tests run without it only.
 #[cfg(not(feature = "automation"))]
 mod full_disk {
     use std::time::Duration;

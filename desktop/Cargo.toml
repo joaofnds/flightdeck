@@ -89,7 +89,10 @@ rev = "c4ef90c515d58490d43ca7e78732a880c1e46b98"
 default-features = false
 features = ["font-kit", "runtime_shaders"]
 
+# The control socket and the pages read with no window serve whoever works on the app, so
+# every build takes them but the bundle's, which the justfile builds without default features.
 [features]
+default = ["automation"]
 automation = ["gpui/test-support", "gpui_macos/test-support"]
 
 # On macOS rustc keeps a debug build's object files for their debug info, under new names at

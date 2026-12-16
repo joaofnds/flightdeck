@@ -264,7 +264,7 @@ fn control(options: &Options) -> Result<Option<Control>, Box<dyn std::error::Err
     return Ok(Some(crate::control::serve(path)?));
     #[cfg(not(feature = "automation"))]
     return Err(format!(
-        "--control {} needs a build with --features automation",
+        "--control {} needs a build with the automation feature, which the bundle leaves out",
         path.display()
     )
     .into());
