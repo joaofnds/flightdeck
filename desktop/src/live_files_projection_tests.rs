@@ -1,8 +1,9 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Mutex;
+use std::time::SystemTime;
 
 use model::programs::Program;
 use num_traits::ToPrimitive;
@@ -448,6 +449,34 @@ pub(crate) fn recording_path(label: &str) -> PathBuf {
     assert!(new, "two tests share the recording {label:?}");
 
     scratch::directory().join(format!("{label}-recording"))
+}
+
+/// `root` and each file and directory under it, with its length and when it last changed, in
+/// order of its path.
+pub(crate) fn listing(root: &Path) -> Vec<(PathBuf, u64, SystemTime)> {
+    let metadata = std::fs::symlink_metadata(root).unwrap();
+    let mut listed = vec![(
+        root.to_path_buf(),
+        metadata.len(),
+        metadata.modified().unwrap(),
+    )];
+    let mut directories = vec![root.to_path_buf()];
+    while let Some(directory) = directories.pop() {
+        for entry in std::fs::read_dir(&directory).unwrap() {
+            let path = entry.unwrap().path();
+            let metadata = std::fs::symlink_metadata(&path).unwrap();
+            if metadata.is_dir() {
+                directories.push(path.clone());
+            }
+            listed.push((path, metadata.len(), metadata.modified().unwrap()));
+            assert!(
+                listed.len() < 10_000,
+                "a test's recording holds a few files"
+            );
+        }
+    }
+    listed.sort();
+    listed
 }
 
 /// Appends ticks 0 to 2 of run `run`, the first at wall second `first`, of two CPUs: CPU 0, of

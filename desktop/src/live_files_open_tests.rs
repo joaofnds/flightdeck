@@ -1,5 +1,4 @@
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use recording_files::directory::Directory;
@@ -20,7 +19,7 @@ use super::tests::{
 use super::watch::tests::{WAIT, signal_channel};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::{close_dashboard_window, menu_control_bounds};
-use crate::live_projection::files_projection::tests::{appender_start, recording_path};
+use crate::live_projection::files_projection::tests::{appender_start, listing, recording_path};
 use crate::live_source_mode::SourceMode;
 
 #[gpui::test]
@@ -914,32 +913,4 @@ pub(super) fn open(
     context.run_until_parked();
     page.update(context, |_, cx| cx.notify());
     context.run_until_parked();
-}
-
-/// `root` and each file and directory under it, with its length and when it last changed, in
-/// order of its path.
-fn listing(root: &Path) -> Vec<(PathBuf, u64, SystemTime)> {
-    let metadata = std::fs::symlink_metadata(root).unwrap();
-    let mut listed = vec![(
-        root.to_path_buf(),
-        metadata.len(),
-        metadata.modified().unwrap(),
-    )];
-    let mut directories = vec![root.to_path_buf()];
-    while let Some(directory) = directories.pop() {
-        for entry in std::fs::read_dir(&directory).unwrap() {
-            let path = entry.unwrap().path();
-            let metadata = std::fs::symlink_metadata(&path).unwrap();
-            if metadata.is_dir() {
-                directories.push(path.clone());
-            }
-            listed.push((path, metadata.len(), metadata.modified().unwrap()));
-            assert!(
-                listed.len() < 10_000,
-                "a test's recording holds a few files"
-            );
-        }
-    }
-    listed.sort();
-    listed
 }
