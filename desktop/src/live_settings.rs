@@ -95,7 +95,7 @@ impl LiveDashboard {
             .py(px(24.0))
             .gap(px(32.0))
             .child(settings_header())
-            .when(crate::live_launch::collector_status(cx).is_some(), |page| {
+            .when(self.native_notice_shown(cx), |page| {
                 page.child(self.native_notice(cx))
             })
             .child(self.settings_view_appearance(cx))

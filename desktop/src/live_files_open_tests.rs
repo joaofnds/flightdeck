@@ -209,6 +209,28 @@ fn a_folder_that_holds_no_recording_leaves_the_page_as_it_was(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn settings_says_why_a_folder_that_holds_no_recording_did_not_open(cx: &mut TestAppContext) {
+    // Goal: Settings says why a folder did not open as a recording, as every page does, since
+    // the Open Recording item of the menu works while Settings is open.
+    // Method: open a page over a recording, read that it draws no notice, open Settings, open a
+    // folder holding a file, and read whether Settings draws the notice.
+    let shown = recording_at("files-open-settings-shown", 50.0);
+    let folder = recording_path("files-open-settings-folder");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("notes.txt"), b"notes").unwrap();
+    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 3);
+    page.update(&mut context, LiveDashboard::open_settings);
+    context.run_until_parked();
+    let before = context.debug_bounds("native-notice");
+
+    open(&page, &mut context, folder);
+
+    assert_eq!(before, None);
+    assert!(context.debug_bounds("native-notice").is_some());
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn the_computer_page_of_an_opened_recording_shows_the_mac_that_recorded_it(
     cx: &mut TestAppContext,
 ) {

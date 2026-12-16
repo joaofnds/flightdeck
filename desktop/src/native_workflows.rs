@@ -134,11 +134,17 @@ impl NativeControls {
 }
 
 impl LiveDashboard {
+    /// Whether the window has a notice to draw: its own, or what the recording says of itself.
+    pub fn native_notice_shown(&self, cx: &gpui::App) -> bool {
+        self.native.notice.is_some() || crate::live_launch::collector_status(cx).is_some()
+    }
+
     pub fn native_notice(&self, cx: &mut Context<Self>) -> impl gpui::IntoElement {
         use gpui::prelude::*;
         let mut notices = gpui::div().children(self.native.notice.as_ref().map(|notice| {
             gpui::div()
                 .id("native-notice")
+                .debug_selector(|| "native-notice".into())
                 .role(gpui::Role::Status)
                 .accessibility_id("flightdeck.native-notice")
                 .aria_label(notice.clone())
