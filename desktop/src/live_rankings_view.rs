@@ -20,7 +20,7 @@ enum RankingHeading {
 /// The Overview's top-app cards in the prototype's order, each by its index among the rankings'
 /// metrics. The prototype's Network and GPU cards are left out, since Flightdeck records neither
 /// per app.
-const OVERVIEW_SLOTS: [usize; 4] = [
+pub(crate) const OVERVIEW_SLOTS: [usize; 4] = [
     Attribution::Cpu.ranking_index(),
     RESIDENT_RANKING_INDEX,
     Attribution::Disk.ranking_index(),
@@ -29,7 +29,7 @@ const OVERVIEW_SLOTS: [usize; 4] = [
 
 /// The index of resident memory among the rankings' metrics, which no chart by App of a rate
 /// draws, so `Attribution` has no index for it.
-const RESIDENT_RANKING_INDEX: usize = 1;
+pub(crate) const RESIDENT_RANKING_INDEX: usize = 1;
 
 const _: () = {
     assert!(matches!(
@@ -141,13 +141,7 @@ impl LiveDashboard {
         target: &Target,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let body = ranking_body().when(ranking.evidence.incomplete(), |body| {
-            let mut note = super::coverage_text(&ranking.evidence);
-            if ranking.partial > 0 {
-                note.push_str(" · * subtotal");
-            }
-            body.child(notice(&note))
-        });
+        let body = ranking_body().children(ranking_coverage(ranking).map(|note| notice(&note)));
         if ranking.entries.is_empty() {
             let text = ranking_empty_text(ranking, app_count);
             let selector = format!("ranking-empty:{}:{text}", ranking.metric.title());
@@ -192,10 +186,7 @@ impl LiveDashboard {
         let keyboard_key = key.clone();
         let keyboard_target = target.clone();
         let metric = ranking.metric;
-        let mut value = value(metric, entry);
-        if entry.evidence.incomplete() {
-            value.push_str(" *");
-        }
+        let value = entry_reading(metric, entry);
         let selector = format!("ranking:{}:{}:{}", metric.title(), entry.app.name, value);
         let coverage = super::coverage_text(&entry.evidence);
 
@@ -249,6 +240,29 @@ impl LiveDashboard {
     }
 }
 
+/// What a ranking card says of readings it could not take whole: how many it measured and
+/// missed, and that a starred reading is a subtotal. None where it measured every one.
+pub(crate) fn ranking_coverage(ranking: &Ranking) -> Option<String> {
+    if !ranking.evidence.incomplete() {
+        return None;
+    }
+
+    let mut note = super::coverage_text(&ranking.evidence);
+    if ranking.partial > 0 {
+        note.push_str(" · * subtotal");
+    }
+    Some(note)
+}
+
+/// What a ranking card writes for `entry`: its reading, starred where it is a subtotal.
+pub(crate) fn entry_reading(metric: Metric, entry: &Entry) -> String {
+    let mut reading = value(metric, entry);
+    if entry.evidence.incomplete() {
+        reading.push_str(" *");
+    }
+    reading
+}
+
 /// How many Apps and ungrouped processes `rankings` counted.
 fn ranking_membership(rankings: &TopApps) -> String {
     format!(
@@ -269,7 +283,7 @@ fn ranking_body() -> gpui::Div {
 /// its metric to rank, since an unknown value is not an idle App. A ranking leaves an App out only
 /// by counting it unavailable or overflowed, so with no entry those counts account for every App
 /// that ran.
-fn ranking_empty_text(ranking: &Ranking, app_count: u32) -> String {
+pub(crate) fn ranking_empty_text(ranking: &Ranking, app_count: u32) -> String {
     assert!(ranking.entries.is_empty());
     let unranked = u64::from(ranking.unavailable) + u64::from(ranking.overflowed);
     assert_eq!(unranked, u64::from(app_count));
@@ -379,7 +393,7 @@ fn ranking_heading_text(
 }
 
 /// The name the prototype gives each ranked measure.
-fn metric_name(metric: Metric) -> &'static str {
+pub(crate) fn metric_name(metric: Metric) -> &'static str {
     match metric {
         Metric::Cpu => "CPU",
         Metric::Resident => "Memory",
@@ -390,7 +404,7 @@ fn metric_name(metric: Metric) -> &'static str {
 }
 
 /// An app's name as the prototype lists it, without the bundle's `.app` extension.
-fn ranking_name(name: &str) -> &str {
+pub(crate) fn ranking_name(name: &str) -> &str {
     name.strip_suffix(".app").unwrap_or(name)
 }
 

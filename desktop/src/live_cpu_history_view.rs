@@ -26,7 +26,7 @@ const LABEL_COLUMN: f32 = 104.0;
 /// A row label ends this far left of the cells.
 const LABEL_GAP: f32 = 9.0;
 const HOVER_SOURCE: &str = "cpu-history-plot";
-const HISTORY_UNAVAILABLE: &str = "Logical CPU history unavailable.";
+pub(crate) const HISTORY_UNAVAILABLE: &str = "Logical CPU history unavailable.";
 
 impl LiveDashboard {
     /// The history of the logical CPUs the heatmap shows, as the files read it.
@@ -53,24 +53,28 @@ impl LiveDashboard {
                     .into(),
                 "ⓘ",
             ));
-        let Some(history) = self.shown_cpu_history() else {
+        let Some(history) = self.cpu_history_drawn() else {
             let notice = HISTORY_UNAVAILABLE.to_owned();
             return panel
                 .child(crate::live_chart_view::plot_notice(notice).h(px(PLOT_HEIGHT)))
                 .child(cpu_history_panel_caption());
         };
-        if history.cpus().is_empty() {
-            return panel
-                .child(
-                    crate::live_chart_view::plot_notice(HISTORY_UNAVAILABLE.into())
-                        .h(px(PLOT_HEIGHT)),
-                )
-                .child(cpu_history_panel_caption());
-        }
 
         panel
             .child(self.cpu_history_plot(history, cx))
             .child(cpu_history_panel_caption())
+    }
+
+    /// The history the heatmap draws, none where the files read none or it holds no CPU.
+    pub(crate) fn cpu_history_drawn(&self) -> Option<&Arc<CPUHistory>> {
+        self.shown_cpu_history()
+            .filter(|history| !history.cpus().is_empty())
+    }
+
+    /// What the heatmap reads where it is inspected: the logical CPU, its busy share and the
+    /// time, or that the place has no measurement.
+    pub(crate) fn cpu_history_value(&self, history: &CPUHistory) -> String {
+        cpu_history_reading(history, self.cpu_history_inspection(history))
     }
 
     fn cpu_history_plot(
@@ -292,11 +296,10 @@ impl LiveDashboard {
         history: &CPUHistory,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let inspection = self.cpu_history_inspection(history);
         plot.accessibility_id("flightdeck.cpu-history.plot")
             .role(gpui::Role::Slider)
             .aria_label("Logical CPU history")
-            .aria_value(cpu_history_reading(history, inspection))
+            .aria_value(self.cpu_history_value(history))
             .aria_description(
                 "Left and Right inspect observations; Up and Down inspect CPUs; \
                 Return selects the exact observation; Escape resets inspection; \

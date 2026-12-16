@@ -135,11 +135,7 @@ impl LiveDashboard {
             height,
         };
         let time_row = chart_time_row(&axes, time);
-        let reading = if is_process_disk(panel) {
-            self.chart_disk_headline(panel, index)
-        } else {
-            self.chart_reading(panel, index)
-        };
+        let reading = self.chart_headline(panel, index);
 
         div()
             .debug_selector(|| format!("chart-card:{}", panel.id))
@@ -196,7 +192,16 @@ impl LiveDashboard {
         self.view_window()?.fraction_of(second)
     }
 
-    fn chart_inspection_index(&self, panel: &Panel) -> Option<usize> {
+    /// The reading `panel`'s card names beside its plot, at its point `index`.
+    pub(crate) fn chart_headline(&self, panel: &Panel, index: Option<usize>) -> String {
+        if is_process_disk(panel) {
+            return self.chart_disk_headline(panel, index);
+        }
+
+        self.chart_reading(panel, index)
+    }
+
+    pub(crate) fn chart_inspection_index(&self, panel: &Panel) -> Option<usize> {
         if !self.files_drew(panel) {
             return panel.selected_index;
         }
@@ -271,7 +276,12 @@ impl LiveDashboard {
         }
     }
 
-    fn chart_line_reading(&self, panel: &Panel, line: usize, index: Option<usize>) -> String {
+    pub(crate) fn chart_line_reading(
+        &self,
+        panel: &Panel,
+        line: usize,
+        index: Option<usize>,
+    ) -> String {
         let value = self.chart_value(panel, line, index);
         let unit = panel
             .lines

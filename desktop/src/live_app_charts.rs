@@ -8,6 +8,7 @@ use gpui::{AnyElement, Context, IntoElement, div, prelude::*, px};
 use crate::data::Panel;
 use crate::live_chart_view::AbsentChart;
 use crate::live_dashboard::LiveDashboard;
+use crate::live_rankings::view::RESIDENT_RANKING_INDEX;
 
 /// The chart of resident memory by App.
 pub const RESIDENT_PANEL_ID: &str = "live-memory-app-resident";
@@ -73,6 +74,14 @@ pub(crate) fn overview_app_history_slot(slot: usize) -> (&'static str, &'static 
     }
 }
 
+/// What stands for the chart by App of a rate where the page has none to draw.
+pub(crate) const ATTRIBUTION_UNAVAILABLE: &str = "App rate history unavailable at this observation";
+/// What stands for the chart of resident memory by App where the page has none to draw.
+pub(crate) const RESIDENT_UNAVAILABLE: &str =
+    "Resident App history unavailable at this observation";
+/// What stands for one of the Overview's charts by App where the page has none to draw.
+pub(crate) const HISTORY_UNAVAILABLE: &str = "App history unavailable at this observation";
+
 impl LiveDashboard {
     /// The row of the chart by App of `metric`, `panel` where the page draws it, beside the
     /// ranking of Apps by that measure.
@@ -89,8 +98,7 @@ impl LiveDashboard {
                 id: metric.panel_id(),
                 title: metric.title(),
             };
-            let reading = "App rate history unavailable at this observation".to_owned();
-            crate::live_chart_view::absent_chart(&chart, reading)
+            crate::live_chart_view::absent_chart(&chart, ATTRIBUTION_UNAVAILABLE.to_owned())
                 .debug_selector(|| format!("attribution-unavailable:{}", metric.panel_id()))
                 .into_any_element()
         };
@@ -127,8 +135,7 @@ impl LiveDashboard {
                 id: RESIDENT_PANEL_ID,
                 title: RESIDENT_TITLE,
             };
-            let reading = "Resident App history unavailable at this observation".to_owned();
-            crate::live_chart_view::absent_chart(&chart, reading)
+            crate::live_chart_view::absent_chart(&chart, RESIDENT_UNAVAILABLE.to_owned())
                 .debug_selector(|| "memory-attribution-unavailable".into())
                 .into_any_element()
         };
@@ -145,7 +152,7 @@ impl LiveDashboard {
                     .flex_basis(px(0.0))
                     .flex_grow(1.0)
                     .min_w_0()
-                    .child(self.app_rankings(&[1], cx)),
+                    .child(self.app_rankings(&[RESIDENT_RANKING_INDEX], cx)),
             )
             .into_any_element()
     }
@@ -177,17 +184,22 @@ impl LiveDashboard {
         cards.into_any_element()
     }
 
+    /// The chart by App `id` among those the Overview draws, where the page has it.
+    pub(crate) fn overview_app_histories_panel(&self, id: &str) -> Option<&Rc<Panel>> {
+        self.panels.iter().take(24).find(|panel| panel.id == id)
+    }
+
     fn overview_app_histories_card(
         &self,
         id: &'static str,
         title: &'static str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if let Some(panel) = self.panels.iter().take(24).find(|panel| panel.id == id) {
+        if let Some(panel) = self.overview_app_histories_panel(id) {
             return self.live_chart(panel, cx).into_any_element();
         }
 
-        let reading = "App history unavailable at this observation".to_owned();
+        let reading = HISTORY_UNAVAILABLE.to_owned();
         crate::live_chart_view::absent_chart(&AbsentChart { id, title }, reading)
             .debug_selector(move || format!("overview-app-history-unavailable:{id}"))
             .into_any_element()

@@ -19,6 +19,9 @@ const HELP: &str = "The share of each resource in use at the selected second. A 
     The colours mark 60, 80 and 90 percent. Memory pressure and thermal state are macOS's own \
     verdicts.";
 
+/// What the Overview's panel writes for a share that was not measured.
+pub(crate) const ABSENT: &str = "Unavailable";
+
 /// The width at which the panel and the chart sit side by side, as the prototype lays them.
 const SIDE_BY_SIDE_WIDTH: f32 = 1000.0;
 
@@ -27,6 +30,15 @@ const SIDE_BY_SIDE_WIDTH: f32 = 1000.0;
 pub(crate) struct Utilization {
     pub name: String,
     pub percent: Option<f64>,
+}
+
+impl Utilization {
+    /// The share as the panel writes it, to a whole percent, or `absent` where it was not
+    /// measured.
+    pub(crate) fn reading(&self, absent: &str) -> String {
+        self.percent
+            .map_or_else(|| absent.into(), |percent| format!("{percent:.0}%"))
+    }
 }
 
 /// What the utilization panel shows of one second.
@@ -81,7 +93,7 @@ impl LiveDashboard {
         panel: Option<&Rc<Panel>>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let panel_utilization = utilization_panel(&self.overview_utilization(), "Unavailable");
+        let panel_utilization = utilization_panel(&self.overview_utilization(), ABSENT);
         let chart = panel.map(|panel| self.live_chart(panel, cx).into_any_element());
 
         if self.viewport_size.width < px(SIDE_BY_SIDE_WIDTH) {
@@ -186,9 +198,7 @@ fn utilization_panel(readings: &UtilizationReadings, absent: &'static str) -> gp
 }
 
 fn utilization_row(utilization: &Utilization, absent: &str) -> gpui::Div {
-    let reading = utilization
-        .percent
-        .map_or_else(|| absent.into(), |percent| format!("{percent:.0}%"));
+    let reading = utilization.reading(absent);
     let selector = format!("utilization:{}:{reading}", utilization.name);
     div()
         .debug_selector(move || selector.clone())

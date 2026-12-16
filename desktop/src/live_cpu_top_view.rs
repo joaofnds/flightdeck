@@ -5,6 +5,9 @@ use gpui::{Context, IntoElement, div, prelude::*, px};
 use crate::data::Panel;
 use crate::live_dashboard::LiveDashboard;
 
+/// What the CPU page's top row says where it has no chart of CPU activity to draw.
+pub(crate) const HISTORY_UNAVAILABLE: &str = "CPU activity history unavailable.";
+
 impl LiveDashboard {
     pub(super) fn cpu_top(
         &self,
@@ -20,9 +23,7 @@ impl LiveDashboard {
             .child(
                 cpu_top_part("cpu-activity-history-panel", 1.35, wide).child(match panel {
                     Some(panel) => self.live_chart(panel, cx).into_any_element(),
-                    None => div()
-                        .child("CPU activity history unavailable.")
-                        .into_any_element(),
+                    None => div().child(HISTORY_UNAVAILABLE).into_any_element(),
                 }),
             )
             .child(cpu_top_part("cpu-selected-part", 0.85, wide).child(self.cpu_activity()))

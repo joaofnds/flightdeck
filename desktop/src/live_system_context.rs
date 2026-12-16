@@ -17,11 +17,6 @@ impl LiveDashboard {
         panel: Option<&Rc<Panel>>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let summary = self.shown_summary();
-        let uptime = summary["uptime_seconds"]
-            .as_u64()
-            .map_or_else(|| "Unavailable".into(), uptime_text);
-
         div()
             .flex()
             .flex_col()
@@ -29,9 +24,18 @@ impl LiveDashboard {
                 "system-context",
                 "System context",
                 "How long this Mac has run since it booted, at the selected time.",
-                vec![("uptime", "Uptime", uptime)],
+                self.system_context_quantities(),
             ))
             .children(panel.map(|panel| div().min_w_0().flex().child(self.live_chart(panel, cx))))
+    }
+
+    /// How long this Mac had run at the second the page shows, with its key and its label.
+    pub(crate) fn system_context_quantities(&self) -> Vec<crate::live_presentation::Quantity> {
+        let uptime = self.shown_summary()["uptime_seconds"]
+            .as_u64()
+            .map_or_else(|| "Unavailable".into(), uptime_text);
+
+        vec![("uptime", "Uptime", uptime)]
     }
 }
 

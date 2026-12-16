@@ -27,15 +27,15 @@ pub struct LogicalCPU {
 
 /// A run of adjacent logical CPUs that share a performance level.
 #[derive(Debug, PartialEq, Eq)]
-struct CoreGroup {
-    title: String,
-    cpus: u8,
+pub(crate) struct CoreGroup {
+    pub(crate) title: String,
+    pub(crate) cpus: u8,
 }
 
 /// The performance levels of `cpu_count` logical CPUs in index order, which is the slower level
 /// first. One group of all the CPUs when the levels are unknown or do not cover the CPUs
 /// exactly, so the headings keep their row whatever the reading recorded.
-fn core_groups(
+pub(crate) fn core_groups(
     cpu_count: usize,
     levels: Option<&[crate::live_inventory::PerformanceLevel; 2]>,
 ) -> Vec<CoreGroup> {
@@ -103,7 +103,7 @@ fn core_group_headings(groups: &[CoreGroup]) -> impl IntoElement {
 
 pub(crate) const CPUS_MAX: usize = 1024;
 const COLUMNS_MAX: usize = 18;
-const ACTIVITY_UNAVAILABLE: &str = "Logical CPU readings unavailable.";
+pub(crate) const ACTIVITY_UNAVAILABLE: &str = "Logical CPU readings unavailable.";
 const SEGMENTS: u8 = 20;
 const _: () = {
     assert!(CPUS_MAX >= COLUMNS_MAX);
@@ -260,21 +260,26 @@ impl LiveDashboard {
                 "ⓘ",
             ));
         let levels = self.performance_levels();
+        let Some(activity) = self.cpu_activity_drawn() else {
+            return cpu_activity_absent(panel, ACTIVITY_UNAVAILABLE, levels.as_ref());
+        };
+
+        let groups = core_groups(activity.cpus.len(), levels.as_ref());
+        cpu_activity_bars(panel, &activity.cpus, &groups)
+    }
+
+    /// The logical CPUs the bars draw. None where the files read none, and where the heatmap
+    /// inspects an interval with no measurement, which has no bars either.
+    pub(crate) fn cpu_activity_drawn(&self) -> Option<&CPUActivity> {
         if self.reading_target_source().map(gpui::SharedString::as_ref) == Some("cpu-history-plot")
         {
             if self.cpu_inspection == Some(crate::live_cpu_history::CPUInspection::Gap) {
-                return cpu_activity_absent(panel, ACTIVITY_UNAVAILABLE, levels.as_ref());
+                return None;
             }
         }
-        let Some(activity) = self.shown_cpu_detail() else {
-            let notice = ACTIVITY_UNAVAILABLE;
-            return cpu_activity_absent(panel, notice, levels.as_ref());
-        };
-        if activity.cpus.is_empty() {
-            return cpu_activity_absent(panel, ACTIVITY_UNAVAILABLE, levels.as_ref());
-        }
-        let groups = core_groups(activity.cpus.len(), levels.as_ref());
-        cpu_activity_bars(panel, &activity.cpus, &groups)
+
+        self.shown_cpu_detail()
+            .filter(|activity| !activity.cpus.is_empty())
     }
 
     /// The logical CPUs the bars show, as the files read them.

@@ -546,7 +546,8 @@ fn measure(value: Option<f32>, digits: usize, unit: &str) -> String {
     }
 }
 
-fn label_values(callout: Callout, readings: &Readings) -> (String, String) {
+/// What the figure writes beside `callout`: its reading, then the line under it.
+pub(crate) fn label_values(callout: Callout, readings: &Readings) -> (String, String) {
     match callout {
         Callout::Fan0 | Callout::Fan1 => {
             let index = usize::from(matches!(callout, Callout::Fan1));

@@ -11,7 +11,7 @@ pub(crate) mod chrome;
 #[path = "live_computer_view.rs"]
 mod computer_view;
 #[path = "live_cpu_top_view.rs"]
-mod cpu_top_view;
+pub(crate) mod cpu_top_view;
 #[path = "live_summary.rs"]
 pub(crate) mod summary;
 #[path = "live_system_context.rs"]
@@ -307,6 +307,18 @@ impl LiveDashboard {
     }
 
     pub(crate) fn memory_quantities(&self) -> impl IntoElement {
+        crate::live_presentation::quantity_panel(
+            "memory-quantities",
+            "Captured memory quantities",
+            "Memory quantities at the selected time. Independent VM categories overlap and are \
+             not an additive used-memory total.",
+            self.memory_quantities_readings(),
+        )
+    }
+
+    /// The Memory page's quantities at the second the page shows, each with its key and its
+    /// label.
+    pub(crate) fn memory_quantities_readings(&self) -> Vec<crate::live_presentation::Quantity> {
         let keys = [
             "memory-app",
             "memory-wired",
@@ -315,19 +327,12 @@ impl LiveDashboard {
             "memory-free",
             "memory-pressure",
         ];
-        let readings = crate::live_memory::quantities(self.shown_summary())
+
+        crate::live_memory::quantities(self.shown_summary())
             .into_iter()
             .zip(keys)
             .map(|(row, key)| (key, row.name, row.reading))
-            .collect();
-
-        crate::live_presentation::quantity_panel(
-            "memory-quantities",
-            "Captured memory quantities",
-            "Memory quantities at the selected time. Independent VM categories overlap and are \
-             not an additive used-memory total.",
-            readings,
-        )
+            .collect()
     }
 
     fn computer(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -400,7 +405,7 @@ pub(crate) fn heading(title: &str) -> gpui::Div {
         )
 }
 
-fn heading_note(title: &str) -> &'static str {
+pub(crate) fn heading_note(title: &str) -> &'static str {
     if title == "Top apps at the selected time" {
         return "Select an app to inspect its processes";
     }

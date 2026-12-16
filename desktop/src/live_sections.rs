@@ -39,7 +39,7 @@ impl Section {
         }
     }
 
-    fn title(self) -> &'static str {
+    pub(crate) fn title(self) -> &'static str {
         match self {
             Self::OverviewHistories => "App resource histories",
             Self::OverviewContext => "More resource context",

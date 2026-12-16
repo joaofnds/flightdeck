@@ -15,18 +15,9 @@ impl LiveDashboard {
     /// The prototype's row of three compact cards: memory pressure, thermal state, and
     /// cooling and battery. They share the chart grid's columns.
     pub fn overview_status(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let pressure = self
-            .panels
-            .iter()
-            .take(64)
-            .find(|panel| panel.id == "live-memory-pressure")
-            .map(|panel| self.live_timeline(panel, timeline::BAND_COMPACT, cx));
-        let thermal = self
-            .panels
-            .iter()
-            .take(64)
-            .find(|panel| panel.id == crate::live_projection::THERMAL_STATE_ID)
-            .map(|panel| self.live_timeline(panel, timeline::BAND_COMPACT, cx));
+        let [pressure, thermal] = self
+            .overview_status_panels()
+            .map(|panel| panel.map(|panel| self.live_timeline(panel, timeline::BAND_COMPACT, cx)));
 
         div()
             .grid()
@@ -41,6 +32,16 @@ impl LiveDashboard {
             .child(self.overview_cooling())
     }
 
+    /// The timelines the status row draws where the page has them: memory pressure, then the
+    /// thermal state.
+    pub(crate) fn overview_status_panels(&self) -> [Option<&std::rc::Rc<crate::data::Panel>>; 2] {
+        [
+            "live-memory-pressure",
+            crate::live_projection::THERMAL_STATE_ID,
+        ]
+        .map(|id| self.panels.iter().take(64).find(|panel| panel.id == id))
+    }
+
     /// The prototype's battery state row: the compact charging timeline and a details card
     /// with health, cycle count and the adapter's rating.
     pub fn battery_state(
@@ -48,36 +49,12 @@ impl LiveDashboard {
         panel: Option<&std::rc::Rc<crate::data::Panel>>,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let [health, cycles, adapter] = self.battery_details_readings();
-        let details = overview_context_card("battery-details")
-            .child(timeline_heading_text(
-                "Battery details",
-                BATTERY_HELP.into(),
-                "About",
-            ))
-            .child(quantity_list([
-                overview_context_reading(
-                    &ContextReading {
-                        key: "health",
-                        label: "Health",
-                    },
-                    health,
-                ),
-                overview_context_reading(
-                    &ContextReading {
-                        key: "cycles",
-                        label: "Cycles",
-                    },
-                    cycles,
-                ),
-                overview_context_reading(
-                    &ContextReading {
-                        key: "adapter",
-                        label: "Adapter rating",
-                    },
-                    adapter,
-                ),
-            ]));
+        let details = quantity_panel(
+            "battery-details",
+            "Battery details",
+            BATTERY_HELP,
+            self.battery_details_quantities(),
+        );
 
         div()
             .grid()
@@ -93,6 +70,17 @@ impl LiveDashboard {
             )
             .child(details)
             .into_any_element()
+    }
+
+    /// The Battery details card's readings, each with its key and its label.
+    pub(crate) fn battery_details_quantities(&self) -> Vec<Quantity> {
+        let [health, cycles, adapter] = self.battery_details_readings();
+
+        vec![
+            ("health", "Health", health),
+            ("cycles", "Cycles", cycles),
+            ("adapter", "Adapter rating", adapter),
+        ]
     }
 
     /// What the Battery details card reads of the second the page shows: the battery's health,
@@ -121,7 +109,6 @@ impl LiveDashboard {
         panels: &[&Option<std::rc::Rc<crate::data::Panel>>; 2],
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let summary = self.shown_summary();
         let columns = match self.reading_chart_columns() {
             1 => 1,
             _ => 2,
@@ -136,10 +123,6 @@ impl LiveDashboard {
             });
             div().flex().min_w_0().children(chart)
         };
-        let readings = vec![
-            ("fan0", "Fan channel 0", overview_context_fan(summary, 0)),
-            ("fan1", "Fan channel 1", overview_context_fan(summary, 1)),
-        ];
 
         div()
             .flex()
@@ -156,9 +139,19 @@ impl LiveDashboard {
                 "fan-readings",
                 "At the selected time",
                 FAN_HELP,
-                readings,
+                self.energy_cooling_quantities(),
             ))
             .into_any_element()
+    }
+
+    /// Each fan channel's speed at the second the page shows, with its key and its label.
+    pub(crate) fn energy_cooling_quantities(&self) -> Vec<Quantity> {
+        let summary = self.shown_summary();
+
+        vec![
+            ("fan0", "Fan channel 0", overview_context_fan(summary, 0)),
+            ("fan1", "Fan channel 1", overview_context_fan(summary, 1)),
+        ]
     }
 
     /// The prototype's temperature row: the component's chart beside a card with its sensor
@@ -170,13 +163,11 @@ impl LiveDashboard {
         panel: Option<&std::rc::Rc<crate::data::Panel>>,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let summary = self.shown_summary();
-        let reading = hardware_reading(summary, sensor_key, " °C", 1);
         let details = quantity_panel(
             "temperature-now",
             "At the selected time",
             SENSOR_HELP,
-            vec![("temperature", label, reading)],
+            self.temperature_quantities(sensor_key, label),
         );
 
         div()
@@ -195,6 +186,18 @@ impl LiveDashboard {
             .child(details)
             .into_any_element()
     }
+
+    /// The sensor's temperature at the second the page shows, read from the summary key
+    /// `sensor_key`, with its key and the label `label`.
+    pub(crate) fn temperature_quantities(
+        &self,
+        sensor_key: &'static str,
+        label: &'static str,
+    ) -> Vec<Quantity> {
+        let reading = hardware_reading(self.shown_summary(), sensor_key, " °C", 1);
+
+        vec![("temperature", label, reading)]
+    }
 }
 
 const FAN_HELP: &str = "Each fan channel's speed at the selected second.";
@@ -212,22 +215,24 @@ struct ContextReading {
 
 impl LiveDashboard {
     fn overview_cooling(&self) -> gpui::Div {
-        let [soc, fan0, fan1, charge] = self.overview_cooling_readings();
-        let row =
-            |key, label, reading| overview_context_reading(&ContextReading { key, label }, reading);
+        quantity_panel(
+            "cooling-battery",
+            "Cooling and battery",
+            COOLING_HELP,
+            self.overview_cooling_quantities(),
+        )
+    }
 
-        overview_context_card("cooling-battery")
-            .child(timeline_heading_text(
-                "Cooling and battery",
-                COOLING_HELP.into(),
-                "About",
-            ))
-            .child(quantity_list([
-                row("soc", "SoC temperature", soc),
-                row("fan0", "Fan channel 0", fan0),
-                row("fan1", "Fan channel 1", fan1),
-                row("charge", "Battery charge", charge),
-            ]))
+    /// The "Cooling and battery" card's readings, each with its key and its label.
+    pub(crate) fn overview_cooling_quantities(&self) -> Vec<Quantity> {
+        let [soc, fan0, fan1, charge] = self.overview_cooling_readings();
+
+        vec![
+            ("soc", "SoC temperature", soc),
+            ("fan0", "Fan channel 0", fan0),
+            ("fan1", "Fan channel 1", fan1),
+            ("charge", "Battery charge", charge),
+        ]
     }
 
     /// What the "Cooling and battery" card reads of the second the page shows: the
@@ -251,13 +256,16 @@ fn quantity_list(rows: impl IntoIterator<Item = gpui::Div>) -> gpui::Div {
     div().flex().flex_col().gap(px(10.0)).children(rows)
 }
 
+/// A labelled reading of a card: its key, its label and its text.
+pub(crate) type Quantity = (&'static str, &'static str, String);
+
 /// A prototype panel of labelled readings: its heading with an About control, then each reading
 /// as a key, a label and its value.
 pub(crate) fn quantity_panel(
     key: &'static str,
     title: &str,
     help: &str,
-    readings: Vec<(&'static str, &'static str, String)>,
+    readings: Vec<Quantity>,
 ) -> gpui::Div {
     overview_context_card(key)
         .child(timeline_heading_text(title, help.to_owned(), "About"))
