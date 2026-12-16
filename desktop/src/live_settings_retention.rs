@@ -456,6 +456,21 @@ fn settings_view_retention_notice(notice: String) -> impl IntoElement {
 }
 
 fn settings_view_retention_cleanup(pass: &Cleanup) -> impl IntoElement + use<> {
+    let detail = settings_retention_cleanup_text(pass);
+
+    div()
+        .id("retention-cleanup")
+        .debug_selector(|| detail.clone())
+        .role(gpui::Role::Status)
+        .aria_label(detail.clone())
+        .text_size(px(14.0))
+        .text_color(rgb(MUTED))
+        .child(detail)
+}
+
+/// What Settings says of the last pass that removed the files the retention period no longer
+/// keeps.
+pub(crate) fn settings_retention_cleanup_text(pass: &Cleanup) -> String {
     let removed = pass.removed;
     let files = if removed == 1 { "file" } else { "files" };
     let remaining = match (pass.remaining, pass.incomplete) {
@@ -467,13 +482,6 @@ fn settings_view_retention_cleanup(pass: &Cleanup) -> impl IntoElement + use<> {
         (count, true) => format!("At least {count} remain."),
         (count, false) => format!("{count} remain."),
     };
-    let detail = format!("Last live cleanup removed {removed} expired {files}. {remaining}");
-    div()
-        .id("retention-cleanup")
-        .debug_selector(|| detail.clone())
-        .role(gpui::Role::Status)
-        .aria_label(detail.clone())
-        .text_size(px(14.0))
-        .text_color(rgb(MUTED))
-        .child(detail)
+
+    format!("Last live cleanup removed {removed} expired {files}. {remaining}")
 }

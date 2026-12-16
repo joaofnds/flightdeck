@@ -349,23 +349,8 @@ fn settings_header() -> impl IntoElement {
 }
 
 fn settings_view_progress(report: &collector::files::told::Progress) -> impl IntoElement + use<> {
-    let tick = |position: u64| match position {
-        0 => "none".to_owned(),
-        number => number.to_string(),
-    };
-    let positions = format!(
-        "Latest tick sampled {}, appended {}, durable {}, sealed {}.",
-        tick(report.sampled),
-        tick(report.appended),
-        tick(report.durable),
-        tick(report.sealed),
-    );
-    let losses = format!(
-        "Oldest pending write or seal {} ms. Lost ticks {}. Lost values {}.",
-        report.backlog_ns.div_ceil(1_000_000),
-        report.lost_ticks,
-        report.lost_values,
-    );
+    let [positions, losses] = settings_progress_text(report);
+
     div()
         .id("recording-progress")
         .debug_selector(|| "recording-progress".into())
@@ -396,6 +381,30 @@ fn settings_view_progress(report: &collector::files::told::Progress) -> impl Int
                 .text_color(rgb(MUTED))
                 .child(losses),
         )
+}
+
+/// What Settings says of the live recording of this run: the tick each stage last reached, then
+/// what waits and what was lost.
+pub(crate) fn settings_progress_text(report: &collector::files::told::Progress) -> [String; 2] {
+    let tick = |position: u64| match position {
+        0 => "none".to_owned(),
+        number => number.to_string(),
+    };
+    let positions = format!(
+        "Latest tick sampled {}, appended {}, durable {}, sealed {}.",
+        tick(report.sampled),
+        tick(report.appended),
+        tick(report.durable),
+        tick(report.sealed),
+    );
+    let losses = format!(
+        "Oldest pending write or seal {} ms. Lost ticks {}. Lost values {}.",
+        report.backlog_ns.div_ceil(1_000_000),
+        report.lost_ticks,
+        report.lost_values,
+    );
+
+    [positions, losses]
 }
 
 /// What the page says of when the fans move.
