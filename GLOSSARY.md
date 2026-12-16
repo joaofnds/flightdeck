@@ -92,6 +92,12 @@ design, so the share can pass 100%.
 VPN tunnels and virtual machine bridges. Traffic between processes on this Mac is not
 external.
 
+An **open file descriptor** is a number a process uses to refer to an open file, socket
+or other resource. The same process can reuse the number after closing it.
+
+A **network endpoint** is one end of a connection or a listening socket, identified
+by its transport, address and port. A listener can have a local endpoint without a peer.
+
 **Kernel time**: CPU time macOS spends on its own work, which belongs to no app.
 
 **Energy**: what the chip spent running a process, in joules. Energy per second is power,

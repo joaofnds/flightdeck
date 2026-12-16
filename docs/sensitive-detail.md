@@ -1,0 +1,133 @@
+# What can I find out about last night's transfer?
+
+**C6 proposal, awaiting a decision.** Keep open-file paths and network endpoints
+off by default. Offer two independent choices for ongoing local recording. This
+proposal enables neither source. [C8](implementation-plan.md#phase-5-coverage)
+must demonstrate enforcement before either choice reaches users.
+
+At 08:00 you want to understand a 02:00 network spike. The ordinary recording
+puts device writes, interface traffic and process activity on the same timeline.
+C5 would add each process's sent and received bytes where available.
+To see the file a process had
+open or the peer it was connected to, the corresponding choice had to be on at
+02:00. Turning it on now cannot fill the gap. Even with both choices on, a file
+and a connection observed together do not prove which bytes crossed that connection.
+
+## What each choice permits
+
+| Choice | What Flightdeck may keep | What the user can see |
+| --- | --- | --- |
+| Ordinary recording | Existing readings and identity, including executable name and outer App bundle path. Allow numeric counts, byte totals and coverage by process when available. | Process history, rates, missing intervals and reasons. No new document name, path, peer address or port. |
+| File paths | For a verified process, the observed path, descriptor, file identity where known, observation time and validity evidence. Include local socket paths under this choice only. | Show “File hidden” until the user reveals the path in that process's detail. Hide every component, including the basename. |
+| Network endpoints | For a verified process, local and remote numeric addresses and ports where present, transport, socket state, observation time and validity evidence. Include listeners and loopback. | Show “Endpoint hidden” until explicitly revealed in process detail. A listener alone supplies no remote address. |
+| Always excluded from these sources | File contents, network payloads, URLs, DNS names or lookups, command arguments, environment variables, credentials and stable hashes of hidden values. | Leave these out of collection, storage and search. |
+
+The existing [program identity](recording-format.md#identity-written-once-a-file)
+can itself reveal a user or folder name. Explain that separately. The new choices
+govern resources a program opens. An exact path can also contain sensitive text.
+Explain this before consent, along with the local storage limit and deletion rules.
+
+## Consent and access
+
+- Both choices default to off on installation or when introduced by an upgrade.
+  Only the recording user can opt in. Show which sources are active. Consent continues
+  across restarts only when the recorder can verify the same user, recording and
+  grant. Missing or ambiguous settings mean off. Never backfill from a prior scan.
+- Check the choice before asking for detail and again before committing or serving
+  a result. Use only the recording user's own processes and ordinary access.
+  Never request elevated access. If ownership, process lifetime or permission is
+  uncertain, discard the detail. A refusal for one process leaves a gap for it.
+  Loss of authorization for a whole source revokes that source.
+- Turning a choice off stops acquisition, invalidates pending writes, holds,
+  cached results and reveals, and triggers deletion for that choice alone.
+  Re-enabling starts a fresh grant even in the same second. A result carries the
+  grant that authorized its scan. Never relabel it with the current grant.
+  Stopping the recorder halts new observations. Offer deletion without requiring
+  capture to resume.
+- Keep detail local and owner-only. Reveal only on demand for the selected process
+  and hold. Conceal it on navigation, close or loss of access. Keep it out of
+  summaries, ordinary recording copies, exports, automation, telemetry, diagnostics,
+  filenames and error messages. Report only bounded counts and reason codes there.
+
+## How far back can a hold reach?
+
+Expire each observation at **12 hours or the user's retention period, whichever
+is shorter**. Twelve hours covers the six-hour investigation with room
+to look later that morning. Use elapsed recording time including sleep. A restart,
+seal, repair or clock correction cannot renew an observation. If age or permission
+cannot be established, withhold detail and resolve cleanup before accepting more.
+
+At 08:00:00 with an unchanged clock offset, one-day retention and both choices on
+since yesterday morning, the earliest eligible whole second is **20:00:01 yesterday**.
+With one-hour retention it is 07:00:01 today. Show the **first actual usable
+observation per source** and gaps.
+Consent, permission, missed samples, capacity and a shorter prior setting can all
+move that first observation forward. Never extend a snapshot across a gap, a reused
+descriptor or an unverified process. Distinguish off, denied, missed, full and
+expired from an observed empty list.
+
+**Deletion is independent of ordinary summaries.** Keep detail separate from
+[mixed files and read-only copies](recording-format.md#retention). At the cutoff,
+on a retention cut or on revocation, immediately prevent reads and discard cached
+copies. Persist the earliest allowed second for each grant before acknowledging
+a cut. It can only advance. Apply it to reads and pending writes even after
+lengthening retention or restarting while deletion is pending.
+
+Remove every affected local copy, including indexes, temporary files, failed
+seals and recovery inputs, within 60 seconds of the cutoff or revocation.
+Downtime and sleep never reset this deadline. On resume, finish overdue cleanup
+before accepting or showing detail. If a reboot leaves elapsed time uncertain,
+as when the wall clock moved backwards, discard the affected detail.
+
+If removal fails, keep the affected source closed, report pending deletion and
+retry every minute while running. Never report success while copies remain. The
+[4,096-file cleanup exception](implementation-plan.md#r3-cleanup-exception)
+does not apply. This deadline covers Flightdeck-managed files. It cannot promise
+erasure from external backups or while the Mac is off.
+
+## Space and coverage
+
+Reserve **at most 64 MiB per choice**, 128 MiB combined. Charge allocated storage
+including metadata, indexes, temporary and damaged copies before admitting a
+write. Count pending deletion until space is actually released. Keep cleanup
+possible at the cap. A row that cannot fit leaves an explicit gap. Drop it whole,
+preserve earlier evidence and continue the other source and ordinary recording.
+Resume with a fresh observation when space returns. Never interpret a missing
+change as evidence that an earlier file or connection remained open.
+
+These are ceilings inside the [overall budget](implementation-plan.md#measurement-contract),
+with no guaranteed headroom. The [estimate for 1,000 processes](implementation-plan.md#r7-private-preflight)
+of 1,582,078,790 bytes per day already exceeds the 1.5 GB target. Before enabling
+either source, measure allocated bytes, physical writes, CPU and omissions alone
+and together. Reduce coverage explicitly or revisit the limits if they do not fit.
+
+## Synthetic replay
+
+An in-memory experiment used the recording [clock and retention period](../recording_files/src/retention.rs)
+at `f007bed4`, a fabricated path and IPv6 endpoint, and a fixed wall clock in one boot.
+It tested the proposed rules. It did not open files named in the fixture, observe
+real connections or exercise a production deletion path.
+
+| Case | Result |
+| --- | --- |
+| Both off, wrong choice or permission denied | No detail admitted. The reason carried no input text. |
+| Six hours later | Each authorized row was hidden until revealed. A later grant could neither read nor admit the old row. |
+| Revoke and re-enable within one second | Matching by start second exposed an old row. Checking the original grant at both read and commit rejected the row and a delayed write. |
+| Twelve hours or a 60-second period | The ordinary clock's inclusive cutoff kept the boundary row. Expiring at age greater than or equal to the limit removed it and kept the row one second younger. |
+| Cut to 60 seconds and lengthen again | Only the 59-second-old row remained after deletion. Before deletion, checking the current period alone exposed an older row. Keeping the cut in force blocked both replay and a delayed write. |
+| Exactly full, one byte over, and arithmetic overflow | An exact fit succeeded. Both excess cases refused the entire observation. |
+
+For a capacity check, start with 7,445 rows and add 1,943 changes per 299 seconds
+at a uniform rate, using the [research sample](recording-research.md#three-shapes-of-data).
+Over 43,200 seconds this asks for 288,172 rows. With 64 bytes of assumed overhead
+and 64 bytes of text per row, all fit in 36,886,016 bytes. With 256 bytes of text,
+209,715 fit in 67,108,800 bytes. The first omission came after 8 h 38 min 46 s.
+This models one source with no compression, repeated full snapshots or filesystem
+overhead. It gives no guarantee of six hours of coverage on a real Mac.
+
+**C8 must still prove** denial, stopping and revocation during capture and replay,
+including an in-flight result, same-second re-enablement, a held page and restart.
+Search all stored and derived data and diagnostic output for controlled markers.
+Measure deletion at the deadline, after failed seals, across repeated restarts
+and after a failed removal. Test sleep and a reboot with a backwards clock.
+Until those checks pass, use synthetic or explicitly controlled test inputs only.
