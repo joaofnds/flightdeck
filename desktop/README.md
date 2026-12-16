@@ -39,7 +39,8 @@ target/release/flightdeck --files /tmp/flightdeck-files
 
 `--files PATH` records into the files PATH names and draws from them, and refuses a path inside
 the user's Flightdeck folder once every link in it is followed. Such a window is not the user's
-own: it quits with its last window, keeps no preferences, and leaves the user's recording alone.
+own: it quits with its last window unless a control socket drives it, keeps no preferences, and
+leaves the user's recording alone.
 File > Open Recording opens another recording read-only, and the window opened again after it
 closes shows the live recording.
 
@@ -199,8 +200,9 @@ A default launch keeps running once its window closes, with no Dock icon, so col
 and no reading is missed. Its item in the menu bar brings the window back, as does opening the
 app again, and a right click or Control-click on the item opens a menu with Quit. Quit asks the
 recording process to stop, so it seals what it holds, and kills it and the programs it started if
-it has not exited within five seconds. A launch with `--files` quits with its last window. The
-Self-monitoring page shows the CPU and memory footprint the recording process spent over time.
+it has not exited within five seconds. A launch with `--files` quits with its last window, unless
+a control socket drives it, since `show` then opens the window again. The Self-monitoring page
+shows the CPU and memory footprint the recording process spent over time.
 
 The app runs from login as a launch agent, which a release registers at any open. A test build's
 agent runs only once `just agent-register /absolute/path/to/scratch-files` registers it,
