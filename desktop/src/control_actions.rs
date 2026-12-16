@@ -7,13 +7,15 @@ use std::rc::Rc;
 use gpui::{App, Bounds, Entity, Pixels, Point, Window, point, px};
 use serde_json::Value;
 
-use super::page::{LINES_MAX, ROWS_MAX, app_key_word, chart_shown};
+use super::page::{LINES_MAX, ROWS_MAX, app_key_word, chart_shown, row_ranking_indexes};
 use super::word;
 use crate::charts;
 use crate::live_app_views::{APP_CHOICES_MAX, AppColumn};
 use crate::live_chart_view::chart_legend_key;
 use crate::live_dashboard::{LiveDashboard, Picker, Row};
+use crate::live_hover::Target;
 use crate::live_range::CLICK_TRAVEL_MAX;
+use crate::live_rankings::RANKS_MAX;
 use crate::live_request::AppKey;
 use crate::live_sections::Section;
 use crate::live_settings::ANIMATE_FANS_DEFAULT;
@@ -46,6 +48,7 @@ pub(super) fn execute(
         "hold-highest" => execute_hold_highest(words, dashboard, window, cx),
         "hover" => execute_hover(words, dashboard, window, cx),
         "line" => execute_line(words, dashboard, cx),
+        "open-ranked-app" => execute_open_ranked_app(word(words, 1)?, dashboard, cx),
         "process" => execute_process(words, dashboard, window, cx),
         "section" => execute_section(words, dashboard, window, cx),
         "sort-apps" => execute_sort_apps(words, dashboard, cx),
@@ -487,6 +490,43 @@ fn execute_open_app_listed(dashboard: &LiveDashboard, key: &str) -> Option<AppKe
         .filter_map(|index| dashboard.app_row_text(index).ok())
         .map(|row| row.key)
         .find(|app| app_key_word(app) == key)
+}
+
+/// Presses the row of the App whose key reads `key` in a ranking card the page shows, which
+/// shows that App on Apps at the second the ranking read.
+fn execute_open_ranked_app(
+    key: &str,
+    dashboard: &Entity<LiveDashboard>,
+    cx: &mut App,
+) -> Result<Value, String> {
+    let Some((app, target)) = execute_open_ranked_app_listed(dashboard.read(cx), key) else {
+        return Err(format!("the page ranks no App {key}"));
+    };
+
+    dashboard.update(cx, |dashboard, cx| {
+        dashboard.open_ranked_app(&app, &target, cx);
+    });
+    Ok(Value::Null)
+}
+
+/// The App among the page's ranking cards whose key reads `key`, with the second the rankings
+/// read.
+fn execute_open_ranked_app_listed(
+    dashboard: &LiveDashboard,
+    key: &str,
+) -> Option<(AppKey, Target)> {
+    let (rankings, target) = dashboard.ranking_reading().ok()?;
+    let rows = dashboard.rows.iter().take(ROWS_MAX);
+    let mut indexes = rows.flat_map(row_ranking_indexes);
+    let app = indexes.find_map(|index| {
+        let entries = rankings.metrics[index].entries.iter().take(RANKS_MAX);
+
+        entries
+            .map(|entry| &entry.app.key)
+            .find(|app| app_key_word(app) == key)
+    })?;
+
+    Some((app.clone(), target))
 }
 
 /// Presses the Process group picker's choice of the group whose key the words after the

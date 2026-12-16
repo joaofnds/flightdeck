@@ -88,6 +88,8 @@ is open. Over the open App picker, `search-apps TEXT` leaves the search field ho
 turns the order around, and `open-app APP_KEY` presses the row of the App with that key.
 `pick-process-group GROUP_KEY` shows the histories of the group with the key its row answers
 under `group`, and `pick-process-group all` shows every group again.
+`open-ranked-app APP_KEY` presses the row of the App with that key in a ranking card the page
+shows, which opens that App on Apps at the second the ranking read.
 `process find` presses Find process on Apps, and while the process search is open `page` answers
 under `process` the stretch it searches, its text, the controls it shows, then its notice, the
 results it lists or the card of the process picked from them. `process search TEXT` leaves the

@@ -676,6 +676,7 @@ const HELP: &[&str] = &[
     "hover PANEL_ID SECOND|none",
     "line PANEL_ID hidden|shown LINE_NAME",
     "open-app APP_KEY",
+    "open-ranked-app APP_KEY",
     "pick-process-group GROUP_KEY|all",
     "process find|apps|results|whole-range|all-groups|retry|previous|next",
     "process open PROCESS_KEY",

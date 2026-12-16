@@ -2370,6 +2370,57 @@ fn process_next_and_previous_turn_the_pages_of_results(cx: &mut TestAppContext) 
     harness.teardown();
 }
 
+#[gpui::test]
+fn open_ranked_app_opens_an_app_a_ranking_card_lists(cx: &mut TestAppContext) {
+    // Goal: open-ranked-app presses the row of the App with its key in a ranking card, so the
+    // window shows that App on Apps.
+    // Method: record three seconds of two Apps, whose Overview ranks the busier Alpha first
+    // and Every second, read Every's key from the first ranking card, send open-ranked-app
+    // with it, and read the App the Apps page shows from page.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    let row = harness.driver.page_row("overview", "overview-rankings");
+    let every = row["rankings"][0]["entries"][1].clone();
+
+    harness.driver.result(&format!(
+        "open-ranked-app {}",
+        every["key"].as_str().unwrap()
+    ));
+
+    let page = harness.driver.page();
+    assert_eq!(every["app"], "Every");
+    assert_eq!(page["route"], "apps");
+    assert_eq!(harness.driver.rows("app-selector")[0]["label"], "Every");
+    harness.teardown();
+}
+
+#[gpui::test]
+fn open_ranked_app_refuses_an_app_the_page_does_not_rank(cx: &mut TestAppContext) {
+    // Goal: open-ranked-app refuses an App no ranking card of the page lists, as on a page
+    // with no ranking card.
+    // Method: record three seconds of two Apps, read Alpha's key from Overview's first
+    // ranking card, open Battery, which ranks no App, send open-ranked-app with the key, and
+    // read the reply.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    let row = harness.driver.page_row("overview", "overview-rankings");
+    let key = row["rankings"][0]["entries"][0]["key"].clone();
+    harness.driver.result("navigate battery");
+
+    let reply = harness
+        .driver
+        .send(&format!("open-ranked-app {}", key.as_str().unwrap()));
+
+    assert_eq!(
+        reply,
+        Some(format!(
+            "{{\"ok\":false,\"error\":\"the page ranks no App {}\"}}",
+            key.as_str().unwrap()
+        ))
+    );
+    harness.teardown();
+}
+
 struct ControlHarness {
     driver: ControlDriver,
 }

@@ -230,7 +230,14 @@ impl LiveDashboard {
             .into_any_element()
     }
 
-    fn open_ranked_app(&mut self, key: &AppKey, target: &Target, cx: &mut Context<Self>) {
+    /// Shows the App `key` names on Apps, at the second `target` names, as a press on the
+    /// App's row of a ranking card does.
+    pub(crate) fn open_ranked_app(
+        &mut self,
+        key: &AppKey,
+        target: &Target,
+        cx: &mut Context<Self>,
+    ) {
         self.pointer = crate::live_hover::controller::PointerPlace::AtPick;
         self.link_target(target);
         self.request.app = Some(key.clone());
