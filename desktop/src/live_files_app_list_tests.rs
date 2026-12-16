@@ -72,8 +72,8 @@ fn the_apps_page_lists_the_apps_of_the_newest_second_from_the_files() {
         .unwrap();
 
     assert_eq!(
-        chart.app_list.map(|list| list.listed),
-        Some(json!({
+        chart.app_list.as_ref().map(|list| &list.listed),
+        Some(&json!({
             "apps": [
                 app_row(0, (SURGE, "Surge.app"), &SURGE_READINGS),
                 app_row(1, (STEADY, "Steady.app"), &STEADY_READINGS),
@@ -111,7 +111,7 @@ fn the_apps_page_lists_its_apps_where_its_charts_read_spans() {
         )
         .unwrap();
 
-    let list = chart.app_list.map(|list| list.listed).unwrap_or_default();
+    let list = &chart.app_list.as_ref().unwrap().listed;
     let names: Vec<&Value> = list["apps"]
         .as_array()
         .into_iter()
@@ -146,6 +146,31 @@ fn the_apps_page_s_charts_open_each_file_once_where_it_chose_no_app() {
 }
 
 #[test]
+fn choosing_and_listing_apps_rank_each_column_once() {
+    // Goal: a first visit to Apps prepares the same rows just once.
+    // Method: count columns while the latest tick selects Surge and displays both Apps.
+    let path = recording_of_two_apps("one_app_list");
+    let mut chart = FilesChart::new(path);
+    super::app_list::COLUMNS.set(0);
+
+    chart
+        .read(
+            "apps",
+            Laid::Newest(Range::Last(4)),
+            wall_second(MORNING + 6),
+            &app_chosen(None),
+        )
+        .unwrap();
+
+    assert_eq!(
+        super::app_list::COLUMNS.get(),
+        crate::live_projection::APP_LIST_MEASURES.len()
+    );
+    let list = chart.app_list.as_ref().unwrap();
+    assert_eq!(list_names(&list.listed), ["Surge.app", "Steady.app"]);
+}
+
+#[test]
 fn a_tick_landing_after_the_charts_read_changes_the_list_only_on_the_next_read() {
     // Goal: the list and the charts agree even where a second holds two readings.
     // Method: read Steady's charts, then append a tick of Steady alone in the same wall
@@ -166,7 +191,45 @@ fn a_tick_landing_after_the_charts_read_changes_the_list_only_on_the_next_read()
     read(&mut chart);
     assert_eq!(chart.shown().unwrap().run, [1; 16]);
 
-    let recording = Recording::open(&path).unwrap();
+    append_steady_alone(&path);
+
+    let list = chart.app_list_read(None).unwrap();
+    assert_eq!(list_names(&list.listed), ["Surge.app", "Steady.app"]);
+    read(&mut chart);
+    assert_eq!(chart.shown().unwrap().run, [2; 16]);
+    assert_eq!(
+        list_names(&chart.app_list.as_ref().unwrap().listed),
+        ["Steady.app"]
+    );
+}
+
+#[test]
+fn an_earlier_ranking_cannot_change_the_next_ticks_list_in_the_same_second() {
+    // Goal: a ranking belongs only to the tick it came from.
+    // Method: choose from the two Apps, append a tick of Steady alone in the same second
+    // and compare the list given the older ranking with a fresh list.
+    let path = recording_of_two_apps("apps_rankings_for_one_tick");
+    let mut chart = FilesChart::new(path.clone());
+    let earlier = chart.read_groups_app(MORNING + 5).unwrap();
+    assert_eq!(earlier.key.unwrap().1, SURGE.as_bytes());
+    assert!(earlier.ranked.is_some());
+    append_steady_alone(&path);
+    chart
+        .read(
+            "apps",
+            Laid::Newest(Range::Last(4)),
+            wall_second(MORNING + 5),
+            &app_chosen(None),
+        )
+        .unwrap();
+
+    let list = chart.app_list_read(earlier.ranked).unwrap();
+    assert_eq!(list_names(&list.listed), ["Steady.app"]);
+    assert_eq!(list, chart.app_list_read(None).unwrap());
+}
+
+fn append_steady_alone(path: &std::path::Path) {
+    let recording = Recording::open(path).unwrap();
     let mut appender = appender_start(&recording, [2; 16]);
     let mut second = Second::new();
     tick_at(&mut second, MORNING + 5, 1);
@@ -175,12 +238,6 @@ fn a_tick_landing_after_the_charts_read_changes_the_list_only_on_the_next_read()
         .push(app_process(0, process_values(&STEADY_READINGS)));
     assert_eq!(appender.append(&second, two_apps), Outcome::Written);
     appender.close();
-
-    let list = chart.app_list_read().unwrap();
-    assert_eq!(list_names(&list.listed), ["Surge.app", "Steady.app"]);
-    read(&mut chart);
-    assert_eq!(chart.shown().unwrap().run, [2; 16]);
-    assert_eq!(list_names(&chart.app_list.unwrap().listed), ["Steady.app"]);
 }
 
 #[test]
@@ -205,10 +262,10 @@ fn the_apps_page_counts_the_processes_of_no_app_apart_from_its_apps() {
         )
         .unwrap();
 
-    let list = chart.app_list.unwrap().listed;
+    let list = &chart.app_list.as_ref().unwrap().listed;
     assert_eq!(
         (
-            list_names(&list),
+            list_names(list),
             &list["app_count"],
             &list["ungrouped_members"]
         ),
@@ -241,7 +298,7 @@ fn the_apps_page_counts_the_processes_whose_cpu_time_the_files_did_not_know() {
         )
         .unwrap();
 
-    let list = chart.app_list.unwrap().listed;
+    let list = &chart.app_list.as_ref().unwrap().listed;
     let cpu = |row: &Value| {
         (
             row["display_name"].clone(),
@@ -434,6 +491,7 @@ fn the_apps_page_s_totals_draw_the_app_the_user_picks_before_another_second_land
     let (signal, _signaled) = signal_channel();
     page.update(&mut context, |page, _| page.files_chart_wake_with(signal));
     page.update(&mut context, LiveDashboard::files_chart_tick);
+    context.run_until_parked();
     let follows = page.read_with(&context, |page, _| {
         page.files_chart
             .as_ref()
@@ -455,6 +513,7 @@ fn the_apps_page_s_totals_draw_the_app_the_user_picks_before_another_second_land
     context.run_until_parked();
 
     page.update(&mut context, LiveDashboard::files_chart_tick);
+    context.run_until_parked();
 
     let mut cpu: Vec<f32> = page.read_with(&context, |page, _| {
         let chart = page.files_chart.as_ref().unwrap();
@@ -487,9 +546,11 @@ fn the_apps_page_keeps_the_app_the_files_drew_where_its_choice_returns_to_none(
     let (signal, _signaled) = signal_channel();
     page.update(&mut context, |page, _| page.files_chart_wake_with(signal));
     page.update(&mut context, LiveDashboard::files_chart_tick);
+    context.run_until_parked();
     page.update(&mut context, |page, _| page.request.app = None);
 
     page.update(&mut context, LiveDashboard::files_chart_tick);
+    context.run_until_parked();
 
     let chosen = page.read_with(&context, |page, _| page.request.app.clone());
     assert_eq!(chosen, Some(bundle_key(SURGE)));
@@ -707,7 +768,7 @@ fn the_selected_app_explains_a_refused_measure_and_a_partial_zero() {
         )
         .unwrap();
 
-    let list = chart.app_list.unwrap().listed;
+    let list = &chart.app_list.as_ref().unwrap().listed;
     let app = &list["apps"][0];
     let cards = crate::live_app_views::app_cards(Some(app));
 
@@ -736,6 +797,25 @@ fn the_apps_page_s_cards_read_the_chosen_app_from_the_files(cx: &mut TestAppCont
 
     let readings = card_readings(&page, &context);
     assert_eq!(readings, ["50%", "512 MiB", "500 kB/s", "500 mW"]);
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn the_app_label_changes_with_its_charts(cx: &mut TestAppContext) {
+    let recording = recording_of_two_apps_from("the_app_label_changes_with_its_charts", MORNING);
+    let (page, mut context) = window_from_files_on(cx, "apps", recording, MORNING + 6);
+    let label = page.read_with(&context, |page, _| page.app_selector_label());
+    page.update(&mut context, |page, cx| {
+        page.app_open(bundle_key(STEADY));
+        page.files_chart_read(cx);
+        assert!(page.files_loading());
+        assert_eq!(page.app_selector_label(), label);
+    });
+    context.run_until_parked();
+    page.read_with(&context, |page, _| {
+        assert_ne!(page.app_selector_label(), label);
+        assert_eq!(page.displayed_app(), Some(&bundle_key(STEADY)));
+    });
     crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
 }
 

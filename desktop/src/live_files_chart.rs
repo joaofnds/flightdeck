@@ -79,6 +79,8 @@ pub(crate) mod computer_tests;
 mod cores;
 #[path = "live_incident.rs"]
 mod incident;
+#[path = "live_files_work.rs"]
+mod work;
 pub(super) use incident::IncidentReads;
 #[path = "live_files_executables.rs"]
 mod executables;
@@ -179,39 +181,69 @@ impl LiveDashboard {
 
     /// Keep the current watch, selection and displayed data until the requested
     /// page has read its own files. A readable root alone can hide a refused day.
-    pub(crate) fn files_open(&mut self, recording: PathBuf) -> Result<(), String> {
-        recording_check(&recording).map_err(files_open_refusal)?;
-        let route = self
-            .files_page_route()
-            .ok_or("Recording unchanged: unknown page")?;
+    pub(crate) fn files_open(
+        &mut self,
+        recording: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> gpui::Task<Result<(), String>> {
+        let Some(route) = self.files_page_route() else {
+            let result = Err("Recording unchanged: unknown page".into());
+            assert!(self.native.finish_open());
+            self.native.opening_notice(&result);
+            return gpui::Task::ready(result);
+        };
         let Some(chart) = &mut self.files_chart else {
             unreachable!("only a window the files draw opens their recording");
         };
 
-        // Release cached rows before another recording can reserve its decoders.
-        // On refusal the old points remain usable and its next read refills the caches.
-        chart.reader.discard_open_parts();
-        chart.seconds_reader.discard_open_parts();
-        chart.cores.reader.discard_open_parts();
-        let mut next = FilesChart::new(recording);
-        next.window.plot_pixels = chart.window.plot_pixels;
-        next.window.signal.clone_from(&chart.window.signal);
-        next.error = next.watch_keep().err();
-        let request = Request::of_route(self.request.route.clone());
-        let chosen = Chosen::of(&request, None, None);
+        let mut next = chart.prepare_open(recording.clone());
         let range = self.range.for_another_recording();
-        next.read(route, Laid::Newest(range), (chart.window.clock)(), &chosen)
-            .map_err(|error| format!("Recording unchanged: {error}"))?;
+        let job = work::open_job(chart, &mut next, route, range);
+        let executor = cx.background_executor().clone();
+        let settings = self.settings.open;
+        let worker = cx.background_executor().spawn(async move {
+            recording_check(&recording).map_err(files_open_refusal)?;
+            let finished = job.run(executor);
+            let period = settings.then(|| {
+                crate::live_settings_retention::open_settings_retention_files_period(&recording)
+            });
+            Ok((finished, period))
+        });
 
-        self.incident.borrow_mut().invalidate();
-        std::mem::swap(&mut next.window, &mut chart.window);
-        *chart = next;
-        self.range = range;
-        self.request = request;
-        self.accept_recording_reset();
-        self.files_app_remember();
-        self.rebuild();
-        Ok(())
+        cx.spawn(async move |view, cx| {
+            let result = worker.await;
+            let Some(view) = view.upgrade() else {
+                return Err("Recording unchanged: window closed".into());
+            };
+            view.update(cx, |page, cx| {
+                let result = if page.native.finish_open() {
+                    result.and_then(|(finished, period)| {
+                        finished.opened(&mut next)?;
+                        let Some(chart) = &mut page.files_chart else {
+                            return Err("Recording unchanged: window closed".into());
+                        };
+
+                        page.incident.borrow_mut().invalidate();
+                        std::mem::swap(&mut next.window, &mut chart.window);
+                        *chart = next;
+                        page.range = range;
+                        page.recording_show_newest(period);
+                        page.files_app_remember();
+                        let controls = incident::GroupControls::of(page);
+                        if let Some(chart) = &mut page.files_chart {
+                            chart.controls = Some(controls);
+                        }
+                        page.rebuild();
+                        Ok(())
+                    })
+                } else {
+                    Err("Recording unchanged: the page changed".into())
+                };
+                page.native.opening_notice(&result);
+                cx.notify();
+                result
+            })
+        })
     }
 
     /// Draws the pages the files draw from the files of the live recording the window opened
@@ -252,12 +284,15 @@ impl LiveDashboard {
     /// plot width the last frame drew that they were not read for, reads them at once, since the
     /// files may not change for a while.
     pub(crate) fn files_chart_tick(&mut self, cx: &mut Context<Self>) {
+        if self.settings.open {
+            return;
+        }
         if self.files_chart_route().is_none() {
             if let Some(chart) = &mut self.files_chart {
                 chart.watch_let_go();
             }
-            if self.presence.visible() && self.inspection_retention_changed() {
-                cx.notify();
+            if self.presence.visible() {
+                self.check_inspection_retention(cx);
             }
             return;
         }
@@ -283,7 +318,7 @@ impl LiveDashboard {
     /// so the next draw reads every change since the opening read, even if the
     /// recording stops here. A hidden window still waits for the next show.
     pub(crate) fn files_chart_wake(&mut self, cx: &mut Context<Self>) {
-        if self.presence == Presence::Opening {
+        if self.settings.open || self.presence == Presence::Opening {
             if let Some(chart) = &mut self.files_chart
                 && !chart.opening_wake
             {
@@ -295,14 +330,14 @@ impl LiveDashboard {
         }
     }
 
-    /// Reads the files where the page draws its charts from them, as `files_chart_read_page`
-    /// does, and draws the page again where that changed it. Whether it changed it.
+    /// Queue the latest controls. Wake the window to show pending selections.
+    /// The worker requests another frame only when the answer changed.
     pub(crate) fn files_chart_read(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(route) = self.files_chart_route() else {
             return false;
         };
 
-        let changed = self.files_chart_read_page(route);
+        let changed = self.files_schedule(route, true, cx);
         self.incident_request(cx);
         if changed {
             cx.notify();
@@ -310,11 +345,18 @@ impl LiveDashboard {
         changed
     }
 
-    /// Watches the files where the app gave the page a wake, reads them for page `route` whether
-    /// or not the watch failed, and draws the charts again where they hold a new second. Keeps
-    /// why the charts may not be current, and lets go of it once the read and the watch succeed.
-    /// Whether the page changed, so a frame must draw it.
-    fn files_chart_read_page(&mut self, route: &'static str) -> bool {
+    fn files_schedule(
+        &mut self,
+        route: &'static str,
+        refresh: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.native.opening() {
+            if let Some(chart) = &mut self.files_chart {
+                chart.opening_wake = true;
+            }
+            return false;
+        }
         // A watch wake can read before either the timer or the first shown frame.
         if !self.files_chart_read_since_hidden()
             && let Some(preview) = self.preview.take()
@@ -323,23 +365,35 @@ impl LiveDashboard {
         }
 
         let controls = incident::GroupControls::of(self);
-        let laid = self
-            .held_window()
-            .map_or(Laid::Newest(self.range), Laid::Held);
+        let chosen = Chosen::of(&self.request, self.preview.as_ref(), self.hold.as_ref());
+        if let Some(chart) = &mut self.files_chart {
+            if !chart.read_since_hidden && chart.last_read != LastRead::Pending {
+                // A wake before the first frame just requests that frame.
+                return refresh || self.files_chart_read_page(cx, route);
+            }
+            if !refresh && chart.select_in_range(route, &chosen) {
+                if route == APP_LIST_ROUTE {
+                    self.incident.borrow_mut().clear_selection();
+                }
+                self.rebuild();
+            } else {
+                chart.begin_page_update(route, &chosen, controls, &self.incident.borrow());
+            }
+        }
+        self.schedule_page(route, refresh, cx)
+    }
+
+    fn publish_page(&mut self, route: &'static str, finished: work::Finished) -> bool {
+        let controls = incident::GroupControls::of(self);
         let chosen = Chosen::of(&self.request, self.preview.as_ref(), self.hold.as_ref());
         let Some(chart) = &mut self.files_chart else {
             return false;
         };
 
         let mut prior = chart.group_before_read(route, &chosen, controls, &self.incident.borrow());
-        let watched = chart.watch_keep();
-        let directories_changed = chart
-            .watch
-            .as_mut()
-            .is_some_and(FilesWatch::take_directories_changed);
         let previous = chart.last_read;
         let inputs = chart.coverage_inputs();
-        let read = chart.read(route, laid, (chart.window.clock)(), &chosen);
+        let (directories_changed, watched, read) = finished.publish(chart);
         let inputs_changed = directories_changed || inputs != chart.coverage_inputs();
         if inputs_changed {
             // A replacement or expiry can change a held query's rows without
@@ -399,6 +453,7 @@ impl LiveDashboard {
         self.incident.borrow_mut().invalidate();
         if let Some(chart) = &mut self.files_chart {
             chart.pending = None;
+            chart.work = work::Queue::default();
             chart.read_since_hidden = false;
         }
     }
@@ -443,15 +498,8 @@ impl LiveDashboard {
         self.request.app.is_some()
     }
 
-    /// Reads the files before this frame draws the charts where they were not read since the
-    /// window last hid, or never read, as in a window opened again, so no frame of a window that
-    /// shows draws seconds older than those the files held when it showed, and where they were
-    /// last read for another page, so a page moved to draws its readings in its first frame. A
-    /// page whose rows the read lists, as the Apps page lists its Apps, draws no chart until it
-    /// was read. A frame is drawn only while macOS presents the window, which may be before its
-    /// report of the show arrives. A frame of the settings draws no chart, so it reads none, and
-    /// the page's next tick reads them. Once this frame ends, has the files read for the charts
-    /// it drew.
+    /// Reconcile the displayed reading before layout. A newly visible plot
+    /// can ask for more series once layout tells us which plots were drawn.
     pub(crate) fn files_chart_measure(&mut self, window: &Window, cx: &mut Context<Self>) {
         if let Some(route) = self.files_page_route() {
             // The first frame after a retarget must not put a new cursor over
@@ -465,7 +513,7 @@ impl LiveDashboard {
                         || chart.controls == Some(incident::GroupControls::of(self)))
             });
             if !self.settings.open && (!read || self.incident_needs_check()) {
-                self.files_chart_read_page(route);
+                self.files_schedule(route, false, cx);
             }
         }
 
@@ -479,6 +527,9 @@ impl LiveDashboard {
     /// nothing else may ask for. A frame that drew no chart, such as one of the settings, and a
     /// width no pixel count holds leave what the files are read for.
     fn files_chart_measure_drawn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.open {
+            return;
+        }
         let route = self.files_page_route();
         let mut drawn = self.plots.drawn_ids();
         drawn.extend(self.chart_inspector_panel_id().map(str::to_owned));
@@ -500,7 +551,9 @@ impl LiveDashboard {
         let chosen = Chosen::of(&self.request, self.preview.as_ref(), self.hold.as_ref());
         // A read that changes nothing leaves the page as this frame drew it, such as one for a
         // plot width whose spans are those of the width the charts were read for.
-        if chart.read_for_frame(&chosen) || !self.files_chart_read(cx) {
+        if chart.read_for_frame(&chosen)
+            || route.is_none_or(|route| !self.files_schedule(route, false, cx))
+        {
             #[cfg(feature = "automation")]
             self.measure_files_frame_drawn();
         }
@@ -720,6 +773,14 @@ impl LiveDashboard {
         }
     }
 
+    /// Keep the label with its plots while another App loads.
+    pub(crate) fn displayed_app(&self) -> Option<&AppKey> {
+        if self.files_loading() {
+            return self.files_chart_shown()?.app.as_ref();
+        }
+        self.request.app.as_ref()
+    }
+
     /// The charts the files drew for the page shown, none where they draw none of its charts.
     /// Charts drawn for another page are none too, since `switch_route` draws the new page before
     /// the files are read for it, and they wait for that read. So are charts whose last read
@@ -758,7 +819,7 @@ impl LiveDashboard {
     /// of the page shows what the files hold or why it shows none of it.
     #[cfg(feature = "automation")]
     pub(crate) fn files_read_ended(&self) -> bool {
-        self.files_chart_shown().is_some() || self.files_read_failed()
+        !self.files_pending() && (self.files_chart_shown().is_some() || self.files_read_failed())
     }
 
     /// The wall seconds point `index` of the charts the files drew stands for, its reading's second
@@ -790,7 +851,7 @@ impl LiveDashboard {
 }
 
 /// What the seconds the charts show are laid against.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Laid {
     /// The files' newest second, the range the page picked ending there.
     Newest(Range),
@@ -848,12 +909,34 @@ enum LastRead {
 
 /// The files the charts read, what they read of them and the charts they drew.
 pub(super) struct FilesChart {
-    recording: PathBuf,
     controls: Option<incident::GroupControls>,
     pending: Option<incident::Pending>,
     /// What the window keeps whichever recording it shows.
     window: FilesWindow,
-    reader: Reader,
+    /// The charts of the last read, none before it.
+    panels: Vec<Rc<Panel>>,
+    page: Page,
+    work: work::Queue,
+}
+
+impl std::ops::Deref for FilesChart {
+    type Target = Page;
+
+    fn deref(&self) -> &Page {
+        &self.page
+    }
+}
+
+impl std::ops::DerefMut for FilesChart {
+    fn deref_mut(&mut self) -> &mut Page {
+        &mut self.page
+    }
+}
+
+/// Data that can cross the worker boundary. Panel handles and window controls stay local.
+pub(super) struct Page {
+    recording: PathBuf,
+    reader: work::Cache,
     /// The page whose lines `points` holds and whose charts `panels` are.
     route: &'static str,
     /// How far back the files keep readings, as their retention period read before `points`,
@@ -885,6 +968,7 @@ pub(super) struct FilesChart {
     /// and once macOS hides the window, and true from the start of the next read, whether it
     /// fails or not.
     read_since_hidden: bool,
+    range_readout: bool,
     /// A change reported while opening that the next read must cover.
     opening_wake: bool,
     /// What came of the last read. One that failed left the charts read in part, so the page
@@ -898,14 +982,12 @@ pub(super) struct FilesChart {
     /// apart from the charts' reader, since a read at another level reads other columns. It finds
     /// the newest reading where the charts' range trails the clock too, which leaves the files
     /// the charts' reader keeps as they were.
-    seconds_reader: Reader,
+    seconds_reader: work::Cache,
     /// The chosen second, and on the CPU page the second before it, or where the charts read
     /// spans the seconds of their newest point and the heatmap's 900 seconds that end at the
     /// newest of those, of the lines the readouts, the heatmap and the bars read. Unused where the
     /// charts read seconds and no second is chosen, since `points` then hold them.
     seconds: Points,
-    /// The charts of the last read, none before it.
-    panels: Vec<Rc<Panel>>,
     /// Overview and each resource page share their App colors for this recording.
     app_colors: AppColors,
     /// The wall seconds the charts of the last read show, empty before it.
@@ -943,6 +1025,7 @@ pub(crate) type Clock = Box<dyn Fn() -> SystemTime>;
 /// What the window the files draw keeps whichever recording it shows, which an open of another
 /// recording keeps too.
 struct FilesWindow {
+    serial: Arc<std::sync::Mutex<()>>,
     /// The recording the window opened over, the live Mac's, which it draws again once it shows
     /// no recording the user opened: none where it opened over a saved recording alone.
     live: Option<PathBuf>,
@@ -1049,21 +1132,11 @@ impl Drawn {
     }
 }
 
-impl FilesChart {
+impl Page {
     fn new(recording: PathBuf) -> Self {
         Self {
-            window: FilesWindow {
-                live: Some(recording.clone()),
-                clock: Box::new(SystemTime::now),
-                signal: None,
-                plot_pixels: OVERVIEW_PLOT_PIXELS,
-                shown: None,
-                timings: FilesTimings::new(),
-            },
             recording,
-            controls: None,
-            pending: None,
-            reader: Reader::new(),
+            reader: work::Cache::default(),
             route: "overview",
             retention_seconds: None,
             kept_from: None,
@@ -1075,13 +1148,13 @@ impl FilesChart {
             read_second: None,
             read_name: None,
             read_since_hidden: false,
+            range_readout: false,
             opening_wake: false,
             last_read: LastRead::Pending,
             newest_wall_ns: None,
-            panels: Vec::new(),
             app_colors: AppColors::default(),
             panels_seconds: 0..0,
-            seconds_reader: Reader::new(),
+            seconds_reader: work::Cache::default(),
             seconds: Points::new(&readout_lines()),
             summary: None,
             rankings: None,
@@ -1094,6 +1167,31 @@ impl FilesChart {
             error: None,
         }
     }
+}
+
+impl FilesChart {
+    fn new(recording: PathBuf) -> Self {
+        Self::with_page(Page::new(recording))
+    }
+
+    fn with_page(page: Page) -> Self {
+        Self {
+            window: FilesWindow {
+                serial: Arc::default(),
+                live: Some(page.recording.clone()),
+                clock: Box::new(SystemTime::now),
+                signal: None,
+                plot_pixels: OVERVIEW_PLOT_PIXELS,
+                shown: None,
+                timings: FilesTimings::new(),
+            },
+            panels: Vec::new(),
+            work: work::Queue::default(),
+            controls: None,
+            pending: None,
+            page,
+        }
+    }
 
     /// Where the readings of the files come from: the live Mac's recording the window opened over,
     /// or a recording the user opened in its place.
@@ -1103,6 +1201,24 @@ impl FilesChart {
         } else {
             SourceMode::Recorded
         }
+    }
+
+    fn prepare_open(&mut self, recording: PathBuf) -> Self {
+        // Release cached rows before another recording can reserve its decoders.
+        // On refusal the old points remain usable and its next read refills the caches.
+        if self.work.active() {
+            self.work = work::Queue::default();
+            self.opening_wake = true;
+        }
+        self.reader.discard_open_parts();
+        self.seconds_reader.discard_open_parts();
+        self.cores.reader.discard_open_parts();
+        let mut next = Self::new(recording);
+        next.window.plot_pixels = self.window.plot_pixels;
+        next.window.signal.clone_from(&self.window.signal);
+        let now = (self.window.clock)();
+        next.window.clock = Box::new(move || now);
+        next
     }
 
     /// Reads the files of `recording` in place of those it read, keeping nothing read of them and
@@ -1119,6 +1235,7 @@ impl FilesChart {
     /// since the readers keep the files they decoded. It keeps neither what wakes the closed page
     /// nor the watch that wakes it, and the window opened again gives the page its own.
     fn closed(mut self) -> Self {
+        self.work = work::Queue::default();
         self.pending = None;
         self.window.signal = None;
         self.watch = None;
@@ -1199,10 +1316,13 @@ impl FilesChart {
         let groups = chosen_groups(chosen.executable).map_err(FilesError::Request)?;
         let newest_wall_ns_before = self.newest_wall_ns;
         let now_second = since_epoch(now)?.as_secs();
-        let groups_of = if route == APP_LIST_ROUTE {
+        let app_list::AppChoice {
+            key: groups_of,
+            ranked,
+        } = if route == APP_LIST_ROUTE {
             self.read_groups_app(now_second)?
         } else {
-            None
+            app_list::AppChoice::default()
         };
         let groups_read = GroupsRead {
             app: groups_of.as_ref(),
@@ -1213,7 +1333,7 @@ impl FilesChart {
         let cores_changed =
             route == "cpu" && self.cores_draw(&seconds, now_second, &groups_read)?;
         let (summary, rankings, app_list) = if route == APP_LIST_ROUTE {
-            (None, None, Some(self.app_list_read()?))
+            (None, None, Some(self.app_list_read(ranked)?))
         } else if route == COMPUTER_ROUTE {
             (self.computer_summary(), None, None)
         } else {
@@ -1338,7 +1458,7 @@ impl FilesChart {
         // leave the charts' files to be read again, so the read finds the newest reading first.
         if self.panels_seconds.is_empty() || clock.start < self.panels_seconds.end {
             let first_read = self.read_files(&clock, now_second, groups)?;
-            if let Some(end) = newest_end(&self.points) {
+            if let Some(end) = newest_end(&self.page.points) {
                 let drawn = self.range_seconds(range, end - 1);
                 // The newest reading trails the clock by more than a tick takes to land, so the
                 // range that ends at it begins before the read did.
@@ -1350,8 +1470,10 @@ impl FilesChart {
         }
 
         let newest = self
+            .page
             .seconds_reader
-            .newest_second(&self.recording, now_second + 1)
+            .get()
+            .newest_second(&self.page.recording, now_second + 1)
             .map_err(FilesError::Read)?;
         let drawn = match newest {
             Some(newest) => self.range_seconds(range, newest),
@@ -1371,7 +1493,7 @@ impl FilesChart {
             self.app_list = None;
             self.executables = Vec::new();
             self.app = None;
-            self.cores = FilesCores::new();
+            self.page.cores = FilesCores::new();
         }
     }
 
@@ -1390,7 +1512,9 @@ impl FilesChart {
             drawn.extend(page_app_groups(&self.points, groups, shown)?);
             Ok(drawn)
         } else {
-            page_apps(route, &self.points, shown, &mut self.app_colors)
+            let page = &mut self.page;
+            let visible = page.read_shown.as_ref().map_or(Shown::Every, Shown::Drawn);
+            page_apps(route, &page.points, shown, visible, &mut page.app_colors)
         }
     }
 
@@ -1410,8 +1534,8 @@ impl FilesChart {
         let chosen = self
             .read_second
             .map(|second| self.read_chosen_second_seconds(second));
-        if let Some(watch) = &mut self.watch {
-            watch.follow_days(&self.recording, chart, chosen);
+        if let Some(watch) = &mut self.page.watch {
+            watch.follow_days(&self.page.recording, chart, chosen);
         }
         let mut level = level_for(seconds.end - seconds.start, self.read_pixels);
         let mut first = self.read_files_at(level, seconds, groups)?;
@@ -1419,7 +1543,7 @@ impl FilesChart {
         // clock was set back, read a second more than once, so an hour of seconds can hold more
         // points than a chart paints. A span merges every run that read it, so the spans of ten
         // seconds fit, under `REACH_SECONDS_MAX`.
-        if level == Level::Second && self.points.count() > crate::data::LIVE_SAMPLE_LIMIT {
+        if level == Level::Second && self.page.points.count() > crate::data::LIVE_SAMPLE_LIMIT {
             level = Level::TenSeconds;
             // The extra ranked charts were for the read of individual seconds alone.
             self.read_shown = self.window.drawn_of(self.route).cloned();
@@ -1428,7 +1552,7 @@ impl FilesChart {
         // A point of a span names no reading within it, so where the charts read spans, the newest
         // reading is read from the seconds of their newest point, under a hover or a hold too.
         self.newest_wall_ns = if level == Level::Second {
-            newest_reading_wall_ns(&self.points)
+            newest_reading_wall_ns(&self.page.points)
         } else if self.read_second.is_none() {
             self.read_newest_seconds(now_second, groups.app, Self::seconds_read)?
         } else {
@@ -1487,7 +1611,7 @@ impl FilesChart {
             app_alone,
             groups: groups_asked(groups.app, &group_measures),
         };
-        points_holding(&mut self.points, points_of(&asked));
+        points_holding(&mut self.page.points, points_of(&asked));
         let first = seconds.start.saturating_sub(NEWEST_TRAIL_SECONDS);
         let read = if level == Level::Second {
             self.seconds_read(first, seconds.end)
@@ -1495,16 +1619,18 @@ impl FilesChart {
             first..seconds.end
         };
         let result = if self.route == APP_LIST_ROUTE && self.read_executable.is_some() {
-            self.reader.read_at_tracking(
-                &self.recording,
+            self.page.reader.get().read_at_tracking(
+                &self.page.recording,
                 read,
                 level,
-                &mut self.points,
+                &mut self.page.points,
                 seconds.clone(),
             )
         } else {
-            self.reader
-                .read_at(&self.recording, read, level, &mut self.points)
+            self.page
+                .reader
+                .get()
+                .read_at(&self.page.recording, read, level, &mut self.page.points)
         };
         result.map_err(FilesError::Read)?;
         Ok(first)
@@ -1512,12 +1638,12 @@ impl FilesChart {
 
     /// The App whose totals and process groups the charts read. Only a page without a choice
     /// needs to list the Apps before reading the charts, to find the one of highest CPU.
-    fn read_groups_app(
-        &mut self,
-        now_second: u64,
-    ) -> Result<Option<(KeyKind, Vec<u8>)>, FilesError> {
+    fn read_groups_app(&mut self, now_second: u64) -> Result<app_list::AppChoice, FilesError> {
         if let Some(app) = &self.read_app {
-            return Ok(Some(files_app_key(app).map_err(FilesError::Request)?));
+            return Ok(app_list::AppChoice {
+                key: Some(files_app_key(app).map_err(FilesError::Request)?),
+                ranked: None,
+            });
         }
 
         let listed = match self.read_second {
@@ -1525,27 +1651,31 @@ impl FilesChart {
             None => now_second.saturating_sub(NEWEST_TRAIL_SECONDS)..now_second + 1,
         };
         self.read_app_seconds(listed)?;
-        let shown = shown_name(&self.seconds, self.read_second, self.read_name);
-        Ok(second_app_list(&self.seconds, shown)?.first)
+        match shown_name(&self.page.seconds, self.read_second, self.read_name) {
+            Some(reading) => app_list::AppChoice::first(&self.page.seconds, reading),
+            None => Ok(app_list::AppChoice::default()),
+        }
     }
 
     /// Lists the Apps at the exact reading the charts show, even if another tick has landed
     /// since the charts read. A chosen second and the newest second of a span already include
     /// every App. For charts of seconds, only the search for a first App read them all.
-    fn app_list_read(&mut self) -> Result<AppList, FilesError> {
+    fn app_list_read(&mut self, ranked: Option<app_list::AppRanks>) -> Result<AppList, FilesError> {
         let shown = self.shown();
         if let Some(reading) = shown
             && self.read_second.is_none()
-            && self.points.level() == Level::Second
+            && self.page.points.level() == Level::Second
         {
             let listed = self.read_app.is_none()
-                && (0..self.seconds.count())
-                    .any(|index| self.seconds.place(index).name() == reading);
-            if !listed {
-                self.read_app_seconds(reading.wall_second..reading.wall_second + 1)?;
+                && (0..self.page.seconds.count())
+                    .any(|index| self.page.seconds.place(index).name() == reading);
+            if listed {
+                return second_app_list(&self.page.seconds, shown, ranked);
             }
+
+            self.read_app_seconds(reading.wall_second..reading.wall_second + 1)?;
         }
-        second_app_list(&self.seconds, shown)
+        second_app_list(&self.page.seconds, shown, None)
     }
 
     /// Reads every App for the list alone. The charts take only one App over their range.
@@ -1556,9 +1686,11 @@ impl FilesChart {
             app_alone: None,
             groups: None,
         });
-        points_holding(&mut self.seconds, wanted);
-        self.seconds_reader
-            .read_seconds(&self.recording, listed, &mut self.seconds)
+        points_holding(&mut self.page.seconds, wanted);
+        self.page
+            .seconds_reader
+            .get()
+            .read_seconds(&self.page.recording, listed, &mut self.page.seconds)
             .map_err(FilesError::Read)
     }
 
@@ -1576,32 +1708,37 @@ impl FilesChart {
         read_of: fn(&Self, u64, u64) -> std::ops::Range<u64>,
     ) -> Result<Option<u64>, FilesError> {
         let wanted = self.seconds_wanted(groups_of);
-        let (Some(newest), Some(end)) =
-            (self.points.count().checked_sub(1), newest_end(&self.points))
-        else {
+        let (Some(newest), Some(end)) = (
+            self.page.points.count().checked_sub(1),
+            newest_end(&self.page.points),
+        ) else {
             // The charts drew no point, so the readouts read none.
-            self.seconds = wanted;
+            self.page.seconds = wanted;
             return Ok(None);
         };
 
-        points_holding(&mut self.seconds, wanted);
-        let first = self.points.wall_second(newest);
+        points_holding(&mut self.page.seconds, wanted);
+        let first = self.page.points.wall_second(newest);
         let last = end.min(now_second + 1);
         let newest_minute = ((last - 1) / 60 * 60).max(first);
 
         let read = read_of(self, newest_minute, last);
-        self.seconds_reader
-            .read_seconds(&self.recording, read, &mut self.seconds)
+        self.page
+            .seconds_reader
+            .get()
+            .read_seconds(&self.page.recording, read, &mut self.page.seconds)
             .map_err(FilesError::Read)?;
-        let minute_read = (self.seconds.count().checked_sub(1))
-            .is_some_and(|newest| self.seconds.wall_second(newest) >= newest_minute);
+        let minute_read = (self.page.seconds.count().checked_sub(1))
+            .is_some_and(|newest| self.page.seconds.wall_second(newest) >= newest_minute);
         if !minute_read && newest_minute > first {
             let read = read_of(self, first, last);
-            self.seconds_reader
-                .read_seconds(&self.recording, read, &mut self.seconds)
+            self.page
+                .seconds_reader
+                .get()
+                .read_seconds(&self.page.recording, read, &mut self.page.seconds)
                 .map_err(FilesError::Read)?;
         }
-        Ok(newest_reading_wall_ns(&self.seconds))
+        Ok(newest_reading_wall_ns(&self.page.seconds))
     }
 
     /// Reads the chosen second `chosen` as the readouts and the bars read it, with the process
@@ -1613,19 +1750,21 @@ impl FilesChart {
         groups_of: Option<&(KeyKind, Vec<u8>)>,
     ) -> Result<(), FilesError> {
         let wanted = self.seconds_wanted(groups_of);
-        points_holding(&mut self.seconds, wanted);
+        points_holding(&mut self.page.seconds, wanted);
 
         let seconds = self.read_chosen_second_seconds(chosen);
         let read = match self.read_name {
-            Some(name) => self.seconds_reader.read_run_seconds(
-                &self.recording,
+            Some(name) => self.page.seconds_reader.get().read_run_seconds(
+                &self.page.recording,
                 seconds,
                 name.run,
-                &mut self.seconds,
+                &mut self.page.seconds,
             ),
-            None => self
-                .seconds_reader
-                .read_seconds(&self.recording, seconds, &mut self.seconds),
+            None => self.page.seconds_reader.get().read_seconds(
+                &self.page.recording,
+                seconds,
+                &mut self.page.seconds,
+            ),
         };
         read.map_err(FilesError::Read)
     }
@@ -1664,7 +1803,7 @@ impl FilesChart {
         }
         let mut lines = readout_lines();
         if self.route == "cpu" {
-            lines_join(&mut lines, self.cores.lines());
+            lines_join(&mut lines, self.page.cores.lines());
         }
         lines
     }
@@ -1684,7 +1823,62 @@ impl FilesChart {
     /// second is chosen, and otherwise the charts' points where those are seconds and the
     /// seconds read apart from them where they are spans.
     fn seconds_points(&self) -> &Points {
-        seconds_of(&self.points, &self.seconds, self.read_second)
+        if self.range_readout {
+            return &self.points;
+        }
+        seconds_of(&self.page.points, &self.page.seconds, self.read_second)
+    }
+
+    /// Second-resolution plots already carry the readouts for every tick.
+    /// Resolve a pointer move against those same rows, including a real gap.
+    fn select_in_range(&mut self, route: &str, chosen: &Chosen<'_>) -> bool {
+        if self.route != route
+            || route == COMPUTER_ROUTE
+            || self.pending.is_some()
+            || !self.read_since_hidden
+            || self.opening_wake
+            || self.last_read != LastRead::Succeeded
+            || self.points.level() != Level::Second
+            || self.read_app.as_ref() != chosen.app
+            || self.read_executable.as_deref() != chosen.executable
+            || (self.read_second, self.read_name) == (chosen.second, chosen.name)
+            || chosen
+                .second
+                .is_some_and(|second| !self.panels_seconds.contains(&second))
+        {
+            return false;
+        }
+        let page = &mut self.page;
+        let name = shown_name(&page.points, chosen.second, chosen.name);
+        if route == APP_LIST_ROUTE {
+            if name.is_some() || chosen.second.is_none() {
+                return false;
+            }
+            page.read_second = chosen.second;
+            page.read_name = chosen.name;
+            page.range_readout = true;
+            page.app_list = second_app_list(&page.points, None, None).ok();
+            page.executables.clear();
+            return true;
+        }
+        let Ok(rankings) = second_apps(&page.points, name) else {
+            return false;
+        };
+        if route == "cpu" {
+            let shown = shown_of(&page.points, chosen.second, chosen.name);
+            let heatmap = page.cores.heatmap.take();
+            let result = page.cores.draw(None, &page.points, shown);
+            page.cores.heatmap = heatmap;
+            if !matches!(result, Ok(CoresDrawn::Drawn(_))) {
+                return false;
+            }
+        }
+        self.read_second = chosen.second;
+        self.read_name = chosen.name;
+        self.range_readout = true;
+        self.summary = Some(self.readouts(rankings.as_ref()));
+        self.rankings = rankings;
+        true
     }
 
     /// The name of the reading the readouts read, none where they read none.
@@ -1708,7 +1902,7 @@ impl FilesChart {
             CoresDrawn::Short(cpus) => cpus,
         };
 
-        self.cores.cpus = cpus;
+        self.page.cores.cpus = cpus;
         self.read_files(seconds, now_second, groups)?;
         match self.cores_draw_read(last_second)? {
             CoresDrawn::Drawn(changed) => Ok(changed),
@@ -1722,18 +1916,20 @@ impl FilesChart {
     /// of the seconds the page read where they hold them, and the bars of the reading the
     /// readouts read.
     fn cores_draw_read(&mut self, last_second: u64) -> Result<CoresDrawn, FilesError> {
-        let heatmap = if self.points.level() == Level::Second {
-            CPUHistory::from_files(&self.points).map_err(FilesError::Chart)?
+        let heatmap = if self.page.points.level() == Level::Second {
+            CPUHistory::from_files(&self.page.points).map_err(FilesError::Chart)?
         } else if self.read_second.is_none() {
-            CPUHistory::from_files(&self.seconds).map_err(FilesError::Chart)?
+            CPUHistory::from_files(&self.page.seconds).map_err(FilesError::Chart)?
         } else {
             // The read of a chosen second holds that second alone.
-            self.cores.heatmap_read(&self.recording, last_second)?
+            self.page
+                .cores
+                .heatmap_read(&self.page.recording, last_second)?
         };
 
-        let bars = seconds_of(&self.points, &self.seconds, self.read_second);
+        let bars = seconds_of(&self.page.points, &self.page.seconds, self.read_second);
         let shown = shown_of(bars, self.read_second, self.read_name);
-        self.cores.draw(heatmap, bars, shown)
+        self.page.cores.draw(heatmap, bars, shown)
     }
 
     /// What the readouts read of the newest second they read, the chosen second or else the newest

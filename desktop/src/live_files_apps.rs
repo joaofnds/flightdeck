@@ -429,12 +429,13 @@ pub struct OwnersDrawn {
 }
 
 /// Each measure has its own leaders. A change to one chart cannot evict another's colors.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct AppColors {
     by_measure: [Vec<AppColor>; MEASURES.len()],
 }
 
 /// The App using a color and the name its legend controls recognize.
+#[derive(Clone)]
 struct AppColor {
     app: (KeyKind, Vec<u8>),
     name: String,
@@ -446,10 +447,11 @@ pub fn page_apps(
     route: &str,
     points: &Points,
     shown: &Range<u64>,
+    visible: Shown<'_>,
     colors: &mut AppColors,
 ) -> Result<Vec<OwnersDrawn>, ReadError> {
     AppChart::of(route)
-        .map(|chart| page_apps_chart(chart, route, points, shown, colors))
+        .map(|chart| page_apps_chart(chart, route, points, shown, visible, colors))
         .collect()
 }
 
@@ -462,6 +464,7 @@ fn page_apps_chart(
     route: &str,
     points: &Points,
     shown: &Range<u64>,
+    visible: Shown<'_>,
     colors: &mut AppColors,
 ) -> Result<OwnersDrawn, ReadError> {
     let title = chart.title_on(route);
@@ -479,7 +482,12 @@ fn page_apps_chart(
         .take(DRAWN_MAX)
         .map(|app| (app.kind, app.key.clone()))
         .collect();
-    let app_points = points.app_points(measure, &drawn)?;
+    // Keep the names and colors for the legend even when only a readout needs this measure.
+    let series = if visible.shows(chart.id) {
+        vec![(measure, points.app_points(measure, &drawn)?)]
+    } else {
+        Vec::new()
+    };
 
     let palette = &mut colors.by_measure[measure];
     for index in 0..drawn.len() {
@@ -488,7 +496,7 @@ fn page_apps_chart(
         lines.push(chart.reading(Some(index), APP_COLORS[color + 1], Cow::Owned(name)));
     }
 
-    let mut owners = OwnersDrawn::of(chart, title, lines, vec![(measure, app_points)]);
+    let mut owners = OwnersDrawn::of(chart, title, lines, series);
     if chart.measure == "cpu_ns" {
         owners.cpu_apps = drawn;
     }
@@ -762,4 +770,28 @@ impl Observations for OwnerObservations<'_> {
     fn reach(&self, _reading: &Reading, _index: usize) -> Result<Option<LineReach>, String> {
         Ok(None)
     }
+}
+
+#[test]
+fn readout_measures_prepare_series_only_for_visible_charts() {
+    // Goal: a Top apps readout needs no chart series of its own.
+    // Method: request all four Overview readouts, with only the CPU chart on screen.
+    let points = Points::with_apps(&[], &readout_app_measures("overview"));
+    let visible = ["live-cpu-apps".to_owned()].into_iter().collect();
+
+    let charts = page_apps(
+        "overview",
+        &points,
+        &(1..4),
+        Shown::Drawn(&visible),
+        &mut AppColors::default(),
+    )
+    .unwrap();
+
+    let prepared: Vec<_> = charts
+        .iter()
+        .filter(|chart| !chart.points.is_empty())
+        .map(|chart| chart.specification.id)
+        .collect();
+    assert_eq!(prepared, ["live-cpu-apps"]);
 }

@@ -26,7 +26,7 @@ fn a_shown_self_page_draws_what_the_recording_process_spent_from_the_files(
     append_spent(&recording, [(10, 48), (20, 64)]);
     let page = page_from_files_on(cx, "self", recording, MORNING + 2);
 
-    page.update(cx, LiveDashboard::tick);
+    super::tests::tick_and_read(cx, &page);
 
     let charts = page.read_with(cx, |page, _| chart_lines(page));
     assert_eq!(
@@ -51,7 +51,7 @@ fn a_shown_self_page_s_cards_read_the_newest_second_of_the_files(cx: &mut TestAp
     append_spent(&recording, [(10, 48), (20, 64)]);
     let page = page_from_files_on(cx, "self", recording, MORNING + 2);
 
-    page.update(cx, LiveDashboard::tick);
+    super::tests::tick_and_read(cx, &page);
 
     let cards = page.read_with(cx, |page, _| cards(page));
     assert_eq!(
@@ -74,7 +74,7 @@ fn a_self_page_over_files_holding_no_second_says_its_cards_have_no_reading(
     let recording = recording_path("files-chart-self-empty");
     let page = page_from_files_on(cx, "self", recording, MORNING);
 
-    page.update(cx, LiveDashboard::tick);
+    super::tests::tick_and_read(cx, &page);
 
     let cards = page.read_with(cx, |page, _| cards(page));
     assert_eq!(
@@ -96,7 +96,7 @@ fn a_self_page_over_files_from_before_the_recording_costs_draws_no_line(cx: &mut
     let recording = recording_before_costs("files-chart-self-before");
     let page = page_from_files_on(cx, "self", recording, MORNING + 2);
 
-    page.update(cx, LiveDashboard::tick);
+    super::tests::tick_and_read(cx, &page);
 
     let charts = page.read_with(cx, |page, _| chart_lines(page));
     assert_eq!(
@@ -120,7 +120,7 @@ fn a_self_page_over_files_from_before_the_recording_costs_says_its_cards_have_no
     let recording = recording_before_costs("files-chart-self-before-cards");
     let page = page_from_files_on(cx, "self", recording, MORNING + 2);
 
-    page.update(cx, LiveDashboard::tick);
+    super::tests::tick_and_read(cx, &page);
 
     let cards = page.read_with(cx, |page, _| cards(page));
     assert_eq!(
@@ -142,7 +142,7 @@ fn a_self_page_the_files_draw_lays_out_its_cards_over_its_charts(cx: &mut TestAp
     append_spent(&recording, [(10, 48)]);
     let page = page_from_files_on(cx, "self", recording, MORNING + 1);
 
-    page.update(cx, LiveDashboard::tick);
+    super::tests::tick_and_read(cx, &page);
 
     let rows = page.read_with(cx, |page, _| row_names(&page.reading_rows()));
     assert_eq!(
@@ -228,6 +228,7 @@ fn a_second_held_on_the_self_page_holds_the_page_moved_to(cx: &mut TestAppContex
 
     navigate(&page, &mut context, "cpu");
     page.update(&mut context, LiveDashboard::tick);
+    context.run_until_parked();
 
     let shown = page.read_with(&context, |page, _| page.shown_second());
     assert_eq!(shown, Some(middle));

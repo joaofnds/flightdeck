@@ -105,7 +105,7 @@ fn a_shown_overview_draws_its_cpu_chart_from_the_files(cx: &mut TestAppContext) 
     let recording = recording_ending_now("files-chart-shown");
     let page = page_from_files(cx, "overview", recording);
 
-    page.update(cx, LiveDashboard::tick);
+    tick_and_read(cx, &page);
 
     let all_cores = page.read_with(cx, |page, _| {
         let cpu = page.panels.iter().find(|panel| panel.id == "live-cpu");
@@ -123,7 +123,7 @@ fn a_shown_page_lays_its_time_axis_over_the_range_the_files_draw(cx: &mut TestAp
     let (recording, newest) = recording_ending_now_at("files-chart-time-axis");
     let page = page_from_files(cx, "overview", recording);
 
-    page.update(cx, LiveDashboard::tick);
+    tick_and_read(cx, &page);
 
     let window = page.read_with(cx, |page, _| page.view_window());
     assert_eq!(
@@ -144,7 +144,7 @@ fn a_page_the_files_draw_shows_their_newest_second(cx: &mut TestAppContext) {
     let (recording, newest) = recording_ending_now_at("files-chart-shown-second");
     let page = page_from_files(cx, "overview", recording);
 
-    page.update(cx, LiveDashboard::tick);
+    tick_and_read(cx, &page);
 
     let shown = page.read_with(cx, |page, _| page.shown_second());
     assert_eq!(shown, Some(newest));
@@ -159,7 +159,7 @@ fn a_page_the_files_draw_reads_live_while_their_newest_second_keeps_up(cx: &mut 
     let (recording, newest) = recording_ending_now_at("files-chart-status-live");
     let page = page_from_files(cx, "overview", recording);
 
-    page.update(cx, LiveDashboard::tick);
+    tick_and_read(cx, &page);
 
     let status = page.read_with(cx, |page, _| page.status_at(wall_second(newest + 1)));
     assert_eq!(status, "Live");
@@ -178,7 +178,7 @@ fn a_page_the_files_draw_waits_once_their_newest_second_falls_behind(cx: &mut Te
     let (recording, newest) = recording_ending_now_at("files-chart-status-waiting");
     let page = page_from_files(cx, "overview", recording);
 
-    page.update(cx, LiveDashboard::tick);
+    tick_and_read(cx, &page);
 
     let status = page.read_with(cx, |page, _| page.status_at(wall_second(newest + 10)));
     assert_eq!(status, "Waiting");
@@ -200,7 +200,7 @@ fn a_page_the_files_draw_lights_its_source_dot_while_it_follows_their_newest_sec
     let (recording, _) = recording_ending_now_at("files-chart-dot-follows");
     let page = page_from_files(cx, "overview", recording);
 
-    page.update(cx, LiveDashboard::tick);
+    tick_and_read(cx, &page);
 
     let dot = page.read_with(cx, |page, _| page.source_pill_dot());
     assert_eq!(dot, crate::charts::GREEN);
@@ -215,7 +215,7 @@ fn a_page_over_files_holding_no_second_dims_its_source_dot(cx: &mut TestAppConte
     let recording = recording_path("files-chart-dot-empty");
     let page = page_from_files_on(cx, "overview", recording, MORNING);
 
-    page.update(cx, LiveDashboard::tick);
+    tick_and_read(cx, &page);
 
     let dot = page.read_with(cx, |page, _| page.source_pill_dot());
     assert_eq!(dot, crate::charts::MUTED);
@@ -232,7 +232,7 @@ macro_rules! shown_page_cases {
             let recording = recording_of_every_reading(concat!("files-chart-every-", $route));
             let page = page_from_files(cx, $route, recording);
 
-            page.update(cx, LiveDashboard::tick);
+            tick_and_read(cx, &page);
 
             assert_eq!(drawn_charts(cx, &page), charts_with_readings($route, &$by_app));
         }
@@ -269,7 +269,7 @@ fn overview_lays_out_its_artwork_before_the_files_hold_a_second(cx: &mut TestApp
     let recording = recording_path("files-chart-artwork");
     Recording::open(&recording).unwrap();
     let page = page_from_files(cx, "overview", recording);
-    page.update(cx, LiveDashboard::tick);
+    tick_and_read(cx, &page);
     let has = |page: &LiveDashboard, wanted: fn(&Row) -> bool| page.rows.iter().any(wanted);
     let overview = page.read_with(cx, |page, _| {
         let hardware = has(page, |row| matches!(row, Row::Hardware));
@@ -342,7 +342,7 @@ fn a_shown_overview_s_cooling_card_reads_the_newest_second_of_the_files(cx: &mut
     appender.close();
     let page = page_from_files(cx, "overview", path);
 
-    page.update(cx, LiveDashboard::tick);
+    tick_and_read(cx, &page);
 
     let card = page.read_with(cx, |page, _| page.overview_cooling_readings());
     assert_eq!(
@@ -375,7 +375,7 @@ fn a_shown_overview_s_utilization_panel_reads_the_newest_second_of_the_files(
     );
     let page = page_from_files(cx, "overview", recording);
 
-    page.update(cx, LiveDashboard::tick);
+    tick_and_read(cx, &page);
 
     let panel = page.read_with(cx, |page, _| {
         let readings = page.overview_utilization();
@@ -404,7 +404,7 @@ fn a_shown_overview_s_cards_read_the_newest_second_of_the_files(cx: &mut TestApp
     );
     let page = page_from_files(cx, "overview", recording);
 
-    page.update(cx, LiveDashboard::tick);
+    tick_and_read(cx, &page);
 
     let cards = page.read_with(cx, |page, _| {
         let cards = page.summary_cards();
@@ -434,11 +434,11 @@ fn a_page_moved_to_from_overview_draws_its_own_charts_from_the_files(cx: &mut Te
     let page = page_from_files(cx, "overview", recording);
     let (signal, _signaled) = signal_channel();
     page.update(cx, |page, _| page.files_chart_wake_with(signal));
-    page.update(cx, LiveDashboard::tick);
+    tick_and_read(cx, &page);
     assert!(watching(cx, &page));
 
     page.update(cx, |page, _| page.switch_route("cpu"));
-    page.update(cx, LiveDashboard::tick);
+    tick_and_read(cx, &page);
 
     assert_eq!(
         drawn_charts(cx, &page),
@@ -459,6 +459,7 @@ fn the_files_charts_take_the_place_of_the_charts_the_page_drew(cx: &mut TestAppC
     page.update(cx, |page, _| page.panels = drawn.clone());
 
     page.update(cx, LiveDashboard::files_chart_tick);
+    cx.run_until_parked();
 
     let shown = page.read_with(cx, |page, _| {
         let ids: Vec<_> = page.panels.iter().map(|panel| panel.id.clone()).collect();
@@ -479,7 +480,7 @@ fn the_files_chart_shows_the_range_the_page_picked(cx: &mut TestAppContext) {
     let page = page_from_files(cx, "overview", recording);
     page.update(cx, |page, cx| page.set_range(Range::minutes(1), cx));
 
-    page.update(cx, LiveDashboard::tick);
+    tick_and_read(cx, &page);
 
     let window = page.read_with(cx, |page, _| {
         let cpu = page.panels.iter().find(|panel| panel.id == "live-cpu");
@@ -746,7 +747,7 @@ fn files_the_page_cannot_read_show_why(cx: &mut TestAppContext) {
     // Method: open Overview over files of a recording that does not exist, and tick it.
     let page = page_from_files(cx, "overview", recording_path("files-chart-missing"));
 
-    page.update(cx, LiveDashboard::tick);
+    tick_and_read(cx, &page);
 
     assert_eq!(
         files_error(cx, &page),
@@ -764,12 +765,12 @@ fn why_the_files_could_not_be_read_goes_once_they_read(cx: &mut TestAppContext) 
     // recording with a run of three seconds, and tick it again.
     let path = recording_path("files-chart-error-goes");
     let page = page_from_files(cx, "overview", path.clone());
-    page.update(cx, LiveDashboard::tick);
+    tick_and_read(cx, &page);
     assert!(files_error(cx, &page).is_some());
     let recording = Recording::open(&path).unwrap();
     append_run(&recording, [1; 16], now_second() - 3);
 
-    page.update(cx, LiveDashboard::tick);
+    tick_and_read(cx, &page);
 
     assert_eq!(files_error(cx, &page), None);
 }
@@ -783,10 +784,10 @@ fn a_hidden_window_reads_no_file_for_a_page_it_opens(cx: &mut TestAppContext) {
     let recording = recording_ending_now("files-chart-hidden-opens-a-page");
     let page = page_from_files(cx, "overview", recording);
     page.update(cx, |page, cx| page.observe_visibility_callback(false, cx));
-    page.update(cx, LiveDashboard::tick);
+    tick_and_read(cx, &page);
 
     page.update(cx, |page, cx| page.navigate("cpu", cx));
-    page.update(cx, LiveDashboard::tick);
+    tick_and_read(cx, &page);
 
     assert_eq!(files_read(cx, &page), 0);
 }
@@ -941,7 +942,7 @@ fn a_shown_overview_given_a_wake_watches_its_files(cx: &mut TestAppContext) {
     let page = page_from_files(cx, "overview", path);
     let (signal, signaled) = signal_channel();
     page.update(cx, |page, _| page.files_chart_wake_with(signal));
-    page.update(cx, LiveDashboard::tick);
+    tick_and_read(cx, &page);
 
     append_at(&mut appender, now_second - 1, 1);
 
@@ -1036,10 +1037,10 @@ fn a_page_whose_watch_follows_the_files_reads_none_at_its_tick(cx: &mut TestAppC
     let page = page_from_files(cx, "overview", recording);
     let (signal, _signaled) = signal_channel();
     page.update(cx, |page, _| page.files_chart_wake_with(signal));
-    page.update(cx, LiveDashboard::tick);
+    tick_and_read(cx, &page);
     let read = files_read(cx, &page);
 
-    page.update(cx, LiveDashboard::tick);
+    tick_and_read(cx, &page);
 
     assert_eq!(files_read(cx, &page), read);
 }
@@ -1057,13 +1058,13 @@ fn a_page_whose_watch_follows_the_files_reads_them_at_its_tick_for_a_new_plot_wi
     let page = page_from_files(cx, "overview", recording);
     let (signal, _signaled) = signal_channel();
     page.update(cx, |page, _| page.files_chart_wake_with(signal));
-    page.update(cx, LiveDashboard::tick);
+    tick_and_read(cx, &page);
     let read = files_read(cx, &page);
     page.update(cx, |page, _| {
         page.files_chart.as_mut().unwrap().window.plot_pixels = 100;
     });
 
-    page.update(cx, LiveDashboard::tick);
+    tick_and_read(cx, &page);
 
     assert!(files_read(cx, &page) > read);
 }
@@ -1083,10 +1084,11 @@ fn a_second_the_watch_saw_appended_is_timed_to_the_frame_that_drew_it(cx: &mut T
     let page = page_from_files(cx, "overview", path);
     let (signal, signaled) = signal_channel();
     page.update(cx, |page, _| page.files_chart_wake_with(signal));
-    page.update(cx, LiveDashboard::tick);
+    tick_and_read(cx, &page);
     append_at(&mut appender, now_second - 1, 1);
     assert_eq!(signaled.recv_timeout(WAIT), Ok(()));
     page.update(cx, LiveDashboard::files_chart_wake);
+    cx.run_until_parked();
     let changed_ns = page.read_with(cx, |page, _| {
         let watch = page
             .files_chart
@@ -1233,11 +1235,11 @@ fn a_window_macos_hides_lets_go_of_its_watch(cx: &mut TestAppContext) {
     let page = page_from_files(cx, "overview", recording);
     let (signal, _signaled) = signal_channel();
     page.update(cx, |page, _| page.files_chart_wake_with(signal));
-    page.update(cx, LiveDashboard::tick);
+    tick_and_read(cx, &page);
     assert!(watching(cx, &page));
     page.update(cx, |page, _| page.presence = Presence::Hidden);
 
-    page.update(cx, LiveDashboard::tick);
+    tick_and_read(cx, &page);
 
     assert!(!watching(cx, &page));
 }
@@ -1252,11 +1254,12 @@ fn a_wake_that_lands_once_macos_hid_the_window_reads_no_file(cx: &mut TestAppCon
     let page = page_from_files(cx, "overview", recording);
     let (signal, _signaled) = signal_channel();
     page.update(cx, |page, _| page.files_chart_wake_with(signal));
-    page.update(cx, LiveDashboard::tick);
+    tick_and_read(cx, &page);
     let read = files_read(cx, &page);
     page.update(cx, |page, _| page.presence = Presence::Hidden);
 
     page.update(cx, LiveDashboard::files_chart_wake);
+    cx.run_until_parked();
 
     assert_eq!(files_read(cx, &page), read);
 }
@@ -1273,11 +1276,12 @@ fn a_wake_that_lands_before_the_tick_after_macos_hid_the_window_reads_no_file(
     let page = page_from_files(cx, "overview", recording);
     let (signal, _signaled) = signal_channel();
     page.update(cx, |page, _| page.files_chart_wake_with(signal));
-    page.update(cx, LiveDashboard::tick);
+    tick_and_read(cx, &page);
     let read = files_read(cx, &page);
     page.update(cx, |page, cx| page.observe_visibility_callback(false, cx));
 
     page.update(cx, LiveDashboard::files_chart_wake);
+    cx.run_until_parked();
 
     assert_eq!(files_read(cx, &page), read);
 }
@@ -1292,7 +1296,7 @@ fn a_page_watches_files_the_recording_makes_after_it_opened(cx: &mut TestAppCont
     let page = page_from_files(cx, "overview", path.clone());
     let (signal, _signaled) = signal_channel();
     page.update(cx, |page, _| page.files_chart_wake_with(signal));
-    page.update(cx, LiveDashboard::tick);
+    tick_and_read(cx, &page);
     assert!(!watching(cx, &page));
     assert_eq!(
         files_error(cx, &page),
@@ -1302,7 +1306,7 @@ fn a_page_watches_files_the_recording_makes_after_it_opened(cx: &mut TestAppCont
     );
     let _recording = Recording::open(&path).unwrap();
 
-    page.update(cx, LiveDashboard::tick);
+    tick_and_read(cx, &page);
 
     assert!(watching(cx, &page));
 }
@@ -1320,9 +1324,10 @@ fn a_read_that_failed_reads_again_at_the_next_tick(cx: &mut TestAppContext) {
     let page = page_from_files(cx, "overview", recording.clone());
     let (signal, _signaled) = signal_channel();
     page.update(cx, |page, _| page.files_chart_wake_with(signal));
-    page.update(cx, LiveDashboard::tick);
+    tick_and_read(cx, &page);
     set_mode(&recording, 0o300);
     page.update(cx, LiveDashboard::files_chart_wake);
+    cx.run_until_parked();
     set_mode(&recording, 0o700);
     assert!(watching(cx, &page));
     assert_eq!(
@@ -1332,7 +1337,7 @@ fn a_read_that_failed_reads_again_at_the_next_tick(cx: &mut TestAppContext) {
         )))
     );
 
-    page.update(cx, LiveDashboard::tick);
+    tick_and_read(cx, &page);
 
     assert_eq!(files_error(cx, &page), None);
 }
@@ -1349,13 +1354,13 @@ fn a_watch_that_stops_shows_why(cx: &mut TestAppContext) {
     let page = page_from_files(cx, "overview", path.clone());
     let (signal, signaled) = signal_channel();
     page.update(cx, |page, _| page.files_chart_wake_with(signal));
-    page.update(cx, LiveDashboard::tick);
+    tick_and_read(cx, &page);
     drop(recording);
     std::fs::remove_dir_all(&path).unwrap();
     assert_eq!(signaled.recv_timeout(WAIT), Ok(()));
     let _recording = Recording::open(&path).unwrap();
 
-    page.update(cx, LiveDashboard::tick);
+    tick_and_read(cx, &page);
 
     assert_eq!(
         files_error(cx, &page),
@@ -1379,7 +1384,7 @@ fn a_watch_that_cannot_begin_leaves_the_files_drawn(cx: &mut TestAppContext) {
     let (signal, _signaled) = signal_channel();
     page.update(cx, |page, _| page.files_chart_wake_with(signal));
 
-    page.update(cx, LiveDashboard::tick);
+    tick_and_read(cx, &page);
 
     let all_cores = page.read_with(cx, |page, _| {
         let cpu = page.panels.iter().find(|panel| panel.id == "live-cpu");
@@ -1478,7 +1483,7 @@ fn every_page_the_files_draw_lays_out_a_row_of_cards_but_the_computer_s(cx: &mut
         .into_iter()
         .map(|route| {
             let page = page_from_files(cx, route, recording.clone());
-            page.update(cx, LiveDashboard::tick);
+            tick_and_read(cx, &page);
             let rows = page.read_with(cx, |page, _| page.reading_rows());
             (route, rows.iter().any(|row| matches!(row, Row::Summary)))
         })
@@ -2433,7 +2438,7 @@ fn a_shown_memory_page_s_quantities_read_the_newest_second_of_the_files(cx: &mut
     );
     let page = page_from_files(cx, "memory", recording);
 
-    page.update(cx, LiveDashboard::tick);
+    tick_and_read(cx, &page);
 
     let quantities = page.read_with(cx, |page, _| {
         let quantities = crate::live_memory::quantities(page.shown_summary());
@@ -2473,7 +2478,7 @@ fn a_shown_battery_page_s_cards_read_the_newest_second_of_the_files(cx: &mut Tes
     );
     let page = page_from_files(cx, "battery", recording);
 
-    page.update(cx, LiveDashboard::tick);
+    tick_and_read(cx, &page);
 
     let cards = page.read_with(cx, |page, _| {
         let cards = page.summary_cards();
@@ -2517,7 +2522,7 @@ fn a_shown_battery_page_s_details_read_the_newest_second_of_the_files(cx: &mut T
     );
     let page = page_from_files(cx, "battery", recording);
 
-    page.update(cx, LiveDashboard::tick);
+    tick_and_read(cx, &page);
 
     let details = page.read_with(cx, |page, _| page.battery_details_readings());
     assert_eq!(details, ["95.5%", "11", "96 W"]);
@@ -2545,7 +2550,7 @@ fn a_page_the_files_gave_a_second_reads_it_while_the_worker_owes_its_first_readi
         [battery],
     );
     let page = page_from_files(cx, "battery", recording);
-    page.update(cx, LiveDashboard::tick);
+    tick_and_read(cx, &page);
 
     let details = page.update(cx, |page, _| {
         page.error = None;
@@ -2571,7 +2576,7 @@ fn a_shown_cpu_page_s_uptime_is_that_of_the_newest_second_of_the_files(cx: &mut 
     );
     let page = page_from_files(cx, "cpu", recording);
 
-    page.update(cx, LiveDashboard::tick);
+    tick_and_read(cx, &page);
 
     let uptime = page.read_with(cx, |page, _| {
         page.shown_summary()["uptime_seconds"].as_u64()
@@ -2595,7 +2600,7 @@ fn a_shown_cpu_page_s_cores_read_the_logical_cpus_of_the_files(cx: &mut TestAppC
     );
     let page = page_from_files(cx, "cpu", recording);
 
-    page.update(cx, LiveDashboard::tick);
+    tick_and_read(cx, &page);
 
     let cores = page.read_with(cx, |page, _| {
         let bars = page.shown_cpu_detail().map(|activity| {
@@ -2646,7 +2651,7 @@ fn a_shown_cpu_page_s_bars_read_every_logical_cpu_of_a_mac_with_more_than_a_page
     appender.close();
     let page = page_from_files(cx, "cpu", recording);
 
-    page.update(cx, LiveDashboard::tick);
+    tick_and_read(cx, &page);
 
     let bars = page.read_with(cx, |page, _| {
         page.shown_cpu_detail().map(|activity| {
@@ -2690,7 +2695,7 @@ fn a_shown_cpu_page_names_its_cores_by_the_levels_of_the_files(cx: &mut TestAppC
     );
     let page = page_from_files(cx, "cpu", recording);
 
-    page.update(cx, LiveDashboard::tick);
+    tick_and_read(cx, &page);
 
     let names = page.read_with(cx, |page, _| {
         let levels = page.performance_levels();
@@ -2720,7 +2725,7 @@ fn a_shown_overview_s_hardware_figure_reads_the_newest_second_of_the_files(
     );
     let page = page_from_files(cx, "overview", recording);
 
-    page.update(cx, LiveDashboard::tick);
+    tick_and_read(cx, &page);
 
     let figure = page.read_with(cx, |page, _| {
         let (readings, failures) = page.live_hardware_readings();
@@ -2875,4 +2880,176 @@ fn watching(cx: &mut TestAppContext, page: &Entity<LiveDashboard>) -> bool {
 pub(super) fn navigate(page: &Entity<LiveDashboard>, context: &mut VisualTestContext, route: &str) {
     page.update(context, |page, cx| page.navigate(route, cx));
     context.run_until_parked();
+}
+
+pub(super) fn tick_and_read(cx: &mut TestAppContext, page: &Entity<LiveDashboard>) {
+    page.update(cx, LiveDashboard::tick);
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_window_can_change_routes_before_the_first_read_finishes(cx: &mut TestAppContext) {
+    // Start the read without running the executor, then replace the route twice.
+    // Only the last page may publish when the executor runs.
+    let (recording, newest) = recording_ending_now_at("files-chart-replaced");
+    let page = page_from_files(cx, "overview", recording);
+
+    page.update(cx, LiveDashboard::tick);
+    assert_eq!(page.read_with(cx, |page, _| page.shown_second()), None);
+    for route in ["cpu", "memory"] {
+        page.update(cx, |page, cx| {
+            page.navigate(route, cx);
+            page.files_chart_tick(cx);
+        });
+    }
+    cx.run_until_parked();
+
+    page.read_with(cx, |page, _| {
+        assert_eq!(page.shown_second(), Some(newest));
+        assert_eq!(page.files_chart_shown().unwrap().route, "memory");
+    });
+}
+
+#[gpui::test]
+fn closing_before_dispatch_cancels_the_page_without_reading_or_starting_a_watch(
+    cx: &mut TestAppContext,
+) {
+    // Drop the queue before the executor runs. The returned state must keep
+    // neither the dispatched reader nor any watch installed by a late reply.
+    let (path, _) = recording_ending_now_at("files-cancel-dispatched");
+    let page = page_from_files(cx, "cpu", path);
+    let (signal, signaled) = signal_channel();
+    let closed = page.update(cx, |page, cx| {
+        page.files_chart_wake_with(signal);
+        page.files_chart_tick(cx);
+        assert!(page.files_loading());
+        page.files_window_state().unwrap()
+    });
+    cx.run_until_parked();
+    assert_eq!(closed.reader.files_read(), 0);
+    assert!(closed.watch.is_none());
+    assert_eq!(
+        signaled.recv_timeout(WAIT),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+    );
+    assert!(!page.read_with(cx, |page, _| page.files_loading()));
+}
+
+#[gpui::test]
+fn every_route_matches_a_fresh_read_after_an_append_and_a_source_change(cx: &mut TestAppContext) {
+    // Both sources reuse run and tick numbers. Warm the first source,
+    // append another run, then open a source with a different newest tick.
+    let first = recording_path("all-routes-before");
+    let second = recording_path("all-routes-after");
+    let recording = Recording::open(&first).unwrap();
+    append_every_reading(&recording, [1; 16], MORNING);
+    append_every_reading(&Recording::open(&second).unwrap(), [1; 16], MORNING + 2);
+    let pages: Vec<_> = FILES_ROUTES
+        .into_iter()
+        .map(|route| {
+            let page = page_from_files_on(cx, route, first.clone(), MORNING + 7);
+            tick_and_read(cx, &page);
+            page
+        })
+        .collect();
+    append_every_reading(&recording, [2; 16], MORNING + 3);
+
+    for page in pages {
+        for range in [Range::History, Range::Last(3600)] {
+            page.update(cx, |page, cx| {
+                page.set_range(range, cx);
+                page.files_chart_wake(cx);
+            });
+            cx.run_until_parked();
+            page.read_with(cx, |page, _| assert_fresh(page, MORNING + 5));
+        }
+        page.update(cx, |page, cx| {
+            page.begin_recording(second.clone(), cx).detach();
+        });
+        cx.run_until_parked();
+        page.read_with(cx, |page, _| assert_fresh(page, MORNING + 4));
+    }
+}
+
+fn assert_fresh(page: &LiveDashboard, newest: u64) {
+    let chart = page.files_chart_shown().unwrap();
+    assert_eq!(page.shown_second(), Some(newest), "{}", chart.route);
+    let mut fresh = FilesChart::new(chart.recording.clone());
+    fresh.window.plot_pixels = chart.read_pixels;
+    fresh.window.shown.clone_from(&chart.window.shown);
+    fresh
+        .read(
+            chart.route,
+            Laid::Newest(page.range),
+            (chart.window.clock)(),
+            &Chosen::of(&page.request, None, None),
+        )
+        .unwrap();
+    assert!(chart.panels == fresh.panels, "panels on {}", chart.route);
+    assert_eq!(chart.summary, fresh.summary, "{}", chart.route);
+    assert!(
+        chart.rankings == fresh.rankings,
+        "rankings on {}",
+        chart.route
+    );
+    assert!(
+        chart.app_list == fresh.app_list,
+        "App list on {}",
+        chart.route
+    );
+    assert!(
+        chart.executables == fresh.executables,
+        "groups on {}",
+        chart.route
+    );
+    assert_eq!(chart.shown(), fresh.shown());
+    assert_eq!(chart.panels_seconds, fresh.panels_seconds);
+}
+
+#[gpui::test]
+fn settings_cannot_consume_the_final_wake_of_a_stopped_recording(cx: &mut TestAppContext) {
+    let path = recording_path("settings-final-wake");
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    append_at(&mut appender, MORNING, 0);
+    let (page, mut context) = window_from_files_on(cx, "overview", path, MORNING + 2);
+    page.update(&mut context, LiveDashboard::open_settings);
+    context.run_until_parked();
+    append_at(&mut appender, MORNING + 1, 1);
+    page.update(&mut context, LiveDashboard::files_chart_wake);
+    context.run_until_parked();
+    navigate(&page, &mut context, "overview");
+    assert_eq!(
+        page.read_with(&context, |page, _| page.shown_second()),
+        Some(MORNING + 1)
+    );
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_pin_on_a_span_waits_for_its_readout_before_moving_the_cursor(cx: &mut TestAppContext) {
+    let (path, newest) = recording_of_a_morning_run("span-cursor");
+    let page = page_from_files_on(cx, "cpu", path, newest + 1);
+    page.update(cx, |page, cx| {
+        page.files_chart.as_mut().unwrap().window.plot_pixels = 4;
+        page.set_range(Range::Last(3600), cx);
+    });
+    cx.run_until_parked();
+    page.update(cx, |page, cx| {
+        assert_ne!(
+            page.files_chart_shown().unwrap().points.level(),
+            Level::Second
+        );
+        page.pin_second(MORNING, cx);
+        page.files_chart_read(cx);
+        assert!(page.files_loading());
+        assert_eq!(page.shown_second(), Some(newest));
+        assert_eq!(page.displayed_pin(), None);
+        assert_eq!(page.reading_target(), None);
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |page, _| {
+        assert_eq!(page.shown_second(), Some(MORNING));
+        assert_eq!(page.displayed_pin(), Some(MORNING));
+    });
 }

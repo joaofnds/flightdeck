@@ -19,6 +19,7 @@ use crate::live_source_mode::SourceMode;
 pub(crate) struct RetentionChoice {
     shown: Retention,
     notice: Option<RetentionNotice>,
+    reading: Option<gpui::Task<()>>,
 }
 
 /// What went wrong with the period, with the error that says why.
@@ -36,6 +37,7 @@ impl Default for RetentionChoice {
         Self {
             shown: Retention::from_seconds(RetentionPeriod::DEFAULT.seconds()),
             notice: None,
+            reading: None,
         }
     }
 }
@@ -143,11 +145,36 @@ impl RetentionUnit {
 impl LiveDashboard {
     /// Reads the period the recording holds, keeping the unit the user chose while it states the
     /// same period.
-    pub(crate) fn open_settings_retention(&mut self) {
+    pub(crate) fn open_settings_retention(&mut self, cx: &mut Context<Self>) {
+        if self.settings.retention.reading.is_some() {
+            return;
+        }
+
         let Some(recording) = self.files_shown_recording() else {
             return;
         };
-        match open_settings_retention_files_period(recording) {
+        let recording = recording.to_owned();
+        let worker = cx
+            .background_executor()
+            .spawn(async move { open_settings_retention_files_period(&recording) });
+
+        self.settings.retention.notice = None;
+        self.settings.retention.reading = Some(cx.spawn(async move |view, cx| {
+            let period = worker.await;
+            if let Some(view) = view.upgrade() {
+                view.update(cx, |page, cx| {
+                    page.settings_retention_read(period);
+                    cx.notify();
+                });
+            }
+        }));
+    }
+
+    pub(crate) fn settings_retention_read(&mut self, period: io::Result<u64>) {
+        // Opening a recording also supplies its period. Drop the pending task
+        // so a late answer from the previous recording cannot replace it.
+        self.settings.retention.reading = None;
+        match period {
             Ok(seconds) => {
                 let choice = &mut self.settings.retention;
                 if choice.shown.seconds() != seconds {
@@ -207,6 +234,8 @@ impl LiveDashboard {
     /// is in a recording the user opened.
     pub(crate) fn settings_retention_changeable(&self) -> bool {
         self.source() == SourceMode::Live
+            && !self.native.busy()
+            && self.settings.retention.reading.is_none()
     }
 
     /// Whether the period the recording holds did not read, so the page of an opened recording
@@ -222,7 +251,9 @@ impl LiveDashboard {
     /// whose period did not read.
     #[cfg(feature = "automation")]
     pub(crate) fn settings_retention_shown(&self) -> Option<RetentionShown> {
-        if !self.settings_retention_changeable() && self.settings_retention_unread() {
+        if self.settings.retention.reading.is_some()
+            || (!self.settings_retention_changeable() && self.settings_retention_unread())
+        {
             return None;
         }
 
@@ -284,7 +315,12 @@ impl LiveDashboard {
 
     fn settings_view_retention_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let changeable = self.settings_retention_changeable();
-        let description = if changeable {
+        let reading = self.settings.retention.reading.is_some();
+        let description = if reading {
+            "Reading the retention period…"
+        } else if self.native.busy() {
+            "The retention period cannot change while a recording opens."
+        } else if changeable {
             "Readings older than this stop showing, then are deleted oldest first and cannot be \
             brought back."
         } else {
@@ -323,7 +359,7 @@ impl LiveDashboard {
             .map(|row| {
                 if changeable {
                     row.child(self.settings_view_retention_controls(cx))
-                } else if self.settings_retention_unread() {
+                } else if reading || self.settings_retention_unread() {
                     row
                 } else {
                     row.child(settings_view_retention_period(
@@ -404,7 +440,7 @@ fn settings_view_retention_period(shown: Retention) -> impl IntoElement {
 
 /// The period, in seconds, that the files recording at `recording` holds. A recording that does
 /// not exist yet keeps the default.
-fn open_settings_retention_files_period(recording: &Path) -> io::Result<u64> {
+pub(crate) fn open_settings_retention_files_period(recording: &Path) -> io::Result<u64> {
     match Directory::open(recording) {
         Ok(directory) => RetentionPeriod::read(&directory).map(RetentionPeriod::seconds),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {

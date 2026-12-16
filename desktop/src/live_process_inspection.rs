@@ -62,15 +62,19 @@ struct Detail {
 enum Request {
     Find(Option<Group>, String),
     Inspect(Member),
+    CheckRetention,
 }
 
 enum Answer {
     Found(Matches),
     Inspected(Box<Detail>),
+    Retained,
+    Changed(Result<Option<u64>, ReadError>),
 }
 
 struct Work {
     path: PathBuf,
+    kept_from: Result<Option<u64>, ReadError>,
     seconds: Range<u64>,
     held: Option<ReadingName>,
     request: Request,
@@ -112,11 +116,18 @@ impl LiveDashboard {
                 executable,
             })
         });
+        self.native.cancel_open();
         self.picker = None;
         self.chart_inspector = None;
         self.end_reading_preview(cx);
-        // Cancel group coverage, and require a fresh read on return to Apps.
-        self.files_chart_hidden();
+        // Back to Apps needs a fresh read. The window stays visible, so
+        // its first frame back can draw while that read runs.
+        self.incident.borrow_mut().invalidate();
+        if let Some(chart) = &mut self.files_chart {
+            chart.pending = None;
+            chart.work = super::super::work::Queue::default();
+            chart.opening_wake = true;
+        }
         let field = cx.new(|cx| TextInput::new(SEARCH, cx));
         let subscription = cx.observe(&field, |page, field, cx| {
             page.process_search_changed(&field, cx);
@@ -140,25 +151,17 @@ impl LiveDashboard {
         cx.notify();
     }
 
-    /// The search freezes its window and releases the chart watch. Check the
-    /// recording's own clock on a visible tick and before publishing a result.
-    pub(in crate::live_dashboard::files_chart) fn inspection_retention_changed(&self) -> bool {
-        let mut reads = self.incident.borrow_mut();
-        let Some(panel) = &mut reads.inspection else {
-            return false;
-        };
-        let Some(path) = self.files_shown_recording() else {
-            return false;
-        };
-        let cutoff = recording_files::read::kept_from(path);
-        if panel.kept_from == cutoff {
-            return false;
-        }
-        panel.kept_from = cutoff;
-        panel.clear_results();
-        panel.error = cutoff.err();
-        reads.stop_inspection_work();
-        true
+    /// The search freezes its window and releases the chart watch. An active
+    /// search or detail read already checks retention before returning.
+    pub(in crate::live_dashboard::files_chart) fn check_inspection_retention(
+        &self,
+        cx: &mut Context<Self>,
+    ) {
+        // A tick can run after a new selection but before its first draw.
+        // Let that selection use the slot as it also checks the cutoff.
+        self.process_read(cx, |panel| {
+            panel.request().or(Some(Request::CheckRetention))
+        });
     }
 
     fn process_search_changed(&mut self, field: &Entity<TextInput>, cx: &mut Context<Self>) {
@@ -190,6 +193,14 @@ impl LiveDashboard {
     /// The group reader and this page share one decoder slot, even across a
     /// close and reopen. Only the most recent request waits for the slot.
     pub(super) fn process_request(&mut self, cx: &mut Context<Self>) {
+        self.process_read(cx, Inspection::request);
+    }
+
+    fn process_read(
+        &self,
+        cx: &mut Context<Self>,
+        request: impl FnOnce(&Inspection) -> Option<Request>,
+    ) {
         let mut reads = self.incident.borrow_mut();
         reads.view = Some(cx.weak_entity());
         if reads.active.is_some() {
@@ -198,7 +209,7 @@ impl LiveDashboard {
         let Some(panel) = &mut reads.inspection else {
             return;
         };
-        let Some(request) = panel.request() else {
+        let Some(request) = request(panel) else {
             return;
         };
         let Some(path) = self.files_shown_recording() else {
@@ -212,6 +223,7 @@ impl LiveDashboard {
         let cancelled = Arc::new(AtomicBool::new(false));
         let work = Work {
             path: path.into(),
+            kept_from: panel.kept_from,
             seconds: panel.seconds.clone(),
             held: panel.held,
             request,
@@ -219,16 +231,13 @@ impl LiveDashboard {
         };
         reads.active = Some(cancelled);
         let slot = Rc::downgrade(&self.incident);
-        let worker = cx.background_executor().spawn(async move { work.read() });
+        let worker = cx.background_executor().spawn(async move { work.run() });
         cx.spawn(async move |_, cx| {
             let result = worker.await;
             let Some(slot) = slot.upgrade() else { return };
             let view = slot.borrow_mut().finish_inspection(result);
             if let Some(view) = view {
-                view.update(cx, |page, cx| {
-                    page.inspection_retention_changed();
-                    cx.notify();
-                });
+                view.update(cx, |_, cx| cx.notify());
             }
         })
         .detach();
@@ -261,6 +270,12 @@ impl IncidentReads {
             match result {
                 Ok(Some(Answer::Found(matches))) => panel.matches = Some(Rc::new(matches)),
                 Ok(Some(Answer::Inspected(detail))) => panel.detail = Some(detail),
+                Ok(Some(Answer::Retained)) => return None,
+                Ok(Some(Answer::Changed(cutoff))) => {
+                    panel.kept_from = cutoff;
+                    panel.clear_results();
+                    panel.error = cutoff.err();
+                }
                 Ok(None) => unreachable!("only a cancelled read stops early"),
                 Err(error) => panel.error = Some(error),
             }
@@ -311,19 +326,34 @@ impl Inspection {
 }
 
 impl Work {
-    fn read(self) -> Result<Option<Answer>, ReadError> {
+    fn run(self) -> Result<Option<Answer>, ReadError> {
+        let answer = self.read();
+        if self.cancelled.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        // A changed cutoff invalidates the list and the detail together.
+        // Never publish the answer of a read that crossed that change.
+        let cutoff = recording_files::read::kept_from(&self.path);
+        if cutoff != self.kept_from {
+            return Ok(Some(Answer::Changed(cutoff)));
+        }
+        answer
+    }
+
+    fn read(&self) -> Result<Option<Answer>, ReadError> {
         let cancelled = || self.cancelled.load(Ordering::Relaxed);
         if cancelled() {
             return Ok(None);
         }
-        let member = match self.request {
+        let member = match &self.request {
+            Request::CheckRetention => return Ok(Some(Answer::Retained)),
             Request::Find(group, text) => {
                 let found = search(
                     &self.path,
-                    self.seconds,
+                    self.seconds.clone(),
                     self.held,
                     group.as_ref(),
-                    &text,
+                    text,
                     cancelled,
                 )?;
                 return Ok(found.map(Answer::Found));
@@ -334,7 +364,7 @@ impl Work {
             kind: member.group.kind,
             app: &member.group.app,
             executable: &member.group.executable,
-            seconds: self.seconds,
+            seconds: self.seconds.clone(),
             held: self.held,
         };
         let mut incident =

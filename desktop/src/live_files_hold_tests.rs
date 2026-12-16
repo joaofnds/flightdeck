@@ -568,7 +568,11 @@ fn a_held_second_s_app_list_lists_the_apps_of_that_second() {
         )
         .unwrap();
 
-    let list = chart.app_list.map(|list| list.listed).unwrap_or_default();
+    let list = chart
+        .page
+        .app_list
+        .map(|list| list.listed)
+        .unwrap_or_default();
     let names: Vec<_> = list["apps"].as_array().into_iter().flatten().collect();
     let names: Vec<_> = names
         .iter()
@@ -872,7 +876,11 @@ fn a_held_reading_s_app_list_lists_the_apps_of_the_run_that_read_it() {
         )
         .unwrap();
 
-    let list = chart.app_list.map(|list| list.listed).unwrap_or_default();
+    let list = chart
+        .page
+        .app_list
+        .map(|list| list.listed)
+        .unwrap_or_default();
     let apps = list["apps"].as_array().into_iter().flatten();
     let names: Vec<_> = apps.map(|app| app["display_name"].as_str()).collect();
     assert_eq!(names, [Some("Steady.app")]);

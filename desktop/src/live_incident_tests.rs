@@ -321,7 +321,7 @@ fn failed_coverage_keeps_the_previous_frame_until_the_retry_succeeds(
 
     page.update(&mut context, |page, cx| {
         page.pin_second(MORNING + 2, cx);
-        page.files_chart_read_page(APP_LIST_ROUTE);
+        page.files_chart_read_page(cx, APP_LIST_ROUTE);
 
         // Only the worker sees the outage. The chart can still read on completion.
         let job = page.incident.borrow_mut().start().unwrap();
@@ -331,7 +331,12 @@ fn failed_coverage_keeps_the_previous_frame_until_the_retry_succeeds(
         std::fs::rename(&hidden, &path).unwrap();
         assert!(failed.result.unwrap().is_err());
         page.incident.borrow_mut().finish(&failed);
-        page.files_chart_read_page(APP_LIST_ROUTE);
+        #[cfg(feature = "automation")]
+        {
+            assert_eq!(page.files_work_report()["pending"], true);
+            assert!(!page.files_read_ended());
+        }
+        page.files_chart_read_page(cx, APP_LIST_ROUTE);
         assert_eq!(page.shown_second(), Some(MORNING + 5));
         assert_eq!(page.displayed_pin(), None);
         assert!(page.incident_status().unwrap().contains("Update failed"));

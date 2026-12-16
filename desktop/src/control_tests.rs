@@ -2975,8 +2975,7 @@ impl ControlDriver {
         let opened = recording_path(label);
         Recording::open(&opened).unwrap();
         self.view.update(&mut self.context, |dashboard, cx| {
-            dashboard.begin_recording(opened);
-            cx.notify();
+            dashboard.begin_recording(opened, cx).detach();
         });
         self.context.run_until_parked();
     }

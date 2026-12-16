@@ -137,14 +137,41 @@ type PromptPoll = Box<dyn FnMut() -> Poll<Result<Option<Vec<PathBuf>>, String>>>
 pub struct NativeControls {
     pub alternative_page: u16,
     prompt: Option<PromptPoll>,
+    opening: Option<Opening>,
     pub notice: Option<String>,
     pub time_menu_open: bool,
 }
 
+enum Opening {
+    Reading,
+    Cancelled,
+}
+
 impl NativeControls {
-    /// Whether the picker of a recording to open is open.
+    /// Keep a single slot until the worker returns, even after navigation.
     pub fn busy(&self) -> bool {
-        self.prompt.is_some()
+        self.prompt.is_some() || self.opening.is_some()
+    }
+
+    pub(crate) fn opening(&self) -> bool {
+        self.opening.is_some()
+    }
+
+    pub(crate) fn cancel_open(&mut self) {
+        if self.opening.is_some() {
+            self.opening = Some(Opening::Cancelled);
+        }
+    }
+
+    pub(crate) fn finish_open(&mut self) -> bool {
+        matches!(self.opening.take(), Some(Opening::Reading))
+    }
+
+    pub(crate) fn opening_notice(&mut self, result: &Result<(), String>) {
+        self.notice = Some(match result {
+            Ok(()) => "Recording opened".into(),
+            Err(error) => error.clone(),
+        });
     }
 }
 
@@ -234,7 +261,7 @@ impl LiveDashboard {
                 Ok(Some(paths)) => {
                     if paths.len() == 1 {
                         if let Some(path) = paths.into_iter().next() {
-                            self.begin_recording(path);
+                            self.begin_recording(path, cx).detach();
                         }
                     } else {
                         self.native.notice = Some("Choose exactly one recording folder".into());
@@ -250,33 +277,42 @@ impl LiveDashboard {
     /// Opens the recording at `path`: the window's pages show the recording's files from its
     /// newest second, as a saved recording, or stay as they were where `path` holds no recording.
     /// Answers whether the recording opened, and the notice says why where it did not.
-    pub fn begin_recording(&mut self, path: PathBuf) -> bool {
+    pub fn begin_recording(
+        &mut self,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> gpui::Task<Result<(), String>> {
         assert!(!self.native.busy());
-        if let Err(refusal) = self.files_open(path) {
-            self.native.notice = Some(refusal);
-            return false;
-        }
+        self.native.opening = Some(Opening::Reading);
+        self.native.notice = Some("Opening recording…".into());
+        cx.notify();
 
-        self.native.notice = Some("Recording opened".into());
-        true
+        self.files_open(path, cx)
     }
 
     /// Draws the window's pages again from the live recording it opened over, where they drew a
     /// recording the user opened, so that the window opened again shows the live Mac from its
     /// newest second, as a window that opened a saved recording always has.
     pub(crate) fn files_live_again(&mut self) {
+        self.native.cancel_open();
         if self.files_source() != Some(crate::live_source_mode::SourceMode::Recorded) {
             return;
         }
 
         self.files_live_again_reopen();
-        self.recording_show_newest();
+        self.recording_show_newest(None);
     }
 
     /// Shows the page of the recording the window now draws from its newest second, keeping
     /// nothing the page chose of the recording before.
-    fn recording_show_newest(&mut self) {
+    pub(crate) fn recording_show_newest(&mut self, period: Option<std::io::Result<u64>>) {
         self.request = Request::of_route(self.request.route.clone());
         self.accept_recording_reset();
+        if let Some(period) = period {
+            self.settings_retention_read(period);
+        } else {
+            // A read started before Settings closed belongs to the old source.
+            self.settings.retention = crate::live_settings_retention::RetentionChoice::default();
+        }
     }
 }

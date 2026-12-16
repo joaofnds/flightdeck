@@ -98,8 +98,15 @@ fn the_open_publishes_the_newest_readout_and_plot_before_the_next_tick(cx: &mut 
     show_every_chart(&mut context);
     hold_second(&page, &mut context, MORNING);
 
-    let published = page.update(&mut context, |page, _| {
-        page.begin_recording(opened);
+    page.update(&mut context, |page, cx| {
+        page.begin_recording(opened, cx).detach();
+        assert_eq!(page.source(), SourceMode::Live);
+        assert_eq!(page.shown_second(), Some(MORNING));
+        assert_eq!(page.shown_summary()["cpu_celsius"].as_f64(), Some(50.0));
+    });
+    context.run_until_parked();
+
+    let published = page.read_with(&context, |page, _| {
         (
             page.source(),
             page.shown_second(),
@@ -112,6 +119,123 @@ fn the_open_publishes_the_newest_readout_and_plot_before_the_next_tick(cx: &mut 
         (SourceMode::Recorded, Some(MORNING + 2), Some(70.0))
     );
     assert_eq!(temperatures_drawn(&page, &context), [70.0; 3]);
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn returning_to_the_same_page_does_not_revive_a_cancelled_open(cx: &mut TestAppContext) {
+    // Navigate away and back before the trial read finishes. A matching route
+    // alone must not replace the live recording with an obsolete answer.
+    let shown = recording_at("files-open-navigation-shown", 50.0);
+    let opened = recording_at("files-open-navigation-opened", 70.0);
+    let (page, mut context) = window_from_files_on(cx, "cpu", shown.clone(), MORNING + 3);
+
+    page.update(&mut context, |page, cx| {
+        page.begin_recording(opened, cx).detach();
+        page.navigate("memory", cx);
+        page.navigate("cpu", cx);
+        assert!(page.native.busy());
+    });
+    context.run_until_parked();
+
+    page.read_with(&context, |page, _| {
+        assert!(!page.native.busy());
+        assert_eq!(page.files_shown_recording(), Some(shown.as_path()));
+    });
+    assert_eq!(celsius_shown(&page, &context), Some(50.0));
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_pin_picked_during_an_open_keeps_its_exact_reading(cx: &mut TestAppContext) {
+    // Both recordings have the same seconds. Pin the middle tick on the
+    // current chart before the open can publish its different readings.
+    let shown = recording_at("files-open-pin-shown", 50.0);
+    let opened = recording_at("files-open-pin-opened", 70.0);
+    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 3);
+    let target = crate::live_hover::Target::of_name(recording_files::read::ReadingName {
+        wall_second: MORNING + 1,
+        run: [1; 16],
+        part: 0,
+        tick: 1,
+    });
+
+    page.update(&mut context, |page, cx| {
+        page.begin_recording(opened, cx).detach();
+        page.pin_target(target.clone(), cx);
+    });
+    context.run_until_parked();
+
+    page.read_with(&context, |page, _| {
+        assert_eq!(page.pinned_second(), Some(MORNING + 1));
+        assert_eq!(page.reading_target(), Some(&target));
+    });
+    assert_eq!(celsius_shown(&page, &context), Some(50.0));
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn pause_during_an_open_keeps_the_current_recording_and_its_hold(cx: &mut TestAppContext) {
+    // Press Pause on the live source before the other recording can replace it.
+    let shown = recording_at("files-open-pause-shown", 50.0);
+    let opened = recording_at("files-open-pause-opened", 70.0);
+    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 3);
+
+    page.update(&mut context, |page, cx| {
+        page.begin_recording(opened, cx).detach();
+        page.pause(cx);
+    });
+    context.run_until_parked();
+
+    page.read_with(&context, |page, _| {
+        assert!(page.holds_second());
+        assert_eq!(page.shown_second(), Some(MORNING + 2));
+    });
+    assert_eq!(celsius_shown(&page, &context), Some(50.0));
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_range_picked_during_an_open_keeps_its_recording(cx: &mut TestAppContext) {
+    // Choose a range on the live chart while the other chart is still reading.
+    // The pending answer carries an older range and must leave this one alone.
+    let shown = recording_at("files-open-range-shown", 50.0);
+    let opened = recording_at("files-open-range-opened", 70.0);
+    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 3);
+
+    page.update(&mut context, |page, cx| {
+        page.begin_recording(opened, cx).detach();
+        page.set_range(super::Range::Last(60), cx);
+    });
+    context.run_until_parked();
+
+    assert_eq!(celsius_shown(&page, &context), Some(50.0));
+    assert_eq!(
+        page.read_with(&context, |page, _| page.range),
+        super::Range::Last(60)
+    );
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn closing_before_an_open_finishes_keeps_the_live_recording(cx: &mut TestAppContext) {
+    // Take the window state during the open, then let the old page receive
+    // the answer while the closing window's owner still holds the page.
+    let shown = recording_at("files-open-closing-shown", 50.0);
+    let opened = recording_at("files-open-closing-opened", 70.0);
+    let (page, mut context) = window_from_files_on(cx, "cpu", shown.clone(), MORNING + 3);
+
+    let state = page.update(&mut context, |page, cx| {
+        page.begin_recording(opened, cx).detach();
+        page.window_state()
+    });
+    context.run_until_parked();
+
+    assert_eq!(state.files.unwrap().page.recording, shown);
+    page.read_with(&context, |page, _| {
+        assert!(!page.native.busy());
+        assert!(page.files_shown_recording().is_none());
+    });
     close_dashboard_window(&mut context, &page);
 }
 
@@ -158,8 +282,11 @@ fn an_unreadable_day_keeps_the_exact_hold_and_its_links(cx: &mut TestAppContext)
         );
         assert_eq!(page.shown_summary()["cpu_celsius"].as_f64(), Some(50.0));
     };
+    page.update(&mut context, |page, cx| {
+        page.begin_recording(opened.clone(), cx).detach();
+    });
+    context.run_until_parked();
     context.update(|window, cx| {
-        page.update(cx, |page, _| page.begin_recording(opened.clone()));
         check(page.read(cx));
         window.refresh();
         window.draw(cx).clear(cx);
@@ -505,7 +632,7 @@ fn a_window_that_showed_an_opened_recording_opens_again_on_the_live_recording(
 
     let kept = page.update(&mut context, |page, _| {
         let state = page.window_state();
-        let recording = state.files.map(|chart| chart.recording);
+        let recording = state.files.map(|chart| chart.page.recording);
         (recording, state.request.second, state.hold.is_none())
     });
 
@@ -533,7 +660,9 @@ fn a_window_over_a_saved_recording_alone_keeps_it_as_it_closes(cx: &mut TestAppC
     let kept = window
         .update(cx, |page, _, _| {
             let state = page.window_state();
-            state.files.map(|chart| (chart.source(), chart.recording))
+            state
+                .files
+                .map(|chart| (chart.source(), chart.page.recording))
         })
         .unwrap();
 
@@ -630,11 +759,13 @@ fn an_opened_recording_still_written_draws_each_second_appended_to_it(cx: &mut T
     let (signal, signaled) = signal_channel();
     page.update(&mut context, |page, _| page.files_chart_wake_with(signal));
     page.update(&mut context, LiveDashboard::tick);
+    context.run_until_parked();
     open(&page, &mut context, opened);
 
     append_at(&mut appender, MORNING + 3, 3);
     assert_eq!(signaled.recv_timeout(WAIT), Ok(()));
     page.update(&mut context, LiveDashboard::files_chart_wake);
+    context.run_until_parked();
 
     let newest = page.read_with(&context, |page, _| page.files_newest_second());
     assert_eq!(newest, Some(MORNING + 3));
@@ -935,7 +1066,10 @@ pub(super) fn open(
     context: &mut VisualTestContext,
     recording: PathBuf,
 ) {
-    page.update(context, |page, _| page.begin_recording(recording));
+    page.update(context, |page, cx| {
+        page.begin_recording(recording, cx).detach();
+    });
+    context.run_until_parked();
     page.update(context, LiveDashboard::tick);
     context.run_until_parked();
     page.update(context, |_, cx| cx.notify());

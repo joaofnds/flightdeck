@@ -30,7 +30,11 @@ fn settings_in_a_window_the_files_draw_shows_the_period_their_recording_holds(
     let recording = recording_holding("files-retention-shown", 2 * HOUR_SECONDS);
     let (page, mut context) = window_from_files_on(cx, "cpu", recording, MORNING + 3);
 
-    open_settings(&page, &mut context);
+    page.update(&mut context, |page, cx| {
+        page.open_settings(cx);
+        assert!(!page.settings_retention_changeable());
+    });
+    context.run_until_parked();
 
     assert!(context.debug_bounds("retention:2:Hours").is_some());
     close_dashboard_window(&mut context, &page);
@@ -167,7 +171,9 @@ fn a_click_on_controls_drawn_before_an_open_changes_nothing_in_the_opened_record
     let increase = context.debug_bounds("retention-increase").unwrap();
 
     context.update(|window, cx| {
-        page.update(cx, |page, _| page.begin_recording(opened.clone()));
+        page.update(cx, |page, cx| {
+            page.begin_recording(opened.clone(), cx).detach();
+        });
         click_before_drawing(window, cx, increase.center());
     });
     context.run_until_parked();

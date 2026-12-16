@@ -44,17 +44,11 @@ impl LiveDashboard {
     /// Shows the window as the app's own show, which a click on the menu bar icon makes: puts
     /// the app in the Dock, begins the show's measurement epoch, brings the window forward and
     /// makes the app active.
-    #[cfg_attr(
-        not(feature = "automation"),
-        expect(
-            clippy::unused_self,
-            reason = "the automation build begins the show's measurement epoch"
-        )
-    )]
     pub(crate) fn window_show(&mut self, window: &mut Window, cx: &mut gpui::App) {
         cx.set_activation_policy(gpui::ActivationPolicy::Regular);
         #[cfg(feature = "automation")]
         self.resume_begin_show();
+        self.prepare_show(cx);
         window.activate_window();
         cx.activate(true);
     }
@@ -470,6 +464,7 @@ impl LiveDashboard {
     }
 
     pub fn submit(&mut self) {
+        self.native.cancel_open();
         self.leave_processes();
         self.native.alternative_page = 0;
         self.clear_readings();
@@ -520,6 +515,7 @@ impl LiveDashboard {
         if self.settings.open {
             self.settings.open = false;
             if self.request.route == route {
+                self.native.cancel_open();
                 cx.notify();
                 return;
             }
@@ -531,12 +527,7 @@ impl LiveDashboard {
 
     /// Lets go of what the page holds of the recording the app leaves: the user's choices on
     /// it, a hold, and every page kept, since each names readings the opened recording lacks.
-    /// Settings, where open, reads the period the opened recording holds.
     pub(crate) fn accept_recording_reset(&mut self) {
-        if self.settings.open {
-            self.open_settings_retention();
-        }
-
         self.expanded = None;
         self.request.executable = None;
         self.drag = None;
@@ -608,6 +599,7 @@ impl LiveDashboard {
 
     /// Makes `target` the request's second.
     fn inspect_target_request(&mut self, target: &crate::live_hover::Target) {
+        self.native.cancel_open();
         self.request.second = Some(target.second);
     }
 
@@ -699,6 +691,7 @@ impl LiveDashboard {
 
     /// Shows `range`, which a menu choice or a drag picked, without asking for another reading.
     pub(crate) fn set_range(&mut self, range: crate::time_range::Range, cx: &mut Context<Self>) {
+        self.native.cancel_open();
         self.leave_processes();
         self.range = range;
         self.drag = None;

@@ -542,7 +542,7 @@ macro_rules! app_chart_reading_cases {
                 recording_of_apps_from((stringify!($name), 6), MORNING, $reading, $values);
             let page = page_from_files_on(cx, $route, recording, MORNING + 6);
 
-            page.update(cx, LiveDashboard::tick);
+            super::tests::tick_and_read(cx, &page);
 
             let reading = page.read_with(cx, |page, _| {
                 let panel = page.panels.iter().find(|panel| panel.id == $id).unwrap();
@@ -1044,7 +1044,7 @@ fn a_files_page_s_top_apps_open_an_app_at_the_newest_reading(cx: &mut TestAppCon
     );
     let page = page_from_files_on(cx, "cpu", recording, MORNING + 6);
 
-    page.update(cx, LiveDashboard::tick);
+    super::tests::tick_and_read(cx, &page);
 
     let reading = page.read_with(cx, |page, _| {
         page.ranking_reading()
@@ -1121,10 +1121,11 @@ fn overview_s_chart_by_app_draws_the_apps_that_led_the_range_picked(cx: &mut Tes
         0..2,
     );
     let page = page_from_files_on(cx, "overview", recording, MORNING + 1_000);
-    page.update(cx, LiveDashboard::tick);
+    super::tests::tick_and_read(cx, &page);
     let fifteen_minutes = cpu_by_app_line_names(cx, &page);
 
     page.update(cx, |page, cx| page.set_range(Range::Last(3_600), cx));
+    cx.run_until_parked();
 
     let hour = cpu_by_app_line_names(cx, &page);
     assert_eq!(fifteen_minutes, ["Other", "Steady", "All CPU"]);

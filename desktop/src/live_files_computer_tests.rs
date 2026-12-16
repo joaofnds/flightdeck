@@ -105,6 +105,7 @@ fn the_computer_page_after_a_read_that_failed_shows_its_facts_unavailable(cx: &m
 
     set_mode(&recording, 0o300);
     page.update(&mut context, LiveDashboard::tick);
+    context.run_until_parked();
     set_mode(&recording, 0o700);
     context.run_until_parked();
 

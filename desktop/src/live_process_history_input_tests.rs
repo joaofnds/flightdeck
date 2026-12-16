@@ -97,6 +97,118 @@ fn expired_group_totals_are_hidden_before_the_worker_returns(cx: &mut TestAppCon
     harness.teardown();
 }
 
+#[cfg(feature = "automation")]
+#[gpui::test]
+fn a_tick_checks_process_retention_in_the_background(cx: &mut TestAppContext) {
+    // Leave the search before the executor runs the tick's retention check.
+    // A late answer must release the worker without restoring the search.
+    let mut harness = open_example_groups(cx);
+    let driver = &mut harness.driver;
+    driver.click("Find process");
+
+    driver.context.update(|window, cx| {
+        driver.view.update(cx, LiveDashboard::tick);
+        assert_eq!(driver.view.read(cx).incident_report()["active"], true);
+        driver
+            .view
+            .update(cx, |page, cx| page.process_back(window, cx));
+    });
+    driver.context.run_until_parked();
+
+    driver.view.read_with(&driver.context, |page, _| {
+        assert_eq!(page.incident_report()["active"], false);
+        assert!(!page.inspecting_processes());
+    });
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_process_search_started_during_an_open_keeps_its_recording(cx: &mut TestAppContext) {
+    // Choose Find process on the visible chart while an empty recording opens.
+    let mut harness = open_example_groups(cx);
+    let driver = &mut harness.driver;
+    let opened = super::InputHarness::recording();
+    Recording::open(&opened).unwrap();
+
+    driver.context.update(|window, cx| {
+        driver.view.update(cx, |page, cx| {
+            page.begin_recording(opened, cx).detach();
+            page.find_processes(window, cx);
+        });
+    });
+    driver.context.run_until_parked();
+
+    assert!(driver.reading_is_visible("process-member:worker:10:1:10"));
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_process_group_picked_during_an_open_keeps_its_recording(cx: &mut TestAppContext) {
+    // Pick a group still on screen while a recording without it opens.
+    let mut harness = open_example_groups(cx);
+    let driver = &mut harness.driver;
+    let opened = super::InputHarness::recording();
+    Recording::open(&opened).unwrap();
+
+    driver.view.update(&mut driver.context, |page, cx| {
+        page.begin_recording(opened, cx).detach();
+        page.select_executable(Some(WORKER_FILTER.into()));
+        cx.notify();
+    });
+    driver.context.run_until_parked();
+
+    driver.expect_readings(&NAMED_NEWEST_READINGS);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn back_to_apps_draws_before_the_new_readings_arrive(cx: &mut TestAppContext) {
+    // Collect two seconds during the search. Draw Back before the executor
+    // can run, then let the refresh replace the previous chart.
+    let mut harness = open_example_groups(cx);
+    let driver = &mut harness.driver;
+    driver.click("Find process");
+    driver.collect_helper_alone(2);
+
+    driver.context.update(|window, cx| {
+        driver
+            .view
+            .update(cx, |page, cx| page.process_back(window, cx));
+        window.refresh();
+        window.draw(cx).clear(cx);
+        assert_eq!(driver.view.read(cx).shown_second(), Some(OPENED_SECOND - 1));
+        assert!(driver.view.read(cx).files_loading());
+    });
+    driver.context.run_until_parked();
+
+    driver.view.read_with(&driver.context, |page, _| {
+        assert_eq!(page.shown_second(), Some(OPENED_SECOND + 1));
+        assert!(!page.files_loading());
+    });
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_tick_before_the_redraw_does_not_strand_a_process_search(cx: &mut TestAppContext) {
+    // Queue a search and a timer tick in one turn, before the next render
+    // can start the search. Both need the same worker slot.
+    let mut harness = open_example_groups(cx);
+    let driver = &mut harness.driver;
+    driver.click("Find process");
+    driver.click("process-member:worker:10:1:10");
+
+    driver.context.update(|window, cx| {
+        driver.view.update(cx, |page, cx| {
+            page.process_results_back(window, cx);
+            page.tick(cx);
+        });
+    });
+    driver.context.run_until_parked();
+
+    assert!(driver.reading_is_visible("process-member:worker:10:1:10"));
+    harness.teardown();
+}
+
 #[gpui::test]
 fn a_process_detail_stops_showing_an_expired_process(cx: &mut TestAppContext) {
     // Goal: a process search freezes its time window but respects retention.

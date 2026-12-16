@@ -1,0 +1,421 @@
+//! At most one page being decoded and one request to read again. The current
+//! controls are the pending request, so repeated wakes never queue snapshots.
+use std::rc::Rc;
+use std::sync::{Arc, Mutex, Weak};
+use std::time::SystemTime;
+
+use gpui::{BackgroundExecutor, Context};
+
+use super::{
+    AppKey, Chosen, DrawnCharts, FilesChart, FilesError, FilesWatch, Laid, LiveDashboard, Page,
+    Panel, Presence, Reader, ReadingName, Signal, incident::GroupControls,
+};
+
+#[derive(Default)]
+pub(super) struct Queue {
+    active: Option<Arc<Selection>>,
+    refresh: bool,
+    owner: Arc<()>,
+    waiting: Option<gpui::Task<()>>,
+}
+
+impl Queue {
+    pub(super) fn active(&self) -> bool {
+        self.active.is_some()
+    }
+}
+
+#[derive(PartialEq)]
+struct Selection {
+    route: &'static str,
+    laid: Laid,
+    app: Option<AppKey>,
+    executable: Option<String>,
+    second: Option<u64>,
+    name: Option<ReadingName>,
+    controls: Option<GroupControls>,
+}
+
+/// Keep the published revisions available while the worker owns the reader.
+#[derive(Default)]
+pub(super) struct Cache {
+    reader: Option<Box<Reader>>,
+    owner: Option<Weak<()>>,
+    files: u64,
+    open: u64,
+}
+
+impl Cache {
+    fn lend(&mut self) -> Self {
+        self.files = self.files_revision();
+        self.open = self.open_revision();
+        Self {
+            reader: self.reader.take(),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn files_revision(&self) -> u64 {
+        self.reader
+            .as_deref()
+            .map_or(self.files, Reader::files_revision)
+    }
+
+    pub(super) fn open_revision(&self) -> u64 {
+        self.reader
+            .as_deref()
+            .map_or(self.open, Reader::open_revision)
+    }
+
+    pub(super) fn discard_open_parts(&mut self) {
+        if let Some(reader) = &mut self.reader {
+            reader.discard_open_parts();
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn files_read(&self) -> u64 {
+        self.reader.as_deref().map_or(0, Reader::files_read)
+    }
+
+    pub(super) fn get(&mut self) -> &mut Reader {
+        let reader = self.reader.get_or_insert_with(|| Box::new(Reader::new()));
+        if let Some(owner) = self.owner.take() {
+            reader.cancel_with(owner);
+        }
+        reader
+    }
+}
+
+pub(super) struct Job {
+    serial: Arc<Mutex<()>>,
+    owner: Weak<()>,
+    selection: Arc<Selection>,
+    now: SystemTime,
+    page: Box<Page>,
+    signal: Option<Signal>,
+    pixels: u32,
+    shown: Option<DrawnCharts>,
+}
+
+pub(super) struct Finished {
+    page: Box<Page>,
+    panels: Vec<Panel>,
+    directories_changed: bool,
+    watched: Result<(), FilesError>,
+    read: Result<bool, FilesError>,
+}
+
+#[cfg(feature = "automation")]
+static READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+impl LiveDashboard {
+    /// The group worker returns before the chart checks its coverage.
+    /// A frame in between still shows the previous selection.
+    #[cfg(feature = "automation")]
+    pub(super) fn files_pending(&self) -> bool {
+        self.files_loading() || self.incident_loading() || self.native.opening()
+    }
+
+    #[cfg(feature = "automation")]
+    pub(crate) fn files_work_report(&self) -> serde_json::Value {
+        serde_json::json!({
+            "pending": self.files_pending(),
+            "worker_reads": READS.load(std::sync::atomic::Ordering::Relaxed),
+            "watch_joins": super::watch::joins(),
+            "published": self.files_chart_shown().map(|chart|chart.route),
+        })
+    }
+
+    fn page_selection(&self, route: &'static str) -> Selection {
+        let chosen = Chosen::of(&self.request, self.preview.as_ref(), self.hold.as_ref());
+        Selection {
+            route,
+            laid: self
+                .held_window()
+                .map_or(Laid::Newest(self.range), Laid::Held),
+            app: chosen.app.cloned(),
+            executable: chosen.executable.map(str::to_owned),
+            second: chosen.second,
+            name: chosen.name,
+            controls: Some(GroupControls::of(self)),
+        }
+    }
+
+    pub(super) fn schedule_page(
+        &mut self,
+        route: &'static str,
+        refresh: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(chart) = &mut self.files_chart else {
+            return false;
+        };
+        if chart.work.active() {
+            chart.work.refresh |= refresh;
+            return true;
+        }
+        let selection = Arc::new(self.page_selection(route));
+        let Some(chart) = &mut self.files_chart else {
+            return false;
+        };
+        let job = Job::take(chart, Arc::clone(&selection));
+        chart.work.active = Some(Arc::clone(&selection));
+        let owner = Arc::downgrade(&chart.work.owner);
+        let executor = cx.background_executor().clone();
+        let worker = cx.background_executor().spawn(async move {
+            owner.upgrade()?;
+            let finished = job.run(executor);
+            owner.upgrade().map(|_| finished)
+        });
+        chart.work.waiting = Some(cx.spawn(async move |view, cx| {
+            let Some(finished) = worker.await else { return };
+            if let Some(view) = view.upgrade() {
+                view.update(cx, |page, cx| page.page_ready(&selection, finished, cx));
+            }
+        }));
+        true
+    }
+
+    fn page_ready(
+        &mut self,
+        selection: &Arc<Selection>,
+        finished: Finished,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(chart) = &mut self.files_chart else {
+            return;
+        };
+        // A recording change or closing the window retires the entire queue.
+        if !chart
+            .work
+            .active
+            .as_ref()
+            .is_some_and(|active| Arc::ptr_eq(active, selection))
+        {
+            return;
+        }
+        let again = std::mem::take(&mut chart.work).refresh || chart.opening_wake;
+        let route = self.files_page_route();
+        let visible = !matches!(self.presence, Presence::Hidden | Presence::Hiding)
+            && !self.settings.open
+            && !self.inspecting_processes();
+        let current = route.is_some_and(|route| self.page_selection(route) == **selection);
+        if current && visible {
+            let first = finished.page.panels_seconds.start;
+            let changed = self.publish_page(selection.route, finished);
+            if let Some(preview) = &self.preview
+                && preview.origin == crate::live_hover::Origin::Pointer
+                && preview.target.second < first
+                && self.hold.is_none()
+                && matches!(selection.laid, Laid::Newest(_))
+                && preview.target.reading == crate::live_hover::TargetReading::SecondAlone
+            {
+                self.set_reading_target(
+                    preview.source.clone(),
+                    super::Target::of_second(first),
+                    preview.origin,
+                    cx,
+                );
+            }
+            self.incident_request(cx);
+            if changed {
+                cx.notify();
+            } else {
+                #[cfg(feature = "automation")]
+                self.measure_files_frame_drawn();
+            }
+        } else if let Some(chart) = &mut self.files_chart {
+            chart.reader = finished.page.reader;
+            chart.seconds_reader = finished.page.seconds_reader;
+            chart.cores.reader = finished.page.cores.reader;
+            chart.watch = finished.page.watch;
+            chart.opening_wake = true;
+        }
+        if visible
+            && (again || !current)
+            && let Some(route) = route
+        {
+            self.schedule_page(route, false, cx);
+        }
+    }
+
+    pub(crate) fn files_loading(&self) -> bool {
+        self.files_chart
+            .as_ref()
+            .is_some_and(|chart| chart.work.active())
+    }
+
+    /// Refresh a restored window before making it visible. No watch, clock
+    /// tick or navigation request waits on a file read.
+    pub(crate) fn prepare_show(&mut self, cx: &gpui::App) {
+        if self.settings.open
+            || self.inspecting_processes()
+            || self.files_loading()
+            || self.files_chart_read_since_hidden()
+        {
+            return;
+        }
+        if let Some(preview) = self.preview.take() {
+            self.hover_ended(&preview);
+        }
+        if let Some(route) = self.files_page_route() {
+            self.files_chart_read_page(cx, route);
+        }
+    }
+
+    /// macOS can request presentation before it reports a show. Only this
+    /// first frame waits for the worker so it cannot flash an expired hold.
+    pub(super) fn files_chart_read_page(&mut self, cx: &gpui::App, route: &'static str) -> bool {
+        let selection = Arc::new(self.page_selection(route));
+        let Some(chart) = &mut self.files_chart else {
+            return false;
+        };
+        let job = Job::take(chart, selection);
+        let executor = cx.background_executor().clone();
+        let worker = cx
+            .background_executor()
+            .spawn(async move { job.run(executor) });
+        self.publish_page(route, cx.foreground_executor().block_on(worker))
+    }
+}
+
+pub(super) fn open_job(
+    previous: &FilesChart,
+    chart: &mut FilesChart,
+    route: &'static str,
+    range: super::Range,
+) -> Job {
+    let mut job = Job::take(
+        chart,
+        Arc::new(Selection {
+            route,
+            laid: Laid::Newest(range),
+            app: None,
+            executable: None,
+            second: None,
+            name: None,
+            controls: None,
+        }),
+    );
+    job.owner = Arc::downgrade(&previous.work.owner);
+    job.serial = Arc::clone(&previous.window.serial);
+    job
+}
+
+impl Job {
+    fn take(chart: &mut FilesChart, selection: Arc<Selection>) -> Self {
+        chart.opening_wake = false;
+        let mut next = Page::new(chart.recording.clone());
+        next.reader = chart.reader.lend();
+        next.seconds_reader = chart.seconds_reader.lend();
+        next.watch = chart.watch.take();
+        if selection.route == chart.route {
+            next.cores.reader = chart.cores.reader.lend();
+            next.cores.cpus = chart.cores.cpus;
+        }
+        next.route = selection.route;
+        next.panels_seconds.clone_from(&chart.panels_seconds);
+        next.newest_wall_ns = chart.newest_wall_ns;
+        next.app_colors.clone_from(&chart.app_colors);
+        Self {
+            serial: Arc::clone(&chart.window.serial),
+            owner: Arc::downgrade(&chart.work.owner),
+            selection,
+            now: (chart.window.clock)(),
+            page: Box::new(next),
+            signal: chart.window.signal.clone(),
+            pixels: chart.window.plot_pixels,
+            shown: chart.window.shown.clone(),
+        }
+    }
+
+    pub(super) fn run(self, executor: BackgroundExecutor) -> Finished {
+        // The offline reader runs both GPUI queues on one OS thread.
+        assert!(!executor.is_main_thread());
+        #[cfg(feature = "automation")]
+        READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // A cancelled worker can still be finishing a file. Only a worker
+        // ever takes this lock, before allocating the next set of decoders.
+        let Ok(_guard) = self.serial.lock() else {
+            unreachable!("the preceding read finished");
+        };
+        let mut chart = FilesChart::with_page(*self.page);
+        chart.reader.owner = Some(self.owner.clone());
+        chart.seconds_reader.owner = Some(self.owner.clone());
+        chart.cores.reader.owner = Some(self.owner);
+        chart.window.signal = self.signal;
+        chart.window.plot_pixels = self.pixels;
+        chart.window.shown = self.shown;
+        let watched = chart.watch_keep();
+        if let Some(watch) = &mut chart.watch {
+            watch.join_on = Some(executor);
+        }
+        let directories_changed = chart
+            .watch
+            .as_mut()
+            .is_some_and(FilesWatch::take_directories_changed);
+        let chosen = Chosen {
+            app: self.selection.app.as_ref(),
+            executable: self.selection.executable.as_deref(),
+            second: self.selection.second,
+            name: self.selection.name,
+        };
+        let read = chart.read(self.selection.route, self.selection.laid, self.now, &chosen);
+        Finished {
+            read,
+            watched,
+            directories_changed,
+            panels: chart.panels.into_iter().map(Rc::unwrap_or_clone).collect(),
+            page: Box::new(chart.page),
+        }
+    }
+}
+
+impl Finished {
+    pub(super) fn opened(self, chart: &mut FilesChart) -> Result<(), String> {
+        let (_, watched, read) = self.publish(chart);
+        read.map_err(|error| format!("Recording unchanged: {error}"))?;
+        chart.error = watched.err();
+        Ok(())
+    }
+
+    pub(super) fn publish(
+        self,
+        chart: &mut FilesChart,
+    ) -> (bool, Result<(), FilesError>, Result<bool, FilesError>) {
+        let panels = self.panels.into_iter().map(Rc::new).collect::<Vec<_>>();
+        let changed = chart.panels != panels
+            || chart.summary != self.page.summary
+            || chart.rankings != self.page.rankings
+            || chart.app_list != self.page.app_list
+            || chart.executables != self.page.executables
+            || chart
+                .cores
+                .heatmap
+                .as_ref()
+                .map(|map| map.selected_identity())
+                != self
+                    .page
+                    .cores
+                    .heatmap
+                    .as_ref()
+                    .map(|map| map.selected_identity())
+            || chart.cores.activity.as_ref().map(|bars| &bars.observation)
+                != self
+                    .page
+                    .cores
+                    .activity
+                    .as_ref()
+                    .map(|bars| &bars.observation);
+        if chart.panels != panels {
+            chart.panels = panels;
+        }
+        chart.page = *self.page;
+        (
+            self.directories_changed,
+            self.watched,
+            self.read.map(|_| changed),
+        )
+    }
+}

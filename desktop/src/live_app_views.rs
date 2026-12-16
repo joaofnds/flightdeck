@@ -412,7 +412,7 @@ impl LiveDashboard {
     /// The App the page shows, as the files list it at the shown second.
     pub(crate) fn current_app(&self) -> Option<&Value> {
         let list = self.files_app_list()?;
-        let requested = self.request.app.as_ref()?;
+        let requested = self.displayed_app()?;
         let apps = list["apps"].as_array()?;
         apps.iter().find(|app| app_is(app, requested))
     }

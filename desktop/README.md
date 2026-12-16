@@ -76,6 +76,14 @@ viewport, the scroll position, Settings state and animation counters. Under `inc
 `sequence` identifies the latest selection, `active` and `pending` describe the worker and
 `status` gives its display text. `replaced` counts pending selections superseded before
 they ran. `discarded_pages` counts pages completed for obsolete requests.
+
+After navigation, wait until `files_work.published` matches the requested route and
+`files_work.pending` is false before reading the new page. This includes the chart check
+after process group coverage arrives. Check `error` if the page fails to load.
+`worker_reads` counts page jobs started and `watch_joins` counts waits for stopped
+file watchers. Both counters cover the whole app process. The app checks that both
+operations run off the main thread.
+
 `show` shows and
 focuses this window as a click on the menu bar icon does, so once `profile-resume` has run it
 starts a measurement epoch; `minimize` minimizes it. Each answers once macOS reports the

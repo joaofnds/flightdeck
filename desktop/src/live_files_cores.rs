@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use recording_files::lines::Line;
-use recording_files::read::{Points, Reader};
+use recording_files::read::Points;
 
 use super::FilesError;
 use crate::live_cpu::CPUActivity;
@@ -17,7 +17,7 @@ pub(super) struct FilesCores {
     pub(super) cpus: u32,
     /// The reader of the heatmap's seconds where the page's other reads hold none of them, apart
     /// from the page's other readers, since a reader keeps the files of its last read alone.
-    pub(super) reader: Reader,
+    pub(super) reader: super::work::Cache,
     /// The heatmap's seconds `reader` read, of a page of logical CPUs.
     history: Points,
     /// The heatmap the last read drew, none before it and none where the files held no reading.
@@ -42,7 +42,7 @@ impl FilesCores {
     pub(super) fn new() -> Self {
         Self {
             cpus: PAGE_CPUS,
-            reader: Reader::new(),
+            reader: super::work::Cache::default(),
             history: Points::new(&cores_lines(PAGE_CPUS)),
             heatmap: None,
             activity: None,
@@ -68,6 +68,7 @@ impl FilesCores {
         last_second: u64,
     ) -> Result<Option<CPUHistory>, FilesError> {
         self.reader
+            .get()
             .read_seconds(recording, history_seconds(last_second), &mut self.history)
             .map_err(FilesError::Read)?;
         CPUHistory::from_files(&self.history).map_err(FilesError::Chart)

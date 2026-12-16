@@ -157,6 +157,42 @@ pub(super) struct GroupFrame {
 }
 
 impl FilesChart {
+    /// Keep the exact displayed frame while the chart worker prepares the next one.
+    pub(super) fn begin_page_update(
+        &mut self,
+        route: &str,
+        chosen: &Chosen<'_>,
+        controls: GroupControls,
+        reads: &IncidentReads,
+    ) {
+        let Some(previous) = self.controls else {
+            return;
+        };
+        let retarget = (self.read_second, self.read_name) != (chosen.second, chosen.name);
+        let group = route == APP_LIST_ROUTE
+            && chosen.executable.is_some()
+            && self.read_app.as_ref() == chosen.app;
+        if self.route != route
+            || self.pending.is_some()
+            || self.last_read != super::LastRead::Succeeded
+            || (!retarget && (!group || (previous == controls && self.read_for_selection(chosen))))
+        {
+            return;
+        }
+        self.pending = Some(Pending {
+            second: chosen.second,
+            name: chosen.name,
+            executable: chosen.executable.map(str::to_owned),
+            displayed: self.read_second.map(|second| {
+                self.read_name
+                    .map_or_else(|| Target::of_second(second), Target::of_name)
+            }),
+            shown: self.shown(),
+            samples: reads.result.and_then(Result::ok),
+            controls: previous,
+        });
+    }
+
     pub(super) fn group_before_read(
         &mut self,
         route: &str,
@@ -335,6 +371,9 @@ impl LiveDashboard {
             self.process_request(cx);
             return;
         }
+        if self.files_loading() {
+            return;
+        }
         if !self.group_updating() {
             let selection = self.incident_selection();
             self.incident.borrow_mut().select(selection);
@@ -433,6 +472,7 @@ impl LiveDashboard {
 
     pub(crate) fn incident_status(&self) -> Option<String> {
         if let Some(pending) = &self.files_chart_shown()?.pending {
+            pending.executable.as_ref()?;
             let failed = self.incident_failure().is_some();
             let state = if failed {
                 "Update failed"
@@ -451,6 +491,9 @@ impl LiveDashboard {
 
         let reads = self.incident.borrow();
         reads.wanted.as_ref()?;
+        if self.files_loading() {
+            return Some("Reading CPU samples…".into());
+        }
         Some(match reads.result {
             None => "Reading CPU samples…".into(),
             Some(Ok(cpu)) => format!(
@@ -485,6 +528,10 @@ impl IncidentReads {
         self.result = None;
         self.failed_at = None;
         true
+    }
+
+    pub(super) fn clear_selection(&mut self) {
+        self.select(None);
     }
 
     fn select(&mut self, query: Option<Query>) {

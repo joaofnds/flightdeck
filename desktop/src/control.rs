@@ -501,17 +501,24 @@ async fn respond_executed(
     dashboard: &Entity<LiveDashboard>,
     cx: &mut gpui::AsyncWindowContext,
 ) -> Option<String> {
-    let result = cx
-        .update(|window, cx| {
-            let result = if words.first() == Some(&"open-recording") {
-                actions::open_recording(line, dashboard, cx)
-            } else {
-                execute(words, dashboard, window, cx)
-            };
+    let result = if words.first() == Some(&"open-recording") {
+        let opening = cx
+            .update(|_, cx| actions::open_recording(line, dashboard, cx))
+            .ok()?;
+        let result = match opening {
+            Ok(task) => task.await.map(|()| Value::Null),
+            Err(error) => Err(error),
+        };
+        cx.update(|window, cx| draw(dashboard, window, cx)).ok()?;
+        result
+    } else {
+        cx.update(|window, cx| {
+            let result = execute(words, dashboard, window, cx);
             draw(dashboard, window, cx);
             result
         })
-        .ok()?;
+        .ok()?
+    };
     if let (Ok(_), Some(visibility)) = (&result, reported_visibility(words))
         && let Err(error) = visibility_reported(dashboard, cx, visibility).await?
     {
@@ -948,7 +955,7 @@ const HELP: &[&str] = &[
     "drag-range PANEL_ID FROM_SECOND TO_SECOND",
     "hold SECOND",
     "hold-highest ROW_NAME",
-    "hover PANEL_ID SECOND|none",
+    "hover PANEL_ID SECOND | hover none",
     "line PANEL_ID hidden|shown LINE_NAME",
     "open-app APP_KEY",
     "open-ranked-app APP_KEY",
@@ -1213,6 +1220,7 @@ fn state(dashboard: &LiveDashboard, window: &Window, cx: &App) -> Value {
     json!({
         "route": dashboard.request.route,
         "incident": dashboard.incident_report(),
+        "files_work": dashboard.files_work_report(),
         "resume": dashboard.resume_metrics.result(),
         "settings_open": dashboard.settings.open,
         "animate_fans": dashboard.settings.animate_fans,

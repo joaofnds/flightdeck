@@ -277,6 +277,7 @@ impl LiveDashboard {
     }
 
     pub(crate) fn select_executable(&mut self, executable: Option<String>) {
+        self.native.cancel_open();
         // Closing the picker can uncover a plot directly under the click.
         self.pointer = crate::live_hover::controller::PointerPlace::AtPick;
         self.request.executable = executable;

@@ -51,6 +51,7 @@ pub(super) struct FilesWatch {
     /// signals, and zero before it has.
     changed_ns: Arc<AtomicU64>,
     thread: Option<JoinHandle<()>>,
+    pub(super) join_on: Option<gpui::BackgroundExecutor>,
 }
 
 impl FilesWatch {
@@ -95,6 +96,7 @@ impl FilesWatch {
             failure,
             changed_ns,
             thread: Some(thread),
+            join_on: None,
         })
     }
 
@@ -183,14 +185,38 @@ impl Drop for FilesWatch {
             eprintln!("The watch on the recording's files could not stop: {error}");
             return;
         }
-        if let Err(panic) = thread.join() {
-            if thread::panicking() {
-                // A second panic while one unwinds aborts the process, so the thread's goes
-                // unraised behind the one already under way.
-                eprintln!("The watch on the recording's files panicked as another panic unwound");
-            } else {
-                std::panic::resume_unwind(panic);
-            }
+        if let Some(executor) = &self.join_on {
+            let queue = executor.clone();
+            executor
+                .spawn(async move {
+                    assert!(!queue.is_main_thread());
+                    join_watch(thread);
+                })
+                .detach();
+        } else {
+            join_watch(thread);
+        }
+    }
+}
+
+#[cfg(feature = "automation")]
+static JOINS: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(feature = "automation")]
+pub(super) fn joins() -> u64 {
+    JOINS.load(Ordering::Relaxed)
+}
+
+fn join_watch(thread: JoinHandle<()>) {
+    #[cfg(feature = "automation")]
+    JOINS.fetch_add(1, Ordering::Relaxed);
+    if let Err(panic) = thread.join() {
+        if thread::panicking() {
+            // A second panic while one unwinds aborts the process, so the thread's goes
+            // unraised behind the one already under way.
+            eprintln!("The watch on the recording's files panicked as another panic unwound");
+        } else {
+            std::panic::resume_unwind(panic);
         }
     }
 }

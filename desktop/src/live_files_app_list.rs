@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use num_traits::ToPrimitive;
 use recording_files::apps::KeyKind;
-use recording_files::read::{OwnerReading, Points, RankedOwner, ReadingName};
+use recording_files::read::{OwnerReading, Points, RankedOwner, RankedOwners, ReadingName};
 use serde_json::{Value, json};
 
 use super::FilesError;
@@ -20,15 +20,71 @@ pub struct AppList {
     pub first: Option<(KeyKind, Vec<u8>)>,
 }
 
+/// The first named App may come from a later column if the CPU column was lost.
+/// Keep just the rankings needed to find it until the charts confirm the tick.
+#[derive(Default)]
+pub(super) struct AppChoice {
+    pub key: Option<(KeyKind, Vec<u8>)>,
+    pub ranked: Option<AppRanks>,
+}
+
+/// Consecutive columns from the start of `APP_LIST_MEASURES` for one exact tick.
+pub(super) struct AppRanks {
+    reading: ReadingName,
+    columns: Vec<RankedOwners>,
+}
+
+impl AppChoice {
+    pub(super) fn first(seconds: &Points, reading: ReadingName) -> Result<Self, FilesError> {
+        let mut key = None;
+        let mut columns = Vec::new();
+        for name in APP_LIST_MEASURES {
+            let column = ranked_column(seconds, reading, name)?;
+            key = column
+                .ranked()
+                .iter()
+                .find(|app| app.kind != KeyKind::Ungrouped)
+                .map(|app| (app.kind, app.key.clone()));
+            columns.push(column);
+            if key.is_some() {
+                break;
+            }
+        }
+
+        Ok(Self {
+            key,
+            ranked: Some(AppRanks { reading, columns }),
+        })
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static COLUMNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn ranked_column(
+    seconds: &Points,
+    reading: ReadingName,
+    name: &str,
+) -> Result<RankedOwners, FilesError> {
+    #[cfg(test)]
+    COLUMNS.set(COLUMNS.get() + 1);
+    seconds
+        .ranked_apps_of(measure_index(name), reading)
+        .map_err(FilesError::Read)
+}
+
 /// The Apps of the reading `shown` names, of those `seconds` hold, a read at the second level,
 /// highest CPU first, each with its readings, and the processes of no App counted apart: no App
 /// where it names no reading, as at a second the collector missed.
-pub fn second_app_list(
+pub(super) fn second_app_list(
     seconds: &Points,
     shown: Option<ReadingName>,
+    ranked: Option<AppRanks>,
 ) -> Result<AppList, FilesError> {
     let (apps, ungrouped_members) = match shown {
-        Some(reading) => listed_apps(seconds, reading)?,
+        Some(reading) => listed_apps(seconds, reading, ranked)?,
         None => (Vec::new(), 0),
     };
 
@@ -51,16 +107,21 @@ pub fn second_app_list(
 fn listed_apps(
     seconds: &Points,
     reading: ReadingName,
+    ranked: Option<AppRanks>,
 ) -> Result<(Vec<ListedApp>, u64), FilesError> {
     let mut apps: Vec<ListedApp> = Vec::new();
     let mut places: BTreeMap<(KeyKind, Vec<u8>), usize> = BTreeMap::new();
     let mut ungrouped_members: u64 = 0;
     let mut losses = Vec::new();
+    let mut prepared = ranked
+        .filter(|ranks| ranks.reading == reading)
+        .into_iter()
+        .flat_map(|ranks| ranks.columns);
     for (place, name) in APP_LIST_MEASURES.into_iter().enumerate() {
-        let measure = measure_index(name);
-        let ranked = seconds
-            .ranked_apps_of(measure, reading)
-            .map_err(FilesError::Read)?;
+        let ranked = match prepared.next() {
+            Some(column) => column,
+            None => ranked_column(seconds, reading, name)?,
+        };
         if let Some(loss) = super::rankings::column_loss(&ranked) {
             losses.push((place, loss));
         }

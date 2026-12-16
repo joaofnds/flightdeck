@@ -69,7 +69,7 @@ pub(super) fn open_recording(
     line: &str,
     dashboard: &Entity<LiveDashboard>,
     cx: &mut App,
-) -> Result<Value, String> {
+) -> Result<gpui::Task<Result<(), String>>, String> {
     let path = line.trim().strip_prefix("open-recording").unwrap_or("");
     let path = std::path::Path::new(path.trim());
     if !path.is_absolute() {
@@ -81,13 +81,7 @@ pub(super) fn open_recording(
             return Err(crate::native_workflows::RECORDING_OPENING.into());
         }
 
-        let opened = dashboard.begin_recording(path.to_owned());
-        cx.notify();
-        match (&dashboard.native.notice, opened) {
-            (_, true) => Ok(Value::Null),
-            (Some(refusal), false) => Err(refusal.clone()),
-            (None, false) => unreachable!("a recording that did not open leaves its refusal"),
-        }
+        Ok(dashboard.begin_recording(path.to_owned(), cx))
     })
 }
 

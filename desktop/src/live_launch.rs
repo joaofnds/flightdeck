@@ -232,7 +232,11 @@ fn open_window(opening: Opening, cx: &mut App) -> Result<(), String> {
     };
 
     cx.open_window(window, move |window, cx| {
+        let restored = state.is_some();
         let dashboard = create_dashboard(start, state, cx);
+        if restored && !hidden {
+            dashboard.update(cx, |page, cx| page.prepare_show(cx));
+        }
         crate::hardware_motion::observe_window(&dashboard, window, cx);
         background::keep_state(&dashboard, cx);
         // Controlled windows read their pages even while hidden.
