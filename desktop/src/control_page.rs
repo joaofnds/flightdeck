@@ -16,6 +16,7 @@ use crate::live_dashboard::{LiveDashboard, Picker, Row};
 use crate::live_presentation::Quantity;
 use crate::live_rankings::view as rankings_view;
 use crate::live_sections::Section;
+use crate::live_settings::{ANIMATE_FANS_DEFAULT, animation_value, settings_motion_text};
 use crate::live_tables::{ALL_PROCESS_GROUPS, PROCESS_GROUP_CHOICES_MAX};
 
 /// The rows one answer lists, matching the dashboard's own row bound.
@@ -54,6 +55,35 @@ impl LiveDashboard {
             "hover_second": self.chart_hover.as_ref().map(|hover| hover.second),
             "rows": rows,
             "table": self.page_report_table(),
+            "settings": self.page_report_settings(),
+        })
+    }
+
+    /// What Settings shows of each setting, null while it is closed: whether the fans move, whether
+    /// the control that resets it shows, and the period the recording keeps its readings for, in
+    /// the words the page gives it and as the amount and the unit its controls name, each with
+    /// the notice under it.
+    fn page_report_settings(&self) -> Value {
+        if !self.settings.open {
+            return Value::Null;
+        }
+
+        let animate_fans = self.settings.animate_fans;
+        let retention = self.settings_retention_shown();
+        json!({
+            "animate_fans": {
+                "reading": animation_value(animate_fans),
+                "resets": animate_fans != ANIMATE_FANS_DEFAULT,
+                "notice": self.settings.notice,
+            },
+            "motion": settings_motion_text(),
+            "retention": {
+                "period": retention.as_ref().map(|shown| shown.period.as_str()),
+                "amount": retention.as_ref().map(|shown| shown.amount),
+                "unit": retention.as_ref().map(|shown| shown.unit),
+                "changeable": self.settings_retention_changeable(),
+                "notice": self.settings_retention_notice(),
+            },
         })
     }
 

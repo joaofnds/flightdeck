@@ -96,6 +96,15 @@ impl Retention {
     }
 }
 
+/// A period as the page shows it: the amount and the unit its controls name, and the two as a
+/// sentence states them.
+#[cfg(feature = "automation")]
+pub(crate) struct RetentionShown {
+    pub(crate) amount: u64,
+    pub(crate) unit: &'static str,
+    pub(crate) period: String,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RetentionUnit {
     Minutes,
@@ -207,6 +216,22 @@ impl LiveDashboard {
             self.settings.retention.notice,
             Some(RetentionNotice::Unread(_))
         )
+    }
+
+    /// The period the page shows, none where it shows none: the page of an opened recording
+    /// whose period did not read.
+    #[cfg(feature = "automation")]
+    pub(crate) fn settings_retention_shown(&self) -> Option<RetentionShown> {
+        if !self.settings_retention_changeable() && self.settings_retention_unread() {
+            return None;
+        }
+
+        let shown = self.settings.retention.shown;
+        Some(RetentionShown {
+            amount: shown.amount,
+            unit: shown.unit.label(),
+            period: shown.stated(),
+        })
     }
 
     /// What the page says went wrong with the period, none where nothing did.

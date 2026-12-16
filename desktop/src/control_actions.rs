@@ -14,6 +14,8 @@ use crate::live_chart_view::chart_legend_key;
 use crate::live_dashboard::{LiveDashboard, Picker, Row};
 use crate::live_request::AppKey;
 use crate::live_sections::Section;
+use crate::live_settings::ANIMATE_FANS_DEFAULT;
+use crate::live_settings_retention::RetentionUnit;
 use crate::live_tables::PROCESS_GROUP_CHOICES_MAX;
 
 /// Carries out the action `words` name, or the pointer input they name where they name no action.
@@ -24,6 +26,7 @@ pub(super) fn execute(
     cx: &mut App,
 ) -> Result<Value, String> {
     match words.first().copied().unwrap_or("") {
+        "animate-fans" => execute_animate_fans(word(words, 1)?, dashboard, window, cx),
         "picker" => {
             let picker = picker_word(word(words, 1)?)?;
             dashboard.update(cx, |dashboard, cx| {
@@ -36,10 +39,102 @@ pub(super) fn execute(
         "section" => execute_section(words, dashboard, window, cx),
         "sort-apps" => execute_sort_apps(words, dashboard, cx),
         "table" => execute_table(word(words, 1)?, dashboard, window, cx),
+        "retention" => execute_retention(word(words, 1)?, dashboard, cx),
         "search-apps" => execute_search_apps(words, dashboard, window, cx),
+        "settings" => {
+            dashboard.update(cx, LiveDashboard::open_settings);
+            Ok(Value::Null)
+        }
         "open-app" => execute_open_app(word(words, 1)?, dashboard, cx),
         "pick-process-group" => execute_pick_process_group(words, dashboard, cx),
         _ => super::pointer(words, window, cx),
+    }
+}
+
+/// Leaves Animate fans on or off, by a press on its switch where it is not so already, or
+/// presses the control that resets it for the word reset.
+fn execute_animate_fans(
+    state: &str,
+    dashboard: &Entity<LiveDashboard>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<Value, String> {
+    if !matches!(state, "on" | "off" | "reset") {
+        return Err(format!(
+            "Animate fans is left on or off, or reset, not {state}"
+        ));
+    }
+    settings_open(dashboard.read(cx))?;
+    if state == "reset" {
+        return execute_animate_fans_reset(dashboard, window, cx);
+    }
+
+    let enabled = state == "on";
+    dashboard.update(cx, |dashboard, cx| {
+        if dashboard.settings.animate_fans != enabled {
+            dashboard.toggle_animate_fans(cx);
+        }
+        assert_eq!(dashboard.settings.animate_fans, enabled);
+    });
+    Ok(Value::Null)
+}
+
+/// Presses the control that resets Animate fans, which the page shows only away from the default.
+fn execute_animate_fans_reset(
+    dashboard: &Entity<LiveDashboard>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<Value, String> {
+    if dashboard.read(cx).settings.animate_fans == ANIMATE_FANS_DEFAULT {
+        return Err("Animate fans is at its default, so the page shows no reset".into());
+    }
+
+    dashboard.update(cx, |dashboard, cx| {
+        dashboard.restore_fan_animation(window, cx);
+    });
+    Ok(Value::Null)
+}
+
+/// Presses the control of the retention period that `word` names, which Settings shows over the
+/// recording Flightdeck writes and over none it opened.
+fn execute_retention(
+    word: &str,
+    dashboard: &Entity<LiveDashboard>,
+    cx: &mut App,
+) -> Result<Value, String> {
+    let press = retention_press_word(word)?;
+    let shown = dashboard.read(cx);
+    settings_open(shown)?;
+    if !shown.settings_retention_changeable() {
+        return Err("Settings changes nothing in a recording Flightdeck opened".into());
+    }
+
+    dashboard.update(cx, |dashboard, cx| match press {
+        RetentionPress::Less => dashboard.keep_readings_for_less(cx),
+        RetentionPress::More => dashboard.keep_readings_for_longer(cx),
+        RetentionPress::Unit(unit) => dashboard.keep_readings_in(unit, cx),
+    });
+    Ok(Value::Null)
+}
+
+/// A control of the retention period: the one before its amount, the one after it, or a unit's.
+enum RetentionPress {
+    Less,
+    More,
+    Unit(RetentionUnit),
+}
+
+/// The control of the retention period that `word` names.
+fn retention_press_word(word: &str) -> Result<RetentionPress, String> {
+    match word {
+        "less" => Ok(RetentionPress::Less),
+        "more" => Ok(RetentionPress::More),
+        "minutes" => Ok(RetentionPress::Unit(RetentionUnit::Minutes)),
+        "hours" => Ok(RetentionPress::Unit(RetentionUnit::Hours)),
+        "days" => Ok(RetentionPress::Unit(RetentionUnit::Days)),
+        _ => Err(format!(
+            "retention takes less, more, minutes, hours or days, not {word}"
+        )),
     }
 }
 
@@ -273,6 +368,15 @@ fn app_picker_open(dashboard: &LiveDashboard) -> Result<(), String> {
         Ok(())
     } else {
         Err("the App picker is closed; open it with picker app".into())
+    }
+}
+
+/// Refuses an action on a setting while the window shows a page other than Settings.
+fn settings_open(dashboard: &LiveDashboard) -> Result<(), String> {
+    if dashboard.settings.open {
+        Ok(())
+    } else {
+        Err("Settings is closed; open it with settings".into())
     }
 }
 

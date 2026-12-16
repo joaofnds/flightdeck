@@ -1464,6 +1464,243 @@ fn hold_highest_refuses_while_no_data_table_is_open(cx: &mut TestAppContext) {
     harness.teardown();
 }
 
+#[gpui::test]
+fn settings_opens_settings_and_page_answers_what_it_shows(cx: &mut TestAppContext) {
+    // Goal: settings opens Settings, as a press on its item of the sidebar does, and page then
+    // answers each setting the page shows, which it leaves null while Settings is closed.
+    // Method: open a window over a recording that keeps the default period, read that page
+    // answers no settings, send settings, and read the settings from page.
+    let mut harness = ControlHarness::setup(cx);
+    let closed = harness.driver.page()["settings"].clone();
+
+    harness.driver.result("settings");
+
+    let settings = harness.driver.page()["settings"].clone();
+    assert_eq!(closed, json!(null));
+    assert_eq!(
+        settings["animate_fans"],
+        json!({"reading": "Off", "resets": false, "notice": null})
+    );
+    assert_eq!(
+        settings["retention"],
+        json!({"period": "1 day", "amount": 1, "unit": "Days", "changeable": true, "notice": null})
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn animate_fans_turns_the_setting_on(cx: &mut TestAppContext) {
+    // Goal: animate-fans on leaves the Animate fans switch on, as a press on the switch does,
+    // so the control that resets it shows, with the notice of a window that keeps no preferences.
+    // Method: open Settings in a window that keeps no preferences, send animate-fans on twice,
+    // since the command names a state and a second press would turn the switch off again, and
+    // read the setting from page.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.result("settings");
+
+    harness.driver.result("animate-fans on");
+    harness.driver.result("animate-fans on");
+
+    assert_eq!(
+        harness.driver.page()["settings"]["animate_fans"],
+        json!({
+            "reading": "On",
+            "resets": true,
+            "notice": "Preferences are unavailable. This change applies to this session only.",
+        })
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn animate_fans_resets_the_setting(cx: &mut TestAppContext) {
+    // Goal: animate-fans reset puts the setting back to its default, as a press on the control
+    // that resets it does, after which the page shows no such control.
+    // Method: open Settings, turn the fans on, send animate-fans reset, and read the setting
+    // from page.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.result("settings");
+    harness.driver.result("animate-fans on");
+
+    harness.driver.result("animate-fans reset");
+
+    let fans = harness.driver.page()["settings"]["animate_fans"].clone();
+    assert_eq!(fans["reading"], "Off");
+    assert_eq!(fans["resets"], false);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn animate_fans_refuses_a_reset_the_page_does_not_offer(cx: &mut TestAppContext) {
+    // Goal: animate-fans reset refuses while the setting is at its default, since the page
+    // shows the control that resets it only away from the default.
+    // Method: open Settings, whose fans start at their default, send animate-fans reset, and
+    // read the reply.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.result("settings");
+
+    let reply = harness.driver.send("animate-fans reset");
+
+    assert_eq!(
+        reply.as_deref(),
+        Some(
+            r#"{"ok":false,"error":"Animate fans is at its default, so the page shows no reset"}"#
+        )
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn animate_fans_refuses_while_settings_is_closed(cx: &mut TestAppContext) {
+    // Goal: animate-fans refuses while the window shows a page other than Settings, and says
+    // how to open it.
+    // Method: open a window on Overview, send animate-fans on, and read the reply and that the
+    // fans stay still.
+    let mut harness = ControlHarness::setup(cx);
+
+    let reply = harness.driver.send("animate-fans on");
+
+    assert_eq!(
+        reply.as_deref(),
+        Some(r#"{"ok":false,"error":"Settings is closed; open it with settings"}"#)
+    );
+    assert_eq!(harness.driver.result("state")["animate_fans"], false);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn retention_keeps_readings_for_longer(cx: &mut TestAppContext) {
+    // Goal: retention more adds one to the period's amount and saves it to the recording, as a
+    // press on the control after the amount does.
+    // Method: open Settings over a recording that keeps the default period of a day, send
+    // retention more, leave Settings and open it again, which reads the period the recording
+    // holds, and read the period from page.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.result("settings");
+
+    harness.driver.result("retention more");
+
+    harness.driver.result("navigate overview");
+    harness.driver.result("settings");
+    let retention = harness.driver.page()["settings"]["retention"].clone();
+    assert_eq!(retention["period"], "2 days");
+    assert_eq!(retention["amount"], 2);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn retention_keeps_readings_for_less(cx: &mut TestAppContext) {
+    // Goal: retention less takes one from the period's amount, as a press on the control before
+    // the amount does.
+    // Method: open Settings, lengthen the default period of a day to two, send retention less,
+    // and read the period from page.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.result("settings");
+    harness.driver.result("retention more");
+
+    harness.driver.result("retention less");
+
+    assert_eq!(
+        harness.driver.page()["settings"]["retention"]["period"],
+        "1 day"
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn retention_states_the_period_in_a_unit(cx: &mut TestAppContext) {
+    // Goal: retention with a unit states the same period in that unit, as a press on the unit's
+    // control does.
+    // Method: open Settings over a recording that keeps the default period of a day, send
+    // retention hours, and read the period from page.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.result("settings");
+
+    harness.driver.result("retention hours");
+
+    assert_eq!(
+        harness.driver.page()["settings"]["retention"],
+        json!({
+            "period": "24 hours",
+            "amount": 24,
+            "unit": "Hours",
+            "changeable": true,
+            "notice": null,
+        })
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn retention_refuses_a_press_the_page_has_no_control_for(cx: &mut TestAppContext) {
+    // Goal: retention refuses a word that names none of the period's controls, and names them.
+    // Method: open Settings, send retention weeks, and read the reply.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.result("settings");
+
+    let reply = harness.driver.send("retention weeks");
+
+    assert_eq!(
+        reply.as_deref(),
+        Some(
+            "{\"ok\":false,\"error\":\"retention takes less, more, minutes, hours or days, \
+             not weeks\"}"
+        )
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn retention_refuses_while_settings_is_closed(cx: &mut TestAppContext) {
+    // Goal: retention refuses while the window shows a page other than Settings, and leaves the
+    // recording's period as it was.
+    // Method: open a window on Overview, send retention more, read the reply, then open
+    // Settings and read the period from page.
+    let mut harness = ControlHarness::setup(cx);
+
+    let reply = harness.driver.send("retention more");
+
+    assert_eq!(
+        reply.as_deref(),
+        Some(r#"{"ok":false,"error":"Settings is closed; open it with settings"}"#)
+    );
+    harness.driver.result("settings");
+    assert_eq!(
+        harness.driver.page()["settings"]["retention"]["period"],
+        "1 day"
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn retention_refuses_the_period_of_an_opened_recording(cx: &mut TestAppContext) {
+    // Goal: retention refuses while the window shows a recording the user opened, whose period
+    // Settings shows and gives no control to change.
+    // Method: open another recording in the window, open Settings, send retention more, and
+    // read the reply and the period from page.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.open_recording("control-opened-retention");
+    harness.driver.result("settings");
+
+    let reply = harness.driver.send("retention more");
+
+    assert_eq!(
+        reply.as_deref(),
+        Some(r#"{"ok":false,"error":"Settings changes nothing in a recording Flightdeck opened"}"#)
+    );
+    assert_eq!(
+        harness.driver.page()["settings"]["retention"],
+        json!({
+            "period": "1 day",
+            "amount": 1,
+            "unit": "Days",
+            "changeable": false,
+            "notice": null,
+        })
+    );
+    harness.teardown();
+}
+
 struct ControlHarness {
     driver: ControlDriver,
 }
@@ -1571,6 +1808,18 @@ impl ControlDriver {
         self.clock_second.set(last_second + 1);
         self.view.update(&mut self.context, LiveDashboard::tick);
         self.view.update(&mut self.context, |_, cx| cx.notify());
+        self.context.run_until_parked();
+    }
+
+    /// Opens a recording that holds nothing, made for `label`, in the window, as the user's
+    /// choice of it in the Open panel does.
+    fn open_recording(&mut self, label: &str) {
+        let opened = recording_path(label);
+        Recording::open(&opened).unwrap();
+        self.view.update(&mut self.context, |dashboard, cx| {
+            dashboard.begin_recording(opened);
+            cx.notify();
+        });
         self.context.run_until_parked();
     }
 

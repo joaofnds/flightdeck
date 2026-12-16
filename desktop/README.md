@@ -91,7 +91,14 @@ under `group`, and `pick-process-group all` shows every group again.
 `section SECTION open|closed` unfolds or folds the section with that id, which its row answers
 under `section`. `line PANEL_ID hidden|shown LINE_NAME` hides or shows a line of a chart.
 `table PANEL_ID` opens a chart's Data table and `table none` closes it, and over the open table
-`hold-highest ROW_NAME` holds the second the row's highest reading was read at. An action refuses
+`hold-highest ROW_NAME` holds the second the row's highest reading was read at.
+`settings` opens Settings, which `navigate ROUTE` leaves, and while it is open `page` answers
+under `settings` whether the fans move, whether the control that resets that shows, and the
+period the recording keeps its readings for. `animate-fans on|off` leaves the switch on or off
+and `animate-fans reset` presses the control that resets it. `retention less|more` presses the
+control before or after the period's amount, and `retention minutes|hours|days` states the period
+in that unit. A window opened with `--files` keeps no preferences, so Animate fans changes for
+that window only, while a period is saved to the recording the window shows. An action refuses
 a control the page does not show, such as a heading of a closed picker.
 `hovers` reports the latest 64 chart hovers, oldest
 first, each with its page, its second and `complete_ms`, the time the app measured from
