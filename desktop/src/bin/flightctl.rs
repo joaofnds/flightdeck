@@ -7,11 +7,18 @@
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::process::{Command, ExitCode, Stdio};
+use std::time::Duration;
 
 /// The commands one run may send, which bounds its work.
 const COMMANDS_MAX: usize = 64;
 /// The longest reply read, enough for a page's rows.
 const REPLY_LIMIT: u64 = 4 << 20;
+/// The times a run tries the control socket before it gives up, which with the pause between
+/// two tries waits five seconds for an app that is starting. A debug build answered its first
+/// command under half a second after its launch.
+const CONNECT_ATTEMPTS_MAX: u32 = 50;
+/// How long a run waits between two tries of the control socket.
+const CONNECT_PAUSE: Duration = Duration::from_millis(100);
 
 fn main() -> ExitCode {
     match run() {
@@ -42,7 +49,7 @@ enum Source {
 }
 
 fn run_socket(socket: &str, commands: &[String]) -> Result<bool, String> {
-    let stream = UnixStream::connect(socket).map_err(|error| format!("{socket}: {error}"))?;
+    let stream = run_socket_connect(socket, || std::thread::sleep(CONNECT_PAUSE))?;
     let writer = stream.try_clone().map_err(|error| error.to_string())?;
 
     run_ask(
@@ -50,6 +57,34 @@ fn run_socket(socket: &str, commands: &[String]) -> Result<bool, String> {
         writer,
         BufReader::new(stream),
         "the app closed the socket",
+    )
+}
+
+/// Connects to the control socket an app listens on. An app started a moment ago has not made
+/// its socket yet, and may still have the socket an earlier run left at its path, so a socket
+/// that is missing or refuses is tried again after each `pause`, up to the bound.
+fn run_socket_connect(socket: &str, mut pause: impl FnMut()) -> Result<UnixStream, String> {
+    let mut attempts = 0;
+    loop {
+        attempts += 1;
+        match UnixStream::connect(socket) {
+            Ok(stream) => return Ok(stream),
+            Err(error) if !run_socket_connect_starting(&error) => {
+                return Err(format!("{socket}: {error}"));
+            }
+            Err(error) if attempts == CONNECT_ATTEMPTS_MAX => {
+                return Err(format!("{socket}: {error}; no app took commands there"));
+            }
+            Err(_) => pause(),
+        }
+    }
+}
+
+/// Whether a failed connection is what the socket of an app that is still starting gives.
+fn run_socket_connect_starting(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        ErrorKind::NotFound | ErrorKind::ConnectionRefused
     )
 }
 
@@ -155,8 +190,9 @@ fn arguments() -> Result<(Source, Vec<String>), String> {
 #[cfg(test)]
 mod tests {
     use std::io::{self, ErrorKind, Write};
+    use std::os::unix::net::UnixListener;
 
-    use super::{REPLY_LIMIT, run_ask};
+    use super::{CONNECT_ATTEMPTS_MAX, REPLY_LIMIT, run_ask, run_socket_connect};
 
     /// Pages that went away, so nothing more can be written to them.
     struct Gone;
@@ -238,5 +274,63 @@ mod tests {
 
         assert_eq!(limited, Err("the reply to \"page\" was cut short".into()));
         assert_eq!(ended, limited);
+    }
+
+    #[test]
+    fn run_socket_connect_waits_for_an_app_that_is_still_starting() {
+        // Goal: a command sent the moment the app starts reaches it, though the app has not
+        // made its socket yet.
+        // Method: listen on the socket only once the connecting pauses, and read whether it
+        // connected and how often it paused.
+        let socket = scratch::directory().join("starting.sock");
+        let path = socket.to_str().unwrap();
+        let mut listeners = Vec::new();
+
+        let stream = run_socket_connect(path, || {
+            listeners.push(UnixListener::bind(&socket).unwrap());
+        });
+
+        assert!(stream.is_ok(), "{stream:?}");
+        assert_eq!(listeners.len(), 1);
+    }
+
+    #[test]
+    fn run_socket_connect_gives_up_on_a_socket_no_app_makes() {
+        // Goal: a run against a socket no app listens on ends with an error that names the
+        // socket, after a wait with a bound, whether the socket is missing or left by an app
+        // that ended.
+        // Method: connect to a path nothing is at, then to a socket whose listener is gone,
+        // and read each error and how often each paused.
+        let missing = scratch::directory().join("missing.sock");
+        let left = scratch::directory().join("left.sock");
+        drop(UnixListener::bind(&left).unwrap());
+        let (mut missing_pauses, mut left_pauses) = (0, 0);
+
+        let absent = run_socket_connect(missing.to_str().unwrap(), || missing_pauses += 1);
+        let refused = run_socket_connect(left.to_str().unwrap(), || left_pauses += 1);
+
+        let absent = absent.map(|_| ()).unwrap_err();
+        assert!(absent.starts_with(missing.to_str().unwrap()), "{absent}");
+        assert!(absent.ends_with("no app took commands there"), "{absent}");
+        assert_eq!(missing_pauses, CONNECT_ATTEMPTS_MAX - 1);
+        assert!(refused.is_err());
+        assert_eq!(left_pauses, CONNECT_ATTEMPTS_MAX - 1);
+    }
+
+    #[test]
+    fn run_socket_connect_reports_at_once_a_path_no_socket_can_be_at() {
+        // Goal: a mistyped socket path is reported without the wait an app that is starting
+        // gets.
+        // Method: connect to a path under a file, where no app can make a socket, and read
+        // the error and that it never paused.
+        let file = scratch::directory().join("file");
+        std::fs::write(&file, b"").unwrap();
+        let under = file.join("control.sock");
+        let mut pauses = 0;
+
+        let stream = run_socket_connect(under.to_str().unwrap(), || pauses += 1);
+
+        assert!(stream.is_err());
+        assert_eq!(pauses, 0);
     }
 }

@@ -46,7 +46,8 @@ closes shows the live recording.
 
 A build with the `automation` feature can be driven without the screen. With
 `--control SOCKET` the window opens hidden and answers one command
-per line on that Unix socket with one JSON line. `flightctl` sends them.
+per line on that Unix socket with one JSON line. `flightctl` sends them, and waits up to
+five seconds for the socket of an app that is still starting.
 `just desktop-automation` builds that app with the helpers it starts beside it:
 
 ```sh
