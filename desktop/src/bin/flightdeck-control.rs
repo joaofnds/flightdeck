@@ -104,6 +104,9 @@ fn run_ask(
         if read == 0 {
             return Err(unanswered());
         }
+        if !reply.ends_with('\n') {
+            return Err(format!("the reply to {command:?} was cut short"));
+        }
         print!("{reply}");
         if !reply.starts_with("{\"ok\":true") {
             accepted = false;
@@ -153,7 +156,7 @@ fn arguments() -> Result<(Source, Vec<String>), String> {
 mod tests {
     use std::io::{self, ErrorKind, Write};
 
-    use super::run_ask;
+    use super::{REPLY_LIMIT, run_ask};
 
     /// Pages that went away, so nothing more can be written to them.
     struct Gone;
@@ -219,5 +222,21 @@ mod tests {
             Err("the pages ended before answering \"page\"".into())
         );
         assert_eq!(unanswered, unsent);
+    }
+
+    #[test]
+    fn run_ask_refuses_a_reply_cut_short() {
+        // Goal: a check never reads part of a reply as the whole of it, or the rest of it as
+        // the next command's reply.
+        // Method: answer a command with a line longer than the longest reply read, and one
+        // that ends without its line end, and read what each asking reports.
+        let long = vec![b'a'; usize::try_from(REPLY_LIMIT).unwrap() + 1];
+        let partial = b"{\"ok\":true,\"resu";
+
+        let limited = run_ask(&commands(&["page"]), Vec::new(), &long[..], "gone");
+        let ended = run_ask(&commands(&["page"]), Vec::new(), &partial[..], "gone");
+
+        assert_eq!(limited, Err("the reply to \"page\" was cut short".into()));
+        assert_eq!(ended, limited);
     }
 }
