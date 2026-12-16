@@ -110,38 +110,6 @@ fn three_hidden_crashes_stop_the_recorder_until_the_user_retries(cx: &mut TestAp
     cx.update(gpui::App::shutdown);
 }
 
-#[cfg(feature = "automation")]
-#[gpui::test]
-fn retry_recording_restarts_a_recording_that_stopped(cx: &mut TestAppContext) {
-    // Goal: the retry-recording command restarts a recording that stopped, as a press on Retry
-    // recording does.
-    // Method: install a session whose collector path names nothing, tick it until three
-    // starts in a row have failed and the recording stops, open the window, send
-    // retry-recording, and read whether the recording still offers a retry.
-    let recording = scratch::directory().join("recording-retry-command");
-    let session = RecordingProcess::new(super::super::recording_process::Configuration {
-        binary: std::path::PathBuf::from("/nonexistent/collector"),
-        recording: recording.clone(),
-    });
-    cx.update(|app| install(Box::new(session), app));
-    let hidden = || cx.update(|app| app.global_mut::<Collection>().session.tick());
-    wait_until(cx, hidden, |app| {
-        matches!(collector_status(app), Some((_, true)))
-    });
-    let window = recording_window(cx, &recording);
-
-    let reply = cx
-        .update_window(window.into(), |_, window, app| {
-            let dashboard = window.root::<LiveDashboard>().unwrap().unwrap();
-            crate::control::execute(&["retry-recording"], &dashboard, window, app)
-        })
-        .unwrap();
-
-    assert_eq!(reply, Ok(serde_json::Value::Null));
-    assert!(matches!(cx.read(collector_status), Some((_, false))));
-    cx.update(gpui::App::shutdown);
-}
-
 fn install_recording(cx: &TestAppContext, recording: &Path) {
     let session = RecordingProcess::new(super::super::recording_process::Configuration {
         binary: collector_built(),

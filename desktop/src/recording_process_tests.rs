@@ -719,6 +719,50 @@ fn a_completed_cleanup_leaves_only_the_settings_detail(cx: &mut gpui::TestAppCon
     cx.update(gpui::App::shutdown);
 }
 
+#[cfg(feature = "automation")]
+#[gpui::test]
+fn retry_recording_restarts_a_recording_that_stopped(cx: &mut gpui::TestAppContext) {
+    // Goal: the retry-recording command restarts a recording that stopped, as a press on Retry
+    // recording does.
+    // Method: give a session three quick exits in a row, which stop the recording, open its
+    // window, send retry-recording, and read whether the recording still offers a retry.
+    let scratch = Scratch::new("retry-command");
+    let mut session = RecordingProcess::new(scratch.configuration());
+    for exit in 0..3 {
+        let started = Duration::from_secs(600 * exit);
+        assert_eq!(session.policy.step(started), super::Action::Start);
+        session.policy.started(started);
+        session.policy.told(started, super::told::PROTOCOL);
+        session
+            .policy
+            .exited(started + Duration::from_secs(5), "exited with code 1");
+    }
+    let mut context = open_session(cx, &scratch, session);
+    let stopped = context.update(|_, app| crate::live_launch::collector_status(app));
+
+    let reply = command(&mut context, "retry-recording");
+
+    assert!(matches!(stopped, Some((_, true))));
+    assert_eq!(reply, Ok(serde_json::Value::Null));
+    let retried = context.update(|_, app| crate::live_launch::collector_status(app));
+    assert!(matches!(retried, Some((_, false))));
+    cx.update(gpui::App::shutdown);
+}
+
+/// What the window of `context` answers the command `line` names.
+#[cfg(feature = "automation")]
+fn command(context: &mut gpui::VisualTestContext, line: &str) -> Result<serde_json::Value, String> {
+    let words: Vec<&str> = line.split_whitespace().collect();
+
+    context.update(|window, app| {
+        let dashboard = window
+            .root::<crate::live_dashboard::LiveDashboard>()
+            .unwrap()
+            .unwrap();
+        crate::control::execute(&words, &dashboard, window, app)
+    })
+}
+
 fn open_after_reports(
     cx: &mut gpui::TestAppContext,
     scratch: &Scratch,
@@ -730,6 +774,16 @@ fn open_after_reports(
     for line in lines {
         session.policy.told(Duration::ZERO, line);
     }
+
+    open_session(cx, scratch, session)
+}
+
+/// A window on the recording of `scratch`, whose recording `session` runs.
+fn open_session(
+    cx: &mut gpui::TestAppContext,
+    scratch: &Scratch,
+    session: RecordingProcess,
+) -> gpui::VisualTestContext {
     cx.update(|app| super::super::collection::install(Box::new(session), app));
 
     let window = cx.update(|app| {
