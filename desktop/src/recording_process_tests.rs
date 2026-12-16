@@ -749,6 +749,73 @@ fn retry_recording_restarts_a_recording_that_stopped(cx: &mut gpui::TestAppConte
     cx.update(gpui::App::shutdown);
 }
 
+#[cfg(feature = "automation")]
+#[gpui::test]
+fn page_answers_what_the_recording_says_of_itself(cx: &mut gpui::TestAppContext) {
+    // Goal: page answers the notice the window draws of its recording and whether it draws the
+    // Retry recording control beside it.
+    // Method: tell a session that its scan of the network interfaces failed, open its window,
+    // and read the recording from page.
+    let scratch = Scratch::new("page-recording");
+    let mut context = open_after_reports(
+        cx,
+        &scratch,
+        &[
+            "recording",
+            "progress 1 recording 9 9 8 7 1250000000 1 32 0 1",
+        ],
+    );
+
+    let page = command(&mut context, "page").unwrap();
+
+    assert_eq!(
+        page["recording"],
+        serde_json::json!({
+            "notice": "Network interface scan failed. Other readings are still recording.",
+            "retry": false,
+        })
+    );
+    cx.update(gpui::App::shutdown);
+}
+
+#[cfg(feature = "automation")]
+#[gpui::test]
+fn page_answers_what_settings_says_of_the_recording(cx: &mut gpui::TestAppContext) {
+    // Goal: page answers the two lines Settings draws under Live recording this run and the
+    // line it draws of the last cleanup.
+    // Method: tell a session its progress and a cleanup pass, open its window, send settings,
+    // and read the settings from page.
+    let scratch = Scratch::new("page-settings-recording");
+    let mut context = open_after_reports(
+        cx,
+        &scratch,
+        &[
+            "recording",
+            "progress 1 recording 9 9 8 7 1250000000 1 32 0 1",
+            "cleanup 1 12 3 1 0",
+        ],
+    );
+    assert_eq!(
+        command(&mut context, "settings"),
+        Ok(serde_json::Value::Null)
+    );
+
+    let settings = command(&mut context, "page").unwrap()["settings"].clone();
+
+    assert_eq!(
+        settings["progress"],
+        serde_json::json!([
+            "Latest tick sampled 9, appended 9, durable 8, sealed 7.",
+            "Oldest pending write or seal 1250 ms. Lost ticks 1. Lost values 32."
+        ])
+    );
+    assert_eq!(
+        settings["retention"]["cleanup"],
+        "Last live cleanup removed 12 expired files. At least 3 remain."
+    );
+    cx.update(gpui::App::shutdown);
+}
+
 /// What the window of `context` answers the command `line` names.
 #[cfg(feature = "automation")]
 fn command(context: &mut gpui::VisualTestContext, line: &str) -> Result<serde_json::Value, String> {

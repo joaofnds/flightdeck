@@ -1499,7 +1499,14 @@ fn settings_opens_settings_and_page_answers_what_it_shows(cx: &mut TestAppContex
     );
     assert_eq!(
         settings["retention"],
-        json!({"period": "1 day", "amount": 1, "unit": "Days", "changeable": true, "notice": null})
+        json!({
+            "period": "1 day",
+            "amount": 1,
+            "unit": "Days",
+            "changeable": true,
+            "notice": null,
+            "cleanup": null,
+        })
     );
     harness.teardown();
 }
@@ -1642,6 +1649,7 @@ fn retention_states_the_period_in_a_unit(cx: &mut TestAppContext) {
             "unit": "Hours",
             "changeable": true,
             "notice": null,
+            "cleanup": null,
         })
     );
     harness.teardown();
@@ -1712,6 +1720,7 @@ fn retention_refuses_the_period_of_an_opened_recording(cx: &mut TestAppContext) 
             "unit": "Days",
             "changeable": false,
             "notice": null,
+            "cleanup": null,
         })
     );
     harness.teardown();
@@ -2565,6 +2574,22 @@ fn retry_recording_refuses_while_the_window_shows_no_retry(cx: &mut TestAppConte
         reply.as_deref(),
         Some(r#"{"ok":false,"error":"the window shows no Retry recording control"}"#)
     );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn page_answers_the_window_s_notice(cx: &mut TestAppContext) {
+    // Goal: page answers the notice the window draws over its page, such as that a recording
+    // opened, and null while it draws none.
+    // Method: open a window, read that page answers no notice, open a recording as the user's
+    // choice in the Open panel does, and read the notice from page.
+    let mut harness = ControlHarness::setup(cx);
+    let before = harness.driver.page()["notice"].clone();
+
+    harness.driver.open_recording("control-notice-opened");
+
+    assert_eq!(before, json!(null));
+    assert_eq!(harness.driver.page()["notice"], json!("Recording opened"));
     harness.teardown();
 }
 

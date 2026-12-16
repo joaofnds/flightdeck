@@ -4,6 +4,7 @@
 
 use std::rc::Rc;
 
+use gpui::App;
 use serde_json::{Value, json};
 
 use crate::data::Panel;
@@ -16,7 +17,10 @@ use crate::live_dashboard::{LiveDashboard, Picker, Row};
 use crate::live_presentation::Quantity;
 use crate::live_rankings::view as rankings_view;
 use crate::live_sections::Section;
-use crate::live_settings::{ANIMATE_FANS_DEFAULT, animation_value, settings_motion_text};
+use crate::live_settings::{
+    ANIMATE_FANS_DEFAULT, animation_value, settings_motion_text, settings_progress_text,
+};
+use crate::live_settings_retention::settings_retention_cleanup_text;
 use crate::live_tables::{ALL_PROCESS_GROUPS, PROCESS_GROUP_CHOICES_MAX};
 
 /// The rows one answer lists, matching the dashboard's own row bound.
@@ -31,8 +35,9 @@ const POINTS_MAX: usize = crate::data::LIVE_SAMPLE_LIMIT;
 const ROW_CHARTS_MAX: usize = 3;
 
 impl LiveDashboard {
-    /// The page as the window shows it now: where it stands in time, then each of its rows.
-    pub(crate) fn page_report(&self) -> Value {
+    /// The page as the window shows it now: where it stands in time, the notices over it, then
+    /// each of its rows.
+    pub(crate) fn page_report(&self, cx: &App) -> Value {
         let window = self.view_window();
         let rows = match rows_covered(self) {
             Some(_) => Vec::new(),
@@ -43,6 +48,8 @@ impl LiveDashboard {
             "route": self.request.route,
             "status": self.status(),
             "error": self.error,
+            "notice": self.native.notice,
+            "recording": page_report_recording(cx),
             "range": self.range_label(),
             "range_minutes": self.range_custom_minutes(),
             "range_resets": self.range_resets(),
@@ -54,16 +61,17 @@ impl LiveDashboard {
             "step_second": self.chart_stepped_second(),
             "rows": rows,
             "table": self.page_report_table(),
-            "settings": self.page_report_settings(),
+            "settings": self.page_report_settings(cx),
             "process": self.process_report(),
         })
     }
 
-    /// What Settings shows of each setting, null while it is closed: whether the fans move, whether
-    /// the control that resets it shows, and the period the recording keeps its readings for, in
-    /// the words the page gives it and as the amount and the unit its controls name, each with
-    /// the notice under it.
-    fn page_report_settings(&self) -> Value {
+    /// What Settings shows, null while it is closed: whether the fans move, whether the control
+    /// that resets it shows, and the period the recording keeps its readings for, in the words the
+    /// page gives it and as the amount and the unit its controls name, each with the notice under
+    /// it, then what the page says of the last cleanup and the two lines it draws of the live
+    /// recording of this run, each null where the page draws none.
+    fn page_report_settings(&self, cx: &App) -> Value {
         if !self.settings.open {
             return Value::Null;
         }
@@ -83,7 +91,10 @@ impl LiveDashboard {
                 "unit": retention.as_ref().map(|shown| shown.unit),
                 "changeable": self.settings_retention_changeable(),
                 "notice": self.settings_retention_notice(),
+                "cleanup": crate::live_launch::collector_cleanup(cx)
+                    .map(settings_retention_cleanup_text),
             },
+            "progress": crate::live_launch::collector_progress(cx).map(settings_progress_text),
         })
     }
 
@@ -698,6 +709,15 @@ fn page_report_quantities(quantities: Vec<Quantity>) -> Vec<Value> {
         .into_iter()
         .map(|(_, label, reading)| json!({"label": label, "reading": reading}))
         .collect()
+}
+
+/// What the window draws of its recording over the page: the notice, and whether the Retry
+/// recording control stands beside it. Null while the recording has nothing to say of itself.
+fn page_report_recording(cx: &App) -> Value {
+    match crate::live_launch::collector_status(cx) {
+        Some((notice, retry)) => json!({"notice": notice, "retry": retry}),
+        None => Value::Null,
+    }
 }
 
 /// Why the window draws none of the page's rows, in the words that refuse an action on them, or
