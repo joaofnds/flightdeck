@@ -18,7 +18,7 @@ use recording_files::read::{Points, Reader, ReadingName, recording_check, retain
 use serde_json::Value;
 
 use super::hold::Hold;
-use super::{LiveDashboard, zoom_panel};
+use super::{LiveDashboard, Presence, zoom_panel};
 use crate::chart_axes::TimeWindow;
 use crate::data::Panel;
 use crate::live_cpu::CPUActivity;
@@ -260,11 +260,18 @@ impl LiveDashboard {
         self.files_chart_read(cx);
     }
 
-    /// At the wake of the watch on the files, reads them where the page draws its charts from
-    /// them. A wake that arrives once the page draws none reads nothing, and the page's next
-    /// tick lets go of the watch.
+    /// An opening window can draw before macOS reports it shown. Ask for a frame
+    /// so the next draw reads every change since the opening read, even if the
+    /// recording stops here. A hidden window still waits for the next show.
     pub(crate) fn files_chart_wake(&mut self, cx: &mut Context<Self>) {
-        if self.files_chart_route().is_some() {
+        if self.presence == Presence::Opening {
+            if let Some(chart) = &mut self.files_chart
+                && !chart.opening_wake
+            {
+                chart.opening_wake = true;
+                cx.notify();
+            }
+        } else {
             self.files_chart_read(cx);
         }
     }
@@ -843,6 +850,8 @@ pub(super) struct FilesChart {
     /// and once macOS hides the window, and true from the start of the next read, whether it
     /// fails or not.
     read_since_hidden: bool,
+    /// A change reported while opening that the next read must cover.
+    opening_wake: bool,
     /// What came of the last read. One that failed left the charts read in part, so the page
     /// shows nothing of them, and its next tick reads again whether or not the files changed,
     /// while a frame waits for that tick rather than read again at every frame the error lasts.
@@ -1029,6 +1038,7 @@ impl FilesChart {
             read_second: None,
             read_name: None,
             read_since_hidden: false,
+            opening_wake: false,
             last_read: LastRead::Pending,
             newest_wall_ns: None,
             panels: Vec::new(),
@@ -1242,6 +1252,7 @@ impl FilesChart {
         self.read_second = chosen.second;
         self.read_name = chosen.name;
         self.read_since_hidden = true;
+        self.opening_wake = false;
         (self.retention_seconds, self.kept_from) = retained_window(&self.recording)
             .map_err(FilesError::Read)?
             .unzip();
@@ -1763,6 +1774,10 @@ impl FilesChart {
     }
 
     fn read_for_selection(&self, chosen: &Chosen<'_>) -> bool {
+        if self.opening_wake {
+            return false;
+        }
+
         if let Some(pending) = &self.pending {
             return self.read_app.as_ref() == chosen.app && pending.matches(chosen);
         }

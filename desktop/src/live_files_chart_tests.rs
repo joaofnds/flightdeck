@@ -940,6 +940,84 @@ fn a_shown_overview_given_a_wake_watches_its_files(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_wake_while_opening_draws_the_append_before_the_show_report(cx: &mut TestAppContext) {
+    // Let the watch see a new second after the first read. Give the page its wake
+    // without a visibility report, a timer tick or a later append to refresh it.
+    let path = recording_path("files-chart-wake-opening");
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    append_at(&mut appender, MORNING, 0);
+    append_at(&mut appender, MORNING + 1, 1);
+    let (signal, signaled) = signal_channel();
+    let (page, mut context) = window_from_files_after(
+        cx,
+        "overview",
+        path,
+        MORNING + 2 + NEWEST_TRAIL_SECONDS,
+        |page| page.files_chart_wake_with(signal),
+    );
+    page.update(&mut context, |page, _| page.presence = Presence::Opening);
+    assert_eq!(
+        page.read_with(&context, |page, _| page.shown_second()),
+        Some(MORNING + 1)
+    );
+    append_at(&mut appender, MORNING + 2, 2);
+    assert_eq!(signaled.recv_timeout(WAIT), Ok(()));
+
+    page.update(&mut context, LiveDashboard::files_chart_wake);
+    context.run_until_parked();
+
+    assert_eq!(
+        page.read_with(&context, |page, _| page.shown_second()),
+        Some(MORNING + 2)
+    );
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn opening_wakes_share_one_read_even_after_macos_reports_the_show(cx: &mut TestAppContext) {
+    // Report the show between two wakes and their draw. Count opens of the
+    // single growing file across that frame and another with no changes.
+    let (path, newest) = recording_of_a_morning_run("files-chart-opening-wakes");
+    let (page, mut context) = window_from_files(cx, path, newest + NEWEST_TRAIL_SECONDS);
+    page.update(&mut context, |page, _| page.presence = Presence::Opening);
+    let before = files_read(cx, &page);
+
+    page.update(&mut context, |page, cx| {
+        page.files_chart_wake(cx);
+        page.files_chart_wake(cx);
+        page.observe_visibility_callback(true, cx);
+    });
+    context.run_until_parked();
+    page.update(&mut context, |_, cx| cx.notify());
+    context.run_until_parked();
+
+    assert_eq!(files_read(cx, &page) - before, 1);
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_wake_while_opening_keeps_the_held_second(cx: &mut TestAppContext) {
+    // Hold an earlier second and deliver a wake before the show report.
+    // The next frame must still show that second even though a newer one exists.
+    let (path, newest) = recording_of_a_morning_run("files-chart-opening-hold");
+    let (page, mut context) = window_from_files(cx, path, newest + NEWEST_TRAIL_SECONDS);
+    hold_second(&page, &mut context, MORNING);
+    page.update(&mut context, |page, _| page.presence = Presence::Opening);
+    let before = files_read(cx, &page);
+
+    page.update(&mut context, LiveDashboard::files_chart_wake);
+    context.run_until_parked();
+
+    assert!(files_read(cx, &page) > before);
+    assert_eq!(
+        page.read_with(&context, |page, _| page.shown_second()),
+        Some(MORNING)
+    );
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn a_page_whose_watch_follows_the_files_reads_none_at_its_tick(cx: &mut TestAppContext) {
     // Goal: while a watch follows the files, its wake alone reads them, so the window's tick,
     // four times a second, reads none, which cost a visible window about 1.9% of a core.
