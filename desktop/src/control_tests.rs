@@ -11,8 +11,8 @@ use recording_files::second::Second;
 use serde_json::json;
 
 use super::{
-    Command, CommandSender, HOLD_UNCHARTED, MEASUREMENTS_OFF, SCROLL_UNMOVED, command_channel,
-    failure, install, range_word,
+    CommandSender, HOLD_UNCHARTED, MEASUREMENTS_OFF, SCROLL_UNMOVED, command_channel, failure,
+    install, range_word,
 };
 use crate::live_dashboard::LiveDashboard;
 use crate::live_projection::files_projection::tests::{
@@ -2811,13 +2811,7 @@ impl ControlDriver {
     }
 
     fn send_pending(&mut self, line: &str) -> mpsc::Receiver<String> {
-        let (reply, replies) = mpsc::channel();
-        self.commands
-            .send(Command {
-                line: line.to_owned(),
-                reply,
-            })
-            .unwrap();
+        let replies = self.commands.ask(line).unwrap();
 
         self.context.run_until_parked();
         replies

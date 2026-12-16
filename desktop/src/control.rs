@@ -79,10 +79,25 @@ pub fn command_channel() -> (CommandSender, Commands) {
 
 impl CommandSender {
     /// Hands the window `command` and wakes its task, or fails once the window has closed.
-    pub fn send(&self, command: Command) -> Result<(), mpsc::SendError<Command>> {
+    fn send(&self, command: Command) -> Result<(), mpsc::SendError<Command>> {
         self.sender.send(command)?;
         self.wake();
         Ok(())
+    }
+
+    /// Hands the window the command `line` and answers where its reply will arrive, or none once
+    /// the window's end of the commands has gone.
+    pub fn ask(&self, line: &str) -> Option<mpsc::Receiver<String>> {
+        let (reply, replies) = mpsc::channel();
+        let command = Command {
+            line: line.to_owned(),
+            reply,
+        };
+
+        match self.send(command) {
+            Ok(()) => Some(replies),
+            Err(mpsc::SendError(_)) => None,
+        }
     }
 
     /// Wakes the window's task where it waits for a command.
@@ -178,14 +193,9 @@ fn converse(stream: UnixStream, commands: &CommandSender) -> Result<(), String> 
             return Ok(());
         }
 
-        let (reply, replies) = mpsc::channel();
-        let command = Command {
-            line: line.trim().to_owned(),
-            reply,
-        };
-        commands
-            .send(command)
-            .map_err(|_| "the window has closed".to_owned())?;
+        let replies = commands
+            .ask(line.trim())
+            .ok_or_else(|| "the window has closed".to_owned())?;
         let answer = replies
             .recv_timeout(REPLY_TIMEOUT)
             .unwrap_or_else(|error| failure(&format!("no reply from the window: {error}")));
