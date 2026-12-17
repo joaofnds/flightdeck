@@ -140,6 +140,9 @@ pub struct NativeControls {
     opening: Option<Opening>,
     pub notice: Option<String>,
     pub time_menu_open: bool,
+    pub(crate) time_picker_bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
+    #[cfg(feature = "automation")]
+    pub(crate) navigation: Option<crate::live_time_navigation::TimeNavigation>,
 }
 
 enum Opening {
@@ -148,6 +151,14 @@ enum Opening {
 }
 
 impl NativeControls {
+    pub(crate) fn close_time_menu(&mut self) {
+        self.time_menu_open = false;
+        #[cfg(feature = "automation")]
+        {
+            self.navigation = None;
+        }
+    }
+
     /// Keep a single slot until the worker returns, even after navigation.
     pub fn busy(&self) -> bool {
         self.prompt.is_some() || self.opening.is_some()

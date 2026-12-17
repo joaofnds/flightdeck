@@ -818,7 +818,7 @@ pub(crate) fn execute(
             }
             Ok(Value::Null)
         }
-        "range" => execute_range(words, dashboard, cx),
+        "range" => execute_range(words, dashboard, window, cx),
         "rows" => Ok(rows(dashboard.read(cx))),
         "page" => Ok(dashboard.read(cx).page_report(cx)),
         "chart" => dashboard.read(cx).chart_report(word(words, 1)?),
@@ -892,13 +892,69 @@ fn execute_inspect(
     Ok(Value::Null)
 }
 
+fn execute_time_menu(
+    words: &[&str],
+    dashboard: &Entity<LiveDashboard>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<Value, String> {
+    let page = dashboard.read(cx);
+    if matches!(word(words, 1)?, "menu" | "input")
+        && (page.settings.open || page.inspecting_processes() || page.request.route == "computer")
+    {
+        return Err("this page has no time picker".into());
+    }
+    match word(words, 1)? {
+        "menu" if words.len() == 2 => {
+            if !dashboard.read(cx).native.time_menu_open {
+                dashboard.update(cx, LiveDashboard::toggle_time_menu);
+            }
+            let page = dashboard.read(cx);
+            let error = page
+                .native
+                .navigation
+                .as_ref()
+                .and_then(|navigation| navigation.error.as_ref());
+            return Ok(json!({"error": error}));
+        }
+        "input" if words.len() > 2 => {
+            use gpui::Focusable;
+            let navigation = page
+                .native
+                .navigation
+                .as_ref()
+                .filter(|_| page.native.time_menu_open && page.extended_ranges())
+                .ok_or("open the extended time menu first")?;
+            let field = navigation.field.clone();
+            let text = words[2..].join(" ");
+            if text.len() > crate::native_text::TEXT_BYTES_MAX {
+                return Err("local time is too long".into());
+            }
+            window.focus(&field.focus_handle(cx), cx);
+            field.update(cx, |field, cx| {
+                field.replace(&text, window, cx);
+            });
+        }
+        "extended" if words.len() == 2 => dashboard.update(cx, |page, cx| {
+            page.extend_ranges(cx)?;
+            if page.native.time_menu_open {
+                page.prepare_time_navigation(cx);
+            }
+            Ok::<_, String>(())
+        })?,
+        _ => return Err("invalid time menu arguments".into()),
+    }
+    Ok(Value::Null)
+}
+
 fn execute_range(
     words: &[&str],
     dashboard: &Entity<LiveDashboard>,
+    window: &mut Window,
     cx: &mut App,
 ) -> Result<Value, String> {
     match word(words, 1)? {
-        "extended" if words.len() == 2 => dashboard.update(cx, LiveDashboard::extend_ranges)?,
+        "menu" | "input" | "extended" => return execute_time_menu(words, dashboard, window, cx),
         "at" | "previous" | "pan" | "zoom-in" | "zoom-out" => {
             use crate::time_range::Navigation;
             let action = match words {
@@ -957,6 +1013,8 @@ const HELP: &[&str] = &[
     "profile-resume",
     "reduce-motion on|off",
     "range MINUTES|less|more|reset|extended",
+    "range menu",
+    "range input YYYY-MM-DD HH:MM:SS [±HHMM]",
     "range at UNIX_SECOND",
     "range pan SIGNED_SECONDS",
     "range previous|zoom-in|zoom-out",

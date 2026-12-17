@@ -104,7 +104,7 @@ impl LiveDashboard {
                 item.bg(charts::alpha(SELECTED, 0.15)).text_color(rgb(BLUE))
             })
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.native.time_menu_open = false;
+                this.native.close_time_menu();
                 this.set_range(range, cx);
             }))
             .child(range.label(&self.picker_anchor()))

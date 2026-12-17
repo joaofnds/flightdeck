@@ -45,6 +45,8 @@ mod live_settings_retention;
 mod live_source_mode;
 mod live_tables;
 mod live_thermal_pressure;
+#[cfg(feature = "automation")]
+mod live_time_navigation;
 mod live_timer;
 mod live_unrecorded;
 mod live_views;

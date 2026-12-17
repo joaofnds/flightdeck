@@ -2257,6 +2257,122 @@ fn extended_ranges_reach_the_recordings_day_only_after_opt_in(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn extended_ranges_dismiss_the_picker_and_refuse_hidden_or_oversized_input(
+    cx: &mut TestAppContext,
+) {
+    // Open by clicking the picker, then dismiss it both ways before leaving for Computer.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.draw_every_reading_to(172_799);
+    driver.result("range extended");
+    let trigger = driver.context.debug_bounds("time-range").unwrap().center();
+    for dismiss in ["escape", "click"] {
+        driver
+            .context
+            .simulate_click(trigger, gpui::Modifiers::none());
+        driver.context.run_until_parked();
+        assert!(driver.context.debug_bounds("time-local").is_some());
+        let long = format!("range input {}", "9".repeat(129));
+        assert!(driver.send(&long).unwrap().contains("too long"));
+        if dismiss == "escape" {
+            driver.result("key escape");
+        } else {
+            driver
+                .context
+                .simulate_click(trigger, gpui::Modifiers::none());
+        }
+        driver.context.run_until_parked();
+        assert!(driver.context.debug_bounds("time-local").is_none());
+    }
+    driver.result("navigate computer");
+    assert!(
+        driver
+            .send("range menu")
+            .unwrap()
+            .contains("no time picker")
+    );
+    driver.result("settings");
+    assert!(
+        driver
+            .send("range menu")
+            .unwrap()
+            .contains("no time picker")
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn extended_ranges_move_and_zoom_through_the_picker(cx: &mut TestAppContext) {
+    // Click through the window, keeping the previous interval's last second while zooming.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.draw_every_reading_to(172_799);
+    let click = |driver: &mut ControlDriver, selector: &'static str| {
+        let bounds = driver
+            .context
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector}"));
+        driver
+            .context
+            .simulate_click(bounds.center(), gpui::Modifiers::none());
+        driver.context.run_until_parked();
+    };
+    click(driver, "time-range");
+    assert!(driver.context.debug_bounds("Previous interval").is_none());
+    driver.result("range extended");
+    assert!(driver.context.debug_bounds("time-local").is_some());
+    click(driver, "time-range-360m");
+    click(driver, "time-range");
+    click(driver, "Previous interval");
+    assert_eq!(driver.page()["held_second"], 151_199);
+    click(driver, "time-range");
+    click(driver, "Zoom in");
+    assert_eq!(driver.page()["range_minutes"], 180);
+    assert_eq!(driver.page()["held_second"], 151_199);
+    click(driver, "time-range");
+    click(driver, "Earlier");
+    assert_eq!(driver.page()["held_second"], 145_799);
+    click(driver, "time-range");
+    click(driver, "Later");
+    assert_eq!(driver.page()["held_second"], 151_199);
+    click(driver, "time-range");
+    click(driver, "Zoom out");
+    assert_eq!(driver.page()["range_minutes"], 360);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn extended_ranges_refuse_invalid_dates_then_accept_return_in_the_same_field(
+    cx: &mut TestAppContext,
+) {
+    // Keep the hold on a rejected jump. Submit the correction without opening the picker again.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.draw_every_reading_to(172_799);
+    driver.result("range extended");
+    driver.result("range at 151199");
+    driver.result("range menu");
+    for invalid in [
+        "1970-02-31 00:01:02",
+        "1970-01-02 24:00:00",
+        "1970-01-💤 12:00:00",
+    ] {
+        driver.result(&format!("range input {invalid}"));
+        driver.result("key enter");
+        assert!(driver.result("range menu")["error"].is_string());
+        assert_eq!(driver.page()["held_second"], 151_199);
+    }
+
+    let time = crate::live_time_navigation::local_text(120_000).unwrap();
+    driver.result(&format!("range input {time}"));
+    driver.result("key enter");
+
+    assert_eq!(driver.page()["held_second"], 120_000);
+    assert!(driver.context.debug_bounds("time-local").is_none());
+    harness.teardown();
+}
+
+#[gpui::test]
 fn extended_ranges_find_an_older_app_across_midnight_and_return_to_live(cx: &mut TestAppContext) {
     // Alpha led just before midnight and is absent six hours later. Jump from Live,
     // keep the exact second through Apps and zoom, then follow the new run again.

@@ -45,7 +45,7 @@ impl LiveDashboard {
         self.leave_processes();
         self.settings.open = true;
         self.open_settings_retention(cx);
-        self.native.time_menu_open = false;
+        self.native.close_time_menu();
         self.picker = None;
         self.chart_inspector = None;
         self.drag = None;

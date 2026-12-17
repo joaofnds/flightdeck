@@ -347,12 +347,21 @@ impl LiveDashboard {
     /// The prototype's range picker and go-to-latest button. The picker opens a menu that also
     /// holds the native inspection and recording controls the prototype has no room for.
     fn time_controls(&self, trailing: AnyElement, cx: &mut Context<Self>) -> impl IntoElement {
+        let trigger = Rc::clone(&self.native.time_picker_bounds);
         let picker = div()
             .id("time-range")
             .debug_selector(|| "time-range".into())
             .role(gpui::Role::Button)
             .aria_label("Time range and inspection")
             .aria_expanded(self.native.time_menu_open)
+            .relative()
+            .child(
+                canvas(move |bounds, _, _| trigger.set(bounds), |_, (), _, _| {})
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+            )
             .flex()
             .items_center()
             .gap(px(8.0))
@@ -367,8 +376,7 @@ impl LiveDashboard {
             .tab_stop(true)
             .hover(|style| style.bg(rgb(RAISED)))
             .on_click(cx.listener(|this, _, _, cx| {
-                this.native.time_menu_open = !this.native.time_menu_open;
-                cx.notify();
+                this.toggle_time_menu(cx);
             }))
             .child(icon(Icon::Calendar))
             .child(self.range_label())
@@ -388,6 +396,17 @@ impl LiveDashboard {
             )
     }
 
+    pub(crate) fn toggle_time_menu(&mut self, cx: &mut Context<Self>) {
+        if self.native.time_menu_open {
+            self.native.close_time_menu();
+        } else {
+            self.native.time_menu_open = true;
+            #[cfg(feature = "automation")]
+            self.prepare_time_navigation(cx);
+        }
+        cx.notify();
+    }
+
     fn time_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let menu = div()
             .id("time-menu")
@@ -403,10 +422,26 @@ impl LiveDashboard {
             .border_1()
             .border_color(charts::alpha(TEXT, 0.12))
             .shadow_lg()
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.native.time_menu_open = false;
+            .on_mouse_down_out(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                // The picker toggles on click. Closing here would reopen it on release.
+                if this
+                    .native
+                    .time_picker_bounds
+                    .get()
+                    .contains(&event.position)
+                {
+                    return;
+                }
+                this.native.close_time_menu();
                 cx.notify();
-            }))
+            }));
+        #[cfg(feature = "automation")]
+        let menu = menu.when(self.extended_ranges(), |menu| {
+            menu.max_h((self.viewport_size.height - px(150.0)).max(px(180.0)))
+                .overflow_y_scroll()
+                .children(self.time_navigation(cx).map(gpui::Styled::flex_none))
+        });
+        let menu = menu
             .child(menu_heading("Quick ranges"))
             .child(self.range_choices(cx))
             .child(self.time_menu_range())
@@ -418,10 +453,9 @@ impl LiveDashboard {
                     .line_height(px(16.5))
                     .text_color(rgb(MUTED))
                     .child(
-                        "Drag across a chart to zoom to that stretch. Ranges end at the latest \
-                         captured sample. Hover a chart or use its arrow keys to inspect, and \
-                         click it or press Return to pin that second on every page until the \
-                         latest reading or the reset.",
+                        "Drag across a chart to zoom. Hover or use the arrow keys to inspect a \
+                         second. Click or press Return to pin it across pages. Use the latest \
+                         reading button to follow new samples.",
                     ),
             );
 

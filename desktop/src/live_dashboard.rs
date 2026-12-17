@@ -528,6 +528,7 @@ impl LiveDashboard {
     /// Lets go of what the page holds of the recording the app leaves: the user's choices on
     /// it, a hold, and every page kept, since each names readings the opened recording lacks.
     pub(crate) fn accept_recording_reset(&mut self) {
+        self.native.close_time_menu();
         self.expanded = None;
         self.request.executable = None;
         self.drag = None;
@@ -543,6 +544,7 @@ impl LiveDashboard {
     }
 
     pub(crate) fn switch_route(&mut self, route: &str) {
+        self.native.close_time_menu();
         self.settings.open = false;
         if self.request.route != route {
             self.sections.reset();
@@ -887,6 +889,13 @@ impl LiveDashboard {
             .text_size(px(13.0))
             .line_height(gpui::relative(1.5))
             .on_key_down(crate::live_controls::keyboard_navigation)
+            .capture_key_down(cx.listener(|page, event: &gpui::KeyDownEvent, _, cx| {
+                if page.native.time_menu_open && event.keystroke.key == "escape" {
+                    page.native.close_time_menu();
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             .on_key_down(cx.listener(|page, event: &gpui::KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" && page.inspecting_processes() {
                     page.process_back(window, cx);
