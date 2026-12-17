@@ -25,6 +25,7 @@ use crate::second::Tick;
 use crate::summary::{AppSecond, AppSummary, MEASURES, Name, Reading};
 use crate::{ReadAt, ReadError, Refusal};
 
+mod minutes;
 mod points;
 #[cfg(test)]
 mod tests;
@@ -132,6 +133,8 @@ impl OwnersTotal {
 
 /// The readings of a file's owners, each owner's oldest first.
 enum FileReadings {
+    /// Ordered App summaries from an hour file, one per App and minute at most.
+    Minutes(minutes::Minutes),
     /// One source loss whose members cannot be assigned to any particular owner.
     Loss {
         second: u64,
@@ -246,6 +249,7 @@ impl FileOwners {
             OwnersHeld::GroupsOf((_, app)) | OwnersHeld::App((_, app)) => app.capacity(),
         };
         let readings = match &self.readings {
+            FileReadings::Minutes(minutes) => minutes.kept_bytes(),
             FileReadings::Loss { .. } => 0,
             FileReadings::Seconds {
                 ticks,
@@ -418,17 +422,6 @@ impl FileOwners {
                 Some(_) | None => merged.push((owner, point_index, summary)),
             }
         }
-        for &(_, point_index, summary) in &merged {
-            summary.check_evidence()?;
-            let totals = points[usize_from_u32(point_index)].totals;
-            let held = match kind {
-                Kind::Counter => totals.elapsed_ns,
-                Kind::Gauge | Kind::Float => totals.seconds,
-            };
-            if summary.withheld > held {
-                return Err(ReadError::Refused);
-            }
-        }
         let starts = owner_starts(merged.iter().map(|&(owner, ..)| owner), keys.len());
         let readings = FileReadings::Spans {
             point_indexes: merged
@@ -469,6 +462,9 @@ impl FileOwners {
         for owner in 0..file.keys.len() {
             let mut summary: Option<AppSummary> = None;
             file.owner_readings(owner, all.clone(), None, |point_index, reading| {
+                if run_part.is_none() {
+                    check_span(kind, file.points[point_index].totals, reading)?;
+                }
                 owners_totals[point_index].add(reading)?;
                 summary.get_or_insert_default().merge(kind, reading)
             })?;
@@ -541,12 +537,13 @@ impl FileOwners {
     }
 
     pub(super) fn highs_match(&self, valid: impl Fn(Name) -> bool) -> bool {
-        let FileReadings::Spans { summaries, .. } = &self.readings else {
-            return true;
-        };
-        summaries
-            .iter()
-            .all(|summary| summary.high.is_none_or(|high| valid(high.name)))
+        match &self.readings {
+            FileReadings::Minutes(minutes) => minutes.highs_match(valid),
+            FileReadings::Spans { summaries, .. } => summaries
+                .iter()
+                .all(|summary| summary.high.is_none_or(|high| valid(high.name))),
+            FileReadings::Seconds { .. } | FileReadings::Loss { .. } => true,
+        }
     }
 
     /// One denominator for the whole interval or for the selected tick alone.
@@ -591,6 +588,7 @@ impl FileOwners {
         let readings =
             usize_from_u32(self.starts[owner])..usize_from_u32(self.starts[owner.strict_add(1)]);
         match &self.readings {
+            FileReadings::Minutes(minutes) => minutes.read(readings, taken, each)?,
             FileReadings::Loss { .. } => unreachable!("a lost source names no owner"),
             FileReadings::Seconds {
                 ticks,
@@ -640,6 +638,20 @@ impl FileOwners {
         }
         Ok(())
     }
+}
+
+fn check_span(kind: Kind, totals: SpanTotals, summary: &AppSummary) -> Result<(), Refusal> {
+    summary.check_evidence()?;
+    let held = match kind {
+        Kind::Counter => totals.elapsed_ns,
+        Kind::Gauge | Kind::Float => totals.seconds,
+    };
+
+    if summary.withheld > held {
+        return Err(Refusal);
+    }
+
+    Ok(())
 }
 
 /// The points whose totals `totals` gives by their first wall second, oldest first, each with no
@@ -1315,6 +1327,10 @@ pub(super) fn read_apps_spans_period(
     let period = reader.period();
     let start = reader.header().start.strict_mul(period.seconds());
     let totals = reader.header().totals(period, level).to_vec();
+    if period == crate::period::Period::Hour && level == Level::Minute && asked == Owners::Apps {
+        return minutes::read(reader, file, measure, keys, start, &totals);
+    }
+
     read_apps_spans(
         ((measure, asked), keys),
         &rows,

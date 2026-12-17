@@ -1585,6 +1585,48 @@ fn a_range_read_at_ten_seconds_ranks_from_the_minute_summaries() {
 }
 
 #[test]
+fn six_minutes_of_four_hundred_apps_fit_within_a_quarter_mib() {
+    // Read one tick per minute from an ended hour. Even without counting the keys and
+    // indexes, a full summary and its index for every App and minute nearly fill this limit.
+    let scratch = Scratch::new("hour-app-storage");
+    let path = recording_path(&scratch.0);
+    let first = MORNING + 54 * MINUTE;
+    let mut mac = Mac::booted_at(first - MINUTE);
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    let mut second = Second::new();
+    for tick in 1..=6 {
+        second_at(&mut second, &mac, tick, 400);
+        for (index, row) in second.processes.iter_mut().enumerate() {
+            row.program = u32::try_from(index).unwrap();
+        }
+        assert_eq!(
+            process.appender.append(&second, many_apps),
+            Outcome::Written
+        );
+        mac.wait(MINUTE);
+    }
+    process.appender.close();
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    assert!(holds(&path, |name| matches!(name, FileName::Hour { .. })));
+
+    let mut points = Points::with_apps(&[], &[MEMORY]);
+    Reader::new()
+        .read_at(&path, first..MORNING + HOUR, Level::Minute, &mut points)
+        .unwrap();
+    let bytes = points
+        .owners
+        .iter()
+        .map(|file| file.kept_bytes())
+        .sum::<usize>();
+
+    assert_eq!(points.count(), 6);
+    let ranked = points.ranked_apps(MEMORY).unwrap();
+    assert_eq!(ranked.ranked().len(), 400);
+    assert_eq!(ranked.evidence().measured, 2_400);
+    assert!(bytes <= 256 * 1024, "kept {bytes} bytes");
+}
+
+#[test]
 fn an_ended_hour_ranks_from_its_hour_file() {
     // Goal: a chart by App at the minute level ranks an ended hour's Apps from its hour file,
     // which replaces the hour's minute files (docs/recording-format.md, Which file a reader
