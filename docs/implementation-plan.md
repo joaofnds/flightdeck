@@ -128,6 +128,8 @@ The [ranked candidate](r7-ac.md#ranked-interaction) peaked at 671.63 MiB across 
 
 On a [populated day with four visible App histories](https://github.com/joaofnds/boards/issues/463#issuecomment-7804715597), the reader retained 2,765,804 App summaries. Their 104-byte entries accounted for 274 MiB of the 298 MiB the range added to the reader’s requested heap. The four plotted series added 5 MiB. In the desktop, scrolling back freed about 302 MiB of heap allocations, but the process still occupied 697 MiB. In a reader-only trial, packing the summaries after validation reduced the range’s heap increase to 95 MiB and added 84–102 ms to the first read. Keep that extra pass out of the app. Any alternative must preserve the rankings, peaks, evidence and Other lines, and pass the desktop check through shutdown.
 
+In a [reader-only replay of the same day](https://github.com/joaofnds/boards/issues/463#issuecomment-7804919831), storing summaries as each hourly file delivered them cut the median peak footprint from 359.5 to 165.8 MiB and the median first read from 304 to 228 ms. Cached reads including ranking and series preparation took 6.08 and 6.18 ms respectively. All summaries matched. The prototype kept 108,468 full summaries alongside their compact entries. Bound that extra storage for recordings with more missing or refused readings. Verify the result in the desktop through shutdown. Overview already exceeded 256 MiB before the histories came into view.
+
 #### Recorder and builder memory
 
 Choose the workload before each run. Measure peak physical footprint separately for each process, including startup, rollover, sealing and shutdown. Sample both processes together to measure their combined cost. Their independent peaks can occur at different times.
