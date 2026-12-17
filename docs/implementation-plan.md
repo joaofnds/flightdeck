@@ -78,7 +78,7 @@ For each Flightdeck process, including the builder, and their simultaneous total
 | Measure | Workload and existing target |
 | --- | --- |
 | Recording | At rest and at 1,000 forks/s, at most 5% of one core over any five awake minutes and 6% over any awake minute. Apply [both CPU limits](#recording-cpu). Report 100 and 1,744 forks/s separately. Under 0.1% missed awake ticks over a day. Under 5% missed starts during a build with zero drops from a full event list. |
-| Memory and CPU | Recorder and builder each peak at or below 64 MiB in normal use. Apply the [memory limits](#recorder-and-builder-memory) for capacity and repair. Desktop within 1 GiB. [Hidden desktop](#hidden-desktop-cpu) below 0.1% of one core over any five consecutive awake minutes, even on recorder failure. Visible Overview below 3%. |
+| Memory and CPU | Recorder and builder each peak at or below 64 MiB in normal use. Apply the [memory limits](#recorder-and-builder-memory) for capacity and repair. [Desktop peak](#desktop-memory) at most 256 MiB. [Hidden desktop](#hidden-desktop-cpu) below 0.1% of one core over any five consecutive awake minutes, even on recorder failure. Visible Overview below 3%. |
 | Storage | At 1,000 processes, under 1.5 GB kept for a day and under 4 GiB written per day. Measure a real 24 hours including open files, sealing, summaries, retries and filesystem costs. Separate physical writes from logical bytes. |
 | Interaction | Overview and Apps with rankings, 1,320 × 900 points, at least 1,000 processes, 15 and 60 minutes. Reopen a closed window after 1 minute, 20 minutes and over an hour within 150 ms at p95. Keep range switch, hold, hover, scroll into view and [live updates](#reopen-freshness) each within 100 ms at p95. Check freshness on every reopen. |
 | Longer ranges | After the switch, reopen and switch with ranking within 100 ms through one day and 500 ms at 30 days, p95. Report a week and 90 days. Keep first, warm and verified cold results separate. |
@@ -112,6 +112,12 @@ Measure the desktop process alone while its window is closed. Test normal record
 Require less than 300 ms of CPU time in every rolling 300 awake seconds. Report the highest CPU use over any 60 awake seconds separately. A short burst counts toward the five-minute total but has no separate limit.
 
 Measure at least five consecutive awake minutes per condition. Never combine separate waits. Bound the uncertainty at both edges of each window. A lower bound of 300 ms or more fails the check. A pass requires the upper bound to stay below 300 ms throughout. Leave shorter or inconclusive observations open.
+
+#### Desktop memory
+
+Measure the desktop process's peak physical footprint from launch through exit. Compare the kernel's lifetime maximum with 268,435,456 bytes. Include opening the window, switching between ranked Overview and Apps, and inspecting a historical spike. Keep the same process through those interactions so the peak includes any memory retained across views. A sample above the limit establishes a miss. Samples below it alone cannot establish a pass.
+
+The [ranked candidate](r7-ac.md#ranked-interaction) peaked at 671.63 MiB across Overview and Apps. Even [Apps alone](r7-ac.md#desktop) reached 269.8 MiB. Both exceed the budget. The [sparse day replay](#execution-index) reached 241.3 MiB on Overview and cannot establish a pass for the full workflow.
 
 #### Recorder and builder memory
 

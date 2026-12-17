@@ -83,7 +83,9 @@ The driver flagged all 480 hover moves because [the input result](../desktop/src
 
 The Apps-only candidate repeat found 756 starts out of an estimated 1,630, a 53.6% shortfall. The baseline found 3,490 of 3,726. Both had zero full-list drops. The combined runs missed 22 of 4,622 on C and 233 of 11,100 on B. These workloads lack an independent host start count. Isolate discovery with known jobs before attributing the difference to the reader or tracker.
 
-Peak desktop footprint was 648.55 / 671.63 MiB in the combined runs, within 1 GiB. After minimizing 60-minute Overview for 61 seconds, one `profile-cycle` per build reached a fresh CPU frame in 26.89 / 60.50 ms. Both advanced the reported second by 61. This is a single minimized-window observation. It cannot certify the first visible frame, login-agent restoration or a reopen p95.
+Peak desktop footprint was 648.55 / 671.63 MiB in the combined runs. Both met the 1 GiB limit in force during the trial and exceed the [current desktop budget](implementation-plan.md#desktop-memory).
+
+After minimizing 60-minute Overview for 61 seconds, one `profile-cycle` per build reached a fresh CPU frame in 26.89 / 60.50 ms. Both advanced the reported second by 61. This is a single minimized-window observation. It cannot certify the first visible frame, login-agent restoration or a reopen p95.
 
 ## What remains open
 
