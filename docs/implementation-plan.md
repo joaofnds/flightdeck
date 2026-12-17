@@ -471,7 +471,9 @@ The [timer](../desktop/src/live_resume_metrics.rs) ends at CPU frame completion.
 
 **Sleep and wake.** A [single-run replay](../recording_files/src/stated.rs) skipped 7,200 seconds across Madrid’s repeated hour. In a controlled six-hour window the first 02:30 showed 51°C. The second 02:30 fell during sleep and showed no reading. The first and last sleeping seconds also stayed empty. Go selected 70°C at wake and Live followed the newest tick at 71°C without changing the six-hour range.
 
-**Remaining evidence.** Verify capacity with populated summaries through 90 days. The sparse picker and drag checks establish reach. Cold ranked timings remain open for [O3](#installed-observations). Keep the [private results](https://github.com/joaofnds/boards/issues/463) separate from release acceptance.
+**One week of summaries.** Prioritize the last few hours, a day and a week for everyday investigation. The recording’s retention period determines how far back the user can go. In a seven-day replay, asking for 30 days showed seven. Three recorded seconds per ten-minute span populated all 1,008 spans. The chart, peak table and CPU rankings agreed with day summaries, with hour summaries and with minute files alone. Selecting the 97°C peak led to the same second in Overview and Apps, with Render leading at 95% CPU. Live returned to Editor at 20%.
+
+**Long-range boundary.** Adding one populated minute on each of the preceding 83 days produced a 90-day range with 251 populated hours. The oldest day was inspectable and the same peak remained selectable. This checks navigation and summary accuracy. Dense 90-day capacity remains unmeasured. Keep cold ranked timings in [O3](#installed-observations) and the [private results](https://github.com/joaofnds/boards/issues/463) separate from release acceptance.
 
 ### Live motion and inspection
 
@@ -621,7 +623,7 @@ Keep the native renderer, independent collector, append path and immutable files
 | R7 | P5, Q1–Q2, R1–R6 | Lead, Codex preflight | Switch blocked | [6b2c6965, isolated rollback passed, process events dropped](#r7-incident-and-release-decision). Release review open. | Run the controlled workload on a suitable Mac. |
 | O1 | R7, release authorization | Release owner | Awaiting release | Pending | Verify the installed build identity and process tree. |
 | Q3 | Q1–Q2, R4–R5 | Codex | Verified in private recordings with a first-frame exception | [f83a8278, 975dac94, worker and cache checks](#q3-verification) | Keep the reopen check in R7. |
-| Q4 | Q3 for private development. R7 and released files switch for rollout | Codex Q4 | Private development | [Sparse history, exact selection, sleep replay and interactive picker](#q4-private-verification). | Verify capacity with populated summaries. |
+| Q4 | Q3 for private development. R7 and released files switch for rollout | Codex Q4 | Private functional checks passed | [Weekly summaries, sparse 90-day boundary, exact selection, sleep replay and interactive picker](#q4-private-verification). | Keep longer ranges opt-in. Ranked timings remain with O3. |
 | V1 | Q3, P5 | Codex | Verified in private recordings | [f75dfda6, spike, hold and return to Live](#v1-verification) | Retain the overlap and rank checks. |
 | C1 | O2, after v1 | Acquisition | Private baseline, installed comparison pending | [8a9e9ef2, sealed replay and reference readings](coverage.md) | Verify conditional fields and repeat on the installed build after O2. |
 | C2 | E3, P2 for identity changes | Acquisition | Verified in private recordings | [34/34 starts in each controlled build and no full-list drops](process-discovery.md#c2-a-build-with-known-descendants) | Keep discovery separate from CPU coverage. [Immediate reaping](process-discovery.md#c2-immediate-and-delayed-reaping) left 16 lower bounds and 16 jobs without CPU evidence. |
