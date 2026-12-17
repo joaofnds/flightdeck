@@ -36,12 +36,17 @@ pub const MACHINE_SERIES_MAX: usize = 16_384;
 /// The most instance labels, such as an interface's name, a file holds, and their text.
 pub const LABELS_MAX: usize = 16_384;
 pub const LABEL_TEXT_BYTES_MAX: usize = 1024 * 1024;
-/// The most rows of each kind one second holds: a tick reads at most 28,384 processes and
-/// coalitions, which `kern.maxproc` and the coalition reader bound, and the tracker drains at most
-/// 16,384 events.
+/// The most rows of each kind the recorder writes in one second.
 pub const SECOND_PROCESSES_MAX: usize = 28_384;
 pub const SECOND_COALITIONS_MAX: usize = 28_384;
 pub const SECOND_EVENTS_MAX: usize = 16_384;
+
+/// Readers and sealers accept a larger tick so a rollback to this version
+/// keeps it intact. Allow one row of each kind per event beside 12,000 live rows.
+pub(crate) const READ_SECOND_EVENTS_MAX: usize = 18_432;
+pub(crate) const READ_SECOND_PROCESSES_MAX: usize = 12_000 + READ_SECOND_EVENTS_MAX;
+pub(crate) const READ_SECOND_COALITIONS_MAX: usize = 12_000 + READ_SECOND_EVENTS_MAX;
+
 /// The most bytes of the machine's facts an open file's header holds.
 pub const FACTS_BYTES_MAX: usize = 16 * 1024;
 /// The entries of a run's program dictionary, from 0.
@@ -139,9 +144,12 @@ const _: () = assert!(FILE_BYTES_MAX < 0xFFFF_FFFF);
 const _: () = assert!(PREFIX_BYTES + HEADER_BYTES_MAX < FILE_BYTES_MAX);
 const _: () = assert!(COLUMNS_MAX * DIRECTORY_ENTRY_BYTES < HEADER_BYTES_MAX);
 const _: () = assert!(FIRST_READ_BYTES >= PREFIX_BYTES);
-const _: () = assert!(SECOND_PROCESSES_MAX <= PROCESS_ROWS_MAX);
-const _: () = assert!(SECOND_COALITIONS_MAX <= COALITION_ROWS_MAX);
-const _: () = assert!(SECOND_EVENTS_MAX <= EVENTS_MAX);
+const _: () = assert!(SECOND_PROCESSES_MAX <= READ_SECOND_PROCESSES_MAX);
+const _: () = assert!(READ_SECOND_PROCESSES_MAX <= PROCESS_ROWS_MAX);
+const _: () = assert!(SECOND_COALITIONS_MAX <= READ_SECOND_COALITIONS_MAX);
+const _: () = assert!(READ_SECOND_COALITIONS_MAX <= COALITION_ROWS_MAX);
+const _: () = assert!(SECOND_EVENTS_MAX <= READ_SECOND_EVENTS_MAX);
+const _: () = assert!(READ_SECOND_EVENTS_MAX <= EVENTS_MAX);
 const _: () = assert!(SECONDS_MAX <= 128);
 const _: () = assert!(FRAME_RAW_BYTES_MAX >= 360 * 9 * 10);
 const _: () = assert!(FRAME_RAW_BYTES_MAX < COLUMN_BYTES_MAX);

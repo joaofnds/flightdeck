@@ -17,6 +17,15 @@ use crate::second::{
 const MINUTE: u64 = 29_000_000;
 const MINUTE_NS: u64 = MINUTE * 60_000_000_000;
 
+impl OpenFileWriter {
+    /// Make a reader fixture with the real piece framing and checksums, bypassing
+    /// the current writer's per-tick admission checks.
+    pub(crate) fn write_fixture_tick(&mut self, second: &Second, sink: &mut impl Write) {
+        self.mark();
+        self.append_items(second, &programs, sink).unwrap();
+    }
+}
+
 fn header() -> OpenHeader<'static> {
     OpenHeader {
         run: [7; 16],
@@ -295,6 +304,51 @@ fn a_second_larger_than_a_piece_spans_pieces_and_reads_back() {
     );
     assert_eq!(file.tables.programs.len(), 9_000);
     assert!(file.tables.program_text.len() > crate::bounds::PIECE_RAW_BYTES_MAX);
+}
+
+fn event_batch(count: u64) -> Second {
+    let mut second = Second::new();
+    second_at(&mut second, 1, 1);
+    second.events.extend((1..=count).map(|number| SecondEvent {
+        number,
+        kind: EventKind::Exec,
+        identity: identity(1),
+        program: 0,
+        exit: None,
+    }));
+    second
+}
+
+#[test]
+#[should_panic(expected = "second.events.len() <= SECOND_EVENTS_MAX")]
+fn the_writer_still_stops_at_the_first_event_older_readers_cannot_read() {
+    // Keep recordings readable by earlier versions. Try one event beyond their limit.
+    let mut writer = OpenFileWriter::new();
+    let mut bytes = Vec::new();
+    writer.begin(&header(), &mut bytes).unwrap();
+    writer
+        .append(&event_batch(16_385), programs, &mut bytes)
+        .unwrap();
+}
+
+#[test]
+fn an_open_tick_past_the_reader_event_limit_leaves_only_the_whole_prefix() {
+    // Keep the preceding tick intact when one extra event invalidates the next tick.
+    let mut writer = OpenFileWriter::new();
+    let mut bytes = Vec::new();
+    writer.begin(&header(), &mut bytes).unwrap();
+    let mut first = Second::new();
+    second_at(&mut first, 0, 1);
+    writer.append(&first, programs, &mut bytes).unwrap();
+    let prefix = writer.whole_length();
+    writer.write_fixture_tick(&event_batch(18_433), &mut bytes);
+
+    let (file, recovered) = read(&bytes);
+
+    assert!(recovered.stopped_early);
+    assert_eq!(recovered.whole_length, prefix);
+    assert_eq!(file.tables.ticks, [first.tick]);
+    assert!(file.events.is_empty());
 }
 
 #[test]

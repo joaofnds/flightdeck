@@ -1727,7 +1727,7 @@ refused_group_seconds_cases! {
         },
         |count| count;
     refuses_a_group_second_of_more_members_than_a_second_holds:
-        |values| values[3] = u64::try_from(crate::bounds::SECOND_PROCESSES_MAX).unwrap(),
+        |values| values[3] = u64::try_from(crate::bounds::READ_SECOND_PROCESSES_MAX).unwrap(),
         |count| count;
     refuses_a_group_second_summing_past_what_a_minute_holds:
         |values| {
@@ -1767,11 +1767,11 @@ macro_rules! group_seconds_at_a_bound_cases {
 
 group_seconds_at_a_bound_cases! {
     reads_a_group_second_of_as_many_members_as_a_second_holds:
-        |values| values[3] = u64::try_from(crate::bounds::SECOND_PROCESSES_MAX - 1).unwrap(),
+        |values| values[3] = u64::try_from(crate::bounds::READ_SECOND_PROCESSES_MAX - 1).unwrap(),
         AppSecond {
             known_sum: 1 << 20,
             known: 1,
-            unknown: u32::try_from(crate::bounds::SECOND_PROCESSES_MAX - 1).unwrap(),
+            unknown: u32::try_from(crate::bounds::READ_SECOND_PROCESSES_MAX - 1).unwrap(),
         };
     reads_a_group_second_summing_what_a_minute_holds:
         |values| {
@@ -2275,6 +2275,83 @@ fn a_seal_whose_events_meet_a_full_disk_fails_with_the_full_disk() {
     let written = MinuteEncoder::new().encode(&open, 1_234, &mut full);
 
     assert_eq!(written.unwrap_err().kind(), std::io::ErrorKind::StorageFull);
+}
+
+#[test]
+fn a_sealed_tick_past_the_reader_process_limit_is_refused() {
+    // Keep the tick bound even if the file fits. Move every process to tick one.
+    let open = open_minute_with(2, 15_217, |offset, second| {
+        if offset == 1 {
+            second.processes.pop().unwrap();
+            for row in &mut second.processes {
+                row.identity.unique_id += 15_217;
+                row.identity.pid += 15_217;
+            }
+        }
+    });
+
+    assert_crowded_tick_refused(&open, super::ids::PROCESS_PRESENCE);
+}
+
+#[test]
+fn a_sealed_tick_past_the_reader_coalition_limit_is_refused() {
+    // Keep the tick bound even if the file fits. Move every coalition to tick one.
+    let open = open_minute_with(2, 1, |offset, second| {
+        second.coalitions.clear();
+        let owners = if offset == 0 {
+            1..=15_217
+        } else {
+            15_218..=30_433
+        };
+        for coalition in owners {
+            second.coalitions.push(SecondCoalition {
+                coalition,
+                usage: Usage::read([0; crate::second::COALITION_READINGS]),
+            });
+        }
+    });
+
+    assert_crowded_tick_refused(&open, super::ids::COALITION_PRESENCE);
+}
+
+fn assert_crowded_tick_refused(open: &DecodedFile, presence: u64) {
+    let mut columns = columns_of(&sealed(open), super::MINUTE_MAGIC);
+    let column = columns
+        .0
+        .iter_mut()
+        .find(|column| column.id == presence)
+        .unwrap();
+    // Each owner has one row. Change only which tick it belongs to.
+    assert_eq!(column.count, 2 * 30_433);
+    column.bytes = [1, 0].repeat(30_433);
+    let bytes = crate::test_files::columns_written(&columns, super::MINUTE_MAGIC).unwrap();
+    let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
+
+    let result = minute.decode_whole(bytes.as_slice(), &mut DecodedFile::new());
+
+    assert!(matches!(result, Err(crate::ReadError::Refused)));
+}
+
+#[test]
+fn a_sealed_tick_past_the_reader_event_limit_is_refused() {
+    // Keep the per-tick bound even within the file limit. Give one tick an extra
+    // exec with valid framing, increasing event numbers and fresh checksums.
+    let open = open_minute_with(1, 1, |_, _| {});
+    let mut columns = columns_of(&sealed(&open), super::MINUTE_MAGIC);
+    let events = columns
+        .0
+        .iter_mut()
+        .find(|column| column.id == super::ids::EVENTS)
+        .unwrap();
+    // Signed varints for tick change, number change, process change, exec, coalition, notice.
+    events.bytes = [0, 2, 0, 4, 0, 0].repeat(18_433);
+    events.count = 6 * 18_433;
+    let bytes = crate::test_files::columns_written(&columns, super::MINUTE_MAGIC).unwrap();
+    let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
+
+    let result = minute.decode_whole(bytes.as_slice(), &mut DecodedFile::new());
+
+    assert!(matches!(result, Err(crate::ReadError::Refused)));
 }
 
 /// A single event column in the extended form, with fresh directory and column CRCs.

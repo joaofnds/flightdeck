@@ -594,7 +594,7 @@ fn group_seconds_handed(
         assert!(rows.contains(&group));
         assert!(second < seconds);
         assert!(members >= 1);
-        assert!(members <= u64::try_from(crate::bounds::SECOND_PROCESSES_MAX).unwrap());
+        assert!(members <= u64::try_from(crate::bounds::READ_SECOND_PROCESSES_MAX).unwrap());
         assert!(one.known_sum.unsigned_abs() <= crate::bounds::MINUTE_SUM_MAX);
         if one.known == 0 {
             assert_eq!(one.known_sum, 0);

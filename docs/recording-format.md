@@ -994,8 +994,10 @@ recordings need not be read (owner, 2026-11-02).
 
 ## Bounds and what the writer does at each
 
-Every bound is a constant of the format. A decoder refuses a file past one. The writer never writes
-past one: it opens a new file with the next part, or it leaves something out and counts it.
+The recorder limits what it appends to each tick. The reader and the sealer accept larger
+ticks so that rolling back to this version preserves the whole recording. Earlier versions
+can mistake a larger tick for a torn tail and seal only the prefix. Keep the smaller append
+limits while those versions can still open the recording.
 
 | Value | Bound | What the writer does |
 |---|---|---|
@@ -1009,7 +1011,9 @@ past one: it opens a new file with the next part, or it leaves something out and
 | Process rows in a minute file, over all its seconds | 131,072 | A new part before passing it. |
 | Coalition rows in a minute file, the same | 131,072 | The same. |
 | Processes or coalitions in a file's tables | 131,072 | Held by the rows' bound. |
-| Process or coalition rows in a second | 28,384 each | The rows past it are left out and counted. |
+| Process or coalition rows in a second | 30,432 each | Append up to 28,384 each and count the rows left out. |
+| Process events in a second | 18,432 | Append up to 16,384 and count dropped starts, execs and exits separately. |
+| Process events in a minute file | 131,072 | A new part before passing it. |
 | Programs in a minute file | 16,384, and 4 MiB of names | A new part before passing it.* |
 | Apps and process groups in a minute file | 16,384 each | Held by the programs' bound. |
 | Whole-Mac series in a minute file | 16,384 | A new part before passing it; a seal refuses an open file naming more. |
@@ -1080,7 +1084,7 @@ It checks, before any value is used:
   count against the second count;
 - each process group's seconds against the file: one group's segment for each group of the group
   table and the column consumed exactly where a read decodes every group, each set bit of a bitmap
-  under the second count, each second's members at least one and at most 28,384, a second's
+  under the second count, each second's members at least one and at most 30,432, a second's
   process bound, and each sum within the minute's sum bound;
 - every index against its table: process, program, coalition, interface, disk, state, App, process
   group and run;

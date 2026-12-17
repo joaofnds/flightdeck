@@ -1091,7 +1091,7 @@ struct GroupMembers {
     unavailable: u16,
 }
 
-const _: () = assert!(crate::bounds::SECOND_PROCESSES_MAX < 1 << 16);
+const _: () = assert!(crate::bounds::READ_SECOND_PROCESSES_MAX < 1 << 16);
 
 impl GroupMembers {
     fn add(&mut self, member: Member) -> Result<(), Refusal> {

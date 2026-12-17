@@ -409,6 +409,8 @@ trait OwnerRow<const READINGS: usize>: Copy {
     const ABSENCES: u64;
     /// The most rows of this kind a file holds.
     const ROWS_MAX: usize;
+    /// The most rows of this kind the reader accepts in a single tick.
+    const SECOND_ROWS_MAX: usize;
 
     /// The column of `reading`'s values.
     fn values(reading: usize) -> u64;
@@ -436,6 +438,7 @@ impl OwnerRow<PROCESS_READINGS> for DecodedProcess {
     const PRESENCE: u64 = ids::PROCESS_PRESENCE;
     const ABSENCES: u64 = ids::PROCESS_ABSENCES;
     const ROWS_MAX: usize = PROCESS_ROWS_MAX;
+    const SECOND_ROWS_MAX: usize = crate::bounds::READ_SECOND_PROCESSES_MAX;
 
     fn values(reading: usize) -> u64 {
         ids::process_values(reading)
@@ -479,6 +482,7 @@ impl OwnerRow<COALITION_READINGS> for DecodedCoalition {
     const PRESENCE: u64 = ids::COALITION_PRESENCE;
     const ABSENCES: u64 = ids::COALITION_ABSENCES;
     const ROWS_MAX: usize = COALITION_ROWS_MAX;
+    const SECOND_ROWS_MAX: usize = crate::bounds::READ_SECOND_COALITIONS_MAX;
 
     fn values(reading: usize) -> u64 {
         ids::coalition_values(reading)
@@ -717,6 +721,12 @@ impl MinuteFile {
             if count > Row::ROWS_MAX {
                 return Err(ReadError::Refused);
             }
+        }
+        if places[..seconds.len()]
+            .iter()
+            .any(|&count| count > Row::SECOND_ROWS_MAX)
+        {
+            return Err(ReadError::Refused);
         }
         let first = rows.len();
         by_second_ranges(seconds, &mut places, first, Row::range);
@@ -959,7 +969,7 @@ impl MinuteFile {
             }
 
             let count = &mut counts[index];
-            if *count == crate::bounds::SECOND_EVENTS_MAX {
+            if *count == crate::bounds::READ_SECOND_EVENTS_MAX {
                 return Err(ReadError::Refused);
             }
 

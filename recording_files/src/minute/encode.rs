@@ -16,7 +16,7 @@ use crate::Refusal;
 use crate::apps::{AppGrouping, slice};
 use crate::bounds::{
     COALITION_ROWS_MAX, MACHINE_SERIES_MAX, MACHINE_VALUES_PER_SECOND_MAX, MINUTE_SUM_MAX,
-    NAME_BYTES_MAX, PROCESS_ROWS_MAX, PROGRAMS_MAX, SECOND_PROCESSES_MAX, SECONDS_MAX,
+    NAME_BYTES_MAX, PROCESS_ROWS_MAX, PROGRAMS_MAX, READ_SECOND_PROCESSES_MAX, SECONDS_MAX,
 };
 use crate::column::{
     FORM_NAMES, FORM_SIGNED, FORM_UNSIGNED, Measured, Segments, StreamedColumnWriter, WriteAt,
@@ -213,7 +213,7 @@ impl<Visitor: Visit> Visit for TickCheck<'_, Visitor> {
 
     fn process_row(&mut self, row: &DecodedProcess) -> Result<(), Refusal> {
         if self.census || !self.network.rows.is_empty() {
-            if self.network.owners.len() == SECOND_PROCESSES_MAX {
+            if self.network.owners.len() == READ_SECOND_PROCESSES_MAX {
                 return Err(Refusal);
             }
 
@@ -502,7 +502,7 @@ impl MinuteEncoder {
             series: Vec::with_capacity(MACHINE_SERIES_MAX + MACHINE_VALUES_PER_SECOND_MAX),
             processes: Owners::with_room(presence),
             network: NetworkStaged {
-                owners: Vec::with_capacity(SECOND_PROCESSES_MAX),
+                owners: Vec::with_capacity(READ_SECOND_PROCESSES_MAX),
                 rows: Vec::with_capacity(PROCESS_ROWS_MAX),
             },
             coalitions: Owners::with_room(Rows::with_capacity(COALITION_ROWS_MAX)),
@@ -1560,7 +1560,7 @@ struct NetworkReading {
 }
 
 const _: () = {
-    assert!(SECOND_PROCESSES_MAX <= 1 << 16);
+    assert!(READ_SECOND_PROCESSES_MAX <= 1 << 16);
     assert!(SECONDS_MAX <= 1 << 16);
     assert!(size_of::<NetworkReading>() == size_of::<NetworkRow>());
 };

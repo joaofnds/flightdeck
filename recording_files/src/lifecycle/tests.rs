@@ -10,6 +10,7 @@ use crate::period::{Period, PeriodFile};
 use crate::second::{RESIDENT_BYTES, Second};
 
 mod backlog;
+mod capacity;
 mod exits;
 mod recovery;
 

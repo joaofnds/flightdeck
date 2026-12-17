@@ -14,7 +14,7 @@ use super::{MINUTE_MAGIC, SECONDS_BITMAP_WORDS, SPANS, SpanTotals};
 use crate::apps::KeyKind;
 use crate::bounds::{
     COLUMN_BYTES_MAX, FACTS_BYTES_MAX, MINUTE_SUM_MAX, NAME_BYTES_MAX, PROGRAMS_MAX,
-    SECOND_PROCESSES_MAX, SECONDS_MAX,
+    READ_SECOND_PROCESSES_MAX, SECONDS_MAX,
 };
 use crate::column::{CheckedColumns, ColumnFile, Entry};
 use crate::compression::Decompressor;
@@ -685,7 +685,7 @@ fn group_seconds_decode(
             let unknown = cursor.unsigned_u32()?;
             read = read.strict_add(2);
             let members = u64::from(known).strict_add(u64::from(unknown));
-            if members == 0 || members > u64_from_usize(SECOND_PROCESSES_MAX) {
+            if members == 0 || members > u64_from_usize(READ_SECOND_PROCESSES_MAX) {
                 return Err(Refusal);
             }
             let mut known_sum = 0_i64;
