@@ -142,7 +142,8 @@ impl TextInput {
         let run = gpui::TextRun {
             len: text.len(),
             font: style.font(),
-            color: style.color,
+            // A deferred menu paints outside the page's inherited text colour.
+            color: rgb(crate::charts::TEXT).into(),
             background_color: None,
             underline: None,
             strikethrough: None,
