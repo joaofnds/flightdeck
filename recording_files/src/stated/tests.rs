@@ -10,6 +10,35 @@ fn output(label: &str) -> PathBuf {
 }
 
 #[test]
+fn sleep_advances_the_tick_and_continuous_clock_but_gives_no_rate_at_wake() {
+    // Goal: a wake keeps the run and leaves the sleeping seconds unmeasured.
+    // Method: read the clocks from an open file across a three-second sleep.
+    let output = output("wake");
+    let written = write("second 6000\nwake 6004\nsecond 6005\n", &output);
+    assert_eq!(written, Ok(3));
+    let path = std::fs::read_dir(output.join("open"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let mut file = crate::open_file::DecodedFile::new();
+
+    let status = crate::open_file::OpenFileReader::new()
+        .read(&std::fs::File::open(path).unwrap(), &mut file);
+
+    assert!(!status.stopped_early);
+    let ticks = &file.tables.ticks;
+    assert_eq!(ticks.len(), 3);
+    assert_eq!(ticks[1].tick, 4);
+    assert_eq!(ticks[1].continuous_ns, 5_000_000_000);
+    assert_eq!(ticks[1].awake_ns, 2_000_000_000);
+    assert_eq!(ticks[1].elapsed_ns, None);
+    assert_eq!(ticks[2].awake_ns, 3_000_000_000);
+    assert_eq!(ticks[2].elapsed_ns, Some(1_000_000_000));
+}
+
+#[test]
 fn write_writes_the_readings_the_text_states() {
     // Goal: the recording holds each second the text states, with the readings stated for it.
     // Method: state three seconds of one CPU, idle, then busy 30 and 60 of its 100 ticks, each
@@ -136,12 +165,18 @@ macro_rules! refusal_cases {
                 let written = write($text, &output);
 
                 assert_eq!(written, Err($refusal.to_owned()));
+                assert!(!output.exists());
             }
         )*
     };
 }
 
 refusal_cases! {
+    wake_past_the_clock: "second 0\nwake 18446744073" => "line 2: run exceeds the continuous clock";
+    second_past_the_clock: "second 18446744074" => "line 1: wall time exceeds the clock";
+    wake_needs_a_prior_second: "wake 5" => "line 1: wake needs a previous second in this run";
+    wake_needs_a_gap: "second 5\nwake 6" => "line 2: wake must skip at least one second";
+    wake_cannot_go_back: "second 5\nwake 4" => "line 2: wake must skip at least one second";
     write_refuses_a_text_of_no_second: "# Nothing.\n" => "the text states no second";
     write_refuses_a_reading_before_any_second:
         "reading memory_pressure 1\n" => "line 1: reading comes before any second";

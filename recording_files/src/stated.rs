@@ -10,6 +10,9 @@
 //!   second begins the first run without it.
 //! - `second WALL_SECOND`: begins a second. A run's seconds follow one another a second apart,
 //!   and its first second gives no rate, since no second before it gives a counter's change.
+//! - `wake WALL_SECOND`: the first reading after sleeping through at least one second.
+//!   The schedule and continuous clock advance through sleep. The awake clock advances one
+//!   second and rates resume on the next consecutive tick.
 //! - `reading NAME[.INSTANCE] VALUE`: a whole-Mac reading of the second, by its name in
 //!   `machine::MACHINE_READINGS`, of instance 0 where the statement names none. A counter's value
 //!   is its change in the second. A reading the second does not state is missing from it.
@@ -20,7 +23,7 @@
 //!   `second::PROCESS_READING_NAMES`. A counter's value is its change in the second. A reading
 //!   the process does not state reads zero.
 //!
-//! The text states no coalition, no fork, exec or exit, no missed tick, and no label of an
+//! The text states no coalition, no fork, exec or exit, and no label of an
 //! instance, so an interface has no name and a frequency state no clock.
 use std::path::Path;
 
@@ -159,10 +162,10 @@ impl Writing {
                 self.second_end()?;
                 self.run_end();
             }
-            "second" => {
+            "second" | "wake" => {
                 let wall_second = number(&mut words, statement)?;
                 self.second_end()?;
-                self.second_begin(wall_second)?;
+                self.second_begin(wall_second, statement == "wake")?;
             }
             "reading" => {
                 let series = self.state_series(&mut words, statement)?;
@@ -318,7 +321,7 @@ impl Writing {
 
     /// Begins the second at `wall_second`, the next of its run, beginning the run where the
     /// text has begun none.
-    fn second_begin(&mut self, wall_second: u64) -> Result<(), String> {
+    fn second_begin(&mut self, wall_second: u64, wake: bool) -> Result<(), String> {
         if wall_second >= WALL_DAY_END * DAY_SECONDS {
             return Err(format!(
                 "second {wall_second} is past the last day a file names"
@@ -330,23 +333,41 @@ impl Writing {
         let Some(run) = &mut self.run else {
             unreachable!("the run was begun above");
         };
-        if let Some(last) = run.wall_second_last {
-            if wall_second != last.strict_add(1) {
+        let awake_ns = if let Some(last) = run.wall_second_last {
+            let next = last.strict_add(1);
+            if wake {
+                if wall_second <= next {
+                    return Err("wake must skip at least one second".into());
+                }
+                run.tick_next = run.tick_next.strict_add(wall_second.strict_sub(next));
+            } else if wall_second != next {
                 return Err(format!(
                     "second {wall_second} does not follow second {last}; begin another run with \
                      run"
                 ));
             }
-        }
+            self.second.tick.awake_ns.strict_add(SECOND_NS)
+        } else if wake {
+            return Err("wake needs a previous second in this run".into());
+        } else {
+            SECOND_NS
+        };
 
-        let clock_ns = run.tick_next.strict_add(1).strict_mul(SECOND_NS);
+        let wall_ns = wall_second
+            .checked_mul(SECOND_NS)
+            .ok_or("wall time exceeds the clock")?;
+        let continuous_ns = run
+            .tick_next
+            .strict_add(1)
+            .checked_mul(SECOND_NS)
+            .ok_or("run exceeds the continuous clock")?;
         self.second.clear();
         self.second.tick = Tick {
             tick: run.tick_next,
-            wall_ns: wall_second.strict_mul(SECOND_NS),
-            continuous_ns: clock_ns,
-            awake_ns: clock_ns,
-            elapsed_ns: (run.tick_next > 0).then_some(SECOND_NS),
+            wall_ns,
+            continuous_ns,
+            awake_ns,
+            elapsed_ns: (run.tick_next > 0 && !wake).then_some(SECOND_NS),
             sources: 0,
         };
         run.tick_next = run.tick_next.strict_add(1);

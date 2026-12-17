@@ -866,6 +866,78 @@ fn extended_ranges_distinguish_repeated_times_and_leave_the_gap_empty(cx: &mut T
 
 #[cfg(feature = "automation")]
 #[gpui::test]
+fn extended_ranges_keep_sleep_empty_and_follow_the_latest_tick_after_wake(cx: &mut TestAppContext) {
+    // Keep a two-hour sleep empty in a single run. End the last pair on an hour
+    // boundary so even the coarsest chart includes the whole span after wake.
+    use super::tests::HOUR_SECONDS;
+    use crate::time_range::{Navigation, Range};
+
+    let path = recording_path("files-sleep-wake");
+    let first = MORNING - 4;
+    let before = first + 1;
+    let asleep = before + HOUR_SECONDS;
+    let wake = before + 2 * HOUR_SECONDS + 1;
+    let latest = wake + 1;
+    let text = format!(
+        "cpus 1 1
+         second {first}
+         reading cpu_celsius 50
+         second {before}
+         reading cpu_celsius 51
+         wake {wake}
+         reading cpu_celsius 70
+         second {latest}
+         reading cpu_celsius 71"
+    );
+    assert_eq!(recording_files::stated::write(&text, &path), Ok(4));
+    let (page, mut context) = window_from_files_on(cx, "cpu", path, latest + 1);
+    show_every_chart(&mut context);
+    page.update(&mut context, |page, cx| page.extend_ranges(cx).unwrap());
+    context.run_until_parked();
+
+    page.update(&mut context, |page, cx| {
+        page.set_range(Range::minutes(360), cx);
+    });
+    context.run_until_parked();
+    assert_eq!(temperatures_drawn(&page, &context), [50.0, 70.0]);
+    page.read_with(&context, |page, _| {
+        assert_eq!(page.files_point_span(0).unwrap().end, MORNING);
+        assert_eq!(page.files_point_span(1).unwrap().end, latest + 1);
+    });
+
+    let held = [before, before + 1, asleep, wake - 1, wake].map(|second| {
+        page.update(&mut context, |page, cx| {
+            page.navigate_range(Navigation::At(second), cx).unwrap();
+        });
+        context.run_until_parked();
+        let shown = page.read_with(&context, |page, _| page.shown_second());
+        (shown, celsius_shown(&page, &context))
+    });
+    assert_eq!(
+        held,
+        [
+            (Some(before), Some(51.0)),
+            (Some(before + 1), None),
+            (Some(asleep), None),
+            (Some(wake - 1), None),
+            (Some(wake), Some(70.0)),
+        ]
+    );
+
+    page.update(&mut context, LiveDashboard::pause);
+    context.run_until_parked();
+
+    page.read_with(&context, |page, _| {
+        assert!(!page.holds_second());
+        assert_eq!(page.shown_second(), Some(latest));
+        assert_eq!(page.range_custom_minutes(), 360);
+    });
+    assert_eq!(celsius_shown(&page, &context), Some(71.0));
+    close_dashboard_window(&mut context, &page);
+}
+
+#[cfg(feature = "automation")]
+#[gpui::test]
 fn extended_ranges_release_a_held_reading_when_its_minute_expires(cx: &mut TestAppContext) {
     // Advance the retention clock across the first sealed minute without an append.
     let path = recording_path("files-day-expiry");
