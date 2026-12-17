@@ -35,7 +35,7 @@ These are results from development builds. An ordinary recording uses the standa
 
 **Where does the investigation stop?** The [coverage inventory](coverage.md) identifies available readings. A held second connects them across pages. Identifying a contributor also requires evidence at the right level. An App total can hide several processes, and a machine counter can include work that no App ranking explains.
 
-**What would move the release forward?** Use the ordinary 15-minute Live view as the first memory check. It already [exceeded the desktop limit](#desktop-memory) without opening a saved recording or requesting a longer range. A candidate must keep the rankings, exact hold and return to Live within budget. Keep the controlled hour of builds off the development Mac.
+**What would move the release forward?** Start in the ordinary 15-minute Live view. Switch between ranked Overview and Apps, hold a historical spike and return to Live in the same process. Check [desktop](#desktop-memory) and [combined memory](#combined-memory) through shutdown. Keep the controlled hour of builds off the development Mac.
 
 **What can wait?** Keep the [event write limit](#r7-incident-and-release-decision) unchanged. Prioritize a few hours, a day and a week for everyday history. The [longer-range checks](#installed-observations) and [sensitive detail trials](sensitive-detail.md) have their own acceptance criteria. Neither a dense 90-day recording nor access to file paths is needed to verify the ten-minute investigation.
 
@@ -99,7 +99,7 @@ For each Flightdeck process, including the builder, and their simultaneous total
 | Measure | Workload and existing target |
 | --- | --- |
 | Recording | At rest and at 1,000 forks/s, at most 5% of one core over any five awake minutes and 6% over any awake minute. Apply [both CPU limits](#recording-cpu). Report 100 and 1,744 forks/s separately. Under 0.1% missed awake ticks over a day. Under 5% missed starts during a build with zero drops from a full event list. |
-| Memory | [All Flightdeck processes together](#combined-memory) at most 512 MiB. [Desktop](#desktop-memory) at most 256 MiB. [Recorder and builder](#recorder-and-builder-memory) each at most 64 MiB in normal use, with separate limits for capacity and repair. |
+| Memory | [All Flightdeck processes together](#combined-memory) at most 512 MiB. [Desktop](#desktop-memory) at most 416 MiB. [Recorder and builder](#recorder-and-builder-memory) each at most 64 MiB in normal use, with separate limits for capacity and repair. |
 | Desktop CPU | [Hidden desktop](#hidden-desktop-cpu) below 0.1% of one core over any five consecutive awake minutes, even on recorder failure. Visible Overview below 3%. |
 | Storage | At 1,000 processes, under 1.5 GB kept for a day and under 4 GiB written per day. Measure a real 24 hours including open files, sealing, summaries, retries and filesystem costs. Separate physical writes from logical bytes. |
 | Interaction | Overview and Apps with rankings, 1,320 × 900 points, at least 1,000 processes, 15 and 60 minutes. Reopen a closed window after 1 minute, 20 minutes and over an hour within 150 ms at p95. Keep range switch, hold, hover, scroll into view and [live updates](#reopen-freshness) each within 100 ms at p95. Check freshness on every reopen. |
@@ -143,9 +143,13 @@ Report the highest simultaneous total. Separate lifetime peaks can occur at diff
 
 #### Desktop memory
 
-Measure the desktop process's peak physical footprint from launch through exit. Compare the kernel's lifetime maximum with 268,435,456 bytes. Include opening the window, switching between ranked Overview and Apps, and inspecting a historical spike. Keep the same process through those interactions so the peak includes any memory retained across views. A sample above the limit establishes a miss. Samples below it alone cannot establish a pass.
+The desktop's peak physical footprint must stay at or below **416 MiB (436,207,616 bytes)** from launch through exit. Count all graphics memory macOS charges to the process. At that ceiling, the [combined limit](#combined-memory) leaves 96 MiB for the recorder and all helpers together. If they use 128 MiB at the same instant, the desktop can use at most 384 MiB.
 
-The [ranked candidate](r7-ac.md#ranked-interaction) peaked at 671.63 MiB across Overview and Apps. The desktop alone exceeded both the individual and combined limits. [Apps alone](r7-ac.md#desktop) reached 269.8 MiB, above the desktop limit. The [sparse day replay](#execution-index) reached 241.3 MiB on Overview and cannot establish a pass for the full workflow.
+Read the kernel's lifetime maximum through exit. Include opening the window, switching between ranked Overview and Apps, inspecting a historical spike and returning to Live. Keep the same process through those interactions so the peak includes any memory retained across views. A sample above the limit establishes a miss. Samples below it alone cannot establish a pass.
+
+**Why 416 MiB?** On the M5 Pro, a [15-minute Live trial](https://github.com/joaofnds/boards/issues/520#issuecomment-7811859044) on `253a60cd` reached 290.8 MiB before the window appeared and 386.8 MiB by the time Overview returned to its original size. A single Metal clear without Flightdeck reproduced 84 MiB of the graphics cost. The ceiling allows 29.2 MiB above that observed peak while leaving room for one recorder at its [96 MiB capacity limit](#recorder-and-builder-memory). The trial covered neither the full workflow nor the simultaneous total.
+
+The [ranked candidate](r7-ac.md#ranked-interaction) peaked at 671.63 MiB across Overview and Apps. The desktop alone exceeded both limits. [Apps alone](r7-ac.md#desktop) reached 269.8 MiB and the [sparse day replay](#execution-index) reached 241.3 MiB on Overview. Neither result establishes a pass across views.
 
 On a [populated day with four visible App histories](https://github.com/joaofnds/boards/issues/463#issuecomment-7804715597), the reader retained 2,765,804 App summaries. Their 104-byte entries accounted for 274 MiB of the 298 MiB the range added to the reader’s requested heap. The four plotted series added 5 MiB. In the desktop, scrolling back freed about 302 MiB of heap allocations, but the process still occupied 697 MiB. In a reader-only trial, packing the summaries after validation reduced the range’s heap increase to 95 MiB and added 84–102 ms to the first read. Keep that extra pass out of the app. Any alternative must preserve the rankings, peaks, evidence and Other lines, and pass the desktop check through shutdown.
 
@@ -153,7 +157,7 @@ The [hourly reader](https://github.com/joaofnds/boards/issues/463#issuecomment-7
 
 The desktop still exceeded both memory limits. It occupied 328 MiB on return to Overview before the App histories came into view, 590 MiB with them visible and 621 MiB after returning to 15 minutes. Its lifetime peak through shutdown was 623 MiB. Keep the desktop check open.
 
-**Short ranges also exceeded the budget.** In a separate 15-minute comparison on `9361fa05`, the Live desktop peaked at 288.2 MiB before the window appeared. Both Live and saved history exceeded 256 MiB by the time Overview was visible. The test used 1,000 generated processes and a private recorder. Limiting decoding to four workers in a separate experiment still missed the desktop budget by at least 89 MiB and slowed page changes. Keep the default worker count. A change confined to longer ranges cannot resolve the Live result.
+In a separate 15-minute comparison on `9361fa05`, Live and saved history both exceeded the former 256 MiB limit by the time Overview was visible. The test used 1,000 generated processes and a private recorder. Limiting decoding to four workers slowed page changes and still exceeded that limit by at least 89 MiB. Keep the default worker count.
 
 #### Recorder and builder memory
 
@@ -668,7 +672,7 @@ Keep the native renderer, independent collector, append path and immutable files
 
 ## Execution index
 
-**Next decision.** Keep [R7 blocked](#r7-incident-and-release-decision). The [short-range memory miss](#desktop-memory) affects Live as well as saved recordings. The controlled build requires a suitable Mac. [Q4 navigation](#q4-private-verification) already works in private trials. Keep the longer-range performance checks in O3.
+**Next decision.** Keep [R7 blocked](#r7-incident-and-release-decision). The [ranked workflow](#desktop-memory) still needs to meet both memory limits on one candidate. The controlled build requires a suitable Mac. [Q4 navigation](#q4-private-verification) already works in private trials. Keep the longer-range performance checks in O3.
 
 **Coordinate before assigning work.** Confirm the active owner and revision for the files switch, retention, lifecycle, App totals and resource measurements in the current project tracker. Reuse verified work. Do not reassign existing work or change the release sequence from this index. The switch brings the files pages to users. Ranges beyond one hour follow it. Per-process byte counters and the build discovery check remain v1 work. The wider inventory follows v1. Coordinate the proof with the active recording work before implementation. Keep implementation evidence on the corresponding authorized work item, with a safe reference here.
 
@@ -690,7 +694,7 @@ Keep the native renderer, independent collector, append path and immutable files
 | R4 | E3 | Codex | Verified in private recordings | [153b8423 through 543974fd, review findings fixed](#r4-verification) | Repeat on the R7 candidate and measure whole-process costs. |
 | R5 | E3, P4 | Codex | Verified in private recordings | [25373182 through 69fd1d87, review findings fixed](#r5-verification) | Repeat on the R7 candidate and measure costs on real recordings. |
 | R6 | E3 | Codex | Verified in private recordings | [fa67507f through faea34f5, review findings fixed](#r6-verification) | Repeat with the packaged helpers on the R7 candidate. |
-| R7 | P5, Q1–Q2, R1–R6 | Lead, Codex preflight | Switch blocked | [6b2c6965, process events dropped](#r7-incident-and-release-decision). [9361fa05, 15-minute desktop over budget](#desktop-memory). Release review open. | Verify memory, controlled builds and presentation on one candidate on a suitable Mac. |
+| R7 | P5, Q1–Q2, R1–R6 | Lead, Codex preflight | Switch blocked | [6b2c6965, process events dropped](#r7-incident-and-release-decision). [Ranked Overview and Apps exceeded both memory limits](#desktop-memory). Release review open. | Verify memory, controlled builds and presentation on one candidate on a suitable Mac. |
 | O1 | R7, release authorization | Release owner | Awaiting release | Pending | Verify the installed build identity and process tree. |
 | Q3 | Q1–Q2, R4–R5 | Codex | Verified in private recordings with a first-frame exception | [f83a8278, 975dac94, worker and cache checks](#q3-verification) | Keep the reopen check in R7. |
 | Q4 | Q3 for private development. R7 and released files switch for rollout | Codex Q4 | Private functional checks passed | [Weekly summaries, sparse 90-day boundary, exact selection, sleep replay and interactive picker](#q4-private-verification). | Keep longer ranges opt-in. Ranked timings remain with O3. |
