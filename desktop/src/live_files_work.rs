@@ -227,12 +227,12 @@ impl LiveDashboard {
             return;
         }
         let again = std::mem::take(&mut chart.work).refresh || chart.opening_wake;
-        let route = self.files_page_route();
         let visible = !matches!(self.presence, Presence::Hidden | Presence::Hiding)
             && !self.settings.open
             && !self.inspecting_processes();
-        let current = route.is_some_and(|route| self.page_selection(route) == **selection);
-        if current && visible {
+        let visible_route = self.files_page_route().filter(|_| visible);
+        let current = visible_route.is_some_and(|route| self.page_selection(route) == **selection);
+        if current {
             let first = finished.page.panels_seconds.start;
             let changed = self.publish_page(selection.route, finished);
             if let Some(preview) = &self.preview
@@ -257,15 +257,10 @@ impl LiveDashboard {
                 self.measure_files_frame_drawn();
             }
         } else if let Some(chart) = &mut self.files_chart {
-            chart.reader = finished.page.reader;
-            chart.seconds_reader = finished.page.seconds_reader;
-            chart.cores.reader = finished.page.cores.reader;
-            chart.watch = finished.page.watch;
-            chart.opening_wake = true;
+            finished.discard(chart, visible_route);
         }
-        if visible
-            && (again || !current)
-            && let Some(route) = route
+        if (again || !current)
+            && let Some(route) = visible_route
         {
             self.schedule_page(route, false, cx);
         }
@@ -409,6 +404,24 @@ impl Job {
 }
 
 impl Finished {
+    fn discard(self, chart: &mut FilesChart, visible_route: Option<&str>) {
+        // A scroll can supersede the read that borrowed the spare.
+        // Return its room without publishing the obsolete selection.
+        if visible_route == Some("overview")
+            && self.page.route == "overview"
+            && self.read.is_ok()
+            && self.page.shares_points(chart)
+        {
+            chart.spare = Some(Box::new(self.page.points.emptied()));
+        }
+
+        chart.reader = self.page.reader;
+        chart.seconds_reader = self.page.seconds_reader;
+        chart.cores.reader = self.page.cores.reader;
+        chart.watch = self.page.watch;
+        chart.opening_wake = true;
+    }
+
     pub(super) fn opened(self, chart: &mut FilesChart) -> Result<(), String> {
         let (_, watched, read) = self.publish(chart);
         read.map_err(|error| format!("Recording unchanged: {error}"))?;
@@ -448,13 +461,7 @@ impl Finished {
             chart.panels = panels;
         }
         let previous = std::mem::replace(&mut chart.page, *self.page);
-        if self.read.is_ok()
-            && previous.route == chart.page.route
-            && previous.points.level() == super::Level::Second
-            && chart.page.points.level() == super::Level::Second
-            && previous.points.reads_as(&chart.page.points)
-            && previous.shares_table(&chart.panels_seconds)
-        {
+        if self.read.is_ok() && previous.shares_points(chart) {
             chart.spare = Some(Box::new(previous.points.emptied()));
         }
         (

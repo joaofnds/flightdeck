@@ -3250,6 +3250,35 @@ fn overview_reuses_both_tables_between_the_default_range_and_an_hour(cx: &mut Te
 }
 
 #[gpui::test]
+fn overview_reuses_the_table_of_a_superseded_hour_read(cx: &mut TestAppContext) {
+    // Warm both tables, then change the range before the worker runs.
+    // The replacement should fill the borrowed table with only the new range.
+    let path = recording_each_minute("overview-superseded", 60);
+    let newest = MORNING + 59 * 60;
+    let page = page_from_files_on(cx, "overview", path, newest);
+    page.update(cx, |page, cx| page.set_range(Range::Last(HOUR_SECONDS), cx));
+    cx.run_until_parked();
+    let borrowed = page.read_with(cx, |page, _| {
+        let chart = page.files_chart_shown().unwrap();
+        std::ptr::from_ref(chart.points.place(0)).addr()
+    });
+    tick_and_read(cx, &page);
+
+    page.update(cx, |page, cx| {
+        page.files_chart_read(cx);
+        assert!(page.files_loading());
+        page.set_range(Range::History, cx);
+    });
+    cx.run_until_parked();
+
+    page.read_with(cx, |page, _| {
+        assert_fresh(page, newest);
+        let chart = page.files_chart_shown().unwrap();
+        assert_eq!(std::ptr::from_ref(chart.points.place(0)).addr(), borrowed);
+    });
+}
+
+#[gpui::test]
 fn overview_releases_the_hour_table_for_a_one_minute_view(cx: &mut TestAppContext) {
     // Warm both hour tables. Check the worker cannot take the spare for
     // a one-minute view and the next publication releases the old hour.

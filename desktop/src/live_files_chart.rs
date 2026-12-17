@@ -1246,6 +1246,14 @@ impl Page {
                 && Self::keeps_range(self.route, seconds))
     }
 
+    fn shares_points(&self, other: &Self) -> bool {
+        self.route == other.route
+            && self.points.level() == Level::Second
+            && other.points.level() == Level::Second
+            && self.points.reads_as(&other.points)
+            && self.shares_table(&other.panels_seconds)
+    }
+
     fn take_spare(&mut self, level: Level, seconds: &std::ops::Range<u64>) -> Option<Box<Points>> {
         self.spare
             .take()
