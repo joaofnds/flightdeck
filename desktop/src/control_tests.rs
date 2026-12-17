@@ -2629,11 +2629,22 @@ fn process_open_shows_the_counters_of_a_listed_process(cx: &mut TestAppContext) 
 
 #[gpui::test]
 fn a_six_hour_replay_selects_the_old_owner_and_keeps_the_copy_separate(cx: &mut TestAppContext) {
-    // At the newest tick PID 101 is a replacement. Ask for the simultaneous
-    // transfers six hours earlier, then read each process from the sealed minute.
+    // Find the send peak from the newest tick, where PID 101 is a replacement.
+    // Follow the peak into Apps and return to the newest tick after reading each card.
     let mut harness = ControlHarness::setup(cx);
     let driver = &mut harness.driver;
-    driver.open_overnight("overnight-transfer", 10_000);
+    driver.load_overnight("overnight-transfer");
+    let newest = driver.page();
+    assert_eq!(newest["shown_second"], 31_600);
+    assert!(newest["held_second"].is_null());
+
+    driver.result("range extended");
+    driver.result("range 1440");
+    driver.result("table live-network");
+    driver.result("hold-highest Send");
+    driver.result("navigate apps");
+    assert_eq!(driver.page()["held_second"], 10_000);
+    driver.result("process find");
     let search = driver.page()["process"].clone();
 
     assert_eq!(search["results"].as_array().unwrap().len(), 5, "{search}");
@@ -2653,6 +2664,11 @@ fn a_six_hour_replay_selects_the_old_owner_and_keeps_the_copy_separate(cx: &mut 
         assert_eq!(transfer["disk_written"], written);
         driver.result("process results");
     }
+    driver.result("live");
+    let live = driver.page();
+    assert!(live["process"].is_null());
+    assert!(live["held_second"].is_null());
+    assert_eq!(live["shown_second"], newest["shown_second"]);
     harness.teardown();
 }
 
@@ -3664,15 +3680,18 @@ struct ControlDriver {
 }
 
 impl ControlDriver {
-    fn open_overnight(&mut self, label: &str, second: u64) {
+    fn load_overnight(&mut self, label: &str) {
         let root = recording_path(label);
         std::fs::create_dir(&root).unwrap();
         let files = root.join("files");
         recording_files::overnight::write(&files, 10_000).unwrap();
         self.clock_second.set(31_601);
         self.result(&format!("open-recording {}", files.display()));
-        self.result("navigate apps");
+    }
 
+    fn open_overnight(&mut self, label: &str, second: u64) {
+        self.load_overnight(label);
+        self.result("navigate apps");
         self.result(&format!("inspect {second}"));
         self.result("process find");
     }

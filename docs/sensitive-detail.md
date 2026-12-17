@@ -241,19 +241,25 @@ root=$(mktemp -d)
 cargo run --locked -p recording_files --features fixtures --bin overnight -- \
   --directory "$root/files" --second 1797433681
 target/debug/flightctl --recording "$root/files" \
-  --command 'navigate apps' --command 'inspect 1797433681' \
-  --command 'process find' --command 'process open 00000000000000000000000000000001:1001' \
-  --command page
+  --command page --command 'range extended' --command 'range 1440' \
+  --command 'table live-network' --command page --command 'hold-highest Send' \
+  --command 'navigate apps' --command 'process find' --command page \
+  --command 'process open 00000000000000000000000000000001:1001' --command page \
+  --command live --command page
 ```
 
-The command selects a known second directly. On the full recording, requesting
-361 minutes left one hour visible and the chart refused a hold six hours back.
-With just the incident minute in a separate recording, a chart hold showed
-7.9 kB/s received and 9.8 kB/s sent and followed the selection into Apps.
-Q4 still needs to demonstrate finding that spike from Live and holding it
-without a separate copy. The fixture skips the intervening hours. It cannot
-establish sustained capture cost or coverage of real short connections.
-No endpoint source is enabled.
+The ordinary picker stopped at one hour. With extended ranges enabled, the
+day view included the incident exactly six hours before the newest sample.
+The Send and Receive peaks both selected second 1797433681. Network showed
+7.9 kB/s received and 9.8 kB/s sent. Apps kept that second for all five
+process cards. From process detail, Live cleared the hold and returned to
+1797455281 in one action.
+
+To check PID reuse, narrow the held range with `range 15`, then use
+`step forward` and `step hold` before opening process search. At 1797433682
+the replacement had kernel ID 1006 and no network reading.
+The fixture skips the intervening hours. It cannot establish sustained
+capture cost or coverage of real short connections. No endpoint source is enabled.
 
 ## C8 controlled privacy checks
 

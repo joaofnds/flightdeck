@@ -154,8 +154,8 @@ For a single process sample, `process.detail.transfer` reports disk writes,
 the number of matched connections and measured bytes left unattributed in
 each direction. Unavailable totals stay unavailable. The reply never includes
 peers or connection intervals. The [six-hour replay](../docs/sensitive-detail.md#c7-six-hour-transfer-replay)
-uses `inspect SECOND` to select a known Unix second outside the visible chart
-range before opening process search.
+opens a day of history and holds the highest Send reading in the Network
+throughput table before opening process search.
 
 `section SECTION open|closed` unfolds or folds the section with that id, which its row answers
 under `section`. `line PANEL_ID hidden|shown LINE_NAME` hides or shows a line of a chart.
@@ -167,8 +167,9 @@ only the charts in view, so it refuses a chart below them and names the row for 
 `hold SECOND` holds a second as a click on a chart does, and
 `drag-range PANEL_ID FROM_SECOND TO_SECOND` shows the stretch between two seconds as a drag over
 the chart does. Each refuses a second outside the range the charts show.
-`step back|forward` shows the second before or after the one shown, as the Left and Right keys
-on a chart do, and `page` answers it under `step_second`. `step hold` holds that second, as
+`step back|forward` moves one chart point left or right, as the arrow keys do.
+On a summary chart, narrow the range to an hour or less to step by single seconds.
+`page` answers the preview under `step_second`. `step hold` holds that second, as
 Enter does, and `step end` leaves it, as Escape does.
 `range MINUTES` shows that many minutes, `range less|more` presses a step of the picker's custom
 range, and `range reset` returns to the last 15 minutes or the shorter retention period, which
