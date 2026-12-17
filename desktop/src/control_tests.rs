@@ -1503,6 +1503,24 @@ fn table_opens_the_data_table_of_a_chart(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_network_table_describes_the_range_shown(cx: &mut TestAppContext) {
+    // Open the table over a day so the default fifteen minutes would mislabel its peaks.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.draw_every_reading_to(172_799);
+    driver.result("range extended");
+    driver.result("range 1440");
+
+    driver.result("table live-network");
+
+    let page = driver.page();
+    assert_eq!(page["range_minutes"], 1440);
+    let help = page["table"]["help"].as_str().unwrap();
+    assert!(help.contains("the range shown"), "{help}");
+    harness.teardown();
+}
+
+#[gpui::test]
 fn table_closes_the_open_data_table(cx: &mut TestAppContext) {
     // Goal: table none closes the open Data table, as a press on its Close button does.
     // Method: record three seconds of every reading, open CPU and the CPU chart's Data table,

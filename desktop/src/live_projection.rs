@@ -689,7 +689,7 @@ fn specification(
         maximum: None,
         stack: false,
         fill: 0.1,
-        help: "Recorded readings over the last 15 minutes. Unavailable intervals remain gaps.",
+        help: "Recorded readings over the range shown. Unavailable intervals remain gaps.",
         caption: None,
     }
 }
