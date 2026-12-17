@@ -16,10 +16,18 @@ const RETRY_TICKS: u64 = 60;
 pub struct Network {
     control: Option<control::Control>,
     retry: u64,
+    interval: Interval,
     previous: Vec<Reading>,
     current: Vec<Reading>,
     rows: Vec<(Owner, u32)>,
     packet: Vec<u8>,
+}
+
+/// Query completion times on the same continuous clock as the kernel descriptors.
+#[derive(Clone, Copy, Default)]
+struct Interval {
+    after: u64,
+    through: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -31,12 +39,14 @@ struct Owner {
 struct Reading {
     owner: Owner,
     reference: u64,
+    started: u64,
+    reported: u64,
     provider: u32,
     interface: Interface,
     received: u64,
     sent: u64,
     closing: bool,
-    changed: bool,
+    unusable: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -52,6 +62,7 @@ impl Network {
         Self {
             control: None,
             retry: 0,
+            interval: Interval::default(),
             previous: Vec::with_capacity(SOURCES_MAX),
             current: Vec::with_capacity(SOURCES_MAX),
             rows: Vec::with_capacity(SECOND_PROCESSES_MAX),
@@ -66,8 +77,8 @@ impl Network {
         if tick < self.retry {
             return;
         }
-        let result = self.read_sources();
-        if let Err(error) = result {
+        if let Err(error) = self.read_sources() {
+            self.interval = Interval::default();
             self.previous.clear();
             self.current.clear();
             self.control = None;
@@ -77,7 +88,14 @@ impl Network {
                 error.kind(),
                 error.raw_os_error()
             ));
+        } else {
+            self.query_finished(crate::clock::now());
         }
+    }
+
+    fn query_finished(&mut self, now: u64) {
+        self.interval.after = self.interval.through;
+        self.interval.through = now;
     }
 
     fn read_sources(&mut self) -> std::io::Result<()> {
@@ -93,31 +111,37 @@ impl Network {
     /// Match this tick's completed query once, after filling the process rows.
     pub fn record(&mut self, second: &mut Second) {
         assert!(second.network.is_empty());
-        // A shared socket can move to another process and back between polls. Quarantine
-        // that reference across all owners, including the final poll after the event.
-        if self.current.iter().any(|reading| reading.changed) {
-            self.current
-                .sort_unstable_by_key(|reading| reading.reference);
-            for group in self
-                .current
-                .chunk_by_mut(|left, right| left.reference == right.reference)
-            {
-                if group.iter().any(|reading| reading.changed) {
-                    for reading in group {
-                        reading.changed = true;
-                    }
-                }
-            }
-        }
-        self.current
-            .sort_unstable_by_key(|reading| (reading.owner, reading.reference));
-        if second.tick.elapsed_ns.is_some_and(|elapsed| elapsed > 0) && !self.previous.is_empty() {
+        self.prepare_sources();
+        if second.tick.elapsed_ns.is_some_and(|elapsed| elapsed > 0) && !self.current.is_empty() {
             self.record_rows(second);
         }
         self.current
-            .retain(|reading| !reading.closing && !reading.changed);
+            .retain(|reading| !reading.closing && !reading.unusable);
         std::mem::swap(&mut self.previous, &mut self.current);
         self.current.clear();
+    }
+
+    /// Check references before separating owners. A change notification can be
+    /// missing even when two reports disagree about who owned the socket.
+    fn prepare_sources(&mut self) {
+        self.current
+            .sort_unstable_by_key(|reading| (reading.reference, !reading.closing));
+        for group in self
+            .current
+            .chunk_by_mut(|left, right| left.reference == right.reference)
+        {
+            if !self.interval.comparable(group) {
+                for reading in group {
+                    reading.unusable = true;
+                }
+            }
+        }
+        // Keep the close first. Rejected reports stay with every affected owner
+        // until we have marked any otherwise measurable totals partial.
+        self.current
+            .dedup_by(|later, first| !first.unusable && later.reference == first.reference);
+        self.current
+            .sort_unstable_by_key(|reading| (reading.owner, reading.reference));
     }
 
     fn record_rows(&mut self, second: &mut Second) {
@@ -141,12 +165,44 @@ impl Network {
         for rows in self.rows.chunk_by(|left, right| left.0 == right.0) {
             let &[(owner, row)] = rows else { continue };
             let previous = owned(&self.previous, owner);
-            if let Some(bytes) = difference(previous, owned(&self.current, owner)) {
+            if let Some(bytes) = difference(previous, owned(&self.current, owner), self.interval) {
                 assert!(second.network.len() < second.network.capacity());
                 second.network.push(NetworkRow { row, bytes });
             }
         }
         second.network.sort_unstable_by_key(|row| row.row);
+    }
+}
+
+impl Interval {
+    fn comparable(self, group: &mut [Reading]) -> bool {
+        if group.iter().any(|reading| {
+            reading.unusable
+                || reading.started == 0
+                || reading.started > reading.reported
+                || reading.reported <= self.after
+                || reading.reported > self.through
+        }) {
+            return false;
+        }
+        // A socket can close after its update but before the final query page.
+        // Only a later, consistent close can stand for both reports.
+        match group {
+            [_] => true,
+            [last, live]
+                if last.closing
+                    && !live.closing
+                    && last.owner == live.owner
+                    && last.reported > live.reported =>
+            {
+                let Some((_, _, interface)) = difference_pair(live, last) else {
+                    return false;
+                };
+                last.interface = interface;
+                true
+            }
+            _ => false,
+        }
     }
 }
 
@@ -162,36 +218,41 @@ fn owned(readings: &[Reading], owner: Owner) -> &[Reading] {
     &rest[..rest.partition_point(|reading| reading.owner == owner)]
 }
 
-/// A new source may predate its first report. A missing one may have closed without
-/// delivering final counts. Neither establishes a zero. Keep any independent deltas.
-fn difference(previous: &[Reading], current: &[Reading]) -> Option<NetworkBytes> {
+/// A new socket contributes its first counts only if it began inside this interval.
+/// A missing old socket still makes the result partial, even if a new one replaced it.
+fn difference(
+    previous: &[Reading],
+    current: &[Reading],
+    interval: Interval,
+) -> Option<NetworkBytes> {
     let mut bytes = NetworkBytes::default();
     let mut measured = 0;
+    let mut paired = 0;
     for sources in current.chunk_by(|left, right| left.reference == right.reference) {
         let [reading] = sources else { continue };
-        let first = previous.partition_point(|old| old.reference < reading.reference);
-        let Some(old) = previous.get(first) else {
-            continue;
-        };
-        if reading.changed
-            || old.reference != reading.reference
-            || old.provider != reading.provider
-            || previous
-                .get(first + 1)
-                .is_some_and(|next| next.reference == reading.reference)
-        {
+        if reading.unusable {
             continue;
         }
-        let Some(received) = reading.received.checked_sub(old.received) else {
-            continue;
-        };
-        let Some(sent) = reading.sent.checked_sub(old.sent) else {
-            continue;
-        };
-        let interface = if old.interface == reading.interface {
-            reading.interface
+        let first = previous.partition_point(|old| old.reference < reading.reference);
+        let prior = previous
+            .get(first)
+            .filter(|old| old.reference == reading.reference);
+        let (received, sent, interface) = if let Some(old) = prior {
+            if previous
+                .get(first + 1)
+                .is_some_and(|next| next.reference == reading.reference)
+            {
+                continue;
+            }
+            let Some(delta) = difference_pair(old, reading) else {
+                continue;
+            };
+            paired += 1;
+            delta
+        } else if control::started_in(reading, interval) {
+            (reading.received, reading.sent, reading.interface)
         } else {
-            Interface::Unknown
+            continue;
         };
         let (incoming, outgoing) = match interface {
             Interface::Loopback => (&mut bytes.loopback_rx, &mut bytes.loopback_tx),
@@ -202,6 +263,23 @@ fn difference(previous: &[Reading], current: &[Reading]) -> Option<NetworkBytes>
         *outgoing = outgoing.checked_add(sent)?;
         measured += 1;
     }
-    bytes.partial = measured != current.len() || measured != previous.len();
+    bytes.partial = measured != current.len() || paired != previous.len();
     (measured > 0).then_some(bytes)
+}
+
+fn difference_pair(old: &Reading, reading: &Reading) -> Option<(u64, u64, Interface)> {
+    if old.provider != reading.provider || old.started != reading.started {
+        return None;
+    }
+    let interface = if old.interface == reading.interface {
+        reading.interface
+    } else {
+        Interface::Unknown
+    };
+
+    Some((
+        reading.received.checked_sub(old.received)?,
+        reading.sent.checked_sub(old.sent)?,
+        interface,
+    ))
 }

@@ -4,7 +4,7 @@ use std::io;
 use std::mem::offset_of;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
-use super::{Interface, Owner, Reading, SOURCES_MAX};
+use super::{Interface, Interval, Owner, Reading, SOURCES_MAX};
 
 pub(super) struct Control(OwnedFd);
 
@@ -187,7 +187,7 @@ fn messages(
             SRC_UPDATE => {
                 if let Some(output) = readings.as_deref_mut() {
                     let reading = update(message, flags)?;
-                    if reading.changed || (reading.owner.pid > 0 && reading.owner.unique_id != 0) {
+                    if reading.unusable || (reading.owner.pid > 0 && reading.owner.unique_id != 0) {
                         if output.len() >= SOURCES_MAX {
                             return Err(INVALID.into());
                         }
@@ -234,13 +234,23 @@ fn update(message: &[u8], flags: u16) -> io::Result<Reading> {
             unique_id: u64::from_ne_bytes(field(message, 152)?),
         },
         reference,
+        started: u64::from_ne_bytes(field(message, 168)?),
+        reported: u64::from_ne_bytes(field(message, 176)?),
         provider,
         received: u64::from_ne_bytes(field(message, 40)?),
         sent: u64::from_ne_bytes(field(message, 56)?),
         interface,
         closing: flags & CLOSING != 0,
-        changed: u64::from_ne_bytes(field(message, 24)?) & DID_CHANGE_OWNER != 0,
+        unusable: u64::from_ne_bytes(field(message, 24)?) & DID_CHANGE_OWNER != 0,
     })
+}
+
+/// XNU stamps a kernel socket when creating its protocol control block. A
+/// userland provider's registration time cannot establish when its counters began.
+pub(super) fn started_in(reading: &Reading, interval: Interval) -> bool {
+    matches!(reading.provider, TCP_KERNEL | UDP_KERNEL)
+        && interval.after > 0
+        && interval.after < reading.started
 }
 
 fn field<const N: usize>(data: &[u8], offset: usize) -> io::Result<[u8; N]> {
@@ -284,7 +294,21 @@ unsafe extern "C" {
 
 #[cfg(test)]
 mod tests {
-    use super::{Interface, messages};
+    use super::super::Network;
+    use super::{Control, Interface, messages};
+
+    #[test]
+    fn a_failed_query_erases_the_previous_completion_time() {
+        // Goal: a new subscription cannot claim bytes from the gap.
+        // Method: send the query to a file descriptor that is not a socket.
+        let mut network = Network::new();
+        network.query_finished(100);
+        network.control = Some(Control(std::fs::File::open("/dev/null").unwrap().into()));
+        network.read(2);
+        assert!(network.control.is_none());
+        network.query_finished(300);
+        assert_eq!(network.interval.after, 0);
+    }
 
     fn packet(provider: u32) -> Vec<u8> {
         let (size, pid): (u16, usize) = if provider == 2 {
@@ -301,6 +325,8 @@ mod tests {
         data[144..148].copy_from_slice(&provider.to_ne_bytes());
         data[152..160].copy_from_slice(&700_u64.to_ne_bytes());
         data[160..168].copy_from_slice(&800_u64.to_ne_bytes());
+        data[168..176].copy_from_slice(&42_u64.to_ne_bytes());
+        data[176..184].copy_from_slice(&90_u64.to_ne_bytes());
         data[pid..pid + 4].copy_from_slice(&71_i32.to_ne_bytes());
         data[usize::from(size) - 8] = 2;
         data
@@ -320,6 +346,8 @@ mod tests {
         for reading in readings {
             assert_eq!(reading.owner.pid, 71);
             assert_eq!(reading.owner.unique_id, 700);
+            assert_eq!(reading.started, 42);
+            assert_eq!(reading.reported, 90);
             assert_eq!(reading.received, 123);
             assert_eq!(reading.sent, 456);
             if reading.provider == 2 {
