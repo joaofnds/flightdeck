@@ -11,7 +11,7 @@ use recording_files::read::incident::flow::{FLOWS_MAX, Report};
 use recording_files::read::incident::flow::{Flow, Interface, Transport};
 use recording_files::read::incident::search::{Group, Matches, Member};
 
-use super::{ConnectionPage, Detail, HeldNetwork, Inspection, LiveDashboard, Transfer};
+use super::{ConnectionPage, Detail, HeldSample, Inspection, LiveDashboard, Transfer};
 use crate::chart_axes::{clock, date_with_zone};
 use crate::charts::{BLUE, FOCUS_RING, MUTED, ORANGE, PANEL, TEXT};
 use crate::live_controls::control;
@@ -502,20 +502,37 @@ fn process_detail(
         .child(counter_row("CPU time", "Lifetime", "Located", "Unplaced"))
         .child(counter_values("User", &detail.cpu.user))
         .child(counter_values("System", &detail.cpu.system))
-        .children(detail.network.as_ref().map(|held| held.view(cx)))
+        .children(detail.held.as_ref().map(|held| held.view(cx)))
 }
 
-impl HeldNetwork {
-    fn status(&self) -> &'static str {
-        match &self.bytes {
+impl HeldSample {
+    fn memory(&self) -> [String; 2] {
+        [self.resident_bytes, self.footprint_bytes].map(crate::live_app_views::memory)
+    }
+
+    fn memory_view(&self) -> Div {
+        let [resident, footprint] = self.memory();
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(12.0))
+            .child(note("Memory at held second"))
+            .child(format!("Resident {resident}"))
+            .child(format!("Footprint {footprint}"))
+            .debug_selector(move || format!("process-memory:{resident}:{footprint}"))
+    }
+
+    fn network_status(&self) -> &'static str {
+        match &self.network {
             None => "Unavailable",
             Some(bytes) if bytes.partial => "Partial · Some sockets lack comparable readings.",
             Some(_) => "Measured",
         }
     }
 
-    fn rows(&self) -> Vec<NetworkReading> {
-        let Some(bytes) = &self.bytes else {
+    fn network_rows(&self) -> Vec<NetworkReading> {
+        let Some(bytes) = &self.network else {
             return Vec::new();
         };
 
@@ -533,14 +550,17 @@ impl HeldNetwork {
     }
 
     fn view(&self, cx: &mut Context<LiveDashboard>) -> Div {
-        let status = self.status();
+        let status = self.network_status();
         div()
             .flex()
             .flex_col()
             .gap(px(8.0))
-            .debug_selector(move || format!("process-network:{status}"))
-            .child(note(format!("Network at held second · {status}")))
-            .children(self.rows().into_iter().map(NetworkReading::view))
+            .child(self.memory_view())
+            .child(
+                note(format!("Network at held second · {status}"))
+                    .debug_selector(move || format!("process-network:{status}")),
+            )
+            .children(self.network_rows().into_iter().map(NetworkReading::view))
             .children(self.transfer.as_ref().map(|transfer| transfer.view(cx)))
     }
 }
@@ -620,8 +640,8 @@ impl Transfer {
                 .inspection
                 .as_mut()
                 .and_then(|panel| panel.detail.as_mut())
-                .and_then(|detail| detail.network.as_mut())
-                .and_then(|network| network.transfer.as_mut())
+                .and_then(|detail| detail.held.as_mut())
+                .and_then(|held| held.transfer.as_mut())
             else {
                 return;
             };
@@ -687,7 +707,7 @@ impl Transfer {
 #[cfg(all(test, feature = "automation"))]
 impl Inspection {
     fn test_transfer(&self) -> Option<&Transfer> {
-        self.detail.as_ref()?.network.as_ref()?.transfer.as_ref()
+        self.detail.as_ref()?.held.as_ref()?.transfer.as_ref()
     }
 }
 
@@ -718,15 +738,15 @@ impl LiveDashboard {
 
         self.process_change(cx, |panel| {
             panel.test_flows = flows.map(Arc::new);
-            if let Some(network) = panel
+            if let Some(held) = panel
                 .detail
                 .as_mut()
-                .and_then(|detail| detail.network.as_mut())
-                && let Some(transfer) = &mut network.transfer
+                .and_then(|detail| detail.held.as_mut())
+                && let Some(transfer) = &mut held.transfer
             {
                 transfer.report = Report {
                     flows: Vec::new(),
-                    residual: network.bytes,
+                    residual: held.network,
                 };
                 transfer.page = Arc::default();
             }

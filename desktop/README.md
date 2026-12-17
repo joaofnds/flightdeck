@@ -143,7 +143,13 @@ goes back to Apps, `results` to the results, `whole-range` searches past the hel
 `all-groups` past the picked group, `retry` reads again, and `previous` and `next` turn the
 pages of results.
 
-With a second held, `page` includes `process.detail.network` on the process card.
+With a second held, `page` reports the process card's `process.detail.memory`.
+`resident` and `footprint` give the displayed readings. `resident_bytes` and
+`footprint_bytes` give exact byte counts, including zero, or null for each
+missing reading. Both are unavailable if the selection has no sample or more
+than one at that tick. Without a hold, `memory` is null.
+
+The held card also includes `process.detail.network`.
 In a [network trial](../docs/recording-research.md#c5-process-network-bytes),
 the rows show bytes received and sent in the interval ending at that tick.
 Loopback, other interfaces and unknown interfaces have separate rows. Partial
@@ -370,7 +376,13 @@ at a time. Narrow the search to find a job beyond the limit. The boot and kernel
 distinguish processes that reused a PID. A recorded start or executable change
 can identify a short job even if it ended before the next sample.
 
-Select a result to inspect its CPU evidence. **Located** is time attributed by samples.
+To find which instance of a program grew, hold a second and select a result.
+**Resident** shows the process's resident memory and **Footprint** shows the
+physical memory macOS charged to it. Both can be read on the first sample.
+Use **Back to results** to compare another instance at the same second.
+To compare across seconds, check that the boot and kernel ID still match.
+
+The card also shows CPU evidence. **Located** is time attributed by samples.
 **Unplaced** is the remaining verified CPU time that cannot be assigned to a second or
 App. The rate uses only measured changes. A job that ran between ticks can have
 lifetime CPU and no sampled rate. In a [trial recording](../README.md#collector),

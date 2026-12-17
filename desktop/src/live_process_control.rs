@@ -222,16 +222,19 @@ fn report_detail(member: &Member, detail: Option<&Detail>) -> Value {
         "rate": process_summary_rate(detail),
         "status": process_summary_status(detail),
         "counters": counters,
-        "network": detail.network.as_ref().map(|network| json!({
-            "status": network.status(),
-            "rows": network.rows(),
+        "memory": detail.held.as_ref().map(|held| {
+            let [resident, footprint] = held.memory();
+            json!({
+                "resident": resident, "resident_bytes": held.resident_bytes,
+                "footprint": footprint, "footprint_bytes": held.footprint_bytes,
+            })
+        }),
+        "network": detail.held.as_ref().map(|held| json!({
+            "status": held.network_status(),
+            "rows": held.network_rows(),
         })),
     });
-    if let Some(transfer) = detail
-        .network
-        .as_ref()
-        .and_then(|held| held.transfer.as_ref())
-    {
+    if let Some(transfer) = detail.held.as_ref().and_then(|held| held.transfer.as_ref()) {
         report["transfer"] = json!(transfer.reading());
     }
     report

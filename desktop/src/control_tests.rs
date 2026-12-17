@@ -2605,6 +2605,7 @@ fn process_open_shows_the_counters_of_a_listed_process(cx: &mut TestAppContext) 
             "placement": null,
             "rate": "No recorded exit · 1.0% of one core · 2 measured · 1 unavailable",
             "status": "Partial coverage · a complete lifetime cannot be placed in this range",
+            "memory": null,
             "network": null,
             "counters": [
                 {
@@ -2684,6 +2685,8 @@ fn two_images_in_one_tick_keep_the_process_card_without_assigning_traffic(cx: &m
     let detail = driver.page()["process"]["detail"].clone();
 
     assert_eq!(detail["title"], "Replacement · PID 101");
+    assert_eq!(detail["memory"]["resident"], "Unavailable");
+    assert_eq!(detail["memory"]["footprint"], "Unavailable");
     assert_eq!(detail["network"]["status"], "Unavailable");
     assert!(detail["counters"].is_array());
     assert!(detail.get("transfer").is_none());
@@ -2960,6 +2963,49 @@ fn a_held_process_leaves_unlinked_bytes_unattributed(cx: &mut TestAppContext) {
     assert_eq!(transfer["unattributed_sent"], "1212 B");
     assert_eq!(transfer["disk_written"], "6000000 B");
     assert_eq!(transfer["connections"], 0);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_held_process_shows_only_its_own_memory_even_on_the_first_tick(cx: &mut TestAppContext) {
+    // Hold the first of two ticks and open two workers of the same App in turn.
+    // The second worker has a measured zero and a refused footprint at that tick.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.draw_workers();
+
+    driver.open_held_process(10_000, "00000000000000000000000000000001:501");
+    let first = driver.page()["process"]["detail"]["memory"].clone();
+    assert_eq!(
+        first,
+        json!({
+            "resident": "128 MiB", "resident_bytes": 134_217_728,
+            "footprint": "96 MiB", "footprint_bytes": 100_663_297,
+        })
+    );
+    assert!(
+        driver
+            .context
+            .debug_bounds("process-memory:128 MiB:96 MiB")
+            .is_some()
+    );
+
+    driver.result("process results");
+    driver.result("process open 00000000000000000000000000000001:502");
+    let other = driver.page()["process"]["detail"]["memory"].clone();
+    assert_eq!(
+        other,
+        json!({
+            "resident": "0 B", "resident_bytes": 0,
+            "footprint": "Unavailable", "footprint_bytes": null,
+        })
+    );
+    assert!(
+        driver
+            .context
+            .debug_bounds("process-memory:0 B:Unavailable")
+            .is_some()
+    );
     harness.teardown();
 }
 
@@ -3717,6 +3763,48 @@ impl ControlDriver {
         self.result(&format!("hold {second}"));
         self.result("process find");
         self.result(&format!("process open {key}"));
+    }
+
+    fn draw_workers(&mut self) {
+        use recording_files::second::{
+            Absence, Attribution, FOOTPRINT_BYTES, ProcessIdentity, RESIDENT_BYTES, SecondProcess,
+            Usage,
+        };
+        let recording = Recording::open(&self.recording).unwrap();
+        let mut appender = appender_start(&recording, [1; 16]);
+        let mut second = Second::new();
+        for tick in 0..2 {
+            cpu_second_at(&mut second, 10_000 + tick, tick);
+            for (pid, unique_id) in [(101, 501), (102, 502)] {
+                let mut usage = Usage::read([0; recording_files::second::PROCESS_READINGS]);
+                if tick == 0 && pid == 102 {
+                    usage.withhold(FOOTPRINT_BYTES, Absence::Refused);
+                } else {
+                    usage.values[RESIDENT_BYTES] = 134_217_728;
+                    usage.values[FOOTPRINT_BYTES] = 100_663_297;
+                }
+                second.processes.push(SecondProcess {
+                    identity: ProcessIdentity {
+                        pid,
+                        unique_id,
+                        pid_version: 1,
+                        start_awake_ns: 0,
+                    },
+                    program: 0,
+                    usage,
+                    attribution: Attribution::App,
+                });
+            }
+            let outcome = appender.append(&second, |_| model::programs::Program {
+                executable_name: b"worker",
+                app_path: Some(b"/Applications/Example.app"),
+            });
+            assert_eq!(outcome, Outcome::Written);
+        }
+        appender.close();
+        self.clock_second.set(10_002);
+        self.view.update(&mut self.context, LiveDashboard::tick);
+        self.context.run_until_parked();
     }
 
     /// Appends the live Mac's readings of the two seconds up to `last_second` to the window's

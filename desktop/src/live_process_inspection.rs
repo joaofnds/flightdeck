@@ -13,7 +13,7 @@ use recording_files::read::incident::search::{Group, Matches, Member, search};
 use recording_files::read::incident::{
     Incident, LifetimeCPU, Observation, Record, SampledCPU, Selection,
 };
-use recording_files::second::{DISK_WRITTEN_BYTES, NetworkBytes};
+use recording_files::second::{DISK_WRITTEN_BYTES, FOOTPRINT_BYTES, NetworkBytes, RESIDENT_BYTES};
 
 use super::{GroupControls, IncidentReads, LiveDashboard, ReadingName, files_app_key};
 use crate::native_input::{Field, TextInput};
@@ -63,11 +63,14 @@ pub(super) struct Inspection {
 struct Detail {
     sampled: SampledCPU,
     cpu: LifetimeCPU,
-    network: Option<HeldNetwork>,
+    held: Option<HeldSample>,
 }
 
-struct HeldNetwork {
-    bytes: Option<NetworkBytes>,
+#[derive(Default)]
+struct HeldSample {
+    resident_bytes: Option<u64>,
+    footprint_bytes: Option<u64>,
+    network: Option<NetworkBytes>,
     transfer: Option<Transfer>,
     sampled: bool,
 }
@@ -85,26 +88,36 @@ struct ConnectionPage {
     revealed: bool,
 }
 
-impl HeldNetwork {
+impl HeldSample {
     fn observe(&mut self, row: &Observation, flows: &[Flow]) -> Result<(), ReadError> {
         let Record::Sample { usage, .. } = &row.record else {
             return Ok(());
         };
         // A sweep and an exit can straddle exec in this same lifetime.
-        // No single image owns that interval. Keep the independent CPU card.
+        // Neither snapshot can stand for both. Keep the independent CPU card.
         if self.sampled {
-            self.bytes = None;
-            self.transfer = None;
+            *self = Self {
+                sampled: true,
+                ..Self::default()
+            };
             return Ok(());
         }
         self.sampled = true;
-        let disk_written =
-            if row.elapsed_ns.is_some_and(|elapsed| elapsed > 0) && usage.has(DISK_WRITTEN_BYTES) {
-                u64::try_from(usage.values[DISK_WRITTEN_BYTES]).ok()
+        let bytes = |field| {
+            if usage.has(field) {
+                u64::try_from(usage.values[field]).ok()
             } else {
                 None
-            };
-        self.bytes = row.network;
+            }
+        };
+        // Memory is a snapshot even when the first tick gives no counter changes.
+        self.resident_bytes = bytes(RESIDENT_BYTES);
+        self.footprint_bytes = bytes(FOOTPRINT_BYTES);
+        self.network = row.network;
+        let disk_written = row
+            .elapsed_ns
+            .filter(|&elapsed| elapsed > 0)
+            .and_then(|_| bytes(DISK_WRITTEN_BYTES));
         self.transfer = Some(Transfer {
             report: flow::reconcile(row, flows)?,
             page: Arc::default(),
@@ -443,19 +456,15 @@ impl Work {
         };
         let mut incident =
             Incident::for_process(&self.path, selection, member.boot, &member.identity)?;
-        let mut network = self.held.map(|_| HeldNetwork {
-            bytes: None,
-            transfer: None,
-            sampled: false,
-        });
+        let mut held = self.held.map(|_| HeldSample::default());
         for _page in 0..incident.pages_max() {
             if self.cancelled.load(Ordering::Relaxed) {
                 return Ok(None);
             }
             let page = incident.page()?;
-            if let Some(held) = &mut network {
+            if let Some(sample) = &mut held {
                 for row in &page.rows {
-                    held.observe(row, flows)?;
+                    sample.observe(row, flows)?;
                 }
             }
             let Some(next) = page.continuation else {
@@ -463,7 +472,7 @@ impl Work {
                 return Ok(Some(Answer::Inspected(Box::new(Detail {
                     sampled: page.sampled,
                     cpu,
-                    network,
+                    held,
                 }))));
             };
             incident = next;
