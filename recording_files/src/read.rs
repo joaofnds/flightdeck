@@ -510,6 +510,15 @@ impl Points {
         );
     }
 
+    /// Keep the query and its room for another read, releasing every file it held.
+    #[must_use]
+    pub fn emptied(mut self) -> Self {
+        self.clear(Level::Second, &(0..0));
+        self.kept_from = 0;
+        self.first_stamp = u64::MAX;
+        self
+    }
+
     /// Whether points `other` ask of each file what these points ask, so the one holds what the
     /// other would read.
     #[must_use]
@@ -845,25 +854,28 @@ impl Points {
         let mut order: Vec<usize> = (0..self.count()).collect();
         order.sort_by_key(|&index| self.places[index].name());
         let lines = self.lines.len();
-        let places = order.iter().map(|&index| self.places[index]).collect();
-        let values = order
-            .iter()
-            .flat_map(|&index| {
-                let start = index.strict_mul(lines);
-                self.values[start..start.strict_add(lines)].iter().copied()
-            })
-            .collect();
-        self.evidence = order
-            .iter()
-            .flat_map(|&index| {
-                let start = index.strict_mul(lines);
-                self.evidence[start..start.strict_add(lines)]
-                    .iter()
-                    .copied()
-            })
-            .collect();
-        self.places = places;
-        self.values = values;
+        // A destination names its source. Follow each cycle, carrying the
+        // displaced first row through the swaps. Fixed indices mark visited rows.
+        for first in 0..order.len() {
+            let mut row = first;
+            for _ in first..order.len() {
+                let source = std::mem::replace(&mut order[row], row);
+                if source == first {
+                    break;
+                }
+                self.places.swap(row, source);
+                let left = row.strict_mul(lines);
+                let right = source.strict_mul(lines);
+                for line in 0..lines {
+                    let a = left.strict_add(line);
+                    let b = right.strict_add(line);
+                    self.values.swap(a, b);
+                    self.evidence.swap(a, b);
+                }
+                row = source;
+            }
+            assert_eq!(order[row], row);
+        }
         self.gaps_sort();
     }
 

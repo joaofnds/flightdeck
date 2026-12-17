@@ -1006,6 +1006,9 @@ impl std::ops::DerefMut for FilesChart {
 /// Data that can cross the worker boundary. Panel handles and window controls stay local.
 pub(super) struct Page {
     recording: PathBuf,
+    /// Only the previous page's empty buffers can go to the worker. The
+    /// published points must stay readable until a completed request replaces them.
+    spare: Option<Box<Points>>,
     reader: work::Cache,
     /// The page whose lines `points` holds and whose charts `panels` are.
     route: &'static str,
@@ -1229,9 +1232,27 @@ impl Drawn {
 }
 
 impl Page {
+    fn same_span(&self, seconds: &std::ops::Range<u64>) -> bool {
+        self.panels_seconds.end - self.panels_seconds.start == seconds.end - seconds.start
+    }
+
+    fn take_spare(&mut self, level: Level, seconds: &std::ops::Range<u64>) -> Option<Box<Points>> {
+        self.spare
+            .take()
+            .filter(|_| level == Level::Second && self.same_span(seconds))
+    }
+
+    fn prepare_points(&mut self, level: Level, seconds: &std::ops::Range<u64>, wanted: Points) {
+        if let Some(spare) = self.take_spare(level, seconds) {
+            self.points = *spare;
+        }
+        points_holding(&mut self.points, wanted);
+    }
+
     fn new(recording: PathBuf) -> Self {
         Self {
             recording,
+            spare: None,
             reader: work::Cache::default(),
             route: "overview",
             retention_seconds: None,
@@ -1769,7 +1790,8 @@ impl FilesChart {
             app_alone,
             groups: groups_asked(groups.app, &group_measures),
         };
-        points_holding(&mut self.page.points, points_of(&asked));
+        let wanted = points_of(&asked);
+        self.page.prepare_points(level, seconds, wanted);
         let first = seconds.start.saturating_sub(NEWEST_TRAIL_SECONDS);
         let read = if level == Level::Second {
             self.seconds_read(first, seconds.end)

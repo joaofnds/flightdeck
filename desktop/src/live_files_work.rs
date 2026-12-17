@@ -322,6 +322,7 @@ impl Job {
         next.seconds_reader = chart.seconds_reader.lend();
         next.watch = chart.watch.take();
         if selection.route == chart.route {
+            next.spare = chart.spare.take();
             next.cores.reader = chart.cores.reader.lend();
             next.cores.cpus = chart.cores.cpus;
         }
@@ -424,7 +425,16 @@ impl Finished {
         if chart.panels != panels {
             chart.panels = panels;
         }
-        chart.page = *self.page;
+        let previous = std::mem::replace(&mut chart.page, *self.page);
+        if self.read.is_ok()
+            && previous.route == chart.page.route
+            && previous.points.level() == super::Level::Second
+            && chart.page.points.level() == super::Level::Second
+            && previous.points.reads_as(&chart.page.points)
+            && previous.same_span(&chart.panels_seconds)
+        {
+            chart.spare = Some(Box::new(previous.points.emptied()));
+        }
         (
             self.directories_changed,
             self.watched,

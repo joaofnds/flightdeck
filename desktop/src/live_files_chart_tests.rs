@@ -3112,3 +3112,64 @@ fn a_pin_on_a_span_waits_for_its_readout_before_moving_the_cursor(cx: &mut TestA
         assert_eq!(page.displayed_pin(), Some(MORNING));
     });
 }
+
+#[gpui::test]
+fn refreshing_overview_keeps_the_published_second_until_the_next_read_finishes(
+    cx: &mut TestAppContext,
+) {
+    // Append four runs so both result buffers are reused. Inspect the old
+    // selection before dispatch, then compare the new page with a fresh read.
+    let path = recording_path("overview-refresh");
+    let recording = Recording::open(&path).unwrap();
+    append_every_reading(&recording, [1; 16], MORNING);
+    let page = page_from_files_on(cx, "overview", path, MORNING + 15);
+    tick_and_read(cx, &page);
+
+    for run in 2_u8..=5 {
+        let start = MORNING + u64::from(run - 1) * 3;
+        append_every_reading(&recording, [run; 16], start);
+
+        page.update(cx, |page, cx| {
+            page.files_chart_wake(cx);
+            assert!(page.files_loading());
+            let points = &page.files_chart_shown().unwrap().points;
+            assert_eq!(points.wall_second(points.count() - 1), start - 1);
+            assert_eq!(page.shown_second(), Some(start - 1));
+        });
+        cx.run_until_parked();
+
+        page.read_with(cx, |page, _| assert_fresh(page, start + 2));
+    }
+}
+
+#[gpui::test]
+fn overview_reuses_the_previous_table_only_at_the_same_span(cx: &mut TestAppContext) {
+    // Identify each table by the address of its first place. A fixed hour
+    // alternates two tables. A one-minute chart must release the hour's room.
+    let path = recording_each_minute("overview-table", 60);
+    let page = page_from_files_on(cx, "overview", path, MORNING + 59 * 60);
+    let refresh = |cx: &mut TestAppContext, range| {
+        page.update(cx, |page, cx| page.set_range(range, cx));
+        cx.run_until_parked();
+        page.read_with(cx, |page, _| {
+            let chart = page.files_chart_shown().unwrap();
+            std::ptr::from_ref(chart.points.place(0)).addr()
+        })
+    };
+
+    let first = refresh(cx, Range::Last(3600));
+    let second = refresh(cx, Range::Last(3600));
+    assert_ne!(first, second);
+    assert_eq!(first, refresh(cx, Range::Last(3600)));
+
+    page.update(cx, |page, _| {
+        let chart = page.files_chart.as_mut().unwrap();
+        assert!(chart.spare.is_some());
+        assert!(
+            chart
+                .take_spare(Level::Second, &(MORNING..MORNING + 60))
+                .is_none()
+        );
+        assert!(chart.spare.is_none());
+    });
+}

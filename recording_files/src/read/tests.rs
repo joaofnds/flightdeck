@@ -1682,3 +1682,39 @@ fn drawn(points: &Points, line: Line) -> Vec<(u64, Option<f64>)> {
         .map(|index| (points.place(index).wall_ns, points.value(index, line)))
         .collect()
 }
+
+#[test]
+fn ordering_seconds_keeps_each_reading_with_its_evidence_without_copying_the_rows() {
+    // Exercise a cycle, a tie and a fixed point. Sorting may allocate indices,
+    // but no second table of readings as wide as the original.
+    let mut points = Points::new(&[Line::CpuBusy, Line::Power, Line::MemoryUsed, Line::DiskRead]);
+    for (index, tick) in [3, 1, 2, 2, 4].into_iter().enumerate() {
+        points.places.push(super::Place {
+            wall_ns: SECOND_NS,
+            boot: 1,
+            run: [1; 16],
+            part: 0,
+            tick,
+        });
+        for column in 0..4 {
+            let number = u32::try_from(index * 4 + column).unwrap();
+            points.values.push(Some(f64::from(number)));
+            points.evidence.push(super::Evidence {
+                measured: u64::from(number),
+                ..Default::default()
+            });
+        }
+    }
+
+    let largest = crate::allocator_count::largest_allocation_in(|| points.sort());
+
+    for (index, original) in [1, 2, 3, 0, 4].into_iter().enumerate() {
+        assert_eq!(points.place(index).tick, [1, 2, 2, 3, 4][index]);
+        for (column, line) in points.lines().iter().enumerate() {
+            let number = u32::try_from(original * 4 + column).unwrap();
+            assert_eq!(points.value(index, *line), Some(f64::from(number)));
+            assert_eq!(points.evidence(index, *line).measured, u64::from(number));
+        }
+    }
+    assert!(largest < size_of_val(points.values.as_slice()), "{largest}");
+}
