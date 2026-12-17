@@ -126,6 +126,8 @@ Measure the desktop process's peak physical footprint from launch through exit. 
 
 The [ranked candidate](r7-ac.md#ranked-interaction) peaked at 671.63 MiB across Overview and Apps. The desktop alone exceeded both the individual and combined limits. [Apps alone](r7-ac.md#desktop) reached 269.8 MiB, above the desktop limit. The [sparse day replay](#execution-index) reached 241.3 MiB on Overview and cannot establish a pass for the full workflow.
 
+On a [populated day with four visible App histories](https://github.com/joaofnds/boards/issues/463#issuecomment-7804715597), the reader retained 2,765,804 App summaries. Their 104-byte entries accounted for 274 MiB of the 298 MiB the range added to the reader’s requested heap. The four plotted series added 5 MiB. In the desktop, scrolling back freed about 302 MiB of heap allocations, but the process still occupied 697 MiB. In a reader-only trial, packing the summaries after validation reduced the range’s heap increase to 95 MiB and added 84–102 ms to the first read. Keep that extra pass out of the app. Any alternative must preserve the rankings, peaks, evidence and Other lines, and pass the desktop check through shutdown.
+
 #### Recorder and builder memory
 
 Choose the workload before each run. Measure peak physical footprint separately for each process, including startup, rollover, sealing and shutdown. Sample both processes together to measure their combined cost. Their independent peaks can occur at different times.
