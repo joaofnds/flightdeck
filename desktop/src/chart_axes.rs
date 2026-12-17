@@ -66,8 +66,33 @@ const TIME_LABEL_TOP: f32 = 8.5;
 pub const TIME_ROW_HEIGHT: f32 = 28.0;
 const LABEL_LINE: f32 = 15.0;
 const TIME_LABEL_WIDTH: f32 = 60.0;
-const TIME_INTERVALS: [u64; 14] = [
-    1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200,
+const DAY: u64 = 86_400;
+const TIME_INTERVALS: [u64; 25] = [
+    1,
+    2,
+    5,
+    10,
+    15,
+    30,
+    60,
+    120,
+    300,
+    600,
+    900,
+    1800,
+    3600,
+    7200,
+    3 * 3600,
+    6 * 3600,
+    12 * 3600,
+    DAY,
+    2 * DAY,
+    3 * DAY,
+    7 * DAY,
+    14 * DAY,
+    30 * DAY,
+    45 * DAY,
+    90 * DAY,
 ];
 
 #[must_use]
@@ -211,10 +236,23 @@ fn paint_label(
 #[must_use]
 pub fn tick_labels(ticks: &[(f32, u64)]) -> Vec<(f32, String)> {
     let seconds = ticks.iter().any(|(_, second)| second % 60 != 0);
+    let interval = ticks.get(1).map_or(0, |tick| tick.1 - ticks[0].1);
 
     ticks
         .iter()
-        .map(|(fraction, second)| (*fraction, clock(*second, seconds)))
+        .map(|&(fraction, second)| {
+            let label = if interval >= DAY {
+                local_parts(second)
+                    .and_then(|parts| {
+                        let month = MONTHS.get(usize::try_from(parts.tm_mon).ok()?)?;
+                        Some(format!("{} {month}", parts.tm_mday))
+                    })
+                    .unwrap_or_else(|| "Unavailable".into())
+            } else {
+                clock(second, seconds)
+            };
+            (fraction, label)
+        })
         .collect()
 }
 
@@ -231,7 +269,7 @@ pub fn time_ticks(time: TimeWindow, width: f32) -> Vec<(f32, u64)> {
     };
 
     let mut slots = 1_u64;
-    for _ in 0..64 {
+    for _ in 1..16 {
         if number_u64(slots + 1) * TIME_LABEL_WIDTH > width {
             break;
         }
@@ -241,7 +279,7 @@ pub fn time_ticks(time: TimeWindow, width: f32) -> Vec<(f32, u64)> {
     let interval = TIME_INTERVALS
         .into_iter()
         .find(|interval| *interval >= desired)
-        .unwrap_or(7200);
+        .unwrap_or(desired);
     let local = time.first.saturating_add_signed(offset);
     let mut second = local.div_ceil(interval) * interval;
     for _ in 0..16 {
@@ -258,9 +296,12 @@ pub fn time_ticks(time: TimeWindow, width: f32) -> Vec<(f32, u64)> {
     ticks
 }
 
-/// Converts the small second counts of one chart window; larger values saturate.
+/// A ninety-day window fits in the exact integer range of a single precision float.
 fn number_u64(value: u64) -> f32 {
-    u16::try_from(value).map_or(f32::from(u16::MAX), f32::from)
+    let Some(number) = value.to_f32() else {
+        unreachable!("every second count fits in a float")
+    };
+    number
 }
 
 /// Local wall-clock time of `second`, as HH:MM or HH:MM:SS.
@@ -477,6 +518,24 @@ mod tests {
         assert_eq!(axis_label(1024.0, "MiB"), "1,024 MiB");
         assert_eq!(axis_label(0.01, ""), "0.01");
         assert_eq!(axis_label(-0.05, ""), "-0.05");
+    }
+
+    #[test]
+    fn long_windows_space_ticks_across_the_whole_axis() {
+        // Check the position against the elapsed time, including dates past the first day.
+        for days in [1, 7, 30, 90] {
+            let time = TimeWindow {
+                first: 1_792_410_000,
+                span: days * 86_400,
+            };
+            let ticks = time_ticks(time, 900.0);
+            assert!(ticks.last().unwrap().0 > 0.8);
+            for (position, second) in &ticks {
+                let expected =
+                    (second - time.first).to_f32().unwrap() / time.span.to_f32().unwrap();
+                assert!((*position - expected).abs() < f32::EPSILON);
+            }
+        }
     }
 
     #[test]

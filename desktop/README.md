@@ -171,8 +171,25 @@ the chart does. Each refuses a second outside the range the charts show.
 on a chart do, and `page` answers it under `step_second`. `step hold` holds that second, as
 Enter does, and `step end` leaves it, as Escape does.
 `range MINUTES` shows that many minutes, `range less|more` presses a step of the picker's custom
-range, and `range reset` presses the control that goes back to the last 15 minutes, which
+range, and `range reset` returns to the last 15 minutes or the shorter retention period, which
 `page` answers under `range_resets` beside the minutes shown under `range_minutes`.
+
+For private Q4 checks, send `range extended` in a controlled window or a
+`flightctl --recording` session. The picker adds 6 hours, a day, a week and 30 days
+as retention permits. Custom ranges reach the shorter of retention and 90 days.
+The next session starts with the usual one-hour limit. No preference or recording
+setting changes.
+
+- `range at UNIX_SECOND` pins an instant, including either occurrence of a repeated local time.
+- `range previous` moves back one full interval. `range pan SIGNED_SECONDS` moves the
+  interval and the pin together, stopping at either end.
+- `range zoom-in` halves the duration and `range zoom-out` doubles it. Both keep the
+  pinned reading. `live` follows the newest tick again at the chosen width.
+
+Use the long chart to locate an interval. Zoom to an hour or less for exact App
+and process group peaks or coverage of a whole group over the interval. Pinning
+a reading still gives that tick's detail on a longer chart.
+
 `settings` opens Settings, which `navigate ROUTE` leaves, and while it is open `page` answers
 under `settings` whether the fans move, whether the control that resets that shows, and the
 period the recording keeps its readings for, with the line Settings draws of the last cleanup
@@ -382,9 +399,10 @@ page settles after a hide, a show or a hover (`src/collector_lifecycle_applicati
 reads chart data on the main thread when the selection changes, when a watch wakes
 or at each tick without a watch. A worker reads CPU sample counts for a named group.
 The page checks the chart again when those counts arrive, since the collector may
-have appended a reading in the meantime (`src/live_files_chart.rs`, `src/live_files_watch.rs`). A page reaches
-back at most an hour from its newest second. Each chart reads the coarsest level the recording
-keeps whose span is no wider than the time one pixel of the chart covers
+have appended a reading in the meantime (`src/live_files_chart.rs`, `src/live_files_watch.rs`). By default
+a page reaches back at most an hour from its newest second. A chart prefers the coarsest
+level whose span is no wider than the time one pixel covers. It moves to a coarser
+level when needed to fit the chart's 4,096 points
 (`../recording_files/src/level.rs`). A window macOS hides lets go of what its charts read, and the
 frame that shows it again draws the files as read at the show. A held second keeps the charts'
 window and shows the held second's reading from the files over them. A chart breaks its line

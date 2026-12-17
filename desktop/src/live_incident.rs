@@ -421,6 +421,14 @@ impl LiveDashboard {
             Some(_) => Some(chart.shown()?),
             None => None,
         };
+        // Incident pages cover an hour at most. A hold on a longer
+        // overview still asks for just the selected tick.
+        if held.is_none()
+            && chart.panels_seconds.end - chart.panels_seconds.start
+                > crate::time_range::LOADED_SECONDS
+        {
+            return None;
+        }
         let (kind, app) = files_app_key(chosen.app?).ok()?;
         Some(Query {
             recording: chart.recording.as_path().to_owned(),

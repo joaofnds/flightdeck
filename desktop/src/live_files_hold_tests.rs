@@ -224,6 +224,22 @@ fn a_held_second_two_runs_read_shows_the_reading_the_hold_names(cx: &mut TestApp
         page.shown_summary()["cpu_celsius"].as_f64()
     });
     assert_eq!(celsius, Some(50.0));
+    #[cfg(feature = "automation")]
+    {
+        page.update(&mut context, |page, cx| page.extend_ranges(cx).unwrap());
+        context.run_until_parked();
+        page.update(&mut context, |page, cx| {
+            page.navigate_range(crate::time_range::Navigation::ZoomIn, cx)
+                .unwrap();
+        });
+        context.run_until_parked();
+        assert_eq!(
+            page.read_with(&context, |page, _| {
+                page.shown_summary()["cpu_celsius"].as_f64()
+            }),
+            Some(50.0)
+        );
+    }
     close_dashboard_window(&mut context, &page);
 }
 

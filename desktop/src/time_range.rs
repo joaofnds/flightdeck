@@ -39,7 +39,7 @@ pub struct Anchor {
     pub selected: u64,
     pub context_last: u64,
     /// How many seconds up to `context_last` a range may show: the default hour, or
-    /// the retention period of the recording's files a page draws from, up to an hour.
+    /// the recording's retention period up to the window's limit.
     pub reach_seconds: u64,
 }
 
@@ -73,7 +73,7 @@ impl Range {
 
     /// The last `seconds` seconds, held to the longest a recording keeps, the default history
     /// where they are as long as it.
-    fn seconds(seconds: u64) -> Self {
+    pub(crate) fn seconds(seconds: u64) -> Self {
         if seconds == HISTORY_SECONDS {
             return Self::History;
         }
@@ -96,7 +96,8 @@ impl Range {
     pub fn shown(self, reach_seconds: u64) -> Self {
         match self {
             Self::Last(seconds) => Self::seconds(seconds.min(reach_seconds)),
-            Self::History | Self::Between { .. } => self,
+            Self::History => Self::seconds(HISTORY_SECONDS.min(reach_seconds)),
+            Self::Between { .. } => self,
         }
     }
 
@@ -131,7 +132,7 @@ impl Range {
     #[must_use]
     pub fn window(self, anchor: &Anchor) -> TimeWindow {
         assert!(anchor.selected <= anchor.context_last);
-        let history = window_around(anchor, HISTORY_SECONDS);
+        let history = window_around(anchor, HISTORY_SECONDS.min(anchor.reach_seconds));
         let reach_first = anchor.reach_first();
         let (first, last) = match self {
             Self::History => return history,
@@ -187,7 +188,74 @@ impl Range {
     }
 }
 
-/// Presets in minutes. The picker offers only those the page reaches, at most an hour today.
+/// A controlled window moves in wall seconds. Two readings with the same
+/// local clock time on either side of a clock change stay distinct.
+#[cfg(feature = "automation")]
+#[derive(Clone, Copy)]
+pub(crate) enum Navigation {
+    At(u64),
+    Pan(i64),
+    Previous,
+    ZoomIn,
+    ZoomOut,
+}
+
+#[cfg(feature = "automation")]
+impl Anchor {
+    /// Keep a full interval at either edge. A pan carries the selection the
+    /// same distance as the chart, while a zoom keeps the selected tick.
+    pub(crate) fn navigate(
+        &self,
+        window: TimeWindow,
+        pinned: Option<u64>,
+        action: Navigation,
+    ) -> Result<(Range, u64), String> {
+        let oldest = self.reach_first();
+        let latest = self.context_last;
+        let width = self.reach_seconds.min(latest + 1);
+        let focus = pinned
+            .filter(|&second| window.contains(second))
+            .unwrap_or(window.first + window.span - 1);
+        let span = match action {
+            Navigation::ZoomIn => window.span.div_ceil(2).max(SHORTEST_SECONDS),
+            Navigation::ZoomOut => window.span * 2,
+            _ => window.span,
+        }
+        .min(width);
+        let end_start = latest + 1 - span;
+        let (first, second) = match action {
+            Navigation::Previous | Navigation::Pan(_) => {
+                let first = match action {
+                    Navigation::Pan(offset) => window.first.saturating_add_signed(offset),
+                    _ => window
+                        .first
+                        .checked_sub(span)
+                        .filter(|&first| first >= oldest)
+                        .ok_or("no complete previous interval")?,
+                }
+                .clamp(oldest, end_start);
+                (first, first + (focus - window.first).min(span - 1))
+            }
+            Navigation::At(_) | Navigation::ZoomIn | Navigation::ZoomOut => {
+                let second = if let Navigation::At(second) = action {
+                    second
+                } else {
+                    focus
+                };
+                if !(oldest..=latest).contains(&second) {
+                    return Err("second outside the retained range".into());
+                }
+                let first = second.saturating_sub(span / 2).clamp(oldest, end_start);
+                (first, second)
+            }
+        };
+        let last = first + span - 1;
+        assert!((first..=last).contains(&second));
+        Ok((Range::Between { first, last }, second))
+    }
+}
+
+/// Presets in minutes. The picker offers only those the page reaches.
 const QUICK_MINUTES: [u64; 10] = [1, 5, 10, 15, 30, 60, 360, 1440, 10_080, 43_200];
 
 /// The minutes of the ranges the picker offers on a page that reaches back `reach_seconds`, those

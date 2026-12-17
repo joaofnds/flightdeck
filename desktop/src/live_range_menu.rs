@@ -20,7 +20,7 @@ impl LiveDashboard {
             .flex()
             .items_center()
             .gap(px(4.0))
-            .children(self.range_resets().then(|| Self::reset_button(cx)))
+            .children(self.range_resets().then(|| self.reset_button(cx)))
             .child(latest)
     }
 
@@ -30,12 +30,17 @@ impl LiveDashboard {
         self.displayed_range() != Range::History
     }
 
-    fn reset_button(cx: &mut Context<Self>) -> impl IntoElement {
+    fn reset_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let label = if self.range_reach_seconds() < crate::time_range::HISTORY_SECONDS {
+            Range::History.label(&self.picker_anchor())
+        } else {
+            "Last 15 min".into()
+        };
         div()
             .id("time-reset")
             .debug_selector(|| "time-reset".into())
             .role(gpui::Role::Button)
-            .aria_label("Back to the last 15 minutes")
+            .aria_label(Range::History.label(&self.picker_anchor()))
             .flex()
             .items_center()
             .min_h(px(44.0))
@@ -49,17 +54,28 @@ impl LiveDashboard {
             .tab_stop(true)
             .hover(|style| style.bg(rgb(RAISED)))
             .on_click(cx.listener(|this, _, _, cx| this.reset_range(cx)))
-            .child("Last 15 min")
+            .child(label)
     }
 
     /// The quick ranges and a custom number of minutes.
     pub(crate) fn range_choices(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut choices = div().flex().flex_col().gap(px(4.0));
-        for minutes in crate::time_range::quick_minutes(self.range_reach_seconds()) {
+        let reach = self.range_reach_seconds();
+        let mut choices = div().flex().gap(px(4.0));
+        if reach > crate::time_range::LOADED_SECONDS {
+            choices = choices.flex_wrap();
+        } else {
+            choices = choices.flex_col();
+        }
+        for minutes in crate::time_range::quick_minutes(reach) {
             choices = choices.child(self.quick_range(minutes, cx));
         }
 
-        choices.child(self.custom_range(cx))
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .child(choices)
+            .child(self.custom_range(cx))
     }
 
     fn quick_range(&self, minutes: u64, cx: &mut Context<Self>) -> impl IntoElement {
@@ -72,6 +88,10 @@ impl LiveDashboard {
             .debug_selector(move || format!("time-range-{minutes}m"))
             .role(gpui::Role::Button)
             .aria_label(range.label(&self.picker_anchor()))
+            .when(
+                self.range_reach_seconds() > crate::time_range::LOADED_SECONDS,
+                |item| item.w(px(144.0)),
+            )
             .flex()
             .items_center()
             .justify_between()

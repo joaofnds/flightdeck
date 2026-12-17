@@ -805,6 +805,92 @@ fn a_data_table_open_as_a_recording_opens_gives_the_opened_recording_s_readings(
     close_dashboard_window(&mut context, &page);
 }
 
+#[cfg(feature = "automation")]
+#[gpui::test]
+fn extended_ranges_offer_the_retained_presets_in_the_picker(cx: &mut TestAppContext) {
+    // A month of retention enables all four longer choices in the controlled window.
+    let path = recording_at("files-long-picker", 50.0);
+    RetentionPeriod::from_seconds(30 * 86_400)
+        .unwrap()
+        .write(&Directory::open(&path).unwrap())
+        .unwrap();
+    let (page, mut context) = window_from_files_on(cx, "cpu", path, MORNING + 3);
+    page.update(&mut context, |page, cx| page.extend_ranges(cx).unwrap());
+    context.run_until_parked();
+    let six_hours = menu_control_bounds(&mut context, "time-range-360m");
+    for selector in ["time-range-1440m", "time-range-10080m", "time-range-43200m"] {
+        assert!(context.debug_bounds(selector).is_some());
+    }
+    context.simulate_click(six_hours.center(), Modifiers::none());
+    context.run_until_parked();
+    assert_eq!(
+        page.read_with(&context, |page, _| page.range_custom_minutes()),
+        360
+    );
+    close_dashboard_window(&mut context, &page);
+}
+
+#[cfg(feature = "automation")]
+#[gpui::test]
+fn extended_ranges_distinguish_repeated_times_and_leave_the_gap_empty(cx: &mut TestAppContext) {
+    // Both readings are 02:30 in Madrid on 25 October 2026. A wall clock
+    // label alone would merge the two. The intervening minutes have no data.
+    use crate::time_range::Navigation;
+
+    let path = recording_path("files-repeated-hour");
+    let recording = Recording::open(&path).unwrap();
+    let first = 1_792_888_200;
+    let second = first + 3600;
+    append_readouts(&recording, first, [(50.0, 0)]);
+    append_run_readouts(&recording, [2; 16], second, [(70.0, 0)]);
+    let (page, mut context) = window_from_files_on(cx, "cpu", path, second + 1);
+    page.update(&mut context, |page, cx| page.extend_ranges(cx).unwrap());
+    context.run_until_parked();
+    page.update(&mut context, |page, cx| {
+        page.set_range(crate::time_range::Range::minutes(360), cx);
+    });
+    context.run_until_parked();
+    for (time, value) in [
+        (first, Some(50.0)),
+        (first + 1800, None),
+        (second, Some(70.0)),
+    ] {
+        page.update(&mut context, |page, cx| {
+            page.navigate_range(Navigation::At(time), cx).unwrap();
+        });
+        context.run_until_parked();
+        assert_eq!(celsius_shown(&page, &context), value);
+    }
+    close_dashboard_window(&mut context, &page);
+}
+
+#[cfg(feature = "automation")]
+#[gpui::test]
+fn extended_ranges_release_a_held_reading_when_its_minute_expires(cx: &mut TestAppContext) {
+    // Advance the retention clock across the first sealed minute without an append.
+    let path = recording_path("files-day-expiry");
+    let recording = Recording::open(&path).unwrap();
+    append_each_minute(&recording, [50.0, 60.0, 70.0]);
+    process_started(&recording, MORNING + 4 * 60);
+    let boundary = stamp_of(&minute_file(&path, [1; 16], MORNING + 60));
+    retention_saved(&path, 86_400, boundary + 86_400 - 60);
+    let (page, mut context) = window_from_files_on(cx, "cpu", path.clone(), MORNING + 121);
+    page.update(&mut context, |page, cx| page.extend_ranges(cx).unwrap());
+    context.run_until_parked();
+    page.update(&mut context, |page, cx| {
+        page.set_range(crate::time_range::Range::minutes(1440), cx);
+    });
+    context.run_until_parked();
+    hold_second(&page, &mut context, MORNING);
+    assert_eq!(celsius_shown(&page, &context), Some(50.0));
+
+    retention_saved(&path, 86_400, boundary + 86_400);
+    page.update(&mut context, LiveDashboard::files_chart_wake);
+    context.run_until_parked();
+    assert_eq!(celsius_shown(&page, &context), None);
+    close_dashboard_window(&mut context, &page);
+}
+
 #[gpui::test]
 fn an_opened_recording_offers_the_ranges_its_own_period_reaches(cx: &mut TestAppContext) {
     // Goal: the range picker over an opened recording offers the ranges the opened recording's

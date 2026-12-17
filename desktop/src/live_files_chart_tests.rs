@@ -45,6 +45,25 @@ pub(super) const HOUR_SECONDS: u64 = 3600;
 const DAY_SECONDS: u64 = 86_400;
 pub(super) const SECOND_NS: u64 = 1_000_000_000;
 
+#[test]
+fn extended_ranges_fit_the_widest_plot_even_at_partial_edges() {
+    // At 8,192 pixels a month of ten-minute summaries exceeds the panel's
+    // 4,096 slots. Include the preceding tick and a partial leading span.
+    for (duration, expected) in [
+        (HOUR_SECONDS, Level::Second),
+        (6 * HOUR_SECONDS, Level::TenSeconds),
+        (DAY_SECONDS, Level::Minute),
+        (7 * DAY_SECONDS, Level::TenMinutes),
+        (30 * DAY_SECONDS, Level::Hour),
+        (90 * DAY_SECONDS, Level::Hour),
+    ] {
+        let level = super::chart_level(duration, recording_files::level::PLOT_PIXELS_MAX);
+        assert_eq!(level, expected);
+        let count = (duration + 1).div_ceil(level.span_seconds()) + 1;
+        assert!(usize::try_from(count).unwrap() <= crate::data::LIVE_SAMPLE_LIMIT);
+    }
+}
+
 macro_rules! readout_cases {
     ($($name:ident, $route:literal, [$($unread:literal),*];)*) => {$(
         #[test]

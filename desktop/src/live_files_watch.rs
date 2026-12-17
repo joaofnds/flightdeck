@@ -23,8 +23,9 @@ pub(crate) mod tests;
 /// run left unsealed waits for the next run's recovery, so a recording holds more only after
 /// many runs in a row ended without one.
 const WATCHED_FILES_MAX: usize = 16;
-/// Both the chart's hour and the held reading with its preceding tick can cross midnight.
-const WATCHED_DAYS_MAX: usize = 4;
+/// The range can start mid-day. The held reading and its predecessor
+/// can independently straddle a different midnight.
+const WATCHED_DAYS_MAX: usize = super::EXTENDED_DAYS + 3;
 /// One event per watched file and day, plus the root, the open directory and the stop.
 const EVENTS_MAX: usize = WATCHED_FILES_MAX + WATCHED_DAYS_MAX + 3;
 /// The identity of the event that stops the watch's thread.
@@ -116,10 +117,15 @@ impl FilesWatch {
                 .min(WALL_DAY_END);
             first..end
         });
-        if ranges
-            .clone()
-            .any(|days| days.end.saturating_sub(days.start) > 2)
-        {
+        if ranges.clone().enumerate().any(|(index, days)| {
+            let limit = if index == 0 {
+                super::EXTENDED_DAYS + 1
+            } else {
+                2
+            };
+            let count = usize::try_from(days.end.saturating_sub(days.start));
+            !count.is_ok_and(|count| count <= limit)
+        }) {
             self.failure
                 .get_or_init(|| io::Error::other("the chart exceeds the day watch limit"));
             return;

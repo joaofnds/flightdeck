@@ -570,6 +570,12 @@ impl LiveDashboard {
                 return;
             }
         }
+        #[cfg(feature = "automation")]
+        if self.extended_ranges()
+            && let crate::time_range::Range::Between { first, last } = self.range
+        {
+            self.range = crate::time_range::Range::seconds(last - first + 1);
+        }
         self.request.second = second;
         self.select(cx);
     }
@@ -673,7 +679,7 @@ impl LiveDashboard {
     }
 
     /// How many seconds up to the newest it holds the page's range may show: the retention period
-    /// of the files it draws from, up to an hour, or the default hour.
+    /// of the files it draws from, limited by the window, or the default hour.
     pub(crate) fn range_reach_seconds(&self) -> u64 {
         self.files_reach_seconds()
             .unwrap_or(crate::time_range::LOADED_SECONDS)

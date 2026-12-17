@@ -27,6 +27,7 @@ impl Queue {
 
 #[derive(PartialEq)]
 struct Selection {
+    reach_limit: u64,
     route: &'static str,
     inspected: Option<String>,
     laid: Laid,
@@ -114,7 +115,7 @@ impl LiveDashboard {
     /// The group worker returns before the chart checks its coverage.
     /// A frame in between still shows the previous selection.
     #[cfg(feature = "automation")]
-    pub(super) fn files_pending(&self) -> bool {
+    pub(crate) fn files_pending(&self) -> bool {
         self.files_loading() || self.incident_loading() || self.native.opening()
     }
 
@@ -131,6 +132,12 @@ impl LiveDashboard {
     fn page_selection(&self, route: &'static str) -> Selection {
         let chosen = Chosen::of(&self.request, self.preview.as_ref(), self.hold.as_ref());
         Selection {
+            reach_limit: self
+                .files_chart
+                .as_ref()
+                .map_or(crate::time_range::LOADED_SECONDS, |chart| {
+                    chart.window.reach_limit
+                }),
             route,
             inspected: self.inspected_owners().map(str::to_owned),
             laid: self
@@ -291,6 +298,7 @@ pub(super) fn open_job(
     let mut job = Job::take(
         chart,
         Arc::new(Selection {
+            reach_limit: chart.window.reach_limit,
             route,
             inspected: None,
             laid: Laid::Newest(range),
@@ -349,6 +357,7 @@ impl Job {
         chart.seconds_reader.owner = Some(self.owner.clone());
         chart.cores.reader.owner = Some(self.owner);
         chart.window.signal = self.signal;
+        chart.window.reach_limit = self.selection.reach_limit;
         chart.window.plot_pixels = self.pixels;
         chart.window.shown = self.shown;
         let watched = chart.watch_keep();

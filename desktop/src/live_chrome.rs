@@ -442,7 +442,14 @@ impl LiveDashboard {
         let clock = |second: Option<u64>| {
             second.map_or_else(
                 || "Unavailable".into(),
-                |second| crate::chart_axes::clock(second, true),
+                |second| {
+                    let time = crate::chart_axes::clock(second, true);
+                    if self.range_reach_seconds() > crate::time_range::LOADED_SECONDS {
+                        format!("{} {time}", crate::chart_axes::date_with_zone(second))
+                    } else {
+                        time
+                    }
+                },
             )
         };
         let date = second.map_or_else(|| "Unavailable".into(), crate::chart_axes::date_with_zone);

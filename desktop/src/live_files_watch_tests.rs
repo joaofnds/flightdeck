@@ -153,6 +153,28 @@ fn a_chart_and_a_separate_selection_can_both_cross_midnight() {
     }
 }
 
+#[cfg(feature = "automation")]
+#[test]
+fn a_correction_inside_a_long_chart_wakes_the_page() {
+    // Replace a minute in a middle day, away from both the latest tick and the hold.
+    use recording_files::names::date_name;
+    use recording_files::period::Period;
+
+    let path = recording_path("watch-older-day");
+    let _recording = Recording::open(&path).unwrap();
+    let middle = path.join(date_name(45).as_str());
+    std::fs::create_dir(&middle).unwrap();
+    let (signal, signaled) = signal_channel();
+    let mut watch = FilesWatch::start(&path, signal).unwrap();
+    let day = Period::Day.seconds();
+    watch.follow_days(&path, 2 * day - 1..92 * day, Some(day - 1..day + 1));
+    assert!(watch.failure().is_none());
+
+    std::fs::write(middle.join("minute"), []).unwrap();
+    assert_eq!(signaled.recv_timeout(WAIT), Ok(()));
+    assert!(watch.take_directories_changed());
+}
+
 #[test]
 fn a_recording_with_as_many_open_files_as_the_watch_follows_is_watched() {
     // Goal: the watch follows every open file up to its bound.

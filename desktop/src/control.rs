@@ -898,6 +898,25 @@ fn execute_range(
     cx: &mut App,
 ) -> Result<Value, String> {
     match word(words, 1)? {
+        "extended" if words.len() == 2 => dashboard.update(cx, LiveDashboard::extend_ranges)?,
+        "at" | "previous" | "pan" | "zoom-in" | "zoom-out" => {
+            use crate::time_range::Navigation;
+            let action = match words {
+                [_, "at", second] => {
+                    Navigation::At(second.parse().map_err(|_| "expected a Unix second")?)
+                }
+                [_, "pan", offset] => Navigation::Pan(
+                    offset
+                        .parse()
+                        .map_err(|_| "expected a signed offset in seconds")?,
+                ),
+                [_, "previous"] => Navigation::Previous,
+                [_, "zoom-in"] => Navigation::ZoomIn,
+                [_, "zoom-out"] => Navigation::ZoomOut,
+                _ => return Err("invalid range navigation arguments".into()),
+            };
+            dashboard.update(cx, |dashboard, cx| dashboard.navigate_range(action, cx))?;
+        }
         "less" => dashboard.update(cx, |dashboard, cx| dashboard.range_custom_step(-1, cx)),
         "more" => dashboard.update(cx, |dashboard, cx| dashboard.range_custom_step(1, cx)),
         "reset" => {
@@ -937,7 +956,10 @@ const HELP: &[&str] = &[
     "profile-scroll X Y DELTA_Y",
     "profile-resume",
     "reduce-motion on|off",
-    "range MINUTES|less|more|reset",
+    "range MINUTES|less|more|reset|extended",
+    "range at UNIX_SECOND",
+    "range pan SIGNED_SECONDS",
+    "range previous|zoom-in|zoom-out",
     "state",
     "page",
     "chart PANEL_ID",

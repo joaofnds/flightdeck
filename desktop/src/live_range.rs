@@ -15,6 +15,31 @@ use crate::time_range::Range;
 pub(crate) const CLICK_TRAVEL_MAX: Pixels = px(3.0);
 
 impl LiveDashboard {
+    /// Move the hold and the window together before scheduling the read.
+    #[cfg(feature = "automation")]
+    pub(crate) fn navigate_range(
+        &mut self,
+        action: crate::time_range::Navigation,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if !self.extended_ranges() {
+            return Err("send range extended first".into());
+        }
+        if self.files_pending() {
+            return Err("wait for the current page".into());
+        }
+        let anchor = self.range_anchor().ok_or("no recording to navigate")?;
+        let window = self.view_window().ok_or("no chart range")?;
+        let (range, second) = anchor.navigate(window, self.pinned_second(), action)?;
+        // A held tick names its run too. Replacing it with a wall second
+        // would select a different reading after a restart in that second.
+        if self.pinned_second() != Some(second) {
+            self.pin_second(second, cx);
+        }
+        self.set_range(range, cx);
+        Ok(())
+    }
+
     /// Starts selecting a stretch on `chart`, from the second under the pointer.
     pub(crate) fn drag_begin(
         &mut self,
