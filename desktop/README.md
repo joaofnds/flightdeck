@@ -180,6 +180,15 @@ as retention permits. Custom ranges reach the shorter of retention and 90 days.
 The next session starts with the usual one-hour limit. No preference or recording
 setting changes.
 
+Open the picker to move half a window Earlier or Later, go back a full
+Previous interval, or zoom around the selected reading. To pin an instant, enter
+local time as `YYYY-MM-DD HH:MM:SS` and press Return or Go. For a repeated hour
+the picker asks for the UTC offset, for example `2026-10-25 02:30:00 +0200` in
+Madrid. Escape dismisses the picker. Use the latest-reading button to follow Live.
+
+- `range menu` opens the picker or reads its current error if already open.
+  `range input YYYY-MM-DD HH:MM:SS [±HHMM]` replaces and focuses the field.
+  Send `key enter` to submit it.
 - `range at UNIX_SECOND` pins an instant, including either occurrence of a repeated local time.
 - `range previous` moves back one full interval. `range pan SIGNED_SECONDS` moves the
   interval and the pin together, stopping at either end.
@@ -224,7 +233,9 @@ name the readings it expects, write a recording that states them and open it by 
 `recording_write` writes one from a text of statements, which
 [`recording_files/src/stated.rs`](../recording_files/src/stated.rs) lists: the seconds, the
 whole-Mac readings of each by name, and the processes each read with what they used. The window
-then shows those readings and nothing the Mac read:
+then shows those readings. To replay sleep in a single run, replace a `second`
+line with `wake WALL_SECOND`, skipping at least one second. The awake clock
+advances by one second. The first reading after wake has no rate.
 
 ```sh
 cat > /tmp/stated.txt <<'TEXT'

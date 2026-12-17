@@ -465,11 +465,13 @@ The [timer](../desktop/src/live_resume_metrics.rs) ends at CPU frame completion.
 
 ### Q4 private verification
 
-**Controlled windows only.** In `7127f3e4`, [`range extended`](../desktop/README.md) enables the longer picker for one session. The recording's retention limits each choice. Use summaries to find activity, then pin a second to inspect it. Zoom to an hour or less for exact App and process group peaks and whole-interval group coverage. Absolute jumps, pan, previous interval and stepwise zoom are available through `flightctl`.
+**Controlled windows only.** In `7127f3e4`, [`range extended`](../desktop/README.md) enables the longer picker for one session. The recording's retention limits each choice. Use summaries to find activity, then pin a second to inspect it. Zoom to an hour or less for exact App and process group peaks and whole-interval group coverage. The picker accepts a local date and time and asks for the UTC offset when a clock reading repeats. Earlier and Later move half a window. Previous interval moves back a full window. Zoom keeps the selected reading.
 
 **From Live to an older App.** The [desktop tests](../desktop/src/control_tests.rs) found Alpha leading six hours earlier, just before midnight, when it was absent from Live. The same second survived the move from Overview to Apps and zoom. Live returned to the latest tick. A sparse 90-day fixture reached the oldest second by dragging. The [recording tests](../desktop/src/live_files_open_tests.rs) distinguished both occurrences of 02:30 in Madrid, showed no reading in the gap and removed a held reading when it expired. A fresh `flightctl` session restored the one-hour limit.
 
-**Remaining evidence.** Verify navigation with a recorded sleep and wake, the longer controls in a window and capacity with populated summaries. The sparse fixture establishes reach. It leaves sustained volume and cold ranked timings open for [O3](#installed-observations). Keep the [private results](https://github.com/joaofnds/boards/issues/463) separate from release acceptance.
+**Sleep and wake.** A [single-run replay](../recording_files/src/stated.rs) skipped 7,200 seconds across Madrid’s repeated hour. In a controlled six-hour window the first 02:30 showed 51°C. The second 02:30 fell during sleep and showed no reading. The first and last sleeping seconds also stayed empty. Go selected 70°C at wake and Live followed the newest tick at 71°C without changing the six-hour range.
+
+**Remaining evidence.** Verify capacity with populated summaries through 90 days. The sparse picker and drag checks establish reach. Cold ranked timings remain open for [O3](#installed-observations). Keep the [private results](https://github.com/joaofnds/boards/issues/463) separate from release acceptance.
 
 ### Live motion and inspection
 
@@ -619,7 +621,7 @@ Keep the native renderer, independent collector, append path and immutable files
 | R7 | P5, Q1–Q2, R1–R6 | Lead, Codex preflight | Switch blocked | [6b2c6965, isolated rollback passed, process events dropped](#r7-incident-and-release-decision). Release review open. | Run the controlled workload on a suitable Mac. |
 | O1 | R7, release authorization | Release owner | Awaiting release | Pending | Verify the installed build identity and process tree. |
 | Q3 | Q1–Q2, R4–R5 | Codex | Verified in private recordings with a first-frame exception | [f83a8278, 975dac94, worker and cache checks](#q3-verification) | Keep the reopen check in R7. |
-| Q4 | Q3 for private development. R7 and released files switch for rollout | Codex Q4 | Private development | [7127f3e4, sparse replay and exact selection](#q4-private-verification). Initial review findings addressed in tests. | Verify sleep, window controls and populated summaries. |
+| Q4 | Q3 for private development. R7 and released files switch for rollout | Codex Q4 | Private development | [Sparse history, exact selection, sleep replay and interactive picker](#q4-private-verification). | Verify capacity with populated summaries. |
 | V1 | Q3, P5 | Codex | Verified in private recordings | [f75dfda6, spike, hold and return to Live](#v1-verification) | Retain the overlap and rank checks. |
 | C1 | O2, after v1 | Acquisition | Private baseline, installed comparison pending | [8a9e9ef2, sealed replay and reference readings](coverage.md) | Verify conditional fields and repeat on the installed build after O2. |
 | C2 | E3, P2 for identity changes | Acquisition | Verified in private recordings | [34/34 starts in each controlled build and no full-list drops](process-discovery.md#c2-a-build-with-known-descendants) | Keep discovery separate from CPU coverage. [Immediate reaping](process-discovery.md#c2-immediate-and-delayed-reaping) left 16 lower bounds and 16 jobs without CPU evidence. |
