@@ -78,7 +78,8 @@ For each Flightdeck process, including the builder, and their simultaneous total
 | Measure | Workload and existing target |
 | --- | --- |
 | Recording | At rest and at 1,000 forks/s, at most 5% of one core over any five awake minutes and 6% over any awake minute. Apply [both CPU limits](#recording-cpu). Report 100 and 1,744 forks/s separately. Under 0.1% missed awake ticks over a day. Under 5% missed starts during a build with zero drops from a full event list. |
-| Memory and CPU | Recorder and builder each peak at or below 64 MiB in normal use. Apply the [memory limits](#recorder-and-builder-memory) for capacity and repair. [Desktop peak](#desktop-memory) at most 256 MiB. [Hidden desktop](#hidden-desktop-cpu) below 0.1% of one core over any five consecutive awake minutes, even on recorder failure. Visible Overview below 3%. |
+| Memory | [All Flightdeck processes together](#combined-memory) at most 512 MiB. [Desktop](#desktop-memory) at most 256 MiB. [Recorder and builder](#recorder-and-builder-memory) each at most 64 MiB in normal use, with separate limits for capacity and repair. |
+| Desktop CPU | [Hidden desktop](#hidden-desktop-cpu) below 0.1% of one core over any five consecutive awake minutes, even on recorder failure. Visible Overview below 3%. |
 | Storage | At 1,000 processes, under 1.5 GB kept for a day and under 4 GiB written per day. Measure a real 24 hours including open files, sealing, summaries, retries and filesystem costs. Separate physical writes from logical bytes. |
 | Interaction | Overview and Apps with rankings, 1,320 × 900 points, at least 1,000 processes, 15 and 60 minutes. Reopen a closed window after 1 minute, 20 minutes and over an hour within 150 ms at p95. Keep range switch, hold, hover, scroll into view and [live updates](#reopen-freshness) each within 100 ms at p95. Check freshness on every reopen. |
 | Longer ranges | After the switch, reopen and switch with ranking within 100 ms through one day and 500 ms at 30 days, p95. Report a week and 90 days. Keep first, warm and verified cold results separate. |
@@ -113,11 +114,17 @@ Require less than 300 ms of CPU time in every rolling 300 awake seconds. Report 
 
 Measure at least five consecutive awake minutes per condition. Never combine separate waits. Bound the uncertainty at both edges of each window. A lower bound of 300 ms or more fails the check. A pass requires the upper bound to stay below 300 ms throughout. Leave shorter or inconclusive observations open.
 
+#### Combined memory
+
+Flightdeck's peak combined physical footprint must stay at or below 512 MiB (536,870,912 bytes) from startup through shutdown, including capacity tests and repair. At each instant, sum the current footprints of the desktop, recorder, builders and every other running Flightdeck helper. Count each process once. The individual limits still apply.
+
+Report the highest simultaneous total. Separate lifetime peaks can occur at different times, so their sum gives only an upper bound. Account for short-lived helpers and gaps between samples. A confirmed excess fails the check. If the evidence cannot rule out an excess or prove one, leave the check open. Check [buffer reservations](#recorder-and-builder-memory) separately.
+
 #### Desktop memory
 
 Measure the desktop process's peak physical footprint from launch through exit. Compare the kernel's lifetime maximum with 268,435,456 bytes. Include opening the window, switching between ranked Overview and Apps, and inspecting a historical spike. Keep the same process through those interactions so the peak includes any memory retained across views. A sample above the limit establishes a miss. Samples below it alone cannot establish a pass.
 
-The [ranked candidate](r7-ac.md#ranked-interaction) peaked at 671.63 MiB across Overview and Apps. Even [Apps alone](r7-ac.md#desktop) reached 269.8 MiB. Both exceed the budget. The [sparse day replay](#execution-index) reached 241.3 MiB on Overview and cannot establish a pass for the full workflow.
+The [ranked candidate](r7-ac.md#ranked-interaction) peaked at 671.63 MiB across Overview and Apps. The desktop alone exceeded both the individual and combined limits. [Apps alone](r7-ac.md#desktop) reached 269.8 MiB, above the desktop limit. The [sparse day replay](#execution-index) reached 241.3 MiB on Overview and cannot establish a pass for the full workflow.
 
 #### Recorder and builder memory
 
