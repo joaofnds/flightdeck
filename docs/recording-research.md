@@ -555,22 +555,63 @@ The [implementation](../collector/src/network/control.rs) accepts only the
 observed update layouts. It clears the receive buffer after parsing. No
 addresses, ports, socket names or payloads go into this reading.
 
-For each socket, compare cumulative counts on adjacent ticks with the same
-source reference, provider, PID and nonzero kernel process ID. A final update
-can close the interval. Discard ambiguous ownership, counter reversals and
-rows that could name two process images. If only some sockets can be compared,
-show their counts as Partial. If none can, show Unavailable. A failed query,
-a lost final update or more than 16,384 source readings invalidates the
-baseline. A process can open and close a socket between polls without leaving
-two comparable readings. Measured covers the reported sources only.
+For a continuing socket, subtract readings on adjacent ticks with the same
+source reference, provider, socket start, PID and nonzero kernel process ID.
+For a new kernel TCP or UDP socket, count its first report in full only when
+the socket opened after the previous successful query finished. This includes
+a socket seen only when it closed. Compare the [kernel timestamps](https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/bsd/net/ntstat.c#L2509-L2512)
+and query completions on the continuous clock. A userland provider's
+registration time cannot establish when its counters began.
+
+Reject stale reports, impossible times and conflicting ownership across a
+query's pages. When a live update and a later closing report agree on the
+socket and owner and both counters held steady or grew, use the close once.
+Discard counter reversals and rows that could name two process images. If
+only some sources contribute, show Partial. If none can, show Unavailable.
+A failed query, a reported loss of a final update or more than 16,384 reports
+resets the baseline. The next successful query establishes a new one.
+Measured covers the reported sources only. A socket that leaves no update
+or a process that leaves no matching row can still be missed.
 
 Only consistent TCP interface flags identify loopback or another interface.
 The [kernel](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/net/ntstat.c)
 can describe UDP with its last outgoing interface even when the totals include
 other traffic. Keep UDP and ambiguous TCP in Unknown interface. Other interfaces
 can include tunnels. No row proves internet use, a destination or a file write.
-The separate QUIC provider produced no rows in the probe. Its coverage and
-overlap with UDP remain unverified.
+
+#### Connections shorter than a second
+
+On 17 December 2026 on the same Mac, two processes exchanged known payloads
+over fresh IPv4 loopback sockets once a second for four rounds. Each round
+opened and closed both TCP and UDP between adjacent ticks. Both peers checked
+the bytes received. In the 12-second release trial, all eight exchanges ended
+at least 644 ms before the next tick. All 12 ticks reached disk.
+
+Holding each of the four seconds on Apps gave eight Unavailable process
+cards before the change. With `--trial-network`, all eight now matched.
+One process sent 4,096 B and received 1,024 B on Loopback and sent 512 B and
+received 768 B on Unknown interface. The other showed the reverse each time.
+With the flag off, all eight still showed Unavailable.
+
+The query and match cost 0.28 ms of CPU per second in both short trials.
+Neither slipped a tick. The two snapshots each reserve two more 64-bit
+timestamps per report, adding 512 KiB at capacity across both lists. The
+five-minute result below belongs to the earlier collector.
+
+#### QUIC over loopback
+
+A Network.framework QUIC client sent 8,192 B to a local OpenSSL server
+that replied with 4,096 B. A separate subscription for the client saw
+kernel UDP counters grow by 8,643 B sent and 4,350 B received during the
+exchange. The held second showed those exact counts on Unknown interface,
+including protocol overhead. The next second showed 64 B sent at close.
+An OpenSSL client also produced kernel UDP counts.
+
+Neither client produced a separate userland UDP or QUIC report. The
+[QUIC registration path](https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/bsd/net/necp_client.c#L10946-L10999)
+depends on the flow. Before including that provider, find a flow that
+actually emits its counters and check for overlap with UDP. Adding both
+without that check risks counting the same traffic twice.
 
 #### Controlled transfer and cost
 
