@@ -27,6 +27,7 @@ use crate::{ReadAt, ReadError, Refusal};
 
 mod minutes;
 mod points;
+mod seconds;
 #[cfg(test)]
 mod tests;
 
@@ -147,7 +148,7 @@ enum FileReadings {
     Seconds {
         ticks: Vec<FileTick>,
         tick_indexes: Vec<u32>,
-        seconds: Vec<Observed>,
+        seconds: seconds::Seconds,
     },
     /// A file whose points are spans: the index into the file's points of each reading's point,
     /// and the owner's summary over it.
@@ -172,6 +173,7 @@ struct FileTick {
 
 /// The causes kept apart within the members that could not be measured.
 #[derive(Clone, Copy, Default)]
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 struct Observed {
     second: AppSecond,
     refused: u32,
@@ -233,8 +235,9 @@ impl FileOwners {
         let mut current = (0_u32..).zip(keys);
         for (key, bounds) in self.keys.iter().zip(self.starts.windows(2)) {
             let (owner, _) = current.find(|(_, next)| *next == key).ok_or(Refusal)?;
-            for index in usize_from_u32(bounds[0])..usize_from_u32(bounds[1]) {
-                readings.push((owner, tick_indexes[index], seconds[index]));
+            let rows = usize_from_u32(bounds[0])..usize_from_u32(bounds[1]);
+            for (index, &tick) in rows.clone().zip(&tick_indexes[rows]) {
+                readings.push((owner, tick, seconds.at(index)));
             }
         }
         Ok(ticks.len())
@@ -257,7 +260,7 @@ impl FileOwners {
                 seconds,
             } => allocated(ticks)
                 .strict_add(allocated(tick_indexes))
-                .strict_add(allocated(seconds)),
+                .strict_add(seconds.kept_bytes()),
             FileReadings::Spans {
                 point_indexes,
                 summaries,
@@ -331,7 +334,7 @@ impl FileOwners {
                 .iter()
                 .map(|&(_, tick_index, _)| tick_index)
                 .collect(),
-            seconds: readings.iter().map(|&(.., second)| second).collect(),
+            seconds: seconds::Seconds::new(&readings),
             ticks: file_ticks,
         };
         Self::of(
@@ -610,7 +613,7 @@ impl FileOwners {
                     if tick.is_some_and(|held| held != file_tick.name.tick) {
                         continue;
                     }
-                    let second = seconds[reading_index];
+                    let second = seconds.at(reading_index);
                     let mut summary = AppSummary::default();
                     summary.add(kind, second.second, file_tick.elapsed_ns, file_tick.name)?;
                     summary.evidence =

@@ -1,6 +1,85 @@
-use super::{Owners, owners_asked};
+use super::{FileOwners, Observed, Owners, SECOND_NS, owners_asked};
 use crate::ReadError;
+use crate::allocator_count::bytes_kept_by;
 use crate::apps::KeyKind;
+use crate::open_file::OpenTables;
+use crate::second::Tick;
+use crate::summary::AppSecond;
+
+#[test]
+fn repeated_member_counts_keep_two_thousand_owner_readings_within_48_kib() {
+    // At 2,048 readings all 256 sets of counts fit. Include the summaries,
+    // keys and tick indexes in the limit and read the rows back for an append.
+    let bytes = owner_seconds_round_trip(2_048, 256);
+
+    assert!(bytes <= 48 * 1024, "kept {bytes} bytes");
+}
+
+#[test]
+fn a_257th_set_of_counts_preserves_every_reading_without_an_extra_table() {
+    // Both files keep full readings, below the size threshold and above the
+    // count limit. Only the last reading and its tick index should cost more.
+    let small = owner_seconds_round_trip(2_047, 2);
+    let varied = owner_seconds_round_trip(2_048, 257);
+
+    assert_eq!(varied, small + size_of::<Observed>() + size_of::<u32>());
+}
+
+fn owner_seconds_round_trip(count: u32, distinct: u32) -> usize {
+    let mut tables = OpenTables::new();
+    for tick in 1..=32 {
+        tables.ticks.push(Tick {
+            tick,
+            wall_ns: tick * SECOND_NS,
+            continuous_ns: tick * SECOND_NS,
+            awake_ns: tick * SECOND_NS,
+            elapsed_ns: Some(SECOND_NS),
+            sources: 0,
+        });
+    }
+    let keys: Vec<_> = (0..64)
+        .map(|owner| (KeyKind::Executable, format!("tool-{owner:02}").into_bytes()))
+        .collect();
+    let mut readings = Vec::new();
+    for index in 0..count {
+        // Vary all four counts independently, even at the same sum.
+        let pattern = index % distinct;
+        let observed = Observed {
+            second: AppSecond {
+                known_sum: i64::from(index % 117) << 32,
+                known: (pattern >> 6) + 1,
+                unknown: ((pattern >> 4) & 3) + 6,
+            },
+            refused: (pattern >> 2) & 3,
+            dropped: pattern & 3,
+        };
+        readings.push((index / 32, index % 32, observed));
+    }
+
+    let mut file = None;
+    let bytes = bytes_kept_by(|| {
+        file = Some(
+            FileOwners::seconds(
+                (1, Owners::Apps),
+                keys.clone(),
+                &tables,
+                readings.clone(),
+                (0, 0),
+            )
+            .unwrap(),
+        );
+    });
+    let file = file.unwrap();
+    let mut restored = Vec::new();
+    file.rows_before_append(&keys, &mut restored).unwrap();
+
+    assert_eq!(restored, readings);
+    assert_eq!(
+        file.kept_bytes(),
+        usize::try_from(bytes).unwrap() + size_of::<FileOwners>()
+    );
+    file.kept_bytes()
+}
 
 #[test]
 fn the_ungrouped_app_s_one_process_group_takes_the_ungrouped_key() {
