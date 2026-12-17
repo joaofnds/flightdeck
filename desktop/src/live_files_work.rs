@@ -333,12 +333,12 @@ impl Job {
         Self {
             serial: Arc::clone(&chart.window.serial),
             owner: Arc::downgrade(&chart.work.owner),
+            shown: chart.window.charts_for(selection.route).cloned(),
             selection,
             now: (chart.window.clock)(),
             page: Box::new(next),
             signal: chart.window.signal.clone(),
             pixels: chart.window.plot_pixels,
-            shown: chart.window.shown.clone(),
         }
     }
 

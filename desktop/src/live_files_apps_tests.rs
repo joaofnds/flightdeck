@@ -328,6 +328,49 @@ fn the_cpu_page_ranks_its_chart_by_app_over_the_range_it_shows() {
 }
 
 #[test]
+fn returning_to_overview_reads_the_held_ranking_before_the_offscreen_histories() {
+    // Goal: returning from Apps keeps the held ranking without reading offscreen histories.
+    // Method: hold Surge's last second and compare the return and a scroll with a full read.
+    let path = recording_of_apps(
+        ("overview-return", 30),
+        USER_NS,
+        [SECOND_NS / 2, 2 * SECOND_NS],
+    );
+    let mut chart = FilesChart::new(path);
+    chart.window.plot_pixels = 90;
+    let now = wall_second(MORNING + 30);
+    let window = Laid::Held(TimeWindow {
+        first: MORNING,
+        span: 900,
+    });
+    let mut chosen = app_chosen(None);
+    chosen.second = Some(MORNING + 29);
+    chart.read("overview", window, now, &chosen).unwrap();
+    let history = app_lines(&chart, "live-cpu-apps").unwrap();
+    assert_eq!(history.len(), 3);
+    chart.window.drew("overview", ["live-cpu".into()].into());
+    chart.window.drew("apps", ["live-app-cpu".into()].into());
+
+    chart.read("overview", window, now, &chosen).unwrap();
+
+    assert!(chart.points.app_measures().is_empty());
+    assert_eq!(
+        ranking_entries(&chart, Metric::Cpu),
+        Some(&vec![
+            measured_entry((SURGE, "Surge"), 2 * SECOND_NS, Some(200.0)),
+            measured_entry((STEADY, "Steady"), SECOND_NS / 2, Some(50.0)),
+        ])
+    );
+    chart
+        .window
+        .drew("overview", ["live-cpu-apps".into()].into());
+    assert!(!chart.read_for_frame(&chosen));
+    chart.read("overview", window, now, &chosen).unwrap();
+    assert_eq!(app_lines(&chart, "live-cpu-apps"), Some(history));
+    assert!(chart.read_for_frame(&chosen));
+}
+
+#[test]
 fn the_cpu_page_draws_its_chart_by_app_where_its_charts_read_spans() {
     // Goal: the CPU page's chart by App draws from the files each App's CPU over each span where
     // the charts read spans rather than seconds, so an App that took CPU in the newest seconds

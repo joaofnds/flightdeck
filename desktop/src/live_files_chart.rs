@@ -542,7 +542,7 @@ impl LiveDashboard {
         };
         if let Some(route) = route {
             if !drawn.is_empty() {
-                chart.window.shown = Some(DrawnCharts { route, ids: drawn });
+                chart.window.drew(route, drawn);
             }
         }
         let width = self.plots.widest(cx).map(f32::from);
@@ -1112,17 +1112,38 @@ struct FilesWindow {
     /// the widest span no wider than one pixel's time of. The Overview's at the default window
     /// before a frame measured one.
     plot_pixels: u32,
-    /// The charts in view the last time a frame drew any. Before then every chart reads.
+    /// The charts in view the last time a frame drew any.
     shown: Option<DrawnCharts>,
+    /// Keep Overview's chart IDs while away so returning from Apps need not read a day
+    /// of offscreen histories. The next frame checks the actual charts and plot width.
+    last_overview: Option<DrawnCharts>,
     timings: FilesTimings,
 }
 
 impl FilesWindow {
-    /// The charts the last frame that drew one drew of page `route`, none where it drew another
-    /// page's, since those name none of this page's charts, and every chart of it then reads.
+    fn drew(&mut self, route: &'static str, ids: BTreeSet<String>) {
+        if route == "overview" {
+            self.last_overview = None;
+        } else if self
+            .shown
+            .as_ref()
+            .is_some_and(|last| last.route == "overview")
+        {
+            self.last_overview = self.shown.take();
+        }
+        self.shown = Some(DrawnCharts { route, ids });
+    }
+
+    /// Before the window has seen this page, read every chart on it.
+    fn charts_for(&self, route: &str) -> Option<&DrawnCharts> {
+        self.shown
+            .iter()
+            .chain(&self.last_overview)
+            .find(|drawn| drawn.route == route)
+    }
+
     fn drawn_of(&self, route: &str) -> Option<&BTreeSet<String>> {
-        let drawn = self.shown.as_ref().filter(|drawn| drawn.route == route);
-        drawn.map(|drawn| &drawn.ids)
+        self.charts_for(route).map(|drawn| &drawn.ids)
     }
 }
 
@@ -1262,6 +1283,7 @@ impl FilesChart {
                 signal: None,
                 plot_pixels: OVERVIEW_PLOT_PIXELS,
                 shown: None,
+                last_overview: None,
                 timings: FilesTimings::new(),
             },
             panels: Vec::new(),
