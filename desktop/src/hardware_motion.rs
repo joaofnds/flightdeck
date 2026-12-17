@@ -87,7 +87,7 @@ impl HardwareState {
         if self.visibility.get() == Some(signature) {
             return;
         }
-        if self.visibility_logs.get() >= 256 {
+        if self.visibility_logs.get() >= 256 || crate::render_evidence::silent() {
             return;
         }
         self.visibility.set(Some(signature));

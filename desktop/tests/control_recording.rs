@@ -155,6 +155,21 @@ mod automation {
     }
 
     #[test]
+    fn revealing_hardware_keeps_the_next_reply_in_step_with_its_command() {
+        // Painting the schematic used to print a visibility event among the replies.
+        // Reveal it, then check that the next command still answers with the page.
+        let recording = stated("control-hardware");
+
+        let output = control(&recording, &["reveal hardware", "page"]);
+
+        let replies = replies(&output);
+        assert_eq!(replies.len(), 2);
+        assert!(replies[0]["result"]["index"].is_u64());
+        assert_eq!(replies[1]["result"]["route"], "overview");
+        assert!(output.status.success());
+    }
+
+    #[test]
     fn a_recording_reports_a_command_the_pages_refuse() {
         // Goal: a check learns from the exit status that a command was refused, as it does from a
         // running app, and still gets the replies of the commands around it.

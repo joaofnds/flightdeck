@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 
 use gpui::{Bounds, Pixels, Window};
 
@@ -9,11 +9,17 @@ use crate::data::Panel;
 const PAINTS_MAX: u16 = 16;
 /// The paints printed so far.
 static PAINTS: AtomicU16 = AtomicU16::new(0);
+static SILENT: AtomicBool = AtomicBool::new(false);
 
 /// Prints no paint from here on, for a run whose standard output carries only its answers.
 #[cfg(feature = "automation")]
 pub fn silence() {
-    PAINTS.store(PAINTS_MAX, Ordering::Relaxed);
+    SILENT.store(true, Ordering::Relaxed);
+}
+
+/// A saved recording reserves standard output for one reply per command.
+pub fn silent() -> bool {
+    SILENT.load(Ordering::Relaxed)
 }
 
 pub fn chart(panel: &Panel, inspection: Inspection, bounds: Bounds<Pixels>, window: &Window) {
@@ -21,7 +27,7 @@ pub fn chart(panel: &Panel, inspection: Inspection, bounds: Bounds<Pixels>, wind
     assert!(inspection.lower <= inspection.upper);
     assert!(panel.lines.len() <= 128);
     let index = PAINTS.load(Ordering::Relaxed);
-    if index >= PAINTS_MAX {
+    if index >= PAINTS_MAX || silent() {
         return;
     }
     if PAINTS
