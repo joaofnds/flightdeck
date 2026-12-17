@@ -453,7 +453,7 @@ impl Finished {
             && previous.points.level() == super::Level::Second
             && chart.page.points.level() == super::Level::Second
             && previous.points.reads_as(&chart.page.points)
-            && previous.same_span(&chart.panels_seconds)
+            && previous.shares_table(&chart.panels_seconds)
         {
             chart.spare = Some(Box::new(previous.points.emptied()));
         }

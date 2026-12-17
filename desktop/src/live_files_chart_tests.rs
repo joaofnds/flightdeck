@@ -1711,6 +1711,30 @@ fn all_cores_drawn(chart: &FilesChart) -> Vec<Option<f32>> {
 }
 
 #[test]
+fn returning_to_the_hour_after_a_shorter_overview_reuses_the_sealed_minutes() {
+    // Refresh the shorter view as Live does, then check both file opens and
+    // which readings make it back into the hour.
+    let path = recording_each_minute_sealed("overview-restore-hour", 59);
+    let mut chart = FilesChart::new(path);
+    let hour = Laid::Newest(Range::Last(HOUR_SECONDS));
+    let short = Laid::Newest(Range::History);
+    let chosen = app_chosen(None);
+    let now = wall_second(MORNING + 58 * 60 + NEWEST_TRAIL_SECONDS);
+    chart.read("overview", hour, now, &chosen).unwrap();
+    assert_eq!(chart.points.count(), 59);
+    let before = chart.reader.files_read();
+
+    chart.read("overview", short, now, &chosen).unwrap();
+    chart.read("overview", short, now, &chosen).unwrap();
+    assert!(chart.points.count() < 59);
+    chart.read("overview", hour, now, &chosen).unwrap();
+
+    assert_eq!(chart.reader.files_read(), before);
+    assert_eq!(chart.points.count(), 59);
+    assert_eq!(chart.points.wall_second(0), MORNING);
+}
+
+#[test]
 fn returning_from_apps_reuses_the_overview_minutes_and_their_rankings() {
     // Count file opens across a visit to Apps and compare the disk ranking on return.
     let path = recording_of_apps(
@@ -3197,26 +3221,46 @@ fn refreshing_overview_keeps_the_published_second_until_the_next_read_finishes(
 }
 
 #[gpui::test]
-fn overview_reuses_the_previous_table_only_at_the_same_span(cx: &mut TestAppContext) {
-    // Identify each table by the address of its first place. A fixed hour
-    // alternates two tables. A one-minute chart must release the hour's room.
+fn overview_reuses_both_tables_between_the_default_range_and_an_hour(cx: &mut TestAppContext) {
+    // Warm both tables at the larger size. Follow their first places through
+    // the range changes and compare each published chart with a fresh read.
     let path = recording_each_minute("overview-table", 60);
-    let page = page_from_files_on(cx, "overview", path, MORNING + 59 * 60);
+    let newest = MORNING + 59 * 60;
+    let page = page_from_files_on(cx, "overview", path, newest);
     let refresh = |cx: &mut TestAppContext, range| {
         page.update(cx, |page, cx| page.set_range(range, cx));
         cx.run_until_parked();
         page.read_with(cx, |page, _| {
+            assert_fresh(page, newest);
             let chart = page.files_chart_shown().unwrap();
             std::ptr::from_ref(chart.points.place(0)).addr()
         })
     };
-
     let first = refresh(cx, Range::Last(3600));
     let second = refresh(cx, Range::Last(3600));
-    assert_ne!(first, second);
-    assert_eq!(first, refresh(cx, Range::Last(3600)));
 
-    page.update(cx, |page, _| {
+    let same = refresh(cx, Range::Last(3600));
+    let shorter = refresh(cx, Range::History);
+    let longer = refresh(cx, Range::Last(3600));
+
+    assert_ne!(first, second);
+    assert_eq!(first, same);
+    assert_eq!(second, shorter);
+    assert_eq!(first, longer);
+}
+
+#[gpui::test]
+fn overview_releases_the_hour_table_for_a_one_minute_view(cx: &mut TestAppContext) {
+    // Warm both hour tables. Check the worker cannot take the spare for
+    // a one-minute view and the next publication releases the old hour.
+    let path = recording_each_minute("overview-minute-table", 60);
+    let page = page_from_files_on(cx, "overview", path, MORNING + 59 * 60);
+    for _ in 0..2 {
+        page.update(cx, |page, cx| page.set_range(Range::Last(3600), cx));
+        cx.run_until_parked();
+    }
+
+    page.update(cx, |page, cx| {
         let chart = page.files_chart.as_mut().unwrap();
         assert!(chart.spare.is_some());
         assert!(
@@ -3225,5 +3269,11 @@ fn overview_reuses_the_previous_table_only_at_the_same_span(cx: &mut TestAppCont
                 .is_none()
         );
         assert!(chart.spare.is_none());
+        page.set_range(Range::Last(60), cx);
+    });
+    cx.run_until_parked();
+
+    page.read_with(cx, |page, _| {
+        assert!(page.files_chart_shown().unwrap().spare.is_none());
     });
 }

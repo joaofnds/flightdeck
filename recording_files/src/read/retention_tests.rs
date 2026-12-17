@@ -16,6 +16,26 @@ const MINUTE: u64 = 60;
 const SECOND_NS: u64 = 1_000_000_000;
 
 #[test]
+fn a_retention_cut_while_zoomed_in_cannot_restore_expired_seconds() {
+    // Let retention cut the hidden middle minute. Only the last minute
+    // can still be reused, even before the older files leave the disk.
+    let scratch = Scratch::new("recent-cut");
+    let path = recorded(&scratch.0);
+    let mut reader = Reader::new();
+    let mut points = Points::new(&[Line::CpuBusy]);
+    reader.read_recent(&path, RANGE, &mut points).unwrap();
+    retention_saved(&path, b"60", middle_stamp(&path) + MINUTE);
+
+    reader
+        .read_recent(&path, RANGE.end - MINUTE..RANGE.end, &mut points)
+        .unwrap();
+    assert_eq!(reader.sealed.len(), 1);
+    reader.read_recent(&path, RANGE, &mut points).unwrap();
+
+    assert_eq!(values_per_minute(&points, Line::CpuBusy), [0, 1, 60]);
+}
+
+#[test]
 fn a_shorter_period_releases_saved_minutes_and_rechecks_the_cut_minute() {
     // Shorten the period while viewing other lines. Only the last whole minute
     // can still be reused, and the cut minute must show just its final second.

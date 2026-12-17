@@ -927,8 +927,9 @@ pub struct Reader {
     open_points: Vec<OpenPart>,
     /// The files the reader has opened.
     files_read: u64,
-    /// The points of each sealed minute file the last read used, which a later read takes
-    /// rather than read the file again, since a sealed file never changes.
+    /// The widest overlapping recent view, moving only as far as the chart needs.
+    recent: Range<u64>,
+    /// Only a fresh listing can put these minutes back on a chart.
     sealed: Vec<SealedMinute>,
     /// One inactive selection. Open parts and summaries always follow the active read.
     saved: Vec<SealedMinute>,
@@ -939,6 +940,30 @@ pub struct Reader {
     /// The test's hold on a read between its steps. Production watches none.
     steps: Box<dyn FnMut(ReadStep) + Send>,
     bounds: ListingBounds,
+}
+
+enum ReadMode {
+    Ordinary,
+    Recent,
+    Tracking(Range<u64>),
+}
+
+/// Keep both sides of a held second. In Live, slide the wider range along
+/// with the shorter one without accumulating minutes behind it.
+fn recent_range(previous: &Range<u64>, seconds: &Range<u64>) -> Range<u64> {
+    let width = previous.end.strict_sub(previous.start);
+    if seconds.is_empty()
+        || seconds.start >= previous.end
+        || seconds.end <= previous.start
+        || seconds.end.strict_sub(seconds.start) >= width
+    {
+        return seconds.clone();
+    }
+
+    let start = previous
+        .start
+        .clamp(seconds.end.saturating_sub(width), seconds.start);
+    start..start.strict_add(width)
 }
 
 /// Checking the count keeps a worker from extending the owner's lifetime.
@@ -995,6 +1020,19 @@ struct SealedMinute {
     name: FileName,
     minute: Minute,
     points: Points,
+}
+
+fn sealed_within(active: &Vec<SealedMinute>, extra: &[SealedMinute], limit: usize) -> bool {
+    let capacity = active.capacity().max(active.len().strict_add(extra.len()));
+    let mut bytes = size_of::<SealedMinute>().strict_mul(capacity);
+    for minute in active.iter().chain(extra) {
+        bytes = bytes.strict_add(minute.points.buffer_bytes());
+        if bytes > limit {
+            return false;
+        }
+    }
+
+    bytes <= limit
 }
 
 /// A minute file a listing takes: its name, the minute, run and part of its seconds, and the
@@ -1099,6 +1137,7 @@ impl Reader {
             revision: open_cache::OpenRevision::default(),
             open_points: Vec::new(),
             files_read: 0,
+            recent: 0..0,
             sealed: Vec::new(),
             saved: Vec::new(),
             summarized: Vec::new(),
@@ -1128,15 +1167,11 @@ impl Reader {
 
     fn save_sealed_minutes_within(&mut self, limit: usize) {
         let minutes = std::mem::take(&mut self.sealed);
-        let mut bytes = open_cache::allocated(&minutes);
-        for minute in &minutes {
-            bytes = bytes.strict_add(minute.points.buffer_bytes());
-            if bytes > limit {
-                break;
-            }
-        }
-
-        self.saved = if bytes <= limit { minutes } else { Vec::new() };
+        self.saved = if sealed_within(&minutes, &[], limit) {
+            minutes
+        } else {
+            Vec::new()
+        };
     }
 
     /// Offer the saved files to the next listing. The same inode, selection
@@ -1419,7 +1454,14 @@ impl Reader {
             seconds.end.strict_sub(seconds.start) <= Level::Hour.span_seconds(),
             "a read of seconds covers at most an hour"
         );
-        self.read_at_runs(recording, seconds, Level::Second, runs, points, None)
+        self.read_at_runs(
+            recording,
+            seconds,
+            Level::Second,
+            runs,
+            points,
+            ReadMode::Ordinary,
+        )
     }
 
     /// Reads into `points` what the recording at `recording` holds of wall seconds `seconds` at
@@ -1441,7 +1483,36 @@ impl Reader {
         level: Level,
         points: &mut Points,
     ) -> Result<(), ReadError> {
-        self.read_at_runs(recording, seconds, level, Runs::Every, points, None)
+        self.read_at_runs(
+            recording,
+            seconds,
+            level,
+            Runs::Every,
+            points,
+            ReadMode::Ordinary,
+        )
+    }
+
+    /// Read seconds as in `read_at`, keeping the unused minutes of an
+    /// overlapping wider view within the saved selection's byte budget.
+    ///
+    /// # Panics
+    ///
+    /// The interval must meet the second-level bounds of `read_at`.
+    pub fn read_recent(
+        &mut self,
+        recording: &Path,
+        seconds: Range<u64>,
+        points: &mut Points,
+    ) -> Result<(), ReadError> {
+        self.read_at_runs(
+            recording,
+            seconds,
+            Level::Second,
+            Runs::Every,
+            points,
+            ReadMode::Recent,
+        )
     }
 
     /// Like `read_at`, also track changes to the exact interval of an incident.
@@ -1465,7 +1536,14 @@ impl Reader {
         if exact.is_empty() || exact.start < seconds.start || exact.end > seconds.end {
             return Err(ReadError::Refused);
         }
-        self.read_at_runs(recording, seconds, level, Runs::Every, points, Some(exact))
+        self.read_at_runs(
+            recording,
+            seconds,
+            level,
+            Runs::Every,
+            points,
+            ReadMode::Tracking(exact),
+        )
     }
 
     /// Reads into `points` what the files of `runs` hold of wall seconds `seconds` at `level`, as
@@ -1477,7 +1555,7 @@ impl Reader {
         level: Level,
         runs: Runs,
         points: &mut Points,
-        tracking: Option<Range<u64>>,
+        mode: ReadMode,
     ) -> Result<(), ReadError> {
         assert!(seconds.start <= seconds.end);
         // A recording keeps no reading longer than its retention period, so a longer range is a
@@ -1506,7 +1584,12 @@ impl Reader {
         points.kept_from = window.kept_from;
         self.open_window = window;
         let mut plan = Plan::new(&seconds, level, points.kept_from).taking(runs);
-        plan.tracking = tracking;
+        let previous = std::mem::take(&mut self.recent);
+        match mode {
+            ReadMode::Recent => self.recent = recent_range(&previous, &seconds),
+            ReadMode::Tracking(exact) => plan.tracking = Some(exact),
+            ReadMode::Ordinary => {}
+        }
         if level > Level::Second {
             self.sealed = Vec::new();
             self.discard_saved_minutes();
@@ -1751,8 +1834,34 @@ impl Reader {
             let gap = points.refused(&seconds);
             points.extend(&gap, plan.seconds());
         }
+        if !self.recent.is_empty() && self.recent != *plan.seconds() && self.saved.is_empty() {
+            self.read_sealed_outside(plan, points, &mut sealed);
+        }
         self.sealed = sealed;
         Ok(())
+    }
+
+    /// Keep candidates outside the visible range only. A file missing from
+    /// the current listing must never displace an open part in this read.
+    fn read_sealed_outside(
+        &mut self,
+        plan: &Plan,
+        points: &Points,
+        sealed: &mut Vec<SealedMinute>,
+    ) {
+        self.sealed.retain(|file| {
+            let minute = minute_seconds(file.minute.0);
+            minute.end > self.recent.start
+                && minute.start < self.recent.end
+                && !plan.reaches(file.minute.0, MINUTE_SECONDS)
+                && points.can_reuse(&file.points)
+        });
+        if self.sealed.is_empty() || !sealed_within(sealed, &self.sealed, SAVED_MINUTES_BYTES_MAX) {
+            return;
+        }
+
+        sealed.reserve_exact(self.sealed.len());
+        sealed.append(&mut self.sealed);
     }
 
     /// Hands each listing of the day directories of `plan` in `root` to `listed`, and lists a day

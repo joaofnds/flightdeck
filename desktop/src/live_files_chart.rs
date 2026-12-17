@@ -1232,14 +1232,24 @@ impl Drawn {
 }
 
 impl Page {
-    fn same_span(&self, seconds: &std::ops::Range<u64>) -> bool {
+    /// Keep the hour's room down to the default Overview, but release it
+    /// when zooming in further.
+    fn keeps_range(route: &str, seconds: &std::ops::Range<u64>) -> bool {
+        route == "overview"
+            && (crate::time_range::HISTORY_SECONDS..=crate::time_range::LOADED_SECONDS)
+                .contains(&(seconds.end - seconds.start))
+    }
+
+    fn shares_table(&self, seconds: &std::ops::Range<u64>) -> bool {
         self.panels_seconds.end - self.panels_seconds.start == seconds.end - seconds.start
+            || (Self::keeps_range(self.route, &self.panels_seconds)
+                && Self::keeps_range(self.route, seconds))
     }
 
     fn take_spare(&mut self, level: Level, seconds: &std::ops::Range<u64>) -> Option<Box<Points>> {
         self.spare
             .take()
-            .filter(|_| level == Level::Second && self.same_span(seconds))
+            .filter(|_| level == Level::Second && self.shares_table(seconds))
     }
 
     fn prepare_points(&mut self, level: Level, seconds: &std::ops::Range<u64>, wanted: Points) {
@@ -1799,19 +1809,17 @@ impl FilesChart {
         } else {
             first..seconds.end
         };
-        let result = if self.route == APP_LIST_ROUTE && self.read_executable.is_some() {
-            self.page.reader.get().read_at_tracking(
-                &self.page.recording,
-                read,
-                level,
-                &mut self.page.points,
-                seconds.clone(),
-            )
+
+        let page = &mut self.page;
+        let reader = page.reader.get();
+        let recording = &page.recording;
+        let points = &mut page.points;
+        let result = if level == Level::Second && Page::keeps_range(page.route, seconds) {
+            reader.read_recent(recording, read, points)
+        } else if page.route == APP_LIST_ROUTE && page.read_executable.is_some() {
+            reader.read_at_tracking(recording, read, level, points, seconds.clone())
         } else {
-            self.page
-                .reader
-                .get()
-                .read_at(&self.page.recording, read, level, &mut self.page.points)
+            reader.read_at(recording, read, level, points)
         };
         result.map_err(FilesError::Read)?;
         Ok(first)

@@ -29,6 +29,107 @@ pub(super) const RANGE: Range<u64> = MORNING..MORNING + 3 * MINUTE;
 const DAMAGED: Range<u64> = MORNING + MINUTE..MORNING + 2 * MINUTE;
 
 #[test]
+fn widening_a_recent_view_rechecks_the_files_outside_the_shorter_range() {
+    // Replace a hidden minute under the same name. The other hidden
+    // minute must be reused, but the replacement must produce a gap.
+    let scratch = Scratch::new("recent-replaced");
+    let path = recorded(&scratch.0);
+    let mut reader = Reader::new();
+    let mut points = Points::new(&[Line::CpuBusy]);
+    reader.read_recent(&path, RANGE, &mut points).unwrap();
+    let short = DAMAGED.end..RANGE.end;
+    reader
+        .read_recent(&path, short.clone(), &mut points)
+        .unwrap();
+    let replacement = path.join("replacement");
+    std::fs::write(&replacement, b"torn").unwrap();
+    std::fs::rename(replacement, minute_file(&path)).unwrap();
+    let before = reader.files_read();
+
+    reader.read_recent(&path, short, &mut points).unwrap();
+    assert_eq!(values_per_minute(&points, Line::CpuBusy), [0, 0, 60]);
+    assert!(!points.incomplete());
+    reader.read_recent(&path, RANGE, &mut points).unwrap();
+
+    assert_eq!(reader.files_read() - before, 1);
+    assert_eq!(values_per_minute(&points, Line::CpuBusy), [59, 0, 60]);
+    assert!(points.incomplete());
+}
+
+#[test]
+fn zooming_around_a_held_second_keeps_both_sides_of_the_wider_view() {
+    // Hold the middle minute. Neither neighbour should enter the result
+    // or need a second decode when the chart returns to all three.
+    let scratch = Scratch::new("recent-held");
+    let path = recorded(&scratch.0);
+    let mut reader = Reader::new();
+    let mut points = Points::new(&[Line::CpuBusy]);
+    reader.read_recent(&path, RANGE, &mut points).unwrap();
+    let before = reader.files_read();
+
+    reader.read_recent(&path, DAMAGED, &mut points).unwrap();
+    assert_eq!(values_per_minute(&points, Line::CpuBusy), [0, 60, 0]);
+    reader.read_recent(&path, RANGE, &mut points).unwrap();
+
+    assert_eq!(reader.files_read(), before);
+    assert_eq!(values_per_minute(&points, Line::CpuBusy), [59, 60, 60]);
+}
+
+#[test]
+fn an_over_budget_wider_view_leaves_only_the_short_views_allocation() {
+    // Give the oldest minute enough unused capacity to exceed the budget
+    // without touching those pages. Compare with reading the last minute alone.
+    let scratch = Scratch::new("recent-budget");
+    let path = recorded_from(&scratch.0, MORNING, 6 * MINUTE + 10);
+    let end = MORNING + 6 * MINUTE;
+    let short = end - MINUTE..end;
+    let mut reader = Reader::new();
+    let mut points = Points::new(&[Line::CpuBusy]);
+    let mut fresh = Reader::new();
+    fresh
+        .read_recent(&path, short.clone(), &mut points)
+        .unwrap();
+    reader
+        .read_recent(&path, MORNING..end, &mut points)
+        .unwrap();
+    let oldest = reader
+        .sealed
+        .iter_mut()
+        .min_by_key(|file| file.minute)
+        .unwrap();
+    let count = super::SAVED_MINUTES_BYTES_MAX / size_of::<Option<f64>>();
+    oldest.points.values.reserve_exact(count);
+
+    reader.read_recent(&path, short, &mut points).unwrap();
+
+    assert_eq!(reader.sealed.len(), 1);
+    assert_eq!(reader.sealed.capacity(), fresh.sealed.capacity());
+}
+
+#[test]
+fn a_moving_recent_view_keeps_no_more_than_the_widest_range_read() {
+    // Slide two minutes forward by one, then go back. Without the width
+    // bound the first minute would still be available without a read.
+    let scratch = Scratch::new("recent-slide");
+    let path = recorded(&scratch.0);
+    let mut reader = Reader::new();
+    let mut points = Points::new(&[Line::CpuBusy]);
+    let first = RANGE.start..DAMAGED.end;
+    reader
+        .read_recent(&path, first.clone(), &mut points)
+        .unwrap();
+    reader
+        .read_recent(&path, DAMAGED.start..RANGE.end, &mut points)
+        .unwrap();
+    let before = reader.files_read();
+
+    reader.read_recent(&path, first, &mut points).unwrap();
+
+    assert_eq!(reader.files_read() - before, 1);
+    assert_eq!(values_per_minute(&points, Line::CpuBusy), [59, 60, 0]);
+}
+
+#[test]
 fn returning_to_saved_minutes_reads_a_replacement_and_keeps_its_neighbours() {
     // Replace the middle file with a damaged copy under the same name while
     // the reader serves a different line. Only that minute should become a gap.
