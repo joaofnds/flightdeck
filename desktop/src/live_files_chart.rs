@@ -1742,7 +1742,8 @@ impl FilesChart {
             groups.chosen.include_ranked_charts(charts);
         }
 
-        let mut lines = page_lines(self.route, self.read_charts());
+        let charts = self.charts_for_range(level);
+        let mut lines = page_lines(self.route, charts);
         let mut group_measures = page_group_measures(self.read_charts(), groups.chosen);
         if level == Level::Second {
             lines_join(&mut lines, self.seconds_lines_read());
@@ -1756,7 +1757,7 @@ impl FilesChart {
                 None => (Vec::new(), None),
             }
         } else {
-            let mut app_measures = page_app_measures(self.route, self.read_charts());
+            let mut app_measures = page_app_measures(self.route, charts);
             if level == Level::Second {
                 app_measures_join(&mut app_measures, &readout_app_measures(self.route));
             }
@@ -2157,6 +2158,17 @@ impl FilesChart {
                 .map(|high| high.value)
         } else {
             None
+        }
+    }
+
+    /// The minute cache matches both the lines and the order of the App measures.
+    /// Keep both stable as Overview scrolls. Its readouts already need every App
+    /// measure at second resolution. Summaries still read only the visible charts.
+    fn charts_for_range(&self, level: Level) -> Shown<'_> {
+        if self.route == "overview" && level == Level::Second {
+            Shown::Every
+        } else {
+            self.read_charts()
         }
     }
 

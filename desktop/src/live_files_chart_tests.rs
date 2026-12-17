@@ -17,11 +17,13 @@ use recording_files::names::open_name;
 use recording_files::period::LeftOut;
 use recording_files::read::{FileFacts, NamedLevel};
 use recording_files::retention::{ClockReading, RetentionPeriod};
-use recording_files::second::{MachineValue, PROCESS_READINGS, RESIDENT_BYTES, Second, Series};
+use recording_files::second::{
+    DISK_READ_BYTES, MachineValue, PROCESS_READINGS, RESIDENT_BYTES, Second, Series,
+};
 
 use super::super::{LiveDashboard, Presence, Row};
 use super::app_list_tests::bundle_key;
-use super::apps_tests::STEADY;
+use super::apps_tests::{STEADY, app_lines, recording_of_apps};
 use super::groups_tests::{Readings, recording_of_programs, steady_groups};
 use super::hover_tests::hover;
 use super::watch::FilesWatch;
@@ -1709,6 +1711,41 @@ fn all_cores_drawn(chart: &FilesChart) -> Vec<Option<f32>> {
 }
 
 #[test]
+fn overview_reuses_its_sealed_minutes_after_layout_and_scroll() {
+    // Count file opens as the first frame narrows the charts in view, then a scroll
+    // brings a different App ranking into view. The recorded hour has not changed.
+    let path = recording_of_apps(
+        ("overview-layout", 122),
+        DISK_READ_BYTES,
+        [500_000, 2_000_000],
+    );
+    seal_minutes(&path, 3);
+    let mut chart = FilesChart::new(path);
+    let range = Laid::Newest(Range::Last(HOUR_SECONDS));
+    let now = wall_second(MORNING + 121 + NEWEST_TRAIL_SECONDS);
+    let chosen = app_chosen(None);
+    chart.read("overview", range, now, &chosen).unwrap();
+    assert_eq!(chart.reader.files_read(), 3);
+    let disk = app_lines(&chart, "live-disk-apps").unwrap();
+    assert!(
+        disk.iter()
+            .any(|(name, values)| name == "Surge" && values.last() == Some(&Some(2.0)))
+    );
+
+    chart.window.drew("overview", ["live-cpu".into()].into());
+    chart.read("overview", range, now, &chosen).unwrap();
+    assert_eq!(all_cores_drawn(&chart).last(), Some(&Some(37.5)));
+    assert_eq!(chart.reader.files_read(), 3);
+
+    chart
+        .window
+        .drew("overview", ["live-disk-apps".into()].into());
+    chart.read("overview", range, now, &chosen).unwrap();
+    assert_eq!(app_lines(&chart, "live-disk-apps"), Some(disk));
+    assert_eq!(chart.reader.files_read(), 3);
+}
+
+#[test]
 fn a_read_for_the_charts_a_frame_drew_is_the_read_for_a_frame_that_draws_some_of_them() {
     // Goal: a frame that draws only some of the charts the last read was for, as one does once a
     // scroll takes charts out of view, asks for no read, since each chart it draws holds its
@@ -2346,7 +2383,12 @@ pub(super) fn minute_tick_at(second: &mut Second, minute: u64) {
 /// process sealed, as it seals the minutes a run left open, in the minute after the newest.
 pub(super) fn recording_each_minute_sealed(label: &str, minutes: u64) -> PathBuf {
     let path = recording_each_minute(label, minutes);
-    let recording = Recording::open(&path).unwrap();
+    seal_minutes(&path, minutes);
+    path
+}
+
+fn seal_minutes(path: &std::path::Path, minutes: u64) {
+    let recording = Recording::open(path).unwrap();
     let run = Run {
         identity: [2; 16],
         boot: 1,
@@ -2359,8 +2401,6 @@ pub(super) fn recording_each_minute_sealed(label: &str, minutes: u64) -> PathBuf
     };
 
     Sealer::start(&recording, run, NoHourEnded, &now, &mut no_steps).unwrap();
-
-    path
 }
 
 /// The builder of a recording none of whose hours has ended, so it is never asked to build.
