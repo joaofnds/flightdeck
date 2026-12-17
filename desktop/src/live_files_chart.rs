@@ -1791,6 +1791,7 @@ impl FilesChart {
             groups: groups_asked(groups.app, &group_measures),
         };
         let wanted = points_of(&asked);
+        self.page.reader.select_range(self.route, level);
         self.page.prepare_points(level, seconds, wanted);
         let first = seconds.start.saturating_sub(NEWEST_TRAIL_SECONDS);
         let read = if level == Level::Second {

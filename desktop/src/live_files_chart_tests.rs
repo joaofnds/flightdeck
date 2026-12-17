@@ -1711,6 +1711,60 @@ fn all_cores_drawn(chart: &FilesChart) -> Vec<Option<f32>> {
 }
 
 #[test]
+fn returning_from_apps_reuses_the_overview_minutes_and_their_rankings() {
+    // Count file opens across a visit to Apps and compare the disk ranking on return.
+    let path = recording_of_apps(
+        ("overview-sealed-return", 122),
+        DISK_READ_BYTES,
+        [500_000, 2_000_000],
+    );
+    seal_minutes(&path, 3);
+    let mut chart = FilesChart::new(path);
+    let range = Laid::Newest(Range::Last(HOUR_SECONDS));
+    let now = wall_second(MORNING + 121 + NEWEST_TRAIL_SECONDS);
+    let chosen = app_chosen(None);
+    chart.read("overview", range, now, &chosen).unwrap();
+    let disk = app_lines(&chart, "live-disk-apps").unwrap();
+    chart.read("apps", range, now, &chosen).unwrap();
+    let before = chart.reader.files_read();
+
+    chart.read("overview", range, now, &chosen).unwrap();
+
+    assert_eq!(chart.reader.files_read(), before);
+    assert_eq!(app_lines(&chart, "live-disk-apps"), Some(disk));
+}
+
+#[gpui::test]
+fn overview_keeps_its_minutes_across_an_apps_worker_refresh(cx: &mut TestAppContext) {
+    // Let navigation and a refresh each lend the reader to a new worker.
+    // The main reader should open no file when the window returns to Overview.
+    let path = recording_of_apps(
+        ("overview-return-worker", 122),
+        DISK_READ_BYTES,
+        [500_000, 2_000_000],
+    );
+    seal_minutes(&path, 3);
+    let (page, mut context) = window_from_files(cx, path, MORNING + 121 + NEWEST_TRAIL_SECONDS);
+    navigate(&page, &mut context, "apps");
+    page.update(&mut context, LiveDashboard::files_chart_wake);
+    context.run_until_parked();
+    let before = page.read_with(&context, |page, _| {
+        let chart = page.files_chart_shown().unwrap();
+        assert_eq!(chart.route, "apps");
+        chart.reader.files_read()
+    });
+
+    navigate(&page, &mut context, "overview");
+
+    page.read_with(&context, |page, _| {
+        let chart = page.files_chart_shown().unwrap();
+        assert_eq!(chart.route, "overview");
+        assert_eq!(chart.reader.files_read(), before);
+    });
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
+#[test]
 fn overview_reuses_its_sealed_minutes_after_layout_and_scroll() {
     // Count file opens as the first frame narrows the charts in view, then a scroll
     // brings a different App ranking into view. The recorded hour has not changed.

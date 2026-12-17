@@ -58,6 +58,8 @@ mod tests;
 
 const SECOND_NS: u64 = 1_000_000_000;
 const MINUTE_SECONDS: u64 = 60;
+/// One hour of Overview on the 1,000-process fixture fits in this payload.
+const SAVED_MINUTES_BYTES_MAX: usize = 64 * 1_024 * 1_024;
 /// The listings of a day directory a read makes at most. A file gone when the reader opens it
 /// was sealed, rebuilt or deleted after the listing, and the next listing finds what replaced it
 /// (docs/recording-format.md, Which file a reader takes).
@@ -821,7 +823,11 @@ impl Points {
     }
 
     fn can_reuse(&self, cached: &Self) -> bool {
-        self.reads_as(cached) && (cached.kept_from..=cached.first_stamp).contains(&self.kept_from)
+        self.reads_as(cached) && cached.retention_matches(self.kept_from)
+    }
+
+    fn retention_matches(&self, kept_from: u64) -> bool {
+        (self.kept_from..=self.first_stamp).contains(&kept_from)
     }
 
     /// Adds the points of `other` within wall seconds `seconds`, and its Apps.
@@ -924,6 +930,8 @@ pub struct Reader {
     /// The points of each sealed minute file the last read used, which a later read takes
     /// rather than read the file again, since a sealed file never changes.
     sealed: Vec<SealedMinute>,
+    /// One inactive selection. Open parts and summaries always follow the active read.
+    saved: Vec<SealedMinute>,
     /// The spans of each sealed file the last read at a level of summaries took, which a later
     /// read takes rather than read the file again.
     summarized: Vec<summaries::SummarizedFile>,
@@ -1092,6 +1100,7 @@ impl Reader {
             open_points: Vec::new(),
             files_read: 0,
             sealed: Vec::new(),
+            saved: Vec::new(),
             summarized: Vec::new(),
             evidence: BTreeMap::new(),
             open_inodes: BTreeMap::new(),
@@ -1109,6 +1118,36 @@ impl Reader {
     /// error until a new owner is set. By default a reader has no owner.
     pub fn cancel_with(&mut self, owner: Weak<()>) {
         self.owner = ReadOwner(Some(owner));
+    }
+
+    /// Set aside the last selection's sealed minutes for a return to it. A dense
+    /// selection over the byte limit falls back to an ordinary read on return.
+    pub fn save_sealed_minutes(&mut self) {
+        self.save_sealed_minutes_within(SAVED_MINUTES_BYTES_MAX);
+    }
+
+    fn save_sealed_minutes_within(&mut self, limit: usize) {
+        let minutes = std::mem::take(&mut self.sealed);
+        let mut bytes = open_cache::allocated(&minutes);
+        for minute in &minutes {
+            bytes = bytes.strict_add(minute.points.buffer_bytes());
+            if bytes > limit {
+                break;
+            }
+        }
+
+        self.saved = if bytes <= limit { minutes } else { Vec::new() };
+    }
+
+    /// Offer the saved files to the next listing. The same inode, selection
+    /// and retention checks apply as on consecutive reads of the same page.
+    pub fn restore_sealed_minutes(&mut self) {
+        self.sealed = std::mem::take(&mut self.saved);
+    }
+
+    /// Release the inactive selection when leaving both pages.
+    pub fn discard_saved_minutes(&mut self) {
+        self.saved = Vec::new();
     }
 
     /// A reader whose listings hand on at most `bounds` entries.
@@ -1469,15 +1508,32 @@ impl Reader {
         let mut plan = Plan::new(&seconds, level, points.kept_from).taking(runs);
         plan.tracking = tracking;
         if level > Level::Second {
+            self.sealed = Vec::new();
+            self.discard_saved_minutes();
             points.seconds = plan.seconds().clone();
             let mut left = open_cache::POINT_BYTES_MAX;
             return self.read_summaries(&root, &plan, points, &mut left);
         }
+
+        self.read_at_runs_seconds(&root, &plan, points)
+    }
+
+    fn read_at_runs_seconds(
+        &mut self,
+        root: &Directory,
+        plan: &Plan,
+        points: &mut Points,
+    ) -> Result<(), ReadError> {
         // A seal renames a minute file in before it deletes its open file, so reading the open
         // files before listing the days finds each minute in at least one of the two.
-        let parts = self.read_opens(&root, &plan, points)?;
+        let parts = self.read_opens(root, plan, points)?;
+        self.saved.retain(|file| {
+            plan.reaches(file.minute.0, MINUTE_SECONDS)
+                && file.points.retention_matches(points.kept_from)
+                && parts.stable(file.name)
+        });
         let available = self.intact_opens();
-        self.read_sealed(&root, &plan, points, &available)?;
+        self.read_sealed(root, plan, points, &available)?;
         // An open file the listing left out may hold any minute of the plan, of any day.
         if parts.past_bound {
             let gap = points.refused(plan.seconds());

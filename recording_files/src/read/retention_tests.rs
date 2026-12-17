@@ -16,6 +16,28 @@ const MINUTE: u64 = 60;
 const SECOND_NS: u64 = 1_000_000_000;
 
 #[test]
+fn a_shorter_period_releases_saved_minutes_and_rechecks_the_cut_minute() {
+    // Shorten the period while viewing other lines. Only the last whole minute
+    // can still be reused, and the cut minute must show just its final second.
+    let scratch = Scratch::new("saved-cut");
+    let path = recorded(&scratch.0);
+    let mut reader = Reader::new();
+    let mut points = Points::new(&[Line::CpuBusy]);
+    reader.read_seconds(&path, RANGE, &mut points).unwrap();
+    reader.save_sealed_minutes();
+    retention_saved(&path, b"60", middle_stamp(&path) + MINUTE);
+
+    reader
+        .read_seconds(&path, RANGE, &mut Points::new(&[Line::NetworkReceived]))
+        .unwrap();
+    assert_eq!(reader.saved.len(), 1);
+    reader.restore_sealed_minutes();
+    reader.read_seconds(&path, RANGE, &mut points).unwrap();
+
+    assert_eq!(values_per_minute(&points, Line::CpuBusy), [0, 1, 60]);
+}
+
+#[test]
 fn a_minute_file_whose_stamp_the_period_no_longer_keeps_draws_nothing() {
     // Goal: a reader takes the recording's own period and its clock as saved, so a shorter
     // period shows at once, before retention deletes what it no longer keeps (TASK-224 AC #10;

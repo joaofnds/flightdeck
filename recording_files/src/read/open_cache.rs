@@ -207,9 +207,12 @@ impl Points {
     /// Charge the complete result before retaining a part. Exceeding the budget
     /// refuses the whole read, never a successful prefix with missing Apps.
     pub(super) fn charge_open(&self, left: &mut usize) -> Result<(), ReadError> {
+        charge(left, size_of::<Self>().strict_add(self.buffer_bytes()))
+    }
+
+    pub(super) fn buffer_bytes(&self) -> usize {
         let selection = selection_bytes(self.asked(), self.facts.as_ref());
-        let bytes = [
-            size_of::<Self>(),
+        [
             allocated(&self.lines),
             allocated(&self.places),
             allocated(&self.spans),
@@ -226,8 +229,7 @@ impl Points {
             selection,
         ]
         .into_iter()
-        .fold(0, usize::strict_add);
-        charge(left, bytes)
+        .fold(0, usize::strict_add)
     }
 }
 

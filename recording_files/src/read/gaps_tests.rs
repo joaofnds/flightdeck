@@ -29,6 +29,102 @@ pub(super) const RANGE: Range<u64> = MORNING..MORNING + 3 * MINUTE;
 const DAMAGED: Range<u64> = MORNING + MINUTE..MORNING + 2 * MINUTE;
 
 #[test]
+fn returning_to_saved_minutes_reads_a_replacement_and_keeps_its_neighbours() {
+    // Replace the middle file with a damaged copy under the same name while
+    // the reader serves a different line. Only that minute should become a gap.
+    let scratch = Scratch::new("saved-replaced");
+    let path = recorded(&scratch.0);
+    let mut reader = Reader::new();
+    let mut points = Points::new(&[Line::CpuBusy]);
+    reader.read_seconds(&path, RANGE, &mut points).unwrap();
+    reader.save_sealed_minutes();
+    reader
+        .read_seconds(&path, RANGE, &mut Points::new(&[Line::NetworkReceived]))
+        .unwrap();
+    let before = reader.files_read();
+    let replacement = path.join("replacement");
+    std::fs::write(&replacement, b"torn").unwrap();
+    std::fs::rename(replacement, minute_file(&path)).unwrap();
+
+    reader.restore_sealed_minutes();
+    reader.read_seconds(&path, RANGE, &mut points).unwrap();
+
+    assert_eq!(reader.files_read() - before, 1);
+    assert_eq!(values_per_minute(&points, Line::CpuBusy), [59, 0, 60]);
+    assert!(points.incomplete());
+}
+
+#[test]
+fn reading_summaries_releases_both_sets_of_seconds() {
+    // Load two selections, then widen to summaries. Neither set of seconds
+    // should stay resident while the reader uses the summary cache.
+    let scratch = Scratch::new("summary-after-seconds");
+    let path = recorded(&scratch.0);
+    let mut reader = Reader::new();
+    let mut points = Points::new(&[Line::CpuBusy]);
+    reader.read_seconds(&path, RANGE, &mut points).unwrap();
+    reader.save_sealed_minutes();
+    reader
+        .read_seconds(&path, RANGE, &mut Points::new(&[Line::NetworkReceived]))
+        .unwrap();
+
+    reader
+        .read_at(&path, RANGE, Level::TenSeconds, &mut points)
+        .unwrap();
+
+    assert!(reader.sealed.is_empty());
+    assert!(reader.saved.is_empty());
+}
+
+#[test]
+fn saved_minutes_over_budget_are_read_again_in_full() {
+    // Allow room for the files themselves but not their readings.
+    let scratch = Scratch::new("saved-over-budget");
+    let path = recorded(&scratch.0);
+    let mut reader = Reader::new();
+    let mut points = Points::new(&[Line::CpuBusy]);
+    reader.read_seconds(&path, RANGE, &mut points).unwrap();
+    let before = reader.files_read();
+    let limit = super::open_cache::allocated(&reader.sealed);
+
+    reader.save_sealed_minutes_within(limit);
+    reader.restore_sealed_minutes();
+    reader.read_seconds(&path, RANGE, &mut points).unwrap();
+
+    assert_eq!(reader.files_read() - before, 3);
+    assert_eq!(values_per_minute(&points, Line::CpuBusy), [59, 60, 60]);
+}
+
+#[test]
+fn saved_minutes_do_not_bypass_cancellation_or_a_change_of_lines() {
+    // Cancel a warm read, then let a new owner request a different line.
+    let scratch = Scratch::new("saved-cancel");
+    let path = recorded(&scratch.0);
+    let mut reader = Reader::new();
+    let mut points = Points::new(&[Line::CpuBusy]);
+    reader.read_seconds(&path, RANGE, &mut points).unwrap();
+    reader.save_sealed_minutes();
+    reader.restore_sealed_minutes();
+    reader.cancel_with(std::sync::Weak::new());
+
+    assert_eq!(
+        reader.read_seconds(&path, RANGE, &mut points),
+        Err(crate::ReadError::Unreadable(
+            std::io::ErrorKind::Interrupted
+        ))
+    );
+    let owner = Arc::new(());
+    reader.cancel_with(Arc::downgrade(&owner));
+    let mut other = Points::new(&[Line::NetworkReceived]);
+    reader.read_seconds(&path, RANGE, &mut other).unwrap();
+
+    assert_eq!(
+        values_per_minute(&other, Line::NetworkReceived),
+        [59, 60, 60]
+    );
+}
+
+#[test]
 fn a_damaged_column_draws_the_lines_that_read_it_as_a_gap_of_its_minute() {
     // Goal: a column whose bytes fail their checks costs only the lines that read it, for the
     // seconds of its file, and the read names the gap so a hold shows it (TASK-224 AC #9;

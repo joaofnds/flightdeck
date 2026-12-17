@@ -232,7 +232,7 @@ impl Plan {
     }
 
     /// Whether period number `index` of `seconds` seconds holds a second of the plan.
-    fn reaches(&self, index: u64, seconds: u64) -> bool {
+    pub(super) fn reaches(&self, index: u64, seconds: u64) -> bool {
         let start = index.strict_mul(seconds);
         start < self.seconds.end && start.strict_add(seconds) > self.seconds.start
     }

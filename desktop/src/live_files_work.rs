@@ -7,8 +7,8 @@ use std::time::SystemTime;
 use gpui::{BackgroundExecutor, Context};
 
 use super::{
-    AppKey, Chosen, DrawnCharts, FilesChart, FilesError, FilesWatch, Laid, LiveDashboard, Page,
-    Panel, Presence, Reader, ReadingName, Signal, incident::GroupControls,
+    APP_LIST_ROUTE, AppKey, Chosen, DrawnCharts, FilesChart, FilesError, FilesWatch, Laid, Level,
+    LiveDashboard, Page, Panel, Presence, Reader, ReadingName, Signal, incident::GroupControls,
 };
 
 #[derive(Default)]
@@ -42,6 +42,8 @@ struct Selection {
 #[derive(Default)]
 pub(super) struct Cache {
     reader: Option<Box<Reader>>,
+    // A superseded worker can return its reader without publishing its page.
+    seconds_route: Option<&'static str>,
     owner: Option<Weak<()>>,
     files: u64,
     open: u64,
@@ -53,6 +55,7 @@ impl Cache {
         self.open = self.open_revision();
         Self {
             reader: self.reader.take(),
+            seconds_route: self.seconds_route.take(),
             ..Self::default()
         }
     }
@@ -71,7 +74,26 @@ impl Cache {
 
     pub(super) fn discard_open_parts(&mut self) {
         if let Some(reader) = &mut self.reader {
+            reader.discard_saved_minutes();
             reader.discard_open_parts();
+        }
+    }
+
+    pub(super) fn select_range(&mut self, route: &'static str, level: Level) {
+        let next = (level == Level::Second).then_some(route);
+        let previous = std::mem::replace(&mut self.seconds_route, next);
+        if previous == next {
+            return;
+        }
+
+        let Some(reader) = &mut self.reader else {
+            return;
+        };
+
+        match (previous, next) {
+            (Some("overview"), Some(APP_LIST_ROUTE)) => reader.save_sealed_minutes(),
+            (Some(APP_LIST_ROUTE), Some("overview")) => reader.restore_sealed_minutes(),
+            _ => reader.discard_saved_minutes(),
         }
     }
 
