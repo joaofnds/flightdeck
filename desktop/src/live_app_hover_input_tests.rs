@@ -7,6 +7,45 @@ use super::{InputDriver, InputHarness, OPENED_SECOND};
 use crate::live_projection::files_projection::tests::{appender_start, tick_at};
 
 #[gpui::test]
+fn each_app_preview_draws_its_totals_and_process_groups_before_the_worker_returns(
+    cx: &mut TestAppContext,
+) {
+    // Draw twice without yielding. The second preview loses a worker and
+    // the renderer, so the previous totals and table cannot pass together.
+    let mut harness = open_example(cx, &EXAMPLE_TICKS);
+    let page = &harness.driver.view;
+
+    harness.driver.context.update(|window, cx| {
+        for (second, percent, groups) in
+            [(OPENED_SECOND - 2, 70.0, 3), (OPENED_SECOND - 3, 20.0, 1)]
+        {
+            page.update(cx, |page, cx| {
+                page.hover_reading_target(
+                    APP_CPU_PLOT.into(),
+                    crate::live_hover::Target::of_second(second),
+                    std::time::Instant::now(),
+                    cx,
+                );
+            });
+            window.refresh();
+            window.draw(cx).clear(cx);
+
+            let drawn = page.read(cx);
+            assert_eq!(drawn.shown_second(), Some(second));
+            assert_eq!(drawn.reading_target().unwrap().second, second);
+            assert_eq!(
+                drawn.current_app().unwrap()["cpu_percent_one_core"],
+                percent
+            );
+            assert_eq!(drawn.files_executables().unwrap().len(), groups);
+        }
+    });
+    harness.driver.context.run_until_parked();
+    assert_eq!(harness.driver.page_shown_second(), Some(OPENED_SECOND - 3));
+    harness.teardown();
+}
+
+#[gpui::test]
 fn a_move_before_repaint_shows_the_app_under_the_pointer(cx: &mut TestAppContext) {
     // Wake the files reader under the displayed plot, then move before GPUI draws
     // again. The worker count and the App totals should both follow the pointer.

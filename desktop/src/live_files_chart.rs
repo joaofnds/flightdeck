@@ -307,11 +307,11 @@ impl LiveDashboard {
             .incident
             .borrow_mut()
             .retry_failed(std::time::Instant::now());
-        // The pointer already requested a frame. A poll before that frame
+        // The preview already requested a frame. A poll before that frame
         // must not put its selection behind a file read. The worker borrows
         // the watch until it replies, so polling then adds a redundant read.
         let moving = self.files_chart_shown().is_some_and(|chart| {
-            self.pointer_read_pending(chart.route) && (chart.watch_follows() || chart.work.active())
+            self.preview_read_pending(chart.route) && (chart.watch_follows() || chart.work.active())
         });
         if current || moving {
             if retry {
@@ -354,11 +354,10 @@ impl LiveDashboard {
         changed
     }
 
-    fn pointer_read_pending(&self, route: &str) -> bool {
-        route != APP_LIST_ROUTE
-            && self.preview.as_ref().is_some_and(|preview| {
-                !preview.complete && preview.origin == crate::live_hover::Origin::Pointer
-            })
+    fn preview_read_pending(&self, route: &str) -> bool {
+        self.preview_awaiting_reply()
+            && (route != APP_LIST_ROUTE
+                || (self.request.executable.is_none() && self.picker != Some(super::Picker::App)))
     }
 
     fn files_schedule(
@@ -380,7 +379,7 @@ impl LiveDashboard {
             self.hover_ended(&preview);
         }
 
-        let pointer = self.pointer_read_pending(route);
+        let preview = self.preview_read_pending(route);
         let controls = incident::GroupControls::of(self);
         let chosen = Chosen::of(&self.request, self.preview.as_ref(), self.hold.as_ref());
         if let Some(chart) = &mut self.files_chart {
@@ -390,17 +389,20 @@ impl LiveDashboard {
             }
             // An append can also arrive between a move and its frame. Show
             // that second from the plot while the worker reads the append.
-            if (!refresh || pointer) && chart.select_in_range(route, &chosen) {
+            if (!refresh || preview)
+                && chart.pending.is_none()
+                && chart.select_in_range(route, &chosen, preview)
+            {
                 if route == APP_LIST_ROUTE {
                     self.incident.borrow_mut().clear_selection();
                 }
                 // The plot gives immediate feedback. Check access, boot facts
-                // and the preceding CPU interval once the pointer settles.
+                // and the preceding CPU interval once the preview settles.
                 let defer =
-                    pointer && !refresh && chart.watch_follows() && chart.read_for_frame(&chosen);
+                    preview && !refresh && chart.watch_follows() && chart.read_for_frame(&chosen);
                 self.rebuild();
                 if defer {
-                    self.check_hover_after_motion(route, cx);
+                    self.check_after_preview(route, cx);
                     return true;
                 }
             } else {
@@ -421,6 +423,7 @@ impl LiveDashboard {
         let previous = chart.last_read;
         let inputs = chart.coverage_inputs();
         let (directories_changed, watched, read) = finished.publish(chart);
+        let preview = chart.range_readout;
         let inputs_changed = directories_changed || inputs != chart.coverage_inputs();
         if inputs_changed {
             // A replacement or expiry can change a held query's rows without
@@ -454,7 +457,7 @@ impl LiveDashboard {
             self.app_list.shown = None;
         }
         let remembered = self.files_app_remember();
-        let shown_read = if read.is_ok() && self.incident_loading() {
+        let shown_read = if preview || (read.is_ok() && self.incident_loading()) {
             false
         } else {
             self.files_chart_read_shown(failure.or_else(|| self.incident_failure()))
@@ -660,6 +663,15 @@ impl LiveDashboard {
     /// none where the files draw no Apps page, and none before they first read for it.
     pub(crate) fn files_app_list(&self) -> Option<&Value> {
         Some(&self.files_chart_shown()?.app_list.as_ref()?.listed)
+    }
+
+    /// The picker and the count of processes without an App need the full
+    /// list. A preview from the plot only knows the selected App.
+    pub(crate) fn apps_page_list(&self) -> Option<&Value> {
+        if self.files_chart_shown()?.range_readout {
+            return None;
+        }
+        self.files_app_list()
     }
 
     /// The Apps page's process group table of the App the files drew, at the reading the page
@@ -1430,13 +1442,6 @@ impl FilesChart {
         )
     }
 
-    /// Whether a watch follows the files, so its wake reads them as they change.
-    fn watch_follows(&self) -> bool {
-        self.watch
-            .as_ref()
-            .is_some_and(|watch| watch.failure().is_none())
-    }
-
     /// Keeps a watch on the files where the app gave the page a wake: begins one where none
     /// runs, and lets go of one that stopped, saying why, so the next tick begins another.
     fn watch_keep(&mut self) -> Result<(), FilesError> {
@@ -1816,6 +1821,9 @@ impl FilesChart {
         // App, reads apart from them, so the read takes no other App over the range.
         let (app_measures, app_alone) = if self.route == APP_LIST_ROUTE {
             match groups.app {
+                Some(app) if level == Level::Second && self.read_executable.is_none() => {
+                    (readout_app_measures(self.route), Some(app))
+                }
                 Some(app) => (page_app_measures(self.route, self.read_charts()), Some(app)),
                 None => (Vec::new(), None),
             }
@@ -2047,6 +2055,15 @@ impl FilesChart {
             first..end
         }
     }
+}
+
+impl Page {
+    /// Whether a watch follows the files, so its wake reads them as they change.
+    fn watch_follows(&self) -> bool {
+        self.watch
+            .as_ref()
+            .is_some_and(|watch| watch.failure().is_none())
+    }
 
     /// The seconds the readouts and the bars read: those read apart from the charts where a
     /// second is chosen, and otherwise the charts' points where those are seconds and the
@@ -2055,7 +2072,7 @@ impl FilesChart {
         if self.range_readout {
             return &self.points;
         }
-        seconds_of(&self.page.points, &self.page.seconds, self.read_second)
+        seconds_of(&self.points, &self.seconds, self.read_second)
     }
 
     fn repeated_second(&self, second: u64) -> bool {
@@ -2066,11 +2083,10 @@ impl FilesChart {
     }
 
     /// Second-resolution plots already carry the readouts for every tick.
-    /// Resolve a pointer move against those same rows, including a real gap.
-    fn select_in_range(&mut self, route: &str, chosen: &Chosen<'_>) -> bool {
+    /// Resolve a preview against those same rows, including a real gap.
+    fn select_in_range(&mut self, route: &str, chosen: &Chosen<'_>, preview: bool) -> bool {
         if self.route != route
             || route == COMPUTER_ROUTE
-            || self.pending.is_some()
             || !self.read_since_hidden
             || self.opening_wake
             || self.last_read != LastRead::Succeeded
@@ -2086,27 +2102,37 @@ impl FilesChart {
         {
             return false;
         }
-        let page = &mut self.page;
-        let name = shown_name(&page.points, chosen.second, chosen.name);
+        let name = shown_name(&self.points, chosen.second, chosen.name);
         if route == APP_LIST_ROUTE {
-            if name.is_some() || chosen.second.is_none() {
+            // The plotted App and its groups cover the closed picker. A named
+            // group needs incident coverage, and the picker needs every App.
+            if chosen.second.is_none() || (name.is_some() && (!preview || chosen.app.is_none())) {
                 return false;
             }
-            page.read_second = chosen.second;
-            page.read_name = chosen.name;
-            page.range_readout = true;
-            page.app_list = second_app_list(&page.points, None, None).ok();
-            page.executables.clear();
+            let Ok(list) = second_app_list(&self.points, name, None) else {
+                return false;
+            };
+            let Ok(groups) = second_executables(&self.points, name) else {
+                return false;
+            };
+            self.read_second = chosen.second;
+            self.read_name = chosen.name;
+            self.range_readout = true;
+            self.app_list = Some(list);
+            self.executables = groups;
             return true;
         }
-        let Ok(rankings) = second_apps(&page.points, name) else {
+        if name.is_some_and(|reading| !self.points.facts_apply_to(&reading)) {
+            return false;
+        }
+        let Ok(rankings) = second_apps(&self.points, name) else {
             return false;
         };
         if route == "cpu" {
-            let shown = shown_of(&page.points, chosen.second, chosen.name);
-            let heatmap = page.cores.heatmap.take();
-            let result = page.cores.draw(None, &page.points, shown);
-            page.cores.heatmap = heatmap;
+            let shown = shown_of(&self.points, chosen.second, chosen.name);
+            let heatmap = self.cores.heatmap.take();
+            let result = self.cores.draw(None, &self.points, shown);
+            self.cores.heatmap = heatmap;
             if !matches!(result, Ok(CoresDrawn::Drawn(_))) {
                 return false;
             }
@@ -2123,7 +2149,9 @@ impl FilesChart {
     fn shown(&self) -> Option<ReadingName> {
         shown_name(self.seconds_points(), self.read_second, self.read_name)
     }
+}
 
+impl FilesChart {
     /// Draws the CPU page's heatmap of the 900 seconds that end at the newest second of the
     /// charts' range `seconds`, and its bars of the reading the readouts read up to `now_second`,
     /// and reads those again where the bars need more logical CPUs than the read held. Whether
@@ -2169,7 +2197,9 @@ impl FilesChart {
         let shown = shown_of(bars, self.read_second, self.read_name);
         self.page.cores.draw(heatmap, bars, shown)
     }
+}
 
+impl Page {
     /// What the readouts read of the newest second they read, the chosen second or else the newest
     /// the charts drew, keyed as the summary of a second keys them. Where they read no second, each
     /// line reads the highest the charts' spans keep of the reading the page named, and every other
@@ -2223,7 +2253,9 @@ impl FilesChart {
             None
         }
     }
+}
 
+impl FilesChart {
     /// The minute cache matches both the lines and the order of the App measures.
     /// Keep both stable as Overview scrolls. Its readouts already need every App
     /// measure at second resolution. Summaries still read only the visible charts.

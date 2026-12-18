@@ -20,7 +20,7 @@ pub(super) struct Queue {
 }
 
 impl Queue {
-    /// Includes the interval before a hover lends the worker its reader.
+    /// Includes the interval before a preview lends the worker its reader.
     pub(super) fn pending(&self) -> bool {
         self.waiting.is_some()
     }
@@ -182,9 +182,9 @@ impl LiveDashboard {
         }
     }
 
-    /// Replacing the waiting task cancels the last pointer's timer. A file
+    /// Replacing the waiting task cancels the previous preview's timer. A file
     /// wake replaces it with a worker immediately, as does leaving the plot.
-    pub(super) fn check_hover_after_motion(&mut self, route: &'static str, cx: &mut Context<Self>) {
+    pub(super) fn check_after_preview(&mut self, route: &'static str, cx: &mut Context<Self>) {
         let Some(chart) = &mut self.files_chart else {
             return;
         };
@@ -243,7 +243,7 @@ impl LiveDashboard {
     fn page_ready(
         &mut self,
         selection: &Arc<Selection>,
-        finished: Finished,
+        mut finished: Finished,
         cx: &mut Context<Self>,
     ) {
         let Some(chart) = &mut self.files_chart else {
@@ -263,7 +263,12 @@ impl LiveDashboard {
             && !self.settings.open
             && !self.inspecting_processes();
         let visible_route = self.files_page_route().filter(|_| visible);
-        let current = visible_route.is_some_and(|route| self.page_selection(route) == **selection);
+        let current = visible_route.is_some_and(|route| {
+            let wanted = self.page_selection(route);
+            wanted == **selection
+                || (self.preview_read_pending(route) && finished.retarget(selection, wanted))
+        });
+        let preview = finished.page.range_readout;
         if current {
             let first = finished.page.panels_seconds.start;
             let changed = self.publish_page(selection.route, finished);
@@ -291,10 +296,12 @@ impl LiveDashboard {
         } else if let Some(chart) = &mut self.files_chart {
             finished.discard(chart, visible_route);
         }
-        if (again || !current)
-            && let Some(route) = visible_route
-        {
-            self.schedule_page(route, false, cx);
+        if let Some(route) = visible_route {
+            if again || !current {
+                self.schedule_page(route, false, cx);
+            } else if preview {
+                self.check_after_preview(route, cx);
+            }
         }
     }
 
@@ -436,6 +443,29 @@ impl Job {
 }
 
 impl Finished {
+    /// A preview can move while a refresh reads the plot. Keep the new
+    /// plot if only the cursor moved, then check the new second at rest.
+    fn retarget(&mut self, selection: &Selection, mut wanted: Selection) -> bool {
+        let second = wanted.second;
+        let name = wanted.name;
+        wanted.second = selection.second;
+        wanted.name = selection.name;
+        if wanted != *selection
+            || self.read.is_err()
+            || self.watched.is_err()
+            || !self.page.watch_follows()
+        {
+            return false;
+        }
+        let chosen = Chosen {
+            app: wanted.app.as_ref(),
+            executable: wanted.executable.as_deref(),
+            second,
+            name,
+        };
+        self.page.select_in_range(wanted.route, &chosen, true)
+    }
+
     fn discard(self, chart: &mut FilesChart, visible_route: Option<&str>) {
         // A scroll can supersede the read that borrowed the spare.
         // Return its room without publishing the obsolete selection.
@@ -466,9 +496,12 @@ impl Finished {
         chart: &mut FilesChart,
     ) -> (bool, Result<(), FilesError>, Result<bool, FilesError>) {
         let panels = self.panels.into_iter().map(Rc::new).collect::<Vec<_>>();
-        let changed = chart.panels != panels
+        let panels_changed = chart.panels != panels;
+        let changed = panels_changed
             || chart.summary != self.page.summary
             || chart.rankings != self.page.rankings
+            // A complete picker can contain just the previewed App.
+            || (self.page.route == APP_LIST_ROUTE && chart.range_readout != self.page.range_readout)
             || chart.app_list != self.page.app_list
             || chart.executables != self.page.executables
             || chart
@@ -489,7 +522,7 @@ impl Finished {
                     .activity
                     .as_ref()
                     .map(|bars| &bars.observation);
-        if chart.panels != panels {
+        if panels_changed {
             chart.panels = panels;
         }
         let previous = std::mem::replace(&mut chart.page, *self.page);

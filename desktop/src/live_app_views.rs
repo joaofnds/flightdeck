@@ -545,11 +545,6 @@ impl LiveDashboard {
         }
         self.apps_page_list()?["apps"].get(index)
     }
-
-    /// The list of the Apps of the shown second the page lists, none before the files read it.
-    pub(crate) fn apps_page_list(&self) -> Option<&Value> {
-        self.files_app_list()
-    }
 }
 
 /// How much of `app`, as the files read it at their newest second, the files' table of its

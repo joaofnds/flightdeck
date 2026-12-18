@@ -495,7 +495,7 @@ fn the_apps_page_s_totals_draw_the_app_the_user_picks_before_another_second_land
     let follows = page.read_with(&context, |page, _| {
         page.files_chart
             .as_ref()
-            .is_some_and(FilesChart::watch_follows)
+            .is_some_and(|chart| chart.watch_follows())
     });
     assert!(follows);
     page.update(&mut context, |page, cx| {
@@ -555,6 +555,50 @@ fn the_apps_page_keeps_the_app_the_files_drew_where_its_choice_returns_to_none(
     let chosen = page.read_with(&context, |page, _| page.request.app.clone());
     assert_eq!(chosen, Some(bundle_key(SURGE)));
     crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_preview_of_one_app_never_becomes_the_whole_picker(cx: &mut TestAppContext) {
+    // Hover an earlier second, then open the picker before its check.
+    // Reveal the full list even when Steady is the only App at that tick.
+    for (label, second, count) in [
+        ("files-app-preview-pair", MORNING + 4, 2),
+        ("files-app-preview-alone", MORNING + 3, 1),
+    ] {
+        let path = recording_of_apps((label, 6), USER_NS, [SECOND_NS / 2, 2 * SECOND_NS]);
+        let (page, mut context) = window_from_files_after(cx, "apps", path, MORNING + 6, |page| {
+            page.request.app = Some(bundle_key(STEADY));
+            page.files_chart_wake_with(std::sync::Arc::new(|| {}));
+        });
+
+        page.update(&mut context, |page, cx| {
+            page.hover_reading_target(
+                "live-app-cpu-plot".into(),
+                crate::live_hover::Target::of_second(second),
+                std::time::Instant::now(),
+                cx,
+            );
+        });
+        context.run_until_parked();
+        page.update(&mut context, |page, cx| {
+            assert_eq!(page.shown_second(), Some(second));
+            assert_eq!(page.current_app().unwrap()["cpu_percent_one_core"], 50.0);
+            page.picker = Some(Picker::App);
+            page.rebuild();
+            cx.notify();
+            assert!(page.app_choice_indices().is_empty());
+        });
+        context
+            .executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        context.run_until_parked();
+
+        page.read_with(&context, |page, _| {
+            assert_eq!(page.shown_second(), Some(second));
+            assert_eq!(page.app_choice_indices().len(), count);
+        });
+        crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+    }
 }
 
 #[gpui::test]

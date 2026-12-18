@@ -90,6 +90,8 @@ pub struct Points {
     /// The facts of the newest file the read took a point from, and that file's minute, run and
     /// part.
     facts: Option<(Minute, FileFacts)>,
+    /// A preview of an older run may need its own boot time and CPU levels.
+    different_facts: bool,
     /// The seconds of each line that a file holds and the read could not take, since the file's
     /// bytes failed their checks.
     gaps: Vec<Gap>,
@@ -243,6 +245,7 @@ impl Points {
             evidence: Vec::new(),
             highs: Vec::new(),
             facts: None,
+            different_facts: false,
             gaps: Vec::new(),
             incomplete: false,
             apps: AppsAsked::default(),
@@ -636,6 +639,18 @@ impl Points {
         Some(&self.facts.as_ref()?.1)
     }
 
+    /// Whether the newest file's facts also describe this reading of the range.
+    /// Files of one run share the facts recorded when the run started.
+    #[must_use]
+    pub fn facts_apply_to(&self, reading: &ReadingName) -> bool {
+        assert_eq!(self.level, Level::Second);
+        !self.different_facts
+            || self
+                .facts
+                .as_ref()
+                .is_some_and(|((_, run, _), _)| *run == reading.run)
+    }
+
     /// The chip's two performance levels, the fastest first, as the facts of the file that
     /// holds the newest point name them.
     #[must_use]
@@ -688,6 +703,7 @@ impl Points {
         self.evidence.clear();
         self.highs.clear();
         self.facts = None;
+        self.different_facts = false;
         self.gaps.clear();
         self.incomplete = false;
     }
@@ -851,6 +867,8 @@ impl Points {
         if let Some(facts) = &other.facts
             && self.places.len() > count
         {
+            self.different_facts |=
+                other.different_facts || self.facts.as_ref().is_some_and(|held| held.1 != facts.1);
             facts_newer(&mut self.facts, facts);
         }
     }

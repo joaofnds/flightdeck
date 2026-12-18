@@ -69,6 +69,71 @@ fn scrubbing_watched_seconds_checks_the_last_reading_after_the_pointer_stops(
 }
 
 #[gpui::test]
+fn arrow_steps_show_each_second_before_checking_the_last_one(cx: &mut TestAppContext) {
+    // Step twice inside one repeat interval. Even a poll before paint must
+    // leave both previews on the plotted readings until the keys stop.
+    let path = recording_path("files-step-watched");
+    let (_recording, page, mut context) = watched_cpu(cx, path);
+    let reads = |context: &VisualTestContext| {
+        page.read_with(context, |page, _| {
+            super::tests::page_files_read(page.files_chart.as_ref().unwrap())
+        })
+    };
+    let before = reads(&context);
+
+    for (second, temperature) in [(MORNING + 1, 55.0), (MORNING, 50.0)] {
+        page.update(&mut context, |page, cx| {
+            page.chart_step(-1, cx);
+            page.files_chart_tick(cx);
+        });
+        context.run_until_parked();
+        page.read_with(&context, |page, _| {
+            assert_eq!(page.shown_second(), Some(second));
+            assert_eq!(
+                page.shown_summary()["cpu_celsius"].as_f64(),
+                Some(temperature)
+            );
+        });
+        assert_eq!(reads(&context), before);
+        context.executor().advance_clock(Duration::from_millis(20));
+    }
+
+    context.executor().advance_clock(Duration::from_secs(1));
+    context.run_until_parked();
+    assert!(reads(&context) > before);
+    assert!(!page.read_with(&context, |page, _| page.preview_awaiting_reply()));
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_step_into_an_earlier_run_uses_that_runs_boot_time(cx: &mut TestAppContext) {
+    // The later run booted after the earlier reading. Even before the
+    // preview timer fires, the earlier second must show its own uptime.
+    let path = recording_path("files-step-boot");
+    let recording = Recording::open(&path).unwrap();
+    for (run, first, boot) in [(1, MORNING, MORNING - 60), (2, MORNING + 3, MORNING + 3)] {
+        let facts = recording_files::facts::Facts {
+            boot_wall_ns: Some(boot * SECOND_NS),
+            ..super::computer_tests::THIS_MAC
+        };
+        super::computer_tests::append_ticks(&recording, [run; 16], &facts, first);
+    }
+    let (page, mut context) =
+        super::tests::window_from_files_after(cx, "cpu", path, MORNING + 6, |page| {
+            page.files_chart_wake_with(std::sync::Arc::new(|| {}));
+        });
+
+    page.update(&mut context, |page, cx| page.chart_step(-3, cx));
+    context.run_until_parked();
+
+    page.read_with(&context, |page, _| {
+        assert_eq!(page.shown_second(), Some(MORNING + 2));
+        assert_eq!(page.shown_summary()["uptime_seconds"], 62);
+    });
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn a_watched_hover_rechecks_access_when_the_pointer_stops(cx: &mut TestAppContext) {
     // A permission change may not wake the watch. Check the final hover
     // independently and withdraw the preview if its files are unreadable.
@@ -128,6 +193,16 @@ fn a_tick_or_append_between_pointer_input_and_paint_keeps_the_cursor_moving(
     });
     context.run_until_parked();
     assert_eq!(newest_second(&page, &context), MORNING + 3);
+    // The append brought the new plot, even though its own selection is
+    // obsolete. Only the final preview still needs its separate check.
+    page.read_with(&context, |page, _| {
+        assert_eq!(page.shown_second(), Some(MORNING));
+        assert_eq!(page.shown_summary()["cpu_celsius"].as_f64(), Some(50.0));
+        assert!(page.preview_awaiting_reply());
+        assert!(!page.files_loading());
+    });
+    context.executor().advance_clock(Duration::from_secs(1));
+    context.run_until_parked();
     assert!(!page.read_with(&context, |page, _| page.preview_awaiting_reply()));
     close_dashboard_window(&mut context, &page);
 }
