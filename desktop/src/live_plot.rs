@@ -22,14 +22,8 @@ const PLOTS_MAX: usize = 4096;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Motion {
-    Advance {
-        start: Instant,
-        span: u64,
-        travel: f32,
-    },
-    Range {
-        start: Instant,
-    },
+    Advance { end: Instant, span: u64, speed: f32 },
+    Range { start: Instant },
 }
 
 impl Motion {
@@ -47,17 +41,27 @@ impl Motion {
             return None;
         }
 
-        // An early reading moves the axis a whole second before the previous slide
-        // has finished. Carry its remaining distance, bounded to one tick even if
-        // several delayed readings arrive together.
-        let carry = match previous.map(|motion| motion.frame(start)) {
-            Some(Frame::Slide { remaining, .. }) => remaining.min(1.0),
-            _ => 0.0,
+        // Keep the original deadline plus one second through a quarter second
+        // of delivery jitter. Restarting a one-second timer on every early tick
+        // would speed up the plot and then leave it waiting for the next tick.
+        let carry = match previous {
+            Some(Self::Advance { end, speed, .. }) => end
+                .saturating_duration_since(start)
+                .mul_f64(f64::from(speed)),
+            _ => Duration::ZERO,
         };
+        let tick = Duration::from_secs(1);
+        let (duration, speed) = if carry <= Duration::from_millis(250) {
+            (tick + carry, 1.0)
+        } else {
+            // Catch up after a burst within one tick, carrying at most one more.
+            (tick, 1.0 + carry.min(tick).as_secs_f32())
+        };
+
         Some(Self::Advance {
-            start,
+            end: start + duration,
             span: after.span,
-            travel: 1.0 + carry,
+            speed,
         })
     }
 
@@ -71,21 +75,18 @@ impl Motion {
                     Frame::Still
                 }
             }
-            Self::Advance {
-                start,
-                span,
-                travel,
-            } => {
-                let elapsed = now.duration_since(start).as_secs_f32();
-                if elapsed >= 1.0 {
+            Self::Advance { end, span, speed } => {
+                if now >= end {
                     return Frame::Still;
                 }
 
                 assert!(span > 0);
+                let time_left = end.duration_since(now).as_secs_f32();
+
                 Frame::Slide {
                     span,
-                    remaining: travel * (1.0 - elapsed),
-                    time_left: 1.0 - elapsed,
+                    remaining: speed * time_left,
+                    time_left,
                 }
             }
         }
@@ -331,11 +332,12 @@ impl PlotClock {
         }
 
         let clock = Rc::downgrade(self);
-        let timer = cx.background_executor().timer(delay);
+        let executor = cx.background_executor();
+        let timer = executor.timer(deadline.saturating_duration_since(executor.now()));
         let task = cx.spawn(async move |cx| {
             timer.await;
             if let Some(clock) = clock.upgrade() {
-                cx.update(|cx| clock.advance(Instant::now(), cx));
+                cx.update(|cx| clock.advance(cx.background_executor().now(), cx));
             }
         });
         *pending = Some((deadline, task));

@@ -27,6 +27,39 @@ impl Render for Pair {
 }
 
 #[gpui::test]
+fn the_next_frame_includes_time_spent_drawing_the_dashboard(cx: &mut gpui::TestAppContext) {
+    // At 2x the minute charts need a frame every 50 ms. Spend the first
+    // 10 ms laying out the page and check both axes at the first deadline.
+    let start = cx.executor().now();
+    let ids = ["live-memory", "live-energy"];
+    let (page, context) = cx.add_window_view(|_, _| Pair {
+        plots: Plots::new(),
+        lines: ids.map(|id| resource_plot(id, "line", 100)),
+        now: start,
+    });
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    context.executor().advance_clock(Duration::from_millis(10));
+
+    context.update(|window, cx| {
+        page.update(cx, |page, cx| {
+            page.lines = ids.map(|id| resource_plot(id, "line", 101));
+            cx.notify();
+        });
+        window.draw(cx).clear(cx);
+    });
+    context.executor().advance_clock(Duration::from_millis(40));
+
+    context.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let views = page.read(cx).plots.clock.views.borrow();
+        for id in ids {
+            let frame = views[id].view.read(cx).rendered;
+            assert_eq!(frame.offset(px(600.0)), px(9.5), "{id}");
+        }
+    });
+}
+
+#[gpui::test]
 fn redraw_of_one_legend_stays_with_its_neighbor_between_timer_ticks(cx: &mut gpui::TestAppContext) {
     // Render a slide, hide one line between frames and check both cached plots before
     // and after the shared timer tells them to draw the next step.
@@ -360,6 +393,28 @@ fn a_five_minute_plot_keeps_moving_up_to_the_next_tick() {
     assert_eq!(first.frame(next), Frame::Still);
     assert_eq!(second.frame(next).offset(width), px(1.0));
     assert_eq!(second.frame(next + step).offset(width), px(0.875));
+}
+
+#[test]
+fn live_keeps_an_even_speed_through_a_day_of_uneven_tick_arrivals() {
+    // Deliver each second up to a quarter second early. Check the axis at each
+    // midpoint and where it would stop without another reading.
+    let start = Instant::now();
+    let window = |first| TimeWindow { first, span: 60 };
+    let mut previous = None;
+    for tick in 0..86_400 {
+        let scheduled = start + Duration::from_secs(tick);
+        let early = Duration::from_millis((tick * 137) % 251);
+        let arrival = scheduled.checked_sub(early).unwrap();
+
+        let motion = Motion::between(window(tick), window(tick + 1), arrival, previous).unwrap();
+        let halfway = motion.frame(scheduled + Duration::from_millis(500));
+        let end = motion.frame(scheduled + Duration::from_secs(1));
+
+        assert_eq!(halfway.offset(px(600.0)), px(5.0), "tick {tick}");
+        assert_eq!(end, Frame::Still, "tick {tick}");
+        previous = Some(motion);
+    }
 }
 
 #[test]
