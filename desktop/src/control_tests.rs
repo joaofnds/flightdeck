@@ -1861,6 +1861,37 @@ fn hover_shows_the_readings_of_a_second_of_a_chart(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn hover_uses_the_axis_drawn_before_the_latest_read(cx: &mut TestAppContext) {
+    // Let Live advance between drawing a frame and moving the pointer over it.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.draw_every_reading_to(10_000);
+    driver.result("navigate cpu");
+    driver.draw_frame();
+    let recording = Recording::open(&driver.recording).unwrap();
+    append_every_reading_of_apps(&recording, [2; 16], 10_001, 2);
+    driver.clock_second.set(10_004);
+
+    driver.context.update(|window, cx| {
+        driver.view.update(cx, |page, cx| {
+            let before = page.view_window().unwrap();
+            page.files_chart_hidden();
+            page.prepare_show(cx);
+            assert_eq!(page.view_window().unwrap().first, before.first + 3);
+        });
+        let unseen =
+            super::actions::execute(&["hover", "live-cpu", "10003"], &driver.view, window, cx);
+        assert_eq!(
+            unseen.unwrap_err(),
+            "the chart live-cpu has not drawn second 10003 yet"
+        );
+        super::actions::execute(&["hover", "live-cpu", "9999"], &driver.view, window, cx).unwrap();
+        assert_eq!(driver.view.read(cx).reading_target().unwrap().second, 9_999);
+    });
+    harness.teardown();
+}
+
+#[gpui::test]
 fn hover_leaves_the_chart(cx: &mut TestAppContext) {
     // Goal: hover none ends the hover, as the pointer leaving the chart does, so the page shows
     // the newest second's readings again.

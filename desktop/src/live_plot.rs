@@ -418,13 +418,14 @@ impl Plots {
         (bounds.size.width > Pixels::ZERO).then(|| charts::plot_bounds(bounds).size.width)
     }
 
-    /// Where the last frame laid out the plot of the chart `id`, none where it drew no such plot.
+    /// Bounds and time axis from the same frame the pointer will hit.
     #[cfg(feature = "automation")]
-    pub(crate) fn measured(&self, id: &str, cx: &App) -> Option<Bounds<Pixels>> {
+    pub(crate) fn measured(&self, id: &str, cx: &App) -> Option<(Bounds<Pixels>, TimeWindow)> {
         let views = self.clock.views.borrow();
         let held = views.get(id).filter(|held| held.drawn)?;
+        let plot = held.view.read(cx);
 
-        Some(held.view.read(cx).measured.get())
+        Some((plot.measured.get(), plot.shown.time?))
     }
 
     /// The ids of the charts whose plots the last frame drew, those in view. Only the charts

@@ -304,25 +304,23 @@ fn execute_hover_position(
     let Some(row) = rows.find(|row| row.owns_plot(id)) else {
         return Err(format!("the page shows no chart {id}"));
     };
-    let Some(fraction) = dashboard
-        .view_window()
-        .and_then(|shown| shown.fraction_of(second))
-    else {
-        unreachable!("second_shown answers a second of the range the charts show");
+    let outside = || {
+        format!(
+            "the window does not draw the chart {id}; bring it into view with reveal {}",
+            row.layout_key()
+        )
     };
-
+    let (bounds, axis) = dashboard.plots.measured(id, cx).ok_or_else(outside)?;
+    let fraction = axis
+        .fraction_of(second)
+        .ok_or_else(|| format!("the chart {id} has not drawn second {second} yet"))?;
+    let plot = charts::plot_bounds(bounds);
+    let position = point(plot.origin.x + plot.size.width * fraction, plot.center().y);
     let viewport = Bounds::new(Point::default(), window.viewport_size());
-    let drawn = dashboard.plots.measured(id, cx).map(charts::plot_bounds);
-    let position =
-        drawn.map(|plot| point(plot.origin.x + plot.size.width * fraction, plot.center().y));
-    position
-        .filter(|position| viewport.contains(position))
-        .ok_or_else(|| {
-            format!(
-                "the window does not draw the chart {id}; bring it into view with reveal {}",
-                row.layout_key()
-            )
-        })
+    viewport
+        .contains(&position)
+        .then_some(position)
+        .ok_or_else(outside)
 }
 
 /// Leaves a line of a chart hidden or shown, by a press on its legend entry where it is not so
