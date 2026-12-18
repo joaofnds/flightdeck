@@ -136,7 +136,6 @@ pub struct LiveDashboard {
     /// tooltip beside it. None while no plot is under the pointer.
     pub(crate) chart_pointer: Option<gpui::Point<gpui::Pixels>>,
     pub(crate) pointer: crate::live_hover::controller::PointerPlace,
-    changes: changes::State,
     pub(crate) chart_inspector: Option<crate::live_chart_view::inspector::ChartInspector>,
     pub preview: Option<crate::live_hover::Preview>,
     pub(crate) hover_timings: crate::live_hover::timings::HoverTimings,
@@ -357,7 +356,6 @@ impl LiveDashboard {
             chart_hover: None,
             chart_pointer: None,
             pointer: crate::live_hover::controller::PointerPlace::InsideWindow,
-            changes: changes::State::default(),
             chart_inspector: None,
             preview: None,
             hover_timings: crate::live_hover::timings::HoverTimings::new(),
@@ -563,7 +561,7 @@ impl LiveDashboard {
     }
 
     pub(crate) fn switch_route(&mut self, route: &str) {
-        self.close_comparison();
+        self.interval = None;
         self.drag = None;
         self.native.close_time_menu();
         self.settings.open = false;
@@ -644,9 +642,6 @@ impl LiveDashboard {
     /// recording's page selects it, which lays the window around it.
     pub(crate) fn pin_target(&mut self, target: crate::live_hover::Target, cx: &mut Context<Self>) {
         self.interval = None;
-        if self.compare_target(&target, cx) {
-            return;
-        }
         self.pinning = Pinning::Pinned;
         if let Some(last) = self.live_window_last() {
             self.hold_target(target, last, cx);
@@ -728,7 +723,7 @@ impl LiveDashboard {
         self.leave_processes();
         self.range = range;
         self.drag = None;
-        self.close_comparison();
+        self.interval = None;
         if let Some(hold) = &mut self.hold {
             // A range picked while a second is held is laid against that second.
             hold.anchor_second = hold.reading.target.second;
@@ -847,9 +842,6 @@ pub(crate) use files_chart::Clock;
 #[path = "live_hold.rs"]
 mod hold;
 
-#[path = "live_changes.rs"]
-mod changes;
-
 #[cfg(test)]
 #[path = "live_input_tests.rs"]
 pub(crate) mod input_tests;
@@ -900,7 +892,7 @@ impl LiveDashboard {
         }
 
         let dragging = self.drag.take().is_some();
-        self.changes.close() || self.clear_interval(cx) || dragging
+        self.clear_interval(cx) || dragging
     }
 
     fn render_shell(
@@ -955,9 +947,7 @@ impl LiveDashboard {
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .when(!self.changes.showing(), |row| {
-                        row.child(self.navigation(cx))
-                    })
+                    .child(self.navigation(cx))
                     .child(body),
             )
             .children(self.chart_inspector_overlay(cx))
@@ -1001,10 +991,6 @@ impl Render for LiveDashboard {
         }
 
         let root_focus = self.install_root_focus(window, cx);
-        // Picking a point or replacing the chart removes the focused control.
-        if std::mem::take(&mut self.changes.restore_focus) {
-            window.focus(&root_focus, cx);
-        }
         self.hardware_state.begin_frame(
             self.settings.animate_fans
                 && !self.settings.open
@@ -1044,10 +1030,7 @@ impl Render for LiveDashboard {
             });
         }
 
-        let body = if self.changes.showing() {
-            self.reading_viewport(window.viewport_size());
-            self.changes_view(cx).into_any_element()
-        } else if self.settings.open {
+        let body = if self.settings.open {
             self.settings_view(cx).into_any_element()
         } else if let Some(processes) = self.process_view(cx) {
             processes

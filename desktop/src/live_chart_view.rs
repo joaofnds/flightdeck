@@ -96,7 +96,7 @@ pub(crate) const SELECTION_SOURCE: &str = "selection";
 #[path = "live_chart_inspector.rs"]
 pub(crate) mod inspector;
 #[path = "live_chart_interval.rs"]
-pub(crate) mod interval;
+mod interval;
 #[path = "live_timeline_view.rs"]
 pub(crate) mod timeline;
 

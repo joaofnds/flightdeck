@@ -17,7 +17,6 @@ use crate::second::{
 };
 use crate::{ReadError, Refusal};
 
-pub mod comparison;
 pub mod flow;
 mod lifetime;
 mod memory;
@@ -463,84 +462,58 @@ fn page_row_image_start(
 #[derive(Default)]
 struct Previous {
     last: Option<(u128, [u8; 16], Tick)>,
-    samples: Vec<(ProcessIdentity, [bool; 3], u32)>,
+    samples: Vec<(ProcessIdentity, [bool; 2])>,
 }
-
-const _: () = assert!(
-    size_of::<(ProcessIdentity, [bool; 3], u32)>() == size_of::<(ProcessIdentity, [bool; 2])>()
-);
 
 impl Previous {
     fn remember(&mut self, file: &DecodedFile, index: usize, selection: &Selection<'_>) {
-        self.remember_matching(file, index, |program| selection.matches(file, program));
-    }
-
-    fn remember_matching(
-        &mut self,
-        file: &DecodedFile,
-        index: usize,
-        matches: impl Fn(Option<u32>) -> bool,
-    ) {
         self.last = Some((file.tables.boot, file.tables.run, file.tables.ticks[index]));
         self.samples.clear();
         for index in file.seconds[index].processes.clone() {
             let sample = &file.process_rows[usize_from_u32(index)];
             let process = &file.tables.processes[usize_from_u32(sample.process)];
-            let overflow = [USER_NS, SYSTEM_NS, crate::second::DISK_WRITTEN_BYTES]
+            let overflow = [USER_NS, SYSTEM_NS]
                 .map(|field| sample.usage.absences[field] == Some(Absence::Overflow));
-            if process.identity.unique_id != 0 && matches(process.program) {
-                let program = process.program.unwrap_or(crate::second::PROGRAM_UNREAD);
-                self.samples.push((process.identity, overflow, program));
+            if process.identity.unique_id != 0 && selection.matches(file, process.program) {
+                self.samples.push((process.identity, overflow));
             }
         }
-        self.samples.sort_unstable_by_key(|(id, ..)| id.unique_id);
+        self.samples.sort_unstable_by_key(|(id, _)| id.unique_id);
     }
 
     fn invalid(&self, place: &Place, tick: &Tick, id: &ProcessIdentity) -> [bool; 2] {
-        let [user, system, _] = self.invalid_changes(place, tick, id, |_| true);
-        [user, system]
-    }
-
-    fn invalid_changes(
-        &self,
-        place: &Place,
-        tick: &Tick,
-        id: &ProcessIdentity,
-        matches: impl FnOnce(u32) -> bool,
-    ) -> [bool; 3] {
         if id.unique_id == 0 {
-            return [true; 3];
+            return [true; 2];
         }
 
         let Some((_, _, prior)) = self
             .last
             .filter(|(boot, run, _)| *boot == place.boot && *run == place.run)
         else {
-            return [true; 3];
+            return [true; 2];
         };
         if !lifetime::adjacent(&prior, tick) {
-            return [true; 3];
+            return [true; 2];
         }
 
         let index = self
             .samples
-            .partition_point(|(before, ..)| before.unique_id < id.unique_id);
-        let Some(&(before, overflow, program)) = self.samples.get(index) else {
-            return [true; 3];
+            .partition_point(|(before, _)| before.unique_id < id.unique_id);
+        let Some(&(before, overflow)) = self.samples.get(index) else {
+            return [true; 2];
         };
         if before.unique_id != id.unique_id
             || self
                 .samples
                 .get(index.strict_add(1))
-                .is_some_and(|(next, ..)| next.unique_id == id.unique_id)
-            || !matches(program)
+                .is_some_and(|(next, _)| next.unique_id == id.unique_id)
             || before.pid != id.pid
             || before.pid_version != id.pid_version
             || before.start_awake_ns != 0
                 && id.start_awake_ns != 0
                 && before.start_awake_ns != id.start_awake_ns
         {
-            return [true; 3];
+            return [true; 2];
         }
 
         overflow

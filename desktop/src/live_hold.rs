@@ -4,7 +4,7 @@
 
 use gpui::Context;
 
-use super::LiveDashboard;
+use super::{Interval, LiveDashboard};
 use crate::live_hover::{Origin, Preview, Target};
 use crate::live_request::Request;
 
@@ -103,8 +103,98 @@ impl LiveDashboard {
 
     /// Lets go of the held second. Every way out of a hold lets go here.
     pub(crate) fn hold_let_go(&mut self) {
-        self.close_comparison();
+        self.interval = None;
         self.hold = None;
+    }
+
+    /// Freeze Live at mouse-down. Keep the hover available for a click on an exact tick.
+    pub(crate) fn begin_interval(&mut self, chart: &str, second: u64, cx: &mut Context<Self>) {
+        if self.request.second.is_some() || self.interval.is_some() {
+            return;
+        }
+
+        let preview = self.preview.take();
+        self.hold_second(cx);
+        self.preview = preview;
+        if self.request.second.is_some() {
+            self.interval = Some(Interval {
+                chart: chart.to_owned(),
+                from: second,
+                to: second,
+                resume: true,
+            });
+        }
+    }
+
+    pub(crate) fn select_interval(
+        &mut self,
+        chart: &str,
+        from: u64,
+        to: u64,
+        cx: &mut Context<Self>,
+    ) {
+        self.discard_preview();
+        if let Some(interval) = &mut self.interval {
+            interval.from = from;
+            interval.to = to;
+            if interval.chart != chart {
+                chart.clone_into(&mut interval.chart);
+            }
+        } else {
+            let resume = self.request.second.is_none();
+            self.hold_second(cx);
+            self.interval = Some(Interval {
+                chart: chart.to_owned(),
+                from,
+                to,
+                resume,
+            });
+        }
+        cx.notify();
+    }
+
+    /// Shift with an arrow extends the moving end from the chart's current reading.
+    pub(crate) fn extend_interval(&mut self, chart: &str, step: i64, cx: &mut Context<Self>) {
+        if self.drag.is_some() || !self.can_compare_chart(chart) {
+            return;
+        }
+        let (from, to) = match &self.interval {
+            Some(interval) if interval.chart == chart => (interval.from, interval.to),
+            _ => {
+                let Some(second) = self.request.second.or_else(|| self.files_newest_second())
+                else {
+                    return;
+                };
+                (second, second)
+            }
+        };
+        let Some(next) = to.checked_add_signed(step) else {
+            return;
+        };
+        if !self
+            .view_window()
+            .is_some_and(|window| window.contains(next))
+        {
+            return;
+        }
+        if next == from {
+            self.clear_interval(cx);
+        } else {
+            self.select_interval(chart, from, next, cx);
+        }
+    }
+
+    pub(crate) fn clear_interval(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(interval) = self.interval.take() else {
+            return false;
+        };
+
+        if interval.resume {
+            self.pause(cx);
+        }
+
+        cx.notify();
+        true
     }
 
     /// Asserts that the request names the held second, since the paused status reads the

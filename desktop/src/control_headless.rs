@@ -28,7 +28,6 @@ const ANSWER_POLLS_MAX: u32 = 200;
 /// shows. The others need the app, its window on a screen, its preferences or its recording
 /// process, and a command added to the window is refused here until this list names it.
 const COMMANDS: &[&str] = &[
-    "changes",
     "chart",
     "drag-range",
     "help",

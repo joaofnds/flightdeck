@@ -75,7 +75,7 @@ pub fn search(
         return Ok(None);
     }
 
-    Parts::scan(path, &seconds, held.as_ref(), |parts| {
+    search_stable(path, &seconds, held.as_ref(), |parts| {
         search_parts(
             path,
             parts,
@@ -86,6 +86,32 @@ pub fn search(
             &mut cancelled,
         )
     })
+}
+
+fn search_stable(
+    path: &Path,
+    seconds: &Range<u64>,
+    held: Option<&ReadingName>,
+    mut scan: impl FnMut(&Parts) -> Result<Option<Matches>, ReadError>,
+) -> Result<Option<Matches>, ReadError> {
+    let mut parts = Parts::read(path, seconds, held)?;
+    for attempt in 0..2 {
+        let result = scan(&parts);
+        // Growth can cause a refusal inside decode or invalidate a completed scan.
+        // Never carry members from one listing into another.
+        if matches!(result, Ok(None) | Err(ReadError::Unreadable(_))) {
+            return result;
+        }
+        let current = Parts::read(path, seconds, held)?;
+        if current == parts {
+            return result;
+        }
+        if attempt != 0 || !current.only_open_files_grew_since(&parts) {
+            break;
+        }
+        parts = current;
+    }
+    Err(ReadError::Refused)
 }
 
 fn search_parts(

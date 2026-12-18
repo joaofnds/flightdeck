@@ -45,7 +45,7 @@ pub(super) fn time([first, last]: [u64; 2]) -> Div {
 
 /// Match the last tick of a repeated wall second, as ordinary chart inspection does.
 /// Second-level panels keep their readings sorted by wall second, run, part and tick.
-pub(crate) fn sample_index(panel: &Panel, second: u64) -> Option<usize> {
+fn sample_index(panel: &Panel, second: u64) -> Option<usize> {
     let places = panel.places.as_ref()?;
     let index = places
         .partition_point(|place| place.wall_second <= second)
@@ -84,7 +84,7 @@ impl LiveDashboard {
             readings = readings.child("No visible series");
         }
         if self.drag.is_none() {
-            readings = readings.child(actions(ends, indices, cx));
+            readings = readings.child(actions(ends, cx));
         }
 
         readings
@@ -103,7 +103,7 @@ impl LiveDashboard {
 }
 
 /// The chart keeps single-precision values. Two nonzero readings that round to
-/// the same plot value can still differ in the recording used by Breakdown.
+/// the same plot value can still differ in the recording.
 fn difference([before, after]: [Option<f32>; 2], unit: &str) -> String {
     let Some((before, after)) = before.zip(after) else {
         return "N/A".into();
@@ -162,21 +162,13 @@ fn reading(name: &str, tint: u32, values: [Option<f32>; 2], unit: &str) -> Div {
 
 #[derive(Clone, Copy)]
 enum Action {
-    Breakdown,
     Zoom(Range),
     Clear,
 }
 
-fn actions(
-    [first, last]: [u64; 2],
-    indices: [Option<usize>; 2],
-    cx: &mut Context<LiveDashboard>,
-) -> Div {
+fn actions([first, last]: [u64; 2], cx: &mut Context<LiveDashboard>) -> Div {
     let mut actions = div().flex().flex_wrap().gap(px(6.0)).mt(px(6.0));
 
-    if last - first < 3600 && indices.iter().all(Option::is_some) {
-        actions = actions.child(button("Breakdown", Action::Breakdown, cx));
-    }
     if let Some(range) = Range::selection(first, last) {
         actions = actions.child(button("Zoom", Action::Zoom(range), cx));
     }
@@ -190,7 +182,6 @@ fn button(
     cx: &mut Context<LiveDashboard>,
 ) -> gpui::Stateful<Div> {
     let perform = move |page: &mut LiveDashboard, cx: &mut Context<LiveDashboard>| match action {
-        Action::Breakdown => page.interval_breakdown(cx),
         Action::Zoom(range) => page.select_range(range, cx),
         Action::Clear => {
             page.clear_interval(cx);
@@ -199,9 +190,6 @@ fn button(
 
     control(label)
         .text_color(rgb(TEXT))
-        .when(matches!(action, Action::Breakdown), |button| {
-            button.bg(charts::alpha(BLUE, 0.18))
-        })
         .on_click(cx.listener(move |page, _, _, cx| perform(page, cx)))
         .on_key_down(cx.listener(move |page, event: &gpui::KeyDownEvent, _, cx| {
             if matches!(event.keystroke.key.as_str(), "enter" | "space") {

@@ -160,36 +160,6 @@ app_command_cases! {
 }
 
 #[test]
-fn comparing_two_points_covers_the_charts_and_then_restores_the_original_pin() {
-    // Change the same process from idle to half a core in a saved recording.
-    let path = recording_path("headless-changes");
-    let stated = "second 6000
-process 100 alpha
-second 6001
-process 100 alpha
-second 6002
-process 100 alpha
-usage user_ns 500000000";
-    assert_eq!(recording_files::stated::write(stated, &path), Ok(3));
-    let mut pages = Pages::open(&path).unwrap();
-
-    result(&mut pages, "hold 6002");
-    result(&mut pages, "changes pick");
-    result(&mut pages, "hold 6001");
-    let report = result(&mut pages, "changes");
-
-    assert_eq!(report["state"], "ready", "{report}");
-    assert_eq!(report["apps"][0]["change"], "+50 pp");
-    assert_eq!(report["processes"][0]["before"], "0%");
-    assert_eq!(result(&mut pages, "page")["rows"], json!([]));
-    let refused: Value = serde_json::from_str(&pages.answer("hold 6000")).unwrap();
-    assert_eq!(refused["ok"], false);
-
-    result(&mut pages, "changes close");
-    assert_eq!(result(&mut pages, "page")["held_second"], 6_002);
-}
-
-#[test]
 fn answer_lists_the_commands_the_pages_take() {
     // Goal: help names what the pages take and nothing they refuse, so a caller learns the
     // commands from the pages themselves.

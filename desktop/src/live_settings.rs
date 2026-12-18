@@ -41,7 +41,7 @@ impl Settings {
 impl LiveDashboard {
     /// Opens app settings without sending a resource request to the reader.
     pub fn open_settings(&mut self, cx: &mut Context<Self>) {
-        self.close_comparison();
+        self.interval = None;
         self.native.cancel_open();
         self.leave_processes();
         self.settings.open = true;

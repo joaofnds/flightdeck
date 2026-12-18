@@ -731,9 +731,7 @@ fn page_report_recording(cx: &App) -> Value {
 /// none where it draws them. Settings stands in the page's place while it is open, and the
 /// process search does while Settings is closed.
 pub(super) fn rows_covered(dashboard: &LiveDashboard) -> Option<&'static str> {
-    if dashboard.showing_comparison() {
-        Some("the window shows What changed? Return with changes close")
-    } else if dashboard.settings.open {
+    if dashboard.settings.open {
         Some("the window shows Settings in the page's place; leave it with navigate")
     } else if dashboard.inspecting_processes() {
         Some("the window shows the process search in the page's place; leave it with process apps")

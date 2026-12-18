@@ -48,38 +48,6 @@ pub(super) const PARTS_MAX: usize = 4_096;
 const _: () = assert!(size_of::<Part>() * PARTS_MAX <= 512 * 1_024);
 
 impl Parts {
-    pub(super) fn scan<T>(
-        path: &Path,
-        seconds: &Range<u64>,
-        held: Option<&super::ReadingName>,
-        mut scan: impl FnMut(&Self) -> Result<Option<T>, ReadError>,
-    ) -> Result<Option<T>, ReadError> {
-        let mut parts = Self::read(path, seconds, held)?;
-        for attempt in 0..2 {
-            let result = scan(&parts);
-            // Growth can cause a refusal inside decode or invalidate a completed scan.
-            // Never carry observations from one listing into another.
-            if matches!(result, Ok(None) | Err(ReadError::Unreadable(_))) {
-                return result;
-            }
-
-            let current = Self::read(path, seconds, held)?;
-            if current == parts {
-                return result;
-            }
-            if attempt != 0 || !current.only_open_files_grew_since(&parts) {
-                break;
-            }
-            parts = current;
-        }
-
-        Err(ReadError::Refused)
-    }
-
-    pub(super) fn identity(&self, index: usize) -> ([u8; 16], u32) {
-        identity(&self.files[index].name)
-    }
-
     pub(super) fn read(
         path: &Path,
         seconds: &Range<u64>,

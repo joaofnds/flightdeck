@@ -600,6 +600,30 @@ fn a_change_without_any_saved_predecessor_cannot_supply_a_rate() {
 }
 
 #[test]
+fn two_rows_for_one_lifetime_cannot_supply_a_cpu_baseline() {
+    // Duplicate the first sample. Only the third tick has a unique predecessor.
+    let scratch = Scratch::new("duplicate-baseline");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(START - 60);
+    let mut process = Process::start(&path, &mac, RUN, &mut no_steps).unwrap();
+    let mut second = Second::new();
+    second_at(&mut second, &mac, 1, 2);
+    second.processes[1] = second.processes[0];
+    assert_eq!(process.append(&second), Outcome::Written);
+    for tick in 2..=3 {
+        mac.wait(1);
+        second_at(&mut second, &mac, tick, 1);
+        assert_eq!(process.append(&second), Outcome::Written);
+    }
+
+    let page = selected(&path, START + 1..START + 3);
+
+    assert_eq!(page.sampled.unavailable, 1);
+    assert_eq!(page.sampled.measured, 1);
+    assert_eq!(page.sampled.change_ns, 3_000_000);
+}
+
+#[test]
 fn two_ticks_in_the_held_part_need_no_earlier_part() {
     // A failed append can leave a torn file before two intact ticks in a new part.
     let scratch = Scratch::new("held-intact");

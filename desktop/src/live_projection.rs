@@ -340,7 +340,7 @@ pub(crate) fn finite_number(value: &Value) -> Option<f32> {
         .filter(|number| number.is_finite())
 }
 
-/// Keep small percentage changes distinct from a measured zero in both comparison views.
+/// Keep small percentage changes distinct from a measured zero on the chart.
 pub(crate) fn comparison_text(value: f32, unit: &str, signed: bool) -> String {
     if value != 0.0 && value.abs() < 0.000_001 && (unit.starts_with('%') || unit == "pp") {
         return if signed {

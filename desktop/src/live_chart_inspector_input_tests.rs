@@ -205,46 +205,23 @@ impl InputDriver {
 }
 
 #[gpui::test]
-fn comparing_backwards_orders_the_readings_and_preserves_the_pin(cx: &mut TestAppContext) {
-    // Pin 8 W, then click the earlier 90 W reading. Closing must restore the 8 W pin.
+fn clearing_a_chart_selection_preserves_the_original_pin(cx: &mut TestAppContext) {
+    // Pin the latest reading and compare two others without leaving the chart.
     let mut harness = InputHarness::setup_power_gap(cx);
     let driver = &mut harness.driver;
-    let latest = driver.second_position("live-energy-plot", 899.5 / 900.0);
+    driver.show_range(crate::time_range::Range::seconds(5));
+    let latest = driver.second_position("live-energy-plot", 0.99);
     driver.context.simulate_click(latest, Modifiers::none());
     driver.context.run_until_parked();
-    driver.chart_control("What changed?");
-    let earlier = driver.previous_second_position();
-    driver.context.simulate_click(earlier, Modifiers::none());
-    driver.context.run_until_parked();
-    assert!(driver.reading_is_visible("change:90 W:8 W"));
-    driver.chart_control("Events");
-    assert!(driver.reading_is_visible("changes-events"));
-    driver.chart_control("Back to chart");
-    assert_eq!(
-        driver
-            .view
-            .read_with(&driver.context, |page, _| page.pinned_second()),
-        Some(OPENED_SECOND - 1)
-    );
-    harness.teardown();
-}
+    assert_eq!(driver.pinned_second(), Some(OPENED_SECOND - 1));
+    assert!(!driver.reading_is_visible("What changed?"));
 
-#[gpui::test]
-fn a_repeated_point_can_be_repicked_or_cancelled(cx: &mut TestAppContext) {
-    // Select the same second twice, then return to the original chart with Escape.
-    let mut harness = InputHarness::setup_power_gap(cx);
-    let driver = &mut harness.driver;
-    let earlier = driver.previous_second_position();
-    driver.context.simulate_click(earlier, Modifiers::none());
-    driver.context.run_until_parked();
-    driver.chart_control("What changed?");
-    let repeated = driver.previous_second_position();
-    driver.context.simulate_click(repeated, Modifiers::none());
-    driver.context.run_until_parked();
-    driver.chart_control("Pick again");
-    driver.press("escape");
-    assert!(driver.reading_is_visible("What changed?"));
-    assert_eq!(driver.pinned_second(), Some(OPENED_SECOND - 2));
+    driver.drag_across("live-energy-plot", 0.6, 0.8);
+    assert!(driver.reading_is_visible("interval:Unavailable:90 W:N/A"));
+    driver.chart_control("Clear");
+
+    assert_eq!(driver.pinned_second(), Some(OPENED_SECOND - 1));
+    assert!(driver.reading_is_visible("live-energy-plot"));
     harness.teardown();
 }
 
@@ -282,10 +259,8 @@ fn dragging_backwards_shows_the_power_drop_in_place_before_and_after_release(
     assert!((band.left() - plot.left() - plot.size.width * 0.8).abs() < gpui::px(0.5));
     assert!((band.right() - plot.right()).abs() < gpui::px(0.5));
     assert_eq!(driver.view_window(), before);
-    driver.chart_control("Breakdown");
-    assert!(driver.reading_is_visible("change:90 W:8 W"));
-    driver.chart_control("Back to chart");
-    assert!(driver.reading_is_visible("interval:90 W:8 W:-82 W"));
+    assert!(!driver.reading_is_visible("Breakdown"));
+    assert!(driver.reading_is_visible("Clear"));
     driver.press("escape");
     assert!(!driver.reading_is_visible("interval:90 W:8 W:-82 W"));
     harness.teardown();
@@ -301,7 +276,6 @@ fn comparing_from_a_gap_shows_only_the_measured_end_and_can_resume_live(cx: &mut
     driver.drag_across("live-energy-plot", 0.201, 0.99);
 
     assert!(driver.reading_is_visible("interval:Unavailable:8 W:N/A"));
-    assert!(!driver.reading_is_visible("Breakdown"));
     assert!(driver.reading_is_visible("Zoom"));
     driver.chart_control("Clear");
     assert_eq!(
@@ -371,7 +345,7 @@ fn comparing_from_measured_zero_keeps_the_rise_and_zooms_only_on_request(cx: &mu
     assert!(driver.reading_is_visible("interval:0 W:250 mW:+250 mW"));
     driver.chart_control("Zoom");
     assert_eq!(driver.view_window().unwrap().span, 5);
-    assert!(!driver.reading_is_visible("Breakdown"));
+    assert!(!driver.reading_is_visible("Clear"));
     harness.teardown();
 }
 
@@ -406,7 +380,7 @@ fn shift_arrows_extend_a_comparison_from_the_focused_chart(cx: &mut TestAppConte
     driver.press("shift-right");
     assert!(driver.reading_is_visible("interval:90 W:8 W:-82 W"));
     driver.press("escape");
-    assert!(!driver.reading_is_visible("Breakdown"));
+    assert!(!driver.reading_is_visible("Clear"));
     harness.teardown();
 }
 
