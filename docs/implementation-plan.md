@@ -64,9 +64,12 @@ Use the [same incident](#from-live-to-an-explanation) to judge changes across ph
 | --- | --- |
 | Completeness | Can we find both jobs after they exit? Count missed starts separately from missing CPU readings. |
 | Trustworthiness | Do Live, the held reading and the reopened recording agree for the same tick? Can someone tell a measured zero from a gap, and a minimum from a total? |
+| Availability | Try a measured zero, an unsupported sensor, a failed read and a stopped collector. Does each reading keep its status through recording and display? Check that a whole interval without a measurement leaves a gap in both line and fill at every zoom level. |
+| Attribution | Can someone distinguish whole-Mac power from work attributed to processes? Keep core types separate. Reuse a PID and verify that history and process actions follow the original creation on the correct boot. |
+| Privacy | Can someone investigate locally without sending recordings, hardware details, process names or identifiers off the Mac? Check file permissions and what the app reveals before the user chooses to share. |
 | Immediacy | Can someone interrupt a transition, scrub to the spike, switch pages and resume Live while new ticks arrive? Measure through the first correct visible frame. |
-| Visual quality | Can someone follow a changing series at a glance, distinguish a burst from sustained work and still pick out the same event at a different width? Review the sequence in motion. |
-| Efficiency | How much does watching change the workload? Compare workload alone, hidden recording and visible monitoring at equal fidelity. |
+| Visual quality | Does each native Mac page answer a clear question at a glance? Can someone distinguish a burst from sustained work and still pick out the same event at a different width? Review the sequence in motion. |
+| Efficiency | How much does watching change the workload? Compare workload alone, hidden recording and visible monitoring at equal fidelity. Check that Self-monitoring names which processes its figures cover. |
 
 When a check fails, record its effect on the user and the release decision. Before another optimization experiment, name the decision its result could change and when to stop. If the result would leave the next action unchanged, keep the failure visible and return to the remaining independent checks.
 
