@@ -235,30 +235,24 @@ where neither is there. Its log stays until a `zap`.
 
 **The switch's cask.** Homebrew runs every `uninstall` directive but `signal` on `brew upgrade`
 as well as on `brew uninstall`, and a failed postflight fails the install and reverts the app.
-So no step may need the agent to register, and none may need the app's executable, which a user
-may have deleted. The switch's release writes these steps, read against Homebrew 7.0.15's
-`install_steps.rb` and `cask/artifact/abstract_uninstall.rb`:
+So no step may need the app's executable, which a user may have deleted. The release writes these
+steps, read against Homebrew 7.0.15's `install_steps.rb`, `cask/artifact/abstract_uninstall.rb`
+and `cask/upgrade.rb`:
 
 ```ruby
 postflight_steps do
   run "/usr/bin/xattr", args: ["-cr", "{{appdir}}/Flightdeck.app"]
-  # Registers and starts the agent. Without a graphical session, as over SSH, launchctl
-  # cannot load it, so the step may fail, and the user's first open registers it instead.
-  run "{{appdir}}/Flightdeck.app/Contents/MacOS/flightdeck",
-      args:           ["--agent-register"],
-      writable_paths: ["~/Library/LaunchAgents"],
-      must_succeed:   false
 end
 
 uninstall early_script: {
-            executable:   "/bin/launchctl",
-            args:         ["bootout", "gui/#{Process.uid}/dev.flightdeck.desktop"],
+            executable:   "/bin/rm",
+            args:         ["-f", "#{Dir.home}/Library/LaunchAgents/dev.flightdeck.desktop.plist"],
             must_succeed: false,
           },
           quit:         "dev.flightdeck.desktop",
           script:       {
-            executable:   "/bin/rm",
-            args:         ["-f", "#{Dir.home}/Library/LaunchAgents/dev.flightdeck.desktop.plist"],
+            executable:   "/bin/launchctl",
+            args:         ["bootout", "gui/#{Process.uid}/dev.flightdeck.desktop"],
             must_succeed: false,
           }
 
@@ -270,12 +264,19 @@ zap trash: [
 ]
 ```
 
-- The postflight runs the executable itself, since inside Homebrew's sandbox `open` passes the app
-  it opens neither `--args` nor `--env` (evidence `s4-observed.txt` on the card), and declares the
-  agents' directory as the one place it writes.
-- `early_script` runs first, so the agent is booted out, which launchd does with SIGTERM, before
-  `quit`. Homebrew reopens after an upgrade only an app its `quit` found running, so an upgrade
-  starts the new agent hidden, from the postflight, rather than showing its window.
+- An install starts no agent, and the user's first open registers it, as after a drag install.
+  Homebrew runs `postflight_steps` under `sandbox-exec` with `(deny mach-lookup)` and
+  `(deny lsopen)`, so a step can neither load a job, where `launchctl bootstrap` fails with
+  `5: Input/output error`, nor open the app. The `postflight` block runs outside the sandbox, but
+  Homebrew deprecates it in favour of `postflight_steps`.
+- `quit` runs before the bootout, so it finds the agent running, and the Quit it sends exits 0,
+  which `KeepAlive` leaves stopped. Homebrew reopens after an upgrade only an app its `quit` found
+  running, so an upgrade opens the new version, whose open registers the agent again and shows its
+  window. A bootout before `quit` would leave `quit` to find the agent only while launchd's
+  SIGTERM is still ending it, so the reopen would depend on that race.
+- `early_script` deletes the plist and `script` unloads the stopped job, so after an uninstall
+  nothing starts at login. An upgrade while the user has quit the app removes them as well, so the
+  agent comes back at the next open rather than at the next login.
 - Both uninstall scripts run programs every Mac has, with `must_succeed: false`, so neither a
   deleted app nor a missing session fails an uninstall or an upgrade. `uninstall delete:` would
   run `rm` through `sudo`, and `uninstall trash:` would move the plist to the user's Trash at
@@ -283,10 +284,11 @@ zap trash: [
 - There is no `uninstall launchctl:`, which runs `launchctl` through `sudo` and so asks for a
   password at every upgrade.
 
-None of these steps has run through `brew`. The switch observes them once, on a token and an
-`--appdir` of their own beside the installed cask: install, check `launchctl print gui/$UID/<label>`
-and the plist, upgrade to a second build and check the agent started hidden, uninstall, and check
-that the job, the plist and the app are gone.
+These steps ran through `brew` on 2026-12-18, from a local tap over the 0.5.0 bundle. The install
+left no job, plist or process, and the first open registered the agent with one collector. Two
+upgrades, one with the window shown and one with the agent hidden, each quit the agent and
+reopened the new version, with one collector and its window. The uninstall left no job, plist,
+app or process, and kept the recording.
 
 **What the tests reach.** Registration and the handover talk to launchd, the notifications and
 the alerts through ports whose fakes keep the jobs launchd holds, so the check never loads a job,

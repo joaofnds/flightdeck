@@ -1147,7 +1147,14 @@ every upgrade. An `uninstall script:` that runs the app's own executable fails t
 where the user deleted the app, so the build removes the agent with `/bin/launchctl bootout` and
 `/bin/rm` instead, and lets neither step, nor the postflight, fail the install, the upgrade or
 the uninstall. [The switch's cask](architecture.md#running-from-login-as-a-launch-agent) gives
-the steps and the reasons. None of these cask steps has been run through `brew`.
+the steps and the reasons.
+
+Run through `brew` 7.0.15 on 2026-12-18, the postflight step failed with `launchctl bootstrap
+exit status: 5: Bootstrap failed: 5: Input/output error`, and brew still reported the install
+a success. Homebrew's profile also denies `mach-lookup`, which the approximation above left out.
+`sandbox-exec` with `(allow default)(deny mach-lookup)` gave the same failure for a scratch job,
+whose bootstrap outside it exited 0. So the release drops the step, and the first open registers
+the agent.
 
 The trial left one entry it could not remove without root. `launchctl print gui/$UID` still
 lists `"dev.flightdeck.trial.agent" => enabled` among the user's launchd overrides, kept in

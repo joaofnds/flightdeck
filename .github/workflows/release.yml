@@ -184,21 +184,17 @@ jobs:
 
             postflight_steps do
               run "/usr/bin/xattr", args: ["-cr", "{{appdir}}/Flightdeck.app"]
-              run "{{appdir}}/Flightdeck.app/Contents/MacOS/flightdeck",
-                  args:           ["--agent-register"],
-                  writable_paths: ["~/Library/LaunchAgents"],
-                  must_succeed:   false
             end
 
             uninstall early_script: {
-                        executable:   "/bin/launchctl",
-                        args:         ["bootout", "gui/#{Process.uid}/dev.flightdeck.desktop"],
+                        executable:   "/bin/rm",
+                        args:         ["-f", "#{Dir.home}/Library/LaunchAgents/dev.flightdeck.desktop.plist"],
                         must_succeed: false,
                       },
                       quit:         "dev.flightdeck.desktop",
                       script:       {
-                        executable:   "/bin/rm",
-                        args:         ["-f", "#{Dir.home}/Library/LaunchAgents/dev.flightdeck.desktop.plist"],
+                        executable:   "/bin/launchctl",
+                        args:         ["bootout", "gui/#{Process.uid}/dev.flightdeck.desktop"],
                         must_succeed: false,
                       }
 
