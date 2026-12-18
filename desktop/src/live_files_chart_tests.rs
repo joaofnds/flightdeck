@@ -2801,6 +2801,12 @@ fn a_shown_cpu_page_s_bars_read_every_logical_cpu_of_a_mac_with_more_than_a_page
 
     tick_and_read(cx, &page);
 
+    // The test appender advertises only two CPUs. Do not apply those labels to forty.
+    page.read_with(cx, |page, _| {
+        assert!(page.performance_levels().is_none());
+        let cards = crate::live_views::summary::cards_of_summary("cpu", page.shown_summary());
+        assert_eq!(cards[0].note, "All 40 cores");
+    });
     let bars = page.read_with(cx, |page, _| {
         page.shown_cpu_detail().map(|activity| {
             let cpus = activity.cpus.iter();

@@ -238,6 +238,7 @@ pub fn readout_summary(points: &Points, index: usize, power: Option<&AppsPower>)
         apps_watts: power.and_then(|power| power.watts),
     };
     let mut summary = readout_summary_of(&beside, |line| points.value(index, line));
+    summary["logical_cpu_count"] = Value::from(cpu_count(points, index));
     let counts = &mut summary["evidence"];
     for readout in &READOUTS {
         let evidence = points.evidence(index, readout.line());
@@ -413,11 +414,19 @@ fn files_fan_count(points: &Points) -> usize {
 
 /// The performance levels as the facts of the file that holds the newest of `points` name them.
 fn files_levels(points: &Points) -> Option<[PerformanceLevel; 2]> {
-    points.levels().map(|levels| {
-        levels
-            .each_ref()
-            .map(|level| PerformanceLevel::named(&level.name, level.logical_cpus))
-    })
+    let levels = points
+        .levels()?
+        .each_ref()
+        .map(|level| PerformanceLevel::named(&level.name, level.logical_cpus));
+    let newest = points.count().checked_sub(1)?;
+    crate::live_inventory::checked_levels(levels, cpu_count(points, newest))
+}
+
+fn cpu_count(points: &Points, index: usize) -> Option<u64> {
+    if !points.lines().contains(&Line::LogicalCpus) {
+        return None;
+    }
+    points.value(index, Line::LogicalCpus)?.to_u64()
 }
 
 /// The charts of `specifications`, then the charts by owner `owners`, over the

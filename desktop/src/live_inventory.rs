@@ -84,17 +84,33 @@ impl PerformanceLevel {
 }
 
 /// The Mac's two performance levels as `point` recorded them, fastest first, or none where
-/// the collector read no two levels or `point` holds no reading.
+/// either level is empty or their total exceeds the supported logical CPU count.
 #[must_use]
 pub fn performance_levels(point: &Value) -> Option<[PerformanceLevel; 2]> {
     let Some([fastest, slower]) = point["performance_levels"].as_array().map(Vec::as_slice) else {
         return None;
     };
 
-    Some([
-        performance_levels_level(fastest)?,
-        performance_levels_level(slower)?,
-    ])
+    let fastest = performance_levels_level(fastest)?;
+    let slower = performance_levels_level(slower)?;
+    checked_levels([fastest, slower], point["logical_cpu_count"].as_u64())
+}
+
+/// A cluster label is meaningful only if both levels together cover the measured CPUs.
+pub(crate) fn checked_levels(
+    [fastest, slower]: [PerformanceLevel; 2],
+    measured: Option<u64>,
+) -> Option<[PerformanceLevel; 2]> {
+    let total = fastest.logical_cpus.checked_add(slower.logical_cpus)?;
+    if fastest.logical_cpus == 0
+        || slower.logical_cpus == 0
+        || total > crate::live_cpu_history::CPUS_MAX
+        || measured.is_some_and(|count| count != u64::from(total))
+    {
+        return None;
+    }
+
+    Some([fastest, slower])
 }
 
 fn performance_levels_level(level: &Value) -> Option<PerformanceLevel> {
@@ -208,6 +224,20 @@ mod tests {
         assert_eq!(levels[0].logical_cpus, 6);
         assert_eq!(levels[1].cluster_cores, "performance cores");
         assert_eq!(levels[1].logical_cpus, 12);
+    }
+
+    #[test]
+    fn impossible_counts_cannot_label_a_cpu_or_supply_a_total() {
+        // Goal: a damaged topology leaves the CPU labels generic and the total unknown.
+        // Method: read empty levels, an oversized pair and one whose sum overflows.
+        for (fast, slow) in [(0, 4), (4, 0), (1024, 1), (u32::MAX, 1)] {
+            let point = json!({"performance_levels": [
+                {"name": "Performance", "logical_cpus": fast},
+                {"name": "Efficiency", "logical_cpus": slow},
+            ]});
+
+            assert!(performance_levels(&point).is_none(), "{point}");
+        }
     }
 
     #[test]

@@ -29,7 +29,7 @@ pub struct LogicalCPU {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct CoreGroup {
     pub(crate) title: String,
-    pub(crate) cpus: u8,
+    pub(crate) cpus: u16,
 }
 
 /// The performance levels of `cpu_count` logical CPUs in index order, which is the slower level
@@ -39,8 +39,8 @@ pub(crate) fn core_groups(
     cpu_count: usize,
     levels: Option<&[crate::live_inventory::PerformanceLevel; 2]>,
 ) -> Vec<CoreGroup> {
-    let Ok(all_cpus) = u8::try_from(cpu_count.min(COLUMNS_MAX)) else {
-        unreachable!("COLUMNS_MAX fits a u8");
+    let Ok(all_cpus) = u16::try_from(cpu_count) else {
+        unreachable!("a validated recording has at most 1024 logical CPUs");
     };
     let all = vec![CoreGroup {
         title: format!("Logical CPUs · {cpu_count}"),
@@ -50,13 +50,13 @@ pub(crate) fn core_groups(
         return all;
     };
     let (Ok(fastest_cpus), Ok(slower_cpus)) = (
-        u8::try_from(fastest.logical_cpus),
-        u8::try_from(slower.logical_cpus),
+        u16::try_from(fastest.logical_cpus),
+        u16::try_from(slower.logical_cpus),
     ) else {
         return all;
     };
     let covered = usize::from(fastest_cpus) + usize::from(slower_cpus);
-    if covered != cpu_count {
+    if covered != cpu_count || fastest_cpus == 0 || slower_cpus == 0 {
         return all;
     }
 
@@ -74,7 +74,7 @@ pub(crate) fn core_groups(
 
 /// The names of the performance levels above the bars, each as wide as its bars.
 fn core_group_headings(groups: &[CoreGroup]) -> impl IntoElement {
-    let total: u8 = groups.iter().map(|group| group.cpus).sum();
+    let total: u16 = groups.iter().map(|group| group.cpus).sum();
     assert!(total > 0);
     let mut row = div()
         .flex()
@@ -297,9 +297,26 @@ impl LiveDashboard {
 
 /// The bars of `cpus` under `panel`'s heading, in rows of at most `COLUMNS_MAX`, with the
 /// performance levels of `groups` named above them.
-fn cpu_activity_bars(mut panel: gpui::Div, cpus: &[LogicalCPU], groups: &[CoreGroup]) -> gpui::Div {
+fn cpu_activity_bars(panel: gpui::Div, cpus: &[LogicalCPU], groups: &[CoreGroup]) -> gpui::Div {
     assert!(!cpus.is_empty());
     assert!(!groups.is_empty());
+    // A heading shared across wrapped rows would put two different levels in one column.
+    if cpus.len() > COLUMNS_MAX {
+        if let [slower, fastest] = groups {
+            let (first, last) = cpus.split_at(usize::from(slower.cpus));
+            let panel = cpu_activity_bars_group(panel, first, std::slice::from_ref(slower));
+            return cpu_activity_bars_group(panel, last, std::slice::from_ref(fastest));
+        }
+    }
+
+    cpu_activity_bars_group(panel, cpus, groups)
+}
+
+fn cpu_activity_bars_group(
+    mut panel: gpui::Div,
+    cpus: &[LogicalCPU],
+    groups: &[CoreGroup],
+) -> gpui::Div {
     let columns = cpus.len().min(COLUMNS_MAX);
     panel = panel.child(core_group_headings(groups));
     for row in cpu_rows(cpus) {
@@ -551,6 +568,34 @@ mod tests {
         );
     }
 
+    struct WideCPU;
+
+    impl gpui::Render for WideCPU {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let levels = [level("Performance", 16), level("Efficiency", 8)];
+            let cpus = cpu_activity_absent_cpus(Some(&levels));
+            let groups = core_groups(cpus.len(), Some(&levels));
+
+            cpu_activity_bars(div().w(px(300.0)), &cpus, &groups)
+        }
+    }
+
+    #[gpui::test]
+    fn a_second_row_starts_with_the_next_cluster_when_both_fit_separately(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        // Lay out 24 bars. The headings must separate the eight efficiency cores
+        // from the sixteen performance cores even though the plot fits eighteen.
+        let (_, cx) = cx.add_window_view(|_, _| WideCPU);
+
+        let efficiency = cx.debug_bounds("7").unwrap();
+        let first = cx.debug_bounds("8").unwrap();
+        let last = cx.debug_bounds("23").unwrap();
+
+        assert!(efficiency.bottom() < first.top());
+        assert_eq!(first.top(), last.top());
+    }
+
     #[test]
     fn cores_share_one_heading_when_the_levels_do_not_cover_them() {
         // Goal: a count that disagrees with the levels never labels a core with the wrong type,
@@ -567,6 +612,14 @@ mod tests {
                 cpus: count,
             }])
         );
+    }
+
+    #[test]
+    fn a_single_heading_counts_cores_across_rows() {
+        // A 24-core recording without level names keeps the whole count in the heading.
+        let groups = core_groups(24, None);
+
+        assert_eq!(groups[0].cpus, 24);
     }
 
     #[test]

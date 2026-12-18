@@ -16,9 +16,9 @@ use crate::live_dashboard::LiveDashboard;
 use crate::live_hover::{Origin, Target};
 use crate::time_range::Lens;
 
-/// The prototype's heatmap: a 244 pixel plot whose rows share 204 of them, below a 10 pixel
-/// margin, with the row labels to the left of the cells and the time labels under them.
-const PLOT_HEIGHT: f32 = 244.0;
+/// The plot grows only when the CPU labels would overlap.
+const PLOT_MIN_HEIGHT: f32 = 244.0;
+const LABEL_SIZE: f32 = 11.0;
 const PLOT_TOP: f32 = 10.0;
 const PLOT_BOTTOM: f32 = 30.0;
 const PLOT_RIGHT: f32 = 8.0;
@@ -55,7 +55,7 @@ impl PaintedHistory {
         let fraction = f32::from(position.x - bounds.origin.x) / f32::from(bounds.size.width);
         let at_pointer = |history: &CPUHistory, lens: Lens| {
             let full = f64::from(lens.to_full(fraction));
-            let rows = history.cpus().len().to_f32()?;
+            let rows = row_count(history);
             let row_height = f32::from(bounds.size.height) / rows;
             let row = (f32::from(position.y - bounds.origin.y) / row_height)
                 .floor()
@@ -133,7 +133,7 @@ impl LiveDashboard {
         let Some(history) = self.cpu_history_drawn() else {
             let notice = HISTORY_UNAVAILABLE.to_owned();
             return panel
-                .child(crate::live_chart_view::plot_notice(notice).h(px(PLOT_HEIGHT)))
+                .child(crate::live_chart_view::plot_notice(notice).h(px(PLOT_MIN_HEIGHT)))
                 .child(cpu_history_panel_caption());
         };
 
@@ -170,7 +170,7 @@ impl LiveDashboard {
             .tab_stop(true)
             .focus(crate::charts::focus_ring)
             .relative()
-            .h(px(PLOT_HEIGHT))
+            .h(px(plot_height(row_count(history))))
             .child(cpu_history_rows(
                 history,
                 self.cpu_history_inspection(history),
@@ -182,7 +182,7 @@ impl LiveDashboard {
                     .absolute()
                     .left_0()
                     .right_0()
-                    .top(px(PLOT_HEIGHT - PLOT_BOTTOM))
+                    .bottom_0()
                     .h(px(PLOT_BOTTOM))
                     .child(crate::chart_axes::time_labels_between(
                         Some(time),
@@ -583,7 +583,7 @@ fn cpu_history_rows(
     inspection: Option<CPUInspection>,
     levels: Option<&[crate::live_inventory::PerformanceLevel; 2]>,
 ) -> impl IntoElement {
-    let row_height = row_height(history);
+    let row_height = row_height(row_count(history));
     let mut labels = div()
         .absolute()
         .left_0()
@@ -592,7 +592,7 @@ fn cpu_history_rows(
         .flex()
         .flex_col()
         .items_end()
-        .text_size(px(11.0))
+        .text_size(px(LABEL_SIZE))
         .text_color(rgb(TEXT));
     for (row, cpu) in history.cpus().iter().enumerate() {
         let value = match inspection {
@@ -627,14 +627,22 @@ fn cpu_history_rows(
     labels
 }
 
-/// The rows share the plot's height between the margins.
-fn row_height(history: &CPUHistory) -> f32 {
+fn row_count(history: &CPUHistory) -> f32 {
     let Some(rows) = history.cpus().len().to_f32() else {
         unreachable!("Validated CPU history has at most 32 rows");
     };
+    rows
+}
+
+fn plot_height(rows: f32) -> f32 {
+    PLOT_MIN_HEIGHT.max(PLOT_TOP + rows * LABEL_SIZE + PLOT_BOTTOM)
+}
+
+/// The rows share the plot's height between the margins.
+fn row_height(rows: f32) -> f32 {
     assert!(rows > 0.0);
 
-    (PLOT_HEIGHT - PLOT_TOP - PLOT_BOTTOM) / rows
+    (plot_height(rows) - PLOT_TOP - PLOT_BOTTOM) / rows
 }
 
 fn inspected_row(inspection: Option<CPUInspection>) -> usize {
@@ -713,7 +721,7 @@ fn cpu_history_paint(
 
 /// The ground of each row, which shows wherever the row has no reading.
 fn cpu_history_paint_rows(history: &CPUHistory, bounds: Bounds<Pixels>, window: &mut Window) {
-    let row_height = row_height(history);
+    let row_height = row_height(row_count(history));
     for row_index in 0..history.cpus().len() {
         let row_bounds = cpu_history_paint_row_bounds(row_height, row_index, bounds);
         window.paint_quad(fill(row_bounds, rgb(GRID)));
@@ -726,7 +734,7 @@ fn cpu_history_paint_cells(
     bounds: Bounds<Pixels>,
     window: &mut Window,
 ) {
-    let row_height = row_height(history);
+    let row_height = row_height(row_count(history));
     for (row_index, cpu) in history.cpus().iter().enumerate() {
         let row_bounds = cpu_history_paint_row_bounds(row_height, row_index, bounds);
         for interval in &history.wire.intervals {
@@ -830,4 +838,14 @@ fn cpu_history_cells_plot(
         },
     )
     .size_full()
+}
+
+#[test]
+fn a_full_page_of_cores_leaves_room_for_every_label() {
+    // Goal: each CPU label fits its heatmap row, including on larger machines.
+    // Method: compare the full page's row height with the 11-pixel label.
+    let rows = super::PAGE_CPUS.to_f32().unwrap();
+
+    assert!(row_height(rows) >= LABEL_SIZE);
+    assert!(plot_height(18.0) <= 244.0);
 }

@@ -336,7 +336,9 @@ fn card(summary: &Value, definition: &Specification) -> Card {
 }
 
 fn card_cores(summary: &Value, note: &mut String) {
-    if let Some(levels) = crate::live_inventory::performance_levels(summary) {
+    if let Some(cores) = summary["logical_cpu_count"].as_u64() {
+        *note = format!("All {cores} cores");
+    } else if let Some(levels) = crate::live_inventory::performance_levels(summary) {
         let cores = levels[0].logical_cpus + levels[1].logical_cpus;
         *note = format!("All {cores} cores");
     }
