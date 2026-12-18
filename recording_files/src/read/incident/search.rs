@@ -52,11 +52,12 @@ const _: () = assert!(MATCHES_BYTES_MAX <= 2 * 1_024 * 1_024);
 /// Search by exact decimal PID or by part of an executable's name, ignoring case.
 /// Digits also match names. Exact PIDs come first even if the list fills.
 /// Empty text includes every name. Cancellation discards the entire result.
+/// If the recorder grows an open file, start over once from the new listing.
 ///
 /// # Errors
 ///
 /// Refuses a search longer than a displayed executable name, an invalid range,
-/// or a recording whose parts fail to decode or change during the read.
+/// or a recording whose parts cannot be decoded in one stable scan.
 pub fn search(
     path: &Path,
     seconds: Range<u64>,
@@ -74,7 +75,54 @@ pub fn search(
         return Ok(None);
     }
 
-    let parts = Parts::read(path, &seconds, held.as_ref())?;
+    search_stable(path, &seconds, held.as_ref(), |parts| {
+        search_parts(
+            path,
+            parts,
+            &seconds,
+            held.as_ref(),
+            group,
+            text,
+            &mut cancelled,
+        )
+    })
+}
+
+fn search_stable(
+    path: &Path,
+    seconds: &Range<u64>,
+    held: Option<&ReadingName>,
+    mut scan: impl FnMut(&Parts) -> Result<Option<Matches>, ReadError>,
+) -> Result<Option<Matches>, ReadError> {
+    let mut parts = Parts::read(path, seconds, held)?;
+    for attempt in 0..2 {
+        let result = scan(&parts);
+        // Growth can cause a refusal inside decode or invalidate a completed scan.
+        // Never carry members from one listing into another.
+        if matches!(result, Ok(None) | Err(ReadError::Unreadable(_))) {
+            return result;
+        }
+        let current = Parts::read(path, seconds, held)?;
+        if current == parts {
+            return result;
+        }
+        if attempt != 0 || !current.only_open_files_grew_since(&parts) {
+            break;
+        }
+        parts = current;
+    }
+    Err(ReadError::Refused)
+}
+
+fn search_parts(
+    path: &Path,
+    parts: &Parts,
+    seconds: &Range<u64>,
+    held: Option<&ReadingName>,
+    group: Option<&Group>,
+    text: &str,
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<Option<Matches>, ReadError> {
     let mut reader = OpenFileReader::new();
     let mut file = DecodedFile::for_detail();
     let mut found = Found::new();
@@ -101,7 +149,7 @@ pub fn search(
             if cancelled() {
                 return Ok(None);
             }
-            if includes(tables, tick, &seconds, held, parts.kept_from()) {
+            if includes(tables, tick, seconds, held, parts.kept_from()) {
                 found.observe_second(&file, second, &groups, unnamed, pid);
             }
         }
@@ -110,9 +158,6 @@ pub fn search(
     if cancelled() {
         return Ok(None);
     }
-    if parts != Parts::read(path, &seconds, held.as_ref())? {
-        return Err(ReadError::Refused);
-    }
     Ok(Some(found.finish(pid)))
 }
 
@@ -120,7 +165,7 @@ fn includes(
     tables: &OpenTables,
     tick: &Tick,
     seconds: &Range<u64>,
-    held: Option<ReadingName>,
+    held: Option<&ReadingName>,
     kept_from: u64,
 ) -> bool {
     let reading = Place {
@@ -132,7 +177,7 @@ fn includes(
     }
     .name();
     seconds.contains(&reading.wall_second)
-        && held.is_none_or(|held| held == reading)
+        && held.is_none_or(|held| *held == reading)
         && stamp_of(tables.retention_offset_ns, tick.continuous_ns) >= kept_from
 }
 
@@ -321,7 +366,7 @@ impl Found {
 
 #[cfg(test)]
 mod tests {
-    use super::{Group, KeyKind, Member, search};
+    use super::{Group, KeyKind, Member, search, search_parts, search_stable};
     use crate::directory::tests::Scratch;
     use crate::lifecycle::harness::{Mac, Process, recording_path, second_at};
     use crate::lifecycle::{Outcome, no_steps};
@@ -488,9 +533,37 @@ mod tests {
     }
 
     #[test]
+    fn a_tick_after_the_displayed_range_cannot_interrupt_a_process_search() {
+        // Append to the listed file just before decoding it. The new pid
+        // belongs only to the next tick, beyond the range the user searched.
+        let scratch = Scratch::new("search-live");
+        let (path, mut mac, mut process) = start(&scratch);
+        let mut second = Second::new();
+        second_at(&mut second, &mac, 1, 1);
+        assert_eq!(process.append(&second), Outcome::Written);
+        mac.wait(1);
+        second_at(&mut second, &mac, 2, 2);
+        let seconds = START..START + 1;
+        let mut scans = 0;
+
+        let result = search_stable(&path, &seconds, None, |parts| {
+            scans += 1;
+            if scans == 1 {
+                assert_eq!(process.append(&second), Outcome::Written);
+            }
+            search_parts(&path, parts, &seconds, None, None, "tool", &mut || false)
+        });
+
+        assert_eq!(scans, 2);
+        let matches = result.unwrap().unwrap();
+        assert_eq!(matches.members.len(), 1);
+        assert_eq!(matches.members[0].identity.pid, 1);
+    }
+
+    #[test]
     fn a_search_never_publishes_the_prefix_of_a_changed_recording() {
-        // Append at the cancellation check after the one part's only tick.
-        // The final directory check must reject even a fully decoded result.
+        // Append a second pid after decoding. The final listing must invalidate
+        // the first result and the new scan must include both pids.
         let scratch = Scratch::new("search-append");
         let (path, mut mac, mut process) = start(&scratch);
         let mut second = Second::new();
@@ -498,21 +571,102 @@ mod tests {
         assert_eq!(process.append(&second), Outcome::Written);
         mac.wait(1);
         second_at(&mut second, &mac, 2, 2);
-        let mut checks = 0;
+        let seconds = START..START + 2;
+        let mut scans = 0;
 
-        let stale = search(&path, START..START + 2, None, None, "", || {
-            checks += 1;
-            if checks == 4 {
+        let result = search_stable(&path, &seconds, None, |parts| {
+            let found = search_parts(&path, parts, &seconds, None, None, "", &mut || false)?;
+            scans += 1;
+            if scans == 1 {
                 assert_eq!(process.append(&second), Outcome::Written);
             }
-            false
+            Ok(found)
         });
 
-        assert!(matches!(stale, Err(crate::ReadError::Refused)));
-        let fresh = search(&path, START..START + 2, None, None, "", || false)
-            .unwrap()
-            .unwrap();
-        assert_eq!(fresh.members.len(), 2);
+        assert_eq!(scans, 2);
+        assert_eq!(result.unwrap().unwrap().members.len(), 2);
+    }
+
+    #[test]
+    fn growth_during_the_second_scan_refuses_the_search() {
+        // Add a tick after each scan. Neither list is current, and there is no third scan.
+        let scratch = Scratch::new("search-busy");
+        let (path, mut mac, mut process) = start(&scratch);
+        let mut second = Second::new();
+        second_at(&mut second, &mac, 1, 1);
+        assert_eq!(process.append(&second), Outcome::Written);
+        let seconds = START..START + 3;
+        let mut tick = 1;
+
+        let result = search_stable(&path, &seconds, None, |parts| {
+            let found = search_parts(&path, parts, &seconds, None, None, "", &mut || false)?;
+            tick += 1;
+            assert!(tick <= 3);
+            mac.wait(1);
+            second_at(&mut second, &mac, tick, 1);
+            assert_eq!(process.append(&second), Outcome::Written);
+            Ok(found)
+        });
+
+        assert_eq!(tick, 3);
+        assert!(matches!(result, Err(crate::ReadError::Refused)));
+    }
+
+    #[test]
+    fn cancelling_the_second_scan_discards_the_first_result() {
+        // Add a tick after the first scan, then cancel as the next scan begins.
+        let scratch = Scratch::new("search-cancel-retry");
+        let (path, mut mac, mut process) = start(&scratch);
+        let mut second = Second::new();
+        second_at(&mut second, &mac, 1, 1);
+        assert_eq!(process.append(&second), Outcome::Written);
+        let seconds = START..START + 2;
+        let mut scans = 0;
+
+        let result = search_stable(&path, &seconds, None, |parts| {
+            scans += 1;
+            let found = search_parts(&path, parts, &seconds, None, None, "", &mut || scans > 1)?;
+            if scans == 1 {
+                mac.wait(1);
+                second_at(&mut second, &mac, 2, 2);
+                assert_eq!(process.append(&second), Outcome::Written);
+            }
+            Ok(found)
+        });
+
+        assert_eq!(scans, 2);
+        assert!(result.unwrap().is_none());
+    }
+
+    #[test]
+    fn a_larger_replacement_is_not_an_append() {
+        // Replace the file with a valid longer copy under the same name after decoding.
+        let scratch = Scratch::new("search-replaced");
+        let (path, mut mac, mut process) = start(&scratch);
+        let mut second = Second::new();
+        second_at(&mut second, &mac, 1, 1);
+        assert_eq!(process.append(&second), Outcome::Written);
+        mac.wait(1);
+        second_at(&mut second, &mac, 2, 2);
+        let name = crate::names::open_name(START / 60, [1; 16], 0);
+        let original = path.join("open").join(name.as_str());
+        let replacement = scratch.0.join("replacement");
+        let seconds = START..START + 2;
+        let mut scans = 0;
+
+        let result = search_stable(&path, &seconds, None, |parts| {
+            let found = search_parts(&path, parts, &seconds, None, None, "", &mut || false)?;
+            scans += 1;
+            if scans == 1 {
+                assert_eq!(process.append(&second), Outcome::Written);
+                std::fs::copy(&original, &replacement).unwrap();
+                std::fs::rename(&replacement, &original).unwrap();
+            }
+            Ok(found)
+        });
+
+        assert_eq!(scans, 1);
+        assert!(matches!(result, Err(crate::ReadError::Refused)));
     }
 
     #[test]

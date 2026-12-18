@@ -118,6 +118,33 @@ impl Parts {
         self.files.len()
     }
 
+    /// Growth warrants a fresh search. It cannot validate any rows already read.
+    pub(super) fn only_open_files_grew_since(&self, before: &Self) -> bool {
+        if self.root != before.root
+            || self.window != before.window
+            || self.held != before.held
+            || self.files.len() != before.files.len()
+        {
+            return false;
+        }
+        let mut grew = false;
+        for (old, new) in before.files.iter().zip(&self.files) {
+            if old == new {
+                continue;
+            }
+            if old.name != new.name
+                || !matches!(old.name, FileName::Open { .. })
+                || old.version.device != new.version.device
+                || old.version.inode != new.version.inode
+                || old.version.bytes >= new.version.bytes
+            {
+                return false;
+            }
+            grew = true;
+        }
+        grew
+    }
+
     pub(super) fn is_predecessor(&self, index: usize) -> bool {
         self.held
             .is_some_and(|(_, part)| identity(&self.files[index].name).1 < part)
