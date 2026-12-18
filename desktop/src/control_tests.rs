@@ -792,7 +792,7 @@ fn page_answers_the_callouts_of_the_hardware_figure(cx: &mut TestAppContext) {
     // Goal: the MacBook figure answers each callout it writes beside a component, and macOS's
     // thermal state above them.
     // Method: record three seconds whose fan 0 turns at 1,000.5 rpm and whose CPU sensor reads
-    // 61.5 °C, send page, and read Overview's hardware row.
+    // 61.5 °C, with 12.5 billion bytes in use on a 32 GiB Mac. Read Overview's hardware row.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
 
@@ -805,6 +805,10 @@ fn page_answers_the_callouts_of_the_hardware_figure(cx: &mut TestAppContext) {
     );
     assert_eq!(row["callouts"][2]["title"], "CPU");
     assert_eq!(row["callouts"][2]["reading"], "61.5 °C");
+    assert_eq!(
+        row["callouts"][4],
+        json!({"title": "MEMORY", "reading": "11.6 GiB in use", "note": "32 GiB installed"})
+    );
     assert_eq!(row["failures"], json!([]));
     let reference = harness.driver.page_row("computer", "disclosure");
     assert_eq!(reference["section"], "computer-reference");

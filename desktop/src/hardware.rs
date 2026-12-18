@@ -18,7 +18,7 @@ pub(crate) const AIRFLOW_WASH_OPACITY: f32 = 0.11;
 
 #[derive(Default, Clone, Debug, PartialEq)]
 pub struct Readings {
-    pub temperatures: [Option<f32>; 3],
+    pub temperatures: [Option<f32>; 2],
     pub speeds: [Option<f32>; 2],
     pub utilization: [Option<f32>; 2],
     pub memory: [Option<f32>; 2],
@@ -573,20 +573,14 @@ pub(crate) fn label_values(callout: Callout, readings: &Readings) -> (String, St
             )
         }
         Callout::Memory => {
-            let total = readings.memory[1].map(|total| {
+            let installed = if let Some(total) = readings.memory[1] {
                 let text = crate::live_projection::fixed_text(total, 1);
-                format!("{} GiB", text.strip_suffix(".0").unwrap_or(&text))
-            });
-            (
-                match (readings.memory[0], total) {
-                    (Some(used), Some(total)) => {
-                        format!("{} / {total}", crate::live_projection::fixed_text(used, 1))
-                    }
-                    (None, Some(total)) => format!("{total} installed"),
-                    _ => "Unavailable".into(),
-                },
-                format!("Peak {}", measure(readings.temperatures[2], 1, " °C")),
-            )
+                format!("{} GiB installed", text.strip_suffix(".0").unwrap_or(&text))
+            } else {
+                "Capacity unavailable".into()
+            };
+
+            (measure(readings.memory[0], 1, " GiB in use"), installed)
         }
         Callout::Battery => (
             measure(readings.battery[0], 1, "%"),

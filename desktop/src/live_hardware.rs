@@ -100,7 +100,6 @@ fn live_readings(summary: &Value, speeds: [Option<f32>; 2]) -> Result<Readings, 
         temperatures: [
             live_number(&summary["cpu_celsius"], 1.0)?,
             live_number(&summary["gpu_celsius"], 1.0)?,
-            None,
         ],
         utilization: [
             live_number(&summary["cpu_percent"], 1.0)?,
@@ -171,7 +170,6 @@ mod tests {
         // Goal: on a page the files draw, the hardware figure reads each of its readings from the
         // files' lines, so a key the readouts leave out fails rather than leaving a callout empty.
         // Method: the figure of the readouts' summary of a second at which every line reads 1.
-        // The third temperature callout reads no recording, so it stays out.
         let beside = crate::live_projection::BesideLines {
             facts: None,
             apps_watts: None,
@@ -355,6 +353,8 @@ mod battery_hud_tests {
 #[cfg(test)]
 mod projection_boundary_tests {
     use super::{live_battery, live_readings};
+    use crate::hardware::label_values;
+    use crate::hardware_layout::Callout;
     use serde_json::json;
 
     #[test]
@@ -388,7 +388,7 @@ mod projection_boundary_tests {
 
         let readings = live_readings(&summary, [None, None]).unwrap();
 
-        assert_eq!(readings.temperatures[..2], [Some(71.5), Some(63.25)]);
+        assert_eq!(readings.temperatures, [Some(71.5), Some(63.25)]);
         assert_eq!(readings.utilization, [Some(25.0), Some(40.0)]);
     }
 
@@ -401,7 +401,7 @@ mod projection_boundary_tests {
 
         let readings = live_readings(&summary, [None, None]).unwrap();
 
-        assert_eq!(readings.temperatures, [Some(71.5), None, None]);
+        assert_eq!(readings.temperatures, [Some(71.5), None]);
     }
 
     #[test]
@@ -422,6 +422,31 @@ mod projection_boundary_tests {
         let readings = live_readings(&summary, [None, None]);
 
         assert!(readings.is_err());
+    }
+
+    #[test]
+    fn the_memory_callout_keeps_capacity_when_usage_is_missing() {
+        // Read a summary with only installed memory to check that it cannot stand in for usage.
+        let summary = json!({"memory_total_bytes": 34_359_738_368_u64});
+        let readings = live_readings(&summary, [None, None]).unwrap();
+
+        assert_eq!(
+            label_values(Callout::Memory, &readings),
+            ("Unavailable".into(), "32 GiB installed".into())
+        );
+    }
+
+    #[test]
+    fn the_memory_callout_keeps_measured_zero_without_capacity() {
+        // Give every part of memory in use a zero and omit the installed size.
+        let summary = json!({"memory_app_bytes": 0, "memory_wired_bytes": 0,
+            "memory_compressed_bytes": 0});
+        let readings = live_readings(&summary, [None, None]).unwrap();
+
+        assert_eq!(
+            label_values(Callout::Memory, &readings),
+            ("0.0 GiB in use".into(), "Capacity unavailable".into())
+        );
     }
 
     #[test]
