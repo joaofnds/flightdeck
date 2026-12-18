@@ -1,0 +1,60 @@
+use std::process::{Command, Stdio};
+
+#[test]
+fn the_tree_includes_children_of_the_watched_process() {
+    // Goal: a helper contributes to the sample alongside the watched process.
+    // Method: keep a child alive on a pipe through the first read, then let it exit.
+    let mut helper = Command::new("/bin/cat")
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let result = super::watch(std::process::id()).and_then(super::Meter::finish);
+    let status = helper.wait().unwrap();
+    let report = result.unwrap();
+
+    assert!(status.success());
+    assert!(report["processes_max"].as_u64().unwrap() >= 2);
+    assert!(report["desktop_peak_bytes"].as_u64().unwrap() > 0);
+    assert!(report["combined_sampled_peak_bytes"].as_u64().unwrap() > 0);
+}
+
+#[test]
+fn the_final_sample_preserves_lifetime_cost_without_charging_released_memory() {
+    // Goal: a dead desktop still has a peak but contributes nothing to the current sum.
+    // Method: wait without reaping and sample only after exit.
+    let mut child = Command::new("/usr/bin/true").spawn().unwrap();
+    let mut info = std::mem::MaybeUninit::uninit();
+    // SAFETY: waitid fills info and leaves our child available for sampling and wait.
+    let waited = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            child.id(),
+            info.as_mut_ptr(),
+            libc::WEXITED | libc::WNOWAIT,
+        )
+    };
+
+    let result = super::watch(child.id()).and_then(super::Meter::finish);
+    let status = child.wait().unwrap();
+    let report = result.unwrap();
+
+    assert_eq!(waited, 0);
+    assert!(status.success());
+    assert_eq!(report["desktop_exit_observed"], true);
+    assert!(report["desktop_peak_bytes"].as_u64().unwrap() > 0);
+    assert_eq!(report["combined_sampled_peak_bytes"], 0);
+    assert_eq!(report["sample_failures"], 0);
+    assert_eq!(report["desktop_last"]["footprint_bytes"], 0);
+    assert_eq!(report["collectors_max"], 0);
+    assert!(report["builder_peak_bytes"].is_null());
+    assert!(report["collector_peak_bytes"].is_null());
+}
+
+#[test]
+fn a_pid_outside_the_collectors_range_is_refused() {
+    // Avoid reading an arbitrary PID or tripping the collector's precondition.
+    for pid in [0, 100_000, u32::MAX] {
+        assert!(super::desktop(pid).is_err());
+    }
+}

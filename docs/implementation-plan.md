@@ -396,6 +396,10 @@ Review caught a false alarm for a foreign copy, lost counts after interrupted li
 
 ### Switch decision
 
+Start with the [R7 verification suite](r7.md). Run `just r7` for the ten-minute investigation,
+`just r7 motion` for visible CPU and `just r7 ranked` for the 20-trial interaction series.
+Keep the [release checklist](r7.md#release-checklist) alongside those reports on one revision.
+
 **R7. Preflight the candidate (D1).** Require P1–P5, R1–R6, Q1–Q2 and preflight measurements on the same candidate. Verify [recorder and builder memory](#recorder-and-builder-memory), desktop peak, the recording and window CPU targets, and all 15- and 60-minute interactions in the measurement contract. Require all to pass in isolation. Use synthetic capacity fixtures and an actual hour of builds. A proxy cannot close a missing interaction. O1 confirms installed behavior, daily bytes and awake tick loss. C2 owns the separate build discovery target and O3 owns longer ranges. This covers B1–B8.
 
 Repeat the incident while sealing and changing views. Run the existing [check and capacity jobs](../.github/workflows/check.yml) and retain equivalent files-mode checks as legacy paths retire. Inventory every packaged helper and dependency. Prove one files collector, files-only page reads, no dependence on the old ring, persister, Store or Polars, and update the operating diagram and usage guide. Preserve the pinned desktop dependencies. Exercise high process limits, sleep, bounded agent logs and recovery after three quick recorder exits. Rehearse upgrade and rollback on isolated copies before considering a release.

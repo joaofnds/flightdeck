@@ -1,0 +1,491 @@
+use super::{Suite, memory, report, require};
+use serde_json::{Value, json};
+use std::io;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+pub(super) fn exercise(
+    suite: &Suite<'_>,
+    mode: &str,
+    pid: u32,
+    result: &mut Value,
+) -> io::Result<()> {
+    for action in ["resize 1320 900", "show", "profile-resume", "hover none"] {
+        suite.ask(action)?;
+    }
+    let state = suite.ready("overview")?;
+    require(
+        state["viewport"]["width"].as_f64() == Some(1320.0)
+            && state["viewport"]["height"].as_f64() == Some(900.0),
+        "unexpected viewport",
+    )?;
+    *result = json!({"focused_at_start":state["window_active"],
+        "reduce_motion":state["reduce_motion"],"animate_fans":state["animate_fans"],
+        "viewport":state["viewport"],"scale":state["scale"],"failed":false});
+    if mode == "--motion" {
+        motion(suite, pid, result)?;
+    } else {
+        result["incident"] = incident(suite)?;
+        let count = if mode == "--ranked" {
+            report::TRIALS
+        } else {
+            1
+        };
+        for route in ["overview", "apps"] {
+            interactions(suite, route, count, result)?;
+        }
+    }
+    Ok(())
+}
+
+impl Suite<'_> {
+    fn wait(&self, command: &str, accept: impl Fn(&Value) -> bool) -> io::Result<Value> {
+        let start = Instant::now();
+        for _ in 0..100 {
+            let reply = self.ask(command)?;
+            if accept(&reply) {
+                return Ok(reply);
+            }
+            if start.elapsed() >= Duration::from_secs(5) {
+                break;
+            }
+            sleep(Duration::from_millis(50));
+        }
+        Err(io::Error::other(format!("{command} did not settle")))
+    }
+
+    fn ready(&self, route: &str) -> io::Result<Value> {
+        self.wait("state", |state| {
+            state["window_visible"] == true
+                && state["files_work"]["published"] == route
+                && state["files_work"]["pending"] == false
+        })
+    }
+}
+
+fn incident(suite: &Suite<'_>) -> io::Result<Value> {
+    let peak = suite.end - 600;
+    // A published page can still be displaying only the seeded recording.
+    let first = suite.wait("page", |p| {
+        p["status"] == "Live" && p["shown_second"].as_u64().is_some_and(|s| s >= suite.end)
+    })?;
+    suite.ask("navigate cpu")?;
+    suite.ready("cpu")?;
+    suite.ask("table live-cpu")?;
+    let page = suite.ask("page")?;
+    let tick = peak_tick(&page, peak)?;
+    suite.ask("hold-highest All cores")?;
+    suite.ready("cpu")?;
+    held(&suite.ask("page")?, peak)?;
+    suite.ask("navigate overview")?;
+    suite.ready("overview")?;
+    suite.ask("hover none")?;
+    let overview = suite.ask("page")?;
+    let app = leader(&overview, peak)?;
+    suite.ask(&format!("open-ranked-app {app}"))?;
+    suite.ready("apps")?;
+    suite.ask("hover none")?;
+    selected_app(&suite.ask("page")?, peak)?;
+    suite.ask("process find")?;
+    suite.ask("process search fd_probe_a")?;
+    let results = suite.wait("page", |p| p["process"]["results"][0].is_object())?;
+    let process = worker(&results, peak)?;
+    suite.ask(&format!("process open {process}"))?;
+    let detail = suite.wait("page", |p| p["process"]["detail"]["memory"].is_object())?;
+    let memory = held_memory(&detail, peak)?;
+    suite.ask("process apps")?;
+    suite.ask("live")?;
+    suite.ask("navigate overview")?;
+    suite.ready("overview")?;
+    let live = suite.wait("page", |p| {
+        p["status"] == "Live"
+            && p["held_second"].is_null()
+            && p["shown_second"].as_u64().is_some_and(|s| s >= suite.end)
+    })?;
+    let current = live["shown_second"]
+        .as_u64()
+        .ok_or_else(|| io::Error::other("no Live second"))?;
+    let next = suite.wait("page", |p| {
+        p["status"] == "Live" && p["shown_second"].as_u64().is_some_and(|s| s > current)
+    })?;
+    Ok(
+        json!({"peak":tick,"app":app,"process":process,"pid":101,"memory":memory,
+        "first_live_second":first["shown_second"],"live_seconds":[current,next["shown_second"]]}),
+    )
+}
+
+fn peak_tick(page: &Value, peak: u64) -> io::Result<&Value> {
+    let row = &page["table"]["rows"][0];
+    let tick = &row["highest_tick"];
+    require(
+        row["cells"][0] == "All cores"
+            && row["cells"][3] == "90%"
+            && row["highest_second"] == peak
+            && tick["second"] == peak
+            && tick["part"] == 50
+            && tick["tick"] == peak
+            && tick["run"] == json!(([171_u8; 16])),
+        "unexpected CPU peak",
+    )?;
+    Ok(tick)
+}
+
+fn held(page: &Value, peak: u64) -> io::Result<()> {
+    require(
+        page["held_second"] == peak && page["shown_second"] == peak,
+        &format!(
+            "{} expected {peak}, held {}, shown {}, hovered {}",
+            page["route"], page["held_second"], page["shown_second"], page["hover_second"]
+        ),
+    )
+}
+
+fn leader(page: &Value, peak: u64) -> io::Result<&str> {
+    held(page, peak)?;
+    let rows = page["rows"]
+        .as_array()
+        .ok_or_else(|| io::Error::other("missing rows"))?;
+    let ranking = rows
+        .iter()
+        .map(|row| &row["rankings"][0])
+        .find(|r| r["measure"] == "CPU")
+        .ok_or_else(|| io::Error::other("missing CPU ranking"))?;
+    let first = &ranking["entries"][0];
+    require(
+        first["app"] == "fd_probe_a" && first["reading"] == "1200.0%",
+        "wrong CPU leader",
+    )?;
+    first["key"]
+        .as_str()
+        .ok_or_else(|| io::Error::other("no App key"))
+}
+
+fn selected_app(page: &Value, peak: u64) -> io::Result<()> {
+    held(page, peak)?;
+    let rows = page["rows"]
+        .as_array()
+        .ok_or_else(|| io::Error::other("no Apps rows"))?;
+    require(
+        page["route"] == "apps"
+            && rows
+                .iter()
+                .any(|row| row["key"] == "app-selector" && row["label"] == "fd_probe_a"),
+        "ranking opened the wrong App",
+    )
+}
+
+fn worker(page: &Value, peak: u64) -> io::Result<&str> {
+    held(page, peak)?;
+    let jobs = &page["process"]["results"];
+    require(
+        jobs.as_array().is_some_and(|rows| rows.len() == 1)
+            && jobs[0]["pid"] == 101
+            && jobs[0]["id"] == 1
+            && jobs[0]["process"] == "00000000000000000000000000000001:1"
+            && jobs[0]["name"] == "fd_probe_a",
+        "wrong job at the peak",
+    )?;
+    jobs[0]["process"]
+        .as_str()
+        .ok_or_else(|| io::Error::other("no process key"))
+}
+
+fn held_memory(page: &Value, peak: u64) -> io::Result<&Value> {
+    held(page, peak)?;
+    let memory = &page["process"]["detail"]["memory"];
+    require(
+        memory["resident_bytes"] == 1_610_612_736 && memory["footprint_bytes"] == 805_306_368,
+        "wrong process memory at peak",
+    )?;
+    Ok(memory)
+}
+
+/// Replay through the public saved-recording path after the recorder has stopped.
+/// Select the known second directly because a long trial may have moved the peak out of 15m.
+pub(super) fn replay(suite: &Suite<'_>, incident: &Value) -> io::Result<()> {
+    let peak = suite.end - 600;
+    let mut control = suite.command("flightctl");
+    control
+        .arg("--recording")
+        .arg(suite.root.join("history/recording"));
+    for action in [
+        "range 60",
+        &format!("hold {peak}"),
+        "navigate overview",
+        "page",
+        "open-ranked-app executable:66645f70726f62655f61",
+        "page",
+        "process find",
+        "process search fd_probe_a",
+        "page",
+        "process open 00000000000000000000000000000001:1",
+        "page",
+    ] {
+        control.args(["--command", action]);
+    }
+    let output = suite.output(&mut control, 15)?;
+    let replies = output
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<Result<Vec<Value>, _>>()?;
+    require(
+        replies.len() == 11 && replies.iter().all(|r| r["ok"] == true),
+        "incomplete replay",
+    )?;
+    require(
+        incident["app"] == leader(&replies[3]["result"], peak)?,
+        "changed App",
+    )?;
+    selected_app(&replies[5]["result"], peak)?;
+    require(
+        incident["process"] == worker(&replies[8]["result"], peak)?,
+        "changed identity",
+    )?;
+    require(
+        &incident["memory"] == held_memory(&replies[10]["result"], peak)?,
+        "changed counters",
+    )
+}
+
+fn interactions(
+    suite: &Suite<'_>,
+    route: &str,
+    count: usize,
+    result: &mut Value,
+) -> io::Result<()> {
+    suite.ask(&format!("navigate {route}"))?;
+    suite.ready(route)?;
+    suite.ask("range 60")?;
+    suite.ready(route)?;
+    let mut samples = std::collections::BTreeMap::new();
+    for trial in 0..count {
+        for minutes in [15_u64, 60] {
+            let second =
+                suite.end - minutes * (8 + u64::try_from(trial).map_err(io::Error::other)?);
+            let mut measure = |name: &str, command: &str| {
+                sleep(Duration::from_millis(200));
+                let series = format!("{route}_{minutes}_{name}");
+                let times = samples.entry(series.clone()).or_insert_with(Vec::new);
+                let elapsed = match measure_action(suite, command, route, second) {
+                    Ok(ms) => Some(ms),
+                    Err(error) => {
+                        result["failed"] = json!(true);
+                        result["errors"][route][minutes.to_string()][name]
+                            [(trial + 1).to_string()] = json!({
+                            "minutes":minutes,"command":command,"error":error.to_string()
+                        });
+                        None
+                    }
+                };
+                times.push(elapsed);
+                let timing = report::timings(times);
+                if timing["over_100_ms"] == true {
+                    result["failed"] = json!(true);
+                }
+                result["cpu_frame_or_hover"][series] = timing;
+            };
+            measure("switch", &format!("profile-range {minutes}"));
+            suite.ready(route)?;
+            require(
+                suite.ask("page")?["range_minutes"] == minutes,
+                "range change failed",
+            )?;
+            measure("hold", &format!("profile-hold {second}"));
+            suite.ask("live")?;
+            suite.ready(route)?;
+            measure("down", "profile-scroll 760 520 520");
+            measure("up", "profile-scroll 760 520 -520");
+            let panel = if route == "overview" {
+                "live-cpu"
+            } else {
+                "live-process-groups-cpu"
+            };
+            suite.ask(&format!("reveal charts-{panel}"))?;
+            suite.ready(route)?;
+            measure("first_hover", &format!("hover {panel} {second}"));
+            measure(
+                "second_hover",
+                &format!("hover {panel} {}", second + minutes * 3),
+            );
+            suite.ask("hover none")?;
+            suite.ask("reveal summary")?;
+        }
+    }
+    Ok(())
+}
+
+fn measure_action(suite: &Suite<'_>, action: &str, route: &str, second: u64) -> io::Result<f64> {
+    let reply = suite.ask(action)?;
+    if action.starts_with("hover ") {
+        let id = reply["hover_id"]
+            .as_u64()
+            .ok_or_else(|| io::Error::other("no hover"))?;
+        let requested = action
+            .split_whitespace()
+            .last()
+            .and_then(|s| s.parse::<u64>().ok())
+            .ok_or_else(|| io::Error::other("no requested hover second"))?;
+        let report = suite.wait("hovers", |report| {
+            hover(report, id).is_some_and(|h| h["complete_ms"].is_number())
+        })?;
+        return hover_time(&report, id, route, requested);
+    }
+    let sample = &reply["sample"];
+    require(
+        sample["route"] == route
+            && sample["files_failure"].is_null()
+            && sample["hold_failure"].is_null(),
+        "chart read failed",
+    )?;
+    if action.starts_with("profile-hold") {
+        require(
+            sample["second"] == second,
+            "hold missed the requested second",
+        )?;
+        held(&suite.ask("page")?, second)?;
+    }
+    sample["fresh_cpu_frame_ms"]
+        .as_f64()
+        .ok_or_else(|| io::Error::other("missing CPU frame"))
+}
+
+fn hover(report: &Value, id: u64) -> Option<&Value> {
+    report["latest"]
+        .as_array()?
+        .iter()
+        .find(|h| h["hover_id"] == id)
+}
+
+fn hover_time(report: &Value, id: u64, route: &str, second: u64) -> io::Result<f64> {
+    let hit = hover(report, id).ok_or_else(|| io::Error::other("no matching hover"))?;
+    require(
+        hit["route"] == route && hit["second"] == second,
+        &format!("hover landed on {} at {}", hit["route"], hit["second"]),
+    )?;
+    hit["complete_ms"]
+        .as_f64()
+        .ok_or_else(|| io::Error::other("hover did not complete"))
+}
+
+fn motion(suite: &Suite<'_>, pid: u32, result: &mut Value) -> io::Result<()> {
+    suite.ask("range 1")?;
+    suite.ready("overview")?;
+    sleep(Duration::from_secs(4));
+
+    let sequence = [false, true, true, false];
+    result["motion"] = json!(vec![Value::Null; sequence.len()]);
+    for (index, reduced) in sequence.into_iter().enumerate() {
+        suite.ask(if reduced {
+            "reduce-motion on"
+        } else {
+            "reduce-motion off"
+        })?;
+        sleep(Duration::from_secs(1));
+        let before = suite.ask("state")?;
+        let wall_start = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(io::Error::other)?;
+        let start = memory::desktop(pid)?;
+        let clock = Instant::now();
+        sleep(Duration::from_secs(8));
+        let wall_end = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(io::Error::other)?;
+        let end = memory::desktop(pid)?;
+        let seconds = clock.elapsed().as_secs_f64();
+        let after = suite.ask("state")?;
+        let frames = delta(&before, &after, "motion_frames")?;
+        require(
+            before["reduce_motion"] == reduced
+                && after["reduce_motion"] == reduced
+                && before["window_visible"] == true
+                && after["window_visible"] == true
+                && (frames == 0) == reduced,
+            "motion setting or activity did not match",
+        )?;
+        let cpu =
+            Duration::from_nanos(delta(&start, &end, "cpu_ns")?).as_secs_f64() * 100.0 / seconds;
+        if cpu >= 3.0 {
+            result["failed"] = json!(true);
+        }
+        result["motion"][index] = json!({"reduce_motion":reduced,"motion_frames":frames,
+            "wall_start_ms":wall_start.as_millis(),"wall_end_ms":wall_end.as_millis(),
+            "seconds":seconds,"cpu_percent":cpu,"start":start,"end":end,
+            "focused":[before["window_active"],after["window_active"]]});
+    }
+    let chart = suite.ask("chart live-gpu-activity")?;
+    let points = chart["points"]
+        .as_array()
+        .ok_or_else(|| io::Error::other("no GPU points"))?;
+    for index in 0..sequence.len() {
+        let interval = &mut result["motion"][index];
+        interval["whole_mac_gpu"] = json!(covered_points(interval, points));
+    }
+    Ok(())
+}
+
+fn delta(before: &Value, after: &Value, key: &str) -> io::Result<u64> {
+    before[key]
+        .as_u64()
+        .zip(after[key].as_u64())
+        .and_then(|(a, b)| b.checked_sub(a))
+        .ok_or_else(|| io::Error::other(format!("invalid {key}")))
+}
+
+/// Keep only whole wall seconds inside this interval, excluding warmup and generated history.
+fn covered_points<'a>(interval: &Value, points: &'a [Value]) -> Vec<&'a Value> {
+    let first = interval["wall_start_ms"]
+        .as_u64()
+        .unwrap_or(u64::MAX)
+        .div_ceil(1000);
+    let end = interval["wall_end_ms"].as_u64().unwrap_or(0) / 1000;
+    points
+        .iter()
+        .filter(|p| {
+            p["first_second"].as_u64().is_some_and(|s| s >= first)
+                && p["last_second"].as_u64().is_some_and(|s| s < end)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unrelated_hover_completion_cannot_cover_a_miss() {
+        // A wheel movement can create an extra preview. Require the issued ID and target.
+        let history = json!({"latest":[
+            {"hover_id":5, "route":"apps", "second":18, "complete_ms":1.0},
+            {"hover_id":4, "route":"overview", "second":19, "complete_ms":7.0},
+            {"hover_id":3, "route":"apps", "second":18, "complete_ms":null}
+        ]});
+        assert_eq!(
+            hover_time(&history, 4, "overview", 19).unwrap().to_bits(),
+            7_f64.to_bits()
+        );
+        assert!(hover_time(&history, 4, "apps", 19).is_err());
+        assert!(hover_time(&history, 4, "overview", 18).is_err());
+        assert!(hover_time(&history, 3, "apps", 18).is_err());
+        assert!(hover_time(&history, 2, "apps", 18).is_err());
+    }
+
+    #[test]
+    fn finding_the_right_process_cannot_excuse_opening_another_app() {
+        // A global process search can succeed after clicking the wrong row.
+        let mut page = json!({"route":"apps","held_second":20,"shown_second":20,
+            "rows":[{"key":"app-selector","label":"other"}]});
+        assert!(selected_app(&page, 20).is_err());
+        page["rows"][0]["label"] = json!("fd_probe_a");
+        selected_app(&page, 20).unwrap();
+        assert!(selected_app(&page, 21).is_err());
+    }
+
+    #[test]
+    fn a_motion_interval_leaves_out_both_partial_seconds() {
+        // Use a three-second chart and place both boundaries within a second.
+        let points = [1, 2, 3].map(|s| json!({"first_second":s,"last_second":s}));
+        let window = json!({"wall_start_ms":1001,"wall_end_ms":3999});
+        assert_eq!(covered_points(&window, &points), [&points[1]]);
+    }
+}

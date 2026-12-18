@@ -137,6 +137,20 @@ test: sweep
 test-recording-capacity: sweep
     cargo test --release --locked -p recording_files --features capacity --lib -- capacity
 
+# Replay R7 in isolation. See docs/r7.md for the report and the separate release checks.
+r7 $mode="smoke":
+    @case "$mode" in smoke|ranked|motion|checks) ;; \
+        *) echo "use smoke, ranked, motion or checks" >&2; exit 2 ;; esac
+    @if [ "$mode" = checks ]; then just check && just test-recording-capacity; else \
+        export CARGO_BUILD_JOBS=1; just sweep >&2 && \
+        cargo build --locked --release -p collector --bin collector --bin recording_build \
+            -p recording_files --bin recording_bench && \
+        cargo build --locked --release --manifest-path desktop/Cargo.toml \
+            --bin flightdeck --bin flightctl --bin r7 && \
+        revision=$(git describe --always --dirty --abbrev=40) && \
+        R7_REVISION="$revision" "${CARGO_TARGET_DIR:-target}/release/r7" "--$mode"; \
+    fi
+
 # Check the formatting of the desktop workspace.
 desktop-fmt:
     cargo fmt --manifest-path desktop/Cargo.toml --check

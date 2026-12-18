@@ -7,6 +7,7 @@
 //! costs what listing a real day does, but for the window `read --ago-days` reads, which holds
 //! its real minute files and hour files.
 //!
+//! `recording_bench ranked --directory NEW --end-second SECOND`
 //! `recording_bench generate --directory PATH [--processes N] [--changing PERCENT] [--days N]`
 //! `recording_bench read --directory PATH --range quarter-hour|hour|day|week|month|year
 //!     [--ago-days N] [--runs N] [--cold yes|no] [--pixels N] [--threads N]
@@ -14,6 +15,9 @@
 //! `recording_bench lines --directory RECORDING --from SECOND --to SECOND [--runs N]
 //!     [--cold yes|no] [--pixels N] [--threads N]`
 //! `recording_bench seal --directory PATH [--processes N] [--changing PERCENT] [--minutes N]`
+//!
+//! `ranked` seals the hour before SECOND into NEW/recording, with a CPU spike ten minutes
+//! before SECOND. Its run is ready for a private collector to continue recording beside it.
 //!
 //! Each run of `read` reads the Overview's lines through the crate's reader, `read::Reader`, as a
 //! chart does, then the Apps through the bench's own reads, which list and plan the files by
@@ -73,6 +77,9 @@ use recording_files::second::{
 };
 use recording_files::summary::{AppSecond, MEASURES};
 use recording_files::varint::{Cursor, Writer};
+
+#[path = "recording_bench/ranked.rs"]
+mod ranked;
 
 #[cfg(test)]
 #[path = "recording_bench/tests.rs"]
@@ -167,9 +174,14 @@ fn main() -> io::Result<()> {
     let Some((command, flags)) = arguments.split_first() else {
         return Err(usage());
     };
-    let flags = Flags(flags_parsed(flags, FLAGS)?);
+    let known = match command.as_str() {
+        "ranked" => &["--directory", "--end-second"][..],
+        _ => &FLAGS[..],
+    };
+    let flags = Flags(flags_parsed(flags, known)?);
     let directory = PathBuf::from(flags.value("--directory").ok_or_else(usage)?);
     match command.as_str() {
+        "ranked" => ranked::generate(&directory, flags.number("--end-second", 0)?),
         "generate" => generate(
             &directory,
             flags.number("--processes", 1_000)?,
@@ -298,7 +310,7 @@ const FLAGS: [&str; 14] = [
 
 /// `flags` as pairs of a known flag and its value, refusing an unknown flag, a flag without its
 /// value and a flag given twice.
-fn flags_parsed(flags: &[String], known: [&str; 14]) -> io::Result<Vec<(String, String)>> {
+fn flags_parsed(flags: &[String], known: &[&str]) -> io::Result<Vec<(String, String)>> {
     let (pairs, rest) = flags.as_chunks::<2>();
     if !rest.is_empty() {
         return Err(usage());
@@ -321,7 +333,8 @@ fn usage() -> io::Error {
          [--ago-days N] [--runs N] [--cold yes|no] [--pixels N] [--threads N] \
          [--app-seconds yes|no] | lines --directory RECORDING --from SECOND --to SECOND \
          [--runs N] [--cold yes|no] [--pixels N] [--threads N] | seal --directory PATH \
-         [--processes N] [--changing PERCENT] [--minutes N]",
+         [--processes N] [--changing PERCENT] [--minutes N] | \
+         ranked --directory NEW --end-second SECOND",
     )
 }
 
@@ -514,8 +527,9 @@ fn open_write(recording: &Path, processes: u64, changing: u64, names: &[String])
     let directory = recording.join("open");
     fs::create_dir_all(&directory)?;
     let minute = GeneratedMinute {
-        wall_minute: NEWEST_HOUR * 60 + NEWEST_MINUTES,
-        seconds: 30,
+        ticks: NOW_MINUTE * 60..NOW_MINUTE * 60 + 30,
+        first_part: 0,
+        peak: None,
         processes,
         changing,
         names,
@@ -605,12 +619,17 @@ fn minute_bytes(
     names: &[String],
 ) -> io::Result<Vec<Vec<u8>>> {
     let minute = GeneratedMinute {
-        wall_minute,
-        seconds: 60,
+        ticks: wall_minute * 60..wall_minute * 60 + 60,
+        first_part: 0,
+        peak: None,
         processes,
         changing,
         names,
     };
+    minute_sealed(minute, wall_minute * 60)
+}
+
+fn minute_sealed(minute: GeneratedMinute<'_>, stamp: u64) -> io::Result<Vec<Vec<u8>>> {
     let mut parts = Vec::new();
     let mut reader = OpenFileReader::new();
     let mut encoder = MinuteEncoder::new();
@@ -623,7 +642,7 @@ fn minute_bytes(
             let recovered = reader.read(open.as_slice(), &mut file);
             read_back_whole(recovered, file.seconds.len(), seconds)?;
             let mut sealed = Vec::new();
-            encoder.encode(&file, wall_minute * 60, &mut sealed)?;
+            encoder.encode(&file, stamp, &mut sealed)?;
             parts.push(sealed);
             Ok(())
         },
@@ -631,12 +650,12 @@ fn minute_bytes(
     Ok(parts)
 }
 
-/// The first `seconds` seconds of wall minute `wall_minute` of a Mac running `processes`
-/// processes, of which `changing` percent change each second, whose programs `names` names.
-#[derive(Clone, Copy)]
+/// Consecutive ticks of a single wall minute. The ranked replay numbers its parts across
+/// the whole run and names the exact tick at which to inject the peak.
 struct GeneratedMinute<'names> {
-    wall_minute: u64,
-    seconds: u64,
+    ticks: Range<u64>,
+    first_part: u32,
+    peak: Option<u64>,
     processes: u64,
     changing: u64,
     names: &'names [String],
@@ -651,11 +670,14 @@ fn parts_write<Sink: Write>(
     mut part_open: impl FnMut(u32) -> io::Result<Sink>,
     mut part_close: impl FnMut(Sink, u32, usize) -> io::Result<()>,
 ) -> io::Result<()> {
+    assert!(!minute.ticks.is_empty());
+    let wall_minute = minute.ticks.start / 60;
+    assert_eq!((minute.ticks.end - 1) / 60, wall_minute);
     let facts = facts_m5_pro()?;
     let header = |part| OpenHeader {
         run: [0xAB; 16],
         part,
-        wall_minute: minute.wall_minute,
+        wall_minute,
         boot: 1,
         retention_offset_ns: 0,
         facts: &facts,
@@ -667,13 +689,15 @@ fn parts_write<Sink: Write>(
             .then_some(b"/Applications/Generated.app".as_slice()),
     };
 
-    let mut part = 0;
+    let mut part = minute.first_part;
     let mut sink = part_open(part)?;
     writer.begin(&header(part), &mut sink)?;
     let mut seconds = 0;
-    for offset in 0..minute.seconds {
-        let tick = minute.wall_minute * 60 + offset;
+    for tick in minute.ticks {
         second_fill(second, tick, minute.processes, minute.changing);
+        if let Some(peak) = minute.peak {
+            ranked::probe(second, peak);
+        }
         if let Appended::NewPartNeeded = writer.append(second, programs, &mut sink)? {
             part_close(sink, part, seconds)?;
             part += 1;
@@ -746,8 +770,9 @@ fn seal(directory: &Path, processes: u64, changing: u64, minutes: u64) -> io::Re
     for minute in 0..minutes {
         let wall_minute = NEWEST_HOUR * 60 + minute;
         let generated = GeneratedMinute {
-            wall_minute,
-            seconds: 60,
+            ticks: wall_minute * 60..wall_minute * 60 + 60,
+            first_part: 0,
+            peak: None,
             processes,
             changing,
             names: &names,
