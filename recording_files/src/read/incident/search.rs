@@ -7,7 +7,7 @@ use super::{
     ReadError, program_of, stamp_of, usize_from_u32,
 };
 use crate::open_file::{DecodedSecond, FileProcess, OpenTables};
-use crate::read::{Place, ReadingName};
+use crate::read::ReadingName;
 use crate::second::Tick;
 
 /// An executable in one App, retaining its original bytes for an exact detail read.
@@ -75,7 +75,7 @@ pub fn search(
         return Ok(None);
     }
 
-    search_stable(path, &seconds, held.as_ref(), |parts| {
+    Parts::scan(path, &seconds, held.as_ref(), |parts| {
         search_parts(
             path,
             parts,
@@ -86,32 +86,6 @@ pub fn search(
             &mut cancelled,
         )
     })
-}
-
-fn search_stable(
-    path: &Path,
-    seconds: &Range<u64>,
-    held: Option<&ReadingName>,
-    mut scan: impl FnMut(&Parts) -> Result<Option<Matches>, ReadError>,
-) -> Result<Option<Matches>, ReadError> {
-    let mut parts = Parts::read(path, seconds, held)?;
-    for attempt in 0..2 {
-        let result = scan(&parts);
-        // Growth can cause a refusal inside decode or invalidate a completed scan.
-        // Never carry members from one listing into another.
-        if matches!(result, Ok(None) | Err(ReadError::Unreadable(_))) {
-            return result;
-        }
-        let current = Parts::read(path, seconds, held)?;
-        if current == parts {
-            return result;
-        }
-        if attempt != 0 || !current.only_open_files_grew_since(&parts) {
-            break;
-        }
-        parts = current;
-    }
-    Err(ReadError::Refused)
 }
 
 fn search_parts(
@@ -168,14 +142,7 @@ fn includes(
     held: Option<&ReadingName>,
     kept_from: u64,
 ) -> bool {
-    let reading = Place {
-        wall_ns: tick.wall_ns,
-        boot: tables.boot,
-        run: tables.run,
-        part: tables.part,
-        tick: tick.tick,
-    }
-    .name();
+    let reading = super::place_of(tables, tick).name();
     seconds.contains(&reading.wall_second)
         && held.is_none_or(|held| *held == reading)
         && stamp_of(tables.retention_offset_ns, tick.continuous_ns) >= kept_from
