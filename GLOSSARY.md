@@ -7,7 +7,7 @@ continues across collector restarts.
 minutes, hours or days. A reading older than the retention period is deleted.
 
 **Range**: the stretch of the recording the charts show, from its oldest second to its newest,
-which the user picks from the range choices or by dragging over a chart.
+which the user picks from the range choices or by zooming into a chart selection.
 
 **Hold**: the user's pause on one second of the recording, made by picking a second or a range
 on a chart, by picking a line's highest reading in its Data table or by pausing, so that every

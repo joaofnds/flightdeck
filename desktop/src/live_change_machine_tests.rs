@@ -149,3 +149,21 @@ fn the_smallest_cpu_increase_does_not_read_as_a_measured_zero() {
     assert_eq!(row.before, "0%");
     assert_eq!(row.change, "+1.00e-7 pp");
 }
+
+#[test]
+fn app_and_process_bars_share_a_scale_before_rounding() {
+    // At 100 pp and above labels round to integers, but the bars must stay distinct.
+    let apps = [super::Row::new("Editor", "%", Some(0.0), Some(100.25))];
+    let processes = [
+        super::Row::new("Renderer", "%", Some(100.0), Some(0.0)),
+        super::Row::new("Worker", "%", Some(0.0), Some(50.125)),
+    ];
+
+    let scale = super::BarScale::new(&apps, &processes);
+
+    assert_eq!(apps[0].change, "+100 pp");
+    assert_eq!(processes[0].change, "-100 pp");
+    assert_eq!(scale.share(&apps[0]), Some(1.0));
+    assert_eq!(scale.share(&processes[0]), Some(-100.0 / 100.25));
+    assert_eq!(scale.share(&processes[1]), Some(0.5));
+}

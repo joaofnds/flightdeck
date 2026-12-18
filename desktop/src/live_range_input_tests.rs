@@ -11,19 +11,41 @@ const PLOT: &str = "live-cpu-plot";
 
 impl InputDriver {
     fn drag_plot(&mut self, from: f32, to: f32) {
-        self.drag_across(PLOT, from, to);
+        self.shift_drag(PLOT, from, to);
+    }
+
+    pub(super) fn shift_drag(&mut self, selector: &'static str, from: f32, to: f32) {
+        self.drag_across_with(
+            selector,
+            from,
+            to,
+            Modifiers {
+                shift: true,
+                ..Modifiers::none()
+            },
+        );
     }
 
     /// Drags across the plot `selector` from the fraction `from` of its width to `to`.
     pub(super) fn drag_across(&mut self, selector: &'static str, from: f32, to: f32) {
+        self.drag_across_with(selector, from, to, Modifiers::none());
+    }
+
+    fn drag_across_with(
+        &mut self,
+        selector: &'static str,
+        from: f32,
+        to: f32,
+        modifiers: Modifiers,
+    ) {
         let start = self.second_position(selector, from);
         let end = self.second_position(selector, to);
         self.context
-            .simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+            .simulate_mouse_down(start, MouseButton::Left, modifiers);
         self.context
-            .simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
+            .simulate_mouse_move(end, Some(MouseButton::Left), modifiers);
         self.context
-            .simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+            .simulate_mouse_up(end, MouseButton::Left, modifiers);
         self.context.run_until_parked();
     }
 
@@ -78,7 +100,7 @@ impl InputDriver {
 }
 
 #[gpui::test]
-fn dragging_across_a_chart_zooms_the_charts_to_that_stretch(cx: &mut TestAppContext) {
+fn shift_dragging_across_a_chart_zooms_the_charts_to_that_stretch(cx: &mut TestAppContext) {
     // Goal: a drag selects a stretch of time and the charts show only that stretch, with every
     // reading in it drawn.
     // Method: record a run of three seconds inside the stretch a drag from a quarter to three
@@ -104,7 +126,7 @@ fn dragging_across_a_chart_zooms_the_charts_to_that_stretch(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-fn dragging_right_to_left_selects_the_same_stretch(cx: &mut TestAppContext) {
+fn shift_dragging_right_to_left_zooms_to_the_same_stretch(cx: &mut TestAppContext) {
     // Goal: the direction of a drag does not change what it selects.
     // Method: drag from three quarters to a quarter of the plot and read the view.
     let mut harness = InputHarness::setup_route(cx, "overview");
@@ -128,8 +150,8 @@ fn a_click_or_a_tiny_drag_leaves_the_range_alone(cx: &mut TestAppContext) {
     let mut harness = InputHarness::setup_route(cx, "overview");
     let full = harness.driver.view_window();
 
-    harness.driver.drag_plot(0.5, 0.5);
-    harness.driver.drag_plot(0.5, 0.503);
+    harness.driver.drag_across(PLOT, 0.5, 0.5);
+    harness.driver.drag_across(PLOT, 0.5, 0.503);
 
     assert_eq!(harness.driver.view_window(), full);
     harness.teardown();
@@ -238,7 +260,9 @@ fn the_custom_stepper_goes_beyond_fifteen_minutes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn dragging_across_a_range_longer_than_fifteen_minutes_selects_inside_it(cx: &mut TestAppContext) {
+fn shift_dragging_across_a_range_longer_than_fifteen_minutes_selects_inside_it(
+    cx: &mut TestAppContext,
+) {
     // Goal: drag-to-zoom works on the longer windows. Method: widen the range to 16 minutes,
     // drag from a quarter to three quarters of the plot, and read the stretch it holds.
     let mut harness = InputHarness::setup_route(cx, "overview");

@@ -296,7 +296,9 @@ impl LiveDashboard {
         }
         let latest = self.latest_button(cx).into_any_element();
         controls
-            .children(self.change_controls(cx))
+            .when(self.interval.is_none(), |controls| {
+                controls.children(self.change_controls(cx))
+            })
             .child(self.time_controls(self.range_buttons(latest, cx).into_any_element(), cx))
     }
 
@@ -455,9 +457,9 @@ impl LiveDashboard {
                     .line_height(px(16.5))
                     .text_color(rgb(MUTED))
                     .child(
-                        "Drag across a chart to zoom. Hover or use the arrow keys to inspect a \
-                         second. Click or press Return to pin it across pages. Use the latest \
-                         reading button to follow new samples.",
+                        "Drag to compare readings. Shift-drag to zoom. Hover or \
+                         use the arrow keys to inspect a second. Click or press Return to \
+                         pin it across pages. Use the latest reading button to follow Live.",
                     ),
             );
 

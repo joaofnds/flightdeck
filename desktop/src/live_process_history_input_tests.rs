@@ -721,7 +721,7 @@ fn a_drag_before_the_held_second_counts_the_dragged_interval(cx: &mut TestAppCon
     let mut harness = open_example_groups(cx);
     harness.driver.name_group("worker");
 
-    harness.driver.drag_across(NAMED_CPU_PLOT, 0.25, 0.75);
+    harness.driver.shift_drag(NAMED_CPU_PLOT, 0.25, 0.75);
 
     let driver = &harness.driver;
     let status = driver
@@ -797,7 +797,7 @@ fn inspecting_after_a_drag_counts_the_chosen_reading(cx: &mut TestAppContext) {
     let mut harness = open_example_groups(cx);
     let driver = &mut harness.driver;
     driver.name_group("worker");
-    driver.drag_across(NAMED_CPU_PLOT, 0.25, 0.75);
+    driver.shift_drag(NAMED_CPU_PLOT, 0.25, 0.75);
 
     driver.select_second(OPENED_SECOND - 2);
     driver.context.run_until_parked();

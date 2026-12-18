@@ -8,7 +8,7 @@ use recording_files::names::WALL_DAY_END;
 use recording_files::period::Period;
 use recording_files::read::{Place, Points, Reader, ReadingName};
 
-use crate::live_projection::{measure_index, quantity_text};
+use crate::live_projection::{comparison_text, measure_index};
 
 #[cfg(test)]
 #[path = "live_change_machine_tests.rs"]
@@ -56,6 +56,8 @@ pub(super) struct Row {
     pub before: String,
     pub after: String,
     pub change: String,
+    #[cfg_attr(feature = "automation", serde(skip))]
+    pub difference: Option<f64>,
 }
 
 struct Tick {
@@ -166,6 +168,7 @@ impl Row {
             before: reading(before, unit, false),
             after: reading(after, unit, false),
             change: reading(change, change_unit, true),
+            difference: change,
         }
     }
 }
@@ -183,17 +186,32 @@ fn reading(value: Option<f64>, unit: &str, signed: bool) -> String {
         return "Unavailable".to_owned();
     };
 
-    if value != 0.0 && value.abs() < 0.000_001 && matches!(unit, "%" | "pp") {
-        return if signed {
-            format!("{value:+.2e} {unit}")
-        } else {
-            format!("{value:.2e} {unit}")
-        };
-    }
-    let mut text = quantity_text(value, unit);
-    if signed && value > 0.0 {
-        text.insert(0, '+');
+    comparison_text(value, unit, signed)
+}
+
+/// Both rankings of one measure share the largest absolute change as their half-width.
+pub(super) struct BarScale(f64);
+
+impl BarScale {
+    pub(super) fn new(apps: &[Row], processes: &[Row]) -> Self {
+        let largest = apps
+            .iter()
+            .chain(processes)
+            .filter_map(|row| row.difference)
+            .map(f64::abs)
+            .fold(0.0, f64::max);
+
+        Self(largest)
     }
 
-    text
+    pub(super) fn share(&self, row: &Row) -> Option<f32> {
+        if self.0 == 0.0 {
+            return None;
+        }
+
+        let share = row.difference? / self.0;
+        assert!(share.abs() <= 1.0);
+
+        share.to_f32()
+    }
 }

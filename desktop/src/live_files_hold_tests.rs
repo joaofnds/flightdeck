@@ -1818,7 +1818,14 @@ fn drag_from_left_edge(page: &Entity<LiveDashboard>, context: &mut VisualTestCon
     let fraction = window.fraction_of(to).unwrap();
     let end = gpui::point(plot.left() + plot.size.width * fraction, plot.center().y);
 
-    context.simulate_mouse_down(start, gpui::MouseButton::Left, Modifiers::none());
+    context.simulate_mouse_down(
+        start,
+        gpui::MouseButton::Left,
+        Modifiers {
+            shift: true,
+            ..Modifiers::none()
+        },
+    );
     context.simulate_mouse_move(end, Some(gpui::MouseButton::Left), Modifiers::none());
     context.simulate_mouse_up(end, gpui::MouseButton::Left, Modifiers::none());
     context.run_until_parked();

@@ -162,6 +162,7 @@ pub struct LiveDashboard {
     pub(crate) range: crate::time_range::Range,
     /// The selection a drag across a chart is making.
     pub(crate) drag: Option<Drag>,
+    pub(crate) interval: Option<Interval>,
     /// Whether the selected second is pinned, which the end of a hover then shows again.
     pub(crate) pinning: Pinning,
     /// The second of the live Mac the page holds over the readings and the charts it showed
@@ -231,6 +232,21 @@ pub(crate) struct Drag {
     pub(crate) from: u64,
     pub(crate) to: u64,
     pub(crate) pressed_at: gpui::Point<gpui::Pixels>,
+    pub(crate) compare: bool,
+    pub(crate) moved: bool,
+}
+
+pub(crate) struct Interval {
+    pub(crate) chart: String,
+    pub(crate) from: u64,
+    pub(crate) to: u64,
+    resume: bool,
+}
+
+impl Interval {
+    pub(crate) fn ends(&self) -> [u64; 2] {
+        [self.from.min(self.to), self.from.max(self.to)]
+    }
 }
 
 /// Whether a click or Return holds the selected second, which every chart then marks.
@@ -362,6 +378,7 @@ impl LiveDashboard {
             rendered_source: None,
             range: crate::time_range::Range::default(),
             drag: None,
+            interval: None,
             pinning: Pinning::Unpinned,
             hold: None,
         }
@@ -546,7 +563,8 @@ impl LiveDashboard {
     }
 
     pub(crate) fn switch_route(&mut self, route: &str) {
-        self.changes.close();
+        self.close_comparison();
+        self.drag = None;
         self.native.close_time_menu();
         self.settings.open = false;
         if self.request.route != route {
@@ -625,6 +643,7 @@ impl LiveDashboard {
     /// window they were drawn in, and asks the reader for no window around it. A saved
     /// recording's page selects it, which lays the window around it.
     pub(crate) fn pin_target(&mut self, target: crate::live_hover::Target, cx: &mut Context<Self>) {
+        self.interval = None;
         if self.compare_target(&target, cx) {
             return;
         }
@@ -709,6 +728,7 @@ impl LiveDashboard {
         self.leave_processes();
         self.range = range;
         self.drag = None;
+        self.close_comparison();
         if let Some(hold) = &mut self.hold {
             // A range picked while a second is held is laid against that second.
             hold.anchor_second = hold.reading.target.second;
@@ -870,12 +890,17 @@ impl LiveDashboard {
             .child(body)
     }
 
-    fn close_overlay(&mut self) -> bool {
+    fn close_overlay(&mut self, cx: &mut Context<Self>) -> bool {
         if self.native.time_menu_open {
             self.native.close_time_menu();
             return true;
         }
-        self.chart_inspector.is_none() && self.changes.close()
+        if self.chart_inspector.is_some() || self.picker == Some(Picker::App) {
+            return false;
+        }
+
+        let dragging = self.drag.take().is_some();
+        self.changes.close() || self.clear_interval(cx) || dragging
     }
 
     fn render_shell(
@@ -907,7 +932,7 @@ impl LiveDashboard {
             .line_height(gpui::relative(1.5))
             .on_key_down(crate::live_controls::keyboard_navigation)
             .capture_key_down(cx.listener(|page, event: &gpui::KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && page.close_overlay() {
+                if event.keystroke.key == "escape" && page.close_overlay(cx) {
                     cx.stop_propagation();
                     cx.notify();
                 }

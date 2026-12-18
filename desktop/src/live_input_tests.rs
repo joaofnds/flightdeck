@@ -568,7 +568,7 @@ fn a_drag_that_zooms_pins_nothing(cx: &mut TestAppContext) {
     // Method: drag across half of System power's plot and read the held second.
     let mut harness = InputHarness::open_energy(cx);
 
-    harness.driver.drag_across("live-energy-plot", 0.25, 0.75);
+    harness.driver.shift_drag("live-energy-plot", 0.25, 0.75);
 
     assert_eq!(harness.driver.pinned_second(), None);
     harness.teardown();
@@ -588,7 +588,7 @@ fn a_drag_too_short_to_zoom_pins_nothing(cx: &mut TestAppContext) {
         });
     let view = harness.driver.view_window();
 
-    harness.driver.drag_across("live-energy-plot", 0.3, 0.7);
+    harness.driver.shift_drag("live-energy-plot", 0.3, 0.7);
 
     assert_eq!(harness.driver.view_window(), view);
     assert_eq!(harness.driver.pinned_second(), None);

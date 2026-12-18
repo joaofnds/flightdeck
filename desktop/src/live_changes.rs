@@ -5,7 +5,7 @@ use std::sync::{Arc, Weak};
 use gpui::Context;
 use recording_files::read::incident::comparison::{Change, compare};
 
-use super::LiveDashboard;
+use super::{Interval, LiveDashboard};
 use crate::live_hover::Target;
 
 #[path = "live_change_machine.rs"]
@@ -94,7 +94,116 @@ impl State {
 }
 
 impl LiveDashboard {
+    /// Freeze Live at mouse-down. Keep the hover available for a click on an exact tick.
+    pub(crate) fn begin_interval(&mut self, chart: &str, second: u64, cx: &mut Context<Self>) {
+        if self.request.second.is_some() || self.interval.is_some() {
+            return;
+        }
+
+        let preview = self.preview.take();
+        self.hold_second(cx);
+        self.preview = preview;
+        if self.request.second.is_some() {
+            self.interval = Some(Interval {
+                chart: chart.to_owned(),
+                from: second,
+                to: second,
+                resume: true,
+            });
+        }
+    }
+
+    pub(crate) fn select_interval(
+        &mut self,
+        chart: &str,
+        from: u64,
+        to: u64,
+        cx: &mut Context<Self>,
+    ) {
+        self.discard_preview();
+        self.changes.close();
+        if let Some(interval) = &mut self.interval {
+            interval.from = from;
+            interval.to = to;
+            if interval.chart != chart {
+                chart.clone_into(&mut interval.chart);
+            }
+        } else {
+            let resume = self.request.second.is_none();
+            self.hold_second(cx);
+            self.interval = Some(Interval {
+                chart: chart.to_owned(),
+                from,
+                to,
+                resume,
+            });
+        }
+        cx.notify();
+    }
+
+    /// Shift with an arrow extends the moving end from the chart's current reading.
+    pub(crate) fn extend_interval(&mut self, chart: &str, step: i64, cx: &mut Context<Self>) {
+        if self.drag.is_some() || !self.can_compare_chart(chart) {
+            return;
+        }
+        let (from, to) = match &self.interval {
+            Some(interval) if interval.chart == chart => (interval.from, interval.to),
+            _ => {
+                let Some(second) = self.request.second.or_else(|| self.files_newest_second())
+                else {
+                    return;
+                };
+                (second, second)
+            }
+        };
+        let Some(next) = to.checked_add_signed(step) else {
+            return;
+        };
+        if !self
+            .view_window()
+            .is_some_and(|window| window.contains(next))
+        {
+            return;
+        }
+        if next == from {
+            self.clear_interval(cx);
+        } else {
+            self.select_interval(chart, from, next, cx);
+        }
+    }
+
+    pub(crate) fn clear_interval(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(interval) = self.interval.take() else {
+            return false;
+        };
+
+        if interval.resume {
+            self.pause(cx);
+        }
+
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn interval_breakdown(&mut self, cx: &mut Context<Self>) {
+        let Some(interval) = &self.interval else {
+            return;
+        };
+        let Some(panel) = self.panels.iter().find(|panel| panel.id == interval.chart) else {
+            return;
+        };
+        let [Some(first), Some(last)] = interval.ends().map(|second| {
+            let index = crate::live_chart_view::interval::sample_index(panel, second)?;
+            Some(Target::of_name(panel.places.as_ref()?[index]))
+        }) else {
+            return;
+        };
+
+        self.compare_points([first, last], cx);
+    }
+
     pub(crate) fn close_comparison(&mut self) {
+        self.interval = None;
         self.changes.close();
     }
 
@@ -112,6 +221,7 @@ impl LiveDashboard {
     }
 
     fn pick_comparison(&mut self, cx: &mut Context<Self>) {
+        self.interval = None;
         self.native.close_time_menu();
         self.changes.restore_focus = true;
         self.changes.page = Page::Picking;
@@ -130,19 +240,22 @@ impl LiveDashboard {
             || Target::of_second(second),
             |hold| hold.reading.target.clone(),
         );
+        self.compare_points([held, target.clone()], cx);
+        true
+    }
+
+    fn compare_points(&mut self, mut points: [Target; 2], cx: &mut Context<Self>) {
         let Some(path) = self.files_shown_recording().map(Path::to_owned) else {
-            return false;
+            return;
         };
         self.discard_preview();
         self.chart_inspector = None;
         cx.notify();
-        let mut points = [held, target.clone()];
         points.sort_by_key(|point| point.second);
         self.changes.restore_focus = true;
         self.changes.page = Page::Loading(Arc::new(()));
         self.changes.pending = Some((path, points));
         self.start_comparison(cx);
-        true
     }
 
     fn start_comparison(&mut self, cx: &mut Context<Self>) {

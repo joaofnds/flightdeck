@@ -247,3 +247,219 @@ fn a_repeated_point_can_be_repicked_or_cancelled(cx: &mut TestAppContext) {
     assert_eq!(driver.pinned_second(), Some(OPENED_SECOND - 2));
     harness.teardown();
 }
+
+#[gpui::test]
+fn dragging_backwards_shows_the_power_drop_in_place_before_and_after_release(
+    cx: &mut TestAppContext,
+) {
+    // Stretch the two measured seconds apart so the drag crosses the click threshold.
+    let mut harness = InputHarness::setup_power_gap(cx);
+    let driver = &mut harness.driver;
+    driver.show_range(crate::time_range::Range::seconds(5));
+    let before = driver.view_window();
+    let start = driver.second_position("live-energy-plot", 0.99);
+    let end = driver.second_position("live-energy-plot", 0.801);
+
+    driver
+        .context
+        .simulate_mouse_down(start, gpui::MouseButton::Left, Modifiers::none());
+    driver
+        .context
+        .simulate_mouse_move(end, Some(gpui::MouseButton::Left), Modifiers::none());
+    driver.context.run_until_parked();
+
+    assert!(driver.reading_is_visible("interval:90 W:8 W:-82 W"));
+    driver
+        .context
+        .simulate_mouse_up(end, gpui::MouseButton::Left, Modifiers::none());
+    driver.context.run_until_parked();
+    assert!(driver.reading_is_visible("interval:90 W:8 W:-82 W"));
+    let band = driver
+        .context
+        .debug_bounds("chart-band:live-energy")
+        .unwrap();
+    let plot = driver.plot_bounds("live-energy-plot");
+    assert!((band.left() - plot.left() - plot.size.width * 0.8).abs() < gpui::px(0.5));
+    assert!((band.right() - plot.right()).abs() < gpui::px(0.5));
+    assert_eq!(driver.view_window(), before);
+    driver.chart_control("Breakdown");
+    assert!(driver.reading_is_visible("change:90 W:8 W"));
+    driver.chart_control("Back to chart");
+    assert!(driver.reading_is_visible("interval:90 W:8 W:-82 W"));
+    driver.press("escape");
+    assert!(!driver.reading_is_visible("interval:90 W:8 W:-82 W"));
+    harness.teardown();
+}
+
+#[gpui::test]
+fn comparing_from_a_gap_shows_only_the_measured_end_and_can_resume_live(cx: &mut TestAppContext) {
+    // The first second has no power reading. An earlier gap cannot stand in for zero.
+    let mut harness = InputHarness::setup_power_gap(cx);
+    let driver = &mut harness.driver;
+    driver.show_range(crate::time_range::Range::seconds(5));
+
+    driver.drag_across("live-energy-plot", 0.201, 0.99);
+
+    assert!(driver.reading_is_visible("interval:Unavailable:8 W:N/A"));
+    assert!(!driver.reading_is_visible("Breakdown"));
+    assert!(driver.reading_is_visible("Zoom"));
+    driver.chart_control("Clear");
+    assert_eq!(
+        driver
+            .view
+            .read_with(&driver.context, |page, _| page.request.second),
+        None
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_live_tick_cannot_move_a_drag_under_the_pointer(cx: &mut TestAppContext) {
+    // The live chart must keep the original time axis until the selection is dismissed.
+    let mut harness = InputHarness::setup_route(cx, "overview");
+    let driver = &mut harness.driver;
+    let before = driver.view_window();
+    let start = driver.second_position("live-cpu-plot", 0.25);
+    let end = driver.second_position("live-cpu-plot", 0.75);
+
+    driver
+        .context
+        .simulate_mouse_down(start, gpui::MouseButton::Left, Modifiers::none());
+    driver.context.run_until_parked();
+    driver.collect_three_later_seconds();
+    assert_eq!(driver.view_window(), before);
+    driver
+        .context
+        .simulate_mouse_move(end, Some(gpui::MouseButton::Left), Modifiers::none());
+    driver.context.run_until_parked();
+    driver.pass_seconds(3);
+
+    assert_eq!(driver.view_window(), before);
+    driver.press("escape");
+    assert_eq!(
+        driver
+            .view
+            .read_with(&driver.context, |page, _| page.request.second),
+        None
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn comparing_from_measured_zero_keeps_the_rise_and_zooms_only_on_request(cx: &mut TestAppContext) {
+    // The first measured wattage is zero, unlike a gap. Zoom includes both endpoints.
+    let recording = InputHarness::recording();
+    append_readings(
+        &Recording::open(&recording).unwrap(),
+        [1; 16],
+        OPENED_SECOND - 6,
+        &[
+            &[],
+            &[("power_watts", 0, 0.0)],
+            &[],
+            &[],
+            &[],
+            &[("power_watts", 0, 0.25)],
+        ],
+    );
+    let mut harness = InputHarness::open_over(cx, "energy", recording);
+    let driver = &mut harness.driver;
+    driver.show_range(crate::time_range::Range::seconds(10));
+
+    driver.drag_across("live-energy-plot", 0.601, 0.99);
+
+    assert!(driver.reading_is_visible("interval:0 W:250 mW:+250 mW"));
+    driver.chart_control("Zoom");
+    assert_eq!(driver.view_window().unwrap().span, 5);
+    assert!(!driver.reading_is_visible("Breakdown"));
+    harness.teardown();
+}
+
+#[gpui::test]
+fn dragging_the_left_handle_keeps_the_right_reading_fixed(cx: &mut TestAppContext) {
+    // Pull the earlier end from a gap to 90 W. The other end must stay on 8 W.
+    let mut harness = InputHarness::setup_power_gap(cx);
+    let driver = &mut harness.driver;
+    driver.show_range(crate::time_range::Range::seconds(5));
+    driver.drag_across("live-energy-plot", 0.201, 0.99);
+
+    driver.drag_across("live-energy-plot", 0.201, 0.801);
+
+    assert!(driver.reading_is_visible("interval:90 W:8 W:-82 W"));
+    harness.teardown();
+}
+
+#[gpui::test]
+fn shift_arrows_extend_a_comparison_from_the_focused_chart(cx: &mut TestAppContext) {
+    // Extend the interval one second at a time, then return from a gap.
+    let mut harness = InputHarness::setup_power_gap(cx);
+    let driver = &mut harness.driver;
+    driver.activate_window();
+    driver.focus_chart();
+
+    driver.press("shift-left");
+    driver.context.run_until_parked();
+    assert!(driver.reading_is_visible("interval:90 W:8 W:-82 W"));
+    driver.press("shift-left");
+    driver.context.run_until_parked();
+    assert!(driver.reading_is_visible("interval:Unavailable:8 W:N/A"));
+    driver.press("shift-right");
+    assert!(driver.reading_is_visible("interval:90 W:8 W:-82 W"));
+    driver.press("escape");
+    assert!(!driver.reading_is_visible("Breakdown"));
+    harness.teardown();
+}
+
+#[gpui::test]
+fn dragging_back_to_the_start_leaves_no_comparison_or_pin(cx: &mut TestAppContext) {
+    // Collapsing the band cancels the gesture, even if the release lands on the press.
+    let mut harness = InputHarness::setup_power_gap(cx);
+    let driver = &mut harness.driver;
+    driver.show_range(crate::time_range::Range::seconds(5));
+    let start = driver.second_position("live-energy-plot", 0.99);
+    let other = driver.second_position("live-energy-plot", 0.8);
+    let button = gpui::MouseButton::Left;
+    driver
+        .context
+        .simulate_mouse_down(start, button, Modifiers::none());
+    for place in [other, start] {
+        driver
+            .context
+            .simulate_mouse_move(place, Some(button), Modifiers::none());
+        driver.context.run_until_parked();
+    }
+
+    assert!(!driver.reading_is_visible("interval:90 W:8 W:-82 W"));
+    driver
+        .context
+        .simulate_mouse_up(start, button, Modifiers::none());
+    driver.context.run_until_parked();
+    assert_eq!(driver.pinned_second(), None);
+    assert_eq!(
+        driver
+            .view
+            .read_with(&driver.context, |page, _| page.request.second),
+        None
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn replacing_a_comparison_discards_the_second_hovered_before_the_drag(cx: &mut TestAppContext) {
+    // Switching charts must not pin the stale preview when clicking the new selection.
+    let mut harness = InputHarness::setup_power_gap(cx);
+    let driver = &mut harness.driver;
+    driver.show_range(crate::time_range::Range::seconds(5));
+    driver.drag_across("live-energy-plot", 0.8, 0.99);
+    let earlier = driver.second_position("live-gpu-power-plot", 0.72);
+    driver.hover_position(earlier);
+    driver.context.run_until_parked();
+    driver.drag_across("live-gpu-power-plot", 0.8, 0.99);
+    assert!(driver.reading_is_visible("interval:100 W:40 W:-60 W"));
+
+    let last = driver.second_position("live-gpu-power-plot", 0.99);
+    driver.context.simulate_click(last, Modifiers::none());
+    driver.context.run_until_parked();
+    assert_eq!(driver.pinned_second(), Some(OPENED_SECOND - 1));
+    harness.teardown();
+}

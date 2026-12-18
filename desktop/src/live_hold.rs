@@ -103,7 +103,7 @@ impl LiveDashboard {
 
     /// Lets go of the held second. Every way out of a hold lets go here.
     pub(crate) fn hold_let_go(&mut self) {
-        self.changes.close();
+        self.close_comparison();
         self.hold = None;
     }
 

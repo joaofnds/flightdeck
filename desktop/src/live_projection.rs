@@ -340,6 +340,23 @@ pub(crate) fn finite_number(value: &Value) -> Option<f32> {
         .filter(|number| number.is_finite())
 }
 
+/// Keep small percentage changes distinct from a measured zero in both comparison views.
+pub(crate) fn comparison_text(value: f32, unit: &str, signed: bool) -> String {
+    if value != 0.0 && value.abs() < 0.000_001 && (unit.starts_with('%') || unit == "pp") {
+        return if signed {
+            format!("{value:+.2e} {unit}")
+        } else {
+            format!("{value:.2e} {unit}")
+        };
+    }
+    let mut text = quantity_text(value, unit);
+    if signed && value > 0.0 {
+        text.insert(0, '+');
+    }
+
+    text
+}
+
 /// A reading as the prototype's `axisValue` writes it: a unit below 1 takes its smaller
 /// prefix, a count from 1000 takes k or M, and the number has no decimals at zero or from 100,
 /// one from 1, and two significant digits below 1, with thousands grouped.

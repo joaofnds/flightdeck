@@ -1,6 +1,9 @@
-use gpui::{Context, Div, FontWeight, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FontWeight, Pixels, div, prelude::*, px, relative, rgb};
 
-use super::{Change, LiveDashboard, Page, Report, Tab, machine::Row};
+use super::{
+    Change, LiveDashboard, Page, Report, Tab,
+    machine::{BarScale, Row},
+};
 use crate::chart_axes::{clock, date_with_zone};
 use crate::charts::{BLUE, GRID, MUTED, ORANGE, PANEL, TEXT};
 use crate::live_chart_view::ChartHelp;
@@ -51,6 +54,7 @@ impl LiveDashboard {
     pub(in crate::live_dashboard) fn changes_view(&self, cx: &mut Context<Self>) -> Div {
         let header = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap(px(10.0))
             .child(
@@ -78,17 +82,14 @@ impl LiveDashboard {
             Page::Failed(message) => {
                 page.child(div().text_color(rgb(ORANGE)).child(message.clone()))
             }
-            Page::Showing(report, tab) => {
-                let wide = self.viewport_size.width >= px(1_040.0);
-                page.child(report.summary()).child(
-                    div()
-                        .id("changes-body")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .child(report.body(*tab, wide, cx)),
-                )
-            }
+            Page::Showing(report, tab) => page.child(report.summary()).child(
+                div()
+                    .id("changes-body")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(report.body(*tab, self.viewport_size.width, cx)),
+            ),
             Page::Closed | Page::Picking => unreachable!("only a comparison replaces the charts"),
         }
     }
@@ -129,22 +130,24 @@ impl Report {
             .child(note(format!("{elapsed} s apart")))
     }
 
-    fn body(&self, tab: Tab, wide: bool, cx: &mut Context<LiveDashboard>) -> Div {
-        let tabs = div().flex().items_center().gap(px(6.0)).children(
-            Tab::ALL.map(|choice| button(choice.label(), Action::Tab(choice), tab == choice, cx)),
-        );
-        let split = self.machine.len().div_ceil(2);
-        let mut body = div().flex().flex_col().gap(px(12.0));
-        if wide {
-            body = body.child(
-                pair(wide)
-                    .child(table("Activity", &self.machine[..split]))
-                    .child(table("System", &self.machine[split..])),
+    fn body(&self, tab: Tab, width: Pixels, cx: &mut Context<LiveDashboard>) -> Div {
+        let wide = width >= px(1_040.0);
+        let tabs = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.0))
+            .children(
+                Tab::ALL
+                    .map(|choice| button(choice.label(), Action::Tab(choice), tab == choice, cx)),
             );
-        } else {
-            body = body.child(table("Machine", &self.machine));
-        }
-        body = body.child(tabs);
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(self.metrics(width))
+            .child(tabs);
+
         let Some(index) = tab.measure() else {
             return body.child(self.events_view(wide));
         };
@@ -154,17 +157,48 @@ impl Report {
             Tab::Writes => "Disk write rate",
             Tab::Events => unreachable!(),
         };
+        let apps = &self.apps[index];
+        let processes = &self.processes[index];
+        let scale = BarScale::new(apps, processes);
+
         body.child(note(format!(
             "{measure} · Largest changes among processes present at both times"
         )))
         .child(
             pair(wide)
-                .child(table("Apps · matched", &self.apps[index]))
-                .child(table("Processes", &self.processes[index])),
+                .child(ranking("Apps · matched processes", apps, &scale))
+                .child(ranking("Processes", processes, &scale)),
         )
         .when(self.partial, |body| {
             body.child(note("Some processes or readings could not be matched."))
         })
+    }
+
+    fn metrics(&self, width: Pixels) -> Div {
+        // Leave room for two endpoint labels in each tile. Balance partial rows,
+        // so six measures fill two rows of three instead of five plus one.
+        let limit = if width >= px(1_040.0) {
+            5
+        } else if width >= px(840.0) {
+            4
+        } else if width >= px(640.0) {
+            3
+        } else if width >= px(440.0) {
+            2
+        } else {
+            1
+        };
+        let Ok(count) = u16::try_from(self.machine.len()) else {
+            unreachable!("only a fixed set of machine measures is compared");
+        };
+        assert!(count > 0);
+        let columns = count.div_ceil(count.div_ceil(limit));
+
+        div()
+            .grid()
+            .grid_cols(columns)
+            .gap(px(8.0))
+            .children(self.machine.iter().map(metric))
     }
 
     fn events_view(&self, wide: bool) -> Div {
@@ -190,18 +224,24 @@ impl Report {
             })
             .child(
                 pair(wide)
-                    .child(event_table("Started", &self.events[0]))
-                    .child(event_table("Exited", &self.events[1])),
+                    .child(event_list("Started", &self.events[0]))
+                    .child(event_list("Exited", &self.events[1])),
             )
     }
 }
 
 fn note(text: impl Into<String>) -> Div {
-    div().text_color(rgb(MUTED)).child(text.into())
+    div()
+        .text_size(px(12.0))
+        .text_color(rgb(MUTED))
+        .child(text.into())
 }
 
 fn pair(wide: bool) -> Div {
-    div().flex().gap(px(12.0)).when(!wide, Div::flex_col)
+    div()
+        .grid()
+        .grid_cols(if wide { 2 } else { 1 })
+        .gap(px(12.0))
 }
 
 fn card() -> Div {
@@ -213,20 +253,12 @@ fn card() -> Div {
         .px(px(14.0))
         .py(px(6.0))
         .min_w_0()
-        .flex_grow(1.0)
-        .flex_shrink(1.0)
+        .flex()
+        .flex_col()
 }
 
 fn line() -> Div {
     div().flex().items_center().gap(px(6.0)).py(px(6.0))
-}
-
-fn value(text: impl Into<String>) -> Div {
-    div()
-        .w(px(90.0))
-        .text_right()
-        .text_size(px(12.0))
-        .child(text.into())
 }
 
 fn name(label: impl Into<String>) -> Div {
@@ -239,42 +271,105 @@ fn full_name(title: &'static str, index: usize, label: String) -> impl IntoEleme
         .tooltip(move |_, cx| cx.new(|_| ChartHelp(label.clone())).into())
 }
 
-fn table(title: &'static str, rows: &[Row]) -> Div {
+fn color(row: &Row) -> u32 {
+    match row.difference {
+        Some(value) if value > 0.0 => ORANGE,
+        Some(value) if value < 0.0 => BLUE,
+        _ => MUTED,
+    }
+}
+
+fn endpoints(row: &Row) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.0))
+        .text_size(px(12.0))
+        .child(note(&row.before))
+        .child(note("→"))
+        .child(row.after.clone())
+}
+
+fn metric(row: &Row) -> Div {
     card()
+        .py(px(10.0))
+        .debug_selector(|| format!("change:{}:{}", row.before, row.after))
+        .child(note(&row.label))
         .child(
-            line()
-                .text_color(rgb(MUTED))
-                .child(
-                    name(title)
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(rgb(TEXT)),
-                )
-                .child(value("Before"))
-                .child(value("After"))
-                .child(value("Change")),
+            div()
+                .text_size(px(19.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(color(row)))
+                .child(row.change.clone()),
         )
+        .when(
+            row.difference.is_some() || row.before != row.after,
+            |tile| tile.child(endpoints(row)),
+        )
+}
+
+fn ranking(title: &'static str, rows: &[Row], scale: &BarScale) -> Div {
+    card()
+        .child(line().font_weight(FontWeight::BOLD).child(title))
         .children(rows.iter().enumerate().map(|(index, row)| {
-            let color = match row.change.chars().next() {
-                Some('+') => ORANGE,
-                Some('-') => BLUE,
-                _ => MUTED,
-            };
-            line()
-                .border_t_1()
-                .border_color(rgb(GRID))
+            div()
+                .py(px(6.0))
                 .debug_selector(|| format!("change:{}:{}", row.before, row.after))
-                .child(full_name(title, index, row.label.clone()))
-                .child(value(&row.before).text_color(rgb(MUTED)))
-                .child(value(&row.after))
                 .child(
-                    value(&row.change)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(color)),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(full_name(title, index, row.label.clone()))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(color(row)))
+                                .child(row.change.clone()),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(12.0))
+                        .child(div().flex_1().min_w_0().child(endpoints(row)))
+                        .children(scale.share(row).map(|share| bar(share, color(row)))),
                 )
         }))
         .when(rows.is_empty(), |view| {
             view.child(line().child(note("No comparable changes")))
         })
+}
+
+fn bar(share: f32, color: u32) -> Div {
+    let start = 0.5 + share.min(0.0) * 0.5;
+
+    div()
+        .relative()
+        .w(relative(0.5))
+        .h(px(6.0))
+        .rounded(px(3.0))
+        .bg(rgb(GRID))
+        .child(
+            div()
+                .absolute()
+                .left(relative(start))
+                .w(relative(share.abs() * 0.5))
+                .h_full()
+                .rounded(px(3.0))
+                .bg(rgb(color)),
+        )
+        .child(
+            div()
+                .absolute()
+                .left(relative(0.5))
+                .top(px(-3.0))
+                .w(px(1.0))
+                .h(px(12.0))
+                .bg(rgb(MUTED)),
+        )
 }
 
 fn event_name(event: &Change) -> String {
@@ -287,16 +382,19 @@ fn event_name(event: &Change) -> String {
     name
 }
 
-fn event_table(title: &'static str, events: &[Change]) -> Div {
+fn event_list(title: &'static str, events: &[Change]) -> Div {
     card()
-        .child(line().font_weight(FontWeight::BOLD).child(title))
+        .child(
+            line()
+                .font_weight(FontWeight::BOLD)
+                .child(title)
+                .child(note(format!("{} shown", events.len()))),
+        )
         .children(events.iter().enumerate().map(|(index, event)| {
             line()
-                .border_t_1()
-                .border_color(rgb(GRID))
+                .child(note(clock(event.second, true)))
                 .child(full_name(title, index, event_name(event)))
-                .child(value(format!("PID {}", event.pid)))
-                .child(value(clock(event.second, true)).text_color(rgb(MUTED)))
+                .child(note(format!("PID {}", event.pid)))
         }))
         .when(events.is_empty(), |view| view.child(note("None observed")))
 }

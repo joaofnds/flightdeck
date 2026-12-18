@@ -95,6 +95,8 @@ pub(crate) const SELECTION_SOURCE: &str = "selection";
 
 #[path = "live_chart_inspector.rs"]
 pub(crate) mod inspector;
+#[path = "live_chart_interval.rs"]
+pub(crate) mod interval;
 #[path = "live_timeline_view.rs"]
 pub(crate) mod timeline;
 
@@ -116,6 +118,7 @@ impl LiveDashboard {
             "a timeline draws through live_timeline"
         );
         let height = PLOT_HEIGHT;
+        let interval = self.chart_interval(&panel.id);
         let pointer = self.chart_pointer.filter(|_| {
             self.reading_target_source().map(SharedString::as_ref) == Some(panel.id.as_str())
         });
@@ -125,8 +128,11 @@ impl LiveDashboard {
                     .relative()
                     .h(px(height))
                     .child(plot)
-                    .child(chart_cursor(cursor, false, pointer))
-                    .children(self.chart_tooltip(panel, index, cursor, cx)),
+                    .when(interval.is_none(), |chart| {
+                        chart
+                            .child(chart_cursor(cursor, false, pointer))
+                            .children(self.chart_tooltip(panel, index, cursor, cx))
+                    }),
                 measured,
                 panel,
                 cx,
@@ -150,10 +156,13 @@ impl LiveDashboard {
             .bg(rgb(PANEL))
             .px(px(12.0))
             .py(px(8.0))
-            .child(Self::chart_heading(panel, cx))
+            .child(Self::chart_heading(panel, interval, cx))
             .child(chart_plot_row(&panel.id, reading, axes, chart))
             .child(div().h(px(crate::chart_axes::TIME_ROW_HEIGHT)))
-            .child(self.chart_legends(panel, index, cx))
+            .child(match interval {
+                Some(ends) => self.interval_readings(panel, ends, cx).into_any_element(),
+                None => self.chart_legends(panel, index, cx).into_any_element(),
+            })
             .children(panel.caption.clone().map(timeline::timeline_caption_text))
     }
 
@@ -444,11 +453,24 @@ impl LiveDashboard {
     ) -> impl IntoElement {
         let hover = self.chart_hover_target(panel, measured, cx);
         let chart = self.chart_accessibility(chart, panel, cx);
+        let source = Rc::clone(panel);
         chart
             .focusable()
             .tab_stop(true)
             .focus(crate::charts::focus_ring)
-            .on_key_down(cx.listener(Self::chart_keyboard))
+            .on_key_down(
+                cx.listener(move |page, event: &gpui::KeyDownEvent, window, cx| {
+                    let stroke = &event.keystroke;
+                    if stroke.modifiers.shift && matches!(stroke.key.as_str(), "left" | "right") {
+                        let step = if stroke.key == "left" { -1 } else { 1 };
+                        page.extend_interval(&source.id, step, cx);
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    } else {
+                        page.chart_keyboard(event, window, cx);
+                    }
+                }),
+            )
             .child(hover)
     }
 
@@ -505,7 +527,7 @@ impl LiveDashboard {
                 }
 
                 if *hovered {
-                    if !this.pointer_inside_window() {
+                    if this.chart_interval(&source).is_some() || !this.pointer_inside_window() {
                         return;
                     }
                 } else {
@@ -543,11 +565,15 @@ impl LiveDashboard {
             return;
         }
 
+        self.drag_move(source, measured.get(), position.x, cx);
+        if self.chart_interval(source).is_some() {
+            return;
+        }
+
         if self.chart_pointer != Some(position) {
             self.chart_pointer = Some(position);
             cx.notify();
         }
-        self.drag_move(source, measured.get(), position.x, cx);
         if let Some(target) = plot.target(self, measured.get(), position) {
             self.hover_reading_target(source.clone(), target, hovered_at, cx);
         } else {
@@ -591,8 +617,9 @@ impl LiveDashboard {
             .role(gpui::Role::Slider)
             .aria_label(format!("{} history inspection", panel.title))
             .aria_description(
-                "Left and right inspect adjacent seconds and Enter selects the one shown; \
-                 unavailable readings are gaps",
+                "Left and right inspect adjacent seconds. Enter selects the one shown. \
+                 Shift with left or right compares seconds on detailed line charts. \
+                 Unavailable readings are gaps.",
             )
             .when_some(second.and_then(|value| value.to_f64()), |chart, value| {
                 chart.aria_numeric_value(value).aria_numeric_value_step(1.0)
@@ -788,10 +815,14 @@ impl LiveDashboard {
         Some(preview.target.second)
     }
 
-    fn chart_heading(panel: &Rc<Panel>, cx: &mut Context<Self>) -> impl IntoElement {
+    fn chart_heading(
+        panel: &Rc<Panel>,
+        interval: Option<[u64; 2]>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let help = panel.help.clone().unwrap_or_else(|| {
-            "Unavailable readings remain gaps. Drag across a chart to zoom to that stretch, \
-            or click it to pin its second on every page."
+            "Unavailable readings remain gaps. Drag to compare readings, Shift-drag to zoom, \
+            or click to pin a second across pages."
                 .into()
         });
         let inspector_panel = Rc::clone(panel);
@@ -830,10 +861,11 @@ impl LiveDashboard {
                     .text_size(px(14.0))
                     .line_height(px(21.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .when(interval.is_some(), gpui::Styled::truncate)
                     .child(panel.title.clone()),
             )
-            .child(data)
-            .child(about)
+            .when(interval.is_none(), |row| row.child(data).child(about))
+            .when_some(interval, |row, ends| row.child(interval::time(ends)))
     }
 
     fn chart_hidden(&self, panel: &Panel) -> Rc<Vec<String>> {

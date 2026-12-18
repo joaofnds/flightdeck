@@ -172,8 +172,8 @@ under `section`. `line PANEL_ID hidden|shown LINE_NAME` hides or shows a line of
 readings as a hover does, and `hover none` takes the pointer out of the window. The window draws
 only the charts in view, so it refuses a chart below them and names the row for `reveal`.
 `hold SECOND` holds a second as a click on a chart does, and
-`drag-range PANEL_ID FROM_SECOND TO_SECOND` shows the stretch between two seconds as a drag over
-the chart does. Each refuses a second outside the range the charts show.
+`drag-range PANEL_ID FROM_SECOND TO_SECOND` shows the stretch between two seconds as Shift-dragging
+over the chart does. Each refuses a second outside the range the charts show.
 `step back|forward` moves one chart point left or right, as the arrow keys do.
 On a summary chart, narrow the range to an hour or less to step by single seconds.
 `page` answers the preview under `step_second`. `step hold` holds that second, as
@@ -182,9 +182,20 @@ Enter does, and `step end` leaves it, as Escape does.
 range, and `range reset` returns to the last 15 minutes or the shorter retention period, which
 `page` answers under `range_resets` beside the minutes shown under `range_minutes`.
 
-To compare two points, click a spike, select **What changed?**, then click another point.
-The report puts the earlier reading first. **Back to chart** or Escape keeps the original pin.
-The points must be different seconds less than an hour apart on the same boot.
+Drag across a line chart with one-second readings to compare two points. The clock stops
+following Live while you drag. Each visible line shows the earlier reading, the later one
+and the change between them. A change in a percentage is in percentage points (pp).
+Missing or incomplete readings leave the change unavailable. Drag either edge to adjust
+the selection. On a focused line chart, hold Shift and use the left or right arrow
+to start or extend a comparison. **Clear** or Escape resumes Live if it was following
+when you started.
+Choose **Zoom** for a selection of at least five seconds. Shift-drag zooms directly, as
+does dragging on a summary chart, a state timeline or the CPU heatmap.
+
+Choose **Breakdown** for machine readings, apps and processes. You can also click a spike,
+select **What changed?**, then click another point. **Back to chart** or Escape keeps the
+selection or original pin. The breakdown needs two readings less than an hour apart on
+the same boot.
 
 In `flightctl`, use `hold SECOND`, `changes pick`, then `hold OTHER_SECOND`. Send `changes` to
 read the report once its state changes from `loading` to `ready` or `failed`. Use
