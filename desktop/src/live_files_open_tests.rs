@@ -805,6 +805,30 @@ fn a_data_table_open_as_a_recording_opens_gives_the_opened_recording_s_readings(
     close_dashboard_window(&mut context, &page);
 }
 
+#[gpui::test]
+fn the_ordinary_picker_reaches_a_week_even_when_the_recording_keeps_a_month(
+    cx: &mut TestAppContext,
+) {
+    // Choose the longest public preset and verify the chart reaches the full week.
+    let path = recording_at("files-week-picker", 50.0);
+    RetentionPeriod::from_seconds(30 * 86_400)
+        .unwrap()
+        .write(&Directory::open(&path).unwrap())
+        .unwrap();
+    let (page, mut context) = window_from_files_on(cx, "cpu", path, MORNING + 3);
+    let week = menu_control_bounds(&mut context, "time-range-10080m");
+    assert!(context.debug_bounds("time-range-43200m").is_none());
+
+    context.simulate_click(week.center(), Modifiers::none());
+    context.run_until_parked();
+
+    assert_eq!(
+        page.read_with(&context, |page, _| page.range_custom_minutes()),
+        10_080
+    );
+    close_dashboard_window(&mut context, &page);
+}
+
 #[cfg(feature = "automation")]
 #[gpui::test]
 fn extended_ranges_offer_the_retained_presets_in_the_picker(cx: &mut TestAppContext) {
@@ -830,7 +854,6 @@ fn extended_ranges_offer_the_retained_presets_in_the_picker(cx: &mut TestAppCont
     close_dashboard_window(&mut context, &page);
 }
 
-#[cfg(feature = "automation")]
 #[gpui::test]
 fn extended_ranges_distinguish_repeated_times_and_leave_the_gap_empty(cx: &mut TestAppContext) {
     // Both readings are 02:30 in Madrid on 25 October 2026. A wall clock
@@ -844,8 +867,6 @@ fn extended_ranges_distinguish_repeated_times_and_leave_the_gap_empty(cx: &mut T
     append_readouts(&recording, first, [(50.0, 0)]);
     append_run_readouts(&recording, [2; 16], second, [(70.0, 0)]);
     let (page, mut context) = window_from_files_on(cx, "cpu", path, second + 1);
-    page.update(&mut context, |page, cx| page.extend_ranges(cx).unwrap());
-    context.run_until_parked();
     page.update(&mut context, |page, cx| {
         page.set_range(crate::time_range::Range::minutes(360), cx);
     });
@@ -864,7 +885,6 @@ fn extended_ranges_distinguish_repeated_times_and_leave_the_gap_empty(cx: &mut T
     close_dashboard_window(&mut context, &page);
 }
 
-#[cfg(feature = "automation")]
 #[gpui::test]
 fn extended_ranges_keep_sleep_empty_and_follow_the_latest_tick_after_wake(cx: &mut TestAppContext) {
     // Keep a two-hour sleep empty in a single run. End the last pair on an hour
@@ -892,8 +912,6 @@ fn extended_ranges_keep_sleep_empty_and_follow_the_latest_tick_after_wake(cx: &m
     assert_eq!(recording_files::stated::write(&text, &path), Ok(4));
     let (page, mut context) = window_from_files_on(cx, "cpu", path, latest + 1);
     show_every_chart(&mut context);
-    page.update(&mut context, |page, cx| page.extend_ranges(cx).unwrap());
-    context.run_until_parked();
 
     page.update(&mut context, |page, cx| {
         page.set_range(Range::minutes(360), cx);
@@ -936,7 +954,6 @@ fn extended_ranges_keep_sleep_empty_and_follow_the_latest_tick_after_wake(cx: &m
     close_dashboard_window(&mut context, &page);
 }
 
-#[cfg(feature = "automation")]
 #[gpui::test]
 fn extended_ranges_release_a_held_reading_when_its_minute_expires(cx: &mut TestAppContext) {
     // Advance the retention clock across the first sealed minute without an append.
@@ -947,8 +964,6 @@ fn extended_ranges_release_a_held_reading_when_its_minute_expires(cx: &mut TestA
     let boundary = stamp_of(&minute_file(&path, [1; 16], MORNING + 60));
     retention_saved(&path, 86_400, boundary + 86_400 - 60);
     let (page, mut context) = window_from_files_on(cx, "cpu", path.clone(), MORNING + 121);
-    page.update(&mut context, |page, cx| page.extend_ranges(cx).unwrap());
-    context.run_until_parked();
     page.update(&mut context, |page, cx| {
         page.set_range(crate::time_range::Range::minutes(1440), cx);
     });

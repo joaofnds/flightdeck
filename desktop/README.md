@@ -192,11 +192,13 @@ when you started.
 Choose **Zoom** for a selection of at least five seconds. Shift-drag zooms directly, as
 does dragging on a summary chart, a state timeline or the CPU heatmap.
 
-For private Q4 checks, send `range extended` in a controlled window or a
-`flightctl --recording` session. The picker adds 6 hours, a day, a week and 30 days
-as retention permits. Custom ranges reach the shorter of retention and 90 days.
-The next session starts with the usual one-hour limit. No preference or recording
-setting changes.
+The picker offers 6 hours, 1 day and 7 days when the recording keeps that much
+history. The default retention is one day. Custom ranges stop at a week or the
+retention period, whichever is shorter. Choosing a range leaves retention unchanged.
+
+For private checks, `range extended` in a controlled window or a
+`flightctl --recording` session adds a 30-day choice and raises the custom limit
+to 90 days, still subject to retention. This applies only to that session.
 
 Open the picker to move half a window Earlier or Later, go back a full
 Previous interval, or zoom around the selected reading. To pin an instant, enter
@@ -375,7 +377,9 @@ footprint the recording process spent. The schematic is below Overview.
 In the files view, choose **Apps → Find process** to search the displayed interval
 by executable name or exact PID. Selecting a named group first limits the search to
 that group. Use **Search all groups** if the job is missing from the current table.
-A pin limits the search to one reading. **Whole range** restores the plotted interval.
+For charts longer than an hour, pin a time to search that reading or zoom to
+an hour or less to search an interval. **Whole range** restores the plotted
+interval when it fits within an hour.
 The interval stays fixed while you search. The list shows up to 128 matches, eight
 at a time. Narrow the search to find a job beyond the limit. The boot and kernel ID
 distinguish processes that reused a PID. A recorded start or executable change
@@ -428,8 +432,8 @@ page settles after a hide, a show or a hover (`src/collector_lifecycle_applicati
 reads chart data on the main thread when the selection changes, when a watch wakes
 or at each tick without a watch. A worker reads CPU sample counts for a named group.
 The page checks the chart again when those counts arrive, since the collector may
-have appended a reading in the meantime (`src/live_files_chart.rs`, `src/live_files_watch.rs`). By default
-a page reaches back at most an hour from its newest second. A chart prefers the coarsest
+have appended a reading in the meantime (`src/live_files_chart.rs`, `src/live_files_watch.rs`). A page reaches
+back up to a week from its newest second, subject to retention. A chart prefers the coarsest
 level whose span is no wider than the time one pixel covers. It moves to a coarser
 level when needed to fit the chart's 4,096 points
 (`../recording_files/src/level.rs`). A window macOS hides lets go of what its charts read, and the

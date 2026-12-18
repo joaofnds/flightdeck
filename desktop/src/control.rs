@@ -923,8 +923,8 @@ fn execute_time_menu(
                 .native
                 .navigation
                 .as_ref()
-                .filter(|_| page.native.time_menu_open && page.extended_ranges())
-                .ok_or("open the extended time menu first")?;
+                .filter(|_| page.native.time_menu_open)
+                .ok_or("open the time menu first")?;
             let field = navigation.field.clone();
             let text = words[2..].join(" ");
             if text.len() > crate::native_text::TEXT_BYTES_MAX {

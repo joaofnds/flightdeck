@@ -1,8 +1,8 @@
-//! Navigation within the retained history of a controlled window.
+//! Navigation within a recording's retained history.
 
 use gpui::{Context, Div, Entity, Subscription, div, prelude::*, px, rgb};
 
-use crate::chart_axes::local_parts;
+use crate::chart_axes::{local_parts, utc_offset};
 use crate::charts::{BLUE, MUTED};
 use crate::live_controls::control;
 use crate::live_dashboard::LiveDashboard;
@@ -20,7 +20,7 @@ pub(crate) struct TimeNavigation {
 impl LiveDashboard {
     pub(crate) fn prepare_time_navigation(&mut self, cx: &mut Context<Self>) {
         self.native.navigation = None;
-        if !self.extended_ranges() {
+        if self.view_window().is_none() {
             return;
         }
         let current = self.pinned_second().or_else(|| self.shown_second());
@@ -158,12 +158,6 @@ pub(crate) fn local_text(second: u64) -> Option<String> {
         text.push_str(&utc_offset(parts.tm_gmtoff));
     }
     Some(text)
-}
-
-fn utc_offset(shift: i64) -> String {
-    let minutes = shift.unsigned_abs() / 60;
-    let sign = if shift < 0 { '-' } else { '+' };
-    format!("{sign}{:02}{:02}", minutes / 60, minutes % 60)
 }
 
 /// A wall time can be skipped or repeated. Try the offsets on both sides of the

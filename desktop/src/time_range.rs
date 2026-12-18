@@ -119,11 +119,7 @@ impl Range {
             Self::Between { .. } => {
                 let window = self.window(anchor);
                 let last = window.first + window.span - 1;
-                format!(
-                    "{} to {}",
-                    crate::chart_axes::clock(window.first, true),
-                    crate::chart_axes::clock(last, true)
-                )
+                crate::chart_axes::interval_label(window.first, last)
             }
         }
     }
@@ -188,9 +184,8 @@ impl Range {
     }
 }
 
-/// A controlled window moves in wall seconds. Two readings with the same
+/// Navigation moves in wall seconds. Two readings with the same
 /// local clock time on either side of a clock change stay distinct.
-#[cfg(feature = "automation")]
 #[derive(Clone, Copy)]
 pub(crate) enum Navigation {
     At(u64),
@@ -200,7 +195,6 @@ pub(crate) enum Navigation {
     ZoomOut,
 }
 
-#[cfg(feature = "automation")]
 impl Anchor {
     /// Keep a full interval at either edge. A pan carries the selection the
     /// same distance as the chart, while a zoom keeps the selected tick.
@@ -1042,6 +1036,19 @@ mod tests {
             Range::Last(HOUR_SECONDS).shown(HISTORY_SECONDS),
             Range::History
         );
+    }
+
+    #[test]
+    fn a_selected_week_names_both_dates() {
+        // Match both ends of a pinned week to the local dates on the axis.
+        let first = 1_700_000_000;
+        let last = first + 7 * DAY_SECONDS - 1;
+        let week = Range::Between { first, last };
+        let label = week.label(&newest_reaching(last, 7 * DAY_SECONDS));
+
+        let dates = crate::chart_axes::tick_labels(&[(0.0, first), (1.0, last)]);
+        assert!(label.starts_with(&dates[0].1), "{label}");
+        assert!(label.contains(&dates[1].1), "{label}");
     }
 
     #[test]

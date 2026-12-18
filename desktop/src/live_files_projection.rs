@@ -580,8 +580,7 @@ fn files_whole_spans(points: &Points, seconds: &Range<u64>) -> Range<u64> {
     start..end.max(start)
 }
 
-/// The longest range a chart may draw, the longest retention period, past the hour a page the
-/// files draw reaches back.
+/// A chart cannot extend past the longest retention period.
 const SPAN_SECONDS_MAX: u64 = recording_files::retention::RetentionPeriod::SECONDS_MAX;
 
 impl Domain {

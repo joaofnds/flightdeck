@@ -243,11 +243,8 @@ pub fn tick_labels(ticks: &[(f32, u64)]) -> Vec<(f32, String)> {
         .map(|&(fraction, second)| {
             let label = if interval >= DAY {
                 local_parts(second)
-                    .and_then(|parts| {
-                        let month = MONTHS.get(usize::try_from(parts.tm_mon).ok()?)?;
-                        Some(format!("{} {month}", parts.tm_mday))
-                    })
-                    .unwrap_or_else(|| "Unavailable".into())
+                    .as_ref()
+                    .map_or_else(|| "Unavailable".into(), day_month)
             } else {
                 clock(second, seconds)
             };
@@ -310,6 +307,10 @@ pub fn clock(second: u64, seconds: bool) -> String {
     let Some(parts) = local_parts(second) else {
         return "Unavailable".into();
     };
+    clock_text(&parts, seconds)
+}
+
+fn clock_text(parts: &libc::tm, seconds: bool) -> String {
     if seconds {
         format!(
             "{:02}:{:02}:{:02}",
@@ -318,6 +319,37 @@ pub fn clock(second: u64, seconds: bool) -> String {
     } else {
         format!("{:02}:{:02}", parts.tm_hour, parts.tm_min)
     }
+}
+
+/// Distinguish dates across midnight and repeated times across a clock change.
+pub(crate) fn interval_label(first: u64, last: u64) -> String {
+    let (Some(start), Some(end)) = (local_parts(first), local_parts(last)) else {
+        return "Unavailable".into();
+    };
+    let dates = (start.tm_year, start.tm_yday) != (end.tm_year, end.tm_yday);
+    let offsets = start.tm_gmtoff != end.tm_gmtoff;
+    let label = |parts: &libc::tm| {
+        let mut text = clock_text(parts, true);
+        if dates {
+            text = format!("{} {text}", day_month(parts));
+        }
+        if offsets {
+            let offset = utc_offset(parts.tm_gmtoff);
+            text = format!("{text} {offset}");
+        }
+        text
+    };
+    format!("{} to {}", label(&start), label(&end))
+}
+
+fn day_month(parts: &libc::tm) -> String {
+    let Ok(index) = usize::try_from(parts.tm_mon) else {
+        return "Unavailable".into();
+    };
+    let Some(month) = MONTHS.get(index) else {
+        return "Unavailable".into();
+    };
+    format!("{} {month}", parts.tm_mday)
 }
 
 const MONTHS: [&str; 12] = [
@@ -346,6 +378,12 @@ fn date(parts: &libc::tm) -> Option<String> {
         parts.tm_mday,
         i64::from(parts.tm_year) + 1900
     ))
+}
+
+pub(crate) fn utc_offset(shift: i64) -> String {
+    let minutes = shift.unsigned_abs() / 60;
+    let sign = if shift < 0 { '-' } else { '+' };
+    format!("{sign}{:02}{:02}", minutes / 60, minutes % 60)
 }
 
 fn zone(parts: &libc::tm) -> String {

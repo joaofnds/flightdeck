@@ -354,6 +354,7 @@ impl LiveDashboard {
             .role(gpui::Role::Button)
             .aria_label("Time range and inspection")
             .aria_expanded(self.native.time_menu_open)
+            .min_w_0()
             .relative()
             .child(
                 canvas(move |bounds, _, _| trigger.set(bounds), |_, (), _, _| {})
@@ -379,7 +380,7 @@ impl LiveDashboard {
                 this.toggle_time_menu(cx);
             }))
             .child(icon(Icon::Calendar))
-            .child(self.range_label())
+            .child(div().min_w_0().child(self.range_label()))
             .child(icon(Icon::Chevron));
 
         div()
@@ -387,6 +388,8 @@ impl LiveDashboard {
             .flex()
             .items_center()
             .gap(px(4.0))
+            .min_w_0()
+            .max_w_full()
             .child(picker)
             .child(trailing)
             .children(
@@ -401,13 +404,14 @@ impl LiveDashboard {
             self.native.close_time_menu();
         } else {
             self.native.time_menu_open = true;
-            #[cfg(feature = "automation")]
             self.prepare_time_navigation(cx);
         }
         cx.notify();
     }
 
     fn time_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        // The controls wrap below the title in a narrow window.
+        let top = self.native.time_picker_bounds.get().bottom() + px(8.0);
         let menu = div()
             .id("time-menu")
             .debug_selector(|| "time-menu".into())
@@ -434,16 +438,12 @@ impl LiveDashboard {
                 }
                 this.native.close_time_menu();
                 cx.notify();
-            }));
-        #[cfg(feature = "automation")]
-        let menu = menu.when(self.extended_ranges(), |menu| {
-            menu.max_h((self.viewport_size.height - px(150.0)).max(px(180.0)))
-                .overflow_y_scroll()
-                .children(self.time_navigation(cx).map(gpui::Styled::flex_none))
-        });
-        let menu = menu
+            }))
+            .max_h((self.viewport_size.height - top - px(12.0)).max(px(100.0)))
+            .overflow_y_scroll()
             .child(menu_heading("Quick ranges"))
-            .child(self.range_choices(cx))
+            .child(self.range_choices(cx).flex_none())
+            .children(self.time_navigation(cx).map(gpui::Styled::flex_none))
             .child(self.time_menu_range())
             .child(
                 div()
@@ -452,14 +452,25 @@ impl LiveDashboard {
                     .text_size(px(11.0))
                     .line_height(px(16.5))
                     .text_color(rgb(MUTED))
-                    .child(
+                    .child(if self.files_read_spans() {
+                        "Drag to zoom. Use the arrow keys to step between summaries. \
+                         Pin a time to inspect the recorded second."
+                    } else {
                         "Drag to compare readings. Shift-drag to zoom. Hover or \
                          use the arrow keys to inspect a second. Click or press Return to \
-                         pin it across pages. Use the latest reading button to follow Live.",
-                    ),
+                         pin it across pages. Use the latest reading button to follow Live."
+                    }),
             );
 
-        deferred(div().absolute().top(px(52.0)).right(px(48.0)).child(menu)).with_priority(1)
+        deferred(
+            div()
+                .absolute()
+                .top(gpui::relative(1.0))
+                .mt(px(8.0))
+                .right(px(48.0))
+                .child(menu),
+        )
+        .with_priority(1)
     }
 
     fn time_menu_range(&self) -> impl IntoElement {

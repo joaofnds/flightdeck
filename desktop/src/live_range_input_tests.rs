@@ -227,18 +227,26 @@ fn choosing_thirty_minutes_or_an_hour_shows_that_stretch(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn a_range_past_the_hour_a_page_reaches_ticks_the_hour(cx: &mut TestAppContext) {
-    // Goal: the menu ticks the choice of the seconds the charts show, so a range a minute past
-    // the hour a page reaches back, as a range kept or named at launch can be, ticks the hour.
-    // Method: show the last 61 minutes, open the menu, and find the tick among the choices.
+fn the_time_menu_fits_below_wrapped_controls(cx: &mut TestAppContext) {
+    // On a narrow window the header wraps, leaving less room to scroll the picker.
+    let mut harness = InputHarness::setup_route(cx, "cpu");
+    harness.driver.resize_window(640.0, 500.0);
+    let menu = super::menu_control_bounds(&mut harness.driver.context, "time-menu");
+    assert!(menu.bottom() <= gpui::px(500.0), "{menu:?}");
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_range_past_retention_ticks_the_last_available_preset(cx: &mut TestAppContext) {
+    // Ask for one minute past the retained day and find the tick in the picker.
     let mut harness = InputHarness::setup_route(cx, "overview");
-    harness.driver.show_range(Range::Last(3660));
+    harness.driver.show_range(Range::minutes(1441));
 
     let context = &mut harness.driver.context;
-    let hour = super::menu_control_bounds(context, "time-range-60m");
+    let day = super::menu_control_bounds(context, "time-range-1440m");
 
     let tick = context.debug_bounds("time-range-ticked");
-    assert!(tick.is_some_and(|tick| hour.contains(&tick.center())));
+    assert!(tick.is_some_and(|tick| day.contains(&tick.center())));
     harness.teardown();
 }
 

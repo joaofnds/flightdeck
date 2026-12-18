@@ -517,13 +517,8 @@ fn the_files_chart_shows_the_range_the_page_picked(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_range_past_an_hour_on_a_page_the_files_draw_shows_the_hour(cx: &mut TestAppContext) {
-    // Goal: a page the files draw shows at most the last hour, however wide the range kept or
-    // stepped to, since ranges past an hour wait on their own work (TASK-224 AC #4, #463) and a
-    // range of 69 minutes read a point a second, past the 4,096 a chart paints.
-    // Method: append a run 69 minutes back and one ending three seconds ago in files that keep a
-    // day, open Overview over them in a window, pick 69 minutes, and read the CPU chart's seconds
-    // once the window has painted.
+fn a_custom_range_past_an_hour_keeps_the_requested_width(cx: &mut TestAppContext) {
+    // Place a run at either end of a 69-minute chart and check the rendered span.
     let path = recording_path("files-chart-past-the-hour");
     let recording = Recording::open(&path).unwrap();
     let clock = now_second();
@@ -540,7 +535,7 @@ fn a_range_past_an_hour_on_a_page_the_files_draw_shows_the_hour(cx: &mut TestApp
         let cpu = page.panels.iter().find(|panel| panel.id == "live-cpu");
         cpu.and_then(|cpu| cpu.window).map(|window| window.span)
     });
-    assert_eq!(span, Some(HOUR_SECONDS));
+    assert_eq!(span, Some(69 * 60));
     crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
 }
 
@@ -610,11 +605,8 @@ fn append_load_averages(recording: &Recording, run: [u8; 16], first: u64) {
 }
 
 #[gpui::test]
-fn a_page_the_files_draw_offers_no_range_past_an_hour(cx: &mut TestAppContext) {
-    // Goal: the range picker of a page the files draw offers 1, 5, 10, 15, 30 and 60 minutes, and
-    // none past an hour, though the files keep a day (TASK-224 AC #4).
-    // Method: open Overview over files that keep a day, the default, open the range picker, and
-    // look for each quick choice up to a day.
+fn the_default_recording_offers_quick_ranges_through_a_day(cx: &mut TestAppContext) {
+    // Open the ordinary picker over files kept for one day and check both boundaries.
     let (recording, newest) = recording_ending_now_at("files-chart-offered-ranges");
     let (page, mut context) = window_from_files_on(cx, "overview", recording, newest + 1);
 
@@ -629,9 +621,13 @@ fn a_page_the_files_draw_offers_no_range_past_an_hour(cx: &mut TestAppContext) {
         "time-range-60m",
         "time-range-360m",
         "time-range-1440m",
+        "time-range-10080m",
     ]
     .map(|selector| context.debug_bounds(selector).is_some());
-    assert_eq!(offered, [true, true, true, true, true, true, false, false]);
+    assert_eq!(
+        offered,
+        [true, true, true, true, true, true, true, true, false]
+    );
     crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
 }
 

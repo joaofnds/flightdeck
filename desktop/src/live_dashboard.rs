@@ -591,10 +591,7 @@ impl LiveDashboard {
                 return;
             }
         }
-        #[cfg(feature = "automation")]
-        if self.extended_ranges()
-            && let crate::time_range::Range::Between { first, last } = self.range
-        {
+        if let crate::time_range::Range::Between { first, last } = self.range {
             self.range = crate::time_range::Range::seconds(last - first + 1);
         }
         self.request.second = second;
@@ -972,6 +969,11 @@ impl LiveDashboard {
         cx: &mut Context<Self>,
     ) -> gpui::FocusHandle {
         if let Some(focus) = &self.root_focus {
+            // A submitted date removes the focused field. Escape must still
+            // reach the next picker opened from the keyboard.
+            if self.native.time_menu_open && window.focused(cx).is_none() {
+                window.focus(focus, cx);
+            }
             return focus.clone();
         }
         let focus = cx.focus_handle();

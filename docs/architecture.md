@@ -114,8 +114,8 @@ removes one, and its wake reads the files, so a second reaches the charts as it 
 ([`live_files_watch.rs`](../desktop/src/live_files_watch.rs)). Where no watch follows them, the
 page reads them at its tick, every 250 ms. Only the charts a frame drew read the files, and
 before the first frame every chart of the page does
-([`live_files_projection.rs`](../desktop/src/live_files_projection.rs)). A page reaches back at
-most an hour from its newest second, and each chart reads the coarsest level the recording
+([`live_files_projection.rs`](../desktop/src/live_files_projection.rs)). A page reaches back up to
+a week from its newest second, subject to retention. Each chart reads the coarsest level the recording
 keeps whose span is no wider than the time one pixel of the chart covers
 ([`level.rs`](../recording_files/src/level.rs)). The reads themselves are in
 [`read.rs`](../recording_files/src/read.rs), and the lines of the whole Mac each come from one

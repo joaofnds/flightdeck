@@ -141,7 +141,6 @@ static READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0
 impl LiveDashboard {
     /// The group worker returns before the chart checks its coverage.
     /// A frame in between still shows the previous selection.
-    #[cfg(feature = "automation")]
     pub(crate) fn files_pending(&self) -> bool {
         self.files_chart
             .as_ref()
@@ -166,7 +165,7 @@ impl LiveDashboard {
             reach_limit: self
                 .files_chart
                 .as_ref()
-                .map_or(crate::time_range::LOADED_SECONDS, |chart| {
+                .map_or(super::history_limit(super::HISTORY_DAYS), |chart| {
                     chart.window.reach_limit
                 }),
             route,

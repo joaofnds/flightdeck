@@ -16,15 +16,11 @@ pub(crate) const CLICK_TRAVEL_MAX: Pixels = px(3.0);
 
 impl LiveDashboard {
     /// Move the hold and the window together before scheduling the read.
-    #[cfg(feature = "automation")]
     pub(crate) fn navigate_range(
         &mut self,
         action: crate::time_range::Navigation,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        if !self.extended_ranges() {
-            return Err("send range extended first".into());
-        }
         if self.files_pending() {
             return Err("wait for the current page".into());
         }

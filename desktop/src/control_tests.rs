@@ -516,9 +516,7 @@ fn profile_hold_refuses_a_page_that_draws_no_charts_of_the_live_mac(cx: &mut Tes
 
 #[gpui::test]
 fn range_picks_a_day_as_the_picker_does(cx: &mut TestAppContext) {
-    // Goal: the socket picks a range longer than an hour, as the picker's custom range does on a
-    // page drawn from the files, whose quick choices stop at an hour. Method: send range 1440
-    // and read the range the window shows.
+    // Ask for the day preset in minutes and check the range shown.
     let mut harness = ControlHarness::setup(cx);
 
     let reply = harness.driver.send("range 1440");
@@ -1508,7 +1506,6 @@ fn the_network_table_describes_the_range_shown(cx: &mut TestAppContext) {
     let mut harness = ControlHarness::setup(cx);
     let driver = &mut harness.driver;
     driver.draw_every_reading_to(172_799);
-    driver.result("range extended");
     driver.result("range 1440");
 
     driver.result("table live-network");
@@ -2197,12 +2194,82 @@ fn step_refuses_a_word_that_names_no_step(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn both_ends_of_a_day_leave_room_to_resume_live(cx: &mut TestAppContext) {
+    // At a narrow width, show an interval crossing local midnight and locate Live.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.draw_every_reading_to(179_999);
+    driver.result("range 1440");
+    driver.result("range at 179998");
+    driver
+        .context
+        .simulate_resize(gpui::size(gpui::px(560.0), gpui::px(600.0)));
+    driver.context.run_until_parked();
+    let latest = driver.context.debug_bounds("source-follow:Live").unwrap();
+    assert!(latest.right() <= gpui::px(560.0), "{latest:?}");
+    harness.teardown();
+}
+
+#[gpui::test]
+fn short_summary_navigation_stops_at_the_newest_recorded_second(cx: &mut TestAppContext) {
+    // The last ten-second span ends seven seconds after the last tick.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.draw_every_reading_to(172_802);
+    driver.result("navigate apps");
+    driver.result("range 60");
+    driver
+        .context
+        .simulate_resize(gpui::size(gpui::px(650.0), gpui::px(3600.0)));
+    driver.context.run_until_parked();
+    driver.view.update(&mut driver.context, |_, cx| cx.notify());
+    driver.context.run_until_parked();
+    assert!(
+        driver
+            .view
+            .read_with(&driver.context, |page, _| page.files_read_spans())
+    );
+    assert!(
+        driver
+            .send("range at 172803")
+            .unwrap()
+            .contains("outside the retained range")
+    );
+    driver.result("range zoom-in");
+    assert_eq!(driver.page()["held_second"], 172_802);
+    driver.result("range at 86403");
+    assert_eq!(driver.page()["held_second"], 86_403);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_long_chart_offers_process_search_only_for_a_pinned_reading(cx: &mut TestAppContext) {
+    // The incident reader can search an hour or one reading inside a longer chart.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.draw_every_reading_to(172_802);
+    driver.result("navigate apps");
+    driver.result("range 360");
+    assert!(
+        driver
+            .send("process find")
+            .unwrap()
+            .contains("no Find process control")
+    );
+    driver.result("range at 172801");
+    driver.result("process find");
+    let search = &driver.page()["process"];
+    assert_eq!(search["controls"], json!(["apps"]));
+    assert_eq!(search["caption"], "Processes 1–2 of 2");
+    harness.teardown();
+}
+
+#[gpui::test]
 fn extended_ranges_stop_at_the_last_tick_inside_a_partial_minute(cx: &mut TestAppContext) {
     // The day ends three seconds into the last minute. Its other 57 seconds are future time.
     let mut harness = ControlHarness::setup(cx);
     let driver = &mut harness.driver;
     driver.draw_every_reading_to(172_802);
-    driver.result("range extended");
     driver.result("range 1440");
     assert_eq!(driver.page()["last_second"], 172_802);
     assert!(
@@ -2223,7 +2290,6 @@ fn extended_ranges_reset_to_a_short_recording(cx: &mut TestAppContext) {
     let driver = &mut harness.driver;
     driver.keep_seconds(300);
     driver.draw_every_reading_to(172_799);
-    driver.result("range extended");
     driver.result("range 1");
     driver.result("range reset");
     assert_eq!(driver.page()["range_minutes"], 5);
@@ -2242,6 +2308,9 @@ fn extended_ranges_cover_ninety_sparse_days(cx: &mut TestAppContext) {
         append_every_reading_of_apps(&recording, [2; 16], 9_504_000, 2);
     }
     driver.draw_every_reading_to(17_279_999);
+    driver.result("range 43200");
+    assert_eq!(driver.page()["range_minutes"], 10_080);
+
     driver.result("range extended");
     for minutes in [360, 1440, 10_080, 43_200, 129_600] {
         driver.result(&format!("range {minutes}"));
@@ -2271,7 +2340,6 @@ fn extended_ranges_keep_a_six_hour_interval_across_pages(cx: &mut TestAppContext
         append_every_reading_of_apps(&recording, [2; 16], 130_800, 2);
     }
     driver.draw_every_reading_to(172_799);
-    driver.result("range extended");
     driver.result("range 360");
     driver.result("range previous");
     driver.result("navigate cpu");
@@ -2287,7 +2355,6 @@ fn extended_ranges_allow_a_group_without_requesting_six_hours_of_detail(cx: &mut
     let mut harness = ControlHarness::setup(cx);
     let driver = &mut harness.driver;
     driver.draw_every_reading_to(172_799);
-    driver.result("range extended");
     driver.result("range 360");
     driver.result("navigate apps");
     let group = driver.rows("executable")[0]["group"].clone();
@@ -2300,16 +2367,12 @@ fn extended_ranges_allow_a_group_without_requesting_six_hours_of_detail(cx: &mut
 }
 
 #[gpui::test]
-fn extended_ranges_reach_the_recordings_day_only_after_opt_in(cx: &mut TestAppContext) {
-    // Ask for a week before and after opting in over files kept for one day.
+fn a_week_request_stops_at_the_recordings_day(cx: &mut TestAppContext) {
+    // Ask for a week over files kept for one day.
     // The last tick falls on the final second of a minute.
     let mut harness = ControlHarness::setup(cx);
     let driver = &mut harness.driver;
     driver.draw_every_reading_to(172_799);
-    driver.result("range 10080");
-    assert_eq!(driver.page()["range_minutes"], 60);
-
-    driver.result("range extended");
     driver.result("range 10080");
     let page = driver.page();
     assert_eq!(page["error"], serde_json::Value::Null);
@@ -2327,7 +2390,6 @@ fn extended_ranges_dismiss_the_picker_and_refuse_hidden_or_oversized_input(
     let mut harness = ControlHarness::setup(cx);
     let driver = &mut harness.driver;
     driver.draw_every_reading_to(172_799);
-    driver.result("range extended");
     let trigger = driver.context.debug_bounds("time-range").unwrap().center();
     for dismiss in ["escape", "click"] {
         driver
@@ -2381,8 +2443,7 @@ fn extended_ranges_move_and_zoom_through_the_picker(cx: &mut TestAppContext) {
         driver.context.run_until_parked();
     };
     click(driver, "time-range");
-    assert!(driver.context.debug_bounds("Previous interval").is_none());
-    driver.result("range extended");
+    assert!(driver.context.debug_bounds("Previous interval").is_some());
     assert!(driver.context.debug_bounds("time-local").is_some());
     click(driver, "time-range-360m");
     click(driver, "time-range");
@@ -2412,7 +2473,6 @@ fn extended_ranges_refuse_invalid_dates_then_accept_return_in_the_same_field(
     let mut harness = ControlHarness::setup(cx);
     let driver = &mut harness.driver;
     driver.draw_every_reading_to(172_799);
-    driver.result("range extended");
     driver.result("range at 151199");
     driver.result("range menu");
     for invalid in [
@@ -2432,6 +2492,9 @@ fn extended_ranges_refuse_invalid_dates_then_accept_return_in_the_same_field(
 
     assert_eq!(driver.page()["held_second"], 120_000);
     assert!(driver.context.debug_bounds("time-local").is_none());
+    driver.result("range menu");
+    driver.result("key escape");
+    assert!(driver.context.debug_bounds("time-local").is_none());
     harness.teardown();
 }
 
@@ -2446,7 +2509,6 @@ fn extended_ranges_find_an_older_app_across_midnight_and_return_to_live(cx: &mut
         append_every_reading_of_apps(&recording, [2; 16], 172_797, 2);
     }
     driver.draw_every_reading_of_apps_to(194_399, 1);
-    driver.result("range extended");
     driver.result("range at 172799");
     assert_eq!(driver.page()["held_second"], 172_799);
     let ranking = driver.page_row("overview", "overview-rankings");
@@ -2477,7 +2539,6 @@ fn extended_ranges_stop_at_the_oldest_retained_second(cx: &mut TestAppContext) {
     let mut harness = ControlHarness::setup(cx);
     let driver = &mut harness.driver;
     driver.draw_every_reading_to(172_799);
-    driver.result("range extended");
     driver.result("range 360");
     driver.result("range previous");
     let previous = driver.page();
@@ -2684,7 +2745,6 @@ fn a_six_hour_replay_selects_the_old_owner_and_keeps_the_copy_separate(cx: &mut 
     assert_eq!(newest["shown_second"], 31_600);
     assert!(newest["held_second"].is_null());
 
-    driver.result("range extended");
     driver.result("range 1440");
     driver.result("table live-network");
     driver.result("hold-highest Send");

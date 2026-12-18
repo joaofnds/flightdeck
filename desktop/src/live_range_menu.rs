@@ -19,6 +19,7 @@ impl LiveDashboard {
         div()
             .flex()
             .items_center()
+            .flex_shrink_0()
             .gap(px(4.0))
             .children(self.range_resets().then(|| self.reset_button(cx)))
             .child(latest)
@@ -58,7 +59,7 @@ impl LiveDashboard {
     }
 
     /// The quick ranges and a custom number of minutes.
-    pub(crate) fn range_choices(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn range_choices(&self, cx: &mut Context<Self>) -> Div {
         let reach = self.range_reach_seconds();
         let mut choices = div().flex().gap(px(4.0));
         if reach > crate::time_range::LOADED_SECONDS {
@@ -99,6 +100,9 @@ impl LiveDashboard {
             .p(px(8.0))
             .rounded(px(5.0))
             .cursor_pointer()
+            .focusable()
+            .tab_stop(true)
+            .focus(crate::charts::focus_ring)
             .hover(|style| style.bg(rgb(RAISED)))
             .when(chosen, |item| {
                 item.bg(charts::alpha(SELECTED, 0.15)).text_color(rgb(BLUE))
@@ -158,6 +162,9 @@ impl LiveDashboard {
             .rounded(px(5.0))
             .bg(rgb(RAISED))
             .cursor_pointer()
+            .focusable()
+            .tab_stop(true)
+            .focus(crate::charts::focus_ring)
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.range_custom_step(minutes_delta, cx);
             }))

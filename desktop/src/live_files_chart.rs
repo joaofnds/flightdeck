@@ -49,8 +49,21 @@ const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000;
 /// How far the files' newest reading trails the clock's second while they follow the Mac, since
 /// the tick of a second lands in them during the next.
 const NEWEST_TRAIL_SECONDS: u64 = 1;
-/// Only a controlled window can opt into the longest range under study.
-const EXTENDED_DAYS: usize = if cfg!(feature = "automation") { 90 } else { 1 };
+/// A window reaches back at most a week unless a controlled session opts in.
+const HISTORY_DAYS: usize = 7;
+const EXTENDED_DAYS: usize = if cfg!(feature = "automation") {
+    90
+} else {
+    HISTORY_DAYS
+};
+
+fn history_limit(days: usize) -> u64 {
+    assert!(days <= EXTENDED_DAYS);
+    let Ok(days) = u64::try_from(days) else {
+        unreachable!("at most ninety days fit in a day count");
+    };
+    days * 86_400
+}
 
 /// A summary merges overlapping runs. Allow for the preceding second and both
 /// partial spans even when the display has more pixels than the chart has slots.
@@ -755,13 +768,14 @@ impl LiveDashboard {
         Some((seconds.start + offset).min(seconds.end - 1).min(newest))
     }
 
-    /// What the range of a page the files draw is laid against: the newest second it follows,
-    /// and the end of the range the reader used.
+    /// Keep navigation inside recorded time even when the last plotted span
+    /// ends a few seconds beyond the newest tick.
     pub(crate) fn files_anchor(&self) -> Option<Anchor> {
         let chart = self.files_chart_shown()?;
+        let newest = self.files_newest_second()?;
         Some(Anchor {
-            selected: self.files_newest_second()?,
-            context_last: chart.range_last()?,
+            selected: newest,
+            context_last: newest,
             reach_seconds: chart.reach_seconds(),
         })
     }
@@ -836,20 +850,10 @@ impl LiveDashboard {
         let Some(chart) = &mut self.files_chart else {
             return Err("extended ranges need a recording".into());
         };
-        let Ok(days) = u64::try_from(EXTENDED_DAYS) else {
-            unreachable!("the trial period fits in a day count");
-        };
-        chart.window.reach_limit = days * 86_400;
+        chart.window.reach_limit = history_limit(EXTENDED_DAYS);
         self.files_chart_read(cx);
         cx.notify();
         Ok(())
-    }
-
-    #[cfg(feature = "automation")]
-    pub(crate) fn extended_ranges(&self) -> bool {
-        self.files_chart
-            .as_ref()
-            .is_some_and(|chart| chart.window.reach_limit > crate::time_range::LOADED_SECONDS)
     }
 
     /// Retention belongs to the recording even as a different page opens.
@@ -930,7 +934,7 @@ impl LiveDashboard {
 
     /// The wall seconds point `index` of the charts the files drew stands for, its reading's second
     /// or its span: none where they drew no such point.
-    #[cfg(feature = "automation")]
+    #[cfg(any(test, feature = "automation"))]
     pub(crate) fn files_point_span(&self, index: usize) -> Option<std::ops::Range<u64>> {
         let chart = self.files_chart_shown()?;
         files_point_seconds(&chart.points, &chart.panels_seconds, index)
@@ -1351,7 +1355,7 @@ impl FilesChart {
     fn with_page(page: Page) -> Self {
         Self {
             window: FilesWindow {
-                reach_limit: crate::time_range::LOADED_SECONDS,
+                reach_limit: history_limit(HISTORY_DAYS),
                 serial: Arc::default(),
                 live: Some(page.recording.clone()),
                 clock: Box::new(SystemTime::now),
@@ -1667,7 +1671,7 @@ impl FilesChart {
         // leave the charts' files to be read again, so the read finds the newest reading first.
         if self.panels_seconds.is_empty() || clock.start < self.panels_seconds.end {
             let first_read = self.read_files(&clock, now_second, groups)?;
-            if let Some(last) = self.range_last() {
+            if let Some(last) = self.range_last(&clock) {
                 let drawn = self.range_seconds(range, last);
                 // The newest reading trails the clock by more than a tick takes to land, so the
                 // range that ends at it begins before the read did.
@@ -2303,10 +2307,11 @@ impl FilesChart {
             && self.read_name == chosen.name
     }
 
-    /// A summary can extend past the last tick. Anchor navigation to the
-    /// actual tick in the controlled window, keeping ordinary span alignment.
-    fn range_last(&self) -> Option<u64> {
-        if self.window.reach_limit > crate::time_range::LOADED_SECONDS
+    /// Short charts draw only whole spans, including the newest ten-second
+    /// span. On longer ranges anchor navigation to the last recorded tick
+    /// since its summary can extend minutes or hours beyond it.
+    fn range_last(&self, seconds: &std::ops::Range<u64>) -> Option<u64> {
+        if seconds.end - seconds.start > crate::time_range::LOADED_SECONDS
             && let Some(wall) = self.newest_wall_ns
         {
             return Some(wall / NANOSECONDS_PER_SECOND);
