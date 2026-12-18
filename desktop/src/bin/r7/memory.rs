@@ -115,6 +115,7 @@ struct Report {
     builder: Option<u64>,
     combined: u64,
     collectors_max: u32,
+    nested_collector_samples: u32,
     processes_max: usize,
     samples: u32,
     skipped: u32,
@@ -155,14 +156,8 @@ impl Report {
                 tree[processes] = pid;
                 processes += 1;
                 current = current.strict_add(record.ri_phys_footprint);
-                let name = name.split(|byte| *byte == 0).next().unwrap_or_default();
-                match name {
-                    b"collector" => {
-                        collectors += 1;
-                        self.collector = self.collector.max(Some(peak(&record)));
-                    }
-                    b"recording_build" => self.builder = self.builder.max(Some(peak(&record))),
-                    _ => {}
+                if self.helper(&name, parent == root, peak(&record)) {
+                    collectors += 1;
                 }
             }
         }
@@ -170,6 +165,26 @@ impl Report {
         self.collectors_max = self.collectors_max.max(collectors);
         self.combined = self.combined.max(current);
         Ok(())
+    }
+
+    /// Return whether this helper counts toward the desktop's recorder count.
+    fn helper(&mut self, name: &[u8], direct: bool, bytes: u64) -> bool {
+        let name = name.split(|byte| *byte == 0).next().unwrap_or_default();
+        match name {
+            b"collector" if !direct => {
+                self.nested_collector_samples += 1;
+                false
+            }
+            b"collector" => {
+                self.collector = self.collector.max(Some(bytes));
+                true
+            }
+            b"recording_build" => {
+                self.builder = self.builder.max(Some(bytes));
+                false
+            }
+            _ => false,
+        }
     }
 
     fn summary(&self) -> Value {
@@ -180,6 +195,7 @@ impl Report {
             "collector_peak_bytes": self.collector,
             "builder_peak_bytes": self.builder,
             "collectors_max": self.collectors_max,
+            "nested_collector_samples": self.nested_collector_samples,
             "processes_max": self.processes_max,
             "samples": self.samples,
             "sample_failures": self.failures,

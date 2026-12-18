@@ -58,3 +58,17 @@ fn a_pid_outside_the_collectors_range_is_refused() {
         assert!(super::desktop(pid).is_err());
     }
 }
+
+#[test]
+fn a_descendant_with_the_recorders_name_is_not_a_second_direct_child() {
+    // The desktop starts the recorder directly. Give its child the same name and a
+    // different peak so attributing that peak to the recorder is observable too.
+    let mut report = super::Report::default();
+    assert!(report.helper(b"collector", true, 10));
+    assert!(!report.helper(b"collector", false, 20));
+    assert!(!report.helper(b"recording_build", false, 30));
+    let result = report.summary();
+    assert_eq!(result["collector_peak_bytes"], 10);
+    assert_eq!(result["builder_peak_bytes"], 30);
+    assert_eq!(result["nested_collector_samples"], 1);
+}

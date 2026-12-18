@@ -135,6 +135,7 @@ fn summary(mode: &str, end: u64, identity: &str, mut measured: Value, memory: &V
     let incomplete = excess
         || memory["desktop_exit_observed"] != true
         || memory["collectors_max"].is_null()
+        || memory["nested_collector_samples"] != 0
         || memory["sample_failures"] != 0
         || memory["skipped_samples"] != 0
         || measured["interrupted"] == true;
