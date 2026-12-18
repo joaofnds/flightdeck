@@ -2,13 +2,12 @@
 //! kept from one file to the next.
 use std::sync::Arc;
 
-use super::apps::{
-    FileOwners, OwnerMeasure, Owners, SelectedStatuses, owners_kept, read_apps_rows,
-};
+use super::apps::{FileOwners, OwnerMeasure, Owners, owners_kept, read_apps_rows};
 use super::{Points, owners_read};
 use crate::ReadAt;
 use crate::ReadError;
 use crate::apps::AppGrouping;
+use crate::minute::members::SelectedStatuses;
 use crate::minute::{MinuteFile, ids};
 use crate::names::FileName;
 use crate::open_file::DecodedFile;

@@ -10,6 +10,7 @@ use std::ops::Range;
 
 use super::hour_members::{self, HourMembers};
 use super::ids::{self, Column};
+use super::members::SelectedStatuses;
 use super::{MINUTE_MAGIC, SECONDS_BITMAP_WORDS, SPANS, SpanTotals};
 use crate::apps::KeyKind;
 use crate::bounds::{
@@ -345,12 +346,37 @@ impl MinuteFile {
         (measure, groups): (usize, bool),
         owners: usize,
         rows: Range<usize>,
+        each: impl FnMut(usize, usize, &AppSummary),
+    ) -> Result<(), ReadError> {
+        self.selected_summaries_rows(source, (measure, groups), owners, rows, None, each)
+    }
+
+    /// Share a checked selection only across measures of these rows in this file.
+    pub(crate) fn selected_summaries_rows(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        (measure, groups): (usize, bool),
+        owners: usize,
+        rows: Range<usize>,
+        selected: Option<&mut SelectedStatuses>,
         mut each: impl FnMut(usize, usize, &AppSummary),
     ) -> Result<(), ReadError> {
         if owners > PROGRAMS_MAX + 1 || rows.start > rows.end || rows.end > owners {
             return Err(ReadError::Refused);
         }
-        self.count_members(source, (measure, groups), owners, &rows)?;
+        if let Some(selected) = selected {
+            let statuses = selected.gather(self, source, groups, &rows, owners)?;
+            self.members.clear();
+            self.members
+                .resize(rows.len(), [Evidence::default(); SPANS]);
+            for &(row, _, status) in statuses {
+                status
+                    .member(measure)
+                    .add(&mut self.members[usize::from(row)][status.span()]);
+            }
+        } else {
+            self.count_members(source, (measure, groups), owners, &rows)?;
+        }
         let read = OwnerRows {
             owners,
             rows,

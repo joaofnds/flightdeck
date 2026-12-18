@@ -1,15 +1,17 @@
 //! One observation per process row. The seal already keeps these absences and
 //! attributions, so it need not read process counters again to explain a subtotal.
+use std::ops::Range;
+
 use super::{MinuteFile, SPANS};
-use crate::bounds::{PROCESS_ROWS_MAX, PROGRAMS_MAX};
+use crate::bounds::{PROCESS_ROWS_MAX, PROGRAMS_MAX, SECONDS_MAX};
 use crate::column::FORM_NAMES;
-use crate::convert::usize_from_u32;
+use crate::convert::{u16_from_usize, usize_from_u32};
 use crate::machine::Kind;
 use crate::read::Evidence;
 use crate::second::{Absence, Attribution, PROCESS_READINGS, ProgramUnavailable};
 use crate::summary::{MEASURES, Measure};
 use crate::varint::Cursor;
-use crate::{ReadAt, ReadError};
+use crate::{ReadAt, ReadError, Refusal};
 
 pub(crate) const MEMBERS: u64 = (3 << 56) | (2 << 32);
 
@@ -179,5 +181,53 @@ impl MinuteFile {
             return Err(ReadError::Refused);
         }
         Ok(())
+    }
+}
+
+/// One minute's checked statuses for one selection of App or group rows. Each
+/// measure counts its own evidence from the same rows. At most one eight-byte
+/// entry per process row survives until the last measure of this table.
+#[derive(Default)]
+pub(crate) struct SelectedStatuses {
+    /// Whether the statuses were gathered or the column refused, none before the first read.
+    gathered: Option<Result<(), Refusal>>,
+    statuses: Vec<(u16, u16, MemberStatus)>,
+}
+
+const _: () = assert!(PROGRAMS_MAX < 1 << 16);
+const _: () = assert!(SECONDS_MAX < 1 << 16);
+const _: () = assert!(size_of::<(u16, u16, MemberStatus)>() == 8);
+
+impl SelectedStatuses {
+    /// Gather the statuses of `rows` on the first call. A refused column
+    /// stays refused for every measure.
+    pub(crate) fn gather(
+        &mut self,
+        minute: &mut MinuteFile,
+        file: &(impl ReadAt + ?Sized),
+        groups: bool,
+        rows: &Range<usize>,
+        kept: usize,
+    ) -> Result<&[(u16, u16, MemberStatus)], ReadError> {
+        if self.gathered.is_none() {
+            let statuses = &mut self.statuses;
+            let read = minute.member_statuses(file, groups, kept, |owner, tick, status| {
+                if rows.contains(&owner) {
+                    let row = u16_from_usize(owner.strict_sub(rows.start));
+                    statuses.push((row, u16_from_usize(tick), status));
+                }
+            });
+            assert!(self.statuses.len() <= PROCESS_ROWS_MAX);
+            self.gathered = Some(match read {
+                Ok(()) => Ok(()),
+                Err(ReadError::Refused) => Err(Refusal),
+                Err(error) => return Err(error),
+            });
+        }
+        match self.gathered {
+            Some(Ok(())) => Ok(&self.statuses),
+            Some(Err(refusal)) => Err(refusal.into()),
+            None => unreachable!("the statuses are gathered above"),
+        }
     }
 }

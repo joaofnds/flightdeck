@@ -12,12 +12,11 @@ use std::sync::Arc;
 use super::{Evidence, FileDecoder, ReadingName, SECOND_NS, minute_seconds};
 use crate::apps::{AppGrouping, KeyKind, slice};
 use crate::convert::{
-    f64_from_i64, f64_from_u64, u16_from_usize, u32_from_u64, u32_from_usize, u64_from_usize,
-    usize_from_u32,
+    f64_from_i64, f64_from_u64, u32_from_u64, u32_from_usize, u64_from_usize, usize_from_u32,
 };
 use crate::level::Level;
 use crate::machine::Kind;
-use crate::minute::members::{Member, MemberStatus};
+use crate::minute::members::{Member, MemberStatus, SelectedStatuses};
 use crate::minute::{SPANS, SpanTotals, member_add};
 use crate::open_file::{DecodedFile, OpenTables};
 use crate::period::PeriodFile;
@@ -1128,7 +1127,7 @@ fn read_owners_minute_members(
         sums[owner.strict_mul(seconds).strict_add(tick)].observe(member);
     };
     if let Some(selected) = selected {
-        for &(row, tick, status) in selected.gather(minute, file, &summed.rows, kept)? {
+        for &(row, tick, status) in selected.gather(minute, file, true, &summed.rows, kept)? {
             count(usize::from(row), usize::from(tick), status);
         }
     } else {
@@ -1141,54 +1140,6 @@ fn read_owners_minute_members(
 
     added?;
     Ok(counts)
-}
-
-/// The checked member statuses of the process groups of the one App whose groups a read ranks
-/// under several measures in one minute file, gathered from its members column in one pass and
-/// kept for each further measure, each as its row among the App's groups, its tick and its
-/// status. It holds at most a status for each process row, `PROCESS_ROWS_MAX` of 8 bytes each.
-#[derive(Default)]
-pub(super) struct SelectedStatuses {
-    /// Whether the statuses were gathered or the column refused, none before the first read.
-    gathered: Option<Result<(), Refusal>>,
-    statuses: Vec<(u16, u16, MemberStatus)>,
-}
-
-const _: () = assert!(crate::bounds::PROGRAMS_MAX < 1 << 16);
-const _: () = assert!(crate::bounds::SECONDS_MAX < 1 << 16);
-const _: () = assert!(size_of::<(u16, u16, MemberStatus)>() == 8);
-
-impl SelectedStatuses {
-    /// Gather the statuses of groups `rows` on the first call. A refused column
-    /// stays refused for every measure.
-    fn gather(
-        &mut self,
-        minute: &mut crate::minute::MinuteFile,
-        file: &(impl ReadAt + ?Sized),
-        rows: &Range<usize>,
-        kept: usize,
-    ) -> Result<&[(u16, u16, MemberStatus)], ReadError> {
-        if self.gathered.is_none() {
-            let statuses = &mut self.statuses;
-            let read = minute.member_statuses(file, true, kept, |group, tick, status| {
-                if rows.contains(&group) {
-                    let row = u16_from_usize(group.strict_sub(rows.start));
-                    statuses.push((row, u16_from_usize(tick), status));
-                }
-            });
-            assert!(self.statuses.len() <= crate::bounds::PROCESS_ROWS_MAX);
-            self.gathered = Some(match read {
-                Ok(()) => Ok(()),
-                Err(ReadError::Refused) => Err(Refusal),
-                Err(error) => return Err(error),
-            });
-        }
-        match self.gathered {
-            Some(Ok(())) => Ok(&self.statuses),
-            Some(Err(refusal)) => Err(refusal.into()),
-            None => unreachable!("the statuses are gathered above"),
-        }
-    }
 }
 
 /// The process groups' rows a read of a minute's owners sums into each owner's seconds, and the
@@ -1267,6 +1218,7 @@ impl FileDecoder {
         &mut self,
         file: &(impl ReadAt + ?Sized),
         (measure, asked): OwnerMeasure<'_>,
+        selected: Option<&mut SelectedStatuses>,
     ) -> Result<FileOwners, ReadError> {
         let minute = &mut self.minute;
         let apps = minute.apps(file)?;
@@ -1281,7 +1233,14 @@ impl FileDecoder {
             (start, Level::TenSeconds, &spans[..SPANS]),
             |each| {
                 let groups = matches!(asked, Owners::GroupsOf(_));
-                minute.app_summaries_rows(file, (measure, groups), kept, rows.clone(), each)
+                minute.selected_summaries_rows(
+                    file,
+                    (measure, groups),
+                    kept,
+                    rows.clone(),
+                    selected,
+                    each,
+                )
             },
         )
     }

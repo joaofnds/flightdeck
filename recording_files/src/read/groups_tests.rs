@@ -452,6 +452,46 @@ fn an_app_s_groups_read_under_many_measures_read_as_under_each_measure_alone() {
 }
 
 #[test]
+fn a_day_counts_the_app_and_each_group_under_their_own_measures() {
+    // Read two sealed minutes in a day with different absences across the minute boundary.
+    // Compare each span with independent reads. Remove the exact CPU column so
+    // falling back to individual seconds cannot pass for a successful summary.
+    let (_scratch, path, first) = statuses_sealed("read-selected-day");
+    for minute in [first, first + MINUTE] {
+        columns_edited(&path, minute, |columns| {
+            columns.retain(|column| column.id != ids::group_seconds(CPU));
+        });
+    }
+    let read = |measures: &[usize]| {
+        let app = (KeyKind::Bundle, STEADY.as_bytes().to_vec());
+        let mut points =
+            Points::with_app_alone(&[], app.clone(), measures).with_groups(app, measures);
+        Reader::new()
+            .read_at(&path, first..first + 86_400, Level::TenSeconds, &mut points)
+            .unwrap();
+        assert!(!points.incomplete());
+        points
+    };
+    let together = read(&DESKTOP_MEASURES);
+    for measure in DESKTOP_MEASURES {
+        let alone = read(&[measure]);
+        for start in (first..first + 2 * MINUTE).step_by(10) {
+            let apps = |points: &Points| points.ranked_apps_in(measure, start..start + 10).unwrap();
+            let groups =
+                |points: &Points| points.ranked_groups_in(measure, start..start + 10).unwrap();
+            let totals = apps(&together);
+            let ranked = groups(&together);
+            assert_eq!(totals.ranked().len(), 1);
+            assert_eq!(ranked.ranked().len(), 2);
+            for (combined, single) in [(totals, apps(&alone)), (ranked, groups(&alone))] {
+                assert_eq!(combined.evidence(), single.evidence());
+                assert_eq!(group_readings(&combined), group_readings(&single));
+            }
+        }
+    }
+}
+
+#[test]
 fn an_app_s_groups_read_under_many_measures_keep_each_measure_s_own_evidence() {
     // Goal: one read of an App's groups under many measures counts each member under each
     // measure by that measure's own status, so one measure's loss leaves the others measured.
@@ -530,12 +570,19 @@ fn a_members_column_with_a_byte_past_its_members_refuses_every_measure() {
 
     let points = groups_read(&path, first..first + MINUTE, &DESKTOP_MEASURES);
 
-    assert!(points.incomplete());
-    for measure in DESKTOP_MEASURES {
-        let groups = points.ranked_groups(measure).unwrap();
-        assert_eq!(groups.evidence().refused, MINUTE, "measure {measure}");
-        assert_eq!(groups.evidence().measured, 0, "measure {measure}");
-        assert!(groups.ranked().is_empty(), "measure {measure}");
+    let app = (KeyKind::Bundle, STEADY.as_bytes().to_vec());
+    let mut spans = Points::new(&[]).with_groups(app, &DESKTOP_MEASURES);
+    Reader::new()
+        .read_at(&path, first..first + MINUTE, Level::Minute, &mut spans)
+        .unwrap();
+    for read in [points, spans] {
+        assert!(read.incomplete());
+        for measure in DESKTOP_MEASURES {
+            let groups = read.ranked_groups(measure).unwrap();
+            assert_eq!(groups.evidence().refused, MINUTE, "measure {measure}");
+            assert_eq!(groups.evidence().measured, 0, "measure {measure}");
+            assert!(groups.ranked().is_empty(), "measure {measure}");
+        }
     }
 }
 

@@ -22,6 +22,7 @@ use crate::lines::counts::{self, Count};
 
 use crate::machine::Kind;
 use crate::minute::ids;
+use crate::minute::members::SelectedStatuses;
 use crate::names::FileName;
 use crate::period::{Period, PeriodFile, Source};
 use crate::summary::{Name, Named, Reading, SeriesSummary, Summarized};
@@ -876,8 +877,21 @@ impl FileDecoder {
         )?;
         spans.counts_take(minute.column(file, counts::MINUTE_COUNTS)?, 10)?;
         let mut read = Vec::new();
+        // An App and its groups use different row numbers in the same members column.
+        let (_, apps, groups) = spans.asked();
+        let mut totals =
+            (apps.alone.is_some() && apps.measures.len() > 1).then(SelectedStatuses::default);
+        let mut ranked = groups
+            .filter(|asked| asked.measures.len() > 1)
+            .map(|_| SelectedStatuses::default());
         for owners in owners_read(spans.asked()) {
-            read.push(Arc::new(self.read_apps_spans_minute(file, owners)?));
+            let selected = match owners.1 {
+                Owners::GroupsOf(_) => ranked.as_mut(),
+                Owners::App(_) | Owners::Apps => totals.as_mut(),
+            };
+            read.push(Arc::new(
+                self.read_apps_spans_minute(file, owners, selected)?,
+            ));
         }
         spans.owners.extend(read);
         spans.verify(&sources, &[run])
