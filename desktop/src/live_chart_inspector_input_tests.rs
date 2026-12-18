@@ -66,6 +66,38 @@ fn the_drawn_data_row_includes_the_completed_mean_the_command_reports(cx: &mut T
 }
 
 #[gpui::test]
+fn inspection_shows_the_selected_reading_and_the_first_peak_in_its_interval(
+    cx: &mut TestAppContext,
+) {
+    // Hover just after the minute begins. All readings tie, so the first tick wins.
+    static SELECTOR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let first = OPENED_SECOND - 60;
+    let recording = InputHarness::recording();
+    append_readings(
+        &Recording::open(&recording).unwrap(),
+        [1; 16],
+        first,
+        &[&[("power_watts", 0, 8.0)][..]; 60],
+    );
+    let mut harness = InputHarness::open_over(cx, "energy", recording);
+    let driver = &mut harness.driver;
+    driver.hover_second_on("live-energy-plot", first + 2);
+
+    let selector = SELECTOR.get_or_init(|| {
+        let time = crate::live_presentation::clock(first, true);
+        format!("chart-tooltip-stats:live-energy:0:Mean 8 W   ·   Peak 8 W at {time}")
+    });
+    assert!(driver.reading_is_visible("chart-tooltip-row:live-energy:0:Whole machine:8 W"));
+    assert!(
+        driver.context.debug_bounds(selector).is_some(),
+        "{selector}"
+    );
+    driver.leave_plot("live-energy-plot", PlotExit::Top);
+    assert!(driver.context.debug_bounds(selector).is_none());
+    harness.teardown();
+}
+
+#[gpui::test]
 fn chart_data_opens_the_visible_series_statistics_and_closes(cx: &mut TestAppContext) {
     // Open the production Data control and read the composed sample statistics, then dismiss it.
     let mut harness = InputHarness::setup_power_gap(cx);

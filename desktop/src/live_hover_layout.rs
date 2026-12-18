@@ -269,6 +269,9 @@ impl LiveDashboard {
             return;
         }
 
+        // The tooltip needs the freshly painted width to pick its mean interval,
+        // even if the resize left the pointer on the very same second.
+        cx.notify();
         let fraction =
             f32::from(window.mouse_position().x - bounds.left()) / f32::from(bounds.size.width);
         let Some(second) = self

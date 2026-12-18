@@ -51,8 +51,8 @@ impl LiveDashboard {
                 .mt(BAND_TOP)
                 .h(charts::PLOT_INSETS.top + band_height + charts::PLOT_INSETS.bottom)
                 .child(plot)
-                .child(super::chart_cursor(cursor, true))
-                .children(self.chart_tooltip(panel, index, cursor)),
+                .child(super::chart_cursor(cursor, true, None))
+                .children(self.chart_tooltip(panel, index, cursor, cx)),
             measured,
             panel,
             cx,

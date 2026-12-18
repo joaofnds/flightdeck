@@ -264,6 +264,7 @@ pub(crate) fn prepare_lines(
             maximum: scale.maximum,
             count: values.len(),
             positions: panel.positions.as_deref(),
+            places: panel.places.as_deref(),
             segments: panel.segments.as_deref(),
             lower: inspection.lower,
             clock,
@@ -302,7 +303,7 @@ fn prepare_lines_partial_spans(
     let spans: Vec<(usize, u64)> = (inspection.lower..=inspection.upper)
         .filter_map(|index| {
             // An empty chart still has a view at index zero until its readings arrive.
-            let second = clock.second_of(*positions.get(index)?)?;
+            let second = clock.second_at(positions, panel.places.as_deref(), index)?;
             // Floors, to the span the reading's first second lies in.
             Some((index, clock.covered(second).start / span_seconds))
         })
@@ -372,6 +373,7 @@ pub(crate) struct Geometry<'a> {
     pub(crate) maximum: f32,
     pub(crate) count: usize,
     pub(crate) positions: Option<&'a [f32]>,
+    places: Option<&'a [crate::data::Peak]>,
     pub(crate) segments: Option<&'a [u64]>,
     pub(crate) lower: usize,
     /// When each reading was taken, or `None` for a chart that draws its readings evenly apart.
@@ -388,6 +390,7 @@ impl Geometry<'_> {
         Some(ClockedReadings {
             clock: self.clock?,
             positions: self.positions?,
+            places: self.places,
             lower: self.lower,
         })
     }
@@ -1117,6 +1120,20 @@ impl ReadingClock {
         window_fraction(offset, self.window.span)
     }
 
+    /// A named tick has an exact second. Inverting its rounded plot position can put
+    /// a tick just before a boundary into the next interval.
+    fn second_at(
+        &self,
+        positions: &[f32],
+        places: Option<&[crate::data::Peak]>,
+        index: usize,
+    ) -> Option<u64> {
+        match places {
+            Some(places) => Some(places.get(index)?.wall_second),
+            None => self.second_of(*positions.get(index)?),
+        }
+    }
+
     /// The second a reading at `position` across the window was taken in, or `None` for a reading
     /// before the clock's zero.
     fn second_of(&self, position: f32) -> Option<u64> {
@@ -1198,6 +1215,7 @@ struct ClockedReadings<'a> {
     clock: ReadingClock,
     /// Where each of the panel's readings sits across its window.
     positions: &'a [f32],
+    places: Option<&'a [crate::data::Peak]>,
     /// The index in `positions` of the first reading in view.
     lower: usize,
 }
@@ -1206,7 +1224,7 @@ impl ClockedReadings<'_> {
     /// A view can keep one point before the window when the window is empty.
     fn at(&self, offset: usize) -> Option<(u64, std::ops::Range<u64>)> {
         // An empty inspection has a placeholder at zero, without a position.
-        let second = self.clock.second_of(*self.positions.get(offset)?)?;
+        let second = self.clock.second_at(self.positions, self.places, offset)?;
         let covered = self.clock.covered(second);
         (covered.end >= self.clock.window.first).then_some((second, covered))
     }
@@ -1755,6 +1773,54 @@ mod live_tests {
     }
 
     #[test]
+    fn a_tick_just_before_the_boundary_stays_in_its_recorded_second_on_screen_and_on_hover() {
+        // The last half millisecond rounds forward when recovered from the plot position.
+        // The five recorded seconds still make one complete mean, including the first peak.
+        let mut panel = live_panel(
+            3600,
+            &[Some(10.0), Some(5.0), Some(5.0), Some(5.0), Some(5.0)],
+        );
+        panel.positions = Some(
+            (0..5_u16)
+                .map(|offset| (f32::from(offset) + 0.9995) / 900.0)
+                .collect(),
+        );
+        panel.places = Some(
+            (0..5)
+                .map(|tick| crate::data::Peak {
+                    run: [1; 16],
+                    part: 0,
+                    tick,
+                    wall_second: 3600 + tick,
+                })
+                .collect(),
+        );
+        let inspection = Inspection {
+            lower: 0,
+            selected: 3,
+            upper: 4,
+        };
+        let mut plot = plot_at(0.0, 0.0);
+        plot.size.width = px(720.0);
+        let mut drawn = Vec::new();
+        prepare_lines(&panel, plot, inspection, &[], |_, values, geometry| {
+            paint_line_runs_curves(values, geometry, |curve| {
+                drawn.extend(
+                    curve
+                        .readings
+                        .iter()
+                        .map(|reading| (reading.second, reading.top)),
+                );
+            });
+        });
+        assert_eq!(drawn, [(3604, 6.0)]);
+        let interval = trend::Interval::at(&panel, &[], plot.size.width, 3604, 3603).unwrap();
+        let stats = interval.statistics(&panel.lines[0]).unwrap();
+        assert_eq!(stats.mean.to_bits(), 6.0_f32.to_bits());
+        assert_eq!(stats.second, 3600);
+    }
+
+    #[test]
     fn adjacent_means_allow_fifteen_idle_seconds_but_no_lost_reading_or_restart() {
         // The readings fall in adjacent ten-second spans, sixteen idle seconds apart.
         // Repeating a second shortens the pause to fifteen seconds.
@@ -2041,6 +2107,7 @@ mod live_tests {
             maximum: 100.0,
             count: positions.len() - lower,
             positions: Some(positions),
+            places: None,
             segments: None,
             lower,
             clock: Some(ReadingClock::of(

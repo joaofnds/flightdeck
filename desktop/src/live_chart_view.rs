@@ -116,14 +116,17 @@ impl LiveDashboard {
             "a timeline draws through live_timeline"
         );
         let height = PLOT_HEIGHT;
+        let pointer = self.chart_pointer.filter(|_| {
+            self.reading_target_source().map(SharedString::as_ref) == Some(panel.id.as_str())
+        });
         let chart = self
             .chart_events(
                 div()
                     .relative()
                     .h(px(height))
                     .child(plot)
-                    .child(chart_cursor(cursor, false))
-                    .children(self.chart_tooltip(panel, index, cursor)),
+                    .child(chart_cursor(cursor, false, pointer))
+                    .children(self.chart_tooltip(panel, index, cursor, cx)),
                 measured,
                 panel,
                 cx,
@@ -1163,7 +1166,11 @@ fn app_chart_reading(panel: &Panel, index: Option<usize>) -> String {
 
 /// The cursor over a chart. A state timeline draws it dashed and always, as the prototype does,
 /// and a line chart draws it solid while the pointer is over it or a second is pinned.
-fn chart_cursor(fraction: Option<f32>, dashed: bool) -> impl IntoElement {
+fn chart_cursor(
+    fraction: Option<f32>,
+    dashed: bool,
+    pointer: Option<gpui::Point<gpui::Pixels>>,
+) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, (), window, _| {
@@ -1173,6 +1180,15 @@ fn chart_cursor(fraction: Option<f32>, dashed: bool) -> impl IntoElement {
             let rect = charts::plot_bounds(bounds);
             let x = rect.origin.x + rect.size.width * fraction;
             if !dashed {
+                if let Some(position) = pointer.filter(|position| rect.contains(position)) {
+                    window.paint_quad(fill(
+                        Bounds::new(
+                            point(rect.origin.x, position.y),
+                            size(rect.size.width, px(1.0)),
+                        ),
+                        charts::cursor_color(),
+                    ));
+                }
                 window.paint_quad(fill(
                     Bounds::new(point(x, rect.origin.y), size(px(1.0), rect.size.height)),
                     charts::cursor_color(),

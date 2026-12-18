@@ -7,7 +7,7 @@ use gpui::{
 use num_traits::ToPrimitive;
 
 use crate::chart_axes::TimeWindow;
-use crate::charts::trend::{Mean, Trends};
+use crate::charts::trend::{Interval, Mean, Trends};
 use crate::charts::{GRID, MUTED, PANEL};
 use crate::data::{LineExtremes, Panel, Peak};
 use crate::live_controls::control;
@@ -605,6 +605,7 @@ impl LiveDashboard {
         panel: &Panel,
         index: Option<usize>,
         fraction: Option<f32>,
+        cx: &gpui::App,
     ) -> Option<gpui::Div> {
         if self.reading_target_source().map(SharedString::as_ref) != Some(panel.id.as_str()) {
             return None;
@@ -612,21 +613,38 @@ impl LiveDashboard {
 
         let second = self.reading_target()?.second;
         let fraction = fraction?;
-        let indices: Vec<_> = (0..panel.lines.len().min(16))
-            .filter(|line| self.chart_series_visible(panel, *line))
+        let indices = (0..panel.lines.len().min(CHART_LINES_MAX))
+            .filter(|line| self.chart_series_visible(panel, *line));
+        let interval =
+            index.and_then(|_| self.tooltip_interval(panel, second, indices.clone().count(), cx));
+        let rows: Vec<_> = indices
+            .map(|line| {
+                let statistics = interval
+                    .as_ref()
+                    .and_then(|span| span.statistics(&panel.lines[line]));
+                (line, statistics)
+            })
             .collect();
+        let interval = interval.filter(|_| rows.iter().any(|(_, statistics)| statistics.is_some()));
         let mut tooltip = div()
             .debug_selector(|| format!("chart-tooltip:{}", panel.id))
-            .w(px(252.0))
+            .w(px(if interval.is_some() {
+                INTERVAL_WIDTH
+            } else {
+                252.0
+            }))
             .p(px(10.0))
-            .rounded(px(3.0))
+            .rounded(px(8.0))
+            .shadow_md()
             .border_1()
             .border_color(rgb(GRID))
             .bg(rgb(0x11_12_17))
             .text_size(px(12.0))
-            .child(div().mb(px(4.0)).child(clock(second, true)));
-        for (rank, line_index) in indices.into_iter().enumerate() {
-            tooltip = tooltip.child(self.chart_tooltip_row(panel, line_index, index, rank));
+            .line_height(px(18.0))
+            .child(tooltip_header(second, interval.as_ref()));
+        for (rank, (line_index, statistics)) in rows.into_iter().enumerate() {
+            tooltip =
+                tooltip.child(self.chart_tooltip_row(panel, line_index, index, rank, statistics));
         }
 
         // The padding keeps the pointer clear of the tooltip on whichever side it flips to.
@@ -644,22 +662,110 @@ impl LiveDashboard {
         )
     }
 
+    fn tooltip_interval<'panel>(
+        &self,
+        panel: &'panel Panel,
+        second: u64,
+        rows: usize,
+        cx: &gpui::App,
+    ) -> Option<Interval<'panel>> {
+        if self.files_read_spans()
+            || self
+                .preview
+                .as_ref()
+                .is_some_and(|preview| preview.retarget_geometry)
+            || !interval_fits(self.viewport_size, rows)
+        {
+            return None;
+        }
+        Interval::at(
+            panel,
+            &self.chart_hidden(panel),
+            self.plots.last_width(&panel.id, cx)?,
+            self.files_newest_second()?,
+            second,
+        )
+    }
+
     fn chart_tooltip_row(
         &self,
         panel: &Panel,
         line_index: usize,
         index: Option<usize>,
         rank: usize,
+        statistics: Option<crate::charts::trend::Statistics>,
     ) -> gpui::Div {
         let line = &panel.lines[line_index];
-        let reading = self.chart_line_reading(panel, line_index, index);
-        tooltip_row(crate::charts::color(&line.color), &line.name, &reading).debug_selector(|| {
+        let reading = if index.is_some_and(|offset| line.idle_at(offset)) {
+            "Idle".to_owned()
+        } else {
+            self.chart_line_reading(panel, line_index, index)
+        };
+        let row = tooltip_row(crate::charts::color(&line.color), &line.name, &reading);
+        let detail = statistics.map(|stats| {
+            let unit = line.unit.as_deref().unwrap_or(&panel.unit);
+            let mean = super::line_reading(panel, Some(stats.mean), unit);
+            let peak = super::line_reading(panel, Some(stats.peak), unit);
+            let time = clock(stats.second, true);
+            let label = if stats.active_only {
+                "Active mean"
+            } else {
+                "Mean"
+            };
+            let text = format!("{label} {mean}   ·   Peak {peak} at {time}");
+            div()
+                .debug_selector(|| format!("chart-tooltip-stats:{}:{rank}:{text}", panel.id))
+                .pl(px(TOOLTIP_SWATCH + TOOLTIP_GAP))
+                .text_color(rgb(MUTED))
+                .text_size(px(11.0))
+                .line_height(px(15.0))
+                .child(text)
+        });
+        row.children(detail).debug_selector(|| {
             format!(
                 "chart-tooltip-row:{}:{rank}:{}:{reading}",
                 panel.id, line.name
             )
         })
     }
+}
+
+const INTERVAL_WIDTH: f32 = 316.0;
+
+/// Leave room beside even a centered pointer. In a short window keep all readings
+/// ahead of extra statistics. Allow a second line for long units in the detail.
+fn interval_fits(viewport: gpui::Size<gpui::Pixels>, rows: usize) -> bool {
+    let Some(rows) = rows.to_f32() else {
+        unreachable!("a tooltip has at most sixteen rows");
+    };
+    let padding = 2.0 * TOOLTIP_POINTER_GAP;
+    viewport.width >= px(2.0 * (INTERVAL_WIDTH + padding))
+        && viewport.height >= px(padding + 52.0 + rows * (22.0 + 30.0))
+}
+
+/// The pointer's own second stays distinct from the interval behind the drawn trend.
+fn tooltip_header(second: u64, interval: Option<&Interval<'_>>) -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .pb(px(6.0))
+        .mb(px(4.0))
+        .border_b_1()
+        .border_color(rgb(GRID))
+        .child(
+            div()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(clock(second, true)),
+        )
+        .children(interval.map(|interval| {
+            let first = clock(interval.first, true);
+            let last = clock(interval.first + interval.seconds - 1, true);
+            div()
+                .text_size(px(11.0))
+                .text_color(rgb(MUTED))
+                .child(format!("{} s  ·  {first}–{last}", interval.seconds))
+        }))
 }
 
 /// One series in a tooltip: its swatch, name and value on a line, and the coverage that
@@ -1343,6 +1449,76 @@ mod tests {
         // A rounded window can extend past the last tick of a growing summary.
         let growing = super::Trends::new(&panel, inspection, &[], px(270.0), 1018).unwrap();
         assert_eq!(growing.mean(line, Some(1011)), None);
+    }
+
+    #[test]
+    fn interval_details_leave_room_for_the_pointer_and_every_series() {
+        // Nine Apps fit vertically but not beside the pointer. The disk chart has
+        // sixteen series, which fit across a wide window but need more height.
+        let fits =
+            |width, height, rows| super::interval_fits(gpui::size(px(width), px(height)), rows);
+        assert!(!fits(600.0, 600.0, 9));
+        assert!(!fits(1200.0, 500.0, 16));
+        assert!(fits(1200.0, 700.0, 9));
+        assert!(fits(1200.0, 1000.0, 16));
+    }
+
+    #[test]
+    fn hovering_beside_a_spike_gives_its_first_second_and_the_mean_of_just_that_span() {
+        // Put a higher value outside the span and visit the low second after a three-tick peak.
+        let mut values = [Some(20.0); 21];
+        values[4] = Some(110.0);
+        values[11..14].fill(Some(100.0));
+        let panel = clocked_panel(121, &values);
+        let interval = super::Interval::at(&panel, &[], px(270.0), 1020, 1014).unwrap();
+        let stats = interval.statistics(&panel.lines[0]).unwrap();
+        assert_eq!(stats.mean.to_bits(), 36.0_f32.to_bits());
+        assert_eq!(stats.peak.to_bits(), 100.0_f32.to_bits());
+        assert_eq!(stats.second, 1011);
+        assert!(super::Interval::at(&panel, &[], px(270.0), 1018, 1014).is_none());
+        assert!(super::Interval::at(&panel, &[], px(270.0), 1020, 1004).is_none());
+    }
+
+    #[test]
+    fn hovering_never_calls_an_average_or_a_fragment_an_exact_peak() {
+        // Alter one tick away from the pointer. A measured zero still has a peak of zero.
+        let mut panel = clocked_panel(121, &[Some(0.0); 21]);
+        let statistics = |panel: &crate::data::Panel| {
+            super::Interval::at(panel, &[], px(270.0), 1020, 1014)?.statistics(&panel.lines[0])
+        };
+        assert_eq!(
+            statistics(&panel).unwrap().peak.to_bits(),
+            0.0_f32.to_bits()
+        );
+        let mut combined = vec![false; 21];
+        combined[11] = true;
+        panel.lines[0].combined = Some(combined.into());
+        assert!(statistics(&panel).is_none());
+        panel.lines[0].combined = None;
+        panel.lines[0].values[11] = None;
+        assert!(statistics(&panel).is_none());
+        panel.lines[0].values[11] = Some(0.0);
+        panel.places = None;
+        assert!(statistics(&panel).is_none());
+    }
+
+    #[test]
+    fn idle_time_qualifies_the_mean_and_lost_evidence_withholds_it() {
+        // A monitored idle tick has no frequency. A subtotal cannot establish a peak.
+        let mut panel = clocked_panel(121, &[Some(10.0); 21]);
+        panel.lines[0].values[10] = None;
+        panel.lines[0].idle.push(10);
+        let interval = super::Interval::at(&panel, &[], px(270.0), 1020, 1014).unwrap();
+        let statistics = interval.statistics(&panel.lines[0]).unwrap();
+        assert!(statistics.active_only);
+        assert_eq!(statistics.mean.to_bits(), 10.0_f32.to_bits());
+        let lost = recording_files::read::Evidence {
+            missing: 1,
+            ..Default::default()
+        };
+        panel.lines[0].losses.push((12, lost));
+        let interval = super::Interval::at(&panel, &[], px(270.0), 1020, 1014).unwrap();
+        assert!(interval.statistics(&panel.lines[0]).is_none());
     }
 
     #[test]
