@@ -34,7 +34,6 @@ macro_rules! page_keeps_layout_cases {
 }
 
 page_keeps_layout_cases! {
-    overview_keeps_its_layout_when_its_first_readings_arrive, "overview", 1320.0;
     cpu_keeps_its_layout_when_its_first_readings_arrive, "cpu", 1320.0;
     cpu_keeps_its_stacked_layout_when_its_first_readings_arrive, "cpu", 1099.0;
     gpu_keeps_its_layout_when_its_first_readings_arrive, "gpu", 1320.0;
@@ -43,6 +42,24 @@ page_keeps_layout_cases! {
     storage_keeps_its_layout_when_its_first_readings_arrive, "storage", 1320.0;
     network_keeps_its_layout_when_its_first_readings_arrive, "network", 1320.0;
     battery_keeps_its_layout_when_its_first_readings_arrive, "battery", 1320.0;
+}
+
+#[gpui::test]
+fn overview_keeps_its_layout_when_its_first_readings_arrive(cx: &mut TestAppContext) {
+    // Goal: when a recorded model identifies the drawing, its heading and figure appear
+    // below everything else without moving any chart or row the user was already reading.
+    // Method: compare the bounds across the first readings and check the two new rows.
+    let mut harness = open_over_no_second(cx, "overview");
+    let before = harness.driver.page_layout(1320.0);
+    harness.driver.collect_first_seconds_of_nine_apps();
+    let after = harness.driver.page_layout_like(1320.0, &before);
+
+    let (unchanged, added) = after.rows.split_at(before.rows.len());
+    assert_eq!(before.charts, after.charts);
+    assert_eq!(before.rows, unchanged);
+    let keys: Vec<&str> = added.iter().map(|(key, _)| key.as_str()).collect();
+    assert_eq!(keys, ["overview-heading-MacBook", "hardware"]);
+    harness.teardown();
 }
 
 #[gpui::test]

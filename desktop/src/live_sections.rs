@@ -104,7 +104,6 @@ impl Row {
     pub(crate) fn disclosure_section(&self) -> Option<Section> {
         match self {
             Self::Disclosure(section) => Some(*section),
-            Self::Inventory => Some(Section::ComputerReference),
             _ => None,
         }
     }

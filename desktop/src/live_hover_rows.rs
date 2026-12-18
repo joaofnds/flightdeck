@@ -28,6 +28,9 @@ impl LiveDashboard {
     /// The rows of the current route's page.
     pub(crate) fn reading_rows(&self) -> Vec<Row> {
         if self.request.route == "computer" {
+            if self.has_schematic() {
+                return vec![Row::Inventory, Row::Disclosure(Section::ComputerReference)];
+            }
             return vec![Row::Inventory];
         }
 
@@ -388,8 +391,10 @@ impl LiveDashboard {
         if self.sections.expanded(Section::OverviewContext) {
             self.reading_rows_overview_context(rows);
         }
-        rows.push(Row::Heading("MacBook".into()));
-        rows.push(Row::Hardware);
+        if self.has_schematic() {
+            rows.push(Row::Heading("MacBook".into()));
+            rows.push(Row::Hardware);
+        }
     }
 
     /// The columns of the Overview's top-app grid, two at most, so its four cards fill whole

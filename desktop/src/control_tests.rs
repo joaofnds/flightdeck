@@ -806,6 +806,8 @@ fn page_answers_the_callouts_of_the_hardware_figure(cx: &mut TestAppContext) {
     assert_eq!(row["callouts"][2]["title"], "CPU");
     assert_eq!(row["callouts"][2]["reading"], "61.5 °C");
     assert_eq!(row["failures"], json!([]));
+    let reference = harness.driver.page_row("computer", "disclosure");
+    assert_eq!(reference["section"], "computer-reference");
     harness.teardown();
 }
 
@@ -926,12 +928,22 @@ fn page_answers_the_note_on_process_grouping(cx: &mut TestAppContext) {
 #[gpui::test]
 fn page_answers_the_mac_the_computer_page_describes(cx: &mut TestAppContext) {
     // Goal: the Computer page's card answers the Mac it describes and each specification.
-    // Method: record three seconds of a run whose facts name no model, chip or memory, open
-    // Computer, send page, and read the card's row.
+    // Method: record two seconds whose facts name no model, chip or memory. Ask both pages
+    // about the hardware and check that Computer still shows each unavailable specification.
     let mut harness = ControlHarness::setup(cx);
-    harness.driver.draw_every_reading_to(10_000);
+    harness.driver.draw_readings_to(10_000);
 
+    harness.driver.page_row("overview", "summary");
+    let overview = harness.driver.page();
+    assert!(
+        overview["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["kind"] != "hardware" && row["title"] != "MacBook")
+    );
     let row = harness.driver.page_row("computer", "inventory");
+    assert_eq!(harness.driver.page()["rows"].as_array().unwrap().len(), 1);
 
     assert_eq!(row["title"], "This Mac");
     assert_eq!(row["note"], "Current hardware inventory");

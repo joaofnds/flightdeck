@@ -281,10 +281,10 @@ const OVERVIEW_BY_APP: [&str; 4] = [
 ];
 
 #[gpui::test]
-fn overview_lays_out_its_artwork_before_the_files_hold_a_second(cx: &mut TestAppContext) {
-    // Goal: Overview places the hardware figure and its status under the room its charts hold
-    // before the files hold a reading, so the first reading pushes nothing down, and a page
-    // without the figure lays out none.
+fn overview_keeps_its_status_without_guessing_the_hardware_before_a_reading(
+    cx: &mut TestAppContext,
+) {
+    // Goal: Overview shows its status while waiting for the first reading and its model.
     // Method: open Overview over a recording that holds no second, tick it and read its rows,
     // then move it to the CPU page and read them again.
     let recording = recording_path("files-chart-artwork");
@@ -303,7 +303,7 @@ fn overview_lays_out_its_artwork_before_the_files_hold_a_second(cx: &mut TestApp
     page.update(cx, |page, cx| page.navigate("cpu", cx));
 
     let cpu = page.read_with(cx, |page, _| has(page, |row| matches!(row, Row::Hardware)));
-    assert_eq!((overview, cpu), ((true, true), false));
+    assert_eq!((overview, cpu), ((false, true), false));
 }
 
 #[gpui::test]
@@ -313,9 +313,10 @@ fn a_window_opened_to_show_the_hardware_scrolls_to_it(cx: &mut TestAppContext) {
     // Method: open Overview over the files of a morning run as such a launch opens it, draw it,
     // and read whether the list left its top and the hardware figure's row lies inside the
     // list's viewport.
-    let (recording, newest) = recording_of_a_morning_run("files-chart-reveal-hardware");
+    let recording = recording_path("files-chart-reveal-hardware");
+    append_every_reading(&Recording::open(&recording).unwrap(), [1; 16], MORNING);
     let (page, mut context) =
-        window_from_files_after(cx, "overview", recording, newest + 1, |page| {
+        window_from_files_after(cx, "overview", recording, MORNING + 3, |page| {
             page.reveal_hardware = true;
         });
     context.run_until_parked();
@@ -2865,16 +2866,27 @@ fn a_shown_overview_s_hardware_figure_reads_the_newest_second_of_the_files(
     // second, open Overview over the files, tick it, and read the figure's CPU temperature and use.
     let recording = recording_path("files-chart-hardware");
     let first = now_second() - 3;
-    append_readouts(
-        &Recording::open(&recording).unwrap(),
-        first,
-        [(50.0, 0), (55.0, 1), (61.5, 2)],
-    );
+    let opened = Recording::open(&recording).unwrap();
+    let mut appender =
+        crate::live_projection::files_projection::tests::macbook_appender(&opened, [1; 16]);
+    let mut second = Second::new();
+    for (tick, celsius) in (0..).zip([50.0, 55.0, 61.5]) {
+        cpu_second_at(&mut second, first + tick, tick);
+        second.machine.push(files_value("cpu_celsius", 0, celsius));
+        let outcome = appender.append(&second, |_| unreachable!("no processes"));
+        assert_eq!(outcome, Outcome::Written);
+    }
+    appender.close();
     let page = page_from_files(cx, "overview", recording);
 
     tick_and_read(cx, &page);
 
     let figure = page.read_with(cx, |page, _| {
+        assert!(
+            page.rows
+                .iter()
+                .any(|row| matches!(row, crate::live_dashboard::Row::Hardware))
+        );
         let (readings, failures) = page.live_hardware_readings();
         (readings.temperatures[0], readings.utilization[0], failures)
     });

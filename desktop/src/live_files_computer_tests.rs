@@ -7,8 +7,8 @@ use recording_files::lifecycle::{Appender, AppenderStart, Recording, Run, Shared
 use recording_files::names::open_name;
 
 use super::tests::{MORNING, append_at, hold_second, set_mode, window_from_files_on};
-use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::close_dashboard_window;
+use crate::live_dashboard::{LiveDashboard, Row};
 use crate::live_projection::files_projection::tests::recording_path;
 
 /// The facts of the Mac the tests' runs record, an M5 Pro Mac of 64 GiB.
@@ -83,6 +83,7 @@ fn the_computer_page_of_files_that_hold_no_reading_shows_its_facts_loading(
         context.debug_bounds(selector.leak()).is_some()
     });
     assert_eq!(loading, [true; 5]);
+    assert!(!reference_shown(&mut context));
     close_dashboard_window(&mut context, &page);
 }
 
@@ -114,6 +115,7 @@ fn the_computer_page_after_a_read_that_failed_shows_its_facts_unavailable(cx: &m
         context.debug_bounds(selector.leak()).is_some()
     });
     assert_eq!(shown, [false, true]);
+    assert!(!reference_shown(&mut context));
     close_dashboard_window(&mut context, &page);
 }
 
@@ -124,18 +126,50 @@ fn a_second_held_of_an_earlier_run_shows_the_facts_of_the_mac_that_run_recorded(
     // Goal: under a hold, every page shows the held second's readings, so where another Mac
     // recorded a later run, the Computer page shows the facts of the Mac that recorded the held
     // second (GLOSSARY Hold; TASK-224.8 observation 1).
-    // Method: append three seconds from `MORNING` through run 1 of this Mac, then three through
-    // run 2 of another Mac. Open the Computer page over the files, hold run 1's oldest second,
-    // and read the model identifier its card shows.
+    // Method: record two Macs in the same minute with run IDs in reverse order.
+    // Open Computer on the newer Mac and then hold the older Mac's first second.
     let recording = recording_path("files-computer-held-run");
     let opened = Recording::open(&recording).unwrap();
-    append_ticks(&opened, [1; 16], &THIS_MAC, MORNING);
-    append_ticks(&opened, [2; 16], &OTHER_MAC, MORNING + 3);
+    append_ticks(&opened, [2; 16], &THIS_MAC, MORNING);
+    append_ticks(&opened, [1; 16], &OTHER_MAC, MORNING + 3);
     let (page, mut context) = window_from_files_on(cx, "computer", recording, MORNING + 6);
+    assert!(!reference_shown(&mut context));
 
     hold_second(&page, &mut context, MORNING);
 
     assert_eq!(models_shown(&mut context), [true, false]);
+    assert!(reference_shown(&mut context));
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn overview_shows_the_macbook_only_for_the_recorded_model_it_depicts(cx: &mut TestAppContext) {
+    // Goal: a MacBook heading and drawing describe only the Mac that recorded the selection.
+    // Method: switch the hold between a supported model, a different model and a reading
+    // with the same chip and no model identifier. Check both rows on every switch.
+    let recording = recording_path("files-overview-held-model");
+    let opened = Recording::open(&recording).unwrap();
+    append_ticks(&opened, [1; 16], &THIS_MAC, MORNING);
+    append_ticks(&opened, [2; 16], &OTHER_MAC, MORNING + 3);
+    let unnamed = Facts {
+        model: None,
+        ..THIS_MAC
+    };
+    append_ticks(&opened, [3; 16], &unnamed, MORNING + 6);
+    let (page, mut context) = window_from_files_on(cx, "overview", recording, MORNING + 9);
+
+    for (second, expected) in [(6, false), (0, true), (3, false), (0, true), (6, false)] {
+        hold_second(&page, &mut context, MORNING + second);
+        let rows = page.read_with(&context, |page, _| {
+            let heading = page
+                .rows
+                .iter()
+                .any(|row| matches!(row, Row::Heading(text) if text == "MacBook"));
+            let figure = page.rows.iter().any(|row| matches!(row, Row::Hardware));
+            (heading, figure)
+        });
+        assert_eq!(rows, (expected, expected), "second {second}");
+    }
     close_dashboard_window(&mut context, &page);
 }
 
@@ -269,6 +303,12 @@ fn models_held(
     let models = models_shown(&mut context);
     close_dashboard_window(&mut context, &page);
     models
+}
+
+fn reference_shown(context: &mut gpui::VisualTestContext) -> bool {
+    context
+        .debug_bounds("computer-schematic-reference")
+        .is_some()
 }
 
 /// Whether the Computer page's model card in `context` names this Mac's model, and whether it

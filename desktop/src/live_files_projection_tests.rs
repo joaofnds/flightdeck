@@ -575,7 +575,7 @@ pub(crate) fn append_every_reading_of_apps(
     apps: usize,
 ) {
     assert!(apps <= EVERY_READING_APPS.len());
-    let mut appender = appender_start_of_levels(recording, run, [6, 12]);
+    let mut appender = macbook_appender(recording, run);
     let (_, machine, labels) = files_second();
     let mut second = Second::new();
 
@@ -635,13 +635,24 @@ pub(crate) fn append_every_reading_of_apps(
 
 /// An appender of run `run` of a chip whose facts name one Super and one Performance CPU.
 pub(crate) fn appender_start(recording: &Recording, run: [u8; 16]) -> Appender {
-    appender_start_of_levels(recording, run, [1, 1])
+    appender_start_of_levels(recording, run, [1, 1], None)
+}
+
+/// The `MacBook` the hardware drawing depicts, with six Super and twelve Performance CPUs.
+pub(crate) fn macbook_appender(recording: &Recording, run: [u8; 16]) -> Appender {
+    appender_start_of_levels(recording, run, [6, 12], Some(b"Mac17,8"))
 }
 
 /// An appender of run `run` of a chip whose facts name `cpus[0]` Super and `cpus[1]` Performance
 /// CPUs.
-fn appender_start_of_levels(recording: &Recording, run: [u8; 16], cpus: [u32; 2]) -> Appender {
+fn appender_start_of_levels(
+    recording: &Recording,
+    run: [u8; 16],
+    cpus: [u32; 2],
+    model: Option<&[u8]>,
+) -> Appender {
     let facts = Facts {
+        model,
         levels: Some([
             PerformanceLevel {
                 name: b"Super",

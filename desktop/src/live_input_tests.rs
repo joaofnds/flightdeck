@@ -29,7 +29,14 @@ fn append_readings(
     first: u64,
     seconds: &[&[(&str, u32, f64)]],
 ) {
-    let mut appender = appender_start(recording, run);
+    append_readings_in(appender_start(recording, run), first, seconds);
+}
+
+fn append_readings_in(
+    mut appender: recording_files::lifecycle::Appender,
+    first: u64,
+    seconds: &[&[(&str, u32, f64)]],
+) {
     let mut second = Second::new();
 
     for (tick, readings) in (0..).zip(seconds) {

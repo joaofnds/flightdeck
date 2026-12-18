@@ -2,7 +2,8 @@ use gpui::{TestAppContext, px, size};
 use recording_files::lifecycle::Recording;
 
 use super::resource::battery_readings;
-use super::{InputDriver, InputHarness, OPENED_SECOND, PlotExit, append_readings};
+use super::{InputDriver, InputHarness, OPENED_SECOND, PlotExit, append_readings_in};
+use crate::live_projection::files_projection::tests::macbook_appender;
 
 #[gpui::test]
 fn the_hardware_figure_s_battery_reads_the_hovered_second_then_the_newest(cx: &mut TestAppContext) {
@@ -67,9 +68,8 @@ impl InputHarness {
     fn setup_hardware(cx: &mut TestAppContext, seconds: &[&[(&str, u32, f64)]]) -> Self {
         let recording = Self::recording();
         let count = u64::try_from(seconds.len()).unwrap();
-        append_readings(
-            &Recording::open(&recording).unwrap(),
-            [1; 16],
+        append_readings_in(
+            macbook_appender(&Recording::open(&recording).unwrap(), [1; 16]),
             OPENED_SECOND - count,
             seconds,
         );

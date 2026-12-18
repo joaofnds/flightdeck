@@ -23,8 +23,7 @@ const fn link(text: &'static str, url: &'static str) -> Run {
     }
 }
 
-/// The reference assembly the hardware drawing follows, as the prototype names it. It is
-/// reference data and stays the same whatever Mac the page runs on.
+/// The assembly the hardware drawing depicts, verified for this model alone.
 const ASSEMBLY: &str = "MacBook Pro 16″ · 2026 · Apple M5 Pro · Mac17,8 · A3428";
 
 const PARAGRAPHS: [&[Run]; 4] = [
@@ -84,16 +83,13 @@ const PARAGRAPHS: [&[Run]; 4] = [
     ],
 ];
 
-pub(super) fn view(
-    dashboard: &crate::live_dashboard::LiveDashboard,
-    cx: &mut Context<crate::live_dashboard::LiveDashboard>,
-) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(14.0))
-        .child(model_card(&model_card_text(dashboard)))
-        .child(schematic_reference(dashboard, cx))
+impl crate::live_dashboard::LiveDashboard {
+    /// Only a successful read of the selected Mac's model can identify the assembly.
+    pub(crate) fn has_schematic(&self) -> bool {
+        self.files_summary()
+            .and_then(|summary| summary["machine_model"].as_str())
+            == Some("Mac17,8")
+    }
 }
 
 /// The model card's rows: those of the facts of the second the files show, loading until a file
@@ -119,9 +115,8 @@ pub(crate) struct ModelCard {
 pub(crate) fn model_card_text(dashboard: &crate::live_dashboard::LiveDashboard) -> ModelCard {
     let inventory = model_card_inventory(dashboard);
     assert!(inventory.len() <= 16);
-    let model = inventory_value(&inventory, "Model identifier");
-    let (title, generation) = match (model, dashboard.source()) {
-        ("Mac17,8", _) => ("MacBook Pro", "16-inch · 2026"),
+    let (title, generation) = match (dashboard.has_schematic(), dashboard.source()) {
+        (true, _) => ("MacBook Pro", "16-inch · 2026"),
         (_, SourceMode::Live) => ("This Mac", "Current hardware inventory"),
         (_, SourceMode::Recorded) => ("The Mac that recorded", "Saved hardware inventory"),
     };
@@ -134,7 +129,7 @@ pub(crate) fn model_card_text(dashboard: &crate::live_dashboard::LiveDashboard) 
 }
 
 /// The card `card` describes a Mac with.
-fn model_card(card: &ModelCard) -> impl IntoElement {
+pub(super) fn model_card(card: &ModelCard) -> impl IntoElement {
     let title = card.title;
     let generation = card.generation;
     div()
@@ -234,7 +229,7 @@ fn model_card_specifications(specifications: &[(&'static str, String); 5]) -> im
     rows
 }
 
-fn schematic_reference(
+pub(super) fn schematic_reference(
     dashboard: &crate::live_dashboard::LiveDashboard,
     cx: &mut Context<crate::live_dashboard::LiveDashboard>,
 ) -> impl IntoElement {

@@ -185,6 +185,9 @@ impl LiveDashboard {
             }
             Row::EnergyCooling { fans, thermal } => self.energy_cooling(&[fans, thermal], cx),
             Row::Heading(title) => heading(title).into_any_element(),
+            Row::Disclosure(Section::ComputerReference) => {
+                computer_view::schematic_reference(self, cx).into_any_element()
+            }
             Row::Disclosure(section) => self.disclosure(*section, cx).into_any_element(),
             Row::Hardware => self.live_hardware().into_any_element(),
             Row::App(app_index) => {
@@ -195,7 +198,9 @@ impl LiveDashboard {
                 let last = !matches!(self.rows.get(index + 1), Some(Row::Executable(_)));
                 self.executable_row(*executable_index, last, cx)
             }
-            Row::Inventory => self.computer(cx).into_any_element(),
+            Row::Inventory => {
+                computer_view::model_card(&computer_view::model_card_text(self)).into_any_element()
+            }
             Row::Spacer(height) => div().h(*height).into_any_element(),
         }
     }
@@ -333,10 +338,6 @@ impl LiveDashboard {
             .zip(keys)
             .map(|(row, key)| (key, row.name, row.reading))
             .collect()
-    }
-
-    fn computer(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        computer_view::view(self, cx)
     }
 }
 

@@ -92,6 +92,8 @@ pub struct Points {
     facts: Option<(Minute, FileFacts)>,
     /// A preview of an older run may need its own boot time and CPU levels.
     different_facts: bool,
+    /// Order merged seconds by the readings themselves. Run IDs need not increase over time.
+    newest_reading: Option<ReadingName>,
     /// The seconds of each line that a file holds and the read could not take, since the file's
     /// bytes failed their checks.
     gaps: Vec<Gap>,
@@ -246,6 +248,7 @@ impl Points {
             highs: Vec::new(),
             facts: None,
             different_facts: false,
+            newest_reading: None,
             gaps: Vec::new(),
             incomplete: false,
             apps: AppsAsked::default(),
@@ -714,6 +717,7 @@ impl Points {
         self.highs.clear();
         self.facts = None;
         self.different_facts = false;
+        self.newest_reading = None;
         self.gaps.clear();
         self.incomplete = false;
     }
@@ -875,11 +879,14 @@ impl Points {
         self.incomplete |= other.incomplete;
         self.gaps_take(&other.gaps, seconds);
         if let Some(facts) = &other.facts
-            && self.places.len() > count
+            && let Some(newest) = self.places[count..].iter().map(Place::name).max()
         {
             self.different_facts |=
                 other.different_facts || self.facts.as_ref().is_some_and(|held| held.1 != facts.1);
-            facts_newer(&mut self.facts, facts);
+            if self.newest_reading.is_none_or(|held| newest > held) {
+                self.newest_reading = Some(newest);
+                self.facts = Some(facts.clone());
+            }
         }
     }
 
