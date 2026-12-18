@@ -822,6 +822,7 @@ pub(crate) fn execute(
         "rows" => Ok(rows(dashboard.read(cx))),
         "page" => Ok(dashboard.read(cx).page_report(cx)),
         "chart" => dashboard.read(cx).chart_report(word(words, 1)?),
+        "changes" => dashboard.update(cx, |page, cx| page.change_command(words, cx)),
         "hovers" => Ok(dashboard.read(cx).hover_timings.report()),
         "show" => {
             dashboard.update(cx, |dashboard, cx| dashboard.window_show(window, cx));
@@ -1022,6 +1023,7 @@ const HELP: &[&str] = &[
     "page",
     "chart PANEL_ID",
     "rows",
+    "changes [pick|close|cpu|memory|writes|events]",
     "hovers",
     "show",
     "close",

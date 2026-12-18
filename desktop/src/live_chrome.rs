@@ -295,7 +295,9 @@ impl LiveDashboard {
             return controls;
         }
         let latest = self.latest_button(cx).into_any_element();
-        controls.child(self.time_controls(self.range_buttons(latest, cx).into_any_element(), cx))
+        controls
+            .children(self.change_controls(cx))
+            .child(self.time_controls(self.range_buttons(latest, cx).into_any_element(), cx))
     }
 
     /// Returns to the latest reading, and is disabled while the charts already follow it.

@@ -182,6 +182,20 @@ Enter does, and `step end` leaves it, as Escape does.
 range, and `range reset` returns to the last 15 minutes or the shorter retention period, which
 `page` answers under `range_resets` beside the minutes shown under `range_minutes`.
 
+To compare two points, click a spike, select **What changed?**, then click another point.
+The report puts the earlier reading first. **Back to chart** or Escape keeps the original pin.
+The points must be different seconds less than an hour apart on the same boot.
+
+In `flightctl`, use `hold SECOND`, `changes pick`, then `hold OTHER_SECOND`. Send `changes` to
+read the report once its state changes from `loading` to `ready` or `failed`. Use
+`changes cpu|memory|writes|events` to select a tab, `changes pick` to choose another point
+or `changes close` to return. The eight largest increases or decreases on each side compare
+the same process identities and programs at both times. App values sum those matched
+processes. CPU uses percent of one core, memory uses footprint and writes use bytes per second.
+For points up to 60 seconds apart in one recorder run, Events lists up to 50 observed starts
+and 50 observed exits after the earlier reading through the later one. The time is when the
+collector noticed the event. An exit alone does not establish why a process stopped.
+
 For private Q4 checks, send `range extended` in a controlled window or a
 `flightctl --recording` session. The picker adds 6 hours, a day, a week and 30 days
 as retention permits. Custom ranges reach the shorter of retention and 90 days.

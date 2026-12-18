@@ -136,6 +136,7 @@ pub struct LiveDashboard {
     /// tooltip beside it. None while no plot is under the pointer.
     pub(crate) chart_pointer: Option<gpui::Point<gpui::Pixels>>,
     pub(crate) pointer: crate::live_hover::controller::PointerPlace,
+    changes: changes::State,
     pub(crate) chart_inspector: Option<crate::live_chart_view::inspector::ChartInspector>,
     pub preview: Option<crate::live_hover::Preview>,
     pub(crate) hover_timings: crate::live_hover::timings::HoverTimings,
@@ -340,6 +341,7 @@ impl LiveDashboard {
             chart_hover: None,
             chart_pointer: None,
             pointer: crate::live_hover::controller::PointerPlace::InsideWindow,
+            changes: changes::State::default(),
             chart_inspector: None,
             preview: None,
             hover_timings: crate::live_hover::timings::HoverTimings::new(),
@@ -544,6 +546,7 @@ impl LiveDashboard {
     }
 
     pub(crate) fn switch_route(&mut self, route: &str) {
+        self.changes.close();
         self.native.close_time_menu();
         self.settings.open = false;
         if self.request.route != route {
@@ -622,6 +625,9 @@ impl LiveDashboard {
     /// window they were drawn in, and asks the reader for no window around it. A saved
     /// recording's page selects it, which lays the window around it.
     pub(crate) fn pin_target(&mut self, target: crate::live_hover::Target, cx: &mut Context<Self>) {
+        if self.compare_target(&target, cx) {
+            return;
+        }
         self.pinning = Pinning::Pinned;
         if let Some(last) = self.live_window_last() {
             self.hold_target(target, last, cx);
@@ -821,6 +827,9 @@ pub(crate) use files_chart::Clock;
 #[path = "live_hold.rs"]
 mod hold;
 
+#[path = "live_changes.rs"]
+mod changes;
+
 #[cfg(test)]
 #[path = "live_input_tests.rs"]
 pub(crate) mod input_tests;
@@ -861,6 +870,14 @@ impl LiveDashboard {
             .child(body)
     }
 
+    fn close_overlay(&mut self) -> bool {
+        if self.native.time_menu_open {
+            self.native.close_time_menu();
+            return true;
+        }
+        self.chart_inspector.is_none() && self.changes.close()
+    }
+
     fn render_shell(
         &self,
         root_focus: &gpui::FocusHandle,
@@ -890,8 +907,7 @@ impl LiveDashboard {
             .line_height(gpui::relative(1.5))
             .on_key_down(crate::live_controls::keyboard_navigation)
             .capture_key_down(cx.listener(|page, event: &gpui::KeyDownEvent, _, cx| {
-                if page.native.time_menu_open && event.keystroke.key == "escape" {
-                    page.native.close_time_menu();
+                if event.keystroke.key == "escape" && page.close_overlay() {
                     cx.stop_propagation();
                     cx.notify();
                 }
@@ -914,7 +930,9 @@ impl LiveDashboard {
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .child(self.navigation(cx))
+                    .when(!self.changes.showing(), |row| {
+                        row.child(self.navigation(cx))
+                    })
                     .child(body),
             )
             .children(self.chart_inspector_overlay(cx))
@@ -958,6 +976,10 @@ impl Render for LiveDashboard {
         }
 
         let root_focus = self.install_root_focus(window, cx);
+        // Picking a point or replacing the chart removes the focused control.
+        if std::mem::take(&mut self.changes.restore_focus) {
+            window.focus(&root_focus, cx);
+        }
         self.hardware_state.begin_frame(
             self.settings.animate_fans
                 && !self.settings.open
@@ -997,7 +1019,10 @@ impl Render for LiveDashboard {
             });
         }
 
-        let body = if self.settings.open {
+        let body = if self.changes.showing() {
+            self.reading_viewport(window.viewport_size());
+            self.changes_view(cx).into_any_element()
+        } else if self.settings.open {
             self.settings_view(cx).into_any_element()
         } else if let Some(processes) = self.process_view(cx) {
             processes

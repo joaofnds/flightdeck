@@ -203,3 +203,47 @@ impl InputDriver {
         self.context.run_until_parked();
     }
 }
+
+#[gpui::test]
+fn comparing_backwards_orders_the_readings_and_preserves_the_pin(cx: &mut TestAppContext) {
+    // Pin 8 W, then click the earlier 90 W reading. Closing must restore the 8 W pin.
+    let mut harness = InputHarness::setup_power_gap(cx);
+    let driver = &mut harness.driver;
+    let latest = driver.second_position("live-energy-plot", 899.5 / 900.0);
+    driver.context.simulate_click(latest, Modifiers::none());
+    driver.context.run_until_parked();
+    driver.chart_control("What changed?");
+    let earlier = driver.previous_second_position();
+    driver.context.simulate_click(earlier, Modifiers::none());
+    driver.context.run_until_parked();
+    assert!(driver.reading_is_visible("change:90 W:8 W"));
+    driver.chart_control("Events");
+    assert!(driver.reading_is_visible("changes-events"));
+    driver.chart_control("Back to chart");
+    assert_eq!(
+        driver
+            .view
+            .read_with(&driver.context, |page, _| page.pinned_second()),
+        Some(OPENED_SECOND - 1)
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_repeated_point_can_be_repicked_or_cancelled(cx: &mut TestAppContext) {
+    // Select the same second twice, then return to the original chart with Escape.
+    let mut harness = InputHarness::setup_power_gap(cx);
+    let driver = &mut harness.driver;
+    let earlier = driver.previous_second_position();
+    driver.context.simulate_click(earlier, Modifiers::none());
+    driver.context.run_until_parked();
+    driver.chart_control("What changed?");
+    let repeated = driver.previous_second_position();
+    driver.context.simulate_click(repeated, Modifiers::none());
+    driver.context.run_until_parked();
+    driver.chart_control("Pick again");
+    driver.press("escape");
+    assert!(driver.reading_is_visible("What changed?"));
+    assert_eq!(driver.pinned_second(), Some(OPENED_SECOND - 2));
+    harness.teardown();
+}
