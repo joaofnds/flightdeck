@@ -325,9 +325,8 @@ fn measure_action(suite: &Suite<'_>, action: &str, route: &str, second: u64) -> 
             .last()
             .and_then(|s| s.parse::<u64>().ok())
             .ok_or_else(|| io::Error::other("no requested hover second"))?;
-        let report = suite.wait("hovers", |report| {
-            hover(report, id).is_some_and(|h| h["complete_ms"].is_number())
-        })?;
+        // A hover enters the history only once, even when it ended before the read.
+        let report = suite.wait("hovers", |report| hover(report, id).is_some())?;
         return hover_time(&report, id, route, requested);
     }
     let sample = &reply["sample"];
@@ -364,7 +363,7 @@ fn hover_time(report: &Value, id: u64, route: &str, second: u64) -> io::Result<f
     )?;
     hit["complete_ms"]
         .as_f64()
-        .ok_or_else(|| io::Error::other("hover did not complete"))
+        .ok_or_else(|| io::Error::other(format!("hover {id} ended early or its read failed")))
 }
 
 fn motion(suite: &Suite<'_>, pid: u32, result: &mut Value) -> io::Result<()> {
@@ -466,7 +465,8 @@ mod tests {
         );
         assert!(hover_time(&history, 4, "apps", 19).is_err());
         assert!(hover_time(&history, 4, "overview", 18).is_err());
-        assert!(hover_time(&history, 3, "apps", 18).is_err());
+        let ended = hover_time(&history, 3, "apps", 18).unwrap_err();
+        assert_eq!(ended.to_string(), "hover 3 ended early or its read failed");
         assert!(hover_time(&history, 2, "apps", 18).is_err());
     }
 
