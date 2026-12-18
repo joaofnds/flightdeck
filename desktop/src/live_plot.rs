@@ -106,6 +106,24 @@ pub(crate) enum Frame {
 }
 
 impl Frame {
+    /// Aim at the visible part of a second as it enters from the right.
+    #[cfg(feature = "automation")]
+    pub(crate) fn hover_fraction(self, axis: TimeWindow, second: u64) -> Option<f32> {
+        let middle = axis.fraction_of(second)?;
+        let Self::Slide { remaining, .. } = self else {
+            return Some(middle);
+        };
+        let offset = second - axis.first;
+        let visible = (axis.span - offset).to_f32()? - remaining;
+        if visible <= 0.0 {
+            return None;
+        }
+        if visible > 0.5 {
+            return Some(middle);
+        }
+        Some((offset.to_f32()? + visible * 0.5) / axis.span.to_f32()?)
+    }
+
     /// Spread a tick over its whole second. Aim for half a physical pixel per step,
     /// using quarter pixels for slow plots where that takes at most six steps.
     fn delay(self, width: Pixels, scale: f32) -> Option<Duration> {
@@ -427,12 +445,16 @@ impl Plots {
 
     /// Bounds and time axis from the same frame the pointer will hit.
     #[cfg(feature = "automation")]
-    pub(crate) fn measured(&self, id: &str, cx: &App) -> Option<(Bounds<Pixels>, TimeWindow)> {
+    pub(crate) fn measured(
+        &self,
+        id: &str,
+        cx: &App,
+    ) -> Option<(Bounds<Pixels>, TimeWindow, Frame)> {
         let views = self.clock.views.borrow();
         let held = views.get(id).filter(|held| held.drawn)?;
         let plot = held.view.read(cx);
 
-        Some((plot.measured.get(), plot.shown.time?))
+        Some((plot.measured.get(), plot.shown.time?, plot.rendered))
     }
 
     /// The ids of the charts whose plots the last frame drew, those in view. Only the charts

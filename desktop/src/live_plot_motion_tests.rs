@@ -324,6 +324,27 @@ fn a_live_tick_slides_one_second_of_the_axis_at_each_speed() {
 }
 
 #[test]
+#[cfg(feature = "automation")]
+fn hover_aims_inside_the_visible_part_of_a_sliding_second() {
+    // At 1.75 seconds of travel the penultimate second has only its first quarter in view.
+    let axis = TimeWindow {
+        first: 100,
+        span: 60,
+    };
+    let frame = Frame::Slide {
+        span: 60,
+        remaining: 1.75,
+        time_left: 1.0,
+    };
+    let fraction = frame.hover_fraction(axis, 158).unwrap();
+    assert_eq!(axis.second_at(fraction), Some(158));
+    let width = px(300.0);
+    assert!(width * fraction + frame.offset(width) < width);
+    assert_eq!(frame.hover_fraction(axis, 159), None);
+    assert_eq!(frame.hover_fraction(axis, 157), axis.fraction_of(157));
+}
+
+#[test]
 fn a_five_minute_plot_keeps_moving_up_to_the_next_tick() {
     // Follow an old peak through the final eighth of a second and into the next slide.
     let start = Instant::now();

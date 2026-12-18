@@ -267,9 +267,7 @@ fn execute_hold_highest(
     Ok(Value::Null)
 }
 
-/// Moves the pointer over a second of a chart, to the middle of that second across the plot the
-/// window drew, so the page shows the second's readings as a hover does. The words give the
-/// chart's id and the second.
+/// Moves the pointer over the requested second on the chart the window drew.
 fn execute_hover(
     words: &[&str],
     dashboard: &Entity<LiveDashboard>,
@@ -290,7 +288,7 @@ fn execute_hover(
     )
 }
 
-/// The point of the window at the middle of `second` across the plot of the chart `id`, and
+/// The point of the window inside the visible part of `second` on the chart `id`, and
 /// halfway down it. Refuses a chart whose plot the window does not draw there, as one the page
 /// has below what the window shows, and names the row to bring into view.
 fn execute_hover_position(
@@ -310,9 +308,9 @@ fn execute_hover_position(
             row.layout_key()
         )
     };
-    let (bounds, axis) = dashboard.plots.measured(id, cx).ok_or_else(outside)?;
-    let fraction = axis
-        .fraction_of(second)
+    let (bounds, axis, frame) = dashboard.plots.measured(id, cx).ok_or_else(outside)?;
+    let fraction = frame
+        .hover_fraction(axis, second)
         .ok_or_else(|| format!("the chart {id} has not drawn second {second} yet"))?;
     let plot = charts::plot_bounds(bounds);
     let position = point(plot.origin.x + plot.size.width * fraction, plot.center().y);
