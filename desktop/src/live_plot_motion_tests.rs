@@ -74,6 +74,42 @@ fn redraw_of_one_legend_stays_with_its_neighbor_between_timer_ticks(cx: &mut gpu
 }
 
 #[gpui::test]
+fn a_slide_resumes_at_the_current_time_after_every_line_left(cx: &mut gpui::TestAppContext) {
+    // Let the last timer fire over two timelines, then scroll back before the next tick.
+    let start = Instant::now();
+    let lines = |first| ["live-memory", "live-energy"].map(|id| resource_plot(id, "line", first));
+    let (page, context) = cx.add_window_view(|_, _| Pair {
+        plots: Plots::new(),
+        lines: lines(100),
+        now: start,
+    });
+    context.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let clock = Rc::clone(&page.read(cx).plots.clock);
+        let draw = |now, lines, window: &mut Window, cx: &mut App| {
+            page.update(cx, |page, cx| {
+                page.now = now;
+                page.lines = lines;
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        };
+        draw(start, lines(101), window, cx);
+        let states =
+            ["live-memory-pressure", "live-thermal"].map(|id| resource_plot(id, "timeline", 101));
+        draw(start, states, window, cx);
+        clock.advance(start + Duration::from_millis(50), cx);
+        let back = start + Duration::from_millis(750);
+        draw(back, lines(101), window, cx);
+
+        let plot = clock.views.borrow()["live-memory"].view.read(cx);
+        assert_eq!(plot.rendered.offset(px(600.0)), px(2.5));
+        let next = clock.timer.borrow().as_ref().unwrap().0;
+        assert!(next > back && next < start + Duration::from_secs(1));
+    });
+}
+
+#[gpui::test]
 fn a_line_entering_mid_slide_stays_with_its_neighbor_at_an_early_tick(
     cx: &mut gpui::TestAppContext,
 ) {

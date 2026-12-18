@@ -227,7 +227,14 @@ impl Render for Plot {
             }
             _ => Frame::Still,
         };
-        let width = charts::plot_bounds(self.measured.get()).size.width;
+        // A plot entering mid-slide has no layout yet. Use the viewport for
+        // its first timer so a wide line cannot wait half a second to move.
+        let bounds = self.measured.get();
+        let width = if bounds.size.width == Pixels::ZERO {
+            window.viewport_size().width
+        } else {
+            charts::plot_bounds(bounds).size.width
+        };
         #[cfg(any(test, feature = "automation"))]
         {
             self.rendered = frame;
@@ -439,7 +446,12 @@ impl Plots {
     /// Lets go of the plots the last frame did not draw, before the page draws the next.
     pub(crate) fn begin_frame(&mut self, following: Option<Instant>) {
         self.following = following;
-        if following.is_none() {
+        if let Some(now) = following {
+            // After all moving lines leave the viewport the clock stops ticking.
+            if self.clock.timer.borrow().is_none() {
+                self.clock.now.set(now.max(self.clock.now.get()));
+            }
+        } else {
             self.clock.timer.take();
             self.clock.last.set(None);
         }
