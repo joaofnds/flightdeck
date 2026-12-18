@@ -152,6 +152,10 @@ struct Work {
     cancelled: Arc<AtomicBool>,
 }
 
+fn searchable(seconds: &Range<u64>) -> bool {
+    seconds.end - seconds.start <= crate::time_range::LOADED_SECONDS
+}
+
 impl LiveDashboard {
     pub(crate) fn inspecting_processes(&self) -> bool {
         self.incident.borrow().inspection.is_some()
@@ -161,19 +165,31 @@ impl LiveDashboard {
         self.incident.borrow_mut().cancel_inspection();
     }
 
-    pub(crate) fn find_processes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(chart) = self.files_chart_shown() else {
-            return;
-        };
+    /// Search only the selection already drawn on Apps. The incident reader
+    /// accepts an hour of history or one tick inside a longer interval.
+    fn process_search_source(&self) -> Option<(&super::FilesChart, Option<u64>)> {
+        let chart = self.files_chart_shown()?;
         let controls = chart
             .pending
             .as_ref()
             .map_or_else(|| GroupControls::of(self), |pending| pending.controls);
+        let second = controls.exact_second(chart);
+        let range = &chart.panels_seconds;
+        if range.is_empty() || (second.is_none() && !searchable(range)) {
+            return None;
+        }
+        Some((chart, second))
+    }
+
+    pub(crate) fn find_processes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((chart, exact)) = self.process_search_source() else {
+            return;
+        };
         let mut seconds = chart.panels_seconds.clone();
         let kept_from = Ok(chart.kept_from);
         let mut whole = None;
         let mut held = None;
-        if let Some(second) = controls.exact_second(chart) {
+        if let Some(second) = exact {
             whole = Some(seconds);
             seconds = second..second.strict_add(1);
             held = chart.displayed_reading();

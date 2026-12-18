@@ -157,7 +157,7 @@ impl Inspection {
         let shown = [
             ("apps", true),
             ("results", self.results_back_shown()),
-            ("whole-range", self.window.is_some()),
+            ("whole-range", self.whole_range_available()),
             ("all-groups", self.group.is_some()),
             ("retry", matches!(body, Body::Failed(_))),
             ("previous", previous.is_some()),

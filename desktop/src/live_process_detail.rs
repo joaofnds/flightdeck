@@ -22,7 +22,7 @@ use num_traits::ToPrimitive;
 mod control;
 
 const PAGE: usize = 8;
-const NO_READING: &str = "No reading at this second. Choose Whole range to search nearby.";
+const NO_READING: &str = "No reading at this second. Go back to Apps to select another time.";
 const SEARCHING: &str = "Searching the recording…";
 const READING_COUNTERS: &str = "Reading process counters…";
 
@@ -40,23 +40,27 @@ enum Body<'panel> {
 
 impl LiveDashboard {
     pub(crate) fn find_process_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .ml_auto()
-            .pl(px(8.0))
-            .flex_shrink_0()
-            .when(self.find_process_shown(), |bar| {
+        div().ml_auto().pl(px(8.0)).flex_shrink_0().when_else(
+            self.find_process_shown(),
+            |bar| {
                 bar.child(
                     control("Find process").on_click(cx.listener(|page, _, window, cx| {
                         page.find_processes(window, cx);
                     })),
                 )
-            })
+            },
+            |bar| {
+                bar.when(
+                    self.view_window()
+                        .is_some_and(|window| window.span > crate::time_range::LOADED_SECONDS),
+                    |bar| bar.child(note("Pin a time or zoom to 1 hour to find a process.")),
+                )
+            },
+        )
     }
 
-    /// Whether the App row shows Find process, which it does once the charts show a range to
-    /// search.
     pub(crate) fn find_process_shown(&self) -> bool {
-        self.view_window().is_some()
+        self.process_search_source().is_some()
     }
 
     pub(crate) fn process_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -206,6 +210,10 @@ impl LiveDashboard {
 }
 
 impl Inspection {
+    fn whole_range_available(&self) -> bool {
+        self.window.as_ref().is_some_and(super::searchable)
+    }
+
     fn interval(&self) -> String {
         let first = self.seconds.start;
         if self.window.is_some() {
@@ -237,7 +245,7 @@ impl Inspection {
                 cx.listener(|page, _, window, cx| page.process_results_back(window, cx)),
             ));
         }
-        if self.window.is_some() {
+        if self.whole_range_available() {
             filters =
                 filters.child(control("Whole range").on_click(
                     cx.listener(|page, _, window, cx| page.process_whole_range(window, cx)),
