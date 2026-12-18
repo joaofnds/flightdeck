@@ -461,7 +461,6 @@ fn paint_line_runs_curves(
 /// span mean each point stands for.
 #[derive(Debug)]
 struct Curve {
-    links: Vec<usize>,
     readings: Vec<CurveReading>,
     points: Vec<RunPoint>,
 }
@@ -489,7 +488,6 @@ fn run_curves(
             })
             .collect();
         return vec![Curve {
-            links: Vec::new(),
             readings: Vec::new(),
             points,
         }];
@@ -527,7 +525,7 @@ fn clocked_curves(
         if missing
             || previous.is_some_and(|end| covered.start > end)
             || (reading.is_some()
-                && active_end.is_some_and(|end| covered.start > end + IDLE_SECONDS_MAX))
+                && active_end.is_some_and(|end| idle_breaks_line(end, covered.start, span)))
         {
             finish_curve(&mut curves, &mut readings, &mut mean, geometry);
             active_end = None;
@@ -572,6 +570,17 @@ fn clocked_curves(
 /// The width of one trend point on a compact fifteen-minute plot.
 const IDLE_SECONDS_MAX: u64 = 15;
 
+/// An idle tick can share a mean with measured ticks. A whole span without
+/// a measurement has no point on the line, even at one-second resolution.
+fn idle_breaks_line(end: u64, next: u64, span: u64) -> bool {
+    if next <= end {
+        return false;
+    }
+
+    // Floor each second to the index of the span that contains it.
+    next - end > IDLE_SECONDS_MAX || next / span > (end - 1) / span + 1
+}
+
 fn finish_curve(
     curves: &mut Vec<Curve>,
     readings: &mut Vec<CurveReading>,
@@ -593,20 +602,8 @@ fn finish_curve(
             bottom: geometry.clock_point(clock, reading.second, reading.bottom),
         })
         .collect();
-    let mut links = Vec::new();
-    if geometry.line.is_some_and(|line| !line.idle.is_empty()) {
-        // Only a whole span without activity needs the thinner stroke.
-        // Floors to the clock-aligned spans containing the two measured points.
-        let span = clock.span_seconds(geometry.bounds.size.width);
-        for (index, pair) in readings.windows(2).enumerate() {
-            if pair[1].second / span > pair[0].second / span + 1 {
-                links.push(index + 1);
-            }
-        }
-    }
 
     curves.push(Curve {
-        links,
         readings: std::mem::take(readings),
         points,
     });
@@ -804,23 +801,18 @@ fn held_curve_paths(
 ) -> CurvePaths {
     assert!(curve.points.len() > 1);
     let look = CurveLook::of(line, panel);
-    let Curve {
-        readings,
-        points,
-        links,
-    } = curve;
+    let Curve { readings, points } = curve;
     let Some(frame) = frame else {
-        return curve_paths(look, &points, &links, geometry.bounds);
+        return curve_paths(look, &points, geometry.bounds);
     };
     // The points of a chart with no clock stand at no second, so no move finds them again.
     let Some(clock) = geometry.clock() else {
-        return curve_paths(look, &points, &links, geometry.bounds);
+        return curve_paths(look, &points, geometry.bounds);
     };
     assert_eq!(readings.len(), points.len());
 
     let window = clock.clock.window;
     let shape = CurveShape {
-        links,
         readings,
         look,
         scale: [geometry.minimum, geometry.maximum],
@@ -831,9 +823,7 @@ fn held_curve_paths(
         first: window.first,
         origin: geometry.bounds.origin,
     };
-    frame.paths(shape, place, |shape| {
-        curve_paths(look, &points, &shape.links, geometry.bounds)
-    })
+    frame.paths(shape, place, || curve_paths(look, &points, geometry.bounds))
 }
 
 /// How a line's curve is drawn, whatever its points.
@@ -981,7 +971,7 @@ impl CurveFrame<'_> {
         &mut self,
         shape: CurveShape,
         place: CurvePlace,
-        build: impl FnOnce(&CurveShape) -> CurvePaths,
+        build: impl FnOnce() -> CurvePaths,
     ) -> CurvePaths {
         if let Some(last) = self.last.next() {
             if last.shape == shape {
@@ -991,7 +981,7 @@ impl CurveFrame<'_> {
             }
         }
 
-        let paths = build(&shape);
+        let paths = build();
         self.builds.set(self.builds.get() + 1);
         if self.next.len() < HELD_CURVES_MAX {
             self.next.push(HeldCurve {
@@ -1009,7 +999,6 @@ impl CurveFrame<'_> {
 /// seconds its window spans. Two curves of one shape differ only by a move.
 #[derive(PartialEq)]
 struct CurveShape {
-    links: Vec<usize>,
     readings: Vec<CurveReading>,
     look: CurveLook,
     scale: [f32; 2],
@@ -1660,48 +1649,58 @@ mod live_tests {
     use super::*;
 
     #[test]
-    fn only_a_short_uninterrupted_idle_interval_gets_a_fine_link() {
-        // The second interval has sixteen idle seconds, the third lost a tick
-        // and the fourth straddles a restart. Only the first can be connected.
-        let mut values = [None; 40];
-        for index in [0, 16, 33, 36, 39] {
-            values[index] = Some(2.0);
-        }
+    fn idle_seconds_have_no_line_or_fill_at_full_detail() {
+        // Inspect the painted paths where each reading has its own point.
+        assert_idle_gap(1.0);
+    }
+
+    #[test]
+    fn a_whole_idle_span_has_no_line_or_fill_between_means() {
+        // The same five idle seconds occupy one whole span between measured means.
+        assert_idle_gap(5.0);
+    }
+
+    fn assert_idle_gap(scale: f32) {
+        let mut values = [Some(80.0); 25];
+        values[10..15].fill(None);
         let mut panel = live_panel(3600, &values);
-        panel.lines[0].idle = (1..39)
-            .filter(|index| ![16, 33, 34, 36].contains(index))
-            .collect();
-        panel.segments = Some((0..40).map(|index| u64::from(index > 37)).collect());
+        panel.maximum = Some(100.0);
+        panel.lines[0].idle = (10..15).collect();
         let inspection = Inspection {
             lower: 0,
-            selected: 1,
-            upper: 39,
+            selected: 12,
+            upper: 24,
         };
-        let mut runs = Vec::new();
 
-        prepare_lines(
-            &panel,
-            plot_at(0.0, 0.0),
-            inspection,
-            &[],
-            |_, values, geometry| {
-                paint_line_runs_curves(values, geometry, |curve| {
-                    runs.push((curve.points.len(), curve.links));
-                });
-            },
-        );
+        let mut plot = plot_at(0.0, 0.0);
+        plot.size.width = px(3600.0 / scale);
+        let mut paths = Vec::new();
+        prepare_lines(&panel, plot, inspection, &[], |line, values, geometry| {
+            paint_line_runs_curves(values, geometry, |curve| {
+                paths.push(held_curve_paths(line, &panel, curve, geometry, None));
+            });
+        });
 
-        assert_eq!(runs, [(2, vec![1]), (1, vec![]), (1, vec![]), (1, vec![])]);
+        let painted = |x: f32, y| {
+            paths.iter().any(|path| {
+                covers(path.stroke.as_ref().unwrap(), x / scale, y)
+                    || covers(&path.area.as_ref().unwrap().0, x / scale, y)
+            })
+        };
+        assert!(painted(30.0, 19.8));
+        assert!(painted(90.0, 40.0));
+        assert!(!painted(50.0, 19.8));
+        assert!(!painted(50.0, 40.0));
     }
 
     #[test]
     fn idle_seconds_add_neither_zero_nor_a_break_to_the_active_frequency_trend() {
-        // Two active ticks in each five-second span. A real hole in the third
-        // span must still separate the readings on its two sides.
+        // A measured zero and four average to two despite three idle ticks.
+        // A lost reading in the third span must split the line.
         let mut panel = live_panel(
             3600,
             &[
-                Some(2.0),
+                Some(0.0),
                 None,
                 Some(4.0),
                 None,
@@ -1743,28 +1742,26 @@ mod live_tests {
         assert_eq!(
             runs,
             [
-                vec![(3604, 3.0), (3609, 3.5), (3610, 2.0)],
+                vec![(3604, 2.0), (3609, 3.5), (3610, 2.0)],
                 vec![(3614, 1.0)]
             ]
         );
         assert_eq!(panel.lines[0].values[1], None);
         let trends = trend::Trends::new(&panel, inspection, &[], plot.size.width, 3614).unwrap();
         let line = &panel.lines[0];
-        assert!((trends.mean(line, Some(3602)).unwrap().value - 3.0).abs() < f32::EPSILON);
+        assert!((trends.mean(line, Some(3602)).unwrap().value - 2.0).abs() < f32::EPSILON);
         assert!((trends.mean(line, Some(3606)).unwrap().value - 3.5).abs() < f32::EPSILON);
         assert_eq!(trends.mean(line, Some(3610)), None);
     }
 
     #[test]
-    fn two_ticks_in_a_second_cannot_extend_idle_time_or_conceal_a_lost_reading() {
-        // Count fifteen idle seconds with a repeated tick. Remove the counters
-        // from the first copy and check that the second cannot cover that gap.
+    fn adjacent_means_allow_fifteen_idle_seconds_but_no_lost_reading_or_restart() {
+        // The readings fall in adjacent ten-second spans, sixteen idle seconds apart.
+        // Repeating a second shortens the pause to fifteen seconds.
         let mut values = [None; 18];
         values[0] = Some(2.0);
         values[17] = Some(3.0);
         let mut panel = live_panel(3600, &values);
-        let positions = panel.positions.as_mut().unwrap();
-        positions.copy_within(7..17, 8);
         let lengths = |panel: &Panel| {
             let inspection = Inspection {
                 lower: 0,
@@ -1772,22 +1769,24 @@ mod live_tests {
                 upper: 17,
             };
             let mut lengths = Vec::new();
-            prepare_lines(
-                panel,
-                plot_at(0.0, 0.0),
-                inspection,
-                &[],
-                |_, values, geometry| {
-                    paint_line_runs_curves(values, geometry, |curve| {
-                        lengths.push(curve.points.len());
-                    });
-                },
-            );
+            let mut plot = plot_at(0.0, 0.0);
+            plot.size.width = px(360.0);
+            prepare_lines(panel, plot, inspection, &[], |_, values, geometry| {
+                paint_line_runs_curves(values, geometry, |curve| {
+                    lengths.push(curve.points.len());
+                });
+            });
             lengths
         };
 
         panel.lines[0].idle = (1..17).collect();
+        assert_eq!(lengths(&panel), [1, 1]);
+        panel.positions.as_mut().unwrap().copy_within(7..17, 8);
         assert_eq!(lengths(&panel), [2]);
+        panel.segments = Some((0..18).map(|index| u64::from(index > 10)).collect());
+        assert_eq!(lengths(&panel), [1, 1]);
+        panel.segments = None;
+        // A second tick cannot cover a failed read at the same time.
         panel.lines[0].idle.retain(|index| *index != 7);
         assert_eq!(lengths(&panel), [1, 1]);
     }
@@ -1854,29 +1853,6 @@ mod live_tests {
     }
 
     #[test]
-    fn only_measured_segments_cast_a_fill() {
-        // Sample inside each band and inside the link where a full stroke would reach.
-        let points = area_points(20.0, &[(20.0, 100.0); 4]);
-        let look = CurveLook {
-            tint: BLUE,
-            dashed: false,
-            stacked: false,
-            opacity: 0.5,
-            negative: false,
-        };
-        let paths = curve_paths(look, &points, &[2], plot_at(0.0, 0.0));
-
-        let (area, _) = paths.area.unwrap();
-        assert!(covers(&area, 19.0, 40.0));
-        assert!(!covers(&area, 39.0, 40.0));
-        assert!(covers(&area, 59.0, 40.0));
-        let stroke = paths.stroke.unwrap();
-        assert!(covers(&stroke, 19.0, 20.7));
-        assert!(!covers(&stroke, 39.0, 20.7));
-        assert!(covers(&stroke, 39.0, 20.2));
-    }
-
-    #[test]
     fn a_narrow_spike_keeps_its_height_at_a_sharp_turn() {
         // A miter extended through this turn would be taller than the spike itself.
         let points = area_points(1.0, &[(95.0, 100.0), (5.0, 100.0), (95.0, 100.0)]);
@@ -1887,7 +1863,7 @@ mod live_tests {
             opacity: 0.0,
             negative: false,
         };
-        let path = curve_paths(look, &points, &[], plot_at(0.0, 0.0))
+        let path = curve_paths(look, &points, plot_at(0.0, 0.0))
             .stroke
             .unwrap();
 
@@ -2458,7 +2434,7 @@ mod live_tests {
             opacity: 0.5,
             negative: false,
         };
-        curve_paths(look, points, &[], plot_at(0.0, 0.0))
+        curve_paths(look, points, plot_at(0.0, 0.0))
             .area
             .map(|(area, _)| area)
     }
@@ -2489,7 +2465,7 @@ mod live_tests {
             })
             .collect();
 
-        let paths = curve_paths(look, &points, &[], plot_at(0.0, 0.0));
+        let paths = curve_paths(look, &points, plot_at(0.0, 0.0));
 
         let expected = linear_gradient(
             180.0,
@@ -2699,7 +2675,7 @@ mod live_tests {
         let heights = [(25.0, 25.0), (75.0, 75.0), (50.0, 75.0), (50.0, 75.0)];
         let points = area_points(30.0, &heights);
 
-        let paths = curve_paths(look, &points, &[], plot_at(0.0, 0.0));
+        let paths = curve_paths(look, &points, plot_at(0.0, 0.0));
 
         let expected = linear_gradient(
             180.0,

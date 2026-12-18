@@ -480,11 +480,11 @@ things follow, the last two by inference:
    reported active state has no active frequency. A disk direction with no completed operations
    and no elapsed request time has no mean latency. Breaking at each such tick can turn a
    trend into a scatter plot. In the one-second data, count those ticks toward time covered
-   but leave them out of the average. Where a whole span has no activity, draw only a thin
-   link between the measured points on either side, with no fill. Limit continuity to 15 idle
-   seconds, one point on a compact 15-minute chart. Longer pauses, missing counters with no
-   usable reading, missed ticks and changes of run break the line. An idle tick stays unavailable
-   on inspection. Coarser summaries do not retain this distinction.
+   but leave them out of the average. A whole span without a reading breaks the line and its
+   shading. Even a thin link suggested a value where the Data table had none. Keep the limit
+   of 15 idle seconds between readings in adjacent spans. Longer pauses, missing counters with
+   no usable reading, missed ticks and changes of run break the line. An idle tick stays
+   unavailable on inspection. Coarser summaries do not retain this distinction.
 
 Ideas from the sources not yet tried: a rate cue beside the current value, a normal range drawn
 behind the trend, and a per-core utilization heat map.

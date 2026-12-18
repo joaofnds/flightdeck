@@ -771,8 +771,8 @@ fn frequency(levels: Option<&[PerformanceLevel; 2]>) -> Specification {
     specification.help = "The mean clock of each core level while its cores were active, \
         weighting each clock state macOS reports by the time the cores spent in it. The clock \
         of each state comes from the power manager's own tables. macOS changes clock states as \
-        the work changes. The line averages active readings only. Thin links cross up to 15 \
-        idle seconds. A missed tick breaks the line.";
+        the work changes. Each point averages active readings only. A whole interval with \
+        no active reading leaves a gap. A missed tick breaks the line.";
     specification
 }
 

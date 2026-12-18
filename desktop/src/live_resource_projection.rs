@@ -110,7 +110,7 @@ pub(super) fn storage() -> Vec<Specification> {
             help: "Total completed-request duration divided by completed operations, weighted \
              across devices. This is not queue wait, a latency percentile or busy percentage. \
              Intervals without completed requests have no mean. The trend averages measured \
-             intervals only. Thin links cross up to 15 seconds without requests.",
+             intervals only. A whole chart interval without a completed request leaves a gap.",
         }),
         storage_pair(&StoragePair {
             id: "live-storage-errors",

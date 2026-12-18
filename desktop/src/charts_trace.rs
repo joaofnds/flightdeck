@@ -6,24 +6,13 @@ use gpui::{Bounds, Path, PathBuilder, Pixels, Point, point, px};
 pub(super) fn curve_paths(
     look: CurveLook,
     points: &[RunPoint],
-    links: &[usize],
     plot: Bounds<Pixels>,
 ) -> CurvePaths {
     assert!(points.len() > 1);
     let mut outline = Vec::with_capacity(points.len() * 2);
     outline.push(points[0]);
-    let mut cuts = Vec::with_capacity(links.len());
-    let mut first = 0;
-    for end in links.iter().copied().chain(std::iter::once(points.len())) {
-        let run = &points[first..end];
-        if first > 0 {
-            cuts.push(outline.len());
-            outline.push(run[0]);
-        }
-        for index in 1..run.len() {
-            outline_extend(&mut outline, run, index, look.stacked);
-        }
-        first = end;
+    for index in 1..points.len() {
+        outline_extend(&mut outline, points, index, look.stacked);
     }
 
     let stroke = if look.dashed {
@@ -34,12 +23,12 @@ pub(super) fn curve_paths(
         }
         built_path(dashed)
     } else {
-        stroke(&outline, &cuts, if look.stacked { 0.55 } else { 0.9 })
+        stroke(&outline, if look.stacked { 0.55 } else { 0.9 })
     };
     let area = if look.dashed || look.opacity <= 0.0 {
         None
     } else {
-        fill_between(&outline, &cuts).map(|path| {
+        fill_between(&outline).map(|path| {
             let fill = curve_fill(look, plot, path.bounds);
             (path, fill)
         })
@@ -136,24 +125,18 @@ fn triangle(path: &mut Path<Pixels>, corners: (Position, Position, Position)) {
 
 /// Join consecutive perpendicular cross sections into a ribbon. At a tight turn a long
 /// miter would add a false peak. Round the outside of that corner through its bisector.
-fn stroke(outline: &[RunPoint], mut cuts: &[usize], radius: f32) -> Option<Path<Pixels>> {
+fn stroke(outline: &[RunPoint], radius: f32) -> Option<Path<Pixels>> {
     let mut path = Path::new(outline[0].top);
     path.vertices.reserve_exact(6 * (outline.len() - 1));
     let mut previous = None;
-    for (index, pair) in outline.windows(2).enumerate() {
+    for pair in outline.windows(2) {
         let left = pair[0].top;
         let right = pair[1].top;
         let Some(normal) = stroke_normal(left, right, radius) else {
             continue;
         };
 
-        if cuts.first() == Some(&(index + 1)) {
-            cuts = &cuts[1..];
-            if let Some((start, offset, before)) = previous.take() {
-                stroke_strip(&mut path, start, offset, left, before);
-            }
-            stroke_strip(&mut path, left, normal * 0.55, right, normal * 0.55);
-        } else if let Some((start, offset, before)) = previous {
+        if let Some((start, offset, before)) = previous {
             let (end, join) = stroke_join(&mut path, left, before, normal, radius);
             stroke_strip(&mut path, start, offset, left, end);
             previous = Some((left, join, normal));
@@ -218,14 +201,9 @@ fn stroke_strip(
 
 /// Cut through a sign change at zero so neither half of a charge or discharge is
 /// double-painted. Start the gradient at the first piece that actually has height.
-fn fill_between(outline: &[RunPoint], mut cuts: &[usize]) -> Option<Path<Pixels>> {
+fn fill_between(outline: &[RunPoint]) -> Option<Path<Pixels>> {
     let mut area = None;
-    for (index, pair) in outline.windows(2).enumerate() {
-        if cuts.first() == Some(&(index + 1)) {
-            cuts = &cuts[1..];
-            continue;
-        }
-
+    for pair in outline.windows(2) {
         let [left, right] = [pair[0], pair[1]];
         let start = left.bottom.y - left.top.y;
         let end = right.bottom.y - right.top.y;
