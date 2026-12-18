@@ -5,6 +5,27 @@ use crate::convert::f64_from_u64;
 use crate::machine::{DisksScan, code};
 use crate::second::MachineValue;
 
+impl SecondReadings<'_> {
+    /// The scan state and whether it reported any physical disks.
+    pub(crate) fn disk_scan(&self) -> Option<(DisksScan, bool)> {
+        let scan = code("disks_scan_state");
+        if self.refused.contains(&scan) || self.refused.contains(&code("disk_failed")) {
+            return None;
+        }
+        let value = u64::try_from(reading_value(self.machine, scan)?).ok()?;
+        let state = [
+            DisksScan::Complete,
+            DisksScan::Failed,
+            DisksScan::Exhausted,
+            DisksScan::Partial,
+        ]
+        .into_iter()
+        .find(|state| state.value() == value)?;
+        let present = !readings_of(self.machine, code("disk_failed")).is_empty();
+        Some((state, present))
+    }
+}
+
 /// The readings of a disk line that sums `counter` of every disk: the scan's state, each disk's
 /// failure and the counter.
 pub(super) const fn sum_readings(counter: &str) -> [u16; 3] {

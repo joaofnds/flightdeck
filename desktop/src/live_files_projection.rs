@@ -8,7 +8,7 @@ use std::rc::Rc;
 use num_traits::ToPrimitive;
 use recording_files::level::Level;
 use recording_files::lines::{CpuLevel, Line, LoadWindow};
-use recording_files::machine::FANS_MAX;
+use recording_files::machine::{DisksScan, FANS_MAX};
 use recording_files::read::{Evidence, FileFacts, Place, Points, ReadingName};
 use serde_json::{Value, json};
 
@@ -239,6 +239,15 @@ pub fn readout_summary(points: &Points, index: usize, power: Option<&AppsPower>)
     };
     let mut summary = readout_summary_of(&beside, |line| points.value(index, line));
     summary["logical_cpu_count"] = Value::from(cpu_count(points, index));
+    let reason = match points.disk_scan(index) {
+        Some((DisksScan::Complete, true)) => None,
+        Some((DisksScan::Complete, false)) => Some("No physical disks reported"),
+        Some((DisksScan::Failed, _)) => Some("Disk scan failed"),
+        Some((DisksScan::Exhausted, _)) => Some("Disk scan limit reached"),
+        Some((DisksScan::Partial, _)) => Some("Disk or counters unreadable"),
+        None => Some("Disk scan unavailable"),
+    };
+    summary["storage"]["scan_note"] = Value::from(reason);
     let counts = &mut summary["evidence"];
     for readout in &READOUTS {
         let evidence = points.evidence(index, readout.line());

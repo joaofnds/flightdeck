@@ -321,7 +321,7 @@ fn card(summary: &Value, definition: &Specification) -> Card {
         }
         Reading::AppsPower => crate::live_projection::quantity(summary, APPS_POWER_KEY, "W", 1.0),
     };
-    card_evidence(card_counts(summary, source), &mut note);
+    card_losses(summary, source, &reading, &mut note);
     if reading == "Unavailable" || reading == crate::live_dashboard::LOADING {
         color = MUTED;
     }
@@ -332,6 +332,19 @@ fn card(summary: &Value, definition: &Specification) -> Card {
         note,
         color,
         source: Source::of(source),
+    }
+}
+
+fn card_losses(summary: &Value, source: Reading, reading: &str, note: &mut String) {
+    let counts = card_counts(summary, source);
+    if let Reading::Resource("storage", ..) = source
+        && reading == "Unavailable"
+        && let Some(reason) = summary["storage"]["scan_note"].as_str()
+        && counts["dropped"].as_u64() == Some(0)
+    {
+        reason.clone_into(note);
+    } else {
+        card_evidence(counts, note);
     }
 }
 

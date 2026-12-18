@@ -18,6 +18,7 @@ use crate::facts::{Level as PerformanceLevel, facts_decode};
 use crate::level::{Level, PLOT_PIXELS_MAX, level_for};
 use crate::lifecycle::{DAY_DIRECTORIES_MAX, DAY_ENTRIES_MAX, OPEN_ENTRIES_MAX};
 use crate::lines::{Line, Sample, SecondReadings, line_readings, line_reads_labels, line_sample};
+use crate::machine::DisksScan;
 use crate::names::{FileName, Name, WALL_DAY_END, date_name, day_of_date, name_parse};
 use crate::open_file::{DecodedFile, OpenFileReader, OpenRead, OpenTables};
 use crate::period::{Period, PeriodFile};
@@ -76,6 +77,8 @@ pub struct Points {
     level: Level,
     /// Where each reading stands, at the second level.
     places: Vec<Place>,
+    /// A scan describes one tick. Never carry its status across a summary span.
+    disk_scans: Vec<Option<(DisksScan, bool)>>,
     /// Each span's first wall second, at a level of summaries.
     spans: Vec<u64>,
     /// Contributing ticks, independent of which lines were measured on each tick.
@@ -241,6 +244,7 @@ impl Points {
             lines: lines.to_vec(),
             level: Level::Second,
             places: Vec::new(),
+            disk_scans: Vec::new(),
             spans: Vec::new(),
             span_ticks: Vec::new(),
             values: Vec::new(),
@@ -616,6 +620,13 @@ impl Points {
         self.incomplete || !self.gaps.is_empty()
     }
 
+    /// The scan state and whether the scan reported any physical disks at this second.
+    /// Requires a disk line. Summary spans have no single scan.
+    #[must_use]
+    pub fn disk_scan(&self, index: usize) -> Option<(DisksScan, bool)> {
+        self.disk_scans.get(index).copied().flatten()
+    }
+
     /// What `line`, which the points hold, reads at point `index`.
     #[must_use]
     pub fn value(&self, index: usize, line: Line) -> Option<f64> {
@@ -710,6 +721,7 @@ impl Points {
         self.seconds = seconds.clone();
         self.owners.clear();
         self.places.clear();
+        self.disk_scans.clear();
         self.spans.clear();
         self.span_ticks.clear();
         self.values.clear();
@@ -779,6 +791,7 @@ impl Points {
                 tick: tick.tick,
             };
             self.places.push(place);
+            self.disk_scans.push(readings.disk_scan());
             self.of_file_losses(&place.name(), &readings.process_losses());
             self.of_file_lines(&readings, &gaps);
         }
@@ -870,6 +883,7 @@ impl Points {
             if seconds.contains(&(place.wall_ns / SECOND_NS)) {
                 let start = index.strict_mul(lines);
                 self.places.push(*place);
+                self.disk_scans.push(other.disk_scans[index]);
                 self.evidence
                     .extend_from_slice(&other.evidence[start..start.strict_add(lines)]);
                 self.values
@@ -905,6 +919,7 @@ impl Points {
                     break;
                 }
                 self.places.swap(row, source);
+                self.disk_scans.swap(row, source);
                 let left = row.strict_mul(lines);
                 let right = source.strict_mul(lines);
                 for line in 0..lines {

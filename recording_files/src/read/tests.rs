@@ -12,7 +12,7 @@ use crate::level::Level;
 use crate::lifecycle::harness::{Mac, Process, SECOND_NS, files, recording_path, second_at};
 use crate::lifecycle::{Crash, Outcome, Recording, Step, no_steps};
 use crate::lines::{CpuLevel, Line, SecondReadings, line_value};
-use crate::machine::{CORE_STATE_STRIDE, code};
+use crate::machine::{CORE_STATE_STRIDE, DisksScan, code};
 use crate::names::{FileName, date_name};
 use crate::open_file::{
     DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader, OpenRead, OpenTables,
@@ -1744,7 +1744,17 @@ fn ordering_seconds_keeps_each_reading_with_its_evidence_without_copying_the_row
     // Exercise a cycle, a tie and a fixed point. Sorting may allocate indices,
     // but no second table of readings as wide as the original.
     let mut points = Points::new(&[Line::CpuBusy, Line::Power, Line::MemoryUsed, Line::DiskRead]);
+    let scans = [
+        Some(DisksScan::Failed),
+        Some(DisksScan::Complete),
+        None,
+        Some(DisksScan::Partial),
+        Some(DisksScan::Exhausted),
+    ];
     for (index, tick) in [3, 1, 2, 2, 4].into_iter().enumerate() {
+        points
+            .disk_scans
+            .push(scans[index].map(|state| (state, false)));
         points.places.push(super::Place {
             wall_ns: SECOND_NS,
             boot: 1,
@@ -1768,6 +1778,7 @@ fn ordering_seconds_keeps_each_reading_with_its_evidence_without_copying_the_row
 
     for (index, original) in [1, 2, 3, 0, 4].into_iter().enumerate() {
         assert_eq!(points.place(index).tick, [1, 2, 2, 3, 4][index]);
+        assert_eq!(points.disk_scan(index).map(|scan| scan.0), scans[original]);
         for (column, line) in points.lines().iter().enumerate() {
             let number = u32::try_from(original * 4 + column).unwrap();
             assert_eq!(points.value(index, *line), Some(f64::from(number)));

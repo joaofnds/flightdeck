@@ -968,6 +968,63 @@ fn whole_mac_charts() -> Vec<Specification> {
 }
 
 #[test]
+fn disk_cards_explain_the_scan_of_the_selected_second() {
+    // Goal: a refused disk scan must explain why the rates are unavailable.
+    // Method: read five different scans from one file and inspect both pages at each tick.
+    let path = recording_path("disk-scan-readout");
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    let mut second = Second::new();
+    for tick in 0..5 {
+        tick_at(&mut second, MORNING + tick, tick);
+        if tick > 0 {
+            second.machine.push(files_value(
+                "disks_scan_state",
+                0,
+                (tick % 4).to_f64().unwrap(),
+            ));
+        }
+        let outcome = appender.append(&second, |_| unreachable!("no processes"));
+        assert_eq!(outcome, Outcome::Written);
+    }
+    appender.close();
+    let mut points = Points::new(&super::readout_lines());
+    Reader::new()
+        .read(
+            &path,
+            MORNING..MORNING + 5,
+            OVERVIEW_PLOT_PIXELS,
+            &mut points,
+        )
+        .unwrap();
+
+    for (index, note) in [
+        "Disk scan unavailable",
+        "Disk scan failed",
+        "Disk scan limit reached",
+        "Disk or counters unreadable",
+        "No physical disks reported",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let summary = super::readout_summary(&points, index, None);
+        let cards = crate::live_views::summary::cards_of_summary("storage", &summary);
+        assert_eq!(cards.len(), 4);
+        for card in cards {
+            assert_eq!(card.reading, "Unavailable");
+            assert_eq!(card.note, note);
+        }
+        let overview = crate::live_views::summary::cards_of_summary("overview", &summary);
+        let read = overview
+            .iter()
+            .find(|card| card.label == "Disk read")
+            .unwrap();
+        assert_eq!(read.note, note);
+    }
+}
+
+#[test]
 fn the_network_card_explains_a_reset_and_a_partial_zero() {
     // Goal: a user can tell a measured idle second from a reset or a subtotal.
     // Method: read two interfaces that reset together, then recover one at a time
