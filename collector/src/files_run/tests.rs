@@ -4,11 +4,16 @@ use std::time::Duration;
 use collector::clock::Timebase;
 use collector::collector::Collector;
 use collector::cost::Meter;
+use collector::disks::{Disks, ScanState};
 use collector::files::{FilesDictionary, facts_encode_of};
 use collector::processes;
 use collector::schedule::Schedule;
 use recording_files::bounds::FACTS_BYTES_MAX;
+use recording_files::facts::facts_decode;
 use recording_files::lifecycle::{Appender, AppenderStart, Recording, Run, Shared};
+use recording_files::machine::code;
+use recording_files::open_file::{DecodedFile, OpenFileReader};
+use recording_files::second::SOURCE_DISKS;
 
 #[test]
 fn a_seal_pass_identifies_the_boot_by_its_session_uuid() {
@@ -416,6 +421,70 @@ fn a_marker_that_spent_more_than_the_children_grew_by_is_an_error() {
 }
 
 #[test]
+fn a_recording_describes_the_host_and_keeps_its_disk_scan() {
+    // Goal: keep the host's actual readings even when a virtual Mac exposes no usable disks.
+    // Method: compare one recorded second with sysctl and the scan that supplied that tick.
+    let output = std::process::Command::new("/usr/sbin/sysctl")
+        .args(["-n", "hw.machine", "hw.physicalcpu_max", "hw.memsize"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let host = String::from_utf8(output.stdout).unwrap();
+    let mut fields = host.lines();
+    let architecture = fields.next().unwrap();
+    let cores = fields.next().unwrap().parse::<u32>().unwrap();
+    let memory = fields.next().unwrap().parse::<u64>().unwrap();
+    let mut run = AcquisitionRun::open("host", super::Isolation::Ordinary);
+
+    let recorded = run.first_second();
+
+    let facts = facts_decode(&recorded.tables.facts).unwrap();
+    let reading = |name| {
+        let wanted = code(name);
+        recorded
+            .machine
+            .iter()
+            .find(|row| row.series.reading == wanted)
+            .map(|row| row.value)
+    };
+    assert_eq!(facts.architecture, Some(architecture.as_bytes()));
+    assert_eq!(facts.cpu_cores, Some(cores));
+    assert_eq!(facts.memory_bytes, Some(memory));
+    assert_eq!(
+        reading("memory_total_bytes"),
+        Some(i64::try_from(memory).unwrap())
+    );
+
+    // Every disk has a failure flag even on the first tick, before rates are available.
+    let scan = run.collector.disks.as_ref().map(Disks::snapshot);
+    let state = scan.map(|snapshot| snapshot.state);
+    let failed = code("disk_failed");
+    let count = recorded
+        .machine
+        .iter()
+        .filter(|row| row.series.reading == failed)
+        .count();
+    eprintln!(
+        "recorded architecture={architecture} cores={cores} memory_bytes={memory} \
+         disk_scan={state:?} disks={count}"
+    );
+    assert_eq!(
+        recorded.tables.ticks[0].sources & SOURCE_DISKS != 0,
+        scan.is_some()
+    );
+    assert_eq!(
+        reading("disks_scan_state"),
+        state.map(|state| match state {
+            ScanState::Complete => 0,
+            ScanState::Failed => 1,
+            ScanState::Exhausted => 2,
+            ScanState::Partial => 3,
+        })
+    );
+    assert_eq!(count, scan.map_or(0, |snapshot| snapshot.count));
+}
+
+#[test]
 fn a_tick_read_long_after_its_deadline_takes_the_number_of_the_tick_it_was_read_in() {
     // Goal: a tick read long past its deadline, as after the Mac sleeps, is numbered by the tick
     // whose time it was read in, so the ticks it missed are a gap in the numbers and no change in
@@ -574,6 +643,21 @@ impl AcquisitionRun {
             self.recording.startup_sync(),
         )
         .unwrap()
+    }
+
+    /// Append the first tick to a fresh recording and read it back from its only part.
+    fn first_second(&mut self) -> DecodedFile {
+        let schedule = Schedule::starting_now(1).unwrap();
+        self.tick(&schedule, 1, schedule.deadline(1));
+        let mut files = std::fs::read_dir(self.directory.recording().join("open")).unwrap();
+        let part = std::fs::File::open(files.next().unwrap().unwrap().path()).unwrap();
+        assert!(files.next().is_none());
+        let mut recorded = DecodedFile::new();
+        let read = OpenFileReader::new().read(&part, &mut recorded);
+        assert_eq!(read.unreadable, None);
+        assert!(!read.stopped_early);
+        assert_eq!(recorded.seconds.len(), 1);
+        recorded
     }
 
     /// Records tick `requested` of `schedule`, read when the clock reads `read_at`.
