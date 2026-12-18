@@ -626,6 +626,47 @@ fn ranked_process_charts_have_their_readings_on_the_first_frame_after_a_scroll()
 }
 
 #[test]
+fn a_held_day_opens_on_the_selected_processes_before_reading_visible_histories() {
+    // Open Steady from a held day before Apps has a layout. Check that the exact second
+    // already lists both executables and only a frame exposing CPU asks for its history.
+    let path = recording_of_groups("held-app-layout", &[(0, 500_000_000), (1, 250_000_000)]);
+    let mut chart = FilesChart::new(path);
+    chart.wake_with(std::sync::Arc::new(|| {}));
+    let steady = bundle_key(STEADY);
+    let chosen = Chosen {
+        second: Some(MORNING + 3),
+        ..app_chosen(Some(&steady))
+    };
+    let day = Laid::Held(TimeWindow {
+        first: MORNING,
+        span: 86_400,
+    });
+    let now = wall_second(MORNING + 6);
+    chart.read("apps", day, now, &chosen).unwrap();
+    assert_eq!(chart.executables.len(), 2);
+    assert_eq!(chart.shown().unwrap().wall_second, MORNING + 3);
+    assert!(chart.points.app_measures().is_empty());
+    assert!(chart.points.group_measures().is_empty());
+    assert!(chart.read_for_frame(&chosen));
+
+    chart
+        .window
+        .drew("apps", ["live-process-groups-cpu".into()].into());
+    assert!(!chart.read_for_frame(&chosen));
+    chart.read("apps", day, now, &chosen).unwrap();
+    assert!(chart.read_for_frame(&chosen));
+    assert_eq!(chart.points.group_measures(), &[0]);
+    assert_eq!(
+        app_lines(&chart, "live-process-groups-cpu").unwrap(),
+        [
+            ("steady".to_owned(), vec![Some(50.0)]),
+            ("steady helper".to_owned(), vec![Some(25.0)]),
+        ]
+    );
+    assert_eq!(chart.shown().unwrap().wall_second, MORNING + 3);
+}
+
+#[test]
 fn ranked_process_charts_read_only_visible_spans() {
     // Goal: widening the read for a scroll through seconds leaves summary reads bounded.
     // Method: show CPU over ten-second spans, then ask if the read covered disk too.

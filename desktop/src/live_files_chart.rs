@@ -1177,7 +1177,7 @@ impl FilesWindow {
         self.shown = Some(DrawnCharts { route, ids });
     }
 
-    /// Before the window has seen this page, read every chart on it.
+    /// The charts the window has seen on this page, if it has drawn any.
     fn charts_for(&self, route: &str) -> Option<&DrawnCharts> {
         self.shown
             .iter()
@@ -1658,6 +1658,16 @@ impl FilesChart {
     ) -> Result<std::ops::Range<u64>, FilesError> {
         let range = match laid {
             Laid::Held(TimeWindow { first, span }) => {
+                // A window can open on a long list of executables with every plot below
+                // the fold. Publish the exact second first. Layout then requests just
+                // the histories in view. The offline reader has no wake or layout pass.
+                if self.route == APP_LIST_ROUTE
+                    && self.window.signal.is_some()
+                    && self.read_shown.is_none()
+                    && chart_level(span, self.read_pixels) != Level::Second
+                {
+                    self.read_shown = Some(BTreeSet::new());
+                }
                 let seconds = first..first + span;
                 self.read_files(&seconds, now_second, groups)?;
                 return Ok(seconds);
@@ -2285,7 +2295,7 @@ impl FilesChart {
                 .read_shown
                 .as_ref()
                 .is_none_or(|read| drawn.is_subset(read)),
-            None => self.read_shown.is_none(),
+            None => self.read_shown.as_ref().is_none_or(BTreeSet::is_empty),
         };
         charts_read
             && self.read_pixels == self.window.plot_pixels

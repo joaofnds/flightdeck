@@ -372,6 +372,15 @@ pub(super) fn open_job(
 impl Job {
     fn take(chart: &mut FilesChart, selection: Arc<Selection>) -> Self {
         chart.opening_wake = false;
+        // A different App can fill the viewport with executables before the first plot.
+        // Its predecessor's visible charts say nothing about the new layout.
+        if selection.route == APP_LIST_ROUTE
+            && chart.app != selection.app
+            && matches!(selection.laid, Laid::Held(_))
+            && chart.window.drawn_of(APP_LIST_ROUTE).is_some()
+        {
+            chart.window.shown = None;
+        }
         let mut next = Page::new(chart.recording.clone());
         next.reader = chart.reader.lend();
         next.seconds_reader = chart.seconds_reader.lend();
