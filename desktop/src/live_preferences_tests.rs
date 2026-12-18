@@ -213,6 +213,18 @@ fn keeps_the_range_chosen_from_the_menu() {
 }
 
 #[test]
+fn a_resumed_zoom_keeps_every_second_across_launches() {
+    // Save half a fifteen-minute window and half a one-minute window, then reset.
+    let directory = Directory::new("resumed-zoom");
+    let mut preferences = Preferences::default();
+    for range in [Range::Last(450), Range::Last(30), Range::History] {
+        preferences.remember_view("overview", range, &[]);
+        write(&directory.file(), &preferences).unwrap();
+        assert_eq!(load(&directory.file()).unwrap().range(), range);
+    }
+}
+
+#[test]
 fn keeps_the_default_history_chosen_from_the_menu() {
     // Goal: picking the default history again replaces a shorter range kept before.
     // Method: remember a range, then the default history, and read the range back.

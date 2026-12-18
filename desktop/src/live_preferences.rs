@@ -268,6 +268,9 @@ struct Preferences {
     page: Option<String>,
     /// The minutes of the range the menu picked last, or none for the default history.
     range_minutes: Option<u64>,
+    /// Resuming after zoom can leave a fraction of a minute.
+    #[serde(default)]
+    range_remainder_seconds: u64,
     hidden_series: Vec<String>,
     animate_fans: bool,
 }
@@ -278,6 +281,7 @@ impl Default for Preferences {
             window: None,
             page: None,
             range_minutes: None,
+            range_remainder_seconds: 0,
             hidden_series: Vec::new(),
             animate_fans: crate::live_settings::ANIMATE_FANS_DEFAULT,
         }
@@ -291,9 +295,14 @@ impl Preferences {
             self.page = Some(page.to_owned());
         }
         match range {
-            Range::History => self.range_minutes = None,
-            // The menu picks whole minutes, so the division is exact.
-            Range::Last(seconds) => self.range_minutes = Some(seconds / 60),
+            Range::History => {
+                self.range_minutes = None;
+                self.range_remainder_seconds = 0;
+            }
+            Range::Last(seconds) => {
+                self.range_minutes = Some(seconds / 60);
+                self.range_remainder_seconds = seconds % 60;
+            }
             // A selection names seconds of this run, which mean nothing to the next.
             Range::Between { .. } => {}
         }
@@ -302,18 +311,19 @@ impl Preferences {
         }
     }
 
-    /// The range kept, read as the menu reads its minutes.
+    /// The last duration the window followed, including any partial minute.
     fn range(&self) -> Range {
         let Some(minutes) = self.range_minutes else {
             return Range::History;
         };
 
-        // No range is zero minutes long.
-        if minutes == 0 {
+        let seconds = minutes
+            .saturating_mul(60)
+            .saturating_add(self.range_remainder_seconds);
+        if seconds == 0 || self.range_remainder_seconds >= 60 {
             return Range::History;
         }
-
-        Range::minutes(minutes)
+        Range::seconds(seconds)
     }
 }
 
