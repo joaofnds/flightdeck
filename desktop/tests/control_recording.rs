@@ -74,6 +74,10 @@ mod automation {
     use std::path::{Path, PathBuf};
     use std::process::{Command, Output};
 
+    use recording_files::bounds::FACTS_BYTES_MAX;
+    use recording_files::facts::{Facts, facts_encode};
+    use recording_files::lifecycle::{Appender, AppenderStart, Outcome, Recording, Run, Shared};
+    use recording_files::second::Second;
     use serde_json::Value;
 
     /// Three seconds of two CPUs: in the second the slower is busy 30 of its 100 ticks and the
@@ -107,6 +111,36 @@ mod automation {
         assert_eq!(recording_files::stated::write(STATED, &recording), Ok(3));
 
         recording
+    }
+
+    /// One tick from the model whose schematic the Overview can reveal.
+    fn macbook() -> PathBuf {
+        let path = scratch::directory().join("control-hardware-recording");
+        let recording = Recording::open(&path).unwrap();
+        let facts = Facts {
+            model: Some(b"Mac17,8"),
+            ..Facts::default()
+        };
+        let mut encoded = [0; FACTS_BYTES_MAX];
+        let length = facts_encode(&facts, &mut encoded).unwrap();
+        let start = AppenderStart {
+            retention_offset_ns: 0,
+            facts: &encoded[..length],
+        };
+        let run = Run {
+            identity: [1; 16],
+            boot: 1,
+            shared: Shared::new(),
+        };
+        let mut appender = Appender::new(&recording, run, &start).unwrap();
+        let mut second = Second::new();
+        second.tick.wall_ns = 6_000_000_000_000;
+        second.tick.continuous_ns = 1_000_000_000;
+        second.tick.awake_ns = 1_000_000_000;
+        let outcome = appender.append(&second, |_| unreachable!("the tick has no processes"));
+        assert_eq!(outcome, Outcome::Written);
+        appender.close();
+        path
     }
 
     /// What `flightctl` printed and how it ended, asked `commands` of `recording`.
@@ -158,7 +192,7 @@ mod automation {
     fn revealing_hardware_keeps_the_next_reply_in_step_with_its_command() {
         // Painting the schematic used to print a visibility event among the replies.
         // Reveal it, then check that the next command still answers with the page.
-        let recording = stated("control-hardware");
+        let recording = macbook();
 
         let output = control(&recording, &["reveal hardware", "page"]);
 
