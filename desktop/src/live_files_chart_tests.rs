@@ -27,7 +27,7 @@ use super::apps_tests::{STEADY, app_lines, recording_of_apps};
 use super::groups_tests::{Readings, recording_of_programs, steady_groups};
 use super::hover_tests::hover;
 use super::watch::FilesWatch;
-use super::watch::tests::{WAIT, signal_channel};
+use super::watch::tests::{WAIT, signal_channel, signaled_when};
 use super::{Chosen, Drawn, DrawnCharts, FilesChart, FilesError, Laid, NEWEST_TRAIL_SECONDS};
 use crate::chart_axes::TimeWindow;
 use crate::live_dashboard::LOADING;
@@ -1368,8 +1368,8 @@ fn a_watch_that_stops_shows_why(cx: &mut TestAppContext) {
     // Goal: a page whose watch on the files stopped says why, rather than drawing a chart that
     // has quietly stopped following the appends.
     // Method: open Overview over the files, give it a wake, and tick it. Then remove the
-    // recording, wait for the wake, make the recording again, so the files read, and tick it
-    // again.
+    // recording and wait for the watch to stop. Removing the first file can wake the
+    // page before the directory is gone. Restore the recording so the read can succeed.
     let path = recording_path("files-chart-watch-gone");
     let recording = Recording::open(&path).unwrap();
     let page = page_from_files(cx, "overview", path.clone());
@@ -1378,8 +1378,12 @@ fn a_watch_that_stops_shows_why(cx: &mut TestAppContext) {
     tick_and_read(cx, &page);
     drop(recording);
     std::fs::remove_dir_all(&path).unwrap();
-    assert_eq!(signaled.recv_timeout(WAIT), Ok(()));
-    let _recording = Recording::open(&path).unwrap();
+    page.read_with(cx, |page, _| {
+        let chart = page.files_chart.as_ref().unwrap();
+        let watch = chart.watch.as_ref().unwrap();
+        assert!(signaled_when(&signaled, || watch.failure().is_some()));
+    });
+    let replacement = Recording::open(&path).unwrap();
 
     tick_and_read(cx, &page);
 
@@ -1387,6 +1391,16 @@ fn a_watch_that_stops_shows_why(cx: &mut TestAppContext) {
         files_error(cx, &page),
         Some(FilesError::Watch(io::ErrorKind::NotFound))
     );
+    // Only the new watch can signal on this channel.
+    let (wake, new_changes) = signal_channel();
+    page.update(cx, |page, _| page.files_chart_wake_with(wake));
+    tick_and_read(cx, &page);
+    assert!(watching(cx, &page));
+    assert_eq!(files_error(cx, &page), None);
+
+    let mut appender = appender_start(&replacement, [1; 16]);
+    append_at(&mut appender, now_second() - 1, 0);
+    assert_eq!(new_changes.recv_timeout(WAIT), Ok(()));
 }
 
 #[gpui::test]

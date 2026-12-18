@@ -4,6 +4,7 @@ use std::ffi::{CString, c_int};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -41,9 +42,6 @@ pub(super) type Signal = Arc<dyn Fn() + Send + Sync>;
 /// fails.
 pub(super) struct FilesWatch {
     queue: Arc<OwnedFd>,
-    /// Replacing the period or the saved clock changes the recording directory
-    /// even when the recorder has stopped appending to `open/`.
-    _root: OwnedFd,
     days: Vec<(u64, OwnedFd)>,
     directories_changed: Arc<AtomicBool>,
     /// The first failure to watch a day or to follow the files on the thread.
@@ -65,6 +63,8 @@ impl FilesWatch {
         let queue = Arc::new(queue_new()?);
         queue_change(&queue, &[stop_add()])?;
         queue_change(&queue, &[vnode_event(&open)?, vnode_event(&root)?])?;
+        let root = checked_directory(root, recording)?;
+        let open = checked_directory(open, &open_path)?;
         let files = files_watch(&queue, &open_path)?;
 
         let failure = Arc::new(OnceLock::new());
@@ -79,6 +79,7 @@ impl FilesWatch {
             .spawn(move || {
                 let watch = Watch {
                     queue: &thread_queue,
+                    root: &root,
                     open: &open,
                     open_path,
                     changed_ns: &thread_changed_ns,
@@ -91,7 +92,6 @@ impl FilesWatch {
             })?;
         Ok(Self {
             queue,
-            _root: root,
             days: Vec::with_capacity(WATCHED_DAYS_MAX),
             directories_changed,
             failure,
@@ -227,9 +227,10 @@ fn join_watch(thread: JoinHandle<()>) {
     }
 }
 
-/// What the watch's thread waits on: the queue and the open directory, by descriptor and path.
+/// The queue and the two directories the watch follows for its lifetime.
 struct Watch<'watch> {
     queue: &'watch OwnedFd,
+    root: &'watch OwnedFd,
     open: &'watch OwnedFd,
     open_path: PathBuf,
     changed_ns: &'watch AtomicU64,
@@ -241,6 +242,7 @@ impl Watch<'_> {
     /// until the stop. A change to the directory watches its open files again, since the
     /// recording opened or removed one.
     fn run(&self, mut files: Vec<OwnedFd>, signal: &(dyn Fn() + Send + Sync)) -> io::Result<()> {
+        let root = descriptor_ident(self.root)?;
         let open = descriptor_ident(self.open)?;
         let mut events = [event_empty(); EVENTS_MAX];
         // The loop ends only at the stop or a failure, as the watch lives until let go of.
@@ -248,6 +250,14 @@ impl Watch<'_> {
             let taken = queue_wait(self.queue, &mut events)?;
             if taken.iter().any(|event| event.filter == libc::EVFILT_USER) {
                 return Ok(());
+            }
+            // A replacement may already exist at the same path. Listing it leaves the
+            // queue watching the old directory, so let the page start a fresh watch.
+            if taken.iter().any(|event| {
+                (event.ident == open || event.ident == root)
+                    && event.fflags & (libc::NOTE_DELETE | libc::NOTE_RENAME) != 0
+            }) {
+                return Err(io::ErrorKind::NotFound.into());
             }
             // A replacement may first signal on the old file or on its directory.
             // Only growth of an existing open file leaves held coverage unchanged.
@@ -318,6 +328,18 @@ fn files_watch(queue: &OwnedFd, open_path: &Path) -> io::Result<Vec<OwnedFd>> {
         }
     }
     Ok(files)
+}
+
+/// A replacement between opening a directory and registering its events leaves no
+/// event to catch. Check both names after registration so later moves wake the watch.
+fn checked_directory(directory: OwnedFd, path: &Path) -> io::Result<OwnedFd> {
+    let file = fs::File::from(directory);
+    let watched = file.metadata()?;
+    let named = fs::symlink_metadata(path)?;
+    if watched.dev() != named.dev() || watched.ino() != named.ino() {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    Ok(file.into())
 }
 
 /// The file or directory at `path`, opened only to watch its events, so the watch keeps no

@@ -83,7 +83,9 @@ fn an_append_to_a_file_opened_after_the_watch_began_signals() {
 
     append(&mut appender, 1);
 
-    assert!(signaled_since(&signaled, &watch, before_ns));
+    assert!(signaled_when(&signaled, || {
+        watch.changed_ns().is_some_and(|time| time >= before_ns)
+    }));
 }
 
 #[test]
@@ -117,7 +119,60 @@ fn a_watch_whose_files_are_gone_signals_why_it_stopped() {
     drop(recording);
     std::fs::remove_dir_all(&path).unwrap();
 
-    assert_eq!(signaled.recv_timeout(WAIT), Ok(()));
+    assert!(signaled_when(&signaled, || watch.failure().is_some()));
+    assert_eq!(
+        watch.failure().map(io::Error::kind),
+        Some(io::ErrorKind::NotFound)
+    );
+}
+
+#[test]
+fn a_directory_replaced_before_registration_cannot_start_a_watch() {
+    // Replace the directory after opening its descriptor but before the queue can
+    // report the move. Both directories still exist.
+    let path = recording_path("watch-before-registration");
+    let _recording = Recording::open(&path).unwrap();
+    let open = path.join("open");
+    let directory = super::event_only_open(&open).unwrap();
+    std::fs::rename(&open, path.join("previous")).unwrap();
+    std::fs::create_dir(&open).unwrap();
+
+    let error = super::checked_directory(directory, &open).unwrap_err();
+
+    assert_eq!(error.kind(), io::ErrorKind::NotFound);
+}
+
+#[test]
+fn replacing_the_open_directory_stops_the_watch_on_the_old_directory() {
+    // A replacement can already be in place when the thread wakes. Rename an empty
+    // directory over the watched one so the path never disappears.
+    let path = recording_path("watch-replaced");
+    let _recording = Recording::open(&path).unwrap();
+    let replacement = path.join("replacement");
+    std::fs::create_dir(&replacement).unwrap();
+    let (signal, signaled) = signal_channel();
+    let watch = FilesWatch::start(&path, signal).unwrap();
+
+    std::fs::rename(replacement, path.join("open")).unwrap();
+
+    assert!(signaled_when(&signaled, || watch.failure().is_some()));
+    assert_eq!(
+        watch.failure().map(io::Error::kind),
+        Some(io::ErrorKind::NotFound)
+    );
+}
+
+#[test]
+fn moving_the_recording_stops_the_watch_even_when_its_open_directory_moves_with_it() {
+    // A rename of the parent leaves the watched children intact under the wrong path.
+    let path = recording_path("watch-moved");
+    let _recording = Recording::open(&path).unwrap();
+    let (signal, signaled) = signal_channel();
+    let watch = FilesWatch::start(&path, signal).unwrap();
+
+    std::fs::rename(&path, path.with_file_name("moved")).unwrap();
+
+    assert!(signaled_when(&signaled, || watch.failure().is_some()));
     assert_eq!(
         watch.failure().map(io::Error::kind),
         Some(io::ErrorKind::NotFound)
@@ -291,9 +346,8 @@ pub(crate) fn signal_channel() -> (Arc<dyn Fn() + Send + Sync>, Receiver<()>) {
     (Arc::new(signal), receiver)
 }
 
-/// Whether the watch signals, within the wait, that it saw the files change at `since_ns` or
-/// later, passing over the signals of earlier changes.
-fn signaled_since(signaled: &Receiver<()>, watch: &FilesWatch, since_ns: u64) -> bool {
+/// Several changes can wake the same watch. Skip earlier wakes without extending the wait.
+pub(crate) fn signaled_when(signaled: &Receiver<()>, ready: impl Fn() -> bool) -> bool {
     let deadline = Instant::now() + WAIT;
     // Each pass takes a signal or ends the wait, which the deadline bounds.
     loop {
@@ -303,10 +357,7 @@ fn signaled_since(signaled: &Receiver<()>, watch: &FilesWatch, since_ns: u64) ->
         if signaled.recv_timeout(left).is_err() {
             return false;
         }
-        if watch
-            .changed_ns()
-            .is_some_and(|changed_ns| changed_ns >= since_ns)
-        {
+        if ready() {
             return true;
         }
     }
