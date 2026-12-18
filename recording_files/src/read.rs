@@ -948,21 +948,29 @@ enum ReadMode {
     Tracking(Range<u64>),
 }
 
-/// Keep both sides of a held second. In Live, slide the wider range along
-/// with the shorter one without accumulating minutes behind it.
-fn recent_range(previous: &Range<u64>, seconds: &Range<u64>) -> Range<u64> {
-    let width = previous.end.strict_sub(previous.start);
-    if seconds.is_empty()
-        || seconds.start >= previous.end
-        || seconds.end <= previous.start
-        || seconds.end.strict_sub(seconds.start) >= width
-    {
+/// Live checks the clock first, then ends the chart at the newest tick, open or sealed.
+/// Slide the widest view only as far as the readings need, keeping both sides of a hold.
+fn recent_range(previous: &Range<u64>, points: &Points) -> Range<u64> {
+    let seconds = &points.seconds;
+    if seconds.is_empty() || seconds.start >= previous.end || seconds.end <= previous.start {
         return seconds.clone();
     }
 
+    // A refused minute occupies its place even when none of its ticks survived.
+    let end = if !points.incomplete()
+        && let Some(last) = points.count().checked_sub(1)
+    {
+        points.wall_second(last).strict_add(1)
+    } else {
+        seconds.end
+    };
+    let width = previous
+        .end
+        .strict_sub(previous.start)
+        .max(seconds.end.strict_sub(seconds.start));
     let start = previous
         .start
-        .clamp(seconds.end.saturating_sub(width), seconds.start);
+        .clamp(end.saturating_sub(width), seconds.start);
     start..start.strict_add(width)
 }
 
@@ -1493,8 +1501,8 @@ impl Reader {
         )
     }
 
-    /// Read seconds as in `read_at`, keeping the unused minutes of an
-    /// overlapping wider view within the saved selection's byte budget.
+    /// Read seconds as in `read_at`, keeping the unused minutes of an overlapping wider
+    /// view or the view ending at the last tick within the saved selection's byte budget.
     ///
     /// # Panics
     ///
@@ -1585,10 +1593,9 @@ impl Reader {
         self.open_window = window;
         let mut plan = Plan::new(&seconds, level, points.kept_from).taking(runs);
         let previous = std::mem::take(&mut self.recent);
-        match mode {
-            ReadMode::Recent => self.recent = recent_range(&previous, &seconds),
-            ReadMode::Tracking(exact) => plan.tracking = Some(exact),
-            ReadMode::Ordinary => {}
+        let recent = matches!(mode, ReadMode::Recent).then_some(previous);
+        if let ReadMode::Tracking(exact) = mode {
+            plan.tracking = Some(exact);
         }
         if level > Level::Second {
             self.sealed = Vec::new();
@@ -1598,7 +1605,7 @@ impl Reader {
             return self.read_summaries(&root, &plan, points, &mut left);
         }
 
-        self.read_at_runs_seconds(&root, &plan, points)
+        self.read_at_runs_seconds(&root, &plan, points, recent)
     }
 
     fn read_at_runs_seconds(
@@ -1606,6 +1613,7 @@ impl Reader {
         root: &Directory,
         plan: &Plan,
         points: &mut Points,
+        recent: Option<Range<u64>>,
     ) -> Result<(), ReadError> {
         // A seal renames a minute file in before it deletes its open file, so reading the open
         // files before listing the days finds each minute in at least one of the two.
@@ -1616,7 +1624,7 @@ impl Reader {
                 && parts.stable(file.name)
         });
         let available = self.intact_opens();
-        self.read_sealed(root, plan, points, &available)?;
+        let mut sealed = self.read_sealed(root, plan, points, &available)?;
         // An open file the listing left out may hold any minute of the plan, of any day.
         if parts.past_bound {
             let gap = points.refused(plan.seconds());
@@ -1626,16 +1634,19 @@ impl Reader {
         for part in &self.open_points {
             self.owner.check()?;
             // A minute file replaces the open file of its minute, run and part.
-            if !self
-                .sealed
-                .iter()
-                .any(|sealed| sealed.minute == part.minute)
-            {
+            if !sealed.iter().any(|file| file.minute == part.minute) {
                 points.extend(&part.points, plan.seconds());
             }
         }
-        self.sealed.retain(|entry| parts.stable(entry.name));
         points.sort();
+        if let Some(previous) = recent {
+            self.recent = recent_range(&previous, points);
+            if self.recent != *plan.seconds() && self.saved.is_empty() {
+                self.read_sealed_outside(plan, points, &mut sealed);
+            }
+        }
+        sealed.retain(|entry| parts.stable(entry.name));
+        self.sealed = sealed;
         self.owner.check()
     }
 
@@ -1800,15 +1811,14 @@ impl Reader {
         )))
     }
 
-    /// Adds to `points` each second of `seconds` the minute files hold, and keeps the points of
-    /// each minute file for the next read.
+    /// Add the sealed readings to the result and return the files that supplied them.
     fn read_sealed(
         &mut self,
         root: &Directory,
         plan: &Plan,
         points: &mut Points,
         available: &BTreeSet<Minute>,
-    ) -> Result<(), ReadError> {
+    ) -> Result<Vec<SealedMinute>, ReadError> {
         let readings = points.readings();
         let mut sealed = Vec::new();
         let mut evidence = BTreeMap::new();
@@ -1834,11 +1844,7 @@ impl Reader {
             let gap = points.refused(&seconds);
             points.extend(&gap, plan.seconds());
         }
-        if !self.recent.is_empty() && self.recent != *plan.seconds() && self.saved.is_empty() {
-            self.read_sealed_outside(plan, points, &mut sealed);
-        }
-        self.sealed = sealed;
-        Ok(())
+        Ok(sealed)
     }
 
     /// Keep candidates outside the visible range only. A file missing from
