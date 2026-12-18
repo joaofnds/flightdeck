@@ -687,10 +687,27 @@ fn value_quantity(value: &Value, unit: &str) -> String {
 }
 
 pub fn event_rate(value: Option<f64>, unit: &str) -> String {
-    value.and_then(|value| value.to_f32()).map_or_else(
-        || "Unavailable".into(),
-        |value| crate::live_projection::quantity_text(value, unit),
-    )
+    let Some(value) = value.and_then(|value| value.to_f32()) else {
+        return "Unavailable".into();
+    };
+    // Keep quiet processes distinct from zero without writing across the next cell.
+    if value > 0.0 && value < 0.001 {
+        if unit == "%" {
+            return "<0.001%".into();
+        }
+        if matches!(unit, "W" | "J") {
+            let (scale, prefix) = if value < 0.000_001 {
+                (1e9, "n")
+            } else {
+                (1e6, "µ")
+            };
+            return crate::live_projection::quantity_text(
+                value * scale,
+                &format!("{prefix}{unit}"),
+            );
+        }
+    }
+    crate::live_projection::quantity_text(value, unit)
 }
 
 pub fn disk_rate(value: Option<f64>) -> String {

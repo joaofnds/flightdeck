@@ -628,6 +628,50 @@ fn the_apps_page_s_picker_lists_the_apps_the_files_hold(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn a_quiet_process_keeps_its_small_cpu_share_and_energy_in_the_apps_table(cx: &mut TestAppContext) {
+    // Record a single process spending 200 microseconds and one nanojoule each second.
+    // Neither the App nor its only group should round measured work to zero.
+    use recording_files::second::Usage;
+
+    let mut values = [0; PROCESS_READINGS];
+    values[USER_NS] = 200_000;
+    values[ENERGY_NJ] = 1;
+    let processes = [(101, 1, Usage::read(values), Attribution::App)];
+    let recording = super::apps_tests::recording_of_usages("quiet-app", &processes);
+
+    let (page, mut context) = window_from_files_on(cx, "apps", recording, MORNING + 6);
+    let (app, group) = page.read_with(&context, |page, _| {
+        let app = page.app_row_text(0).unwrap();
+        (app.texts, page.reading_executables()[0].metrics())
+    });
+
+    assert_eq!(app[2], "0.02%");
+    assert_eq!(group[0], "0.02%");
+    assert_eq!(app[5], "1 nW");
+    assert_eq!(group[4], "1 nW");
+    assert_eq!(app[6], "1 nJ");
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_trace_of_cpu_time_stays_visible_beside_the_process_count(cx: &mut TestAppContext) {
+    // Record a nanosecond of work per second and check that both rows show a compact
+    // upper bound that leaves room for the preceding column.
+    let processes = [(101, 1, 1, Attribution::App)];
+    let recording = recording_of_processes("trace-of-cpu", &processes);
+
+    let (page, mut context) = window_from_files_on(cx, "apps", recording, MORNING + 6);
+    let (app, group) = page.read_with(&context, |page, _| {
+        let app = page.app_row_text(0).unwrap();
+        (app.texts, page.reading_executables()[0].metrics())
+    });
+
+    assert_eq!(app[2], "<0.001%");
+    assert_eq!(group[0], "<0.001%");
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn the_picker_and_group_show_partial_zero_and_explain_an_absent_rate(cx: &mut TestAppContext) {
     // Goal: a refused rate reads differently from a measured zero with incomplete coverage.
     // Method: open the App picker with an App missing both energy readings and one CPU

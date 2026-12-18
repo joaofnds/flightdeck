@@ -132,11 +132,14 @@ impl Executable {
         });
         let threads = self.threads.value().and_then(|value| value.to_f64());
         [
-            partial(&self.cpu_ns, fixed(self.cpu_percent(), 1, "%")),
+            partial(&self.cpu_ns, cpu_share(self.cpu_percent())),
             memory(&self.resident_bytes),
             memory(&self.footprint_bytes),
             self.disk_rate(),
-            partial(&self.energy_nj, watts(power)),
+            partial(
+                &self.energy_nj,
+                crate::live_app_views::event_rate(power, "W"),
+            ),
             partial(&self.idle_wakeups, fixed(wakeups, 1, "")),
             partial(&self.threads, fixed(threads, 0, "")),
         ]
@@ -153,12 +156,12 @@ impl Executable {
     }
 }
 
-/// The prototype's column widths, in points, for the process group table: the group's name,
-/// its instances and `COLUMNS`. The table is wider than the page and scrolls sideways.
+/// Widths in points for the group's name, its instances and `COLUMNS`. Allow as much
+/// room for small CPU shares as the App picker does.
 const TABLE_WIDTHS: [f32; COLUMNS.len() + 2] = [
     crate::live_panel_table::NAME_WIDTH,
     79.7,
-    57.8,
+    80.0,
     77.4,
     77.4,
     82.0,
@@ -346,12 +349,13 @@ fn byte_rate(rate: Option<f64>) -> String {
     fixed(Some(rate / scale), 1, unit)
 }
 
-/// Power as the App's Process power card writes it, so a group under a watt reads in milliwatts.
-fn watts(power: Option<f64>) -> String {
-    match power.and_then(|power| power.to_f32()) {
-        Some(power) if power.is_finite() => crate::live_projection::quantity_text(power, "W"),
-        _ => MISSING.into(),
+/// Below one percent, keep the same significant digits as the App instead of rounding
+/// a quiet process down to zero. Keep the table's tenths even above one full core.
+fn cpu_share(percent: Option<f64>) -> String {
+    if percent.is_some_and(|value| value > 0.0 && value < 1.0) {
+        return crate::live_app_views::event_rate(percent, "%");
     }
+    fixed(percent, 1, "%")
 }
 
 fn memory(subtotal: &Subtotal) -> String {
