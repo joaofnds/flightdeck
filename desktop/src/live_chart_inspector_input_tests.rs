@@ -49,7 +49,7 @@ fn the_drawn_data_row_includes_the_completed_mean_the_command_reports(cx: &mut T
         &[&[("power_watts", 0, 8.0)][..]; 60],
     );
     let mut harness = InputHarness::open_over(cx, "energy", recording);
-    harness.driver.chart_control("chart-data:live-energy");
+    harness.driver.click("chart-data:live-energy");
 
     let driver = &mut harness.driver;
     let detail = driver.view.read_with(&driver.context, |page, cx| {
@@ -102,7 +102,7 @@ fn chart_data_opens_the_visible_series_statistics_and_closes(cx: &mut TestAppCon
     // Open the production Data control and read the composed sample statistics, then dismiss it.
     let mut harness = InputHarness::setup_power_gap(cx);
 
-    harness.driver.chart_control("chart-data:live-energy");
+    harness.driver.click("chart-data:live-energy");
 
     assert!(harness.driver.reading_is_visible("Sample mean"));
     assert!(harness.driver.reading_is_visible("Peak"));
@@ -110,7 +110,7 @@ fn chart_data_opens_the_visible_series_statistics_and_closes(cx: &mut TestAppCon
     assert!(harness.driver.reading_is_visible("49 W"));
     assert!(harness.driver.reading_is_visible("90 W"));
     assert!(harness.driver.reading_is_visible("2 / 3"));
-    harness.driver.chart_control("chart-data-close");
+    harness.driver.click("chart-data-close");
     assert!(!harness.driver.reading_is_visible("Sample mean"));
     harness.teardown();
 }
@@ -195,13 +195,6 @@ impl InputDriver {
             .debug_bounds("chart-tooltip:live-gpu-power")
             .unwrap()
     }
-
-    fn chart_control(&mut self, selector: &'static str) {
-        let bounds = self.context.debug_bounds(selector).unwrap();
-        self.context
-            .simulate_click(bounds.center(), Modifiers::none());
-        self.context.run_until_parked();
-    }
 }
 
 #[gpui::test]
@@ -218,7 +211,7 @@ fn clearing_a_chart_selection_preserves_the_original_pin(cx: &mut TestAppContext
 
     driver.drag_across("live-energy-plot", 0.6, 0.8);
     assert!(driver.reading_is_visible("interval:Unavailable:90 W:N/A"));
-    driver.chart_control("Clear");
+    driver.click("Clear");
 
     assert_eq!(driver.pinned_second(), Some(OPENED_SECOND - 1));
     assert!(driver.reading_is_visible("live-energy-plot"));
@@ -277,7 +270,7 @@ fn comparing_from_a_gap_shows_only_the_measured_end_and_can_resume_live(cx: &mut
 
     assert!(driver.reading_is_visible("interval:Unavailable:8 W:N/A"));
     assert!(driver.reading_is_visible("Zoom"));
-    driver.chart_control("Clear");
+    driver.click("Clear");
     assert_eq!(
         driver
             .view
@@ -343,7 +336,7 @@ fn comparing_from_measured_zero_keeps_the_rise_and_zooms_only_on_request(cx: &mu
     driver.drag_across("live-energy-plot", 0.601, 0.99);
 
     assert!(driver.reading_is_visible("interval:0 W:250 mW:+250 mW"));
-    driver.chart_control("Zoom");
+    driver.click("Zoom");
     assert_eq!(driver.view_window().unwrap().span, 5);
     assert!(!driver.reading_is_visible("Clear"));
     harness.teardown();
