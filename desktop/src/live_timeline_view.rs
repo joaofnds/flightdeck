@@ -36,7 +36,7 @@ impl LiveDashboard {
             Rc::clone(panel),
             inspection,
             self.chart_hidden(panel),
-            None,
+            self.chart_time_window(),
         );
         let (plot, measured) = self.plots.plot(shown, cx);
         let cursor = self.chart_cursor_fraction(panel).or_else(|| {

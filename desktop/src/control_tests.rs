@@ -1861,6 +1861,20 @@ fn hover_shows_the_readings_of_a_second_of_a_chart(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn hover_reaches_the_pressure_timeline(cx: &mut TestAppContext) {
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.draw_every_reading_to(10_000);
+    driver.result("reveal overview-status");
+    driver.draw_frame();
+
+    driver.result("hover live-memory-pressure 9999");
+
+    assert_eq!(driver.page()["hover_second"], 9_999);
+    harness.teardown();
+}
+
+#[gpui::test]
 fn hover_uses_the_axis_drawn_before_the_latest_read(cx: &mut TestAppContext) {
     // Let Live advance between drawing a frame and moving the pointer over it.
     let mut harness = ControlHarness::setup(cx);
