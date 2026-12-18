@@ -857,6 +857,31 @@ fn refuses_minute_app_summaries_without_members() {
 }
 
 #[test]
+fn a_member_cannot_move_to_another_populated_span() {
+    // Keep both spans populated and the checksum valid. Move only tick nine's
+    // evidence into the next span, leaving its process and CPU summary intact.
+    let bytes = with_column_values(
+        &sealed(&open_minute(20, 3)),
+        super::ids::MEMBERS,
+        |values| {
+            assert_eq!(values[2], 20);
+            assert_eq!(values[21], 9);
+            assert_eq!(values[22] & 7, 0);
+            values[22] |= 1;
+        },
+        |_| 60,
+    );
+    let source = bytes.as_slice();
+    let mut minute = MinuteFile::read(source).unwrap();
+    let mut selected = super::members::SelectedStatuses::default();
+    for selection in [Some(&mut selected), None] {
+        let read =
+            minute.selected_summaries_rows(source, (0, false), 3, 0..1, selection, |_, _, _| {});
+        assert_eq!(read, Err(crate::ReadError::Refused));
+    }
+}
+
+#[test]
 fn an_empty_app_summary_cannot_hide_a_recorded_member() {
     // Goal: a damaged summary cannot silently discard the measurements or losses of a member.
     // Method: keep the one tool's member rows, write its spans as absent with matching CRCs,

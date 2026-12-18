@@ -5,7 +5,7 @@ use std::ops::Range;
 use super::{MinuteFile, SPANS};
 use crate::bounds::{PROCESS_ROWS_MAX, PROGRAMS_MAX, SECONDS_MAX};
 use crate::column::FORM_NAMES;
-use crate::convert::{u16_from_usize, usize_from_u32};
+use crate::convert::{u16_from_usize, usize_from_u32, usize_from_u64};
 use crate::machine::Kind;
 use crate::read::Evidence;
 use crate::second::{Absence, Attribution, PROCESS_READINGS, ProgramUnavailable};
@@ -155,6 +155,17 @@ impl MinuteFile {
         mut each: impl FnMut(usize, usize, MemberStatus),
     ) -> Result<(), ReadError> {
         let seconds = self.header.seconds;
+        // Tick indices follow wall time within a part. The checked header
+        // partitions those indices even when spans are empty or ticks repeat
+        // a wall second. A member must name the span of its own tick.
+        let mut spans = [0; SECONDS_MAX];
+        let mut start = 0_usize;
+        for (span, total) in self.header.spans[..SPANS].iter().enumerate() {
+            let end = start.strict_add(usize_from_u64(total.seconds));
+            spans[start..end].fill(span);
+            start = end;
+        }
+        assert_eq!(start, seconds);
         let (entry, bytes) = self.column(file, MEMBERS)?;
         let rows = usize_from_u32(entry.value_count);
         if entry.form != FORM_NAMES || rows > PROCESS_ROWS_MAX || owners > PROGRAMS_MAX + 1 {
@@ -174,6 +185,9 @@ impl MinuteFile {
             for _ in 0..count {
                 let tick = cursor.index(seconds)?;
                 let status = MemberStatus::checked(cursor.unsigned_u32()?)?;
+                if status.span() != spans[tick] {
+                    return Err(ReadError::Refused);
+                }
                 each(owner, tick, status);
             }
         }
