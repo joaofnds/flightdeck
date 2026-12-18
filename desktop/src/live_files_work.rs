@@ -2,7 +2,7 @@
 //! controls are the pending request, so repeated wakes never queue snapshots.
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, Weak};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use gpui::{BackgroundExecutor, Context};
 
@@ -20,6 +20,11 @@ pub(super) struct Queue {
 }
 
 impl Queue {
+    /// Includes the interval before a hover lends the worker its reader.
+    pub(super) fn pending(&self) -> bool {
+        self.waiting.is_some()
+    }
+
     pub(super) fn active(&self) -> bool {
         self.active.is_some()
     }
@@ -138,7 +143,11 @@ impl LiveDashboard {
     /// A frame in between still shows the previous selection.
     #[cfg(feature = "automation")]
     pub(crate) fn files_pending(&self) -> bool {
-        self.files_loading() || self.incident_loading() || self.native.opening()
+        self.files_chart
+            .as_ref()
+            .is_some_and(|chart| chart.work.pending())
+            || self.incident_loading()
+            || self.native.opening()
     }
 
     #[cfg(feature = "automation")]
@@ -171,6 +180,29 @@ impl LiveDashboard {
             name: chosen.name,
             controls: Some(GroupControls::of(self)),
         }
+    }
+
+    /// Replacing the waiting task cancels the last pointer's timer. A file
+    /// wake replaces it with a worker immediately, as does leaving the plot.
+    pub(super) fn check_hover_after_motion(&mut self, route: &'static str, cx: &mut Context<Self>) {
+        let Some(chart) = &mut self.files_chart else {
+            return;
+        };
+        assert!(!chart.work.active());
+        let timer = cx.background_executor().timer(Duration::from_millis(32));
+        chart.work.waiting = Some(cx.spawn(async move |view, cx| {
+            timer.await;
+            if let Some(view) = view.upgrade() {
+                view.update(cx, |page, cx| {
+                    if !page.settings.open && page.files_chart_route() == Some(route) {
+                        page.schedule_page(route, false, cx);
+                    } else if let Some(chart) = &mut page.files_chart {
+                        chart.work.waiting = None;
+                        chart.opening_wake = true;
+                    }
+                });
+            }
+        }));
     }
 
     pub(super) fn schedule_page(

@@ -307,7 +307,13 @@ impl LiveDashboard {
             .incident
             .borrow_mut()
             .retry_failed(std::time::Instant::now());
-        if current {
+        // The pointer already requested a frame. A poll before that frame
+        // must not put its selection behind a file read. The worker borrows
+        // the watch until it replies, so polling then adds a redundant read.
+        let moving = self.files_chart_shown().is_some_and(|chart| {
+            self.pointer_read_pending(chart.route) && (chart.watch_follows() || chart.work.active())
+        });
+        if current || moving {
             if retry {
                 self.incident_request(cx);
             }
@@ -348,6 +354,13 @@ impl LiveDashboard {
         changed
     }
 
+    fn pointer_read_pending(&self, route: &str) -> bool {
+        route != APP_LIST_ROUTE
+            && self.preview.as_ref().is_some_and(|preview| {
+                !preview.complete && preview.origin == crate::live_hover::Origin::Pointer
+            })
+    }
+
     fn files_schedule(
         &mut self,
         route: &'static str,
@@ -367,6 +380,7 @@ impl LiveDashboard {
             self.hover_ended(&preview);
         }
 
+        let pointer = self.pointer_read_pending(route);
         let controls = incident::GroupControls::of(self);
         let chosen = Chosen::of(&self.request, self.preview.as_ref(), self.hold.as_ref());
         if let Some(chart) = &mut self.files_chart {
@@ -374,11 +388,21 @@ impl LiveDashboard {
                 // A wake before the first frame just requests that frame.
                 return refresh || self.files_chart_read_page(cx, route);
             }
-            if !refresh && chart.select_in_range(route, &chosen) {
+            // An append can also arrive between a move and its frame. Show
+            // that second from the plot while the worker reads the append.
+            if (!refresh || pointer) && chart.select_in_range(route, &chosen) {
                 if route == APP_LIST_ROUTE {
                     self.incident.borrow_mut().clear_selection();
                 }
+                // The plot gives immediate feedback. Check access, boot facts
+                // and the preceding CPU interval once the pointer settles.
+                let defer =
+                    pointer && !refresh && chart.watch_follows() && chart.read_for_frame(&chosen);
                 self.rebuild();
+                if defer {
+                    self.check_hover_after_motion(route, cx);
+                    return true;
+                }
             } else {
                 chart.begin_page_update(route, &chosen, controls, &self.incident.borrow());
             }
@@ -1346,7 +1370,7 @@ impl FilesChart {
     fn prepare_open(&mut self, recording: PathBuf) -> Self {
         // Release cached rows before another recording can reserve its decoders.
         // On refusal the old points remain usable and its next read refills the caches.
-        if self.work.active() {
+        if self.work.pending() {
             self.work = work::Queue::default();
             self.opening_wake = true;
         }

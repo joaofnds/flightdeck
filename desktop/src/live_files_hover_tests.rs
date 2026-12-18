@@ -1,4 +1,4 @@
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 
@@ -20,6 +20,152 @@ use crate::live_projection::files_projection::tests::{
     appender_start, files_value, recording_path, tick_at,
 };
 use crate::time_range::Range;
+
+#[gpui::test]
+fn scrubbing_watched_seconds_checks_the_last_reading_after_the_pointer_stops(
+    cx: &mut TestAppContext,
+) {
+    // Each move shows the plotted rows immediately. Only the last needs the
+    // separate read that checks the preceding CPU interval.
+    let path = recording_path("files-hover-watched");
+    let (recording, page, mut context) = watched_cpu(cx, path);
+    let reads = |context: &VisualTestContext| {
+        page.read_with(context, |page, _| {
+            super::tests::page_files_read(page.files_chart.as_ref().unwrap())
+        })
+    };
+    let before = reads(&context);
+
+    for (offset, temperature) in [(0, 50.0), (1, 55.0), (0, 50.0)] {
+        hover(&page, &mut context, MORNING + offset);
+        page.read_with(&context, |page, _| {
+            assert_eq!(page.shown_second(), Some(MORNING + offset));
+            assert_eq!(
+                page.shown_summary()["cpu_celsius"].as_f64(),
+                Some(temperature)
+            );
+            assert!(page.preview_awaiting_reply());
+        });
+        context.executor().advance_clock(Duration::from_millis(20));
+        context.run_until_parked();
+        assert_eq!(reads(&context), before);
+    }
+
+    context.executor().advance_clock(Duration::from_secs(1));
+    context.run_until_parked();
+    page.read_with(&context, |page, _| {
+        assert!(!page.preview_awaiting_reply());
+        assert_eq!(page.shown_second(), Some(MORNING));
+        assert!(page.shown_cpu_detail().unwrap().cpus.is_empty());
+    });
+    assert!(reads(&context) > before);
+    hover(&page, &mut context, MORNING + 1);
+    append_run_readouts(&recording, [2; 16], MORNING + 3, [(70.0, 0)]);
+    page.update(&mut context, LiveDashboard::files_chart_wake);
+    context.run_until_parked();
+    assert_eq!(newest_second(&page, &context), MORNING + 3);
+    assert!(!page.read_with(&context, |page, _| page.preview_awaiting_reply()));
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_watched_hover_rechecks_access_when_the_pointer_stops(cx: &mut TestAppContext) {
+    // A permission change may not wake the watch. Check the final hover
+    // independently and withdraw the preview if its files are unreadable.
+    let path = recording_path("files-hover-access");
+    let (_recording, page, mut context) = watched_cpu(cx, path.clone());
+    set_mode(&path, 0o300);
+    hover(&page, &mut context, MORNING);
+    context.executor().advance_clock(Duration::from_secs(1));
+    context.run_until_parked();
+    set_mode(&path, 0o700);
+
+    page.read_with(&context, |page, _| {
+        assert_eq!(page.shown_second(), None);
+        assert_eq!(
+            TimedHover::latest(&page.hover_timings),
+            [TimedHover::unfinished("cpu", MORNING)]
+        );
+    });
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_tick_or_append_between_pointer_input_and_paint_keeps_the_cursor_moving(
+    cx: &mut TestAppContext,
+) {
+    // Deliver a timer tick and then a watch wake before the corresponding
+    // frames. Neither can pin the next frame to the worker's old selection.
+    let path = recording_path("files-hover-before-paint");
+    let (recording, page, mut context) = watched_cpu(cx, path);
+    context.update(|window, cx| {
+        for (index, offset) in [0, 1, 0].into_iter().enumerate() {
+            page.update(cx, |page, cx| {
+                page.hover_reading_target(
+                    "live-cpu-plot".into(),
+                    Target::of_second(MORNING + offset),
+                    Instant::now(),
+                    cx,
+                );
+                if index == 1 {
+                    append_run_readouts(&recording, [2; 16], MORNING + 3, [(70.0, 0)]);
+                    page.files_chart_wake(cx);
+                } else {
+                    page.files_chart_tick(cx);
+                }
+            });
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let drawn = page.read(cx);
+            assert_eq!(drawn.shown_second(), Some(MORNING + offset));
+            let expected = if offset == 0 { 50.0 } else { 55.0 };
+            assert_eq!(
+                drawn.shown_summary()["cpu_celsius"].as_f64(),
+                Some(expected)
+            );
+            assert_eq!(drawn.files_loading(), index != 0);
+        }
+    });
+    context.run_until_parked();
+    assert_eq!(newest_second(&page, &context), MORNING + 3);
+    assert!(!page.read_with(&context, |page, _| page.preview_awaiting_reply()));
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn opening_another_recording_cancels_the_wait_for_a_hover(cx: &mut TestAppContext) {
+    // The opening read borrows the old queue's owner. Its hover must not
+    // restart the queue and retire that owner while the new recording opens.
+    let path = recording_path("files-hover-switch");
+    let (_recording, page, mut context) = watched_cpu(cx, path);
+    let other = recording_path("files-hover-other");
+    append_readouts(&Recording::open(&other).unwrap(), MORNING, [(65.0, 0)]);
+    hover(&page, &mut context, MORNING + 1);
+    page.update(&mut context, |page, cx| {
+        assert!(page.preview_awaiting_reply());
+        page.begin_recording(other, cx).detach();
+        assert!(page.files_chart.as_ref().unwrap().opening_wake);
+    });
+    context.run_until_parked();
+    context.executor().advance_clock(Duration::from_secs(1));
+    context.run_until_parked();
+    assert_eq!(newest_second(&page, &context), MORNING);
+    close_dashboard_window(&mut context, &page);
+}
+
+fn watched_cpu(
+    cx: &mut TestAppContext,
+    path: std::path::PathBuf,
+) -> (Recording, Entity<LiveDashboard>, VisualTestContext) {
+    let recording = Recording::open(&path).unwrap();
+    append_readouts(&recording, MORNING, [(50.0, 0), (55.0, 1), (60.0, 2)]);
+    // Deliver wakes explicitly at the point in the frame each test needs.
+    let (page, context) =
+        super::tests::window_from_files_after(cx, "cpu", path, MORNING + 4, |page| {
+            page.files_chart_wake_with(std::sync::Arc::new(|| {}));
+        });
+    (recording, page, context)
+}
 
 #[gpui::test]
 fn every_hover_frame_names_the_reading_its_readout_and_links_show(cx: &mut TestAppContext) {
