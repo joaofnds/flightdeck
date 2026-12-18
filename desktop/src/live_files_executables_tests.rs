@@ -275,15 +275,15 @@ fn recording_of_steady_groups(label: &str) -> PathBuf {
 fn steady_table() -> Vec<TableRow> {
     let main = [
         "50.0%",
-        "0.50 GiB",
-        "0.25 GiB",
+        "512 MiB",
+        "256 MiB",
         "500.0 kB/s",
         "500 mW",
         "10.0",
         "8",
     ];
     let helper = [
-        "25.0%", "1.00 GiB", "0.50 GiB", "1.0 MB/s", "250 mW", "4.0", "3",
+        "25.0%", "1 GiB", "512 MiB", "1.0 MB/s", "250 mW", "4.0", "3",
     ];
     vec![
         row("hex:737465616479", "steady", main),

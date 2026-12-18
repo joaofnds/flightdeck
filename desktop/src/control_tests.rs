@@ -879,14 +879,31 @@ fn page_answers_each_process_group_of_the_app(cx: &mut TestAppContext) {
         row["readings"],
         json!([
             {"label": "CPU", "reading": "1.2%"},
-            {"label": "Resident", "reading": "0.01 GiB"},
-            {"label": "Footprint", "reading": "0.01 GiB"},
+            {"label": "Resident", "reading": "5.7 MiB"},
+            {"label": "Footprint", "reading": "5.7 MiB"},
             {"label": "Disk I/O", "reading": "12.0 MB/s"},
             {"label": "Power", "reading": "6 mW"},
             {"label": "Wakeups/s", "reading": "6,000,000.0"},
             {"label": "Threads", "reading": "6,000,000"},
         ])
     );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_held_process_group_keeps_small_memory_readings_distinct_from_zero(cx: &mut TestAppContext) {
+    // Hold the middle second, when Alpha's one process has four million bytes in both
+    // memory columns. Writing either in hundredths of a GiB would show zero.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    harness.driver.result("navigate apps");
+
+    harness.driver.result("hold 9999");
+    let groups = harness.driver.rows("executable");
+
+    assert_eq!(groups[0]["name"], "alpha");
+    assert_eq!(groups[0]["readings"][1]["reading"], "3.8 MiB");
+    assert_eq!(groups[0]["readings"][2]["reading"], "3.8 MiB");
     harness.teardown();
 }
 

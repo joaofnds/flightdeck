@@ -116,8 +116,7 @@ impl Executable {
         })
     }
 
-    /// The cells of the prototype's table: CPU to one decimal, memory in GiB to two, power as the
-    /// Process power card writes it, wakeups to one, and a loss reason where available.
+    /// Process groups use the same memory and power units as the App they belong to.
     pub(crate) fn metrics(&self) -> [String; COLUMNS.len()] {
         let power = self.energy_nj.value().and_then(|energy_nj| {
             model::rates::energy_watts(model::rates::EnergyRate {
@@ -134,14 +133,8 @@ impl Executable {
         let threads = self.threads.value().and_then(|value| value.to_f64());
         [
             partial(&self.cpu_ns, fixed(self.cpu_percent(), 1, "%")),
-            partial(
-                &self.resident_bytes,
-                fixed(gibibytes(&self.resident_bytes), 2, " GiB"),
-            ),
-            partial(
-                &self.footprint_bytes,
-                fixed(gibibytes(&self.footprint_bytes), 2, " GiB"),
-            ),
+            memory(&self.resident_bytes),
+            memory(&self.footprint_bytes),
             self.disk_rate(),
             partial(&self.energy_nj, watts(power)),
             partial(&self.idle_wakeups, fixed(wakeups, 1, "")),
@@ -361,9 +354,6 @@ fn watts(power: Option<f64>) -> String {
     }
 }
 
-fn gibibytes(subtotal: &Subtotal) -> Option<f64> {
-    subtotal
-        .value()?
-        .to_f64()
-        .map(|bytes| bytes / 1_073_741_824.0)
+fn memory(subtotal: &Subtotal) -> String {
+    partial(subtotal, crate::live_app_views::memory(subtotal.value()))
 }
