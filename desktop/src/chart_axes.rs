@@ -2,7 +2,7 @@ use gpui::{App, Hsla, IntoElement, Pixels, TextRun, Window, canvas, div, font, p
 use gpui::{prelude::*, px, rgb};
 use num_traits::ToPrimitive;
 
-use crate::charts::{PLOT_INSETS, Scale, TEXT};
+use crate::charts::{MUTED, PLOT_INSETS, Scale};
 
 /// The wall-clock seconds a live chart spans, from `first` for `span` seconds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,7 +146,7 @@ pub fn axis_column(labels: AxisLabels, height: Pixels, side: AxisSide) -> impl I
         .h(height)
         .text_size(px(LABEL_SIZE))
         .line_height(px(LABEL_LINE))
-        .text_color(rgb(TEXT));
+        .text_color(rgb(MUTED));
     for (fraction, label) in labels.entries {
         let entry = div()
             .absolute()
@@ -203,7 +203,7 @@ fn paint_label(
     plot_width: Pixels,
     (window, cx): (&mut Window, &mut App),
 ) {
-    let color: Hsla = rgb(TEXT).into();
+    let color: Hsla = rgb(MUTED).into();
     let line = window.text_system().shape_line(
         label.to_owned().into(),
         px(LABEL_SIZE),

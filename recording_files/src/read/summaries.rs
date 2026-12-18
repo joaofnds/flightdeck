@@ -280,9 +280,11 @@ impl Spans {
                     .strict_add(ticks.strict_sub(line.count.ticks));
                 points.evidence.push(evidence);
                 let summary = &line.values;
-                points
-                    .values
-                    .push(summary.first.map(|first| first.reading.line_value()));
+                points.values.push(
+                    summary
+                        .first
+                        .map(|first| super::Sample::Value(first.reading.line_value())),
+                );
                 points.highs.push(summary.high.map(|high| High {
                     value: high.reading.line_value(),
                     name: high.name,

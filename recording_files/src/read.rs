@@ -17,7 +17,7 @@ use crate::directory::{Directory, Listing};
 use crate::facts::{Level as PerformanceLevel, facts_decode};
 use crate::level::{Level, PLOT_PIXELS_MAX, level_for};
 use crate::lifecycle::{DAY_DIRECTORIES_MAX, DAY_ENTRIES_MAX, OPEN_ENTRIES_MAX};
-use crate::lines::{Line, SecondReadings, line_readings, line_reads_labels, line_value};
+use crate::lines::{Line, Sample, SecondReadings, line_readings, line_reads_labels, line_sample};
 use crate::names::{FileName, Name, WALL_DAY_END, date_name, day_of_date, name_parse};
 use crate::open_file::{DecodedFile, OpenFileReader, OpenRead, OpenTables};
 use crate::period::{Period, PeriodFile};
@@ -82,7 +82,7 @@ pub struct Points {
     span_ticks: Vec<u64>,
     /// Each point's value of each line, point by point, in the order of `lines`: a reading, or a
     /// span's first reading.
-    values: Vec<Option<f64>>,
+    values: Vec<Option<Sample>>,
     evidence: Vec<Evidence>,
     /// Each span's highest reading of each line, in the order of `values`, at a level of
     /// summaries.
@@ -616,7 +616,17 @@ impl Points {
     /// What `line`, which the points hold, reads at point `index`.
     #[must_use]
     pub fn value(&self, index: usize, line: Line) -> Option<f64> {
-        self.values[self.position(index, line)]
+        self.values[self.position(index, line)]?.value()
+    }
+
+    /// True where intact counters show no active time or no completed operations.
+    #[must_use]
+    pub fn idle_at(&self, index: usize, line: Line) -> bool {
+        let position = self.position(index, line);
+        let evidence = self.evidence[position];
+        self.values[position] == Some(Sample::Idle)
+            && evidence.refused == 0
+            && evidence.dropped == 0
     }
 
     /// Observations behind this line over the point's entire span.
@@ -786,7 +796,7 @@ impl Points {
 
     fn of_file_lines(&mut self, readings: &SecondReadings<'_>, gaps: &[bool]) {
         for (&line, &gap) in self.lines.iter().zip(gaps) {
-            let value = (!gap).then(|| line_value(line, readings)).flatten();
+            let value = (!gap).then(|| line_sample(line, readings)).flatten();
             self.values.push(value);
             self.evidence.push(if gap {
                 Evidence {
@@ -794,7 +804,7 @@ impl Points {
                     ..Evidence::default()
                 }
             } else {
-                readings.evidence(line, value.is_some())
+                readings.evidence(line, matches!(value, Some(Sample::Value(_))))
             });
         }
     }

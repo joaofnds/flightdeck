@@ -617,6 +617,7 @@ fn panel_lines<O: Observations + ?Sized>(
             fill: reading.fill,
             extremes: panel_extremes(specification, reading, points)?,
             losses,
+            idle: Vec::new(),
             combined: None,
             owner: None,
             machine: None,
@@ -688,7 +689,7 @@ fn specification(
         lines,
         maximum: None,
         stack: false,
-        fill: 0.1,
+        fill: 0.18,
         help: "Recorded readings over the range shown. Unavailable intervals remain gaps.",
         caption: None,
     }
@@ -770,7 +771,8 @@ fn frequency(levels: Option<&[PerformanceLevel; 2]>) -> Specification {
     specification.help = "The mean clock of each core level while its cores were active, \
         weighting each clock state macOS reports by the time the cores spent in it. The clock \
         of each state comes from the power manager's own tables. macOS changes clock states as \
-        the work changes, so this is a measure of the interval and not a fixed maximum.";
+        the work changes. The line averages active readings only. Thin links cross up to 15 \
+        idle seconds. A missed tick breaks the line.";
     specification
 }
 

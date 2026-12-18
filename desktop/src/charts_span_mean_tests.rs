@@ -38,8 +38,9 @@ fn an_empty_stack_on_a_clock_draws_no_values() {
     };
     let mut drawn = Vec::new();
 
-    prepare_lines(&panel, bounds, inspection, &[], |_, values, _| {
+    prepare_lines(&panel, bounds, inspection, &[], |_, values, geometry| {
         drawn.extend_from_slice(values);
+        paint_line_runs_curves(values, geometry, |_| panic!("an empty chart has no curves"));
     });
 
     assert_eq!(drawn, [None]);
@@ -309,6 +310,7 @@ fn reports_ten_seconds_apart_draw_as_the_mean_of_the_whole_reports_each_span_hol
         segments: None,
         lower: 0,
         clock: Some(ReadingClock::of(window, None, 10)),
+        line: None,
         partial_spans: &[],
     };
 
@@ -513,6 +515,7 @@ impl Card {
             segments: None,
             lower: 0,
             clock: Some(ReadingClock::of(window, self.thinning, TICK_SECONDS)),
+            line: None,
             partial_spans: &[],
         }
     }

@@ -119,6 +119,9 @@ pub struct Line {
     /// Points with incomplete evidence, in index order. Complete lines allocate nothing here.
     #[serde(skip)]
     pub losses: Vec<(usize, recording_files::read::Evidence)>,
+    /// Indices where the counters recorded no work to average.
+    #[serde(skip)]
+    pub idle: Vec<u16>,
     /// Which App points combine several ticks, shared by lines of the same measure.
     #[serde(skip)]
     pub combined: Option<Arc<[bool]>>,
@@ -133,6 +136,11 @@ pub struct Line {
 }
 
 impl Line {
+    /// An idle tick has no value to average, but the counters were read.
+    pub fn idle_at(&self, index: usize) -> bool {
+        u16::try_from(index).is_ok_and(|index| self.idle.binary_search(&index).is_ok())
+    }
+
     /// Evidence for a point that lost observations, including a point with no value.
     pub fn loss(&self, index: usize) -> Option<&recording_files::read::Evidence> {
         let Ok(at) = self

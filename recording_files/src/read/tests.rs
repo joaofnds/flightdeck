@@ -1280,6 +1280,62 @@ fn each_level_s_frequency_reads_the_clocks_its_seconds_name_out_of_series_order(
 }
 
 #[test]
+fn idle_frequency_requires_a_complete_interval_even_after_sealing() {
+    // The clock states stay at zero through a missing baseline, a good tick,
+    // a capacity loss and an interval with no duration.
+    let scratch = Scratch::new("read-idle-clocks");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let first = mac.reading().wall_ns / SECOND_NS;
+    let facts = levels_facts(b"Super", b"Performance");
+    let mut process =
+        Process::start_with_facts(&path, &mac, [1; 16], &facts, &mut no_steps).unwrap();
+    let mut second = Second::new();
+    for (tick, (elapsed, lost)) in (0..).zip([
+        (None, 0),
+        (Some(SECOND_NS), 0),
+        (Some(SECOND_NS), 1),
+        (Some(0), 0),
+    ]) {
+        clocks_second_at(&mut second, &mac, tick);
+        second.tick.elapsed_ns = elapsed;
+        for value in &mut second.machine {
+            value.value = 0;
+        }
+        second.machine.push(MachineValue {
+            series: Series {
+                reading: code("machine_values_left_out"),
+                instance: 0,
+            },
+            value: lost,
+        });
+        assert_eq!(process.append(&second), Outcome::Written);
+        mac.wait(1);
+    }
+    let mut points = Points::new(&FREQUENCIES);
+    process.appender.close();
+    mac.wait(60);
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+
+    Reader::new()
+        .read_at(&path, first..first + 4, Level::Second, &mut points)
+        .unwrap();
+
+    assert!(
+        files(&path)
+            .iter()
+            .any(|(_, name)| name.ends_with(".minute"))
+    );
+    assert_eq!(drawn_frequencies(&points), [[None, None]; 4]);
+    for line in FREQUENCIES {
+        assert_eq!(
+            [0, 1, 2, 3].map(|index| points.idle_at(index, line)),
+            [false, true, false, false]
+        );
+    }
+}
+
+#[test]
 fn each_level_s_frequency_reads_the_clocks_of_a_sealed_minute() {
     // Goal: a sealed minute file keeps the labels that give each frequency state its clock, so
     // a chart at the second level draws each level's frequency from it as from the open file.
@@ -1698,7 +1754,9 @@ fn ordering_seconds_keeps_each_reading_with_its_evidence_without_copying_the_row
         });
         for column in 0..4 {
             let number = u32::try_from(index * 4 + column).unwrap();
-            points.values.push(Some(f64::from(number)));
+            points
+                .values
+                .push(Some(super::Sample::Value(f64::from(number))));
             points.evidence.push(super::Evidence {
                 measured: u64::from(number),
                 ..Default::default()

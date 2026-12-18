@@ -1,6 +1,6 @@
 //! The lines of the CPUs: their busy share, each level's, each CPU's and their count, from each
 //! CPU's tick counts, and each level's clock, from each core's time in each frequency state.
-use super::{CpuLevel, SecondReadings, readings_of, share_percent};
+use super::{CpuLevel, Sample, SecondReadings, readings_of, share_percent};
 use crate::convert::{f64_from_u64, u32_from_usize, usize_from_u32};
 use crate::machine::{CORE_STATE_STRIDE, STATES_MAX, code};
 use crate::second::{Label, MachineValue, Series};
@@ -151,19 +151,20 @@ pub(super) fn line_value_cpu_level_busy(
 /// takes the level its number falls in, the slower level's cores first, as the second's levels
 /// count them. None where a state the second holds for the level's cores has no clock or no
 /// single one, whatever time it gained, as the viewer refuses it, where a change is negative, or
-/// where the level gained no time.
+/// where the level gained no time without full clock evidence.
 pub(super) fn line_value_cpu_frequency(
     second: &SecondReadings<'_>,
     level: CpuLevel,
-) -> Option<f64> {
+) -> Option<Sample> {
     // A clock is weighted by the time gained since the tick before, which a run's first tick and
     // a tick after a missed one lack.
-    second.tick.elapsed_ns?;
+    let elapsed_ns = second.tick.elapsed_ns?;
     let [fastest, slower] = second.levels?;
     let cores = fastest.checked_add(slower)?;
     let reading = code("core_state_active_ns");
     // Each state's time gained across the level's cores, and its clock in kHz.
     let mut states: [Option<(u64, Option<u64>)>; STATES_MAX_COUNT] = [None; STATES_MAX_COUNT];
+    let mut count = 0_usize;
     for value in readings_of(second.machine, reading) {
         let core = value.series.instance / CORE_STATE_STRIDE;
         let state = usize_from_u32(value.series.instance % CORE_STATE_STRIDE);
@@ -176,6 +177,7 @@ pub(super) fn line_value_cpu_frequency(
             CpuLevel::Fastest
         };
         if of_level == level {
+            count = count.strict_add(1);
             let gained = u64::try_from(value.value).ok()?;
             let clock = line_value_cpu_frequency_clock(second.labels, value.series);
             states[state] = Some(match states[state] {
@@ -192,7 +194,44 @@ pub(super) fn line_value_cpu_frequency(
         weighted += f64_from_u64(gained) * f64_from_u64(clock?);
         total += f64_from_u64(gained);
     }
-    (total > 0.0).then(|| weighted / total / 1e6)
+    if total > 0.0 {
+        return Some(Sample::Value(weighted / total / 1e6));
+    }
+
+    let level_cores = match level {
+        CpuLevel::Slower => 0..slower,
+        CpuLevel::Fastest => slower..cores,
+    };
+    // The collector numbers each core's states from zero. Since each series
+    // occurs at most once, a full rectangle accounts for every core and state.
+    let state_count = states.iter().rposition(Option::is_some)?.strict_add(1);
+    let core_count = usize_from_u32(level_cores.end.strict_sub(level_cores.start));
+    let expected = core_count.checked_mul(state_count)?;
+    if elapsed_ns == 0 || expected != count {
+        return None;
+    }
+
+    line_value_cpu_frequency_idle(second.labels, level_cores, count)
+}
+
+/// Each distinct series above had a matching clock. An extra label therefore
+/// names a missing counter, even when every core omitted the same state.
+fn line_value_cpu_frequency_idle(
+    labels: &[Label],
+    cores: std::ops::Range<u32>,
+    count: usize,
+) -> Option<Sample> {
+    let before = |core| {
+        labels.partition_point(|label| {
+            (
+                label.series.reading,
+                label.series.instance / CORE_STATE_STRIDE,
+            ) < (code("core_state_active_ns"), core)
+        })
+    };
+    let clocks = &labels[before(cores.start)..before(cores.end)];
+
+    (clocks.len() == count && clocks.iter().all(|label| label.number > 0)).then_some(Sample::Idle)
 }
 
 /// The most frequency states a core names, `STATES_MAX`, as a count of slots.

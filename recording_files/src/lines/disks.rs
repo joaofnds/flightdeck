@@ -1,6 +1,6 @@
 //! The lines of the disks: each counter summed over every disk per second, and each direction's
 //! mean time per operation, all of them only where the second read every disk.
-use super::{SecondReadings, change_of, rate, reading_value, readings_of};
+use super::{Sample, SecondReadings, change_of, rate, reading_value, readings_of};
 use crate::convert::f64_from_u64;
 use crate::machine::{DisksScan, code};
 use crate::second::MachineValue;
@@ -66,12 +66,12 @@ fn line_value_disks_change(second: &SecondReadings<'_>, counter: u16) -> Option<
 pub(super) fn line_value_disks_latency(
     readings: &[u16],
     second: &SecondReadings<'_>,
-) -> Option<f64> {
+) -> Option<Sample> {
     let &[_, _, operations, time] = readings else {
         unreachable!("a latency reads the scan, the failures, the operations and their time");
     };
     // A latency is a ratio of changes, which only a tick that follows another holds.
-    second.tick.elapsed_ns?;
+    let elapsed = second.tick.elapsed_ns?;
     let operations = line_value_disks_every(second.machine, operations)?;
     let times = line_value_disks_every(second.machine, time)?;
     let mut operations_sum = 0_u64;
@@ -87,7 +87,11 @@ pub(super) fn line_value_disks_latency(
         time_sum = time_sum.checked_add(time)?;
     }
     if operations_sum > 0 && time_sum > 0 {
-        Some(f64_from_u64(time_sum) / f64_from_u64(operations_sum) / 1e6)
+        Some(Sample::Value(
+            f64_from_u64(time_sum) / f64_from_u64(operations_sum) / 1e6,
+        ))
+    } else if elapsed > 0 && operations_sum == 0 && time_sum == 0 {
+        Some(Sample::Idle)
     } else {
         None
     }

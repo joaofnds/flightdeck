@@ -97,6 +97,57 @@ fn the_overview_s_cpu_chart_draws_each_second_the_files_hold_and_breaks_at_a_res
 }
 
 #[test]
+fn a_frequency_line_distinguishes_idle_cores_from_missing_clocks_in_the_visible_range() {
+    // Read one core at 3 GHz around an idle tick and a tick with no states.
+    // Crop off the baseline to check that the idle tick follows its reading.
+    let path = recording_path("files-idle-frequency");
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    let mut second = Second::new();
+    for (tick, active) in (0..).zip([Some(0), Some(10), Some(0), None, Some(20)]) {
+        tick_at(&mut second, MORNING + tick, tick);
+        if let Some(value) = active {
+            let series = Series {
+                reading: code("core_state_active_ns"),
+                instance: CORE_STATE_STRIDE,
+            };
+            second.machine.push(MachineValue { series, value });
+            second.labels.push(Label {
+                series,
+                number: 3_000_000,
+                text: 0..0,
+            });
+        }
+        let outcome = appender.append(&second, |_| unreachable!("no process is appended"));
+        assert_eq!(outcome, Outcome::Written);
+    }
+    appender.close();
+    let mut points = Points::new(&page_lines("cpu", Shown::Every));
+    Reader::new()
+        .read(
+            &path,
+            MORNING..MORNING + 5,
+            OVERVIEW_PLOT_PIXELS,
+            &mut points,
+        )
+        .unwrap();
+
+    let panels = page_panels("cpu", &points, &[], MORNING + 1..MORNING + 5, Shown::Every).unwrap();
+    let panel = panels
+        .iter()
+        .find(|panel| panel.id == super::super::FREQUENCY_ID)
+        .unwrap();
+    let line = &panel.lines[1];
+
+    assert_eq!(line.values, [Some(3.0), None, None, Some(3.0)]);
+    assert_eq!(
+        [0, 1, 2, 3].map(|index| line.idle_at(index)),
+        [false, true, false, false]
+    );
+    assert!(!panel.lines[0].idle_at(1));
+}
+
+#[test]
 fn the_chart_draws_every_second_of_its_range() {
     // Goal: a chart draws the seconds its range covers, so a range past the sixteen minutes a
     // chart once drew in full detail shows every second read for it.

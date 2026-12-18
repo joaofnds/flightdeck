@@ -188,6 +188,7 @@ pub fn number(value: usize) -> f32 {
 }
 
 fn paint_grid(bounds: Bounds<Pixels>, scale: Scale, window: &mut Window) {
+    let hairline = px(1.0 / window.scale_factor());
     for value in scale.ticks() {
         let y = bounds.bottom() - bounds.size.height * scale.fraction(value);
         let color = if value == 0.0 {
@@ -196,13 +197,14 @@ fn paint_grid(bounds: Bounds<Pixels>, scale: Scale, window: &mut Window) {
             rgb(GRID)
         };
         window.paint_quad(fill(
-            Bounds::new(point(bounds.origin.x, y), size(bounds.size.width, px(1.0))),
+            Bounds::new(point(bounds.origin.x, y), size(bounds.size.width, hairline)),
             color,
         ));
     }
 }
 
 fn paint_time_grid(bounds: Bounds<Pixels>, ticks: &[(f32, u64)], window: &mut Window) {
+    let hairline = px(1.0 / window.scale_factor());
     for (fraction, _) in ticks.iter().take(64) {
         window.paint_quad(fill(
             Bounds::new(
@@ -210,7 +212,7 @@ fn paint_time_grid(bounds: Bounds<Pixels>, ticks: &[(f32, u64)], window: &mut Wi
                     bounds.origin.x + bounds.size.width * *fraction,
                     bounds.origin.y,
                 ),
-                size(px(1.0), bounds.size.height),
+                size(hairline, bounds.size.height),
             ),
             alpha(GRID, 0.55),
         ));
@@ -265,6 +267,7 @@ pub(crate) fn prepare_lines(
             segments: panel.segments.as_deref(),
             lower: inspection.lower,
             clock,
+            line: Some(line),
             partial_spans: &partial_spans,
         };
         paint(line, values, &geometry);
@@ -373,6 +376,7 @@ pub(crate) struct Geometry<'a> {
     pub(crate) lower: usize,
     /// When each reading was taken, or `None` for a chart that draws its readings evenly apart.
     pub(crate) clock: Option<ReadingClock>,
+    line: Option<&'a crate::data::Line>,
     /// The spans in which a stacked line has a reading for only some of the seconds, in time
     /// order, which every line draws reading by reading.
     pub(crate) partial_spans: &'a [u64],
@@ -457,6 +461,7 @@ fn paint_line_runs_curves(
 /// span mean each point stands for.
 #[derive(Debug)]
 struct Curve {
+    links: Vec<usize>,
     readings: Vec<CurveReading>,
     points: Vec<RunPoint>,
 }
@@ -464,7 +469,7 @@ struct Curve {
 /// The unbroken curves through one run of readings. A chart with a clock leaves out the readings
 /// of a span the window cuts, breaks the curve where the next reading starts past the stretch the
 /// last one covers, after a missed tick, draws the readings of each span `mean_span_seconds`
-/// picks as one point at their mean, as `span_means` finds them, and stands each point at the end
+/// picks as one point at their mean, as `SpanMean` computes them, and stands each point at the end
 /// of the stretch it covers. A chart with no clock draws a point for each reading, evenly apart.
 fn run_curves(
     values: &[Option<(f32, f32)>],
@@ -484,30 +489,164 @@ fn run_curves(
             })
             .collect();
         return vec![Curve {
+            links: Vec::new(),
             readings: Vec::new(),
             points,
         }];
     };
 
-    let span_seconds = clock.clock.span_seconds(geometry.bounds.size.width);
-    let mut readings = curve_readings(values, run, clock);
-    readings.retain(|reading| clock.clock.shown(reading.second, span_seconds));
-    readings
-        .chunk_by(|left, right| clock.clock.joins(left.second, right.second))
-        .map(|readings| {
-            let readings = span_means(readings, clock.clock, span_seconds, geometry.partial_spans);
-            Curve {
-                points: readings
-                    .iter()
-                    .map(|reading| RunPoint {
-                        top: geometry.clock_point(clock.clock, reading.second, reading.top),
-                        bottom: geometry.clock_point(clock.clock, reading.second, reading.bottom),
-                    })
-                    .collect(),
-                readings,
-            }
+    clocked_curves(values, run, geometry, clock)
+}
+
+fn clocked_curves(
+    values: &[Option<(f32, f32)>],
+    run: std::ops::Range<usize>,
+    geometry: &Geometry<'_>,
+    samples: ClockedReadings<'_>,
+) -> Vec<Curve> {
+    let mut curves = Vec::new();
+    let mut readings = Vec::new();
+    let mut mean = SpanMean::default();
+    let clock = samples.clock;
+    let span = clock.span_seconds(geometry.bounds.size.width);
+    let mut previous = None;
+    let mut active_end = None;
+
+    for index in run {
+        let reading = values[index];
+        let offset = samples.lower + index;
+        let Some((second, covered)) = samples.at(offset) else {
+            continue;
+        };
+        // A thinned reading already covers the empty slots inside its stride.
+        // At full detail even one missing tick breaks a repeated wall second.
+        let missing = reading.is_none() && !geometry.line.is_some_and(|line| line.idle_at(offset));
+        if missing && clock.stride(second) > 1 {
+            continue;
+        }
+        if missing
+            || previous.is_some_and(|end| covered.start > end)
+            || (reading.is_some()
+                && active_end.is_some_and(|end| covered.start > end + IDLE_SECONDS_MAX))
+        {
+            finish_curve(&mut curves, &mut readings, &mut mean, geometry);
+            active_end = None;
+        }
+        if missing {
+            continue;
+        }
+        previous = Some(covered.end);
+        let interval = clock.span_index(second, span);
+        if interval != mean.interval {
+            mean.finish(&mut readings);
+        }
+        let Some((top, bottom)) = reading else {
+            // The interval includes this second even though its mean has no new term.
+            mean.last = second;
+            continue;
+        };
+
+        active_end = Some(covered.end);
+        let point = CurveReading::at(second, top, bottom);
+        let Some(bucket) = interval else {
+            readings.push(point);
+            continue;
+        };
+        let start = bucket * span;
+        if start < clock.window.first || start + span > clock.window.first + clock.window.span {
+            continue;
+        }
+
+        if mean.interval.is_some() || geometry.partial_spans.binary_search(&bucket).is_err() {
+            mean.interval = interval;
+            mean.add(second, top, bottom, covered.end - covered.start);
+        } else {
+            readings.push(point);
+        }
+    }
+
+    finish_curve(&mut curves, &mut readings, &mut mean, geometry);
+    curves
+}
+
+/// The width of one trend point on a compact fifteen-minute plot.
+const IDLE_SECONDS_MAX: u64 = 15;
+
+fn finish_curve(
+    curves: &mut Vec<Curve>,
+    readings: &mut Vec<CurveReading>,
+    mean: &mut SpanMean,
+    geometry: &Geometry<'_>,
+) {
+    mean.finish(readings);
+    if readings.is_empty() {
+        return;
+    }
+
+    let Some(clock) = geometry.clock else {
+        unreachable!("only a chart with a clock groups readings");
+    };
+    let points = readings
+        .iter()
+        .map(|reading| RunPoint {
+            top: geometry.clock_point(clock, reading.second, reading.top),
+            bottom: geometry.clock_point(clock, reading.second, reading.bottom),
         })
-        .collect()
+        .collect();
+    let mut links = Vec::new();
+    if geometry.line.is_some_and(|line| !line.idle.is_empty()) {
+        // Only a whole span without activity needs the thinner stroke.
+        // Floors to the clock-aligned spans containing the two measured points.
+        let span = clock.span_seconds(geometry.bounds.size.width);
+        for (index, pair) in readings.windows(2).enumerate() {
+            if pair[1].second / span > pair[0].second / span + 1 {
+                links.push(index + 1);
+            }
+        }
+    }
+
+    curves.push(Curve {
+        links,
+        readings: std::mem::take(readings),
+        points,
+    });
+}
+
+/// Only the completed points survive the pass over the line. An idle second
+/// contributes no value and no weight, even within a partly active span.
+#[derive(Default)]
+struct SpanMean {
+    interval: Option<u64>,
+    last: u64,
+    weight: f64,
+    top: f64,
+    bottom: f64,
+}
+
+impl SpanMean {
+    fn add(&mut self, second: u64, top: f32, bottom: f32, seconds: u64) {
+        let weight = span_seconds_f64(seconds);
+        self.last = second;
+        self.weight += weight;
+        self.top += weight * f64::from(top);
+        self.bottom += weight * f64::from(bottom);
+    }
+
+    fn reading(&self) -> CurveReading {
+        assert!(self.weight > 0.0);
+        CurveReading::at(
+            self.last,
+            span_mean_f32(self.top / self.weight),
+            span_mean_f32(self.bottom / self.weight),
+        )
+    }
+
+    fn finish(&mut self, readings: &mut Vec<CurveReading>) {
+        if self.interval.is_some() {
+            readings.push(self.reading());
+            *self = Self::default();
+        }
+    }
 }
 
 /// The lengths of span a chart may average its readings over, in seconds, shortest first. Past an
@@ -573,60 +712,6 @@ fn span_seconds_f64(seconds: u64) -> f64 {
     }
 }
 
-/// The points of one unbroken curve, `readings` in time order: the curve's readings in each span
-/// of `span_seconds` as one reading at their mean, standing where the last of them does, and
-/// every other reading as it is. A curve beside a missed tick holds only part of a span, and its
-/// mean is of that part, so no mean reaches across the break. A reading that covers more than one
-/// span, and every reading of a span in `partial_spans`, draws as it is, so a stacked line meets
-/// the line below it.
-fn span_means(
-    readings: &[CurveReading],
-    clock: ReadingClock,
-    span_seconds: u64,
-    partial_spans: &[u64],
-) -> Vec<CurveReading> {
-    let mut points = Vec::with_capacity(readings.len());
-    for span in readings.chunk_by(|left, right| {
-        let span = clock.span_index(left.second, span_seconds);
-        span.is_some() && span == clock.span_index(right.second, span_seconds)
-    }) {
-        let index = clock.span_index(span[0].second, span_seconds);
-        if index.is_some_and(|index| partial_spans.binary_search(&index).is_err()) {
-            points.push(span_mean(span, clock));
-        } else {
-            points.extend_from_slice(span);
-        }
-    }
-    assert!(points.len() <= readings.len());
-    points
-}
-
-/// The mean of a span's `readings`, at their top and at their base, each counted for the seconds
-/// it covers, standing where the last of them does.
-fn span_mean(readings: &[CurveReading], clock: ReadingClock) -> CurveReading {
-    let Some(last) = readings.last() else {
-        panic!("a span groups at least one reading");
-    };
-
-    let mut seconds = 0.0;
-    let mut top = 0.0;
-    let mut bottom = 0.0;
-    for reading in readings {
-        let covered = clock.covered(reading.second);
-        let weight = span_seconds_f64(covered.end - covered.start);
-        seconds += weight;
-        top += weight * f64::from(reading.top);
-        bottom += weight * f64::from(reading.bottom);
-    }
-    assert!(seconds > 0.0);
-
-    CurveReading {
-        second: last.second,
-        top: span_mean_f32(top / seconds),
-        bottom: span_mean_f32(bottom / seconds),
-    }
-}
-
 /// A mean of readings, which lies among them, as the f32 a chart draws.
 fn span_mean_f32(mean: f64) -> f32 {
     match num_traits::ToPrimitive::to_f32(&mean) {
@@ -683,10 +768,13 @@ fn paint_curve(
 
     if curve.points.len() == 1 {
         let position = curve.points[0].top;
-        window.paint_quad(fill(
-            Bounds::new(position - point(px(1.5), px(1.5)), size(px(3.0), px(3.0))),
-            rgb(tint),
-        ));
+        window.paint_quad(
+            fill(
+                Bounds::new(position - point(px(1.5), px(1.5)), size(px(3.0), px(3.0))),
+                rgb(tint),
+            )
+            .corner_radii(px(1.5)),
+        );
         return;
     }
 
@@ -716,18 +804,23 @@ fn held_curve_paths(
 ) -> CurvePaths {
     assert!(curve.points.len() > 1);
     let look = CurveLook::of(line, panel);
-    let Curve { readings, points } = curve;
+    let Curve {
+        readings,
+        points,
+        links,
+    } = curve;
     let Some(frame) = frame else {
-        return curve_paths(look, &points, geometry.bounds);
+        return curve_paths(look, &points, &links, geometry.bounds);
     };
     // The points of a chart with no clock stand at no second, so no move finds them again.
     let Some(clock) = geometry.clock() else {
-        return curve_paths(look, &points, geometry.bounds);
+        return curve_paths(look, &points, &links, geometry.bounds);
     };
     assert_eq!(readings.len(), points.len());
 
     let window = clock.clock.window;
     let shape = CurveShape {
+        links,
         readings,
         look,
         scale: [geometry.minimum, geometry.maximum],
@@ -738,7 +831,9 @@ fn held_curve_paths(
         first: window.first,
         origin: geometry.bounds.origin,
     };
-    frame.paths(shape, place, || curve_paths(look, &points, geometry.bounds))
+    frame.paths(shape, place, |shape| {
+        curve_paths(look, &points, &shape.links, geometry.bounds)
+    })
 }
 
 /// How a line's curve is drawn, whatever its points.
@@ -766,166 +861,9 @@ impl CurveLook {
     }
 }
 
-/// The tessellated stroke of the curve through `points`, which are at least two, on `plot` and,
-/// for a curve that is neither dashed nor clear, the area beneath it with its fill.
-fn curve_paths(look: CurveLook, points: &[RunPoint], plot: Bounds<Pixels>) -> CurvePaths {
-    let width = if look.stacked { px(1.0) } else { px(2.0) };
-    let mut stroke = PathBuilder::stroke(width);
-    if look.dashed {
-        stroke = stroke.dash_array(&[px(6.0), px(4.0)]);
-    }
-    let top: Vec<_> = points.iter().map(|sample| sample.top).collect();
-    smooth(&mut stroke, &top);
-
-    let mut area = None;
-    if !look.dashed {
-        if look.opacity > 0.0 {
-            area = curve_area(points).map(|area| {
-                let fill = curve_fill(look, plot, area.bounds);
-                (area, fill)
-            });
-        }
-    }
-
-    CurvePaths {
-        stroke: built_path(stroke),
-        area,
-    }
-}
-
-/// How far, in pixels, a straight piece of an area's edge may lie from the bend it stands for:
-/// as far as the tessellator lets the stroke of the same bend lie from it.
-const AREA_TOLERANCE_PIXELS: f32 = gpui::StrokeOptions::DEFAULT_TOLERANCE;
-/// The most pieces one stretch of an area is cut into, which hold a bend of any width within
-/// `AREA_TOLERANCE_PIXELS` while it is no taller than 273 pixels.
-const AREA_PIECE_COUNT_MAX: u16 = 64;
-
-/// The corners of one triangle of an area.
-type AreaTriangle = (Point<Pixels>, Point<Pixels>, Point<Pixels>);
-
-/// The area between the top and the bottom of the curve through `points`, which are at least
-/// two, as triangles, or `None` where the curve stands on its base throughout. A top and a
-/// bottom point share their place across the plot, and so do the bends between two of them, so
-/// each stretch is cut straight down into pieces of two triangles, where a general tessellator
-/// sorts and sweeps every edge to cover the same. The area starts at its first piece that has a
-/// height, so its bounds, which its fill fades over, hold only what it covers.
-fn curve_area(points: &[RunPoint]) -> Option<Path<Pixels>> {
-    assert!(points.len() > 1);
-    // A triangle whose corners all say this is filled whole, as the tessellator's are.
-    let whole = (point(0.0, 1.0), point(0.0, 1.0), point(0.0, 1.0));
-    let mut area: Option<Path<Pixels>> = None;
-    let mut left = points[0];
-    for right in curve_area_cuts(points) {
-        if let Some([first, second]) = curve_area_piece(left, right) {
-            let area = area.get_or_insert_with(|| {
-                let mut area = Path::new(left.top);
-                // Two triangles a stretch, which is all of them where no stretch bends.
-                area.vertices.reserve(6 * (points.len() - 1));
-                area
-            });
-            area.push_triangle(first, whole);
-            area.push_triangle(second, whole);
-        }
-        left = right;
-    }
-
-    area
-}
-
-/// Where the area of the curve through `points` is cut past its first point, in their order:
-/// between two points wherever a piece of their stretch ends, and at the second of them.
-fn curve_area_cuts(points: &[RunPoint]) -> impl Iterator<Item = RunPoint> + '_ {
-    points.windows(2).flat_map(|pair| {
-        let (source, target) = (pair[0], pair[1]);
-        let piece_count = curve_area_piece_count(source, target);
-        (1..piece_count)
-            .map(move |piece_index| f32::from(piece_index) / f32::from(piece_count))
-            .map(move |share| curve_area_cut(source, target, share))
-            .chain(std::iter::once(target))
-    })
-}
-
-/// How many pieces the stretch from `source` to `target` is cut into: one where it runs
-/// straight, and otherwise as many as keep each piece's edges within `AREA_TOLERANCE_PIXELS` of
-/// the taller of its two bends.
-fn curve_area_piece_count(source: RunPoint, target: RunPoint) -> u16 {
-    if stretch_runs_straight(source.top, target.top) {
-        return 1;
-    }
-
-    let half_width = f32::from(target.top.x - source.top.x) / 2.0;
-    let top_height = f32::from(target.top.y - source.top.y).abs();
-    let bottom_height = f32::from(target.bottom.y - source.bottom.y).abs();
-    let height = top_height.max(bottom_height);
-    // A piece of a cubic cut at even steps lies within three quarters of the second difference
-    // of the cubic's control points, over the square of the piece count. For a bend that
-    // difference is half its width across and its whole height down. What lies across moves a
-    // piece off its bend only as far as the piece leans, and no piece leans more than the bend
-    // does halfway, twice its height over its width, so twice the height bounds the difference
-    // too, and a bend with little height takes few pieces however wide it is.
-    let second_difference = half_width.hypot(height).min(2.0 * height);
-    let piece_count = (0.75 * second_difference / AREA_TOLERANCE_PIXELS)
-        .sqrt()
-        .ceil();
-    // A count that no `u16` holds, or that is no number, takes the most pieces.
-    num_traits::ToPrimitive::to_u16(&piece_count).map_or(AREA_PIECE_COUNT_MAX, |piece_count| {
-        piece_count.clamp(1, AREA_PIECE_COUNT_MAX)
-    })
-}
-
-/// Where the stretch from `source` to `target` is cut at `share` of its bends' way, which is
-/// one place across the plot for its top and its bottom.
-fn curve_area_cut(source: RunPoint, target: RunPoint, share: f32) -> RunPoint {
-    assert!(share > 0.0);
-    assert!(share < 1.0);
-    // A bend leaves its source level and reaches its target level through control points
-    // halfway across, as `smooth_stretches` places them, so it runs across by this cubic of
-    // the share and down by the next.
-    let across = share * (1.5 - 1.5 * share + share * share);
-    let down = share * share * (3.0 - 2.0 * share);
-    let x = source.top.x + (target.top.x - source.top.x) * across;
-
-    RunPoint {
-        top: point(x, source.top.y + (target.top.y - source.top.y) * down),
-        bottom: point(
-            x,
-            source.bottom.y + (target.bottom.y - source.bottom.y) * down,
-        ),
-    }
-}
-
-/// The two triangles that cover the area between the cuts `left` and `right`, or `None` where
-/// it has no height at either. The triangles meet where the top crosses the bottom between the
-/// cuts, so neither covers what lies outside the area or what the other covers, which would
-/// show twice as dense.
-fn curve_area_piece(left: RunPoint, right: RunPoint) -> Option<[AreaTriangle; 2]> {
-    assert_eq!(left.top.x, left.bottom.x);
-    assert_eq!(right.top.x, right.bottom.x);
-    let left_height = f32::from(left.bottom.y - left.top.y);
-    let right_height = f32::from(right.bottom.y - right.top.y);
-    if left_height == 0.0 {
-        if right_height == 0.0 {
-            return None;
-        }
-    }
-
-    if left_height * right_height < 0.0 {
-        let share = left_height / (left_height - right_height);
-        let crossing = point(
-            left.top.x + (right.top.x - left.top.x) * share,
-            left.top.y + (right.top.y - left.top.y) * share,
-        );
-        Some([
-            (left.top, left.bottom, crossing),
-            (right.top, right.bottom, crossing),
-        ])
-    } else {
-        Some([
-            (left.top, left.bottom, right.top),
-            (left.bottom, right.bottom, right.top),
-        ])
-    }
-}
+#[path = "charts_trace.rs"]
+mod trace;
+use trace::curve_paths;
 
 /// The prototype fades every area from its full opacity at the plot's top to nothing at the
 /// plot's bottom, however tall the area is. A gradient spans the bounds of the path it fills,
@@ -1043,7 +981,7 @@ impl CurveFrame<'_> {
         &mut self,
         shape: CurveShape,
         place: CurvePlace,
-        build: impl FnOnce() -> CurvePaths,
+        build: impl FnOnce(&CurveShape) -> CurvePaths,
     ) -> CurvePaths {
         if let Some(last) = self.last.next() {
             if last.shape == shape {
@@ -1053,7 +991,7 @@ impl CurveFrame<'_> {
             }
         }
 
-        let paths = build();
+        let paths = build(&shape);
         self.builds.set(self.builds.get() + 1);
         if self.next.len() < HELD_CURVES_MAX {
             self.next.push(HeldCurve {
@@ -1071,6 +1009,7 @@ impl CurveFrame<'_> {
 /// seconds its window spans. Two curves of one shape differ only by a move.
 #[derive(PartialEq)]
 struct CurveShape {
+    links: Vec<usize>,
     readings: Vec<CurveReading>,
     look: CurveLook,
     scale: [f32; 2],
@@ -1244,30 +1183,6 @@ impl ReadingClock {
         let last = (covered.end - 1) / span_seconds;
         (first == last).then_some(first)
     }
-
-    /// Whether the reading taken in `second` has a point on a chart averaging spans of
-    /// `span_seconds`: one that stands for itself does, and one in a span does where the window
-    /// holds that span whole. A span the window cuts, at its first second or at its newest, would
-    /// draw the mean of only the part the window holds, which is not the span's mean and which
-    /// changes as a following window slides, so its readings wait for the span to end or leave
-    /// with its first second.
-    fn shown(&self, second: u64, span_seconds: u64) -> bool {
-        let Some(index) = self.span_index(second, span_seconds) else {
-            return true;
-        };
-
-        let span_start = index * span_seconds;
-        let window_end = self.window.first + self.window.span;
-        self.window.first <= span_start && span_start + span_seconds <= window_end
-    }
-
-    /// Whether a curve runs on from the reading taken in `left` to the next, taken in `right`:
-    /// the seconds the next covers start where those `left` covers end or before, so no tick
-    /// between them was missed.
-    fn joins(&self, left: u64, right: u64) -> bool {
-        assert!(left <= right);
-        self.covered(right).start <= self.covered(left).end
-    }
 }
 
 /// The share of a window of `span` seconds that `seconds` cover.
@@ -1298,8 +1213,17 @@ struct ClockedReadings<'a> {
     lower: usize,
 }
 
-/// One point of a curve, at its top and at its base: a line's reading taken in `second`, or the
-/// mean of a span's readings, standing where the last of them, taken in `second`, does.
+impl ClockedReadings<'_> {
+    /// A view can keep one point before the window when the window is empty.
+    fn at(&self, offset: usize) -> Option<(u64, std::ops::Range<u64>)> {
+        // An empty inspection has a placeholder at zero, without a position.
+        let second = self.clock.second_of(*self.positions.get(offset)?)?;
+        let covered = self.clock.covered(second);
+        (covered.end >= self.clock.window.first).then_some((second, covered))
+    }
+}
+
+/// A reading taken in `second`, or a mean ending with that second's tick.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct CurveReading {
     second: u64,
@@ -1307,30 +1231,14 @@ struct CurveReading {
     bottom: f32,
 }
 
-/// The readings of one segment's run, `run`, in time order, each with the second it was taken
-/// in. A reading taken before the clock's zero has no point, and neither has one whose time
-/// ends before the window, which a view keeps when no reading lies inside it.
-fn curve_readings(
-    values: &[Option<(f32, f32)>],
-    run: std::ops::Range<usize>,
-    clock: ClockedReadings<'_>,
-) -> Vec<CurveReading> {
-    run.filter_map(|index| {
-        let (top, bottom) = values[index]?;
-        let second = clock
-            .clock
-            .second_of(clock.positions[clock.lower + index])?;
-        if clock.clock.end(second) < clock.clock.window.first {
-            return None;
-        }
-
-        Some(CurveReading {
+impl CurveReading {
+    fn at(second: u64, top: f32, bottom: f32) -> Self {
+        Self {
             second,
             top,
             bottom,
-        })
-    })
-    .collect()
+        }
+    }
 }
 
 /// Where a reading or a curve's point sits on the plot: the top of its line and the bottom of
@@ -1339,58 +1247,6 @@ fn curve_readings(
 struct RunPoint {
     top: gpui::Point<Pixels>,
     bottom: gpui::Point<Pixels>,
-}
-
-/// Draws a curve through `points` in the order given, one stretch to each point from the one
-/// before.
-fn smooth(builder: &mut PathBuilder, points: &[gpui::Point<Pixels>]) {
-    let Some(first) = points.first() else {
-        return;
-    };
-
-    builder.move_to(*first);
-    for stretch in smooth_stretches(points) {
-        match stretch {
-            Stretch::Straight(to) => builder.line_to(to),
-            Stretch::Bend([to, leaving, reaching]) => {
-                builder.cubic_bezier_to(to, leaving, reaching);
-            }
-        }
-    }
-}
-
-/// One stretch of a curve, as the point it reaches and, for a bend, its two control points.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Stretch {
-    Straight(gpui::Point<Pixels>),
-    Bend([gpui::Point<Pixels>; 3]),
-}
-
-/// A straight stretch this narrow lies under a third of a pixel from the bend it stands for,
-/// and costs the tessellator a fifth of the bend's triangles.
-const STRAIGHT_STRETCH_WIDTH_MAX: Pixels = px(2.0);
-
-/// The stretches of a curve through `points` in the order given, as GNOME System Monitor and
-/// Smoothie Charts draw a live curve: a stretch leaves one point level and reaches the next
-/// level, bending halfway between them, or runs straight where it is too narrow for the bend to
-/// show. It depends on its two ends alone, so a point arriving or leaving reshapes no stretch
-/// already drawn, and it never passes above or below its ends. An area cuts the bends of its top
-/// and of its bottom where `curve_area_cut` finds them from the control points chosen here.
-fn smooth_stretches(points: &[gpui::Point<Pixels>]) -> impl Iterator<Item = Stretch> + '_ {
-    points.windows(2).map(|pair| {
-        let (source, target) = (pair[0], pair[1]);
-        if stretch_runs_straight(source, target) {
-            Stretch::Straight(target)
-        } else {
-            let halfway = source.x + (target.x - source.x) / 2.0;
-            Stretch::Bend([target, point(halfway, source.y), point(halfway, target.y)])
-        }
-    })
-}
-
-/// Whether the stretch between `source` and `target` is too narrow for its bend to show.
-fn stretch_runs_straight(source: gpui::Point<Pixels>, target: gpui::Point<Pixels>) -> bool {
-    (target.x - source.x).abs() <= STRAIGHT_STRETCH_WIDTH_MAX
 }
 
 /// One axis of a chart: its bounds and the spacing of its labelled ticks, chosen as the approved
@@ -1804,6 +1660,257 @@ mod live_tests {
     use super::*;
 
     #[test]
+    fn only_a_short_uninterrupted_idle_interval_gets_a_fine_link() {
+        // The second interval has sixteen idle seconds, the third lost a tick
+        // and the fourth straddles a restart. Only the first can be connected.
+        let mut values = [None; 40];
+        for index in [0, 16, 33, 36, 39] {
+            values[index] = Some(2.0);
+        }
+        let mut panel = live_panel(3600, &values);
+        panel.lines[0].idle = (1..39)
+            .filter(|index| ![16, 33, 34, 36].contains(index))
+            .collect();
+        panel.segments = Some((0..40).map(|index| u64::from(index > 37)).collect());
+        let inspection = Inspection {
+            lower: 0,
+            selected: 1,
+            upper: 39,
+        };
+        let mut runs = Vec::new();
+
+        prepare_lines(
+            &panel,
+            plot_at(0.0, 0.0),
+            inspection,
+            &[],
+            |_, values, geometry| {
+                paint_line_runs_curves(values, geometry, |curve| {
+                    runs.push((curve.points.len(), curve.links));
+                });
+            },
+        );
+
+        assert_eq!(runs, [(2, vec![1]), (1, vec![]), (1, vec![]), (1, vec![])]);
+    }
+
+    #[test]
+    fn idle_seconds_add_neither_zero_nor_a_break_to_the_active_frequency_trend() {
+        // Two active ticks in each five-second span. A real hole in the third
+        // span must still separate the readings on its two sides.
+        let mut panel = live_panel(
+            3600,
+            &[
+                Some(2.0),
+                None,
+                Some(4.0),
+                None,
+                None,
+                Some(3.0),
+                None,
+                None,
+                None,
+                Some(4.0),
+                Some(2.0),
+                None,
+                Some(1.0),
+                None,
+                None,
+            ],
+        );
+        panel.lines[0].idle = vec![1, 3, 4, 6, 7, 8, 13, 14];
+        let inspection = Inspection {
+            lower: 0,
+            selected: 1,
+            upper: 14,
+        };
+        let mut plot = plot_at(0.0, 0.0);
+        plot.size.width = px(720.0);
+        let mut runs = Vec::new();
+
+        prepare_lines(&panel, plot, inspection, &[], |_, values, geometry| {
+            paint_line_runs_curves(values, geometry, |curve| {
+                runs.push(
+                    curve
+                        .readings
+                        .iter()
+                        .map(|reading| (reading.second, reading.top))
+                        .collect::<Vec<_>>(),
+                );
+            });
+        });
+
+        assert_eq!(
+            runs,
+            [
+                vec![(3604, 3.0), (3609, 3.5), (3610, 2.0)],
+                vec![(3614, 1.0)]
+            ]
+        );
+        assert_eq!(panel.lines[0].values[1], None);
+        let trends = trend::Trends::new(&panel, inspection, &[], plot.size.width, 3614).unwrap();
+        let line = &panel.lines[0];
+        assert!((trends.mean(line, Some(3602)).unwrap().value - 3.0).abs() < f32::EPSILON);
+        assert!((trends.mean(line, Some(3606)).unwrap().value - 3.5).abs() < f32::EPSILON);
+        assert_eq!(trends.mean(line, Some(3610)), None);
+    }
+
+    #[test]
+    fn two_ticks_in_a_second_cannot_extend_idle_time_or_conceal_a_lost_reading() {
+        // Count fifteen idle seconds with a repeated tick. Remove the counters
+        // from the first copy and check that the second cannot cover that gap.
+        let mut values = [None; 18];
+        values[0] = Some(2.0);
+        values[17] = Some(3.0);
+        let mut panel = live_panel(3600, &values);
+        let positions = panel.positions.as_mut().unwrap();
+        positions.copy_within(7..17, 8);
+        let lengths = |panel: &Panel| {
+            let inspection = Inspection {
+                lower: 0,
+                selected: 0,
+                upper: 17,
+            };
+            let mut lengths = Vec::new();
+            prepare_lines(
+                panel,
+                plot_at(0.0, 0.0),
+                inspection,
+                &[],
+                |_, values, geometry| {
+                    paint_line_runs_curves(values, geometry, |curve| {
+                        lengths.push(curve.points.len());
+                    });
+                },
+            );
+            lengths
+        };
+
+        panel.lines[0].idle = (1..17).collect();
+        assert_eq!(lengths(&panel), [2]);
+        panel.lines[0].idle.retain(|index| *index != 7);
+        assert_eq!(lengths(&panel), [1, 1]);
+    }
+
+    #[test]
+    fn one_measurement_among_idle_ticks_is_the_mean_but_idle_alone_has_none() {
+        // Repeat an idle second inside a five-second interval. Only its one
+        // active tick contributes. The next interval has no denominator.
+        let mut values = [None; 11];
+        values[2] = Some(3.0);
+        let mut panel = live_panel(3600, &values);
+        let positions = panel.positions.as_mut().unwrap();
+        positions.copy_within(3..10, 4);
+        positions.truncate(11);
+        panel.lines[0].idle = (0..11).filter(|index| *index != 2).collect();
+        let inspection = Inspection {
+            lower: 0,
+            selected: 2,
+            upper: 10,
+        };
+        let trends = trend::Trends::new(&panel, inspection, &[], px(720.0), 3609).unwrap();
+
+        let line = &panel.lines[0];
+        let peak = trends.mean(line, Some(3602)).unwrap();
+        assert_eq!(peak.value.to_bits(), 3.0_f32.to_bits());
+        assert_eq!(trends.mean(line, None), None);
+    }
+
+    #[test]
+    fn a_long_idle_tail_completes_the_mean_without_linking_the_next_measurement() {
+        // The first second of each thirty-second span has work. The line and
+        // the Data table both place each mean at the end of its full span.
+        let mut values = [None; 60];
+        values[0] = Some(3.0);
+        values[30] = Some(2.0);
+        let mut panel = live_panel(3600, &values);
+        panel.lines[0].idle = (1..60).filter(|index| *index != 30).collect();
+        let inspection = Inspection {
+            lower: 0,
+            selected: 0,
+            upper: 59,
+        };
+        let mut plot = plot_at(0.0, 0.0);
+        plot.size.width = px(140.0);
+        let mut runs = Vec::new();
+
+        prepare_lines(&panel, plot, inspection, &[], |_, values, geometry| {
+            paint_line_runs_curves(values, geometry, |curve| {
+                runs.push(
+                    curve
+                        .readings
+                        .iter()
+                        .map(|point| point.second)
+                        .collect::<Vec<_>>(),
+                );
+            });
+        });
+
+        assert_eq!(runs, [vec![3629], vec![3659]]);
+        let trends = trend::Trends::new(&panel, inspection, &[], plot.size.width, 3659).unwrap();
+        let mean = trends.mean(&panel.lines[0], None).unwrap();
+        assert_eq!(mean.first + mean.seconds, 3660);
+        assert_eq!(mean.value.to_bits(), 2.0_f32.to_bits());
+    }
+
+    #[test]
+    fn only_measured_segments_cast_a_fill() {
+        // Sample inside each band and inside the link where a full stroke would reach.
+        let points = area_points(20.0, &[(20.0, 100.0); 4]);
+        let look = CurveLook {
+            tint: BLUE,
+            dashed: false,
+            stacked: false,
+            opacity: 0.5,
+            negative: false,
+        };
+        let paths = curve_paths(look, &points, &[2], plot_at(0.0, 0.0));
+
+        let (area, _) = paths.area.unwrap();
+        assert!(covers(&area, 19.0, 40.0));
+        assert!(!covers(&area, 39.0, 40.0));
+        assert!(covers(&area, 59.0, 40.0));
+        let stroke = paths.stroke.unwrap();
+        assert!(covers(&stroke, 19.0, 20.7));
+        assert!(!covers(&stroke, 39.0, 20.7));
+        assert!(covers(&stroke, 39.0, 20.2));
+    }
+
+    #[test]
+    fn a_narrow_spike_keeps_its_height_at_a_sharp_turn() {
+        // A miter extended through this turn would be taller than the spike itself.
+        let points = area_points(1.0, &[(95.0, 100.0), (5.0, 100.0), (95.0, 100.0)]);
+        let look = CurveLook {
+            tint: BLUE,
+            dashed: false,
+            stacked: false,
+            opacity: 0.0,
+            negative: false,
+        };
+        let path = curve_paths(look, &points, &[], plot_at(0.0, 0.0))
+            .stroke
+            .unwrap();
+
+        assert!((px(4.0)..px(5.0)).contains(&path.bounds.top()));
+        assert!(covers(&path, 11.1, 4.7));
+    }
+
+    #[test]
+    fn a_steady_climb_never_levels_off_between_readings() {
+        // A constant slope has no shoulders. Check every cut along a rising ramp.
+        let points = area_points(20.0, &[(80.0, 100.0), (60.0, 100.0), (40.0, 100.0)]);
+        let area = curve_area(&points).unwrap();
+
+        for corner in &area.vertices {
+            let at = corner.xy_position;
+            if at.y != px(100.0) {
+                assert!((at.x + at.y - px(90.0)).abs() < px(0.01), "{at:?}");
+            }
+        }
+        assert_eq!(area.vertices.len(), 12);
+    }
+
+    #[test]
     fn incoming_lines_can_use_the_right_inset_while_state_cells_stay_on_the_axis() {
         // Check the space available to paint new readings on both kinds of plot.
         let line = kind_panel("line");
@@ -1965,6 +2072,7 @@ mod live_tests {
                 None,
                 TICK_SECONDS,
             )),
+            line: None,
             partial_spans: &[],
         }
     }
@@ -2342,73 +2450,17 @@ mod live_tests {
         assert_eq!(builds.get(), 2);
     }
 
-    #[test]
-    fn a_stretch_of_curve_bends_halfway_between_its_ends_at_their_heights() {
-        // Goal: as GNOME System Monitor and Smoothie Charts draw a live curve, each stretch
-        // leaves one point level and reaches the next level, bending halfway between them, and
-        // drawn backwards, as an area's bottom edge is, it traces the same curve.
-        // Method: read the stretches through (10, 80), (40, 20) and (70, 50), each as the point
-        // it reaches and its two control points, and those of the same points backwards.
-        let at = |x: f32, y: f32| point(px(x), px(y));
-        let forward = [at(10.0, 80.0), at(40.0, 20.0), at(70.0, 50.0)];
-        let mut backward = forward;
-        backward.reverse();
-
-        let drawn: Vec<_> = smooth_stretches(&forward).collect();
-        let reversed: Vec<_> = smooth_stretches(&backward).collect();
-
-        assert_eq!(
-            drawn,
-            vec![
-                Stretch::Bend([at(40.0, 20.0), at(25.0, 80.0), at(25.0, 20.0)]),
-                Stretch::Bend([at(70.0, 50.0), at(55.0, 20.0), at(55.0, 50.0)]),
-            ]
-        );
-        assert_eq!(
-            reversed,
-            vec![
-                Stretch::Bend([at(40.0, 20.0), at(55.0, 50.0), at(55.0, 20.0)]),
-                Stretch::Bend([at(10.0, 80.0), at(25.0, 20.0), at(25.0, 80.0)]),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_stretch_of_curve_two_pixels_wide_or_narrower_runs_straight() {
-        // Goal: where a chart's points sit two pixels apart or closer, the halfway bend lies
-        // under a third of a pixel from a straight line, so the stretch is drawn straight, which
-        // costs the tessellator a fifth of the triangles, and a wider stretch still bends.
-        // Method: read the stretches through points one, two and two and a half pixels apart,
-        // forwards and backwards.
-        let at = |x: f32, y: f32| point(px(x), px(y));
-        let forward = [
-            at(10.0, 80.0),
-            at(11.0, 20.0),
-            at(13.0, 50.0),
-            at(15.5, 30.0),
-        ];
-        let mut backward = forward;
-        backward.reverse();
-
-        let drawn: Vec<_> = smooth_stretches(&forward).collect();
-        let reversed: Vec<_> = smooth_stretches(&backward).collect();
-
-        assert_eq!(
-            drawn,
-            vec![
-                Stretch::Straight(at(11.0, 20.0)),
-                Stretch::Straight(at(13.0, 50.0)),
-                Stretch::Bend([at(15.5, 30.0), at(14.25, 50.0), at(14.25, 30.0)]),
-            ]
-        );
-        assert_eq!(
-            reversed,
-            vec![
-                Stretch::Bend([at(13.0, 50.0), at(14.25, 30.0), at(14.25, 50.0)]),
-                Stretch::Straight(at(11.0, 20.0)),
-                Stretch::Straight(at(10.0, 80.0)),
-            ]
-        );
+    fn curve_area(points: &[RunPoint]) -> Option<Path<Pixels>> {
+        let look = CurveLook {
+            tint: BLUE,
+            dashed: false,
+            stacked: false,
+            opacity: 0.5,
+            negative: false,
+        };
+        curve_paths(look, points, &[], plot_at(0.0, 0.0))
+            .area
+            .map(|(area, _)| area)
     }
 
     #[test]
@@ -2437,7 +2489,7 @@ mod live_tests {
             })
             .collect();
 
-        let paths = curve_paths(look, &points, plot_at(0.0, 0.0));
+        let paths = curve_paths(look, &points, &[], plot_at(0.0, 0.0));
 
         let expected = linear_gradient(
             180.0,
@@ -2466,18 +2518,13 @@ mod live_tests {
     /// The area between the top and the bottom of the curve through `points` as the general
     /// tessellator fills it by its even-odd rule: out along the top and back along the bottom.
     fn swept_area(points: &[RunPoint]) -> Path<Pixels> {
-        let top: Vec<_> = points.iter().map(|sample| sample.top).collect();
-        let bottom: Vec<_> = points.iter().rev().map(|sample| sample.bottom).collect();
         let mut builder = PathBuilder::fill();
-        smooth(&mut builder, &top);
-        builder.line_to(bottom[0]);
-        for stretch in smooth_stretches(&bottom) {
-            match stretch {
-                Stretch::Straight(to) => builder.line_to(to),
-                Stretch::Bend([to, leaving, reaching]) => {
-                    builder.cubic_bezier_to(to, leaving, reaching);
-                }
-            }
+        builder.move_to(points[0].top);
+        for sample in &points[1..] {
+            builder.line_to(sample.top);
+        }
+        for sample in points.iter().rev() {
+            builder.line_to(sample.bottom);
         }
         builder.close();
         builder.build().unwrap()
@@ -2578,25 +2625,6 @@ mod live_tests {
     }
 
     #[test]
-    fn an_area_under_bends_covers_what_the_tessellator_fills_but_for_its_edge() {
-        // Goal: an area whose top and bottom both bend, as a stacked line's do, covers what the
-        // tessellator fills. The two cut each bend into straight pieces at other places, so they
-        // differ in a sliver along the bends and nowhere else.
-        // Method: points 30 pixels apart whose tops and bases vary, compared with the
-        // tessellator's area, allowing a sliver of a two-hundredth of it.
-        let heights = [
-            (80.0, 95.0),
-            (20.0, 60.0),
-            (50.0, 90.0),
-            (5.0, 40.0),
-            (70.0, 70.0),
-        ];
-        let points = area_points(30.0, &heights);
-
-        assert_covers_what_the_tessellator_fills(&points, 5);
-    }
-
-    #[test]
     fn every_triangle_of_an_area_is_filled_whole() {
         // Goal: the renderer fills each triangle of an area to its edges, and cuts none along a
         // curve inside it, as it would a triangle whose corners carry a curve's coordinates.
@@ -2612,161 +2640,6 @@ mod live_tests {
                 .iter()
                 .all(|corner| corner.st_position == whole)
         );
-    }
-
-    /// How far `place` lies from the straight line between `from` and `to`, in pixels.
-    fn distance(place: Point<Pixels>, from: Point<Pixels>, to: Point<Pixels>) -> f32 {
-        let along = (f32::from(to.x - from.x), f32::from(to.y - from.y));
-        let offset = (f32::from(place.x - from.x), f32::from(place.y - from.y));
-        let length_squared = along.0 * along.0 + along.1 * along.1;
-        let share = ((offset.0 * along.0 + offset.1 * along.1) / length_squared).clamp(0.0, 1.0);
-        (offset.0 - along.0 * share).hypot(offset.1 - along.1 * share)
-    }
-
-    /// How far `place` lies from the bend from `source` to `target` that the stroke draws, read
-    /// as 4,000 straight pieces of the cubic through the bend's control points.
-    fn bend_distance(place: Point<Pixels>, source: Point<Pixels>, target: Point<Pixels>) -> f32 {
-        let stretches: Vec<_> = smooth_stretches(&[source, target]).collect();
-        let [Stretch::Bend([_, leaving, reaching])] = stretches[..] else {
-            panic!("the stretch bends");
-        };
-        let at = |step: u16| {
-            let share = f32::from(step) / 4000.0;
-            let rest = 1.0 - share;
-            let weights = [
-                rest * rest * rest,
-                3.0 * rest * rest * share,
-                3.0 * rest * share * share,
-                share * share * share,
-            ];
-            let corners = [source, leaving, reaching, target];
-            let mix = |coordinate: fn(Point<Pixels>) -> f32| {
-                corners
-                    .iter()
-                    .zip(weights)
-                    .map(|(corner, weight)| coordinate(*corner) * weight)
-                    .sum::<f32>()
-            };
-            point(
-                px(mix(|corner| f32::from(corner.x))),
-                px(mix(|corner| f32::from(corner.y))),
-            )
-        };
-
-        (0..4000)
-            .map(|step| distance(place, at(step), at(step + 1)))
-            .fold(f32::INFINITY, f32::min)
-    }
-
-    /// The pieces of `area`, the area of a curve whose top stays above its bottom, in order
-    /// across the plot: each as the cut it starts at and the cut it ends at, which are the
-    /// corners of its two triangles.
-    fn area_pieces(area: &Path<Pixels>) -> Vec<(RunPoint, RunPoint)> {
-        assert!(area.vertices.len().is_multiple_of(6));
-        area.vertices
-            .as_chunks::<6>()
-            .0
-            .iter()
-            .map(|piece| {
-                let corners = piece.each_ref().map(|corner| corner.xy_position);
-                let left = RunPoint {
-                    top: corners[0],
-                    bottom: corners[1],
-                };
-                let right = RunPoint {
-                    top: corners[2],
-                    bottom: corners[4],
-                };
-                (left, right)
-            })
-            .collect()
-    }
-
-    /// Asserts that the area of the one stretch `points` hold, whose top stays above its bottom,
-    /// is cut into `piece_count` pieces that join from its first point to its second, each of
-    /// which ends on the bends the stroke draws there, at one place across the plot, and lies
-    /// within a tenth of a pixel of each bend halfway along.
-    fn assert_follows_its_bends(points: &[RunPoint], piece_count: usize) {
-        let [source, target] = points else {
-            panic!("the points hold one stretch");
-        };
-        let area = curve_area(points).unwrap();
-
-        let pieces = area_pieces(&area);
-        assert_eq!(pieces.len(), piece_count);
-        assert_eq!(pieces[0].0, *source);
-        assert_eq!(pieces[piece_count - 1].1, *target);
-        for (index, pair) in pieces.windows(2).enumerate() {
-            assert_eq!(pair[0].1, pair[1].0, "piece {index}");
-        }
-        let middle = |from: Point<Pixels>, to: Point<Pixels>| {
-            point(
-                from.x + (to.x - from.x) * 0.5,
-                from.y + (to.y - from.y) * 0.5,
-            )
-        };
-        for (index, (left, right)) in pieces.iter().enumerate() {
-            assert_eq!(right.top.x, right.bottom.x, "piece {index}");
-            let top = bend_distance(right.top, source.top, target.top);
-            assert!(top < 0.001, "piece {index} {top}");
-            let bottom = bend_distance(right.bottom, source.bottom, target.bottom);
-            assert!(bottom < 0.001, "piece {index} {bottom}");
-            let top = middle(left.top, right.top);
-            let top = bend_distance(top, source.top, target.top);
-            assert!(top <= 0.1, "piece {index} {top}");
-            let bottom = middle(left.bottom, right.bottom);
-            let bottom = bend_distance(bottom, source.bottom, target.bottom);
-            assert!(bottom <= 0.1, "piece {index} {bottom}");
-        }
-    }
-
-    #[test]
-    fn a_bend_of_an_area_is_cut_into_pieces_a_tenth_of_a_pixel_from_it_at_most() {
-        // Goal: each straight piece of an area's edge starts and ends on the bend the stroke
-        // draws there and lies within a tenth of a pixel of it, which is how closely the
-        // tessellator follows the stroke.
-        // Method: one stretch 30 pixels wide whose top falls 70 pixels and whose base rises 10.
-        // The taller bend, the top, takes the root of 0.75 times the hypotenuse of 15 and 70
-        // over a tenth, which is 23.2, so 24 pieces.
-        let points = area_points(30.0, &[(15.0, 100.0), (85.0, 90.0)]);
-
-        assert_follows_its_bends(&points, 24);
-    }
-
-    #[test]
-    fn an_area_whose_base_bends_further_than_its_top_is_cut_for_its_base() {
-        // Goal: a stacked line that hardly moves over a line that climbs under it is cut often
-        // enough for its base, the taller of its two bends, to stay within a tenth of a pixel.
-        // Method: one stretch 30 pixels wide whose top rises 5 pixels and whose base falls 70,
-        // which takes the 24 pieces a top falling 70 does, where the top alone would take 9.
-        let points = area_points(30.0, &[(20.0, 30.0), (15.0, 100.0)]);
-
-        assert_follows_its_bends(&points, 24);
-    }
-
-    #[test]
-    fn a_wide_bend_of_an_area_with_little_height_takes_few_pieces() {
-        // Goal: a stretch that spans a long gap between two readings and hardly moves costs few
-        // triangles, since its pieces lean too little for their width to move them off the
-        // bend, and it still lies within a tenth of a pixel of it.
-        // Method: one stretch 200 pixels wide whose top falls one pixel over a level base. Twice
-        // its height bounds it, so it takes the root of 0.75 times 2 over a tenth, which is
-        // 3.9, so 4 pieces, where its width would have it take 28.
-        let points = area_points(200.0, &[(50.0, 100.0), (51.0, 100.0)]);
-
-        assert_follows_its_bends(&points, 4);
-    }
-
-    #[test]
-    fn a_bend_taller_than_the_bound_allows_for_is_cut_into_the_most_pieces() {
-        // Goal: the pieces of a stretch stay bounded however tall its bend is.
-        // Method: count the corners of the area of a stretch three pixels wide that falls 5,000
-        // pixels, six for each of its 64 pieces.
-        let points = area_points(3.0, &[(0.0, 0.0), (5000.0, 0.0)]);
-
-        let area = curve_area(&points).unwrap();
-
-        assert_eq!(area.vertices.len(), 6 * 64);
     }
 
     #[test]
@@ -2826,7 +2699,7 @@ mod live_tests {
         let heights = [(25.0, 25.0), (75.0, 75.0), (50.0, 75.0), (50.0, 75.0)];
         let points = area_points(30.0, &heights);
 
-        let paths = curve_paths(look, &points, plot_at(0.0, 0.0));
+        let paths = curve_paths(look, &points, &[], plot_at(0.0, 0.0));
 
         let expected = linear_gradient(
             180.0,

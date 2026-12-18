@@ -136,6 +136,7 @@ fn draw_a_cpu_point_at(value: f32, clock: Option<ReadingClock>) {
         segments: None,
         lower: 0,
         clock,
+        line: None,
         partial_spans: &[],
     };
     let points = [10.0, value].map(|reading| RunPoint {

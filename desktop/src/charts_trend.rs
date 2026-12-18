@@ -1,8 +1,7 @@
 //! The completed means the Data table can name on a line. A fragment either side of a
 //! gap can still draw, but cannot answer for the entire interval.
 use super::{
-    CurveReading, Inspection, Panel, Pixels, ReadingClock, panel_clock,
-    prepare_lines_partial_spans, span_mean,
+    Inspection, Panel, Pixels, ReadingClock, SpanMean, panel_clock, prepare_lines_partial_spans,
 };
 use crate::data::Line;
 
@@ -63,7 +62,9 @@ impl<'panel> Trends<'panel> {
             return None;
         }
 
-        let mut readings = Vec::new();
+        let mut mean = SpanMean::default();
+        let mut count = 0;
+        let mut active_end = None;
         let mut next = first;
         let mut segment = None;
         for (offset, position) in self.panel.positions.as_ref()?.iter().enumerate() {
@@ -75,28 +76,35 @@ impl<'panel> Trends<'panel> {
                 continue;
             }
             let run = self.panel.segments.as_ref().map(|runs| runs[offset]);
-            if covered.start != next
+            if (covered.start != next && !(covered.end == next && next > first))
                 || (segment.is_some() && segment != run)
-                || line.loss(offset).is_some()
             {
                 return None;
             }
-            let top = line.values.get(offset).copied().flatten()?;
-            readings.push(CurveReading {
-                second,
-                top,
-                bottom: 0.0,
-            });
+
+            if !line.idle_at(offset) {
+                if active_end.is_some_and(|end| covered.start > end + super::IDLE_SECONDS_MAX) {
+                    return None;
+                }
+                active_end = Some(covered.end);
+                if line.loss(offset).is_some() {
+                    return None;
+                }
+
+                let top = line.values.get(offset).copied().flatten()?;
+                mean.add(second, top, 0.0, covered.end - covered.start);
+            }
+            count += 1;
             next = covered.end;
             segment = run;
         }
-        if next != first + self.seconds || readings.len() < 2 {
+        if next != first + self.seconds || count < 2 || mean.weight == 0.0 {
             return None;
         }
         Some(Mean {
             first,
             seconds: self.seconds,
-            value: span_mean(&readings, self.clock).top,
+            value: mean.reading().top,
         })
     }
 }

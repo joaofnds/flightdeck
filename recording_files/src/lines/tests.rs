@@ -418,6 +418,33 @@ fn a_level_whose_cores_were_never_active_reads_no_frequency() {
 }
 
 #[test]
+fn zero_active_time_requires_every_core_and_state_to_prove_inactivity() {
+    // Drop a core, one pair of counters, or a label from the idle level.
+    let machine = [core_state(0, 0, 0), core_state(1, 0, 0)];
+    let labels = [clock(0, 0, 1_000_000), clock(1, 0, 1_000_000)];
+    let extra = [
+        labels[0].clone(),
+        clock(0, 1, 2_000_000),
+        labels[1].clone(),
+        clock(1, 1, 2_000_000),
+    ];
+    let sample = |machine: &[MachineValue], labels: &[Label]| {
+        let readings = SecondReadings::new(&FOLLOWING, machine, Some([1, 2]), labels);
+        super::line_sample(Line::CpuLevelFrequency(CpuLevel::Slower), &readings)
+    };
+
+    assert_eq!(sample(&machine, &labels), Some(super::Sample::Idle));
+    assert_eq!(sample(&machine[..1], &labels[..1]), None);
+    assert_eq!(sample(&machine, &extra), None);
+    assert_eq!(sample(&machine, &labels[..1]), None);
+    assert_eq!(
+        sample(&machine, &[labels[0].clone(), clock(1, 0, 2_000_000)]),
+        None
+    );
+    assert_eq!(sample(&machine, &[clock(0, 0, 0), clock(1, 0, 0)]), None);
+}
+
+#[test]
 fn a_gauge_line_reads_its_gauge_as_read() {
     // Goal: a line of one gauge, such as wired memory, is the gauge's value.
     // Method: wired memory of 8 GiB.
@@ -770,6 +797,29 @@ disk_gate_cases! {
     a_disk_line_needs_a_complete_scan_and_every_disk_s_change: Line::DiskRead;
     the_disks_read_and_written_line_needs_a_complete_scan_and_every_disk_s_change:
         Line::DiskReadWritten;
+}
+
+#[test]
+fn latency_is_idle_only_when_all_devices_report_no_work_and_no_time() {
+    // Remove one duration or report an unpaired duration or count. Each leaves a gap.
+    let sample = |machine| {
+        let machine = sorted(machine);
+        super::line_sample(Line::DiskReadLatency, &second(&FOLLOWING, &machine, None))
+    };
+    let idle = disks(&[("disk_reads", [0, 0]), ("disk_read_ns", [0, 0])]);
+    let mut incomplete = idle.clone();
+    incomplete.pop().unwrap();
+
+    assert_eq!(sample(idle), Some(super::Sample::Idle));
+    assert_eq!(sample(incomplete), None);
+    assert_eq!(
+        sample(disks(&[("disk_reads", [0, 0]), ("disk_read_ns", [0, 10])])),
+        None
+    );
+    assert_eq!(
+        sample(disks(&[("disk_reads", [0, 1]), ("disk_read_ns", [0, 0])])),
+        None
+    );
 }
 
 #[test]

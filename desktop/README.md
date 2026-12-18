@@ -425,7 +425,10 @@ level when needed to fit the chart's 4,096 points
 (`../recording_files/src/level.rs`). A window macOS hides lets go of what its charts read, and the
 frame that shows it again draws the files as read at the show. A held second keeps the charts'
 window and shows the held second's reading from the files over them. A chart breaks its line
-where a reading is missing, such as at a missed tick.
+where a reading is missing, such as at a missed tick. On CPU active frequency and Mean I/O time,
+the trend averages only seconds with activity. A thin line without shading joins readings across
+whole intervals with no activity, up to 15 seconds when the counters confirm it. Hovering over
+an idle second still shows Unavailable.
 The [architecture guide](../docs/architecture.md#hiding-and-restoring-a-window)
 describes hiding and restoring a window; the
 [performance report](../docs/window-resume-performance.md) records profiles, measurements and

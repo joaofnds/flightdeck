@@ -21,10 +21,9 @@ With three CPU lines (All cores, Performance and Super) on one chart, the lines 
 plot as a block of colour. The owner's words on 2026-12-05: "Our charts are too full of edges, like
 it is hard to comprehend ... it feels like just a block of color".
 
-The curve is not the cause. [desktop/src/charts.rs](../desktop/src/charts.rs) (`smooth_stretches`)
-bends a stretch between two readings halfway across, as GNOME System Monitor does, but draws any
-stretch 2 points wide or less straight (`STRAIGHT_STRETCH_WIDTH_MAX`). At 0.3 points per reading
-every stretch on the card is straight, so the card draws no bends at all. GNOME looks smooth
+The curve alone could not solve this. The renderer used for the measurements bent each stretch
+halfway across, as GNOME System Monitor does, and drew stretches 2 points wide or less straight.
+At 0.3 points per reading every stretch on the card was straight. GNOME looks smooth
 because it shows about 60 readings, each several pixels wide. Every 1 Hz reading that swings from
 5% to 100% and back draws a near-vertical stroke, and by inference from Cleveland's banking
 (below), no aspect ratio that fits a card makes those strokes readable.
@@ -469,6 +468,23 @@ things follow, the last two by inference:
      as its readings thin to each ten seconds' first (principle 4).
 
    Still open: the owner judges the line on the release build before the work is called done.
+
+2. **Follow the slope through a climb.** Levelling off at every reading makes steady changes
+   look like steps. [The line renderer](../desktop/src/charts_trace.rs) uses the harmonic mean
+   of adjacent slopes at a point and a horizontal tangent at a reversal. Each bend stays between
+   its endpoints. A new neighbour can change the bend in the last interval, while the point
+   itself stays at its measured height. Stacked areas use the same easing and cuts on both
+   sides of a shared edge so a thin layer cannot cross the one below it.
+
+3. **Distinguish inactivity from missing evidence.** A CPU level with zero time in every
+   reported active state has no active frequency. A disk direction with no completed operations
+   and no elapsed request time has no mean latency. Breaking at each such tick can turn a
+   trend into a scatter plot. In the one-second data, count those ticks toward time covered
+   but leave them out of the average. Where a whole span has no activity, draw only a thin
+   link between the measured points on either side, with no fill. Limit continuity to 15 idle
+   seconds, one point on a compact 15-minute chart. Longer pauses, missing counters with no
+   usable reading, missed ticks and changes of run break the line. An idle tick stays unavailable
+   on inspection. Coarser summaries do not retain this distinction.
 
 Ideas from the sources not yet tried: a rate cue beside the current value, a normal range drawn
 behind the trend, and a per-core utilization heat map.

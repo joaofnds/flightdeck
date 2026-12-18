@@ -446,26 +446,33 @@ fn files_panels(
     for specification in specifications {
         let panel = if shown.shows(specification.id) {
             let mut panel = super::panels_panel(specification, &domain, &drawn, &coordinates)?;
-            if points.level() != Level::Second {
-                for (line, reading) in panel.lines.iter_mut().zip(&specification.lines) {
-                    let Some(source) = line_of(reading.resource, reading.key, reading.channel)
-                    else {
-                        unreachable!("the files hold no {} line", reading.key);
-                    };
-                    line.machine = Some((source, reading.divisor));
-                    if specification.stack && reading.stack != Some(false) {
-                        line.layer = Some(
-                            (drawn.first..drawn.end)
-                                .map(|index| {
-                                    let high = points.high(index, source)?;
-                                    Some(LineReach {
-                                        high: high.value.to_f32()? / reading.divisor,
-                                        peak: high.name,
-                                    })
-                                })
-                                .collect(),
-                        );
+            for (line, reading) in panel.lines.iter_mut().zip(&specification.lines) {
+                let Some(source) = line_of(reading.resource, reading.key, reading.channel) else {
+                    unreachable!("the files hold no {} line", reading.key);
+                };
+                if points.level() == Level::Second {
+                    if matches!(
+                        source,
+                        Line::CpuLevelFrequency(_) | Line::DiskReadLatency | Line::DiskWriteLatency
+                    ) {
+                        files_panels_idle(line, source, &drawn);
                     }
+                    continue;
+                }
+
+                line.machine = Some((source, reading.divisor));
+                if specification.stack && reading.stack != Some(false) {
+                    line.layer = Some(
+                        (drawn.first..drawn.end)
+                            .map(|index| {
+                                let high = points.high(index, source)?;
+                                Some(LineReach {
+                                    high: high.value.to_f32()? / reading.divisor,
+                                    peak: high.name,
+                                })
+                            })
+                            .collect(),
+                    );
                 }
             }
             panel
@@ -483,6 +490,20 @@ fn files_panels(
         )?));
     }
     Ok(panels)
+}
+
+/// Only ticks without a measured mean can be idle. Keep their chart-local
+/// indices so that cropping a recording leaves the marks beside their ticks.
+fn files_panels_idle(line: &mut crate::data::Line, source: Line, drawn: &FilesPoints<'_>) {
+    const _: () = assert!(crate::data::LIVE_SAMPLE_LIMIT <= 1 << u16::BITS);
+    for &(index, _) in &line.losses {
+        if drawn.points.idle_at(drawn.first + index, source) {
+            let Ok(index) = u16::try_from(index) else {
+                unreachable!("an idle point lies within the chart");
+            };
+            line.idle.push(index);
+        }
+    }
 }
 
 /// The point of the charts drawn of `points` over wall seconds `seconds` that shows wall second

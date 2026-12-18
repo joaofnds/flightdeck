@@ -468,11 +468,34 @@ pub fn line_each(second: &SecondReadings<'_>, mut visit: impl FnMut(Line)) {
 /// value is not a finite number, which no chart draws.
 #[must_use]
 pub fn line_value(line: Line, second: &SecondReadings<'_>) -> Option<f64> {
+    line_sample(line, second)?.value()
+}
+
+/// Without active time or completed operations a mean has no denominator.
+/// Keep it distinct from a missing tick without assigning it a numeric value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Sample {
+    Value(f64),
+    Idle,
+}
+
+const _: () = assert!(size_of::<Option<Sample>>() == size_of::<Option<f64>>());
+
+impl Sample {
+    pub(crate) fn value(self) -> Option<f64> {
+        match self {
+            Self::Value(value) => Some(value),
+            Self::Idle => None,
+        }
+    }
+}
+
+pub(crate) fn line_sample(line: Line, second: &SecondReadings<'_>) -> Option<Sample> {
     let machine = second.machine;
     let value = match line {
         Line::CpuBusy => cpu::line_value_cpu_busy(second),
         Line::CpuLevelBusy(level) => cpu::line_value_cpu_level_busy(second, level),
-        Line::CpuLevelFrequency(level) => cpu::line_value_cpu_frequency(second, level),
+        Line::CpuLevelFrequency(level) => return cpu::line_value_cpu_frequency(second, level),
         Line::LogicalCpus => cpu::line_value_logical_cpus(second),
         Line::LogicalCpuBusy(cpu) => cpu::line_value_logical_cpu_busy(second, cpu),
         Line::CpuBusySum => cpu::line_value_cpu_busy_sum(second),
@@ -517,7 +540,7 @@ pub fn line_value(line: Line, second: &SecondReadings<'_>) -> Option<f64> {
         | Line::DiskWriteErrors => disks::line_value_disks_sum(line_readings(line), second),
         Line::DiskReadWritten => disks::line_value_disks_read_written(second),
         Line::DiskReadLatency | Line::DiskWriteLatency => {
-            disks::line_value_disks_latency(line_readings(line), second)
+            return disks::line_value_disks_latency(line_readings(line), second);
         }
         Line::FanSpeed(fan) => line_value_fan_speed(machine, fan),
         Line::FanMean => line_value_fan_mean(machine),
@@ -534,7 +557,7 @@ pub fn line_value(line: Line, second: &SecondReadings<'_>) -> Option<f64> {
         Line::BatteryHealth => line_value_battery_health(machine),
         Line::RecordingCpu => line_value_recording_cpu(second),
     }?;
-    value.is_finite().then_some(value)
+    value.is_finite().then_some(Sample::Value(value))
 }
 
 /// The one reading a line of one reading reads, as `line_readings` names it.
