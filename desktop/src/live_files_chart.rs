@@ -1060,6 +1060,8 @@ pub(super) struct Page {
     /// What the charts read of the files at the level their range and plot give, and where that
     /// is the second level, the seconds `seconds` would hold too.
     points: Points,
+    /// Keep the channels seen in this range even when the pointer rests in a gap.
+    fan_count: usize,
     /// The plot width the last read read for.
     read_pixels: u32,
     /// The charts the last read covered, including those ready to scroll into view.
@@ -1316,6 +1318,7 @@ impl Page {
             retention_seconds: None,
             kept_from: None,
             points: Points::new(&page_lines("overview", Shown::Every)),
+            fan_count: 0,
             read_pixels: OVERVIEW_PLOT_PIXELS,
             read_shown: None,
             inspected: None,
@@ -1503,6 +1506,7 @@ impl FilesChart {
             chosen: &groups,
         };
         let mut seconds = self.read_range(laid, now_second, &groups_read)?;
+        self.fan_count = crate::live_projection::files_projection::files_fan_count(&self.points);
 
         let cores_changed =
             route == "cpu" && self.cores_draw(&seconds, now_second, &groups_read)?;
@@ -1825,10 +1829,9 @@ impl FilesChart {
         }
 
         let charts = self.charts_for_range(level);
-        let mut lines = page_lines(self.route, charts);
+        let lines = self.range_lines(level, charts);
         let mut group_measures = page_group_measures(self.read_charts(), groups.chosen);
         if level == Level::Second {
-            lines_join(&mut lines, self.seconds_lines_read());
             app_measures_join(&mut group_measures, &readout_group_measures(self.route));
         }
         // The Apps page's totals charts draw the chosen App alone, and its list, which ranks every
@@ -2220,6 +2223,15 @@ impl Page {
     /// reading is none. The chip's levels are then those the charts name, since a second with no
     /// reading has no Mac of its own.
     fn readouts(&self, rankings: Option<&SecondApps>) -> Value {
+        let mut summary = self.second_readouts(rankings);
+        if let Some(fans) = summary["fan_rpm"].as_array_mut() {
+            let measured = fans.iter().rposition(Value::is_number).map_or(0, |i| i + 1);
+            fans.truncate(self.fan_count.max(measured));
+        }
+        summary
+    }
+
+    fn second_readouts(&self, rankings: Option<&SecondApps>) -> Value {
         let seconds = self.seconds_points();
         let Some(shown) = shown_of(seconds, self.read_second, self.read_name) else {
             let beside = BesideLines {
@@ -2270,6 +2282,19 @@ impl Page {
 }
 
 impl FilesChart {
+    /// Summary ranges also need the channels behind the fan mean. A missing speed at
+    /// the selected second must leave a gap in its row, not remove the row.
+    fn range_lines(&self, level: Level, charts: Shown<'_>) -> Vec<Line> {
+        let mut lines = page_lines(self.route, charts);
+        if level == Level::Second {
+            lines_join(&mut lines, self.seconds_lines_read());
+        } else if matches!(self.route, "overview" | "energy") {
+            let fans = (0..recording_files::machine::FANS_MAX).map(Line::FanSpeed);
+            lines_join(&mut lines, fans.collect());
+        }
+        lines
+    }
+
     /// The minute cache matches both the lines and the order of the App measures.
     /// Keep both stable as Overview scrolls. Its readouts already need every App
     /// measure at second resolution. Summaries still read only the visible charts.

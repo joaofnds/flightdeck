@@ -338,11 +338,53 @@ fn a_window_opened_to_show_the_hardware_scrolls_to_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn overview_keeps_a_missing_fan_in_a_range_of_spans(cx: &mut TestAppContext) {
+    // Goal: a channel measured earlier in the range still has a row when the latest tick lacks it.
+    // Method: draw six hours with channel 3 present in the first tick alone.
+    let path = recording_path("files-chart-span-fans");
+    let opened = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&opened, [1; 16]);
+    let mut second = Second::new();
+    for tick in 0..3 {
+        tick_at(&mut second, MORNING + tick, tick);
+        second.machine.push(files_value("fan_rpm", 0, 0.0));
+        if tick == 0 {
+            second.machine.push(files_value("fan_rpm", 3, 3400.0));
+        }
+        let outcome = appender.append(&second, |_| unreachable!("no processes"));
+        assert_eq!(outcome, Outcome::Written);
+    }
+    appender.close();
+    let page = page_from_files_on(cx, "overview", path, MORNING + 3);
+    page.update(cx, |page, cx| page.set_range(Range::minutes(360), cx));
+
+    tick_and_read(cx, &page);
+
+    let fans = page.read_with(cx, |page, _| page.energy_cooling_quantities());
+    assert_eq!(fans.len(), 4);
+    assert_eq!(fans[0].2, "0 rpm");
+    assert_eq!(fans[3].2, "Unavailable");
+}
+
+#[gpui::test]
+fn no_fan_speeds_leave_the_channel_count_unknown(cx: &mut TestAppContext) {
+    // Goal: a recording with no fan samples cannot tell us how many fans there are.
+    // Method: read the Energy page of a CPU-only recording and inspect its cooling card.
+    let (path, _) = recording_of_a_morning_run("files-chart-no-fans");
+    let page = page_from_files(cx, "energy", path);
+
+    tick_and_read(cx, &page);
+
+    let fans = page.read_with(cx, |page, _| page.energy_cooling_quantities());
+    assert_eq!(fans, [("fans", "Fans", "Unavailable".into())]);
+}
+
+#[gpui::test]
 fn a_shown_overview_s_cooling_card_reads_the_newest_second_of_the_files(cx: &mut TestAppContext) {
     // Goal: Overview's "Cooling and battery" card reads the newest second the files hold, as its
     // charts do.
-    // Method: append three seconds ending a second ago whose SoC temperature, two fans and charge
-    // change each second, open Overview over the files, tick it, and read the card.
+    // Method: append three seconds ending a second ago with four fans, including one stopped fan.
+    // Open Overview over the files, tick it, and read the card.
     let path = recording_path("files-chart-cooling");
     let recording = Recording::open(&path).unwrap();
     let mut appender = appender_start(&recording, [1; 16]);
@@ -355,6 +397,8 @@ fn a_shown_overview_s_cooling_card_reads_the_newest_second_of_the_files(cx: &mut
             files_value("soc_celsius", 0, 40.0 + step),
             files_value("fan_rpm", 0, 1_000.0 + step * 100.0),
             files_value("fan_rpm", 1, 2_000.0 + step * 100.0),
+            files_value("fan_rpm", 2, 0.0),
+            files_value("fan_rpm", 3, 3_400.0),
             files_value("battery_charge_current", 0, 50.0 + step * 10.0),
             files_value("battery_charge_maximum", 0, 100.0),
         ]);
@@ -366,10 +410,17 @@ fn a_shown_overview_s_cooling_card_reads_the_newest_second_of_the_files(cx: &mut
 
     tick_and_read(cx, &page);
 
-    let card = page.read_with(cx, |page, _| page.overview_cooling_readings());
+    let card = page.read_with(cx, |page, _| page.overview_cooling_quantities());
     assert_eq!(
         card,
-        ["42.0 °C", "1,200 rpm", "2,200 rpm", "70.0%"].map(String::from)
+        [
+            ("soc", "SoC temperature", "42.0 °C".into()),
+            ("fan0", "Fan channel 0", "1,200 rpm".into()),
+            ("fan1", "Fan channel 1", "2,200 rpm".into()),
+            ("fan2", "Fan channel 2", "0 rpm".into()),
+            ("fan3", "Fan channel 3", "3,400 rpm".into()),
+            ("charge", "Battery charge", "70.0%".into()),
+        ]
     );
 }
 

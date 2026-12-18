@@ -146,12 +146,29 @@ impl LiveDashboard {
 
     /// Each fan channel's speed at the second the page shows, with its key and its label.
     pub(crate) fn energy_cooling_quantities(&self) -> Vec<Quantity> {
+        const CHANNELS: [(&str, &str); crate::live_projection::FAN_CHANNELS_MAX] = [
+            ("fan0", "Fan channel 0"),
+            ("fan1", "Fan channel 1"),
+            ("fan2", "Fan channel 2"),
+            ("fan3", "Fan channel 3"),
+            ("fan4", "Fan channel 4"),
+            ("fan5", "Fan channel 5"),
+            ("fan6", "Fan channel 6"),
+            ("fan7", "Fan channel 7"),
+            ("fan8", "Fan channel 8"),
+            ("fan9", "Fan channel 9"),
+        ];
         let summary = self.shown_summary();
-
-        vec![
-            ("fan0", "Fan channel 0", overview_context_fan(summary, 0)),
-            ("fan1", "Fan channel 1", overview_context_fan(summary, 1)),
-        ]
+        let count = summary["fan_rpm"].as_array().map_or(0, Vec::len);
+        if count == 0 {
+            return vec![("fans", "Fans", "Unavailable".into())];
+        }
+        CHANNELS
+            .into_iter()
+            .take(count)
+            .enumerate()
+            .map(|(channel, (key, label))| (key, label, overview_context_fan(summary, channel)))
+            .collect()
     }
 
     /// The prototype's temperature row: the component's chart beside a card with its sensor
@@ -225,29 +242,13 @@ impl LiveDashboard {
 
     /// The "Cooling and battery" card's readings, each with its key and its label.
     pub(crate) fn overview_cooling_quantities(&self) -> Vec<Quantity> {
-        let [soc, fan0, fan1, charge] = self.overview_cooling_readings();
-
-        vec![
-            ("soc", "SoC temperature", soc),
-            ("fan0", "Fan channel 0", fan0),
-            ("fan1", "Fan channel 1", fan1),
-            ("charge", "Battery charge", charge),
-        ]
-    }
-
-    /// What the "Cooling and battery" card reads of the second the page shows: the
-    /// system-on-chip temperature, each fan channel's speed and the battery's charge, in that
-    /// order.
-    pub(crate) fn overview_cooling_readings(&self) -> [String; 4] {
         let summary = self.shown_summary();
+        let soc = hardware_reading(summary, "soc_celsius", " °C", 1);
         let charge = hardware_reading(&summary["battery"], "charge_percent", "%", 1);
-
-        [
-            hardware_reading(summary, "soc_celsius", " °C", 1),
-            overview_context_fan(summary, 0),
-            overview_context_fan(summary, 1),
-            charge,
-        ]
+        let mut readings = self.energy_cooling_quantities();
+        readings.insert(0, ("soc", "SoC temperature", soc));
+        readings.push(("charge", "Battery charge", charge));
+        readings
     }
 }
 
@@ -267,13 +268,18 @@ pub(crate) fn quantity_panel(
     help: &str,
     readings: Vec<Quantity>,
 ) -> gpui::Div {
+    // Reserve a second row before the first fan speeds arrive without naming an unseen fan.
+    let reserve = readings
+        .iter()
+        .any(|(key, _, _)| *key == "fans" || *key == "fan0")
+        && !readings.iter().any(|(key, _, _)| *key == "fan1");
+    let rows = readings.into_iter().map(|(key, label, reading)| {
+        overview_context_reading(&ContextReading { key, label }, reading)
+    });
+    let blank = reserve.then(|| quantity_row().border_color(rgb(PANEL)).child(" "));
     overview_context_card(key)
         .child(timeline_heading_text(title, help.to_owned(), "About"))
-        .child(quantity_list(readings.into_iter().map(
-            |(key, label, reading)| {
-                overview_context_reading(&ContextReading { key, label }, reading)
-            },
-        )))
+        .child(quantity_list(rows.chain(blank)))
 }
 
 pub(crate) fn overview_context_card(key: &'static str) -> gpui::Div {
@@ -292,11 +298,8 @@ pub(crate) fn overview_context_card(key: &'static str) -> gpui::Div {
         .text_color(rgb(TEXT))
 }
 
-fn overview_context_reading(specification: &ContextReading, reading: String) -> gpui::Div {
-    let key = specification.key;
-    let selector = format!("overview-context:{key}:{reading}");
+fn quantity_row() -> gpui::Div {
     div()
-        .debug_selector(move || selector.clone())
         .flex()
         .justify_between()
         .gap(px(12.0))
@@ -304,12 +307,19 @@ fn overview_context_reading(specification: &ContextReading, reading: String) -> 
         .border_b_1()
         .border_color(rgb(GRID))
         .text_size(px(13.0))
+}
+
+fn overview_context_reading(specification: &ContextReading, reading: String) -> gpui::Div {
+    let key = specification.key;
+    let selector = format!("overview-context:{key}:{reading}");
+    quantity_row()
+        .debug_selector(move || selector.clone())
         .child(div().text_color(rgb(MUTED)).child(specification.label))
         .child(div().font_weight(gpui::FontWeight::BOLD).child(reading))
 }
 
 fn overview_context_fan(summary: &Value, channel: usize) -> String {
-    assert!(channel < 2);
+    assert!(channel < crate::live_projection::FAN_CHANNELS_MAX);
     let Some(value) = summary["fan_rpm"].get(channel).and_then(Value::as_f64) else {
         return "Unavailable".into();
     };

@@ -1016,8 +1016,7 @@ const LEGEND_ENTRY_PADDING: f32 = 2.0;
 /// Other take, and the whole machine's line.
 const APP_LEGEND_SLOTS: usize = crate::live_projection::APP_COLORS.len() + 1;
 
-/// The places the fan chart keeps, one row of them, since its readings name its fans and a Mac
-/// with fans has one or two.
+/// Reserve one legend row until the recording tells us how many channels to show.
 const FAN_LEGEND_SLOTS: usize = 2;
 
 /// How tall a chart's plot is.

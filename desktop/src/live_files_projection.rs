@@ -179,7 +179,7 @@ impl Readout {
 /// Overview's cooling card, hardware figure and utilization panel, the CPU temperature, the
 /// Memory page's quantities, the Energy page's fan readings, the Battery page's details and what
 /// the Self page's cards say the recording process spent. A key's channels come in order.
-const READOUTS: [Readout; 40] = [
+const READOUTS: [Readout; 48] = [
     Readout::machine("cpu_celsius"),
     Readout::machine("cpu_percent"),
     Readout::channel("cpu_level_percent", 0),
@@ -211,6 +211,14 @@ const READOUTS: [Readout; 40] = [
     Readout::machine("soc_celsius"),
     Readout::channel("fan_rpm", 0),
     Readout::channel("fan_rpm", 1),
+    Readout::channel("fan_rpm", 2),
+    Readout::channel("fan_rpm", 3),
+    Readout::channel("fan_rpm", 4),
+    Readout::channel("fan_rpm", 5),
+    Readout::channel("fan_rpm", 6),
+    Readout::channel("fan_rpm", 7),
+    Readout::channel("fan_rpm", 8),
+    Readout::channel("fan_rpm", 9),
     Readout::machine("thermal_pressure").kept_as(Form::Whole),
     Readout::within("battery", "charge_percent"),
     Readout::within("battery", "power_watts"),
@@ -409,15 +417,10 @@ const MEBIBYTE: f32 = 1_048_576.0;
 
 /// The fans `points` read: one past the last fan with a reading, since the files keep no count of
 /// fans.
-fn files_fan_count(points: &Points) -> usize {
+pub(crate) fn files_fan_count(points: &Points) -> usize {
     (0..FILES_FANS_MAX)
         .rev()
-        .find(|&fan| {
-            line_of(None, "fan_rpm", Some(fan)).is_some_and(|line| {
-                points.lines().contains(&line)
-                    && (0..points.count()).any(|index| points.value(index, line).is_some())
-            })
-        })
+        .find(|&fan| line_of(None, "fan_rpm", Some(fan)).is_some_and(|line| points.has_value(line)))
         .map_or(0, |fan| fan + 1)
 }
 

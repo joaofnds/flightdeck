@@ -627,6 +627,17 @@ impl Points {
         self.disk_scans.get(index).copied().flatten()
     }
 
+    /// Whether this range has a number for the line. Look up its column just once.
+    #[must_use]
+    pub fn has_value(&self, line: Line) -> bool {
+        let Some(column) = self.lines.iter().position(|&each| each == line) else {
+            return false;
+        };
+        self.values
+            .chunks_exact(self.lines.len())
+            .any(|row| row[column].and_then(Sample::value).is_some())
+    }
+
     /// What `line`, which the points hold, reads at point `index`.
     #[must_use]
     pub fn value(&self, index: usize, line: Line) -> Option<f64> {
