@@ -598,7 +598,7 @@ pub(crate) fn app_cards(app: Option<&Value>) -> Vec<summary::Card> {
     vec![
         card(
             "CPU",
-            reading(|app| value_rate(&app["cpu_percent_one_core"], "%")),
+            reading(|app| value_quantity(&app["cpu_percent_one_core"], "%")),
             "cpu_ns",
             "100% = one core",
             BLUE,
@@ -664,18 +664,7 @@ fn app_key(app: &Value) -> Result<AppKey, String> {
     crate::live_request::app_key_from_json(app)
 }
 
-fn value_rate(value: &Value, unit: &str) -> String {
-    if value.is_null() {
-        return "Unavailable".into();
-    }
-    match value.as_f64() {
-        Some(value) => event_rate(Some(value), unit),
-        None => "Invalid reading".into(),
-    }
-}
-
-/// A reading in the unit the charts scale it to, so the App's power reads in milliwatts below
-/// one watt, as its chart legend does.
+/// The App picker and the selected App's cards show the same reading at a held second.
 fn value_quantity(value: &Value, unit: &str) -> String {
     if value.is_null() {
         return "Unavailable".into();
@@ -692,20 +681,15 @@ pub fn event_rate(value: Option<f64>, unit: &str) -> String {
     };
     // Keep quiet processes distinct from zero without writing across the next cell.
     if value > 0.0 && value < 0.001 {
-        if unit == "%" {
-            return "<0.001%".into();
-        }
-        if matches!(unit, "W" | "J") {
-            let (scale, prefix) = if value < 0.000_001 {
-                (1e9, "n")
-            } else {
-                (1e6, "µ")
-            };
-            return crate::live_projection::quantity_text(
-                value * scale,
-                &format!("{prefix}{unit}"),
-            );
-        }
+        let (scale, small_unit) = match unit {
+            "%" => return "<0.001%".into(),
+            "W" if value < 0.000_001 => (1e9, "nW"),
+            "J" if value < 0.000_001 => (1e9, "nJ"),
+            "W" => (1e6, "µW"),
+            "J" => (1e6, "µJ"),
+            _ => (1.0, unit),
+        };
+        return crate::live_projection::quantity_text(value * scale, small_unit);
     }
     crate::live_projection::quantity_text(value, unit)
 }
@@ -861,11 +845,11 @@ impl AppColumn {
         let reading = match self {
             Self::Name => return app_name(app),
             Self::Members => return text(&app["members"]),
-            Self::Cpu => value_rate(&app["cpu_percent_one_core"], "%"),
+            Self::Cpu => value_quantity(&app["cpu_percent_one_core"], "%"),
             Self::Resident => measure_memory(&app["resident_bytes"]),
             Self::Footprint => measure_memory(&app["footprint_bytes"]),
-            Self::Power => value_rate(&app["energy_watts"], "W"),
-            Self::Energy => value_rate(&app["energy_joules"], "J"),
+            Self::Power => value_quantity(&app["energy_watts"], "W"),
+            Self::Energy => value_quantity(&app["energy_joules"], "J"),
             Self::Disk => measure_disk_rate(app),
         };
         covered_cell(reading, &self.evidence(app))
