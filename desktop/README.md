@@ -120,7 +120,8 @@ a folded section.
 the macOS preference. Neither command changes system settings. In `state`, `reduce_motion`
 reports the effective preference and `motion_frames` counts plot renders that requested another
 animation frame. Several plots can render in one window frame. `sliding_seconds` gives the
-fraction of a second each moving line chart has left to travel in its last render. A stopped
+distance each moving line chart has left to travel in its last render, in seconds of chart
+time. An early reading can carry up to one unfinished second into the next slide. A stopped
 chart leaves the list.
 A named action does what a press on its control does and takes no coordinates. While Settings
 or the process search stands in the page's place the window draws none of the page's rows, so

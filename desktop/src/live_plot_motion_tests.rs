@@ -62,14 +62,70 @@ fn redraw_of_one_legend_stays_with_its_neighbor_between_timer_ticks(cx: &mut gpu
                     plot.rendered,
                     Frame::Slide {
                         span: 60,
-                        remaining
+                        remaining,
+                        time_left: remaining,
                     },
                     "{id}"
                 );
             }
-            clock.advance(start + Duration::from_millis(400), cx);
+            clock.advance(start + Duration::from_millis(500), cx);
         });
     }
+}
+
+#[gpui::test]
+fn a_line_entering_mid_slide_stays_with_its_neighbor_at_an_early_tick(
+    cx: &mut gpui::TestAppContext,
+) {
+    // Replace one plot mid-slide. Compare the painted time axes at the same peak
+    // second before and after a new reading arrives ahead of the pending timer.
+    let start = Instant::now();
+    let ids = ["live-memory", "live-energy"];
+    let (page, context) = cx.add_window_view(|_, _| Pair {
+        plots: Plots::new(),
+        lines: ids.map(|id| resource_plot(id, "line", 100)),
+        now: start,
+    });
+    context.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        page.update(cx, |page, cx| {
+            page.lines = ids.map(|id| resource_plot(id, "line", 101));
+            cx.notify();
+        });
+        window.draw(cx).clear(cx);
+        let clock = Rc::clone(&page.read(cx).plots.clock);
+        let ids = ["live-memory", "live-cpu"];
+        let early = start + Duration::from_millis(875);
+        clock.advance(early, cx);
+        page.update(cx, |page, cx| {
+            page.now = early;
+            page.lines[1] = resource_plot(ids[1], "line", 101);
+            cx.notify();
+        });
+        window.draw(cx).clear(cx);
+        let peak = |cx: &App| {
+            ids.map(|id| {
+                let plot = clock.views.borrow()[id].view.read(cx);
+                let axis = charts::plot_bounds(plot.measured.get());
+                axis.origin.x + axis.size.width * plot.shown.panel.positions.as_ref().unwrap()[1]
+            })
+        };
+        let before = peak(cx);
+        assert_eq!(before[0], before[1]);
+        let pending = clock.timer.borrow().as_ref().unwrap().0;
+        page.update(cx, |page, cx| {
+            page.now += Duration::from_millis(5);
+            page.lines = ids.map(|id| resource_plot(id, "line", 102));
+            cx.notify();
+        });
+        window.draw(cx).clear(cx);
+
+        let after = peak(cx);
+        assert_eq!(after[0], after[1]);
+        assert!(after[0] < before[0]);
+        assert!(before[0] - after[0] < px(0.03));
+        assert!(clock.timer.borrow().as_ref().unwrap().0 > pending);
+    });
 }
 
 #[gpui::test]
@@ -100,7 +156,7 @@ fn live_resource_lines_move_the_same_fraction_of_a_second_together(cx: &mut gpui
             drop(plots.plot(resource_plot("live-thermal", "timeline", first), cx));
         }
 
-        plots.clock.advance(start + Duration::from_millis(400), cx);
+        plots.clock.advance(start + Duration::from_millis(500), cx);
         let views = plots.clock.views.borrow();
         for id in lines {
             let plot = views[id].view.read(cx);
@@ -115,11 +171,18 @@ fn live_resource_lines_move_the_same_fraction_of_a_second_together(cx: &mut gpui
 }
 
 fn resource_plot(id: &str, kind: &str, first: u64) -> Shown {
-    let panel = serde_json::from_value(serde_json::json!({
+    let mut panel: Panel = serde_json::from_value(serde_json::json!({
         "id": id, "kind": kind, "title": id, "unit": "%",
         "lines": [{"name": "Busy", "color": "#5794f2", "values": [20.0, 100.0]}]
     }))
     .unwrap();
+    let time = TimeWindow { first, span: 60 };
+    panel.window = Some(time);
+    panel.positions = Some(
+        [129, 130]
+            .map(|second| (second - first).to_f32().unwrap() / 60.0)
+            .to_vec(),
+    );
     Shown::new(
         Rc::new(panel),
         Inspection {
@@ -128,24 +191,26 @@ fn resource_plot(id: &str, kind: &str, first: u64) -> Shown {
             upper: 1,
         },
         Rc::default(),
-        Some(TimeWindow { first, span: 60 }),
+        Some(time),
     )
 }
 
 #[test]
 fn redraws_follow_the_distance_a_tick_moves_on_screen() {
-    // At twice the scale a one-minute plot moves ten pixels. Fifteen minutes moves under one.
-    let short = Frame::Slide {
-        span: 60,
-        remaining: 1.0,
-    };
-    let long = Frame::Slide {
-        span: 900,
-        remaining: 1.0,
-    };
+    // At twice the scale a minute moves ten pixels, five minutes two and an hour a fraction.
+    let delays = [(1200.0, 60), (300.0, 60), (300.0, 300), (300.0, 3600)].map(|(width, span)| {
+        Frame::Slide {
+            span,
+            remaining: 1.0,
+            time_left: 1.0,
+        }
+        .delay(px(width), 2.0)
+    });
 
-    assert_eq!(short.delay(px(300.0), 2.0), Some(Duration::from_millis(40)));
-    assert_eq!(long.delay(px(300.0), 2.0), Some(Duration::from_millis(400)));
+    assert_eq!(
+        delays,
+        [40, 20, 6, 2].map(|steps| Some(Duration::from_secs_f64(1.0 / f64::from(steps))))
+    );
     assert_eq!(Frame::Still.delay(px(300.0), 2.0), None);
 }
 
@@ -162,7 +227,7 @@ fn a_range_change_reveals_the_new_scale_without_sliding_an_old_peak() {
         span: 60,
     };
 
-    let motion = Motion::between(before, after, start).unwrap();
+    let motion = Motion::between(before, after, start, None).unwrap();
     let first = motion.frame(start);
 
     assert_ne!(first, Frame::Still);
@@ -185,7 +250,7 @@ fn a_gap_skips_straight_to_the_new_reading() {
         ..before
     };
 
-    assert!(Motion::between(before, after, Instant::now()).is_none());
+    assert!(Motion::between(before, after, Instant::now(), None).is_none());
 }
 
 #[test]
@@ -200,11 +265,11 @@ fn a_live_tick_slides_one_second_of_the_axis_at_each_speed() {
         first: 101,
         ..before
     };
-    let motion = Motion::between(before, after, start).unwrap();
+    let motion = Motion::between(before, after, start, None).unwrap();
 
     let offsets = [2.0, 5.0, 10.0, 13.0].map(|speed| {
         let width = px(speed * 60.0);
-        [0, 400, 800].map(|ms| {
+        [0, 500, 1000].map(|ms| {
             motion
                 .frame(start + Duration::from_millis(ms))
                 .offset(width)
@@ -220,4 +285,39 @@ fn a_live_tick_slides_one_second_of_the_axis_at_each_speed() {
             [px(13.0), px(6.5), px(0.0)],
         ]
     );
+}
+
+#[test]
+fn a_five_minute_plot_keeps_moving_up_to_the_next_tick() {
+    // Follow an old peak through the final eighth of a second and into the next slide.
+    let start = Instant::now();
+    let window = |first| TimeWindow { first, span: 300 };
+    let next = start + Duration::from_secs(1);
+    let first = Motion::between(window(100), window(101), start, None).unwrap();
+    let second = Motion::between(window(101), window(102), next, Some(first)).unwrap();
+    let step = Duration::from_millis(125);
+    let width = px(300.0);
+
+    let late = start + Duration::from_millis(875);
+    assert_eq!(first.frame(late).offset(width), px(0.125));
+    assert_eq!(first.frame(next), Frame::Still);
+    assert_eq!(second.frame(next).offset(width), px(1.0));
+    assert_eq!(second.frame(next + step).offset(width), px(0.875));
+}
+
+#[test]
+fn delayed_readings_arriving_together_carry_at_most_one_tick() {
+    // Deliver three successive readings at once and check how far the axis travels.
+    let start = Instant::now();
+    let window = |first| TimeWindow { first, span: 300 };
+    let mut previous = None;
+    for first in 100..103 {
+        previous = Motion::between(window(first), window(first + 1), start, previous);
+    }
+
+    let slide = previous.unwrap();
+    assert_eq!(slide.frame(start).offset(px(300.0)), px(2.0));
+    let late = slide.frame(start + Duration::from_millis(875));
+    assert_eq!(late.delay(px(30.0), 2.0), Some(Duration::from_millis(125)));
+    assert_eq!(slide.frame(start + Duration::from_secs(1)), Frame::Still);
 }

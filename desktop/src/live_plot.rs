@@ -22,19 +22,42 @@ const PLOTS_MAX: usize = 4096;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Motion {
-    Advance { start: Instant, span: u64 },
-    Range { start: Instant },
+    Advance {
+        start: Instant,
+        span: u64,
+        travel: f32,
+    },
+    Range {
+        start: Instant,
+    },
 }
 
 impl Motion {
-    fn between(before: TimeWindow, after: TimeWindow, start: Instant) -> Option<Self> {
+    fn between(
+        before: TimeWindow,
+        after: TimeWindow,
+        start: Instant,
+        previous: Option<Self>,
+    ) -> Option<Self> {
         if before.span != after.span {
             return Some(Self::Range { start });
         }
 
-        (after.first.checked_sub(before.first) == Some(1)).then_some(Self::Advance {
+        if after.first.checked_sub(before.first) != Some(1) {
+            return None;
+        }
+
+        // An early reading moves the axis a whole second before the previous slide
+        // has finished. Carry its remaining distance, bounded to one tick even if
+        // several delayed readings arrive together.
+        let carry = match previous.map(|motion| motion.frame(start)) {
+            Some(Frame::Slide { remaining, .. }) => remaining.min(1.0),
+            _ => 0.0,
+        };
+        Some(Self::Advance {
             start,
             span: after.span,
+            travel: 1.0 + carry,
         })
     }
 
@@ -48,16 +71,21 @@ impl Motion {
                     Frame::Still
                 }
             }
-            Self::Advance { start, span } => {
+            Self::Advance {
+                start,
+                span,
+                travel,
+            } => {
                 let elapsed = now.duration_since(start).as_secs_f32();
-                if elapsed >= 0.8 {
+                if elapsed >= 1.0 {
                     return Frame::Still;
                 }
 
                 assert!(span > 0);
                 Frame::Slide {
                     span,
-                    remaining: 1.0 - elapsed / 0.8,
+                    remaining: travel * (1.0 - elapsed),
+                    time_left: 1.0 - elapsed,
                 }
             }
         }
@@ -67,25 +95,36 @@ impl Motion {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Frame {
     Still,
-    Reveal { progress: f32 },
-    Slide { span: u64, remaining: f32 },
+    Reveal {
+        progress: f32,
+    },
+    Slide {
+        span: u64,
+        remaining: f32,
+        time_left: f32,
+    },
 }
 
 impl Frame {
-    /// Aim for half a physical pixel per frame. A long range needs only two steps.
+    /// Spread a tick over its whole second. Aim for half a physical pixel per step,
+    /// using quarter pixels for slow plots where that takes at most six steps.
     fn delay(self, width: Pixels, scale: f32) -> Option<Duration> {
         match self {
             Self::Still => None,
             Self::Reveal { .. } => Some(Duration::from_millis(16)),
-            Self::Slide { span, remaining } => {
+            Self::Slide {
+                span, time_left, ..
+            } => {
                 let whole = Self::Slide {
                     span,
                     remaining: 1.0,
+                    time_left: 1.0,
                 };
                 let distance = f32::from(whole.offset(width)) * scale;
-                let steps = (2.0 * distance).ceil().clamp(2.0, 40.0);
-                let step = (1.0 / f64::from(steps)).min(f64::from(remaining));
-                Some(Duration::from_secs_f64((0.8 * step).max(0.008)))
+                let slow = (4.0 * distance).min(6.0);
+                let steps = (2.0 * distance).max(slow).ceil().clamp(2.0, 40.0);
+                let step = (1.0 / f64::from(steps)).min(f64::from(time_left));
+                Some(Duration::from_secs_f64(step.max(0.008)))
             }
         }
     }
@@ -93,7 +132,9 @@ impl Frame {
     pub(crate) fn offset(self, width: Pixels) -> Pixels {
         match self {
             Self::Still | Self::Reveal { .. } => Pixels::ZERO,
-            Self::Slide { span, remaining } => {
+            Self::Slide {
+                span, remaining, ..
+            } => {
                 let Some(seconds) = span.to_f32() else {
                     unreachable!("a chart span fits in f32");
                 };
@@ -139,14 +180,14 @@ impl Shown {
         (self.inspection, &self.hidden, self.time) == (other.inspection, &other.hidden, other.time)
     }
 
-    fn transition(&self, previous: &Plot, now: Instant) -> Option<Motion> {
+    fn transition(&self, previous: &Plot, now: Instant, clock: &PlotClock) -> Option<Motion> {
         let before = previous.shown.time?;
         let after = self.time?;
         if before == after {
             return previous.motion;
         }
 
-        Motion::between(before, after, now)
+        clock.transition(before, after, now)
     }
 }
 
@@ -156,6 +197,7 @@ impl Shown {
 pub(crate) struct Plot {
     shown: Shown,
     motion: Option<Motion>,
+    entering: Option<Instant>,
     #[cfg(any(test, feature = "automation"))]
     rendered: Frame,
     clock: Weak<PlotClock>,
@@ -170,6 +212,15 @@ impl Render for Plot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders.set(self.renders.get() + 1);
         let clock = self.clock.upgrade();
+        // The dashboard has now laid out all siblings, including any that started
+        // a slide after this new plot was created.
+        if let (Some(now), Some(clock)) = (self.entering.take(), &clock)
+            && let Some((_, window, motion)) = clock.last.get()
+            && self.shown.time == Some(window)
+            && matches!(motion.frame(now), Frame::Slide { .. })
+        {
+            self.motion = Some(motion);
+        }
         let frame = match (self.motion, &clock) {
             (Some(motion), Some(clock)) if window.is_visible() && !cx.reduce_motion() => {
                 motion.frame(clock.now.get())
@@ -220,11 +271,33 @@ pub(crate) struct Plots {
 /// the widest moving plot needs. Neither a timer nor a plot keeps the dashboard alive.
 struct PlotClock {
     now: Cell<Instant>,
+    last: Cell<Option<(TimeWindow, TimeWindow, Motion)>>,
     views: RefCell<BTreeMap<String, Held>>,
     timer: RefCell<Option<(Instant, gpui::Task<()>)>>,
 }
 
 impl PlotClock {
+    /// Plots entering the viewport share the travel of their neighbors. Replace
+    /// the old timer once, so it cannot redraw the new slide almost immediately.
+    fn transition(&self, before: TimeWindow, after: TimeWindow, now: Instant) -> Option<Motion> {
+        let last = self.last.get();
+        if self.now.get() == now
+            && let Some((from, to, motion)) = last
+            && (from, to) == (before, after)
+        {
+            return Some(motion);
+        }
+
+        let previous = last
+            .filter(|(_, to, _)| *to == before)
+            .map(|(_, _, motion)| motion);
+        let motion = Motion::between(before, after, now, previous)?;
+        self.timer.take();
+        self.now.set(now);
+        self.last.set(Some((before, after, motion)));
+        Some(motion)
+    }
+
     fn request(self: &Rc<Self>, delay: Duration, cx: &App) {
         let deadline = self.now.get() + delay;
         let mut pending = self.timer.borrow_mut();
@@ -268,6 +341,7 @@ impl Plots {
             motion_frames: Rc::new(Cell::new(0)),
             clock: Rc::new(PlotClock {
                 now: Cell::new(Instant::now()),
+                last: Cell::new(None),
                 views: RefCell::default(),
                 timer: RefCell::default(),
             }),
@@ -302,6 +376,7 @@ impl Plots {
 
     pub(crate) fn stop_motion(&self, cx: &mut App) {
         self.clock.timer.take();
+        self.clock.last.set(None);
         for held in self.clock.views.borrow_mut().values_mut() {
             held.follows = false;
             held.view.update(cx, |plot, _| {
@@ -365,6 +440,7 @@ impl Plots {
         self.following = following;
         if following.is_none() {
             self.clock.timer.take();
+            self.clock.last.set(None);
         }
         let mut views = self.clock.views.borrow_mut();
         views.retain(|_, held| held.drawn);
@@ -383,30 +459,28 @@ impl Plots {
     ) -> (AnyElement, Rc<Cell<Bounds<Pixels>>>) {
         let mut views = self.clock.views.borrow_mut();
         let follows = self.following.is_some() && charts::slides(&shown.panel);
+        let mut entering = None;
         let (measured, curves, motion) = if let Some(held) = views.get_mut(&shown.panel.id) {
             held.drawn = true;
             let plot = held.view.read(cx);
             let motion = self
                 .following
                 .filter(|_| follows && held.follows)
-                .and_then(|now| shown.transition(plot, now));
+                .and_then(|now| shown.transition(plot, now, &self.clock));
             if plot.shown.same(&shown) && motion == plot.motion {
                 held.follows = follows;
                 return (plot_held(held.view.clone()), Rc::clone(&plot.measured));
             }
 
-            // A legend change must use the frame its cached neighbors still show.
-            if shown.time != plot.shown.time
-                && let Some(now) = self.following
-            {
-                self.clock.now.set(now);
-            }
             (Rc::clone(&plot.measured), Rc::clone(&plot.curves), motion)
         } else {
             if views.len() >= PLOTS_MAX {
                 views.clear();
             }
 
+            if follows {
+                entering = self.following;
+            }
             let curves = HeldCurves::new(Rc::clone(&self.curve_builds));
             (Rc::new(Cell::new(Bounds::default())), Rc::new(curves), None)
         };
@@ -415,6 +489,7 @@ impl Plots {
         let plot = Plot {
             shown,
             motion,
+            entering,
             #[cfg(any(test, feature = "automation"))]
             rendered: Frame::Still,
             clock: Rc::downgrade(&self.clock),
