@@ -135,11 +135,12 @@ impl LiveDashboard {
                     .child(cell(panels[0], cx))
                     .child(cell(panels[1], cx)),
             )
-            .child(quantity_panel(
+            .child(quantity_panel_with_rows(
                 "fan-readings",
                 "At the selected time",
                 FAN_HELP,
                 self.energy_cooling_quantities(),
+                FAN_ROWS_MIN,
             ))
             .into_any_element()
     }
@@ -217,6 +218,9 @@ impl LiveDashboard {
     }
 }
 
+// Reserve space for two readings during startup without naming an unseen fan.
+const FAN_ROWS_MIN: usize = 2;
+
 const FAN_HELP: &str = "Each fan channel's speed at the selected second.";
 
 const BATTERY_HELP: &str = "Health compares the full-charge capacity with the design \
@@ -232,11 +236,12 @@ struct ContextReading {
 
 impl LiveDashboard {
     fn overview_cooling(&self) -> gpui::Div {
-        quantity_panel(
+        quantity_panel_with_rows(
             "cooling-battery",
             "Cooling and battery",
             COOLING_HELP,
             self.overview_cooling_quantities(),
+            FAN_ROWS_MIN + 2,
         )
     }
 
@@ -268,18 +273,24 @@ pub(crate) fn quantity_panel(
     help: &str,
     readings: Vec<Quantity>,
 ) -> gpui::Div {
-    // Reserve a second row before the first fan speeds arrive without naming an unseen fan.
-    let reserve = readings
-        .iter()
-        .any(|(key, _, _)| *key == "fans" || *key == "fan0")
-        && !readings.iter().any(|(key, _, _)| *key == "fan1");
+    quantity_panel_with_rows(key, title, help, readings, 0)
+}
+
+fn quantity_panel_with_rows(
+    key: &'static str,
+    title: &str,
+    help: &str,
+    readings: Vec<Quantity>,
+    minimum: usize,
+) -> gpui::Div {
+    let blanks =
+        (readings.len()..minimum).map(|_| quantity_row().border_color(rgb(PANEL)).child(" "));
     let rows = readings.into_iter().map(|(key, label, reading)| {
         overview_context_reading(&ContextReading { key, label }, reading)
     });
-    let blank = reserve.then(|| quantity_row().border_color(rgb(PANEL)).child(" "));
     overview_context_card(key)
         .child(timeline_heading_text(title, help.to_owned(), "About"))
-        .child(quantity_list(rows.chain(blank)))
+        .child(quantity_list(rows.chain(blanks)))
 }
 
 pub(crate) fn overview_context_card(key: &'static str) -> gpui::Div {
