@@ -93,8 +93,7 @@ impl Progress {
 
 const CLEANUP_PREFIX: &str = "cleanup 1 ";
 
-/// Keep the retention pass separate from per-tick progress. Older helpers can still
-/// report recording progress, and a delayed cleanup never indicates a failed append.
+/// Report retention separately so a delayed cleanup never indicates a failed append.
 pub fn cleanup_encode<'a>(cleanup: &Cleanup, buffer: &'a mut [u8; LINE_BYTES_MAX]) -> &'a str {
     encode_line(
         buffer,

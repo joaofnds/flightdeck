@@ -210,8 +210,7 @@ fn recording_error(refusal: StartRefusal) -> io::Error {
     }
 }
 
-/// Where a run records: into the recording at its path, or into a fresh private recording, the
-/// only kind that may hold new evidence until its readers ship.
+/// Only a fresh private trial may record exit CPU evidence or per-process network readings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Isolation {
     Ordinary,
@@ -905,8 +904,7 @@ pub struct FilesOptions {
     pub seconds: Option<u64>,
     /// Whether the run stops when its standard input ends, which the app that starts it asks.
     pub until_input_ends: bool,
-    /// Whether the run records exit CPU evidence into a fresh private recording, which only a trial
-    /// may hold until readers ship it.
+    /// Record exit CPU evidence in a fresh private recording.
     pub trial_exit_cpu: bool,
     /// Record per-process socket byte deltas in a fresh private recording.
     pub trial_network: bool,

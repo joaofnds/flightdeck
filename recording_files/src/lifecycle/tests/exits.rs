@@ -12,10 +12,10 @@ use crate::open_file::DecodedFile;
 use crate::second::{EventKind, ExitNoticed, SecondEvent};
 
 #[test]
-fn a_repeated_recovery_keeps_only_the_exits_of_whole_ticks_across_both_formats() {
+fn recovery_keeps_complete_exits_with_and_without_evidence() {
     // Goal: a restart keeps each complete exit with just the evidence its minute held.
-    // Method: seal a legacy minute, cut the next minute's last record short, interrupt
-    // its seal before rename, then restart and read both minutes.
+    // Seal a minute without evidence, cut the next minute's last record short and interrupt
+    // its seal before rename. Restart and read both minutes.
     let scratch = Scratch::new("recover-exits");
     let path = recording_path(&scratch.0);
     let mut mac = Mac::booted_at(MORNING);

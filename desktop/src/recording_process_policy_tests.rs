@@ -234,14 +234,22 @@ fn a_restart_whose_wait_has_passed_shows_the_restart_under_way() {
 }
 
 #[test]
-fn a_process_that_says_it_records_shows_no_notice() {
-    // Goal: a recording under way leaves the window as it is.
-    // Method: let a started process write that it is recording, and read the status.
+fn a_recording_transition_cannot_hide_missing_progress() {
+    // Send only a transition, wait out startup and then supply the first completed tick.
     let mut policy = running_since(Duration::ZERO);
 
     policy.told(Duration::ZERO, "recording");
+    let stalled = policy.status(10 * SECOND);
+    policy.told(11 * SECOND, "progress 1 recording 1 1 0 0 0 0 0 0 0");
 
-    assert_eq!(policy.status(SECOND), None);
+    assert_eq!(
+        stalled,
+        Some((
+            "Starting the recording: no recording progress for 10 s".into(),
+            false
+        ))
+    );
+    assert_eq!(policy.status(11 * SECOND), None);
 }
 
 #[test]
@@ -259,7 +267,7 @@ fn a_process_that_says_nothing_for_ten_seconds_shows_that() {
     assert_eq!(
         at_ten,
         Some((
-            "Starting the recording: the recording process has said nothing for 10 s".to_owned(),
+            "Starting the recording: no recording progress for 10 s".to_owned(),
             false
         ))
     );
@@ -271,7 +279,7 @@ fn a_full_disk_shows_the_recording_paused_until_the_process_says_it_records_agai
     // resumes on its own.
     // Method: let a recording process write that it paused and then that it records.
     let mut policy = running_since(Duration::ZERO);
-    policy.told(Duration::ZERO, "recording");
+    policy.told(Duration::ZERO, "progress 1 recording 1 1 0 0 0 0 0 0 0");
 
     policy.told(Duration::ZERO, "paused: the disk is full");
     let paused = policy.status(SECOND);
@@ -290,7 +298,7 @@ fn a_repaired_minute_clears_the_warning_without_resuming_a_pause() {
     // Goal: a repair clears the unsaved warning while the disk can still be full.
     // Method: repair during a pause, then resume without restarting the recording.
     let mut policy = running_since(Duration::ZERO);
-    policy.told(Duration::ZERO, "recording");
+    policy.told(Duration::ZERO, "progress 1 recording 1 1 0 0 0 0 0 0 0");
     policy.told(Duration::ZERO, "unsaved");
     assert!(policy.status(SECOND).is_some());
     policy.told(Duration::ZERO, "paused: the disk is full");
@@ -312,8 +320,7 @@ fn an_unrepaired_minute_shows_until_exit_and_a_pause_comes_first() {
     // Method: let a recording process write that a minute is unsaved, that it records, that it
     // paused and that it records again, then exit and start again.
     let mut policy = running_since(Duration::ZERO);
-    policy.told(Duration::ZERO, "unsaved");
-    policy.told(Duration::ZERO, "recording");
+    policy.told(Duration::ZERO, "progress 1 recording 1 1 0 0 0 0 0 1 0");
 
     let unsaved = policy.status(SECOND);
     policy.told(Duration::ZERO, "paused: the disk is full");
@@ -322,7 +329,7 @@ fn an_unrepaired_minute_shows_until_exit_and_a_pause_comes_first() {
     let resumed = policy.status(SECOND);
     policy.exited(60 * SECOND, "exited with code 1");
     let now = started_when_due(&mut policy, 60 * SECOND);
-    policy.told(now, "recording");
+    policy.told(now, "progress 1 recording 1 1 0 0 0 0 0 0 0");
     let started_again = policy.status(now);
 
     let notice = "Recording, but a minute could not be saved. Flightdeck will try again.";
@@ -340,7 +347,7 @@ fn a_line_the_policy_does_not_know_changes_nothing() {
     // Goal: output the app does not understand never changes what it shows.
     // Method: let a recording process write a line of no known form.
     let mut policy = running_since(Duration::ZERO);
-    policy.told(Duration::ZERO, "recording");
+    policy.told(Duration::ZERO, "progress 1 recording 1 1 0 0 0 0 0 0 0");
 
     let action = policy.told(Duration::ZERO, "running 1 test");
 
@@ -461,7 +468,7 @@ fn a_stalled_append_and_a_silent_recorder_warn_separately_and_recover() {
 #[test]
 fn a_new_write_keeps_the_last_problem_until_the_next_result() {
     // Goal: The user sees the cause even across an in-flight write or a missed transition.
-    // Method: Interleave typed outcomes with legacy lines, then recover with historical losses.
+    // Method: Interleave progress reports with transitions, then recover with historical losses.
     for (fields, warning) in [
         ("gap 2 1 1 0 0 1 0 0 0", "Recording gap"),
         (
@@ -673,7 +680,7 @@ fn cleanup_reports_do_not_mask_a_recording_stall() {
 
 #[test]
 fn a_restarted_recorder_has_no_cleanup_result_until_its_own_first_pass() {
-    // Goal: Never present an earlier run's backlog or invent a result for an older helper.
+    // Goal: Never present an earlier run's backlog after a restart.
     // Method: Restart after an incomplete scan and receive only a recording progress report.
     let mut policy = running_since(Duration::ZERO);
     policy.told(SECOND, "cleanup 1 4 2 1 0");

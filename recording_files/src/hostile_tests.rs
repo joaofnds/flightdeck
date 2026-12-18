@@ -300,7 +300,7 @@ fn a_reading_with_more_instances_than_a_file_holds_is_refused() {
     // MACHINE_SERIES_MAX, CRCs made to match, and read the reading's summaries.
     let valid = minute_file(1, 4);
     let (mut columns, fields) = columns_of(&valid, crate::minute::MINUTE_MAGIC);
-    let id = ids::machine_summary(ids::TEN_SECONDS, CPU_USER);
+    let id = ids::machine_summary(CPU_USER);
     let column = columns.iter_mut().find(|column| column.id == id).unwrap();
     assert_eq!(column.bytes[0], 0, "instance 0 is one byte");
     let spans = column.bytes[1..].to_vec();

@@ -87,13 +87,9 @@ fn a_self_page_over_files_holding_no_second_says_its_cards_have_no_reading(
 }
 
 #[gpui::test]
-fn a_self_page_over_files_from_before_the_recording_costs_draws_no_line(cx: &mut TestAppContext) {
-    // Goal: in a window given `--files`, a recording made before the files held what the
-    // recording process spent draws no line on the Self page, rather than drawing it as nothing
-    // spent (TASK-224 AC #11).
-    // Method: append two seconds that hold the open files alone, open Self over them a second
-    // after them, tick it, and read each chart's line.
-    let recording = recording_before_costs("files-chart-self-before");
+fn the_self_page_draws_no_line_for_missing_recorder_costs(cx: &mut TestAppContext) {
+    // Read both charts over two ticks with no recorder CPU or footprint readings.
+    let recording = recording_without_costs("files-chart-self-missing-costs");
     let page = page_from_files_on(cx, "self", recording, MORNING + 2);
 
     super::tests::tick_and_read(cx, &page);
@@ -109,15 +105,9 @@ fn a_self_page_over_files_from_before_the_recording_costs_draws_no_line(cx: &mut
 }
 
 #[gpui::test]
-fn a_self_page_over_files_from_before_the_recording_costs_says_its_cards_have_no_reading(
-    cx: &mut TestAppContext,
-) {
-    // Goal: in a window given `--files`, a recording made before the files held what the
-    // recording process spent says the Self page's cards have no reading, rather than showing
-    // nothing spent (TASK-224 AC #11).
-    // Method: append two seconds that hold the open files alone, open Self over them a second
-    // after them, tick it, and read its cards.
-    let recording = recording_before_costs("files-chart-self-before-cards");
+fn the_self_page_marks_missing_recorder_costs_as_unavailable(cx: &mut TestAppContext) {
+    // Missing CPU and memory readings cannot tell us the recorder spent nothing.
+    let recording = recording_without_costs("files-chart-self-missing-costs-cards");
     let page = page_from_files_on(cx, "self", recording, MORNING + 2);
 
     super::tests::tick_and_read(cx, &page);
@@ -304,9 +294,8 @@ fn recording_of_footprint(label: &str, mebibytes: i64) -> PathBuf {
     path
 }
 
-/// A recording of two seconds from `MORNING` made before the files held what the recording
-/// process spent: each second holds the open files alone.
-fn recording_before_costs(label: &str) -> PathBuf {
+/// Two seconds from `MORNING` with only the open file count.
+fn recording_without_costs(label: &str) -> PathBuf {
     let path = recording_path(label);
     append_machine(
         &Recording::open(&path).unwrap(),

@@ -4,35 +4,20 @@ use super::{CONTEXT_SECONDS, CPUHistoryWire, CPUObservation, CPUS_MAX, CPUSample
 
 impl CPUHistoryWire {
     /// Holds the history to itself: its window, its page, its observations and their order,
-    /// the selected one among them, its intervals and its rows. Both the reader's history and
-    /// the View's go through it.
+    /// the selected one among them, its intervals and its rows.
     pub(super) fn validate(&mut self) -> Result<(), String> {
         self.observation.validate()?;
         self.validate_window()?;
         self.validate_page()?;
         self.validate_observations()?;
         self.validate_intervals()?;
-        self.validate_rows()?;
-        if let Some(message) = &self.restoration_error {
-            if message.is_empty() {
-                return Err("CPU history restoration diagnostic is empty".into());
-            }
 
-            if message.chars().count() > 512 {
-                return Err("CPU history restoration diagnostic exceeds 512 characters".into());
-            }
-        }
-
-        Ok(())
+        self.validate_rows()
     }
 
     /// Holds the window to the 900 seconds of a context, which `CPUHistory::fraction` divides
     /// by.
     fn validate_window(&self) -> Result<(), String> {
-        if self.context_seconds != CONTEXT_SECONDS {
-            return Err("CPU history context must contain 900 seconds".into());
-        }
-
         if self.first_ns >= self.end_ns {
             return Err("CPU history context ends before it starts".into());
         }
@@ -49,28 +34,10 @@ impl CPUHistoryWire {
             return Err("CPU history domain exceeds 1024".into());
         }
 
-        if !self.offset.is_multiple_of(PAGE_CPUS) {
-            return Err("CPU history page is not aligned to 32 CPUs".into());
-        }
-
-        if self.total == 0 {
-            if self.offset != 0 {
-                return Err("Empty CPU history has a nonzero page".into());
-            }
-
-            if !self.cpus.is_empty() {
-                return Err("Empty CPU history contains rows".into());
-            }
-        } else {
-            if self.offset >= self.total {
-                return Err("CPU history page lies beyond its domain".into());
-            }
-
-            let count = usize::try_from(PAGE_CPUS.min(self.total - self.offset))
-                .map_err(|error| error.to_string())?;
-            if self.cpus.len() != count {
-                return Err("CPU history page has a different row count".into());
-            }
+        let count =
+            usize::try_from(PAGE_CPUS.min(self.total)).map_err(|error| error.to_string())?;
+        if self.cpus.len() != count {
+            return Err("CPU history page has a different row count".into());
         }
 
         Ok(())
@@ -155,7 +122,7 @@ impl CPUHistoryWire {
     fn validate_rows(&self) -> Result<(), String> {
         for (index, row) in self.cpus.iter().enumerate() {
             let index = u32::try_from(index).map_err(|error| error.to_string())?;
-            if row.cpu != self.offset + index {
+            if row.cpu != index {
                 return Err("CPU history rows differ from the requested CPU indices".into());
             }
 

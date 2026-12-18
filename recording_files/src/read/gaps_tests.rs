@@ -588,10 +588,7 @@ fn a_refused_minute_with_its_open_source_reads_each_tick_once() {
     let (path, mac, mut process) = appended_run(&scratch.0, MORNING, 190);
     seal_retaining_opens(&path, &mac, &mut process);
     minute_column_damaged(&path, ids::machine(received_bytes(1)));
-    minute_column_damaged(
-        &path,
-        ids::line_summary(ids::TEN_SECONDS, Line::NetworkReceived.code()),
-    );
+    minute_column_damaged(&path, ids::line_summary(Line::NetworkReceived.code()));
     for level in [Level::Second, Level::TenSeconds] {
         let points = read_whole(&path, level, RANGE, &[Line::NetworkReceived]);
         assert!(!points.incomplete());
@@ -1187,7 +1184,7 @@ fn truncated(path: &Path) {
 
 /// The id of a minute file's column of the ten-second summaries of the CPU busy share.
 fn cpu_busy_summaries() -> u64 {
-    ids::line_summary(ids::TEN_SECONDS, Line::CpuBusy.code())
+    ids::line_summary(Line::CpuBusy.code())
 }
 
 /// Writes the minute file of 10:01 in the recording at `path` again with the highest CPU busy

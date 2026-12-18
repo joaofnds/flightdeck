@@ -732,12 +732,9 @@ impl PeriodFile {
         Ok((entry, &self.output))
     }
 
-    /// Zero for a legacy file or an input with no proven lower bound. Readers
+    /// Zero for an input with no proven lower bound. Readers
     /// must fall back to the source files when the cutoff exceeds this stamp.
     pub fn oldest_stamp(&mut self, source: &(impl ReadAt + ?Sized)) -> Result<u64, ReadError> {
-        if self.columns.entry(ids::OLDEST_STAMP).is_none() {
-            return Ok(0);
-        }
         let newest = self.header.stamp;
         let (entry, bytes) = self.column(source, ids::OLDEST_STAMP)?;
         let mut cursor = Cursor::new(bytes);
@@ -759,9 +756,6 @@ impl PeriodFile {
         source: &(impl ReadAt + ?Sized),
         minutes: &mut Vec<Source>,
     ) -> Result<(), ReadError> {
-        if self.columns.entry(ids::SOURCES).is_none() {
-            return Err(ReadError::Refused);
-        }
         let max = self.period().ranges_max();
         let (entry, bytes) = self.column(source, ids::SOURCES)?;
         if entry.form != crate::column::FORM_NAMES
@@ -1178,12 +1172,10 @@ impl PeriodFile {
         let spans = shape.spans();
         self.ranks_read(source, level, (measure, groups), ..rows.end)?;
         self.frames_index(source, level, (measure, groups))?;
-        let counted = self.members_read(source, level, (measure, groups))?;
-        let mut counts = counted.then(|| Cursor::new(&self.output));
-        if let Some(cursor) = &mut counts {
-            for _ in 0..rows.start.strict_mul(spans) {
-                members::decode(cursor)?;
-            }
+        self.members_read(source, level, (measure, groups))?;
+        let mut counts = Cursor::new(&self.output);
+        for _ in 0..rows.start.strict_mul(spans) {
+            members::decode(&mut counts)?;
         }
         let whole = rows.end == self.owners_kept(groups);
         let mut places = self
@@ -1219,7 +1211,7 @@ impl PeriodFile {
                 each(owner, span, summary);
             })?;
         }
-        if whole && counts.is_some_and(|cursor| !cursor.is_empty()) {
+        if whole && !counts.is_empty() {
             return Err(ReadError::Refused);
         }
         Ok(())

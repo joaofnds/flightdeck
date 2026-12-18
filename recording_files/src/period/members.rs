@@ -1,4 +1,4 @@
-//! An optional column following each set of owner frames. One count with
+//! Member counts follow each set of owner frames. One count with
 //! three flags costs one byte for a typical span of a small, fully measured App.
 use super::{Detail, Part, PeriodFile, Rank, ids};
 use crate::bounds::{
@@ -69,11 +69,8 @@ impl PeriodFile {
         source: &(impl ReadAt + ?Sized),
         level: Level,
         (measure, groups): (usize, bool),
-    ) -> Result<bool, ReadError> {
+    ) -> Result<(), ReadError> {
         let id = ids::owner(level, groups, measure, Part::Evidence);
-        if self.columns.entry(id).is_none() {
-            return Ok(false);
-        }
         let count = self
             .owners_kept(groups)
             .strict_mul(self.period.spans(level));
@@ -81,18 +78,18 @@ impl PeriodFile {
         if entry.form != FORM_NAMES || usize::try_from(entry.value_count) != Ok(count) {
             return Err(ReadError::Refused);
         }
-        Ok(true)
+        Ok(())
     }
 }
 
 pub(super) fn read_row(
     ranks: &[Rank],
     details: &[Detail],
-    counts: &mut Option<Cursor<'_>>,
+    counts: &mut Cursor<'_>,
     mut each: impl FnMut(usize, &AppSummary),
 ) -> Result<(), Refusal> {
     for (span, (rank, detail)) in ranks.iter().zip(details).enumerate() {
-        let evidence = counts.as_mut().map(decode).transpose()?.unwrap_or_default();
+        let evidence = decode(counts)?;
         if detail.present {
             let summary = AppSummary {
                 evidence,
@@ -101,9 +98,7 @@ pub(super) fn read_row(
                 partial: detail.partial,
                 high: detail.high,
             };
-            if counts.is_some() {
-                summary.check_evidence()?;
-            }
+            summary.check_evidence()?;
             each(span, &summary);
         } else if *rank != Rank::default() || evidence != Evidence::default() {
             return Err(Refusal);

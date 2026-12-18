@@ -1,5 +1,4 @@
-//! The App index: the App of each entry of a run's program dictionary, which the ring adapter
-//! hands out numbered from 0, in the order a tick first names each.
+//! The App of each entry in a run’s program dictionary.
 
 /// A program as the run's dictionary holds it: the executable's name, and the path of the
 /// outermost `.app` bundle it runs from, if it runs from one.
@@ -52,7 +51,7 @@ impl<'bytes> AppKey<'bytes> {
 /// What the index holds at most, taken at startup.
 #[derive(Clone, Copy)]
 pub struct Capacity {
-    /// Entries of a run's dictionary, at most 65,536 (collector/src/ring/identity.rs).
+    /// Maximum entries in the run's dictionary.
     pub entries: u32,
     /// The bytes of every entry's executable name and bundle path together, which the run's
     /// dictionary bounds with its arena.

@@ -285,60 +285,6 @@ The collector tells the app why it stops in its last line, and the app starts it
 wait that grows with each exit in a row ([recording-format.md](recording-format.md), How the app
 runs the recording process). Each start recovers what the run before it left unsealed.
 
-### The recording an older version kept
-
-Earlier releases recorded into `flightdeck.recording`. A default launch asks that recorder
-to stop through its control file. After a successful stop request, the app allows up to
-ten seconds for the old writer to finish saving. It releases any locks it acquired before
-waiting and retries only when an old role lock is busy. It must hold the registration,
-recorder, collector, persister and files writer locks together and verify the identity,
-retention preference and idle controls before the new collector can start.
-If the wait expires, quit the older app, let it finish saving and retry. An unreadable
-preference, a change to the recording or its period, or a replaced lock stops the
-handoff. Keep a private backup if the error persists. Explicit `--files` launches
-skip this handoff.
-
-An explicit period in `recording` wins. Otherwise the app imports `retention/period` from
-the older recording, using its one-day default when absent. Import requires the destination
-writer lock. The app syncs and reopens the setting before starting collection. It saves
-the first files clock before any append can leave an open part. During handoff, an
-existing day directory or an open part without a clock, or a damaged clock, stops
-startup so a wall correction cannot age existing history. The files writer applies
-the period on its own clock. Settings saves and the decision to retire the older
-directory share a lock on the files directory.
-
-The background check reads Settings once a minute and verifies legacy history at most
-hourly unless the period shortens. It checks each writer 3 or 4 window against the order
-link, boot offset and saved clock. The newest verified reading must exceed the period
-plus 60 seconds of reader grace. Within a boot only continuous time advances age. After
-a restart of the Mac, elapsed wall time is capped at current uptime because the legacy
-clock's wall time has no checksum. This can delay removal.
-
-On clean shutdown, 0.3.54 can leave a final recovery record even when it has no
-events left to save. For writer 4, the app checks that this record ends the last
-verified window of the same run and boot with no extra events or losses. The metadata,
-the retention index entry and the seal named by the run and boot must all link to
-the same file. Its index time can delay removal. It cannot establish age by itself.
-The check indexes at most 4,096 final records and preserves the whole recording if
-it finds more.
-
-Writer 3 recovery records, incomplete publications, unverified recovery data and a
-missing clock all keep the recording. A surviving shared-memory ring also keeps it.
-The app never unlinks rings by name. A failed check logs the reason and stops cleanup
-until the next launch. Leave recovery files in place. See
-[Inspect an older recording](legacy-inspection.md) for private viewing.
-
-Only an expired tree can receive a retirement receipt in the files directory. It records
-the recording identity and both roots’ devices, inodes and creation times, plus 20 bytes per entry for
-the inode, birth time and path checksum, up to 1,048,576 entries. The app syncs the receipt
-before renaming the directory to `flightdeck.retiring.<identity>` without overwriting.
-A restart checks the receipt and reacquires both protocols' locks. While the directory
-still has its original identity file, it must pass the age and idle checks again.
-Renaming that file to `retiring.identity` and syncing the directory commits retirement.
-A partial cleanup may retain only entries from the receipt, apart from empty locks.
-The app removes the receipt after syncing removal of the directory. It leaves an
-unidentified `flightdeck.deleting` sibling untouched.
-
 ## Why it is built this way
 
 Each choice below names what was weighed against it and what decided it, or says that it is
@@ -541,9 +487,6 @@ each new open file, since a file's program table starts empty (`collector/src/fi
 **Told line.** One line the collector writes to its standard output at each change of the
 recording's state, which the app reads (`collector/src/files/told.rs`).
 
-**Control file.** `recorder.control` in the recording an older version kept, which the app maps
-to ask that version's recorder to stop (`collector/src/recording/control.rs`).
-
 ## Where the code is
 
 - `collector/src/main.rs`: the process's start, its options and its exit status.
@@ -563,11 +506,9 @@ to ask that version's recorder to stop (`collector/src/recording/control.rs`).
 - `collector/src/run_report.rs` and `cost.rs`: the run's report and the per-source cost meter
   behind it.
 - `collector/src/diagnostics.rs` and `diagnostics/`: bounded report admission and output.
-- `collector/src/recording/`: the build's fingerprint, the tick's clocks and boot, and the
-  recording an older version kept: its control file and its deletion.
+- `collector/src/recording/`: the build fingerprint, child processes, clocks and boot identity.
 - `collector/src/bin/recording_build.rs`: the builder of hour and day files.
 - `recording_files/src/lifecycle.rs`: the recording's lock, appending, sealing, recovery and
   builds.
 - `recording_files/src/retention.rs`: the retention clock and period.
 - `desktop/src/recording_process.rs`: how the app starts, restarts and stops the collector.
-- `desktop/src/older_recording.rs`: the switch from the recording an older version kept.

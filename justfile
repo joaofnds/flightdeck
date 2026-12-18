@@ -120,7 +120,6 @@ desktop-lint: desktop-fmt desktop-clippy
 # Check the formatting of the root workspace.
 fmt:
     cargo fmt --all --check
-    rustfmt --edition 2024 --check collector/src/recording/private/sync_fault.rs
 
 # Lint the root workspace.
 clippy: sweep

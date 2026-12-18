@@ -64,7 +64,7 @@ fn groups_entries_by_their_key_bytes_as_they_are() {
 
 #[test]
 fn knows_only_the_entries_it_met() {
-    // Goal: the ring adapter can tell an entry the index has met from one it must read first.
+    // Goal: the index distinguishes known entries from those it has yet to read.
     // Method: index entry 2 alone and ask about it and the entries beside it.
     let mut programs = Programs::new(Capacity {
         entries: 4,

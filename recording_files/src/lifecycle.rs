@@ -164,7 +164,6 @@ impl Recording {
         Self::open_root(path, root_open(path)?)
     }
 
-    /// An older collector would treat the first extended tick as a torn write.
     /// Trials must use a fresh, private `files` directory. The desktop discovers
     /// `recording` automatically, even if it did not exist before the trial.
     pub fn create_trial(path: &Path) -> Result<Self, StartRefusal> {

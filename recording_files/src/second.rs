@@ -186,7 +186,7 @@ impl<const READINGS: usize> Usage<READINGS> {
 
 /// The boot and kernel unique ID name a lifetime. Check PID and start before joining
 /// observations. The PID version changes on exec. With no unique ID (zero), a writer
-/// gives each observation its own entry. Older files may share one entry per PID.
+/// gives each observation its own entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProcessIdentity {
     pub pid: i32,

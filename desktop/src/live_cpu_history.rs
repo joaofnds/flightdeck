@@ -1,5 +1,4 @@
 use num_traits::ToPrimitive;
-use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::live_cpu::CPUActivity;
@@ -11,29 +10,22 @@ pub struct CPUHistory {
     wire: Box<CPUHistoryWire>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug)]
 #[cfg_attr(test, derive(PartialEq))]
 struct CPUHistoryWire {
     observation: CPUObservation,
     first_ns: u64,
     end_ns: u64,
-    offset: u32,
     total: u32,
-    restoration_error: Option<String>,
     observations: Vec<CPUSample>,
     cpus: Vec<CPUHistoryRow>,
-    context_seconds: u64,
-    #[serde(skip)]
     intervals: Vec<CPUInterval>,
-    #[serde(skip)]
     selected_index: usize,
-    /// The files' name of each of `observations`, where the files read them, and none where the
-    /// old recording did.
-    #[serde(skip)]
+    /// Each observation's name in the recording.
     names: Vec<recording_files::read::ReadingName>,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct CPUObservation {
     run: String,
     boot: String,
@@ -41,7 +33,7 @@ struct CPUObservation {
     wall_ns: u64,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug)]
 #[cfg_attr(test, derive(PartialEq))]
 struct CPUSample {
     observation: CPUObservation,
@@ -50,7 +42,7 @@ struct CPUSample {
     cpu_count: u32,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug)]
 #[cfg_attr(test, derive(PartialEq))]
 pub(crate) struct CPUHistoryRow {
     cpu: u32,
@@ -89,9 +81,7 @@ const _: () = {
 impl CPUHistory {
     /// The history of `wire`, held to itself.
     fn from_wire(mut wire: Box<CPUHistoryWire>) -> Result<Self, String> {
-        if !wire.names.is_empty() {
-            assert_eq!(wire.names.len(), wire.observations.len());
-        }
+        assert_eq!(wire.names.len(), wire.observations.len());
         wire.validate()?;
         wire.project_intervals();
 

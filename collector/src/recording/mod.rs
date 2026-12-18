@@ -1,22 +1,6 @@
-//! What the collector keeps of an older version's recording, `flightdeck.recording`: its
-//! identity file, its recorder's control file, through which the app asks that recorder to stop,
-//! and its deletion. Beside them are the build's fingerprint and the clocks and boot a tick of
-//! the files recording is read at.
+//! The recording process's build, stop limit, clocks and boot session.
 
-mod age;
 pub mod child;
-pub mod control;
-mod delete;
-mod format;
-#[cfg(test)]
-mod legacy_fixture;
-mod older_rings;
-pub mod private;
-mod receipt;
-mod tree;
-mod upgrade;
-
-pub use upgrade::Upgrade;
 
 /// The fingerprint of the code this collector is built from.
 pub const BUILD: u64 = include!(concat!(env!("OUT_DIR"), "/build"));
@@ -27,25 +11,22 @@ pub const STOP_LIMIT_SECONDS: u32 = 150;
 
 use std::ffi::{c_char, c_int, c_void};
 use std::io;
-use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::clock::{self, ObservationTimes, Timebase};
 use recording_files::retention::ClockReading;
 
-/// Give both retention clocks the same boot identifier and units.
+/// Read the clocks and boot session used to age the recording.
 pub fn retention_reading(timebase: Timebase) -> io::Result<ClockReading> {
     let times = observation_times(timebase)?;
-    let session = boot_identity()?;
     Ok(ClockReading {
-        boot: (u128::from(session.0[0]) << 64) | u128::from(session.0[1]),
+        boot: boot_identity()?,
         continuous_ns: times.continuous_ns,
         wall_ns: times.wall_ns,
     })
 }
 
 unsafe extern "C" {
-    fn getentropy(buffer: *mut c_void, length: usize) -> c_int;
     fn mach_absolute_time() -> u64;
     fn sysctlbyname(
         name: *const c_char,
@@ -54,55 +35,6 @@ unsafe extern "C" {
         input: *mut c_void,
         input_size: usize,
     ) -> c_int;
-}
-
-/// An opaque identity, of a recording, a run or a boot, independent of clocks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Identity(pub [u64; 2]);
-
-/// Reads a root's identity, whichever version wrote it, which says nothing of whether this version
-/// can read its windows or write to it.
-pub fn read_identity(root: &Path) -> io::Result<Identity> {
-    format::read_identity(root)
-}
-
-pub fn random_identity() -> io::Result<Identity> {
-    let mut words = [0_u64; 2];
-    if unsafe { getentropy(words.as_mut_ptr().cast(), size_of_val(&words)) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    if words == [0, 0] {
-        return Err(io::Error::other("empty random recording identity"));
-    }
-
-    Ok(Identity(words))
-}
-
-pub struct IdentityText(Identity);
-
-impl std::fmt::Display for IdentityText {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "{:016x}{:016x}", self.0.0[0], self.0.0[1])
-    }
-}
-
-#[must_use]
-pub fn identity_text(identity: Identity) -> IdentityText {
-    IdentityText(identity)
-}
-
-pub fn parse_identity(text: &str) -> io::Result<Identity> {
-    if text.len() != 32 {
-        return Err(io::Error::from(io::ErrorKind::InvalidData));
-    }
-    if !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(io::Error::from(io::ErrorKind::InvalidData));
-    }
-    let first = u64::from_str_radix(&text[..16], 16)
-        .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
-    let second = u64::from_str_radix(&text[16..], 16)
-        .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
-    Ok(Identity([first, second]))
 }
 
 pub fn observation_times(timebase: Timebase) -> io::Result<ObservationTimes> {
@@ -124,7 +56,7 @@ fn observation_times_at(timebase: Timebase, wall: SystemTime) -> io::Result<Obse
     })
 }
 
-pub fn boot_identity() -> io::Result<Identity> {
+fn boot_identity() -> io::Result<u128> {
     let mut bytes = [0_u8; 64];
     let mut length = bytes.len();
     let result = unsafe {
@@ -150,48 +82,25 @@ pub fn boot_identity() -> io::Result<Identity> {
         .iter()
         .filter(|&&byte| byte != b'-' && byte != 0)
     {
-        if count == digits.len() {
+        if count == digits.len() || !byte.is_ascii_hexdigit() {
             return Err(io::ErrorKind::InvalidData.into());
         }
         digits[count] = byte;
         count += 1;
     }
-    let text = std::str::from_utf8(&digits[..count])
-        .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
-    parse_identity(text)
+    if count != digits.len() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+
+    let text = std::str::from_utf8(&digits).map_err(|_| io::ErrorKind::InvalidData)?;
+    u128::from_str_radix(text, 16).map_err(|_| io::ErrorKind::InvalidData.into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::allocator_count::allocator_calls_in;
-    use private::create_private_dir;
     use std::time::Duration;
-
-    #[test]
-    fn canonical_identity_reads_and_refusals_allocate_nothing() {
-        // Goal: every shared disk identity reader uses the same fixed boundary.
-        // Method: count reads of the valid 33-byte form and an extra line ending.
-        let root =
-            scratch::directory().join(format!("flightdeck-identity-fixed-{}", std::process::id()));
-        create_private_dir(&root).unwrap();
-        private::atomic_write(&root, "identity", b"00000000000000010000000000000002\n").unwrap();
-
-        let valid = allocator_calls_in(|| {
-            assert_eq!(Identity([1, 2]), read_identity(&root).unwrap());
-        });
-        private::atomic_write(&root, "identity", b"00000000000000010000000000000002\n\n").unwrap();
-        let refused = allocator_calls_in(|| {
-            assert_eq!(
-                io::ErrorKind::InvalidData,
-                read_identity(&root).unwrap_err().kind()
-            );
-        });
-
-        std::fs::remove_dir_all(root).unwrap();
-        assert_eq!(0, valid);
-        assert_eq!(0, refused);
-    }
 
     #[test]
     fn the_boot_identity_reads_without_allocating() {

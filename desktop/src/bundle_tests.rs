@@ -77,26 +77,6 @@ fn a_bundle_carries_the_builder_of_hour_and_day_files() {
 }
 
 #[test]
-fn rebuilding_a_bundle_retires_the_previous_recording_helpers() {
-    // Goal: a reused output directory ships exactly the programs this build starts.
-    // Method: add both former helpers, check the stale bundle, then rebuild in place.
-    let fixture = Fixture::new();
-    create_from(&fixture.inputs).unwrap();
-    let contents = fixture.inputs.output.join("Contents");
-    let helpers = contents.join("Helpers");
-    for name in ["persister", "recorder"] {
-        write_executable(&helpers.join(name), b"previous build");
-    }
-
-    let stale = validate_bundle(&contents.join("MacOS/flightdeck"), None);
-    create_from(&fixture.inputs).unwrap();
-
-    assert!(stale.is_err());
-    assert_eq!(std::fs::read_dir(helpers).unwrap().count(), 2);
-    validate_bundle(&contents.join("MacOS/flightdeck"), None).unwrap();
-}
-
-#[test]
 fn an_unexpected_helper_blocks_replacement_and_is_left_alone() {
     // Goal: packaging cannot ship or delete an unknown program.
     // Method: leave a third executable alongside the helpers and change the input app.
@@ -119,21 +99,21 @@ fn an_unexpected_helper_blocks_replacement_and_is_left_alone() {
 }
 
 #[test]
-fn a_link_to_another_build_cannot_authorize_helper_removal() {
+fn a_link_to_another_build_cannot_redirect_helper_writes() {
     // Goal: rebuilding must never follow a link to a different helper directory.
-    // Method: point Helpers at a neighbor with a program under an old name.
+    // Method: point Helpers at a neighbor with its own collector.
     let fixture = Fixture::new();
     let contents = fixture.inputs.output.join("Contents");
     std::fs::create_dir_all(&contents).unwrap();
     let other = fixture.root.join("neighbor");
     std::fs::create_dir(&other).unwrap();
-    write_executable(&other.join("recorder"), b"keep");
+    write_executable(&other.join("collector"), b"keep");
     std::os::unix::fs::symlink(&other, contents.join("Helpers")).unwrap();
 
     let result = create_from(&fixture.inputs);
 
     assert!(result.is_err());
-    assert_eq!(std::fs::read(other.join("recorder")).unwrap(), b"keep");
+    assert_eq!(std::fs::read(other.join("collector")).unwrap(), b"keep");
     assert_eq!(std::fs::read_dir(other).unwrap().count(), 1);
 }
 
@@ -246,25 +226,6 @@ fn a_concurrent_packager_cannot_replace_the_bundle() {
 
     assert!(competing.is_err());
     create_from(&fixture.inputs).unwrap();
-}
-
-#[test]
-fn a_replacement_under_a_retired_name_is_preserved() {
-    // Goal: the earlier inventory cannot authorize removing a different file.
-    // Method: substitute a new file under the old path between inspection and retirement.
-    let fixture = Fixture::new();
-    create_from(&fixture.inputs).unwrap();
-    let contents = fixture.inputs.output.join("Contents");
-    let path = contents.join("Helpers/recorder");
-    write_executable(&path, b"old");
-    let retired = super::inspect_output(&contents, true).unwrap();
-    std::fs::rename(&path, fixture.root.join("moved")).unwrap();
-    write_executable(&path, b"new");
-
-    let result = super::retire(&retired);
-
-    assert!(result.is_err());
-    assert_eq!(std::fs::read(path).unwrap(), b"new");
 }
 
 #[test]

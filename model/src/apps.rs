@@ -30,8 +30,7 @@ pub struct Processes<'columns> {
     pub pid: &'columns [i32],
     /// The process's creation, if it was read, which tells two processes of one pid apart.
     pub creation: &'columns [Option<Creation>],
-    /// The process's program, as its entry in the run's dictionary, or why it was not read. Two
-    /// entries of one index hold two programs, as the ring's dictionary holds each program once.
+    /// The program's index in the run's dictionary, or why it could not be read.
     pub program: &'columns [Result<u32, ProgramUnavailable>],
     pub usage: Usages<'columns>,
     /// The GPU time of the process's GPU clients, none where it has no GPU client or the read

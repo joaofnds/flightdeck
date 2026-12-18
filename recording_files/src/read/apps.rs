@@ -480,23 +480,6 @@ impl FileOwners {
         Ok(file)
     }
 
-    /// No owners under measure `measure`, as of a file that keeps no owner's readings of it.
-    fn none(measure: usize) -> Self {
-        Self {
-            measure,
-            held: OwnersHeld::Apps,
-            keys: Vec::new(),
-            points: Vec::new(),
-            starts: vec![0],
-            readings: FileReadings::Spans {
-                point_indexes: Vec::new(),
-                summaries: Vec::new(),
-            },
-            whole: Vec::new(),
-            run_part: None,
-        }
-    }
-
     /// Record a refused source or a dropped process separately from the owners
     /// that survived. Counting it per member would multiply one loss by the number of Apps.
     pub(super) fn loss(
@@ -506,14 +489,18 @@ impl FileOwners {
         evidence: Evidence,
     ) -> Self {
         Self {
+            measure,
             held: OwnersHeld::of(owners),
+            keys: Vec::new(),
+            points: Vec::new(),
+            starts: vec![0],
             readings: FileReadings::Loss {
                 second,
                 tick: name.map(|held| held.tick),
                 evidence,
             },
+            whole: Vec::new(),
             run_part: name.map(|held| (held.run, held.part)),
-            ..Self::none(measure)
         }
     }
 
@@ -1046,19 +1033,18 @@ impl FileDecoder {
             selected,
         )?;
         let mut added = Ok(());
-        let held = minute.group_seconds_rows(
+        minute.group_seconds_rows(
             file,
             measure,
             kept,
             summed.rows.clone(),
             |group, tick, one| {
                 let row = group.strict_sub(summed.rows.start);
-                if let Some(counts) = &mut members {
-                    let at = row.strict_mul(seconds).strict_add(tick);
-                    let baseline = MEASURES[measure].kind == Kind::Counter
-                        && tables.ticks[tick].elapsed_ns.is_none();
-                    added = added.and(counts[at].take(one, baseline));
-                }
+                let at = row.strict_mul(seconds).strict_add(tick);
+                let baseline = MEASURES[measure].kind == Kind::Counter
+                    && tables.ticks[tick].elapsed_ns.is_none();
+                added = added.and(members[at].take(one, baseline));
+
                 let owner = usize_from_u32(summed.owner_of[row]);
                 let sum = &mut sums[owner.strict_mul(seconds).strict_add(tick)];
                 added = added.and(read_owners_minute_add(&mut sum.second, one));
@@ -1066,15 +1052,12 @@ impl FileDecoder {
         )?;
         added?;
         if members
-            .is_some_and(|counts| counts.iter().any(|count| *count != GroupMembers::default()))
+            .iter()
+            .any(|count| *count != GroupMembers::default())
         {
             return Err(ReadError::Refused);
         }
-        if !held {
-            // A file sealed before the seal wrote the groups' seconds holds none, which reads as
-            // a gap (docs/recording-format.md, Versions).
-            return Ok(FileOwners::none(measure));
-        }
+
         let readings = read_owners_minute_readings(&sums, keys.len(), seconds);
         FileOwners::seconds(
             (measure, asked),
@@ -1094,7 +1077,7 @@ struct GroupMembers {
     unavailable: u16,
 }
 
-const _: () = assert!(crate::bounds::READ_SECOND_PROCESSES_MAX < 1 << 16);
+const _: () = assert!(crate::bounds::SECOND_PROCESSES_MAX < 1 << 16);
 
 impl GroupMembers {
     fn add(&mut self, member: Member) -> Result<(), Refusal> {
@@ -1120,10 +1103,8 @@ impl GroupMembers {
     }
 }
 
-/// The member counts of the groups `summed` sums, each group's tick apart, observed into `sums`
-/// too, none where the file predates the members column. A read handed `selected` takes the
-/// statuses the first such read of the file gathered, so the measures of a ranked App's groups
-/// parse and check the column once.
+/// Count members by group and tick and record their status in `sums`. A ranked App's
+/// measures share the statuses gathered into `selected` on the first read.
 fn read_owners_minute_members(
     minute: &mut crate::minute::MinuteFile,
     file: &(impl ReadAt + ?Sized),
@@ -1132,14 +1113,7 @@ fn read_owners_minute_members(
     ticks: &[Tick],
     sums: &mut [Observed],
     selected: Option<&mut SelectedStatuses>,
-) -> Result<Option<Vec<GroupMembers>>, ReadError> {
-    if minute
-        .columns()
-        .entry(crate::minute::members::MEMBERS)
-        .is_none()
-    {
-        return Ok(None);
-    }
+) -> Result<Vec<GroupMembers>, ReadError> {
     let seconds = ticks.len();
     let mut counts = vec![GroupMembers::default(); summed.rows.len().strict_mul(seconds)];
     let mut added = Ok(());
@@ -1158,15 +1132,15 @@ fn read_owners_minute_members(
             count(usize::from(row), usize::from(tick), status);
         }
     } else {
-        let counted = minute.member_statuses(file, true, kept, |group, tick, status| {
+        minute.member_statuses(file, true, kept, |group, tick, status| {
             if summed.rows.contains(&group) {
                 count(group.strict_sub(summed.rows.start), tick, status);
             }
         })?;
-        assert!(counted);
     }
+
     added?;
-    Ok(Some(counts))
+    Ok(counts)
 }
 
 /// The checked member statuses of the process groups of the one App whose groups a read ranks
@@ -1185,9 +1159,8 @@ const _: () = assert!(crate::bounds::SECONDS_MAX < 1 << 16);
 const _: () = assert!(size_of::<(u16, u16, MemberStatus)>() == 8);
 
 impl SelectedStatuses {
-    /// The statuses of the groups `rows` of the `kept` groups of the minute file `file`, whose
-    /// members column is there, gathered at the first call. A refused column stays refused for
-    /// every measure, as it was when each measure read it.
+    /// Gather the statuses of groups `rows` on the first call. A refused column
+    /// stays refused for every measure.
     fn gather(
         &mut self,
         minute: &mut crate::minute::MinuteFile,
@@ -1205,10 +1178,7 @@ impl SelectedStatuses {
             });
             assert!(self.statuses.len() <= crate::bounds::PROCESS_ROWS_MAX);
             self.gathered = Some(match read {
-                Ok(counted) => {
-                    assert!(counted);
-                    Ok(())
-                }
+                Ok(()) => Ok(()),
                 Err(ReadError::Refused) => Err(Refusal),
                 Err(error) => return Err(error),
             });

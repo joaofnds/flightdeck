@@ -889,7 +889,7 @@ fn summaries_minute_columns(asked: Asked<'_>) -> Vec<u64> {
     let (lines, ..) = asked;
     let mut columns: Vec<u64> = lines
         .iter()
-        .map(|line| ids::line_summary(ids::TEN_SECONDS, line.code()))
+        .map(|line| ids::line_summary(line.code()))
         .collect();
     columns.extend([ids::SECONDS, counts::MINUTE_COUNTS]);
     if owners_read(asked).next().is_some() {
@@ -900,10 +900,10 @@ fn summaries_minute_columns(asked: Asked<'_>) -> Vec<u64> {
         columns.push(ids::APPS);
         match owners {
             Owners::Apps | Owners::App(_) => {
-                columns.push(ids::app_summary(ids::TEN_SECONDS, measure));
+                columns.push(ids::app_summary(measure));
             }
             Owners::GroupsOf(_) => {
-                columns.extend([ids::GROUPS, ids::group_summary(ids::TEN_SECONDS, measure)]);
+                columns.extend([ids::GROUPS, ids::group_summary(measure)]);
             }
         }
     }

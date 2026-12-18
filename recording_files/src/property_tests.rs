@@ -594,22 +594,22 @@ fn group_seconds_handed(
         assert!(rows.contains(&group));
         assert!(second < seconds);
         assert!(members >= 1);
-        assert!(members <= u64::try_from(crate::bounds::READ_SECOND_PROCESSES_MAX).unwrap());
+        assert!(members <= u64::try_from(crate::bounds::SECOND_PROCESSES_MAX).unwrap());
         assert!(one.known_sum.unsigned_abs() <= crate::bounds::MINUTE_SUM_MAX);
         if one.known == 0 {
             assert_eq!(one.known_sum, 0);
         }
         handed.push((group, second, one));
     };
-    let Ok(read) = minute.group_seconds_rows(bytes, measure, groups, rows.clone(), each) else {
+    if minute
+        .group_seconds_rows(bytes, measure, groups, rows.clone(), each)
+        .is_err()
+    {
         assert!(handed.is_empty());
         return None;
-    };
+    }
 
-    assert_eq!(
-        read,
-        ids.contains(&crate::minute::ids::group_seconds(measure))
-    );
+    assert!(ids.contains(&crate::minute::ids::group_seconds(measure)));
     Some(handed)
 }
 

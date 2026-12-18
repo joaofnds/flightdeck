@@ -14,7 +14,7 @@ use super::{MINUTE_MAGIC, SECONDS_BITMAP_WORDS, SPANS, SpanTotals};
 use crate::apps::KeyKind;
 use crate::bounds::{
     COLUMN_BYTES_MAX, FACTS_BYTES_MAX, MINUTE_SUM_MAX, NAME_BYTES_MAX, PROGRAMS_MAX,
-    READ_SECOND_PROCESSES_MAX, SECONDS_MAX,
+    SECOND_PROCESSES_MAX, SECONDS_MAX,
 };
 use crate::column::{CheckedColumns, ColumnFile, Entry};
 use crate::compression::Decompressor;
@@ -247,14 +247,8 @@ impl MinuteFile {
             .entries()
             .iter()
             .filter_map(|entry| match ids::column_of(entry.id)? {
-                Column::MachineSummary {
-                    resolution: ids::TEN_SECONDS,
-                    reading,
-                } => Summarized::reading(reading),
-                Column::LineSummary {
-                    resolution: ids::TEN_SECONDS,
-                    code,
-                } => Summarized::line(code),
+                Column::MachineSummary { reading } => Summarized::reading(reading),
+                Column::LineSummary { code } => Summarized::line(code),
                 _ => None,
             })
     }
@@ -300,9 +294,9 @@ impl MinuteFile {
         summarized: Summarized,
     ) -> Result<Option<(Entry, &[u8])>, ReadError> {
         let id = if summarized.is_line() {
-            ids::line_summary(ids::TEN_SECONDS, summarized.code())
+            ids::line_summary(summarized.code())
         } else {
-            ids::machine_summary(ids::TEN_SECONDS, summarized.code())
+            ids::machine_summary(summarized.code())
         };
         if self.columns.entry(id).is_none() {
             return Ok(None);
@@ -356,7 +350,7 @@ impl MinuteFile {
         if owners > PROGRAMS_MAX + 1 || rows.start > rows.end || rows.end > owners {
             return Err(ReadError::Refused);
         }
-        let counted = self.count_members(source, (measure, groups), owners, &rows)?;
+        self.count_members(source, (measure, groups), owners, &rows)?;
         let read = OwnerRows {
             owners,
             rows,
@@ -371,13 +365,7 @@ impl MinuteFile {
             &mut self.stored,
             &mut self.output,
         )?;
-        owners_decode(
-            &self.output,
-            &entry,
-            read,
-            counted.then_some(&self.members),
-            &mut each,
-        )?;
+        owners_decode(&self.output, &entry, read, &self.members, &mut each)?;
         Ok(())
     }
 
@@ -387,7 +375,7 @@ impl MinuteFile {
         (measure, groups): (usize, bool),
         owners: usize,
         rows: &Range<usize>,
-    ) -> Result<bool, ReadError> {
+    ) -> Result<(), ReadError> {
         if let Some(index) = self.source_index {
             let mut hour = std::mem::take(&mut self.hour_members);
             let counted = hour
@@ -402,7 +390,7 @@ impl MinuteFile {
                 });
             self.hour_members = hour;
             if counted? {
-                return Ok(true);
+                return Ok(());
             }
         }
         let mut counts = std::mem::take(&mut self.members);
@@ -425,9 +413,7 @@ impl MinuteFile {
     /// Hands `each` each second, with its index in the file's seconds, in which a process group
     /// of the rows `rows` of the `groups` there are had a member, under measure `measure`, once
     /// the rows up to the last of them have passed their checks. It decodes no row past them, so
-    /// it checks only the column's CRC32C and those rows. Returns whether the file holds the
-    /// column: a file sealed before the seal wrote it holds none, which reads as a gap
-    /// (docs/recording-format.md, Versions).
+    /// it checks only the column's CRC32C and those rows.
     pub fn group_seconds_rows(
         &mut self,
         source: &(impl ReadAt + ?Sized),
@@ -435,11 +421,8 @@ impl MinuteFile {
         groups: usize,
         rows: Range<usize>,
         mut each: impl FnMut(usize, usize, AppSecond),
-    ) -> Result<bool, ReadError> {
+    ) -> Result<(), ReadError> {
         let id = ids::group_seconds(measure);
-        if self.columns.entry(id).is_none() {
-            return Ok(false);
-        }
         let seconds = self.header.seconds;
         let (entry, bytes) = self.column(source, id)?;
         let read = OwnerRows {
@@ -449,7 +432,7 @@ impl MinuteFile {
         };
         group_seconds_decode(bytes, &entry, read.clone(), &mut |_, _, _| {})?;
         group_seconds_decode(bytes, &entry, read, &mut each)?;
-        Ok(true)
+        Ok(())
     }
 
     /// The file's Apps, each its key's kind and bytes, in table order.
@@ -508,9 +491,9 @@ impl MinuteFile {
 
 fn app_summary_id(measure: usize, groups: bool) -> u64 {
     if groups {
-        ids::group_summary(ids::TEN_SECONDS, measure)
+        ids::group_summary(measure)
     } else {
-        ids::app_summary(ids::TEN_SECONDS, measure)
+        ids::app_summary(measure)
     }
 }
 
@@ -592,7 +575,7 @@ fn owners_decode(
     bytes: &[u8],
     entry: &Entry,
     read: OwnerRows,
-    counts: Option<&[[Evidence; SPANS]]>,
+    counts: &[[Evidence; SPANS]],
     each: &mut impl FnMut(usize, usize, &AppSummary),
 ) -> Result<(), Refusal> {
     let OwnerRows {
@@ -608,9 +591,7 @@ fn owners_decode(
     for owner in 0..rows.end {
         for span in 0..SPANS {
             read = read.strict_add(1);
-            let evidence = counts
-                .zip(owner.checked_sub(rows.start))
-                .map(|(counts, row)| counts[row][span]);
+            let evidence = owner.checked_sub(rows.start).map(|row| counts[row][span]);
             match cursor.unsigned()? {
                 0 if evidence.is_some_and(|count| count != Evidence::default()) => {
                     return Err(Refusal);
@@ -622,11 +603,9 @@ fn owners_decode(
                     if let Some(high) = summary.high {
                         name_check(high.name, span, seconds)?;
                     }
-                    if owner >= rows.start {
-                        if let Some(counts) = evidence {
-                            summary.evidence = counts;
-                            summary.check_evidence()?;
-                        }
+                    if let Some(counts) = evidence {
+                        summary.evidence = counts;
+                        summary.check_evidence()?;
                         each(owner, span, &summary);
                     }
                     read = read.strict_add(count);
@@ -685,7 +664,7 @@ fn group_seconds_decode(
             let unknown = cursor.unsigned_u32()?;
             read = read.strict_add(2);
             let members = u64::from(known).strict_add(u64::from(unknown));
-            if members == 0 || members > u64_from_usize(READ_SECOND_PROCESSES_MAX) {
+            if members == 0 || members > u64_from_usize(SECOND_PROCESSES_MAX) {
                 return Err(Refusal);
             }
             let mut known_sum = 0_i64;

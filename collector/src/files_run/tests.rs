@@ -11,18 +11,22 @@ use recording_files::bounds::FACTS_BYTES_MAX;
 use recording_files::lifecycle::{Appender, AppenderStart, Recording, Run, Shared};
 
 #[test]
-fn a_pass_names_its_boot_by_the_boot_session_as_todays_retention_does() {
-    // Goal: a step of the wall clock within one boot never reads as a reboot, so the files key
-    // a boot as today's retention does, by its session UUID, which macOS keeps for the boot
-    // whatever the wall clock does (docs/recording-format.md, Retention).
-    // Method: read the clocks as a seal pass does, and compare its boot with the session's 128
-    // bits read by today's rule.
-    let session = collector::recording::boot_identity().unwrap();
+fn a_seal_pass_identifies_the_boot_by_its_session_uuid() {
+    // A wall clock change must never read as a reboot. Compare the seal pass's boot with
+    // all 32 hexadecimal digits of the session UUID that sysctl reports.
+    let output = std::process::Command::new("/usr/sbin/sysctl")
+        .args(["-n", "kern.bootsessionuuid"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let session = String::from_utf8(output.stdout).unwrap();
 
     let reading = super::reading(Timebase::read().unwrap()).unwrap();
 
-    let expected = (u128::from(session.0[0]) << 64) | u128::from(session.0[1]);
-    assert_eq!(expected, reading.boot);
+    assert_eq!(
+        format!("{:032x}", reading.boot),
+        session.trim().replace('-', "").to_ascii_lowercase()
+    );
 }
 
 fn options_of(arguments: &[&str]) -> Result<super::FilesOptions, String> {

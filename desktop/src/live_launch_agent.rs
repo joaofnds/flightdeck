@@ -3,10 +3,7 @@
 
 use gpui::App;
 
-use super::{
-    Installed, background, collection, files, older_recording_switch, preferences_path,
-    run_install, session,
-};
+use super::{Installed, background, collection, prepare, run_install};
 use crate::agent::alert::UserNotifications;
 use crate::agent::{Label, Launch, Reach, Run, bundle::Bundle, launchctl::Launchctl};
 use crate::performance::Options;
@@ -80,26 +77,13 @@ pub(super) fn run(options: &Options, label: Label) -> Result<(), Box<dyn std::er
 fn run_prepare(
     options: &Options,
 ) -> Result<(Installed, gpui::Application), Box<dyn std::error::Error>> {
-    let files = files(options)?;
-    let older_expiry = older_recording_switch(options, &files)?;
-    let collector = session(&files)?;
-    // The agent keeps its window whether it records the user's own recording or the files its
-    // plist names, which keep it out of the user's folder.
-    let reopening = background::Reopening {
-        hardware: options.hardware,
-        files,
-        controlled: false,
-    };
-    let preferences_path = preferences_path(options);
+    let (installed, _) = prepare(options, std::env::var_os("HOME").as_deref())?;
+    assert!(installed.reopening.is_some());
+
     let application = crate::diagnostics::application();
     crate::diagnostics::verify_text_backend(&application.text_system())?;
     application.on_reopen(background::show);
-    let installed = Installed {
-        collector,
-        preferences_path,
-        reopening: Some(reopening),
-        older_expiry,
-    };
+
     Ok((
         installed,
         application.with_windowing(gpui::WindowingRequest::Headless),

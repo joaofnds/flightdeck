@@ -47,8 +47,7 @@ the processes it missed, counted against the pid sequence between two marker chi
 starts, the CPU its builders spent and the bytes it wrote.
 
 To inspect lifetime CPU after processes exit, start a separate recording with a
-fresh directory named `files`. Only open it with this build or a compatible newer
-one. An older collector can discard history when recovering an unfamiliar exit.
+fresh directory named `files`.
 
 ```sh
 trial=$(mktemp -d)
@@ -60,13 +59,13 @@ For per-process traffic, use `--trial-network` in place of `--trial-exit-cpu` or
 combine both flags in a fresh trial. Open the recording in this build, hold a
 second on Apps and use **Find process** to see bytes received and sent. The
 [trial](docs/recording-research.md#c5-process-network-bytes) keeps numeric
-counts only. Older collectors can also discard ticks containing these counts.
+counts only.
 
 In this build, choose **File → Open Recording** and select the printed directory.
 In [Apps → Find process](desktop/README.md), a verified exit gives the final CPU
 time. When the last reliable reading was taken while the process was running,
 the inspector shows [a minimum](docs/recording-format.md#optional-exit-evidence).
-The default recording format stays compatible with earlier collectors.
+Ordinary recordings omit both trial extensions.
 
 After every wake that carries a fork, the collector asks each pid past the newest it knows
 whether a process holds it, and lists every pid when the pids it asked up to the last new
@@ -165,9 +164,7 @@ with `xattr -cr Flightdeck.app`. The bundle is built only for Apple chips.
 Installing the cask makes the app a launch agent, which starts it hidden at login, and
 uninstalling it removes the agent. `brew upgrade --cask flightdeck` stops the agent, which asks
 its recording to stop, replaces the bundle and registers the new version's agent, which starts
-hidden and records again. Homebrew stops the app as the installed cask says, so this begins
-with the upgrade after the one that installs a cask saying it. Where the old app is still in
-the menu bar after an upgrade, take Quit there and open the app again.
+hidden and records again.
 
 ## Recording inspection tools
 

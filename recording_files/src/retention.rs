@@ -255,21 +255,14 @@ impl RetentionPeriod {
     /// `InvalidData`, which says nothing of how long the user meant, so a caller keeps every file
     /// rather than take a default period.
     pub fn read(root: &Directory) -> io::Result<Self> {
-        Ok(Self::saved(root)?.unwrap_or(Self::DEFAULT))
-    }
-
-    /// The period saved to `root`, none where none was saved, `InvalidData` where it does not
-    /// read, as `read` says.
-    pub fn saved(root: &Directory) -> io::Result<Option<Self>> {
         let mut text = [0_u8; PERIOD_DIGITS_MAX + 2];
         let Some(length) = bounded_read(root, &Name::text("period"), &mut text)? else {
-            return Ok(None);
+            return Ok(Self::DEFAULT);
         };
         std::str::from_utf8(text[..length].trim_ascii_end())
             .ok()
             .and_then(|digits| digits.parse().ok())
             .and_then(Self::from_seconds)
-            .map(Some)
             .ok_or_else(|| io::ErrorKind::InvalidData.into())
     }
 

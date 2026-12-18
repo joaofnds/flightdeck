@@ -14,9 +14,8 @@ use super::{
 use crate::bounds::{
     COALITION_ROWS_MAX, EVENTS_MAX, FACTS_BYTES_MAX, LABEL_TEXT_BYTES_MAX, LABELS_MAX,
     MACHINE_VALUES_PER_SECOND_MAX, NAME_BYTES_MAX, PIECE_RAW_BYTES_MAX, PIECES_MAX,
-    PROCESS_ROWS_MAX, PROGRAM_TEXT_BYTES_MAX, PROGRAMS_MAX, READ_SECOND_COALITIONS_MAX,
-    READ_SECOND_EVENTS_MAX, READ_SECOND_PROCESSES_MAX, RECORD_FIELDS_BYTES, RECORD_HEAD_BYTES,
-    RECORD_LENGTH_MAX, SECONDS_MAX,
+    PROCESS_ROWS_MAX, PROGRAM_TEXT_BYTES_MAX, PROGRAMS_MAX, RECORD_FIELDS_BYTES, RECORD_HEAD_BYTES,
+    RECORD_LENGTH_MAX, SECOND_COALITIONS_MAX, SECOND_EVENTS_MAX, SECOND_PROCESSES_MAX, SECONDS_MAX,
 };
 use crate::compression::Decompressor;
 use crate::convert::{u32_from_usize, u64_from_usize, usize_from_u32};
@@ -72,7 +71,7 @@ pub struct DecodedCoalition {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DecodedEvent {
-    /// None for legacy exits and for all starts and execs.
+    /// None for exits without evidence and for all starts and execs.
     pub exit: Option<crate::exit::ExitEvidence>,
     pub number: u64,
     pub kind: u8,
@@ -772,7 +771,7 @@ impl ReadPlace {
             network: NetworkTargets {
                 has_interval: false,
                 processes: vec![false; PROCESS_ROWS_MAX],
-                rows: vec![false; READ_SECOND_PROCESSES_MAX],
+                rows: vec![false; SECOND_PROCESSES_MAX],
             },
         }
     }
@@ -1264,17 +1263,13 @@ impl<V: Visit> Items<'_, V> {
         let (start, end) = (self.counts.second_start, self.counts.lengths);
         let within = |start: usize, end: usize, bound: usize| end.strict_sub(start) <= bound;
         if !within(start.machine, end.machine, MACHINE_VALUES_PER_SECOND_MAX)
-            || !within(
-                start.process_rows,
-                end.process_rows,
-                READ_SECOND_PROCESSES_MAX,
-            )
+            || !within(start.process_rows, end.process_rows, SECOND_PROCESSES_MAX)
             || !within(
                 start.coalition_rows,
                 end.coalition_rows,
-                READ_SECOND_COALITIONS_MAX,
+                SECOND_COALITIONS_MAX,
             )
-            || !within(start.events, end.events, READ_SECOND_EVENTS_MAX)
+            || !within(start.events, end.events, SECOND_EVENTS_MAX)
         {
             return Err(Refusal);
         }
@@ -1401,7 +1396,7 @@ impl<V: Visit> Items<'_, V> {
         let row = lengths
             .process_rows
             .strict_sub(self.counts.second_start.process_rows);
-        if self.counts.network_first != 0 || row >= READ_SECOND_PROCESSES_MAX {
+        if self.counts.network_first != 0 || row >= SECOND_PROCESSES_MAX {
             return Err(ReadError::Refused);
         }
         let process = u32_from_usize(cursor.index(lengths.processes)?);

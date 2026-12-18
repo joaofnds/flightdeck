@@ -399,8 +399,8 @@ fn a_start_later_than_the_sweep_clock_cannot_confirm_the_residual() {
 
 #[test]
 fn an_overflow_does_not_move_an_older_change_to_the_next_tick() {
-    // Older files could store a stale change after an overflow. Retain the independent field.
-    let scratch = Scratch::new("legacy-overflow");
+    // An overflow invalidates the next change for that counter alone.
+    let scratch = Scratch::new("user-overflow");
     let path = recording_path(&scratch.0);
     record_lifetime(&path, |tick, second| {
         if tick == 3 {
@@ -1004,7 +1004,7 @@ fn two_partial_final_readings_cannot_make_one_complete_total() {
 }
 
 #[test]
-fn a_duplicate_legacy_exit_preserves_the_verified_total_once() {
+fn a_duplicate_exit_without_evidence_preserves_the_verified_total_once() {
     // Save an exit without a reading immediately before one with a verified reading.
     let scratch = Scratch::new("duplicate-exit");
     let path = recording_path(&scratch.0);

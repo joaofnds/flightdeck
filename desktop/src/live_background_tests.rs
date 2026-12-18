@@ -1,6 +1,6 @@
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use collector::recording::{identity_text, random_identity};
 use gpui::{App, AppContext, Pixels, Size, TestAppContext, px, size};
 
 use super::super::recording_process::{Configuration, RecordingProcess};
@@ -139,8 +139,7 @@ fn showing_after_the_window_closed_opens_a_live_window(cx: &mut TestAppContext) 
 
 #[gpui::test]
 fn showing_after_a_window_over_files_closed_draws_from_those_files_again(cx: &mut TestAppContext) {
-    // Goal: the user's own window, which the files recording draws, comes back from the menu bar
-    // drawn from the same files rather than from the ring.
+    // Goal: reopening from the menu bar draws from the same recording.
     // Method: show and close the window of a launch over files, show it again, and read which
     // files the window draws from.
     let files = scratch::directory().join("background-reopened-files");
@@ -399,8 +398,7 @@ fn a_launch_that_names_a_range_opens_the_window_at_it(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn closing_the_window_saves_what_the_user_set_in_it(cx: &mut TestAppContext) {
-    // Goal: the file keeps its field names, since a renamed field loses what an older build
-    // saved.
+    // Goal: closing the window saves the user's view and window placement.
     // Method: resize the window, open a page, pick a range and hide a series, close the
     // window, and read the file.
     let mut harness = BackgroundHarness::setup(cx);
@@ -668,8 +666,10 @@ impl BackgroundHarness {
 
 /// A new directory for the app's preferences and files, which teardown removes.
 fn new_root() -> PathBuf {
-    let token = identity_text(random_identity().unwrap());
-    let root = scratch::directory().join(format!("flightdeck-background-{token}"));
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let serial = NEXT.fetch_add(1, Ordering::Relaxed);
+    let root = scratch::directory().join(format!("flightdeck-background-{serial}"));
+
     std::fs::create_dir(&root).unwrap();
     root
 }

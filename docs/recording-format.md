@@ -237,7 +237,7 @@ an absent reading is a gap on the chart.
 ### Device and sensor evidence
 
 The following whole-Mac codes describe a single tick. They survive sealing and stay
-out of hour and day averages. An absent field means unknown, including in older files.
+out of hour and day averages. An absent field means unknown.
 Interpret native 64-bit identifiers and unit codes as unsigned bit patterns.
 
 | Code | Meaning at the recorded second |
@@ -266,8 +266,7 @@ the awake clock at process start before joining readings. An exec changes the PI
 within that lifetime. Each distinct combination of PID, unique ID, PID version, start and
 program gets a file entry ahead of its first row. If a later observation recovers a missing
 name or start, the earlier evidence remains unchanged. Each observation with a zero unique
-ID gets its own entry. Older files may share such an entry by PID or keep the first program
-through later lookups. A shared table index alone cannot establish continuity.
+ID gets its own entry. A shared table index alone cannot establish continuity.
 
 Each second references entries by their index. Programs (executable name and the path of
 the outermost `.app` bundle), coalitions, network interfaces, physical disks and frequency
@@ -335,8 +334,7 @@ payload      one zstd frame of raw_length bytes, made with ZSTD_compress2
 ### Optional process network bytes
 
 `collector --files PATH --trial-network` requires a fresh private directory named
-`files`. The exit CPU trial can run alongside it. Keep both away from older
-collectors. Recovery stops at an unknown item and can discard subsequent ticks.
+`files`. The exit CPU trial can run alongside it.
 
 Open item 11 follows the process rows. It contains eight unsigned varints. The first
 is a zero-based process row within the tick, in strictly increasing order. Next
@@ -360,10 +358,8 @@ Use `collector --files PATH --trial-exit-cpu` to record extended exits. A collec
 built with `incident-probe` and given `FLIGHTDECK_INCIDENT_JOBS` also writes this
 extension. Both require a fresh directory named `files` under a private
 [trial](phase-0.md#reproduction).
-An existing directory, another final name or an ACL on the new directory fails startup. Never
-open the trial with an older collector. Its recovery can discard everything from the first
-extended tick onward. A current ordinary collector can recover the trial and writes the old
-layout on subsequent ticks.
+An existing directory, another final name or an ACL on the new directory fails startup.
+An ordinary collector can recover the trial and writes subsequent exits without evidence.
 
 An open event with item tag 9 has no lifetime evidence. An absent total is unavailable, even
 if the process has sampled changes. Item 10 has the same number, kind (3), process index,
@@ -473,9 +469,7 @@ columns one page reads next to each other, so a reader merges them into one read
   together, such as every CPU; one column for each line a page reads of the whole Mac that a
   second of the minute held, holding every instance of it, such as each CPU's busy share; and one
   column for each App measure and each process group measure. A reader takes a reading or a line
-  with no column as one the minute never read, not as damage. A minute file sealed by a build that
-  summarized no lines holds no line columns, so its lines are missing from its summaries and from
-  the hour and day files built from it, though its seconds still draw them.
+  with no column as one the minute never read, not as damage.
 
 **Column order.** The App and process group tables come first, then every App measure's summaries,
 then every process group measure's and the member statuses. Next come the whole-Mac
@@ -605,7 +599,7 @@ table.
 
 **Column order** keeps the columns one chart reads together.
 
-1. The run, App and process group tables, followed by the optional oldest stamp and source
+1. The run, App and process group tables, followed by the oldest stamp and source
    ranges, then the line counts shared by both levels.
 2. Each level, the coarsest first. A chart of a day reads an hour file's minute columns,
    which lie nearest its header.
@@ -846,7 +840,7 @@ lost ticks is unknown. A surviving span overlapping the gap carries one refusal
 for incomplete coverage. Whole-Mac overflow applies to the tick because the
 writer cannot identify which lines lost inputs.
 
-The following optional columns use the names form and unsigned varints.
+The following columns use the names form and unsigned varints.
 
 - **Minute members** `(3 << 56) | (2 << 32)`. The directory counts process rows.
   For each process with rows, write its App index, group index and row count,
@@ -868,10 +862,7 @@ The following optional columns use the names form and unsigned varints.
   tick. Network measurements count interfaces with changes.
 
 Missing or damaged line counts force a read of finer sources. A build keeps
-independent proof of its inputs even if their counts fail. An older minute's
-group seconds retain known and unknown member counts, but cannot recover the
-original reason for each absence. The reader reduces dense fallback rows to
-ten-second spans before retaining them. It keeps sparse rows when they are smaller.
+independent proof of its inputs even if their counts fail.
 
 **Across runs.** A minute file holds its own run's part, an hour file merges every file of the hour,
 a day file merges the day's hour files, and a reader of the current hour merges the minute files of
@@ -885,17 +876,9 @@ minutes and boots.
 
 ## Versions
 
-A new summary series or reading, such as each process's network bytes or its GPU time, gets a new
-column id, and a file without the column reads as a gap for it. So adding one changes no version.
-A line keeps its code for good, so a change to what a line computes makes a new line with a new
-code, and files already written keep the old code's values. A build that does not know a line's
-code reads the line as missing, not as damage. A column no build writes any longer keeps its id
-unused for good, so a file that holds it reads as a gap for what only it held and its values never
-read as another column's: each App's seconds, which each process group's seconds replaced, keep
-`SECONDS | 1 << 16 | measure`, and the groups' seconds take `SECONDS | 2 << 16 | measure`. A format
-version changes only when an existing column changes meaning. It costs every earlier file, which
-readers then refuse as a gap, until those files age out of the retention period, since earlier
-recordings need not be read (owner, 2026-11-02).
+Readers check the current magic and version before decoding a file. Unknown versions
+are unreadable. A new measurement gets a distinct column ID. Absent sensor readings
+remain gaps, and an existing ID never names a different measurement.
 
 ## Which file a reader takes
 
@@ -985,7 +968,7 @@ recordings need not be read (owner, 2026-11-02).
   individual ticks in open and sealed parts, including App totals and process searches. A
   continuation from a different cutoff or clock offset must start again. A held page watches
   the recording directory so a period or clock replacement can invalidate it without an append.
-- An hour or day may carry column `3 << 56`, a single unsigned oldest contributing stamp,
+- Each hour or day carries column `3 << 56`, a single unsigned oldest contributing stamp,
   at most the header stamp. Zero means unknown. A missing, invalid or too-old lower bound
   sends a filtered query to the source files. A mixed minute is reduced from retained ticks.
   A cached result is reusable only while its included and excluded ticks still qualify.
@@ -994,10 +977,7 @@ recordings need not be read (owner, 2026-11-02).
 
 ## Bounds and what the writer does at each
 
-The recorder limits what it appends to each tick. The reader and the sealer accept larger
-ticks so that rolling back to this version preserves the whole recording. Earlier versions
-can mistake a larger tick for a torn tail and seal only the prefix. Keep the smaller append
-limits while those versions can still open the recording.
+The writer, reader and sealer apply the same limits to each tick.
 
 | Value | Bound | What the writer does |
 |---|---|---|
@@ -1011,8 +991,8 @@ limits while those versions can still open the recording.
 | Process rows in a minute file, over all its seconds | 131,072 | A new part before passing it. |
 | Coalition rows in a minute file, the same | 131,072 | The same. |
 | Processes or coalitions in a file's tables | 131,072 | Held by the rows' bound. |
-| Process or coalition rows in a second | 30,432 each | Append up to 28,384 each and count the rows left out. |
-| Process events in a second | 18,432 | Append up to 16,384 and count dropped starts, execs and exits separately. |
+| Process or coalition rows in a second | 28,384 each | Count the rows left out. |
+| Process events in a second | 16,384 | Count dropped starts, execs and exits separately. |
 | Process events in a minute file | 131,072 | A new part before passing it. |
 | Programs in a minute file | 16,384, and 4 MiB of names | A new part before passing it.* |
 | Apps and process groups in a minute file | 16,384 each | Held by the programs' bound. |
@@ -1084,7 +1064,7 @@ It checks, before any value is used:
   count against the second count;
 - each process group's seconds against the file: one group's segment for each group of the group
   table and the column consumed exactly where a read decodes every group, each set bit of a bitmap
-  under the second count, each second's members at least one and at most 30,432, a second's
+  under the second count, each second's members at least one and at most 28,384, a second's
   process bound, and each sum within the minute's sum bound;
 - every index against its table: process, program, coalition, interface, disk, state, App, process
   group and run;
@@ -1473,8 +1453,7 @@ builds them in one profile and runs the window.
   three seconds without progress the desktop distinguishes a stalled write from silence
   after a completed tick. Repeated attempts with no append and no result cannot restart
   that timer. The supervisor continues with the window closed. Reopening shows the current
-  warning and recovery clears it. An older helper that supplies only transitions retains
-  the startup timeout and pause notices.
+  warning and recovery clears it. A transition alone cannot establish progress.
 - **What the process reports of itself.** When a run ends, the process writes to its standard error
   what it cost and counted over its ticks past the first (`collector::run_report`): its share of a
   core, the CPU of each source a second, with appending each second and the seal thread's passes

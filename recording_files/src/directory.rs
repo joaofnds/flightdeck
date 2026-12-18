@@ -211,7 +211,8 @@ impl Directory {
         checked(status)
     }
 
-    pub(crate) fn rename_exclusive(&self, from: &Name, to: &Name) -> io::Result<()> {
+    /// Rename within this directory only if the destination does not already exist.
+    pub fn rename_exclusive(&self, from: &Name, to: &Name) -> io::Result<()> {
         const RENAME_EXCL: u32 = 4;
         // SAFETY: both names are NUL-ended and the descriptor stays open through the call.
         let status = unsafe {

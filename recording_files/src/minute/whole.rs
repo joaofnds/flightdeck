@@ -438,7 +438,7 @@ impl OwnerRow<PROCESS_READINGS> for DecodedProcess {
     const PRESENCE: u64 = ids::PROCESS_PRESENCE;
     const ABSENCES: u64 = ids::PROCESS_ABSENCES;
     const ROWS_MAX: usize = PROCESS_ROWS_MAX;
-    const SECOND_ROWS_MAX: usize = crate::bounds::READ_SECOND_PROCESSES_MAX;
+    const SECOND_ROWS_MAX: usize = crate::bounds::SECOND_PROCESSES_MAX;
 
     fn values(reading: usize) -> u64 {
         ids::process_values(reading)
@@ -482,7 +482,7 @@ impl OwnerRow<COALITION_READINGS> for DecodedCoalition {
     const PRESENCE: u64 = ids::COALITION_PRESENCE;
     const ABSENCES: u64 = ids::COALITION_ABSENCES;
     const ROWS_MAX: usize = COALITION_ROWS_MAX;
-    const SECOND_ROWS_MAX: usize = crate::bounds::READ_SECOND_COALITIONS_MAX;
+    const SECOND_ROWS_MAX: usize = crate::bounds::SECOND_COALITIONS_MAX;
 
     fn values(reading: usize) -> u64 {
         ids::coalition_values(reading)
@@ -969,7 +969,7 @@ impl MinuteFile {
             }
 
             let count = &mut counts[index];
-            if *count == crate::bounds::READ_SECOND_EVENTS_MAX {
+            if *count == crate::bounds::SECOND_EVENTS_MAX {
                 return Err(ReadError::Refused);
             }
 

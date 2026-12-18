@@ -16,7 +16,8 @@ use crate::Refusal;
 use crate::apps::{AppGrouping, slice};
 use crate::bounds::{
     COALITION_ROWS_MAX, MACHINE_SERIES_MAX, MACHINE_VALUES_PER_SECOND_MAX, MINUTE_SUM_MAX,
-    NAME_BYTES_MAX, PROCESS_ROWS_MAX, PROGRAMS_MAX, READ_SECOND_PROCESSES_MAX, SECONDS_MAX,
+    NAME_BYTES_MAX, PROCESS_ROWS_MAX, PROGRAMS_MAX, SECOND_COALITIONS_MAX, SECOND_EVENTS_MAX,
+    SECOND_PROCESSES_MAX, SECONDS_MAX,
 };
 use crate::column::{
     FORM_NAMES, FORM_SIGNED, FORM_UNSIGNED, Measured, Segments, StreamedColumnWriter, WriteAt,
@@ -213,7 +214,7 @@ impl<Visitor: Visit> Visit for TickCheck<'_, Visitor> {
 
     fn process_row(&mut self, row: &DecodedProcess) -> Result<(), Refusal> {
         if self.census || !self.network.rows.is_empty() {
-            if self.network.owners.len() == READ_SECOND_PROCESSES_MAX {
+            if self.network.owners.len() == SECOND_PROCESSES_MAX {
                 return Err(Refusal);
             }
 
@@ -502,7 +503,7 @@ impl MinuteEncoder {
             series: Vec::with_capacity(MACHINE_SERIES_MAX + MACHINE_VALUES_PER_SECOND_MAX),
             processes: Owners::with_room(presence),
             network: NetworkStaged {
-                owners: Vec::with_capacity(READ_SECOND_PROCESSES_MAX),
+                owners: Vec::with_capacity(SECOND_PROCESSES_MAX),
                 rows: Vec::with_capacity(PROCESS_ROWS_MAX),
             },
             coalitions: Owners::with_room(Rows::with_capacity(COALITION_ROWS_MAX)),
@@ -530,6 +531,15 @@ impl MinuteEncoder {
         stamp: u64,
         out: &mut impl WriteAt,
     ) -> io::Result<u64> {
+        // A caller can regroup decoded rows without going through the open file's tick checks.
+        for second in &file.seconds {
+            if second.processes.len() > SECOND_PROCESSES_MAX
+                || second.coalitions.len() > SECOND_COALITIONS_MAX
+                || second.events.len() > SECOND_EVENTS_MAX
+            {
+                return Err(Refusal.into());
+            }
+        }
         if file.network.len() > file.process_rows.len()
             || !file
                 .network
@@ -1125,9 +1135,9 @@ impl MinuteEncoder {
                     self.grouping.apps.len()
                 };
                 let id = if groups {
-                    ids::group_summary(ids::TEN_SECONDS, measure)
+                    ids::group_summary(measure)
                 } else {
-                    ids::app_summary(ids::TEN_SECONDS, measure)
+                    ids::app_summary(measure)
                 };
                 let spans = &self.app_spans[start..start.strict_add(owners)];
                 start = start.strict_add(owners);
@@ -1223,7 +1233,7 @@ impl MinuteEncoder {
             );
             if let Some(reading) = machine_reading(code) {
                 let values = &machine[staged..staged_end];
-                let id = ids::machine_summary(ids::TEN_SECONDS, code);
+                let id = ids::machine_summary(code);
                 let instances = &series[start..end];
                 column_streamed!(writer, out, id, FORM_SIGNED, |segments| {
                     machine_summaries_segments(
@@ -1247,7 +1257,7 @@ impl MinuteEncoder {
     fn encode_passes_columns_line_summaries(&mut self, out: &mut impl WriteAt) -> io::Result<()> {
         let (writer, lines) = (&mut self.writer, &self.lines.lines);
         for code_lines in line_columns(lines) {
-            let id = ids::line_summary(ids::TEN_SECONDS, code_lines[0].line.code());
+            let id = ids::line_summary(code_lines[0].line.code());
             column_streamed!(writer, out, id, FORM_SIGNED, |segments| {
                 line_summaries_segments(code_lines, segments)
             });
@@ -1560,7 +1570,7 @@ struct NetworkReading {
 }
 
 const _: () = {
-    assert!(READ_SECOND_PROCESSES_MAX <= 1 << 16);
+    assert!(SECOND_PROCESSES_MAX <= 1 << 16);
     assert!(SECONDS_MAX <= 1 << 16);
     assert!(size_of::<NetworkReading>() == size_of::<NetworkRow>());
 };

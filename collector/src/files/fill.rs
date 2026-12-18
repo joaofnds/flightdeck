@@ -827,7 +827,7 @@ impl SecondFill {
         });
     }
 
-    /// Only private recordings may contain the extended events until readers ship.
+    /// Only a private trial records exit evidence.
     pub fn enable_exit_evidence(&mut self) {
         assert_eq!(self.event_number, 0);
         self.record_exit_evidence = true;
@@ -973,7 +973,7 @@ impl SecondFill {
         )
     }
 
-    /// Fill a final row and return its identity and program for the legacy event.
+    /// Fill a final row and return its identity and program for the exit event.
     fn fill_processes_exit(
         &mut self,
         second: &mut Second,

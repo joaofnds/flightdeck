@@ -97,8 +97,6 @@ fn fan_speeds(channels: &Value) -> Result<[Option<f32>; 2], String> {
 fn live_readings(summary: &Value, speeds: [Option<f32>; 2]) -> Result<Readings, String> {
     Ok(Readings {
         speeds,
-        // A recording made before the collector read each die has only the chip's hottest
-        // sensor, which belongs to neither callout, so those callouts show no temperature.
         temperatures: [
             live_number(&summary["cpu_celsius"], 1.0)?,
             live_number(&summary["gpu_celsius"], 1.0)?,
@@ -400,13 +398,10 @@ mod projection_boundary_tests {
         // Method: project a summary that has a chip temperature and one die temperature only.
         let summary = json!({"soc_celsius":58.1,"cpu_celsius":71.5,"gpu_celsius":null,
             "cpu_percent":25});
-        let legacy = json!({"soc_celsius":58.1,"cpu_percent":25});
 
         let readings = live_readings(&summary, [None, None]).unwrap();
-        let recorded_before = live_readings(&legacy, [None, None]).unwrap();
 
         assert_eq!(readings.temperatures, [Some(71.5), None, None]);
-        assert_eq!(recorded_before.temperatures, [None, None, None]);
     }
 
     #[test]

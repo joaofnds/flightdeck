@@ -112,9 +112,8 @@ const fn readings(code: u16, name: &'static str, kind: Kind, instances: u32) -> 
     }
 }
 
-/// Every whole-Mac reading, in the order of its code: those of today's catalog
-/// (model/src/catalog.rs), and those only the files hold, the values left out at the files'
-/// bounds and what the recording process spent. A CPU's ticks take its CPU as their instance, an
+/// Whole-Mac readings in code order, including dropped values and recorder costs.
+/// A CPU's ticks take its CPU as their instance, an
 /// interface's counters its interface, a frequency state's time its state, a core's state time
 /// the core times 256 plus the state, a fan its fan and a disk's counters its disk.
 pub const MACHINE_READINGS: [MachineReading; 79] = [

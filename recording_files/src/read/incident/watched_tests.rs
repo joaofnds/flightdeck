@@ -171,10 +171,10 @@ fn an_exit_without_a_watch_or_identity_cannot_end_the_lifetime() {
 }
 
 #[test]
-fn a_legacy_exit_without_identity_cannot_end_the_lifetime() {
+fn an_exit_without_identity_or_evidence_cannot_end_the_lifetime() {
     // Goal: an exit saved before exit evidence existed needs its own identity.
     // Method: save an exit for the selected PID with no evidence at all.
-    let scratch = Scratch::new("legacy-exit");
+    let scratch = Scratch::new("unidentified-exit");
     let path = recording_path(&scratch.0);
     let exit = SecondEvent {
         exit: None,

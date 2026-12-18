@@ -1,21 +1,45 @@
-use super::{files, start, users_own};
+use super::{prepare, start};
 use crate::performance::Options;
 use crate::time_range::Range;
 
 #[test]
-fn a_plain_launch_opens_the_users_own_window() {
-    // Goal: the window a launch with no argument opens is the user's own, which outlives its
-    // closing, keeps their preferences and ends an older version's recording.
-    // Method: ask whether a launch with no argument is the user's own.
-    assert!(users_own(&options_of(&[])));
+fn a_first_launch_can_open_the_recording_before_preferences_are_saved() {
+    // Let the recorder open its own directory in a home with no Flightdeck files.
+    let home = scratch::directory().join("first-launch");
+    let (_, files) = prepare(&options_of(&[]), Some(home.as_os_str())).unwrap();
+
+    recording_files::lifecycle::Recording::open(&files).unwrap();
 }
 
 #[test]
-fn a_launch_naming_files_opens_a_window_not_the_users_own() {
-    // Goal: a window over files the launch names, as every timed or controlled window is, never
-    // costs the user their recording or their preferences.
-    // Method: ask whether a launch with `--files` is the user's own.
-    assert!(!users_own(&options_of(&["--files", "/tmp/files"])));
+fn a_plain_launch_uses_only_its_recording_and_preferences() {
+    // Leave an unusable sibling beside the recording and prepare a launch in an isolated home.
+    let home = scratch::directory().join("plain-launch");
+    let support = home.join("Library/Application Support/Flightdeck");
+    std::fs::create_dir_all(&support).unwrap();
+    let sibling = support.join("flightdeck.recording");
+    std::fs::write(&sibling, b"untouched").unwrap();
+
+    let (installed, files) = prepare(&options_of(&[]), Some(home.as_os_str())).unwrap();
+
+    assert_eq!(files, support.join("recording"));
+    assert_eq!(installed.reopening.unwrap().files, files);
+    assert_eq!(
+        installed.preferences_path,
+        Some(support.join("preferences.json"))
+    );
+    assert_eq!(std::fs::read(sibling).unwrap(), b"untouched");
+}
+
+#[test]
+fn an_agent_reopens_over_its_named_files_without_the_users_preferences() {
+    // Prepare the agent with an explicit destination and check what survives closing its window.
+    let options = options_of(&["--agent", "--files", "/tmp/files"]);
+
+    let (installed, files) = prepare(&options, None).unwrap();
+
+    assert_eq!(installed.reopening.unwrap().files, files);
+    assert_eq!(installed.preferences_path, None);
 }
 
 fn options_of(arguments: &[&str]) -> Options {
@@ -57,7 +81,8 @@ fn a_launch_that_names_recording_files_hands_them_to_its_window() {
     // Method: read the start of a launch that names files.
     let named = options_of(&["--files", "/tmp/files"]);
 
-    let started = start(&named, files(&named).unwrap());
+    let (_, files) = prepare(&named, None).unwrap();
+    let started = start(&named, files);
 
     // A launch names its files by their real path, and /tmp is a link to /private/tmp.
     let real = std::fs::canonicalize("/tmp").unwrap().join("files");
@@ -71,23 +96,10 @@ fn a_window_over_recording_files_keeps_no_preferences() {
     // Method: find where a launch with `--files` keeps its preferences.
     let options = options_of(&["--files", "/tmp/files"]);
 
-    let path = super::preferences_path(&options);
+    let (installed, _) = prepare(&options, None).unwrap();
 
-    assert_eq!(path, None);
-}
-
-#[test]
-fn a_plain_launch_records_files_in_the_users_flightdeck_folder() {
-    // Goal: the user's own launch records through the recording process into the files recording
-    // the switch keeps, beside the older recording in the user's Flightdeck folder.
-    // Method: find the files of a launch with no argument.
-    let home = std::env::var_os("HOME").unwrap();
-
-    let recorded = files(&options_of(&[])).unwrap();
-
-    let expected =
-        std::path::PathBuf::from(home).join("Library/Application Support/Flightdeck/recording");
-    assert_eq!(recorded, expected);
+    assert_eq!(installed.preferences_path, None);
+    assert!(installed.reopening.is_none());
 }
 
 /// Files a test that reads only the start of a window names and never opens.

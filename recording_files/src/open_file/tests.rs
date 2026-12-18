@@ -20,7 +20,7 @@ const MINUTE_NS: u64 = MINUTE * 60_000_000_000;
 impl OpenFileWriter {
     /// Make a reader fixture with the real piece framing and checksums, bypassing
     /// the current writer's per-tick admission checks.
-    pub(crate) fn write_fixture_tick(&mut self, second: &Second, sink: &mut impl Write) {
+    fn write_fixture_tick(&mut self, second: &Second, sink: &mut impl Write) {
         self.mark();
         self.append_items(second, &programs, sink).unwrap();
     }
@@ -321,8 +321,8 @@ fn event_batch(count: u64) -> Second {
 
 #[test]
 #[should_panic(expected = "second.events.len() <= SECOND_EVENTS_MAX")]
-fn the_writer_still_stops_at_the_first_event_older_readers_cannot_read() {
-    // Keep recordings readable by earlier versions. Try one event beyond their limit.
+fn the_writer_stops_at_the_first_event_over_the_tick_limit() {
+    // Check the writer’s admission bound with one event too many.
     let mut writer = OpenFileWriter::new();
     let mut bytes = Vec::new();
     writer.begin(&header(), &mut bytes).unwrap();
@@ -341,7 +341,7 @@ fn an_open_tick_past_the_reader_event_limit_leaves_only_the_whole_prefix() {
     second_at(&mut first, 0, 1);
     writer.append(&first, programs, &mut bytes).unwrap();
     let prefix = writer.whole_length();
-    writer.write_fixture_tick(&event_batch(18_433), &mut bytes);
+    writer.write_fixture_tick(&event_batch(16_385), &mut bytes);
 
     let (file, recovered) = read(&bytes);
 
@@ -997,7 +997,7 @@ mod when_a_read_stopped_short {
     }
 }
 
-/// A legacy exit and a second exit with an independent, literal payload. Only the
+/// An exit without evidence and a second exit with an independent, literal payload. Only the
 /// record framing and tick use the production encoder, so the CRC covers each edit.
 fn exit_fixture(length: u8, unique_id: u8) -> Vec<u8> {
     let mut sink = Vec::new();
@@ -1018,7 +1018,7 @@ fn exit_fixture(length: u8, unique_id: u8) -> Vec<u8> {
 }
 
 #[test]
-fn legacy_and_extended_exits_share_a_tick() {
+fn exits_with_and_without_evidence_share_a_tick() {
     // Goal: a reader recognizes both layouts without inferring CPU for the old exit.
     // Method: read a literal pair under a single record checksum.
     let bytes = exit_fixture(15, 9);

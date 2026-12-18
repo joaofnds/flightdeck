@@ -103,7 +103,7 @@ impl Fixture {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         // Short, since the control socket's path in it may hold no more than 104 bytes.
         let root = scratch::directory().join(format!("a{}", NEXT.fetch_add(1, Ordering::Relaxed)));
-        collector::recording::private::create_private_dir(&root).unwrap();
+        recording_files::lifecycle::root_open(&root).unwrap();
         let root = root.canonicalize().unwrap();
         assert!(
             root.join("control").as_os_str().len() < SOCKET_PATH_SIZE,

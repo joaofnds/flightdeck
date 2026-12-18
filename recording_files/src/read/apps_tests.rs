@@ -591,11 +591,7 @@ fn a_refused_app_only_read_reports_the_missing_evidence() {
     let scratch = Scratch::new("missing-app");
     let (path, first) = recording_of_a_surge(&scratch, 60..70);
     let damaged = minute_file_of(&path, (first + MINUTE) / MINUTE);
-    column_damaged(
-        &damaged,
-        MINUTE_MAGIC,
-        ids::app_summary(ids::TEN_SECONDS, CPU),
-    );
+    column_damaged(&damaged, MINUTE_MAGIC, ids::app_summary(CPU));
     column_damaged(&damaged, MINUTE_MAGIC, ids::group_seconds(CPU));
     let mut points = Points::with_apps(&[], &[CPU]);
     for level in [Level::Second, Level::TenSeconds] {
@@ -2092,14 +2088,14 @@ fn a_read_keeps_memory_in_proportion_to_its_apps_readings() {
 }
 
 #[test]
-fn an_older_minute_with_four_hundred_apps_fits_its_share_of_the_hour() {
-    // Goal: a chart can read a full hour of old minutes within the fallback budget.
-    // Method: remove the optional counts from a minute with 400 active owners on
+fn a_minute_with_damaged_line_counts_and_four_hundred_apps_fits_its_share_of_the_hour() {
+    // Goal: recovery from damaged line counts stays within the chart's memory budget.
+    // Method: remove the line counts from a minute with 400 active owners on
     // every tick. Limit the retained data to a sixtieth of the query allowance.
     use super::{open_cache::POINT_BYTES_MAX, plan::Plan};
     use crate::directory::Directory;
     use crate::test_files::{columns_of, columns_written};
-    let scratch = Scratch::new("legacy-hour");
+    let scratch = Scratch::new("missing-line-counts");
     let path = recording_path(&scratch.0);
     let mut mac = Mac::booted_at(MORNING - MINUTE);
     let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
@@ -2119,10 +2115,7 @@ fn an_older_minute_with_four_hundred_apps_fits_its_share_of_the_hour() {
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
     let file = minute_file_of(&path, MORNING / MINUTE);
     let (mut columns, fields) = columns_of(&std::fs::read(&file).unwrap(), MINUTE_MAGIC);
-    columns.retain(|column| {
-        column.id != crate::lines::counts::MINUTE_COUNTS
-            && column.id != crate::minute::members::MEMBERS
-    });
+    columns.retain(|column| column.id != crate::lines::counts::MINUTE_COUNTS);
     std::fs::write(
         file,
         columns_written(&(columns, fields), MINUTE_MAGIC).unwrap(),

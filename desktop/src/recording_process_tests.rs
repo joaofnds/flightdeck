@@ -422,8 +422,7 @@ fn process_ends_within(pid: u32, limit: Duration) -> bool {
 
 #[gpui::test]
 fn quitting_the_app_over_a_recording_process_leaves_no_process(cx: &mut gpui::TestAppContext) {
-    // Goal: the app's quit reaches the recording process as it reaches the ring's
-    // collector, so the process does not outlive the app.
+    // Goal: the recording process does not outlive the app.
     // Method: install a session whose process records as the window's, quit the app, and look
     // for any process in the process's group.
     let scratch = Scratch::new("app-quit");
@@ -686,6 +685,10 @@ fn the_window_shows_hidden_cleanup_before_the_first_tick(cx: &mut gpui::TestAppC
     );
 
     assert!(context.debug_bounds("collector-status").is_some());
+    let (status, _) = cx
+        .update(|app| crate::live_launch::collector_status(app))
+        .unwrap();
+    assert!(status.contains("Cleanup of expired files is pending."));
     context.dispatch_action(crate::native_workflows::OpenSettings);
     context.run_until_parked();
     assert!(
@@ -705,7 +708,11 @@ fn a_completed_cleanup_leaves_only_the_settings_detail(cx: &mut gpui::TestAppCon
     let mut context = open_after_reports(
         cx,
         &scratch,
-        &["recording", "cleanup 1 0 1 0 1", "cleanup 1 1 0 0 0"],
+        &[
+            "progress 1 recording 1 1 0 0 0 0 0 0 0",
+            "cleanup 1 0 1 0 1",
+            "cleanup 1 1 0 0 0",
+        ],
     );
 
     assert!(context.debug_bounds("collector-status").is_none());

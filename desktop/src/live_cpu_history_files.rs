@@ -1,5 +1,4 @@
-//! The CPU page's heatmap and bars of the recording's files, which a window given `--files`
-//! shows in place of those of its other readings.
+//! The CPU page's heatmap and bars from the recording's files.
 use std::collections::BTreeMap;
 use std::ops::Range;
 
@@ -81,12 +80,9 @@ impl CPUHistory {
             observation,
             first_ns: first_second * NS,
             end_ns,
-            offset: 0,
             total,
-            restoration_error: None,
             observations,
             cpus,
-            context_seconds: CONTEXT_SECONDS,
             intervals: Vec::new(),
             selected_index: 0,
             names: indices

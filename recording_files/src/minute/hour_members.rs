@@ -77,7 +77,7 @@ impl HourMembers {
                     row = row.strict_add(owners);
                 }
             });
-            if read != Ok(true) || !fits {
+            if read.is_err() || !fits {
                 self.counts.truncate(start);
                 read?;
                 return Ok(None);

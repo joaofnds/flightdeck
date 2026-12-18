@@ -29,7 +29,7 @@ const GIT: Program = Program {
 #[test]
 fn attributes_the_cpu_a_process_spent_between_two_ticks_to_its_app() {
     // Goal: an App takes the CPU time its one process spent between two ticks.
-    // Method: index one bundled program as the ring adapter hands out its first entry, then
+    // Method: index one bundled program as the first entry, then
     // derive the Apps of two ticks of one process of it, whose CPU time grows by 5 ms.
     let mut programs = Programs::new(CAPACITY);
     let entry = 0;

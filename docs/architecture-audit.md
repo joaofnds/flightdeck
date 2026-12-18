@@ -55,9 +55,7 @@ Each finding names the evidence and the check that should decide whether it is c
 
 ### B1. Establish ownership before deleting history · 3–6 days (R7, A14)
 
-**Reproduced in the existing [cleanup test](../collector/src/recording/delete_older.rs#L451).** A private sibling called `flightdeck.deleting` containing only a saved file is removed even without an old recording. [Launch](../desktop/src/live_launch.rs#L343) calls [cleanup](../collector/src/recording/delete_older.rs#L17) before checking the old version. An unreadable registry does not prevent removal. [Legacy locks](../collector/src/recording/holder.rs#L116) also differ from the [current writer lock](../recording_files/src/lifecycle.rs#L127). Collision with an active recording is a risk, untested in place.
-
-Require proof that the directory belongs to this particular interrupted deletion and respect both writer protocols. Preserve ambiguous directories. Test a sentinel, a live files writer, an incompatible legacy root and a real interrupted deletion in disposable directories. The [legacy protocol at this revision](../collector/src/recording/format.rs#L12) and at tag 0.3.54 is 4. A recording declaring protocol 4 would fall outside the older-writer deletion condition. Carrying the retention preference alone does not make old data browsable in the new reader.
+The former cleanup path could remove an unrelated sibling named `flightdeck.deleting`. That path is retired. [Startup](../desktop/src/live_launch.rs) now leaves other recordings alone. The [launch tests](../desktop/src/live_launch_tests.rs) check isolation in a private home.
 
 ### B2. Verify a replacement before retiring its source · 3–6 days (R4, R12)
 

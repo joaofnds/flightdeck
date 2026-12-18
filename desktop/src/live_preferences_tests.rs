@@ -49,21 +49,41 @@ fn makes_a_missing_directory_for_its_user_alone() {
 }
 
 #[test]
-fn existing_preferences_leave_fan_animation_off() {
-    // Goal: existing users opt in to motion. Method: read a file without the new setting.
-    let directory = Directory::new("animation-migration");
-    std::fs::write(
-        directory.file(),
-        r#"{"page":"memory","range_minutes":5,"hidden_series":["cpu\tSafari"]}"#,
-    )
-    .unwrap();
+fn setting_aside_incomplete_preferences_preserves_an_existing_backup() {
+    // Keep an earlier damaged file when another launch has to set preferences aside.
+    let directory = Directory::new("earlier-backup");
+    let backup = directory.path("preferences.json.corrupt");
+    std::fs::write(&backup, "first").unwrap();
+    std::fs::write(directory.file(), "{}").unwrap();
 
     let preferences = load(&directory.file()).unwrap();
 
-    assert!(!preferences.animate_fans);
-    assert_eq!(preferences.page.as_deref(), Some("memory"));
-    assert_eq!(preferences.range_minutes, Some(5));
-    assert_eq!(preferences.hidden_series, ["cpu\tSafari"]);
+    assert_eq!(preferences, Preferences::default());
+    assert_eq!(std::fs::read_to_string(backup).unwrap(), "first");
+    assert_eq!(
+        std::fs::read_to_string(directory.path("preferences.json.corrupt.1")).unwrap(),
+        "{}"
+    );
+
+    std::fs::write(directory.file(), "third").unwrap();
+    assert!(load(&directory.file()).is_err());
+    assert_eq!(std::fs::read_to_string(directory.file()).unwrap(), "third");
+}
+
+#[test]
+fn a_preference_file_missing_a_required_setting_is_set_aside() {
+    // Load preferences missing the motion setting and check that recovery preserves the file.
+    let directory = Directory::new("incomplete");
+    let text = r#"{"window":null,"page":"memory","range_minutes":5,"hidden_series":[]}"#;
+    std::fs::write(directory.file(), text).unwrap();
+
+    let preferences = load(&directory.file()).unwrap();
+
+    assert_eq!(preferences, Preferences::default());
+    assert_eq!(
+        std::fs::read_to_string(directory.path("preferences.json.corrupt")).unwrap(),
+        text
+    );
 }
 
 #[gpui::test]
@@ -150,7 +170,7 @@ fn sets_a_file_too_large_to_read_aside() {
     // Goal: a file grown past what is read is never parsed, however valid its start.
     // Method: write valid preferences padded one byte past the bound, and read them.
     let directory = Directory::new("oversized");
-    let mut text = b"{\"range_minutes\": 5}".to_vec();
+    let mut text = serde_json::to_vec(&Preferences::default()).unwrap();
     text.resize(FILE_BYTES_MAX + 1, b' ');
     std::fs::write(directory.file(), &text).unwrap();
 
@@ -279,8 +299,11 @@ fn bounds_the_hidden_series_it_reads() {
     let hidden: Vec<String> = (0..=HIDDEN_SERIES_MAX)
         .map(|index| format!("cpu\tApp {index}"))
         .collect();
-    let text = serde_json::json!({ "hidden_series": hidden }).to_string();
-    std::fs::write(directory.file(), text).unwrap();
+    let preferences = Preferences {
+        hidden_series: hidden,
+        ..Preferences::default()
+    };
+    std::fs::write(directory.file(), serde_json::to_vec(&preferences).unwrap()).unwrap();
 
     let read = load(&directory.file()).unwrap();
 
@@ -435,13 +458,15 @@ fn opens_a_window_that_keeps_no_preferences_and_names_no_range_at_the_history(
 }
 
 #[test]
-fn drops_a_page_this_build_does_not_have() {
-    // Goal: a page removed or renamed since the file was saved opens the window on its usual
-    // page, and costs nothing else the file holds.
-    // Method: write a page no route has, with a range, and read them.
+fn drops_an_unknown_page() {
+    // Save an invalid route with a valid range and check that only the range survives.
     let directory = Directory::new("unknown-page");
-    let text = serde_json::json!({ "page": "removed", "range_minutes": 5 }).to_string();
-    std::fs::write(directory.file(), text).unwrap();
+    let preferences = Preferences {
+        page: Some("unknown".into()),
+        range_minutes: Some(5),
+        ..Preferences::default()
+    };
+    std::fs::write(directory.file(), serde_json::to_vec(&preferences).unwrap()).unwrap();
 
     let read = load(&directory.file()).unwrap();
 

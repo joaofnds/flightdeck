@@ -59,15 +59,9 @@ another protocol, from a process of another build, ends that process. A Quit ask
 to stop with SIGTERM, so it seals its last file, and kills its process group if it has not
 exited within five seconds.
 
-Before starting the user's collector, the [upgrade](../collector/src/recording/upgrade.rs)
-asks the old recorder to stop through the control file in
-`~/Library/Application Support/Flightdeck/flightdeck.recording`. It must hold the old writer's
-locks before importing its retention period. A period already saved in the new recording wins.
-The histories stay separate. The [background check](../desktop/src/older_recording.rs)
-uses the old recording's retention clock and [publication metadata](../collector/src/recording/age.rs)
-to verify the age of the newest reading. It preserves the directory when it cannot establish
-ownership or expiry. The [collector guide](collector.md#the-recording-an-older-version-kept)
-describes the grace period, recovery records and interruption checks.
+Both the foreground app and the agent [prepare the same recording](../desktop/src/live_launch.rs).
+The collector opens it under an exclusive writer lock. Its retention period governs that
+directory alone. Startup never searches for other recordings to stop, import or delete.
 
 | Part | Responsibility | Starting point |
 | --- | --- | --- |
@@ -315,7 +309,6 @@ measures a show, a range switch, a navigation and a hold.
 | --- | --- |
 | Who starts, restarts and stops the recording process? | [`live_launch.rs`](../desktop/src/live_launch.rs), [`recording_process.rs`](../desktop/src/recording_process.rs), [`recording_process_policy.rs`](../desktop/src/recording_process_policy.rs), [`recording_process_tests.rs`](../desktop/src/recording_process_tests.rs), [`recording_process_policy_tests.rs`](../desktop/src/recording_process_policy_tests.rs) |
 | What does the recording process write and tell the app? | [`files_run.rs`](../collector/src/files_run.rs), [`lifecycle.rs`](../recording_files/src/lifecycle.rs), [`files_state.rs`](../collector/tests/files_state.rs), [`files_kill.rs`](../collector/tests/files_kill.rs) |
-| What happens to the recording an older version kept? | [`older_recording.rs`](../desktop/src/older_recording.rs), [`older_recording_tests.rs`](../desktop/src/older_recording_tests.rs) |
 | How does the app become launchd's agent, and hand an open window to it? | [`agent.rs`](../desktop/src/agent.rs), [`agent_tests.rs`](../desktop/src/agent_tests.rs), [`agent_handover.rs`](../desktop/src/agent_handover.rs) |
 | What survives closing the window? | [`live_background.rs`](../desktop/src/live_background.rs), [`live_background_tests.rs`](../desktop/src/live_background_tests.rs) |
 | When does a page read the files, and which charts read them? | [`live_files_chart.rs`](../desktop/src/live_files_chart.rs), [`live_files_watch.rs`](../desktop/src/live_files_watch.rs), [`live_files_chart_tests.rs`](../desktop/src/live_files_chart_tests.rs), [`live_files_watch_tests.rs`](../desktop/src/live_files_watch_tests.rs) |

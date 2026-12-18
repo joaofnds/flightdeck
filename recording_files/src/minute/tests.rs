@@ -660,10 +660,7 @@ fn line_summaries_read(bytes: &[u8]) -> Vec<(Line, [SeriesSummary; SPANS])> {
         .0
         .iter()
         .filter_map(|column| match super::ids::column_of(column.id) {
-            Some(super::ids::Column::LineSummary { resolution, code }) => {
-                assert_eq!(resolution, super::ids::TEN_SECONDS);
-                Some(code)
-            }
+            Some(super::ids::Column::LineSummary { code }) => Some(code),
             _ => None,
         })
         .collect();
@@ -801,9 +798,9 @@ fn a_line_this_build_does_not_know_reads_as_missing() {
     assert!(renamed.is_line());
     assert_eq!(Summarized::line(u16::MAX), None);
     let (mut columns, fields) = columns_of(&valid, super::MINUTE_MAGIC);
-    let id = ids::line_summary(ids::TEN_SECONDS, renamed.code());
+    let id = ids::line_summary(renamed.code());
     let column = columns.iter_mut().find(|column| column.id == id).unwrap();
-    column.id = ids::line_summary(ids::TEN_SECONDS, u16::MAX);
+    column.id = ids::line_summary(u16::MAX);
     let bytes = columns_written(&(columns, fields), super::MINUTE_MAGIC).unwrap();
 
     let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
@@ -844,6 +841,22 @@ fn a_seal_of_a_minute_of_every_line_allocates_nothing() {
 }
 
 #[test]
+fn refuses_minute_app_summaries_without_members() {
+    // Remove the members column from one tool's minute to check that its CPU
+    // summary cannot claim a reading with no evidence.
+    use super::{MINUTE_MAGIC, ids};
+    use crate::test_files::columns_written;
+    let mut columns = columns_of(&sealed(&open_minute(2, 1)), MINUTE_MAGIC);
+    columns.0.retain(|column| column.id != ids::MEMBERS);
+    let bytes = columns_written(&columns, MINUTE_MAGIC).unwrap();
+    let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
+
+    let read = minute.app_summaries(bytes.as_slice(), (0, false), 1);
+
+    assert_eq!(read, Err(crate::ReadError::Refused));
+}
+
+#[test]
 fn an_empty_app_summary_cannot_hide_a_recorded_member() {
     // Goal: a damaged summary cannot silently discard the measurements or losses of a member.
     // Method: keep the one tool's member rows, write its spans as absent with matching CRCs,
@@ -852,7 +865,7 @@ fn an_empty_app_summary_cannot_hide_a_recorded_member() {
     use crate::test_files::columns_written;
     let valid = sealed(&open_minute(2, 1));
     let (mut columns, fields) = columns_of(&valid, MINUTE_MAGIC);
-    let id = ids::app_summary(ids::TEN_SECONDS, 0);
+    let id = ids::app_summary(0);
     let column = columns.iter_mut().find(|column| column.id == id).unwrap();
     column.bytes = vec![0; SPANS];
     column.count = u32::try_from(SPANS).unwrap();
@@ -891,13 +904,12 @@ fn an_app_s_summary_sums_its_members_and_leaves_out_withheld_changes() {
 
 /// The seconds the process group `executable` of the App whose key ends with `app` holds under
 /// measure `measure` in the minute file `bytes`, each its offset in the file's seconds and its
-/// sum, read with the rows of that App's groups alone, or none where the file holds no column of
-/// them.
+/// sum, read with the rows of that App's groups alone.
 fn group_seconds_of(
     bytes: &[u8],
     (app, executable): (&[u8], &[u8]),
     measure: usize,
-) -> Option<Vec<(usize, AppSecond)>> {
+) -> Vec<(usize, AppSecond)> {
     let mut minute = MinuteFile::read(bytes).unwrap();
     let apps = minute.apps(bytes).unwrap();
     let app = u32::try_from(apps.iter().position(|(_, key)| key.ends_with(app)).unwrap()).unwrap();
@@ -910,14 +922,15 @@ fn group_seconds_of(
             .position(|(_, name)| name == executable)
             .unwrap();
     let mut seconds = Vec::new();
-    let held = minute
+    minute
         .group_seconds_rows(bytes, measure, groups.len(), rows, |group, second, sum| {
             if group == wanted {
                 seconds.push((second, sum));
             }
         })
         .unwrap();
-    held.then_some(seconds)
+
+    seconds
 }
 
 #[test]
@@ -937,7 +950,7 @@ fn a_process_group_s_second_sums_its_members_under_a_measure_the_overview_does_n
     };
     assert_eq!(
         seconds,
-        Some((0..60).map(|second| (second, both)).collect())
+        (0..60).map(|second| (second, both)).collect::<Vec<_>>()
     );
 }
 
@@ -950,7 +963,7 @@ fn a_group_s_second_sums_its_known_members_and_counts_withheld_ones_as_unknown()
     // across an exec at second 6, and read the third tool's group's seconds 4 to 7.
     let bytes = sealed(&open_minute(60, 3));
 
-    let seconds = group_seconds_of(&bytes, (b"tool-2", b"tool-2"), 0).unwrap();
+    let seconds = group_seconds_of(&bytes, (b"tool-2", b"tool-2"), 0);
 
     let known = |known_sum| AppSecond {
         known_sum,
@@ -989,7 +1002,7 @@ fn a_group_s_second_sums_each_of_its_members() {
     });
     let bytes = sealed(&open);
 
-    let seconds = group_seconds_of(&bytes, (b"Brave Browser.app", b"tool-10"), 0).unwrap();
+    let seconds = group_seconds_of(&bytes, (b"Brave Browser.app", b"tool-10"), 0);
 
     assert_eq!(
         seconds[19..21],
@@ -1022,48 +1035,28 @@ fn a_group_without_a_member_in_a_second_has_no_value_there() {
     // seconds its group holds.
     let bytes = sealed(&open_minute_without_a_row());
 
-    let seconds = group_seconds_of(&bytes, (b"tool-2", b"tool-2"), 1).unwrap();
+    let seconds = group_seconds_of(&bytes, (b"tool-2", b"tool-2"), 1);
 
     let held: Vec<usize> = seconds.iter().map(|&(second, _)| second).collect();
     assert_eq!(held, [0, 2, 3]);
 }
 
 #[test]
-fn a_file_without_the_groups_seconds_reads_none_of_them() {
-    // Goal: a minute file sealed before the seal wrote each process group's seconds reads as a
-    // gap for them, not as damage (docs/recording-format.md, Versions).
-    // Method: seal a minute, write it again without its column of the groups' CPU seconds, and
-    // read them.
+fn refuses_a_minute_without_group_seconds() {
+    // Remove the groups' resident memory column to check a missing column
+    // refuses the read before the reader hands back any group seconds.
     use super::{MINUTE_MAGIC, ids};
     use crate::test_files::{columns_of, columns_written};
     let mut columns = columns_of(&sealed(&open_minute(4, 3)), MINUTE_MAGIC);
     columns
         .0
-        .retain(|column| column.id != ids::group_seconds(0));
+        .retain(|column| column.id != ids::group_seconds(1));
     let bytes = columns_written(&columns, MINUTE_MAGIC).unwrap();
 
-    assert_eq!(group_seconds_of(&bytes, (b"tool-2", b"tool-2"), 0), None);
-}
+    let read = group_seconds_read(&bytes);
 
-#[test]
-fn a_file_with_each_app_s_seconds_reads_none_of_the_groups_seconds() {
-    // Goal: a minute file sealed while the seal wrote each App's seconds, one segment for each
-    // App under `SECONDS | 1 << 16 | measure`, reads as a gap for each process group's seconds,
-    // so no group draws another App's seconds (docs/recording-format.md, Versions).
-    // Method: seal a minute and write it again with its column of the groups' CPU seconds at
-    // the place each App's CPU seconds took, as such a file holds a column there, and read them.
-    use super::{MINUTE_MAGIC, ids};
-    use crate::test_files::{columns_of, columns_written};
-    let app_seconds_cpu = ids::SECONDS | (1 << 16);
-    let mut columns = columns_of(&sealed(&open_minute(4, 3)), MINUTE_MAGIC);
-    for column in &mut columns.0 {
-        if column.id == ids::group_seconds(0) {
-            column.id = app_seconds_cpu;
-        }
-    }
-    let bytes = columns_written(&columns, MINUTE_MAGIC).unwrap();
-
-    assert_eq!(group_seconds_of(&bytes, (b"tool-2", b"tool-2"), 0), None);
+    assert_eq!(read.held, Err(()));
+    assert_eq!(read.seconds, []);
 }
 
 #[test]
@@ -1327,7 +1320,7 @@ fn with_power_high(bytes: &[u8], bits: i64) -> Vec<u8> {
     use crate::varint::{Cursor, Writer};
 
     let (mut columns, fields) = columns_of(bytes, super::MINUTE_MAGIC);
-    let cpu = ids::machine_summary(ids::TEN_SECONDS, CPU_USER.reading);
+    let cpu = ids::machine_summary(CPU_USER.reading);
     let column = columns.iter_mut().find(|column| column.id == cpu).unwrap();
     let mut cursor = Cursor::new(&column.bytes);
     assert_eq!(cursor.unsigned().unwrap(), u64::from(CPU_USER.instance));
@@ -1346,7 +1339,7 @@ fn with_power_high(bytes: &[u8], bits: i64) -> Vec<u8> {
     let length = writer.length();
     raw.truncate(length);
     column.bytes = raw;
-    column.id = ids::machine_summary(ids::TEN_SECONDS, POWER);
+    column.id = ids::machine_summary(POWER);
     columns.sort_by_key(|column| column.id);
     columns_written(&(columns, fields), super::MINUTE_MAGIC).unwrap()
 }
@@ -1396,9 +1389,9 @@ fn a_minute_s_summaries_and_app_tables_lie_before_its_seconds() {
     let summaries = [
         ids::APPS,
         ids::GROUPS,
-        ids::app_summary(ids::TEN_SECONDS, 0),
-        ids::group_summary(ids::TEN_SECONDS, 0),
-        ids::machine_summary(ids::TEN_SECONDS, CPU_USER.reading),
+        ids::app_summary(0),
+        ids::group_summary(0),
+        ids::machine_summary(CPU_USER.reading),
     ];
 
     for id in summaries {
@@ -1417,7 +1410,7 @@ fn a_kept_reading_named_in_another_span_is_refused() {
     use crate::varint::{Cursor, Writer};
     let valid = sealed(&open_minute(60, 3));
     let (mut columns, fields) = columns_of(&valid, super::MINUTE_MAGIC);
-    let cpu = ids::machine_summary(ids::TEN_SECONDS, CPU_USER.reading);
+    let cpu = ids::machine_summary(CPU_USER.reading);
     let column = columns.iter_mut().find(|column| column.id == cpu).unwrap();
     let mut cursor = Cursor::new(&column.bytes);
     let instance = cursor.unsigned().unwrap();
@@ -1662,7 +1655,7 @@ fn with_group_seconds(edit: impl FnOnce(&mut Vec<u64>), count: impl FnOnce(u32) 
 #[derive(Debug, PartialEq)]
 struct GroupSecondsRead {
     seconds: Vec<(usize, usize, AppSecond)>,
-    held: Result<bool, ()>,
+    held: Result<(), ()>,
 }
 
 /// The `GroupSecondsRead` of the minute file `bytes`.
@@ -1727,7 +1720,7 @@ refused_group_seconds_cases! {
         },
         |count| count;
     refuses_a_group_second_of_more_members_than_a_second_holds:
-        |values| values[3] = u64::try_from(crate::bounds::READ_SECOND_PROCESSES_MAX).unwrap(),
+        |values| values[3] = u64::try_from(crate::bounds::SECOND_PROCESSES_MAX).unwrap(),
         |count| count;
     refuses_a_group_second_summing_past_what_a_minute_holds:
         |values| {
@@ -1759,7 +1752,7 @@ macro_rules! group_seconds_at_a_bound_cases {
 
             let read = group_seconds_read(&bytes);
 
-            assert_eq!(read.held, Ok(true));
+            assert_eq!(read.held, Ok(()));
             assert_eq!(read.seconds[0], (0, 0, $first));
         }
     )*};
@@ -1767,11 +1760,11 @@ macro_rules! group_seconds_at_a_bound_cases {
 
 group_seconds_at_a_bound_cases! {
     reads_a_group_second_of_as_many_members_as_a_second_holds:
-        |values| values[3] = u64::try_from(crate::bounds::READ_SECOND_PROCESSES_MAX - 1).unwrap(),
+        |values| values[3] = u64::try_from(crate::bounds::SECOND_PROCESSES_MAX - 1).unwrap(),
         AppSecond {
             known_sum: 1 << 20,
             known: 1,
-            unknown: u32::try_from(crate::bounds::READ_SECOND_PROCESSES_MAX - 1).unwrap(),
+            unknown: u32::try_from(crate::bounds::SECOND_PROCESSES_MAX - 1).unwrap(),
         };
     reads_a_group_second_summing_what_a_minute_holds:
         |values| {
@@ -1831,7 +1824,7 @@ fn processes_and_events_out_of_order_read_back() {
     assert_eq!(read.seconds, open.seconds);
 }
 
-/// The length and CRC32C of each chunked seal, including the optional member
+/// The length and CRC32C of each chunked seal, including the member
 /// and machine coverage columns. The adjacent test compares both seal paths.
 const SEALED: [(&str, usize, u32); 5] = [
     ("sixty seconds of twelve processes", 10_906, 828_021_982),
@@ -1960,12 +1953,19 @@ fn digest(bytes: &[u8]) -> (usize, u32) {
 }
 
 #[test]
+fn recognizes_only_ten_second_app_summaries_in_a_minute() {
+    // Clear the ten-second field of the CPU summary id and check that
+    // the directory reader no longer identifies the column.
+    use super::ids;
+    let id = ids::app_summary(0) & !(1 << 32);
+    assert_eq!(ids::column_of(id), None);
+}
+
+#[test]
 fn each_column_id_names_the_column_it_was_made_for() {
     // Goal: a tool that reads a minute file's directory names each column by the id the encoder
     // gave it, so a change to how ids are laid out cannot name a column wrongly.
-    // Method: make the id of every kind of column, each reading and measure, a summary of each
-    // resolution, a line's included, and a whole-Mac series, read each back, and read an id no
-    // column has.
+    // Method: read back the id of every kind of column and an id no column has.
     use super::ids::{self, Column};
     let mut made = vec![
         (ids::APPS, Column::Apps),
@@ -2016,42 +2016,26 @@ fn each_column_id_names_the_column_it_was_made_for() {
 }
 
 /// The id and column of every summary: of each App and each group under each measure, of a
-/// whole-Mac reading and of a line, at each resolution.
+/// whole-Mac reading and of a line.
 fn each_column_id_names_the_column_it_was_made_for_summaries() -> Vec<(u64, super::ids::Column)> {
     use super::ids::{self, Column};
     let mut made = Vec::new();
-    for resolution in [ids::MINUTES, ids::TEN_SECONDS] {
-        for measure in 0..MEASURES.len() {
-            made.push((
-                ids::app_summary(resolution, measure),
-                Column::AppSummary {
-                    resolution,
-                    measure,
-                },
-            ));
-            made.push((
-                ids::group_summary(resolution, measure),
-                Column::GroupSummary {
-                    resolution,
-                    measure,
-                },
-            ));
-        }
+    for measure in 0..MEASURES.len() {
+        made.push((ids::app_summary(measure), Column::AppSummary { measure }));
         made.push((
-            ids::machine_summary(resolution, CPU_USER.reading),
-            Column::MachineSummary {
-                resolution,
-                reading: CPU_USER.reading,
-            },
-        ));
-        made.push((
-            ids::line_summary(resolution, Line::Power.code()),
-            Column::LineSummary {
-                resolution,
-                code: Line::Power.code(),
-            },
+            ids::group_summary(measure),
+            Column::GroupSummary { measure },
         ));
     }
+
+    let reading = CPU_USER.reading;
+    let code = Line::Power.code();
+    made.push((
+        ids::machine_summary(reading),
+        Column::MachineSummary { reading },
+    ));
+    made.push((ids::line_summary(code), Column::LineSummary { code }));
+
     made
 }
 
@@ -2140,7 +2124,7 @@ macro_rules! changed_between_passes_cases {
     };
 }
 
-/// Both versions take twelve bytes. The column length cannot distinguish them.
+/// Both exits take twelve bytes. The column length cannot distinguish them.
 fn equal_length_exit(extended: bool) -> DecodedFile {
     let mut file = open_minute(1, 1);
     file.tables.processes[0].identity.unique_id = 0;
@@ -2189,7 +2173,7 @@ changed_between_passes_cases! {
             file.network[0].bytes.other_rx = 1;
             file
         }, 2;
-    the_last_pass_cannot_put_exit_evidence_in_a_legacy_column:
+    the_last_pass_cannot_add_exit_evidence_to_a_six_field_event:
         equal_length_exit(false), equal_length_exit(true), 1;
     a_pass_naming_a_whole_mac_series_the_census_did_not_list_fails:
         open_minute(4, 3),
@@ -2278,14 +2262,57 @@ fn a_seal_whose_events_meet_a_full_disk_fails_with_the_full_disk() {
 }
 
 #[test]
+fn a_seal_refuses_a_decoded_tick_with_one_event_too_many() {
+    // Both ticks fit separately. Reassign the final event without changing the table.
+    let mut open = open_minute_with(2, 1, |offset, second| {
+        let numbers = if offset == 0 {
+            1..=16_384
+        } else {
+            16_385..=16_385
+        };
+        for number in numbers {
+            second.events.push(SecondEvent {
+                exit: None,
+                number,
+                kind: EventKind::Exec,
+                identity: second.processes[0].identity,
+                program: 0,
+            });
+        }
+    });
+    open.seconds[0].events.end = 16_385;
+    open.seconds[1].events.start = 16_385;
+
+    assert_seal_refused(&open);
+}
+
+#[test]
+fn a_seal_refuses_a_decoded_tick_with_one_coalition_too_many() {
+    // Combine two ticks of distinct coalitions without changing any coalition's readings.
+    let mut open = two_ticks_of_coalitions();
+    open.seconds[0].coalitions.end = 28_385;
+    open.seconds[1].coalitions.start = 28_385;
+
+    assert_seal_refused(&open);
+}
+
+fn assert_seal_refused(open: &DecodedFile) {
+    let mut bytes = Vec::new();
+    let sealed = MinuteEncoder::new().encode(open, 1_234, &mut bytes);
+
+    assert_eq!(sealed.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+    assert!(bytes.is_empty());
+}
+
+#[test]
 fn a_sealed_tick_past_the_reader_process_limit_is_refused() {
-    // Keep the tick bound even if the file fits. Move every process to tick one.
-    let open = open_minute_with(2, 15_217, |offset, second| {
+    // Exceed the tick limit by one row. Move every process to tick one.
+    let open = open_minute_with(2, 14_193, |offset, second| {
         if offset == 1 {
             second.processes.pop().unwrap();
             for row in &mut second.processes {
-                row.identity.unique_id += 15_217;
-                row.identity.pid += 15_217;
+                row.identity.unique_id += 14_193;
+                row.identity.pid += 14_193;
             }
         }
     });
@@ -2295,13 +2322,19 @@ fn a_sealed_tick_past_the_reader_process_limit_is_refused() {
 
 #[test]
 fn a_sealed_tick_past_the_reader_coalition_limit_is_refused() {
-    // Keep the tick bound even if the file fits. Move every coalition to tick one.
-    let open = open_minute_with(2, 1, |offset, second| {
+    // Exceed the tick limit by one row. Move every coalition to tick one.
+    let open = two_ticks_of_coalitions();
+
+    assert_crowded_tick_refused(&open, super::ids::COALITION_PRESENCE);
+}
+
+fn two_ticks_of_coalitions() -> DecodedFile {
+    open_minute_with(2, 1, |offset, second| {
         second.coalitions.clear();
         let owners = if offset == 0 {
-            1..=15_217
+            1..=14_193
         } else {
-            15_218..=30_433
+            14_194..=28_385
         };
         for coalition in owners {
             second.coalitions.push(SecondCoalition {
@@ -2309,9 +2342,7 @@ fn a_sealed_tick_past_the_reader_coalition_limit_is_refused() {
                 usage: Usage::read([0; crate::second::COALITION_READINGS]),
             });
         }
-    });
-
-    assert_crowded_tick_refused(&open, super::ids::COALITION_PRESENCE);
+    })
 }
 
 fn assert_crowded_tick_refused(open: &DecodedFile, presence: u64) {
@@ -2322,8 +2353,8 @@ fn assert_crowded_tick_refused(open: &DecodedFile, presence: u64) {
         .find(|column| column.id == presence)
         .unwrap();
     // Each owner has one row. Change only which tick it belongs to.
-    assert_eq!(column.count, 2 * 30_433);
-    column.bytes = [1, 0].repeat(30_433);
+    assert_eq!(column.count, 2 * 28_385);
+    column.bytes = [1, 0].repeat(28_385);
     let bytes = crate::test_files::columns_written(&columns, super::MINUTE_MAGIC).unwrap();
     let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
 
@@ -2344,8 +2375,8 @@ fn a_sealed_tick_past_the_reader_event_limit_is_refused() {
         .find(|column| column.id == super::ids::EVENTS)
         .unwrap();
     // Signed varints for tick change, number change, process change, exec, coalition, notice.
-    events.bytes = [0, 2, 0, 4, 0, 0].repeat(18_433);
-    events.count = 6 * 18_433;
+    events.bytes = [0, 2, 0, 4, 0, 0].repeat(16_385);
+    events.count = 6 * 16_385;
     let bytes = crate::test_files::columns_written(&columns, super::MINUTE_MAGIC).unwrap();
     let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
 

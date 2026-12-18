@@ -129,14 +129,14 @@ impl MemberStatus {
 
 impl MinuteFile {
     /// Hands the requested owner, tick, span and status to the reader once for
-    /// each member. A minute from before the optional column returns false.
+    /// each member.
     pub(crate) fn members(
         &mut self,
         file: &(impl ReadAt + ?Sized),
         (measure, groups): (usize, bool),
         owners: usize,
         mut each: impl FnMut(usize, usize, usize, Member),
-    ) -> Result<bool, ReadError> {
+    ) -> Result<(), ReadError> {
         assert!(measure < MEASURES.len());
         self.member_statuses(file, groups, owners, |owner, tick, status| {
             each(owner, tick, status.span(), status.member(measure));
@@ -144,18 +144,14 @@ impl MinuteFile {
     }
 
     /// Hands the requested owner, tick and checked status of every measure to the reader once
-    /// for each member, so a reader of several measures parses and checks the column once. A
-    /// minute from before the optional column returns false.
+    /// for each member, so a reader of several measures parses and checks the column once.
     pub(crate) fn member_statuses(
         &mut self,
         file: &(impl ReadAt + ?Sized),
         groups: bool,
         owners: usize,
         mut each: impl FnMut(usize, usize, MemberStatus),
-    ) -> Result<bool, ReadError> {
-        if self.columns.entry(MEMBERS).is_none() {
-            return Ok(false);
-        }
+    ) -> Result<(), ReadError> {
         let seconds = self.header.seconds;
         let (entry, bytes) = self.column(file, MEMBERS)?;
         let rows = usize_from_u32(entry.value_count);
@@ -182,6 +178,6 @@ impl MinuteFile {
         if !cursor.is_empty() {
             return Err(ReadError::Refused);
         }
-        Ok(true)
+        Ok(())
     }
 }

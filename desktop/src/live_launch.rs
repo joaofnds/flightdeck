@@ -1,3 +1,4 @@
+use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 
 use gpui::{App, WindowOptions, px, size};
@@ -15,8 +16,6 @@ mod app_nap;
 mod background;
 #[path = "collector_lifecycle_application.rs"]
 mod collection;
-#[path = "older_recording.rs"]
-mod older_recording;
 #[path = "live_preferences.rs"]
 mod preferences;
 #[path = "recording_process.rs"]
@@ -51,16 +50,8 @@ pub fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
         agent::Next::InPlace => {}
     }
     let control = control(options)?;
-    let files = files(options)?;
-    let older_expiry = older_recording_switch(options, &files)?;
-    let collector = session(&files)?;
+    let (installed, files) = prepare(options, std::env::var_os("HOME").as_deref())?;
     let controlled = control.is_some();
-    let reopening = (users_own(options) || controlled).then(|| background::Reopening {
-        hardware: options.hardware,
-        files: files.clone(),
-        controlled,
-    });
-    let preferences_path = preferences_path(options);
     let opening = Opening {
         state: None,
         start: start(options, files),
@@ -69,19 +60,11 @@ pub fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
     };
     let application = crate::diagnostics::application();
     crate::diagnostics::verify_text_backend(&application.text_system())?;
-    if reopening.is_some() {
+    if installed.reopening.is_some() {
         application.on_reopen(background::show);
     }
     application.run(move |cx: &mut App| {
-        run_install(
-            Installed {
-                collector,
-                preferences_path,
-                reopening,
-                older_expiry,
-            },
-            cx,
-        );
+        run_install(installed, cx);
         if let Err(error) = open_window(opening, cx) {
             eprintln!("Live window failed: {error}");
             cx.quit();
@@ -90,14 +73,11 @@ pub fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// What a live app runs on before its first window: the recording, the user's preferences, and,
-/// for the user's own window, what keeps collection running with it shut and what deletes the
-/// older recording by the retention period.
+/// The recording, preferences and window the app keeps across window closes.
 struct Installed {
     collector: Box<recording_process::RecordingProcess>,
     preferences_path: Option<PathBuf>,
     reopening: Option<background::Reopening>,
-    older_expiry: Option<older_recording::Expiry>,
 }
 
 /// Installs what `installed` holds in the app. An app with no window to reopen quits when its
@@ -107,13 +87,9 @@ fn run_install(installed: Installed, cx: &mut App) {
         collector,
         preferences_path,
         reopening,
-        older_expiry,
     } = installed;
     cx.set_global(app_nap::AppNapExemption::begin());
     collection::install(collector, cx);
-    if let Some(older_expiry) = older_expiry {
-        older_recording::expiry_keep(older_expiry, cx);
-    }
     if let Some(preferences_path) = preferences_path {
         preferences::install(preferences_path, cx);
     }
@@ -173,32 +149,6 @@ struct Opening {
     /// Whether the app takes the control socket's commands, so the window reads its pages
     /// while hidden.
     controlled: bool,
-}
-
-/// Whether the window is the user's own, on the screen until they close it and recording into
-/// their own recording, which a launch that names no files opens. A window that observes a build,
-/// timed or under the control socket, records into files the launch names, so it never costs the
-/// user their recording. Only the user's own window keeps their preferences, deletes an older
-/// version's recording and asks that recording's recorder to stop. It outlives its closing, as
-/// does a window under the control socket, whose commands close it and show it again.
-fn users_own(options: &Options) -> bool {
-    options.files.is_none()
-}
-
-/// Where the user's preferences are kept, or none for a window that is not theirs. A launch
-/// that cannot find them goes on without them.
-fn preferences_path(options: &Options) -> Option<PathBuf> {
-    if !users_own(options) {
-        return None;
-    }
-
-    match preferences::path() {
-        Ok(path) => Some(path),
-        Err(error) => {
-            eprintln!("Flightdeck keeps no preferences this run: {error}");
-            None
-        }
-    }
 }
 
 fn open_window(opening: Opening, cx: &mut App) -> Result<(), String> {
@@ -326,54 +276,46 @@ fn create_dashboard_new(page: String, start: &Start, cx: &mut App) -> gpui::Enti
     )
 }
 
-/// The files the launch records into through the recording process: those `--files` names, or,
-/// for the user's own window, the files recording in the user's Flightdeck folder.
-fn files(options: &Options) -> Result<PathBuf, Box<dyn std::error::Error>> {
-    if let Some(files) = &options.files {
-        return Ok(files.clone());
-    }
-
-    Ok(application_support()?.join("recording"))
-}
-
-/// The recording an older version kept in the user's Flightdeck folder, whose recorder the user's
-/// own window asks to stop, whose retention period it takes, and which it deletes once its newest
-/// second leaves that period.
-fn older_recording_root() -> Result<PathBuf, Box<dyn std::error::Error>> {
-    Ok(application_support()?.join("flightdeck.recording"))
-}
-
-/// For the user's own window, ends the recording an older version kept in the user's Flightdeck
-/// folder and gives what deletes it by the retention period of `files`. Another window leaves it
-/// alone, since its files are not the user's recording.
-fn older_recording_switch(
+/// Prepare the same recording for a plain launch and the launch agent. A launch naming
+/// files keeps its data separate from the user's preferences and recording.
+fn prepare(
     options: &Options,
-    files: &std::path::Path,
-) -> Result<Option<older_recording::Expiry>, Box<dyn std::error::Error>> {
-    if !users_own(options) {
-        return Ok(None);
-    }
-
-    let older = older_recording_root()?;
-    let expiry = older_recording::Expiry::begin(&older, files)
-        .map_err(|error| format!("Could not verify prior recording and retention. {error}"))?;
-    Ok(Some(expiry))
-}
-
-/// The directory Flightdeck keeps the user's files in.
-fn application_support() -> Result<PathBuf, String> {
-    let home = std::env::var_os("HOME").ok_or("HOME is unavailable")?;
-    Ok(PathBuf::from(home).join("Library/Application Support/Flightdeck"))
-}
-
-/// What records for the window `run` opens: the recording process on `files`.
-fn session(
-    files: &std::path::Path,
-) -> Result<Box<recording_process::RecordingProcess>, Box<dyn std::error::Error>> {
-    Ok(Box::new(recording_process::RecordingProcess::new(
+    home: Option<&std::ffi::OsStr>,
+) -> Result<(Installed, PathBuf), Box<dyn std::error::Error>> {
+    let (files, preferences_path) = if let Some(files) = &options.files {
+        (files.clone(), None)
+    } else {
+        let support = crate::performance::users_own_folder(home)?;
+        // The recorder creates the recording itself and can start before preferences save.
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(preferences::DIRECTORY_MODE)
+            .create(&support)?;
+        (
+            support.join("recording"),
+            Some(support.join(preferences::FILE_NAME)),
+        )
+    };
+    let controlled = options.control.is_some();
+    let agent = options.agent == Some(crate::agent::Request::Run);
+    let reopening =
+        (options.files.is_none() || controlled || agent).then(|| background::Reopening {
+            hardware: options.hardware,
+            files: files.clone(),
+            controlled,
+        });
+    let collector = Box::new(recording_process::RecordingProcess::new(
         recording_process::Configuration {
             binary: collector::helpers::helper("collector")?,
-            recording: files.to_owned(),
+            recording: files.clone(),
         },
-    )))
+    ));
+
+    let installed = Installed {
+        collector,
+        preferences_path,
+        reopening,
+    };
+
+    Ok((installed, files))
 }

@@ -403,7 +403,7 @@ mod tests {
     fn root(name: &str) -> PathBuf {
         let root =
             scratch::directory().join(format!("flightdeck-reporter-{name}-{}", std::process::id()));
-        collector::recording::private::create_private_dir(&root).unwrap();
+        recording_files::lifecycle::root_open(&root).unwrap();
         eprintln!("reporter controller root={}", root.display());
 
         root

@@ -150,7 +150,7 @@ fn summary(mode: &str, end: u64, identity: &str, mut measured: Value, memory: &V
         "revision":std::env::var("R7_REVISION").ok(),"exclusive_end":end,
         "measurements":measured,"memory":memory,"memory_overruns":breaches,
         "pending":["B1-B8 and capacity jobs","continuous combined footprint","controlled builds",
-          "isolated agent presentation and freshness","upgrade and rollback","CPU windows"]})
+          "isolated agent presentation and freshness","CPU windows"]})
 }
 
 struct Suite<'a> {

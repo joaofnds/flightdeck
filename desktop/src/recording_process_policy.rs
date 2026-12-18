@@ -18,7 +18,7 @@ const WAIT_MAX: Duration = Duration::from_secs(300);
 /// retries, since a process that cannot start would fail every start.
 const QUICK_EXIT_LIMIT: Duration = Duration::from_secs(10);
 const QUICK_EXITS_MAX: u32 = 3;
-/// How long a started process may say nothing past its protocol before the window says so.
+/// How long to wait for the first progress report before warning the user.
 const SILENCE_LIMIT: Duration = Duration::from_secs(10);
 /// Allow two missed one-second samples before reporting a stall on the third.
 const STALL_LIMIT: Duration = Duration::from_secs(3);
@@ -62,7 +62,7 @@ enum State {
         greeted: bool,
         /// What it wrote last of its state.
         told: Told,
-        /// A pass may finish before the first sample. Older processes never report cleanup.
+        /// A pass may finish before the first sample.
         cleanup: Option<Cleanup>,
         /// Whether a minute still awaits a retry, independent of any pause.
         unsaved: bool,
@@ -76,14 +76,13 @@ enum State {
 }
 
 enum Told {
-    Nothing,
-    Recording,
+    Starting,
     /// Paused, for the reason the process gave.
     Paused(String),
     Watching(Watch),
 }
 
-/// Only helpers that have sent progress are expected to keep sending it.
+/// Progress reports carry the tick positions used to detect stalls.
 struct Watch {
     latest: Progress,
     received: Duration,
@@ -119,7 +118,7 @@ impl Policy {
         self.state = State::Running {
             started: now,
             greeted: false,
-            told: Told::Nothing,
+            told: Told::Starting,
             cleanup: None,
             unsaved: false,
             stopping: None,
@@ -176,7 +175,7 @@ impl Policy {
                 watch.pause = None;
             }
         } else if line == told::RECORDING {
-            *told = Told::Recording;
+            *told = Told::Starting;
         } else if let Some(why) = line.strip_prefix(told::PAUSED) {
             *told = Told::Paused(reason_bounded(why));
         }
@@ -273,9 +272,8 @@ impl Policy {
             } => {
                 let recording = match told {
                     Told::Watching(watch) => watch.status(now, *unsaved),
-                    Told::Recording => unsaved.then(|| DEFERRED.to_owned()),
                     Told::Paused(reason) => Some(format!("Recording paused: {reason}")),
-                    Told::Nothing => Some(status_starting(now.saturating_sub(*started))),
+                    Told::Starting => Some(status_starting(now.saturating_sub(*started))),
                 };
                 let warning = cleanup.as_ref().and_then(status_cleanup);
                 let notice = match (recording, warning) {
@@ -332,7 +330,7 @@ impl Told {
                     pause = Some(std::mem::take(reason));
                     None
                 }
-                Self::Nothing if latest.appended == 0 => Some(status_starting(Duration::ZERO)),
+                Self::Starting if latest.appended == 0 => Some(status_starting(Duration::ZERO)),
                 _ => None,
             }
         } else {
@@ -436,13 +434,13 @@ fn status_restart(left: Duration, reason: &str) -> String {
     format!("Recording restarts in {left_seconds} s: {reason}")
 }
 
-/// The notice of a process that has run for `ran` and not yet said it records.
+/// The notice of a process that has run for `ran` without a progress report.
 fn status_starting(ran: Duration) -> String {
     if ran < SILENCE_LIMIT {
         return "Starting the recording".to_owned();
     }
     format!(
-        "Starting the recording: the recording process has said nothing for {} s",
+        "Starting the recording: no recording progress for {} s",
         ran.as_secs()
     )
 }

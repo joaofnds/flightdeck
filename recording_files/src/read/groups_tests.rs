@@ -540,9 +540,8 @@ fn a_members_column_with_a_byte_past_its_members_refuses_every_measure() {
 }
 
 #[test]
-fn a_minute_sealed_before_the_members_column_reads_as_under_each_measure_alone() {
-    // Goal: a minute sealed before the seal wrote the members column reads its groups under many
-    // measures at once as under each alone, and loses no second for the missing column.
+fn refuses_group_readings_without_members_under_each_measure() {
+    // Goal: a missing members column costs each requested measure the minute's readings.
     // Method: remove the first minute's members column from the recording of `record_statuses`
     // and read Steady's groups over that minute under every measure at once and each alone.
     let (_scratch, path, first) = statuses_sealed("read-groups-members-absent");
@@ -552,8 +551,10 @@ fn a_minute_sealed_before_the_members_column_reads_as_under_each_measure_alone()
 
     let together = groups_read(&path, first..first + MINUTE, &DESKTOP_MEASURES);
 
-    assert!(!together.incomplete());
-    assert_eq!(keys(&together.ranked_groups(CPU).unwrap()).len(), 2);
+    assert!(together.incomplete());
+    let groups = together.ranked_groups(CPU).unwrap();
+    assert_eq!(groups.evidence().refused, MINUTE);
+    assert!(groups.ranked().is_empty());
     assert_read_as_alone(&together, &path, first..first + MINUTE);
 }
 

@@ -160,7 +160,7 @@ fn build_with_lock(inputs: &Inputs, bundle: &std::fs::File) -> io::Result<()> {
 
 fn write_bundle(inputs: &Inputs) -> io::Result<()> {
     let contents = inputs.output.join("Contents");
-    let retired = inspect_output(&contents, true)?;
+    inspect_output(&contents, true)?;
     let packaged = contents.join("MacOS/flightdeck");
     std::fs::create_dir_all(contents.join("MacOS"))?;
     std::fs::create_dir_all(contents.join("Resources"))?;
@@ -174,26 +174,7 @@ fn write_bundle(inputs: &Inputs) -> io::Result<()> {
     for (name, bytes) in RESOURCES {
         std::fs::write(contents.join(name), bytes)?;
     }
-    retire(&retired)?;
     validate_bundle(&packaged, Some(inputs.identity)).map(|_identity| ())
-}
-
-/// Keep the old file open so a replacement cannot reuse its identity during the build.
-struct Retired {
-    path: PathBuf,
-    file: std::fs::File,
-}
-
-fn retire(retired: &[Retired]) -> io::Result<()> {
-    for old in retired {
-        let before = old.file.metadata()?;
-        let now = old.path.symlink_metadata()?;
-        if (before.dev(), before.ino()) != (now.dev(), now.ino()) {
-            return Err(unexpected_entry(&old.path));
-        }
-        std::fs::remove_file(&old.path)?;
-    }
-    Ok(())
 }
 
 fn inspect_path(path: &Path, directory: bool) -> io::Result<()> {
@@ -206,10 +187,8 @@ fn inspect_path(path: &Path, directory: bool) -> io::Result<()> {
     }
 }
 
-/// Only a rebuild may replace a staged copy or retire the previous pipeline.
-/// Check every destination before the first write.
-fn inspect_output(contents: &Path, rebuilding: bool) -> io::Result<Vec<Retired>> {
-    const RETIRED: [&str; 2] = ["recorder", "persister"];
+/// Check every destination before the first write. Only a rebuild may replace staged copies.
+fn inspect_output(contents: &Path, rebuilding: bool) -> io::Result<()> {
     let helpers = contents.join(BUNDLE_HELPERS);
     let bundle = contents.parent().ok_or(io::ErrorKind::InvalidInput)?;
     inspect_path(bundle, true)?;
@@ -229,11 +208,10 @@ fn inspect_output(contents: &Path, rebuilding: bool) -> io::Result<Vec<Retired>>
         inspect_path(&contents.join(name), false)?;
     }
 
-    let mut retired = Vec::new();
     if !helpers.try_exists()? {
-        return Ok(retired);
+        return Ok(());
     }
-    let limit = 2 * HELPERS.len() + RETIRED.len();
+    let limit = 2 * HELPERS.len();
     for (index, entry) in std::fs::read_dir(helpers)?.take(limit + 1).enumerate() {
         let entry = entry?;
         let name = entry.file_name();
@@ -252,16 +230,10 @@ fn inspect_output(contents: &Path, rebuilding: bool) -> io::Result<Vec<Retired>>
         {
             continue;
         }
-        if !rebuilding || !RETIRED.iter().any(|previous| name == *previous) {
-            return Err(unexpected_entry(&path));
-        }
-        validate_executable(&path)?;
-        retired.push(Retired {
-            file: std::fs::File::open(&path)?,
-            path,
-        });
+        return Err(unexpected_entry(&path));
     }
-    Ok(retired)
+
+    Ok(())
 }
 
 fn unexpected_entry(path: &Path) -> io::Error {

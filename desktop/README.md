@@ -294,14 +294,8 @@ what it saw, with the `hovers` report under that name, so a build without the `a
 feature also shows how long the hovers made in it took. A timed window and a window under the
 control socket each need `--files`, so neither records into the user's own recording.
 
-A default launch asks the previous recorder in
-`~/Library/Application Support/Flightdeck/flightdeck.recording` to stop. It allows up to
-ten seconds for the previous recorder to finish saving. If the wait expires, quit the
-old app, let it finish saving and retry. The app verifies the previous preference and
-keeps any explicit period already saved in Settings. It reads legacy metadata only.
-Both recordings use the chosen period, each on its own clock. Uncertain age or ownership
-keeps the older directory. See [how retirement works](../docs/collector.md#the-recording-an-older-version-kept)
-and [how to inspect a private copy with the matching reader](../docs/legacy-inspection.md).
+The app reads the retention setting from its recording and defaults to one day.
+It leaves other directories in Application Support untouched.
 
 A default launch keeps running once its window closes, with no Dock icon, so collection goes on
 and no reading is missed. Its item in the menu bar brings the window back, as does opening the

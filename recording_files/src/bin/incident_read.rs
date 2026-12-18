@@ -9,7 +9,8 @@
 //! the probe name or "-". Events end with kind, number and notice codes from the file.
 //! An extended exit adds a lifetime line with the same place and process, event number,
 //! user, system, start and exit ns, parent ID and original version, first and last image
-//! ticks and watched ID. A reason replaces a missing reading. Legacy exits have no such line.
+//! ticks and watched ID. A reason replaces a missing reading. Only exits with evidence
+//! have this line.
 //! Where only a minimum is known, the user, system and start fields hold
 //! "minimum-user-ns:N", "minimum-system-ns:N" and "minimum-reason:REASON", which are
 //! never numbers, so a reader that takes numeric fields as final CPU skips them.

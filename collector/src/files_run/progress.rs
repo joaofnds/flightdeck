@@ -147,8 +147,8 @@ impl Reporter {
     }
 }
 
-/// Keep the original transition lines for older supervisors. A run of failed writes costs
-/// one diagnostic, even if the status pipe stays full for the entire run.
+/// Report each change of state even when per-tick progress was not requested. A run of
+/// failed writes costs one diagnostic even if the status pipe stays full.
 fn transition(tick: u64, outcome: Outcome, pause: Option<&str>) {
     let Some(reason) = pause else {
         tell(&[told::RECORDING]);

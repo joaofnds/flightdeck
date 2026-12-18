@@ -88,7 +88,7 @@ impl Options {
         let Some(files) = &self.files else {
             return Ok(());
         };
-        let own = path_resolved(&users_own_folder()?)?;
+        let own = path_resolved(&users_own_folder(std::env::var_os("HOME").as_deref())?)?;
         let files = path_resolved(files)?;
         if files.starts_with(&own) {
             return Err(format!(
@@ -201,8 +201,10 @@ impl Options {
 }
 
 /// The folder Flightdeck keeps the user's own recording and preferences in.
-fn users_own_folder() -> Result<std::path::PathBuf, String> {
-    let home = std::env::var_os("HOME").ok_or("HOME is unavailable")?;
+pub(crate) fn users_own_folder(
+    home: Option<&std::ffi::OsStr>,
+) -> Result<std::path::PathBuf, String> {
+    let home = home.ok_or("HOME is unavailable")?;
     Ok(std::path::PathBuf::from(home).join("Library/Application Support/Flightdeck"))
 }
 
@@ -345,43 +347,16 @@ mod tests {
         );
     }
 
-    macro_rules! ring_flags_unknown {
-        ($($name:ident: $arguments:expr, $flag:expr;)*) => {$(
-            #[test]
-            fn $name() {
-                // Goal: every launch records files, so a flag that named the ring's recording or
-                // its collector is refused as unknown rather than ignored.
-                // Method: parse the flag beside `--files`.
-                let arguments = $arguments.map(str::to_owned);
-
-                let parsed = Options::parse_arguments(&arguments);
-
-                assert_eq!(
-                    parsed.err().map(|error| error.to_string()),
-                    Some(format!("unknown flag {}", $flag))
-                );
-            }
-        )*};
-    }
-
-    ring_flags_unknown! {
-        a_ring_recording_is_unknown: ["--files", "/a", "--recording", "/b"], "--recording";
-        a_ring_collector_is_unknown: ["--files", "/a", "--start-collector"], "--start-collector";
-        attaching_to_the_ring_is_unknown: ["--files", "/a", "--attach-live"], "--attach-live";
-    }
-
     #[test]
-    fn a_check_is_unknown() {
-        // Goal: the app links no polars, whose block of zeros the check measured, so `--check`
-        // is refused as unknown rather than run as a check of nothing.
-        // Method: parse `--check` alone.
-        let arguments = ["--check"].map(str::to_owned);
+    fn the_desktop_refuses_the_control_tools_recording_flag() {
+        // Only flightctl reads a saved recording with --recording.
+        let arguments = ["--files", "/a", "--recording", "/b"].map(str::to_owned);
 
         let parsed = Options::parse_arguments(&arguments);
 
         assert_eq!(
             parsed.err().map(|error| error.to_string()),
-            Some("unknown flag --check".to_owned())
+            Some("unknown flag --recording".to_owned())
         );
     }
 
@@ -438,7 +413,7 @@ mod tests {
 
     files_in_the_users_folder_refused! {
         files_in_the_users_recording_are_refused: "{own}/recording";
-        files_in_the_users_older_recording_are_refused: "{own}/flightdeck.recording";
+        files_in_the_users_preferences_are_refused: "{own}/preferences.json";
         a_path_into_the_users_folder_through_a_parent_is_refused: "{own}/../Flightdeck/files";
     }
 

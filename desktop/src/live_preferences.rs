@@ -22,10 +22,8 @@ use crate::time_range::Range;
 #[path = "live_preferences_tests.rs"]
 mod tests;
 
-/// The mode of a directory made for the file. Where HOME is the user's home in the user
-/// database, the collector keeps its lock files in the same directory and refuses one that the
-/// group or others may write, which a directory left to the process's umask may be.
-const DIRECTORY_MODE: u32 = 0o700;
+pub(super) const FILE_NAME: &str = "preferences.json";
+pub(super) const DIRECTORY_MODE: u32 = 0o700;
 /// The most series kept hidden.
 const HIDDEN_SERIES_MAX: usize = 256;
 /// The longest key of a hidden series kept, in bytes.
@@ -39,12 +37,6 @@ const WINDOW_SIDE_MAX: f32 = 32_768.0;
 
 const _: () = assert!(HIDDEN_SERIES_MAX * (SERIES_KEY_BYTES_MAX * 6 + 8) + 4096 < FILE_BYTES_MAX);
 const _: () = assert!(WINDOW_SIDE_MIN < WINDOW_SIDE_MAX);
-
-/// Where the live window's preferences are kept. They are the user's, whichever recording
-/// the window shows.
-pub(super) fn path() -> Result<PathBuf, String> {
-    Ok(super::application_support()?.join("preferences.json"))
-}
 
 /// Reads the preferences at `path` and keeps them for every live window this run opens.
 /// Preferences that cannot be read are reported, and none are kept, so the file that holds
@@ -270,7 +262,6 @@ impl Store {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
 struct Preferences {
     window: Option<Frame>,
     /// The page the window showed last, one of the sidebar's routes.
@@ -278,7 +269,6 @@ struct Preferences {
     /// The minutes of the range the menu picked last, or none for the default history.
     range_minutes: Option<u64>,
     hidden_series: Vec<String>,
-    /// Motion is opt-in, including when older preferences omit this field.
     animate_fans: bool,
 }
 
@@ -429,9 +419,8 @@ fn load(path: &Path) -> Result<Preferences, String> {
     match parsed {
         Ok(preferences) => Ok(load_parsed(path, preferences)),
         Err(error) => {
-            let aside = sibling(path, ".corrupt");
-            std::fs::rename(path, &aside)
-                .map_err(|rename| format!("{}: {rename}", path.display()))?;
+            let aside =
+                set_aside(path).map_err(|rename| format!("{}: {rename}", path.display()))?;
             eprintln!(
                 "Flightdeck preferences damaged, moved to {}: {error}",
                 aside.display()
@@ -439,6 +428,26 @@ fn load(path: &Path) -> Result<Preferences, String> {
             Ok(Preferences::default())
         }
     }
+}
+
+/// Keep both damaged copies if the first backup is still there. If both slots are taken,
+/// leave all three files in place and disable saving for this run.
+fn set_aside(path: &Path) -> std::io::Result<PathBuf> {
+    use recording_files::names::Name;
+    let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let directory = recording_files::directory::Directory::open(parent)?;
+    let from = Name::text(FILE_NAME);
+    assert_eq!(path, parent.join(FILE_NAME));
+    let mut backup = Name::text("preferences.json.corrupt");
+    match directory.rename_exclusive(&from, &backup) {
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            backup = Name::text("preferences.json.corrupt.1");
+            directory.rename_exclusive(&from, &backup)?;
+        }
+        result => result?,
+    }
+
+    Ok(parent.join(backup.as_str()))
 }
 
 /// The parsed preferences held to what is kept: a frame no window could have and a page this

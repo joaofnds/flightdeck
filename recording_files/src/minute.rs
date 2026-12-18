@@ -76,20 +76,16 @@ pub mod ids {
     pub const COALITION_PRESENCE: u64 = 9 << 56;
     pub const COALITION_ABSENCES: u64 = COALITION_PRESENCE | (2 << 16);
     pub const EVENTS: u64 = 10 << 56;
-    /// The resolutions of summaries: a minute's, then ten seconds'.
-    pub const MINUTES: u64 = 0;
-    pub const TEN_SECONDS: u64 = 1;
+    const TEN_SECONDS: u64 = 1 << 32;
 
     #[must_use]
-    pub fn app_summary(resolution: u64, measure: usize) -> u64 {
+    pub fn app_summary(measure: usize) -> u64 {
         assert!(measure < MEASURES.len());
-        (2 << 56) | (resolution << 32) | u64_from_usize(measure)
+        (2 << 56) | TEN_SECONDS | u64_from_usize(measure)
     }
 
     /// The column of each process group's seconds under measure `measure`, which lies right
-    /// after the seconds column, so a chart by App or by process reads both in one read. The
-    /// place before it, `SECONDS | 1 << 16`, held each App's seconds in files sealed before the
-    /// groups' replaced them, and stays unused so those files read as a gap for the groups.
+    /// after the seconds column, so a chart by App or by process reads both in one read.
     #[must_use]
     pub fn group_seconds(measure: usize) -> u64 {
         assert!(measure < MEASURES.len());
@@ -97,21 +93,21 @@ pub mod ids {
     }
 
     #[must_use]
-    pub fn group_summary(resolution: u64, measure: usize) -> u64 {
+    pub fn group_summary(measure: usize) -> u64 {
         assert!(measure < MEASURES.len());
-        (3 << 56) | (resolution << 32) | u64_from_usize(measure)
+        (3 << 56) | TEN_SECONDS | u64_from_usize(measure)
     }
 
     #[must_use]
-    pub fn machine_summary(resolution: u64, reading: u16) -> u64 {
-        (4 << 56) | (resolution << 32) | u64::from(reading)
+    pub fn machine_summary(reading: u16) -> u64 {
+        (4 << 56) | TEN_SECONDS | u64::from(reading)
     }
 
     /// The summary column of line `code` of `crate::lines`, which lies after every whole-Mac
     /// reading's.
     #[must_use]
-    pub fn line_summary(resolution: u64, code: u16) -> u64 {
-        (4 << 56) | (resolution << 32) | (1 << 16) | u64::from(code)
+    pub fn line_summary(code: u16) -> u64 {
+        (4 << 56) | TEN_SECONDS | (1 << 16) | u64::from(code)
     }
 
     #[must_use]
@@ -138,10 +134,10 @@ pub mod ids {
         Groups,
         Members,
         LineCounts,
-        AppSummary { resolution: u64, measure: usize },
-        GroupSummary { resolution: u64, measure: usize },
-        MachineSummary { resolution: u64, reading: u16 },
-        LineSummary { resolution: u64, code: u16 },
+        AppSummary { measure: usize },
+        GroupSummary { measure: usize },
+        MachineSummary { reading: u16 },
+        LineSummary { code: u16 },
         Seconds,
         GroupSeconds(usize),
         Programs,
@@ -196,35 +192,24 @@ pub mod ids {
             .or_else(|| machine_of(id))
     }
 
-    /// The summary column `id` names, of either resolution.
+    /// The ten-second summary column `id` names.
     fn summary_of(id: u64) -> Option<Column> {
-        for resolution in [MINUTES, TEN_SECONDS] {
-            for measure in 0..MEASURES.len() {
-                if app_summary(resolution, measure) == id {
-                    return Some(Column::AppSummary {
-                        resolution,
-                        measure,
-                    });
-                }
-                if group_summary(resolution, measure) == id {
-                    return Some(Column::GroupSummary {
-                        resolution,
-                        measure,
-                    });
-                }
+        for measure in 0..MEASURES.len() {
+            if app_summary(measure) == id {
+                return Some(Column::AppSummary { measure });
             }
-            let code = u16::try_from(id & 0xFFFF).ok()?;
-            if machine_summary(resolution, code) == id {
-                return Some(Column::MachineSummary {
-                    resolution,
-                    reading: code,
-                });
-            }
-            if line_summary(resolution, code) == id {
-                return Some(Column::LineSummary { resolution, code });
+
+            if group_summary(measure) == id {
+                return Some(Column::GroupSummary { measure });
             }
         }
-        None
+
+        let code = u16::try_from(id & 0xFFFF).ok()?;
+        if machine_summary(code) == id {
+            return Some(Column::MachineSummary { reading: code });
+        }
+
+        (line_summary(code) == id).then_some(Column::LineSummary { code })
     }
 
     /// The whole-Mac series column `id` names.

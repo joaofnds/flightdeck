@@ -315,8 +315,7 @@ fn an_hour_keeps_counts_even_when_it_cannot_certify_the_source_inode() {
 
 #[test]
 fn a_build_never_reports_partial_member_counts_as_complete() {
-    // Goal: a counted owner and an older one in the same span cannot silently share
-    // the newer one's count. The reader needs to go back to the original ticks.
+    // Goal: losing one input's member counts must leave its parent's columns incomplete.
     // Method: remove the availability column from one run of a split minute and from
     // an hour. Each parent must report the affected columns as incomplete.
     use crate::minute::{MINUTE_MAGIC, members};
@@ -1477,7 +1476,7 @@ fn a_small_hour_reads_each_owner_summary_only_once_per_level() {
     // Goal: a whole column that fits in one merge needs no separate validation pass.
     // Method: count the last group's summary bytes, beyond the first read.
     use crate::minute::ids;
-    let summary = ids::group_summary(ids::TEN_SECONDS, 9);
+    let summary = ids::group_summary(9);
     assert_eq!(hour_column_reads(400, summary), 2);
 }
 
@@ -1568,7 +1567,7 @@ fn a_bad_last_byte_keeps_the_whole_column_out_of_both_levels() {
     let good = minute_file((1, HOUR, 1), 0..30, 2, 0);
     let other = minute_file((2, HOUR, 1), 30..60, 2, 0);
     let mut input = columns_of(&other, MINUTE_MAGIC);
-    let id = ids::group_summary(ids::TEN_SECONDS, 0);
+    let id = ids::group_summary(0);
     input
         .0
         .iter_mut()

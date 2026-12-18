@@ -232,7 +232,7 @@ steps require an outside observation; no shell screenshot, accessibility automat
 or alternate input tool substitutes for that denied access.
 
 1. From the repository root, run `open 'target/Flightdeck.app'`.
-   The default source is `~/Library/Application Support/Flightdeck/flightdeck.recording`.
+   The default source is `~/Library/Application Support/Flightdeck/recording`.
    Check readable labels, all twelve destinations and populated charts at the normal
    and a narrower window size. Inspect CPU history, all Memory rows, pressure, fan
    gaps, Storage devices, Battery details and unavailable sources against the selected observation.

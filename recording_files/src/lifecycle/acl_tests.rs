@@ -174,7 +174,7 @@ fn a_trial_refuses_an_acl_without_changing_permissions() {
 
 #[test]
 fn a_trial_cannot_claim_the_default_recording_or_reuse_a_directory() {
-    // Goal: rollback cannot discover a probe's ticks on a first launch.
+    // Goal: a probe never writes to the default recording.
     // Method: try both the absent default name and the trial name, then repeat.
     let scratch = Scratch::new("trial-root");
     let default = recording_path(&scratch.0);

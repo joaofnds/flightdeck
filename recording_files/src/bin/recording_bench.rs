@@ -1747,10 +1747,10 @@ fn minute_app_seconds_read(
             sums[group_app[group]][slot] += one.known_sum;
             gathered.values += 1;
         };
-        if !matches!(
-            minute.group_seconds_rows(file, measure, groups.len(), 0..groups.len(), each),
-            Ok(true)
-        ) {
+        if minute
+            .group_seconds_rows(file, measure, groups.len(), 0..groups.len(), each)
+            .is_err()
+        {
             return false;
         }
     }
@@ -2286,9 +2286,7 @@ fn minute_summaries_read(file: &Counted, name: Option<FileName>, gathered: &mut 
         return false;
     }
     let mut wanted = vec![minute_ids::APPS];
-    wanted.extend(
-        OVERVIEW_MEASURES.map(|measure| minute_ids::app_summary(minute_ids::TEN_SECONDS, measure)),
-    );
+    wanted.extend(OVERVIEW_MEASURES.map(minute_ids::app_summary));
     if minute.load(file, &wanted).is_err() {
         return false;
     }

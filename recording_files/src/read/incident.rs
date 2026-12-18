@@ -83,7 +83,7 @@ pub struct Observation {
 pub enum Record {
     Sample {
         usage: Usage<PROCESS_READINGS>,
-        /// A legacy row can contain a difference from before an overflow.
+        /// A difference needs a valid baseline on the preceding tick.
         /// Keep the recorded value but exclude that change from calculations.
         invalid_cpu: [bool; 2],
         attribution: Attribution,

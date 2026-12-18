@@ -130,8 +130,8 @@ fn minute_group(id: u64) -> String {
     };
     match column {
         Column::Apps | Column::Groups => "tables: apps and groups".to_owned(),
-        Column::AppSummary { measure, .. } => format!("summaries: app {}", measure_name(measure)),
-        Column::GroupSummary { measure, .. } => {
+        Column::AppSummary { measure } => format!("summaries: app {}", measure_name(measure)),
+        Column::GroupSummary { measure } => {
             format!("summaries: group {}", measure_name(measure))
         }
         Column::MachineSummary { .. } => "summaries: whole Mac".to_owned(),

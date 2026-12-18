@@ -132,6 +132,22 @@ fn a_page_draws_an_app_from_its_ranking_and_its_frame_alone() {
 }
 
 #[test]
+fn refuses_hour_app_summaries_without_member_counts() {
+    // Remove the CPU counts from the hour to check that its ranking and frames
+    // cannot supply complete App summaries alone.
+    let magic = Period::Hour.magic();
+    let mut parts = columns_of(&hour_file(), magic);
+    let counts = ids::owner(Level::Minute, false, 0, Part::Evidence);
+    parts.0.retain(|column| column.id != counts);
+    let bytes = columns_written(&parts, magic).unwrap();
+    let mut hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
+
+    let read = hour.owner_summaries_check(bytes.as_slice(), Level::Minute, (0, false));
+
+    assert_eq!(read, Err(ReadError::Refused));
+}
+
+#[test]
 fn an_app_s_spans_without_a_member_read_as_none() {
     // Goal: an App with no process in a span draws no point there, rather than a zero.
     // Method: read tool 0 over minute 6, which no minute file holds.
@@ -406,7 +422,7 @@ fn the_oldest_input_tick_bounds_the_life_of_both_summaries() {
 #[test]
 fn an_hour_with_no_valid_lower_bound_cannot_prove_all_rows_are_kept() {
     // Goal: a reader never treats missing or inconsistent retention metadata as a fresh hour.
-    // Method: remove the column for the legacy case and write a bound above the newest tick.
+    // Method: write a bound above the newest tick and remove the column in another copy.
     let magic = Period::Hour.magic();
     let mut parts = columns_of(&hour_file(), magic);
     let stamp = parts
@@ -417,7 +433,7 @@ fn an_hour_with_no_valid_lower_bound_cannot_prove_all_rows_are_kept() {
     stamp.bytes = vec![6];
     let invalid = columns_written(&parts, magic).unwrap();
     parts.0.retain(|column| column.id != ids::OLDEST_STAMP);
-    let legacy = columns_written(&parts, magic).unwrap();
+    let missing = columns_written(&parts, magic).unwrap();
 
     let read = |bytes: &[u8]| {
         PeriodFile::read(bytes, Period::Hour)
@@ -425,5 +441,5 @@ fn an_hour_with_no_valid_lower_bound_cannot_prove_all_rows_are_kept() {
             .oldest_stamp(bytes)
     };
     assert_eq!(read(&invalid), Err(ReadError::Refused));
-    assert_eq!(read(&legacy), Ok(0));
+    assert_eq!(read(&missing), Err(ReadError::Refused));
 }
