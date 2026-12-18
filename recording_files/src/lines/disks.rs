@@ -78,9 +78,9 @@ pub(super) fn line_value_disks_latency(
     let mut time_sum = 0_u64;
     for (operation, time) in operations.iter().zip(times) {
         let (operation, time) = (change_of(operation)?, change_of(time)?);
-        // Operations that took no time are a count the disk did not time, as the viewer's
-        // point_rates_mean refuses them.
-        if operation > 0 && time == 0 {
+        // A duration without a count would be charged to another disk's operations.
+        // A count without a duration would dilute their latency.
+        if (operation == 0) != (time == 0) {
             return None;
         }
         operations_sum = operations_sum.checked_add(operation)?;

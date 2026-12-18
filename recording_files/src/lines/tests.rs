@@ -773,6 +773,20 @@ disk_gate_cases! {
 }
 
 #[test]
+fn one_disk_cannot_supply_the_time_for_another_disks_reads() {
+    // The second disk timed two milliseconds but completed no reads.
+    let latency = read(
+        Line::DiskReadLatency,
+        disks(&[
+            ("disk_reads", [1, 0]),
+            ("disk_read_ns", [1_000_000, 2_000_000]),
+        ]),
+    );
+
+    assert_eq!(latency, None);
+}
+
+#[test]
 fn a_disk_s_latency_is_its_time_over_its_operations() {
     // Goal: the storage latency line is the disks' summed request time over their summed
     // operations, in milliseconds, and none where operations completed without time, as the
