@@ -13,7 +13,7 @@ use super::{CPUHistory, CPUInspection, CPUStep};
 use crate::chart_axes::TimeWindow;
 use crate::charts::{GRID, MUTED, PANEL, TEXT};
 use crate::live_dashboard::LiveDashboard;
-use crate::live_hover::Origin;
+use crate::live_hover::{Origin, Target};
 use crate::time_range::Lens;
 
 /// The prototype's heatmap: a 244 pixel plot whose rows share 204 of them, below a 10 pixel
@@ -28,7 +28,84 @@ const LABEL_GAP: f32 = 9.0;
 const HOVER_SOURCE: &str = "cpu-history-plot";
 pub(crate) const HISTORY_UNAVAILABLE: &str = "Logical CPU history unavailable.";
 
+/// A pointer event belongs to the cells on screen. The reader can publish a
+/// new history before GPUI replaces the listeners, even on an unchanged read.
+pub(crate) struct PaintedHistory {
+    history: Arc<CPUHistory>,
+    lens: Lens,
+    request: crate::live_request::Request,
+    range: crate::time_range::Range,
+    recording: Option<std::path::PathBuf>,
+}
+
+impl PaintedHistory {
+    fn same_page(&self, page: &LiveDashboard) -> bool {
+        self.request == page.request
+            && self.range == page.range
+            && self.recording.as_deref() == page.files_shown_recording()
+    }
+
+    fn hit(
+        &self,
+        current: &Arc<CPUHistory>,
+        (window, lens): (TimeWindow, Lens),
+        bounds: Bounds<Pixels>,
+        position: gpui::Point<Pixels>,
+    ) -> Option<(CPUInspection, Target)> {
+        let fraction = f32::from(position.x - bounds.origin.x) / f32::from(bounds.size.width);
+        let at_pointer = |history: &CPUHistory, lens: Lens| {
+            let full = f64::from(lens.to_full(fraction));
+            let rows = history.cpus().len().to_f32()?;
+            let row_height = f32::from(bounds.size.height) / rows;
+            let row = (f32::from(position.y - bounds.origin.y) / row_height)
+                .floor()
+                .to_usize()?;
+            let cell = history.inspect(row, full).unwrap_or(CPUInspection::Gap);
+            let target = history.target(cell).or_else(|| {
+                // A blank interval normally names its ending second. The one after
+                // the newest sample must never offer a future second to a click.
+                let last = window.second_at(1.0)?;
+                Some(Target::of_second(history.cell_second(full)?.min(last)))
+            })?;
+            Some((cell, target))
+        };
+        // The same tick can move to another index as Live advances. If it
+        // rolled off, use the cell at this position on the new axis.
+        let hit = at_pointer(&self.history, self.lens).and_then(|(cell, target)| {
+            if Arc::ptr_eq(current, &self.history) {
+                return Some((cell, target));
+            }
+            if !window.contains(target.second) {
+                return None;
+            }
+            let CPUInspection::Sample { row, .. } = cell else {
+                // A new reading may have filled the gap.
+                return None;
+            };
+            let cell = if row < current.cpus().len() {
+                current.target_inspection(&target, row)?
+            } else {
+                // A change of CPU count can remove the row without losing the tick.
+                current.target_inspection(&target, 0)?;
+                CPUInspection::Gap
+            };
+            Some((cell, target))
+        });
+        hit.or_else(|| at_pointer(current, lens))
+    }
+}
+
 impl LiveDashboard {
+    pub(crate) fn painted_cpu_history(&self, history: &Arc<CPUHistory>) -> PaintedHistory {
+        PaintedHistory {
+            history: Arc::clone(history),
+            lens: self.cpu_history_zoom(history).1,
+            request: self.request.clone(),
+            range: self.displayed_range(),
+            recording: self.files_shown_recording().map(ToOwned::to_owned),
+        }
+    }
+
     /// The history of the logical CPUs the heatmap shows, as the files read it.
     pub(crate) fn shown_cpu_history(&self) -> Option<&Arc<CPUHistory>> {
         self.files_cpu_history()
@@ -140,9 +217,10 @@ impl LiveDashboard {
         let inspection = self.cpu_history_inspection(history);
         let (time, lens) = self.cpu_history_zoom(history);
         let plot = cpu_history_cells_plot(history, inspection, lens, Rc::clone(&measured));
-        let move_history = Arc::clone(history);
+        let painted = Rc::new(self.painted_cpu_history(history));
+        let move_history = Rc::clone(&painted);
         let move_bounds = Rc::clone(&measured);
-        let hover_history = Arc::clone(history);
+        let hover_history = Rc::clone(&painted);
         let drag_bounds = Rc::clone(&measured);
         let cells = div()
             .id("cpu-history-cells")
@@ -181,20 +259,20 @@ impl LiveDashboard {
                     if this.reading_keyboard_hover_retained(measured.get(), window) {
                         return;
                     }
-                    if this.cpu_history_matches_anchor(&hover_history) {
+                    if hover_history.same_page(this) {
                         this.cpu_history_leave(cx);
                     }
                 }
             }));
 
-        self.cpu_history_cells_drag(cells, Arc::clone(history), (time, drag_bounds), cx)
+        self.cpu_history_cells_drag(cells, painted, (time, drag_bounds), cx)
     }
 
     /// Lets a press on the cells start a drag, and its release anywhere end it.
     fn cpu_history_cells_drag(
         &self,
         cells: gpui::Stateful<gpui::Div>,
-        history: Arc<CPUHistory>,
+        history: Rc<PaintedHistory>,
         (time, measured): (TimeWindow, Rc<Cell<Bounds<gpui::Pixels>>>),
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
@@ -264,11 +342,6 @@ impl LiveDashboard {
         }
 
         history.selected()
-    }
-
-    fn cpu_history_matches_anchor(&self, history: &Arc<CPUHistory>) -> bool {
-        self.shown_cpu_history()
-            .is_some_and(|current| Arc::ptr_eq(current, history))
     }
 
     fn cpu_history_owns_preview(&self) -> bool {
@@ -362,7 +435,7 @@ impl LiveDashboard {
 
     pub(crate) fn cpu_history_hover(
         &mut self,
-        history: &Arc<CPUHistory>,
+        painted: &PaintedHistory,
         bounds: Bounds<Pixels>,
         position: gpui::Point<Pixels>,
         hovered_at: Instant,
@@ -372,7 +445,7 @@ impl LiveDashboard {
             return false;
         };
 
-        if !Arc::ptr_eq(current, history) {
+        if !painted.same_page(self) {
             return false;
         }
 
@@ -381,28 +454,10 @@ impl LiveDashboard {
             return false;
         }
 
-        let (_, lens) = self.cpu_history_zoom(history);
-        let fraction = f32::from(position.x - bounds.origin.x) / f32::from(bounds.size.width);
-        let full = f64::from(lens.to_full(fraction));
-        let Some(rows) = history.cpus().len().to_f32() else {
+        let Some((inspection, target)) =
+            painted.hit(current, self.cpu_history_zoom(current), bounds, position)
+        else {
             return false;
-        };
-        let row_height = f32::from(bounds.size.height) / rows;
-        let row = (f32::from(position.y - bounds.origin.y) / row_height)
-            .floor()
-            .to_usize();
-        let inspection = row
-            .and_then(|row| history.inspect(row, full))
-            .unwrap_or(CPUInspection::Gap);
-        let target = if let Some(target) = history.target(inspection) {
-            target
-        } else {
-            let second = history.cell_second(full);
-            let Some(target) = second.map(crate::live_hover::Target::of_second) else {
-                return false;
-            };
-
-            target
         };
         let changed = self.cpu_inspection != Some(inspection);
         self.cpu_inspection = Some(inspection);

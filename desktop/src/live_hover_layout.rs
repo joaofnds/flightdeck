@@ -262,8 +262,9 @@ impl LiveDashboard {
             preview.retarget_geometry = false;
         }
         if source.as_ref() == "cpu-history-plot" {
-            if let Some(history) = self.shown_cpu_history().cloned() {
-                self.cpu_history_hover(&history, bounds, window.mouse_position(), hovered_at, cx);
+            if let Some(history) = self.shown_cpu_history() {
+                let painted = self.painted_cpu_history(history);
+                self.cpu_history_hover(&painted, bounds, window.mouse_position(), hovered_at, cx);
             }
             return;
         }

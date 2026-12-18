@@ -2,7 +2,7 @@ use gpui::{Modifiers, MouseButton, TestAppContext};
 use recording_files::lifecycle::{Outcome, Recording};
 use recording_files::second::Second;
 
-use super::{InputDriver, InputHarness, OPENED_SECOND};
+use super::{InputDriver, InputHarness, LiveDashboard, OPENED_SECOND};
 use crate::live_projection::files_projection::tests::{appender_start, files_value, tick_at};
 use crate::time_range::Range;
 
@@ -57,6 +57,76 @@ fn a_hover_on_the_heatmap_while_a_second_is_held_shows_the_hovered_second(cx: &m
 
     assert_eq!(harness.driver.page_shown_second(), Some(hovered));
     assert_eq!(harness.driver.pinned_second(), Some(held));
+    harness.teardown();
+}
+
+#[gpui::test]
+fn each_move_across_the_heatmap_shows_the_new_second(cx: &mut TestAppContext) {
+    // Keep the frame's mouse handler across a refresh with and without new readings.
+    // A move before repaint must still reach the cell under the pointer.
+    let mut harness = open_busy(cx, [HALF_BUSY_PERCENT, HALF_BUSY_PERCENT]);
+    let driver = &mut harness.driver;
+    driver.hover_heatmap_cell(OPENED_SECOND - 90);
+    let cells = driver.cells();
+    for advance in [false, true] {
+        let second = OPENED_SECOND - if advance { 30 } else { 60 };
+        let position = driver.heatmap_cell(second);
+        let history = driver.view.read_with(&driver.context, |page, _| {
+            page.painted_cpu_history(page.shown_cpu_history().unwrap())
+        });
+        if advance {
+            driver.collect_three_later_seconds();
+        }
+        driver
+            .view
+            .update(&mut driver.context, LiveDashboard::files_chart_wake);
+        driver.context.run_until_parked();
+
+        driver.view.update(&mut driver.context, |page, cx| {
+            page.cpu_history_hover(&history, cells, position, std::time::Instant::now(), cx);
+        });
+        driver.context.run_until_parked();
+
+        assert_eq!(driver.page_shown_second(), Some(second));
+    }
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_move_on_the_previous_heatmap_cannot_select_a_second_after_zoom(cx: &mut TestAppContext) {
+    // Keep the old plot across a zoom and deliver a delayed move from its listener.
+    let mut harness = open_busy(cx, [HALF_BUSY_PERCENT, HALF_BUSY_PERCENT]);
+    let driver = &mut harness.driver;
+    let cells = driver.cells();
+    let position = driver.heatmap_cell(OPENED_SECOND - 90);
+    let history = driver.view.read_with(&driver.context, |page, _| {
+        page.painted_cpu_history(page.shown_cpu_history().unwrap())
+    });
+    driver.show_range(Range::minutes(5));
+
+    driver.view.update(&mut driver.context, |page, cx| {
+        page.cpu_history_hover(&history, cells, position, std::time::Instant::now(), cx);
+    });
+    driver.context.run_until_parked();
+
+    assert!(driver.hovers().is_empty());
+    harness.teardown();
+}
+
+#[gpui::test]
+fn clicking_after_the_last_cpu_sample_stays_inside_the_live_window(cx: &mut TestAppContext) {
+    // The last tick ends before the right edge. Click in the remaining blank
+    // half second and check that the hold cannot advance into the future.
+    let mut harness = open_busy(cx, [HALF_BUSY_PERCENT, HALF_BUSY_PERCENT]);
+    let driver = &mut harness.driver;
+    driver.show_range(Range::minutes(1));
+    let position = driver.cells_point(59.5 / 60.0);
+    driver.hover_cells(59.5 / 60.0);
+
+    driver.context.simulate_click(position, Modifiers::none());
+    driver.context.run_until_parked();
+
+    assert_eq!(driver.pinned_second(), Some(OPENED_SECOND - 1));
     harness.teardown();
 }
 
