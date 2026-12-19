@@ -15,8 +15,6 @@ use crate::live_presentation::clock;
 /// context, and as its full timeline draws it as a page's own chart.
 pub(crate) const BAND_COMPACT: Pixels = px(45.0);
 pub(crate) const BAND_FULL: Pixels = px(161.0);
-/// The prototype narrows the label column on plots under this many pixels wide.
-const NARROW_CARD: f32 = 300.0;
 /// The band starts this far below the plot's top edge, which is two pixels lower than a line
 /// chart's plot starts.
 pub(crate) const BAND_TOP: Pixels = px(2.0);
@@ -62,7 +60,7 @@ impl LiveDashboard {
             panel,
             cx,
         );
-        let gutter = self.timeline_gutter();
+        let gutter = self.chart_gutter(&panel.id);
 
         div()
             .debug_selector(|| format!("chart-card:{}", panel.id))
@@ -88,22 +86,6 @@ impl LiveDashboard {
             .child(self.timeline_bounds(gutter))
             .child(self.timeline_caption(panel, index))
             .into_any_element()
-    }
-
-    /// The label column's width. The prototype gives it 110 pixels, and 55 on a narrow card.
-    pub(crate) fn timeline_gutter(&self) -> Pixels {
-        let columns = match self.reading_chart_columns() {
-            1 => 1.0,
-            2 => 2.0,
-            _ => 3.0,
-        };
-        // The sidebar and the page's side padding take 212 pixels of the window.
-        let card = (self.viewport_size.width - px(212.0)) / columns;
-        if card < px(NARROW_CARD) {
-            px(55.0)
-        } else {
-            px(110.0)
-        }
     }
 
     pub(crate) fn timeline_bounds(&self, gutter: Pixels) -> gpui::Div {

@@ -56,20 +56,22 @@ impl gpui::Render for SlidingPlot {
             time_left: self.remaining.min(1.0),
         };
 
+        let inspection = Inspection {
+            lower: 0,
+            upper,
+            selected: upper,
+        };
+        let axes = scales(&self.panel, inspection, &[], &LeftEdge::default());
         gpui::div()
             .w(self.width + PLOT_INSETS.right)
             .h(px(120.0))
             .child(plot_without_cursor(
                 Rc::clone(&self.panel),
-                Inspection {
-                    lower: 0,
-                    upper,
-                    selected: upper,
-                },
+                inspection,
                 Rc::default(),
                 Rc::default(),
                 Some(clock),
-                Rc::default(),
+                (Rc::default(), Rc::new(axes)),
                 (Rc::clone(&self.held), frame),
             ))
     }

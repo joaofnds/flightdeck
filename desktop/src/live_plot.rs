@@ -214,11 +214,60 @@ impl Shown {
     }
 }
 
+/// The limits of the last paint and of the newly arrived data. A hover
+/// can replace the panel many times during one slide without restarting it.
+struct ValueAxes {
+    target: Rc<charts::Scales>,
+    start: Option<(Instant, Rc<charts::Scales>)>,
+}
+
+impl ValueAxes {
+    fn new(shown: &Shown, previous: Option<&Plot>, now: Instant) -> Self {
+        let target = Rc::new(charts::scales(
+            &shown.panel,
+            shown.inspection,
+            &shown.hidden,
+            &shown.edge,
+        ));
+        let start = previous.and_then(|plot| {
+            if plot.shown.hidden != shown.hidden {
+                return None;
+            }
+            if plot.axes.target == target {
+                return plot.axes.start.clone();
+            }
+            Some((now, Rc::clone(&plot.rendered_scales)))
+        });
+
+        Self { target, start }
+    }
+
+    fn at(&self, panel: &Panel, now: Instant) -> Rc<charts::Scales> {
+        let Some((start, previous)) = &self.start else {
+            return Rc::clone(&self.target);
+        };
+        let progress = now.saturating_duration_since(*start).as_secs_f32() / 0.36;
+        if progress >= 1.0 {
+            return Rc::clone(&self.target);
+        }
+
+        let mut scales = (*self.target).clone();
+        for (axis, scale) in &mut scales {
+            if let Some(from) = previous.get(axis) {
+                *scale = from.toward(*scale, progress, charts::axis_unit(panel, axis));
+            }
+        }
+        Rc::new(scales)
+    }
+}
+
 /// One chart's plot, which GPUI draws again only when its view is new or its bounds change.
 /// The plot that replaces it keeps its curves, so a chart drawn again for a slide of its window
 /// moves the curves it drew rather than building them again.
 pub(crate) struct Plot {
     shown: Shown,
+    axes: ValueAxes,
+    rendered_scales: Rc<charts::Scales>,
     motion: Option<Motion>,
     entering: Option<Instant>,
     #[cfg(any(test, feature = "automation"))]
@@ -229,6 +278,17 @@ pub(crate) struct Plot {
     measured: Rc<Cell<Bounds<Pixels>>>,
     curves: Rc<HeldCurves>,
     renders: Rc<Cell<u64>>,
+}
+
+impl Plot {
+    fn scales(&self) -> Rc<charts::Scales> {
+        if let Some(Motion::Advance { .. }) = self.motion
+            && let Some(clock) = self.clock.upgrade()
+        {
+            return self.axes.at(&self.shown.panel, clock.now.get());
+        }
+        Rc::clone(&self.axes.target)
+    }
 }
 
 impl Render for Plot {
@@ -262,10 +322,17 @@ impl Render for Plot {
         {
             self.rendered = frame;
         }
-        if let (Some(clock), Some(delay)) = (
-            clock,
-            frame.delay(&self.shown.panel, width, window.scale_factor()),
-        ) {
+        let scales = if frame == Frame::Still {
+            Rc::clone(&self.axes.target)
+        } else {
+            self.scales()
+        };
+        self.rendered_scales = Rc::clone(&scales);
+        let mut delay = frame.delay(&self.shown.panel, width, window.scale_factor());
+        if !Rc::ptr_eq(&scales, &self.axes.target) {
+            delay = delay.map(|delay| delay.min(Duration::from_millis(16)));
+        }
+        if let (Some(clock), Some(delay)) = (clock, delay) {
             #[cfg(feature = "automation")]
             self.motion_frames.set(self.motion_frames.get() + 1);
             clock.request(delay, cx);
@@ -279,7 +346,7 @@ impl Render for Plot {
             Rc::clone(&self.shown.hidden),
             Rc::clone(&self.measured),
             self.shown.time,
-            Rc::clone(&self.shown.edge),
+            (Rc::clone(&self.shown.edge), scales),
             (Rc::clone(&self.curves), frame),
         );
         let opacity = match frame {
@@ -409,6 +476,41 @@ impl Plots {
         seconds
     }
 
+    #[cfg(feature = "automation")]
+    pub(crate) fn plot_axes(&self, cx: &App) -> serde_json::Value {
+        let mut axes = serde_json::Map::new();
+        for (id, held) in self
+            .clock
+            .views
+            .borrow()
+            .iter()
+            .filter(|(_, held)| held.drawn)
+        {
+            let plot = held.view.read(cx);
+            let measured = plot.measured.get();
+            if measured.size.width == Pixels::ZERO {
+                continue;
+            }
+            let bounds = charts::plot_bounds(measured);
+            let offset = plot.rendered.offset(bounds.size.width);
+            let left = bounds.left() - offset;
+            let limits: BTreeMap<_, _> = plot
+                .rendered_scales
+                .iter()
+                .map(|(axis, scale)| (axis, [scale.minimum, scale.maximum]))
+                .collect();
+            axes.insert(
+                id.clone(),
+                serde_json::json!({
+                    "left": f32::from(left),
+                    "right": f32::from(left + bounds.size.width),
+                    "limits": limits,
+                }),
+            );
+        }
+        serde_json::Value::Object(axes)
+    }
+
     pub(crate) fn stop_motion(&self, cx: &mut App) {
         self.clock.timer.take();
         self.clock.last.set(None);
@@ -517,6 +619,10 @@ impl Plots {
         Rc::default()
     }
 
+    pub(crate) fn scales(&self, id: &str, cx: &App) -> Rc<charts::Scales> {
+        self.clock.views.borrow()[id].view.read(cx).scales()
+    }
+
     /// The plot that shows `shown`, and where it was laid out. The plot is the last frame's
     /// when it showed the same, and a new view otherwise, since a view notified while the
     /// window draws is drawn again only in the next frame.
@@ -554,7 +660,14 @@ impl Plots {
         };
 
         let id = shown.panel.id.clone();
+        let previous = views
+            .get(&id)
+            .filter(|_| matches!(motion, Some(Motion::Advance { .. })))
+            .map(|held| held.view.read(cx));
+        let axes = ValueAxes::new(&shown, previous, self.clock.now.get());
         let plot = Plot {
+            rendered_scales: Rc::clone(&axes.target),
+            axes,
             shown,
             motion,
             entering,

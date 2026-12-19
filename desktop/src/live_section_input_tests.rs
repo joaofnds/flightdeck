@@ -257,6 +257,21 @@ fn memory_disclosure_keeps_the_hovered_observation_when_reopened_from_the_keyboa
 }
 
 #[gpui::test]
+fn the_energy_details_and_cooling_charts_share_time_axes(cx: &mut TestAppContext) {
+    // Compare each expanded chart with its neighbour below the disclosure.
+    let mut harness = InputHarness::setup_sections(cx, "energy");
+    for (upper, lower) in [
+        ("live-power-breakdown-plot", "live-fans-plot"),
+        ("live-soc-temperature-plot", "live-thermal-plot"),
+    ] {
+        let a = harness.driver.plot_bounds(upper);
+        let b = harness.driver.plot_bounds(lower);
+        assert_eq!((a.left(), a.right()), (b.left(), b.right()));
+    }
+    harness.teardown();
+}
+
+#[gpui::test]
 fn energy_disclosure_hides_thermal_context_and_keeps_cooling_visible(cx: &mut TestAppContext) {
     // Goal: fold only prototype details. Method: click the rendered Energy disclosure.
     let mut harness = InputHarness::setup_sections(cx, "energy");

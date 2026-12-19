@@ -141,6 +141,13 @@ impl LiveDashboard {
         let next = self.rows.get(index + 1);
         Some(Frame {
             top: matches!(row, Row::Disclosure(_)),
+            charts: matches!(
+                row,
+                Row::ContextCharts { .. }
+                    | Row::OverviewAppHistories(_)
+                    | Row::OverviewAnalysis(_)
+                    | Row::SystemContext(_)
+            ),
             bottom: next.is_none_or(|next| !member(next) || matches!(next, Row::Disclosure(_))),
         })
     }
@@ -425,6 +432,7 @@ pub(crate) fn heading_note(title: &str) -> &'static str {
 /// A row's slice of a details panel.
 #[derive(Clone, Copy)]
 struct Frame {
+    charts: bool,
     top: bool,
     bottom: bool,
 }
@@ -432,12 +440,14 @@ struct Frame {
 /// The panel's sides, with its corners and padding on the rows that begin and end it. The gap
 /// between rows is the prototype's eight pixels, half of it on each side of the seam.
 fn details_frame(frame: Frame, content: AnyElement) -> AnyElement {
+    // Chart cards have their own border and padding. Keep their time
+    // axes aligned with the columns outside the disclosure.
     div()
-        .px(px(12.0))
+        .when(!frame.charts, |row| {
+            row.px(px(12.0)).border_l_1().border_r_1()
+        })
         .pt(px(if frame.top { 8.0 } else { 4.0 }))
         .pb(px(if frame.bottom { 8.0 } else { 4.0 }))
-        .border_l_1()
-        .border_r_1()
         .border_color(rgb(crate::charts::LINE))
         .bg(rgb(crate::charts::PANEL))
         .when(frame.top, |panel| panel.border_t_1().rounded_t(px(12.0)))

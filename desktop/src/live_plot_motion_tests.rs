@@ -239,6 +239,77 @@ fn live_resource_lines_move_the_same_fraction_of_a_second_together(cx: &mut gpui
     });
 }
 
+#[gpui::test]
+fn history_moves_smoothly_when_a_peak_enters_or_leaves(cx: &mut gpui::TestAppContext) {
+    // A peak arrives at second 160 on one plot and leaves at second 100
+    // on the other. Track the painted height of second 129 through both.
+    let start = cx.executor().now();
+    let lines = |first| {
+        [("growing", 160), ("shrinking", 100)].map(|(id, second)| {
+            let mut shown = resource_plot(id, "line", first);
+            let panel = Rc::make_mut(&mut shown.panel);
+            let mut peak = panel.lines[0].clone();
+            peak.color = "#ff0000".into();
+            peak.name = "Peak".into();
+            panel.lines[0].values = vec![None, Some(0.9), None];
+            panel.positions = Some(vec![
+                0.0,
+                (129 - first).to_f32().unwrap() / 60.0,
+                59.0 / 60.0,
+            ]);
+            peak.values = vec![None, None, None];
+            if second == first {
+                peak.values[0] = Some(900.0);
+            } else if second == first + 59 {
+                peak.values[2] = Some(900.0);
+            }
+            panel.lines.push(peak);
+            shown.inspection.upper = 2;
+            shown
+        })
+    };
+    let (page, context) = cx.add_window_view(|_, _| Pair {
+        plots: Plots::new(),
+        lines: lines(100),
+        now: start,
+    });
+    let heights = |window: &mut Window, cx: &mut App| {
+        window.draw(cx).clear(cx);
+        let dots: Vec<_> = window
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| quad.background == gpui::Background::from(gpui::rgb(0x0057_94f2)))
+            .map(|quad| quad.bounds.center().y.as_f32())
+            .collect();
+        assert_eq!(dots.len(), 2);
+        [dots[0], dots[1]]
+    };
+    context.update(|window, cx| {
+        let before = heights(window, cx);
+        page.update(cx, |page, cx| {
+            page.lines = lines(101);
+            cx.notify();
+        });
+        let arrival = heights(window, cx);
+        let clock = Rc::clone(&page.read(cx).plots.clock);
+        let mut frame = |millis| {
+            clock.advance(start + Duration::from_millis(millis), cx);
+            heights(window, cx)
+        };
+        let early = frame(16);
+        let halfway = frame(180);
+        let after = frame(500);
+
+        assert!(after[0] - before[0] > 80.0);
+        assert!(before[1] - after[1] > 80.0);
+        for i in 0..2 {
+            assert!((arrival[i] - before[i]).abs() < 0.01);
+            assert!((early[i] - before[i]).abs() < 2.0);
+            assert!((halfway[i] - before[i].midpoint(after[i])).abs() < 1.0);
+        }
+    });
+}
+
 fn resource_plot(id: &str, kind: &str, first: u64) -> Shown {
     let mut panel: Panel = serde_json::from_value(serde_json::json!({
         "id": id, "kind": kind, "title": id, "unit": "%",

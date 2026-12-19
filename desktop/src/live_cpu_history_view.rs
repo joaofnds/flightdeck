@@ -22,7 +22,7 @@ const LABEL_SIZE: f32 = 11.0;
 const PLOT_TOP: f32 = 10.0;
 const PLOT_BOTTOM: f32 = 30.0;
 const PLOT_RIGHT: f32 = 8.0;
-const LABEL_COLUMN: f32 = 104.0;
+pub(crate) const LABEL_COLUMN: f32 = 104.0;
 /// A row label ends this far left of the cells.
 const LABEL_GAP: f32 = 9.0;
 const HOVER_SOURCE: &str = "cpu-history-plot";

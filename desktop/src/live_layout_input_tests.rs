@@ -104,6 +104,40 @@ fn overview_places_primary_status_before_rankings_and_supplemental_context_after
     harness.teardown();
 }
 
+macro_rules! overview_plot_case {
+    ($name:ident, $width:literal, $columns:literal) => {
+        #[gpui::test]
+        fn $name(cx: &mut TestAppContext) {
+            // Compare time axes under different units and state labels in each column.
+            let mut harness = InputHarness::setup_route(cx, "overview");
+            let driver = &mut harness.driver;
+            driver.resize_charts($width);
+            let columns = $columns;
+            let plots = [
+                "live-cpu-plot",
+                "live-gpu-activity-plot",
+                "live-memory-plot",
+                "live-power-plot",
+                "live-storage-throughput-plot",
+                "live-network-plot",
+                "live-memory-pressure-plot",
+                "live-thermal-plot",
+            ]
+            .map(|selector| driver.plot_bounds(selector));
+            for (index, plot) in plots.iter().enumerate().skip(columns) {
+                let first = plots[index % columns];
+                assert_eq!(plot.left(), first.left(), "plot {index}");
+                assert_eq!(plot.right(), first.right(), "plot {index}");
+            }
+            harness.teardown();
+        }
+    };
+}
+
+overview_plot_case!(overview_plots_align_in_three_columns, 1320.0, 3);
+overview_plot_case!(overview_plots_align_in_two_columns, 640.0, 2);
+overview_plot_case!(overview_plots_align_in_one_column, 639.0, 1);
+
 #[gpui::test]
 fn chart_cards_use_reference_padding_and_eight_pixel_column_gaps(cx: &mut TestAppContext) {
     // Compare production card edges, headline bounds and Data controls in a real chart row.
@@ -345,10 +379,10 @@ fn regrouping_a_hovered_first_plot_recomputes_its_reading_at_the_stationary_poin
     assert_eq!(harness.driver.pointer_position(), pointer);
     let fraction = f32::from(pointer.x - plot.left()) / f32::from(plot.size.width);
     let offset = (fraction * 900.0).floor().to_u64().unwrap();
-    assert_eq!(offset, 263);
+    assert_eq!(offset, 244);
     harness
         .driver
-        .assert_cpu_inspection(OPENED_SECOND - 900 + offset, "63%");
+        .assert_cpu_inspection(OPENED_SECOND - 900 + offset, "44%");
     harness.teardown();
 }
 

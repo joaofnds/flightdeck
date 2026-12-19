@@ -1323,6 +1323,7 @@ fn state(dashboard: &LiveDashboard, window: &Window, cx: &App) -> Value {
         "plot_renders": dashboard.plots.renders(),
         "motion_frames": dashboard.plots.motion_frames(),
         "sliding_seconds": dashboard.plots.sliding_seconds(cx),
+        "plot_axes": dashboard.plots.plot_axes(cx),
         "reduce_motion": cx.reduce_motion() || crate::hardware_motion::reduce_motion(),
         "plots_held": dashboard.plots.held(),
         "cards": cards,

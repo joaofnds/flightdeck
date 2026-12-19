@@ -1639,6 +1639,21 @@ fn settings_opens_settings_and_page_answers_what_it_shows(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn state_reports_the_plot_edges_and_value_limits(cx: &mut TestAppContext) {
+    // Locate the CPU plot on a live page and read its fixed percentage axis.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    harness.driver.result("navigate cpu");
+
+    let state = harness.driver.result("state");
+
+    let plot = &state["plot_axes"]["live-cpu"];
+    assert_eq!(plot["limits"]["left"], json!([0.0, 100.0]));
+    assert!(plot["left"].as_f64().unwrap() < plot["right"].as_f64().unwrap());
+    harness.teardown();
+}
+
+#[gpui::test]
 fn reduced_motion_leaves_the_readings_available(cx: &mut TestAppContext) {
     // Compare the same chart with animation suppressed and with the system preference restored.
     let mut harness = ControlHarness::setup(cx);

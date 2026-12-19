@@ -112,9 +112,10 @@ impl LiveDashboard {
         let mut shown =
             crate::live_plot::Shown::new(Rc::clone(panel), inspection, Rc::clone(&hidden), time);
         shown.edge = self.plots.left_edge(&shown, cx);
-        let scale = charts::axis_scale(panel, inspection, &hidden, "left", &shown.edge);
-        let trailing = trailing_axes(panel, inspection, &hidden, &shown.edge);
         let (plot, measured) = self.plots.plot(shown, cx);
+        let scales = self.plots.scales(&panel.id, cx);
+        let scale = scales["left"];
+        let trailing = trailing_axes(panel, &hidden, &scales);
         assert!(
             panel.kind != "timeline",
             "a timeline draws through live_timeline"
@@ -147,6 +148,7 @@ impl LiveDashboard {
             height,
         };
         let reading = self.chart_headline(panel, index);
+        let gutter = self.chart_gutter(&panel.id);
 
         div()
             .debug_selector(|| format!("chart-card:{}", panel.id))
@@ -160,13 +162,26 @@ impl LiveDashboard {
             .px(px(12.0))
             .py(px(8.0))
             .child(Self::chart_heading(panel, interval, cx))
-            .child(chart_plot_row(&panel.id, reading, axes, chart))
+            .child(chart_plot_row(&panel.id, reading, axes, chart, gutter))
             .child(div().h(px(crate::chart_axes::TIME_ROW_HEIGHT)))
             .child(match interval {
                 Some(ends) => self.interval_readings(panel, ends, cx).into_any_element(),
                 None => self.chart_legends(panel, index, cx).into_any_element(),
             })
             .children(panel.caption.clone().map(timeline::timeline_caption_text))
+    }
+
+    // Reserve room by column so a tick gaining a digit never moves a whole time axis.
+    // The CPU activity plot only shares a column with the core labels when stacked.
+    fn chart_gutter(&self, id: &str) -> gpui::Pixels {
+        let cores = px(crate::live_cpu_history::view::LABEL_COLUMN);
+        match (self.request.route.as_str(), id) {
+            ("cpu", "live-cpu") if self.viewport_size.width >= px(1100.0) => px(48.0),
+            ("cpu", "live-cpu" | crate::live_projection::LOAD_AVERAGE_ID) => cores,
+            ("cpu", _) if self.reading_chart_columns() == 1 => cores,
+            ("apps", _) => px(92.0),
+            _ => px(80.0),
+        }
     }
 
     /// What `panel`'s chart shows as the page draws it now, which its plot and its axes take.
@@ -1420,9 +1435,8 @@ struct PlotAxes {
 /// The labels of each right-hand axis that a visible line reads on.
 fn trailing_axes(
     panel: &Panel,
-    inspection: charts::Inspection,
     hidden: &[String],
-    edge: &charts::LeftEdge,
+    scales: &charts::Scales,
 ) -> Vec<crate::chart_axes::AxisLabels> {
     let mut axes = Vec::new();
     for axis in ["right1", "right2"] {
@@ -1433,7 +1447,7 @@ fn trailing_axes(
             line.axis.as_deref() == Some(axis)
         });
         if visible {
-            let scale = charts::axis_scale(panel, inspection, hidden, axis, edge);
+            let scale = scales[axis];
             axes.push(charts::axis_labels(scale, charts::axis_unit(panel, axis)));
         }
     }
@@ -1445,9 +1459,15 @@ fn trailing_axes(
 fn chart_plot_row(
     id: &str,
     reading: String,
-    axes: PlotAxes,
+    mut axes: PlotAxes,
     chart: gpui::AnyElement,
+    gutter: gpui::Pixels,
 ) -> impl IntoElement {
+    axes.leading.width = gutter;
+    for labels in &mut axes.trailing {
+        labels.width = px(60.0);
+    }
+
     let selector = format!("chart-reading:{id}:{reading}");
     let height = px(axes.height);
     div().debug_selector(|| selector).child(

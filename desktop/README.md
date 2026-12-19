@@ -72,7 +72,9 @@ Starting the binary by hand, `flightdeck --files FILES --control SOCKET`, does t
 
 `state` reports the route, the selected and hovered seconds, the live status, recording
 health and retry availability as shown in the window, the
-viewport, the scroll position, Settings state and animation counters. Under `incident`,
+viewport, the scroll position, Settings state and animation counters. Under `plot_axes`, each
+drawn plot reports its fixed `left` and `right` edges in window points and the last painted
+`limits` of each value axis as `[minimum, maximum]`. Under `incident`,
 `sequence` identifies the latest selection, `active` and `pending` describe the worker and
 `status` gives its display text. `replaced` counts pending selections superseded before
 they ran. `discarded_pages` counts pages completed for obsolete requests.

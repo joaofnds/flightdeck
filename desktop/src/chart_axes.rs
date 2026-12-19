@@ -150,6 +150,7 @@ pub fn axis_column(labels: AxisLabels, height: Pixels, side: AxisSide) -> impl I
     for (fraction, label) in labels.entries {
         let entry = div()
             .absolute()
+            .whitespace_nowrap()
             .top(PLOT_INSETS.top + plot * (1.0 - fraction) - px(LABEL_LINE / 2.0))
             .child(label);
         column = column.child(match side {

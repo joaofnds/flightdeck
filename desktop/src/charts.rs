@@ -85,7 +85,7 @@ pub fn plot_without_cursor(
     hidden: Rc<Vec<String>>,
     measured: Rc<Cell<Bounds<Pixels>>>,
     time: Option<TimeWindow>,
-    edge: Rc<LeftEdge>,
+    (edge, scales): (Rc<LeftEdge>, Rc<Scales>),
     (held_curves, frame): (Rc<HeldCurves>, crate::live_plot::Frame),
 ) -> impl IntoElement {
     canvas(
@@ -98,11 +98,7 @@ pub fn plot_without_cursor(
             let moving = plot_bounds(axis);
             crate::render_evidence::chart(&panel, inspection, chart, window);
             if matches!(panel.kind.as_str(), "line" | "self-chart") {
-                paint_grid(
-                    chart,
-                    axis_scale(&panel, inspection, &hidden, "left", &edge),
-                    window,
-                );
+                paint_grid(chart, scales["left"], window);
             }
             if let Some(time) = time {
                 if panel.kind != "timeline" {
@@ -126,7 +122,7 @@ pub fn plot_without_cursor(
                         moving,
                         inspection,
                         &hidden,
-                        (&held_curves, &edge),
+                        (&held_curves, &edge, &scales),
                         window,
                     );
                 }
@@ -255,17 +251,17 @@ fn paint_lines(
     bounds: Bounds<Pixels>,
     inspection: Inspection,
     hidden: &[String],
-    (held_curves, edge): (&HeldCurves, &LeftEdge),
+    (held_curves, edge, scales): (&HeldCurves, &LeftEdge, &Scales),
     window: &mut Window,
 ) {
     let right = window.content_mask().bounds.right();
     held_curves.hold(right, |frame| {
-        prepare_lines_at_edge(
+        prepare_lines_on_axes(
             panel,
             bounds,
             inspection,
             hidden,
-            edge,
+            scales,
             |line, values, geometry| {
                 edge.curves(line, panel, values, geometry, |curve| {
                     #[cfg(test)]
@@ -285,34 +281,30 @@ fn prepare_lines(
     hidden: &[String],
     paint: impl FnMut(&crate::data::Line, &[Option<(f32, f32)>], &Geometry<'_>),
 ) {
-    prepare_lines_at_edge(
+    prepare_lines_on_axes(
         panel,
         bounds,
         inspection,
         hidden,
-        &LeftEdge::default(),
+        &scales(panel, inspection, hidden, &LeftEdge::default()),
         paint,
     );
 }
 
-fn prepare_lines_at_edge(
+fn prepare_lines_on_axes(
     panel: &Panel,
     bounds: Bounds<Pixels>,
     inspection: Inspection,
     hidden: &[String],
-    edge: &LeftEdge,
+    scales: &Scales,
     mut paint: impl FnMut(&crate::data::Line, &[Option<(f32, f32)>], &Geometry<'_>),
 ) {
-    let left = axis_scale(panel, inspection, hidden, "left", edge);
     let clock = panel_clock(panel);
     let partial_spans = clock.map_or_else(Vec::new, |clock| {
         prepare_lines_partial_spans(panel, inspection, hidden, clock, bounds.size.width)
     });
     stacked_lines(panel, inspection, hidden, |line, values| {
-        let scale = match &line.axis {
-            Some(axis) => axis_scale(panel, inspection, hidden, axis, edge),
-            None => left,
-        };
+        let scale = scales[line.axis.as_deref().unwrap_or("left")];
         let geometry = Geometry {
             bounds,
             minimum: scale.minimum,
@@ -454,7 +446,9 @@ impl Geometry<'_> {
     fn clock_point(&self, clock: ReadingClock, second: u64, value: f32) -> gpui::Point<Pixels> {
         point(
             self.bounds.origin.x + self.bounds.size.width * clock.fraction(clock.end(second)),
-            self.y(value),
+            // While the axis expands the new endpoint is still offscreen.
+            // Keep its entering segment within the height of the moving plot.
+            self.y(value.clamp(self.minimum, self.maximum)),
         )
     }
 
@@ -1335,9 +1329,44 @@ pub struct Scale {
 }
 
 impl Scale {
+    pub(crate) fn toward(self, target: Self, progress: f32, unit: &str) -> Self {
+        if self == target || progress <= 0.0 {
+            return self;
+        }
+        if progress >= 1.0 {
+            return target;
+        }
+
+        // Interpolate pixels per unit, so even a thousandfold change
+        // moves an existing point halfway at the middle of the transition.
+        let eased = progress * progress * (3.0 - 2.0 * progress);
+        let before = (1.0 - eased) / (self.maximum - self.minimum);
+        let after = eased / (target.maximum - target.minimum);
+        let limit = |from: f32, to: f32| {
+            if from.to_bits() == to.to_bits() {
+                return from;
+            }
+            (from * before + to * after) / (before + after)
+        };
+        let minimum = limit(self.minimum, target.minimum);
+        let maximum = limit(self.maximum, target.maximum);
+        let step = if unit == "GiB" {
+            binary_step((maximum - minimum) / 3.0)
+        } else {
+            decimal_step(maximum - minimum)
+        };
+        Self {
+            minimum,
+            maximum,
+            step,
+        }
+    }
+
     pub fn ticks(self) -> impl Iterator<Item = f32> {
+        // While a signed axis moves, its lower limit can fall between ticks.
+        let first = (self.minimum / self.step - 0.0001).ceil();
         (0..=12_u8)
-            .map(move |index| self.minimum + f32::from(index) * self.step)
+            .map(move |index| (first + f32::from(index)) * self.step)
             .take_while(move |value| *value <= self.maximum + self.step * 0.0001)
     }
 
@@ -1345,6 +1374,31 @@ impl Scale {
     pub fn fraction(self, value: f32) -> f32 {
         (value - self.minimum) / (self.maximum - self.minimum)
     }
+}
+
+pub(crate) type Scales = std::collections::BTreeMap<String, Scale>;
+
+/// The grid, labels, strokes and fills share the same projection for a frame.
+pub(crate) fn scales(
+    panel: &Panel,
+    inspection: Inspection,
+    hidden: &[String],
+    edge: &LeftEdge,
+) -> Scales {
+    let mut scales = Scales::new();
+    if panel.kind == "timeline" {
+        return scales;
+    }
+    let axes = panel.lines.iter().filter_map(|line| line.axis.as_deref());
+    for axis in std::iter::once("left").chain(axes) {
+        if !scales.contains_key(axis) {
+            scales.insert(
+                axis.to_owned(),
+                axis_scale(panel, inspection, hidden, axis, edge),
+            );
+        }
+    }
+    scales
 }
 
 /// The left axis range, which the tests read without building a whole scale.
@@ -2162,6 +2216,31 @@ mod live_tests {
     }
 
     #[test]
+    fn zero_stays_on_a_tick_as_a_signed_axis_changes_scale() {
+        // A transfer plot changes its range in both directions. Zero
+        // should travel halfway and remain labelled between the two limits.
+        let old = Scale {
+            minimum: -100.0,
+            maximum: 100.0,
+            step: 50.0,
+        };
+        let new = Scale {
+            minimum: -300.0,
+            maximum: 900.0,
+            step: 250.0,
+        };
+        let middle = old.toward(new, 0.5, "MB/s");
+
+        assert!((middle.fraction(0.0) - 0.375).abs() < 0.000_001);
+        assert!(middle.ticks().any(|tick| tick == 0.0));
+        assert!(
+            middle
+                .ticks()
+                .all(|tick| (middle.minimum..=middle.maximum).contains(&tick))
+        );
+    }
+
+    #[test]
     fn scales_tick_like_the_prototype() {
         // Goal: axes use the prototype's readable ticks rather than quarters of the range.
         // Method: compute decimal and binary steps for spans taken from the captured reference.
@@ -2416,12 +2495,12 @@ mod live_tests {
         let mut paths = Vec::new();
         let edge = held.left_edge(panel, &[]);
         held.hold(plot.right(), |frame| {
-            prepare_lines_at_edge(
+            prepare_lines_on_axes(
                 panel,
                 plot,
                 inspection,
                 &[],
-                &edge,
+                &scales(panel, inspection, &[], &edge),
                 |line, values, geometry| {
                     edge.curves(line, panel, values, geometry, |curve| {
                         paths.push(held_curve_paths(line, panel, curve, geometry, Some(frame)));

@@ -7,6 +7,24 @@ use crate::live_projection::files_projection::tests::{appender_start, files_valu
 use crate::time_range::Range;
 
 #[gpui::test]
+fn stacked_cpu_activity_and_core_cells_share_their_time_axis(cx: &mut TestAppContext) {
+    // Compare the edges where each plot draws its readings in the stacked CPU layout.
+    let mut harness = open_busy(cx, [HALF_BUSY_PERCENT, HALF_BUSY_PERCENT]);
+    let driver = &mut harness.driver;
+    let wide_activity = driver.plot_bounds("live-cpu-plot");
+    let wide_card = driver.chart_bounds("chart-card:live-cpu");
+    driver.resize_window(1_000.0, 2_200.0);
+
+    let activity = driver.plot_bounds("live-cpu-plot");
+    let cells = driver.cells();
+    let card = driver.chart_bounds("chart-card:live-cpu");
+    assert!(wide_activity.left() - wide_card.left() < activity.left() - card.left());
+    assert_eq!(activity.left(), cells.left());
+    assert_eq!(activity.right(), cells.right());
+    harness.teardown();
+}
+
+#[gpui::test]
 fn a_maximum_held_above_the_heatmap_stays_held_while_the_pointer_rests(cx: &mut TestAppContext) {
     // Goal: holding a maximum closes the Data table above the CPU page's heatmap, which puts its
     // cells under a pointer that has not moved. The first frame reports that as a hover, and it

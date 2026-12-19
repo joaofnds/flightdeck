@@ -167,6 +167,12 @@ fn assert_overview_histories_paired(driver: &mut InputDriver) {
 
 fn assert_overview_histories_stacked(driver: &mut InputDriver) {
     let cards = history_cards(driver);
+    let primary = driver.plot_bounds("live-cpu-plot");
+    for id in HISTORY_PLOTS {
+        let history = driver.plot_bounds(id);
+        assert_eq!(history.left(), primary.left());
+        assert_eq!(history.right(), primary.right());
+    }
     for pair in cards.windows(2) {
         assert_eq!(pair[0].left(), pair[1].left());
         assert!(pair[0].bottom() < pair[1].top());
