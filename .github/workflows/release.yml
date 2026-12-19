@@ -151,19 +151,16 @@ jobs:
       group: homebrew-tap
       cancel-in-progress: false
     steps:
-      # The contents API commits each cask as the token's owner, so the job sets no git identity
-      # and keeps the token out of a clone's configuration.
-      - name: Write the casks to joaofnds/homebrew-tap
+      - name: Generate the latest and versioned casks
+        id: casks
         env:
-          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           VERSION: ${{ needs.check-bundle.outputs.version }}
           ARCHIVE: ${{ needs.check-bundle.outputs.archive }}
           SHA256: ${{ needs.check-bundle.outputs.sha256 }}
         run: |
           # The two casks differ only in their token, so one function writes both. A versioned
           # cask whose contents drift from the unversioned one would install something other
-          # than what the same tag serves as latest. Homebrew names only major macOS versions,
-          # so the cask admits 14.0 to 14.3, below Info.plist's LSMinimumSystemVersion of 14.4.
+          # than what the same tag serves as latest.
           # docs/architecture.md, under "The switch's cask", gives the reason for each agent step.
           write_cask() {
             cat > "$1" << CASK
@@ -176,6 +173,13 @@ jobs:
             name "Flightdeck"
             desc "System monitor that records every second of the machine"
             homepage "https://github.com/joaofnds/flightdeck"
+
+            # Sonoma includes 14.0 to 14.3. A future disable date only warns, so
+            # cap the date the app began requiring 14.4 at the Mac's local date.
+            if OS.mac? && MacOS.full_version < "14.4"
+              disable! date:    ["2026-10-22", Date.today.iso8601].min,
+                       because: "requires macOS 14.4 or later. Update macOS in System Settings and try again"
+            end
 
             depends_on arch: :arm64
             depends_on macos: :sonoma
@@ -208,6 +212,16 @@ jobs:
           CASK
           }
 
+          write_cask "flightdeck@${VERSION}.rb" "flightdeck@${VERSION}"
+          write_cask flightdeck.rb flightdeck
+
+      # The contents API commits each cask as the token's owner, so the job sets no git identity
+      # and keeps the token out of a clone's configuration.
+      - name: Write the casks to joaofnds/homebrew-tap
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          VERSION: ${{ needs.check-bundle.outputs.version }}
+        run: |
           listing="$(gh api repos/joaofnds/homebrew-tap/contents/Casks)"
           # Prints the sha of the blob a cask holds in the tap, or nothing for a cask not there.
           tap_sha() {
@@ -229,7 +243,6 @@ jobs:
           # brew resolves flightdeck@0.2.0 to Casks/flightdeck@0.2.0.rb, so the token inside the
           # file carries the version too, or the name it installs by would not match the name it
           # declares.
-          write_cask "flightdeck@${VERSION}.rb" "flightdeck@${VERSION}"
           put_cask "flightdeck@${VERSION}.rb"
 
           # A tag pushed after a newer one, such as a fix to an older version, keeps its pinned
@@ -247,5 +260,4 @@ jobs:
               exit 0
             fi
           fi
-          write_cask flightdeck.rb flightdeck
           put_cask flightdeck.rb

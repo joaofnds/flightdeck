@@ -40,6 +40,45 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check that Homebrew refuses Macs below the app's minimum before downloading
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_FROM_API: '1'
+        run: |
+          # Run the same generation step as a release, without a tap token or a download.
+          test "$(plutil -extract LSMinimumSystemVersion raw desktop/Info.plist)" = 14.4
+          directory="$(mktemp -d)"
+          trap 'rm -rf "$directory"' EXIT
+          ruby -ryaml -e '
+            steps = YAML.load_file(".github/workflows/release.yml").fetch("jobs").fetch("update-tap").fetch("steps")
+            puts steps.find { |step| step["id"] == "casks" }.fetch("run")
+          ' > "$directory/generate"
+          cd "$directory"
+          VERSION=1.2.3 ARCHIVE=Flightdeck_1.2.3_aarch64.zip SHA256="$(printf '%064d' 0)" bash -eu generate
+
+          # Homebrew otherwise annotates each expected refusal as a workflow error.
+          env -u GITHUB_ACTIONS brew ruby -e '
+            require "cask/installer"
+            %w[flightdeck.rb flightdeck@1.2.3.rb].each do |file|
+              %w[14.3.1 14.0 13.7].each do |system|
+                puts "#{file} must refuse macOS #{system}"
+                MacOS.full_version = system
+                cask = Cask::CaskLoader.from_path(File.expand_path(file))
+                Cask::Installer.new(cask).prelude
+                abort "#{file} accepted macOS #{system}"
+              rescue Cask::CaskCannotBeInstalledError => error
+                raise unless error.to_s.include?("14.4")
+                raise unless error.to_s.include?("Update macOS")
+              end
+
+              %w[14.4 14.4.1 14.10 15.0].each do |system|
+                puts "#{file} must accept macOS #{system}"
+                MacOS.full_version = system
+                cask = Cask::CaskLoader.from_path(File.expand_path(file))
+                Cask::Installer.new(cask).prelude
+              end
+            end
+          '
       # Named, since rustup installs the active toolchain without the components asked for
       # when the command names no toolchain.
       - &install-toolchain
