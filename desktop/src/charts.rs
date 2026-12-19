@@ -1,7 +1,7 @@
 //! Draws a chart's readings as lines, each reading its own point while the plot has room for a
 //! point every second. Past that, each span of a few seconds that the window shows whole is one
-//! point at its readings' mean, and a span the window cuts draws nothing, so the whole line is
-//! drawn one way. Why, and the drawings weighed and ruled out, are in `docs/chart-research.md`;
+//! point at its readings' mean. Live plots keep completed spans until they scroll out.
+//! Why, and the drawings weighed and ruled out, are in `docs/chart-research.md`;
 //! read it before changing how a chart draws its readings.
 
 #[path = "charts_trend.rs"]
@@ -85,6 +85,7 @@ pub fn plot_without_cursor(
     hidden: Rc<Vec<String>>,
     measured: Rc<Cell<Bounds<Pixels>>>,
     time: Option<TimeWindow>,
+    edge: Rc<LeftEdge>,
     (held_curves, frame): (Rc<HeldCurves>, crate::live_plot::Frame),
 ) -> impl IntoElement {
     canvas(
@@ -99,7 +100,7 @@ pub fn plot_without_cursor(
             if matches!(panel.kind.as_str(), "line" | "self-chart") {
                 paint_grid(
                     chart,
-                    axis_scale(&panel, inspection, &hidden, "left"),
+                    axis_scale(&panel, inspection, &hidden, "left", &edge),
                     window,
                 );
             }
@@ -114,11 +115,7 @@ pub fn plot_without_cursor(
                     });
                 }
             }
-            // Let the new line segment enter through the right inset as the time axis slides.
-            let mut clip = chart;
-            if slides(&panel) {
-                clip.size.width += PLOT_INSETS.right;
-            }
+            let clip = plot_clip(&panel, chart, frame);
             clip_plot(clip, window, |window| match panel.kind.as_str() {
                 "timeline" => paint_timeline(&panel, chart, inspection, &hidden, (window, cx)),
                 "heatmap" => paint_heatmap(&panel, chart, inspection, &hidden, window),
@@ -129,7 +126,7 @@ pub fn plot_without_cursor(
                         moving,
                         inspection,
                         &hidden,
-                        Some(&held_curves),
+                        (&held_curves, &edge),
                         window,
                     );
                 }
@@ -138,6 +135,40 @@ pub fn plot_without_cursor(
     )
     .w_full()
     .h_full()
+}
+
+/// The axis already slides one second through the right edge. Reveal the
+/// rest of a newly completed span at the same pace, including its fill.
+fn plot_clip(
+    panel: &Panel,
+    mut chart: Bounds<Pixels>,
+    frame: crate::live_plot::Frame,
+) -> Bounds<Pixels> {
+    if let Some((extra, remaining)) = incoming_span(panel, chart.size.width, frame) {
+        chart.size.width -= extra * remaining;
+    }
+    chart
+}
+
+pub(crate) fn incoming_span(
+    panel: &Panel,
+    width: Pixels,
+    frame: crate::live_plot::Frame,
+) -> Option<(Pixels, f32)> {
+    let crate::live_plot::Frame::Slide { remaining, .. } = frame else {
+        return None;
+    };
+    let clock = panel_clock(panel)?;
+    let span = clock.span_seconds(width);
+    let age = (clock.window.first + clock.window.span) % span;
+    let remaining = match age {
+        0 => remaining,
+        1 => remaining - 1.0,
+        _ => return None,
+    };
+
+    let extra = width * window_fraction(span - 1, clock.window.span);
+    (span > 1 && remaining > 0.0).then_some((extra, remaining.min(1.0)))
 }
 
 /// The inspection a plot of `panel` draws. Bars draw the selected reading, and every other
@@ -224,38 +255,62 @@ fn paint_lines(
     bounds: Bounds<Pixels>,
     inspection: Inspection,
     hidden: &[String],
-    held_curves: Option<&HeldCurves>,
+    (held_curves, edge): (&HeldCurves, &LeftEdge),
     window: &mut Window,
 ) {
-    HeldCurves::hold(held_curves, |mut frame| {
-        prepare_lines(
+    let right = window.content_mask().bounds.right();
+    held_curves.hold(right, |frame| {
+        prepare_lines_at_edge(
             panel,
             bounds,
             inspection,
             hidden,
+            edge,
             |line, values, geometry| {
-                let frame = frame.as_deref_mut();
-                paint_line_runs(line, panel, values, geometry, frame, window);
+                edge.curves(line, panel, values, geometry, |curve| {
+                    #[cfg(test)]
+                    newest_drawn::remember(panel, line, &curve.points, geometry, right);
+                    paint_curve(line, panel, curve, geometry, Some(frame), window);
+                });
             },
         );
     });
 }
 
-pub(crate) fn prepare_lines(
+#[cfg(test)]
+fn prepare_lines(
     panel: &Panel,
     bounds: Bounds<Pixels>,
     inspection: Inspection,
     hidden: &[String],
+    paint: impl FnMut(&crate::data::Line, &[Option<(f32, f32)>], &Geometry<'_>),
+) {
+    prepare_lines_at_edge(
+        panel,
+        bounds,
+        inspection,
+        hidden,
+        &LeftEdge::default(),
+        paint,
+    );
+}
+
+fn prepare_lines_at_edge(
+    panel: &Panel,
+    bounds: Bounds<Pixels>,
+    inspection: Inspection,
+    hidden: &[String],
+    edge: &LeftEdge,
     mut paint: impl FnMut(&crate::data::Line, &[Option<(f32, f32)>], &Geometry<'_>),
 ) {
-    let left = axis_scale(panel, inspection, hidden, "left");
+    let left = axis_scale(panel, inspection, hidden, "left", edge);
     let clock = panel_clock(panel);
     let partial_spans = clock.map_or_else(Vec::new, |clock| {
         prepare_lines_partial_spans(panel, inspection, hidden, clock, bounds.size.width)
     });
     stacked_lines(panel, inspection, hidden, |line, values| {
         let scale = match &line.axis {
-            Some(axis) => axis_scale(panel, inspection, hidden, axis),
+            Some(axis) => axis_scale(panel, inspection, hidden, axis, edge),
             None => left,
         };
         let geometry = Geometry {
@@ -421,21 +476,6 @@ impl Geometry<'_> {
     }
 }
 
-fn paint_line_runs(
-    line: &crate::data::Line,
-    panel: &Panel,
-    values: &[Option<(f32, f32)>],
-    geometry: &Geometry<'_>,
-    mut frame: Option<&mut CurveFrame<'_>>,
-    window: &mut Window,
-) {
-    paint_line_runs_curves(values, geometry, |curve| {
-        #[cfg(test)]
-        newest_drawn::remember(panel, line, &curve.points, geometry);
-        paint_curve(line, panel, curve, geometry, frame.as_deref_mut(), window);
-    });
-}
-
 /// Hands `visit` each unbroken curve a line of `values` draws, in time order.
 fn paint_line_runs_curves(
     values: &[Option<(f32, f32)>],
@@ -464,6 +504,7 @@ fn paint_line_runs_curves(
 /// span mean each point stands for.
 #[derive(Debug)]
 struct Curve {
+    dash_phase: Pixels,
     readings: Vec<CurveReading>,
     points: Vec<RunPoint>,
 }
@@ -491,6 +532,7 @@ fn run_curves(
             })
             .collect();
         return vec![Curve {
+            dash_phase: Pixels::ZERO,
             readings: Vec::new(),
             points,
         }];
@@ -607,6 +649,7 @@ fn finish_curve(
         .collect();
 
     curves.push(Curve {
+        dash_phase: Pixels::ZERO,
         readings: std::mem::take(readings),
         points,
     });
@@ -751,6 +794,8 @@ fn for_each_run(
     }
 }
 
+const DOT_RADIUS: Pixels = px(1.5);
+
 /// Draws one unbroken curve, in time order, with the area beneath it, moving the paths `frame`
 /// holds from the last paint where it holds the curve.
 fn paint_curve(
@@ -766,19 +811,21 @@ fn paint_curve(
         return;
     }
 
-    if curve.points.len() == 1 {
-        let position = curve.points[0].top;
+    let paths = held_curve_paths(line, panel, curve, geometry, frame);
+    if let Some(position) = paths.dot {
         window.paint_quad(
             fill(
-                Bounds::new(position - point(px(1.5), px(1.5)), size(px(3.0), px(3.0))),
+                Bounds::new(
+                    position - point(DOT_RADIUS, DOT_RADIUS),
+                    size(DOT_RADIUS * 2.0, DOT_RADIUS * 2.0),
+                ),
                 rgb(tint),
             )
-            .corner_radii(px(1.5)),
+            .corner_radii(DOT_RADIUS),
         );
         return;
     }
 
-    let paths = held_curve_paths(line, panel, curve, geometry, frame);
     if let Some((area, fill)) = paths.area {
         window.paint_path(area, fill);
     }
@@ -787,12 +834,12 @@ fn paint_curve(
     }
 }
 
-/// Sliding lines draw in the right inset as a new point arrives.
+/// Only lines scroll continuously between ticks.
 pub(crate) fn slides(panel: &Panel) -> bool {
     panel.kind == "line"
 }
 
-/// The paths of `curve`, which has at least two points: those `frame` holds for the curve
+/// The paths of `curve`, including isolated points: those `frame` holds for the curve
 /// painted in its order last, moved to where `curve` stands, where that curve had the shape
 /// `curve` has, and newly built ones otherwise.
 fn held_curve_paths(
@@ -802,31 +849,44 @@ fn held_curve_paths(
     geometry: &Geometry<'_>,
     frame: Option<&mut CurveFrame<'_>>,
 ) -> CurvePaths {
-    assert!(curve.points.len() > 1);
+    assert!(!curve.points.is_empty());
     let look = CurveLook::of(line, panel);
-    let Curve { readings, points } = curve;
+    let Curve {
+        readings,
+        points,
+        dash_phase,
+    } = curve;
     let Some(frame) = frame else {
-        return curve_paths(look, &points, geometry.bounds);
+        return curve_paths(look, &points, geometry.bounds, dash_phase);
     };
     // The points of a chart with no clock stand at no second, so no move finds them again.
     let Some(clock) = geometry.clock() else {
-        return curve_paths(look, &points, geometry.bounds);
+        return curve_paths(look, &points, geometry.bounds, dash_phase);
     };
     assert_eq!(readings.len(), points.len());
 
     let window = clock.clock.window;
+    let mut visible = geometry.bounds;
+    if !look.stacked && points.last().is_some_and(|point| point.top.x > frame.right) {
+        visible.size.width = frame.right - visible.left();
+    }
     let shape = CurveShape {
+        dash_phase,
+        line: line.legend_id.as_ref().unwrap_or(&line.name).clone(),
         readings,
         look,
         scale: [geometry.minimum, geometry.maximum],
         size: geometry.bounds.size,
+        visible_width: visible.size.width,
         span: window.span,
     };
     let place = CurvePlace {
         first: window.first,
         origin: geometry.bounds.origin,
     };
-    frame.paths(shape, place, || curve_paths(look, &points, geometry.bounds))
+    frame.paths(shape, place, || {
+        curve_paths(look, &points, visible, dash_phase)
+    })
 }
 
 /// How a line's curve is drawn, whatever its points.
@@ -889,6 +949,8 @@ fn built_path(builder: PathBuilder) -> Option<Path<Pixels>> {
 /// The paths of one curve: its tessellated stroke, and the area beneath it with its fill.
 #[derive(Clone)]
 struct CurvePaths {
+    dash_phases: Rc<[Pixels]>,
+    dot: Option<Point<Pixels>>,
     stroke: Option<Path<Pixels>>,
     area: Option<(Path<Pixels>, Background)>,
 }
@@ -906,6 +968,8 @@ impl CurvePaths {
         };
 
         Self {
+            dash_phases: Rc::clone(&self.dash_phases),
+            dot: self.dot.map(|position| position + offset),
             stroke: self.stroke.as_ref().map(moved),
             area: self.area.as_ref().map(|(path, fill)| (moved(path), *fill)),
         }
@@ -932,6 +996,10 @@ struct HeldCurve {
     paths: CurvePaths,
 }
 
+#[path = "charts_edge.rs"]
+mod edge;
+pub(crate) use edge::LeftEdge;
+
 impl HeldCurves {
     pub fn new(builds: Rc<Cell<u64>>) -> Self {
         Self {
@@ -940,28 +1008,25 @@ impl HeldCurves {
         }
     }
 
-    /// Runs `paint` with the curves `held` holds from the last paint, and holds the curves it
-    /// paints for the next. Where nothing holds a plot's curves, `paint` builds each.
-    fn hold(held: Option<&Self>, paint: impl FnOnce(Option<&mut CurveFrame<'_>>)) {
-        let Some(held) = held else {
-            paint(None);
-            return;
-        };
-
-        let last = held.curves.take();
+    /// Reuse the last paint's curves and keep this paint's for the next frame.
+    fn hold(&self, right: Pixels, paint: impl FnOnce(&mut CurveFrame<'_>)) {
+        let last = self.curves.take();
         let mut frame = CurveFrame {
+            right,
             next: Vec::with_capacity(last.len()),
             last: last.into_iter(),
-            builds: &held.builds,
+            builds: &self.builds,
         };
-        paint(Some(&mut frame));
+
+        paint(&mut frame);
         assert!(frame.next.len() <= HELD_CURVES_MAX);
-        *held.curves.borrow_mut() = frame.next;
+        *self.curves.borrow_mut() = frame.next;
     }
 }
 
 /// One paint of a plot's curves, which meets them in the order the last paint did.
 struct CurveFrame<'a> {
+    right: Pixels,
     last: std::vec::IntoIter<HeldCurve>,
     next: Vec<HeldCurve>,
     builds: &'a Cell<u64>,
@@ -1002,10 +1067,13 @@ impl CurveFrame<'_> {
 /// seconds its window spans. Two curves of one shape differ only by a move.
 #[derive(PartialEq)]
 struct CurveShape {
+    dash_phase: Pixels,
+    line: String,
     readings: Vec<CurveReading>,
     look: CurveLook,
     scale: [f32; 2],
     size: gpui::Size<Pixels>,
+    visible_width: Pixels,
     span: u64,
 }
 
@@ -1047,8 +1115,7 @@ const _: () = assert!(TICK_SECONDS < OLDER_STRIDE_SECONDS);
 
 /// When a chart's readings were taken. Each reading stands at the end of the stretch of the clock
 /// it covers, since only then is it whole, and keeps its second as the window slides. A span's
-/// mean stands where its last reading does, appears once the window holds the span's last second,
-/// and leaves once the window's first second passes the span's first.
+/// mean stands where its last reading does. A live plot keeps it as the window slides past.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ReadingClock {
     window: TimeWindow,
@@ -1114,10 +1181,12 @@ impl ReadingClock {
 
     /// Where `second` sits across the window, from 0 at its first second to 1 past its newest.
     fn fraction(&self, second: u64) -> f32 {
-        let Some(offset) = second.checked_sub(self.window.first) else {
-            panic!("a point's second lies after its window's first");
-        };
-        window_fraction(offset, self.window.span)
+        let offset = window_fraction(second.abs_diff(self.window.first), self.window.span);
+        if second < self.window.first {
+            -offset
+        } else {
+            offset
+        }
     }
 
     /// A named tick has an exact second. Inverting its rounded plot position can put
@@ -1282,14 +1351,20 @@ impl Scale {
 #[cfg(test)]
 #[must_use]
 pub fn domain(panel: &Panel, inspection: Inspection, hidden: &[String]) -> (f32, f32) {
-    let scale = axis_scale(panel, inspection, hidden, "left");
+    let scale = axis_scale(panel, inspection, hidden, "left", &LeftEdge::default());
     (scale.minimum, scale.maximum)
 }
 
 #[must_use]
-pub fn axis_scale(panel: &Panel, inspection: Inspection, hidden: &[String], axis: &str) -> Scale {
-    followed_scale(panel, inspection, hidden, axis)
-        .unwrap_or_else(|| own_scale(panel, inspection, hidden, axis))
+pub fn axis_scale(
+    panel: &Panel,
+    inspection: Inspection,
+    hidden: &[String],
+    axis: &str,
+    edge: &LeftEdge,
+) -> Scale {
+    followed_scale(panel, inspection, hidden, axis, edge)
+        .unwrap_or_else(|| own_scale(panel, inspection, hidden, axis, edge))
 }
 
 /// The scale of an axis whose line restates another line in another unit: the leading line's
@@ -1300,6 +1375,7 @@ fn followed_scale(
     inspection: Inspection,
     hidden: &[String],
     axis: &str,
+    edge: &LeftEdge,
 ) -> Option<Scale> {
     let restating = panel
         .lines
@@ -1322,6 +1398,7 @@ fn followed_scale(
         inspection,
         hidden,
         leader.axis.as_deref().unwrap_or("left"),
+        edge,
     );
     let minimum = leading.minimum * ratio;
     let maximum = leading.maximum * ratio;
@@ -1332,8 +1409,14 @@ fn followed_scale(
     })
 }
 
-fn own_scale(panel: &Panel, inspection: Inspection, hidden: &[String], axis: &str) -> Scale {
-    let (low, high) = axis_extent(panel, inspection, hidden, axis);
+fn own_scale(
+    panel: &Panel,
+    inspection: Inspection,
+    hidden: &[String],
+    axis: &str,
+    edge: &LeftEdge,
+) -> Scale {
+    let (low, high) = edge.extent(axis, axis_extent(panel, inspection, hidden, axis));
     let fixed = if axis == "left" {
         panel.maximum.filter(|maximum| *maximum > 0.0)
     } else {
@@ -1929,7 +2012,7 @@ mod live_tests {
             opacity: 0.0,
             negative: false,
         };
-        let path = curve_paths(look, &points, plot_at(0.0, 0.0))
+        let path = curve_paths(look, &points, plot_at(0.0, 0.0), Pixels::ZERO)
             .stroke
             .unwrap();
 
@@ -1953,8 +2036,8 @@ mod live_tests {
     }
 
     #[test]
-    fn incoming_lines_can_use_the_right_inset_while_state_cells_stay_on_the_axis() {
-        // Check the space available to paint new readings on both kinds of plot.
+    fn lines_slide_while_state_cells_stay_on_the_axis() {
+        // Compare how the two kinds of plot advance.
         let line = kind_panel("line");
         let states = kind_panel("timeline");
 
@@ -2321,14 +2404,30 @@ mod live_tests {
     fn held_paths(first: u64, newest: u64, plot: Bounds<Pixels>, held: &HeldCurves) -> CurvePaths {
         let (panel, inspection) = steady_panel(first, newest);
 
+        painted_paths(&panel, inspection, plot, held)
+    }
+
+    fn painted_paths(
+        panel: &Panel,
+        inspection: Inspection,
+        plot: Bounds<Pixels>,
+        held: &HeldCurves,
+    ) -> CurvePaths {
         let mut paths = Vec::new();
-        HeldCurves::hold(Some(held), |mut frame| {
-            prepare_lines(&panel, plot, inspection, &[], |line, values, geometry| {
-                for curve in run_curves(values, 0..values.len(), geometry) {
-                    let frame = frame.as_deref_mut();
-                    paths.push(held_curve_paths(line, &panel, curve, geometry, frame));
-                }
-            });
+        let edge = held.left_edge(panel, &[]);
+        held.hold(plot.right(), |frame| {
+            prepare_lines_at_edge(
+                panel,
+                plot,
+                inspection,
+                &[],
+                &edge,
+                |line, values, geometry| {
+                    edge.curves(line, panel, values, geometry, |curve| {
+                        paths.push(held_curve_paths(line, panel, curve, geometry, Some(frame)));
+                    });
+                },
+            );
         });
 
         assert_eq!(paths.len(), 1);
@@ -2459,22 +2558,102 @@ mod live_tests {
     }
 
     #[test]
-    fn a_curve_whose_oldest_span_the_window_slid_past_is_built_again() {
-        // Goal: a window that slides past the start of a span leaves that span's mean out, so
-        // the curve is built again even though no reading arrived. Method: paint the readings
-        // of 1002 to 1899 on a plot 360 pixels wide, ten seconds a point, in the window from 1000,
-        // which holds the span from 1000 whole, and then from 1001 through one held set of
-        // curves, and compare the second paint with a new build.
+    fn dashes_travel_with_the_line_when_the_oldest_point_leaves() {
+        // At five pixels per second, dropping one point restarts the dash
+        // halfway through its ten-pixel pattern unless its phase travels too.
+        let held = HeldCurves::new(Rc::new(Cell::new(0)));
+        let draw = |first| {
+            let mut panel = live_panel(first, &[Some(50.0); 900]);
+            panel.lines[0].dashed = Some(true);
+            panel.maximum = Some(100.0);
+            let mut plot = plot_at(0.0, 0.0);
+            plot.size.width = px(4500.0);
+            painted_paths(&panel, LIVE_INSPECTION, plot, &held)
+                .stroke
+                .unwrap()
+        };
+        let before = draw(1000);
+        for first in 1001..1005 {
+            draw(first);
+        }
+
+        let after = draw(1005);
+
+        assert!(covers(&before, 106.3, 50.1));
+        assert!(covers(&after, 81.3, 50.1));
+    }
+
+    #[test]
+    fn an_outgoing_mean_stays_inside_the_value_axis() {
+        // Drop the only high reading while its completed mean is still on screen.
+        let held = HeldCurves::new(Rc::new(Cell::new(0)));
+        let mut panel = live_panel(1000, &[Some(1.0); 900]);
+        panel.lines[0].values[0] = Some(100.0);
+        let mut plot = plot_at(0.0, 0.0);
+        plot.size.width = px(450.0);
+        painted_paths(&panel, LIVE_INSPECTION, plot, &held);
+
+        let next = live_panel(1001, &[Some(1.0); 900]);
+        // A shorter axis label gives the same ten-second spans more room.
+        plot.size.width += px(7.44);
+        let after = painted_paths(&next, LIVE_INSPECTION, plot, &held);
+
+        let area = after.area.unwrap().0;
+        assert!(area.bounds.top() >= plot.top());
+        assert!(area.bounds.left() < px(5.0));
+    }
+
+    #[test]
+    fn an_isolated_mean_leaves_only_after_its_dot_clears_the_plot() {
+        // At half a pixel per second, a dot still crosses the edge two
+        // seconds after its centre leaves.
+        let held = HeldCurves::new(Rc::new(Cell::new(0)));
+        let mut values = [None; 900];
+        values[..10].fill(Some(50.0));
+        let mut plot = plot_at(0.0, 0.0);
+        plot.size.width = px(450.0);
+        painted_paths(&live_panel(1000, &values), LIVE_INSPECTION, plot, &held);
+        for first in 1001..1012 {
+            painted_paths(
+                &live_panel(first, &[None; 900]),
+                LIVE_INSPECTION,
+                plot,
+                &held,
+            );
+        }
+        let blank = live_panel(1012, &[None; 900]);
+
+        let after = painted_paths(&blank, LIVE_INSPECTION, plot, &held);
+
+        assert_eq!(after.dot.unwrap().x, px(-1.0));
+    }
+
+    #[test]
+    fn the_last_segment_before_a_gap_slides_out_intact() {
+        // Leave just one whole mean after the tick and compare the stroke and fill.
+        let mut plot = plot_at(0.0, 0.0);
+        plot.size.width = px(450.0);
+        let held = HeldCurves::new(Rc::new(Cell::new(0)));
+        let before = held_paths(1000, 1019, plot, &held);
+
+        let after = held_paths(1001, 1019, plot, &held);
+
+        assert_same_shapes(&after, &before.moved(point(px(-0.5), px(0.0))));
+    }
+
+    #[test]
+    fn a_completed_mean_slides_out_with_its_stroke_and_fill() {
+        // A ten-second mean still stands nine seconds inside the plot after one tick.
+        // Compare both paths halfway through that tick with the previous frame translated.
         let mut plot = plot_at(0.0, 0.0);
         plot.size.width = px(360.0);
-        let builds = Rc::new(Cell::new(0));
-        let held = HeldCurves::new(Rc::clone(&builds));
-        held_paths(1000, 1899, plot, &held);
+        let held = HeldCurves::new(Rc::new(Cell::new(0)));
+        let before = held_paths(1000, 1899, plot, &held);
 
-        let painted = held_paths(1001, 1899, plot, &held);
+        plot.origin.x = px(0.2);
+        let halfway = held_paths(1001, 1899, plot, &held);
 
-        assert_eq!(builds.get(), 2);
-        assert_same_shapes(&painted, &built_paths(1001, 1899, plot));
+        assert_same_shapes(&halfway, &before.moved(point(px(-0.2), px(0.0))));
     }
 
     #[test]
@@ -2501,7 +2680,7 @@ mod live_tests {
             opacity: 0.5,
             negative: false,
         };
-        curve_paths(look, points, plot_at(0.0, 0.0))
+        curve_paths(look, points, plot_at(0.0, 0.0), Pixels::ZERO)
             .area
             .map(|(area, _)| area)
     }
@@ -2532,7 +2711,7 @@ mod live_tests {
             })
             .collect();
 
-        let paths = curve_paths(look, &points, plot_at(0.0, 0.0));
+        let paths = curve_paths(look, &points, plot_at(0.0, 0.0), Pixels::ZERO);
 
         let expected = linear_gradient(
             180.0,
@@ -2742,7 +2921,7 @@ mod live_tests {
         let heights = [(25.0, 25.0), (75.0, 75.0), (50.0, 75.0), (50.0, 75.0)];
         let points = area_points(30.0, &heights);
 
-        let paths = curve_paths(look, &points, plot_at(0.0, 0.0));
+        let paths = curve_paths(look, &points, plot_at(0.0, 0.0), Pixels::ZERO);
 
         let expected = linear_gradient(
             180.0,

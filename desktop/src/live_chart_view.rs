@@ -109,9 +109,11 @@ impl LiveDashboard {
             hidden,
             time,
         } = self.chart_look(panel);
-        let scale = charts::axis_scale(panel, inspection, &hidden, "left");
-        let trailing = trailing_axes(panel, inspection, &hidden);
-        let shown = crate::live_plot::Shown::new(Rc::clone(panel), inspection, hidden, time);
+        let mut shown =
+            crate::live_plot::Shown::new(Rc::clone(panel), inspection, Rc::clone(&hidden), time);
+        shown.edge = self.plots.left_edge(&shown, cx);
+        let scale = charts::axis_scale(panel, inspection, &hidden, "left", &shown.edge);
+        let trailing = trailing_axes(panel, inspection, &hidden, &shown.edge);
         let (plot, measured) = self.plots.plot(shown, cx);
         assert!(
             panel.kind != "timeline",
@@ -1394,6 +1396,7 @@ fn trailing_axes(
     panel: &Panel,
     inspection: charts::Inspection,
     hidden: &[String],
+    edge: &charts::LeftEdge,
 ) -> Vec<crate::chart_axes::AxisLabels> {
     let mut axes = Vec::new();
     for axis in ["right1", "right2"] {
@@ -1404,7 +1407,7 @@ fn trailing_axes(
             line.axis.as_deref() == Some(axis)
         });
         if visible {
-            let scale = charts::axis_scale(panel, inspection, hidden, axis);
+            let scale = charts::axis_scale(panel, inspection, hidden, axis, edge);
             axes.push(charts::axis_labels(scale, charts::axis_unit(panel, axis)));
         }
     }

@@ -11,6 +11,101 @@ const CARD_WIDTH: f32 = 360.0;
 const STEADY: f32 = 10.0;
 const BURST: f32 = 100.0;
 
+#[gpui::test]
+fn the_incoming_second_enters_through_the_plot_boundary(cx: &mut gpui::TestAppContext) {
+    // At five pixels per second the whole new segment fits in the right inset.
+    // Measure how much of it the frame exposes as the tick progresses.
+    assert_eq!(
+        visible_segment(cx, 60, 300.0, 0),
+        [px(0.0), px(2.5), px(5.0)]
+    );
+}
+
+#[gpui::test]
+fn the_incoming_mean_enters_over_one_tick(cx: &mut gpui::TestAppContext) {
+    // At half a pixel per second a ten-second span arrives five pixels at a time.
+    assert_eq!(
+        visible_segment(cx, 900, 450.0, 0),
+        [px(0.0), px(2.5), px(5.0)]
+    );
+}
+
+#[gpui::test]
+fn an_early_tick_continues_the_incoming_mean(cx: &mut gpui::TestAppContext) {
+    // Carry a half-finished reveal across the arrival of the next second.
+    assert_eq!(
+        visible_segment(cx, 900, 450.0, 1),
+        [px(0.0), px(2.5), px(5.0)]
+    );
+}
+
+struct SlidingPlot {
+    panel: Rc<Panel>,
+    width: Pixels,
+    remaining: f32,
+    held: Rc<HeldCurves>,
+}
+
+impl gpui::Render for SlidingPlot {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        let clock = self.panel.window.unwrap();
+        let upper = self.panel.lines[0].values.len() - 1;
+        let frame = crate::live_plot::Frame::Slide {
+            span: clock.span,
+            remaining: self.remaining,
+            time_left: self.remaining.min(1.0),
+        };
+
+        gpui::div()
+            .w(self.width + PLOT_INSETS.right)
+            .h(px(120.0))
+            .child(plot_without_cursor(
+                Rc::clone(&self.panel),
+                Inspection {
+                    lower: 0,
+                    upper,
+                    selected: upper,
+                },
+                Rc::default(),
+                Rc::default(),
+                Some(clock),
+                Rc::default(),
+                (Rc::clone(&self.held), frame),
+            ))
+    }
+}
+
+fn visible_segment(cx: &mut gpui::TestAppContext, span: u16, width: f32, age: u16) -> [Pixels; 3] {
+    let mut panel: Panel = serde_json::from_value(serde_json::json!({
+        "id":"cpu", "title":"CPU", "unit":"%", "kind":"line",
+        "positions": tick_positions(span),
+        "lines":[{"name":"Busy","color":"#5794f2","values":vec![50.0; usize::from(span)]}]
+    }))
+    .unwrap();
+    panel.window = Some(TimeWindow {
+        first: 3600 + u64::from(age),
+        span: u64::from(span),
+    });
+    let (plot, context) = cx.add_window_view(|_, _| SlidingPlot {
+        panel: Rc::new(panel),
+        width: px(width),
+        remaining: 1.0,
+        held: Rc::new(HeldCurves::new(Rc::default())),
+    });
+
+    [1.0, 0.5, 0.0].map(|remaining| {
+        context.update(|window, cx| {
+            newest_drawn::forget();
+            plot.update(cx, |plot, cx| {
+                plot.remaining = remaining + f32::from(age);
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+            newest_drawn::visible_segment("cpu", "Busy").unwrap()
+        })
+    })
+}
+
 #[test]
 fn a_three_second_burst_keeps_its_three_peaks_when_the_long_view_draws_the_mean() {
     // Chart the same fifteen seconds with room for one point and then for all fifteen.

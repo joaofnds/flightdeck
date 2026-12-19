@@ -265,22 +265,42 @@ fn resource_plot(id: &str, kind: &str, first: u64) -> Shown {
 }
 
 #[test]
+fn a_new_mean_gets_enough_frames_to_enter_the_plot() {
+    // At 2x a ten-second span moves ten physical pixels on its first tick.
+    // The following tick moves only one.
+    let delay = |first| {
+        let mut line = resource_plot("live-cpu", "line", first);
+        Rc::make_mut(&mut line.panel).window = Some(TimeWindow { first, span: 900 });
+        Frame::Slide {
+            span: 900,
+            remaining: 1.0,
+            time_left: 1.0,
+        }
+        .delay(&line.panel, px(450.0), 2.0)
+    };
+
+    assert_eq!(delay(100), Some(Duration::from_millis(50)));
+    assert_eq!(delay(101), Some(Duration::from_millis(250)));
+}
+
+#[test]
 fn redraws_follow_the_distance_a_tick_moves_on_screen() {
     // At twice the scale a minute moves ten pixels, five minutes two and an hour a fraction.
+    let line = resource_plot("live-cpu", "line", 101);
     let delays = [(1200.0, 60), (300.0, 60), (300.0, 300), (300.0, 3600)].map(|(width, span)| {
         Frame::Slide {
             span,
             remaining: 1.0,
             time_left: 1.0,
         }
-        .delay(px(width), 2.0)
+        .delay(&line.panel, px(width), 2.0)
     });
 
     assert_eq!(
         delays,
         [40, 20, 6, 2].map(|steps| Some(Duration::from_secs_f64(1.0 / f64::from(steps))))
     );
-    assert_eq!(Frame::Still.delay(px(300.0), 2.0), None);
+    assert_eq!(Frame::Still.delay(&line.panel, px(300.0), 2.0), None);
 }
 
 #[test]
@@ -430,6 +450,9 @@ fn delayed_readings_arriving_together_carry_at_most_one_tick() {
     let slide = previous.unwrap();
     assert_eq!(slide.frame(start).offset(px(300.0)), px(2.0));
     let late = slide.frame(start + Duration::from_millis(875));
-    assert_eq!(late.delay(px(30.0), 2.0), Some(Duration::from_millis(125)));
+    assert_eq!(
+        late.delay(&resource_plot("live-cpu", "line", 101).panel, px(30.0), 2.0),
+        Some(Duration::from_millis(125))
+    );
     assert_eq!(slide.frame(start + Duration::from_secs(1)), Frame::Still);
 }

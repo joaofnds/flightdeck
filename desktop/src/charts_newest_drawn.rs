@@ -15,6 +15,7 @@ thread_local! {
 /// A line's newest point as a frame drew it.
 #[derive(Clone, Copy)]
 struct NewestPoint {
+    visible_segment: Option<gpui::Pixels>,
     /// The value it stood at, in the chart's own units.
     value: f32,
     /// The seconds each point of the line stood for, or none on a chart without a clock.
@@ -23,7 +24,13 @@ struct NewestPoint {
 
 /// Notes the newest of `points`, a curve of `line` on `panel` drawn in time order, as the
 /// line's newest point, in the chart's own units, with the seconds each point stood for.
-pub(super) fn remember(panel: &Panel, line: &Line, points: &[RunPoint], geometry: &Geometry<'_>) {
+pub(super) fn remember(
+    panel: &Panel,
+    line: &Line,
+    points: &[RunPoint],
+    geometry: &Geometry<'_>,
+    right: gpui::Pixels,
+) {
     let Some(newest) = points.last() else {
         return;
     };
@@ -35,7 +42,14 @@ pub(super) fn remember(panel: &Panel, line: &Line, points: &[RunPoint], geometry
     let span_seconds = geometry
         .clock()
         .map(|clocked| clocked.clock.span_seconds(geometry.bounds.size.width));
+    let visible_segment = match points {
+        [.., previous, last] => {
+            Some((right.min(last.top.x) - previous.top.x).max(gpui::Pixels::ZERO))
+        }
+        _ => None,
+    };
     let point = NewestPoint {
+        visible_segment,
         value,
         span_seconds,
     };
@@ -46,6 +60,10 @@ pub(super) fn remember(panel: &Panel, line: &Line, points: &[RunPoint], geometry
 /// Forgets every line's newest point, so a test reads only what a frame drew after this.
 pub(crate) fn forget() {
     NEWEST.with_borrow_mut(BTreeMap::clear);
+}
+
+pub(super) fn visible_segment(panel: &str, line: &str) -> Option<gpui::Pixels> {
+    newest_point(panel, line)?.visible_segment
 }
 
 /// The value the newest point of the line `line` on the panel `panel` stood at when this
@@ -145,5 +163,5 @@ fn draw_a_cpu_point_at(value: f32, clock: Option<ReadingClock>) {
         bottom: geometry.point(0, 0.0),
     });
 
-    remember(&panel, &panel.lines[0], &points, &geometry);
+    remember(&panel, &panel.lines[0], &points, &geometry, bounds.right());
 }

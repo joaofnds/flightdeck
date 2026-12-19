@@ -71,7 +71,13 @@ fn keeps_secondary_units_out_of_the_primary_scale() {
     };
 
     let (_, count_maximum) = domain(&panel, inspection, &[]);
-    let share = crate::charts::axis_scale(&panel, inspection, &[], "right1");
+    let share = crate::charts::axis_scale(
+        &panel,
+        inspection,
+        &[],
+        "right1",
+        &crate::charts::LeftEdge::default(),
+    );
 
     assert!(count_maximum > 10_000.0);
     assert!(share.maximum < 100.0);

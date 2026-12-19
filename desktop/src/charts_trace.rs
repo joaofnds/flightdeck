@@ -3,21 +3,52 @@
 use super::{CurveLook, CurvePaths, RunPoint, built_path, curve_fill};
 use gpui::{Bounds, Path, PathBuilder, Pixels, Point, point, px};
 
+const DASH: f32 = 6.0;
+const GAP: f32 = 4.0;
+
 pub(super) fn curve_paths(
     look: CurveLook,
     points: &[RunPoint],
     plot: Bounds<Pixels>,
+    dash_phase: Pixels,
 ) -> CurvePaths {
+    if let [point] = points {
+        return CurvePaths {
+            dash_phases: std::rc::Rc::default(),
+            dot: Some(point.top),
+            stroke: None,
+            area: None,
+        };
+    }
     assert!(points.len() > 1);
     let mut outline = Vec::with_capacity(points.len() * 2);
+    let mut phases = Vec::new();
+    if look.dashed {
+        phases.reserve_exact(points.len());
+        phases.push(dash_phase);
+    }
     outline.push(points[0]);
     for index in 1..points.len() {
-        outline_extend(&mut outline, points, index, look.stacked);
+        let start = outline.len() - 1;
+        outline_extend(&mut outline, points, index, look.stacked, plot.right());
+        if look.dashed {
+            let mut distance = f32::from(phases[index - 1]);
+            for pair in outline[start..].windows(2) {
+                let step = pair[1].top - pair[0].top;
+                distance += f32::from(step.x).hypot(f32::from(step.y));
+            }
+            phases.push(px(distance % (DASH + GAP)));
+        }
     }
 
     let stroke = if look.dashed {
-        let mut dashed = PathBuilder::stroke(px(1.5)).dash_array(&[px(6.0), px(4.0)]);
-        dashed.move_to(outline[0].top);
+        // GPUI starts with a full dash. Begin the pattern offscreen by
+        // the distance already travelled in the current dash and gap.
+        let mut dashed = PathBuilder::stroke(px(1.5)).dash_array(&[px(DASH), px(GAP)]);
+        dashed.move_to(outline[0].top - point(dash_phase, Pixels::ZERO));
+        if dash_phase > Pixels::ZERO {
+            dashed.line_to(outline[0].top);
+        }
         for sample in &outline[1..] {
             dashed.line_to(sample.top);
         }
@@ -34,7 +65,12 @@ pub(super) fn curve_paths(
         })
     };
 
-    CurvePaths { stroke, area }
+    CurvePaths {
+        dash_phases: phases.into(),
+        dot: None,
+        stroke,
+        area,
+    }
 }
 
 /// The slope shared by two adjacent intervals. The harmonic mean is at most twice the
@@ -54,7 +90,13 @@ fn tangent(left: Point<Pixels>, middle: Point<Pixels>, right: Point<Pixels>) -> 
 
 /// A cubic with uniformly spaced horizontal controls, expressed relative to the chord.
 /// Stacks use the same easing for both edges of every layer so they cannot cross.
-fn outline_extend(outline: &mut Vec<RunPoint>, points: &[RunPoint], index: usize, stacked: bool) {
+fn outline_extend(
+    outline: &mut Vec<RunPoint>,
+    points: &[RunPoint],
+    index: usize,
+    stacked: bool,
+    edge: Pixels,
+) {
     let left = points[index - 1];
     let right = points[index];
     let width = f32::from(right.top.x - left.top.x);
@@ -74,7 +116,17 @@ fn outline_extend(outline: &mut Vec<RunPoint>, points: &[RunPoint], index: usize
             rise
         };
         let arrive = match points.get(index + 1) {
-            Some(next) => width * tangent(left.top, right.top, next.top),
+            Some(next) => {
+                let slope = width * tangent(left.top, right.top, next.top);
+                // Only let a new neighbour bend the preceding segment as
+                // the stretch to that neighbour comes into view.
+                if next.top.x > edge && next.top.x > right.top.x {
+                    let shown = ((edge - right.top.x) / (next.top.x - right.top.x)).max(0.0);
+                    rise + shown * (slope - rise)
+                } else {
+                    slope
+                }
+            }
             None => rise,
         };
         (leave, arrive)
@@ -240,6 +292,25 @@ mod tests {
     }
 
     #[test]
+    fn a_reversal_does_not_change_the_visible_climb_before_it_enters() {
+        // Compare the cuts of a rising segment before and after the next point
+        // arrives just outside the plot.
+        let points = [
+            reading(0.0, 100.0, 100.0),
+            reading(5.0, 100.0, 100.0),
+            reading(10.0, 0.0, 100.0),
+            reading(15.0, 100.0, 100.0),
+        ];
+        let mut before = Vec::new();
+        let mut after = Vec::new();
+
+        outline_extend(&mut before, &points[..3], 2, false, px(10.0));
+        outline_extend(&mut after, &points, 2, false, px(10.0));
+
+        assert_eq!(before, after);
+    }
+
+    #[test]
     fn bends_follow_uneven_readings_without_adding_extrema() {
         // Cross a sharp change of slope, a repeated time and a reversal.
         let points = [
@@ -253,7 +324,7 @@ mod tests {
         let mut outline = vec![points[0]];
         for index in 1..points.len() {
             let start = outline.len() - 1;
-            outline_extend(&mut outline, &points, index, false);
+            outline_extend(&mut outline, &points, index, false, px(100.0));
 
             let end = points[index].top;
             assert_eq!(outline.last().unwrap().top, end);
@@ -280,8 +351,8 @@ mod tests {
         let mut below = Vec::new();
         let mut above = Vec::new();
 
-        outline_extend(&mut below, &lower, 1, true);
-        outline_extend(&mut above, &upper, 1, true);
+        outline_extend(&mut below, &lower, 1, true, px(100.0));
+        outline_extend(&mut above, &upper, 1, true, px(100.0));
 
         assert_eq!(above.len(), below.len());
         assert!(above.len() > 1);

@@ -90,12 +90,10 @@ Each principle says how strong its support is. The sections after it give the de
    (`EARLIER_STRIDE_SECONDS` in
    [viewer/src/session/earlier.rs](../viewer/src/session/earlier.rs)), so points change at that
    seam every ten seconds. The drawing of Decision 1 keeps a point's value from the frame it
-   appears in to the frame it leaves, away from that seam, but a point does not leave by scrolling
-   off: the oldest point goes once the window's first second passes its span's first, while it
-   still stands up to a span inside the left edge (Decision 1, its costs).
+   appears in to the frame it leaves, away from that seam.
 5. **A scrolling chart moves smoothly.** The FAA says "Graphic objects that translate or rotate
    should do so smoothly without distracting or objectionable jitter, jerkiness, or ratcheting
-   effects" (AC 25-11B, 5.9). The chart jumps one reading to the left each second. At 15
+   effects" (AC 25-11B, 5.9). A jump of one reading each second depends on the range. At 15
    minutes that jump is 0.3 points, under a device pixel. On a 2-minute chart it would be about 2
    points a second, which is the ratcheting the rule names (inference). GNOME glides the newest
    reading in instead (below). The moved-points measure below counts changes of value, not this
@@ -435,9 +433,12 @@ things follow, the last two by inference:
    4 points a second draws each reading as its own point.
 
    Each span the window holds whole draws as one point at the mean of its readings, each counted
-   for the seconds it covers, at the span's end, from the frame after its last reading arrives. A
-   span the window cuts at either edge draws nothing, so the line ends at the newest whole span,
-   as Netdata's does, and starts at the oldest. A missed tick breaks the line, no mean reaches
+   for the seconds it covers, at the span's end. The line waits for the newest span to finish.
+   A live chart reveals the segment to that point over one tick. Moving the axis alone reveals
+   only one second of a span, so the plot uncovers the remaining width over that same tick.
+   The left edge clips the previous drawing's completed points as they leave. Recomputing a
+   mean from the seconds still in view would change its height. Dropping the whole span would
+   cut off a segment still inside the plot. A missed tick breaks the line, no mean reaches
    across it, and each side of the break draws the mean of its own readings in the span. A
    reading that covers more than one span, such as a ten-second reading older than sixteen
    minutes, draws as it is. On a stacked chart, a span where an App starts or stops draws each
@@ -458,10 +459,9 @@ things follow, the last two by inference:
      its readings, a new high in the newest span raises the axis before the line shows it, and
      above a burst shorter than a span the line leaves the headroom of the reading it no longer
      reaches.
-   - The line's ends move a span at a time. The newest point appears at the right edge once a
-     span, and the oldest leaves once the window's first second passes its span's first, while
-     it still stands up to a span inside the left edge. On the owner's card at 15 minutes each
-     step is a 15 s span, about 4.5 points, the ratcheting principle 5 names.
+   - The newest point takes one tick to come fully into view. At the other edge, an outgoing
+     point can keep the value axis raised while it still shapes the line. The legend, hover,
+     Data table and held readings use the recording's exact values throughout.
    - A span a missed tick splits draws each side's mean, so a reading alone between two missed
      ticks in one span draws as a curve of one point.
    - At the 30 and 60 minute ranges, a span that crosses the sixteen-minute seam changes value
@@ -472,8 +472,8 @@ things follow, the last two by inference:
 2. **Follow the slope through a climb.** Levelling off at every reading makes steady changes
    look like steps. [The line renderer](../desktop/src/charts_trace.rs) uses the harmonic mean
    of adjacent slopes at a point and a horizontal tangent at a reversal. Each bend stays between
-   its endpoints. A new neighbour can change the bend in the last interval, while the point
-   itself stays at its measured height. Stacked areas use the same easing and cuts on both
+   its endpoints. As the new segment enters, the preceding bend takes on the slope it shares
+   with that segment. The point keeps its measured height. Stacked areas use the same cuts on both
    sides of a shared edge so a thin layer cannot cross the one below it.
 
 3. **Distinguish inactivity from missing evidence.** A CPU level with zero time in every

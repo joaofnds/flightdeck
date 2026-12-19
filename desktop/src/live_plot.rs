@@ -127,7 +127,7 @@ impl Frame {
 
     /// Spread a tick over its whole second. Aim for half a physical pixel per step,
     /// using quarter pixels for slow plots where that takes at most six steps.
-    fn delay(self, width: Pixels, scale: f32) -> Option<Duration> {
+    fn delay(self, panel: &Panel, width: Pixels, scale: f32) -> Option<Duration> {
         match self {
             Self::Still => None,
             Self::Reveal { .. } => Some(Duration::from_millis(16)),
@@ -139,7 +139,9 @@ impl Frame {
                     remaining: 1.0,
                     time_left: 1.0,
                 };
-                let distance = f32::from(whole.offset(width)) * scale;
+                let extra = charts::incoming_span(panel, width, self)
+                    .map_or(Pixels::ZERO, |(extra, _)| extra);
+                let distance = f32::from(whole.offset(width) + extra) * scale;
                 let slow = (4.0 * distance).min(6.0);
                 let steps = (2.0 * distance).max(slow).ceil().clamp(2.0, 40.0);
                 let step = (1.0 / f64::from(steps)).min(f64::from(time_left));
@@ -167,6 +169,7 @@ impl Frame {
 /// primitives GPUI drew for it then, so a frame that changes nothing a chart shows, such as a
 /// frame of the fan animation, draws no chart again.
 pub(crate) struct Shown {
+    pub(crate) edge: Rc<charts::LeftEdge>,
     panel: Rc<Panel>,
     inspection: Inspection,
     hidden: Rc<Vec<String>>,
@@ -181,6 +184,7 @@ impl Shown {
         time: Option<TimeWindow>,
     ) -> Self {
         Self {
+            edge: Rc::default(),
             inspection: charts::plot_inspection(&panel, inspection),
             panel,
             hidden,
@@ -258,7 +262,10 @@ impl Render for Plot {
         {
             self.rendered = frame;
         }
-        if let (Some(clock), Some(delay)) = (clock, frame.delay(width, window.scale_factor())) {
+        if let (Some(clock), Some(delay)) = (
+            clock,
+            frame.delay(&self.shown.panel, width, window.scale_factor()),
+        ) {
             #[cfg(feature = "automation")]
             self.motion_frames.set(self.motion_frames.get() + 1);
             clock.request(delay, cx);
@@ -272,6 +279,7 @@ impl Render for Plot {
             Rc::clone(&self.shown.hidden),
             Rc::clone(&self.measured),
             self.shown.time,
+            Rc::clone(&self.shown.edge),
             (Rc::clone(&self.curves), frame),
         );
         let opacity = match frame {
@@ -484,6 +492,29 @@ impl Plots {
         for held in views.values_mut() {
             held.drawn = false;
         }
+    }
+
+    pub(crate) fn left_edge(&self, shown: &Shown, cx: &App) -> Rc<charts::LeftEdge> {
+        let views = self.clock.views.borrow();
+        let Some(held) = views.get(&shown.panel.id) else {
+            return Rc::default();
+        };
+        let plot = held.view.read(cx);
+        if plot.shown.same(shown) {
+            return Rc::clone(&plot.shown.edge);
+        }
+
+        if held.follows
+            && self.following.is_some()
+            && let (Some(before), Some(after)) = (plot.shown.time, shown.time)
+            && before.span == after.span
+            && matches!(after.first.checked_sub(before.first), Some(0 | 1))
+            && plot.shown.hidden == shown.hidden
+        {
+            return Rc::new(plot.curves.left_edge(&shown.panel, &shown.hidden));
+        }
+
+        Rc::default()
     }
 
     /// The plot that shows `shown`, and where it was laid out. The plot is the last frame's
