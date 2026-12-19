@@ -194,8 +194,9 @@ replaces the one there. The bundle has no Developer ID signature and is not nota
 cask clears the quarantine macOS sets on a download. Clear it on a copy downloaded by hand
 with `xattr -cr Flightdeck.app`. The bundle is built only for Apple chips.
 
-Opening the app the first time makes it a launch agent, which starts it hidden at login, and
-uninstalling the cask removes the agent. `brew upgrade --cask flightdeck` quits the running app,
+Opening the app makes it a launch agent, which keeps it recording with its window closed and
+starts it again after a crash. It stops at Quit and never starts by itself at login.
+Uninstalling the cask removes the agent. `brew upgrade --cask flightdeck` quits the running app,
 which asks its recording to stop, replaces the bundle and opens the new version, which records
 again.
 

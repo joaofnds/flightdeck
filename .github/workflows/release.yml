@@ -192,7 +192,11 @@ jobs:
 
             uninstall early_script: {
                         executable:   "/bin/rm",
-                        args:         ["-f", "#{Dir.home}/Library/LaunchAgents/dev.flightdeck.desktop.plist"],
+                        args:         [
+                          "-f",
+                          "#{Dir.home}/Library/Application Support/Flightdeck/dev.flightdeck.desktop.plist",
+                          "#{Dir.home}/Library/LaunchAgents/dev.flightdeck.desktop.plist",
+                        ],
                         must_succeed: false,
                       },
                       quit:         "dev.flightdeck.desktop",

@@ -33,11 +33,13 @@ pub(super) fn launch(options: &Options) -> Result<Next, Box<dyn std::error::Erro
         Launch::Act(act) => act,
     };
     let home = crate::agent::account_home()?;
-    let agents = home.join("Library/LaunchAgents");
+    let agents = home.join("Library/Application Support/Flightdeck");
+    let login_agents = home.join("Library/LaunchAgents");
     let logs = home.join("Library/Logs");
     let reach = Reach {
         launchd: &mut Launchctl::new(),
         agents: &agents,
+        login_agents: &login_agents,
         logs: &logs,
         asking: crate::agent::handover::Notifications::new,
         alerting: &mut UserNotifications,

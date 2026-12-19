@@ -17,7 +17,7 @@ use super::bundle::Bundle;
 use super::handover::{Asking, Reply};
 use super::{
     Act, Agent, LOG_BOUND_INTERVAL, LOG_BYTES_MAX, Label, Launch, Launchd, Reach, Request, Run,
-    act, register, start_failed, unregister,
+    register, start_failed, unregister,
 };
 
 /// launchd as a map of the jobs it holds, each with the plist text it read at its bootstrap and
@@ -174,8 +174,8 @@ impl Alerting for FakeAlerting {
     }
 }
 
-/// A home folder of its own, with the agents' directory and the logs in it, removed with the
-/// test.
+/// A home folder of its own, with the agents' directory, the folder launchd loads agents from at
+/// login and the logs in it, removed with the test.
 struct Home(PathBuf);
 
 impl Home {
@@ -190,7 +190,20 @@ impl Home {
     }
 
     fn agents(&self) -> PathBuf {
+        self.0.join("Flightdeck")
+    }
+
+    fn login_agents(&self) -> PathBuf {
         self.0.join("LaunchAgents")
+    }
+
+    /// Puts a plist of the agent where launchd loads it at login, as a release before this one
+    /// registered it.
+    fn login_plist_left(&self) -> PathBuf {
+        let path = self.login_agents().join(format!("{LABEL}.plist"));
+        std::fs::create_dir_all(self.login_agents()).unwrap();
+        std::fs::write(&path, "<plist/>").unwrap();
+        path
     }
 
     fn logs(&self) -> PathBuf {
@@ -271,9 +284,9 @@ fn parsed_true(plist: &CFDictionary<CFString, CFType>, key: &'static str) -> boo
 }
 
 #[test]
-fn the_plist_runs_the_bundle_s_executable_as_the_agent_at_login_and_after_a_crash() {
-    // Goal: launchd starts the agent at login, again after a crash but not after a Quit, in the
-    // user's session, with the bundle's environment, its output in its log, and its helpers left
+fn the_plist_runs_the_bundle_s_executable_as_the_agent_at_its_load_and_after_a_crash() {
+    // Goal: launchd starts the agent when it loads it, again after a crash but not after a Quit,
+    // in the user's session, with the bundle's environment, its output in its log, and its helpers left
     // to end themselves.
     // Method: read the agent's plist back through CoreFoundation's parser.
     let home = Home::new("plist");
@@ -453,8 +466,8 @@ fn a_registration_after_a_failed_bootout_ends_with_launchd_running_the_changed_a
 
 #[test]
 fn a_registration_with_no_graphical_session_fails_and_writes_nothing() {
-    // Goal: where launchd has no session to load the agent in, as over SSH, nothing is left at
-    // login that no session loaded.
+    // Goal: where launchd has no session to load the agent in, as over SSH, no plist is left
+    // that no session loaded.
     // Method: register with launchd's session missing.
     let home = Home::new("sessionless");
     let mut launchd = FakeLaunchd {
@@ -531,7 +544,7 @@ fn registering_leaves_no_file_but_the_plist() {
 
 #[test]
 fn unregistering_unloads_the_agent_and_deletes_its_plist() {
-    // Goal: an uninstall leaves nothing that starts at login.
+    // Goal: an uninstall leaves nothing for launchd to start.
     // Method: register, then unregister.
     let home = Home::new("unregister");
     let mut launchd = FakeLaunchd::default();
@@ -603,9 +616,21 @@ fn handed_over(
     reply: Option<(u32, Reply)>,
     alerting: &mut FakeAlerting,
 ) -> Result<Run, String> {
+    acted(home, Act::HandOver(bundle), launchd, reply, alerting)
+}
+
+/// Carries out `act` with `launchd` and an agent that replies `reply`.
+fn acted(
+    home: &Home,
+    act: Act,
+    launchd: &mut FakeLaunchd,
+    reply: Option<(u32, Reply)>,
+    alerting: &mut FakeAlerting,
+) -> Result<Run, String> {
     let reach = Reach {
         launchd,
         agents: &home.agents(),
+        login_agents: &home.login_agents(),
         logs: &home.logs(),
         asking: |_label: &Label| FakeAgent {
             asks: 0,
@@ -613,7 +638,35 @@ fn handed_over(
         },
         alerting,
     };
-    act(Act::HandOver(bundle), reach)
+    super::act(act, reach)
+}
+
+macro_rules! login_plists {
+    ($($name:ident: $act:expr;)*) => {$(
+        #[test]
+        fn $name() {
+            // Goal: the agent never starts at login. A plist left where launchd loads agents at
+            // login, as an earlier release registered it, is deleted by the next open, the next
+            // registration and an unregistration, and the agent's own plist is written
+            // elsewhere.
+            // Method: leave a plist in the login folder, then act.
+            let home = Home::new(stringify!($name));
+            let left = home.login_plist_left();
+            let mut launchd = FakeLaunchd::default();
+            let mut alerting = FakeAlerting::choosing(Choice::Default);
+
+            acted(&home, $act, &mut launchd, Some((1, Reply::Shown)), &mut alerting).unwrap();
+
+            assert!(!left.exists());
+            assert_eq!(std::fs::read_dir(home.login_agents()).unwrap().count(), 0);
+        }
+    )*};
+}
+
+login_plists! {
+    an_open_deletes_a_plist_left_at_login: Act::HandOver(bundle(true));
+    a_registration_deletes_a_plist_left_at_login: Act::Register(bundle(true), None);
+    an_unregistration_deletes_a_plist_left_at_login: Act::Unregister(bundle(true));
 }
 
 #[test]
@@ -643,7 +696,7 @@ fn a_plain_open_of_the_release_registers_its_agent_and_hands_over() {
 
 #[test]
 fn a_plain_open_of_a_build_with_no_agent_runs_in_place_and_registers_nothing() {
-    // Goal: opening a build never leaves a job at login nobody asked for.
+    // Goal: opening a build never leaves a job nobody asked for.
     // Method: hand over from a build's bundle with nothing registered.
     let home = Home::new("build-open");
     let mut launchd = FakeLaunchd::default();

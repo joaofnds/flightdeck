@@ -1,5 +1,6 @@
-//! The app as a launch agent: launchd starts it at login and again after a crash, and the app
-//! keeps collection running. See "Running from login as a launch agent" in docs/architecture.md.
+//! The app as a launch agent: launchd starts it when the user opens the app and again after a
+//! crash, never at login, and the app keeps collection running. See "Running as a launch agent"
+//! in docs/architecture.md.
 
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -297,11 +298,16 @@ fn register_write_file(path: &Path, text: &str) -> io::Result<()> {
 }
 
 /// Stops and unloads the agent labeled `label` and deletes its plist from `directory`, where
-/// either is there, so an uninstall leaves nothing to start at login.
+/// either is there, so an uninstall leaves nothing for launchd to start.
 pub fn unregister(label: &Label, directory: &Path, launchd: &mut impl Launchd) -> io::Result<()> {
     if launchd.holds(label)? {
         launchd.bootout(label)?;
     }
+    plist_remove(label, directory)
+}
+
+/// Deletes the plist of `label` from `directory`, where it is there.
+fn plist_remove(label: &Label, directory: &Path) -> io::Result<()> {
     match std::fs::remove_file(plist_path(label, directory)) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -368,18 +374,22 @@ pub enum Run {
     InPlace,
 }
 
-/// Where a launch reaches the agent: launchd, the user's agents' directory and logs, the
-/// handover and the alerts.
+/// Where a launch reaches the agent: launchd, the directory the agent's plist is kept in, the
+/// one launchd loads the user's agents from at login, the logs, the handover and the alerts.
 pub struct Reach<'reach, L, A, F> {
     pub launchd: &'reach mut L,
     pub agents: &'reach Path,
+    pub login_agents: &'reach Path,
     pub logs: &'reach Path,
     /// Starts asking the agent of a label to show its window.
     pub asking: F,
     pub alerting: &'reach mut A,
 }
 
-/// Carries out `act` through `reach`.
+/// Carries out `act` through `reach`. launchd loads every plist in the login folder at each
+/// login, so each act first deletes the one an earlier release left there, and a Quit or a
+/// restart leaves the agent stopped until the user opens the app. An open that cannot delete it
+/// says why and goes on, so the user still gets a window.
 pub fn act<L, A, K, F>(act: Act, reach: Reach<'_, L, A, F>) -> Result<Run, String>
 where
     L: Launchd,
@@ -389,23 +399,34 @@ where
 {
     match act {
         Act::Register(bundle, files) => {
+            plist_remove(&bundle.label, reach.login_agents).map_err(|error| error.to_string())?;
             let agent = Agent::new(&bundle, files.as_deref(), reach.logs)?;
             register(&agent, reach.agents, reach.launchd).map_err(|error| error.to_string())?;
             Ok(Run::Nothing)
         }
         Act::Unregister(bundle) => {
+            plist_remove(&bundle.label, reach.login_agents).map_err(|error| error.to_string())?;
             unregister(&bundle.label, reach.agents, reach.launchd)
                 .map_err(|error| error.to_string())?;
             Ok(Run::Nothing)
         }
-        Act::HandOver(bundle) => act_hand_over(&bundle, reach),
+        Act::HandOver(bundle) => {
+            if let Err(error) = plist_remove(&bundle.label, reach.login_agents) {
+                eprintln!(
+                    "Flightdeck could not delete its plist from {}, so launchd starts it at \
+                     login: {error}",
+                    reach.login_agents.display()
+                );
+            }
+            act_hand_over(&bundle, reach)
+        }
     }
 }
 
 /// Brings up the agent of `bundle` and asks it to show its window. The release's agent is
 /// registered at any open, so a first open after a drag install makes the app an agent with no
 /// installer. Another bundle's is only started where it was registered on request, so opening a
-/// build never leaves a job at login nobody asked for. Where the agent cannot be brought up, the
+/// build never leaves a job nobody asked for. Where the agent cannot be brought up, the
 /// launch runs in place with the reason on standard error, so the user still gets a window.
 fn act_hand_over<L, A, K, F>(bundle: &Bundle, reach: Reach<'_, L, A, F>) -> Result<Run, String>
 where

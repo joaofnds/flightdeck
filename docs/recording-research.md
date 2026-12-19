@@ -1146,7 +1146,7 @@ It argues against `uninstall launchctl:`, which asks for a password and removes 
 every upgrade. An `uninstall script:` that runs the app's own executable fails the uninstall
 where the user deleted the app, so the build removes the agent with `/bin/launchctl bootout` and
 `/bin/rm` instead, and lets neither step, nor the postflight, fail the install, the upgrade or
-the uninstall. [The switch's cask](architecture.md#running-from-login-as-a-launch-agent) gives
+the uninstall. [The switch's cask](architecture.md#running-as-a-launch-agent) gives
 the steps and the reasons.
 
 Run through `brew` 7.0.15 on 2026-12-18, the postflight step failed with `launchctl bootstrap
@@ -2422,8 +2422,8 @@ user's memory budget, which needs the same sizing.
 ## Recommended pipeline
 
 1. A Rust collector runs under the app, which runs as the user's launch agent from a plist it
-   writes to `~/Library/LaunchAgents` (Running as a launch agent), so recording goes on while
-   the window is closed. It runs one clock that ticks each second,
+   writes and loads at each open (Running as a launch agent), so recording goes on while the
+   window is closed. It runs one clock that ticks each second,
    with groups at 10 and 60 seconds, on absolute deadlines at the default quality of
    service, and records its own slips. It reads coalition totals independently of Apps and
    watches every process with kqueue, and after every wake that carries a fork walks the

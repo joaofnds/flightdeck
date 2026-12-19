@@ -142,13 +142,18 @@ The window opened again, from the menu bar item or by opening the app, draws the
 before its first frame, then reads the files as any shown window does. A window that showed a
 recording the user opened shows the live recording when it opens again.
 
-## Running from login as a launch agent
+## Running as a launch agent
 
-launchd keeps the app running, and the app keeps collection running. The app starts at login
-with no window, launchd starts it again after a crash, and a Quit stays a Quit. The route is
-the one [the trial](recording-research.md#running-as-a-launch-agent) chose: the app writes its
-own plist to `~/Library/LaunchAgents` and loads it with `launchctl bootstrap`, which needs no
-signature and survives an upgrade.
+launchd keeps the app running, and the app keeps collection running. The app runs from the user's
+open until a Quit, with its window closed too, and launchd starts it again after a crash. A Quit
+stays a Quit, and the app never starts at login or after a restart, since the user wants no
+recording they did not open. The route is the one
+[the trial](recording-research.md#running-as-a-launch-agent) chose: the app writes its own plist
+and loads it with `launchctl bootstrap`, which needs no signature and survives an upgrade. The
+plist goes to `~/Library/Application Support/Flightdeck`, never to `~/Library/LaunchAgents`, whose
+plists launchd loads at every login (`man launchd`). A job loaded from elsewhere lasts until the
+login session ends. Every launch that acts on the agent deletes the label's plist from
+`~/Library/LaunchAgents`, where an earlier release wrote it.
 
 **Which bundle is the user's app.** A bundle's identifier is who it is to macOS: Launch Services
 routes an open to a running app of the same identifier, defaults keep a domain per identifier,
@@ -198,8 +203,8 @@ and a failure after the bootout leaves no job, which the next registration boots
 interruption, the next registration ends with launchd running the agent asked for. The plist is
 written through a file of the process's own, created anew and never through a link, renamed over
 it and kept with a sync of the directory. A registration that meets another's load of the same
-plist succeeds. The plist goes to `Library/LaunchAgents` in the home folder the user's account
-names, which is where launchd reads it, whatever `HOME` says.
+plist succeeds. Both folders are found in the home folder the user's account names, which is
+where launchd reads the login folder, whatever `HOME` says.
 
 **Handing over.** Opening the app while the agent runs starts no process: Launch Services sends
 the agent a reopen event, which shows its window. Otherwise the opened app brings the agent up:
@@ -207,8 +212,8 @@ the agent a reopen event, which shows its window. Otherwise the opened app bring
 - The release's agent is registered at any open, so a first open after a drag install makes the
   app an agent with no installer.
 - Another identity's agent is only started where it was registered on request, with `just
-  agent-register` or `--agent-register`, so opening a build never leaves a job at login nobody
-  asked for. Where none is registered, the build runs in place.
+  agent-register` or `--agent-register`, so opening a build never leaves a job nobody asked
+  for. Where none is registered, the build runs in place.
 - Where the agent cannot be brought up, the launch runs in place with the reason on its standard
   error, so the user still gets a window.
 
@@ -246,7 +251,11 @@ end
 
 uninstall early_script: {
             executable:   "/bin/rm",
-            args:         ["-f", "#{Dir.home}/Library/LaunchAgents/dev.flightdeck.desktop.plist"],
+            args:         [
+              "-f",
+              "#{Dir.home}/Library/Application Support/Flightdeck/dev.flightdeck.desktop.plist",
+              "#{Dir.home}/Library/LaunchAgents/dev.flightdeck.desktop.plist",
+            ],
             must_succeed: false,
           },
           quit:         "dev.flightdeck.desktop",
@@ -274,9 +283,9 @@ zap trash: [
   running, so an upgrade opens the new version, whose open registers the agent again and shows its
   window. A bootout before `quit` would leave `quit` to find the agent only while launchd's
   SIGTERM is still ending it, so the reopen would depend on that race.
-- `early_script` deletes the plist and `script` unloads the stopped job, so after an uninstall
-  nothing starts at login. An upgrade while the user has quit the app removes them as well, so the
-  agent comes back at the next open rather than at the next login.
+- `early_script` deletes the plist, and the one an earlier release left where launchd loads it
+  at login, and `script` unloads the stopped job, so an uninstall leaves nothing for launchd to
+  start.
 - Both uninstall scripts run programs every Mac has, with `must_succeed: false`, so neither a
   deleted app nor a missing session fails an uninstall or an upgrade. `uninstall delete:` would
   run `rm` through `sudo`, and `uninstall trash:` would move the plist to the user's Trash at
@@ -292,7 +301,7 @@ app or process, and kept the recording.
 
 **What the tests reach.** Registration and the handover talk to launchd, the notifications and
 the alerts through ports whose fakes keep the jobs launchd holds, so the check never loads a job,
-writes `~/Library/LaunchAgents` or shows an alert. The real adapters are observed by hand with a
+writes the user's plists or shows an alert. The real adapters are observed by hand with a
 test build registered with `just agent-register`. A plist bootstrap and bootout leave no launchd
 override: `launchctl print gui/$UID` lists the same disabled services before and after.
 

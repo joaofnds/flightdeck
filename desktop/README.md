@@ -321,11 +321,12 @@ it has not exited within five seconds. A launch with `--files` quits with its la
 a control socket drives it, since `show` then opens the window again. The Self-monitoring page
 shows the CPU and memory footprint the recording process spent over time.
 
-The app runs from login as a launch agent, which a release registers at any open. A test build's
+The app runs as a launch agent, which a release registers at any open and which never starts at
+login. A test build's
 agent runs only once `just agent-register /absolute/path/to/scratch-files` registers it,
 recording into files of its own under the build's identity, and `just agent-unregister` removes
 it.
-[Running from login as a launch agent](../docs/architecture.md#running-from-login-as-a-launch-agent)
+[Running as a launch agent](../docs/architecture.md#running-as-a-launch-agent)
 gives the design.
 
 A GUI never signals a process it did not start.
