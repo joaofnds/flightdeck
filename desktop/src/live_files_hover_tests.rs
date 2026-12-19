@@ -59,12 +59,49 @@ fn scrubbing_watched_seconds_checks_the_last_reading_after_the_pointer_stops(
         assert!(page.shown_cpu_detail().unwrap().cpus.is_empty());
     });
     assert!(reads(&context) > before);
+
+    // At the start of a slide the pointer still covers the second
+    // checked by the append itself.
     hover(&page, &mut context, MORNING + 1);
     append_run_readouts(&recording, [2; 16], MORNING + 3, [(70.0, 0)]);
     page.update(&mut context, LiveDashboard::files_chart_wake);
     context.run_until_parked();
     assert_eq!(newest_second(&page, &context), MORNING + 3);
+    assert_eq!(
+        page.read_with(&context, |page, _| page.shown_second()),
+        Some(MORNING + 1)
+    );
     assert!(!page.read_with(&context, |page, _| page.preview_awaiting_reply()));
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn reduced_motion_checks_the_reading_that_replaces_the_hover_on_append(cx: &mut TestAppContext) {
+    // With no slide the next second reaches the pointer at once.
+    // Check its plotted value immediately and again after the preview settles.
+    let path = recording_path("files-hover-watched-reduced");
+    let (recording, page, mut context) = watched_cpu(cx, path);
+    page.update(&mut context, |page, _| {
+        page.hardware_state = std::rc::Rc::new(crate::hardware_motion::HardwareState::new(|| true));
+    });
+    hover(&page, &mut context, MORNING + 1);
+
+    append_run_readouts(&recording, [2; 16], MORNING + 3, [(70.0, 0)]);
+    page.update(&mut context, LiveDashboard::files_chart_wake);
+    context.run_until_parked();
+
+    page.read_with(&context, |page, _| {
+        assert_eq!(page.shown_second(), Some(MORNING + 2));
+        assert_eq!(page.shown_summary()["cpu_celsius"].as_f64(), Some(60.0));
+        assert!(page.preview_awaiting_reply());
+    });
+    context.executor().advance_clock(Duration::from_secs(1));
+    context.run_until_parked();
+    page.read_with(&context, |page, _| {
+        assert_eq!(page.shown_second(), Some(MORNING + 2));
+        assert_eq!(page.shown_summary()["cpu_celsius"].as_f64(), Some(60.0));
+        assert!(!page.preview_awaiting_reply());
+    });
     close_dashboard_window(&mut context, &page);
 }
 
@@ -237,6 +274,8 @@ fn watched_cpu(
     // Deliver wakes explicitly at the point in the frame each test needs.
     let (page, context) =
         super::tests::window_from_files_after(cx, "cpu", path, MORNING + 4, |page| {
+            page.hardware_state =
+                std::rc::Rc::new(crate::hardware_motion::HardwareState::new(|| false));
             page.files_chart_wake_with(std::sync::Arc::new(|| {}));
         });
     (recording, page, context)
