@@ -165,7 +165,7 @@ fn the_reset_button_returns_to_the_latest_fifteen_minutes(cx: &mut TestAppContex
     let mut harness = InputHarness::setup_route(cx, "overview");
     harness.driver.drag_plot(0.25, 0.75);
 
-    harness.driver.click_control("time-reset");
+    harness.driver.click_control("time-reset:Reset range");
     harness.driver.collect_three_later_seconds();
 
     assert_eq!(

@@ -17,6 +17,7 @@ use super::super::{
     Reading, Specification, empty_panel, panels_panel, reading,
 };
 use super::{FilesPoints, Shown, files_whole_spans, line_of};
+use crate::live_app_charts::{RESIDENT_PANEL_ID, RESIDENT_TITLE};
 
 #[path = "live_files_groups.rs"]
 mod groups;
@@ -92,14 +93,14 @@ const CHARTS: [AppChart; 4] = [
     },
     AppChart {
         route: "memory",
-        id: "live-memory-app-resident",
-        title: "Resident memory by app",
-        overview_title: "Memory by app",
+        id: RESIDENT_PANEL_ID,
+        title: RESIDENT_TITLE,
+        overview_title: RESIDENT_TITLE,
         unit: "GiB",
         divisor: GIBIBYTE,
         measure: "resident_bytes",
-        help: "Resident memory of each App's processes. Pages the processes share count once \
-            for each of them, so the Apps can add up to more than the Mac holds.",
+        help: "Each line shows resident memory counted across an App's processes. Shared pages \
+            count once per process, so adding the lines can overstate physical memory use.",
         total: None,
     },
     AppChart {
@@ -590,6 +591,8 @@ impl OwnersDrawn {
         points: Vec<(usize, OwnerPoints)>,
     ) -> Self {
         lines.extend(chart.total_reading());
+        // Shared pages can appear in several Apps at the same time.
+        let stack = chart.id != RESIDENT_PANEL_ID;
         Self {
             keys: Vec::new(),
             specification: Specification {
@@ -598,8 +601,8 @@ impl OwnersDrawn {
                 unit: chart.unit,
                 lines,
                 maximum: None,
-                stack: true,
-                fill: 1.0,
+                stack,
+                fill: if stack { 1.0 } else { 0.0 },
                 help: chart.help,
                 caption: None,
             },

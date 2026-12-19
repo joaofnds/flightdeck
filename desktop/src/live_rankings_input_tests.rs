@@ -386,6 +386,11 @@ fn resident_legend_switches_toggle_independently_from_the_keyboard(cx: &mut Test
         harness.driver.resident_legends_hidden(["Steady", "Surge"]),
         [true, false]
     );
+    let (_, reading) = harness
+        .driver
+        .chart_accessibility_reading(crate::live_app_charts::RESIDENT_PANEL_ID);
+    assert!(!reading.contains("Steady:"), "{reading}");
+    assert!(reading.contains("Surge: 2 GiB"), "{reading}");
     harness.driver.focus_resident_legend(SURGE_LEGEND);
     harness.driver.press("enter");
     harness.driver.release_legend_key("enter");

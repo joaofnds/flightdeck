@@ -67,7 +67,7 @@ impl Metric {
 pub(crate) fn overview_app_history_slot(slot: usize) -> (&'static str, &'static str) {
     match slot {
         0 => (Metric::Cpu.panel_id(), Metric::Cpu.title()),
-        1 => (RESIDENT_PANEL_ID, "Memory by app"),
+        1 => (RESIDENT_PANEL_ID, RESIDENT_TITLE),
         2 => (Metric::Disk.panel_id(), "Disk by app"),
         3 => (Metric::Power.panel_id(), "Energy by app"),
         _ => unreachable!("Overview App history has four fixed resource slots"),

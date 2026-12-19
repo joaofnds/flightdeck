@@ -594,10 +594,11 @@ impl LiveDashboard {
         Some((panel, self.chart_inspector_table_text(panel, inspector, cx)))
     }
 
-    fn chart_series_visible(&self, panel: &Panel, line_index: usize) -> bool {
-        !self
-            .hidden
-            .contains(&crate::live_chart_view::chart_legend_key(panel, line_index))
+    pub(super) fn chart_series_visible(&self, panel: &Panel, line_index: usize) -> bool {
+        self.hidden.is_empty()
+            || !self
+                .hidden
+                .contains(&crate::live_chart_view::chart_legend_key(panel, line_index))
     }
 
     pub(crate) fn chart_tooltip(

@@ -238,6 +238,54 @@ fn a_held_second_two_runs_read_shows_the_reading_the_hold_names(cx: &mut TestApp
     close_dashboard_window(&mut context, &page);
 }
 
+#[gpui::test]
+fn a_held_resident_reading_in_a_partial_span_names_the_app(cx: &mut TestAppContext) {
+    // Hold a tick in the last five seconds, past the last full ten-second span.
+    let path = recording_of_apps(
+        ("files-resident-edge", 35),
+        recording_files::second::RESIDENT_BYTES,
+        [1 << 29, 1 << 31],
+    );
+    let (page, mut context) = window_from_files_on(cx, "memory", path, MORNING + 35);
+    page.update(&mut context, |page, cx| {
+        page.set_range(Range::minutes(60), cx);
+    });
+    narrowed_to_spans(&page, &mut context, 450.0);
+    page.update(&mut context, |page, cx| {
+        page.select_range(
+            Range::Between {
+                first: MORNING - 3400,
+                last: MORNING + 34,
+            },
+            cx,
+        );
+    });
+    context.run_until_parked();
+
+    let named = ReadingName {
+        wall_second: MORNING + 33,
+        run: [1; 16],
+        part: 0,
+        tick: 33,
+    };
+    page.update(&mut context, |page, cx| {
+        page.pin_target(Target::of_name(named), cx);
+    });
+    context.run_until_parked();
+
+    page.read_with(&context, |page, _| {
+        let panel = page
+            .panels
+            .iter()
+            .find(|panel| panel.id == crate::live_app_charts::RESIDENT_PANEL_ID)
+            .unwrap();
+        assert_eq!(page.chart_inspection_index(panel), None);
+        let (_, reading) = page.chart_accessibility_reading(panel);
+        assert!(reading.contains("Steady: 512 MiB"), "{reading}");
+    });
+    close_dashboard_window(&mut context, &page);
+}
+
 #[cfg(feature = "automation")]
 #[gpui::test]
 fn an_app_peak_names_the_tick_behind_a_span_mean(cx: &mut TestAppContext) {

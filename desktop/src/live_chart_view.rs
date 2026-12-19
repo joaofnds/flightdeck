@@ -273,6 +273,22 @@ impl LiveDashboard {
             let summary = self.shown_summary();
             return crate::live_views::pressure(&summary["pressure"]).to_owned();
         }
+        if panel.id == crate::live_app_charts::RESIDENT_PANEL_ID {
+            // Read the same individual values as the legend. Shared pages
+            // make a sum across Apps misleading.
+            let named = self
+                .reading_target()
+                .and_then(crate::live_hover::Target::name);
+            let visible = (0..panel.lines.len()).filter(|&line| {
+                (index.is_some() || named.is_some()) && self.chart_series_visible(panel, line)
+            });
+            let readings = self.chart_named_readings(panel, index, visible);
+            return if readings.is_empty() {
+                "Unavailable".into()
+            } else {
+                readings
+            };
+        }
         if is_app_chart(&panel.id) {
             return app_chart_reading(panel, index);
         }
@@ -651,29 +667,39 @@ impl LiveDashboard {
 
     pub(crate) fn chart_accessibility_reading(&self, panel: &Panel) -> (Option<u64>, String) {
         let second = self.shown_second();
+        let index = self.chart_inspection_index(panel);
         let mut reading = format!(
             "{}; {}",
             second.map_or_else(
                 || "Waiting".into(),
                 |second| format!("{}; Unix second {second}", clock(second, true))
             ),
-            self.chart_reading(panel, self.chart_inspection_index(panel))
+            self.chart_reading(panel, index)
         );
-        if is_app_chart(&panel.id) {
-            reading.push_str(&self.chart_whole_mac_readings(panel));
+        if crate::live_app_charts::Metric::from_panel(&panel.id).is_some() {
+            let dashed =
+                (0..panel.lines.len()).filter(|line| panel.lines[*line].dashed == Some(true));
+            let totals = self.chart_named_readings(panel, index, dashed);
+            if !totals.is_empty() {
+                reading.push_str("; ");
+                reading.push_str(&totals);
+            }
         }
 
         (second, reading)
     }
 
-    /// What the dashed total of the whole Mac of the chart by App `panel` reads beside its
-    /// Apps, after its name, none where the chart draws no such total.
-    fn chart_whole_mac_readings(&self, panel: &Panel) -> String {
-        let index = self.chart_inspection_index(panel);
-        let dashed = (0..panel.lines.len()).filter(|line| panel.lines[*line].dashed == Some(true));
+    fn chart_named_readings(
+        &self,
+        panel: &Panel,
+        index: Option<usize>,
+        lines: impl Iterator<Item = usize>,
+    ) -> String {
         let mut readings = String::new();
-        for line in dashed {
-            readings.push_str("; ");
+        for line in lines {
+            if !readings.is_empty() {
+                readings.push_str("; ");
+            }
             readings.push_str(&panel.lines[line].name);
             readings.push_str(": ");
             readings.push_str(&self.chart_line_reading(panel, line, index));

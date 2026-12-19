@@ -94,6 +94,65 @@ fn ranked_readings(value: i64) -> [i64; PROCESS_READINGS] {
 }
 
 #[test]
+fn each_app_draws_its_own_resident_memory_from_zero() {
+    // Shared pages can count in both Apps. Check the plot and its scale on
+    // both pages with two Apps resident at the same time.
+    let path = recording_of_apps(("resident-lines", 12), RESIDENT_BYTES, [1 << 30, 1 << 31]);
+    let mut chart = FilesChart::new(path);
+
+    for route in ["overview", "memory"] {
+        let panel = chart_by_app(
+            &mut chart,
+            route,
+            "live-memory-app-resident",
+            Range::Last(12),
+        );
+
+        let view = crate::charts::Inspection {
+            lower: 0,
+            selected: 11,
+            upper: 11,
+        };
+        let both = crate::charts::domain(&panel, view, &[]);
+        let surge = crate::charts::domain(&panel, view, &["Steady".into()]);
+
+        assert_eq!(both, surge, "{route}");
+        assert_eq!(panel.fill, Some(0.0), "{route}");
+    }
+}
+
+#[test]
+fn the_eight_app_leaders_have_distinct_hues() {
+    // Compare every pair around the hue circle. Leave the neutral Other out.
+    let programs: Vec<_> = (0..8)
+        .map(|program| (program, ranked_readings(500_000_000), 0..12))
+        .collect();
+    let path = recording_of_programs_running("app-hues", apps_with_two_editors, &programs);
+    let panel = chart_by_app(
+        &mut FilesChart::new(path),
+        "overview",
+        "live-memory-app-resident",
+        Range::Last(12),
+    );
+    let leaders = &panel.lines[1..];
+    assert_eq!(leaders.len(), 8);
+    let hue = |color: &str| gpui::Hsla::from(gpui::rgb(crate::charts::color(color))).h;
+
+    for (index, leader) in leaders.iter().enumerate() {
+        for earlier in &leaders[..index] {
+            let distance = (hue(&leader.color) - hue(&earlier.color)).abs();
+            let degrees = distance.min(1.0 - distance) * 360.0;
+            assert!(
+                degrees >= 18.0,
+                "{} and {} are only {degrees} degrees apart",
+                leader.color,
+                earlier.color
+            );
+        }
+    }
+}
+
+#[test]
 fn colors_follow_the_apps_when_their_ranks_reverse() {
     // Narrow Overview's range on each resource page until Surge leads on every measure.
     let path = recording_of_programs_running(
@@ -574,9 +633,8 @@ macro_rules! app_chart_reading_cases {
     )*) => {$(
         #[gpui::test]
         fn $name(cx: &mut TestAppContext) {
-            // Goal: the reading of a chart by App the files draw names every App added up at the
-            // newest second, from the files' own lines, and the whole Mac's total beside it where
-            // the chart draws one (TASK-224.6 scenario 7).
+            // Read each App's resident memory separately and the rates together,
+            // with the whole Mac's total where the chart draws one.
             // Method: append six ticks ending a second before the page's clock, Steady's process
             // at one reading each tick and Surge's at four times it in the last two, open the page
             // over the files, tick it, and read the end of the chart's accessibility reading,
@@ -593,7 +651,7 @@ macro_rules! app_chart_reading_cases {
             });
             let expected: &[&str] = &$expected;
             let parts: Vec<&str> = reading.split("; ").collect();
-            assert_eq!(parts[parts.len().saturating_sub(expected.len())..], *expected);
+            assert_eq!(parts[2..], *expected);
         }
     )*};
 }
@@ -606,8 +664,9 @@ app_chart_reading_cases! {
         ["2.5 MB/s all Apps", "All disk I/O: 3 MB/s"];
     the_power_chart_by_app_reads_every_app_from_the_files, "energy", "live-power-apps",
         ENERGY_NJ, [500_000_000, 2_000_000_000], ["2.5 W all Apps"];
-    the_memory_chart_by_app_reads_every_app_from_the_files, "memory",
-        "live-memory-app-resident", RESIDENT_BYTES, [1 << 29, 1 << 31], ["2.5 GiB all Apps"];
+    the_memory_chart_names_each_apps_resident_memory, "memory",
+        "live-memory-app-resident", RESIDENT_BYTES, [1 << 29, 1 << 31],
+        ["Other: Unavailable", "Surge: 2 GiB", "Steady: 512 MiB"];
 }
 
 macro_rules! ranking_help_cases {
@@ -1108,9 +1167,8 @@ fn a_files_page_s_top_apps_open_an_app_at_the_newest_reading(cx: &mut TestAppCon
 }
 
 #[test]
-fn the_overview_titles_its_charts_by_app_as_the_prototype_does() {
-    // Goal: the Overview names its memory, disk and energy charts by App as the prototype does,
-    // while the pages that own them keep their own titles.
+fn overview_and_memory_both_name_resident_memory_in_the_chart_title() {
+    // Keep the memory measure explicit even where Overview shortens other titles.
     // Method: append six ticks of Steady and Surge, read the Overview and each page that owns a
     // chart by App, and read the title of each chart by App they draw.
     let path = recording_of_apps(("overview_titles_its_charts_by_app", 6), USER_NS, [1, 1]);
@@ -1135,7 +1193,7 @@ fn the_overview_titles_its_charts_by_app_as_the_prototype_does() {
 
     let expected = [
         ("overview", "CPU by app"),
-        ("overview", "Memory by app"),
+        ("overview", "Resident memory by app"),
         ("overview", "Disk by app"),
         ("overview", "Energy by app"),
         ("cpu", "CPU by app"),

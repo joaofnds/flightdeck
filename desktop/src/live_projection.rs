@@ -915,8 +915,8 @@ pub const APPS_POWER_KEY: &str = "apps_power_watts";
 
 /// The colors of an App chart's lines, Other first and then each of its eight leaders.
 pub const APP_COLORS: [&str; 9] = [
-    "#808080", "#f2cc0c", "#5794f2", "#ff9830", "#f2495c", "#b877d9", "#37872d", "#e0b400",
-    "#1f60c4",
+    "#808080", "#f2cc0c", "#5794f2", "#ff9830", "#f2495c", "#aa87ff", "#73bf69", "#32d5cd",
+    "#ff91d2",
 ];
 
 /// The unified memory the GPU driver reported in use and allocated.

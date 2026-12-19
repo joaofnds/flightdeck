@@ -773,7 +773,7 @@ fn a_hovered_second_is_the_reading_of_the_chart_by_app(cx: &mut TestAppContext) 
 
     assert_eq!(
         chart_reading(&page, &context, RESIDENT),
-        (Some(MORNING + 3), "512 MiB all Apps".to_owned())
+        (Some(MORNING + 3), "Steady: 512 MiB".to_owned())
     );
     close_dashboard_window(&mut context, &page);
 }
@@ -801,7 +801,7 @@ fn a_step_shows_the_chart_by_app_at_the_second_stepped_to(cx: &mut TestAppContex
 
     assert_eq!(
         chart_reading(&page, &context, RESIDENT),
-        (Some(MORNING + 3), "512 MiB all Apps".to_owned())
+        (Some(MORNING + 3), "Steady: 512 MiB".to_owned())
     );
     close_dashboard_window(&mut context, &page);
 }

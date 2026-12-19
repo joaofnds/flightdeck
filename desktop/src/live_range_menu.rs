@@ -32,16 +32,13 @@ impl LiveDashboard {
     }
 
     fn reset_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let label = if self.range_reach_seconds() < crate::time_range::HISTORY_SECONDS {
-            Range::History.label(&self.picker_anchor())
-        } else {
-            "Last 15 min".into()
-        };
+        let label = "Reset range";
+        let destination = Range::History.label(&self.picker_anchor());
         div()
             .id("time-reset")
-            .debug_selector(|| "time-reset".into())
+            .debug_selector(|| format!("time-reset:{label}"))
             .role(gpui::Role::Button)
-            .aria_label(Range::History.label(&self.picker_anchor()))
+            .aria_label(format!("{label} ({destination})"))
             .flex()
             .items_center()
             .min_h(px(44.0))
@@ -53,6 +50,7 @@ impl LiveDashboard {
             .cursor_pointer()
             .focusable()
             .tab_stop(true)
+            .focus(crate::charts::focus_ring)
             .hover(|style| style.bg(rgb(RAISED)))
             .on_click(cx.listener(|this, _, _, cx| this.reset_range(cx)))
             .child(label)
