@@ -2,7 +2,7 @@ use recording_files::lifecycle::{Outcome, Recording};
 use recording_files::read::{Points, Reader};
 use recording_files::second::Second;
 
-use super::{cores_lines, history_seconds};
+use super::{CoreRead, cores_lines};
 use crate::live_cpu_history::{CPUHistory, PAGE_CPUS};
 use crate::live_hover::Target;
 use crate::live_projection::files_projection::tests::{
@@ -169,10 +169,17 @@ fn heatmap_rows(path: &std::path::Path, now_second: u64) -> Vec<Vec<Option<f64>>
 /// The heatmap the files of `path` give up to wall second `now_second`.
 fn heatmap(path: &std::path::Path, now_second: u64) -> CPUHistory {
     let mut points = Points::new(&cores_lines(PAGE_CPUS));
+    let end = now_second + 1;
+    let window = end.saturating_sub(crate::time_range::HISTORY_SECONDS)..end;
     Reader::new()
-        .read_seconds(path, history_seconds(now_second), &mut points)
+        .read_seconds(path, window.start.saturating_sub(1)..end, &mut points)
         .unwrap();
-    CPUHistory::from_files(&points).unwrap().unwrap()
+    let CoreRead::Shown(Some(history)) =
+        CPUHistory::from_files(&points, &window, PAGE_CPUS).unwrap()
+    else {
+        panic!("the recording holds readings for a page of cores");
+    };
+    history
 }
 
 #[test]

@@ -16,7 +16,6 @@ struct CPUHistoryWire {
     observation: CPUObservation,
     first_ns: u64,
     end_ns: u64,
-    total: u32,
     observations: Vec<CPUSample>,
     cpus: Vec<CPUHistoryRow>,
     intervals: Vec<CPUInterval>,
@@ -68,13 +67,14 @@ struct CPUInterval {
 
 pub const PAGE_CPUS: u32 = 32;
 pub(crate) const CPUS_MAX: u32 = 1024;
-const OBSERVATIONS_MAX: usize = 4096;
+// Two full passes through an hour fit even when the clock is set back.
+const OBSERVATIONS_MAX: usize = 8192;
 const NS: u64 = 1_000_000_000;
-/// The seconds of a CPU history's context, which the selection names too.
-const CONTEXT_SECONDS: u64 = 900;
+/// The heatmap keeps individual readings for at most one hour.
+pub(crate) const CONTEXT_SECONDS: u64 = recording_files::level::Level::Hour.span_seconds();
 const _: () = {
     assert!(PAGE_CPUS < CPUS_MAX);
-    assert!(OBSERVATIONS_MAX * 32 == 131_072);
+    assert!(OBSERVATIONS_MAX >= 2 * 3600);
     assert!(size_of::<CPUHistory>() <= 16);
 };
 
@@ -114,7 +114,10 @@ impl CPUHistory {
             return None;
         }
 
+        // Painting skips missing cells. Inspect in reverse paint order so
+        // a smaller overlapping run cannot hide a core it never measured.
         self.wire.intervals.iter().rev().find_map(|interval| {
+            self.wire.cpus[row].busy_percent[interval.observation_index]?;
             if fraction >= self.fraction(interval.first_ns) {
                 if fraction < self.fraction(interval.end_ns) {
                     return Some(CPUInspection::Sample {
@@ -216,7 +219,7 @@ impl CPUHistory {
         let nanos = u32::try_from(offset % NS);
         let span = u32::try_from((self.wire.end_ns - self.wire.first_ns) / NS);
         let (Ok(seconds), Ok(nanos), Ok(span)) = (seconds, nanos, span) else {
-            unreachable!("Validated CPU history context fits 900 seconds");
+            unreachable!("Validated CPU history context fits one hour");
         };
 
         (f64::from(seconds) + f64::from(nanos) / 1_000_000_000.0) / f64::from(span)
@@ -266,7 +269,6 @@ impl CPUHistoryWire {
                     let first_ns = self.first_ns.max(previous.wall_ns);
                     let end_ns = self.end_ns.min(sample.observation.wall_ns);
                     if first_ns < end_ns {
-                        intervals_remove_occluded(&mut self.intervals, first_ns);
                         self.intervals.push(CPUInterval {
                             first_ns,
                             end_ns,
@@ -301,29 +303,6 @@ impl CPUHistoryRow {
 
     pub(crate) fn busy_percent(&self) -> &[Option<f64>] {
         &self.busy_percent
-    }
-}
-
-fn intervals_remove_occluded(intervals: &mut Vec<CPUInterval>, first_ns: u64) {
-    let count = intervals.len();
-    for _attempt in 0..count {
-        let Some(previous) = intervals.last() else {
-            break;
-        };
-        if previous.end_ns <= first_ns {
-            break;
-        }
-        let previous_first = previous.first_ns;
-        let previous_index = previous.observation_index;
-        intervals.pop();
-        if previous_first < first_ns {
-            intervals.push(CPUInterval {
-                first_ns: previous_first,
-                end_ns: first_ns,
-                observation_index: previous_index,
-            });
-            break;
-        }
     }
 }
 

@@ -8,14 +8,13 @@ use recording_files::read::{Place, Points};
 use serde_json::json;
 
 use super::{
-    CONTEXT_SECONDS, CPUHistory, CPUHistoryRow, CPUHistoryWire, CPUObservation, CPUS_MAX,
-    CPUSample, NS, OBSERVATIONS_MAX, PAGE_CPUS,
+    CPUHistory, CPUHistoryRow, CPUHistoryWire, CPUObservation, CPUS_MAX, CPUSample, NS,
+    OBSERVATIONS_MAX, PAGE_CPUS,
 };
 use crate::live_cpu::CPUActivity;
 
-/// The lines the heatmap and the bars read of the files: the count of logical CPUs each reading
-/// read, and the busy share of each of the first `cpus` logical CPUs, at least the heatmap's page
-/// of them. The bars show each logical CPU the reading read, which may be more than a page.
+/// Read the CPU count alongside the busy shares so a recording with more
+/// logical CPUs than the initial page can request all its lines.
 ///
 /// # Panics
 ///
@@ -30,39 +29,22 @@ pub(crate) fn cores_lines(cpus: u32) -> Vec<Line> {
     lines
 }
 
-/// The wall seconds the heatmap reads of the files up to `now_second`: its 900 seconds, and a
-/// lead-in second before them that holds the reading the first of them runs from.
-pub(crate) fn history_seconds(now_second: u64) -> Range<u64> {
-    let end = now_second.strict_add(1);
-    end.saturating_sub(CONTEXT_SECONDS + 1)..end
-}
-
 impl CPUHistory {
-    /// The heatmap of the 900 seconds that end at the newest reading `points` hold, which read
-    /// `cores_lines` over `history_seconds`, none where they hold no reading, read for the newest
-    /// reading that names its CPUs. A reading's interval runs from the reading of the tick before
-    /// it in its run, so a reading whose interval the files do not hold, or the heatmap cannot
-    /// draw, shows no busy share.
-    pub(crate) fn from_files(points: &Points) -> Result<Option<Self>, String> {
-        let Some(newest) = points.count().checked_sub(1) else {
-            return Ok(None);
-        };
-        let last_second = points.wall_second(newest);
-        let end_ns = last_second
-            .checked_add(1)
-            .and_then(|end| end.checked_mul(NS))
-            .ok_or("CPU history context clock overflow")?;
-        let first_second = last_second.saturating_sub(CONTEXT_SECONDS - 1);
-        let Some(first) =
-            (0..points.count()).find(|&index| points.wall_second(index) >= first_second)
-        else {
-            unreachable!("the newest reading lies in the seconds that end at it");
-        };
-        if points.count() - first > OBSERVATIONS_MAX {
-            return Err("CPU history exceeds 4096 observations".into());
+    /// Draw only readings in the chart window. The points can also hold the
+    /// preceding tick, which gives the first reading its busy interval.
+    pub(crate) fn from_files(
+        points: &Points,
+        window: &Range<u64>,
+        cpus: u32,
+    ) -> Result<CoreRead<Option<Self>>, String> {
+        let indices = files_indices(points, window)?;
+        if indices.is_empty() {
+            return Ok(CoreRead::Shown(None));
         }
-
-        let indices = files_indices(points, first);
+        let end_ns = window
+            .end
+            .checked_mul(NS)
+            .ok_or("CPU history context clock overflow")?;
         let observations = files_samples(points, &indices)?;
         // A run's first reading names no CPU, so the heatmap is read for the newest reading that
         // names some, and the readings after it draw as gaps.
@@ -71,16 +53,22 @@ impl CPUHistory {
             .rev()
             .find(|sample| sample.cpu_count > 0);
         let Some(selected) = named.or(observations.last()) else {
-            unreachable!("the newest reading lies in the seconds that end at it");
+            unreachable!("the window contains at least one reading");
         };
         let observation = selected.observation.clone();
-        let total = selected.cpu_count;
+        let total = observations
+            .iter()
+            .map(|sample| sample.cpu_count)
+            .max()
+            .unwrap_or(0);
+        if total > cpus {
+            return Ok(CoreRead::Short(total));
+        }
         let cpus = files_rows(points, &indices, &observations, total);
         let wire = Box::new(CPUHistoryWire {
             observation,
-            first_ns: first_second * NS,
+            first_ns: window.start * NS,
             end_ns,
-            total,
             observations,
             cpus,
             intervals: Vec::new(),
@@ -90,25 +78,27 @@ impl CPUHistory {
                 .map(|&index| points.place(index).name())
                 .collect(),
         });
-        Self::from_wire(wire).map(Some)
+        Self::from_wire(wire).map(|history| CoreRead::Shown(Some(history)))
     }
 }
 
-/// The bars of a reading the files hold.
-pub(crate) enum FilesBars {
-    /// The busy share of each logical CPU the reading read, where its interval is available.
-    Shown(CPUActivity),
-    /// The reading read more logical CPUs than the points hold the lines of, this many.
+/// Both the heatmap and bars can discover more cores than the reader requested.
+pub(crate) enum CoreRead<T> {
+    Shown(T),
     Short(u32),
 }
 
 /// The bars of reading `index` of `points`, which hold `cores_lines` of `cpus` logical CPUs.
-pub(crate) fn files_bars(points: &Points, index: usize, cpus: u32) -> Result<FilesBars, String> {
+pub(crate) fn files_bars(
+    points: &Points,
+    index: usize,
+    cpus: u32,
+) -> Result<CoreRead<CPUActivity>, String> {
     let Some(sample) = files_samples(points, &[index])?.pop() else {
         unreachable!("a sample of each reading asked for");
     };
     if sample.cpu_count > cpus {
-        return Ok(FilesBars::Short(sample.cpu_count));
+        return Ok(CoreRead::Short(sample.cpu_count));
     }
 
     let busy = (0..sample.cpu_count)
@@ -121,18 +111,45 @@ pub(crate) fn files_bars(points: &Points, index: usize, cpus: u32) -> Result<Fil
             json!({"cpu":cpu,"busy_percent":busy_percent})
         })
         .collect::<Vec<_>>();
-    sample.activity(&busy).map(FilesBars::Shown)
+    sample.activity(&busy).map(CoreRead::Shown)
 }
 
-/// The indices of the readings of `points` from `first` on, in the heatmap's order: by wall clock,
-/// then by run and tick, since `points` order two runs' readings of one wall second by run alone.
-fn files_indices(points: &Points, first: usize) -> Vec<usize> {
-    let mut indices = (first..points.count()).collect::<Vec<_>>();
+/// Order ticks within a wall second by their clocks, then by run and tick.
+/// The reader orders them by run alone.
+fn files_indices(points: &Points, window: &Range<u64>) -> Result<Vec<usize>, String> {
+    let mut indices = (0..points.count())
+        .filter(|&index| window.contains(&points.wall_second(index)))
+        .collect::<Vec<_>>();
     indices.sort_by_key(|&index| {
         let place = points.place(index);
         (place.wall_ns, place.run, place.boot, place.tick)
     });
-    indices
+    if indices.len() <= OBSERVATIONS_MAX {
+        return Ok(indices);
+    }
+
+    // Repeated clock changes can put several hours of ticks in one hour.
+    // Keep the latest tick of every second and, if it read fewer cores,
+    // the last tick that read the most. Each keeps its own predecessor.
+    let mut kept = Vec::with_capacity(OBSERVATIONS_MAX);
+    for group in indices.chunk_by(|&a, &b| points.wall_second(a) == points.wall_second(b)) {
+        let mut widest = group[0];
+        let mut count = 0;
+        for &index in group {
+            let cpus = files_cpu_count(points, index, None)?;
+            if cpus >= count {
+                widest = index;
+                count = cpus;
+            }
+        }
+        kept.push(widest);
+        let last = group[group.len() - 1];
+        if widest != last {
+            kept.push(last);
+        }
+    }
+    assert!(kept.len() <= OBSERVATIONS_MAX);
+    Ok(kept)
 }
 
 /// The readings of `points` at `indices`, each with the reading of the tick before it in its run
@@ -183,13 +200,14 @@ fn files_cpu_count(points: &Points, index: usize, next: Option<usize>) -> Result
     match count {
         Some(count) => count
             .to_u32()
+            .filter(|&count| count <= CPUS_MAX)
             .ok_or_else(|| "Invalid logical CPU count".into()),
         // A reading that read no CPU has an empty domain.
         None => Ok(0),
     }
 }
 
-/// The heatmap's rows of the first `total` logical CPUs, up to a page of them, each with the busy
+/// The rows of all `total` logical CPUs in the window, each with the busy
 /// share of each of `samples`, the readings of `points` at `indices`, read where its interval is
 /// available and it read the CPU.
 fn files_rows(
@@ -198,7 +216,7 @@ fn files_rows(
     samples: &[CPUSample],
     total: u32,
 ) -> Vec<CPUHistoryRow> {
-    (0..total.min(PAGE_CPUS))
+    (0..total)
         .map(|cpu| CPUHistoryRow {
             cpu,
             busy_percent: samples

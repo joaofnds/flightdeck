@@ -125,7 +125,7 @@ impl LiveDashboard {
             .bg(rgb(PANEL))
             .child(crate::live_chart_view::timeline::timeline_heading_text(
                 "Cores over time",
-                "Busy scheduler ticks of each logical CPU over 15 minutes, grouped by the \
+                "Busy scheduler ticks of each logical CPU for up to an hour, grouped by the \
                  core level macOS places it in. Blank intervals are unavailable."
                     .into(),
                 "ⓘ",
@@ -652,7 +652,7 @@ fn cpu_history_rows(
 
 fn row_count(history: &CPUHistory) -> f32 {
     let Some(rows) = history.cpus().len().to_f32() else {
-        unreachable!("Validated CPU history has at most 32 rows");
+        unreachable!("Validated CPU history has at most 1024 rows");
     };
     rows
 }
@@ -797,7 +797,7 @@ fn cpu_history_paint_row_bounds(
     bounds: Bounds<Pixels>,
 ) -> Bounds<Pixels> {
     let Some(rows_above) = row_index.to_f32() else {
-        unreachable!("Validated CPU history has at most 32 rows");
+        unreachable!("Validated CPU history has at most 1024 rows");
     };
 
     // The prototype insets each cell half a pixel from its row's top and leaves 0.7 below.

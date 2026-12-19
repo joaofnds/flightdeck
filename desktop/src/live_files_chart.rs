@@ -22,8 +22,8 @@ use super::{LiveDashboard, Presence, zoom_panel};
 use crate::chart_axes::TimeWindow;
 use crate::data::Panel;
 use crate::live_cpu::CPUActivity;
-use crate::live_cpu_history::CPUHistory;
-use crate::live_cpu_history::files::history_seconds;
+use crate::live_cpu_history::files::CoreRead;
+use crate::live_cpu_history::{CONTEXT_SECONDS, CPUHistory};
 use crate::live_executables::Executable;
 use crate::live_hover::{Preview, Target};
 use crate::live_projection::files_projection::AppColors;
@@ -1096,16 +1096,12 @@ pub(super) struct Page {
     newest_wall_ns: Option<u64>,
     latest_name: Option<ReadingName>,
     latest_values: Vec<(Line, Option<f32>)>,
-    /// The reader of the seconds the readouts and the bars read where the charts read spans or a
-    /// second is chosen, and the heatmap reads where the charts read spans and none is chosen,
-    /// apart from the charts' reader, since a read at another level reads other columns. It finds
-    /// the newest reading where the charts' range trails the clock too, which leaves the files
-    /// the charts' reader keeps as they were.
+    /// Read exact seconds for the readouts and bars when a chart uses summaries
+    /// or a second is chosen, without evicting the charts' cached files.
     seconds_reader: work::Cache,
     /// The chosen second, and on the CPU page the second before it, or where the charts read
-    /// spans the seconds of their newest point and the heatmap's 900 seconds that end at the
-    /// newest of those, of the lines the readouts, the heatmap and the bars read. Unused where the
-    /// charts read seconds and no second is chosen, since `points` then hold them.
+    /// spans the seconds of their newest point. Unused where the charts read seconds
+    /// and no second is chosen, since `points` then hold them.
     seconds: Points,
     /// Overview and each resource page share their App colors for this recording.
     app_colors: AppColors,
@@ -1509,7 +1505,7 @@ impl FilesChart {
         self.fan_count = crate::live_projection::files_projection::files_fan_count(&self.points);
 
         let cores_changed =
-            route == "cpu" && self.cores_draw(&seconds, now_second, &groups_read)?;
+            route == "cpu" && self.cores_draw(laid, &seconds, now_second, &groups_read)?;
         let (summary, rankings, app_list) = if route == APP_LIST_ROUTE {
             (None, None, Some(self.app_list_read(ranked)?))
         } else if route == COMPUTER_ROUTE {
@@ -1756,8 +1752,7 @@ impl FilesChart {
         now_second: u64,
         groups: &GroupsRead<'_>,
     ) -> Result<u64, FilesError> {
-        let first = seconds.start.saturating_sub(NEWEST_TRAIL_SECONDS);
-        let chart = self.seconds_read(first, seconds.end);
+        let chart = self.seconds_read(seconds);
         let chosen = self
             .read_second
             .map(|second| self.read_chosen_second_seconds(second));
@@ -1780,10 +1775,8 @@ impl FilesChart {
         // reading is read from the seconds of their newest point, under a hover or a hold too.
         self.newest_wall_ns = if level == Level::Second {
             newest_reading_wall_ns(&self.page.points)
-        } else if self.read_second.is_none() {
-            self.read_newest_seconds(now_second, groups.app, Self::seconds_read)?
         } else {
-            self.read_newest_seconds(now_second, groups.app, |_, first, end| first..end)?
+            self.read_newest_seconds(now_second, groups.app)?
         };
         self.keep_latest();
         if let Some(chosen) = self.read_second {
@@ -1862,7 +1855,7 @@ impl FilesChart {
         self.page.prepare_points(level, seconds, wanted);
         let first = seconds.start.saturating_sub(NEWEST_TRAIL_SECONDS);
         let read = if level == Level::Second {
-            self.seconds_read(first, seconds.end)
+            self.seconds_read(seconds)
         } else {
             first..seconds.end
         };
@@ -1941,17 +1934,15 @@ impl FilesChart {
     }
 
     /// Reads the seconds of the charts' newest point up to `now_second`, where the charts read
-    /// spans, as the readouts, the heatmap and the bars read them, and gives when the tick took
+    /// spans, as the readouts and the bars read them, and gives when the tick took
     /// the newest of their readings, none where they hold none. A point that spans ten minutes or
     /// an hour has its newest second in its newest minute unless the run stopped, so they read
     /// that minute, and the whole span only where the minute holds no reading. They read the
-    /// process groups of App `groups_of` the readouts read, over the wall seconds `read_of` gives
-    /// for the seconds from a first up to an end.
+    /// process groups of App `groups_of` the readouts read.
     fn read_newest_seconds(
         &mut self,
         now_second: u64,
         groups_of: Option<&(KeyKind, Vec<u8>)>,
-        read_of: fn(&Self, u64, u64) -> std::ops::Range<u64>,
     ) -> Result<Option<u64>, FilesError> {
         let wanted = self.seconds_wanted(groups_of);
         let (Some(newest), Some(end)) = (
@@ -1968,7 +1959,9 @@ impl FilesChart {
         let last = end.min(now_second + 1);
         let newest_minute = ((last - 1) / 60 * 60).max(first);
 
-        let read = read_of(self, newest_minute, last);
+        // Only bars following the newest tick need its predecessor here.
+        let prior = u64::from(self.route == "cpu" && self.read_second.is_none());
+        let read = newest_minute.saturating_sub(prior)..last;
         self.page
             .seconds_reader
             .get()
@@ -1977,11 +1970,16 @@ impl FilesChart {
         let minute_read = (self.page.seconds.count().checked_sub(1))
             .is_some_and(|newest| self.page.seconds.wall_second(newest) >= newest_minute);
         if !minute_read && newest_minute > first {
-            let read = read_of(self, first, last);
+            let read = first.saturating_sub(prior)..last;
             self.page
                 .seconds_reader
                 .get()
-                .read_seconds(&self.page.recording, read, &mut self.page.seconds)
+                .read_at(
+                    &self.page.recording,
+                    read,
+                    Level::Second,
+                    &mut self.page.seconds,
+                )
                 .map_err(FilesError::Read)?;
         }
         Ok(newest_reading_wall_ns(&self.page.seconds))
@@ -2062,15 +2060,18 @@ impl FilesChart {
         lines
     }
 
-    /// The wall seconds a read of the seconds from `first` up to `end` takes, and on the CPU page
-    /// the heatmap's 900 seconds that end there too, so that the page opens each file once.
-    fn seconds_read(&self, first: u64, end: u64) -> std::ops::Range<u64> {
-        if self.route == "cpu" {
-            let history = history_seconds(end - 1);
-            first.min(history.start.saturating_sub(NEWEST_TRAIL_SECONDS))..end
+    /// The first busy interval needs the tick before the heatmap starts,
+    /// even when the newest tick trails the clock by a second.
+    fn seconds_read(&self, seconds: &std::ops::Range<u64>) -> std::ops::Range<u64> {
+        let first = if self.route == "cpu" {
+            seconds
+                .start
+                .min(heatmap_window(seconds).start)
+                .saturating_sub(1)
         } else {
-            first..end
-        }
+            seconds.start
+        };
+        first.saturating_sub(NEWEST_TRAIL_SECONDS)..seconds.end
     }
 }
 
@@ -2148,7 +2149,7 @@ impl Page {
         if route == "cpu" {
             let shown = shown_of(&self.points, chosen.second, chosen.name);
             let heatmap = self.cores.heatmap.take();
-            let result = self.cores.draw(None, &self.points, shown);
+            let result = self.cores.draw(CoreRead::Shown(None), &self.points, shown);
             self.cores.heatmap = heatmap;
             if !matches!(result, Ok(CoresDrawn::Drawn(_))) {
                 return false;
@@ -2168,26 +2169,40 @@ impl Page {
     }
 }
 
+/// Keep the default context for zooming and inspecting short ranges.
+/// Wider charts need every second up to the heatmap's one-hour limit.
+fn heatmap_window(seconds: &std::ops::Range<u64>) -> std::ops::Range<u64> {
+    let span =
+        (seconds.end - seconds.start).clamp(crate::time_range::HISTORY_SECONDS, CONTEXT_SECONDS);
+    seconds.end.saturating_sub(span)..seconds.end
+}
+
 impl FilesChart {
-    /// Draws the CPU page's heatmap of the 900 seconds that end at the newest second of the
-    /// charts' range `seconds`, and its bars of the reading the readouts read up to `now_second`,
-    /// and reads those again where the bars need more logical CPUs than the read held. Whether
-    /// the reading the heatmap is drawn for or the reading the bars show changed.
+    /// Read again if the bars or heatmap need more logical CPUs. Report
+    /// whether the selected reading changed.
     fn cores_draw(
         &mut self,
+        laid: Laid,
         seconds: &std::ops::Range<u64>,
         now_second: u64,
         groups: &GroupsRead<'_>,
     ) -> Result<bool, FilesError> {
-        let last_second = seconds.end - 1;
-        let cpus = match self.cores_draw_read(last_second)? {
+        // The newest summary can end after the last tick. Match the time
+        // axis the window shows, even in the middle of a summary span.
+        let window = match (laid, self.newest_wall_ns) {
+            (Laid::Newest(range), Some(wall)) => {
+                heatmap_window(&self.range_seconds(range, wall / NANOSECONDS_PER_SECOND))
+            }
+            _ => heatmap_window(seconds),
+        };
+        let cpus = match self.cores_draw_read(&window)? {
             CoresDrawn::Drawn(changed) => return Ok(changed),
             CoresDrawn::Short(cpus) => cpus,
         };
 
         self.page.cores.cpus = cpus;
         self.read_files(seconds, now_second, groups)?;
-        match self.cores_draw_read(last_second)? {
+        match self.cores_draw_read(&window)? {
             CoresDrawn::Drawn(changed) => Ok(changed),
             CoresDrawn::Short(_) => Err(FilesError::Chart(
                 "The count of logical CPUs grew while the files were read".into(),
@@ -2195,19 +2210,13 @@ impl FilesChart {
         }
     }
 
-    /// Draws the heatmap of the 900 seconds that end at the charts' newest second `last_second`,
-    /// of the seconds the page read where they hold them, and the bars of the reading the
-    /// readouts read.
-    fn cores_draw_read(&mut self, last_second: u64) -> Result<CoresDrawn, FilesError> {
+    /// Reuse the charts' readings when they already hold individual seconds.
+    fn cores_draw_read(&mut self, window: &std::ops::Range<u64>) -> Result<CoresDrawn, FilesError> {
         let heatmap = if self.page.points.level() == Level::Second {
-            CPUHistory::from_files(&self.page.points).map_err(FilesError::Chart)?
-        } else if self.read_second.is_none() {
-            CPUHistory::from_files(&self.page.seconds).map_err(FilesError::Chart)?
+            CPUHistory::from_files(&self.page.points, window, self.page.cores.cpus)
+                .map_err(FilesError::Chart)?
         } else {
-            // The read of a chosen second holds that second alone.
-            self.page
-                .cores
-                .heatmap_read(&self.page.recording, last_second)?
+            self.page.cores.heatmap_read(&self.page.recording, window)?
         };
 
         let bars = seconds_of(&self.page.points, &self.page.seconds, self.read_second);

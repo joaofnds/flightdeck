@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::{CONTEXT_SECONDS, CPUHistoryWire, CPUObservation, CPUS_MAX, CPUSample, NS, PAGE_CPUS};
+use super::{CONTEXT_SECONDS, CPUHistoryWire, CPUObservation, CPUS_MAX, CPUSample, NS};
 
 impl CPUHistoryWire {
     /// Holds the history to itself: its window, its page, its observations and their order,
@@ -15,27 +15,27 @@ impl CPUHistoryWire {
         self.validate_rows()
     }
 
-    /// Holds the window to the 900 seconds of a context, which `CPUHistory::fraction` divides
-    /// by.
+    /// Check the span before `CPUHistory::fraction` divides by it.
     fn validate_window(&self) -> Result<(), String> {
         if self.first_ns >= self.end_ns {
             return Err("CPU history context ends before it starts".into());
         }
 
         if self.end_ns - self.first_ns > CONTEXT_SECONDS * NS {
-            return Err("CPU history context exceeds 900 seconds".into());
+            return Err("CPU history context exceeds one hour".into());
         }
 
         Ok(())
     }
 
     fn validate_page(&self) -> Result<(), String> {
-        if self.total > CPUS_MAX {
-            return Err("CPU history domain exceeds 1024".into());
-        }
-
-        let count =
-            usize::try_from(PAGE_CPUS.min(self.total)).map_err(|error| error.to_string())?;
+        let total = self
+            .observations
+            .iter()
+            .map(|sample| sample.cpu_count)
+            .max()
+            .unwrap_or(0);
+        let count = usize::try_from(total).map_err(|error| error.to_string())?;
         if self.cpus.len() != count {
             return Err("CPU history page has a different row count".into());
         }
@@ -74,10 +74,6 @@ impl CPUHistoryWire {
             if point.identity() == self.observation.identity() {
                 if *point != self.observation {
                     return Err("Selected CPU history observation has changed metadata".into());
-                }
-
-                if sample.cpu_count != self.total {
-                    return Err("Selected CPU history domain differs from the page".into());
                 }
 
                 selected = Some(index);

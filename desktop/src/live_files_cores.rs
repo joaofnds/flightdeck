@@ -2,23 +2,23 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use recording_files::level::Level;
 use recording_files::lines::Line;
 use recording_files::read::Points;
 
 use super::FilesError;
 use crate::live_cpu::CPUActivity;
-use crate::live_cpu_history::files::{FilesBars, cores_lines, files_bars, history_seconds};
+use crate::live_cpu_history::files::{CoreRead, cores_lines, files_bars};
 use crate::live_cpu_history::{CPUHistory, PAGE_CPUS};
 
 /// What the CPU page's heatmap and bars drew of the files.
 pub(super) struct FilesCores {
-    /// The logical CPUs whose busy share the bars read, at least a page of them, and as many as
-    /// the reading they show read.
+    /// Start with one page and grow to include every CPU in the window.
     pub(super) cpus: u32,
     /// The reader of the heatmap's seconds where the page's other reads hold none of them, apart
     /// from the page's other readers, since a reader keeps the files of its last read alone.
     pub(super) reader: super::work::Cache,
-    /// The heatmap's seconds `reader` read, of a page of logical CPUs.
+    /// The heatmap's seconds for each logical CPU in the window.
     history: Points,
     /// The heatmap the last read drew, none before it and none where the files held no reading.
     pub(super) heatmap: Option<Arc<CPUHistory>>,
@@ -33,8 +33,7 @@ pub(super) enum CoresDrawn {
     /// It drew them, and whether the reading the heatmap is drawn for or the reading the bars
     /// show changed.
     Drawn(bool),
-    /// The reading the bars show read more logical CPUs than the bars read, this many, so the
-    /// page reads them again with every one, and the draw changed nothing.
+    /// The bars or heatmap need this many CPUs. Read again before drawing.
     Short(u32),
 }
 
@@ -60,25 +59,33 @@ impl FilesCores {
         self.reader.files_read()
     }
 
-    /// Reads the heatmap of the 900 seconds that end at the charts' newest second `last_second`
-    /// from the recording at `recording`, none where it holds no reading of them.
+    /// When the charts read summaries, read just the core lines at full
+    /// resolution. An hour plus the first interval's predecessor is 3601 seconds.
     pub(super) fn heatmap_read(
         &mut self,
         recording: &Path,
-        last_second: u64,
-    ) -> Result<Option<CPUHistory>, FilesError> {
+        window: &std::ops::Range<u64>,
+    ) -> Result<CoreRead<Option<CPUHistory>>, FilesError> {
+        if !self
+            .history
+            .lines()
+            .contains(&Line::LogicalCpuBusy(self.cpus - 1))
+        {
+            self.history = Points::new(&self.lines());
+        }
+        let read = window.start.saturating_sub(1)..window.end;
         self.reader
             .get()
-            .read_seconds(recording, history_seconds(last_second), &mut self.history)
+            .read_at(recording, read, Level::Second, &mut self.history)
             .map_err(FilesError::Read)?;
-        CPUHistory::from_files(&self.history).map_err(FilesError::Chart)
+        CPUHistory::from_files(&self.history, window, self.cpus).map_err(FilesError::Chart)
     }
 
     /// Keeps `heatmap` and draws the bars of reading `shown` of `bars`, which hold `lines`, none
     /// where `shown` names none.
     pub(super) fn draw(
         &mut self,
-        heatmap: Option<CPUHistory>,
+        heatmap: CoreRead<Option<CPUHistory>>,
         bars: &Points,
         shown: Option<usize>,
     ) -> Result<CoresDrawn, FilesError> {
@@ -86,10 +93,18 @@ impl FilesCores {
             .map(|index| files_bars(bars, index, self.cpus))
             .transpose()
             .map_err(FilesError::Chart)?;
-        let activity = match shown_bars {
-            Some(FilesBars::Short(cpus)) => return Ok(CoresDrawn::Short(cpus)),
-            Some(FilesBars::Shown(activity)) => Some(activity),
-            None => None,
+        // A hold can name a different run. Size the single retry for both.
+        let (heatmap, activity) = match (heatmap, shown_bars) {
+            (CoreRead::Short(a), Some(CoreRead::Short(b))) => {
+                return Ok(CoresDrawn::Short(a.max(b)));
+            }
+            (CoreRead::Short(cpus), _) | (_, Some(CoreRead::Short(cpus))) => {
+                return Ok(CoresDrawn::Short(cpus));
+            }
+            (CoreRead::Shown(history), Some(CoreRead::Shown(activity))) => {
+                (history, Some(activity))
+            }
+            (CoreRead::Shown(history), None) => (history, None),
         };
 
         let changed = heatmap.as_ref().map(CPUHistory::selected_identity)

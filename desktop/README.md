@@ -463,8 +463,8 @@ observed charging states and the selected controller details. Resource summaries
 device cards and Copy follow graph hover, including missing observations.
 
 The live CPU view includes selected logical-CPU intervals, 20-segment meters and
-900-second logical-CPU history, paged 32 CPUs at a time. History preserves actual
-predecessor intervals, gaps and exact observations; the labels identify logical
+up to an hour of history for every logical CPU. The heatmap preserves actual
+predecessor intervals, gaps and exact observations. Its labels identify logical
 scheduler CPUs. Memory shows active, wired and compressed composition against a
 dashed installed-capacity guide, all twelve selected VM/swap quantities, categorical
 pressure and swap traffic. Page-ins, page-outs, compression and decompression use

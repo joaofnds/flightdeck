@@ -630,7 +630,42 @@ fn an_hour_two_runs_read_draws_no_more_points_than_a_chart_paints(cx: &mut TestA
         })
     });
     assert_eq!(drawn, Some((true, Some(2.25))));
+    let history = page.read_with(&context, |page, _| {
+        page.cpu_history_drawn()
+            .map(|history| history.observation_count())
+    });
+    assert_eq!(history, Some(readings));
     crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
+#[test]
+fn an_hour_of_core_history_still_covers_every_second_after_repeated_clock_changes() {
+    // Four passes through the same 35 minutes exceed the heatmap's tick limit.
+    let path = recording_path("cores-repeated-hour");
+    let recording = Recording::open(&path).unwrap();
+    for run in 3..=6 {
+        append_load_averages(&recording, [run; 16], MORNING);
+    }
+    drop(recording);
+    seal_minutes(&path, 35);
+    let mut chart = FilesChart::new(path);
+    chart
+        .read(
+            "cpu",
+            Laid::Held(TimeWindow {
+                first: MORNING,
+                span: HOUR_SECONDS,
+            }),
+            wall_second(MORNING + HOUR_SECONDS),
+            &app_chosen(None),
+        )
+        .unwrap();
+
+    let history = chart.cores.heatmap.as_ref().unwrap();
+    let values = history.cpus()[0].busy_percent();
+    assert_eq!(values.len(), usize::try_from(OVERLAP_SECONDS).unwrap());
+    assert_eq!(values[0], None);
+    assert!(values[1..].iter().all(|&value| value == Some(25.0)));
 }
 
 /// The seconds each run of `an_hour_two_runs_read_draws_no_more_points_than_a_chart_paints`
@@ -644,6 +679,7 @@ fn append_load_averages(recording: &Recording, run: [u8; 16], first: u64) {
     for offset in 0..OVERLAP_SECONDS {
         let mut second = Second::new();
         tick_at(&mut second, first + offset, offset);
+        push_cpu_ticks(&mut second, 0, 25);
         second.machine.push(MachineValue {
             series: Series {
                 reading: code("load_average_1"),
@@ -1527,8 +1563,7 @@ fn a_readout_whose_newest_minute_is_empty_reads_the_whole_span() {
 #[test]
 fn a_hovered_read_of_spans_on_the_cpu_page_finds_the_newest_reading_in_the_newest_minute() {
     // Goal: under a hover, the CPU page finds the newest reading of a range of spans in the
-    // newest minute alone, without the 900 seconds its heatmap draws while it follows the
-    // newest, since the readouts, the heatmap and the bars then read the hovered second.
+    // newest minute alone. The readouts and bars then read the hovered second.
     // Method: read a recording of a reading at the start of each of 20 minutes on the CPU page
     // over an hour on a plot 100 pixels wide, which reads ten-second spans, with its oldest
     // second hovered, and count the files the readouts opened, one for the newest minute and one
@@ -1638,6 +1673,191 @@ fn a_cpu_page_whose_recording_holds_no_reading_lets_go_of_its_heatmap_and_bars()
 
     assert_eq!((first, before), (Ok(true), (true, true)));
     assert_eq!((read, drawn(&chart)), (Ok(true), (false, false)));
+}
+
+#[test]
+fn an_hour_of_core_history_keeps_the_oldest_interval_when_live_trails_the_clock() {
+    // The last tick arrived a second behind the clock. The first interval
+    // still needs its predecessor just outside the hour.
+    let mut chart = hour_of_cores("cores-live-hour", 568, MORNING);
+
+    chart
+        .read(
+            "cpu",
+            Laid::Newest(Range::minutes(60)),
+            wall_second(MORNING + HOUR_SECONDS),
+            &app_chosen(None),
+        )
+        .unwrap();
+
+    assert_hour_of_cores(&chart);
+}
+
+#[test]
+fn a_live_summary_plot_keeps_the_whole_hour_of_core_history() {
+    // The newest tick starts a ten-second span. Its nine future seconds
+    // must not push the first nine seconds of the heatmap off the page.
+    let mut chart = hour_of_cores("cores-live-summary", 100, MORNING + 1);
+
+    chart
+        .read(
+            "cpu",
+            Laid::Newest(Range::minutes(60)),
+            wall_second(MORNING + HOUR_SECONDS),
+            &app_chosen(None),
+        )
+        .unwrap();
+
+    assert_hour_of_cores(&chart);
+}
+
+#[test]
+fn a_hold_on_a_summary_plot_keeps_the_whole_hour_of_core_history() {
+    // Hold an early reading while the line charts use ten-second summaries.
+    let mut chart = hour_of_cores("cores-held-hour", 100, MORNING);
+    let chosen = Chosen {
+        second: Some(MORNING + 1),
+        ..app_chosen(None)
+    };
+
+    chart
+        .read(
+            "cpu",
+            Laid::Held(TimeWindow {
+                first: MORNING,
+                span: HOUR_SECONDS,
+            }),
+            wall_second(MORNING + HOUR_SECONDS),
+            &chosen,
+        )
+        .unwrap();
+
+    assert_hour_of_cores(&chart);
+}
+
+#[test]
+fn the_held_bars_and_the_hour_of_core_history_can_need_different_cpu_counts() {
+    // An older run has more cores than the one in the last hour.
+    let path = recording_path("cores-two-counts");
+    let recording = Recording::open(&path).unwrap();
+    append_cores(&recording, 1, MORNING, 48, 25);
+    append_cores(&recording, 2, MORNING + HOUR_SECONDS, 40, 25);
+
+    let mut chart = FilesChart::new(path);
+    chart.window.plot_pixels = 100;
+    let chosen = Chosen {
+        second: Some(MORNING + 1),
+        ..app_chosen(None)
+    };
+    chart
+        .read(
+            "cpu",
+            Laid::Held(TimeWindow {
+                first: MORNING,
+                span: 69 * 60,
+            }),
+            wall_second(MORNING + 69 * 60),
+            &chosen,
+        )
+        .unwrap();
+
+    assert_eq!(chart.cores.activity.as_ref().unwrap().cpus.len(), 48);
+    let history = chart.cores.heatmap.as_ref().unwrap();
+    assert_eq!(history.cpus().len(), 40);
+    assert_eq!(history.cpus()[39].busy_percent(), [None, Some(25.0)]);
+}
+
+#[test]
+fn an_overlapping_run_only_covers_the_cores_it_read() {
+    // At a repeated wall time the second run read only CPU 0.
+    let path = recording_path("cores-overlapping-counts");
+    let recording = Recording::open(&path).unwrap();
+    append_cores(&recording, 1, MORNING, 2, 25);
+    append_cores(&recording, 2, MORNING, 1, 50);
+
+    let mut chart = FilesChart::new(path);
+    chart
+        .read(
+            "cpu",
+            Laid::Held(TimeWindow {
+                first: MORNING,
+                span: HOUR_SECONDS,
+            }),
+            wall_second(MORNING + HOUR_SECONDS),
+            &app_chosen(None),
+        )
+        .unwrap();
+
+    let history = chart.cores.heatmap.as_ref().unwrap();
+    let at = |row| {
+        history
+            .inspect(row, 0.0)
+            .and_then(|cell| history.value(cell))
+    };
+    assert_eq!(at(0), Some(50.0));
+    assert_eq!(at(1), Some(25.0));
+}
+
+fn append_cores(recording: &Recording, run: u8, first: u64, cpus: u32, busy: u64) {
+    let mut appender = appender_start(recording, [run; 16]);
+    let mut second = Second::new();
+    for tick in 0..2 {
+        tick_at(&mut second, first + tick, tick);
+        for cpu in 0..cpus {
+            push_cpu_ticks(&mut second, cpu, busy);
+        }
+        let outcome = appender.append(&second, |_| unreachable!("no process is appended"));
+        assert_eq!(outcome, Outcome::Written);
+    }
+    appender.close();
+}
+
+fn hour_of_cores(label: &str, pixels: u32, first: u64) -> FilesChart {
+    let path = recording_path(label);
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    let end = first + HOUR_SECONDS;
+    let mut second = Second::new();
+    for (time, tick) in [
+        (first - 1, 0),
+        (first, 1),
+        (first + 1, 2),
+        (end - 2, 3),
+        (end - 1, 4),
+    ] {
+        cpu_second_at(&mut second, time, tick);
+        second.tick.wall_ns += SECOND_NS / 2;
+        let outcome = appender.append(&second, |_| unreachable!("no process is appended"));
+        assert_eq!(outcome, Outcome::Written);
+    }
+    appender.close();
+
+    let mut chart = FilesChart::new(path);
+    chart.window.plot_pixels = pixels;
+    chart
+}
+
+fn assert_hour_of_cores(chart: &FilesChart) {
+    let history = chart.cores.heatmap.as_ref().unwrap();
+    let rows = history.cpus();
+
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        rows[0].busy_percent(),
+        [Some(10.0), Some(20.0), None, Some(40.0)]
+    );
+    assert_eq!(
+        rows[1].busy_percent(),
+        [Some(20.0), Some(40.0), None, Some(80.0)]
+    );
+    let at = |row, fraction| {
+        history
+            .inspect(row, fraction)
+            .and_then(|cell| history.value(cell))
+    };
+    assert_eq!(at(0, 0.0), Some(10.0));
+    assert_eq!(history.inspect(0, 0.5), None);
+    assert_eq!(at(1, 3599.0 / 3600.0), Some(80.0));
 }
 
 #[test]
@@ -2826,14 +3046,13 @@ fn a_shown_cpu_page_s_cores_read_the_logical_cpus_of_the_files(cx: &mut TestAppC
 }
 
 #[gpui::test]
-fn a_shown_cpu_page_s_bars_read_every_logical_cpu_of_a_mac_with_more_than_a_page(
+fn the_bars_and_heatmap_read_every_logical_cpu_of_a_mac_with_more_than_a_page(
     cx: &mut TestAppContext,
 ) {
-    // Goal: in a window given `--files`, the CPU page's bars read every logical CPU of the
-    // newest second of a Mac that has more of them than the heatmap draws on a page.
+    // Goal: the initial read of 32 cores does not limit either the bars or the heatmap.
     // Method: append ticks 0 to 2 ending a second ago, each reading forty logical CPUs that are
     // each busy for ten times the tick's number of their 100 ticks, open CPU over the files, tick
-    // it, and read each CPU's busy share in the bars.
+    // it, and check the bars and the last row of the heatmap.
     let recording = recording_path("files-chart-many-cores");
     let mut appender = appender_start(&Recording::open(&recording).unwrap(), [1; 16]);
     let mut second = Second::new();
@@ -2865,6 +3084,14 @@ fn a_shown_cpu_page_s_bars_read_every_logical_cpu_of_a_mac_with_more_than_a_page
         })
     });
     assert_eq!(bars, Some(vec![Some(20.0); 40]));
+    page.read_with(cx, |page, _| {
+        let history = page.shown_cpu_history().unwrap();
+        assert_eq!(history.cpus().len(), 40);
+        assert_eq!(
+            history.cpus()[39].busy_percent(),
+            [None, Some(10.0), Some(20.0)]
+        );
+    });
 }
 
 /// Pushes to `second` the four tick readings of logical CPU `cpu`, `busy` of its 100 busy.
