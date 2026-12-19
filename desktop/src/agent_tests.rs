@@ -286,8 +286,8 @@ fn parsed_true(plist: &CFDictionary<CFString, CFType>, key: &'static str) -> boo
 #[test]
 fn the_plist_runs_the_bundle_s_executable_as_the_agent_at_its_load_and_after_a_crash() {
     // Goal: launchd starts the agent when it loads it, again after a crash but not after a Quit,
-    // in the user's session, with the bundle's environment, its output in its log, and its helpers left
-    // to end themselves.
+    // in the user's session, with the bundle's environment, its output in its log, and its
+    // helpers left to end themselves.
     // Method: read the agent's plist back through CoreFoundation's parser.
     let home = Home::new("plist");
 
