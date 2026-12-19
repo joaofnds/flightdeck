@@ -131,7 +131,7 @@ pub struct LiveDashboard {
     pub renders: u64,
     pub(crate) plots: crate::live_plot::Plots,
     pub reveal_hardware: bool,
-    pub chart_hover: Option<ChartHover>,
+    pub chart_hover: Option<Rc<ChartHover>>,
     /// Where the pointer stands over a plot, in window coordinates, which anchors the chart
     /// tooltip beside it. None while no plot is under the pointer.
     pub(crate) chart_pointer: Option<gpui::Point<gpui::Pixels>>,
@@ -260,6 +260,9 @@ pub(crate) enum Pinning {
 
 pub struct ChartHover {
     pub second: u64,
+    /// The hovered plot measures the pointer before any plot paints.
+    /// Plots sliding together share its place between samples.
+    pub(crate) fraction: std::cell::Cell<Option<f32>>,
 }
 
 pub enum Row {
@@ -982,6 +985,15 @@ impl LiveDashboard {
 
         focus
     }
+
+    pub(crate) fn following_live_charts(&self) -> bool {
+        self.source() == crate::live_source_mode::SourceMode::Live
+            && self.request.second.is_none()
+            && !self.displayed_pause()
+            && self.reading_origin() != Some(crate::live_hover::Origin::Keyboard)
+            && self.drag.is_none()
+            && self.chart_inspector.is_none()
+    }
 }
 
 impl Render for LiveDashboard {
@@ -1010,16 +1022,11 @@ impl Render for LiveDashboard {
         #[cfg(feature = "automation")]
         self.measure_resume_frame(window, cx);
         let following = window.is_visible()
-            && self.source() == crate::live_source_mode::SourceMode::Live
-            && self.request.second.is_none()
-            && !self.displayed_pause()
-            && self.chart_hover.is_none()
-            && self.preview.is_none()
-            && self.drag.is_none()
-            && self.chart_inspector.is_none()
+            && self.following_live_charts()
             && !cx.reduce_motion()
-            && !reduce_motion();
-        self.plots.begin_frame(following.then(Instant::now));
+            && !self.hardware_state.reduce_motion();
+        self.plots
+            .begin_frame(following.then(|| cx.background_executor().now()));
         self.renders += 1;
         self.files_chart_rendered(SystemTime::now());
         if self.renders == 1 {

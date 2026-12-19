@@ -63,7 +63,7 @@ fn a_move_before_repaint_shows_the_app_under_the_pointer(cx: &mut TestAppContext
         .driver
         .move_before_repaint(position, super::LiveDashboard::files_chart_wake);
 
-    assert_eq!(harness.driver.page_shown_second(), Some(OPENED_SECOND - 2));
+    assert_eq!(harness.driver.page_shown_second(), Some(OPENED_SECOND + 2));
     harness.driver.expect_visible(&HOVERED_DETAILS);
     harness.teardown();
 }

@@ -189,16 +189,9 @@ fn leaving_a_missed_second_on_the_chart_by_app_removes_its_tooltip(cx: &mut Test
 }
 
 #[gpui::test]
-fn seconds_arriving_during_a_hover_leave_the_hovered_second_and_its_plot_in_place(
-    cx: &mut TestAppContext,
-) {
-    // Goal: seconds the collector writes while the pointer rests on a chart leave the page at the
-    // hovered second, and leave the hovered plot where it was, so the reading under the pointer
-    // stays put.
-    // Method: open CPU over Steady in six seconds and Surge in the newest alone, hover the second
-    // before the newest on the temperature chart, below the chart by App, collect three later
-    // seconds of a later run, and read the second the temperature chart reads out and where its
-    // plot stands.
+fn a_stationary_pointer_reads_the_new_second_without_moving_the_plot(cx: &mut TestAppContext) {
+    // As the rankings change above the temperature chart, keep its position
+    // and read the second now under the pointer three seconds later.
     let mut harness = open_ranked(cx, "cpu", &SURGING_LAST);
     harness
         .driver
@@ -210,7 +203,7 @@ fn seconds_arriving_during_a_hover_leave_the_hovered_second_and_its_plot_in_plac
     let (shown, _) = harness
         .driver
         .chart_accessibility_reading("live-cpu-temperature");
-    assert_eq!(shown, Some(OPENED_SECOND - 2));
+    assert_eq!(shown, Some(OPENED_SECOND + 1));
     assert_eq!(
         harness.driver.chart_bounds("live-cpu-temperature-plot"),
         hovered

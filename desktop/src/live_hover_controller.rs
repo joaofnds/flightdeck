@@ -60,6 +60,9 @@ impl LiveDashboard {
             .preview
             .as_ref()
             .is_some_and(|preview| preview.source == source && preview.origin == origin);
+        if !changed && !ownership_changed {
+            return false;
+        }
         if changed {
             if let Some(replaced) = &self.preview {
                 hover_unfinished(&mut self.hover_timings, replaced);
@@ -70,20 +73,17 @@ impl LiveDashboard {
             preview.source = source;
             preview.origin = origin;
             self.chart_hover = match origin {
-                Origin::Pointer => Some(ChartHover {
+                Origin::Pointer => Some(std::rc::Rc::new(ChartHover {
                     second: preview.target.second,
-                }),
+                    fraction: std::cell::Cell::new(None),
+                })),
                 Origin::Keyboard => None,
             };
         }
         if changed {
             self.rebuild();
-            cx.notify();
-        } else {
-            if ownership_changed {
-                cx.notify();
-            }
         }
+        cx.notify();
         changed
     }
 
@@ -121,6 +121,14 @@ impl LiveDashboard {
         if self.reading_target_source() == Some(source) {
             self.end_reading_preview(cx);
         }
+    }
+
+    /// A timeline or heatmap advances in whole cells. When a line slides
+    /// past the pointer these plots mark the reading in their own cells.
+    pub(crate) fn chart_hover_for(&self, source: &str) -> Option<std::rc::Rc<ChartHover>> {
+        self.chart_hover
+            .clone()
+            .filter(|_| self.reading_target_source().map(SharedString::as_ref) == Some(source))
     }
 
     /// Whether a hover listener may trust its hit test.

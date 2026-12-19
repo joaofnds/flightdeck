@@ -71,6 +71,10 @@ impl HardwareState {
         }
     }
 
+    pub(crate) fn reduce_motion(&self) -> bool {
+        (self.motion_preference)()
+    }
+
     pub fn acknowledge_visibility(&self, geometry: &HardwareVisibility) {
         if geometry.visible() {
             self.paints.set(self.paints.get().saturating_add(1));

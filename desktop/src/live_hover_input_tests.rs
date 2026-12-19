@@ -36,9 +36,121 @@ const NORMAL: [(&str, u32, f64); 7] = [
 ];
 
 #[gpui::test]
+fn reduced_motion_updates_a_stationary_hover_without_a_slide(cx: &mut TestAppContext) {
+    // Use the same motion preference as the fans. One tick moves the
+    // timeline immediately, so the preview must also advance immediately.
+    let mut harness = InputHarness::setup_route(cx, "overview");
+    let driver = &mut harness.driver;
+    driver.view.update(&mut driver.context, |page, _| {
+        page.hardware_state = std::rc::Rc::new(crate::hardware_motion::HardwareState::new(|| true));
+    });
+    driver.hover_previous_second_on("live-cpu-plot");
+
+    driver.collect_later_readings(&[&[("soc_celsius", 0, 70.0)]]);
+
+    assert_eq!(driver.page_shown_second(), Some(OPENED_SECOND - 1));
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_sliding_memory_line_marks_the_same_second_on_the_pressure_band(cx: &mut TestAppContext) {
+    // The line is still moving while the band has taken the whole step.
+    // The dashed cursor must mark critical pressure, one cell before normal.
+    let mut harness = open_memory_over(cx, &[&CRITICAL, &NORMAL]);
+    let driver = &mut harness.driver;
+    driver.show_range(crate::time_range::Range::minutes(1));
+    let position = driver.second_position("live-memory-plot", 58.75 / 60.0);
+    driver.hover_position(position);
+
+    driver.collect_later_readings(&[&NORMAL]);
+
+    assert!(driver.reading_is_visible("chart-caption:live-memory-pressure:Critical"));
+    let band = driver.plot_bounds("live-memory-pressure-plot");
+    driver.context.update(|window, _| {
+        let scale = window.scale_factor();
+        let bounds = band.scale(scale);
+        let cursor = gpui::Background::from(crate::charts::alpha(crate::charts::TEXT, 0.7));
+        let dash = window
+            .painted_quads()
+            .into_iter()
+            .find(|quad| quad.background == cursor && quad.bounds.intersects(&bounds))
+            .expect("A dashed cursor on the pressure band");
+        let fraction = (dash.bounds.left() - bounds.left()).as_f32() / bounds.size.width.as_f32();
+        assert!((57.0..58.0).contains(&(fraction * 60.0)), "{fraction}");
+    });
+    harness.teardown();
+}
+
+#[gpui::test]
+fn entering_the_departing_edge_shows_the_oldest_available_second(cx: &mut TestAppContext) {
+    // The last part of the outgoing second is still visible to the left
+    // of the new axis. Move onto it immediately after the tick.
+    let mut harness = InputHarness::setup_route(cx, "overview");
+    let driver = &mut harness.driver;
+    driver.show_range(crate::time_range::Range::minutes(1));
+    driver.collect_later_readings(&[&[("soc_celsius", 0, 70.0)]]);
+    let position = driver.second_position("live-cpu-plot", 0.25 / 60.0);
+
+    driver.hover_position(position);
+
+    assert_eq!(driver.page_shown_second(), Some(OPENED_SECOND - 59));
+    assert!(driver.reading_is_visible("chart-tooltip:live-cpu"));
+    harness.teardown();
+}
+
+#[gpui::test]
+fn the_live_crosshair_stays_at_the_pointer_during_a_slide(cx: &mut TestAppContext) {
+    // At one minute the width of a second exceeds the width of a cursor.
+    // Check both the source and a sibling as the next second moves through.
+    let mut harness = InputHarness::setup_route(cx, "overview");
+    let driver = &mut harness.driver;
+    driver.show_range(crate::time_range::Range::minutes(1));
+    let fraction = 58.75 / 60.0;
+    let position = driver.second_position("live-cpu-plot", fraction);
+    driver.hover_position(position);
+    driver.collect_later_readings(&[&[("soc_celsius", 0, 70.0)]]);
+
+    for _ in 0..3 {
+        driver
+            .context
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(200));
+        driver.context.run_until_parked();
+        driver.assert_cursor_tracks_fraction("live-cpu-plot", fraction);
+        driver.assert_cursor_tracks_fraction("live-gpu-activity-plot", fraction);
+    }
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_live_line_slides_under_a_stationary_pointer(cx: &mut TestAppContext) {
+    // Hover halfway across a second. Its reading stays put until the next
+    // second slides under the pointer, without another mouse move.
+    let mut harness = InputHarness::setup_route(cx, "overview");
+    let driver = &mut harness.driver;
+    driver.hover_previous_second_on("live-cpu-plot");
+    driver.collect_later_readings(&[&[("soc_celsius", 0, 70.0)]]);
+
+    #[cfg(feature = "automation")]
+    driver.view.read_with(&driver.context, |page, cx| {
+        assert!(page.plots.sliding_seconds(cx).contains_key("live-cpu"));
+    });
+    assert_eq!(driver.page_shown_second(), Some(OPENED_SECOND - 2));
+    driver
+        .context
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(2));
+    driver.context.run_until_parked();
+
+    assert_eq!(driver.page_shown_second(), Some(OPENED_SECOND - 1));
+    assert!(driver.reading_is_visible("chart-tooltip:live-cpu"));
+    harness.teardown();
+}
+
+#[gpui::test]
 fn a_move_before_repaint_updates_the_overview_tooltip(cx: &mut TestAppContext) {
-    // Move between the files wake and paint. The second under the pointer belongs to
-    // the displayed axis, even as the newest reading advances by three seconds.
+    // The move hits the displayed axis. After repaint, the tooltip must follow
+    // the same pointer on the axis that advanced three seconds.
     let mut harness = InputHarness::setup_route(cx, "overview");
     harness.driver.resize_window(1320.0, 3000.0);
     harness.driver.hover_previous_second_on("live-cpu-plot");
@@ -57,12 +169,13 @@ fn a_move_before_repaint_updates_the_overview_tooltip(cx: &mut TestAppContext) {
         .move_before_repaint(position, LiveDashboard::files_chart_wake);
 
     assert!(harness.driver.reading_is_visible("chart-tooltip:live-cpu"));
-    assert_eq!(harness.driver.page_shown_second(), Some(OPENED_SECOND - 1));
+    assert_eq!(harness.driver.page_shown_second(), Some(OPENED_SECOND + 2));
     assert_eq!(
         harness.driver.hovers(),
         [
             TimedHover::complete("overview", OPENED_SECOND - 2),
             TimedHover::complete("overview", OPENED_SECOND - 1),
+            TimedHover::complete("overview", OPENED_SECOND + 2),
         ]
     );
     harness.teardown();

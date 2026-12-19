@@ -168,8 +168,9 @@ throughput table before opening process search.
 under `section`. `line PANEL_ID hidden|shown LINE_NAME` hides or shows a line of a chart.
 `table PANEL_ID` opens a chart's Data table and `table none` closes it, and over the open table
 `hold-highest ROW_NAME` holds the second the row's highest reading was read at.
-`hover PANEL_ID SECOND` moves the pointer over that second of the chart, so the page shows its
-readings as a hover does, and `hover none` takes the pointer out of the window. The window draws
+`hover PANEL_ID SECOND` moves the pointer over that second of the chart. As Live advances,
+the next reading to pass under the pointer becomes the hovered one. Use `hold SECOND` to
+keep a particular reading. `hover none` takes the pointer out of the window. The window draws
 only the charts in view, so it refuses a chart below them and names the row for `reveal`.
 `hold SECOND` holds a second as a click on a chart does, and
 `drag-range PANEL_ID FROM_SECOND TO_SECOND` shows the stretch between two seconds as Shift-dragging
@@ -406,7 +407,8 @@ recordings omit lifetime evidence. **Back to results** reads the interval again.
 **Back to Apps** or Escape returns to the charts. Search and inspection share the
 group reader's background worker.
 
-Hovering a plot temporarily shows that exact observation across the page, including
+Live charts keep scrolling under the pointer. The cursor stays with the pointer and the
+page shows the observation passing beneath it, including
 Memory quantities, CPU and App details, Storage/Battery summaries, the schematic
 and Copy. Leaving the plot
 restores the live or paused selection. A click on a plot, or Return on a second

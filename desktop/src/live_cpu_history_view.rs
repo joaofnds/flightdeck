@@ -216,11 +216,17 @@ impl LiveDashboard {
         let measured = Rc::new(Cell::new(Bounds::default()));
         let inspection = self.cpu_history_inspection(history);
         let (time, lens) = self.cpu_history_zoom(history);
-        let plot = cpu_history_cells_plot(history, inspection, lens, Rc::clone(&measured));
+        let plot = cpu_history_cells_plot(
+            history,
+            inspection,
+            lens,
+            self.chart_hover_for(HOVER_SOURCE),
+            Rc::clone(&measured),
+        );
         let painted = Rc::new(self.painted_cpu_history(history));
         let move_history = Rc::clone(&painted);
         let move_bounds = Rc::clone(&measured);
-        let hover_history = Rc::clone(&painted);
+        let resting_history = Rc::clone(&painted);
         let drag_bounds = Rc::clone(&measured);
         let cells = div()
             .id("cpu-history-cells")
@@ -231,41 +237,58 @@ impl LiveDashboard {
             .top(px(PLOT_TOP))
             .bottom(px(PLOT_BOTTOM))
             .child(plot)
-            .children(self.reading_membership_observer(HOVER_SOURCE.into(), cx))
+            .children(self.reading_membership_observer(
+                HOVER_SOURCE.into(),
+                cx,
+                move |page, bounds, position, cx| {
+                    page.cpu_history_hover(&resting_history, bounds, position, Instant::now(), cx);
+                },
+            ))
             .on_mouse_move(
                 cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
-                    this.cpu_history_hover(
+                    if this.cpu_history_hover(
                         &move_history,
                         move_bounds.get(),
                         event.position,
                         Instant::now(),
                         cx,
-                    );
+                    ) {
+                        // The cursor can move within the same cell.
+                        cx.notify();
+                    }
                 }),
             )
-            .on_hover(cx.listener(move |this, hovered, window, cx| {
-                if *hovered {
-                    if !this.pointer_inside_window() {
-                        return;
-                    }
-                    this.cpu_history_hover(
-                        &hover_history,
-                        measured.get(),
-                        window.mouse_position(),
-                        Instant::now(),
-                        cx,
-                    );
-                } else {
-                    if this.reading_keyboard_hover_retained(measured.get(), window) {
-                        return;
-                    }
-                    if hover_history.same_page(this) {
-                        this.cpu_history_leave(cx);
-                    }
-                }
-            }));
+            .on_hover({
+                let history = Rc::clone(&painted);
+                cx.listener(move |page, hovered, window, cx| {
+                    page.cpu_history_membership(*hovered, &history, measured.get(), window, cx);
+                })
+            });
 
         self.cpu_history_cells_drag(cells, painted, (time, drag_bounds), cx)
+    }
+
+    fn cpu_history_membership(
+        &mut self,
+        hovered: bool,
+        history: &PaintedHistory,
+        bounds: Bounds<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if hovered {
+            if self.pointer_inside_window() {
+                self.cpu_history_hover(
+                    history,
+                    bounds,
+                    window.mouse_position(),
+                    Instant::now(),
+                    cx,
+                );
+            }
+        } else if !self.reading_keyboard_hover_retained(bounds, window) && history.same_page(self) {
+            self.cpu_history_leave(cx);
+        }
     }
 
     /// Lets a press on the cells start a drag, and its release anywhere end it.
@@ -689,6 +712,7 @@ fn cpu_history_paint(
     history: &CPUHistory,
     inspection: Option<CPUInspection>,
     lens: Lens,
+    pointer: Option<f32>,
     bounds: Bounds<Pixels>,
     window: &mut Window,
 ) {
@@ -714,6 +738,7 @@ fn cpu_history_paint(
         history,
         lens,
         inspected.unwrap_or(history.wire.observation.wall_ns),
+        pointer,
         bounds,
         window,
     );
@@ -795,13 +820,14 @@ fn cpu_history_cursor(
     history: &CPUHistory,
     lens: Lens,
     wall_ns: u64,
+    pointer: Option<f32>,
     bounds: Bounds<Pixels>,
     window: &mut Window,
 ) {
     let Some(fraction) = history.fraction(wall_ns).to_f32() else {
         unreachable!("Validated CPU history fractions fit f32");
     };
-    let fraction = lens.to_view(fraction);
+    let fraction = pointer.unwrap_or_else(|| lens.to_view(fraction));
     if !(0.0..=1.0).contains(&fraction) {
         return;
     }
@@ -828,13 +854,15 @@ fn cpu_history_cells_plot(
     history: &Arc<CPUHistory>,
     inspection: Option<CPUInspection>,
     lens: Lens,
+    hover: Option<Rc<crate::live_dashboard::ChartHover>>,
     measured: Rc<Cell<Bounds<Pixels>>>,
 ) -> impl IntoElement + use<> {
     let paint_history = Arc::clone(history);
     canvas(
         move |bounds, _, _| measured.set(bounds),
         move |bounds, (), window, _| {
-            cpu_history_paint(&paint_history, inspection, lens, bounds, window);
+            let pointer = hover.as_ref().and_then(|hover| hover.fraction.get());
+            cpu_history_paint(&paint_history, inspection, lens, pointer, bounds, window);
         },
     )
     .size_full()

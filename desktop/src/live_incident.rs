@@ -358,7 +358,13 @@ impl LiveDashboard {
 
     pub(crate) fn pending_window(&self) -> Option<super::TimeWindow> {
         let chart = self.files_chart_shown()?;
-        chart.pending.as_ref()?;
+        let controls = chart.pending.as_ref()?.controls;
+        // A live preview keeps the axis at the newest reading. The last
+        // span can end later, which would move the pointer to another
+        // second and start another preview while this one loads.
+        if !controls.paused {
+            return Some(controls.range.window(&self.files_anchor()?));
+        }
         let seconds = &chart.panels_seconds;
         Some(super::TimeWindow {
             first: seconds.start,

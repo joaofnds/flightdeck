@@ -829,7 +829,11 @@ impl InputHarness {
         });
         let view = window.root(cx).unwrap();
         let mut context = VisualTestContext::from_window(window.into(), cx);
-        view.update(&mut context, LiveDashboard::tick);
+        view.update(&mut context, |page, cx| {
+            // Keep the test clock independent of this Mac's Reduce Motion setting.
+            page.hardware_state = Rc::new(crate::hardware_motion::HardwareState::new(|| false));
+            page.tick(cx);
+        });
         context.run_until_parked();
         view.update(&mut context, |_, cx| cx.notify());
         context.run_until_parked();

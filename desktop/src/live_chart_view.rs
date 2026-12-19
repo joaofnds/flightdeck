@@ -124,6 +124,7 @@ impl LiveDashboard {
         let pointer = self.chart_pointer.filter(|_| {
             self.reading_target_source().map(SharedString::as_ref) == Some(panel.id.as_str())
         });
+        let crosshair = chart_cursor(cursor, self.chart_hover.clone(), false, pointer);
         let chart = self
             .chart_events(
                 div()
@@ -132,7 +133,7 @@ impl LiveDashboard {
                     .child(plot)
                     .when(interval.is_none(), |chart| {
                         chart
-                            .child(chart_cursor(cursor, false, pointer))
+                            .child(crosshair)
                             .children(self.chart_tooltip(panel, index, cursor, cx))
                     }),
                 measured,
@@ -493,7 +494,14 @@ impl LiveDashboard {
     }
 
     // The gutter admits moving strokes, but selection and hover share the exact time axis.
-    fn chart_selection(&self, source: &SharedString, cx: &mut Context<Self>) -> gpui::Div {
+    fn chart_selection(
+        &self,
+        source: &SharedString,
+        plot: Rc<PaintedPlot>,
+        measured: Rc<Cell<Bounds<gpui::Pixels>>>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let id = source.clone();
         div()
             .absolute()
             .top_0()
@@ -501,7 +509,17 @@ impl LiveDashboard {
             .left_0()
             .right_0()
             .min_w(px(1.0))
-            .children(self.reading_membership_observer(source.clone(), cx))
+            .children(self.reading_membership_observer(
+                source.clone(),
+                cx,
+                move |page, _, position, cx| {
+                    if plot.same_page(page)
+                        && let Some(target) = plot.target(page, measured.get(), position)
+                    {
+                        page.hover_reading_target(id, target, Instant::now(), cx);
+                    }
+                },
+            ))
             .children(self.drag_band(source))
     }
 
@@ -526,7 +544,7 @@ impl LiveDashboard {
             .left(charts::PLOT_INSETS.left)
             .min_w(px(1.0))
             .min_h(px(1.0))
-            .child(self.chart_selection(&source, cx))
+            .child(self.chart_selection(&source, Rc::clone(&plot), Rc::clone(&measured), cx))
             .on_mouse_move(
                 cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
                     this.chart_hover_target_moved(
@@ -1144,7 +1162,10 @@ fn chart_hover_second(
     bounds: Bounds<gpui::Pixels>,
     position: gpui::Point<gpui::Pixels>,
 ) -> Option<u64> {
-    window?.second_at(chart_hover_fraction(bounds, position)?)
+    // The hitbox stays put while the painted axis slides. Its leftmost
+    // sliver can still show a second that just left the readable range.
+    let x = position.x.max(charts::plot_bounds(bounds).left());
+    window?.second_at(chart_hover_fraction(bounds, point(x, position.y))?)
 }
 
 /// How far across the plot in `bounds` the pointer at `position` lies, if it lies on the plot.
@@ -1227,6 +1248,7 @@ fn app_chart_reading(panel: &Panel, index: Option<usize>) -> String {
 /// and a line chart draws it solid while the pointer is over it or a second is pinned.
 fn chart_cursor(
     fraction: Option<f32>,
+    hover: Option<Rc<crate::live_dashboard::ChartHover>>,
     dashed: bool,
     pointer: Option<gpui::Point<gpui::Pixels>>,
 ) -> impl IntoElement {
@@ -1237,6 +1259,10 @@ fn chart_cursor(
                 return;
             };
             let rect = charts::plot_bounds(bounds);
+            let fraction = hover
+                .as_ref()
+                .and_then(|hover| hover.fraction.get())
+                .unwrap_or(fraction);
             let x = rect.origin.x + rect.size.width * fraction;
             if !dashed {
                 if let Some(position) = pointer.filter(|position| rect.contains(position)) {

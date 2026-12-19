@@ -61,6 +61,58 @@ fn a_hover_on_the_heatmap_while_a_second_is_held_shows_the_hovered_second(cx: &m
 }
 
 #[gpui::test]
+fn a_still_pointer_follows_the_live_heatmap_until_a_click_holds_the_second(
+    cx: &mut TestAppContext,
+) {
+    // Let three readings arrive under a resting pointer, then click at the same spot.
+    // The preview advances with the cells and the hold keeps the second the click picked.
+    let mut harness = open_busy(cx, [HALF_BUSY_PERCENT, HALF_BUSY_PERCENT]);
+    let driver = &mut harness.driver;
+    let initial = OPENED_SECOND - 30;
+    let position = driver.heatmap_cell(initial);
+    driver.hover_heatmap_cell(initial);
+    assert_eq!(driver.page_shown_second(), Some(initial));
+
+    driver.collect_three_later_seconds();
+
+    let advanced = initial + 3;
+    assert_eq!(driver.heatmap_cell(advanced), position);
+    assert_eq!(driver.page_shown_second(), Some(advanced));
+    assert_eq!(driver.pinned_second(), None);
+
+    driver.context.simulate_click(position, Modifiers::none());
+    driver.context.run_until_parked();
+    driver.pass_seconds(3);
+
+    assert_eq!(driver.pinned_second(), Some(advanced));
+    assert_eq!(driver.page_shown_second(), Some(advanced));
+    harness.teardown();
+}
+
+#[gpui::test]
+fn the_heatmap_cursor_meets_the_pointer_inside_a_wide_cell(cx: &mut TestAppContext) {
+    // At one minute the end of the observation lies several pixels from
+    // the pointer inside it. Inspect the centre of the painted cursor.
+    let mut harness = open_busy(cx, [HALF_BUSY_PERCENT, HALF_BUSY_PERCENT]);
+    let driver = &mut harness.driver;
+    driver.show_range(Range::minutes(1));
+    driver.hover_cells(0.52);
+    let first = driver.page_shown_second();
+    let position = driver.cells_point(0.53);
+
+    driver.hover_cells(0.53);
+
+    assert_eq!(driver.page_shown_second(), first);
+    let cursor = driver.painted(gpui::rgb(crate::live_cpu_history::view::CURSOR_CORE));
+    let expected = driver
+        .context
+        .update(|window, _| position.x.scale(window.scale_factor()));
+    assert_eq!(cursor.len(), 1);
+    assert!((cursor[0].bounds.center().x - expected).as_f32().abs() <= 1.0);
+    harness.teardown();
+}
+
+#[gpui::test]
 fn each_move_across_the_heatmap_shows_the_new_second(cx: &mut TestAppContext) {
     // Keep the frame's mouse handler across a refresh with and without new readings.
     // A move before repaint must still reach the cell under the pointer.
@@ -82,12 +134,17 @@ fn each_move_across_the_heatmap_shows_the_new_second(cx: &mut TestAppContext) {
             .update(&mut driver.context, LiveDashboard::files_chart_wake);
         driver.context.run_until_parked();
 
-        driver.view.update(&mut driver.context, |page, cx| {
-            page.cpu_history_hover(&history, cells, position, std::time::Instant::now(), cx);
+        driver.context.update(|window, cx| {
+            InputDriver::retain_pointer(window, position, cx);
+            driver.view.update(cx, |page, cx| {
+                page.cpu_history_hover(&history, cells, position, std::time::Instant::now(), cx);
+                assert_eq!(page.reading_target().unwrap().second, second);
+            });
         });
         driver.context.run_until_parked();
 
-        assert_eq!(driver.page_shown_second(), Some(second));
+        let painted = if advance { second + 3 } else { second };
+        assert_eq!(driver.page_shown_second(), Some(painted));
     }
     harness.teardown();
 }

@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
-use std::time::Instant;
 
 use gpui::{ListOffset, Pixels, SharedString, px};
 
@@ -163,10 +162,18 @@ impl LiveDashboard {
             .contains(&window.mouse_position())
     }
 
+    /// Measure the shared cursor against the fixed hitbox before paint.
+    /// After paint the moving axis can tell us which reading crossed it.
     pub(crate) fn reading_membership_observer(
         &self,
         source: SharedString,
         cx: &mut gpui::Context<Self>,
+        retarget: impl FnOnce(
+            &mut Self,
+            gpui::Bounds<Pixels>,
+            gpui::Point<Pixels>,
+            &mut gpui::Context<Self>,
+        ) + 'static,
     ) -> Option<impl gpui::IntoElement> {
         use gpui::prelude::*;
         let preview = self.preview.as_ref()?;
@@ -178,22 +185,39 @@ impl LiveDashboard {
             return None;
         }
 
-        let target = preview.target.clone();
+        let hover = self.chart_hover.clone()?;
         let view = cx.weak_entity();
         Some(
             gpui::canvas(
                 move |bounds, window, cx| {
+                    let pointer = window.mouse_position();
+                    hover.fraction.set(
+                        bounds
+                            .contains(&pointer)
+                            .then(|| (pointer.x - bounds.left()) / bounds.size.width),
+                    );
                     let hitbox = window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal);
                     window.defer(cx, move |window, cx| {
                         match view.update(cx, |this, cx| {
-                            if this.reading_target() != Some(&target) {
+                            if !this
+                                .chart_hover
+                                .as_ref()
+                                .is_some_and(|current| Rc::ptr_eq(current, &hover))
+                            {
                                 return;
                             }
 
-                            if hitbox.is_hovered_at(window.mouse_position(), window) {
-                                this.reading_geometry_ready(&source, bounds, window, cx);
-                            } else {
+                            let position = window.mouse_position();
+                            if !hitbox.is_hovered_at(position, window) {
                                 this.clear_reading_target(&source, cx);
+                                return;
+                            }
+
+                            let resized = this.reading_geometry_ready(&source, cx);
+                            if resized
+                                || (this.pointer_inside_window() && this.following_live_charts())
+                            {
+                                retarget(this, bounds, position, cx);
                             }
                         }) {
                             Ok(()) => {}
@@ -238,50 +262,26 @@ impl LiveDashboard {
     fn reading_geometry_ready(
         &mut self,
         source: &SharedString,
-        bounds: gpui::Bounds<Pixels>,
-        window: &gpui::Window,
         cx: &mut gpui::Context<Self>,
-    ) {
+    ) -> bool {
         if !self
             .preview
             .as_ref()
             .is_some_and(|preview| preview.retarget_geometry)
         {
-            return;
+            return false;
         }
 
-        if self.reading_target_source() != Some(source) {
-            return;
-        }
-
-        let hovered_at = Instant::now();
         let layout = self.reading_layout(source);
         if let Some(preview) = &mut self.preview {
             preview.layout = layout;
             preview.header_height = Some(self.header_height.get());
             preview.retarget_geometry = false;
         }
-        if source.as_ref() == "cpu-history-plot" {
-            if let Some(history) = self.shown_cpu_history() {
-                let painted = self.painted_cpu_history(history);
-                self.cpu_history_hover(&painted, bounds, window.mouse_position(), hovered_at, cx);
-            }
-            return;
-        }
-
         // The tooltip needs the freshly painted width to pick its mean interval,
         // even if the resize left the pointer on the very same second.
         cx.notify();
-        let fraction =
-            f32::from(window.mouse_position().x - bounds.left()) / f32::from(bounds.size.width);
-        let Some(second) = self
-            .view_window()
-            .and_then(|window| window.second_at(fraction))
-        else {
-            return;
-        };
-        let target = crate::live_hover::Target::of_second(second);
-        self.hover_reading_target(source.clone(), target, hovered_at, cx);
+        true
     }
 
     pub(crate) fn reading_layout_scrolled(&mut self) {
