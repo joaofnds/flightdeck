@@ -8,7 +8,7 @@ writes, how it seals, builds and deletes them, and how the app runs it are in
 [recording-format.md](recording-format.md). The measurements behind the choices are in
 [recording-research.md](recording-research.md), and this page names the section each number comes
 from. [Terms](#terms) explains the macOS calls and the parts of the recording that the page names.
-How to build and run the collector is in the [README](../README.md#collector).
+How to build and run the collector is in the [contributor guide](../CONTRIBUTING.md#collector).
 
 ## The parts
 
@@ -384,7 +384,7 @@ fell behind and forked in bursts of up to 2,932 a second, and took the collector
 over that minute. A minute holding a 30-second burst of 1,744 forks a second cost 4.87 to 8.1%,
 and a look delayed by 5 ms brought the same minute to 2.7 to 2.8% at the price of missing more of
 the short processes (Decisions). `burst_minute` repeats that minute against a collector
-([README](../README.md#recording-inspection-tools)).
+([recording inspection tools](../CONTRIBUTING.md#recording-inspection-tools)).
 
 The costs of appending, sealing, building and deleting, measured on this Mac, are in
 [recording-format.md](recording-format.md) under Sealing, Building one and Reading costs.

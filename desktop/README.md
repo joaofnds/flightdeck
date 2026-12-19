@@ -11,9 +11,9 @@ just dev
 ```
 
 `just dev` builds the helpers and the app, packages them, checks the bundle and opens it,
-with the tools `mise.toml` pins, as the repository README describes. The bundle contains
-the app, its helpers `collector` and `recording_build`, and artwork; missing helpers fail
-packaging. It can be moved outside the checkout.
+with the tools `mise.toml` pins, as the [build instructions](../CONTRIBUTING.md#native-desktop-app)
+describe. The bundle contains the app, its helpers `collector` and `recording_build`, and
+artwork. Packaging fails if a helper is missing. The bundle can move outside the checkout.
 
 Every launch records through one recording process, the collector, which the app starts as
 `collector --files PATH --until-input-ends`, so the process also ends when the app does. A
@@ -394,7 +394,7 @@ To compare across seconds, check that the boot and kernel ID still match.
 The card also shows CPU evidence. **Located** is time attributed by samples.
 **Unplaced** is the remaining verified CPU time that cannot be assigned to a second or
 App. The rate uses only measured changes. A job that ran between ticks can have
-lifetime CPU and no sampled rate. In a [trial recording](../README.md#collector),
+lifetime CPU and no sampled rate. In a [trial recording](../CONTRIBUTING.md#collector),
 the final reading is the CPU that macOS reported for the matching process at
 exit. Its [system time can differ](../docs/process-discovery.md#exit-accounting)
 from the value the parent receives when it collects the exit status.

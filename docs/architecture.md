@@ -5,7 +5,7 @@ recording process, the collector, records the Mac into plain files, and the app 
 from those files. Closing the normal live window leaves the recording running.
 
 Start with the [glossary](../GLOSSARY.md) for domain terms and the
-[root README](../README.md) for building and running the app.
+[contributor guide](../CONTRIBUTING.md) for building and running the app.
 [Recording research](recording-research.md) covers the wider design and capabilities
 still to build. [The recording's files](recording-format.md) describes the format the recording
 process writes and every reader decodes.
@@ -317,7 +317,7 @@ measures a show, a range switch, a navigation and a hold.
 | Which lines does a chart draw? | [`live_files_projection.rs`](../desktop/src/live_files_projection.rs), [`read.rs`](../recording_files/src/read.rs), [`lines.rs`](../recording_files/src/lines.rs), [`live_files_projection_tests.rs`](../desktop/src/live_files_projection_tests.rs) |
 | What does a held second keep, and what lets it go? | [`live_hold.rs`](../desktop/src/live_hold.rs), [`live_files_hold_tests.rs`](../desktop/src/live_files_hold_tests.rs), [`live_hold_input_tests.rs`](../desktop/src/live_hold_input_tests.rs) |
 
-For development checks use the [root README's Check section](../README.md#check).
+For development checks use the [contributor guide’s Check section](../CONTRIBUTING.md#check).
 The CI workflow runs `just check-root` and `just check-desktop`, and
 `just test-recording-capacity` in a job of its own. The
 [native verification record](../desktop/LIVE.md) distinguishes automated checks
