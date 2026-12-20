@@ -35,11 +35,47 @@ jobs:
     # Each job's limit bounds a hung step and is not a measurement of the job. A job that never
     # finishes saves no cache, so a limit below the cold cost would keep every later run cold.
     timeout-minutes: 60
+    outputs: &build-timing
+      cache-hit: ${{ steps.rust-cache.outputs.cache-hit }}
+      attempt: ${{ github.run_attempt }}
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check the warm verdict at its limit and after a partial rerun
+        run: |
+          ruby -ryaml -rjson <<'RUBY'
+          # Run the verdict with a clock and two attempt starts, 18 minutes apart.
+          workflow = YAML.safe_load(File.read(".github/workflows/check.yml"), aliases: true)
+          verdict = workflow.fetch("jobs").fetch("verdict").fetch("steps").last.fetch("run")
+          clock = <<~BASH
+            gh() {
+              case "$2" in
+                */attempts/1) echo '{"run_started_at":"1970-01-01T00:00:00Z"}' ;;
+                */attempts/2) echo '{"run_started_at":"1970-01-01T00:18:00Z"}' ;;
+                *) return 2 ;;
+              esac
+            }
+            date() { echo "$NOW"; }
+          BASH
+          def build(attempt, hit = true)
+            {outputs: {attempt: attempt.to_s, "cache-hit": hit.to_s}}
+          end
+          warm = {check: build(1), capacity: build(1), desktop: build(1)}
+          [
+            [900, warm, 0],
+            [901, warm, 1],
+            [1980, warm.merge(capacity: build(1, false)), 0],
+            [1200, warm.merge(check: build(2)), 1],
+            [1200, warm.transform_values { build(2) }, 0]
+          ].each do |seconds, builds, expected|
+            env = {"NOW" => seconds.to_s, "BUILDS" => JSON.generate(builds)}
+            system(env, "bash", "-eo", "pipefail", "-c", clock + verdict, out: File::NULL)
+            next if $?.exitstatus == expected
+            abort "At #{seconds}s expected exit #{expected}, got #{$?} for #{builds}"
+          end
+          RUBY
       - name: Check that Homebrew refuses Macs below the app's minimum before downloading
         env:
           HOMEBREW_NO_AUTO_UPDATE: '1'
@@ -104,6 +140,7 @@ jobs:
       # in every run until the lock file changed. A red job's next run restores the newest cache
       # by the key's prefix and builds only what changed.
       - &restore-root-cache
+        id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -125,6 +162,7 @@ jobs:
     runs-on: macos-26
     # See the check job's limit.
     timeout-minutes: 120
+    outputs: *build-timing
     steps:
       - *checkout
       - *install-toolchain
@@ -139,6 +177,7 @@ jobs:
     runs-on: macos-26
     # See the check job's limit.
     timeout-minutes: 120
+    outputs: *build-timing
     steps:
       - *checkout
       - *install-toolchain
@@ -147,7 +186,8 @@ jobs:
       # the action deletes from a listed workspace's target every crate that workspace does not
       # name. The desktop workspace names every crate the root one takes from crates.io, so list
       # it alone.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - id: rust-cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: desktop -> ../target
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -171,3 +211,43 @@ jobs:
           retention-days: 90
           # The zip is compressed already.
           compression-level: 0
+
+  verdict:
+    if: github.event_name == 'push'
+    needs: [check, capacity, desktop]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      actions: read
+    steps:
+      - name: Enforce the 15 minute limit on a warm check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUILDS: ${{ toJSON(needs) }}
+        shell: bash
+        run: |
+          # A prefix match still has to build changed dependencies. Only an explicit miss
+          # exempts a run, so a lost output cannot silently turn off the limit.
+          cold="$(jq -r '
+            to_entries[] |
+            if .value.outputs["cache-hit"] == "false" then .key
+            elif .value.outputs["cache-hit"] == "true" then empty
+            else error("Missing cache result for " + .key) end
+          ' <<< "$BUILDS")"
+          if [ -n "$cold" ]; then
+            echo "Skipping the warm limit. Cold jobs: $cold"
+            exit 0
+          fi
+
+          # A partial rerun keeps earlier results. Count from the oldest attempt still
+          # represented, so retrying one fast job cannot hide a slow one.
+          attempt="$(jq -er '[.[].outputs.attempt | tonumber] | min' <<< "$BUILDS")"
+          run="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          start="$(gh api "$run/attempts/$attempt" | jq -er '.run_started_at | fromdateiso8601')"
+          now="$(date +%s)"
+          elapsed=$(( now - start ))
+          echo "Warm check took ${elapsed}s from the start of attempt $attempt."
+          if (( elapsed < 0 || elapsed > 900 )); then
+            echo "::error::Expected a warm check within 900s. Re-run all jobs to measure again."
+            exit 1
+          fi

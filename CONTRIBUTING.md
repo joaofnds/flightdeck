@@ -56,6 +56,12 @@ build made. CI also runs `just test-recording-capacity` in its capacity job, whi
 recording's hour and day files at the format's bounds, optimized. It is separate from
 `just check` and opt-in locally.
 
+On `main`, CI aims to finish in under ten minutes. When all three jobs restore their exact
+Rust cache keys, the check fails if more than 15 minutes elapse from the start of the run
+to the verdict. A missing or partial cache can require a full rebuild, so those runs keep
+the longer job limits. A partial rerun counts from the earliest attempt whose results
+it still uses. Choose **Re-run all jobs** for a fresh measurement.
+
 CI adds only what its runner needs. It skips the tests in modules named `this_mac`, since its
 virtual Mac lacks the hardware they read. The repository installs no git hook, so nothing runs
 on your machine unless you run it. A clone that set `core.hooksPath` for the hook this
