@@ -111,8 +111,8 @@ impl ModelClock {
 
 /// What the model knows of the recording: every second appended, with its place on the
 /// retention clock, the period, the latest place any pass may have deleted below, since a
-/// period made longer brings back nothing a shorter one deleted, the clock as the last whole
-/// pass saved it, and the running process's clock and retention offset.
+/// period made longer brings back nothing a shorter one deleted, the last published clock,
+/// and the running process's clock and retention offset.
 struct Model {
     written: BTreeMap<Named, ModelClock>,
     period: u64,
@@ -180,6 +180,19 @@ impl Driven {
             let mut steps = |step: Step| crash_hook(step, target, &mut crashed_at);
             let started = Process::start(&self.path, &self.mac, run, &mut steps);
             self.model.live = Some(self.clock_at_start());
+            // Startup publishes after recovering the open parts, before building summaries.
+            if started.is_ok()
+                || matches!(
+                    crashed_at,
+                    Some(
+                        Step::PeriodWritten(_)
+                            | Step::PeriodRenamed(_)
+                            | Step::PeriodReplacedDeleted(_)
+                    )
+                )
+            {
+                self.published();
+            }
             match started {
                 Ok(process) => {
                     let clock = self.model.clock();
@@ -229,6 +242,21 @@ impl Driven {
             "the process's clock is not the model's\n{}",
             self.log.join("\n")
         );
+    }
+
+    /// A successful recovery or pass must make the model's cutoff visible to readers.
+    fn published(&mut self) {
+        let clock = self.model.clock();
+        assert_eq!(
+            crate::read::retained_window(&self.path).unwrap(),
+            Some((
+                self.model.period,
+                clock.stamp().saturating_sub(self.model.period)
+            )),
+            "the reader's cutoff is not the model's\n{}",
+            self.log.join("\n")
+        );
+        self.model.saved = Some(clock);
     }
 
     /// The step a crash comes at, none for most passes and starts, and a step no crash has come
@@ -307,13 +335,13 @@ impl Driven {
         if passed.is_err() {
             let step = crashed_at.unwrap();
             if step == Step::RetentionDeleted {
-                self.model.saved = self.model.live;
+                self.published();
             }
             self.crashed[step_index(step)] = true;
             self.log.push(format!("crash in pass at {step:?}"));
             self.process = None;
         } else {
-            self.model.saved = self.model.live;
+            self.published();
             self.log.push("pass".to_owned());
             self.clock_check();
             self.passed_check(closed_before);
@@ -374,7 +402,7 @@ impl Driven {
             self.model.live = Some(self.model.clock().advanced(&mac));
             let process = self.process.as_mut().unwrap();
             process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
-            self.model.saved = self.model.live;
+            self.published();
             self.mac.wait(60);
         }
         check_periods(&self.path, &self.log.join("\n"));

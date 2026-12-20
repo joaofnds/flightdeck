@@ -40,7 +40,18 @@ impl<Builder: Build> Sealer<Builder> {
     }
 
     /// Never unlink history on a cutoff that the next reader cannot see.
-    pub(super) fn publish_clock(&self) -> io::Result<()> {
+    pub(super) fn publish_cutoff(&mut self) -> bool {
+        if let Err(error) = self.publish_clock() {
+            self.notice(Notice::Failed {
+                step: PassStep::ClockWrite,
+                error: error.kind(),
+            });
+            return false;
+        }
+        true
+    }
+
+    fn publish_clock(&self) -> io::Result<()> {
         match self.clock.write(&self.root) {
             Err(error)
                 if matches!(

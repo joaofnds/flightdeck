@@ -185,6 +185,11 @@ fn check_delayed_recovery(run: [u8; 16]) {
     std::fs::rename(&held, &path).unwrap();
 
     let mut process = Process::start(&seal.path, &seal.mac, [3; 16], &mut no_steps).unwrap();
+    // The part ended one second before the reboot. Its age includes this boot's uptime.
+    assert_eq!(
+        process.sealer.clock().stamp(),
+        FIRST_SECOND + u64::from(TICKS) - 1 + seal.mac.continuous_ns / SECOND_NS
+    );
     process
         .sealer
         .pass(&seal.mac.reading(), &mut no_steps)
@@ -344,6 +349,7 @@ fn an_unverified_minute_cannot_advance_the_retention_clock_through_an_hour_file(
     // Goal: a summary cannot give an unverified stamp a second name that recovery trusts.
     // Method: leave the first repair unfinished across the hour, then recover without a clock.
     let mut seal = InterruptedSeal::new();
+    std::fs::remove_file(seal.path.join("clock")).unwrap();
     restamp(&seal, FIRST_SECOND + 90_000);
     flip_byte(&seal.source, 0);
     seal.mac.wait(3_600);
@@ -356,6 +362,7 @@ fn an_unverified_minute_cannot_advance_the_retention_clock_through_an_hour_file(
             .any(|(_, file)| super::harness::extension(file) == "hour")
     );
     drop(process);
+    assert!(!seal.path.join("clock").try_exists().unwrap());
 
     let process = Process::start(&seal.path, &seal.mac, [3; 16], &mut no_steps).unwrap();
 

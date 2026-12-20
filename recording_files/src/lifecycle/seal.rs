@@ -290,7 +290,9 @@ pub struct Sealer<Builder: Build> {
     day_sync_pending: bool,
     saved: usize,
     isolation_complete: bool,
-    saved_boot: Option<u128>,
+    /// The boot and offset established by the saved clock or a verified minute.
+    /// Keep both across a reboot so that a late part uses its boot's offset.
+    origin: Option<(u128, i64)>,
     saved_inodes: Vec<crate::names::Isolated>,
     /// End of startup on the settled retention clock, absent while recovering.
     recovered_at: Option<u64>,
@@ -445,7 +447,7 @@ impl<Builder: Build> Sealer<Builder> {
             day_sync_pending: false,
             saved: 0,
             isolation_complete: false,
-            saved_boot: None,
+            origin: None,
             saved_inodes: Vec::with_capacity(damage::SAVED_MAX),
             recovered_at: None,
         };
@@ -458,7 +460,7 @@ impl<Builder: Build> Sealer<Builder> {
     fn resume_clock(&mut self, now: &ClockReading) -> io::Result<()> {
         let saved_stamp = match Clock::saved(&self.root) {
             Ok(Some(saved)) => {
-                self.saved_boot = Some(saved.boot());
+                self.origin = Some((saved.boot(), saved.offset_ns()));
                 self.clock = saved.advanced_to(now);
                 if saved.boot() == self.boot {
                     return Ok(());
@@ -487,7 +489,7 @@ impl<Builder: Build> Sealer<Builder> {
             Some(stamp) => Clock::lost(now, stamp),
             None if saved_stamp.is_some() => self.clock,
             None if self.opens.entries.is_empty() => Clock::started_at(now),
-            None => Clock::lost(now, 0),
+            None => Clock::since_boot(now),
         };
         Ok(())
     }
@@ -610,15 +612,10 @@ impl<Builder: Build> Sealer<Builder> {
         self.build_pending_hour(now, steps)?;
         self.build_pending_day(now, steps)?;
         let mut cleanup = Cleanup::default();
-        match self.publish_clock() {
-            Ok(()) => self.retention(&mut cleanup, steps)?,
-            Err(error) => {
-                cleanup.deferred();
-                self.notice(Notice::Failed {
-                    step: PassStep::ClockWrite,
-                    error: error.kind(),
-                });
-            }
+        if self.publish_cutoff() {
+            self.retention(&mut cleanup, steps)?;
+        } else {
+            cleanup.deferred();
         }
         self.cleanup = Some(cleanup);
         self.backlog_report();
@@ -670,7 +667,7 @@ impl<Builder: Build> Sealer<Builder> {
         // Even when a directory cannot be listed a checked open part can
         // establish the clock. Never substitute wall time for a failed scan.
         let scan = self.resume_clock(now);
-        if scan.is_err() && self.saved_boot.is_none() {
+        if scan.is_err() && self.origin.is_none() {
             self.clock = Clock::lost(now, 0);
         }
         self.damaged_list(None);
@@ -689,6 +686,11 @@ impl<Builder: Build> Sealer<Builder> {
         self.opens_list();
         self.backlog_report();
         self.discover(now);
+        // Settings can shorten the period before the first pass. Publish the
+        // recovered time, unless a pending part could still correct it on restart.
+        if self.opens.complete && self.opens.entries.is_empty() {
+            self.publish_cutoff();
+        }
         self.reserve_keep();
         if self.foreign > 0 {
             self.notice(Notice::ForeignNames(self.foreign));
@@ -756,18 +758,36 @@ impl<Builder: Build> Sealer<Builder> {
             .sort_unstable_by_key(|open| (open.run, open.part));
     }
 
-    /// Preserve the recorded position. Within this boot the continuous clock also
-    /// gives the sample's actual age if another run has since raised the clock.
+    /// A minute already sealed in this boot fixes the clock just as a successful
+    /// clock write does. A later correction could expire that minute.
+    fn clock_settled(&self) -> bool {
+        self.recovered_at.is_some() || self.origin.is_some_and(|(boot, _)| boot == self.boot)
+    }
+
+    /// Prefer the origin used for other minutes from this boot, even when the
+    /// recorded offset is higher. An unresolved part may predate a lost clock.
+    fn part_offset_ns(&self, tables: &OpenTables) -> i64 {
+        if tables.boot == self.boot {
+            if self.clock_settled() {
+                return self.clock.offset_ns();
+            }
+            return self.clock.offset_ns().max(tables.retention_offset_ns);
+        }
+        match self.origin {
+            Some((boot, offset)) if boot == tables.boot => offset,
+            _ => tables.retention_offset_ns,
+        }
+    }
+
     fn newest_place(&self, tables: &OpenTables) -> io::Result<u64> {
         let tick = tables.ticks.last().ok_or(io::ErrorKind::InvalidData)?;
-        let offset = self
-            .clock
-            .open_offset_ns(tables.boot, tables.retention_offset_ns);
-        let place = stamp_of(offset, tick.continuous_ns);
-        if place > STAMP_MAX {
+        let recorded = stamp_of(tables.retention_offset_ns, tick.continuous_ns);
+        let aligned = stamp_of(self.part_offset_ns(tables), tick.continuous_ns);
+        // A correction must never make an out-of-range open header look valid.
+        if recorded > STAMP_MAX || aligned > STAMP_MAX {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        Ok(place)
+        Ok(aligned)
     }
 
     /// Keep a recovered tick's place. If a delayed part from an earlier boot
@@ -857,6 +877,11 @@ impl<Builder: Build> Sealer<Builder> {
     /// undo the seal. A retry of an older part must not move progress back.
     fn seal_sync(&mut self, day: &Directory) -> io::Result<()> {
         sync_noted(day, &mut self.notices)?;
+        // A crash can leave only open files, with no saved clock or minute.
+        // The first one sealed fixes the offset for others from that boot.
+        if self.recovered_at.is_none() && (self.origin.is_none() || self.tables.boot == self.boot) {
+            self.origin = Some((self.tables.boot, self.part_offset_ns(&self.tables)));
+        }
         if self.tables.run == self.run
             && let Some(last) = self.tables.ticks.last()
         {
@@ -1594,6 +1619,7 @@ impl<Builder: Build> Sealer<Builder> {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let mut newest = None;
+        let mut origin = None;
         for &number in &self.days.entries {
             let date = date_name(number);
             let day = match self.root.open_directory(&date) {
@@ -1617,6 +1643,7 @@ impl<Builder: Build> Sealer<Builder> {
                 match self.verification.dated_minute(&day, &parsed) {
                     Ok(Some(header)) => {
                         latest = Some(stamp);
+                        origin = Some((header.boot, header.retention_offset_ns));
                         let recovered = self.clock.recovered_stamp(
                             header.boot,
                             header.retention_offset_ns,
@@ -1632,6 +1659,11 @@ impl<Builder: Build> Sealer<Builder> {
             if listed.past_bound {
                 return Err(io::ErrorKind::InvalidData.into());
             }
+        }
+        if let Some((boot, offset)) = origin
+            && self.origin.is_none_or(|(saved, _)| saved != boot)
+        {
+            self.origin = Some((boot, offset));
         }
         Ok(newest)
     }

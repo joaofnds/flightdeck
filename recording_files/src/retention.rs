@@ -108,6 +108,15 @@ impl Clock {
         }
     }
 
+    /// An unreadable open part may still contain earlier ticks from this boot.
+    /// Leave room to date them by their continuous time when the part returns.
+    pub(crate) fn since_boot(now: &ClockReading) -> Self {
+        Self {
+            progress_ns: now.continuous_ns,
+            at: *now,
+        }
+    }
+
     /// Saves the clock to `root` before cleanup can use its cutoff.
     pub fn write(&self, root: &Directory) -> io::Result<()> {
         let mut bytes = [0_u8; CLOCK_BYTES];
@@ -168,11 +177,11 @@ impl Clock {
         self.at.boot
     }
 
-    /// A delayed repair can raise the clock after an open part recorded its offset.
-    /// Only continuous readings from this boot can use the correction.
+    /// All runs in this boot share one continuous clock. A part restored after
+    /// clock loss may have recorded an offset either side of the current one.
     pub(crate) fn open_offset_ns(&self, boot: u128, recorded: i64) -> i64 {
         if self.boot() == boot {
-            recorded.max(self.offset_ns())
+            self.offset_ns()
         } else {
             recorded
         }
@@ -217,6 +226,11 @@ pub(crate) fn sealed_offset_ns(
     let offset = newest.strict_sub(i128::from(last_continuous_ns));
     if stamp_of(recorded, last_continuous_ns) == stamp {
         return Ok(recorded);
+    }
+    // When recovery had only this boot's uptime, the stamp is the continuous
+    // second itself. Keep the fractional part of every tick in that minute.
+    if stamp_of(0, last_continuous_ns) == stamp {
+        return Ok(0);
     }
     i64::try_from(offset).map_err(|_| crate::Refusal)
 }

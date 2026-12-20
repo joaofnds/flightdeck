@@ -1,5 +1,7 @@
 //! The retention clock across a reboot (docs/recording-format.md, Retention): a clock that never
 //! runs behind a second it placed, whatever the wall clock did.
+use std::path::{Path, PathBuf};
+
 use super::harness::{
     Mac, Process, SECOND_NS, files, open_listing, period_set, read_seconds, recording_path,
     second_at,
@@ -8,21 +10,88 @@ use super::{Crash, DAY_ENTRIES_MAX, Failure, Notice, PassStep, Step, no_steps};
 use crate::directory::Directory;
 use crate::directory::tests::Scratch;
 use crate::names::{FileName, date_name, name_parse};
+use crate::read::{Points, Reader, retained_window};
 use crate::second::Second;
 
 /// 2026-12-01 at 10:00 UTC.
 const MORNING: u64 = 1_796_119_200;
 
-fn seal_one(path: &std::path::Path, mac: &Mac) {
-    let mut process = Process::start(path, mac, [1; 16], &mut no_steps).unwrap();
+fn one_tick(path: &Path, mac: &Mac, run: [u8; 16], tick: u64) -> Process {
+    let mut process = Process::start(path, mac, run, &mut no_steps).unwrap();
     let mut second = Second::new();
-    second_at(&mut second, mac, 1, 1);
-    process.append(&second);
+    second_at(&mut second, mac, tick, 1);
+    assert_eq!(process.append(&second), super::Outcome::Written);
+    process
+}
+
+fn seal_one(path: &Path, mac: &Mac) {
+    let mut process = one_tick(path, mac, [1; 16], 1);
     process.appender.end();
     process
         .sealer
         .pass_last(&mac.reading(), &mut no_steps)
         .unwrap();
+}
+
+#[test]
+fn a_period_shortened_after_restart_uses_the_recovered_clock_before_the_first_pass() {
+    // Let Settings shorten the period while the reader still has the previous run cached.
+    let scratch = Scratch::new("clock-settings");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let recorded = mac.wall_ns / SECOND_NS;
+    seal_one(&path, &mac);
+    period_set(&path, 600);
+    mac.wait(230);
+    let _process = Process::start(&path, &mac, [2; 16], &mut no_steps).unwrap();
+    let mut reader = Reader::new();
+    let mut points = Points::new(&[]);
+    let range = recorded..recorded + 1;
+    reader
+        .read_seconds(&path, range.clone(), &mut points)
+        .unwrap();
+    assert_eq!(points.count(), 1);
+
+    period_set(&path, 60);
+    reader.read_seconds(&path, range, &mut points).unwrap();
+
+    assert_eq!(points.count(), 0);
+    assert_eq!(retained_window(&path).unwrap(), Some((60, recorded + 170)));
+    assert_eq!(files(&path).len(), 1);
+}
+
+#[test]
+fn a_refused_startup_clock_write_leaves_the_last_cutoff_until_the_next_pass() {
+    // Refuse the replacement at startup, then let the next seal publish and clean up.
+    let scratch = Scratch::new("clock-start");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    seal_one(&path, &mac);
+    period_set(&path, 60);
+    let before = retained_window(&path).unwrap();
+    std::fs::create_dir(path.join(".clock.tmp")).unwrap();
+    mac.wait(230);
+
+    let mut process = Process::start(&path, &mac, [2; 16], &mut no_steps).unwrap();
+
+    let mut notices = Vec::new();
+    process.sealer.notices(|notice| notices.push(notice));
+    assert!(notices.iter().any(|notice| matches!(
+        notice,
+        Notice::Failed {
+            step: PassStep::ClockWrite,
+            ..
+        }
+    )));
+    assert_eq!(retained_window(&path).unwrap(), before);
+    assert_eq!(files(&path).len(), 1);
+    std::fs::remove_dir(path.join(".clock.tmp")).unwrap();
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    assert_eq!(
+        retained_window(&path).unwrap(),
+        Some((60, mac.wall_ns / SECOND_NS - 60))
+    );
+    assert!(files(&path).is_empty());
 }
 
 #[test]
@@ -139,34 +208,229 @@ fn a_last_seal_past_the_saved_clock_ages_from_the_start_of_the_next_boot() {
     assert!(read_seconds(&path, &|_| false).is_empty());
 }
 
+/// Keep the original file outside the recording until the test restores it.
+struct HiddenPart {
+    source: PathBuf,
+    held: PathBuf,
+}
+
+impl HiddenPart {
+    fn hide(path: &Path) -> Self {
+        let source = path.join("open").join(&open_listing(path)[0].0);
+        let held = path.with_file_name("held");
+        std::fs::rename(&source, &held).unwrap();
+        std::fs::create_dir(&source).unwrap();
+        Self { source, held }
+    }
+
+    fn restore(self) {
+        std::fs::remove_dir(&self.source).unwrap();
+        std::fs::rename(self.held, self.source).unwrap();
+    }
+}
+
+/// Lose the clock and leave the recording's only open part unreadable.
+fn unreadable_part(path: &Path, mac: &Mac) -> HiddenPart {
+    drop(one_tick(path, mac, [1; 16], 1));
+    std::fs::remove_file(path.join("clock")).unwrap();
+    HiddenPart::hide(path)
+}
+
+fn assert_only_second(path: &Path, now: u64) {
+    let mut points = Points::new(&[]);
+    Reader::new()
+        .read_seconds(path, MORNING..now + 1, &mut points)
+        .unwrap();
+    assert_eq!(points.count(), 1);
+    assert_eq!(points.wall_second(0), now);
+}
+
 #[test]
-fn a_restored_part_from_two_boots_ago_cannot_expire_a_fresh_minute() {
-    // The first recorder crashed before it saved its clock. Hide its unreadable
-    // part for the next boot and restore it only after another reboot.
-    let scratch = Scratch::new("clock-deferred");
+fn an_unreadable_part_can_still_date_the_recording_on_the_next_start() {
+    // Fail to recover the only timestamp, then restore it on the same boot.
+    let scratch = Scratch::new("clock-unknown");
     let path = recording_path(&scratch.0);
     let mut mac = Mac::booted_at(MORNING);
-    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    let old = unreadable_part(&path, &mac);
+    period_set(&path, 60);
+    let failed = Process::start(&path, &mac, [2; 16], &mut no_steps).unwrap();
+    assert_eq!(failed.sealer.seals_dropped(), 1);
+    assert!(!path.join("clock").try_exists().unwrap());
+    drop(failed);
+    mac.wait(230);
+    old.restore();
+
+    let mut restarted = Process::start(&path, &mac, [3; 16], &mut no_steps).unwrap();
+    restarted
+        .sealer
+        .pass(&mac.reading(), &mut no_steps)
+        .unwrap();
+
+    assert!(files(&path).is_empty());
+}
+
+#[test]
+fn a_restored_part_cannot_hide_a_newer_minute_that_outlived_its_clock_write() {
+    // The new minute is the only evidence of the time used for this boot.
+    let scratch = Scratch::new("clock-fresh");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let old = unreadable_part(&path, &mac);
+    period_set(&path, 60);
+    mac.wait(230);
+    let mut fresh = one_tick(&path, &mac, [2; 16], 2);
+    fresh.appender.end();
+    std::fs::create_dir(path.join(".clock.tmp")).unwrap();
+    fresh
+        .sealer
+        .pass_last(&mac.reading(), &mut no_steps)
+        .unwrap();
+    drop(fresh);
+    std::fs::remove_dir(path.join(".clock.tmp")).unwrap();
+    assert!(!path.join("clock").try_exists().unwrap());
+    old.restore();
+
+    let _restarted = Process::start(&path, &mac, [3; 16], &mut no_steps).unwrap();
+
+    let now = mac.wall_ns / SECOND_NS;
+    assert_only_second(&path, now);
+}
+
+#[test]
+fn two_open_runs_from_one_boot_share_their_age_in_either_recovery_order() {
+    // Reverse the order of the two runs, then repeat across a reboot. Only the new tick fits.
+    for (fresh_run, reboot) in [
+        ([0; 16], false),
+        ([2; 16], false),
+        ([0; 16], true),
+        ([2; 16], true),
+    ] {
+        let scratch = Scratch::new("clock-order");
+        let path = recording_path(&scratch.0);
+        let mut mac = Mac::booted_at(MORNING);
+        let old = unreadable_part(&path, &mac);
+        period_set(&path, 60);
+        mac.wait(230);
+        drop(one_tick(&path, &mac, fresh_run, 2));
+        old.restore();
+        if reboot {
+            mac.reboot(0);
+        }
+
+        let mut restarted = Process::start(&path, &mac, [3; 16], &mut no_steps).unwrap();
+        restarted
+            .sealer
+            .pass(&mac.reading(), &mut no_steps)
+            .unwrap();
+
+        let kept = read_seconds(&path, &|_| false);
+        assert_eq!(
+            kept.keys().copied().collect::<Vec<_>>(),
+            [(fresh_run, 0, 2)]
+        );
+    }
+}
+
+#[test]
+fn a_restored_minute_keeps_the_same_first_tick_at_a_fractional_cutoff() {
+    // The two ticks have different fractions of a second. Rounding the last
+    // tick down must not put the first one on the far side of the cutoff.
+    let scratch = Scratch::new("clock-subsecond");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut old = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
     let mut second = Second::new();
-    second_at(&mut second, &mac, 1, 1);
-    process.append(&second);
-    drop(process);
-    let source = path.join("open").join(&open_listing(&path)[0].0);
-    let held = scratch.0.join("held");
-    std::fs::rename(&source, &held).unwrap();
-    std::fs::create_dir(&source).unwrap();
-    mac.reboot(0);
+    for (tick, elapsed_ns) in [(1, 300_000_000), (2, 1_500_000_000)] {
+        mac.continuous_ns += elapsed_ns;
+        mac.wall_ns += elapsed_ns;
+        second_at(&mut second, &mac, tick, 1);
+        old.append(&second);
+    }
+    drop(old);
+    std::fs::remove_file(path.join("clock")).unwrap();
+    let old = HiddenPart::hide(&path);
+    period_set(&path, 60);
+    mac.wait(58);
+    mac.continuous_ns += 200_000_000;
+    mac.wall_ns += 200_000_000;
     let mut fresh = Process::start(&path, &mac, [2; 16], &mut no_steps).unwrap();
-    second_at(&mut second, &mac, 2, 1);
-    fresh.append(&second);
+    fresh.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    drop(fresh);
+    old.restore();
+    let mut points = Points::new(&[]);
+    let range = MORNING + 60..MORNING + 62;
+    Reader::new()
+        .read_seconds(&path, range.clone(), &mut points)
+        .unwrap();
+    assert_eq!(points.count(), 2);
+
+    let _restarted = Process::start(&path, &mac, [3; 16], &mut no_steps).unwrap();
+    Reader::new()
+        .read_seconds(&path, range, &mut points)
+        .unwrap();
+
+    assert_eq!(points.count(), 2);
+}
+
+#[test]
+fn a_part_restored_after_a_fresh_seal_cannot_expire_the_fresh_tick_on_reboot() {
+    // Recover the old file on either side of the reboot and check both the reader and cleanup.
+    for recover_before_reboot in [true, false] {
+        check_restored_part(recover_before_reboot);
+    }
+}
+
+fn check_restored_part(recover_before_reboot: bool) {
+    // Both runs share a boot, but the second had to start without the first one's clock.
+    let scratch = Scratch::new("clock-restored");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let old = unreadable_part(&path, &mac);
+    period_set(&path, 60);
+    mac.wait(230);
+    let mut fresh = one_tick(&path, &mac, [2; 16], 2);
     fresh.appender.end();
     fresh
         .sealer
         .pass_last(&mac.reading(), &mut no_steps)
         .unwrap();
     drop(fresh);
-    std::fs::remove_dir(&source).unwrap();
-    std::fs::rename(&held, &source).unwrap();
+    old.restore();
+    let now = mac.wall_ns / SECOND_NS;
+    assert_only_second(&path, now);
+    if recover_before_reboot {
+        drop(Process::start(&path, &mac, [3; 16], &mut no_steps).unwrap());
+    }
+
+    mac.reboot(0);
+    let mut restarted = Process::start(&path, &mac, [4; 16], &mut no_steps).unwrap();
+    assert_only_second(&path, now);
+    restarted
+        .sealer
+        .pass(&mac.reading(), &mut no_steps)
+        .unwrap();
+
+    let kept = read_seconds(&path, &|_| false);
+    assert_eq!(kept.keys().copied().collect::<Vec<_>>(), [([2; 16], 0, 2)]);
+}
+
+#[test]
+fn a_restored_part_from_two_boots_ago_cannot_expire_a_fresh_minute() {
+    // Hide the old part for one boot. The fresh recorder has no clock to resume.
+    let scratch = Scratch::new("clock-deferred");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let old = unreadable_part(&path, &mac);
+    mac.reboot(0);
+    let mut fresh = one_tick(&path, &mac, [2; 16], 2);
+    assert_eq!(fresh.sealer.clock().progress_ns(), mac.continuous_ns);
+    fresh.appender.end();
+    fresh
+        .sealer
+        .pass_last(&mac.reading(), &mut no_steps)
+        .unwrap();
+    drop(fresh);
+    old.restore();
     mac.reboot(0);
 
     let mut restarted = Process::start(&path, &mac, [3; 16], &mut no_steps).unwrap();
@@ -278,7 +542,7 @@ fn a_week_forward_on_reboot_cannot_erase_the_last_day_of_readings() {
 
 /// Save the clock after ten seconds. Lose the recorder forty seconds later,
 /// then reboot with the wall clock an hour behind.
-fn restart_with_a_lagging_clock(path: &std::path::Path) -> (Mac, u64) {
+fn restart_with_a_lagging_clock(path: &Path) -> (Mac, u64) {
     let mut mac = Mac::booted_at(MORNING);
     let mut process = Process::start(path, &mac, [1; 16], &mut no_steps).unwrap();
     let offset_ns = process.sealer.clock().progress_ns() - mac.continuous_ns;

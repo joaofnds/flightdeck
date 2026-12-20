@@ -1332,9 +1332,13 @@ time (`recording_files/src/retention.rs`).
   and time spent powered off can produce the same change in date. Neither ages the recording.
   Any interval after the last saved clock in the previous boot that recovery cannot establish
   also goes uncounted. A reading can therefore survive longer than one calendar day.
-- **The saved clock.** The process saves the clock to `clock` at each seal: its value, and the boot,
-  continuous and wall clocks it was read at, followed by the CRC32C of those bytes, so a bit that
-  changed on disk reads as a lost clock. Replacement precedes retention. If publication fails,
+- **The saved clock.** The process saves `clock` after startup recovers all open parts
+  and at each seal. Readers then use the recovered time even if the user shortens the
+  period before the first seal. With an open part still pending, startup leaves the
+  previous clock in place so the next restart can recover time from that part.
+  The file holds the clock's value and the boot, continuous and wall clocks it was read at.
+  A CRC32C over those bytes lets a reader detect damage and treat the clock as lost.
+  Replacement precedes retention. If publication fails,
   the process reports the delay and leaves the files in place. A crash can leave a sealed
   minute newer than the saved clock.
 - **Recovering the clock.** A saved clock from this boot advances directly to the current
@@ -1346,14 +1350,18 @@ time (`recording_files/src/retention.rs`).
   part must pass recovery first. A failed scan gets one retry. If the scan still fails
   and no open part can establish the clock, startup fails without publishing a cutoff.
   Only a recording with neither a known stamp nor an open part starts at wall time.
+  When open parts remain but none can date the recording, the provisional clock starts
+  at this boot's uptime. A tick recovered later from the same boot still has a place
+  before the first new tick, even when it predates the new run by hours.
 - **The stamp.** Each file's name carries its newest second's place on the clock, in seconds. A
   name whose stamp passes 9,223,372,036, the last second whose place in nanoseconds a run's
   signed offset holds (the year 2262), is not a file of the recording, so no name can set a lost
   clock's floor past what the clock can hold. A run
   records its retention offset in its open file's header: the clock's value less the continuous
   clock, as the run starts. A second's place is that offset plus its continuous clock. A recovery
-  with several runs reads their headers to process earlier boots first. Within the current boot,
-  the later of the recorded and recovered offsets sets each open tick's place. A prior boot's
+  with several runs reads their headers to process earlier boots first. A run can raise
+  a lost clock during recovery. Once the offset is established, that same offset places
+  every open tick from the current boot, including parts that return after a repair. A prior boot's
   last tick keeps its recorded place, capped at the current clock. Earlier ticks keep their
   continuous-time distances from that tick. A verified open part can establish time since
   the last saved clock, including this boot's uptime after a restart. A delayed repair
