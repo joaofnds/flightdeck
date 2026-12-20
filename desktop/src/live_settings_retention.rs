@@ -8,7 +8,7 @@ use std::path::Path;
 
 use gpui::{Context, IntoElement, Stateful, div, prelude::*, px, rgb};
 use recording_files::directory::Directory;
-use recording_files::lifecycle::Cleanup;
+use recording_files::lifecycle::{Cleanup, root_open};
 use recording_files::retention::RetentionPeriod;
 
 use crate::charts::{self, BLUE, MUTED, ORANGE, PANEL, TEXT};
@@ -453,7 +453,8 @@ pub(crate) fn open_settings_retention_files_period(recording: &Path) -> io::Resu
 /// Saves `period` to the files recording at `recording`, which its process applies at its next
 /// seal.
 fn set_retention_save_files(recording: &Path, period: RetentionPeriod) -> io::Result<()> {
-    let root = Directory::open(recording)?;
+    // Settings can open before the collector. Either can create the private directory first.
+    let root = root_open(recording).map_err(io::Error::other)?;
     root.file().try_lock()?;
     period.write(&root)
 }

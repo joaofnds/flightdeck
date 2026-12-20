@@ -104,6 +104,24 @@ fn opening_settings_shows_the_period_the_recording_holds(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn a_period_chosen_before_the_collector_starts_survives_its_first_open(cx: &mut TestAppContext) {
+    // Goal: a first launch can save the period as soon as Settings offers the controls.
+    // Method: change it before the recording directory exists, then open it as the collector does.
+    let root = RetentionRoot {
+        path: recording_path("settings-before-collector"),
+    };
+    let mut harness = root.page(cx);
+
+    harness.driver.click_control("retention-increase");
+    Recording::open(&root.path).unwrap();
+
+    assert_eq!(root.period_seconds(), 2 * DAY_SECONDS);
+    assert!(harness.driver.reading_is_visible("retention:2:Days"));
+    assert!(!harness.driver.reading_is_visible("retention-notice"));
+    harness.teardown();
+}
+
+#[gpui::test]
 fn raising_the_amount_saves_a_longer_period(cx: &mut TestAppContext) {
     // Goal: the choice reaches what the recording process reads.
     // Method: raise the amount through a click and read the recording's period.
