@@ -99,8 +99,14 @@ fn memory_and_overview_fit_a_day_of_apps_before_the_hour_files_are_built() {
             let apps = points.ranked_apps(1).unwrap();
             assert_eq!(apps.ranked().len(), if minutes == 1 { 80 } else { 81 });
             assert_eq!(apps.evidence().refused, minutes * 60);
-            let sum: i64 = apps.ranked().iter().map(|app| apps.reading(app).sum).sum();
-            assert_eq!(sum, i64::try_from(minutes).unwrap() * 60 * 80 * (160 << 20));
+            for app in apps.ranked() {
+                let once = app.key.ends_with(b"/App00.app") || app.key.ends_with(b"/App80.app");
+                let ticks = if once { 60 } else { minutes * 60 };
+                assert_eq!(
+                    apps.reading(app).sum,
+                    i64::try_from(ticks).unwrap() * (160 << 20)
+                );
+            }
             if points.app_measures().contains(&3) {
                 let energy = points.ranked_apps(3).unwrap();
                 assert_eq!(energy.evidence().refused, minutes * (80 + 60));

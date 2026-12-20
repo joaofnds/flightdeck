@@ -87,9 +87,8 @@ impl Spans {
         }
     }
 
-    /// Bound retained child data across the entire query, including the
-    /// owner keys and ranking rows. Exhaustion refuses the whole answer.
-    fn charge(&self, left: &mut usize, previous: Option<&FileOwners>) -> Result<(), ReadError> {
+    /// Charge the file and its spans. Each owner is charged when its keys are shared.
+    fn charge_spans(&self, left: &mut usize) -> Result<(), ReadError> {
         charge(left, size_of::<SummarizedFile>())?;
         charge(left, selection_bytes(self.asked(), self.facts.as_ref()))?;
         charge(left, self.ticks.len().strict_mul(size_of::<(u64, u64)>()))?;
@@ -102,13 +101,6 @@ impl Spans {
         charge(left, allocated(&self.lines))?;
         charge(left, allocated(&self.gaps))?;
         charge(left, allocated(&self.owners))?;
-        let mut last = previous;
-        for owner in &self.owners {
-            charge(left, owner.kept_after(last))?;
-            if owner.has_shared_keys() {
-                last = Some(owner);
-            }
-        }
         for rows in self.summaries.values() {
             charge(left, allocated(rows))?;
         }
@@ -578,8 +570,8 @@ pub(super) struct SummarizedFile {
 }
 
 impl SummarizedFile {
-    /// Keep a full minute's checked machine readings and rankings at the requested
-    /// resolution before charging them to the fallback allowance.
+    /// Charge retained child data across the whole query. Share and charge
+    /// against the same preceding keys, even when losses intervene.
     fn retain_for(
         &mut self,
         level: Level,
@@ -587,7 +579,18 @@ impl SummarizedFile {
         previous: Option<&Self>,
     ) -> Result<(), ReadError> {
         let minute = matches!(self.name, FileName::Minute { .. });
-        let last = previous
+        if !minute && level < Level::TenMinutes {
+            return Ok(());
+        }
+        let fold = minute && self.spans.level == Level::TenSeconds && level >= Level::Minute;
+        let start = fold.then_some(self.spans.seconds.start);
+        if fold {
+            self.spans.reduce_minute()?;
+        }
+
+        charge(left, allocated(&self.coverage.sources))?;
+        self.spans.charge_spans(left)?;
+        let mut preceding = previous
             .filter(|file| matches!(file.name, FileName::Minute { .. }))
             .and_then(|file| {
                 file.spans
@@ -596,29 +599,18 @@ impl SummarizedFile {
                     .rfind(|owner| owner.has_shared_keys())
             })
             .map(Arc::as_ref);
-        if minute {
-            let fold = self.spans.level == Level::TenSeconds && level >= Level::Minute;
-            let start = fold.then_some(self.spans.seconds.start);
-            if start.is_some() {
-                self.spans.reduce_minute()?;
-            }
-            // A previous ten-second view can still share these owners with the cache.
-            let mut preceding = last;
-            for owner in &mut self.spans.owners {
+        for owner in &mut self.spans.owners {
+            if minute {
                 if let Some(packed) = owner.packed(start, preceding)? {
                     *owner = Arc::new(packed);
                 } else if let Some(last) = preceding {
                     FileOwners::share_cached(owner, last);
                 }
-                if owner.has_shared_keys() {
-                    preceding = Some(owner);
-                }
             }
-        }
-
-        if minute || level >= Level::TenMinutes {
-            charge(left, allocated(&self.coverage.sources))?;
-            self.spans.charge(left, last)?;
+            charge(left, owner.kept_after(preceding))?;
+            if owner.has_shared_keys() {
+                preceding = Some(owner);
+            }
         }
 
         Ok(())
