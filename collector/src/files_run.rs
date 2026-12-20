@@ -454,7 +454,7 @@ impl Acquisition {
                     "the recording was removed or moved while it recorded",
                 ));
             }
-            if self.seconds.is_some_and(|seconds| recorded.tick >= seconds) {
+            if self.record_at_limit(recorded.tick) {
                 let drained = collector.finish_when_drained()?;
                 assert!(drained);
                 return Ok(());
@@ -467,6 +467,10 @@ impl Acquisition {
             tick = recorded.following;
         }
         unreachable!("the collector ran past its tick bound");
+    }
+
+    fn record_at_limit(&self, tick: u64) -> bool {
+        self.seconds.is_some_and(|seconds| tick >= seconds)
     }
 
     /// Waits for tick `requested` of `schedule` and records it, reading the clock through `now`,
@@ -625,7 +629,7 @@ impl Acquisition {
         collector.read_battery(times.continuous_ns, &mut self.meter)?;
         collector.read_disks(times.continuous_ns, &mut self.meter)?;
         collector.read_system(&mut self.meter)?;
-        if self.seconds.is_some_and(|seconds| tick >= seconds) || stop::Stop::requested() {
+        if self.record_at_limit(tick) || stop::Stop::requested() {
             collector.read_last(&mut self.meter)?;
         } else {
             collector.read(&mut self.meter)?;
