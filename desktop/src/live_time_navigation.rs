@@ -14,6 +14,7 @@ const FORMAT: &str = "YYYY-MM-DD HH:MM:SS";
 pub(crate) struct TimeNavigation {
     pub(crate) field: Entity<TextInput>,
     _subscription: Subscription,
+    jump: Option<gpui::Task<()>>,
     pub(crate) error: Option<String>,
 }
 
@@ -56,6 +57,7 @@ impl LiveDashboard {
             {
                 page.jump_to_time(cx);
             } else if let Some(navigation) = &mut page.native.navigation {
+                navigation.jump = None;
                 if navigation.error.take().is_some() {
                     cx.notify();
                 }
@@ -64,6 +66,7 @@ impl LiveDashboard {
         self.native.navigation = Some(TimeNavigation {
             field,
             _subscription: subscription,
+            jump: None,
             error: None,
         });
     }
@@ -78,6 +81,22 @@ impl LiveDashboard {
 
     fn move_window_to(&mut self, action: Result<Navigation, String>, cx: &mut Context<Self>) {
         match action.and_then(|action| self.navigate_range(action, cx)) {
+            Ok(Some(task)) => {
+                if let Some(navigation) = &mut self.native.navigation {
+                    navigation.jump = Some(cx.spawn(async move |view, cx| {
+                        let result = task.await;
+                        if let Some(view) = view.upgrade() {
+                            view.update(cx, |page, cx| page.move_window_done(result, cx));
+                        }
+                    }));
+                }
+            }
+            result => self.move_window_done(result.map(|_| ()), cx),
+        }
+    }
+
+    fn move_window_done(&mut self, result: Result<(), String>, cx: &mut Context<Self>) {
+        match result {
             Ok(()) => self.native.close_time_menu(),
             Err(error) => {
                 if let Some(navigation) = &mut self.native.navigation {

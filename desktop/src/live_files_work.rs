@@ -181,6 +181,64 @@ impl LiveDashboard {
         }
     }
 
+    /// A clock change can put a retained reading before the usual wall window.
+    /// Read just that second before moving the hold. A later request retires this one.
+    pub(crate) fn files_jump(
+        &mut self,
+        range: super::Range,
+        second: u64,
+        cx: &mut Context<Self>,
+    ) -> Result<impl Future<Output = Result<(), String>> + use<>, String> {
+        assert!(!self.files_pending());
+        let route = self.files_page_route().ok_or("no recording to navigate")?;
+        let selection = self.page_selection(route);
+        let chart = self
+            .files_chart
+            .as_mut()
+            .ok_or("no recording to navigate")?;
+        chart.work.owner = Arc::default();
+        let owner = Arc::downgrade(&chart.work.owner);
+        let recording = chart.recording.clone();
+        let serial = Arc::clone(&chart.window.serial);
+        let executor = cx.background_executor().clone();
+        let cancellation = owner.clone();
+        let worker = cx.background_executor().spawn(async move {
+            assert!(!executor.is_main_thread());
+            let Ok(_guard) = serial.lock() else {
+                unreachable!("the preceding read finished");
+            };
+            let mut reader = Reader::new();
+            reader.cancel_with(cancellation);
+            let mut points = super::Points::new(&[]);
+            reader.read_seconds(&recording, second..second + 1, &mut points)?;
+            Ok(points.count() > 0)
+        });
+
+        // The picker owns this future. Dismissing it cancels the update too.
+        let view = cx.weak_entity();
+        let mut application = cx.to_async();
+        Ok(async move {
+            let result = worker.await;
+            let view = view.upgrade().ok_or("window closed")?;
+            view.update(&mut application, |page, cx| {
+                if owner.upgrade().is_none()
+                    || page.files_pending()
+                    || page.files_page_route() != Some(route)
+                    || page.page_selection(route) != selection
+                {
+                    return Err("the page changed".into());
+                }
+
+                if !result.map_err(|error| FilesError::Read(error).to_string())? {
+                    return Err("second outside the retained range".into());
+                }
+
+                page.navigate_range_apply(range, second, cx);
+                Ok(())
+            })
+        })
+    }
+
     /// Replacing the waiting task cancels the previous preview's timer. A file
     /// wake replaces it with a worker immediately, as does leaving the plot.
     pub(super) fn check_after_preview(&mut self, route: &'static str, cx: &mut Context<Self>) {

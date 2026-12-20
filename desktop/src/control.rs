@@ -501,11 +501,23 @@ async fn respond_executed(
     dashboard: &Entity<LiveDashboard>,
     cx: &mut gpui::AsyncWindowContext,
 ) -> Option<String> {
-    let result = if words.first() == Some(&"open-recording") {
-        let opening = cx
-            .update(|_, cx| actions::open_recording(line, dashboard, cx))
-            .ok()?;
-        let result = match opening {
+    let pending = match words {
+        ["open-recording", ..] => Some(
+            cx.update(|_, cx| actions::open_recording(line, dashboard, cx))
+                .ok()?,
+        ),
+        [
+            "range",
+            "at" | "previous" | "pan" | "zoom-in" | "zoom-out",
+            ..,
+        ] => Some(
+            cx.update(|_, cx| respond_navigation(words, dashboard, cx))
+                .ok()?,
+        ),
+        _ => None,
+    };
+    let result = if let Some(pending) = pending {
+        let result = match pending {
             Ok(task) => task.await.map(|()| Value::Null),
             Err(error) => Err(error),
         };
@@ -527,6 +539,32 @@ async fn respond_executed(
     Some(match result {
         Ok(value) => success(&value),
         Err(error) => failure(&error),
+    })
+}
+
+fn respond_navigation(
+    words: &[&str],
+    dashboard: &Entity<LiveDashboard>,
+    cx: &mut App,
+) -> Result<gpui::Task<Result<(), String>>, String> {
+    use crate::time_range::Navigation;
+    let action = match words {
+        [_, "at", second] => Navigation::At(second.parse().map_err(|_| "expected a Unix second")?),
+        [_, "pan", offset] => Navigation::Pan(
+            offset
+                .parse()
+                .map_err(|_| "expected a signed offset in seconds")?,
+        ),
+        [_, "previous"] => Navigation::Previous,
+        [_, "zoom-in"] => Navigation::ZoomIn,
+        [_, "zoom-out"] => Navigation::ZoomOut,
+        _ => return Err("invalid range navigation arguments".into()),
+    };
+    let pending = dashboard.update(cx, |page, cx| page.navigate_range(action, cx))?;
+
+    Ok(match pending {
+        Some(jump) => cx.spawn(async move |_| jump.await),
+        None => gpui::Task::ready(Ok(())),
     })
 }
 
@@ -955,24 +993,6 @@ fn execute_range(
 ) -> Result<Value, String> {
     match word(words, 1)? {
         "menu" | "input" | "extended" => return execute_time_menu(words, dashboard, window, cx),
-        "at" | "previous" | "pan" | "zoom-in" | "zoom-out" => {
-            use crate::time_range::Navigation;
-            let action = match words {
-                [_, "at", second] => {
-                    Navigation::At(second.parse().map_err(|_| "expected a Unix second")?)
-                }
-                [_, "pan", offset] => Navigation::Pan(
-                    offset
-                        .parse()
-                        .map_err(|_| "expected a signed offset in seconds")?,
-                ),
-                [_, "previous"] => Navigation::Previous,
-                [_, "zoom-in"] => Navigation::ZoomIn,
-                [_, "zoom-out"] => Navigation::ZoomOut,
-                _ => return Err("invalid range navigation arguments".into()),
-            };
-            dashboard.update(cx, |dashboard, cx| dashboard.navigate_range(action, cx))?;
-        }
         "less" => dashboard.update(cx, |dashboard, cx| dashboard.range_custom_step(-1, cx)),
         "more" => dashboard.update(cx, |dashboard, cx| dashboard.range_custom_step(1, cx)),
         "reset" => {

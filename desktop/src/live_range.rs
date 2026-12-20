@@ -8,32 +8,51 @@ use crate::chart_axes::TimeWindow;
 use crate::charts::{self, BLUE};
 use crate::live_dashboard::{Drag, LiveDashboard};
 use crate::live_hover::Origin;
-use crate::time_range::Range;
+use crate::time_range::{Navigation, Range};
 
 /// How far the pointer may move, across or down, between a press and its release for the two
 /// to be a click rather than a drag.
 pub(crate) const CLICK_TRAVEL_MAX: Pixels = px(3.0);
 
 impl LiveDashboard {
-    /// Move the hold and the window together before scheduling the read.
+    /// Moving the hold before the usual wall window needs proof of a retained tick.
     pub(crate) fn navigate_range(
         &mut self,
-        action: crate::time_range::Navigation,
+        action: Navigation,
         cx: &mut Context<Self>,
-    ) -> Result<(), String> {
+    ) -> Result<Option<impl Future<Output = Result<(), String>> + use<>>, String> {
         if self.files_pending() {
             return Err("wait for the current page".into());
         }
+
         let anchor = self.range_anchor().ok_or("no recording to navigate")?;
         let window = self.view_window().ok_or("no chart range")?;
         let (range, second) = anchor.navigate(window, self.pinned_second(), action)?;
+        let moving = matches!(
+            action,
+            Navigation::At(_) | Navigation::Pan(_) | Navigation::Previous
+        );
+        if moving && second < anchor.reach_first() {
+            return self.files_jump(range, second, cx).map(Some);
+        }
+
+        self.navigate_range_apply(range, second, cx);
+        Ok(None)
+    }
+
+    /// Move the hold and the window together before scheduling the read.
+    pub(crate) fn navigate_range_apply(
+        &mut self,
+        range: Range,
+        second: u64,
+        cx: &mut Context<Self>,
+    ) {
         // A held tick names its run too. Replacing it with a wall second
         // would select a different reading after a restart in that second.
         if self.pinned_second() != Some(second) {
             self.pin_second(second, cx);
         }
         self.set_range(range, cx);
-        Ok(())
     }
 
     /// Starts selecting a stretch on `chart`, from the second under the pointer.

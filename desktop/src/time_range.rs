@@ -44,8 +44,8 @@ pub struct Anchor {
 }
 
 impl Anchor {
-    /// The oldest second a range may show.
-    fn reach_first(&self) -> u64 {
+    /// The oldest wall second reachable without checking for a retained reading.
+    pub(crate) fn reach_first(&self) -> u64 {
         assert!(self.reach_seconds > 0);
         self.context_last.saturating_sub(self.reach_seconds - 1)
     }
@@ -138,7 +138,13 @@ impl Range {
             }
             Self::Between { first, last } => (first, last.min(anchor.context_last)),
         };
-        let first = first.max(reach_first);
+        // A hold can predate the usual wall window after a clock change.
+        // Keep its explicit interval, still bounded by the recording's reach.
+        let first = if anchor.selected < reach_first {
+            first.max(last.saturating_sub(anchor.reach_seconds - 1))
+        } else {
+            first.max(reach_first)
+        };
         if last < first {
             return history;
         }
@@ -165,13 +171,13 @@ impl Range {
         if drawn.first <= anchor.selected {
             return drawn;
         }
-        let seconds = match self {
+        let seconds = match self.shown(anchor.reach_seconds) {
             Self::History => HISTORY_SECONDS,
             Self::Last(seconds) => seconds,
             Self::Between { .. } => return self.window(anchor),
         };
 
-        let reach_first = anchor.reach_first();
+        let reach_first = anchor.reach_first().min(anchor.selected);
         let first = window_around(anchor, seconds).first.max(reach_first);
         let last = first
             .saturating_add(seconds.saturating_sub(1))
@@ -204,12 +210,18 @@ impl Anchor {
         pinned: Option<u64>,
         action: Navigation,
     ) -> Result<(Range, u64), String> {
-        let oldest = self.reach_first();
         let latest = self.context_last;
         let width = self.reach_seconds.min(latest + 1);
         let focus = pinned
             .filter(|&second| window.contains(second))
             .unwrap_or(window.first + window.span - 1);
+        let reach_first = self.reach_first();
+        let oldest = match action {
+            Navigation::At(second) => reach_first.min(second),
+            // At the wall limit, let the recording decide whether the next tick exists.
+            Navigation::Pan(_) | Navigation::Previous if focus <= reach_first => 0,
+            _ => reach_first.min(window.first),
+        };
         let span = match action {
             Navigation::ZoomIn => window.span.div_ceil(2).max(SHORTEST_SECONDS),
             Navigation::ZoomOut => window.span * 2,
@@ -432,6 +444,27 @@ mod tests {
             TimeWindow {
                 first: 196_401,
                 span: 3600
+            }
+        );
+    }
+
+    #[test]
+    fn a_long_range_around_an_older_hold_stays_within_the_retention_period() {
+        // A clock jump leaves the held tick far before the ordinary minute.
+        // Ask for a week and check that only a minute around the tick is read.
+        let anchor = Anchor {
+            selected: 10_000,
+            context_last: 17_280_000,
+            reach_seconds: 60,
+        };
+
+        let window = Range::minutes(10_080).held_window(&anchor);
+
+        assert_eq!(
+            window,
+            TimeWindow {
+                first: 10_000,
+                span: 60
             }
         );
     }

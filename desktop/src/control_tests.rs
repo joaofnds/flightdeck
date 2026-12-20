@@ -2581,6 +2581,186 @@ fn extended_ranges_find_an_older_app_across_midnight_and_return_to_live(cx: &mut
 }
 
 #[gpui::test]
+fn a_jump_finds_a_retained_reading_after_the_clock_moves_ahead(cx: &mut TestAppContext) {
+    // Find Alpha in the earlier run after the clock jumps past the retention period.
+    // Jump to its last reading, switch pages and zoom without losing it.
+    let mut harness = ControlHarness::after_clock_jump(cx);
+    let driver = &mut harness.driver;
+
+    driver.result("range at 172799");
+    let app = driver.page_row("apps", "app-selector");
+
+    assert_eq!(app["label"], "Alpha");
+    let page = driver.page();
+    assert_eq!(page["shown_second"], 172_799);
+    assert_eq!(page["held_second"], 172_799);
+    assert_eq!(page["range_minutes"], 15);
+
+    driver.result("range zoom-in");
+
+    let zoomed = driver.page();
+    assert_eq!(zoomed["held_second"], 172_799);
+    assert_eq!(zoomed["first_second"], 172_799);
+    assert_eq!(zoomed["last_second"], 173_248);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_pan_between_retained_readings_moves_the_hold_and_the_range(cx: &mut TestAppContext) {
+    // Pan back one tick in the run before the clock jump and return to it.
+    // Both chart edges must move with the held reading.
+    let mut harness = ControlHarness::after_clock_jump(cx);
+    let driver = &mut harness.driver;
+    driver.result("range at 172799");
+
+    driver.result("range pan -1");
+    let earlier = driver.page();
+    driver.result("range pan 1");
+    let returned = driver.page();
+
+    assert_eq!(earlier["held_second"], 172_798);
+    assert_eq!(earlier["first_second"], 172_798);
+    assert_eq!(earlier["last_second"], 173_697);
+    assert_eq!(returned["held_second"], 172_799);
+    assert_eq!(returned["first_second"], 172_799);
+    assert_eq!(returned["last_second"], 173_698);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn the_previous_interval_finds_a_retained_tick_before_the_clock_jump(cx: &mut TestAppContext) {
+    // Two runs end fifteen minutes apart. Step back from the second run
+    // and check that the first run's last tick holds the previous interval.
+    let mut harness = ControlHarness::after_clock_jump(cx);
+    let driver = &mut harness.driver;
+    driver.result("range at 172799");
+
+    driver.result("range previous");
+
+    let page = driver.page();
+    assert_eq!(page["held_second"], 171_899);
+    assert_eq!(page["first_second"], 171_899);
+    assert_eq!(page["last_second"], 172_798);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_pan_into_the_clock_jump_leaves_the_last_retained_reading_in_place(cx: &mut TestAppContext) {
+    // The second after the earlier run was never read. Pan to it and check
+    // that a refusal leaves both the hold and the window in place.
+    let mut harness = ControlHarness::after_clock_jump(cx);
+    let driver = &mut harness.driver;
+    driver.result("range at 172799");
+
+    let reply = driver.send("range pan 1");
+
+    assert_eq!(reply, Some(failure("second outside the retained range")));
+    let page = driver.page();
+    assert_eq!(page["held_second"], 172_799);
+    assert_eq!(page["first_second"], 172_799);
+    assert_eq!(page["last_second"], 173_698);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn the_picker_opens_the_second_exactly_one_retention_period_old(cx: &mut TestAppContext) {
+    // Keep the tick before a minute's sleep at the inclusive retention cutoff.
+    // Click Go and check the held reading and the width of the one-minute chart.
+    let mut harness = ControlHarness::at_retention_cutoff(cx);
+    let driver = &mut harness.driver;
+    driver.result("range menu");
+    let time = crate::live_time_navigation::local_text(9_940).unwrap();
+    driver.result(&format!("range input {time}"));
+    let go = driver.context.debug_bounds("Go").unwrap();
+
+    driver
+        .context
+        .simulate_click(go.center(), gpui::Modifiers::none());
+    driver.context.run_until_parked();
+
+    let page = driver.page();
+    assert_eq!(page["held_second"], 9_940);
+    assert_eq!(page["first_second"], 9_940);
+    assert_eq!(page["last_second"], 9_999);
+    assert!(driver.context.debug_bounds("time-local").is_none());
+    let sensor = driver.page_row("cpu", "temperature");
+    assert_eq!(sensor["readings"][0]["reading"], "50.0 °C");
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_pan_returns_to_the_tick_exactly_one_retention_period_old(cx: &mut TestAppContext) {
+    // Step forward from the cutoff into the ordinary minute, then back.
+    // The full minute and the held reading must return together.
+    let mut harness = ControlHarness::at_retention_cutoff(cx);
+    let driver = &mut harness.driver;
+    driver.result("range at 9940");
+
+    driver.result("range pan 1");
+    let later = driver.page();
+    driver.result("range pan -1");
+    let returned = driver.page();
+
+    assert_eq!(later["held_second"], 9_941);
+    assert_eq!(later["first_second"], 9_941);
+    assert_eq!(later["last_second"], 10_000);
+    assert_eq!(returned["held_second"], 9_940);
+    assert_eq!(returned["first_second"], 9_940);
+    assert_eq!(returned["last_second"], 9_999);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_jump_refuses_an_expired_tick_beside_a_retained_one(cx: &mut TestAppContext) {
+    // Both ticks are still on disk. Jump one second before the cutoff
+    // and check that the view stays on the retained tick.
+    let mut harness = ControlHarness::at_retention_cutoff(cx);
+    let driver = &mut harness.driver;
+    driver.result("range at 9940");
+
+    let reply = driver.send("range at 9939");
+
+    assert_eq!(reply, Some(failure("second outside the retained range")));
+    assert_eq!(driver.page()["held_second"], 9_940);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn closing_the_picker_cancels_the_jump_before_the_recording_answers(cx: &mut TestAppContext) {
+    // A dismissed picker leaves the view alone. Submit the cutoff and press
+    // Escape before letting the worker finish.
+    let mut harness = ControlHarness::at_retention_cutoff(cx);
+    let driver = &mut harness.driver;
+    driver.submit_time(9_940);
+
+    driver.context.update(|window, cx| {
+        window.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx);
+    });
+    driver.context.run_until_parked();
+
+    assert!(driver.context.debug_bounds("time-local").is_none());
+    assert!(driver.page()["held_second"].is_null());
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_jump_keeps_a_newer_pin_chosen_before_the_recording_answers(cx: &mut TestAppContext) {
+    // Supersede the cutoff lookup with a pin on the chart before the worker
+    // can publish. The view must still show the newer pin after the reply.
+    let mut harness = ControlHarness::at_retention_cutoff(cx);
+    let driver = &mut harness.driver;
+    driver.submit_time(9_940);
+
+    driver.view.update(&mut driver.context, |page, cx| {
+        page.pin_second(10_000, cx);
+    });
+    driver.context.run_until_parked();
+
+    assert_eq!(driver.page()["held_second"], 10_000);
+    harness.teardown();
+}
+
+#[gpui::test]
 fn extended_ranges_stop_at_the_oldest_retained_second(cx: &mut TestAppContext) {
     // Step a six-hour chart back exactly one width, then pan to the oldest
     // retained second. A jump before the boundary must leave the view alone.
@@ -3807,6 +3987,53 @@ struct ControlHarness {
 }
 
 impl ControlHarness {
+    /// Two runs with Alpha fifteen minutes apart, then one without it after
+    /// the wall clock moves ahead by more than the retention period.
+    fn after_clock_jump(cx: &mut TestAppContext) -> Self {
+        let mut harness = Self::setup(cx);
+        {
+            let recording = Recording::open(&harness.driver.recording).unwrap();
+            append_every_reading_of_apps(&recording, [3; 16], 171_897, 2);
+            append_every_reading_of_apps(&recording, [2; 16], 172_797, 2);
+        }
+        harness.driver.draw_every_reading_of_apps_to(17_279_999, 1);
+        harness
+    }
+
+    /// Two consecutive ticks, then a minute to wake. The second tick is
+    /// exactly sixty seconds old on both the retention clock and the wall.
+    fn at_retention_cutoff(cx: &mut TestAppContext) -> Self {
+        use recording_files::directory::Directory;
+        use recording_files::retention::{Clock, ClockReading, RetentionPeriod};
+
+        let mut harness = Self::setup(cx);
+        let path = harness.driver.recording.with_extension("cutoff");
+        let text = "cpus 1 1
+                    second 9939
+                    reading cpu_celsius 40
+                    second 9940
+                    reading cpu_celsius 50
+                    wake 10000
+                    reading cpu_celsius 70";
+        recording_files::stated::write(text, &path).unwrap();
+        let root = Directory::open(&path).unwrap();
+        RetentionPeriod::from_seconds(60)
+            .unwrap()
+            .write(&root)
+            .unwrap();
+        let wake = ClockReading {
+            boot: 1,
+            continuous_ns: 62_000_000_000,
+            wall_ns: 10_000_000_000_000,
+        };
+        Clock::lost(&wake, 62).write(&root).unwrap();
+        harness
+            .driver
+            .result(&format!("open-recording {}", path.display()));
+
+        harness
+    }
+
     /// Enable profiling and fill Overview so a wheel over its charts reaches the list.
     fn scrollable(cx: &mut TestAppContext) -> Self {
         let mut harness = Self::setup(cx);
@@ -3879,6 +4106,16 @@ struct ControlDriver {
 }
 
 impl ControlDriver {
+    /// Submit the time without advancing the worker that checks it.
+    fn submit_time(&mut self, second: u64) {
+        self.result("range menu");
+        let time = crate::live_time_navigation::local_text(second).unwrap();
+        self.result(&format!("range input {time}"));
+        self.context.update(|window, cx| {
+            window.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx);
+        });
+    }
+
     fn load_overnight(&mut self, label: &str) {
         let root = recording_path(label);
         std::fs::create_dir(&root).unwrap();
