@@ -1,6 +1,6 @@
 # R7 on AC power, 14 December 2026
 
-**Stop the switch.** Keep the current default. The private candidate met the short recorder CPU, hidden desktop CPU and visible Overview CPU limits. One Apps run reported 874 missed starts out of 1,630 despite saving every tick. The ranked trials timed work inside the app. Actual presentation and the first frame a user sees after reopening still need measurement.
+**This candidate did not clear R7.** The private candidate met the short recorder CPU, hidden desktop CPU and visible Overview CPU limits. One Apps run reported 874 missed starts out of 1,630 despite saving every tick. The ranked trials timed work inside the app. Actual presentation and the first frame a user sees after reopening still need measurement.
 
 The [measurement contract](implementation-plan.md#measurement-contract) sets the limits. The [preflight record](https://github.com/joaofnds/boards/issues/520) holds the individual timings, misses, resource counters and recording digests. The [discovery investigation](https://github.com/joaofnds/boards/issues/386) tracks the discrepancy.
 
@@ -89,4 +89,4 @@ After minimizing 60-minute Overview for 61 seconds, one `profile-cycle` per buil
 
 ## What remains open
 
-Keep the switch blocked. Verify actual presentation, including hover and the first frame after reopening, with 20 observations per condition after 1 minute, 20 minutes and over an hour hidden. Use the isolated test agent and verify the full process count throughout. Repeat on battery and across sleep and wake. Check GPU, network, combined resource use, capacity, recovery and release behavior on the same candidate. Daily storage and tick loss require the full-day observation in O1.
+For [R7](implementation-plan.md#switch-decision), verify actual presentation, including hover and the first frame after reopening, with 20 observations per condition after 1 minute, 20 minutes and over an hour hidden. Use the isolated test agent and verify the full process count throughout. Repeat on battery and across sleep and wake. Check GPU, network, combined resource use, capacity, recovery and release behavior on the same candidate. Daily storage and tick loss require the full-day observation in O1.

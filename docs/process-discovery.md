@@ -1,6 +1,6 @@
 # Which process starts reach a recording?
 
-**Keep the release switch closed.** Durability covers what the collector recorded. A job can still start and finish between observations. The recorder now [follows forks while sources open and during sampling](collector.md#one-tick) and [preserves buffered events on Quit](collector.md#stopping-and-failing). The [discovery checks](#discovery-checks) cover short jobs and builds. They do not establish the other [release conditions](implementation-plan.md#measurement-contract).
+**The 0.6.12 recorder caught all 32 independently identified build processes in the [release check](https://github.com/joaofnds/boards/issues/386#issuecomment-7889634943).** A job can still start and finish between observations. The recorder [follows forks while sources open and during sampling](collector.md#one-tick) and [preserves buffered events on Quit](collector.md#stopping-and-failing). The [discovery checks](#discovery-checks) cover short jobs and builds. They do not establish the other [release conditions](implementation-plan.md#measurement-contract).
 
 **Unsettled for the [original Apps run](r7-ac.md#ranked-interaction).** The estimate of 874 missed starts out of 1,630 has no independent list of jobs, lifetimes or pending events. The experiment below deliberately uses those group sizes to test whether shutdown alone can produce a loss that large. It cannot identify what happened in that earlier run or attribute the result to Apps.
 

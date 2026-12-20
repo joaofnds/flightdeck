@@ -1,8 +1,8 @@
 # Flightdeck incident baseline
 
-**Keep the architecture. Hold the switch to files.** Sixteen short jobs used 717.848 ms of CPU. The collector obtained verified final counters for all of them. The recording kept their identities and lost the totals. A range ranking then showed zero CPU. Two other experiments isolated failures in grouping and summary coverage. Each has a narrower repair than replacing the recorder, storage engine or desktop.
+**The baseline failed preflight.** Sixteen short jobs used 717.848 ms of CPU. The collector obtained verified final counters for all of them. The recording kept their identities and lost the totals. A range ranking then showed zero CPU. Two other experiments isolated failures in grouping and summary coverage. Each has a narrower repair than replacing the recorder, storage engine or desktop.
 
-This completes [phase 0](implementation-plan.md#phase-0-baseline). [R7](implementation-plan.md#switch-decision) is now required before the switch. The opt-in files path still fails preflight. No default, file format, collection policy, chart or installation changed.
+This [phase 0](implementation-plan.md#phase-0-baseline) experiment ran when files were opt-in. The [files recorder has since shipped](implementation-plan.md#switch-decision). Keep the results below for comparison with a candidate.
 
 ## Short jobs
 

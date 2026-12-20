@@ -170,9 +170,10 @@ cargo build --release
 
 ## Release
 
-Before tagging a version that switches the default recording to files, require the
-[recording and display preflight](docs/implementation-plan.md#switch-decision) to pass
-on that candidate. The [baseline](docs/phase-0.md) identifies the failures to repeat.
+Flightdeck records to files by default. Use the [recording and display checklist](docs/r7.md#release-checklist)
+to verify a candidate against the [R7 requirements](docs/implementation-plan.md#switch-decision).
+Record missing observations separately. A published version alone cannot establish
+that these checks passed.
 
 Pushing a tag `<version>`, such as `0.2.0`, releases the commit it names through
 `.github/workflows/release.yml`. The version is `CFBundleShortVersionString` in
