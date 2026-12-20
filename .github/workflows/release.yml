@@ -22,9 +22,8 @@ jobs:
   # A run cancelled by a newer push to main refuses the release too, which a rerun can retry.
   wait-for-check:
     runs-on: ubuntu-26.04
-    # Check takes 10 to 25 minutes once main's cache is warm, and a cold run that takes longer
-    # refuses the release, which a rerun after check ends can retry.
-    timeout-minutes: 35
+    # Use the hosted runner's six hours. A Mac can queue before its two-hour build starts.
+    timeout-minutes: 360
     permissions:
       actions: read
     outputs:
@@ -35,9 +34,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # Polls every 30 seconds for 30 minutes, inside the job's limit. A missing run reads
-          # as "null null null", and a run that has not ended has an empty conclusion.
-          for attempt in $(seq 1 60); do
+          # Poll once at the deadline too. Leave five minutes for a slow last request.
+          while true; do
+            poll_started=$SECONDS
             run="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow check.yml \
               --commit "$GITHUB_SHA" --event push --branch main --limit 1 \
               --json status,conclusion,databaseId \
@@ -51,14 +50,17 @@ jobs:
               echo "::error::Check on main ended as ${state#* } for $GITHUB_SHA."
               exit 1
             fi
+            # An empty list reads as "null null null". A tag alone never starts check.
+            if [ "$state" = "null null" ] && (( poll_started >= 30 * 60 )); then
+              echo "::error::Check never ran on main for $GITHUB_SHA."
+              exit 1
+            fi
+            if (( poll_started >= 355 * 60 )); then
+              echo "::error::Check on main did not end for $GITHUB_SHA within 355 minutes."
+              exit 1
+            fi
             sleep 30
           done
-          if [ "$state" = "null null" ]; then
-            echo "::error::Check never ran on main for $GITHUB_SHA."
-            exit 1
-          fi
-          echo "::error::Check on main did not end for $GITHUB_SHA within 30 minutes."
-          exit 1
 
   # The release ships the bundle the desktop job of check built and checked for the tagged
   # commit, so the commit is built once. That job restores main's cache, so the bundle links

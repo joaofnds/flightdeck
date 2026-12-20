@@ -185,9 +185,11 @@ just release minor
 git push origin main 0.3.0
 ```
 
-The workflow waits for check to pass on the tagged commit on `main`, attaches the bundle
-that check built for it to the release as `Flightdeck_<version>_aarch64.zip`, so no commit is
-built twice, and writes the `flightdeck@<version>` and `flightdeck` casks to
+The release waits up to 30 minutes for the tagged commit's check on `main` to appear
+and up to 355 minutes in total for it to pass, including time in the queue. A failed
+or cancelled check stops the release. Once the check passes, the workflow attaches
+the bundle it built as `Flightdeck_<version>_aarch64.zip` and writes the
+`flightdeck@<version>` and `flightdeck` casks to
 [joaofnds/homebrew-tap](https://github.com/joaofnds/homebrew-tap).
 See the [installation instructions](README.md#install).
 

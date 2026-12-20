@@ -76,6 +76,66 @@ jobs:
             abort "At #{seconds}s expected exit #{expected}, got #{$?} for #{builds}"
           end
           RUBY
+      - name: Check that a release waits for a slow check on main
+        run: |
+          ruby -ryaml -rtempfile <<'RUBY'
+          # Goal: only a passed check hands its run ID to the release, even after 30 minutes.
+          # Method: run the release step with GitHub replies driven by a simulated clock.
+          jobs = YAML.load_file(".github/workflows/release.yml").fetch("jobs")
+          wait = jobs.fetch("wait-for-check")
+          step = wait.fetch("steps").find { |item| item["id"] == "check" }.fetch("run")
+          clock = <<~'BASH'
+            unset SECONDS
+            SECONDS=0
+            sleep() {
+              # A terminal result must stop the poll immediately, even on failure.
+              if (( SECONDS >= FINISHES )); then exit 125; fi
+              SECONDS=$((SECONDS + $1))
+              if (( SECONDS >= JOB_LIMIT )); then exit 124; fi
+            }
+            gh() {
+              # An unfiltered listing also contains a newer success for another commit.
+              for filter in "--commit $GITHUB_SHA" "--branch main" "--event push" \
+                "--workflow check.yml"; do
+                if [[ " $* " != *" $filter "* ]]; then echo "completed success 456"; return; fi
+              done
+              if (( SECONDS < APPEARS )); then echo "null null null"
+              elif (( SECONDS < FINISHES )); then echo "in_progress  123"
+              else echo "completed $RESULT 123"
+              fi
+            }
+          BASH
+          check = YAML.safe_load(File.read(".github/workflows/check.yml"), aliases: true)
+          verdict = check.fetch("jobs").fetch("verdict")
+          longest = verdict.fetch("needs").map do |job|
+            check.fetch("jobs").fetch(job).fetch("timeout-minutes")
+          end.max
+          full_run = (longest + verdict.fetch("timeout-minutes")) * 60
+          passed = [0, "run-id=123\n"]
+          refused = [1, ""]
+          failures = []
+          [
+            [0, 2462, "success", passed],
+            [30 * 60, 30 * 60 + full_run, "success", passed],
+            [0, 37 * 60 + full_run, "success", passed],
+            [0, 355 * 60, "success", passed],
+            [0, 0, "failure", refused],
+            [0, 0, "cancelled", refused],
+            [31 * 60, 31 * 60, "success", refused],
+            [0, 360 * 60, "success", refused]
+          ].each do |appears, finishes, result, expected|
+            Tempfile.create("release-output") do |output|
+              env = {"GITHUB_OUTPUT" => output.path, "GITHUB_SHA" => "25e4a8d2", "RESULT" => result,
+                     "APPEARS" => appears.to_s, "FINISHES" => finishes.to_s,
+                     "JOB_LIMIT" => (wait.fetch("timeout-minutes") * 60).to_s}
+              system(env, "bash", "-eo", "pipefail", "-c", clock + step, out: File::NULL)
+              actual = [$?.exitstatus, output.read]
+              next if actual == expected
+              failures << "#{result} at #{finishes}s: #{actual.inspect} != #{expected.inspect}"
+            end
+          end
+          abort failures.join("\n") unless failures.empty?
+          RUBY
       - name: Check that Homebrew refuses Macs below the app's minimum before downloading
         env:
           HOMEBREW_NO_AUTO_UPDATE: '1'
