@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 
 use recording_files::column::ColumnFile;
+use recording_files::directory::Directory;
 use recording_files::lifecycle::{
     InProcessBuild, Outcome, Recording, Run, Sealer, Shared, no_steps,
 };
@@ -10,7 +11,7 @@ use recording_files::machine::code;
 use recording_files::minute::{MINUTE_MAGIC, ids};
 use recording_files::names::{FileName, name_parse};
 use recording_files::read::ReadingName;
-use recording_files::retention::ClockReading;
+use recording_files::retention::{Clock, ClockReading, RetentionPeriod};
 use recording_files::second::{MachineValue, Second, Series, USER_NS};
 
 use super::app_list_tests::bundle_key;
@@ -27,7 +28,9 @@ use crate::chart_axes::TimeWindow;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::close_dashboard_window;
 use crate::live_hover::Target;
-use crate::live_projection::files_projection::tests::{appender_start, recording_path, tick_at};
+use crate::live_projection::files_projection::tests::{
+    append_fans, appender_start, recording_path, tick_at,
+};
 use crate::live_request::AppKey;
 use crate::time_range::Range;
 
@@ -351,6 +354,85 @@ fn an_app_peak_names_the_tick_behind_a_span_mean(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_peak_in_the_first_partial_span_holds_the_first_tied_reading_in_view(cx: &mut TestAppContext) {
+    // Clip the span just after a hotter tick and pick a peak that two runs tied in view.
+    let recording = recording_path("files-hold-leading-peak");
+    let opened = Recording::open(&recording).unwrap();
+    let first = MORNING + 4;
+    let last = MORNING + 3_482;
+    append_readouts(&opened, first - 1, [(99.0, 0), (90.0, 0)]);
+    append_run_readouts(&opened, [2; 16], first, [(90.0, 0)]);
+    append_run_readouts(&opened, [3; 16], MORNING + 10, [(60.0, 0)]);
+    append_run_readouts(&opened, [4; 16], last, [(50.0, 0)]);
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording, last + 1);
+    page.update(&mut context, |page, cx| {
+        page.select_range(Range::Between { first, last }, cx);
+    });
+    narrowed_to_spans(&page, &mut context, 450.0);
+    context.simulate_resize(gpui::size(gpui::px(450.0), gpui::px(6000.0)));
+    context.run_until_parked();
+
+    open_chart_data(&mut context, "chart-data:live-cpu-temperature");
+    context.simulate_keystrokes("tab enter");
+    context.run_until_parked();
+
+    let held = page.read_with(&context, |page, _| {
+        page.reading_target().and_then(Target::name)
+    });
+    assert_eq!(
+        held,
+        Some(ReadingName {
+            wall_second: first,
+            run: [1; 16],
+            part: 0,
+            tick: 1,
+        })
+    );
+    assert_peak_legend(&mut context);
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_peak_in_a_cut_span_can_be_held_when_the_plot_has_no_readings(cx: &mut TestAppContext) {
+    // Expire the first tick of both runs and pick the lone retained reading in view.
+    let recording = recording_path("files-hold-only-edge");
+    let opened = Recording::open(&recording).unwrap();
+    let first = MORNING + 4;
+    let last = MORNING + 3_482;
+    let wired = |gibibytes: i64| [("memory_wired_bytes", gibibytes << 30)];
+    append_machine(&opened, [1; 16], first, [wired(8), wired(4)]);
+    append_machine(&opened, [2; 16], last + 20, [wired(8), wired(8)]);
+    let now = ClockReading {
+        boot: 2,
+        continuous_ns: 0,
+        wall_ns: (RetentionPeriod::DEFAULT.seconds() + 2) * SECOND_NS,
+    };
+    Clock::started_at(&now)
+        .write(&Directory::open(&recording).unwrap())
+        .unwrap();
+    let (page, mut context) = window_from_files_on(cx, "memory", recording, last + 22);
+    page.update(&mut context, |page, cx| {
+        page.select_range(Range::Between { first, last }, cx);
+    });
+    narrowed_to_spans(&page, &mut context, 450.0);
+
+    open_chart_data(&mut context, "chart-data:live-memory");
+    context.simulate_keystrokes("tab enter");
+    context.run_until_parked();
+
+    assert_eq!(
+        page.read_with(&context, |page, _| page.pinned_second()),
+        Some(first + 1)
+    );
+    assert!(
+        context
+            .debug_bounds("chart-legend:live-memory:Wired:4 GiB")
+            .is_some()
+    );
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn a_peak_behind_a_complete_span_keeps_its_own_temperature(cx: &mut TestAppContext) {
     // The span starts at 60 °C. Both runs report the second, but only the first reaches 90 °C.
     let recording = recording_path("files-hold-interior-peak");
@@ -383,6 +465,189 @@ fn a_peak_behind_a_complete_span_keeps_its_own_temperature(cx: &mut TestAppConte
         Some(clock - 28)
     );
     assert_peak_legend(&mut context);
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_higher_network_rate_beats_an_edge_reading_that_rounds_to_the_same_value(
+    cx: &mut TestAppContext,
+) {
+    // The two rates differ by one byte per second and round to the same chart value.
+    // Pick Receive's peak to check which tick the table kept.
+    let held = held_network_peak(cx, "files-hold-edge-rate", MORNING + 37);
+
+    assert_eq!(held, Some(MORNING + 61));
+}
+
+#[gpui::test]
+fn two_whole_minutes_keep_their_network_peaks_apart_at_one_byte_per_second(
+    cx: &mut TestAppContext,
+) {
+    // Align the day with the clock so both rates come from whole-minute summaries.
+    let held = held_network_peak(cx, "files-hold-whole-rate", MORNING);
+
+    assert_eq!(held, Some(MORNING + 61));
+}
+
+/// Pick Receive's peak in a day where its two rates differ by one byte per second.
+fn held_network_peak(cx: &mut TestAppContext, label: &str, first: u64) -> Option<u64> {
+    let recording = recording_path(label);
+    let opened = Recording::open(&recording).unwrap();
+    let last = first + 86_399;
+    let received = |bytes| [("interfaces_seen", 1), ("interface_received_bytes", bytes)];
+    append_machine(&opened, [1; 16], first, [received(0), received(16_777_216)]);
+    append_machine(
+        &opened,
+        [2; 16],
+        MORNING + 60,
+        [received(0), received(16_777_217)],
+    );
+    append_machine(&opened, [3; 16], last, [received(0)]);
+    let (page, mut context) = day_from_files(cx, "network", recording, last);
+
+    pick_highest(
+        &mut context,
+        "chart-data:live-network",
+        "chart-maximum:live-network:Receive",
+    );
+
+    let held = page.read_with(&context, |page, _| page.pinned_second());
+    close_dashboard_window(&mut context, &page);
+    held
+}
+
+#[gpui::test]
+fn a_fan_only_read_in_the_first_partial_minute_has_a_peak_to_hold(cx: &mut TestAppContext) {
+    // Let Fan 0 run all day and pick Fan 1's only reading, in the first cut minute.
+    let recording = recording_path("files-hold-edge-fan");
+    let opened = Recording::open(&recording).unwrap();
+    let first = MORNING + 37;
+    let last = first + 86_399;
+    append_fans(
+        &opened,
+        first,
+        [&[1_000.0], &[1_000.0, 3_400.0], &[1_000.0]],
+    );
+    let fan = [("fan_rpm", 1_000.0_f64.to_bits().cast_signed())];
+    append_machine(&opened, [2; 16], MORNING + 60, [fan]);
+    append_machine(&opened, [3; 16], last, [fan]);
+    let (page, mut context) = day_from_files(cx, "energy", recording, last);
+
+    pick_highest(
+        &mut context,
+        "chart-data:live-fans",
+        "chart-maximum:live-fans:Fan 1",
+    );
+
+    page.read_with(&context, |page, _| {
+        assert_eq!(page.pinned_second(), Some(first + 1));
+        assert_eq!(page.energy_cooling_quantities()[1].2, "3,400 rpm");
+    });
+    assert!(
+        context
+            .debug_bounds("chart-legend:live-fans:Fan 1:3.4 k rpm")
+            .is_some()
+    );
+    close_dashboard_window(&mut context, &page);
+}
+
+#[cfg(feature = "automation")]
+#[gpui::test]
+fn a_stack_in_cut_spans_holds_its_highest_total_at_one_tick(cx: &mut TestAppContext) {
+    // Clip two higher totals and leave one whole span between the layer and stack peaks.
+    let recording = recording_path("files-hold-edge-total");
+    let opened = Recording::open(&recording).unwrap();
+    let first = MORNING + 4;
+    let last = MORNING + 3_482;
+    append_machine(
+        &opened,
+        [1; 16],
+        first - 1,
+        [memory_stack(9, 9, 9), memory_stack(4, 1, 1)],
+    );
+    append_machine(&opened, [2; 16], MORNING + 10, [memory_stack(4, 3, 1)]);
+    append_machine(
+        &opened,
+        [3; 16],
+        last,
+        [memory_stack(2, 3, 5), memory_stack(9, 9, 9)],
+    );
+    let (page, mut context) = window_from_files_on(cx, "memory", recording, last + 2);
+    page.update(&mut context, |page, cx| {
+        page.select_range(Range::Between { first, last }, cx);
+    });
+    narrowed_to_spans(&page, &mut context, 450.0);
+
+    open_chart_data(&mut context, "chart-data:live-memory");
+
+    page.read_with(&context, |page, cx| {
+        let (_, table) = page.chart_inspector_shown(cx).unwrap();
+        let [app, wired, compressed, installed] = table.lines.as_slice() else {
+            panic!("the memory stack and its guide");
+        };
+        assert_eq!(app.cells[2], "1 GiB");
+        assert_eq!(app.cells[3], "5 GiB");
+        assert_eq!(app.cells[5], "1 / 1");
+        assert_eq!(wired.place.unwrap().wall_second, first);
+        assert_eq!(compressed.place.unwrap().wall_second, MORNING + 10);
+        assert_eq!(installed.place, None);
+        assert_eq!(table.total.unwrap().cells[3], "10 GiB");
+    });
+    context.simulate_keystrokes("shift-tab enter");
+    context.run_until_parked();
+
+    assert_eq!(
+        page.read_with(&context, |page, _| page.pinned_second()),
+        Some(last)
+    );
+    close_dashboard_window(&mut context, &page);
+}
+
+#[cfg(feature = "automation")]
+#[gpui::test]
+fn a_stack_keeps_a_real_edge_total_over_components_from_different_ticks(cx: &mut TestAppContext) {
+    // Let the first minute contribute 10 GiB at once. The next minute's separate
+    // readings would add to 24 GiB, but no tick measured the whole stack there.
+    let recording = recording_path("files-hold-edge-components");
+    let opened = Recording::open(&recording).unwrap();
+    let first = MORNING + 37;
+    let last = first + 86_399;
+    append_machine(&opened, [1; 16], first, [memory_stack(2, 3, 5)]);
+    append_machine(
+        &opened,
+        [2; 16],
+        MORNING + 60,
+        [[("memory_wired_bytes", 8 << 30)]],
+    );
+    append_machine(
+        &opened,
+        [3; 16],
+        MORNING + 61,
+        [[
+            ("memory_compressed_bytes", 8 << 30),
+            ("memory_anonymous_bytes", 8 << 30),
+            ("memory_purgeable_bytes", 0),
+        ]],
+    );
+    append_machine(&opened, [4; 16], last, [[("memory_wired_bytes", 1 << 30)]]);
+    let (page, mut context) = day_from_files(cx, "memory", recording, last);
+
+    show_every_chart(&mut context);
+    open_chart_data(&mut context, "chart-data:live-memory");
+
+    page.read_with(&context, |page, cx| {
+        let (_, table) = page.chart_inspector_shown(cx).unwrap();
+        assert_eq!(table.total.unwrap().cells[3], "10 GiB");
+    });
+    let total = context
+        .debug_bounds("chart-maximum:live-memory:Total")
+        .unwrap();
+    context.simulate_click(total.center(), Modifiers::none());
+    context.run_until_parked();
+    assert_eq!(
+        page.read_with(&context, |page, _| page.pinned_second()),
+        Some(first)
+    );
     close_dashboard_window(&mut context, &page);
 }
 
@@ -905,7 +1170,7 @@ fn a_group_peak_names_the_busier_run_of_a_repeated_second() {
     assert_eq!(selected.value.to_bits(), 20.0_f32.to_bits());
     assert_eq!(
         line.owner.unwrap().peak,
-        Some(crate::data::OwnerPeak {
+        Some(crate::data::NamedReading {
             value: 100.0,
             place: ReadingName {
                 wall_second: MORNING + 1,
@@ -1765,13 +2030,44 @@ pub(super) fn process_started(recording: &Recording, now: u64) {
     Sealer::start(recording, run, InProcessBuild, &now, &mut no_steps).unwrap();
 }
 
+/// The full day ending at the last tick, drawn from minute summaries.
+fn day_from_files(
+    cx: &mut TestAppContext,
+    route: &str,
+    recording: PathBuf,
+    last: u64,
+) -> (Entity<LiveDashboard>, VisualTestContext) {
+    let (page, mut context) = window_from_files_on(cx, route, recording, last + 1);
+    page.update(&mut context, |page, cx| {
+        page.set_range(Range::minutes(1_440), cx);
+    });
+    context.run_until_parked();
+
+    (page, context)
+}
+
+/// One tick's memory stack, each layer in GiB.
+#[cfg(feature = "automation")]
+fn memory_stack(wired: i64, compressed: i64, app: i64) -> [(&'static str, i64); 4] {
+    [
+        ("memory_wired_bytes", wired << 30),
+        ("memory_compressed_bytes", compressed << 30),
+        ("memory_anonymous_bytes", app << 30),
+        ("memory_purgeable_bytes", 0),
+    ]
+}
+
+fn open_chart_data(context: &mut VisualTestContext, data: &'static str) {
+    let data = context.debug_bounds(data).unwrap();
+    context.simulate_click(data.center(), Modifiers::none());
+    context.run_until_parked();
+}
+
 /// Opens a chart's Data table through its control `data` and picks a line's highest reading
 /// through that row's control `maximum`, as a person holds it.
 fn pick_highest(context: &mut VisualTestContext, data: &'static str, maximum: &'static str) {
     show_every_chart(context);
-    let data = context.debug_bounds(data).unwrap();
-    context.simulate_click(data.center(), Modifiers::none());
-    context.run_until_parked();
+    open_chart_data(context, data);
 
     let maximum = context.debug_bounds(maximum);
     let maximum = maximum.expect("the Data table offers the line's highest reading to hold");

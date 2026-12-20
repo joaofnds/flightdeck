@@ -9,13 +9,14 @@ use num_traits::ToPrimitive;
 use recording_files::level::Level;
 use recording_files::lines::{CpuLevel, Line, LoadWindow};
 use recording_files::machine::{DisksScan, FANS_MAX};
-use recording_files::read::{Evidence, FileFacts, Place, Points, ReadingName};
+use recording_files::read::{Evidence, FileFacts, High, Place, Points, ReadingName};
 use serde_json::{Value, json};
 
 use super::{
     Coordinates, Domain, LineReach, NANOSECONDS_PER_SECOND, Observations, Panel, Peak,
     PerformanceLevel, Reading,
 };
+use crate::data::NamedReading;
 
 #[path = "live_files_apps.rs"]
 mod apps;
@@ -89,6 +90,15 @@ impl Shown<'_> {
     }
 }
 
+impl Reading {
+    fn file_line(&self, key: &str) -> Line {
+        let Some(line) = line_of(self.resource, key, self.channel) else {
+            unreachable!("the files hold no {key} line");
+        };
+        line
+    }
+}
+
 /// The lines the `shown` charts of page `route`, one of `FILES_ROUTES`, read of the files: each
 /// line such a chart draws and each its peaks stand for, and the whole Mac's total each of its
 /// charts by App draws, once.
@@ -102,9 +112,7 @@ pub fn page_lines(route: &str, shown: Shown<'_>) -> Vec<Line> {
     for specification in specifications.iter().filter(|chart| shown.shows(chart.id)) {
         for reading in &specification.lines {
             for key in [Some(reading.key), reading.reach].into_iter().flatten() {
-                let Some(line) = line_of(reading.resource, key, reading.channel) else {
-                    unreachable!("the files hold no {key} line");
-                };
+                let line = reading.file_line(key);
                 if !lines.contains(&line) {
                     lines.push(line);
                 }
@@ -345,19 +353,79 @@ fn readout_summary_put(summary: &mut Value, readout: &Readout, number: Value) {
 /// The charts of page `route`, one of `FILES_ROUTES`, over wall seconds `seconds`, the charts'
 /// range: the `shown` charts of `points`, which hold their lines as a read that ends with the
 /// range gave them, then its charts by owner `owners`, and the others with no reading, since they
-/// read none.
+/// read none. Include the ticks in cut spans when finding the inspected chart's peaks.
 pub fn page_panels(
     route: &str,
     points: &Points,
     owners: &[OwnersDrawn],
     seconds: Range<u64>,
     shown: Shown<'_>,
+    selected: Option<&Points>,
+    inspected: Option<(&str, &[Points])>,
 ) -> Result<Vec<Rc<Panel>>, String> {
     assert!(FILES_ROUTES.contains(&route));
     let levels = files_levels(points);
-    let specifications = page_specifications(route, levels.as_ref(), files_fan_count(points));
+    let mut fan_count = files_fan_count(points);
+    // A fan measured only in a cut span still needs its row when its peak is held.
+    if let Some(selected) = selected {
+        fan_count = fan_count.max(files_fan_count(selected));
+    }
+    if let Some((super::FANS_ID, edges)) = inspected {
+        for edge in edges {
+            fan_count = fan_count.max(files_fan_count(edge));
+        }
+    }
+    let specifications = page_specifications(route, levels.as_ref(), fan_count);
 
-    files_panels(&specifications, owners, points, &seconds, shown)
+    let mut panels = files_panels(&specifications, owners, points, &seconds, shown)?;
+    if let Some((id, edges)) = inspected
+        && !edges.is_empty()
+        && let Some(panel) = panels.iter_mut().find(|panel| panel.id == id)
+    {
+        let panel = Rc::make_mut(panel);
+        if let Some(chart) = specifications.iter().find(|chart| chart.id == id) {
+            for (line, reading) in panel.lines.iter_mut().zip(&chart.lines) {
+                line.machine
+                    .get_or_insert_with(|| (reading.file_line(reading.key), reading.divisor));
+                if let Some(key) = reading.reach {
+                    let total = reading.file_line(key);
+                    panel.edge_total = page_panels_edge_peak(edges, total, reading.divisor);
+                }
+            }
+        }
+        for line in &mut panel.lines {
+            if let Some((source, divisor)) = line.machine {
+                line.edge_peak = page_panels_edge_peak(edges, source, divisor);
+            }
+        }
+    }
+
+    Ok(panels)
+}
+
+fn page_panels_edge_peak(
+    edges: &[Points],
+    source: Line,
+    divisor: f32,
+) -> Option<NamedReading<f64>> {
+    let mut highest: Option<(High, bool)> = None;
+    for edge in edges {
+        assert_eq!(edge.level(), Level::Second);
+        for index in 0..edge.count() {
+            if let Some(reading) = edge.high(index, source)
+                && highest.is_none_or(|(high, _)| reading.value > high.value)
+            {
+                highest = Some((reading, edge.evidence(index, source).incomplete()));
+            }
+        }
+    }
+
+    let (reading, partial) = highest?;
+    Some(NamedReading {
+        value: reading.value / f64::from(divisor),
+        place: reading.name,
+        partial,
+    })
 }
 
 /// The charts of page `route`, the Energy page's fan chart drawing `fan_count` fans.
@@ -468,9 +536,7 @@ fn files_panels(
         let panel = if shown.shows(specification.id) {
             let mut panel = super::panels_panel(specification, &domain, &drawn, &coordinates)?;
             for (line, reading) in panel.lines.iter_mut().zip(&specification.lines) {
-                let Some(source) = line_of(reading.resource, reading.key, reading.channel) else {
-                    unreachable!("the files hold no {} line", reading.key);
-                };
+                let source = reading.file_line(reading.key);
                 if points.level() == Level::Second {
                     if matches!(
                         source,
@@ -488,7 +554,7 @@ fn files_panels(
                             .map(|index| {
                                 let high = points.high(index, source)?;
                                 Some(LineReach {
-                                    high: high.value.to_f32()? / reading.divisor,
+                                    high: high.value / f64::from(reading.divisor),
                                     peak: high.name,
                                 })
                             })
@@ -593,7 +659,7 @@ fn files_drawn<'points>(
 
 /// The wall seconds of the whole spans of `points`' level inside wall seconds `seconds`, which the
 /// charts draw and rank their owners over: empty where no span lies whole inside them.
-fn files_whole_spans(points: &Points, seconds: &Range<u64>) -> Range<u64> {
+pub(crate) fn files_whole_spans(points: &Points, seconds: &Range<u64>) -> Range<u64> {
     let stride = points.level().span_seconds();
     let start = seconds.start.div_ceil(stride).strict_mul(stride);
     // Floors the end, so the last span lies whole inside the range.
@@ -825,9 +891,7 @@ impl Observations for FilesPoints<'_> {
     }
 
     fn value(&self, reading: &Reading, index: usize) -> Result<(Option<f32>, Evidence), String> {
-        let Some(line) = line_of(reading.resource, reading.key, reading.channel) else {
-            unreachable!("the files hold no {} line", reading.key);
-        };
+        let line = reading.file_line(reading.key);
 
         // A line's value is finite, and no line a page reads comes near an f32's largest, so
         // narrowing it only rounds.
@@ -840,17 +904,12 @@ impl Observations for FilesPoints<'_> {
     /// the second level stands for its own reading alone, which is then its highest.
     fn reach(&self, reading: &Reading, index: usize) -> Result<Option<LineReach>, String> {
         let key = reading.reach.unwrap_or(reading.key);
-        let Some(line) = line_of(reading.resource, key, reading.channel) else {
-            unreachable!("the files hold no {key} line");
-        };
+        let line = reading.file_line(key);
         let high = self.points.high(self.first + index, line);
 
-        // A high is finite and narrows as a value does.
-        Ok(high.and_then(|high| {
-            Some(LineReach {
-                high: high.value.to_f32()?,
-                peak: high.name,
-            })
+        Ok(high.map(|high| LineReach {
+            high: high.value,
+            peak: high.name,
         }))
     }
 }

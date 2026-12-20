@@ -169,7 +169,7 @@ impl LiveDashboard {
                     chart.window.reach_limit
                 }),
             route,
-            inspected: self.inspected_owners().map(str::to_owned),
+            inspected: self.inspected_chart().map(str::to_owned),
             laid: self
                 .held_window()
                 .map_or(Laid::Newest(self.range), Laid::Held),

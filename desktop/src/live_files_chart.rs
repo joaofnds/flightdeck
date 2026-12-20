@@ -26,7 +26,7 @@ use crate::live_cpu_history::files::CoreRead;
 use crate::live_cpu_history::{CONTEXT_SECONDS, CPUHistory};
 use crate::live_executables::Executable;
 use crate::live_hover::{Preview, Target};
-use crate::live_projection::files_projection::AppColors;
+use crate::live_projection::files_projection::{AppColors, files_whole_spans};
 use crate::live_projection::{
     APP_LIST_ROUTE, BesideLines, COMPUTER_ROUTE, ChosenGroups, FILES_ROUTES, OVERVIEW_PLOT_PIXELS,
     OwnersDrawn, Shown, app_measures_join, files_point_index, files_point_seconds, newest_end,
@@ -597,7 +597,7 @@ impl LiveDashboard {
         let route = self.files_page_route();
         let mut drawn = self.plots.drawn_ids();
         drawn.extend(self.chart_inspector_panel_id().map(str::to_owned));
-        let inspected = self.inspected_owners().map(str::to_owned);
+        let inspected = self.inspected_chart().map(str::to_owned);
         let Some(chart) = &mut self.files_chart else {
             return;
         };
@@ -624,14 +624,16 @@ impl LiveDashboard {
         }
     }
 
-    fn inspected_owners(&self) -> Option<&str> {
+    fn inspected_chart(&self) -> Option<&str> {
         let id = self.chart_inspector_panel_id()?;
         let panel = self.panels.iter().find(|panel| panel.id == id)?;
-        panel
-            .lines
-            .iter()
-            .any(|line| line.owner.is_some())
-            .then_some(id)
+        if panel.lines.iter().any(|line| line.owner.is_some()) {
+            return Some(id);
+        }
+
+        let stride = self.files_chart_shown()?.points.level().span_seconds();
+        let view = self.view_window()?;
+        (!view.first.is_multiple_of(stride) || !view.span.is_multiple_of(stride)).then_some(id)
     }
 
     /// Times the second the last changed read drew to this frame, which draws it at `rendered`.
@@ -1088,7 +1090,7 @@ pub(super) struct Page {
     /// The charts the last read covered, including those ready to scroll into view.
     /// None where it read every chart of the page.
     read_shown: Option<BTreeSet<String>>,
-    /// Only the open Data table needs exact readings behind the owner means.
+    /// Only the open Data table needs exact readings behind owner means and cut spans.
     inspected: Option<String>,
     /// The App the page chose that the last read read for, none where it chose none.
     read_app: Option<AppKey>,
@@ -1552,7 +1554,7 @@ impl FilesChart {
         let apps = self
             .read_apps(route, app.as_ref(), &groups, &seconds)
             .map_err(FilesError::Read)?;
-        let panels_changed = self.draw_panels(route, &apps, seconds)?;
+        let panels_changed = self.draw_panels(route, &apps, laid, seconds)?;
         let changed = panels_changed
             || self.summary != summary
             || self.rankings != rankings
@@ -1576,14 +1578,18 @@ impl FilesChart {
         &mut self,
         route: &'static str,
         apps: &[OwnersDrawn],
+        laid: Laid,
         seconds: std::ops::Range<u64>,
     ) -> Result<bool, FilesError> {
+        let edges = self.draw_panels_edges(laid, &seconds)?;
         let mut panels = page_panels(
             route,
             &self.points,
             apps,
             seconds.clone(),
             self.read_charts(),
+            self.read_name.map(|_| self.seconds_points()),
+            self.inspected.as_deref().map(|id| (id, edges.as_slice())),
         )
         .map_err(FilesError::Chart)?;
         // Owner peaks need individual readings. A long overview stays
@@ -1631,6 +1637,47 @@ impl FilesChart {
         }
         self.panels_seconds = seconds;
         Ok(changed)
+    }
+
+    fn draw_panels_edges(
+        &mut self,
+        laid: Laid,
+        seconds: &std::ops::Range<u64>,
+    ) -> Result<Vec<Points>, FilesError> {
+        let Some(id) = self.inspected.as_ref() else {
+            return Ok(Vec::new());
+        };
+        if self.points.level() == Level::Second {
+            return Ok(Vec::new());
+        }
+
+        // A short chart can draw through the end of the newest tick's span.
+        // The table can hold only the seconds in the actual view.
+        let view = match (laid, self.newest_wall_ns) {
+            (Laid::Newest(range), Some(wall)) => {
+                self.range_seconds(range, wall / NANOSECONDS_PER_SECOND)
+            }
+            _ => seconds.clone(),
+        };
+        let whole = files_whole_spans(&self.points, &view);
+        let leading = view.start..whole.start.min(view.end);
+        let trailing = whole.end..view.end;
+        let lines = page_lines(self.route, Shown::Drawn(&BTreeSet::from([id.clone()])));
+        let mut edges = Vec::new();
+        let page = &mut self.page;
+        for edge in [leading, trailing] {
+            if edge.is_empty() || lines.is_empty() {
+                continue;
+            }
+            let mut exact = Points::new(&lines);
+            page.seconds_reader
+                .get()
+                .read_seconds(&page.recording, edge, &mut exact)
+                .map_err(FilesError::Read)?;
+            edges.push(exact);
+        }
+
+        Ok(edges)
     }
 
     /// Keep the requested charts, selection and plot width even if reading retention fails,

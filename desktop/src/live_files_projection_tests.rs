@@ -132,7 +132,16 @@ fn a_frequency_line_distinguishes_idle_cores_from_missing_clocks_in_the_visible_
         )
         .unwrap();
 
-    let panels = page_panels("cpu", &points, &[], MORNING + 1..MORNING + 5, Shown::Every).unwrap();
+    let panels = page_panels(
+        "cpu",
+        &points,
+        &[],
+        MORNING + 1..MORNING + 5,
+        Shown::Every,
+        None,
+        None,
+    )
+    .unwrap();
     let panel = panels
         .iter()
         .find(|panel| panel.id == super::super::FREQUENCY_ID)
@@ -336,7 +345,8 @@ macro_rules! page_cases {
                 .read(&path, minutes.clone(), OVERVIEW_PLOT_PIXELS, &mut points)
                 .unwrap();
 
-            let panels = page_panels($route, &points, &[], minutes, Shown::Every).unwrap();
+            let panels =
+                page_panels($route, &points, &[], minutes, Shown::Every, None, None).unwrap();
 
             let drawn: Vec<_> = panels
                 .iter()
@@ -394,7 +404,7 @@ fn the_energy_page_draws_a_line_for_each_fan_the_files_read() {
         .read(&path, minutes.clone(), OVERVIEW_PLOT_PIXELS, &mut points)
         .unwrap();
 
-    let panels = page_panels("energy", &points, &[], minutes, Shown::Every).unwrap();
+    let panels = page_panels("energy", &points, &[], minutes, Shown::Every, None, None).unwrap();
 
     let fans = panels.iter().find(|panel| panel.id == FANS_ID).unwrap();
     let names: Vec<_> = fans.lines.iter().map(|line| line.name.as_str()).collect();
@@ -403,7 +413,7 @@ fn the_energy_page_draws_a_line_for_each_fan_the_files_read() {
 
 /// Appends ticks 0 to 2 of run 1 at each wall second from `first`, each reading the CPUs of
 /// `cpu_second_at` and a fan of each speed its entry of `speeds` lists, fan 0 first.
-fn append_fans(recording: &Recording, first: u64, speeds: [&[f64]; 3]) {
+pub(crate) fn append_fans(recording: &Recording, first: u64, speeds: [&[f64]; 3]) {
     let mut appender = appender_start(recording, [1; 16]);
     let mut second = Second::new();
 
@@ -487,7 +497,7 @@ fn cpu_panel(points: &Points, seconds: Range<u64>) -> Rc<Panel> {
 
 /// The Overview's chart `id` drawn from `points` over wall seconds `seconds`.
 fn chart(points: &Points, seconds: Range<u64>, id: &str) -> Rc<Panel> {
-    let panels = page_panels("overview", points, &[], seconds, Shown::Every).unwrap();
+    let panels = page_panels("overview", points, &[], seconds, Shown::Every, None, None).unwrap();
     let chart = panels.into_iter().find(|panel| panel.id == id);
     chart.unwrap()
 }

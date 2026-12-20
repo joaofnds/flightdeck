@@ -39,6 +39,9 @@ pub struct Panel {
     /// with none holds a maximum by its second alone.
     #[serde(skip)]
     pub places: Option<Arc<[Peak]>>,
+    /// The stack's highest reading in the cut spans.
+    #[serde(skip)]
+    pub edge_total: Option<NamedReading<f64>>,
     /// Where the panel's readings are thinned, before which they stand further apart.
     #[serde(skip)]
     pub thinning: Option<Thinning>,
@@ -66,7 +69,8 @@ pub type LineExtremes = Vec<Option<LineReach>>;
 /// What the readings one point of a line stands for reached.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LineReach {
-    pub high: f32,
+    /// Keep the recording's precision until the table has picked a tick.
+    pub high: f64,
     /// The reading that read `high`.
     pub peak: Peak,
 }
@@ -79,15 +83,15 @@ pub type Peak = recording_files::read::ReadingName;
 /// reading from the Data table's lookup can be held as that line's maximum.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct OwnerData {
-    pub peak: Option<OwnerPeak>,
-    pub latest: Option<OwnerPeak>,
+    pub peak: Option<NamedReading>,
+    pub latest: Option<NamedReading>,
     /// The named tick when the plotted point covers a span.
-    pub selected: Option<OwnerPeak>,
+    pub selected: Option<NamedReading>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct OwnerPeak {
-    pub value: f32,
+pub struct NamedReading<Value = f32> {
+    pub value: Value,
     pub place: Peak,
     pub partial: bool,
 }
@@ -133,6 +137,9 @@ pub struct Line {
     /// A stack layer's own peaks, separate from the reach drawn for the stack.
     #[serde(skip)]
     pub layer: Option<LineExtremes>,
+    /// The line's highest reading in the cut spans.
+    #[serde(skip)]
+    pub edge_peak: Option<NamedReading<f64>>,
 }
 
 impl Line {

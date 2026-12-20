@@ -9,7 +9,7 @@ use num_traits::ToPrimitive;
 use crate::chart_axes::TimeWindow;
 use crate::charts::trend::{Interval, Mean, Trends};
 use crate::charts::{GRID, MUTED, PANEL};
-use crate::data::{LineExtremes, Panel, Peak};
+use crate::data::{LineExtremes, NamedReading, Panel, Peak};
 use crate::live_controls::control;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_presentation::clock;
@@ -45,7 +45,7 @@ struct SampleSummary {
 /// The highest a row reached, and the reading that read it where the chart names its readings.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct SampleMaximum {
-    value: f32,
+    value: f64,
     place: Option<Peak>,
     partial: bool,
 }
@@ -879,7 +879,7 @@ fn chart_data_amount(panel: &Panel, unit: &str, value: Option<f32>, partial: boo
 }
 
 fn chart_data_maximum(panel: &Panel, unit: &str, maximum: Option<SampleMaximum>) -> String {
-    let value = maximum.map(|maximum| maximum.value);
+    let value = maximum.and_then(|maximum| maximum.value.to_f32());
     chart_data_amount(
         panel,
         unit,
@@ -981,19 +981,16 @@ fn chart_summaries(panel: &Panel, view: Option<TimeWindow>) -> Vec<SampleSummary
                     available += 1;
                     partial += u32::from(incomplete);
                 }
-                let reading = chart_data_highest(panel, extremes, index, value, view, incomplete);
+                // A summary's own reading is already included in its exact high.
+                // The rounded chart value can otherwise beat the actual reading.
+                let own = value.filter(|_| line.machine.is_none());
+                let reading = chart_data_highest(panel, extremes, index, own, view, incomplete);
                 maximum = chart_data_higher(maximum, reading);
             }
-            if let Some(owner) = line.owner {
-                maximum = owner
-                    .peak
-                    .filter(|peak| view.is_some_and(|view| view.contains(peak.place.wall_second)))
-                    .map(|peak| SampleMaximum {
-                        value: peak.value,
-                        place: Some(peak.place),
-                        partial: peak.partial,
-                    });
-            }
+            maximum = match &line.owner {
+                Some(owner) => chart_data_named(None, owner.peak.as_ref(), view),
+                None => chart_data_named(maximum, line.edge_peak.as_ref(), view),
+            };
             let mean = if available == 0 {
                 None
             } else {
@@ -1033,16 +1030,23 @@ fn chart_stack_total(panel: &Panel, view: Option<TimeWindow>) -> Option<SampleMa
         .collect();
     let extremes = lines.iter().find_map(|line| line.extremes.as_ref())?;
     let count = lines.iter().map(|line| line.values.len()).max()?;
+    // A summary keeps the first reading of each layer. Those can come from
+    // different ticks, so only its named stack reach measures a total.
+    let summaries = lines.iter().any(|line| line.layer.is_some());
 
     let mut maximum = None;
     for index in 0..count {
-        let added = chart_stack_total_reading(&lines, index);
+        let added = if summaries {
+            None
+        } else {
+            chart_stack_total_reading(&lines, index)
+        };
         let partial = lines.iter().any(|line| line.loss(index).is_some());
         let reading = chart_data_highest(panel, Some(extremes), index, added, view, partial);
         maximum = chart_data_higher(maximum, reading);
     }
 
-    maximum
+    chart_data_named(maximum, panel.edge_total.as_ref(), view)
 }
 
 /// What `lines` add up to at `index`, or `None` where any of them read nothing there, since a sum
@@ -1080,7 +1084,7 @@ fn chart_data_highest(
     let own = value
         .filter(|_| place.is_none_or(|place| in_view(&place)))
         .map(|value| SampleMaximum {
-            value,
+            value: f64::from(value),
             place,
             partial,
         });
@@ -1093,10 +1097,42 @@ fn chart_data_highest(
             partial,
         });
 
+    if reach.is_some_and(|reading| reading.place == place) {
+        return reach;
+    }
+
     chart_data_higher(reach, own)
 }
 
-/// The higher of `highest` and `reading`, the earlier of two that tie.
+/// A peak from an exact lookup can precede or follow the plotted readings.
+/// Compare in time order so the first of two tied readings keeps the hold.
+fn chart_data_named<Value: Copy + Into<f64>>(
+    maximum: Option<SampleMaximum>,
+    reading: Option<&NamedReading<Value>>,
+    view: Option<TimeWindow>,
+) -> Option<SampleMaximum> {
+    let Some(reading) =
+        reading.filter(|reading| view.is_some_and(|view| view.contains(reading.place.wall_second)))
+    else {
+        return maximum;
+    };
+
+    let named = Some(SampleMaximum {
+        value: reading.value.into(),
+        place: Some(reading.place),
+        partial: reading.partial,
+    });
+    if maximum
+        .and_then(|peak| peak.place)
+        .is_some_and(|place| place < reading.place)
+    {
+        chart_data_higher(maximum, named)
+    } else {
+        chart_data_higher(named, maximum)
+    }
+}
+
+/// The higher of `highest` and `reading`, the first of two that tie.
 fn chart_data_higher(
     highest: Option<SampleMaximum>,
     reading: Option<SampleMaximum>,
@@ -1167,7 +1203,7 @@ mod tests {
         span: 200,
     });
 
-    fn highest(summary: &SampleSummary) -> Option<f32> {
+    fn highest(summary: &SampleSummary) -> Option<f64> {
         summary.maximum.map(|maximum| maximum.value)
     }
 
@@ -1439,7 +1475,7 @@ mod tests {
 
         let summaries = chart_summaries(&panel, panel.window);
         let peak = summaries[0].maximum.unwrap();
-        assert_eq!(peak.value.to_bits(), 100.0_f32.to_bits());
+        assert_eq!(peak.value.to_bits(), 100.0_f64.to_bits());
         assert_eq!(peak.place, Some(place_at(1011)));
         let last = trends.mean(line, None).unwrap();
         assert_eq!(last.first, 1005);

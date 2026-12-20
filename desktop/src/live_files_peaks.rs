@@ -7,7 +7,7 @@ use recording_files::level::Level;
 use recording_files::read::{High, ReadingName};
 
 use super::{MEASURES, OwnerLine, OwnersDrawn, Panel, Points, ReadError};
-use crate::data::{OwnerData, OwnerPeak};
+use crate::data::{NamedReading, OwnerData};
 
 #[derive(Clone, Copy, Default)]
 struct Readings {
@@ -31,7 +31,7 @@ impl Readings {
 
     fn on_chart(&self, divisor: f32) -> OwnerData {
         let convert = |(reading, partial): (High, bool)| {
-            Some(OwnerPeak {
+            Some(NamedReading {
                 value: reading.value.to_f32()? / divisor,
                 place: reading.name,
                 partial,

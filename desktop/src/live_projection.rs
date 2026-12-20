@@ -535,7 +535,7 @@ fn panel_extremes<O: Observations + ?Sized>(
     for index in 0..points.count() {
         let reach = points.reach(reading, index)?;
         extremes.push(reach.map(|reach| LineReach {
-            high: reach.high / reading.divisor,
+            high: reach.high / f64::from(reading.divisor),
             ..reach
         }));
     }
@@ -595,6 +595,7 @@ fn panel<O: Observations + ?Sized>(
         selected_index: coordinates.selected_index,
         window: Some(coordinates.window),
         places: coordinates.places.clone(),
+        edge_total: None,
         thinning: Some(coordinates.thinning),
         reading_seconds: crate::charts::TICK_SECONDS,
     })
@@ -639,6 +640,7 @@ fn panel_lines<O: Observations + ?Sized>(
             owner: None,
             machine: None,
             layer: None,
+            edge_peak: None,
         });
     }
 
@@ -1263,7 +1265,7 @@ fn timeline_cells_state(
 ) -> (Option<f32>, Option<LineReach>) {
     let own = state(line.values[index]);
     let reach = line.extremes.as_ref().and_then(|extremes| extremes[index]);
-    let highest = reach.and_then(|reach| state(Some(reach.high)));
+    let highest = reach.and_then(|reach| state(reach.high.to_f32()));
     let named = reach.filter(|_| highest.is_some() && highest != own);
     (highest.or(own), named)
 }
