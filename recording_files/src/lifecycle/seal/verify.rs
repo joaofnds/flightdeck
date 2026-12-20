@@ -8,7 +8,8 @@ use crate::bounds::PREFIX_BYTES;
 use crate::column::WriteAt;
 use crate::convert::{u64_from_usize, usize_from_u32};
 use crate::crc::crc32c_append;
-use crate::minute::MinuteFile;
+use crate::directory::Directory;
+use crate::minute::{MinuteFile, MinuteHeader};
 use crate::names::FileName;
 use crate::open_file::{DecodedFile, OpenFileReader, OpenTables};
 use crate::read_at::ReadAt;
@@ -69,6 +70,27 @@ impl Verification {
         Self {
             minute: MinuteFile::with_header_room(),
             scratch: vec![0; 64 * 1024],
+        }
+    }
+
+    /// A stamp in a directory listing alone cannot authorize expiry.
+    pub(super) fn dated_minute(
+        &mut self,
+        day: &Directory,
+        name: &FileName,
+    ) -> io::Result<Option<&MinuteHeader>> {
+        let file = match day.open_regular(&name.name()) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        match self.minute.reread(&file) {
+            Ok(()) => {
+                let header = self.minute.header();
+                Ok(name.minute_check(header).is_ok().then_some(header))
+            }
+            Err(ReadError::Refused) => Ok(None),
+            Err(ReadError::Unreadable(error)) => Err(error.into()),
         }
     }
 
@@ -220,7 +242,7 @@ impl Verification {
 }
 
 /// A crash can leave a corrected name on a minute whose stamp still needs rewriting.
-fn same_part(name: &FileName, header: &crate::minute::MinuteHeader) -> Result<(), crate::Refusal> {
+fn same_part(name: &FileName, header: &MinuteHeader) -> Result<(), crate::Refusal> {
     match name {
         FileName::Minute {
             wall_minute,

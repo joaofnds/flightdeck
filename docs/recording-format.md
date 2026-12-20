@@ -1328,16 +1328,24 @@ time (`recording_files/src/retention.rs`).
   bytes big-endian. The boot's wall time, `kern.boottime`, would not do: it is kept in wall-clock
   terms, so a step of the wall clock that moved it would read as a reboot, while the session UUID
   changes only at a boot.
-- **Across a reboot**, only the wall clock can say how long the Mac was away. A wall clock that went
-  back counts as no time. A wall clock set ahead before a reboot ages the recording as if that time
-  had passed, so a clock set a week ahead and a reboot expire a one-day recording.
+- **Across a reboot**, the clock adds the new boot's continuous time. A wall clock correction
+  and time spent powered off can produce the same change in date. Neither ages the recording.
+  Any interval after the last saved clock in the previous boot that recovery cannot establish
+  also goes uncounted. A reading can therefore survive longer than one calendar day.
 - **The saved clock.** The process saves the clock to `clock` at each seal: its value, and the boot,
   continuous and wall clocks it was read at, followed by the CRC32C of those bytes, so a bit that
   changed on disk reads as a lost clock. Replacement precedes retention. If publication fails,
-  the process reports the delay and leaves the files in place. A clock file that is gone, does
-  not read as a clock, or fails to open or read for any reason starts at the wall clock and no
-  lower than the largest stamp in the newest day directory's names, so a lost clock cannot make a
-  file look young.
+  the process reports the delay and leaves the files in place. A crash can leave a sealed
+  minute newer than the saved clock.
+- **Recovering the clock.** A saved clock from this boot advances directly to the current
+  continuous time. After a reboot, recovery also checks for minutes newer than the last
+  clock write. If the clock is missing, damaged or unreadable, every minute is eligible.
+  Recovery looks across day directories because a later reading can have an earlier
+  calendar date. It checks the minute header against its name before using its stamp, boot
+  and offset. A summary name alone cannot date a reading. A minute with a matching open
+  part must pass recovery first. A failed scan gets one retry. If the scan still fails
+  and no open part can establish the clock, startup fails without publishing a cutoff.
+  Only a recording with neither a known stamp nor an open part starts at wall time.
 - **The stamp.** Each file's name carries its newest second's place on the clock, in seconds. A
   name whose stamp passes 9,223,372,036, the last second whose place in nanoseconds a run's
   signed offset holds (the year 2262), is not a file of the recording, so no name can set a lost
@@ -1346,9 +1354,10 @@ time (`recording_files/src/retention.rs`).
   clock, as the run starts. A second's place is that offset plus its continuous clock. A recovery
   with several runs reads their headers to process earlier boots first. Within the current boot,
   the later of the recorded and recovered offsets sets each open tick's place. A prior boot's
-  last tick is dated at recovery. Its earlier ticks keep their continuous-time distances from
-  that tick. Startup can raise the clock before the first publication in this boot. A delayed
-  repair cannot move an established clock forward and thereby expire fresh sealed minutes.
+  last tick keeps its recorded place, capped at the current clock. Earlier ticks keep their
+  continuous-time distances from that tick. A verified open part can establish time since
+  the last saved clock, including this boot's uptime after a restart. A delayed repair
+  cannot move an established clock forward and thereby expire fresh sealed minutes.
   Parts outside the stamp range remain untouched. An hour takes its newest minute's stamp,
   and a day takes its newest hour's stamp.
 - **Deleting.** Each pass shares 4,096 successful file removals among intact closed parts,

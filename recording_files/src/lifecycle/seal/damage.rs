@@ -220,12 +220,28 @@ impl<Builder: Build> Sealer<Builder> {
     /// Discovering an older boot's higher floor is not elapsed time. Move the
     /// isolation dates with that correction before publishing it. A failed rename
     /// leaves the repair pending rather than expiring evidence prematurely.
-    pub(super) fn correct_clock(&mut self, newest: u64) -> io::Result<()> {
+    pub(super) fn correct_clock(&mut self, place: u64) -> io::Result<()> {
         let before = self.clock.stamp();
         // Once this boot has recorded at a given offset, lifting it can expire
-        // already sealed fresh minutes. A late prior-boot part takes today's
-        // stamp and the reader places its ticks relative to the final one.
-        if self.recovered_at.is_some() || self.saved_boot == Some(self.boot) || newest <= before {
+        // already sealed fresh minutes.
+        if self.recovered_at.is_some() || self.saved_boot == Some(self.boot) {
+            return Ok(());
+        }
+        // A boot that recorded after the saved one but crashed before saving
+        // started at the last known place. A later origin has no such link.
+        if self.saved_boot.is_some_and(|boot| boot != self.tables.boot)
+            && self.tables.boot != self.boot
+            && self.tables.retention_offset_ns > self.clock.offset_ns()
+        {
+            return Ok(());
+        }
+        let newest =
+            self.clock
+                .recovered_stamp(self.tables.boot, self.tables.retention_offset_ns, place);
+        if newest > STAMP_MAX {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        if newest <= before {
             return Ok(());
         }
         let delta = newest.strict_sub(before);

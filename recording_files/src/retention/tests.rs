@@ -2,7 +2,7 @@ use super::{Clock, ClockReading, RetentionPeriod};
 use crate::directory::Directory;
 use crate::directory::tests::Scratch;
 use crate::lifecycle::{InProcessBuild, Recording, Run, Sealer, Shared, no_steps};
-use crate::names::{date_name, minute_name};
+use crate::names::date_name;
 
 const SECOND: u64 = 1_000_000_000;
 
@@ -30,16 +30,18 @@ fn within_a_boot_the_clock_follows_the_continuous_clock_whatever_the_wall_clock_
 }
 
 #[test]
-fn across_a_reboot_the_clock_takes_the_wall_clocks_step_and_never_goes_back() {
-    // Goal: the time a Mac was off ages the recording, and a wall clock set back ages nothing.
-    // Method: advance across a reboot an hour of wall time later, then across one a day earlier.
+fn across_reboots_only_measured_uptime_ages_the_recording() {
+    // Goal: a wall clock change in either direction cannot change the measured age.
+    // Method: move an hour ahead and a day back on successive boots, then stay in that boot.
     let clock = Clock::started_at(&at(1, 100, 1_000_000));
 
     let later = clock.advanced_to(&at(2, 5, 1_000_000 + 3_600));
-    let earlier = later.advanced_to(&at(3, 5, 1_000_000 - 86_400));
+    let earlier = later.advanced_to(&at(3, 11, 1_000_000 - 86_400));
+    let same_boot = earlier.advanced_to(&at(3, 12, 1_000_000));
 
-    assert_eq!(later.progress_ns(), (1_000_000 + 3_600) * SECOND);
-    assert_eq!(earlier.progress_ns(), later.progress_ns());
+    assert_eq!(later.progress_ns(), 1_000_005 * SECOND);
+    assert_eq!(earlier.progress_ns(), 1_000_016 * SECOND);
+    assert_eq!(same_boot.progress_ns(), 1_000_017 * SECOND);
 }
 
 #[test]
@@ -57,8 +59,8 @@ fn a_saved_clock_reads_back_advanced_to_now() {
 }
 
 #[test]
-fn a_lost_clock_starts_at_the_wall_clock_and_no_lower_than_the_newest_stamp() {
-    // Goal: a lost clock never makes a file look young.
+fn a_lost_clock_resumes_from_the_recording_even_if_the_wall_clock_is_ahead() {
+    // Goal: a missing clock cannot turn a wall correction into evidence of age.
     // Method: read a root with no clock at a wall time below the newest stamp, then above it.
     let scratch = Scratch::new("lost-clock");
     let root = Directory::open(&scratch.0).unwrap();
@@ -67,7 +69,7 @@ fn a_lost_clock_starts_at_the_wall_clock_and_no_lower_than_the_newest_stamp() {
     let above = Clock::read(&root, &at(1, 1, 3_000), 2_000).unwrap();
 
     assert_eq!(below.progress_ns(), 2_000 * SECOND);
-    assert_eq!(above.progress_ns(), 3_000 * SECOND);
+    assert_eq!(above.progress_ns(), 2_000 * SECOND);
 }
 
 #[test]
@@ -80,7 +82,7 @@ fn a_damaged_clock_starts_again_rather_than_read_its_bytes() {
 
     let read = Clock::read(&root, &at(1, 1, 3_000), 0).unwrap();
 
-    assert_eq!(read.progress_ns(), 3_000 * SECOND);
+    assert_eq!(read.progress_ns(), 0);
 }
 
 #[test]
@@ -117,35 +119,32 @@ fn a_clock_file_too_long_to_read_keeps_the_newest_stamp_as_the_floor() {
 
 #[test]
 fn a_start_whose_clock_file_does_not_open_keeps_the_newest_stamp_as_the_floor() {
-    // Goal: a start keeps the floor whatever stops the clock file from reading, so a clock
-    // the process cannot open makes no file look young (docs/recording-format.md, Retention).
-    // Method: make `clock` a directory, which opens but does not read as a file, put a minute
-    // file stamped ten days past the wall clock in the newest day directory, and start a
-    // sealer.
+    // Make the saved clock a directory and set the wall clock back ten days.
+    // The sealed reading still establishes a lower bound.
+    use crate::lifecycle::harness::{Mac, Process, second_at};
+    use crate::second::Second;
+
     let scratch = Scratch::new("unread-clock");
     let path = scratch.0.join("recording");
-    let recording = Recording::open(&path).unwrap();
+    let mut mac = Mac::booted_at(1_796_119_200);
+    let mut first = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    let stamp = first.sealer.clock().stamp();
+    let mut tick = Second::new();
+    second_at(&mut tick, &mac, 1, 1);
+    first.append(&tick);
+    first.appender.end();
+    first
+        .sealer
+        .pass_last(&mac.reading(), &mut no_steps)
+        .unwrap();
+    drop(first);
+    std::fs::remove_file(path.join("clock")).unwrap();
     std::fs::create_dir(path.join("clock")).unwrap();
-    let wall = 1_796_119_200;
-    let stamp = wall + 10 * 86_400;
-    let date = date_name(wall / 86_400);
-    std::fs::create_dir(path.join(date.as_str())).unwrap();
-    let name = minute_name(wall / 60, [1; 16], 0, stamp);
-    std::fs::write(path.join(date.as_str()).join(name.as_str()), b"").unwrap();
+    mac.step_wall(-10 * 86_400);
 
-    let sealer = Sealer::start(
-        &recording,
-        Run {
-            identity: [2; 16],
-            boot: 1,
-            shared: Shared::new(),
-        },
-        InProcessBuild,
-        &at(1, 60, wall),
-        &mut no_steps,
-    );
+    let restarted = Process::start(&path, &mac, [2; 16], &mut no_steps).unwrap();
 
-    assert_eq!(sealer.unwrap().clock().stamp(), stamp);
+    assert_eq!(restarted.sealer.clock().stamp(), stamp);
 }
 
 #[test]

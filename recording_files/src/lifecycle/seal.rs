@@ -129,7 +129,7 @@ pub enum PassStep {
     ReturnMemory,
     /// A read to date the oldest waiting part failed. The pass tries once more.
     BacklogRead,
-    /// The retention clock did not read, so it started again from the wall clock.
+    /// The retention clock did not read. Recovery must establish the age from the recording.
     ClockRead,
     /// The retention clock was not saved, so the next read advances the older one.
     ClockWrite,
@@ -451,18 +451,45 @@ impl<Builder: Build> Sealer<Builder> {
         };
         sealer.temporaries_delete();
         sealer.opens_list();
-        let newest_stamp = sealer.newest_stamp();
-        (sealer.clock, sealer.saved_boot) = match Clock::resume(&sealer.root, now, newest_stamp) {
-            Ok(resumed) => resumed,
+        sealer.days_list();
+        Ok(sealer)
+    }
+
+    fn resume_clock(&mut self, now: &ClockReading) -> io::Result<()> {
+        let saved_stamp = match Clock::saved(&self.root) {
+            Ok(Some(saved)) => {
+                self.saved_boot = Some(saved.boot());
+                self.clock = saved.advanced_to(now);
+                if saved.boot() == self.boot {
+                    return Ok(());
+                }
+                Some(saved.stamp())
+            }
+            Ok(None) => None,
             Err(error) => {
-                sealer.notice(Notice::Failed {
+                self.notice(Notice::Failed {
                     step: PassStep::ClockRead,
                     error: error.kind(),
                 });
-                (Clock::lost(now, newest_stamp), None)
+                None
             }
         };
-        Ok(sealer)
+        // A failed listing cannot establish that the recording is new. Retry once
+        // before reporting failure, leaving its clock and history untouched.
+        let newest = self.newest_stamp(saved_stamp).or_else(|_| {
+            self.opens_list();
+            self.days_list();
+            self.newest_stamp(saved_stamp)
+        })?;
+        self.clock = match newest {
+            Some(stamp) if stamp > STAMP_MAX => return Err(io::ErrorKind::InvalidData.into()),
+            Some(stamp) if saved_stamp.is_some() => self.clock.raised_to(stamp),
+            Some(stamp) => Clock::lost(now, stamp),
+            None if saved_stamp.is_some() => self.clock,
+            None if self.opens.entries.is_empty() => Clock::started_at(now),
+            None => Clock::lost(now, 0),
+        };
+        Ok(())
     }
 
     /// The retention clock as the last pass left it.
@@ -640,12 +667,21 @@ impl<Builder: Build> Sealer<Builder> {
     }
 
     fn recover(&mut self, now: &ClockReading, steps: Steps<'_>) -> Result<(), Failure> {
+        // Even when a directory cannot be listed a checked open part can
+        // establish the clock. Never substitute wall time for a failed scan.
+        let scan = self.resume_clock(now);
+        if scan.is_err() && self.saved_boot.is_none() {
+            self.clock = Clock::lost(now, 0);
+        }
         self.damaged_list(None);
         self.earlier_boot_first();
-        let opens_count = self.opens.entries.len();
-        for index in 0..opens_count {
+        let resumed = self.clock;
+        for index in 0..self.opens.entries.len() {
             let listed = self.opens.entries[index];
             self.seal_listed(listed, steps)?;
+        }
+        if self.clock == resumed {
+            scan?;
         }
         if self.opens.complete && self.days.complete && self.isolation_complete {
             self.isolation_dates_finish();
@@ -734,18 +770,15 @@ impl<Builder: Build> Sealer<Builder> {
         Ok(place)
     }
 
-    /// The stamp of the minute the open file whose tables were read last seals into, whose
-    /// newest second's place is `place`: that place in the same boot, and the clock now in
-    /// another.
+    /// Keep a recovered tick's place. If a delayed part from an earlier boot
+    /// runs ahead of an already established clock, it cannot move that clock.
     fn seal_stamp(&mut self, place: u64) -> io::Result<u64> {
         assert!(place <= STAMP_MAX);
+        self.correct_clock(place)?;
         if self.tables.boot == self.boot {
             return Ok(place);
         }
-        // A prior boot has no continuous time in this one. Place its last
-        // reading at recovery, after settling any still-unpublished clock.
-        self.correct_clock(place)?;
-        Ok(self.clock.stamp())
+        Ok(place.min(self.clock.stamp()))
     }
 
     /// A damaged part can still hold a usable prefix. Preserve the original before publishing
@@ -944,10 +977,10 @@ impl<Builder: Build> Sealer<Builder> {
     }
 
     fn plausible(&mut self, stamp: u64, newest: u64) -> io::Result<bool> {
+        self.correct_clock(newest)?;
         if self.tables.boot == self.boot {
             Ok(stamp == newest)
         } else {
-            self.correct_clock(newest)?;
             Ok(stamp >= newest && stamp <= self.clock.stamp())
         }
     }
@@ -1554,39 +1587,53 @@ impl<Builder: Build> Sealer<Builder> {
         self.listed(listed);
     }
 
-    /// The largest stamp in the newest day directory's names, zero where there is none or the
-    /// directory does not open, which is reported, so a lost clock then starts at the wall
-    /// clock alone and keeps files longer, never shorter.
-    fn newest_stamp(&mut self) -> u64 {
-        self.days_list();
-        if !self.opens.complete {
-            return 0;
+    /// A crash may have left a sealed minute past the last clock write. Check
+    /// the minute itself wherever the wall clock put it. Summaries carry no boot.
+    fn newest_stamp(&mut self, mut latest: Option<u64>) -> io::Result<Option<u64>> {
+        if !self.opens.complete || !self.days.complete {
+            return Err(io::ErrorKind::InvalidData.into());
         }
-
-        let Some(&newest) = self.days.entries.iter().max() else {
-            return 0;
-        };
-        let date = date_name(newest);
-        let day = match self.root.open_directory(&date) {
-            Ok(day) => day,
-            Err(error) => {
-                self.notice(Notice::Failed {
-                    step: PassStep::DayOpen,
-                    error: error.kind(),
-                });
-                return 0;
+        let mut newest = None;
+        for &number in &self.days.entries {
+            let date = date_name(number);
+            let day = match self.root.open_directory(&date) {
+                Ok(day) => day,
+                Err(error) if error.kind() == io::ErrorKind::NotADirectory => continue,
+                Err(error) => return Err(error),
+            };
+            let mut checked = Ok(());
+            let listed = self.listing.list(&day, DAY_ENTRIES_MAX, |name| {
+                if checked.is_err() {
+                    return;
+                }
+                let Ok(parsed @ FileName::Minute { stamp, .. }) = name_parse(date.as_str(), name)
+                else {
+                    return;
+                };
+                if Some(stamp) <= latest || retention_stamp(&parsed, &self.opens.entries).is_none()
+                {
+                    return;
+                }
+                match self.verification.dated_minute(&day, &parsed) {
+                    Ok(Some(header)) => {
+                        latest = Some(stamp);
+                        let recovered = self.clock.recovered_stamp(
+                            header.boot,
+                            header.retention_offset_ns,
+                            stamp,
+                        );
+                        newest = Some(stamp.max(recovered));
+                    }
+                    Ok(None) => {}
+                    Err(error) => checked = Err(error),
+                }
+            })?;
+            checked?;
+            if listed.past_bound {
+                return Err(io::ErrorKind::InvalidData.into());
             }
-        };
-        let mut largest = 0;
-        let listed = self.listing.list(&day, DAY_ENTRIES_MAX, |name| {
-            if let Ok(parsed) = name_parse(date.as_str(), name)
-                && let Some(stamp) = retention_stamp(&parsed, &self.opens.entries)
-            {
-                largest = largest.max(stamp);
-            }
-        });
-        self.listed(listed);
-        largest
+        }
+        Ok(newest)
     }
 
     /// Finds, newest day first, the ended hours with minute files and no hour file and the

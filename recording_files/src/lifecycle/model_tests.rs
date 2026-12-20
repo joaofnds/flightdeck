@@ -84,8 +84,7 @@ impl Choices {
     }
 }
 
-/// The retention clock as docs/recording-format.md, Retention, states it: elapsed time that
-/// follows the continuous clock within a boot and the wall clock across a reboot, never back.
+/// The retention clock counts the time observed in each boot, including sleep.
 #[derive(Clone, Copy, Debug)]
 struct ModelClock {
     progress_ns: u64,
@@ -94,13 +93,13 @@ struct ModelClock {
 
 impl ModelClock {
     fn advanced(self, now: &Mac) -> Self {
-        let elapsed_ns = if now.boot == self.at.boot {
-            now.continuous_ns.saturating_sub(self.at.continuous_ns)
+        let already_counted = if now.boot == self.at.boot {
+            self.at.continuous_ns
         } else {
-            now.wall_ns.saturating_sub(self.at.wall_ns)
+            0
         };
         Self {
-            progress_ns: self.progress_ns + elapsed_ns,
+            progress_ns: self.progress_ns + (now.continuous_ns - already_counted),
             at: *now,
         }
     }
@@ -115,7 +114,7 @@ impl ModelClock {
 /// period made longer brings back nothing a shorter one deleted, the clock as the last whole
 /// pass saved it, and the running process's clock and retention offset.
 struct Model {
-    written: BTreeMap<Named, u64>,
+    written: BTreeMap<Named, ModelClock>,
     period: u64,
     deleted_below: u64,
     saved: Option<ModelClock>,
@@ -179,9 +178,8 @@ impl Driven {
             let target = self.crash_target();
             let mut crashed_at = None;
             let mut steps = |step: Step| crash_hook(step, target, &mut crashed_at);
-            let recovered = self.open_place_newest();
             let started = Process::start(&self.path, &self.mac, run, &mut steps);
-            self.model.live = Some(self.model_start(recovered));
+            self.model.live = Some(self.clock_at_start());
             match started {
                 Ok(process) => {
                     let clock = self.model.clock();
@@ -204,41 +202,25 @@ impl Driven {
         self.process.as_mut().unwrap()
     }
 
-    /// The clock a start takes: the saved one advanced to now, or where none was saved, the
-    /// wall clock and no lower than the largest stamp in the newest day directory's names; and
-    /// no lower than `recovered`, the newest place of a second in an open file the start seals,
-    /// since a clock never runs behind a second it placed.
-    fn model_start(&self, recovered: u64) -> ModelClock {
-        let clock = match self.model.saved {
-            Some(saved) => saved.advanced(&self.mac),
-            None => ModelClock {
-                progress_ns: self.mac.wall_ns.max(newest_stamp(&self.path) * SECOND_NS),
-                at: self.mac,
-            },
-        };
+    /// The last saved clock and the recorded seconds both establish elapsed time,
+    /// even if a crash happened between the last seal and the clock write.
+    fn clock_at_start(&self) -> ModelClock {
+        let saved = self
+            .model
+            .saved
+            .map(|clock| clock.advanced(&self.mac).progress_ns);
+        let measured = self
+            .model
+            .written
+            .values()
+            .map(|tick| tick.advanced(&self.mac).progress_ns)
+            .max();
         ModelClock {
-            progress_ns: clock.progress_ns.max(recovered * SECOND_NS),
-            at: clock.at,
+            progress_ns: saved.max(measured).unwrap_or(self.mac.wall_ns),
+            at: self.mac,
         }
     }
 
-    /// The newest place of a second written to an open file still in `open/`.
-    fn open_place_newest(&self) -> u64 {
-        let opens = open_listing(&self.path);
-        self.model
-            .written
-            .iter()
-            .filter(|((run, part, _), _)| {
-                opens
-                    .iter()
-                    .any(|(_, _, open_run, open_part)| open_run == run && open_part == part)
-            })
-            .map(|(_, &place)| place)
-            .max()
-            .unwrap_or(0)
-    }
-
-    /// Checks that the process's retention clock is the model's.
     fn clock_check(&self) {
         let process = self.process.as_ref().unwrap();
         assert_eq!(
@@ -277,7 +259,13 @@ impl Driven {
             process.append(&second);
             let named = (process.run, part_of(process).unwrap(), tick);
             let place = place_of(self.model.offset_ns, mac.continuous_ns);
-            self.model.written.insert(named, place);
+            self.model.written.insert(
+                named,
+                ModelClock {
+                    progress_ns: place * SECOND_NS,
+                    at: mac,
+                },
+            );
             self.tick += 1;
             self.mac.wait(spacing);
         }
@@ -434,18 +422,6 @@ fn day_directories(path: &Path) -> Vec<String> {
     days
 }
 
-/// The largest stamp in the names of the newest day directory, zero where there is none.
-fn newest_stamp(path: &Path) -> u64 {
-    let Some(newest) = day_directories(path).pop() else {
-        return 0;
-    };
-    names(&path.join(&newest))
-        .iter()
-        .filter_map(|name| stamp_of_name(&newest, name))
-        .max()
-        .unwrap_or(0)
-}
-
 /// The open files of `process`'s run below the one it appends to, which it has closed.
 fn closed_count(process: &Process) -> usize {
     let parts: Vec<u32> = names(&process.recording.path().join("open"))
@@ -480,7 +456,8 @@ fn check_read(read: &BTreeMap<Named, u32>, model: &Model, clock: u64, context: &
             "{named:?} read but never written\n{context}"
         );
     }
-    for (named, &place) in &model.written {
+    for (named, tick) in &model.written {
+        let place = tick.stamp();
         if place + model.period >= clock && place >= model.deleted_below {
             assert!(
                 read.contains_key(named),

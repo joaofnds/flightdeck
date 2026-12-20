@@ -1458,7 +1458,7 @@ fn the_facts_decoder_survives_any_bytes() {
 #[test]
 fn the_clock_reader_reads_any_damaged_clock_file_as_a_lost_clock() {
     // Goal: a clock file changed in any way dates nothing from its bytes: the read gives the
-    // lost clock, at the wall clock and no lower than the newest stamp, never a panic.
+    // lost clock at the newest known stamp, never a panic.
     // Method: write random bytes, cuts, flipped bits and edge bytes of a saved clock file, from
     // a fixed seed, and read each.
     use crate::directory::Directory;

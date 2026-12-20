@@ -1,6 +1,5 @@
-//! The retention clock and period (docs/recording-format.md, Retention): a clock of elapsed time
-//! that follows the continuous clock within a boot and the wall clock only across a reboot, saved
-//! at each seal, and the period the app writes, which the process reads at each seal.
+//! The retention clock and period (docs/recording-format.md, Retention). At each seal the
+//! recorder saves the elapsed time it can establish and reads the period the app wrote.
 use std::io;
 
 use crate::crc::crc32c;
@@ -49,14 +48,14 @@ impl Clock {
         }
     }
 
-    /// The clock at `now`: the continuous time since it last moved within a boot, and the wall
-    /// time across a reboot, none where the wall clock went back.
+    /// Across boots only the current boot's continuous time is known. A wall clock correction
+    /// looks just like time spent powered off and must never authorize deletion.
     #[must_use]
     pub fn advanced_to(&self, now: &ClockReading) -> Self {
         let elapsed_ns = if now.boot == self.at.boot {
             now.continuous_ns.saturating_sub(self.at.continuous_ns)
         } else {
-            now.wall_ns.saturating_sub(self.at.wall_ns)
+            now.continuous_ns
         };
         Self {
             progress_ns: self.progress_ns.saturating_add(elapsed_ns),
@@ -68,18 +67,9 @@ impl Clock {
     /// read as one is lost. A clock file that fails to open or read is an error, after which
     /// the caller takes the lost clock too.
     pub fn read(root: &Directory, now: &ClockReading, newest_stamp: u64) -> io::Result<Self> {
-        Ok(Self::resume(root, now, newest_stamp)?.0)
-    }
-
-    /// Keep the boot that last published the clock, before advancing to this one.
-    pub(crate) fn resume(
-        root: &Directory,
-        now: &ClockReading,
-        newest_stamp: u64,
-    ) -> io::Result<(Self, Option<u128>)> {
         Ok(match Self::saved(root)? {
-            Some(saved) => (saved.advanced_to(now), Some(saved.boot())),
-            None => (Self::lost(now, newest_stamp), None),
+            Some(saved) => saved.advanced_to(now),
+            None => Self::lost(now, newest_stamp),
         })
     }
 
@@ -109,21 +99,16 @@ impl Clock {
         }))
     }
 
-    /// The clock where the saved one is lost: the wall clock, and no lower than `newest_stamp`,
-    /// the largest stamp in the newest day directory's names, so a lost clock cannot make a
-    /// file look young.
+    /// With no saved clock, resume at the newest known stamp, even if it is zero.
     #[must_use]
     pub fn lost(now: &ClockReading, newest_stamp: u64) -> Self {
         Self {
-            progress_ns: now
-                .wall_ns
-                .max(newest_stamp.saturating_mul(NANOSECONDS_PER_SECOND)),
+            progress_ns: newest_stamp.saturating_mul(NANOSECONDS_PER_SECOND),
             at: *now,
         }
     }
 
-    /// Saves the clock to `root`. Losing the write loses nothing, since the next read advances
-    /// the older value to the same place.
+    /// Saves the clock to `root` before cleanup can use its cutoff.
     pub fn write(&self, root: &Directory) -> io::Result<()> {
         let mut bytes = [0_u8; CLOCK_BYTES];
         bytes[..8].copy_from_slice(&CLOCK_MAGIC);
@@ -151,6 +136,15 @@ impl Clock {
                 .max(stamp.strict_mul(NANOSECONDS_PER_SECOND)),
             at: self.at,
         }
+    }
+
+    /// A recovered part from this boot shares our continuous clock. A part from
+    /// an earlier boot was already present when this boot's clock started.
+    pub(crate) fn recovered_stamp(&self, boot: u128, offset_ns: i64, last: u64) -> u64 {
+        if boot == self.at.boot {
+            return stamp_of(offset_ns, self.at.continuous_ns);
+        }
+        last.saturating_add(self.at.continuous_ns / NANOSECONDS_PER_SECOND)
     }
 
     #[must_use]
@@ -212,7 +206,7 @@ pub fn stamp_of(offset_ns: i64, continuous_ns: u64) -> u64 {
     place / NANOSECONDS_PER_SECOND
 }
 
-/// A prior boot's last tick is dated at recovery. Preserve subsecond precision
+/// A recovered tick can have a corrected stamp. Preserve subsecond precision
 /// when its original offset already puts it in the stamped second.
 pub(crate) fn sealed_offset_ns(
     recorded: i64,
