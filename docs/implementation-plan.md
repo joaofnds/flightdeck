@@ -12,9 +12,9 @@
 
 **First demonstration.** Watch two identically named processes run together in Live. Ten minutes later, reopen the recording. Which process did more work, how much CPU did it use and what evidence is missing? Compare the answer with the parent process's independent measurements in the [incident experiments](incident-reconstruction.md). Keep ordinary recordings and private trials with [exit evidence](recording-format.md#optional-exit-evidence) separate.
 
-## What ships in 0.6.12
+## What ships
 
-**20 December 2026.** [Flightdeck 0.6.12](https://github.com/joaofnds/flightdeck/releases/tag/0.6.12) (`9f609b0d`) records to files and reads them on every page. The files switch shipped. The [R7 measurements](#switch-decision) remain incomplete. This plan distinguishes what people can use, what an experiment established and what still needs an observation on the installed build.
+**20 December 2026.** [Flightdeck 0.6.13](https://github.com/joaofnds/flightdeck/releases/tag/0.6.13) (`a190dd67`) records to files and reads them on every page. The installed recorder [honored the saved retention period](#o1-installed-recording) after Quit and reopen. The [R7 measurements](#switch-decision) remain incomplete.
 
 **Start and stop.** After installing, open Flightdeck. The [launch agent](architecture.md#running-as-a-launch-agent) starts one [collector](../desktop/src/recording_process.rs) for the recording. The collector can run `recording_build` to make summaries. Closing the window keeps recording in the menu bar. Quit stops it. A crash can restart the agent during that session. After login or a restart, open Flightdeck to record again.
 
@@ -26,7 +26,7 @@
 
 ### What can I find out?
 
-The controls below are available in 0.6.12. The examples describe particular recordings. A controlled experiment can check an answer against independent measurements that a normal recording cannot provide.
+The controls below are available in the release. The examples describe particular recordings. A controlled experiment can check an answer against independent measurements that a normal recording cannot provide.
 
 | Question | What the evidence shows | Where the answer stops |
 | --- | --- | --- |
@@ -43,9 +43,9 @@ The controls below are available in 0.6.12. The examples describe particular rec
 
 ### What remains
 
-**Next, verify retention on the installed build.** The [one-day replay](#one-day-retention) passed locally after 0.6.12. On the release that includes those changes, check that a period set in Settings survives Quit and reopen. Keep the controlled replay for checking exact expiry. [O1 and O2](#installed-observations) separately require elapsed time to establish daily writes, missed ticks and week-long memory growth.
+**Next, check recovery after repeated collector exits.** Use an isolated recording on the [installed build](#o1-installed-recording). After three successive collector runs that each exit within ten seconds of starting, verify that “Recording stopped” and the reason stay visible until Retry. Confirm that Retry starts one collector and new readings reach the recording. Keep this failure test separate from ordinary use.
 
-**Resolve the login conflict before counting v1 complete.** [#355](https://github.com/joaofnds/boards/issues/355) and the [v1 observation](https://github.com/joaofnds/boards/issues/359) still call for starting at login. The [later product decision](https://github.com/joaofnds/boards/issues/385#issuecomment-7865888039) explicitly rules that out. Keep start-on-open. The older milestone wording needs reconciliation with that decision.
+**For v1, measure daily use on one release.** Recording starts when the user opens Flightdeck. Login and restart leave it stopped. The [one-day replay](#one-day-retention) checks which readings survive expiry. [O1 and O2](#installed-observations) need elapsed time to establish daily writes, missed awake ticks, memory growth and continued Live updates.
 
 **Keep the other limits visible.** [R7](#switch-decision) needs a suitable load Mac. [O3](#o3-ranked-history) needs ranked history timings. [C5](#phase-5-coverage) needs separate QUIC and UDP counters on the same flow before per-process traffic can ship. Keep the event limit unchanged. The ten-minute investigation needs neither a month of history nor sensitive detail.
 
@@ -677,6 +677,10 @@ missing readings against the hardware before closing C3.
 
 On [0.6.12](https://github.com/joaofnds/boards/issues/385#issuecomment-7866385314), the agent's property list is in Application Support, outside the login folder. A real reboot was [waived](https://github.com/joaofnds/boards/issues/385#issuecomment-7866703641). The stopped notice and Retry after repeated failure still lack a direct installed observation.
 
+**Retention after Quit on 0.6.13.** The installed agent and both helpers matched the release archive. Two private recordings held the same CPU sample at 14.3%. When the app reopened after that sample was a minute old, the one-day copy still showed it. The one-minute copy had removed the expired file, refused the old second and still showed a newer reading at 15%. In a repeat with copies differing only in their saved period, only the one-day copy kept the original sample.
+
+The installed agent handled SIGTERM through its Quit path. The release excludes the control socket, so `flightctl` drove Settings and inspected the charts in an automation build of the same tag with the installed helpers. Settings showed the correct period for each recording after reopening. The [controlled replay](#one-day-retention) checks the exact cutoff.
+
 **The installed recorder exceeded both CPU limits under concurrent activity.** In the [busy-host run](https://github.com/joaofnds/boards/issues/385#issuecomment-7867153955) with about 1,140 processes at 1,000 forks/s, the worst minute took 7.87 CPU seconds against 3.6 allowed. The worst five minutes took 28.62 seconds against 15. [Alternating one-minute runs](https://github.com/joaofnds/boards/issues/385#issuecomment-7867384888) with less concurrent churn put both revisions near 5% of a core. Those runs cannot establish the five-minute result or attribute the busy-host miss to a release change.
 
 In the installed run the hidden desktop used at most 237 ms of CPU in five minutes, within 300 ms. The recorder peaked at 60.3 MiB. Separate packaged builder replays peaked at 57.0 MiB for an hour and 19.1 MiB for a day. These measurements leave simultaneous peak memory, the visible desktop and ranked interactions open. A 1.42 GB snapshot of retained files cannot establish daily writes or missed awake ticks.
@@ -685,9 +689,13 @@ In the installed run the hidden desktop used at most 237 ms of CPU in five minut
 
 ### O2. Daily use
 
-**Pending on the designated v1 build.** Run a short compatibility check on macOS 14.4 to 15 and a seven-day installed observation on the reference Mac. Reconcile the [login requirement](#what-remains) first. Alternate hidden and visible windows. Separately check that a window left open past seven days keeps updating. Verify retention, no crash, error page or wait over ten seconds, and a historical spike traced to its App.
+**Pending on the designated v1 release.** Use the [Homebrew installation](../README.md#install). Run a short compatibility check on Apple Silicon with macOS 14.4 to 15. On the reference M5 Pro, confirm that opening the app starts recording, closing the window keeps it running and Quit stops it. Finish the Quit check before starting the continuous run.
 
-For the [week-long memory check](https://github.com/joaofnds/boards/issues/357), compare the desktop and collector in like conditions on days one and seven. Each may grow at most 10% and must stay within its own budget. Count the builder while it runs, including it in the [simultaneous total](#combined-memory). The former persister no longer runs. A new build needs its own observation record.
+**Seven days of normal use.** Keep the same build, desktop and collector running. Alternate visible and closed windows each day. Confirm that every recorded second within retention remains accessible and expired readings stay out of queries, including [while cleanup is pending](#r3-cleanup-exception). Trace an earlier spike to its App. A Flightdeck crash report, a page showing a failure or a wait over ten seconds for readings fails the check.
+
+**Memory.** This run supplies the [week-long memory check](https://github.com/joaofnds/boards/issues/357). Populate at least an hour of history before the baseline. On days one and seven, compare settled five-minute windows with the same page, range and window state. For the desktop and collector separately, the median physical footprint in each state may grow by at most 10%. Check peak limits separately for the [desktop](#desktop-memory), [collector and builders](#recorder-and-builder-memory) and [all processes together](#combined-memory). Include each builder while it runs. The collector writes the recording itself.
+
+**Continuous Live updates.** On the same release, separately leave one window open past seven days. Confirm that displayed timestamps keep advancing across that boundary without errors. Reopening the window during the alternating-window run cannot prove this. Both observations are required to finish v1. A change of build requires fresh evidence.
 
 ### O3. Ranked history
 
@@ -706,7 +714,7 @@ Keep the native renderer, independent collector, append path and immutable files
 
 ## Execution index
 
-**Start with [what ships](#what-ships-in-0612) and [what remains](#what-remains).** The table records the evidence for each acceptance test. “Private” describes where a test ran. The same code may also ship in the app. A successful demonstration covers the case observed on that revision.
+**Start with [what ships](#what-ships) and [what remains](#what-remains).** The table records the evidence for each acceptance test. “Private” describes where a test ran. The same code may also ship in the app. A successful demonstration covers the case observed on that revision.
 
 Check current ownership before starting a repeat. This index does not reassign work or change release order. Keep per-process byte counters ahead of the broader inventory, which follows v1. V1 below names the spike investigation. The v1 milestone ends with [O2](#o2-daily-use).
 
@@ -729,7 +737,7 @@ Check current ownership before starting a repeat. This index does not reassign w
 | R5 | E3, P4 | Codex | Verified in private recordings | [25373182 through 69fd1d87, review findings fixed](#r5-verification) | Repeat on the R7 candidate and measure costs on real recordings. |
 | R6 | E3 | Codex | Verified in private recordings | [fa67507f through faea34f5, review findings fixed](#r6-verification) | Repeat with the packaged helpers on the R7 candidate. |
 | R7 | P5, Q1–Q2, R1–R6 | Lead, Codex preflight | Files shipped. Verification incomplete. | [Process events dropped](#r7-incident-and-release-decision), [ranked memory misses](#desktop-memory) and [installed CPU miss](#o1-installed-recording) on distinct runs. | Verify [all cases](#switch-decision) on one candidate on a suitable Mac. |
-| O1 | Authorized release, R7 still open | Release owner | Partial through 0.6.12 | [Lifecycle, CPU and peak footprints](#o1-installed-recording) | First saved tick, failure notice and Retry, ranked interactions, combined cost, daily writes and awake tick loss. |
+| O1 | Authorized release, R7 still open | Release owner | Partial through 0.6.13 | [Startup, retention, CPU and peak footprints](#o1-installed-recording) | Failure notice and Retry, ranked interactions, combined cost, daily writes and awake tick loss. |
 | Q3 | Q1–Q2, R4–R5 | Codex | Verified in private recordings with a first-frame exception | [f83a8278, 975dac94, worker and cache checks](#q3-verification) | Keep the reopen check in R7. |
 | Q4 | Q3, files release, R7 still open | Codex Q4 | Shipped through a week in 0.6.0 | [Weekly summaries, sparse 90-day boundary, exact selection, sleep replay and picker](#q4-private-verification) | 30 and 90 days stay controlled. See [O3](#o3-ranked-history) for performance. |
 | V1 | Q3, P5 | Codex | Verified in private recordings | [f75dfda6, CPU](#v1-verification), [19c12ad3, memory and disk, replay checked at c5521340](#memory-and-disk-spikes), [05d64458, GPU and power](#gpu-and-power) | Retain the overlap and rank checks. |
@@ -741,7 +749,7 @@ Check current ownership before starting a repeat. This index does not reassign w
 | C5 | E3, scheduled network work | Codex C5 | Private trials verified for persistent and short sockets | At `3014a0ac`, [8 of 8 held readings matched](recording-research.md#connections-shorter-than-a-second). [QUIC over loopback](recording-research.md#quic-over-loopback) appeared under UDP. The earlier [five-minute trial](recording-research.md#controlled-transfer-and-cost) peaked at 2.92% of one core. | Check for overlap on a flow that reports separate QUIC counters before ordinary recording. Keep flow attribution in C7. |
 | C7 | C4, C5, C6, Q4 | Reader and desktop | Q4 navigation verified in private replay | [From the network peak to five processes and back to Live](sensitive-detail.md#c7-six-hour-transfer-replay) | Repeat with authorized sources, separately and together, before rollout. |
 | C8 | C4, C6, C7 | Recording | Verified with controlled inputs | [Revocation, held detail and expiry across failed seals](sensitive-detail.md#c8-controlled-privacy-checks) | Keep both choices disabled. Verify grants, scheduling and deletion in the installed recorder and repeat E3 before rollout. |
-| O2 | O1, Q4, C2, C5, remaining v1 work and authorized v1 release | Release owner | Pending | [Daily use](#o2-daily-use) | Reconcile the login criterion and compare days one and seven on the same build. |
+| O2 | O1, Q4, C2, C5, remaining v1 work and authorized v1 release | Release owner | Pending | [Daily use](#o2-daily-use) | Check compatibility, observe daily use and memory through day seven, and verify uninterrupted Live updates separately. |
 | O3 | Q4 | Codex Q4 | Earlier misses in reopening and memory | [Ranked replays and pinned App timings](#o3-ranked-history) | Presentation, verified cold reads, a week, 30 and 90 days remain pending. |
 
 **How to run the work.** One implementing lead owns shared contracts, reviews the complete diff and verifies the evidence. Delegate independent fixtures, measurements or disjoint production work to Codex agents. Give each a goal, input revision, exact acceptance IDs, permitted files, exclusions, the provider policy and evidence to return. Use Codex for reviewers and any further delegation. Keep the work with the lead if Codex is unavailable. Use a fresh independent reviewer at each integration boundary, especially format changes and cleanup. Resolve objections against measured behavior before proceeding.
@@ -752,4 +760,4 @@ At each handoff update the row with the actual owner, status, revision, evidence
 
 ### Handoff prompt
 
-> Read [what ships](#what-ships-in-0612) and [what remains](#what-remains) first. Match each open question to the revision and observation that could settle it. Preserve the [R3 cleanup exception](#r3-cleanup-exception) for current process recordings. Keep extended exit evidence, per-process traffic and sensitive detail isolated. Record measured failures and unknowns separately. Check the [execution index](#execution-index) before repeating work.
+> Read [what ships](#what-ships) and [what remains](#what-remains) first. Match each open question to the revision and observation that could settle it. Preserve the [R3 cleanup exception](#r3-cleanup-exception) for current process recordings. Keep extended exit evidence, per-process traffic and sensitive detail isolated. Record measured failures and unknowns separately. Check the [execution index](#execution-index) before repeating work.
