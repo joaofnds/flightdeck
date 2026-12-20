@@ -1312,7 +1312,7 @@ fn state(dashboard: &LiveDashboard, window: &Window, cx: &App) -> Value {
         "selected_second": dashboard.shown_second(),
         "status": dashboard.status(),
         "recording_status": crate::live_launch::collector_status(cx),
-        "error": dashboard.error,
+        "error": dashboard.page_error(),
         "hover_second": dashboard.chart_hover.as_ref().map(|hover| hover.second),
         "target_second": dashboard.reading_target().map(|target| target.second),
         "viewport": {"width": f32::from(viewport.width), "height": f32::from(viewport.height)},

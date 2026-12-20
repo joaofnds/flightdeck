@@ -47,7 +47,7 @@ impl LiveDashboard {
         json!({
             "route": self.request.route,
             "status": self.status(),
-            "error": self.error,
+            "error": self.page_error(),
             "notice": self.native.notice,
             "recording": page_report_recording(cx),
             "range": self.range_label(),

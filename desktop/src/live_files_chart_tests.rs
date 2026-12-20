@@ -2282,6 +2282,10 @@ fn a_window_shown_again_whose_first_read_fails_reads_the_files_again_at_its_tick
             io::ErrorKind::PermissionDenied
         )))
     );
+    #[cfg(feature = "automation")]
+    page.read_with(&context, |page, cx| {
+        assert_eq!(page.page_report(cx)["error"], error.unwrap().to_string());
+    });
     crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
 }
 

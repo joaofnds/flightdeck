@@ -849,10 +849,14 @@ pub(crate) mod input_tests;
 impl LiveDashboard {
     /// Why the window cannot follow the files, above the page it left in place, else why the
     /// charts drawn from the files may not be current.
+    pub(crate) fn page_error(&self) -> Option<String> {
+        self.error
+            .clone()
+            .or_else(|| self.files_chart_error().map(ToString::to_string))
+    }
+
     fn error_notice(&self) -> Option<gpui::Div> {
-        let error = self.error.clone();
-        let error = error.or_else(|| self.files_chart_error().map(ToString::to_string));
-        error.map(|error| {
+        self.page_error().map(|error| {
             div()
                 .px(px(24.0))
                 .py(px(8.0))
