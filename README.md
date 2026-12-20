@@ -15,10 +15,10 @@ brew install --cask joaofnds/tap/flightdeck
 open -a Flightdeck
 ```
 
-Flightdeck starts recording when you first open it and starts in the menu bar
-when you log in. Closing the window keeps the recording going. Click the menu
-bar icon to reopen the window, or right-click it and choose **Quit Flightdeck**
-to stop recording.
+Open Flightdeck to start recording. Closing the window keeps it recording
+in the menu bar. Click the menu bar icon to reopen the window, or right-click
+it and choose **Quit Flightdeck** to stop recording. After you log in or
+restart your Mac, open Flightdeck again to resume recording.
 
 ## Trace a CPU spike
 
@@ -53,9 +53,13 @@ the Mac as a whole, without assigning them to individual apps.
 
 Your recording stays on your Mac in
 `~/Library/Application Support/Flightdeck/recording`. Flightdeck keeps **one day**
-of history by default. Change that in **Settings → Recording**. The chart's
-time range only changes what you see. If you shorten retention, expired readings
-disappear from view before Flightdeck finishes freeing the disk space.
+of history by default. Change that in **Settings → Recording**. If you shorten
+retention, expired readings disappear from view before Flightdeck finishes
+freeing the disk space.
+
+The time picker changes what you see. You can show up to a week at once if
+you keep that much history. Pin a second to inspect it in **Apps**. To search
+for a process across an interval, zoom to an hour or less.
 
 ## Update or uninstall
 

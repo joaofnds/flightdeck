@@ -58,9 +58,10 @@ The [retention period](recording-format.md#retention) applies to all stored keys
 including the underlying rows of derived readings. The [default](../recording_files/src/retention.rs)
 is 86,400 seconds. Detail lasts while the corresponding open or minute file is
 retained and readable. Hour and day summaries cannot reconstruct process rows.
-The [files chart](../desktop/src/live_files_chart.rs) limits ordinary navigation
-to one hour. A default day's history can therefore contain a six-hour-old tick
-the picker cannot reach. Only the 70 seconds below were replayed for this check.
+The [time picker](../desktop/src/live_files_chart.rs) shows up to a week within
+retention. Pin a second in a longer view to inspect its processes. To [search
+across a range](../desktop/src/live_process_inspection.rs), zoom to an hour
+or less. Only the 70 seconds below were replayed for this check.
 
 ## Repeat the observation
 

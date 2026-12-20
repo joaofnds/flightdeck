@@ -64,9 +64,8 @@ pub(super) fn install(session: Box<RecordingProcess>, cx: &mut App) {
 /// What keeps the recording's ticks coming until it is dropped, such as a `Timer`.
 pub(super) type RecordingTicks = Box<dyn std::any::Any>;
 
-/// Ticks the recording at each tick `start` sends while the app shows no window, as the agent
-/// does from its start at login, so collection runs whether or not the user has opened the
-/// window. The first window's timer, which ticks the recording with its page, takes over from it.
+/// Ticks the recording while the agent runs without a window, including after a crash restart.
+/// The first window's timer takes over when it starts ticking the recording with its page.
 pub(super) fn start_recording_timer(
     cx: &mut App,
     start: impl FnOnce(Box<dyn FnMut()>) -> Result<RecordingTicks, String>,

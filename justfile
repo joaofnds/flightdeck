@@ -39,8 +39,8 @@ bundle identity="build": sweep
 
 # A test build's agent runs from target/debug/Flightdeck.app, under the build's identity, so it
 # never takes over an installed Flightdeck's agent, and on files of its own, so it never records
-# into the user's. It starts now and at every login until `just agent-unregister`. The bundle
-# packages every helper, so the recipe builds them all.
+# into the user's. Registration starts it for this login session. Use `just agent-unregister`
+# to stop it and remove its plist. The bundle packages every helper, so the recipe builds them all.
 # Register a test build of the app as a launch agent recording into `files`.
 agent-register files: sweep
     cargo build --locked -p collector --bin collector --bin recording_build

@@ -1013,10 +1013,13 @@ two readings, and no run has watched it.
 
 ## Running as a launch agent
 
-The app is to be a launch agent, so launchd starts it at login and again after a crash but
-not after Quit, and the app keeps the recording process. A trial on 2026-12-01 tried both
-ways to register it on this Mac, macOS 27.2.1 (26B131), with a scratch bundle signed the way
-the cask's is. The bundle held a small Swift program, with its own identifier
+The [shipped agent](architecture.md#running-as-a-launch-agent) starts when the user opens
+the app. Its plist lives in Application Support so a new login leaves Flightdeck stopped.
+
+The 2026-12-01 trial considered starting at login and again after a crash, with a clean Quit
+leaving the agent stopped. It compared two ways to register the agent on this Mac,
+macOS 27.2.1 (26B131), with a scratch bundle signed the way the cask's is.
+The bundle held a small Swift program, with its own identifier
 `dev.flightdeck.trial` and label `dev.flightdeck.trial.agent`, that logged its pid and its
 launch to a file and stayed running. Its agent plist set `RunAtLoad`, `KeepAlive` with
 `SuccessfulExit` false, `LimitLoadToSessionType` Aqua and `ProcessType` Interactive.
@@ -1124,11 +1127,11 @@ its rules.
 
 ### Recommendation
 
-Write the plist to `~/Library/LaunchAgents` from the app, and load it with
-`launchctl bootstrap`. It works with the bundle as the release ships it. It survives an
-upgrade with no step at all, since launchd starts whatever executable the path names. It
-posted no notification. `SMAppService` needs a release that ad hoc signs the bundle, posts a
-notification at install and at every upgrade, and stops starting the agent after every
+The trial recommended writing the plist to `~/Library/LaunchAgents` from the app and loading
+it with `launchctl bootstrap`. That location served the original login requirement.
+Replacing the bundle preserved the registration because launchd starts whatever executable
+the path names. It posted no notification. `SMAppService` needs a release that ad hoc signs the
+bundle, posts a notification at install and at every upgrade, and stops starting the agent after every
 upgrade until the new build unregisters and registers again. A cask step can do that, but a
 user who replaces the app by hand meets an agent that never starts.
 
