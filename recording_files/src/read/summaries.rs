@@ -120,11 +120,41 @@ impl Spans {
     /// sealed file gave.
     fn take(&mut self, file: &Self) -> Result<(), ReadError> {
         assert_eq!(file.asked(), self.asked());
-        for (&start, &ticks) in &file.ticks {
+        self.take_machine(&file.ticks, &file.summaries)?;
+        self.owners.extend(file.owners.iter().cloned());
+        self.incomplete |= file.incomplete;
+        self.gaps.extend_from_slice(&file.gaps);
+        if let Some(facts) = &file.facts {
+            facts_newer(&mut self.facts, facts);
+        }
+
+        Ok(())
+    }
+
+    /// Only fold a minute after checking every ten-second span's counts and peak names.
+    fn reduce_minute(&mut self) -> Result<(), ReadError> {
+        assert_eq!(self.level, Level::TenSeconds);
+        assert_eq!(
+            self.seconds.end.strict_sub(self.seconds.start),
+            Level::Minute.span_seconds()
+        );
+        let ticks = std::mem::take(&mut self.ticks);
+        let summaries = std::mem::take(&mut self.summaries);
+
+        self.level = Level::Minute;
+        self.take_machine(&ticks, &summaries)
+    }
+
+    fn take_machine(
+        &mut self,
+        ticks: &BTreeMap<u64, u64>,
+        summaries: &BTreeMap<u64, Vec<LineSpan>>,
+    ) -> Result<(), ReadError> {
+        for (&start, &ticks) in ticks {
             self.add_ticks(start, ticks);
         }
-        self.owners.extend(file.owners.iter().cloned());
-        for (&start, summaries) in &file.summaries {
+
+        for (&start, summaries) in summaries {
             for (position, summary) in summaries.iter().enumerate() {
                 if let Some(target) = self.line(start, position) {
                     target.values.merge(Kind::Float, &summary.values);
@@ -132,11 +162,7 @@ impl Spans {
                 }
             }
         }
-        self.incomplete |= file.incomplete;
-        self.gaps.extend_from_slice(&file.gaps);
-        if let Some(facts) = &file.facts {
-            facts_newer(&mut self.facts, facts);
-        }
+
         Ok(())
     }
 
@@ -540,12 +566,29 @@ impl Coverage {
 
 pub(super) struct SummarizedFile {
     name: FileName,
+    /// The level decoded from disk. A minute's retained machine rows can be coarser.
     level: Level,
     spans: Spans,
     coverage: Coverage,
 }
 
 impl SummarizedFile {
+    /// A day of thirty lines exceeds the allowance at six rows per minute. Keep the
+    /// checked machine readings at the needed level and charge all the App rows as read.
+    fn retain_for(&mut self, level: Level, left: &mut usize) -> Result<(), ReadError> {
+        let minute = matches!(self.name, FileName::Minute { .. });
+        if minute && level >= Level::Minute && self.spans.level == Level::TenSeconds {
+            self.spans.reduce_minute()?;
+        }
+
+        if minute || level >= Level::TenMinutes {
+            charge(left, allocated(&self.coverage.sources))?;
+            self.spans.charge(left)?;
+        }
+
+        Ok(())
+    }
+
     /// Exclude only the open parts this result supersedes. A damaged source
     /// with a complete open copy contributes nothing from the sealed file.
     fn preferred(&self, intact: &BTreeSet<Minute>, remaining: &mut BTreeSet<Minute>) -> bool {
@@ -715,12 +758,8 @@ impl Reader {
                 continue;
             }
             match self.summary_file(listing, plan, asked, name, &mut day.missing) {
-                Ok(file) => {
-                    if matches!(name, FileName::Minute { .. }) || plan.level() >= Level::TenMinutes
-                    {
-                        charge(left, allocated(&file.coverage.sources))?;
-                        file.spans.charge(left)?;
-                    }
+                Ok(mut file) => {
+                    file.retain_for(plan.level(), left)?;
                     day.files.push(file);
                 }
                 Err(error) => {
@@ -764,6 +803,7 @@ impl Reader {
         let kept = self.summarized.iter().position(|file| {
             file.name == name
                 && file.level == level
+                && file.spans.level <= plan.level()
                 && file.spans.asked() == asked
                 && (file.spans.kept_from..=file.spans.first_stamp).contains(&cutoff)
                 && file.coverage.matches(name, listing, cutoff)

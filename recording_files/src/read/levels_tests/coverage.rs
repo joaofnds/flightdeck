@@ -17,6 +17,68 @@ const START: u64 = MORNING + 5;
 const RANGE: Range<u64> = MORNING..MORNING + HOUR;
 
 #[test]
+fn a_sealed_minute_with_thirty_lines_and_app_rankings_fits_its_share_of_a_day() {
+    // Goal: a day of sealed minutes fits the query allowance before any hours are built.
+    // Method: charge one full minute with the Overview's line count and four App measures.
+    use crate::directory::Directory;
+    use crate::read::{open_cache::POINT_BYTES_MAX, plan::Plan};
+    let scratch = Scratch::new("minute-share");
+    let path = recording_path(&scratch.0);
+    let mut mac = mac_at(MORNING);
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    let mut second = Second::new();
+    for tick in 1..=60 {
+        second_at(&mut second, &mac, tick, 1);
+        second.machine[0].series.reading = code("memory_wired_bytes");
+        second.machine[0].value = i64::try_from(tick).unwrap();
+        second.processes[0].usage.values[USER_NS] = 1_000_000;
+        assert_eq!(process.append(&second), Outcome::Written);
+        mac.wait(1);
+    }
+    process.appender.close();
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let root = Directory::open(&path).unwrap();
+    let range = MORNING..MORNING + super::DAY;
+    let plan = Plan::new(&range, Level::Minute, 0);
+    let mut lines = vec![LINE];
+    lines.extend((0..29).map(Line::LogicalCpuBusy));
+    let mut points = Points::with_apps(&lines, &[CPU, 1, 2, 3]);
+    points.clear(Level::Minute, &range);
+    let mut left = POINT_BYTES_MAX;
+
+    Reader::new()
+        .read_summaries(&root, &plan, &mut points, &mut left)
+        .unwrap();
+
+    let charged = POINT_BYTES_MAX - left;
+    eprintln!("One minute charged {charged} bytes.");
+    assert!(charged <= POINT_BYTES_MAX / 1_440);
+    assert_eq!((points.count(), points.ticks(0)), (1, 60));
+    assert_eq!(points.value(0, LINE), Some(1.0));
+    assert_eq!(points.high(0, LINE).unwrap().name.tick, 60);
+    assert_eq!(points.evidence(0, LINE).measured, 60);
+    assert_eq!(points.evidence(0, Line::LogicalCpuBusy(28)).missing, 60);
+    assert_eq!(app_totals(&points, range), (60_000_000, 60 * SECOND_NS));
+}
+
+#[test]
+fn zooming_into_a_sealed_minute_restores_each_ten_second_peak() {
+    // Read the same files at ten seconds, a minute and ten seconds again.
+    // The finer read must still find all six points of each sealed minute.
+    let scratch = Scratch::new("minute-zoom");
+    let path = crate::read::gaps_tests::recorded(&scratch.0);
+    let mut reader = Reader::new();
+    let cold = scan(&mut reader, &path, Level::TenSeconds);
+    let minutes = scan(&mut reader, &path, Level::Minute);
+    assert_eq!(minutes.ticks(0), 60);
+
+    let zoomed = scan(&mut reader, &path, Level::TenSeconds);
+
+    assert_eq!(zoomed.ticks(0), 10);
+    assert_eq!(spans_drawn(&zoomed, LINE), spans_drawn(&cold, LINE));
+}
+
+#[test]
 fn a_lost_part_marks_the_surviving_zero_in_its_span() {
     // Goal: a zero from an intact part is a subtotal when its sibling was lost.
     // Method: seal three parts, lose the middle one and compare the affected
