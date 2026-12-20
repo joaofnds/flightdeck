@@ -62,25 +62,106 @@ fn a_sealed_minute_with_thirty_lines_and_app_rankings_fits_its_share_of_a_day() 
 }
 
 #[test]
-fn memory_by_app_fits_a_day_before_the_hour_files_are_built() {
-    // A held Memory page asks for every resident App in addition to the machine lines.
-    // Charge all 80 Apps at each of the six spans with no hour file to help.
+fn memory_and_overview_fit_a_day_of_apps_before_the_hour_files_are_built() {
+    // One App exits and one starts, shifting every remaining key. A process
+    // is refused on every sweep, and every App loses one energy reading.
     use crate::directory::Directory;
     use crate::read::{open_cache::POINT_BYTES_MAX, plan::Plan};
+
+    let scratch = Scratch::new("app-share");
+    let path = recording_path(&scratch.0);
+    two_minutes_of_apps(&path);
+    let root = Directory::open(&path).unwrap();
+    for (level, mut points, span) in [
+        (Level::Minute, Points::with_apps(&[LINE; 13], &[1]), 1_440),
+        (
+            Level::Minute,
+            Points::with_apps(&[LINE; 30], &[CPU, 1, 2, 3]),
+            1_440,
+        ),
+        (
+            Level::TenSeconds,
+            Points::with_apps(&[LINE; 30], &[CPU, 1, 2, 3]),
+            360,
+        ),
+    ] {
+        let mut cost = |reader: &mut Reader, from, minutes: u64| {
+            let range = from..from + minutes * 60;
+            let plan = Plan::new(&range, level, 0);
+            // The desktop can still display the old results during the read.
+            let visible = points.owners.clone();
+            points.clear(level, &range);
+            let mut left = POINT_BYTES_MAX;
+            reader
+                .read_summaries(&root, &plan, &mut points, &mut left)
+                .unwrap();
+            drop(visible);
+            let apps = points.ranked_apps(1).unwrap();
+            assert_eq!(apps.ranked().len(), if minutes == 1 { 80 } else { 81 });
+            assert_eq!(apps.evidence().refused, minutes * 60);
+            let sum: i64 = apps.ranked().iter().map(|app| apps.reading(app).sum).sum();
+            assert_eq!(sum, i64::try_from(minutes).unwrap() * 60 * 80 * (160 << 20));
+            if points.app_measures().contains(&3) {
+                let energy = points.ranked_apps(3).unwrap();
+                assert_eq!(energy.evidence().refused, minutes * (80 + 60));
+            }
+            POINT_BYTES_MAX - left
+        };
+        // Measure the extra minute on a cold read in either listing order.
+        // On a repeat the cache must charge the same bytes. Each day directory
+        // can start a fresh set of keys.
+        let first = cost(&mut Reader::new(), MORNING, 1);
+        let mut reader = Reader::new();
+        let both = cost(&mut reader, MORNING, 2);
+        let next = both - first;
+        assert_eq!(cost(&mut reader, MORNING, 2), both);
+        assert!(
+            2 * first + (span - 2) * next <= POINT_BYTES_MAX,
+            "{span} minutes at {level:?}: first used {first} bytes, next used {next}"
+        );
+        for from in [MORNING, MORNING + 60] {
+            let mut reader = Reader::new();
+            cost(&mut reader, from, 1);
+            assert_eq!(cost(&mut reader, MORNING, 2), both);
+        }
+    }
+}
+
+fn two_minutes_of_apps(path: &Path) {
+    use crate::second::{
+        Absence, DISK_READ_BYTES, ENERGY_NJ, MachineValue, RESIDENT_BYTES, Series,
+    };
     use model::programs::Program;
 
-    let scratch = Scratch::new("memory-share");
-    let path = recording_path(&scratch.0);
     let mut mac = mac_at(MORNING);
-    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    let mut process = Process::start(path, &mac, [1; 16], &mut no_steps).unwrap();
     let mut second = Second::new();
-    let names = (0..80)
-        .map(|id| format!("/Applications/App{id}.app"))
+    let names = (0..81)
+        .map(|id| format!("/Applications/{id:076}/App{id:02}.app"))
         .collect::<Vec<_>>();
-    for tick in 1..=60 {
-        second_at(&mut second, &mac, tick, 80);
+    for tick in 1..=120 {
+        // Use the tick width and nonzero counters of a recording already a day old.
+        second_at(&mut second, &mac, 86_400 + tick, 80);
+        second.machine[0].series.reading = code("memory_wired_bytes");
+        second.machine.push(MachineValue {
+            series: Series {
+                reading: code("processes_refused"),
+                instance: 0,
+            },
+            value: 1,
+        });
         for (index, row) in second.processes.iter_mut().enumerate() {
-            row.program = u32::try_from(index).unwrap();
+            row.usage.values[RESIDENT_BYTES] = 160 << 20;
+            row.usage.values[DISK_READ_BYTES] = 4_096;
+            row.usage.values[ENERGY_NJ] = 1_000;
+            row.program = if index == 0 && tick > 60 {
+                80
+            } else {
+                u32::try_from(index).unwrap()
+            };
+            if tick % 60 == 25 {
+                row.usage.withhold(ENERGY_NJ, Absence::Refused);
+            }
         }
         let written = process.appender.append(&second, |id| Program {
             executable_name: b"App",
@@ -91,27 +172,6 @@ fn memory_by_app_fits_a_day_before_the_hour_files_are_built() {
     }
     process.appender.close();
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
-    let root = Directory::open(&path).unwrap();
-    let range = MORNING..MORNING + super::DAY;
-    let plan = Plan::new(&range, Level::Minute, 0);
-    let mut points = Points::with_apps(&[LINE; 13], &[1]);
-    points.clear(Level::Minute, &range);
-    let mut left = POINT_BYTES_MAX;
-
-    Reader::new()
-        .read_summaries(&root, &plan, &mut points, &mut left)
-        .unwrap();
-
-    let charged = POINT_BYTES_MAX - left;
-    assert!(
-        charged <= POINT_BYTES_MAX / 1_440,
-        "one minute used {charged} bytes"
-    );
-    let apps = points.ranked_apps(1).unwrap();
-    assert_eq!(apps.ranked().len(), 80);
-    for app in apps.ranked() {
-        assert_eq!(apps.reading(app).sum, 60 * (4 << 20));
-    }
 }
 
 #[test]

@@ -89,7 +89,7 @@ impl Spans {
 
     /// Bound retained child data across the entire query, including the
     /// owner keys and ranking rows. Exhaustion refuses the whole answer.
-    fn charge(&self, left: &mut usize) -> Result<(), ReadError> {
+    fn charge(&self, left: &mut usize, previous: Option<&FileOwners>) -> Result<(), ReadError> {
         charge(left, size_of::<SummarizedFile>())?;
         charge(left, selection_bytes(self.asked(), self.facts.as_ref()))?;
         charge(left, self.ticks.len().strict_mul(size_of::<(u64, u64)>()))?;
@@ -102,8 +102,12 @@ impl Spans {
         charge(left, allocated(&self.lines))?;
         charge(left, allocated(&self.gaps))?;
         charge(left, allocated(&self.owners))?;
+        let mut last = previous;
         for owner in &self.owners {
-            charge(left, owner.kept_bytes())?;
+            charge(left, owner.kept_after(last))?;
+            if owner.has_shared_keys() {
+                last = Some(owner);
+            }
         }
         for rows in self.summaries.values() {
             charge(left, allocated(rows))?;
@@ -141,13 +145,8 @@ impl Spans {
         let ticks = std::mem::take(&mut self.ticks);
         let summaries = std::mem::take(&mut self.summaries);
 
+        FileOwners::fold_losses(&mut self.owners, self.seconds.start)?;
         self.level = Level::Minute;
-        // A previous ten-second view can still share these owners with the cache.
-        for owner in &mut self.owners {
-            if let Some(minute) = owner.one_minute(self.seconds.start)? {
-                *owner = Arc::new(minute);
-            }
-        }
         self.take_machine(&ticks, &summaries)
     }
 
@@ -581,15 +580,45 @@ pub(super) struct SummarizedFile {
 impl SummarizedFile {
     /// Keep a full minute's checked machine readings and rankings at the requested
     /// resolution before charging them to the fallback allowance.
-    fn retain_for(&mut self, level: Level, left: &mut usize) -> Result<(), ReadError> {
+    fn retain_for(
+        &mut self,
+        level: Level,
+        left: &mut usize,
+        previous: Option<&Self>,
+    ) -> Result<(), ReadError> {
         let minute = matches!(self.name, FileName::Minute { .. });
-        if minute && level >= Level::Minute && self.spans.level == Level::TenSeconds {
-            self.spans.reduce_minute()?;
+        let last = previous
+            .filter(|file| matches!(file.name, FileName::Minute { .. }))
+            .and_then(|file| {
+                file.spans
+                    .owners
+                    .iter()
+                    .rfind(|owner| owner.has_shared_keys())
+            })
+            .map(Arc::as_ref);
+        if minute {
+            let fold = self.spans.level == Level::TenSeconds && level >= Level::Minute;
+            let start = fold.then_some(self.spans.seconds.start);
+            if start.is_some() {
+                self.spans.reduce_minute()?;
+            }
+            // A previous ten-second view can still share these owners with the cache.
+            let mut preceding = last;
+            for owner in &mut self.spans.owners {
+                if let Some(packed) = owner.packed(start, preceding)? {
+                    *owner = Arc::new(packed);
+                } else if let Some(last) = preceding {
+                    FileOwners::share_cached(owner, last);
+                }
+                if owner.has_shared_keys() {
+                    preceding = Some(owner);
+                }
+            }
         }
 
         if minute || level >= Level::TenMinutes {
             charge(left, allocated(&self.coverage.sources))?;
-            self.spans.charge(left)?;
+            self.spans.charge(left, last)?;
         }
 
         Ok(())
@@ -765,7 +794,7 @@ impl Reader {
             }
             match self.summary_file(listing, plan, asked, name, &mut day.missing) {
                 Ok(mut file) => {
-                    file.retain_for(plan.level(), left)?;
+                    file.retain_for(plan.level(), left, day.files.last())?;
                     day.files.push(file);
                 }
                 Err(error) => {

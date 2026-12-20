@@ -1,0 +1,308 @@
+//! A day can have only its minute files. Keep each checked App summary in the
+//! recording's integer encoding, together with the member counts used by the
+//! reader. This buffer lives only in memory. An owner's offsets let a plot
+//! read its own rows without decoding every other App again.
+use std::ops::Range;
+use std::sync::Arc;
+
+use super::{FileOwners, FilePoint, FileReadings, OwnersTotal};
+use crate::apps::KeyKind;
+use crate::convert::{u32_from_usize, u64_from_usize, usize_from_u64};
+use crate::minute::SpanTotals;
+use crate::read::open_cache::allocated;
+use crate::summary::{
+    APP_SUMMARY_VALUES_MAX, AppSummary, MEASURES, Name, app_summary_decode, app_summary_encode,
+};
+use crate::varint::{Cursor, VARINT_BYTES_MAX, Writer};
+use crate::{ReadError, Refusal};
+
+type Key = (KeyKind, Vec<u8>);
+
+#[cfg(test)]
+mod tests;
+
+pub(super) enum Keys {
+    Owned(Vec<Key>),
+    Shared(Vec<Arc<Key>>),
+}
+
+impl Keys {
+    pub(super) fn len(&self) -> usize {
+        match self {
+            Self::Owned(keys) => keys.len(),
+            Self::Shared(keys) => keys.len(),
+        }
+    }
+
+    pub(super) fn iter(&self) -> impl ExactSizeIterator<Item = &Key> {
+        (0..self.len()).map(|index| match self {
+            Self::Owned(keys) => &keys[index],
+            Self::Shared(keys) => keys[index].as_ref(),
+        })
+    }
+
+    /// App names sort by kind and bytes. Most keep their index. A start or exit
+    /// can move every later name, so check the key itself in either case.
+    fn find(&self, index: usize, key: &Key) -> Option<&Arc<Key>> {
+        let Self::Shared(keys) = self else {
+            return None;
+        };
+        if let Some(kept) = keys.get(index)
+            && kept.as_ref() == key
+        {
+            return Some(kept);
+        }
+        let found = keys.binary_search_by(|name| name.as_ref().cmp(key)).ok()?;
+        Some(&keys[found])
+    }
+
+    fn share(&self, previous: Option<&Self>) -> Self {
+        let keys = self.iter().enumerate().map(|(index, key)| {
+            previous
+                .and_then(|last| last.find(index, key))
+                .map_or_else(|| Arc::new(key.clone()), Arc::clone)
+        });
+        Self::Shared(keys.collect())
+    }
+
+    /// A cached minute can now follow a different file. Reuse its rows and
+    /// replace just those names for which the new neighbor already paid.
+    fn shared_again(&self, previous: &Self) -> Option<Self> {
+        let Self::Shared(keys) = self else {
+            return None;
+        };
+        let mut changed = None;
+        for (index, key) in keys.iter().enumerate() {
+            if let Some(last) = previous.find(index, key)
+                && !Arc::ptr_eq(last, key)
+            {
+                changed.get_or_insert_with(|| keys.clone())[index] = Arc::clone(last);
+            }
+        }
+        changed.map(Self::Shared)
+    }
+
+    pub(super) fn kept_after(&self, previous: Option<&Self>) -> usize {
+        match self {
+            Self::Owned(keys) => {
+                allocated(keys).strict_add(keys.iter().map(|(_, key)| key.capacity()).sum())
+            }
+            Self::Shared(keys) => {
+                let mut bytes = allocated(keys);
+                for (index, key) in keys.iter().enumerate() {
+                    let last = previous.and_then(|last| last.find(index, key));
+                    if !last.is_some_and(|last| Arc::ptr_eq(last, key)) {
+                        // Each shared key has strong and weak reference counts.
+                        let block = size_of::<Key>().strict_add(size_of::<[usize; 2]>());
+                        bytes = bytes.strict_add(block).strict_add(key.1.capacity());
+                    }
+                }
+                bytes
+            }
+        }
+    }
+}
+
+impl FileOwners {
+    pub(in super::super) fn has_shared_keys(&self) -> bool {
+        matches!(&self.keys, Keys::Shared(keys) if !keys.is_empty())
+    }
+
+    pub(in super::super) fn share_cached(file: &mut Arc<Self>, previous: &Self) {
+        let Some(keys) = file.keys.shared_again(&previous.keys) else {
+            return;
+        };
+        if let Some(unique) = Arc::get_mut(file) {
+            unique.keys = keys;
+            return;
+        }
+        // A displayed chart can still own the old entry during a range change.
+        let FileReadings::Packed(rows) = &file.readings else {
+            unreachable!("only packed minutes share keys");
+        };
+        *file = Arc::new(Self {
+            measure: file.measure,
+            held: file.held.clone(),
+            keys,
+            points: file.points.clone(),
+            starts: file.starts.clone(),
+            readings: FileReadings::Packed(Rows(rows.0.clone())),
+            whole: Vec::new(),
+            run_part: None,
+        });
+    }
+
+    /// Coalesce unidentified losses per measure only when the minute is
+    /// taken whole. A loss tied to a specific tick keeps its own identity.
+    pub(in super::super) fn fold_losses(
+        owners: &mut Vec<Arc<Self>>,
+        start: u64,
+    ) -> Result<(), Refusal> {
+        let mut losses: Vec<Self> = Vec::new();
+        for owner in &*owners {
+            let FileReadings::Loss {
+                tick: None,
+                evidence,
+                ..
+            } = &owner.readings
+            else {
+                continue;
+            };
+            let measure = (owner.measure, owner.held.owners());
+            if let Some(loss) = losses.iter_mut().find(|loss| loss.holds(measure)) {
+                let FileReadings::Loss {
+                    evidence: counts, ..
+                } = &mut loss.readings
+                else {
+                    unreachable!("only losses were gathered");
+                };
+                counts.merge(evidence)?;
+            } else {
+                losses.push(Self::loss(measure, start, None, *evidence));
+            }
+        }
+        if !losses.is_empty() {
+            owners.retain(|owner| !matches!(owner.readings, FileReadings::Loss { tick: None, .. }));
+            owners.extend(losses.into_iter().map(Arc::new));
+            owners.shrink_to_fit();
+        }
+        Ok(())
+    }
+
+    /// Keep a full minute as one point at `start`, or its ten-second points when
+    /// the chart needs them. A cached set of finer points can be folded later.
+    pub(in super::super) fn packed(
+        &self,
+        start: Option<u64>,
+        previous: Option<&Self>,
+    ) -> Result<Option<Self>, ReadError> {
+        let fine = matches!(self.readings, FileReadings::Spans { .. });
+        let cached = matches!(self.readings, FileReadings::Packed(_));
+        if self.points.is_empty() || !(fine || cached && start.is_some()) {
+            return Ok(None);
+        }
+
+        let mut bytes = Vec::new();
+        let mut starts = Vec::with_capacity(self.keys.len().strict_add(1));
+        for owner in 0..self.keys.len() {
+            starts.push(u32_from_usize(bytes.len()));
+            if start.is_some() {
+                if let Some(summary) = self.owner_total(owner)? {
+                    write(&mut bytes, 0, &summary)?;
+                }
+            } else {
+                self.owner_readings(owner, 0..self.points.len(), None, |point, summary| {
+                    write(&mut bytes, point, summary)
+                })?;
+            }
+        }
+        starts.push(u32_from_usize(bytes.len()));
+        let points = match start {
+            Some(second) => vec![self.minute_point(second)?],
+            None => self.points.clone(),
+        };
+        Ok(Some(Self {
+            measure: self.measure,
+            held: self.held.clone(),
+            keys: self.keys.share(previous.map(|file| &file.keys)),
+            points,
+            starts,
+            readings: FileReadings::Packed(Rows(bytes.into_boxed_slice())),
+            whole: Vec::new(),
+            run_part: None,
+        }))
+    }
+
+    fn owner_total(&self, owner: usize) -> Result<Option<AppSummary>, ReadError> {
+        if let Some(total) = self.whole.get(owner) {
+            return Ok(*total);
+        }
+        let mut total = None;
+        self.owner_readings(owner, 0..self.points.len(), None, |_, summary| {
+            total
+                .get_or_insert_with(AppSummary::default)
+                .merge(MEASURES[self.measure].kind, summary)
+        })?;
+        Ok(total)
+    }
+
+    fn minute_point(&self, second: u64) -> Result<FilePoint, Refusal> {
+        let mut totals = SpanTotals::default();
+        let mut owners_total = OwnersTotal::default();
+        for point in &self.points {
+            totals.add(point.totals)?;
+            owners_total.sum = owners_total.sum.strict_add(point.owners_total.sum);
+            owners_total.evidence.merge(&point.owners_total.evidence)?;
+        }
+        Ok(FilePoint {
+            second,
+            totals,
+            owners_total,
+        })
+    }
+}
+
+fn write(bytes: &mut Vec<u8>, point: usize, summary: &AppSummary) -> Result<(), Refusal> {
+    // The low bit of the point index says whether the three loss counts
+    // follow the measured count. Most rows need only that first count.
+    let mut buffer = [0; (1 + APP_SUMMARY_VALUES_MAX + 4) * VARINT_BYTES_MAX];
+    let mut row = Writer::new(&mut buffer);
+    let losses = summary.evidence.incomplete();
+    row.unsigned(
+        u64_from_usize(point)
+            .strict_mul(2)
+            .strict_add(u64::from(losses)),
+    )?;
+    app_summary_encode(summary, &mut row)?;
+    row.unsigned(summary.evidence.measured)?;
+    if losses {
+        row.unsigned(summary.evidence.missing)?;
+        row.unsigned(summary.evidence.refused)?;
+        row.unsigned(summary.evidence.dropped)?;
+    }
+    let end = row.length();
+    bytes.extend_from_slice(&buffer[..end]);
+    Ok(())
+}
+
+pub(super) struct Rows(Box<[u8]>);
+
+impl Rows {
+    pub(super) fn kept_bytes(&self) -> usize {
+        self.0.len()
+    }
+
+    pub(super) fn highs_match(&self, valid: impl Fn(Name) -> bool) -> bool {
+        self.read(0..self.0.len(), 0..usize::MAX, |_, summary| {
+            if summary.high.is_some_and(|high| !valid(high.name)) {
+                return Err(Refusal);
+            }
+            Ok(())
+        })
+        .is_ok()
+    }
+
+    pub(super) fn read(
+        &self,
+        bytes: Range<usize>,
+        taken: Range<usize>,
+        mut each: impl FnMut(usize, &AppSummary) -> Result<(), Refusal>,
+    ) -> Result<(), Refusal> {
+        let mut cursor = Cursor::new(&self.0[bytes]);
+        while !cursor.is_empty() {
+            let tag = cursor.unsigned()?;
+            let point = usize_from_u64(tag >> 1);
+            let (mut summary, _) = app_summary_decode(&mut cursor)?;
+            summary.evidence.measured = cursor.unsigned()?;
+            if tag & 1 != 0 {
+                summary.evidence.missing = cursor.unsigned()?;
+                summary.evidence.refused = cursor.unsigned()?;
+                summary.evidence.dropped = cursor.unsigned()?;
+            }
+            if taken.contains(&point) {
+                each(point, &summary)?;
+            }
+        }
+        Ok(())
+    }
+}

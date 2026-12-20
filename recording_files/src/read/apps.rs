@@ -25,6 +25,7 @@ use crate::summary::{AppSecond, AppSummary, MEASURES, Name, Reading};
 use crate::{ReadAt, ReadError, Refusal};
 
 mod minutes;
+mod packed;
 mod points;
 mod seconds;
 #[cfg(test)]
@@ -79,7 +80,7 @@ pub(super) struct FileOwners {
     held: OwnersHeld,
     /// Each owner's key: an App's, or a process group's, its executable's name as an executable's
     /// key, and the ungrouped App's one group an ungrouped key.
-    keys: Vec<(KeyKind, Vec<u8>)>,
+    keys: packed::Keys,
     /// Each point, oldest first.
     points: Vec<FilePoint>,
     /// Where each owner's readings start in `readings`, in the order of `keys`, then where the
@@ -96,6 +97,7 @@ pub(super) struct FileOwners {
 }
 
 /// One point of a file's owners.
+#[derive(Clone, Copy)]
 struct FilePoint {
     /// Its first wall second.
     second: u64,
@@ -134,7 +136,9 @@ impl OwnersTotal {
 
 /// The readings of a file's owners, each owner's oldest first.
 enum FileReadings {
-    /// Ordered summaries from an hour or a reduced minute, one per owner and minute at most.
+    /// Checked owner rows from a sealed minute, indexed by byte range.
+    Packed(packed::Rows),
+    /// Ordered App summaries from an hour file, one per App and minute at most.
     Minutes(minutes::Minutes),
     /// One source loss whose members cannot be assigned to any particular owner.
     Loss {
@@ -243,15 +247,21 @@ impl FileOwners {
         Ok(ticks.len())
     }
 
-    /// Buffer payload retained for this file and measure. Count each key's
-    /// allocation, since the same long bundle paths can occur under every measure.
+    /// Buffer payload retained for this file and measure alone.
     pub(super) fn kept_bytes(&self) -> usize {
+        self.kept_after(None)
+    }
+
+    /// The caller charges consecutive entries in order. Only keys the previous
+    /// entry paid for can be omitted from this one's cost.
+    pub(super) fn kept_after(&self, previous: Option<&Self>) -> usize {
         use super::open_cache::allocated;
         let selection = match &self.held {
             OwnersHeld::Apps => 0,
             OwnersHeld::GroupsOf((_, app)) | OwnersHeld::App((_, app)) => app.capacity(),
         };
         let readings = match &self.readings {
+            FileReadings::Packed(rows) => rows.kept_bytes(),
             FileReadings::Minutes(minutes) => minutes.kept_bytes(),
             FileReadings::Loss { .. } => 0,
             FileReadings::Seconds {
@@ -270,11 +280,7 @@ impl FileOwners {
             size_of::<Self>(),
             selection,
             readings,
-            allocated(&self.keys),
-            self.keys
-                .iter()
-                .map(|(_, key)| key.capacity())
-                .sum::<usize>(),
+            self.keys.kept_after(previous.map(|file| &file.keys)),
             allocated(&self.points),
             allocated(&self.starts),
             allocated(&self.whole),
@@ -376,7 +382,7 @@ impl FileOwners {
         }
         let reduced = Self::spans(
             (self.measure, self.held.owners()),
-            self.keys.clone(),
+            self.keys.iter().cloned().collect(),
             totals,
             readings,
         )?;
@@ -451,7 +457,7 @@ impl FileOwners {
         let mut file = Self {
             measure,
             held: OwnersHeld::of(owners),
-            keys,
+            keys: packed::Keys::Owned(keys),
             points,
             starts,
             readings,
@@ -491,7 +497,7 @@ impl FileOwners {
         Self {
             measure,
             held: OwnersHeld::of(owners),
-            keys: Vec::new(),
+            keys: packed::Keys::Owned(Vec::new()),
             points: Vec::new(),
             starts: vec![0],
             readings: FileReadings::Loss {
@@ -528,6 +534,7 @@ impl FileOwners {
 
     pub(super) fn highs_match(&self, valid: impl Fn(Name) -> bool) -> bool {
         match &self.readings {
+            FileReadings::Packed(rows) => rows.highs_match(valid),
             FileReadings::Minutes(minutes) => minutes.highs_match(valid),
             FileReadings::Spans { summaries, .. } => summaries
                 .iter()
@@ -578,6 +585,7 @@ impl FileOwners {
         let readings =
             usize_from_u32(self.starts[owner])..usize_from_u32(self.starts[owner.strict_add(1)]);
         match &self.readings {
+            FileReadings::Packed(rows) => rows.read(readings, taken, each)?,
             FileReadings::Minutes(minutes) => minutes.read(readings, taken, each)?,
             FileReadings::Loss { .. } => unreachable!("a lost source names no owner"),
             FileReadings::Seconds {
