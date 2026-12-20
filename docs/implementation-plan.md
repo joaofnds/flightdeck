@@ -43,7 +43,7 @@ The controls below are available in 0.6.12. The examples describe particular rec
 
 ### What remains
 
-**Next, verify what a person can recover.** For [#353](https://github.com/joaofnds/boards/issues/353), check the default day from both sides of the cutoff. Can every retained second be opened, and are expired readings gone from charts, holds and search? Reuse existing history or a deterministic replay to test the boundary. [O1 and O2](#installed-observations) separately require elapsed time to establish daily writes, missed ticks and week-long memory growth.
+**Next, verify retention on the installed build.** The [one-day replay](#one-day-retention) passed locally after 0.6.12. On the release that includes those changes, check that a period set in Settings survives Quit and reopen. Keep the controlled replay for checking exact expiry. [O1 and O2](#installed-observations) separately require elapsed time to establish daily writes, missed ticks and week-long memory growth.
 
 **Resolve the login conflict before counting v1 complete.** [#355](https://github.com/joaofnds/boards/issues/355) and the [v1 observation](https://github.com/joaofnds/boards/issues/359) still call for starting at login. The [later product decision](https://github.com/joaofnds/boards/issues/385#issuecomment-7865888039) explicitly rules that out. Keep start-on-open. The older milestone wording needs reconciliation with that decision.
 
@@ -334,6 +334,16 @@ The [space tests](../recording_files/src/lifecycle/append/space_tests.rs) filled
 **Live run.** During local checks the development collector confirmed 65 of 65 samples, with zero slips, 30.012 seconds maximum confirmation delay and 2.73% of one core. Its two minutes occupied 716,800 bytes. At that rate 1 GiB beyond the reserve would last about 27 hours without reclamation, excluding summary and filesystem overhead. It missed 794 of 9,379 starts (8.5%) with zero event-list drops, above the 5% target tracked in [#386](https://github.com/joaofnds/boards/issues/386).
 
 **Integrated verification.** On `7c67c57c`, `just check` passed with 1,923 workspace, 1,276 desktop and 1,311 automation test executions, plus the text backend and bundle checks. Both optimized `just test-recording-capacity` tests passed. The [R3 work record](https://github.com/joaofnds/boards/issues/515) includes the review findings and remaining limits.
+
+### One-day retention
+
+**Local verification for [#353](https://github.com/joaofnds/boards/issues/353) on `8b28c4c8`.** Settings accepted days, hours and minutes before the collector's first tick. After reopening, the collector recorded with the saved 1,381-minute period. In a separate restart, shortening 37 minutes to one minute before the first seal changed an expired 51.3°C reading to Unavailable. The picker refused that second and Live resumed with a fresh reading.
+
+**Across a restart**, the [retention clock](recording-format.md#retention) counts sleep and excludes time powered off. After a simulated eight-day clock jump across boots, the picker could still open a reading exactly at the cutoff. It refused the preceding second without moving the hold.
+
+**At the default of one day**, a replay of 86,497 consecutive seconds returned all 86,400 retained seconds with their expected values. In a copy kept one second longer, the extra second showed 98°C, 8 GiB of wired memory and process Ember. With the default period the highest readings were 83°C and 4 GiB. Selecting the peak held the first retained second, and only Beacon remained in process search. The recorder removed the fully expired minute. The next minute still held 23 retained seconds. Its file disappeared when the last one expired.
+
+**Before hour summaries were available**, the CPU, power, resident memory and disk charts by App matched the same charts with hour summaries for all 1,439 whole minutes. The two partial minutes contributed to peak inspection. A separate replay with 80 concurrent Apps and one refused process per second kept the selection through a day, six hours and a day again. The charts marked the affected readings as subtotals.
 
 ### R3 cleanup exception
 

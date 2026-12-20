@@ -53,8 +53,10 @@ the Mac as a whole, without assigning them to individual apps.
 
 Your recording stays on your Mac in
 `~/Library/Application Support/Flightdeck/recording`. Flightdeck keeps **one day**
-of history by default. Change that in **Settings → Recording**. If you shorten
-retention, expired readings disappear from view before Flightdeck finishes
+of history by default. Set the period in minutes, hours or days in
+**Settings → Recording**. Time asleep counts. Time powered off does not, so
+you may still find readings from before a long shutdown. If you shorten the
+period, expired readings disappear from view before Flightdeck finishes
 freeing the disk space.
 
 The time picker changes what you see. You can show up to a week at once if
