@@ -1052,7 +1052,21 @@ fn returning_from_settings_uses_the_shorter_period_before_a_watch_wake(cx: &mut 
     context.simulate_click(button.center(), Modifiers::none());
     context.run_until_parked();
     assert!(context.debug_bounds("retention:2:Minutes").is_some());
-    navigate(&page, &mut context, "cpu");
+    // Read the first frame's inputs before the watcher or a worker can run.
+    let first = page.update(&mut context, |page, cx| {
+        page.navigate("cpu", cx);
+        let value = page.shown_summary()["cpu_celsius"].as_f64();
+        let visible = page.panels.iter().any(|panel| {
+            panel.id == "live-cpu-temperature"
+                && panel
+                    .lines
+                    .iter()
+                    .any(|line| line.values.contains(&Some(50.0)))
+        });
+        (value, visible)
+    });
+    assert_eq!(first, (None, false));
+    context.run_until_parked();
 
     assert_eq!(celsius_shown(&page, &context), None);
     close_dashboard_window(&mut context, &page);

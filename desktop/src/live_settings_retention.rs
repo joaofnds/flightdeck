@@ -205,8 +205,12 @@ impl LiveDashboard {
         let choice = &mut self.settings.retention;
         match saved {
             Ok(()) => {
+                let shorter = retention.seconds() < choice.shown.seconds();
                 choice.shown = retention;
                 choice.notice = None;
+                if shorter {
+                    self.files_retention_shortened();
+                }
             }
             Err(error) => choice.notice = Some(RetentionNotice::Refused(error)),
         }

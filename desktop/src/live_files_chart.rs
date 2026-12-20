@@ -501,6 +501,19 @@ impl LiveDashboard {
         }
     }
 
+    /// Settings covers the old page. Retire its worker and its readings before
+    /// a return can expose a hold or peak outside the shorter period.
+    pub(crate) fn files_retention_shortened(&mut self) {
+        self.files_chart_hidden();
+        if let Some(chart) = &mut self.files_chart {
+            chart.last_read = LastRead::Pending;
+        }
+        self.clear_readings();
+        self.app_list.shown = None;
+        self.install_loading_panels();
+        self.rebuild();
+    }
+
     /// Completes the reading of the second the files just read for, which brings its readings,
     /// or with the read's `failure` where it failed: the hover's, whose timing it ends, or else
     /// the hold's. Whether a hover or a hold waited on it.
