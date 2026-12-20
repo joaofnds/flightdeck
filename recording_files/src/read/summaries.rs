@@ -142,6 +142,12 @@ impl Spans {
         let summaries = std::mem::take(&mut self.summaries);
 
         self.level = Level::Minute;
+        // A previous ten-second view can still share these owners with the cache.
+        for owner in &mut self.owners {
+            if let Some(minute) = owner.one_minute(self.seconds.start)? {
+                *owner = Arc::new(minute);
+            }
+        }
         self.take_machine(&ticks, &summaries)
     }
 
@@ -573,8 +579,8 @@ pub(super) struct SummarizedFile {
 }
 
 impl SummarizedFile {
-    /// A day of thirty lines exceeds the allowance at six rows per minute. Keep the
-    /// checked machine readings at the needed level and charge all the App rows as read.
+    /// Keep a full minute's checked machine readings and rankings at the requested
+    /// resolution before charging them to the fallback allowance.
     fn retain_for(&mut self, level: Level, left: &mut usize) -> Result<(), ReadError> {
         let minute = matches!(self.name, FileName::Minute { .. });
         if minute && level >= Level::Minute && self.spans.level == Level::TenSeconds {

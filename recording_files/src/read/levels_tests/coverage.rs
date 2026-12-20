@@ -62,6 +62,59 @@ fn a_sealed_minute_with_thirty_lines_and_app_rankings_fits_its_share_of_a_day() 
 }
 
 #[test]
+fn memory_by_app_fits_a_day_before_the_hour_files_are_built() {
+    // A held Memory page asks for every resident App in addition to the machine lines.
+    // Charge all 80 Apps at each of the six spans with no hour file to help.
+    use crate::directory::Directory;
+    use crate::read::{open_cache::POINT_BYTES_MAX, plan::Plan};
+    use model::programs::Program;
+
+    let scratch = Scratch::new("memory-share");
+    let path = recording_path(&scratch.0);
+    let mut mac = mac_at(MORNING);
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    let mut second = Second::new();
+    let names = (0..80)
+        .map(|id| format!("/Applications/App{id}.app"))
+        .collect::<Vec<_>>();
+    for tick in 1..=60 {
+        second_at(&mut second, &mac, tick, 80);
+        for (index, row) in second.processes.iter_mut().enumerate() {
+            row.program = u32::try_from(index).unwrap();
+        }
+        let written = process.appender.append(&second, |id| Program {
+            executable_name: b"App",
+            app_path: Some(names[usize::try_from(id).unwrap()].as_bytes()),
+        });
+        assert_eq!(written, Outcome::Written);
+        mac.wait(1);
+    }
+    process.appender.close();
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let root = Directory::open(&path).unwrap();
+    let range = MORNING..MORNING + super::DAY;
+    let plan = Plan::new(&range, Level::Minute, 0);
+    let mut points = Points::with_apps(&[LINE; 13], &[1]);
+    points.clear(Level::Minute, &range);
+    let mut left = POINT_BYTES_MAX;
+
+    Reader::new()
+        .read_summaries(&root, &plan, &mut points, &mut left)
+        .unwrap();
+
+    let charged = POINT_BYTES_MAX - left;
+    assert!(
+        charged <= POINT_BYTES_MAX / 1_440,
+        "one minute used {charged} bytes"
+    );
+    let apps = points.ranked_apps(1).unwrap();
+    assert_eq!(apps.ranked().len(), 80);
+    for app in apps.ranked() {
+        assert_eq!(apps.reading(app).sum, 60 * (4 << 20));
+    }
+}
+
+#[test]
 fn zooming_into_a_sealed_minute_restores_each_ten_second_peak() {
     // Read the same files at ten seconds, a minute and ten seconds again.
     // The finer read must still find all six points of each sealed minute.

@@ -16,6 +16,50 @@ use crate::{ReadError, Refusal};
 #[cfg(test)]
 mod tests;
 
+impl FileOwners {
+    /// Each ten-second span has passed the minute's checks. The summary already
+    /// computed for ranking is the single point a coarser chart needs. Leave
+    /// exact seconds and losses alone, including those from a mixed minute.
+    pub(in super::super) fn one_minute(&self, start: u64) -> Result<Option<Self>, ReadError> {
+        if !matches!(self.readings, FileReadings::Spans { .. }) || self.points.is_empty() {
+            return Ok(None);
+        }
+        let mut totals = SpanTotals::default();
+        for point in &self.points {
+            totals.add(point.totals)?;
+        }
+        let mut starts = Vec::with_capacity(self.whole.len().strict_add(1));
+        let mut rows = Vec::new();
+        let mut details = Vec::new();
+        let mut owners_total = OwnersTotal::default();
+        for summary in &self.whole {
+            starts.push(u32_from_usize(rows.len()));
+            if let Some(summary) = summary {
+                owners_total.add(summary)?;
+                rows.push(Row::new(0, summary, &mut details));
+            }
+        }
+        starts.push(u32_from_usize(rows.len()));
+        Ok(Some(Self {
+            measure: self.measure,
+            held: super::OwnersHeld::of(self.held.owners()),
+            keys: self.keys.clone(),
+            points: vec![FilePoint {
+                second: start,
+                totals,
+                owners_total,
+            }],
+            starts,
+            readings: FileReadings::Minutes(Minutes {
+                rows: rows.into_boxed_slice(),
+                details: details.into_boxed_slice(),
+            }),
+            whole: Vec::new(),
+            run_part: None,
+        }))
+    }
+}
+
 pub(super) fn read(
     reader: &mut PeriodFile,
     file: &File,

@@ -87,7 +87,8 @@ pub(super) struct FileOwners {
     starts: Vec<u32>,
     readings: FileReadings,
     /// Each owner's summary over all of the file's points, in the order of `keys`, none where it
-    /// had no member in one, which ranks it over a range that holds the whole file.
+    /// had no member in one. A single reduced minute already holds this summary
+    /// in its only point and needs no copy here.
     whole: Vec<Option<AppSummary>>,
     /// The run and part whose ticks the points are, each a second, none where they are spans,
     /// which no ranking of one reading takes.
@@ -133,7 +134,7 @@ impl OwnersTotal {
 
 /// The readings of a file's owners, each owner's oldest first.
 enum FileReadings {
-    /// Ordered App summaries from an hour file, one per App and minute at most.
+    /// Ordered summaries from an hour or a reduced minute, one per owner and minute at most.
     Minutes(minutes::Minutes),
     /// One source loss whose members cannot be assigned to any particular owner.
     Loss {
@@ -785,7 +786,8 @@ impl RankedOwners {
                 continue;
             }
             // A file the range holds whole ranks each owner by its summary over the file.
-            let whole = tick.is_none() && taken.len() == file.points.len();
+            let whole =
+                tick.is_none() && taken.len() == file.points.len() && !file.whole.is_empty();
             for (index, key) in file.keys.iter().enumerate() {
                 let mut place = None;
                 let mut rank = |summary: &AppSummary| {
