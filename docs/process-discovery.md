@@ -84,6 +84,43 @@ The [acquisition](../collector/src/programs/acquisition_tests.rs) and
 [exit checks](../collector/src/files/tests/exits.rs) keep independent readings
 when the parent changes, access fails or one counter overflows.
 
+### Following through sensor reads and writes
+
+On Mac17,8 with macOS 27.3, a parent started two private six-tick recordings
+420 ms apart. From each recording's first continuous timestamp, it projected
+ticks 2, 3 and 4 and started five children in sequence at offsets of 0, 8 and
+18 ms respectively. Each child asked to sleep 300 µs. The parent recorded the
+PID, kernel unique ID and PID version independently and reaped each child at
+once. The second pair reversed both the launch order and the three offsets.
+
+| Starts matched in the incident reader | Full identity | PID alone | Absent |
+| --- | ---: | ---: | ---: |
+| 0.6.13 near its own deadlines | 13 | 3 | 14 |
+| With the discovery thread near its own deadlines | 30 | 0 | 0 |
+| 0.6.13 between ticks | 28 | 1 | 1 |
+| With the discovery thread between ticks | 30 | 0 | 0 |
+
+Each child counted near one recorder's deadline and between ticks for the other.
+Actual tick times vary. Of the children born and reaped entirely in the first
+30 ms after the recorder read its clock, the discovery thread identified 23
+of 23 and 0.6.13 identified 11 of 27. No test job had a duplicate start or a
+conflicting identity. All 24 ticks were durable, with no full-list drops.
+
+In a separate serial build of [the same library](#c2-a-build-with-known-descendants),
+the recorder kept one start and one exit for each of the 32 known processes
+(the parent, 30 compilers and the linker). All 32 starts matched the kernel ID.
+In one case the matching program version arrived with the following exec.
+All 18 ticks reached disk without omitted rows or dropped events.
+
+The [stalled write check](../collector/src/collector/recording_tests.rs) holds
+a file write for a child's entire lifetime, reclaims program entries and stops
+the discovery thread. It reopens the file and checks that the next tick kept
+the child's name and identity exactly once. The [Quit check](../collector/src/files_run/tests.rs)
+requests a stop after an append while the recorder has a start in hand. The
+recorder appends that start in one last tick. These trials test particular gaps.
+A fork notice names the parent. A child reaped before its own identity can be
+read can still be missing or unidentified.
+
 ### Earlier discovery trials
 
 These trials used private recordings on Mac17,8 running macOS 27.2.1 and Rust 1.98.0. The comparison starts at `05977de9`, which already preserves buffered events at shutdown. A separate parent recorded each fork, PID, kernel unique ID, PID version and reap time. Each child slept 1 ms. The parent matched those identities against Start events from the incident reader. A matching PID alone can include a job whose program the collector could no longer read.

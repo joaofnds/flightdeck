@@ -15,7 +15,7 @@ use crate::bounds::FACTS_BYTES_MAX;
 use crate::directory::{Directory, Listing, Synced, file_sync};
 use crate::facts::facts_decode;
 use crate::names::open_name;
-use crate::open_file::{Appended, OpenFileWriter, OpenHeader};
+use crate::open_file::{Appended, OpenFileWriter, OpenHeader, Programs};
 use crate::retention::NANOSECONDS_PER_SECOND;
 use crate::second::Second;
 
@@ -150,6 +150,11 @@ impl Appender {
         second: &Second,
         programs: impl Fn(u32) -> Program<'names>,
     ) -> Outcome {
+        self.append_from(second, &programs)
+    }
+
+    /// Append from a dictionary that lends one name at a time.
+    pub fn append_from(&mut self, second: &Second, programs: &impl Programs) -> Outcome {
         // A run numbers its ticks in order, and a reader refuses a file whose tick numbers do
         // not increase, so a second out of order would cost every second after it.
         if let Some(last) = self.tick_last {
@@ -175,13 +180,13 @@ impl Appender {
         if new_file && let Err(outcome) = self.open_next(wall_minute) {
             return outcome;
         }
-        let appended = self.append_written(second, &programs);
+        let appended = self.append_written(second, programs);
         let appended = match appended {
             Ok(Appended::NewPartNeeded) => {
                 if let Err(outcome) = self.open_next(wall_minute) {
                     return outcome;
                 }
-                self.append_written(second, &programs)
+                self.append_written(second, programs)
             }
             other => other,
         };
@@ -233,10 +238,10 @@ impl Appender {
         }
     }
 
-    fn append_written<'names>(
+    fn append_written(
         &mut self,
         second: &Second,
-        programs: &impl Fn(u32) -> Program<'names>,
+        programs: &impl Programs,
     ) -> io::Result<Appended> {
         let Some(current) = &mut self.current else {
             unreachable!("a file is open before an append");
@@ -246,7 +251,7 @@ impl Appender {
             length: self.writer.whole_length(),
             reserve: &self.shared.reserve,
         };
-        self.writer.append(second, programs, &mut output)
+        self.writer.append_from(second, programs, &mut output)
     }
 
     /// Leave room in the reader's listing for this part and the one temporary

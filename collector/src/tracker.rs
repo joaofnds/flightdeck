@@ -510,6 +510,17 @@ unsafe extern "C" {
 }
 
 impl Tracker {
+    /// The follower waits for readiness without consuming events. Only the owner
+    /// of the tracker can take a batch or change the watches.
+    pub(crate) fn queue(&self) -> &OwnedFd {
+        &self.queue
+    }
+
+    /// A failed batch may have left a partial update. No thread may resume it.
+    pub(crate) fn failed(&self) -> bool {
+        self.failed
+    }
+
     pub fn new(timebase: Timebase, look_interval: Duration, limits: Limits) -> io::Result<Self> {
         assert!(limits.process_limit > 0);
         assert!(limits.events_per_tick_max > 0);

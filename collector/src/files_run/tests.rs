@@ -5,7 +5,7 @@ use collector::clock::Timebase;
 use collector::collector::Collector;
 use collector::cost::Meter;
 use collector::disks::{Disks, ScanState};
-use collector::files::{FilesDictionary, facts_encode_of};
+use collector::files::facts_encode_of;
 use collector::processes;
 use collector::schedule::Schedule;
 use recording_files::bounds::FACTS_BYTES_MAX;
@@ -229,6 +229,55 @@ fn a_trial_refuses_a_recording_not_named_files() {
         "{:?}",
         opened.err()
     );
+}
+
+#[test]
+fn a_stop_after_an_append_still_records_the_start_in_hand() {
+    // Goal: Quit must keep a start admitted for the next tick without extending the
+    // recording again when more processes start during that tick's write.
+    // Method: at the first stop check, admit a child through the real tracker and reap
+    // it. Keep requesting Quit and check the last appended tick for that one start.
+    use collector::tracker::EVENTS_PER_TICK_MAX;
+    use recording_files::second::EventKind;
+
+    let mut run = AcquisitionRun::open("quit-after-append", super::Isolation::Ordinary);
+    let checkpoints = run.checkpoints();
+    let mut pid = None;
+    let mut requests = 0;
+    run.acquisition
+        .record(
+            &mut run.collector,
+            &mut run.appender,
+            &run.recording,
+            &checkpoints,
+            &super::AtomicBool::new(true),
+            |collector| {
+                requests += 1;
+                assert!(requests <= 2, "Quit ran past its final tick");
+                if pid.is_none() {
+                    let mut child = OwnedChild::sleeping();
+                    pid = Some(child.pid);
+                    let deadline = super::clock::now() + run.timebase.ticks(20_000_000).unwrap();
+                    collector
+                        .wait_until(deadline, EVENTS_PER_TICK_MAX, &mut Meter::default())
+                        .unwrap();
+                    child.end();
+                }
+                true
+            },
+        )
+        .unwrap();
+    checkpoints
+        .finish(&mut super::checkpoint::Position::default())
+        .unwrap();
+
+    let recorded = run.acquisition.reporter.current;
+    assert_eq!(requests, 2);
+    assert_eq!(recorded.appended, run.acquisition.last_tick);
+    let starts = run.acquisition.second.events.iter().filter(|event| {
+        Some(event.identity.pid) == pid && matches!(event.kind, EventKind::Start { .. })
+    });
+    assert_eq!(starts.count(), 1);
 }
 
 #[test]
@@ -602,11 +651,8 @@ impl AcquisitionRun {
         let directory = ScratchDirectory::new(name);
         let timebase = Timebase::read().unwrap();
         let recording = super::recording_open(&directory.recording(), isolation).unwrap();
-        let mut meter = Meter::default();
-        let mut dictionary = FilesDictionary::new();
-        let (collector, _) =
-            Collector::new_with_identity(timebase, Duration::ZERO, &mut meter, &mut dictionary)
-                .unwrap();
+        let meter = Meter::default();
+        let (collector, _) = Collector::new_with_identity(timebase).unwrap();
         let run = Run {
             identity: [1; 16],
             boot: super::reading(timebase).unwrap().boot,
@@ -622,9 +668,9 @@ impl AcquisitionRun {
         let acquisition = super::Acquisition::new(
             &collector,
             meter,
-            dictionary,
             processes::own_pid().unwrap(),
             isolation,
+            None,
         );
         Self {
             acquisition,

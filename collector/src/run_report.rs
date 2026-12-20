@@ -141,8 +141,8 @@ pub struct Mark {
 impl Mark {
     pub fn take(meter: &Meter, timebase: Timebase, collector: &Collector) -> io::Result<Self> {
         Ok(Self {
-            snapshot: Snapshot::take(meter, timebase)?,
-            counts: collector.tracker.counts(),
+            snapshot: collector.snapshot(meter, timebase)?,
+            counts: collector.counts(),
         })
     }
 }

@@ -103,8 +103,9 @@ impl FilesDictionary {
         }
     }
 
-    /// Called only after draining all notices and changing open files. The new file
-    /// and any outstanding process history can still refer to dictionary entries.
+    /// Called once on changing open files, after draining the tick. Keep new file and
+    /// outstanding history references. The `named` flag also protects programs a notice
+    /// interned since the drain, until the next tick can include them in its own file.
     pub fn reclaim(&mut self, second: &Second, fill: &SecondFill) {
         let programs = second.processes.iter().map(|process| process.program);
         let programs = programs.chain(second.events.iter().map(|event| event.program));

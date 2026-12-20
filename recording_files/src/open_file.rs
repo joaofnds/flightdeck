@@ -197,9 +197,22 @@ const PROGRAM_LEFT_OUT: u32 = u32::MAX;
 /// The identity items a row needs ahead of it, where the file names its program or its process
 /// for the first time.
 #[derive(Clone, Copy)]
-struct NewIdentity<'names> {
-    program: Option<Program<'names>>,
+struct NewIdentity {
+    /// The run's entry. Borrow the name only while encoding, after any disk write.
+    program: Option<u32>,
     process: Option<(ProcessIdentity, u32)>,
+}
+
+/// Names stay at the same entries throughout one append. The recorder can keep discovering
+/// other names during I/O because it lends each program only for the in-memory operation.
+pub trait Programs {
+    fn with_program<T>(&self, entry: u32, read: impl FnOnce(Program<'_>) -> T) -> T;
+}
+
+impl<'names, F: Fn(u32) -> Program<'names>> Programs for F {
+    fn with_program<T>(&self, entry: u32, read: impl FnOnce(Program<'_>) -> T) -> T {
+        read(self(entry))
+    }
 }
 
 impl OpenFileWriter {
@@ -284,6 +297,16 @@ impl OpenFileWriter {
         programs: impl Fn(u32) -> Program<'names>,
         sink: &mut impl Write,
     ) -> io::Result<Appended> {
+        self.append_from(second, &programs, sink)
+    }
+
+    /// Append from a dictionary that lends one name at a time.
+    pub fn append_from(
+        &mut self,
+        second: &Second,
+        programs: &impl Programs,
+        sink: &mut impl Write,
+    ) -> io::Result<Appended> {
         // A tick holds at most these, so a file's first second, which `fits` always takes,
         // stays within the file's tables.
         assert!(second.processes.len() <= SECOND_PROCESSES_MAX);
@@ -291,11 +314,11 @@ impl OpenFileWriter {
         assert!(second.events.len() <= SECOND_EVENTS_MAX);
         assert!(second.machine.len() <= MACHINE_SERIES_MAX);
         assert!(second.labels.len() <= LABELS_MAX);
-        if !self.fits(second, &programs) {
+        if !self.fits(second, programs) {
             return Ok(Appended::NewPartNeeded);
         }
         self.mark();
-        match self.append_items(second, &programs, sink) {
+        match self.append_items(second, programs, sink) {
             Ok(written) => {
                 self.whole_length = self.whole_length.strict_add(written);
                 self.counts.seconds = self.counts.seconds.strict_add(1);
@@ -311,7 +334,7 @@ impl OpenFileWriter {
     /// Whether `second` fits the file's bounds. A file with no second yet takes any second,
     /// since each of a second's bounds is within a file's, and programs past its table are left
     /// out.
-    fn fits<'names>(&self, second: &Second, programs: &impl Fn(u32) -> Program<'names>) -> bool {
+    fn fits(&self, second: &Second, programs: &impl Programs) -> bool {
         let counts = self.counts;
         if counts.seconds == 0 {
             return true;
@@ -335,11 +358,7 @@ impl OpenFileWriter {
 
     /// The programs `second` names that the file has not, and their names' bytes, counting a
     /// program once for each row that names it, which can only overstate them.
-    fn fits_programs<'names>(
-        &self,
-        second: &Second,
-        programs: &impl Fn(u32) -> Program<'names>,
-    ) -> (usize, usize) {
+    fn fits_programs(&self, second: &Second, programs: &impl Programs) -> (usize, usize) {
         let entries = second.processes.iter().map(|process| process.program);
         let entries = entries.chain(second.events.iter().map(|event| event.program));
         let mut count = 0_usize;
@@ -347,7 +366,7 @@ impl OpenFileWriter {
         for entry in entries.filter(|&entry| entry != PROGRAM_UNREAD) {
             if self.programs[entry_index(entry)] == 0 {
                 count = count.strict_add(1);
-                bytes = bytes.strict_add(program_bytes(programs(entry)));
+                bytes = bytes.strict_add(programs.with_program(entry, program_bytes));
             }
         }
         (count, bytes)
@@ -381,10 +400,10 @@ impl OpenFileWriter {
     }
 
     /// Writes the items of `second` and returns the bytes written.
-    fn append_items<'names>(
+    fn append_items(
         &mut self,
         second: &Second,
-        programs: &impl Fn(u32) -> Program<'names>,
+        programs: &impl Programs,
         sink: &mut impl Write,
     ) -> io::Result<u64> {
         let mut written = self.item(sink, |writer| tick_encode(second, writer))?;
@@ -433,7 +452,7 @@ impl OpenFileWriter {
             }
 
             let (number, _, item) = self.process_number(event.identity, event.program, programs);
-            written = written.strict_add(self.identity_items(item, sink)?);
+            written = written.strict_add(self.identity_items(item, programs, sink)?);
             written =
                 written.strict_add(self.item(sink, |writer| event_encode(event, number, writer))?);
         }
@@ -466,12 +485,12 @@ impl OpenFileWriter {
     }
 
     /// The file number, the gauge slot for a verified key, and the items the row needs.
-    fn process_number<'names>(
+    fn process_number(
         &mut self,
         identity: ProcessIdentity,
         entry: u32,
-        programs: &impl Fn(u32) -> Program<'names>,
-    ) -> (u32, Option<u32>, NewIdentity<'names>) {
+        programs: &impl Programs,
+    ) -> (u32, Option<u32>, NewIdentity) {
         let (program_number, program) = self.program_number(entry, programs);
         let number = u32_from_usize(self.counts.processes);
         let slot = if identity.unique_id == 0 {
@@ -511,11 +530,7 @@ impl OpenFileWriter {
     /// The file's number of the program of run dictionary entry `entry`, and the program where
     /// the file names it for the first time. A program whose name does not fit the file's
     /// table is left out.
-    fn program_number<'names>(
-        &mut self,
-        entry: u32,
-        programs: &impl Fn(u32) -> Program<'names>,
-    ) -> (u32, Option<Program<'names>>) {
+    fn program_number(&mut self, entry: u32, programs: &impl Programs) -> (u32, Option<u32>) {
         if entry == PROGRAM_UNREAD {
             return (PROGRAM_LEFT_OUT, None);
         }
@@ -526,8 +541,7 @@ impl OpenFileWriter {
         if slot > 0 {
             return (slot.strict_sub(1), None);
         }
-        let program = programs(entry);
-        let bytes = program_bytes(program);
+        let bytes = programs.with_program(entry, program_bytes);
         self.programs_since_mark.push(entry);
         if self.counts.programs < PROGRAMS_MAX
             && self.counts.program_text_bytes.strict_add(bytes) <= PROGRAM_TEXT_BYTES_MAX
@@ -536,7 +550,7 @@ impl OpenFileWriter {
             self.programs[entry_index(entry)] = number.strict_add(1);
             self.counts.programs = self.counts.programs.strict_add(1);
             self.counts.program_text_bytes = self.counts.program_text_bytes.strict_add(bytes);
-            (number, Some(program))
+            (number, Some(entry))
         } else {
             self.programs[entry_index(entry)] = PROGRAM_LEFT_OUT;
             (PROGRAM_LEFT_OUT, None)
@@ -545,21 +559,24 @@ impl OpenFileWriter {
 
     fn identity_items(
         &mut self,
-        identity: NewIdentity<'_>,
+        identity: NewIdentity,
+        programs: &impl Programs,
         sink: &mut impl Write,
     ) -> io::Result<u64> {
         let mut written = 0_u64;
-        if let Some(program) = identity.program {
+        if let Some(entry) = identity.program {
             written = written.strict_add(self.item(sink, |writer| {
-                writer.byte(ITEM_PROGRAM)?;
-                name_encode(program.executable_name, writer)?;
-                match program.app_path {
-                    Some(path) => {
-                        writer.byte(1)?;
-                        name_encode(path, writer)
+                programs.with_program(entry, |program| {
+                    writer.byte(ITEM_PROGRAM)?;
+                    name_encode(program.executable_name, writer)?;
+                    match program.app_path {
+                        Some(path) => {
+                            writer.byte(1)?;
+                            name_encode(path, writer)
+                        }
+                        None => writer.byte(0),
                     }
-                    None => writer.byte(0),
-                }
+                })
             })?);
         }
         if let Some((process, program)) = identity.process {
@@ -575,15 +592,15 @@ impl OpenFileWriter {
         Ok(written)
     }
 
-    fn process_row<'names>(
+    fn process_row(
         &mut self,
         process: &SecondProcess,
-        programs: &impl Fn(u32) -> Program<'names>,
+        programs: &impl Programs,
         sink: &mut impl Write,
     ) -> io::Result<u64> {
         let (number, slot, identity) =
             self.process_number(process.identity, process.program, programs);
-        let mut written = self.identity_items(identity, sink)?;
+        let mut written = self.identity_items(identity, programs, sink)?;
 
         let stored = if let Some(slot) = slot {
             let prior = self.gauges.get(slot);

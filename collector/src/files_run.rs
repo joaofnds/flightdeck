@@ -17,7 +17,7 @@ use collector::clock::{self, Timebase};
 use collector::collector::Collector;
 use collector::cost::{Meter, Source};
 use collector::diagnostics;
-use collector::files::{FilesDictionary, SecondFill, facts_encode_of, told};
+use collector::files::{SecondFill, facts_encode_of, told};
 use collector::identity::ProgramReference;
 use collector::network::Network;
 use collector::processes;
@@ -53,7 +53,6 @@ const STOP_LOOK: Duration = Duration::from_millis(200);
 /// Records into the recording `options` names for its ticks, or until a stop is requested or,
 /// where it asks, the standard input ends.
 pub fn run(options: &FilesOptions) -> io::Result<()> {
-    let seconds = options.seconds;
     let _stop = stop::Stop::install()?;
     if options.until_input_ends {
         std::thread::Builder::new()
@@ -82,16 +81,17 @@ pub fn run(options: &FilesOptions) -> io::Result<()> {
             &mut appender,
             &recording,
             &checkpoints,
-            seconds,
             &sealing,
+            |_| stop::Stop::requested(),
         );
         // The tracker follows no process once the ticks end. Bound the processes the report
         // counts before waiting for a checkpoint or sealing the run's last file.
+        let stopped = collector.stop_following();
         let last = run_report::marker_child();
         let meter = checkpoints
             .finish(&mut acquisition.reporter.checkpoint)
             .inspect_err(|_| acquisition.reporter.checkpoint_failed())?;
-        run.map(|()| (meter, last))
+        run.and(stopped).map(|()| (meter, last))
     });
     appender.end();
     acquisition.append_times.report(timebase);
@@ -153,9 +153,7 @@ fn run_start(
     let recording = recording_open(path, isolation).map_err(recording_error)?;
     let first_marker = run_report::marker_child().map(|marker| marker.pid);
     let mut meter = Meter::default();
-    let mut dictionary = FilesDictionary::new();
-    let (mut collector, first_listing) =
-        Collector::new_with_identity(timebase, Duration::ZERO, &mut meter, &mut dictionary)?;
+    let (mut collector, first_listing) = Collector::new_with_identity(timebase)?;
     let live_at_first_scan = run_report::live_at_first_scan(first_listing);
     collector.read_system(&mut meter)?;
     let mut facts = vec![0; FACTS_BYTES_MAX];
@@ -179,9 +177,9 @@ fn run_start(
     let acquisition = Acquisition::new(
         &collector,
         meter,
-        dictionary,
         processes::own_pid()?,
         isolation,
+        options.seconds,
     );
     acquisition
         .reporter
@@ -351,7 +349,6 @@ struct Acquisition {
     append_times: progress::AppendTimes,
     fill: SecondFill,
     network: Option<Network>,
-    dictionary: FilesDictionary,
     second: Second,
     meter: Meter,
     /// The ticks the run's report covers, from the one after the first, or `None` before the
@@ -362,6 +359,8 @@ struct Acquisition {
     /// The CPU time of the children the process had waited for as the report's span began,
     /// which only this mode reads, since only it starts builders.
     children_start_ns: u64,
+    /// A fixed run stops following at this tick's drain, before its final append.
+    seconds: Option<u64>,
     /// The last tick that ran.
     last_tick: u64,
     /// Only a new part can release the previous file's program slots.
@@ -382,15 +381,15 @@ struct TickRecorded {
 }
 
 impl Acquisition {
-    /// The acquisition of `collector`, whose start charged `meter` and named programs in
-    /// `dictionary`, in the process `recording_pid`, into a recording opened as `isolation` asks.
+    /// The acquisition of `collector`, whose start charged `meter`, in the process
+    /// `recording_pid`, into a recording opened as `isolation` asks.
     /// Only a trial records exit evidence, since only a trial's recording is fresh and private.
     fn new(
         collector: &Collector,
         meter: Meter,
-        dictionary: FilesDictionary,
         recording_pid: i32,
         isolation: Isolation,
+        seconds: Option<u64>,
     ) -> Self {
         let mut fill = SecondFill::new(collector, recording_pid);
         if let Isolation::Trial { exit_cpu: true, .. } = isolation {
@@ -403,12 +402,12 @@ impl Acquisition {
             network: matches!(isolation, Isolation::Trial { network: true, .. }).then(Network::new),
             #[cfg(any(test, feature = "incident-probe"))]
             probe: None,
-            dictionary,
             second: Second::new(),
             meter,
             whole: None,
             warm_up_starts: 0,
             children_start_ns: 0,
+            seconds,
             last_tick: 0,
             part_last: None,
         }
@@ -429,8 +428,8 @@ impl Acquisition {
         appender: &mut Appender,
         recording: &Recording,
         checkpoints: &checkpoint::Checkpoints,
-        seconds: Option<u64>,
         sealing: &AtomicBool,
+        mut stop_after_append: impl FnMut(&mut Collector) -> bool,
     ) -> io::Result<()> {
         let timebase = checkpoints.timebase;
         let schedule = Schedule::starting_now(timebase.ticks(TICK_PERIOD_NS)?)?;
@@ -455,7 +454,14 @@ impl Acquisition {
                     "the recording was removed or moved while it recorded",
                 ));
             }
-            if seconds.is_some_and(|seconds| recorded.tick >= seconds) || stop::Stop::requested() {
+            if self.seconds.is_some_and(|seconds| recorded.tick >= seconds) {
+                let drained = collector.finish_when_drained()?;
+                assert!(drained);
+                return Ok(());
+            }
+            // A stop after the drain can find events for the next tick in hand. Join
+            // first so no later write can extend shutdown by another tick.
+            if stop_after_append(collector) && collector.finish_when_drained()? {
                 return Ok(());
             }
             tick = recorded.following;
@@ -517,7 +523,6 @@ impl Acquisition {
             reporter,
             append_times,
             fill,
-            dictionary,
             second,
             meter,
             part_last,
@@ -542,7 +547,7 @@ impl Acquisition {
                 checkpoint,
             )?;
             let start = clock::now();
-            let outcome = appender.append(second, |entry| dictionary.program(entry));
+            let outcome = appender.append_from(second, collector.programs()?);
             append_times.observe(start, clock::now(), due.next_deadline);
             reporter.outcome(
                 outcome,
@@ -552,7 +557,7 @@ impl Acquisition {
             assert_eq!(position.part.is_some(), outcome == Outcome::Written);
             fill.locate(position);
             if position.part.is_some() && *part_last != position.part {
-                dictionary.reclaim(second, fill);
+                collector.reclaim_programs(second, fill)?;
                 *part_last = position.part;
             }
             Ok(outcome)
@@ -587,16 +592,17 @@ impl Acquisition {
     /// Waits for the tick at `deadline`, and gives whether the wait ended at it rather than at a
     /// stop.
     fn record_wait(&mut self, collector: &mut Collector, deadline: u64) -> io::Result<bool> {
-        let waited = collector.wait_until_with_identity(
-            deadline,
-            EVENTS_PER_TICK_MAX,
-            &mut self.meter,
-            &mut self.dictionary,
-        );
+        let waited = collector.wait_until(deadline, EVENTS_PER_TICK_MAX, &mut self.meter);
         if record_stopped(&waited) {
-            return Ok(false);
+            if collector.finish_when_drained()? {
+                return Ok(false);
+            }
+            // The follower took a batch between the interrupted wait and the join.
+            // With work in hand the tracker retries interrupts up to its usual bound.
+            collector.wait_until(deadline, EVENTS_PER_TICK_MAX, &mut self.meter)?;
+        } else {
+            waited?;
         }
-        waited?;
         Ok(true)
     }
 
@@ -617,12 +623,13 @@ impl Acquisition {
             })?;
         }
         collector.read_battery(times.continuous_ns, &mut self.meter)?;
-        collector.poll_with_identity(&mut self.meter, &mut self.dictionary)?;
         collector.read_disks(times.continuous_ns, &mut self.meter)?;
-        collector.poll_with_identity(&mut self.meter, &mut self.dictionary)?;
         collector.read_system(&mut self.meter)?;
-        collector.poll_with_identity(&mut self.meter, &mut self.dictionary)?;
-        collector.read_with_identity(&mut self.meter, &mut self.dictionary)?;
+        if self.seconds.is_some_and(|seconds| tick >= seconds) || stop::Stop::requested() {
+            collector.read_last(&mut self.meter)?;
+        } else {
+            collector.read(&mut self.meter)?;
+        }
         collector.prepare_process_gpu();
         Ok(times)
     }

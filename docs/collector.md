@@ -22,6 +22,7 @@ flowchart TB
   end
 
   subgraph collector["collector process"]
+    follow["Discovery thread<br/>while opening, reading sensors and writing"]
     wait["Wait<br/>kevent until the deadline"]
     read["Read every source<br/>into buffers sized at startup"]
     append["Append<br/>the tick's second to the open file"]
@@ -35,7 +36,9 @@ flowchart TB
   hw --> read
   coal --> read
   events --> wait
-  events --> read
+  events --> follow
+  follow -->|shared tracker| read
+  events -->|during the PID sweep| read
 
   append --> open[("Open files")]
   open --> seal
@@ -64,22 +67,20 @@ Where the app asks, one more thread reads the standard input the app holds
 open and stops the run when it ends. Marker children at the start and end of a run supply the
 pids that bound the count of processes it missed.
 
-At startup the recorder saves the tracker's first PID listing before any rescan can
-replace it. While the acquisition thread opens the hardware sources, a temporary
-thread follows forks, execs and exits on the same kqueue the recorder will use for
-the rest of the run. It borrows the tracker and the recording's program dictionary
-until the two threads join. The first tick includes those events. The temporary
-thread checks for completion between waits with 5 ms deadlines and stops after at
-most 2,000 waits. Processing the last batch of events can take the join past its
-deadline. The initial scan itself and the remaining work to open the recording can
-still miss short jobs.
+The recorder saves the tracker's first PID listing before any rescan can replace it.
+A [discovery thread](../collector/src/collector/follower.rs) starts before the hardware
+sources open and keeps listening through recording recovery and the first tick. It waits
+for the same kqueue the acquisition thread uses. A pipe wakes it at shutdown, so a quiet
+Mac needs no periodic check. A process that ran before its parent was watched can still
+go unseen.
 
 ## One tick
 
 ```mermaid
 sequenceDiagram
   participant K as kernel
-  participant C as collector
+  participant C as acquisition thread
+  participant D as discovery thread
   participant F as open file
   participant S as seal thread
 
@@ -90,15 +91,24 @@ sequenceDiagram
   C->>K: read final usage if the event fits
   Note over C: asleep in kevent
   K-->>C: timer: the tick's deadline
-  C->>K: read battery, disks, system readings
-  C->>K: read machine, interfaces, IOReport, SMC
+  par Sensor reads
+    C->>K: read battery, disks, system readings
+    C->>K: read machine, interfaces, IOReport, SMC
+  and Process discovery
+    D->>K: handle ready batches
+  end
   C->>K: reconcile the PID listing
   loop up to 32 processes at a time
     C->>K: read usage and identity
     C->>K: take one pending event batch without waiting
   end
-  C->>K: read the coalitions
-  C->>F: fill the tick's second and append it
+  Note over C,D: drain events and counts for this tick
+  par Finish this tick
+    C->>K: read the coalitions
+    C->>F: fill the tick's second and append it
+  and Start the next tick
+    D->>K: handle ready batches
+  end
   Note over S: once a minute, seal the open files
 ```
 
@@ -122,13 +132,22 @@ reads the resource coalitions those processes belong to. Every reading of the ti
 the same tick number and the clocks taken at its start, so readings of one second join on
 equality.
 
-Between source reads and after each group of up to 32 processes the recorder takes
-one batch of up to 64 kernel notices without waiting. Each batch follows the same
-rules as a wake between ticks, including the limit on retained events. The tracker
-uses separate scratch space so these reads cannot add rows or diagnostics to the
-scheduled process sweep. A job that finishes and is reaped entirely inside one call
-or during the final writes may still go unseen. The [discovery trials](process-discovery.md)
-measure these gaps separately from loss due to a full event list.
+A fork notice identifies the parent. The recorder has to find the child before it
+disappears. While acquisition reads sensors, reads coalitions or appends a second,
+the discovery thread can handle up to 64 kernel notices at a time. It waits for
+readiness without taking the notices. To take a batch it locks the shared tracker
+and reads without waiting, since acquisition may already have taken that batch.
+
+Acquisition holds the tracker while waiting in `kevent` and again while reconciling
+and sweeping the PID list. During the sweep it handles one pending batch after each
+group of up to 32 processes. Both threads use the same event limit, watches, program
+dictionary and scratch space for notices. Events and counts move to the tick
+together. A notice handled after that drain goes to the next tick. The CPU report
+includes both threads' charges at each end of its interval. That keeps discovery
+work during the first append in warmup even when its events reach tick two.
+A short job can still escape between observations, including during a single batch
+or group. The [discovery trials](process-discovery.md) distinguish these misses from
+full event lists.
 
 The recorder marks the last PID and the number of events already held after each
 group, before the next poll. When a process changes programs or a PID is reused,
@@ -216,6 +235,11 @@ the open file's program table (`collector/src/files.rs`). A rejected start event
 a dictionary entry. An App, as the glossary defines it, comes from the outermost `.app` bundle in
 that path.
 
+The writer borrows each name only while reading its length or encoding it in memory.
+File creation, compression and disk writes leave discovery free to use the dictionary.
+When a new file opens, reclaim keeps both the names in use and those interned since
+the last reclaim. That includes names discovered after the drain.
+
 ## Diagnostics cannot hold up recording
 
 The collector installs a process-local diagnostic service at startup. If its writer cannot
@@ -245,7 +269,11 @@ so the kernel ends the run however the app ends. If a signal interrupts the wait
 events already in hand, the collector finishes that tick at its original deadline. This can
 add the rest of a second to Quit. The tick records the events with the identities captured
 when the collector saw them, even for a process that has since exited. An interrupted wait
-with no events can end at once. A stop during a read lets that tick finish.
+with no events can end at once. A stop during a read lets that tick finish. If Quit
+arrives during an append, the recorder joins the listener before checking for events
+already admitted for the next tick. Those events get one last scheduled tick.
+With `--seconds`, the first tick at or past the limit joins the listener before
+its drain. The final append cannot add another tick.
 
 After the last tick the seal thread makes one more pass, which seals the run's last file. The
 collector then writes its report and exits. The first stop request sets an alarm of 150 seconds

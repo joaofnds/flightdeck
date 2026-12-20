@@ -1,11 +1,14 @@
 use std::io;
 use std::time::Duration;
 
+use recording_files::second::Second;
+
 use crate::battery::Battery;
 use crate::clock::Timebase;
 use crate::coalitions::{self, Coalitions};
-use crate::cost::{Meter, Source};
+use crate::cost::{Meter, Snapshot, Source};
 use crate::disks::Disks;
+use crate::files::{FilesDictionary, SecondFill};
 use crate::interfaces::Interfaces;
 use crate::ioreport::{ACTIVE_STATES_MAX, IOReport};
 use crate::machine::{self, Machine};
@@ -17,12 +20,16 @@ use crate::smc::{FANS_MAX, Smc};
 use crate::system::System;
 use crate::tracker::{Counts, EVENTS_PER_TICK_MAX, Event, EventIdentity, Limits, Tracker};
 
+mod follower;
+#[cfg(test)]
+mod recording_tests;
 mod startup;
+use follower::{Follower, Tracking};
 
 pub struct Collector {
     timebase: Timebase,
     listing: Vec<i32>,
-    pub tracker: Tracker,
+    follower: Follower,
     pub machine: Machine,
     pub interfaces: Interfaces,
     /// `None` where `IOReport` failed to open, as on a Mac with none of its channels.
@@ -36,9 +43,6 @@ pub struct Collector {
     pub process_gpu_ns: Vec<Option<u64>>,
     pub processes: Sweep,
     pub identities: programs::sweep::Sweep,
-    /// Acquires the identity of each process the tracker finds, apart from `identities`, whose
-    /// diagnostics then describe the scheduled sweep alone.
-    event_capture: programs::sweep::Sweep,
     pub coalitions: Coalitions,
     /// Scratch for a fresh listing after a dropped start. The sweep still needs its own list.
     coalition_listing: Vec<i32>,
@@ -86,30 +90,18 @@ impl Collector {
         Self::new_following(timebase, look_interval, None)
     }
 
-    /// Opens the collector as `new` does, and follows the tracker while the slow sources open,
-    /// naming the programs of the processes it finds in `dictionary` and charging `meter`, so
-    /// the first tick holds the processes that started and ended in that time. Gives the pids
-    /// of the tracker's first listing too, which the following may have replaced.
-    pub fn new_with_identity(
-        timebase: Timebase,
-        look_interval: Duration,
-        meter: &mut Meter,
-        dictionary: &mut (dyn ProgramDictionary + Send),
-    ) -> io::Result<(Self, Vec<i32>)> {
+    /// Follows forks from the initial listing through startup and every tick. Return the
+    /// original listing too, since the first fork can already have replaced it.
+    pub fn new_with_identity(timebase: Timebase) -> io::Result<(Self, Vec<i32>)> {
         let mut first_listing = Vec::new();
-        let following_with = startup::Capture {
-            meter,
-            dictionary,
-            first_listing: &mut first_listing,
-        };
-        let collector = Self::new_following(timebase, look_interval, Some(following_with))?;
+        let collector = Self::new_following(timebase, Duration::ZERO, Some(&mut first_listing))?;
         Ok((collector, first_listing))
     }
 
     fn new_following(
         timebase: Timebase,
         look_interval: Duration,
-        following_with: Option<startup::Capture<'_>>,
+        first_listing: Option<&mut Vec<i32>>,
     ) -> io::Result<Self> {
         let limits = Limits {
             process_limit: processes::process_limit()?,
@@ -122,29 +114,19 @@ impl Collector {
         let coalition_limit = limits.process_limit + limits.events_per_tick_max;
 
         let listing = processes::pid_list(limits.process_limit);
-        let mut tracker = Tracker::new(timebase, look_interval, limits)?;
-        let mut event_capture = programs::sweep::Sweep::new(1);
-        let open = || startup::Sources::open(timebase, cpu_limit);
-        let sources = if let Some(capture) = following_with {
-            capture
-                .first_listing
-                .extend_from_slice(tracker.last_listing());
-            let following = startup::Following {
-                timebase,
-                tracker: &mut tracker,
-                event_capture: &mut event_capture,
-                meter: capture.meter,
-                dictionary: capture.dictionary,
-            };
-            startup::follow_while(following, open)?
-        } else {
-            open()?
-        };
+        let dictionary = first_listing.as_ref().map(|_| FilesDictionary::new());
+        let tracker = Tracker::new(timebase, look_interval, limits)?;
+        if let Some(first) = first_listing {
+            first.extend_from_slice(tracker.last_listing());
+        }
+        let (follower, sources) = startup::follow_while(tracker, dictionary, |_| {
+            startup::Sources::open(timebase, cpu_limit)
+        })?;
 
         let mut collector = Self {
             timebase,
             listing,
-            tracker,
+            follower,
             machine: sources.machine,
             interfaces: sources.interfaces,
             ioreport: sources.ioreport,
@@ -155,7 +137,6 @@ impl Collector {
             process_gpu_ns: Vec::with_capacity(limits.process_limit),
             processes: Sweep::new(limits.process_limit),
             identities: programs::sweep::Sweep::new(limits.process_limit),
-            event_capture,
             coalitions: Coalitions::new(timebase, coalition_limit),
             coalition_listing: processes::pid_list(limits.process_limit),
             // The tracker holds at most this many events a tick, so a tick's events fit.
@@ -231,42 +212,77 @@ impl Collector {
         event_room: usize,
         meter: &mut Meter,
     ) -> io::Result<()> {
-        self.tracker.set_event_room(event_room);
-        self.tracker.follow_until(deadline, meter)
-    }
-
-    /// Admits at most `event_room` events in the tick as `wait_until` does, and uses the
-    /// publishing writer at discovery; no later PID lookup can recover this path.
-    pub fn wait_until_with_identity(
-        &mut self,
-        deadline: u64,
-        event_room: usize,
-        meter: &mut Meter,
-        dictionary: &mut dyn ProgramDictionary,
-    ) -> io::Result<()> {
-        self.tracker.set_event_room(event_room);
-        self.identities.clear();
-        self.event_capture.clear();
-        self.tracker.follow_until_with_identity(
-            deadline,
-            meter,
-            &mut self.event_capture,
+        let mut tracking = self.follower.acquire()?;
+        let Tracking {
+            tracker,
+            capture,
             dictionary,
-        )
+            ..
+        } = &mut *tracking;
+        tracker.set_event_room(event_room);
+        if let Some(dictionary) = dictionary {
+            self.identities.clear();
+            capture.clear();
+            tracker.follow_until_with_identity(deadline, meter, capture, dictionary)
+        } else {
+            tracker.follow_until(deadline, meter)
+        }
     }
 
-    /// Take one pending batch without waiting between source reads.
-    pub fn poll_with_identity(
-        &mut self,
-        meter: &mut Meter,
-        dictionary: &mut dyn ProgramDictionary,
-    ) -> io::Result<()> {
-        self.tracker
-            .poll_with_identity(meter, &mut self.event_capture, dictionary)
+    /// Stop discovery before the last marker and the final seal.
+    pub fn stop_following(&mut self) -> io::Result<()> {
+        self.follower.stop()
+    }
+
+    /// Freeze discovery before checking for events admitted during the write. If there
+    /// are any, the acquisition thread must still finish one tick at its deadline.
+    pub fn finish_when_drained(&mut self) -> io::Result<bool> {
+        self.stop_following()?;
+        Ok(self.follower.acquire()?.tracker.events_admitted() == 0)
+    }
+
+    /// What the tracker had counted at the last drain. Later discoveries belong
+    /// to the next tick, even when they arrive before this tick reaches disk.
+    #[must_use]
+    pub(crate) fn counts(&self) -> Counts {
+        self.counts_previous
+    }
+
+    /// The report starts after the first append. Count batches completed during it
+    /// in the baseline, without draining their events or changing the next tick's counts.
+    pub(crate) fn snapshot(&self, meter: &Meter, timebase: Timebase) -> io::Result<Snapshot> {
+        let tracking = self.follower.acquire()?;
+        let mut total = Meter::default();
+        total.absorb(meter)?;
+        total.absorb(&tracking.meter)?;
+        Snapshot::take(&total, timebase)
+    }
+
+    /// Lend the recording's names to the writer. A caller that provided its own
+    /// dictionary must append from that dictionary and gets `InvalidInput` here.
+    pub fn programs(&self) -> io::Result<&impl recording_files::open_file::Programs> {
+        self.follower.programs()
+    }
+
+    /// A program interned since the drain is marked as named until this reclaim. The
+    /// next drain brings its event into a second before another reclaim can take place.
+    pub fn reclaim_programs(&self, second: &Second, fill: &SecondFill) -> io::Result<()> {
+        let mut tracking = self.follower.acquire()?;
+        let Some(dictionary) = &mut tracking.dictionary else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        dictionary.reclaim(second, fill);
+        Ok(())
     }
 
     pub fn read(&mut self, meter: &mut Meter) -> io::Result<()> {
-        self.read_inner(meter, None)
+        self.read_inner(meter, None, false)
+    }
+
+    /// End background discovery at the last scheduled drain. The writer must never
+    /// admit events for a tick beyond the recording's limit.
+    pub fn read_last(&mut self, meter: &mut Meter) -> io::Result<()> {
+        self.read_inner(meter, None, true)
     }
 
     /// Uses the tick's observation clock, taken before any source acquisition begins.
@@ -322,30 +338,36 @@ impl Collector {
         assert_eq!(self.process_gpu_ns.capacity(), capacity);
     }
 
-    /// Acquires scheduled identities, naming their programs in `dictionary`. New listing
-    /// discoveries capture Start metadata through the same dictionary.
+    /// Lends a numeric collector a dictionary for one tick. A recording already names
+    /// its discoveries in its own dictionary and returns `InvalidInput` here. Use `read`
+    /// on that collector.
     pub fn read_with_identity(
         &mut self,
         meter: &mut Meter,
         dictionary: &mut dyn ProgramDictionary,
     ) -> io::Result<()> {
-        self.read_inner(meter, Some(dictionary))
+        if self.follower.acquire()?.dictionary.is_some() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        self.read_inner(meter, Some(dictionary), false)
     }
 
     fn read_inner<'dictionary>(
         &mut self,
         meter: &mut Meter,
         mut dictionary: Option<&mut (dyn ProgramDictionary + 'dictionary)>,
+        last: bool,
     ) -> io::Result<()> {
-        // A tick fills the lists that `new` sized and never grows them.
         let listing_capacity = self.listing.capacity();
         let events_capacity = self.events.capacity();
 
         meter.measure(Source::Machine, || self.machine.read())?;
-        self.read_inner_poll(meter, dictionary.as_deref_mut())?;
+        self.follower
+            .poll_borrowed(meter, dictionary.as_deref_mut())?;
         self.read_inner_optional(meter, dictionary.as_deref_mut())?;
-
-        if let Some(dictionary) = dictionary {
+        // The dictionary still belongs to the recording after the worker joins. The
+        // final sweep must compare and name processes even when it runs on its own.
+        if dictionary.is_some() || self.follower.acquire()?.dictionary.is_some() {
             self.read_processes_with_identity(
                 meter,
                 dictionary,
@@ -355,23 +377,16 @@ impl Collector {
             )?;
         } else {
             meter.measure(Source::Processes, || self.read_processes())?;
-            self.tracker.observe(&self.listing, meter)?;
+            self.follower
+                .acquire()?
+                .tracker
+                .observe(&self.listing, meter)?;
         }
-        meter.measure(Source::Events, || {
-            self.events.clear();
-            self.event_identities.clear();
-            let drained = self.tracker.drain_observations();
-            // `new` gave the tracker and these events one limit, so a tick's events fit.
-            assert!(drained.len() <= self.events.capacity());
-            assert!(drained.len() <= self.event_identities.capacity());
-            for observation in drained {
-                push_without_growing(&mut self.events, observation.event);
-                push_without_growing(&mut self.event_identities, observation.identity);
-            }
-            Ok(())
-        })?;
+        if last {
+            self.stop_following()?;
+        }
+        self.read_inner_events(meter)?;
         meter.measure(Source::Coalitions, || {
-            self.counts_tick = read_counts_added(&mut self.counts_previous, self.tracker.counts());
             read_coalitions(
                 &self.events,
                 self.counts_tick.dropped_starts,
@@ -387,18 +402,28 @@ impl Collector {
         Ok(())
     }
 
-    /// Polls the tracker between two sources the identity path reads, and does nothing on the
-    /// numeric path, `dictionary` `None`.
-    fn read_inner_poll(
-        &mut self,
-        meter: &mut Meter,
-        dictionary: Option<&mut (dyn ProgramDictionary + '_)>,
-    ) -> io::Result<()> {
-        if let Some(dictionary) = dictionary {
-            self.poll_with_identity(meter, dictionary)
-        } else {
+    /// Transfer the events, drop counts and discovery charges together. Release the tracker
+    /// before the coalition reads, which may themselves need another process listing.
+    fn read_inner_events(&mut self, meter: &mut Meter) -> io::Result<()> {
+        let mut tracking = self.follower.acquire()?;
+        tracking.charge(meter)?;
+        meter.measure(Source::Events, || {
+            self.events.clear();
+            self.event_identities.clear();
+            self.counts_tick =
+                read_counts_added(&mut self.counts_previous, tracking.tracker.counts());
+            let drained = tracking.tracker.drain_observations();
+            assert!(drained.len() <= self.events.capacity());
+            assert!(drained.len() <= self.event_identities.capacity());
+            for observation in drained {
+                push_without_growing(&mut self.events, observation.event);
+                push_without_growing(&mut self.event_identities, observation.identity);
+            }
+            // Discoveries during the append belong to a fresh tick. Its wait can
+            // reduce the allowance, just as it can for events found at startup.
+            tracking.tracker.set_event_room(EVENTS_PER_TICK_MAX);
             Ok(())
-        }
+        })
     }
 
     fn read_inner_optional<'dictionary>(
@@ -417,7 +442,8 @@ impl Collector {
             }
             Ok(())
         })?;
-        self.read_inner_poll(meter, dictionary.as_deref_mut())?;
+        self.follower
+            .poll_borrowed(meter, dictionary.as_deref_mut())?;
         if let Some(ioreport) = &mut self.ioreport {
             meter.measure(Source::IOReport, || {
                 if let Err(error) = ioreport.read() {
@@ -427,16 +453,15 @@ impl Collector {
                 }
                 Ok(())
             })?;
-            self.read_inner_poll(meter, dictionary.as_deref_mut())?;
+            self.follower
+                .poll_borrowed(meter, dictionary.as_deref_mut())?;
         }
         if let Some(smc) = &mut self.smc {
             let mut status = Ok(());
             let batches = meter.measure(Source::Smc, || Ok(smc.begin_read(&mut status)))?;
             for batch in 0..batches {
-                if let Some(dictionary) = dictionary.as_deref_mut() {
-                    self.tracker
-                        .poll_with_identity(meter, &mut self.event_capture, dictionary)?;
-                }
+                self.follower
+                    .poll_borrowed(meter, dictionary.as_deref_mut())?;
                 meter.measure(Source::Smc, || {
                     smc.read_batch(batch, &mut status);
                     Ok(())
@@ -445,7 +470,7 @@ impl Collector {
             if let Err(error) = status {
                 crate::diagnostics::error(format_args!("collector: SMC read failed: {error:?}"));
             }
-            self.read_inner_poll(meter, dictionary)?;
+            self.follower.poll_borrowed(meter, dictionary)?;
         }
         Ok(())
     }
@@ -466,7 +491,7 @@ impl Collector {
     fn read_processes_with_identity(
         &mut self,
         meter: &mut Meter,
-        dictionary: &mut dyn ProgramDictionary,
+        supplied: Option<&mut (dyn ProgramDictionary + '_)>,
         mut poll: impl FnMut(
             &mut Tracker,
             &mut programs::sweep::Sweep,
@@ -474,18 +499,27 @@ impl Collector {
             &mut dyn ProgramDictionary,
         ) -> io::Result<()>,
     ) -> io::Result<()> {
+        // Keep listing, reconciliation and the interleaved polls in one order. No
+        // background poll can slip between reading a chunk and dating its observations.
+        let mut tracking = self.follower.acquire()?;
+        let Tracking {
+            tracker,
+            capture,
+            dictionary,
+            ..
+        } = &mut *tracking;
+        let dictionary: &mut dyn ProgramDictionary = match (dictionary, supplied) {
+            (Some(names), None) => names,
+            (None, Some(names)) => names,
+            _ => unreachable!("a sweep and its notices share exactly one dictionary"),
+        };
         meter.measure(Source::Processes, || {
             processes::list_pids(&mut self.listing)?;
             self.identities
                 .begin(&mut self.processes, &mut self.listing);
             Ok(())
         })?;
-        self.tracker.observe_with_identity(
-            &self.listing,
-            meter,
-            &mut self.event_capture,
-            dictionary,
-        )?;
+        tracker.observe_with_identity(&self.listing, meter, capture, dictionary)?;
 
         self.swept.clear();
         for chunk in self.listing.chunks(PIDS_PER_POLL) {
@@ -495,19 +529,14 @@ impl Collector {
             })?;
             let swept = SweptChunk {
                 last_pid: chunk[chunk.len() - 1],
-                events_admitted: self.tracker.events_admitted(),
+                events_admitted: tracker.events_admitted(),
             };
             if let Some(previous) = self.swept.last() {
                 assert!(previous.last_pid < swept.last_pid);
                 assert!(previous.events_admitted <= swept.events_admitted);
             }
             push_without_growing(&mut self.swept, swept);
-            poll(
-                &mut self.tracker,
-                &mut self.event_capture,
-                meter,
-                dictionary,
-            )?;
+            poll(tracker, capture, meter, dictionary)?;
         }
 
         self.identities.end(&self.processes, &self.listing);
@@ -604,7 +633,6 @@ fn add_listed_coalitions(listing: &[i32], coalitions: &mut Coalitions) -> io::Re
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cost::Snapshot;
     use crate::files::FilesDictionary;
     use crate::identity::ProcessIdentity;
     use crate::test_process::OwnedChild;
@@ -628,8 +656,8 @@ mod tests {
         collector
     }
 
-    /// Hold a child on its input until the sweep reaches the next chunk.
-    fn held_child() -> OwnedChild {
+    /// Hold a child on its input until discovery sees it.
+    pub(super) fn held_child() -> OwnedChild {
         OwnedChild::spawn(
             std::process::Command::new("/bin/cat")
                 .stdin(std::process::Stdio::piped())
@@ -675,6 +703,153 @@ mod tests {
     }
 
     #[test]
+    fn the_previous_ticks_limit_cannot_drop_a_start_during_its_append() {
+        // Goal: a smaller event allowance lasts only until that tick's drain.
+        // Method: allow no events in the first tick. Start and reap a child in the
+        // next batch before the second wait can give the tracker its full allowance.
+        let (mut collector, _) = Collector::new_with_identity(Timebase::read().unwrap()).unwrap();
+        let mut meter = Meter::default();
+        collector
+            .wait_until(crate::clock::now(), 0, &mut meter)
+            .unwrap();
+        collector.read(&mut meter).unwrap();
+        assert!(collector.events().is_empty());
+        let mut child = held_child();
+        let pid = child.child.id().cast_signed();
+
+        collector.follower.wait_for_start(pid);
+        drop(child.child.stdin.take());
+        assert!(child.wait(Duration::from_secs(10)).success());
+        collector
+            .wait_until(crate::clock::now(), EVENTS_PER_TICK_MAX, &mut meter)
+            .unwrap();
+        collector.read_last(&mut meter).unwrap();
+
+        assert_eq!(starts_of(collector.events(), pid), 1);
+    }
+
+    #[test]
+    fn a_borrowed_dictionary_stays_with_its_caller() {
+        // Goal: a borrowed program entry must never reach an unrelated dictionary.
+        // Method: give a numeric collector a dictionary for one read. Both appending
+        // from an owned dictionary and reclaiming one must still be refused.
+        let mut collector = collector_now();
+        let fill = SecondFill::new(&collector, processes::own_pid().unwrap());
+        collector
+            .read_with_identity(&mut Meter::default(), &mut FilesDictionary::new())
+            .unwrap();
+
+        let reclaim = collector.reclaim_programs(&Second::new(), &fill);
+
+        assert_eq!(reclaim.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        let programs = collector.programs();
+        assert!(matches!(programs, Err(error) if error.kind() == io::ErrorKind::InvalidInput));
+    }
+
+    #[test]
+    fn a_recording_refuses_a_second_dictionary_and_keeps_following() {
+        // Goal: a start and its sweep always name programs in the same dictionary.
+        // Method: offer a recording a caller's dictionary, then read the same tick normally.
+        let (mut collector, _) = Collector::new_with_identity(Timebase::read().unwrap()).unwrap();
+        let mut meter = Meter::default();
+        let mut dictionary = FilesDictionary::new();
+
+        let calls = crate::allocator_count::allocator_calls_in(|| {
+            let refused = collector.read_with_identity(&mut meter, &mut dictionary);
+            assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        });
+
+        assert_eq!(calls, 0);
+        collector.read_last(&mut meter).unwrap();
+        assert!(!collector.identities.observations().is_empty());
+    }
+
+    #[test]
+    fn a_borrowed_dictionary_still_sees_starts_between_sources() {
+        // Goal: a caller lending its dictionary for just one tick has no worker.
+        // Method: leave a start pending before the interface read. With IOReport and
+        // SMC off, the recorder must have polled before it lists processes.
+        let mut collector = collector_now();
+        let mut dictionary = FilesDictionary::new();
+        let mut child = held_child();
+        let pid = child.child.id().cast_signed();
+
+        let mut meter = Meter::default();
+        for _attempt in 0..POLLS_MAX {
+            collector
+                .read_inner_optional(&mut meter, Some(&mut dictionary))
+                .unwrap();
+            let tracking = collector.follower.acquire().unwrap();
+            if tracking.tracker.observations().iter().any(
+                |item| matches!(item.event, Event::Start { pid: started, .. } if started == pid),
+            ) {
+                break;
+            }
+        }
+        collector.read_inner_events(&mut meter).unwrap();
+        assert_eq!(starts_of(collector.events(), pid), 1);
+        drop(child.child.stdin.take());
+        assert!(child.wait(Duration::from_secs(10)).success());
+    }
+
+    #[test]
+    fn the_report_excludes_discovery_before_its_first_mark() {
+        // Goal: a child's start may belong to tick two even though the work of finding
+        // it during tick one's append predates the report's CPU interval.
+        // Method: hold the child through the mark. Join before the mark so only the
+        // transfer of the earlier batch can add start reads to the next drain.
+        use crate::run_report::{Mark, Span};
+
+        let timebase = Timebase::read().unwrap();
+        let (mut collector, _) = Collector::new_with_identity(timebase).unwrap();
+        let mut meter = Meter::default();
+        let mut child = held_child();
+        let pid = child.child.id().cast_signed();
+        collector.follower.wait_for_start(pid);
+        collector.stop_following().unwrap();
+        let span = Span::begin(Mark::take(&meter, timebase, &collector).unwrap(), 2);
+
+        collector.read_inner_events(&mut meter).unwrap();
+        let end = Mark::take(&meter, timebase, &collector).unwrap();
+        let cost = span.cost_until(&end).unwrap();
+
+        assert_eq!(starts_of(collector.events(), pid), 1);
+        assert!(cost.ms_per_second(Source::StartReads).abs() < f64::EPSILON);
+        drop(child.child.stdin.take());
+        assert!(child.wait(Duration::from_secs(10)).success());
+    }
+
+    #[test]
+    fn records_a_child_reaped_after_opening_before_the_first_tick() {
+        // Goal: a start survives even when the recorder is still preparing its files.
+        // Method: hold acquisition after opening the sources, wait for the child's start,
+        // then reap it before the recorder can list a single process for its first tick.
+        let timebase = Timebase::read().unwrap();
+        let mut meter = Meter::default();
+        let (mut collector, _) = Collector::new_with_identity(timebase).unwrap();
+        let mut child = collector.follower.after_exec(held_child);
+        let pid = child.child.id().cast_signed();
+        let mut expected = Err(programs::CreationError::NotRead);
+        programs::read_creation(pid, false, &mut expected);
+
+        collector.follower.wait_for_start(pid);
+        drop(child.child.stdin.take());
+        assert!(child.wait(Duration::from_secs(10)).success());
+        collector.read(&mut meter).unwrap();
+
+        assert_eq!(starts_of(collector.events(), pid), 1);
+        let expected = expected.unwrap();
+        assert!(collector.event_identities().iter().any(|identity| {
+            identity.pid == pid
+                && matches!(
+                    identity.creation,
+                    EventCreation::Program(ProcessIdentity::Measured { creation, .. }, _)
+                        if creation == expected
+                )
+        }));
+    }
+
+    #[test]
     fn polls_the_tracker_after_every_chunk_of_the_sweep() {
         // Goal: the identity sweep gives the tracker a turn every `PIDS_PER_POLL` pids and once
         // after the last, so no stretch of the sweep leaves forks waiting longer than a chunk.
@@ -684,10 +859,14 @@ mod tests {
         let mut polls = 0;
 
         collector
-            .read_processes_with_identity(&mut Meter::default(), &mut dictionary, |_, _, _, _| {
-                polls += 1;
-                Ok(())
-            })
+            .read_processes_with_identity(
+                &mut Meter::default(),
+                Some(&mut dictionary),
+                |_, _, _, _| {
+                    polls += 1;
+                    Ok(())
+                },
+            )
             .unwrap();
 
         let listed = collector.listed_pids().len();
@@ -711,7 +890,7 @@ mod tests {
         collector
             .read_processes_with_identity(
                 &mut Meter::default(),
-                &mut dictionary,
+                Some(&mut dictionary),
                 |tracker, capture, meter, dictionary| {
                     admitted.push(tracker.events_admitted());
                     if child.is_none() {
@@ -761,7 +940,7 @@ mod tests {
         collector
             .read_processes_with_identity(
                 &mut Meter::default(),
-                &mut dictionary,
+                Some(&mut dictionary),
                 |tracker, capture, meter, dictionary| {
                     if pid == 0 {
                         let held = held_child();
@@ -786,7 +965,8 @@ mod tests {
 
         assert!(child.is_none());
         let unique_id = expected.unwrap().unique_id;
-        let mut events = collector
+        let mut tracking = collector.follower.acquire().unwrap();
+        let mut events = tracking
             .tracker
             .drain_observations()
             .filter(|item| item.identity.pid == pid && !matches!(item.event, Event::Exec { .. }));
@@ -822,7 +1002,7 @@ mod tests {
         collector
             .read_processes_with_identity(
                 &mut Meter::default(),
-                &mut dictionary,
+                Some(&mut dictionary),
                 |tracker, capture, meter, dictionary| {
                     if child.is_none() {
                         let held = held_child();
@@ -842,7 +1022,13 @@ mod tests {
         assert_eq!(
             1,
             starts_of(
-                &collector.tracker.drain_events().collect::<Vec<_>>(),
+                &collector
+                    .follower
+                    .acquire()
+                    .unwrap()
+                    .tracker
+                    .drain_events()
+                    .collect::<Vec<_>>(),
                 held.child.id().cast_signed()
             )
         );
@@ -873,7 +1059,7 @@ mod tests {
         collector
             .read_processes_with_identity(
                 &mut Meter::default(),
-                &mut dictionary,
+                Some(&mut dictionary),
                 |_, _, meter, _| {
                     snapshots.push(Snapshot::take(meter, timebase)?);
                     Ok(())
@@ -1035,18 +1221,16 @@ mod tests {
         collector.smc = None;
         collector.ioreport = None;
         collector.coalitions = Coalitions::new(timebase, collector.coalition_limit);
-        collector.tracker = crate::tracker::tests::tracker_with_event_capacity(1);
-        collector.counts_previous = collector.tracker.counts();
         let own = std::process::id().cast_signed();
         let launchd = coalitions::coalition_of(1).unwrap().unwrap();
-        collector
-            .tracker
-            .observe(&[], &mut Meter::default())
-            .unwrap();
-        collector
-            .tracker
-            .observe(&[own, 1], &mut Meter::default())
-            .unwrap();
+        {
+            let mut tracking = collector.follower.acquire().unwrap();
+            let tracker = &mut tracking.tracker;
+            *tracker = crate::tracker::tests::tracker_with_event_capacity(1);
+            collector.counts_previous = tracker.counts();
+            tracker.observe(&[], &mut Meter::default()).unwrap();
+            tracker.observe(&[own, 1], &mut Meter::default()).unwrap();
+        }
 
         collector.read(&mut Meter::default()).unwrap();
 
