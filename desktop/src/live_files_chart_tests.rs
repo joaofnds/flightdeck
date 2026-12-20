@@ -2289,6 +2289,35 @@ fn a_window_shown_again_whose_first_read_fails_reads_the_files_again_at_its_tick
     crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
 }
 
+#[gpui::test]
+fn a_failed_page_waits_for_a_tick_even_when_the_error_changes_the_plot_width(
+    cx: &mut TestAppContext,
+) {
+    // The failed App chart leaves a different set of plots. Retrying for that
+    // layout can restore the App chart, fail on it again, and never settle.
+    let path = recording_path("memory-error-layout");
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    append_at(&mut appender, MORNING, 0);
+    let (page, mut context) =
+        window_from_files_on(cx, "memory", path.clone(), MORNING + NEWEST_TRAIL_SECONDS);
+    set_mode(&path, 0o300);
+    page.update(&mut context, LiveDashboard::files_chart_wake);
+    context.run_until_parked();
+    set_mode(&path, 0o700);
+    assert!(page.read_with(&context, |page, _| page.files_read_failed()));
+
+    context.simulate_resize(gpui::size(gpui::px(1280.0), gpui::px(4000.0)));
+    page.update(&mut context, |_, cx| cx.notify());
+    context.run_until_parked();
+
+    assert!(page.read_with(&context, |page, _| page.files_read_failed()));
+    page.update(&mut context, LiveDashboard::tick);
+    context.run_until_parked();
+    assert!(!page.read_with(&context, |page, _| page.files_read_failed()));
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
 macro_rules! refused_request_cases {
     ($($name:ident: $kind:literal, $bytes_hex:literal, $executable:expr;)*) => {$(
         #[test]

@@ -586,6 +586,14 @@ impl LiveDashboard {
         if self.settings.open {
             return;
         }
+        // An error can remove the widest App plot. Reading for that smaller
+        // layout can restore the plot and start the same failing read forever.
+        // Keep the requested geometry until a tick, wake or selection retries.
+        if self.files_read_failed() {
+            #[cfg(feature = "automation")]
+            self.measure_files_frame_drawn();
+            return;
+        }
         let route = self.files_page_route();
         let mut drawn = self.plots.drawn_ids();
         drawn.extend(self.chart_inspector_panel_id().map(str::to_owned));
