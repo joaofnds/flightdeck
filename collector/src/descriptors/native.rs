@@ -35,8 +35,7 @@ pub(super) struct Scanner {
     entries: Vec<ProcFdinfo>,
 }
 
-// libproc can return a family outside the selected source. Clear both records
-// at the end of every scan, including partial reads and early stops.
+// The scan also wipes both buffers on an early stop or unwinding.
 struct Scratch<'a> {
     file: &'a mut VnodeFdinfowithpath,
     socket: &'a mut SocketFdinfo,
@@ -103,25 +102,15 @@ impl Scanner {
             truncated: count > LIMIT,
             ..Coverage::default()
         };
-        let scratch = Scratch {
+        let mut scratch = Scratch {
             file: &mut [0; size_of::<VnodeFdinfowithpath>()],
             socket: &mut [0; size_of::<SocketFdinfo>()],
         };
         for entry in &self.entries[..count.min(LIMIT)] {
-            let choices = control.acquiring();
-            if choices == Choices::default() {
+            if control.acquiring() == Choices::default() {
                 break;
             }
-
-            match entry.read(pid, choices, scratch.file, scratch.socket) {
-                Ok(Reading::Selected(detail)) if control.acquiring().accepts(&detail) => {
-                    take(entry.proc_fd, detail);
-                }
-                Ok(Reading::Selected(_) | Reading::Omitted) => (),
-                Ok(Reading::Unsupported) => coverage.unsupported += 1,
-                Err(Failure::Denied) => coverage.denied += 1,
-                Err(_) => coverage.missed += 1,
-            }
+            entry.read(pid, control, &mut scratch, &mut coverage, &mut take);
         }
         Ok(coverage)
     }
@@ -194,10 +183,42 @@ fn owned_matches(
 }
 
 impl ProcFdinfo {
-    fn read<'a>(
+    fn read(
         self,
         pid: i32,
-        choices: Choices,
+        control: &Control,
+        scratch: &mut Scratch<'_>,
+        coverage: &mut Coverage,
+        mut take: impl FnMut(i32, Detail<'_>),
+    ) {
+        let choices = control.acquiring();
+        if choices == Choices::default()
+            || (self.proc_fdtype == PROX_FDTYPE_VNODE && !choices.files)
+        {
+            return;
+        }
+
+        match self.detail(pid, control, scratch.file, scratch.socket) {
+            Ok(Reading::Selected(detail)) if control.acquiring().accepts(&detail) => {
+                take(self.proc_fd, detail);
+            }
+            Ok(Reading::Selected(_) | Reading::Omitted) => (),
+            Ok(Reading::Unsupported) => coverage.unsupported += 1,
+            Err(Failure::Denied) => coverage.denied += 1,
+            Err(_) => coverage.missed += 1,
+        }
+
+        match self.proc_fdtype {
+            PROX_FDTYPE_SOCKET => super::erase(scratch.socket),
+            PROX_FDTYPE_VNODE => super::erase(scratch.file),
+            _ => (),
+        }
+    }
+
+    fn detail<'a>(
+        self,
+        pid: i32,
+        control: &Control,
         file: &'a mut VnodeFdinfowithpath,
         socket: &'a mut SocketFdinfo,
     ) -> Result<Reading<'a>, Failure> {
@@ -205,7 +226,6 @@ impl ProcFdinfo {
             return Err(Failure::Unreadable);
         }
         match self.proc_fdtype {
-            PROX_FDTYPE_VNODE if !choices.files => Ok(Reading::Omitted),
             PROX_FDTYPE_VNODE => {
                 self.info(pid, PROC_PIDFDVNODEPATHINFO, file)?;
                 let path = &file[176..]; // pvip.vip_path
@@ -226,7 +246,7 @@ impl ProcFdinfo {
                 // PROC_PIDLISTFDS does not distinguish Unix and Internet sockets. libproc
                 // returns both through one flavor. Only the selected family leaves this stack.
                 self.info(pid, PROC_PIDFDSOCKETINFO, socket)?;
-                socket::detail(socket, choices)
+                socket::detail(socket, control.acquiring())
             }
             _ => Ok(Reading::Unsupported),
         }

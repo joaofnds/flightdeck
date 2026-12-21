@@ -14,6 +14,20 @@ const BOTH: Choices = Choices {
     network: true,
 };
 
+#[test]
+fn erasing_a_snapshot_preserves_its_neighbours() {
+    // Cover unaligned starts, whole chunks and every possible tail.
+    for length in 0..=64 {
+        let mut bytes = [1_u8; 66];
+
+        erase(&mut bytes[1..=length]);
+
+        assert_eq!(bytes[0], 1);
+        assert!(bytes[1..=length].iter().all(|byte| *byte == 0));
+        assert!(bytes[1 + length..].iter().all(|byte| *byte == 1));
+    }
+}
+
 fn sample(history: &History, tick: u64) -> (AppendPosition, Second) {
     sample_enrolled(history.enrollment(), tick)
 }

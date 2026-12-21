@@ -144,8 +144,14 @@ impl Span {
 }
 
 fn erase(bytes: &mut [u8]) {
-    // A plain fill before truncation or drop could be optimized away.
-    for byte in bytes {
+    // A plain fill before truncation or drop could be optimized away. Wiping
+    // thousands of kernel records per tick makes byte stores expensive.
+    let (chunks, tail) = bytes.as_chunks_mut::<16>();
+    for chunk in chunks {
+        // SAFETY: Each initialized array is exclusively borrowed and has byte alignment.
+        unsafe { std::ptr::write_volatile(chunk, [0; 16]) };
+    }
+    for byte in tail {
         // SAFETY: Each byte is exclusively borrowed and initialized.
         unsafe { std::ptr::write_volatile(byte, 0) };
     }

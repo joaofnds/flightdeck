@@ -17,11 +17,10 @@ const TSI_S_RESERVED: u32 = 11;
 
 pub(super) fn detail(info: &SocketFdinfo, choices: Choices) -> Result<Reading<'_>, Failure> {
     let family = word(info, 184); // soi_family
-    let kind = word(info, 256); // soi_kind
     match family {
         AF_UNIX if !choices.files => Ok(Reading::Omitted),
         AF_INET | AF_INET6 if !choices.network => Ok(Reading::Omitted),
-        AF_UNIX if kind == SOCKINFO_UN => {
+        AF_UNIX if word(info, 256) == SOCKINFO_UN => {
             // un_sockinfo holds the bound and connected names in 255-byte unions.
             let bound = name(&info[280..386])?;
             let peer = name(&info[535..641])?;
@@ -32,6 +31,7 @@ pub(super) fn detail(info: &SocketFdinfo, choices: Choices) -> Result<Reading<'_
             })
         }
         AF_INET | AF_INET6 => {
+            let kind = word(info, 256); // soi_kind
             let protocol = word(info, 180); // soi_protocol
             let state = match (word(info, 176), protocol, kind) {
                 (SOCK_STREAM, IPPROTO_TCP, SOCKINFO_TCP) => {

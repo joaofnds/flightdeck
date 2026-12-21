@@ -27,6 +27,16 @@ can itself reveal a user or folder name. Explain that separately. The new choice
 govern resources a program opens. An exact path can also contain sensitive text.
 Explain this before consent, along with the local storage limit and deletion rules.
 
+### What a socket lookup receives
+
+**Approved 21 December 2026.** Keep the two choices independent. With both
+off, skip socket inspection. With either on, macOS may briefly give Flightdeck
+a local socket path or an internet address and port outside the user's choice.
+Explain this before opt-in. The recorder may check the socket family to decide
+which permission applies. It must skip decoding any unselected details and
+clear the temporary record before inspecting another descriptor, even on a
+failed read. Only the selected details may reach history or the process card.
+
 ## Consent and access
 
 - Both choices default to off on installation or when introduced by an upgrade.
@@ -143,16 +153,17 @@ back by the [incident reader](../recording_files/src/read/incident.rs).
 The scanner lists up to 8,192 descriptors per process and checks one more for
 overflow. It counts unsupported kinds, missed reads and refusals separately.
 It decodes file paths and device and inode numbers, bound and peer Unix socket
-names, numeric TCP and UDP endpoints and TCP state. macOS returns the socket
-family and its details in one call. Even with one choice enabled, the other
-family can enter temporary memory. The scanner filters the result by choice
-and clears both kernel buffers when the scan ends.
+names, numeric TCP and UDP endpoints and TCP state. The scanner rechecks
+permission after the socket call and again before accepting a result. It
+wipes each file or socket record before moving to the next descriptor and
+clears both buffers again at the end of the scan.
 
 On the M5 Pro, asking `proc_pidfdinfo` for just enough bytes to read the
 family failed. For both Unix and IPv4 stream sockets in the calling process,
 `PROC_PIDFDSOCKETINFO` returned zero bytes with errno 12 for buffers of 188,
 264 and 791 bytes. A 792-byte buffer returned the full record and the correct
-family. **Resolve this access limitation before rollout.**
+family. This is why [the socket rule](#what-a-socket-lookup-receives)
+permits temporary receipt.
 
 Each enabled choice reserves 4 MiB for rows. If a snapshot cannot fit, that
 choice loses the whole snapshot. Earlier observations and the other choice
@@ -223,9 +234,50 @@ process, including all three trials, used 1.79%, 2.12%, 3.23%, 2.25% and
 2.92% of one core over successive 60-tick intervals. The ordinary reader
 recovered all 300 ticks in order, including 60 still in an open part.
 
-These timings cover two controlled processes on one Mac. Before rollout,
-measure all eligible processes and storage costs against the ordinary
-recorder under the [E3 comparison](phase-0.md#cost-comparison).
+### Cost across eligible processes
+
+On 21 December 2026 a disposable release collector on the M5 Pro running
+macOS 27.3 scanned both sources after each successful ordinary append.
+It checked the process identity and owner before and after each scan.
+It encoded each selected row in memory, counted its bytes and erased it.
+Only aggregate measurements left the probe. No descriptor archive was written.
+
+In the first run, after one warm-up tick, 300 ticks included 245,004 verified process
+scans and 2,184,393 listed descriptors. There were 23,100 denied descriptor
+reads, two misses and no truncated lists. The probe skipped 1,699 process
+rows before scanning. These numbers count repeated observations.
+
+File rows alone took 143,707,612 bytes. At that rate, even without headers
+or indexes, writing every snapshot in full would consume 64 MiB in 140
+seconds. Internet socket rows took 1,172,727 bytes. The controlled archive
+also has only 128 observation slots per source, fewer than the number of
+processes in a single tick.
+
+The probe compared each process's encoded rows by source with the preceding
+tick using a fresh random key per pair of ticks. About 99.65% of file bytes
+and 98.03% of endpoint bytes belonged to lists that appeared unchanged.
+These comparisons estimate repetition only. A matching fingerprint cannot
+prove equality. A recorder could store an unchanged list once if it compares
+the actual observations and records which seconds verified it. A missed scan
+must leave a gap, and expiry must still work when later observations refer
+to the same list.
+
+The collector used the process CPU clock after each scan. Each percentage
+below divides a difference 60 ticks apart by 60 scheduled seconds. Both
+runs recorded all 301 ticks with no slips. The scanner time includes identity
+checks, encoding, clearing buffers and estimating repeated bytes.
+
+| Buffer wipe | Scanner CPU per tick | Collector CPU in successive minutes, % of one core | Highest rolling minute |
+| --- | ---: | --- | ---: |
+| Byte stores | 18.32 ms | 4.826, 4.702, 5.019, 5.122, 5.120 | 5.146% |
+| 16-byte stores and a byte tail | 15.67 ms | 4.852, 4.962, 4.898, 4.770, 4.469 | 4.998% |
+
+These were separate runs during ordinary use. Workload varied. In isolation,
+wiping 6,350 synthetic 1,200-byte records took 1.70 to 1.79 ms with byte
+stores and 0.23 to 0.26 ms in chunks. The repeat still left only 1.3 ms of
+CPU time in its busiest minute before reaching 5%. Verify the complete
+recorder with storage, expiry and cleanup under the
+[E3 comparison](phase-0.md#cost-comparison) before rollout.
 
 ## C7 six-hour transfer replay
 
@@ -341,7 +393,7 @@ cargo test --locked --manifest-path desktop/Cargo.toml --bin flightdeck -- \
   --no-capture endpoint connection descriptor
 ```
 
-**Before rollout**, resolve the socket-family limitation in C4. Verify real
+**Before rollout**, explain the socket lookup before each opt-in. Verify real
 user grants, idle and wake scheduling, and deletion through the installed
 recorder. Repeat the E3 measurements for both choices separately and together.
 The fixture establishes neither the cost of sustained recording nor coverage

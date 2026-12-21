@@ -2,7 +2,7 @@ use super::*;
 use crate::allocator_count::allocator_calls_in;
 use crate::test_process::OwnedChild;
 use std::net::TcpListener;
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -63,6 +63,7 @@ fn a_child_lists_its_file_and_listener_under_separate_choices() {
                 .unwrap();
             assert_eq!(coverage.missed, 0);
             assert_eq!(coverage.denied, 0);
+            assert_eq!(coverage.listed > 0, files || network);
         });
 
         assert_eq!(calls, 0);
@@ -235,6 +236,119 @@ fn a_malformed_socket_cannot_supply_a_partial_endpoint() {
             Err(Failure::Unreadable)
         ));
     }
+}
+
+#[test]
+fn a_socket_leaves_no_bytes_for_the_next_descriptor() {
+    // Read a live listener with and without permission and inspect the buffer before drop.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let entry = ProcFdinfo {
+        proc_fd: listener.as_raw_fd(),
+        proc_fdtype: PROX_FDTYPE_SOCKET,
+    };
+    let pid = i32::try_from(std::process::id()).unwrap();
+    let control = Control::new(Choices {
+        files: true,
+        network: true,
+    });
+    let mut scratch = Scratch {
+        file: &mut [0; size_of::<VnodeFdinfowithpath>()],
+        socket: &mut [0; size_of::<SocketFdinfo>()],
+    };
+    let mut coverage = Coverage::default();
+
+    let mut delivered = 0;
+    entry.read(pid, &control, &mut scratch, &mut coverage, |_, _| {
+        delivered += 1;
+    });
+    assert_eq!(delivered, 1);
+    assert!(scratch.socket.iter().all(|byte| *byte == 0));
+
+    control.revoke(crate::descriptors::Source::Network);
+    scratch.socket.fill(1);
+    entry.read(pid, &control, &mut scratch, &mut coverage, |_, _| {
+        panic!("unselected listener")
+    });
+
+    assert_eq!(coverage, Coverage::default());
+    assert!(scratch.socket.iter().all(|byte| *byte == 0));
+}
+
+#[test]
+fn withdrawing_file_permission_leaves_no_path_in_the_scan_buffer() {
+    // Withdraw permission during delivery while the network scan can continue.
+    let file = std::fs::File::open("/dev/null").unwrap();
+    let entry = ProcFdinfo {
+        proc_fd: file.as_raw_fd(),
+        proc_fdtype: PROX_FDTYPE_VNODE,
+    };
+    let pid = i32::try_from(std::process::id()).unwrap();
+    let control = Control::new(Choices {
+        files: true,
+        network: true,
+    });
+    let mut scratch = Scratch {
+        file: &mut [0; size_of::<VnodeFdinfowithpath>()],
+        socket: &mut [0; size_of::<SocketFdinfo>()],
+    };
+    let mut coverage = Coverage::default();
+
+    entry.read(pid, &control, &mut scratch, &mut coverage, |_, _| {
+        control.revoke(crate::descriptors::Source::Files);
+    });
+
+    assert!(!control.acquiring().files);
+    assert!(scratch.file.iter().all(|byte| *byte == 0));
+}
+
+#[test]
+fn stopping_after_listing_skips_the_socket_lookup() {
+    // Any lookup for an impossible PID would report a missed or denied descriptor.
+    let entry = ProcFdinfo {
+        proc_fd: 0,
+        proc_fdtype: PROX_FDTYPE_SOCKET,
+    };
+    let control = Control::new(Choices {
+        files: false,
+        network: true,
+    });
+    let mut scratch = Scratch {
+        file: &mut [0; size_of::<VnodeFdinfowithpath>()],
+        socket: &mut [0; size_of::<SocketFdinfo>()],
+    };
+    let mut coverage = Coverage::default();
+
+    control.stop();
+    entry.read(-1, &control, &mut scratch, &mut coverage, |_, _| {
+        panic!("stopped")
+    });
+
+    assert_eq!(coverage, Coverage::default());
+}
+
+#[test]
+fn a_failed_socket_read_clears_the_buffer_before_the_scan_ends() {
+    // Stand in for a partial record with nonzero bytes and fail before decoding it.
+    let entry = ProcFdinfo {
+        proc_fd: -1,
+        proc_fdtype: PROX_FDTYPE_SOCKET,
+    };
+    let control = Control::new(Choices {
+        files: false,
+        network: true,
+    });
+    let mut scratch = Scratch {
+        file: &mut [0; size_of::<VnodeFdinfowithpath>()],
+        socket: &mut [1; size_of::<SocketFdinfo>()],
+    };
+    let mut coverage = Coverage::default();
+
+    entry.read(0, &control, &mut scratch, &mut coverage, |_, _| {
+        panic!("invalid descriptor")
+    });
+
+    assert_eq!(coverage.missed, 1);
+    assert!(scratch.socket.iter().all(|byte| *byte == 0));
 }
 
 #[test]
