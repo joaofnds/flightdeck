@@ -1283,7 +1283,7 @@ Stats,Charge level,%,UPS by name,missing,,C3,v3.1.4/Modules/Battery/main.swift,
 Stats,Power source,state,UPS by name,missing,,C3,v3.1.4/Modules/Battery/main.swift,
 Stats,Charging state,state,UPS by name,missing,,C3,v3.1.4/Modules/Battery/main.swift,
 Stats,Battery level,%,Bluetooth device and component,missing,,C3,v3.1.4/Modules/Bluetooth/popup.swift,
-Stats,Temperature,°C or °F,sensor key,missing,L.CpuCelsius+L.GpuCelsius+L.SocCelsius,C3,v3.1.4/Modules/Sensors/values.swift,
+Stats,Temperature,°C or °F,sensor key,missing,D.sensor_key+L.CpuCelsius+L.GpuCelsius+L.SocCelsius,C3,v3.1.4/Modules/Sensors/values.swift,Only the hottest usable sensor per group survives each tick
 Stats,Voltage,V,sensor key,missing,,C3,v3.1.4/Modules/Sensors/values.swift,
 Stats,Current,A,sensor key,missing,,C3,v3.1.4/Modules/Sensors/values.swift,
 Stats,Power,W,sensor key,missing,,C3,v3.1.4/Modules/Sensors/values.swift,
@@ -1477,7 +1477,7 @@ TMOG,GPU usage,unknown,Process by PID and creation identity,missing,C.gpu_ns,C3,
 TMOG,Neural Engine usage,unknown,Process by PID and creation identity,missing,,C2,https://tmog.org/assets/screenshots/processes.webp,Shown as unavailable
 TMOG,Estimated energy demand,score,Process by PID and creation identity,missing,P.energy_nj,C2,https://tmog.org/assets/screenshots/energy.webp,Relative score based on CPU and resident memory
 TMOG,Power consumption,W,Mac,recorded,M.power_watts,Acquisition,https://tmog.org/assets/screenshots/energy.webp,
-TMOG,Thermal state,state,Mac,recorded,M.thermal_pressure,Acquisition,https://tmog.org/assets/screenshots/energy.webp,
+TMOG,Thermal state,state,Mac,recorded,D.thermal_state,Acquisition,https://tmog.org/assets/screenshots/energy.webp,Flightdeck uses Foundation. Reference provider unconfirmed.
 TMOG,Power mode,state,Mac,missing,,C3,https://tmog.org/assets/screenshots/energy.webp,
 TMOG,Power source,state,Mac,recorded,M.battery_external_power,Acquisition,https://tmog.org/assets/screenshots/energy.webp,
 TMOG,CPU or SoC hotspot,°C,Mac,missing,M.soc_celsius,C3,https://tmog.org/assets/screenshots/thermals.webp,
@@ -1615,7 +1615,7 @@ Mac Performance Monitor,SSD temperature,°C,Mac,missing,,C3,v2.9.0.317/Sources/M
 Mac Performance Monitor,Wireless temperature,°C,Mac,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,
 Mac Performance Monitor,Other sensor temperature,°C,Mac,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,
 Mac Performance Monitor,Fastest fan speed,rpm,Mac,recorded,M.fan_rpm,Acquisition,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,
-Mac Performance Monitor,Thermal state,state,Mac,recorded,M.thermal_pressure,Acquisition,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,
+Mac Performance Monitor,Thermal state,state,Mac,recorded,D.thermal_state,Acquisition,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,Flightdeck uses Foundation. Reference provider unconfirmed.
 Mac Performance Monitor,Boot volume free,B,Boot volume,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,
 Mac Performance Monitor,Boot volume capacity,B,Boot volume,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,
 Mac Performance Monitor,CPU usage,%,Process by PID and start time,recorded,P.user_ns+P.system_ns+T.elapsed_ns,Acquisition,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,
@@ -1782,7 +1782,7 @@ Mac Performance Monitor,Context switches,events/s,GPU by engine,missing,,C3,v2.9
 Mac Performance Monitor,GPU work killed,count,GPU by engine,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/GPUDiagnostics.swift,
 Mac Performance Monitor,Context switches in latency bucket,count,GPU by engine,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/GPUDiagnostics.swift,
 Mac Performance Monitor,Context switch p95,µs,GPU by engine,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/GPUDiagnostics.swift,
-Mac Performance Monitor,Sensor temperature,°C,Sensor by key and group,missing,M.cpu_celsius,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Hardware/SensorInventoryReader.swift,
+Mac Performance Monitor,Sensor temperature,°C,Sensor by key and group,missing,D.sensor_key+M.cpu_celsius+M.gpu_celsius+M.soc_celsius,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Hardware/SensorInventoryReader.swift,Only the winning keys survive
 Mac Performance Monitor,Session received,B,Mac,missing,M.interface_received_bytes,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/NetworkSample.swift,
 Mac Performance Monitor,Session sent,B,Mac,missing,M.interface_sent_bytes,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/NetworkSample.swift,
 Mac Performance Monitor,Primary IPv4 address,text,Mac,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/NetworkSample.swift,
@@ -2044,8 +2044,8 @@ sysmon,Memory,%,Mac,recorded,L.MemoryUsed+L.MemoryTotal,Reader,mac-system#3.A me
 sysmon,Fan 0,rpm,fan index,recorded,L.FanSpeed(0),Reader,mac-system#4.A fan_rpm,
 sysmon,Fan 1,rpm,fan index,recorded,L.FanSpeed(1),Reader,mac-system#5.A fan_rpm,
 sysmon,Power,W,Mac,recorded,L.Power,Reader,mac-system#6.A system_power_watts,
-sysmon,SoC temperature,°C,Mac,missing,L.SocCelsius,C3,mac-system#7.A temperature_celsius,
-sysmon,Thermal state,state,Mac,recorded,L.ThermalPressure,Reader,mac-system#8.A thermal_state,
+sysmon,SoC temperature,°C,Mac,missing,L.SocCelsius,C3,mac-system#7.A temperature_celsius,Dashboard averages TP sensors. Flightdeck keeps a maximum over a wider group.
+sysmon,Thermal state,state,Mac,recorded,D.thermal_state,Acquisition,mac-system#8.A thermal_state,Foundation levels 0 through 3
 sysmon,Swap used,B,Mac,recorded,L.SwapUsed,Reader,mac-system#9.A swap_used_bytes,
 sysmon,Download,B/s,Mac,recorded,L.NetworkReceived,Reader,mac-system#10.A network_received_bytes_total,
 sysmon,Upload,B/s,Mac,recorded,L.NetworkSent,Reader,mac-system#11.A network_sent_bytes_total,
@@ -2057,11 +2057,11 @@ sysmon,Utilization by resource / GPU,%,Mac,recorded,L.GpuActive,Reader,mac-syste
 sysmon,Utilization by resource / Memory,%,Mac,recorded,L.MemoryUsed+L.MemoryTotal,Reader,mac-system#15.D memory_bytes+memory_total_bytes,
 sysmon,Utilization by resource / Swap,%,Mac,recorded,L.SwapUsed+L.SwapTotal,Reader,mac-system#15.E swap_used_bytes+swap_total_bytes,
 sysmon,Utilization by resource / Memory pressure,%,Mac,recorded,L.MemoryPressure,Reader,mac-system#15.F memory_pressure,
-sysmon,Utilization by resource / Thermal state,%,Mac,recorded,L.ThermalPressure,Reader,mac-system#15.G thermal_state,
+sysmon,Utilization by resource / Thermal state,%,Mac,recorded,D.thermal_state,Acquisition,mac-system#15.G thermal_state,Dashboard scales the state by 100/3. This is an ordinal level.
 sysmon,"Load, power and heat together / CPU",%,Mac,recorded,L.CpuBusy,Reader,mac-system#16.A cpu_seconds_total,
 sysmon,"Load, power and heat together / GPU",%,Mac,recorded,L.GpuActive,Reader,mac-system#16.B gpu_active_seconds_total,
 sysmon,"Load, power and heat together / Power",W,Mac,recorded,L.Power,Reader,mac-system#16.C system_power_watts,
-sysmon,"Load, power and heat together / SoC temperature",°C,Mac,missing,L.SocCelsius,C3,mac-system#16.D temperature_celsius,
+sysmon,"Load, power and heat together / SoC temperature",°C,Mac,missing,L.SocCelsius,C3,mac-system#16.D temperature_celsius,Dashboard averages TP sensors. Flightdeck keeps a maximum over a wider group.
 sysmon,"Load, power and heat together / Fans",rpm,Mac,recorded,L.FanMean,Reader,mac-system#16.E fan_rpm,
 sysmon,CPU / {{app}},%,App,recorded,A.cpu_ns,Reader,mac-system#18.A process_cpu_seconds_total,
 sysmon,Memory / {{app}},B,App,recorded,A.resident_bytes,Reader,mac-system#19.A process_resident_bytes,
@@ -2151,9 +2151,9 @@ sysmon,Disk latency / Read,s,Mac,recorded,L.DiskReadLatency,Reader,mac-system#68
 sysmon,Disk latency / Write,s,Mac,recorded,L.DiskWriteLatency,Reader,mac-system#68.B disk_write_seconds_total+disk_writes_total,
 sysmon,Open files / Open,count,Mac,recorded,L.OpenFiles,Reader,mac-system#69.A open_files,
 sysmon,Open files / Share of limit,%,Mac,recorded,L.OpenFilesShare,Reader,mac-system#69.B open_files+open_files_limit,
-sysmon,Hottest sensor by area / CPU,°C,sensor area,missing,L.CpuCelsius,C3,mac-system#71.A temperature_celsius,
-sysmon,Hottest sensor by area / GPU,°C,sensor area,missing,L.GpuCelsius,C3,mac-system#71.B temperature_celsius,
-sysmon,Hottest sensor by area / SoC package,°C,sensor area,missing,L.SocCelsius,C3,mac-system#71.C temperature_celsius,
+sysmon,Hottest sensor by area / CPU,°C,sensor area,missing,L.CpuCelsius+D.sensor_key,C3,mac-system#71.A temperature_celsius,sysmon includes TC/Tp/Tf/Ts/Te. Flightdeck groups Tp/Tm.
+sysmon,Hottest sensor by area / GPU,°C,sensor area,missing,L.GpuCelsius+D.sensor_key,C3,mac-system#71.B temperature_celsius,sysmon includes TR/Tg. Flightdeck groups Tg.
+sysmon,Hottest sensor by area / SoC package,°C,sensor area,missing,L.SocCelsius+D.sensor_key,C3,mac-system#71.C temperature_celsius,sysmon selects TP alone. Flightdeck includes CPU and GPU.
 sysmon,Hottest sensor by area / Memory,°C,sensor area,missing,,C3,mac-system#71.D temperature_celsius,
 sysmon,Hottest sensor by area / Storage,°C,sensor area,missing,,C3,mac-system#71.E temperature_celsius,
 sysmon,Hottest sensor by area / Voltage regulators,°C,sensor area,missing,,C3,mac-system#71.F temperature_celsius,
@@ -2162,7 +2162,7 @@ sysmon,Hottest sensor by area / Board,°C,sensor area,missing,,C3,mac-system#71.
 sysmon,Hottest sensor by area / Wireless,°C,sensor area,missing,,C3,mac-system#71.I temperature_celsius,
 sysmon,Hottest sensor by area / Ambient,°C,sensor area,missing,,C3,mac-system#71.J temperature_celsius,
 sysmon,Fans / Fan {{fan}},rpm,fan index,recorded,M.fan_rpm,Acquisition,mac-system#72.A fan_rpm,
-sysmon,Thermal state history,state,Mac,recorded,L.ThermalPressure,Reader,mac-system#73.A thermal_state,
+sysmon,Thermal state history,state,Mac,recorded,D.thermal_state,Acquisition,mac-system#73.A thermal_state,Exact seconds only
 sysmon,Battery / Charge,%,Mac,recorded,L.BatteryCharge,Reader,mac-system#75.A battery_charge_percent,
 sysmon,Battery / Charging,%,Mac,recorded,L.BatteryCharging,Reader,mac-system#75.B battery_charging,
 sysmon,Battery power / Into the battery,W,Mac,recorded,L.BatteryPower,Reader,mac-system#76.A battery_volts+battery_amps,
@@ -2521,10 +2521,10 @@ Incident,GPU active time,ns,Slowdown,recorded,M.gpu_state_active_ns,Acquisition,
 Incident,CPU temperature,°C,Slowdown,recorded,M.cpu_celsius,Acquisition,incident-reconstruction.md,
 Incident,GPU temperature,°C,Slowdown,recorded,M.gpu_celsius,Acquisition,incident-reconstruction.md,
 Incident,SoC temperature,°C,Slowdown,recorded,M.soc_celsius,Acquisition,incident-reconstruction.md,
-Incident,Sensor key,ID,Slowdown,missing,,C3,incident-reconstruction.md,Temperature channels selected at startup
+Incident,Sensor key,ID,Slowdown,recorded,D.sensor_key+D.sensors_measured+D.sensors_expected+D.sensor_list_complete,Acquisition,incident-reconstruction.md,Hottest usable sensor per group at the held second
 Incident,Fan speed,rpm,Slowdown,recorded,M.fan_rpm,Acquisition,incident-reconstruction.md,
 Incident,Thermal pressure,level,Slowdown,recorded,M.thermal_pressure,Acquisition,incident-reconstruction.md,
-Incident,Thermal transition,event,Slowdown,missing,M.thermal_pressure,C3,incident-reconstruction.md,
+Incident,Thermal transition,event,Slowdown,recorded,D.thermal_state+M.thermal_pressure+T.elapsed_ns,Acquisition,incident-reconstruction.md,Compare each signal separately across adjacent ticks. Positive change markers still need installed verification.
 Incident,System power,W,Slowdown,recorded,M.power_watts,Acquisition,incident-reconstruction.md,
 Incident,GPU power,W,Slowdown,recorded,L.GpuPower,Reader,incident-reconstruction.md,
 Incident,Job energy,nJ,Slowdown,recorded,P.energy_nj,Acquisition,incident-reconstruction.md,

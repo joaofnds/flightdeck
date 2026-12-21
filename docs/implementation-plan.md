@@ -43,6 +43,8 @@ The controls below are available in the release. The examples describe particula
 
 ### What remains
 
+**Work on metric completeness now.** Start with [C1](#phase-5-coverage). Check what a held second can explain on the installed Mac, then identify the missing measurement or identity behind each unanswered question. The [0.6.14 replay](coverage.md#installed-replay) distinguishes thermal state from pressure and identifies which sensor supplied each temperature peak. It still cannot show how every sensor changed.
+
 **For v1, measure daily use on one release.** The [startup and retention evidence](https://github.com/joaofnds/boards/issues/359#issuecomment-7903850417) awaits owner review on [#374](https://github.com/joaofnds/boards/issues/374) and [#353](https://github.com/joaofnds/boards/issues/353). Once both are complete, confirm the release and [check compatibility](#o2-daily-use). The [one-day replay](#one-day-retention) checks which readings survive expiry. [O1 and O2](#installed-observations) need elapsed time to establish daily writes, missed awake ticks, memory growth and continued Live updates.
 
 **Keep the other limits visible.** [R7](#switch-decision) needs a suitable load Mac. [O3](#o3-ranked-history) needs ranked history timings. [C5](#phase-5-coverage) needs separate QUIC and UDP counters on the same flow before per-process traffic can ship. Keep the event limit unchanged. The ten-minute investigation needs neither a month of history nor sensitive detail.
@@ -622,7 +624,7 @@ Use the questions people bring to the timeline to prioritize depth within each s
 
 **C1. Inventory.** The acquisition owner maintains a row for each reading exposed by Activity Monitor, iStat Menus, the sysmon dashboards, System Information, Stats, TG Pro, Mac Performance Monitor, btop and TMOG, plus the fields needed by the three [incident questions](incident-reconstruction.md#decision-criteria-set-before-code-inspection). Record source, units, scope, cadence, identity, permissions, availability, measured cost, retention, replay check and owner. Mark each recorded with evidence, missing, or inaccessible with a tested reason. Each feasible missing reading needs a delivery owner. An inaccessible or deferred outcome remains open until its limitation is accepted.
 
-The [coverage inventory](coverage.md) pairs each investigation with the evidence a private recording can replay. Check the remaining reference views and compare with installed readings after O2 before closing C1.
+The [coverage inventory](coverage.md) distinguishes private trials from ordinary installed recordings. Check the remaining reference views and conditional fields against replay. C1 can proceed while the [daily-use observations](#o2-daily-use) remain open.
 
 | Acceptance and owner | Production change and deciding test |
 | --- | --- |
@@ -722,7 +724,7 @@ Keep the native renderer, independent collector, append path and immutable files
 
 **Start with [what ships](#what-ships) and [what remains](#what-remains).** The table records the evidence for each acceptance test. “Private” describes where a test ran. The same code may also ship in the app. A successful demonstration covers the case observed on that revision.
 
-Check current ownership before starting a repeat. This index does not reassign work or change release order. Keep per-process byte counters ahead of the broader inventory, which follows v1. V1 below names the spike investigation. The v1 milestone ends with [O2](#o2-daily-use).
+Check current ownership before starting a repeat. The broader inventory can proceed while per-process traffic remains in trials. V1 below names the spike investigation. The v1 milestone ends with [O2](#o2-daily-use).
 
 | Acceptance | Prerequisites | Responsible role | Evidence status | Revision / evidence / review | Remaining check or limit |
 | --- | --- | --- | --- | --- | --- |
@@ -747,7 +749,7 @@ Check current ownership before starting a repeat. This index does not reassign w
 | Q3 | Q1–Q2, R4–R5 | Codex | Verified in private recordings with a first-frame exception | [f83a8278, 975dac94, worker and cache checks](#q3-verification) | Keep the reopen check in R7. |
 | Q4 | Q3, files release, R7 still open | Codex Q4 | Shipped through a week in 0.6.0 | [Weekly summaries, sparse 90-day boundary, exact selection, sleep replay and picker](#q4-private-verification) | 30 and 90 days stay controlled. See [O3](#o3-ranked-history) for performance. |
 | V1 | Q3, P5 | Codex | Verified in private recordings | [f75dfda6, CPU](#v1-verification), [19c12ad3, memory and disk, replay checked at c5521340](#memory-and-disk-spikes), [05d64458, GPU and power](#gpu-and-power) | Retain the overlap and rank checks. |
-| C1 | O2, after v1 | Acquisition | Private baseline, installed comparison pending | [8a9e9ef2, sealed replay and reference readings](coverage.md) | Verify conditional fields and repeat on the installed build after O2. |
+| C1 | Installed recording | Acquisition | In progress on 0.6.14 | [Sealed replay, sensor identity and reference readings](coverage.md#installed-replay) | Verify conditional fields, remaining reference views and source definitions. |
 | C2 | E3, P2 for identity changes | Acquisition | Build discovery passed with the 0.6.12 helper | [32/32 independently identified starts, zero full-list drops](https://github.com/joaofnds/boards/issues/386#issuecomment-7889634943) in a private recording. [Earlier controlled builds](process-discovery.md#c2-a-build-with-known-descendants) captured 34/34. | This counts identified launches. It cannot certify every descendant, [lifetime CPU](process-discovery.md#c2-immediate-and-delayed-reaping) or R7 under sustained load. |
 | C3 | C1 | Acquisition | Verified on M5 Pro, hardware checks pending | [Sealed replay and sustained work](#c3-verification) | Repeat on another chip family and a fanless Mac. |
 | C6 | E3, user decision on sensitive data | Product and recording | Approved 16 December 2026 | [Independent opt-ins, limits and synthetic replay](sensitive-detail.md) | Keep both sources off for users through C8. |

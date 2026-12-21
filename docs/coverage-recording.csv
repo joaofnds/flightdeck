@@ -229,3 +229,20 @@ G.threads,count,executable within App,Ranking,query,known contributors,1,groups 
 P.user_ns_absence,reason,process row,Processes,1 s,withheld,3473,55180 rows,7.51
 P.system_ns_absence,reason,process row,Processes,1 s,withheld,3473,55180 rows,7.51
 T.battery_fresh,bit,run + tick,Battery,60 s,fresh read,2,70 ticks,0.00 rounded
+D.thermal_state,state,Mac,Foundation,1 s,sample,120,120 ticks,unmeasured
+D.battery_age_ns,ns,battery by boot and registry ID,Battery,1 s,age,120,120 ticks,unmeasured
+D.battery_registry_id,ID,boot + battery,Battery,60 s,held,120,120 ticks,unmeasured
+D.gpu_registry_id,ID,boot + GPU memory provider,System,1 s,identity,120,120 ticks,unmeasured
+D.core_channel,ID,driver + core slot,IOReport,1 s,identity,120,120 ticks,unmeasured
+D.sensor_key,ID,winning sensor per temperature group,SMC,1 s,identity,120,120 ticks,unmeasured
+D.sensors_measured,count,temperature group,SMC,1 s,usable sensors,120,120 ticks,unmeasured
+D.sensors_expected,count,temperature group,SMC,1 s,candidates,120,120 ticks,unmeasured
+D.thermal_state_changed,state,Mac,Foundation,1 s,change,0,120 ticks,unmeasured
+D.thermal_pressure_changed,level,Mac,System,1 s,change,0,120 ticks,unmeasured
+D.memory_pressure_changed,level,Mac,Machine,1 s,change,0,120 ticks,unmeasured
+D.fans_expected,count,Mac,SMC,1 s,fan count,120,120 ticks,unmeasured
+D.gpu_channel,ID,driver + GPU channel slot,IOReport,1 s,identity,120,120 ticks,unmeasured
+D.core_unit,code,driver + core slot,IOReport,1 s,native unit,120,120 ticks,unmeasured
+D.gpu_unit,code,driver + GPU channel slot,IOReport,1 s,native unit,120,120 ticks,unmeasured
+D.core_clock_inferred,flag,core slot,IOReport,1 s,clock confidence,120,120 ticks,unmeasured
+D.sensor_list_complete,flag,Mac,SMC,1 s,enumeration status,120,120 ticks,unmeasured
