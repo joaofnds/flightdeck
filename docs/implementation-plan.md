@@ -14,7 +14,7 @@
 
 ## What ships
 
-**20 December 2026.** [Flightdeck 0.6.13](https://github.com/joaofnds/flightdeck/releases/tag/0.6.13) (`a190dd67`) records to files and reads them on every page. The installed recorder [honored the saved retention period](#o1-installed-recording) after Quit and reopen. The [R7 measurements](#switch-decision) remain incomplete.
+**21 December 2026.** [Flightdeck 0.6.14](https://github.com/joaofnds/flightdeck/releases/tag/0.6.14) (`657c1a8e`) records to files and reads them on every page. The released collector captured [60 of 60 controlled process starts](https://github.com/joaofnds/boards/issues/386#issuecomment-7903366385). The installed window [resumed recording after a lock failure](#o1-installed-recording). The [R7 measurements](#switch-decision) remain incomplete.
 
 **Start and stop.** After installing, open Flightdeck. The [launch agent](architecture.md#running-as-a-launch-agent) starts one [collector](../desktop/src/recording_process.rs) for the recording. The collector can run `recording_build` to make summaries. Closing the window keeps recording in the menu bar. Quit stops it. A crash can restart the agent during that session. After login or a restart, open Flightdeck to record again.
 
@@ -43,9 +43,7 @@ The controls below are available in the release. The examples describe particula
 
 ### What remains
 
-**Check Retry in the installed window.** The [recovery check](#o1-installed-recording) covered the installed agent and a test window separately. On a private recording, confirm that the release window keeps the reason visible after three quick exits and that **Retry recording** resumes collection. Keep deliberate failures out of the daily run.
-
-**For v1, measure daily use on one release.** Recording starts when the user opens Flightdeck. Login and restart leave it stopped. The [one-day replay](#one-day-retention) checks which readings survive expiry. [O1 and O2](#installed-observations) need elapsed time to establish daily writes, missed awake ticks, memory growth and continued Live updates.
+**For v1, measure daily use on one release.** The [startup and retention evidence](https://github.com/joaofnds/boards/issues/359#issuecomment-7903850417) awaits owner review on [#374](https://github.com/joaofnds/boards/issues/374) and [#353](https://github.com/joaofnds/boards/issues/353). Once both are complete, confirm the release and [check compatibility](#o2-daily-use). The [one-day replay](#one-day-retention) checks which readings survive expiry. [O1 and O2](#installed-observations) need elapsed time to establish daily writes, missed awake ticks, memory growth and continued Live updates.
 
 **Keep the other limits visible.** [R7](#switch-decision) needs a suitable load Mac. [O3](#o3-ranked-history) needs ranked history timings. [C5](#phase-5-coverage) needs separate QUIC and UDP counters on the same flow before per-process traffic can ship. Keep the event limit unchanged. The ten-minute investigation needs neither a month of history nor sensitive detail.
 
@@ -685,6 +683,8 @@ The installed agent handled SIGTERM through its Quit path. The release excludes 
 
 The automation build of 0.6.13 used the installed helpers. Its hidden window still showed “Recording stopped: another recording process holds the lock” seven seconds after the lock was released. Clicking **Retry recording** cleared the notice and started one collector. After Quit, the reader found four new consecutive ticks. The five original ticks and their collector rows matched the saved readings exactly. In a separate run, retrying while the lock was still held caused three more attempts, then the same notice. Retry worked once the lock was free.
 
+**[Retry in the installed 0.6.14 window](https://github.com/joaofnds/boards/issues/385#issuecomment-7903647129).** After three quick exits on a private recording, Overview kept the lock warning visible even after the lock was free. One click on **Retry recording** started one collector, cleared the warning and returned the window to Live. The charts left a gap during the stop. After shutdown the reader recovered all 50 new ticks and the five original ticks with their original collector rows unchanged.
+
 **The installed recorder exceeded both CPU limits under concurrent activity.** In the [busy-host run](https://github.com/joaofnds/boards/issues/385#issuecomment-7867153955) with about 1,140 processes at 1,000 forks/s, the worst minute took 7.87 CPU seconds against 3.6 allowed. The worst five minutes took 28.62 seconds against 15. [Alternating one-minute runs](https://github.com/joaofnds/boards/issues/385#issuecomment-7867384888) with less concurrent churn put both revisions near 5% of a core. Those runs cannot establish the five-minute result or attribute the busy-host miss to a release change.
 
 In the installed run the hidden desktop used at most 237 ms of CPU in five minutes, within 300 ms. The recorder peaked at 60.3 MiB. Separate packaged builder replays peaked at 57.0 MiB for an hour and 19.1 MiB for a day. These measurements leave simultaneous peak memory, the visible desktop and ranked interactions open. A 1.42 GB snapshot of retained files cannot establish daily writes or missed awake ticks.
@@ -693,7 +693,9 @@ In the installed run the hidden desktop used at most 237 ms of CPU in five minut
 
 ### O2. Daily use
 
-**Pending on the designated v1 release.** Use the [Homebrew installation](../README.md#install). Run a short compatibility check on Apple Silicon with macOS 14.4 to 15. On the reference M5 Pro, confirm that opening the app starts recording, closing the window keeps it running and Quit stops it. Finish the Quit check before starting the continuous run.
+**[Candidate check on 0.6.14](https://github.com/joaofnds/boards/issues/359#issuecomment-7903850417).** On the M5 Pro with macOS 27.3, the installed bundle passed its release check and retention was one day. The first 19 sealed parts contained 1,121 consecutive seconds with the same desktop and collector identities throughout. The seven-day observation has not started.
+
+**Before starting the clock.** Use the [Homebrew installation](../README.md#install) of the designated release. Confirm that recording advances after opening on Apple Silicon with macOS 14.4 to 15. On the reference M5 Pro, verify that a fresh install leaves Flightdeck stopped, one open starts one collector, closing the window keeps it running and Quit stops it. Finish the Quit check and any deliberate failures before starting the observation.
 
 **Seven days of normal use.** Keep the same build, desktop and collector running. Alternate visible and closed windows each day. Confirm that every recorded second within retention remains accessible and expired readings stay out of queries, including [while cleanup is pending](#r3-cleanup-exception). Trace an earlier spike to its App. A Flightdeck crash report, a page showing a failure or a wait over ten seconds for readings fails the check.
 
@@ -741,7 +743,7 @@ Check current ownership before starting a repeat. This index does not reassign w
 | R5 | E3, P4 | Codex | Verified in private recordings | [25373182 through 69fd1d87, review findings fixed](#r5-verification) | Repeat on the R7 candidate and measure costs on real recordings. |
 | R6 | E3 | Codex | Verified in private recordings | [fa67507f through faea34f5, review findings fixed](#r6-verification) | Repeat with the packaged helpers on the R7 candidate. |
 | R7 | P5, Q1–Q2, R1–R6 | Lead, Codex preflight | Files shipped. Verification incomplete. | [Process events dropped](#r7-incident-and-release-decision), [ranked memory misses](#desktop-memory) and [installed CPU miss](#o1-installed-recording) on distinct runs. | Verify [all cases](#switch-decision) on one candidate on a suitable Mac. |
-| O1 | Authorized release, R7 still open | Release owner | Partial through 0.6.13 | [Startup, retention, recovery, CPU and peak footprints](#o1-installed-recording) | Notice and Retry in the installed window, ranked interactions, combined cost, daily writes and awake tick loss. |
+| O1 | Authorized release, R7 still open | Release owner | Partial through 0.6.14 | [Startup, retention, installed Retry, CPU and peak footprints](#o1-installed-recording) | Ranked interactions, combined cost, daily writes and awake tick loss. |
 | Q3 | Q1–Q2, R4–R5 | Codex | Verified in private recordings with a first-frame exception | [f83a8278, 975dac94, worker and cache checks](#q3-verification) | Keep the reopen check in R7. |
 | Q4 | Q3, files release, R7 still open | Codex Q4 | Shipped through a week in 0.6.0 | [Weekly summaries, sparse 90-day boundary, exact selection, sleep replay and picker](#q4-private-verification) | 30 and 90 days stay controlled. See [O3](#o3-ranked-history) for performance. |
 | V1 | Q3, P5 | Codex | Verified in private recordings | [f75dfda6, CPU](#v1-verification), [19c12ad3, memory and disk, replay checked at c5521340](#memory-and-disk-spikes), [05d64458, GPU and power](#gpu-and-power) | Retain the overlap and rank checks. |
