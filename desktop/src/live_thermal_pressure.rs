@@ -1,6 +1,18 @@
-//! The thermal pressure macOS publishes, by the names its header gives the levels.
+//! Foundation thermal state and system thermal pressure use independent scales.
 
 use serde_json::Value;
+
+/// Foundation's assessment. A pressure reading cannot stand in for a missing state.
+#[must_use]
+pub fn thermal_state_text(point: &Value) -> &'static str {
+    match point["thermal_state"].as_u64() {
+        Some(0) => "Nominal",
+        Some(1) => "Fair",
+        Some(2) => "Serious",
+        Some(3) => "Critical",
+        _ => "Unavailable",
+    }
+}
 
 /// The thermal pressure the collector read at a reading, by macOS's name, or "Unavailable".
 #[must_use]

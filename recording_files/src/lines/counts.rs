@@ -41,13 +41,18 @@ impl SecondReadings<'_> {
         result
     }
 
-    pub(crate) fn evidence(&self, line: Line, measured: bool) -> Evidence {
+    pub(crate) fn machine_evidence(&self, measured: bool) -> Evidence {
         let mut result = Evidence {
             measured: u64::from(measured),
             missing: u64::from(!measured),
             ..Evidence::default()
         };
         result.dropped = self.count(code("machine_values_left_out"), &mut result);
+        result
+    }
+
+    pub(crate) fn evidence(&self, line: Line, measured: bool) -> Evidence {
+        let mut result = self.machine_evidence(measured);
         let readings = line_readings(line);
         if matches!(
             line,

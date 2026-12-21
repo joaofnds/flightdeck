@@ -37,7 +37,7 @@ use crate::live_projection::files_projection::tests::{
     BOOT_WALL_SECOND, append_every_reading, append_run, appender_start, cpu_second_at, files_value,
     recording_path, tick_at,
 };
-use crate::live_projection::{FILES_ROUTES, THERMAL_STATE_ID, empty_panels};
+use crate::live_projection::{FILES_ROUTES, THERMAL_PRESSURE_ID, empty_panels};
 use crate::live_request::AppKey;
 use crate::time_range::{HISTORY_SECONDS, Range};
 
@@ -73,9 +73,8 @@ macro_rules! readout_cases {
             // Goal: every summary card of a page the files draw reads its reading from the files'
             // lines, so a key the readouts leave out fails rather than reading Unavailable, and a
             // card the files do not read yet is named.
-            // Method: the readouts' summary of a second at which every line reads 1, the Apps
-            // spent a watt and the chip names both performance levels, and the cards of the page
-            // that read no reading.
+            // Method: give every line a value of 1, the thermal state Fair and the Apps one
+            // watt on a chip with both performance levels. List cards with no reading.
             let facts = FileFacts {
                 model: None,
                 chip: None,
@@ -92,6 +91,10 @@ macro_rules! readout_cases {
             let beside = crate::live_projection::BesideLines {
                 facts: Some(&facts),
                 apps_watts: Some(1.0),
+                states: Some(recording_files::read::States {
+                    thermal_state: Some(1),
+                    ..Default::default()
+                }),
             };
             let summary = crate::live_projection::readout_summary_of(&beside, |_| Some(1.0));
 
@@ -2433,10 +2436,10 @@ fn a_chart_out_of_view_reads_when_it_scrolls_into_view(cx: &mut TestAppContext) 
     // nothing else asks for one while the window shows the same second (TASK-224 AC #5 and #13;
     // decision.md decision 6).
     // Method: draw the Overview of the files in a window short enough to show only its first
-    // charts, scroll its list to the last chart, the thermal state, in one update, as a scroll
+    // charts, scroll its list to the last chart, the thermal pressure, in one update, as a scroll
     // wheel does, let the window draw what that asks for and nothing more, and read whether the
-    // thermal state drew from the files before and after, and how many files the scroll opened,
-    // here the open file once, since the frame after the one that showed the thermal state draws
+    // thermal pressure drew from the files before and after, and how many files the scroll opened,
+    // here the open file once, since the frame after the one that showed the thermal pressure draws
     // only some of the charts that one read for.
     let (recording, newest) = recording_of_a_morning_run("files-chart-scrolled-into-view");
     let (page, mut context) = window_from_files(cx, recording, newest + NEWEST_TRAIL_SECONDS);
@@ -2447,7 +2450,7 @@ fn a_chart_out_of_view_reads_when_it_scrolls_into_view(cx: &mut TestAppContext) 
     let thermal_drawn = |context: &mut gpui::VisualTestContext| {
         page.read_with(context, |page, _| {
             let panels = page.panels.iter();
-            let thermal = panels.filter(|panel| panel.id == THERMAL_STATE_ID);
+            let thermal = panels.filter(|panel| panel.id == THERMAL_PRESSURE_ID);
             let drawn = thermal.map(|panel| panel.window.is_some());
             let read = page.files_chart.as_ref().map(page_files_read);
             (drawn.collect::<Vec<_>>(), read.unwrap_or_default())
@@ -2456,7 +2459,7 @@ fn a_chart_out_of_view_reads_when_it_scrolls_into_view(cx: &mut TestAppContext) 
     let (before, read_before) = thermal_drawn(&mut context);
 
     page.update(&mut context, |page, cx| {
-        // The Overview's row of status cards draws the thermal state.
+        // The Overview's row of status cards draws the thermal pressure.
         let row = page
             .rows
             .iter()

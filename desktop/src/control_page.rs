@@ -307,8 +307,16 @@ impl LiveDashboard {
 
     fn page_report_overview_status(&self) -> Value {
         let panels = self.overview_status_panels();
+        let states = self.overview_states().map(|state| {
+            json!({
+                "label": state.label,
+                "reading": state.reading,
+                "changed": state.changed,
+            })
+        });
 
         json!({
+            "states": states,
             "charts": self.page_report_charts(panels.into_iter().flatten()),
             "readings": page_report_quantities(self.overview_cooling_quantities()),
         })

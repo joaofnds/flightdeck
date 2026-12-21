@@ -160,7 +160,7 @@ fn panels_panel<O: Observations + ?Sized>(
     if specification.id == "live-memory-pressure" {
         pressure_cells(&mut panel, domain, points, coordinates)?;
     }
-    if specification.id == THERMAL_STATE_ID {
+    if specification.id == THERMAL_PRESSURE_ID {
         thermal_cells(&mut panel, domain, points, coordinates)?;
     }
     if specification.id == "live-battery-charging" {
@@ -1058,7 +1058,7 @@ fn energy_specifications(fan_channel_count: usize) -> Result<Vec<Specification>,
         power_breakdown(),
         soc_temperature(),
         fan_specification(fan_channel_count)?,
-        thermal_state(),
+        thermal_pressure(),
     ])
 }
 
@@ -1075,15 +1075,20 @@ fn soc_temperature() -> Specification {
     specification
 }
 
-pub const THERMAL_STATE_ID: &str = "live-thermal";
+pub const THERMAL_PRESSURE_ID: &str = "live-thermal";
 pub const FANS_ID: &str = "live-fans";
 
-fn thermal_state() -> Specification {
+fn thermal_pressure() -> Specification {
     specification(
-        THERMAL_STATE_ID,
-        "Thermal state",
+        THERMAL_PRESSURE_ID,
+        "Thermal pressure",
         "",
-        vec![reading("thermal_pressure", "Thermal state", "#73bf69", 1.0)],
+        vec![reading(
+            "thermal_pressure",
+            "Thermal pressure",
+            "#73bf69",
+            1.0,
+        )],
     )
 }
 
@@ -1185,31 +1190,21 @@ fn thermal_cells<O: Observations + ?Sized>(
     points: &O,
     coordinates: &Coordinates,
 ) -> Result<(), String> {
-    timeline_cells(panel, domain, points, coordinates, thermal_state_cell)?;
-    panel.states = Some(vec![
-        "Nominal".into(),
-        "Fair".into(),
-        "Serious".into(),
-        "Critical".into(),
-    ]);
+    timeline_cells(panel, domain, points, coordinates, |value| {
+        value.filter(|level| matches!(level, 0.0 | 1.0 | 2.0 | 3.0 | 4.0))
+    })?;
+    panel.states = Some(
+        (0..=4)
+            .filter_map(crate::live_thermal_pressure::thermal_pressure_name)
+            .map(String::from)
+            .collect(),
+    );
     panel.help = Some(format!(
-        "macOS thermal pressure by observed second, as Nominal, Fair, Serious or Critical. \
+        "macOS thermal pressure is separate from the thermal state reported to apps. \
         Blank means unavailable, including gaps. {STATE_STATISTICS_HELP}"
     ));
 
     Ok(())
-}
-
-/// The thermal pressure levels macOS names Moderate, Heavy, Trapping and Sleeping read as the
-/// states Fair, Serious and Critical, with the last two both critical.
-fn thermal_state_cell(value: Option<f32>) -> Option<f32> {
-    match value {
-        Some(0.0) => Some(0.0),
-        Some(1.0) => Some(1.0),
-        Some(2.0) => Some(2.0),
-        Some(3.0 | 4.0) => Some(3.0),
-        _ => None,
-    }
 }
 
 fn timeline_cells<O: Observations + ?Sized>(
@@ -1327,7 +1322,7 @@ fn overview(levels: Option<&[PerformanceLevel; 2]>) -> Vec<Specification> {
         network,
         memory_pressure(),
         correlation(),
-        thermal_state(),
+        thermal_pressure(),
     ];
     for specification in &mut result {
         if !specification.stack {

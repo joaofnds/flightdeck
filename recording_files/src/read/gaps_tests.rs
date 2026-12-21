@@ -581,6 +581,58 @@ fn an_hour_with_every_source_still_open_has_no_gap() {
 }
 
 #[test]
+fn a_refused_state_change_recovers_from_the_open_part() {
+    // Goal: a damaged change marker cannot hide the intact open copy.
+    // Method: seal a transition, corrupt only its marker, then read with and without the source.
+    use crate::machine::detail::{THERMAL_STATE, THERMAL_STATE_CHANGED};
+    let scratch = Scratch::new("change-with-open");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(DAMAGED.start - MINUTE);
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    let mut second = Second::new();
+    let value = |reading, value| MachineValue {
+        series: Series {
+            reading,
+            instance: 0,
+        },
+        value,
+    };
+    for tick in 0..=MINUTE {
+        cpu_second_at(&mut second, &mac, tick);
+        second
+            .machine
+            .push(value(THERMAL_STATE, i64::from(tick != 0)));
+        if tick == 1 {
+            second.machine.push(value(THERMAL_STATE_CHANGED, 1));
+        }
+        assert_eq!(process.append(&second), Outcome::Written);
+        mac.wait(1);
+    }
+    seal_retaining_opens(&path, &mac, &mut process);
+    minute_column_damaged(&path, ids::machine(value(THERMAL_STATE_CHANGED, 1).series));
+    let mut points = Points::new(&[]).with_states();
+
+    Reader::new()
+        .read_at(&path, DAMAGED, Level::Second, &mut points)
+        .unwrap();
+    assert!(!points.incomplete());
+    assert!(points.states(1).unwrap().thermal_state_changed);
+
+    let open = path.join("open");
+    let source = names(&open).into_iter().find(|name| matches!(
+        name_parse("open", name),
+        Ok(FileName::Open { minute_of_day, .. }) if minute_of_day == DAMAGED.start / MINUTE % 1440
+    )).unwrap();
+    std::fs::remove_file(open.join(source)).unwrap();
+    Reader::new()
+        .read_at(&path, DAMAGED, Level::Second, &mut points)
+        .unwrap();
+    assert!(points.incomplete());
+    assert_eq!(points.states(1).unwrap().thermal_state, Some(1));
+    assert!(!points.states(1).unwrap().thermal_state_changed);
+}
+
+#[test]
 fn a_refused_minute_with_its_open_source_reads_each_tick_once() {
     // Goal: an unreadable sealed file cannot shadow its intact open part.
     // Method: restore every open file after sealing and truncate the middle minute.

@@ -264,6 +264,27 @@ impl LiveDashboard {
         self.files_point_index(second, name)
     }
 
+    /// One timeline cell can contain several readings. Inspect the selected tick,
+    /// even when the band draws a worse pressure elsewhere in that cell.
+    fn chart_state(&self, panel: &Panel) -> Option<&'static str> {
+        match panel.id.as_str() {
+            "live-battery-charging" => Some(
+                match self.shown_summary()["battery"]["charging"].as_bool() {
+                    Some(true) => "Charging",
+                    Some(false) => "Not charging",
+                    None => "Unavailable",
+                },
+            ),
+            "live-memory-pressure" => Some(crate::live_views::pressure(
+                &self.shown_summary()["pressure"],
+            )),
+            crate::live_projection::THERMAL_PRESSURE_ID => Some(
+                crate::live_thermal_pressure::thermal_pressure_text(self.shown_summary()),
+            ),
+            _ => None,
+        }
+    }
+
     fn chart_reading(&self, panel: &Panel, index: Option<usize>) -> String {
         if is_process_disk(panel) {
             if panel.id == APP_DISK_PANEL {
@@ -276,20 +297,8 @@ impl LiveDashboard {
             );
         }
 
-        if panel.id == "live-battery-charging" {
-            let charging = self.shown_summary()["battery"]["charging"].as_bool();
-
-            return match charging {
-                Some(true) => "Charging",
-                Some(false) => "Not charging",
-                None => "Unavailable",
-            }
-            .into();
-        }
-
-        if panel.id == "live-memory-pressure" {
-            let summary = self.shown_summary();
-            return crate::live_views::pressure(&summary["pressure"]).to_owned();
+        if let Some(state) = self.chart_state(panel) {
+            return state.into();
         }
         if panel.id == crate::live_app_charts::RESIDENT_PANEL_ID {
             // Read the same individual values as the legend. Shared pages
@@ -342,6 +351,9 @@ impl LiveDashboard {
         line: usize,
         index: Option<usize>,
     ) -> String {
+        if let Some(state) = self.chart_state(panel) {
+            return state.into();
+        }
         if let Some(series) = panel.lines.get(line)
             && let Some(name) = self
                 .reading_target()

@@ -162,7 +162,7 @@ fn a_scroll_on_a_page_the_files_draw_is_measured_to_the_frame_that_draws_the_cha
     // frame that draws that chart from the files, the frame after the one that showed it, since
     // the page learns which charts are in view only once a frame drew them (TASK-224 AC #13).
     // Method: draw the Overview of the files in a window short enough to show only its first
-    // charts, begin the measurement a scroll begins and scroll the list to the thermal state in
+    // charts, begin the measurement a scroll begins and scroll the list to the thermal pressure in
     // one update, let the window draw what that asks for, and read how many frames the sample
     // counted.
     let (page, mut context) = overview_short_from_files(cx, "files-resume-scrolled");
@@ -239,7 +239,7 @@ fn a_page_moved_to_that_the_files_draw_is_measured_to_the_frame_that_draws_its_c
 }
 
 /// The Overview drawn from a morning run's files, with measurements on, in a window short
-/// enough to show only its first charts, so its thermal state is out of view.
+/// enough to show only its first charts, so its thermal pressure is out of view.
 fn overview_short_from_files(
     cx: &mut TestAppContext,
     label: &str,
@@ -257,7 +257,7 @@ fn overview_short_from_files(
     (page, context)
 }
 
-/// Scrolls the Overview's list to its row of status cards, which draws the thermal state, as a
+/// Scrolls the Overview's list to its row of status cards, which draws the thermal pressure, as a
 /// scroll wheel does.
 fn scroll_to_status(page: &mut LiveDashboard, cx: &mut Context<LiveDashboard>) {
     let Some(row) = page

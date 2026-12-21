@@ -50,7 +50,7 @@ enum Reading {
     /// The power the Apps spent.
     AppsPower,
     Pressure,
-    /// macOS's thermal pressure level at the selected second.
+    /// macOS's thermal state at the selected second.
     Thermal,
 }
 
@@ -317,7 +317,7 @@ fn card(summary: &Value, definition: &Specification) -> Card {
         }
         Reading::Thermal => {
             color = thermal_color(summary);
-            crate::live_thermal_pressure::thermal_pressure_text(summary).into()
+            crate::live_thermal_pressure::thermal_state_text(summary).into()
         }
         Reading::AppsPower => crate::live_projection::quantity(summary, APPS_POWER_KEY, "W", 1.0),
     };
@@ -369,7 +369,7 @@ fn card_counts(summary: &Value, source: Reading) -> &Value {
         Reading::Level(index) => &counts["cpu_level_percent"][index],
         Reading::LoadAverage => &counts["load_average"][0],
         Reading::Pressure => &counts["pressure"],
-        Reading::Thermal => &counts["thermal_pressure"],
+        Reading::Thermal => &counts["thermal_state"],
         Reading::AppsPower => &summary["apps_power_evidence"],
         Reading::MemoryInUse => {
             // Each component sees the same overflow report. Show that loss once.
@@ -426,13 +426,13 @@ fn pressure_color(summary: &Value) -> u32 {
     }
 }
 
-/// Green at nominal pressure, then yellow, orange and red as macOS asks for less heat.
+/// Green at nominal state, then yellow, orange and red as macOS asks for less heat.
 fn thermal_color(summary: &Value) -> u32 {
-    match summary["thermal_pressure"].as_u64() {
+    match summary["thermal_state"].as_u64() {
         Some(0) => GREEN,
         Some(1) => YELLOW,
         Some(2) => ORANGE,
-        Some(3 | 4) => RED,
+        Some(3) => RED,
         _ => MUTED,
     }
 }

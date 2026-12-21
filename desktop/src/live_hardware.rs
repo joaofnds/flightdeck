@@ -109,7 +109,7 @@ fn live_readings(summary: &Value, speeds: [Option<f32>; 2]) -> Result<Readings, 
             live_memory_in_use(summary),
             live_number(&summary["memory_total_bytes"], 1_073_741_824.0)?,
         ],
-        thermal: crate::live_thermal_pressure::thermal_pressure_text(summary).into(),
+        thermal: crate::live_thermal_pressure::thermal_state_text(summary).into(),
         ..Readings::default()
     })
 }
@@ -169,9 +169,10 @@ mod tests {
     fn every_reading_of_the_figure_reads_a_line_of_the_files() {
         // Goal: on a page the files draw, the hardware figure reads each of its readings from the
         // files' lines, so a key the readouts leave out fails rather than leaving a callout empty.
-        // Method: the figure of the readouts' summary of a second at which every line reads 1.
+        // Method: each line reads 1 but the separate Foundation reading is absent.
         let beside = crate::live_projection::BesideLines {
             facts: None,
+            states: None,
             apps_watts: None,
         };
         let summary = crate::live_projection::readout_summary_of(&beside, |_| Some(1.0));
@@ -197,7 +198,7 @@ mod tests {
             .collect();
         assert_eq!(
             (unread, readings.thermal.as_str(), failures),
-            (Vec::<&str>::new(), "Moderate", [None, None])
+            (Vec::<&str>::new(), "Unavailable", [None, None])
         );
     }
 

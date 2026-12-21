@@ -186,7 +186,7 @@ fn timeline_name(panel: &Panel) -> &str {
     match panel.id.as_str() {
         "live-memory-pressure" => "Pressure",
         "live-battery-charging" => "State",
-        crate::live_projection::THERMAL_STATE_ID => "Thermal",
+        crate::live_projection::THERMAL_PRESSURE_ID => "Thermal",
         _ => panel
             .lines
             .first()

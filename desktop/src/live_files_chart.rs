@@ -1829,6 +1829,41 @@ impl FilesChart {
         }
     }
 
+    fn range_points(&self, level: Level, groups: &GroupsRead<'_>) -> Points {
+        let charts = self.charts_for_range(level);
+        let lines = self.range_lines(level, charts);
+        let mut group_measures = page_group_measures(self.read_charts(), groups.chosen);
+        if level == Level::Second {
+            app_measures_join(&mut group_measures, &readout_group_measures(self.route));
+        }
+        // The Apps page's totals charts draw the chosen App alone, and its list, which ranks every
+        // App, reads apart from them, so the read takes no other App over the range.
+        let (app_measures, app_alone) = if self.route == APP_LIST_ROUTE {
+            match groups.app {
+                Some(app) if level == Level::Second && self.read_executable.is_none() => {
+                    (readout_app_measures(self.route), Some(app))
+                }
+                Some(app) => (page_app_measures(self.route, self.read_charts()), Some(app)),
+                None => (Vec::new(), None),
+            }
+        } else {
+            let mut app_measures = page_app_measures(self.route, charts);
+            if level == Level::Second {
+                app_measures_join(&mut app_measures, &readout_app_measures(self.route));
+            }
+            (app_measures, None)
+        };
+        let asked = PointsAsked {
+            lines: &lines,
+            states: matches!(self.route, "overview" | "energy") && level == Level::Second,
+            temperatures: self.route == "energy" && level == Level::Second,
+            app_measures: &app_measures,
+            app_alone,
+            groups: groups_asked(groups.app, &group_measures),
+        };
+        points_of(&asked)
+    }
+
     /// Reads the files of the charts' range `seconds` up to `now_second` at the level the range
     /// and the plot give, and the seconds the readouts, the heatmap and the bars read: in the
     /// charts' read where it reads seconds, so the page opens each file once, and apart where it
@@ -1909,37 +1944,7 @@ impl FilesChart {
             groups.chosen.include_ranked_charts(charts);
         }
 
-        let charts = self.charts_for_range(level);
-        let lines = self.range_lines(level, charts);
-        let mut group_measures = page_group_measures(self.read_charts(), groups.chosen);
-        if level == Level::Second {
-            app_measures_join(&mut group_measures, &readout_group_measures(self.route));
-        }
-        // The Apps page's totals charts draw the chosen App alone, and its list, which ranks every
-        // App, reads apart from them, so the read takes no other App over the range.
-        let (app_measures, app_alone) = if self.route == APP_LIST_ROUTE {
-            match groups.app {
-                Some(app) if level == Level::Second && self.read_executable.is_none() => {
-                    (readout_app_measures(self.route), Some(app))
-                }
-                Some(app) => (page_app_measures(self.route, self.read_charts()), Some(app)),
-                None => (Vec::new(), None),
-            }
-        } else {
-            let mut app_measures = page_app_measures(self.route, charts);
-            if level == Level::Second {
-                app_measures_join(&mut app_measures, &readout_app_measures(self.route));
-            }
-            (app_measures, None)
-        };
-        let asked = PointsAsked {
-            lines: &lines,
-            temperatures: self.route == "energy" && level == Level::Second,
-            app_measures: &app_measures,
-            app_alone,
-            groups: groups_asked(groups.app, &group_measures),
-        };
-        let wanted = points_of(&asked);
+        let wanted = self.range_points(level, groups);
         self.page.reader.select_range(self.route, level);
         self.page.prepare_points(level, seconds, wanted);
         let first = seconds.start.saturating_sub(NEWEST_TRAIL_SECONDS);
@@ -2010,6 +2015,7 @@ impl FilesChart {
     fn read_app_seconds(&mut self, listed: std::ops::Range<u64>) -> Result<(), FilesError> {
         let wanted = points_of(&PointsAsked {
             lines: &[],
+            states: false,
             temperatures: false,
             app_measures: &readout_app_measures(APP_LIST_ROUTE),
             app_alone: None,
@@ -2130,6 +2136,7 @@ impl FilesChart {
         }
         points_of(&PointsAsked {
             lines: &lines,
+            states: matches!(self.route, "overview" | "energy"),
             temperatures: self.route == "energy",
             app_measures: &app_measures,
             app_alone: None,
@@ -2350,6 +2357,7 @@ impl Page {
             let beside = BesideLines {
                 facts: self.points.facts(),
                 apps_watts: None,
+                states: None,
             };
             return readout_summary_of(&beside, |line| self.readouts_named_high(line));
         };
@@ -2381,6 +2389,7 @@ impl Page {
         let beside = BesideLines {
             facts: Some(facts),
             apps_watts: None,
+            states: None,
         };
         Some(readout_summary_of(&beside, |_| None))
     }
@@ -2552,6 +2561,7 @@ struct GroupsRead<'a> {
 /// groups it ranks, none where it ranks none.
 struct PointsAsked<'a> {
     lines: &'a [Line],
+    states: bool,
     temperatures: bool,
     app_measures: &'a [usize],
     app_alone: Option<&'a (KeyKind, Vec<u8>)>,
@@ -2584,6 +2594,11 @@ fn points_of(asked: &PointsAsked<'_>) -> Points {
         Points::with_app_alone(asked.lines, app.clone(), asked.app_measures)
     } else {
         Points::with_apps(asked.lines, asked.app_measures)
+    };
+    let points = if asked.states {
+        points.with_states()
+    } else {
+        points
     };
     let points = if asked.temperatures {
         points.with_temperatures()

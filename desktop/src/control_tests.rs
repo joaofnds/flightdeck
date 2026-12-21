@@ -814,6 +814,84 @@ fn page_answers_the_charts_a_card_row_draws(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn pressure_at_a_held_second_can_differ_from_the_worst_in_its_span(cx: &mut TestAppContext) {
+    // Goal: the timeline and the change list describe the same second.
+    // Method: hold the nominal tick of a minute that also contains Sleeping.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.draw_state_changes();
+    driver.result("range 1440");
+    driver.result("hold 172796");
+
+    let rows = driver.rows("overview-status");
+    let chart = &rows[0]["charts"][1];
+
+    assert_eq!(rows[0]["states"][2]["reading"], "Nominal");
+    assert_eq!(chart["reading"], "Nominal");
+    assert_eq!(chart["lines"][0]["reading"], "Nominal");
+    harness.teardown();
+}
+
+#[gpui::test]
+fn energy_explains_a_missing_foundation_reading(cx: &mut TestAppContext) {
+    // Goal: thermal pressure does not stand in for Foundation's missing verdict.
+    // Method: inspect Energy on a tick with thermal pressure alone.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+
+    let row = harness.driver.page_row("energy", "summary");
+    let thermal = &row["cards"][3];
+
+    assert_eq!(thermal["label"], "Thermal state");
+    assert_eq!(thermal["reading"], "Unavailable");
+    assert_eq!(thermal["note"], "1 missing");
+    harness.teardown();
+}
+
+#[gpui::test]
+fn overview_marks_only_the_changes_recorded_at_the_held_second(cx: &mut TestAppContext) {
+    // Goal: a change belongs to its tick even when the previous tick is outside the read.
+    // Method: hold a simultaneous change, a steady tick and a return to zero in reverse order.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.draw_state_changes();
+
+    driver.result("hold 172799");
+    let cooled = driver.rows("overview-status");
+    driver.result("hold 172798");
+    let steady = driver.rows("overview-status");
+    driver.result("hold 172797");
+    let hot = driver.rows("overview-status");
+
+    assert_eq!(
+        hot[0]["states"],
+        json!([
+            {"label":"Memory pressure","reading":"Warning","changed":true},
+            {"label":"Thermal state","reading":"Fair","changed":true},
+            {"label":"Thermal pressure","reading":"Sleeping","changed":true}
+        ])
+    );
+    assert_eq!(hot[0]["charts"][1]["reading"], "Sleeping");
+    assert_eq!(
+        steady[0]["states"],
+        json!([
+            {"label":"Memory pressure","reading":"Warning","changed":false},
+            {"label":"Thermal state","reading":"Fair","changed":false},
+            {"label":"Thermal pressure","reading":"Sleeping","changed":false}
+        ])
+    );
+    assert_eq!(
+        cooled[0]["states"],
+        json!([
+            {"label":"Memory pressure","reading":"Normal","changed":true},
+            {"label":"Thermal state","reading":"Fair","changed":false},
+            {"label":"Thermal pressure","reading":"Sleeping","changed":false}
+        ])
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
 fn page_answers_the_apps_a_ranking_card_lists(cx: &mut TestAppContext) {
     // Goal: a ranking card answers each App it lists with its reading, in the card's order.
     // Method: record three seconds in which Alpha uses twice the CPU time of Every, 1.2% of a
@@ -864,7 +942,7 @@ fn page_answers_the_share_in_use_of_each_resource(cx: &mut TestAppContext) {
         ])
     );
     assert_eq!(row["memory_pressure"], "Critical");
-    assert_eq!(row["thermal_state"], "Trapping");
+    assert_eq!(row["thermal_state"], "Unavailable");
     harness.teardown();
 }
 
@@ -945,7 +1023,7 @@ fn page_answers_the_callouts_of_the_hardware_figure(cx: &mut TestAppContext) {
 
     let row = harness.driver.page_row("overview", "hardware");
 
-    assert_eq!(row["thermal_state"], "Trapping");
+    assert_eq!(row["thermal_state"], "Unavailable");
     assert_eq!(
         row["callouts"][0],
         json!({"title": "FAN 0", "reading": "1,000 rpm", "note": "Running"})
@@ -4360,6 +4438,49 @@ impl ControlDriver {
         self.clock_second.set(last_second + 1);
         self.view.update(&mut self.context, LiveDashboard::tick);
         self.view.update(&mut self.context, |_, cx| cx.notify());
+        self.context.run_until_parked();
+    }
+
+    fn draw_state_changes(&mut self) {
+        use recording_files::machine::{code, detail};
+        use recording_files::second::{MachineValue, Series};
+        let value = |reading, value| MachineValue {
+            series: Series {
+                reading,
+                instance: 0,
+            },
+            value,
+        };
+        let recording = Recording::open(&self.recording).unwrap();
+        let mut appender = appender_start(&recording, [1; 16]);
+        let mut second = Second::new();
+        for tick in 0..4 {
+            cpu_second_at(&mut second, 172_796 + tick, tick);
+            let level = i64::from(tick == 1 || tick == 2);
+            second.machine.extend([
+                value(code("memory_pressure"), level),
+                value(detail::THERMAL_STATE, i64::from(tick != 0)),
+                value(code("thermal_pressure"), if tick == 0 { 0 } else { 4 }),
+            ]);
+            if tick == 1 || tick == 3 {
+                second
+                    .machine
+                    .push(value(detail::MEMORY_PRESSURE_CHANGED, level));
+            }
+            if tick == 1 {
+                second.machine.extend([
+                    value(detail::THERMAL_STATE_CHANGED, 1),
+                    value(detail::THERMAL_PRESSURE_CHANGED, 4),
+                ]);
+            }
+            assert_eq!(
+                appender.append(&second, |_| unreachable!()),
+                Outcome::Written
+            );
+        }
+        appender.close();
+        self.clock_second.set(172_800);
+        self.view.update(&mut self.context, LiveDashboard::tick);
         self.context.run_until_parked();
     }
 

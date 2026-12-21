@@ -483,8 +483,16 @@ jointly measured disk I/O. Its App resource histories follow those rankings, pai
 CPU, resident memory, disk and process-power charts at viewport widths from 640 points
 and stacking them below. All four retain their captured context during exact inspection;
 missing intervals and individual source failures stay explicit. Per-App network and GPU
-histories are not captured. Cooling and battery context follows the inspected timestamp,
-with an explicit uncaptured thermal-state reading.
+histories are not captured. Cooling and battery context follows the inspected timestamp.
+
+Above the Overview timelines, the selected second lists memory pressure, thermal
+state and thermal pressure. **Changed** marks a transition recorded at that tick.
+A gap leaves the first reading after it unmarked. Thermal state is the verdict macOS
+reports to apps. The separate thermal pressure timeline includes Trapping and Sleeping.
+A band can show the worst pressure in a longer interval while its caption reports the
+selected second. In `flightctl`, use `navigate overview`, `hold SECOND` and `page`.
+The `overview-status` row lists each reading and its `changed` flag under `states`.
+
 CPU, Memory, Energy and Storage repeat the corresponding ranking on their own pages,
 beside their captured App histories. The CPU plot uses 100% for one core; process
 power remains separate from system and GPU power. Energy's Process power summary

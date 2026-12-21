@@ -286,6 +286,7 @@ pub fn readout_lines() -> Vec<Line> {
 pub fn readout_summary(points: &Points, index: usize, power: Option<&AppsPower>) -> Value {
     let beside = BesideLines {
         facts: points.facts(),
+        states: points.states(index),
         apps_watts: power.and_then(|power| power.watts),
     };
     let mut summary = readout_summary_of(&beside, |line| points.value(index, line));
@@ -300,6 +301,9 @@ pub fn readout_summary(points: &Points, index: usize, power: Option<&AppsPower>)
     };
     summary["storage"]["scan_note"] = Value::from(reason);
     let counts = &mut summary["evidence"];
+    if let Some(states) = beside.states {
+        counts["thermal_state"] = evidence_counts(&states.thermal_state_evidence);
+    }
     for readout in &READOUTS {
         let evidence = points.evidence(index, readout.line());
         readout_summary_put(counts, readout, evidence_counts(&evidence));
@@ -327,10 +331,11 @@ pub(crate) fn evidence_counts(evidence: &Evidence) -> Value {
 }
 
 /// What the readouts read beside the files' lines: the facts of the Mac that recorded them and
-/// the power every App spent, each none where the files hold none.
+/// the power every App spent, plus the state and changes at this tick.
 pub struct BesideLines<'a> {
     pub facts: Option<&'a FileFacts>,
     pub apps_watts: Option<f64>,
+    pub states: Option<recording_files::read::States>,
 }
 
 /// The readings the readouts read, keyed as the summary of a second keys them: what they read
@@ -352,6 +357,12 @@ pub fn readout_summary_of(beside: &BesideLines<'_>, value: impl Fn(Line) -> Opti
         "machine_gpu_cores": facts.and_then(|facts| facts.gpu_cores),
         "machine_memory_bytes": facts.and_then(|facts| facts.memory_bytes),
     });
+    if let Some(states) = beside.states {
+        summary["thermal_state"] = Value::from(states.thermal_state);
+        summary["thermal_state_changed"] = Value::from(states.thermal_state_changed);
+        summary["thermal_pressure_changed"] = Value::from(states.thermal_pressure_changed);
+        summary["memory_pressure_changed"] = Value::from(states.memory_pressure_changed);
+    }
     summary[super::APPS_POWER_KEY] = Value::from(beside.apps_watts);
     for readout in &READOUTS {
         let number = value(readout.line());

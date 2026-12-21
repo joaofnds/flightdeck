@@ -8,6 +8,7 @@ use crate::second::{Label, MachineValue, Tick};
 pub(crate) mod counts;
 mod cpu;
 mod disks;
+pub(crate) mod states;
 #[cfg(test)]
 pub(crate) mod tests;
 

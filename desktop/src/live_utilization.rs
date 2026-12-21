@@ -47,7 +47,7 @@ pub(crate) struct UtilizationReadings {
     pub utilizations: Vec<Utilization>,
     /// macOS's memory pressure, as the panel names it.
     pub pressure: &'static str,
-    /// macOS's thermal pressure, as the panel names it.
+    /// macOS's thermal state, as the panel names it.
     pub thermal: &'static str,
 }
 
@@ -80,7 +80,7 @@ impl UtilizationReadings {
         Self {
             utilizations: utilizations(&shares),
             pressure: super::pressure(&summary["pressure"]),
-            thermal: crate::live_thermal_pressure::thermal_pressure_text(summary),
+            thermal: crate::live_thermal_pressure::thermal_state_text(summary),
         }
     }
 }

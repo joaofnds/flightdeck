@@ -314,7 +314,7 @@ pub enum Row {
         panels: Vec<Rc<Panel>>,
         columns: usize,
     },
-    /// The Energy page's fan speed beside the thermal state, then the fans' readings at the
+    /// The Energy page's fan speed beside the thermal pressure, then the fans' readings at the
     /// selected time.
     EnergyCooling {
         fans: Option<Rc<Panel>>,

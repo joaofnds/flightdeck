@@ -216,6 +216,7 @@ impl Points {
             allocated(&self.lines),
             allocated(&self.places),
             allocated(&self.disk_scans),
+            self.states.as_ref().map_or(0, allocated),
             self.temperature_bytes(),
             allocated(&self.spans),
             allocated(&self.span_ticks),

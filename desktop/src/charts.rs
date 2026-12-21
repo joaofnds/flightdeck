@@ -1672,10 +1672,21 @@ pub(crate) fn timeline_color(panel: &Panel, value: f32) -> u32 {
         };
     }
 
+    if panel.id == crate::live_projection::THERMAL_PRESSURE_ID {
+        return match value {
+            0.0 => GREEN,
+            1.0 => YELLOW,
+            2.0 => ORANGE,
+            3.0 => RED,
+            4.0 => PURPLE,
+            _ => MUTED,
+        };
+    }
+
     match value {
         0.0 => GREEN,
         1.0 => ORANGE,
-        2.0 | 3.0 => RED,
+        2.0 => RED,
         _ => MUTED,
     }
 }

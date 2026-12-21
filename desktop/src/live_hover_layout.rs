@@ -134,7 +134,7 @@ impl Row {
             Self::CPUHistory => source == "cpu-history-plot",
             Self::OverviewStatus => {
                 source == "live-memory-pressure"
-                    || source == crate::live_projection::THERMAL_STATE_ID
+                    || source == crate::live_projection::THERMAL_PRESSURE_ID
             }
             _ => false,
         }

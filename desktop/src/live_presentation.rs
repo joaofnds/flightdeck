@@ -13,15 +13,21 @@ pub fn clock(second: u64, seconds: bool) -> String {
     crate::chart_axes::clock(second, seconds)
 }
 
+pub(crate) struct StateReading {
+    pub label: &'static str,
+    pub reading: &'static str,
+    pub changed: bool,
+}
+
 impl LiveDashboard {
-    /// The prototype's row of three compact cards: memory pressure, thermal state, and
+    /// The prototype's row of three compact cards: memory pressure, thermal pressure, and
     /// cooling and battery. They share the chart grid's columns.
     pub fn overview_status(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let [pressure, thermal] = self
             .overview_status_panels()
             .map(|panel| panel.map(|panel| self.live_timeline(panel, timeline::BAND_COMPACT, cx)));
 
-        div()
+        let charts = div()
             .grid()
             .grid_cols(match self.reading_chart_columns() {
                 1 => 1,
@@ -31,15 +37,76 @@ impl LiveDashboard {
             .gap(px(8.0))
             .child(div().flex().min_w_0().children(pressure))
             .child(div().flex().min_w_0().children(thermal))
-            .child(self.overview_cooling())
+            .child(self.overview_cooling());
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(self.state_readings())
+            .child(charts)
+    }
+
+    pub(crate) fn overview_states(&self) -> [StateReading; 3] {
+        let summary = self.shown_summary();
+        [
+            StateReading {
+                label: "Memory pressure",
+                reading: crate::live_views::pressure(&summary["pressure"]),
+                changed: summary["memory_pressure_changed"] == true,
+            },
+            StateReading {
+                label: "Thermal state",
+                reading: crate::live_thermal_pressure::thermal_state_text(summary),
+                changed: summary["thermal_state_changed"] == true,
+            },
+            StateReading {
+                label: "Thermal pressure",
+                reading: crate::live_thermal_pressure::thermal_pressure_text(summary),
+                changed: summary["thermal_pressure_changed"] == true,
+            },
+        ]
+    }
+
+    /// Keep a place for each verdict so the charts stay still when an event arrives.
+    fn state_readings(&self) -> gpui::Div {
+        let time = self
+            .shown_second()
+            .map_or_else(|| "Unavailable".into(), |s| clock(s, true));
+        let compact = self.reading_chart_columns() < 3;
+        let rows = self.overview_states().map(|state| {
+            let change = state.changed.then(|| {
+                div()
+                    .text_size(px(11.0))
+                    .text_color(rgb(crate::charts::BLUE))
+                    .child("Changed")
+            });
+            div()
+                .flex()
+                .when(!compact, gpui::Styled::flex_1)
+                .items_center()
+                .gap(px(8.0))
+                .child(div().text_color(rgb(MUTED)).child(state.label))
+                .child(state.reading)
+                .children(change)
+        });
+        overview_context_card("states").child(
+            div()
+                .flex()
+                .when(compact, gpui::Styled::flex_col)
+                .gap(px(if compact { 4.0 } else { 16.0 }))
+                .text_size(px(12.0))
+                .line_height(px(18.0))
+                .child(div().text_color(rgb(MUTED)).child(time))
+                .children(rows),
+        )
     }
 
     /// The timelines the status row draws where the page has them: memory pressure, then the
-    /// thermal state.
+    /// thermal pressure.
     pub(crate) fn overview_status_panels(&self) -> [Option<&std::rc::Rc<crate::data::Panel>>; 2] {
         [
             "live-memory-pressure",
-            crate::live_projection::THERMAL_STATE_ID,
+            crate::live_projection::THERMAL_PRESSURE_ID,
         ]
         .map(|id| self.panels.iter().take(64).find(|panel| panel.id == id))
     }
@@ -103,7 +170,7 @@ const SENSOR_HELP: &str = "The sensor's temperature at the selected second, as t
     read it from the SMC. A second without a reading shows Unavailable.";
 
 impl LiveDashboard {
-    /// The Energy page's cooling charts: fan speed beside the thermal state, then the fans'
+    /// The Energy page's cooling charts: fan speed beside the thermal pressure, then the fans'
     /// readings at the selected time across their width. The prototype leaves no gap between
     /// the two rows.
     pub fn energy_cooling(

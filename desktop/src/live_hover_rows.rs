@@ -322,7 +322,7 @@ impl LiveDashboard {
         };
         rows.push(Row::EnergyCooling {
             fans: find(crate::live_projection::FANS_ID),
-            thermal: find(crate::live_projection::THERMAL_STATE_ID),
+            thermal: find(crate::live_projection::THERMAL_PRESSURE_ID),
         });
         self.reading_rows_smc_temperatures(rows);
     }
