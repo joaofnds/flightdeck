@@ -194,12 +194,17 @@ impl Archive {
         self.change(now, state.period, true)
     }
 
-    fn begin(&mut self, now: &ClockReading) -> Result<Ticket, Error> {
+    fn write_access(&mut self, now: &ClockReading) -> Result<Access, Error> {
         self.maintain(now)?;
         let state = self.access.ok_or(Error::Denied)?;
         if state.stopped {
             return Err(Error::Stopped);
         }
+        Ok(state)
+    }
+
+    fn begin(&mut self, now: &ClockReading) -> Result<Ticket, Error> {
+        let state = self.write_access(now)?;
         Ok(Ticket {
             session: Rc::downgrade(&self.session),
             time_ns: now.continuous_ns,
@@ -210,11 +215,7 @@ impl Archive {
     }
 
     fn seal(&mut self, now: &ClockReading, ticket: &Ticket, data: &[u8]) -> Result<(), Error> {
-        self.maintain(now)?;
-        let state = self.access.ok_or(Error::Denied)?;
-        if state.stopped {
-            return Err(Error::Stopped);
-        }
+        let state = self.write_access(now)?;
         if !ticket.session.ptr_eq(&Rc::downgrade(&self.session)) {
             return Err(Error::Denied);
         }

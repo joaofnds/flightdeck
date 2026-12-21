@@ -187,8 +187,7 @@ impl Store {
         {
             return Err(Error::Denied);
         }
-        self.archive.begin(now)?;
-        let state = self.archive.access.ok_or(Error::Denied)?;
+        let state = self.archive.write_access(now)?;
         if report.continuous_ns < state.earliest_ns {
             return Err(Error::Expired);
         }
