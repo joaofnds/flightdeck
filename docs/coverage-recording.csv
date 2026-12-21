@@ -232,7 +232,7 @@ T.battery_fresh,bit,run + tick,Battery,60 s,fresh read,2,70 ticks,0.00 rounded
 D.thermal_state,state,Mac,Foundation,1 s,sample,120,120 ticks,unmeasured
 D.battery_age_ns,ns,battery by boot and registry ID,Battery,1 s,age,120,120 ticks,unmeasured
 D.battery_registry_id,ID,boot + battery,Battery,60 s,held,120,120 ticks,unmeasured
-D.gpu_registry_id,ID,boot + GPU memory provider,System,1 s,identity,120,120 ticks,unmeasured
+D.gpu_registry_id,ID,boot + GPU memory provider,System,1 s,identity,120,120 installed ticks on 0.6.15,unmeasured
 D.core_channel,ID,driver + core slot,IOReport,1 s,identity,120,120 ticks,unmeasured
 D.sensor_key,ID,winning sensor per temperature group,SMC,1 s,identity,120,120 ticks,unmeasured
 D.sensors_measured,count,temperature group,SMC,1 s,usable sensors,120,120 ticks,unmeasured
@@ -246,3 +246,15 @@ D.core_unit,code,driver + core slot,IOReport,1 s,native unit,120,120 ticks,unmea
 D.gpu_unit,code,driver + GPU channel slot,IOReport,1 s,native unit,120,120 ticks,unmeasured
 D.core_clock_inferred,flag,core slot,IOReport,1 s,clock confidence,120,120 ticks,unmeasured
 D.sensor_list_complete,flag,Mac,SMC,1 s,enumeration status,120,120 ticks,unmeasured
+M.gpu_device_percent,%,boot + accelerator registry ID,System,1 s,driver gauge,120,120 installed ticks on 0.6.15,unmeasured
+M.gpu_renderer_percent,%,boot + accelerator registry ID,System,1 s,driver gauge,120,120 installed ticks on 0.6.15,unmeasured
+M.gpu_tiler_percent,%,boot + accelerator registry ID,System,1 s,driver gauge,120,120 installed ticks on 0.6.15,unmeasured
+M.gpu_recoveries,count,boot + accelerator registry ID,System,1 s,driver total,120,120 installed ticks on 0.6.15,unmeasured
+M.gpu_last_recovery,raw,boot + accelerator registry ID,System,1 s,unknown time base,120,120 installed ticks on 0.6.15,unmeasured
+M.gpu_driver_memory_in_use,B,boot + accelerator registry ID,System,1 s,driver gauge,120,120 installed ticks on 0.6.15,unmeasured
+M.gpu_allocated_pb_size,raw,boot + accelerator registry ID,System,1 s,unknown unit,120,120 installed ticks on 0.6.15,unmeasured
+M.gpu_split_scenes,count,boot + accelerator registry ID,System,1 s,driver total,120,120 installed ticks on 0.6.15,unmeasured
+M.gpu_tiled_scene_bytes,B,boot + accelerator registry ID,System,1 s,driver gauge,120,120 installed ticks on 0.6.15,unmeasured
+D.sensor_celsius,°C,Mac + four-byte SMC key,SMC,10 s held,measured,514,536 keys over two fresh sweeps on 0.6.17,3.82
+D.sensor_age_ns,ns,Mac + sweep,SMC,1 s,age,14,14 private ticks on 0.6.17,3.82
+D.sensor_count,count,Mac + sweep,SMC,10 s held,candidates,14,14 private ticks on 0.6.17,3.82

@@ -1,9 +1,9 @@
 # What can a recording explain?
 
-**[C1](implementation-plan.md#phase-5-coverage) on Flightdeck 0.6.14.**
-The [installed replay](#installed-replay) covers two minutes on one M5 Pro.
-The [private baseline](#repeat-the-observation) at `8a9e9ef2` covers 70 seconds.
-Both preserve CPU and memory readings for individual jobs. The largest gap for an
+**[C1](implementation-plan.md#phase-5-coverage) on one M5 Pro.**
+The [installed 0.6.14 replay](#installed-replay) covers CPU and memory by process.
+The [comparison](#gpu-and-temperature-replay) adds GPU driver readings on
+installed 0.6.15 and sensor histories from an isolated 0.6.17 recording. The largest gap for an
 overnight investigation is ownership of network traffic. A disk write and an upload
 in the same second can belong to different processes.
 
@@ -11,8 +11,8 @@ in the same second can belong to different processes.
 | --- | --- | --- |
 | [What ran when the Mac froze?](incident-reconstruction.md) | Compare CPU busy time and memory pressure with each App's footprint and CPU. Open the executable group, separate lifetimes by boot and kernel ID, and check starts, image changes, exits and absences. | A short job can escape discovery or have no CPU baseline. An exit notice does not say who killed a process. Verified lifetime CPU, minimums and parent evidence require the [separate exit trial](recording-format.md#optional-exit-evidence). |
 | What filled the disk while the network was busy? | Compare physical reads and writes with non-loopback interface traffic, then inspect process read and write deltas. | The interface scan skips loopback. The ordinary recording lacks volume free space, process network bytes, open files, sockets and endpoints. Disk traffic alone cannot show retained file size or establish which file supplied an upload. |
-| Why did sustained work slow down? | Align load, active clocks, GPU activity, temperatures, fan speeds, thermal state, pressure and power with independently timed units of work. | The hottest sensor can change each second. Its key and the number of usable sensors survive sealing. Other sensors' histories and work progress are missing. [C3](implementation-plan.md#c3-verification) measured progress separately. Correlation alone cannot prove throttling. |
-| Did energy use fall when a job ended? | Compare system watts, GPU watts and attributed energy with the exit notice, elapsed time and presence of each value. | A missing counter or a source failure is a gap. Check the battery reading's age. Only two of the 120 installed ticks refreshed it. |
+| Why did sustained work slow down? | Align load, active clocks, GPU activity, temperatures, fan speeds, thermal state, pressure and power with independently timed units of work. | The hottest sensor can change each second. Its key and the number of usable sensors survive sealing. For individual keys, check the age of the ten-second sweep. [C3](implementation-plan.md#c3-verification) measured progress separately. Correlation alone cannot prove throttling. |
+| Did energy use fall when a job ended? | Compare system watts, GPU watts and attributed energy with the exit notice, elapsed time and presence of each value. | A missing counter or a source failure is a gap. Check the battery reading's age. Only two of the 120 ticks on 0.6.14 refreshed it. |
 
 ## Look up a reading
 
@@ -20,9 +20,11 @@ in the same second can belong to different processes.
    the three investigations, select `Incident`, then `Freeze`, `Transfer` or `Slowdown`.
 2. Look up each key in [recording evidence](coverage-recording.csv) for the native
    unit, identity, acquisition source, cadence, replay count and shared cost.
-   The `D.` rows count ticks with [device and sensor detail](recording-format.md#device-and-sensor-evidence)
-   in the installed replay. Other rows and source costs describe the private baseline. A
-   `+` separates required keys. The operation depends on the reading. For example,
+   Start with the version in Population. Unversioned `D.` rows describe the
+   0.6.14 installed replay. Other unversioned rows describe the 70-second
+   [private baseline](#repeat-the-observation) at `8a9e9ef2`. Costs cover a whole
+   source in that run. Count it once. A `+` separates required keys for recorded
+   rows. The operation depends on the reading. For example,
    process CPU percent is 100 times the sum of user and system nanoseconds divided
    by elapsed nanoseconds. Both counters must cover the interval.
 3. Apply the access and history rules below. A reference row describes a quantity
@@ -30,7 +32,7 @@ in the same second can belong to different processes.
    The same quantity can occur in several tools and panels. Row counts cannot
    measure the percentage of the product that is complete.
 
-**Recorded** means this run replayed the quantity or the inputs for it. It makes
+**Recorded** means a cited run replayed the quantity or the inputs for it. It makes
 no claim about identical smoothing, window length, vendor formulas, every device
 or a matching desktop control. **Missing** means the ordinary recording lacks
 evidence for the requested quantity, identity or time basis. Keys beside a missing
@@ -70,24 +72,78 @@ or less.
 ## Which gaps change an investigation?
 
 Filter the [catalog](coverage-sources.csv) by `Source = Incident` and
-`Status = missing`. Of the 30 rows, 18 concern transfers and eight concern
-freezes. The four assigned to Validation need independent evidence of CPU time,
+`Status = missing`. Of the 30 rows, 18 concern transfers, nine concern freezes and three concern
+slowdowns. One freeze and all three slowdown rows need independent evidence of CPU time,
 work completed, throughput or the cause of throttling.
 
-Across all sources, 2,076 rows are missing on 0.6.14. Set aside those four
-validation rows, 897 System Information declarations without an observed
-report key and 292 Product rows such as weather and service dashboards.
-The remaining 883 still include repeated readings, hardware inventory and
-fields seen only in a reference tool's model.
+Across nine tools and the incident questions, 498 rows have replay evidence
+and 2,196 are missing. Of the missing rows, 717 are System Information
+declarations without observed keys, 309 are Product decisions and four are
+validation measurements. The other 1,166 include repeated quantities, hardware
+inventory and fields seen only in a reference tool's model.
 
 | Question | Evidence worth adding | What would still be uncertain |
 | --- | --- | --- |
 | Which App uploaded data? | C5 process bytes by direction and interface class. Keep loopback separate. | The [QUIC trial](recording-research.md#quic-over-loopback) saw UDP counts only. Check for duplicate reporting on a flow with both providers. Linking a file to a destination needs [separate evidence](sensitive-detail.md#c7-six-hour-transfer-replay). |
 | Did disk space disappear or was the disk just busy? | C3 free space per APFS container and space in use per volume. For stalls, compare read and write retries with latency. | System and Data share free space. Count it once. Writes cannot identify which volume retained bytes. Retries alone cannot explain a stall. |
-| What spiked on the GPU? | C3 renderer and tiler activity alongside busy time, power and changes in the recovery count. | These are device readings. Neither the driver's PID nor coalition time identifies the responsible App. The [known Metal job](implementation-plan.md#gpu-and-power) also fell outside the top ten for CPU and process power. |
-| Which sensor heated up before the fan accelerated? | C3 temperature history by sensor key, including failed reads and sample age. | The [collector](collector.md#one-tick) already samples candidates. Replay preserves group maxima and their keys. When the winner changes, the two temperatures may come from different sensors. |
+| Which App caused a GPU spike? | A reliable link from a driver client to a process lifetime. | Renderer and tiler activity describe the device. Neither a reused PID nor coalition time establishes ownership. The [known Metal job](implementation-plan.md#gpu-and-power) also fell outside the top ten for CPU and process power. |
+| Which component heated up before the fan accelerated? | A verified map from key to physical sensor for that model. | Compare the same key across fresh sweeps. A peak between sweeps can still be missed. |
 | Did a short process spike in memory before it exited? | C2 peak footprint for the same process lifetime, parent identity, exit status or signal and final CPU evidence. | A lifetime peak can predate the selected interval. A sampled maximum can miss a spike. An exit signal alone cannot identify its sender. |
 | Why did the Mac stay awake? | Power mode and sleep assertions with their validity intervals and verified owners. | A system assertion observed once cannot identify a past owner or quantify its energy cost. |
+
+### GPU and temperature replay
+
+On 21 December 2026 the installed 0.6.15 collector saved two minutes from
+15:50 to 15:51 UTC inclusive. The 0.6.17 collector ran separately for 14 seconds
+with ordinary settings and no trial flags. The desktop reader replayed every
+requested second from the sealed files.
+
+| Held reading | Installed 0.6.15, 120 seconds | Isolated 0.6.17, 14 seconds |
+| --- | --- | --- |
+| [GPU driver](recording-format.md#gpu-driver-readings) | All nine fields on 120 seconds, including measured zeros | All nine on 14 seconds |
+| [Individual temperatures](recording-format.md#device-and-sensor-evidence) | Unavailable throughout | Two fresh sweeps ten seconds apart. Each had 268 unique keys, 257 measured and 11 unavailable. The other 12 seconds carried the previous sweep and its age. |
+| Overview | Normal memory pressure, nominal thermal state and nominal thermal pressure | Same levels. Neither replay exercised a positive change marker. |
+
+For the installed run, [copy the two sealed minutes](#installed-replay).
+For the isolated run, use the private collector's output directory directly.
+In `flightctl --recording ROOT`, use `range 15`, then `navigate gpu`, `navigate energy`
+or `navigate overview`. For each second, issue `hold SECOND` and `page`. Match
+`shown_second` before counting values. On Energy, count distinct labels and
+numeric Celsius readings only on sweeps with `age_ns` zero. On GPU, read the
+three driver percentages and six driver details. At 15:53:43 UTC on 0.6.17,
+IOReport busy time was 0.22% while all three driver percentages were 0%.
+Their windows can differ. Renderer and tiler work can overlap.
+
+To verify identity and memory inputs in the same files, call
+`MinuteFile::decode_machine` with codes 10, 15 through 19, 114 and 128 through
+136. Each tick in each recording had exactly one value for each code.
+Code 114 stayed nonzero and constant within each recording. The driver
+percentages alone cannot establish this.
+
+For Mac Performance Monitor build 317, add file-backed and purgeable bytes
+for cached files. For app memory subtract purgeable from anonymous bytes
+and floor at zero. Subtract wired, compressed, app and cached bytes from
+total RAM and floor again at zero. At 15:50:00 UTC the cached and remaining
+amounts were 24,567,070,720 and 3,354,394,624 bytes respectively. The raw
+free-page counter answers a different question.
+
+The 0.6.17 run used 3.25% of one core over ticks 2 through 14. Its SMC work
+took 3.82 ms of CPU per second across the whole source. This short run
+cannot establish the additional cost of an individual key.
+
+### Replaying the sysmon temperature queries
+
+Use the prefix map in `sysmon-exporter/machine/sensors.go` at `e92d642` and
+the positive readings from one fresh sweep. Apply the Mac dashboard's
+panel 71 maximum separately to each group. All ten groups had usable
+readings in both sweeps. The CPU maximum covered 45 of 46 candidates.
+For panels 7 and 16, average only the 20 keys beginning with `TP`. At
+15:53:43 UTC their mean was 25.30 °C and their maximum was 26.21 °C.
+The desktop's group maximum cannot substitute for that mean.
+
+These are calculations on recorded inputs. The area names follow sysmon's
+inferred groups. They do not prove physical placement or give readings
+between sweeps.
 
 ### Individual temperatures after the 0.6.14 inventory
 
@@ -101,8 +157,7 @@ ten seconds. The key alone cannot establish the sensor's physical location.
 ### Source checks on the M5 Pro
 
 These are ordinary-user snapshots on macOS 27.3. They establish which fields
-were visible on this Mac. The corresponding catalog entries stay missing until
-an ordinary recording can replay them.
+were visible on this Mac. Source visibility alone cannot establish replay.
 
 * With `ioreg -r -c IOAccelerator -d 1 -a`, one device exposed integer
   `Renderer Utilization %`, `Tiler Utilization %` and `recoveryCount` fields
@@ -123,7 +178,7 @@ an ordinary recording can replay them.
 
 ## Installed replay
 
-On 21 December 2026, the installed collector on macOS 27.3 recorded a CPU spike.
+On 21 December 2026, the installed 0.6.14 collector on macOS 27.3 recorded a CPU spike.
 At 06:43:53 UTC the desktop reader showed 99.9% CPU use, 75.6 °C and both fans
 at 0 rpm. The hottest CPU sensor was `Tp0C`. Foundation thermal state and system
 thermal pressure both stayed nominal. A temperature peak alone cannot show throttling.
@@ -147,8 +202,8 @@ Compare model, chip, CPU and GPU core counts, memory and battery cycles with
 `system_profiler -json -detailLevel mini SPHardwareDataType SPDisplaysDataType SPPowerDataType`.
 All six matched. For sysmon at `e92d642`, compare `machine/thermal.m` and
 `machine/sensors.go` under `sysmon-exporter` with the Mac dashboard queries.
-Thermal state uses Foundation's four levels. The SoC mean needs individual
-temperatures, and the dashboard's sensor groups differ from
+Thermal state uses Foundation's four levels. The SoC mean needs fresh readings for the same keys.
+The dashboard's sensor groups differ from
 [Flightdeck's groups](../collector/src/smc.rs).
 
 ## Repeat the observation
@@ -201,15 +256,31 @@ establish that a particular menu was visible.
 
 | Reference | Rows | How to check the reference column |
 | --- | ---: | --- |
-| [Activity Monitor](https://support.apple.com/guide/activity-monitor/welcome/mac) 10.14 | 112 | Apple guide or the named English localization table in the app's Resources directory, including optional columns. |
-| [System Information](https://support.apple.com/guide/system-information/get-system-information-syspr35536/mac) 11.0 | 1,053 | Of 51 report types, 15 were sampled for key presence only. 154 keys matched reports. The other 899 are declarations only. Under `/System/Library/SystemProfiler`, use the named reporter's `.spreporter/Contents/Resources/` and check `SPProperties.plist` or `Localizable.loctable`. |
-| sysmon at `e92d642` | 399 | In `grafana/dashboards/<name>.json` use panel ID and query letter. The Mac dashboard has 131 targets plus chip and model. Input names omit `sysmon_`. Other rows cover service health and the Claude and Codex usage dashboards, including table columns. Only query definitions were inspected. |
-| [Stats](https://github.com/exelban/stats/tree/v3.1.4) | 139 | Tag and module path. Remote and accessory readings depend on configuration. |
-| [iStat Menus 7](https://bjango.com/mac/istatmenus/) | 83 | Product examples, media kit and version history. Cropped submenus and sensor variants remain open. |
-| [TG Pro](https://www.tunabellysoftware.com/support/tgpro_tutorial/) | 16 | Guide and M5 Pro example. Verify drive support and fan identity on the target hardware. |
-| [TMOG](https://www.tmog.org/) | 105 | Mac screenshots and [release notes](https://www.tmog.org/release-notes.html). Secondary dialogs and optional columns still need a walk-through. |
-| [btop](https://github.com/aristocratos/btop/tree/v1.4.8) | 74 | Tag and macOS source path. Its used memory adds active and wired pages. Its GPU memory estimate uses system pages. |
-| [Mac Performance Monitor](https://github.com/Zesty0wl/mac-performance-monitor/tree/v2.9.0.317) | 457 | Zesty0wl build 317, tag and path. Confirm which model fields reach the UI and which require helpers. |
+| [Activity Monitor](https://support.apple.com/guide/activity-monitor/welcome/mac) 10.14 | 135 | Apple guide, View filters and English localization tables under Resources. Stack samples are on demand. A resource label alone cannot confirm visibility. |
+| [System Information](https://support.apple.com/guide/system-information/get-system-information-syspr35536/mac) 11.0 | 1,053 | 334 keys matched reports. The other 719 remain declarations only. See the [report check](#system-information-report-check). Under `/System/Library/SystemProfiler`, use the named reporter's `.spreporter/Contents/Resources/` and check `SPProperties.plist` or `Localizable.loctable`. |
+| sysmon at `e92d642` | 400 | In `grafana/dashboards/<name>.json` use panel ID and query letter. The Mac dashboard has 131 targets plus chip and model. Input names omit `sysmon_`. Other rows cover service health and the Claude and Codex usage dashboards, including table columns. Query definitions establish scope. The [sensor check](#replaying-the-sysmon-temperature-queries) uses the exporter too. |
+| [Stats](https://github.com/exelban/stats/tree/v3.1.4) | 140 | Tag and module path. Separate optional HID temperatures from SMC keys. Remote and accessory readings depend on configuration. |
+| [iStat Menus 7](https://bjango.com/mac/istatmenus/) | 98 | Product examples, media kit, [help](https://bjango.com/help/istatmenus7/) and version history. Cropped submenus and sensor variants remain open. |
+| [TG Pro](https://www.tunabellysoftware.com/support/tgpro_tutorial/) | 24 | Guide, alert example and M5 Pro example. Verify drive support and fan identity on the target hardware. |
+| [TMOG](https://www.tmog.org/) | 112 | Mac screenshots, [Pro examples](https://store.tmog.org/licenses) and [release notes](https://www.tmog.org/release-notes.html). Secondary dialogs and optional columns still need a walk-through. |
+| [btop](https://github.com/aristocratos/btop/tree/v1.4.8) | 74 | Tag and macOS source path. Its used memory adds active and wired pages. Its GPU memory estimate uses system pages. Its GPU temperature averages HID sensors. |
+| [Mac Performance Monitor](https://github.com/Zesty0wl/mac-performance-monitor/tree/v2.9.0.317) | 560 | Zesty0wl build 317. The process inspectors, disk details and hardware views add on-demand fields. Model paths alone cannot confirm a visible reading or access without a helper. |
+
+### System Information report check
+
+On macOS 27.3, `system_profiler -listDataTypes` listed 51 types. For each type,
+run `system_profiler -json -detailLevel mini -timeout 8 TYPE` as an ordinary
+user. Retry a missing report with a 30-second timeout as needed for Fonts
+and Wi-Fi. Match the bracketed key within that report type, including nested
+records. Ignore empty values and container names. Keep the key and report
+type only. Names, addresses, paths and identifiers can be private.
+
+The check returned 35 nonempty reports and 16 empty ones. Together with the
+earlier observations, 334 catalog entries have a matching key. A key such
+as `_name` can occur at several levels. Its presence does not verify each
+device, unit or displayed label. The Applications report was empty even at
+default detail. The FireWire reporter had declarations but no listed report
+type. Neither observation establishes an access refusal.
 
 ## Who owns the gaps?
 

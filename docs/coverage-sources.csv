@@ -24,11 +24,11 @@ Activity Monitor,Sudden termination,state,process by PID,missing,,C2,ActivityMon
 Activity Monitor,Sandbox,state,process by PID,missing,,C2,ActivityMonitor.loctable (en_GB),Column outside default sets. Visibility unverified.
 Activity Monitor,Restricted,state,process by PID,missing,,C2,ActivityMonitor.loctable (en_GB),Column outside default sets. Visibility unverified.
 Activity Monitor,Purgeable memory,bytes,process by PID,missing,,C2,ActivityMonitor.loctable (en_GB),Column outside default sets. Visibility unverified.
-Activity Monitor,VM compressed,bytes,process by PID,missing,,C2,ActivityMonitor.loctable (en_GB),Column outside default sets. Visibility unverified.
+Activity Monitor,VM compressed,bytes,process by PID,missing,,C2,https://support.apple.com/guide/activity-monitor/actmntr1004/mac,Optional process column.
 Activity Monitor,Neural footprint,unknown,process by PID,missing,,C2,ActivityMonitor.loctable (en_GB),Column label only. Tooltip repeats VM compression text.
 Activity Monitor,Life average power score,relative score,process by PID,missing,,C2,ActivityMonitor.loctable (en_GB),Column outside default sets. Visibility unverified.
 Activity Monitor,User ID,ID,process by PID,missing,,C2,ProcessInspector.loctable (en_GB),
-Activity Monitor,Process group,ID,process by PID,missing,,C2,ProcessInspector.loctable (en_GB),
+Activity Monitor,Process group,ID,process by PID,missing,,C2,ProcessInspector.loctable (en_GB),Inspector title says process group. Its tooltip names the owner group. Identity unverified.
 Activity Monitor,Parent PID,ID,process by PID,missing,,C2,ProcessInspector.loctable (en_GB),
 Activity Monitor,Parent name,text,process by PID,missing,,C2,ProcessInspector.loctable (en_GB),
 Activity Monitor,Executable path,path,process by PID,missing,I.executable_name+I.app_path,C2,ProcessInspector.loctable (en_GB),
@@ -111,30 +111,53 @@ Activity Monitor,Data served to peers,bytes,"content cache by 1 h, 24 h, 7 d or 
 Activity Monitor,Data uploaded,bytes,"content cache by 1 h, 24 h, 7 d or 30 d window",missing,,C3,https://support.apple.com/guide/activity-monitor/actmcdbbd395/mac,Requires content caching
 Activity Monitor,Maximum cache pressure,%,"content cache by 1 h, 24 h, 7 d or 30 d window",missing,,C3,https://support.apple.com/guide/activity-monitor/actmcdbbd395/mac,Requires content caching
 Activity Monitor,Cache pressure,%,content cache,missing,,C3,ActivityMonitor.loctable (en_GB),"Graph label, requires content caching"
+Activity Monitor,Sleeping,state,process by PID,missing,,C2,https://support.apple.com/guide/activity-monitor/actmntr1001/mac,View filter.
+Activity Monitor,Can create a window,state,process by PID,missing,,C2,https://support.apple.com/guide/activity-monitor/actmntr1001/mac,View filter.
+Activity Monitor,GPU process,state,process by PID,missing,,C2,https://support.apple.com/guide/activity-monitor/actmntr1001/mac,View filter.
+Activity Monitor,Assigned GPU,ID,process by PID,missing,,C2,https://support.apple.com/guide/activity-monitor/actmntr1001/mac,View filter.
+Activity Monitor,Observed running,state,app over the last 12 hours,recorded,I.attribution+I.app_path+I.executable_name+T.wall_ns,Acquisition,https://support.apple.com/guide/activity-monitor/actmntr1001/mac,Retained observations only. Absence cannot rule out a short job.
+Activity Monitor,External power,state,laptop battery,recorded,M.battery_external_power,Acquisition,https://support.apple.com/guide/activity-monitor/actmntr43697/mac,
+Activity Monitor,Fully charged,state,laptop battery,missing,L.BatteryCharge,C3,https://support.apple.com/guide/activity-monitor/actmntr43697/mac,Rounded percentage does not establish a full charge.
+Activity Monitor,Finishing charge,state,laptop battery,missing,M.battery_charging,C3,Localizable.loctable (en),Charging flag cannot identify this stage.
+Activity Monitor,Not charging,state,laptop battery,recorded,M.battery_charging,Acquisition,Localizable.loctable (en),Requires a known charging flag.
+Activity Monitor,Prevents system sleep,state,process by PID,missing,,C2,Localizable.loctable (en),Resource label. Requires assertion ownership.
+Activity Monitor,Prevents idle system sleep,state,process by PID,missing,,C2,Localizable.loctable (en),Resource label. Requires assertion ownership.
+Activity Monitor,Prevents idle display sleep,state,process by PID,missing,,C2,Localizable.loctable (en),Resource label. Requires assertion ownership.
+Activity Monitor,Termination observed,event,process by PID,recorded,E.exit+I.unique_id+I.pid,Acquisition,Localizable.loctable (en),Exit notice for a known lifetime. Cause may be unknown.
+Activity Monitor,App display name,text,app by name,missing,I.executable_name+I.app_path,C2,Localizable.loctable (en),Display name can differ from the executable.
+Activity Monitor,Thread,label,process sample by thread and frame,missing,,C2,Sample.loctable (en_GB),On-demand stack sample.
+Activity Monitor,Samples,count,process sample by thread and frame,missing,,C2,Sample.loctable (en_GB),On-demand stack sample.
+Activity Monitor,Sample time,s,process sample by thread and frame,missing,,C2,Sample.loctable (en_GB),On-demand stack sample.
+Activity Monitor,Share of parent,%,process sample by thread and frame,missing,,C2,Sample.loctable (en_GB),On-demand stack sample.
+Activity Monitor,Share of thread,%,process sample by thread and frame,missing,,C2,Sample.loctable (en_GB),On-demand stack sample.
+Activity Monitor,Function name,text,process sample by function,missing,,C2,Localizable.loctable (en),On-demand stack sample.
+Activity Monitor,Calls,count,process sample by function,missing,,C2,Localizable.loctable (en),On-demand stack sample.
+Activity Monitor,Samples,count,process sample by function,missing,,C2,Localizable.loctable (en),On-demand stack sample.
+Activity Monitor,Samples,count,sampled process by PID,missing,,C2,Localizable.loctable (en),On-demand stack sample.
 System Information,Virtual platform Name,text,Virtual platform by report entry,missing,,C3,AppleVirtualPlatformReporter/properties [_name],Declaration only
 System Information,Virtual platform Description,text,Virtual platform by report entry,missing,,C3,AppleVirtualPlatformReporter/properties [description],Declaration only
 System Information,Virtual platform Date Completed,timestamp,Virtual platform by report entry,missing,,C3,AppleVirtualPlatformReporter/properties [date_completed],Declaration only
-System Information,Wi-Fi interface CoreWLAN,version,Wi-Fi interface by report entry,missing,,C3,SPAirPortReporter/properties [spairport_corewlan_version],Declaration only
-System Information,Wi-Fi interface CoreWLANKit,version,Wi-Fi interface by report entry,missing,,C3,SPAirPortReporter/properties [spairport_corewlankit_version],Declaration only
-System Information,Wi-Fi interface Menu Extra,version,Wi-Fi interface by report entry,missing,,C3,SPAirPortReporter/properties [spairport_extra_version],Declaration only
-System Information,Wi-Fi interface System Information,version,Wi-Fi interface by report entry,missing,,C3,SPAirPortReporter/properties [spairport_profiler_version],Declaration only
+System Information,Wi-Fi interface CoreWLAN,version,Wi-Fi interface by report entry,missing,,C3,SPAirPortDataType [spairport_corewlan_version],Report key observed
+System Information,Wi-Fi interface CoreWLANKit,version,Wi-Fi interface by report entry,missing,,C3,SPAirPortDataType [spairport_corewlankit_version],Report key observed
+System Information,Wi-Fi interface Menu Extra,version,Wi-Fi interface by report entry,missing,,C3,SPAirPortDataType [spairport_extra_version],Report key observed
+System Information,Wi-Fi interface System Information,version,Wi-Fi interface by report entry,missing,,C3,SPAirPortDataType [spairport_profiler_version],Report key observed
 System Information,Wi-Fi interface Network Preference,version,Wi-Fi interface by report entry,missing,,C3,SPAirPortReporter/properties [spairport_net_prefs_version],Declaration only
-System Information,Wi-Fi interface IO80211 Family,version,Wi-Fi interface by report entry,missing,,C3,SPAirPortReporter/properties [spairport_family_version],Declaration only
-System Information,Wi-Fi interface Diagnostics,version,Wi-Fi interface by report entry,missing,,C3,SPAirPortReporter/properties [spairport_diagnostics_version],Declaration only
-System Information,Wi-Fi interface AirPort Utility,version,Wi-Fi interface by report entry,missing,,C3,SPAirPortReporter/properties [spairport_utility_version],Declaration only
-System Information,Wi-Fi interface Card Type,text,Wi-Fi interface by report entry,missing,,C3,SPAirPortReporter/properties [spairport_wireless_card_type],Declaration only
-System Information,Wi-Fi interface Firmware Version,version,Wi-Fi interface by report entry,missing,,C3,SPAirPortReporter/properties [spairport_wireless_firmware_version],Declaration only
-System Information,Wi-Fi interface MAC Address,ID,Wi-Fi interface by report entry,missing,,C3,SPAirPortReporter/properties [spairport_wireless_mac_address],Declaration only
-System Information,Wi-Fi interface Locale,text,Wi-Fi interface by report entry,missing,,C3,SPAirPortReporter/properties [spairport_wireless_locale],Declaration only
-System Information,Wi-Fi interface Country Code,text,Wi-Fi interface by report entry,missing,,C3,SPAirPortReporter/properties [spairport_wireless_country_code],Declaration only
-System Information,Wi-Fi interface Supported PHY Modes,state,Wi-Fi interface by report entry,missing,,C3,SPAirPortReporter/properties [spairport_supported_phymodes],Declaration only
-System Information,Wi-Fi interface Supported Channels,state,Wi-Fi interface by report entry,missing,,C3,SPAirPortReporter/properties [spairport_supported_channels],Declaration only
-System Information,Wi-Fi interface Wake On Wireless,state,Wi-Fi interface by report entry,missing,,C3,SPAirPortReporter/properties [spairport_caps_wow],Declaration only
-System Information,Wi-Fi interface AirDrop,text,Wi-Fi interface by report entry,missing,,C3,SPAirPortReporter/properties [spairport_caps_airdrop],Declaration only
+System Information,Wi-Fi interface IO80211 Family,version,Wi-Fi interface by report entry,missing,,C3,SPAirPortDataType [spairport_family_version],Report key observed
+System Information,Wi-Fi interface Diagnostics,version,Wi-Fi interface by report entry,missing,,C3,SPAirPortDataType [spairport_diagnostics_version],Report key observed
+System Information,Wi-Fi interface AirPort Utility,version,Wi-Fi interface by report entry,missing,,C3,SPAirPortDataType [spairport_utility_version],Report key observed
+System Information,Wi-Fi interface Card Type,text,Wi-Fi interface by report entry,missing,,C3,SPAirPortDataType [spairport_wireless_card_type],Report key observed
+System Information,Wi-Fi interface Firmware Version,version,Wi-Fi interface by report entry,missing,,C3,SPAirPortDataType [spairport_wireless_firmware_version],Report key observed
+System Information,Wi-Fi interface MAC Address,ID,Wi-Fi interface by report entry,missing,,C3,SPAirPortDataType [spairport_wireless_mac_address],Report key observed
+System Information,Wi-Fi interface Locale,text,Wi-Fi interface by report entry,missing,,C3,SPAirPortDataType [spairport_wireless_locale],Report key observed
+System Information,Wi-Fi interface Country Code,text,Wi-Fi interface by report entry,missing,,C3,SPAirPortDataType [spairport_wireless_country_code],Report key observed
+System Information,Wi-Fi interface Supported PHY Modes,list,Wi-Fi interface by report entry,missing,,C3,SPAirPortDataType [spairport_supported_phymodes],Report key observed
+System Information,Wi-Fi interface Supported Channels,list,Wi-Fi interface by report entry,missing,,C3,SPAirPortDataType [spairport_supported_channels],Report key observed
+System Information,Wi-Fi interface Wake On Wireless,state,Wi-Fi interface by report entry,missing,,C3,SPAirPortDataType [spairport_caps_wow],Report key observed
+System Information,Wi-Fi interface AirDrop,state,Wi-Fi interface by report entry,missing,,C3,SPAirPortDataType [spairport_caps_airdrop],Report key observed
 System Information,Wi-Fi interface AirDrop Channel,text,Wi-Fi interface by report entry,missing,,C3,SPAirPortReporter/properties [spairport_airdrop_channel],Declaration only
 System Information,Wi-Fi interface AirPlay Screen Mirroring,text,Wi-Fi interface by report entry,missing,,C3,SPAirPortReporter/properties [spairport_caps_awdl],Declaration only
-System Information,Wi-Fi interface Auto Unlock,text,Wi-Fi interface by report entry,missing,,C3,SPAirPortReporter/properties [spairport_caps_autounlock],Declaration only
-System Information,Wi-Fi interface Status,state,Wi-Fi interface by report entry,missing,,C3,SPAirPortReporter/properties [spairport_status_information],Declaration only
+System Information,Wi-Fi interface Auto Unlock,state,Wi-Fi interface by report entry,missing,,C3,SPAirPortDataType [spairport_caps_autounlock],Report key observed
+System Information,Wi-Fi interface Status,state,Wi-Fi interface by report entry,missing,,C3,SPAirPortDataType [spairport_status_information],Report key observed
 System Information,Wi-Fi network PHY Mode,state,network by interface and BSSID,missing,,C3,SPAirPortReporter/properties [spairport_network_phymode],Declaration only
 System Information,Wi-Fi network BSSID,ID,network by interface and BSSID,missing,,C3,SPAirPortReporter/properties [spairport_network_bssid],Declaration only
 System Information,Wi-Fi network Channel,text,network by interface and BSSID,missing,,C3,SPAirPortReporter/properties [spairport_network_channel],Declaration only
@@ -178,33 +201,33 @@ System Information,Audio device Input Source,text,Audio device by report entry,m
 System Information,Audio device Output Source,text,Audio device by report entry,missing,,C3,SPAudioDataType [coreaudio_output_source],Report key observed
 System Information,Bluetooth controller Name,text,Bluetooth controller by report entry,missing,,C3,SPBluetoothReporter/properties [controller_name],Declaration only
 System Information,Bluetooth controller Address,ID,Bluetooth controller by report entry,missing,,C3,SPBluetoothReporter/properties [controller_address],Declaration only
-System Information,Bluetooth controller State,state,Bluetooth controller by report entry,missing,,C3,SPBluetoothReporter/properties [controller_state],Declaration only
+System Information,Bluetooth controller State,state,Bluetooth controller by report entry,missing,,C3,SPBluetoothDataType [controller_state],Report key observed
 System Information,Bluetooth device Address,ID,Bluetooth device by report entry,missing,,C3,SPBluetoothReporter/properties [device_address],Declaration only
 System Information,Bluetooth device Connected,state,Bluetooth device by report entry,missing,,C3,SPBluetoothReporter/properties [device_connected],Declaration only
 System Information,Bluetooth device Vendor ID,ID,Bluetooth device by report entry,missing,,C3,SPBluetoothReporter/properties [device_vendorID],Declaration only
 System Information,Bluetooth device Product ID,ID,Bluetooth device by report entry,missing,,C3,SPBluetoothReporter/properties [device_productID],Declaration only
 System Information,Bluetooth controller LMP Subversion,text,Bluetooth controller by report entry,missing,,C3,SPBluetoothReporter/labels [controller_lmpSubversion],Declaration only
 System Information,Bluetooth controller Handoff Supported,state,Bluetooth controller by report entry,missing,,C3,SPBluetoothReporter/labels [controller_supportHandoff],Declaration only
-System Information,Bluetooth controller Product ID,ID,Bluetooth controller by report entry,missing,,C3,SPBluetoothReporter/labels [controller_productID],Declaration only
-System Information,Bluetooth controller Discoverable,state,Bluetooth controller by report entry,missing,,C3,SPBluetoothReporter/labels [controller_discoverable],Declaration only
+System Information,Bluetooth controller Product ID,ID,Bluetooth controller by report entry,missing,,C3,SPBluetoothDataType [controller_productID],Report key observed
+System Information,Bluetooth controller Discoverable,state,Bluetooth controller by report entry,missing,,C3,SPBluetoothDataType [controller_discoverable],Report key observed
 System Information,Bluetooth controller Composite Class of Device,text,Bluetooth controller by report entry,missing,,C3,SPBluetoothReporter/labels [controller_compositeClass],Declaration only
-System Information,Bluetooth controller Firmware Version,version,Bluetooth controller by report entry,missing,,C3,SPBluetoothReporter/labels [controller_firmwareVersion],Declaration only
+System Information,Bluetooth controller Firmware Version,version,Bluetooth controller by report entry,missing,,C3,SPBluetoothDataType [controller_firmwareVersion],Report key observed
 System Information,Bluetooth controller Device Type (Major),text,Bluetooth controller by report entry,missing,,C3,SPBluetoothReporter/labels [controller_deviceTypeMajor],Declaration only
-System Information,Bluetooth device Serial Number (Right),ID,Bluetooth device by report entry,missing,,C3,SPBluetoothReporter/labels [device_serialNumberRight],Declaration only
+System Information,Bluetooth device Serial Number (Right),ID,Bluetooth device by report entry,missing,,C3,SPBluetoothDataType [device_serialNumberRight],Report key observed
 System Information,Bluetooth controller Connectable,state,Bluetooth controller by report entry,missing,,C3,SPBluetoothReporter/labels [controller_connectable],Declaration only
-System Information,Bluetooth device RSSI,dBm,Bluetooth device by report entry,missing,,C3,SPBluetoothReporter/labels [device_rssi],Declaration only
+System Information,Bluetooth device RSSI,dBm,Bluetooth device by report entry,missing,,C3,SPBluetoothDataType [device_rssi],Report key observed
 System Information,Bluetooth controller Auto Seek Keyboard,text,Bluetooth controller by report entry,missing,,C3,SPBluetoothReporter/labels [controller_autoSeekKeyboard],Declaration only
-System Information,Bluetooth controller Transport,text,Bluetooth controller by report entry,missing,,C3,SPBluetoothReporter/labels [controller_transport],Declaration only
+System Information,Bluetooth controller Transport,text,Bluetooth controller by report entry,missing,,C3,SPBluetoothDataType [controller_transport],Report key observed
 System Information,Bluetooth controller Instant Hot Spot Supported,state,Bluetooth controller by report entry,missing,,C3,SPBluetoothReporter/labels [controller_supportInstHotSpot],Declaration only
-System Information,Bluetooth device Serial Number,ID,Bluetooth device by report entry,missing,,C3,SPBluetoothReporter/labels [device_serialNumber],Declaration only
+System Information,Bluetooth device Serial Number,ID,Bluetooth device by report entry,missing,,C3,SPBluetoothDataType [device_serialNumber],Report key observed
 System Information,Bluetooth device Class of Device,text,Bluetooth device by report entry,missing,,C3,SPBluetoothReporter/labels [device_classOfDevice],Declaration only
 System Information,Bluetooth device Manufacturer,text,Bluetooth device by report entry,missing,,C3,SPBluetoothReporter/labels [device_manufacturer],Declaration only
-System Information,Bluetooth controller Vendor ID,ID,Bluetooth controller by report entry,missing,,C3,SPBluetoothReporter/labels [controller_vendorID],Declaration only
-System Information,Bluetooth device Minor Type,text,Bluetooth device by report entry,missing,,C3,SPBluetoothReporter/labels [device_minorType],Declaration only
-System Information,Bluetooth device Serial Number (Left),ID,Bluetooth device by report entry,missing,,C3,SPBluetoothReporter/labels [device_serialNumberLeft],Declaration only
+System Information,Bluetooth controller Vendor ID,ID,Bluetooth controller by report entry,missing,,C3,SPBluetoothDataType [controller_vendorID],Report key observed
+System Information,Bluetooth device Minor Type,text,Bluetooth device by report entry,missing,,C3,SPBluetoothDataType [device_minorType],Report key observed
+System Information,Bluetooth device Serial Number (Left),ID,Bluetooth device by report entry,missing,,C3,SPBluetoothDataType [device_serialNumberLeft],Report key observed
 System Information,Bluetooth device Configured,state,Bluetooth device by report entry,missing,,C3,SPBluetoothReporter/labels [device_configured],Declaration only
 System Information,Bluetooth controller Bluetooth Low Energy Supported,state,Bluetooth controller by report entry,missing,,C3,SPBluetoothReporter/labels [controller_supportLE],Declaration only
-System Information,Bluetooth device Case Version,version,Bluetooth device by report entry,missing,,C3,SPBluetoothReporter/labels [device_caseVersion],Declaration only
+System Information,Bluetooth device Case Version,version,Bluetooth device by report entry,missing,,C3,SPBluetoothDataType [device_caseVersion],Report key observed
 System Information,Bluetooth device iCloud Paired,text,Bluetooth device by report entry,missing,,C3,SPBluetoothReporter/labels [device_cloud_paired],Declaration only
 System Information,Bluetooth controller Service Class,text,Bluetooth controller by report entry,missing,,C3,SPBluetoothReporter/labels [controller_serviceClass],Declaration only
 System Information,Bluetooth controller Bluetooth Core Spec,text,Bluetooth controller by report entry,missing,,C3,SPBluetoothReporter/labels [controller_bluetoothCoreSpec],Declaration only
@@ -212,9 +235,9 @@ System Information,Bluetooth device SSP Supported,state,Bluetooth device by repo
 System Information,Bluetooth device EDR Supported,state,Bluetooth device by report entry,missing,,C3,SPBluetoothReporter/labels [device_supportEDR],Declaration only
 System Information,Bluetooth device eSCO Supported,state,Bluetooth device by report entry,missing,,C3,SPBluetoothReporter/labels [device_supporteSCO],Declaration only
 System Information,Bluetooth device Battery Level,%,Bluetooth device by report entry,missing,,C3,SPBluetoothReporter/labels [device_batteryLevelMain],Declaration only
-System Information,Bluetooth device Services,text,Bluetooth device by report entry,missing,,C3,SPBluetoothReporter/labels [device_services],Declaration only
+System Information,Bluetooth device Services,text,Bluetooth device by report entry,missing,,C3,SPBluetoothDataType [device_services],Report key observed
 System Information,Bluetooth device Bluetooth Core Spec,text,Bluetooth device by report entry,missing,,C3,SPBluetoothReporter/labels [device_bluetoothCoreSpec],Declaration only
-System Information,Bluetooth controller Chipset,text,Bluetooth controller by report entry,missing,,C3,SPBluetoothReporter/labels [controller_chipset],Declaration only
+System Information,Bluetooth controller Chipset,text,Bluetooth controller by report entry,missing,,C3,SPBluetoothDataType [controller_chipset],Report key observed
 System Information,Bluetooth controller Remote Wake,text,Bluetooth controller by report entry,missing,,C3,SPBluetoothReporter/labels [controller_remoteWake],Declaration only
 System Information,Bluetooth controller HCI Revision,version,Bluetooth controller by report entry,missing,,C3,SPBluetoothReporter/labels [controller_hciRevision],Declaration only
 System Information,Bluetooth controller Device Type (Complete),text,Bluetooth controller by report entry,missing,,C3,SPBluetoothReporter/labels [controller_deviceTypeComplete],Declaration only
@@ -223,11 +246,11 @@ System Information,Bluetooth device Case Battery Level,%,Bluetooth device by rep
 System Information,Bluetooth controller LMP Version,version,Bluetooth controller by report entry,missing,,C3,SPBluetoothReporter/labels [controller_lmpVersion],Declaration only
 System Information,Bluetooth device Left Battery Level,%,Bluetooth device by report entry,missing,,C3,SPBluetoothReporter/labels [device_batteryLevelLeft],Declaration only
 System Information,Bluetooth device Right Battery Level,%,Bluetooth device by report entry,missing,,C3,SPBluetoothReporter/labels [device_batteryLevelRight],Declaration only
-System Information,Bluetooth device Firmware Version,version,Bluetooth device by report entry,missing,,C3,SPBluetoothReporter/labels [device_firmwareVersion],Declaration only
+System Information,Bluetooth device Firmware Version,version,Bluetooth device by report entry,missing,,C3,SPBluetoothDataType [device_firmwareVersion],Report key observed
 System Information,Bluetooth device Major Type,text,Bluetooth device by report entry,missing,,C3,SPBluetoothReporter/labels [device_majorType],Declaration only
 System Information,Bluetooth device Paired,state,Bluetooth device by report entry,missing,,C3,SPBluetoothReporter/labels [device_paired],Declaration only
 System Information,Bluetooth controller Bluetooth Power,text,Bluetooth controller by report entry,missing,,C3,SPBluetoothReporter/labels [controller_bluetoothPower],Declaration only
-System Information,Bluetooth controller Supported services,state,Bluetooth controller by report entry,missing,,C3,SPBluetoothReporter/labels [controller_supportedServices],Declaration only
+System Information,Bluetooth controller Supported services,list,Bluetooth controller by report entry,missing,,C3,SPBluetoothDataType [controller_supportedServices],Report key observed
 System Information,Bluetooth controller Device Type (Minor),text,Bluetooth controller by report entry,missing,,C3,SPBluetoothReporter/labels [controller_deviceClassMinor],Declaration only
 System Information,Bluetooth controller Manufacturer,text,Bluetooth controller by report entry,missing,,C3,SPBluetoothReporter/labels [controller_manufacturer],Declaration only
 System Information,Bluetooth controller Device Class (Major),text,Bluetooth controller by report entry,missing,,C3,SPBluetoothReporter/labels [controller_deviceClassMajor],Declaration only
@@ -286,15 +309,15 @@ System Information,Developer certificate Expires,timestamp,Developer certificate
 System Information,Developer certificate EXPIRED,text,Developer certificate by report entry,missing,,C3,SPConfigurationProfileReporter/properties [provprofile_cert_expired],Declaration only
 System Information,Developer certificate Issuer,text,Developer certificate by report entry,missing,,C3,SPConfigurationProfileReporter/properties [provprofile_cert_issuer],Declaration only
 System Information,Developer certificate Serial Number,ID,Developer certificate by report entry,missing,,C3,SPConfigurationProfileReporter/properties [provprofile_cert_serial],Declaration only
-System Information,Smart card SmartCards Name,text,Smart card by report entry,missing,,C3,SPCtkReporter/properties [_name],Declaration only
-System Information,Developer tools installation Location,path,Developer tools installation by report entry,missing,,C3,SPDeveloperToolsReporter/properties [spdevtools_path],Declaration only
-System Information,Developer tools installation Xcode,text,Developer tools installation by report entry,missing,,C3,SPDeveloperToolsReporter/properties [spxcode_app],Declaration only
+System Information,Smart card SmartCards Name,text,Smart card by report entry,missing,,C3,SPSmartCardsDataType [_name],Report key observed
+System Information,Developer tools installation Location,path,Developer tools installation by report entry,missing,,C3,SPDeveloperToolsDataType [spdevtools_path],Report key observed
+System Information,Developer tools installation Xcode,text,Developer tools installation by report entry,missing,,C3,SPDeveloperToolsDataType [spxcode_app],Report key observed
 System Information,Developer tools installation Interface Builder,text,Developer tools installation by report entry,missing,,C3,SPDeveloperToolsReporter/properties [spib_app],Declaration only
-System Information,Developer tools installation Instruments,text,Developer tools installation by report entry,missing,,C3,SPDeveloperToolsReporter/properties [spinstruments_app],Declaration only
+System Information,Developer tools installation Instruments,text,Developer tools installation by report entry,missing,,C3,SPDeveloperToolsDataType [spinstruments_app],Report key observed
 System Information,Developer tools installation Dashcode,text,Developer tools installation by report entry,missing,,C3,SPDeveloperToolsReporter/properties [spdashcode_app],Declaration only
-System Information,Developer tools installation SDKs,text,Developer tools installation by report entry,missing,,C3,SPDeveloperToolsReporter/properties [spdevtools_sdks],Declaration only
+System Information,Developer tools installation SDKs,text,Developer tools installation by report entry,missing,,C3,SPDeveloperToolsDataType [spdevtools_sdks],Report key observed
 System Information,Developer tools installation Additional SDKs,text,Developer tools installation by report entry,missing,,C3,SPDeveloperToolsReporter/properties [spdevtools_additional_sdks],Declaration only
-System Information,Developer tools installation Version,version,Developer tools installation by report entry,missing,,C3,SPDeveloperToolsReporter/properties [spdevtools_version],Declaration only
+System Information,Developer tools installation Version,version,Developer tools installation by report entry,missing,,C3,SPDeveloperToolsDataType [spdevtools_version],Report key observed
 System Information,Diagnostic test Diagnostic Name,text,Diagnostic test by report entry,missing,,C3,SPDiagnosticsReporter/properties [_name],Declaration only
 System Information,Diagnostic test Test Suite,text,Diagnostic test by report entry,missing,,C3,SPDiagnosticsReporter/properties [spdiags_aht_suite_key],Declaration only
 System Information,Diagnostic test Failed Device,text,Diagnostic test by report entry,missing,,C3,SPDiagnosticsReporter/properties [spdiags_failed_device_key],Declaration only
@@ -412,26 +435,26 @@ System Information,Ethernet interface BSD Device Name,text,Ethernet interface by
 System Information,Ethernet interface MAC Address,ID,Ethernet interface by report entry,missing,,C3,SPEthernetReporter/properties [spethernet_mac_address],Declaration only
 System Information,Ethernet interface AVB Support,state,Ethernet interface by report entry,missing,,C3,SPEthernetReporter/properties [spethernet_avb_support],Declaration only
 System Information,Ethernet interface Maximum Link Speed,rate (scale unknown),Ethernet interface by report entry,missing,,C3,SPEthernetReporter/properties [spethernet_max_link_speed],Declaration only
-System Information,Extension Bundle ID,ID,Extension by report entry,missing,,C3,SPExtensionsReporter/properties [spext_bundleid],Declaration only
-System Information,Extension Description,text,Extension by report entry,missing,,C3,SPExtensionsReporter/properties [spext_description],Declaration only
-System Information,Extension Signed by,text,Extension by report entry,missing,,C3,SPExtensionsReporter/properties [spext_signed_by],Declaration only
-System Information,Extension Loaded,state,Extension by report entry,missing,,C3,SPExtensionsReporter/properties [spext_loaded],Declaration only
-System Information,Extension Name,text,Extension by report entry,missing,,C3,SPExtensionsReporter/properties [_name],Declaration only
-System Information,Extension Version,version,Extension by report entry,missing,,C3,SPExtensionsReporter/properties [version],Declaration only
-System Information,Extension Last Modified,timestamp,Extension by report entry,missing,,C3,SPExtensionsReporter/properties [spext_lastModified],Declaration only
+System Information,Extension Bundle ID,ID,Extension by report entry,missing,,C3,SPExtensionsDataType [spext_bundleid],Report key observed
+System Information,Extension Description,text,Extension by report entry,missing,,C3,SPExtensionsDataType [spext_description],Report key observed
+System Information,Extension Signed by,text,Extension by report entry,missing,,C3,SPExtensionsDataType [spext_signed_by],Report key observed
+System Information,Extension Loaded,state,Extension by report entry,missing,,C3,SPExtensionsDataType [spext_loaded],Report key observed
+System Information,Extension Name,text,Extension by report entry,missing,,C3,SPExtensionsDataType [_name],Report key observed
+System Information,Extension Version,version,Extension by report entry,missing,,C3,SPExtensionsDataType [version],Report key observed
+System Information,Extension Last Modified,timestamp,Extension by report entry,missing,,C3,SPExtensionsDataType [spext_lastModified],Report key observed
 System Information,Extension Kind,text,Extension by report entry,missing,,C3,SPExtensionsReporter/properties [spext_runtime_environment],Declaration only
-System Information,Extension Architectures,text,Extension by report entry,missing,,C3,SPExtensionsReporter/properties [spext_architectures],Declaration only
-System Information,Extension 64-Bit (Intel),text,Extension by report entry,missing,,C3,SPExtensionsReporter/properties [spext_has64BitIntelCode],Declaration only
-System Information,Extension Dependencies,text,Extension by report entry,missing,,C3,SPExtensionsReporter/properties [spext_hasAllDependencies],Declaration only
+System Information,Extension Architectures,text,Extension by report entry,missing,,C3,SPExtensionsDataType [spext_architectures],Report key observed
+System Information,Extension 64-Bit (Intel),state,Extension by report entry,missing,,C3,SPExtensionsDataType [spext_has64BitIntelCode],Report key observed
+System Information,Extension Dependencies,state,Extension by report entry,missing,,C3,SPExtensionsDataType [spext_hasAllDependencies],Report key observed
 System Information,Extension Dependency Errors,text,Extension by report entry,missing,,C3,SPExtensionsReporter/properties [spext_hasAllDependencies_errors],Declaration only
-System Information,Extension Get Info String,text,Extension by report entry,missing,,C3,SPExtensionsReporter/properties [spext_info],Declaration only
-System Information,Extension Load Address,ID,Extension by report entry,missing,,C3,SPExtensionsReporter/properties [spext_load_address],Declaration only
-System Information,Extension Location,path,Extension by report entry,missing,,C3,SPExtensionsReporter/properties [spext_path],Declaration only
-System Information,Extension Loadable,state,Extension by report entry,missing,,C3,SPExtensionsReporter/properties [spext_loadable],Declaration only
+System Information,Extension Get Info String,text,Extension by report entry,missing,,C3,SPExtensionsDataType [spext_info],Report key observed
+System Information,Extension Load Address,ID,Extension by report entry,missing,,C3,SPExtensionsDataType [spext_load_address],Report key observed
+System Information,Extension Location,path,Extension by report entry,missing,,C3,SPExtensionsDataType [spext_path],Report key observed
+System Information,Extension Loadable,state,Extension by report entry,missing,,C3,SPExtensionsDataType [spext_loadable],Report key observed
 System Information,Extension Validity Errors,text,Extension by report entry,missing,,C3,SPExtensionsReporter/properties [spext_valid_errors],Declaration only
 System Information,Extension Authentication Errors,text,Extension by report entry,missing,,C3,SPExtensionsReporter/properties [spext_authentic_errors],Declaration only
 System Information,Extension Signature Validation Errors,text,Extension by report entry,missing,,C3,SPExtensionsReporter/properties [spext_signing_errors],Declaration only
-System Information,Extension Kext Version,version,Extension by report entry,missing,,C3,SPExtensionsReporter/properties [spext_version],Declaration only
+System Information,Extension Kext Version,version,Extension by report entry,missing,,C3,SPExtensionsDataType [spext_version],Report key observed
 System Information,Fibre Channel device BSD name,text,Fibre Channel device by report entry,missing,,C3,SPFibreChannelReporter/properties [bsd_name],Declaration only
 System Information,Fibre Channel device detachable drive,state,Fibre Channel device by report entry,missing,,C3,SPFibreChannelReporter/properties [detachable_drive],Declaration only
 System Information,Fibre Channel device LUN Alias,text,Fibre Channel device by report entry,missing,,C3,SPFibreChannelReporter/properties [device_alias],Declaration only
@@ -503,86 +526,86 @@ System Information,FireWire device Vendor ID,ID,FireWire device by report entry,
 System Information,FireWire device Vendor Name,text,FireWire device by report entry,missing,,C3,SPFireWireReporter/properties [vendor_name],Declaration only
 System Information,FireWire device Warning,text,FireWire device by report entry,missing,,C3,SPFireWireReporter/properties [warning],Declaration only
 System Information,FireWire device writable,state,FireWire device by report entry,missing,,C3,SPFireWireReporter/properties [writable],Declaration only
-System Information,Firewall Mode,state,Mac,missing,,C3,SPFirewallReporter/properties [spfirewall_globalstate],Declaration only
-System Information,Firewall Services,text,Mac,missing,,C3,SPFirewallReporter/properties [spfirewall_services],Declaration only
-System Information,Firewall Applications,text,Mac,missing,,C3,SPFirewallReporter/properties [spfirewall_applications],Declaration only
-System Information,Font File,text,Font by report entry,missing,,C3,SPFontReporter/properties [_name],Declaration only
-System Information,Font Kind,text,Font by report entry,missing,,C3,SPFontReporter/properties [type],Declaration only
-System Information,Font Valid,ID,Font by report entry,missing,,C3,SPFontReporter/properties [valid],Declaration only
-System Information,Font Enabled,state,Font by report entry,missing,,C3,SPFontReporter/properties [enabled],Declaration only
-System Information,Font Outline,text,Font by report entry,missing,,C3,SPFontReporter/properties [outline],Declaration only
-System Information,Font Full Name,text,Font by report entry,missing,,C3,SPFontReporter/properties [fullname],Declaration only
-System Information,Font Family,text,Font by report entry,missing,,C3,SPFontReporter/properties [family],Declaration only
-System Information,Font Style,text,Font by report entry,missing,,C3,SPFontReporter/properties [style],Declaration only
-System Information,Font Version,version,Font by report entry,missing,,C3,SPFontReporter/properties [version],Declaration only
-System Information,Font Vendor,text,Font by report entry,missing,,C3,SPFontReporter/properties [vendor],Declaration only
+System Information,Firewall Mode,state,Mac,missing,,C3,SPFirewallDataType [spfirewall_globalstate],Report key observed
+System Information,Firewall Services,text,Mac,missing,,C3,SPFirewallDataType [spfirewall_services],Report key observed
+System Information,Firewall Applications,text,Mac,missing,,C3,SPFirewallDataType [spfirewall_applications],Report key observed
+System Information,Font File,text,Font by report entry,missing,,C3,SPFontsDataType [_name],Report key observed
+System Information,Font Kind,text,Font by report entry,missing,,C3,SPFontsDataType [type],Report key observed
+System Information,Font Valid,state,Font by report entry,missing,,C3,SPFontsDataType [valid],Report key observed
+System Information,Font Enabled,state,Font by report entry,missing,,C3,SPFontsDataType [enabled],Report key observed
+System Information,Font Outline,text,Font by report entry,missing,,C3,SPFontsDataType [outline],Report key observed
+System Information,Font Full Name,text,Font by report entry,missing,,C3,SPFontsDataType [fullname],Report key observed
+System Information,Font Family,text,Font by report entry,missing,,C3,SPFontsDataType [family],Report key observed
+System Information,Font Style,text,Font by report entry,missing,,C3,SPFontsDataType [style],Report key observed
+System Information,Font Version,version,Font by report entry,missing,,C3,SPFontsDataType [version],Report key observed
+System Information,Font Vendor,text,Font by report entry,missing,,C3,SPFontsDataType [vendor],Report key observed
 System Information,Font Vendor URL,text,Font by report entry,missing,,C3,SPFontReporter/properties [vendor_url],Declaration only
-System Information,Font Designer,text,Font by report entry,missing,,C3,SPFontReporter/properties [designer],Declaration only
+System Information,Font Designer,text,Font by report entry,missing,,C3,SPFontsDataType [designer],Report key observed
 System Information,Font Designer URL,text,Font by report entry,missing,,C3,SPFontReporter/properties [designer_url],Declaration only
-System Information,Font Copyright,text,Font by report entry,missing,,C3,SPFontReporter/properties [copyright],Declaration only
-System Information,Font Description,text,Font by report entry,missing,,C3,SPFontReporter/properties [description],Declaration only
-System Information,Font Trademark,text,Font by report entry,missing,,C3,SPFontReporter/properties [trademark],Declaration only
-System Information,Font Unique Name,text,Font by report entry,missing,,C3,SPFontReporter/properties [unique],Declaration only
+System Information,Font Copyright,text,Font by report entry,missing,,C3,SPFontsDataType [copyright],Report key observed
+System Information,Font Description,text,Font by report entry,missing,,C3,SPFontsDataType [description],Report key observed
+System Information,Font Trademark,text,Font by report entry,missing,,C3,SPFontsDataType [trademark],Report key observed
+System Information,Font Unique Name,text,Font by report entry,missing,,C3,SPFontsDataType [unique],Report key observed
 System Information,Font License,text,Font by report entry,missing,,C3,SPFontReporter/properties [license],Declaration only
 System Information,Font License URL,text,Font by report entry,missing,,C3,SPFontReporter/properties [license_url],Declaration only
-System Information,Font Location,path,Font by report entry,missing,,C3,SPFontReporter/properties [path],Declaration only
+System Information,Font Location,path,Font by report entry,missing,,C3,SPFontsDataType [path],Report key observed
 System Information,Font MD5 File Checksum,text,Font by report entry,missing,,C3,SPFontReporter/properties [checksum],Declaration only
 System Information,Font Typefaces,text,Font by report entry,missing,,C3,SPFontReporter/properties [typefaces],Declaration only
-System Information,Font Duplicate,text,Font by report entry,missing,,C3,SPFontReporter/properties [duplicate],Declaration only
-System Information,Font Copy Protected,text,Font by report entry,missing,,C3,SPFontReporter/properties [copy_protected],Declaration only
-System Information,Font Embeddable,text,Font by report entry,missing,,C3,SPFontReporter/properties [embeddable],Declaration only
-System Information,Framework Signed by,text,Framework by report entry,missing,,C3,SPFrameworksReporter/properties [signed_by],Declaration only
-System Information,Framework Name,text,Framework by report entry,missing,,C3,SPFrameworksReporter/properties [_name],Declaration only
-System Information,Framework Version,version,Framework by report entry,missing,,C3,SPFrameworksReporter/properties [version],Declaration only
-System Information,Framework Last Modified,timestamp,Framework by report entry,missing,,C3,SPFrameworksReporter/properties [lastModified],Declaration only
-System Information,Framework Kind,text,Framework by report entry,missing,,C3,SPFrameworksReporter/properties [arch_kind],Declaration only
-System Information,Framework Obtained from,text,Framework by report entry,missing,,C3,SPFrameworksReporter/properties [obtained_from],Declaration only
-System Information,Installation Software Name,text,software by name and install date,missing,,C3,SPInstallHistoryReporter/properties [_name],Declaration only
-System Information,Installation Version,version,software by name and install date,missing,,C3,SPInstallHistoryReporter/properties [install_version],Declaration only
-System Information,Installation Source,text,software by name and install date,missing,,C3,SPInstallHistoryReporter/properties [package_source],Declaration only
-System Information,Installation Install Date,timestamp,software by name and install date,missing,,C3,SPInstallHistoryReporter/properties [install_date],Declaration only
-System Information,User locale Siri Language,text,user account,missing,,C3,SPInternationalReporter/labels [user_assistant_language],Declaration only
-System Information,User locale Locale,text,user account,missing,,C3,SPInternationalReporter/labels [user_locale],Declaration only
-System Information,User locale Language Code,text,user account,missing,,C3,SPInternationalReporter/labels [user_language_code],Declaration only
-System Information,User locale Country Code,text,user account,missing,,C3,SPInternationalReporter/labels [user_country_code],Declaration only
-System Information,Mac locale Country Code,text,Mac,missing,,C3,SPInternationalReporter/labels [system_country],Declaration only
-System Information,User locale Siri Voice Language,text,user account,missing,,C3,SPInternationalReporter/labels [user_assistant_voice_language],Declaration only
-System Information,Mac locale Locale,text,Mac,missing,,C3,SPInternationalReporter/labels [system_locale],Declaration only
-System Information,Mac locale Uses Metric System,text,Mac,missing,,C3,SPInternationalReporter/labels [system_uses_metric_system],Declaration only
-System Information,Mac locale Text Direction,text,Mac,missing,,C3,SPInternationalReporter/labels [system_text_direction],Declaration only
-System Information,User locale Siri Voice Gender,text,user account,missing,,C3,SPInternationalReporter/labels [user_assistant_voice_gender],Declaration only
+System Information,Font Duplicate,state,Font by report entry,missing,,C3,SPFontsDataType [duplicate],Report key observed
+System Information,Font Copy Protected,state,Font by report entry,missing,,C3,SPFontsDataType [copy_protected],Report key observed
+System Information,Font Embeddable,state,Font by report entry,missing,,C3,SPFontsDataType [embeddable],Report key observed
+System Information,Framework Signed by,text,Framework by report entry,missing,,C3,SPFrameworksDataType [signed_by],Report key observed
+System Information,Framework Name,text,Framework by report entry,missing,,C3,SPFrameworksDataType [_name],Report key observed
+System Information,Framework Version,version,Framework by report entry,missing,,C3,SPFrameworksDataType [version],Report key observed
+System Information,Framework Last Modified,timestamp,Framework by report entry,missing,,C3,SPFrameworksDataType [lastModified],Report key observed
+System Information,Framework Kind,text,Framework by report entry,missing,,C3,SPFrameworksDataType [arch_kind],Report key observed
+System Information,Framework Obtained from,text,Framework by report entry,missing,,C3,SPFrameworksDataType [obtained_from],Report key observed
+System Information,Installation Software Name,text,software by name and install date,missing,,C3,SPInstallHistoryDataType [_name],Report key observed
+System Information,Installation Version,version,software by name and install date,missing,,C3,SPInstallHistoryDataType [install_version],Report key observed
+System Information,Installation Source,text,software by name and install date,missing,,C3,SPInstallHistoryDataType [package_source],Report key observed
+System Information,Installation Install Date,timestamp,software by name and install date,missing,,C3,SPInstallHistoryDataType [install_date],Report key observed
+System Information,User locale Siri Language,text,user account,missing,,C3,SPInternationalDataType [user_assistant_language],Report key observed
+System Information,User locale Locale,text,user account,missing,,C3,SPInternationalDataType [user_locale],Report key observed
+System Information,User locale Language Code,text,user account,missing,,C3,SPInternationalDataType [user_language_code],Report key observed
+System Information,User locale Country Code,text,user account,missing,,C3,SPInternationalDataType [user_country_code],Report key observed
+System Information,Mac locale Country Code,text,Mac,missing,,C3,SPInternationalDataType [system_country],Report key observed
+System Information,User locale Siri Voice Language,text,user account,missing,,C3,SPInternationalDataType [user_assistant_voice_language],Report key observed
+System Information,Mac locale Locale,text,Mac,missing,,C3,SPInternationalDataType [system_locale],Report key observed
+System Information,Mac locale Uses Metric System,state,Mac,missing,,C3,SPInternationalDataType [system_uses_metric_system],Report key observed
+System Information,Mac locale Text Direction,text,Mac,missing,,C3,SPInternationalDataType [system_text_direction],Report key observed
+System Information,User locale Siri Voice Gender,text,user account,missing,,C3,SPInternationalDataType [user_assistant_voice_gender],Report key observed
 System Information,User locale Text Direction,text,user account,missing,,C3,SPInternationalReporter/labels [user_text_direction],Declaration only
-System Information,User locale Preferred Interface Languages,text,user account,missing,,C3,SPInternationalReporter/labels [user_preferred_interface_languages],Declaration only
-System Information,Mac locale OS Interface Languages,text,Mac,missing,,C3,SPInternationalReporter/labels [system_interface_languages],Declaration only
+System Information,User locale Preferred Interface Languages,text,user account,missing,,C3,SPInternationalDataType [user_preferred_interface_languages],Report key observed
+System Information,Mac locale OS Interface Languages,text,Mac,missing,,C3,SPInternationalDataType [system_interface_languages],Report key observed
 System Information,User locale Calendar Overlay,text,user account,missing,,C3,SPInternationalReporter/labels [user_calendar_overlay],Declaration only
-System Information,User locale Uses Metric System,text,user account,missing,,C3,SPInternationalReporter/labels [user_uses_metric_system],Declaration only
-System Information,User locale Temperature Unit,text,user account,missing,,C3,SPInternationalReporter/labels [user_temperature_unit],Declaration only
-System Information,User locale Current Input Source,text,user account,missing,,C3,SPInternationalReporter/labels [user_current_input_source],Declaration only
-System Information,Mac locale System Preferred Interface Languages,text,Mac,missing,,C3,SPInternationalReporter/labels [system_languages],Declaration only
+System Information,User locale Uses Metric System,state,user account,missing,,C3,SPInternationalDataType [user_uses_metric_system],Report key observed
+System Information,User locale Temperature Unit,text,user account,missing,,C3,SPInternationalDataType [user_temperature_unit],Report key observed
+System Information,User locale Current Input Source,text,user account,missing,,C3,SPInternationalDataType [user_current_input_source],Report key observed
+System Information,Mac locale System Preferred Interface Languages,text,Mac,missing,,C3,SPInternationalDataType [system_languages],Report key observed
 System Information,Mac locale Spell Checker Automatic Languages,text,Mac,missing,,C3,SPInternationalReporter/labels [spell_checker_automatic_languages],Declaration only
 System Information,User locale Application Language Overrides,text,user account,missing,,C3,SPInternationalReporter/labels [user_app_language_overrides],Declaration only
-System Information,Recovery locale Keyboard Code,text,Mac recovery partition,missing,,C3,SPInternationalReporter/labels [boot_kbd],Declaration only
-System Information,User locale Calendar,text,user account,missing,,C3,SPInternationalReporter/labels [user_calendar],Declaration only
-System Information,Recovery locale Locale,text,Mac recovery partition,missing,,C3,SPInternationalReporter/labels [boot_locale],Declaration only
+System Information,Recovery locale Keyboard Code,text,Mac recovery partition,missing,,C3,SPInternationalDataType [boot_kbd],Report key observed
+System Information,User locale Calendar,text,user account,missing,,C3,SPInternationalDataType [user_calendar],Report key observed
+System Information,Recovery locale Locale,text,Mac recovery partition,missing,,C3,SPInternationalDataType [boot_locale],Report key observed
 System Information,Legacy software Target Name,text,Legacy software by report entry,missing,,C3,SPLegacySoftwareReporter/properties [target_name],Declaration only
 System Information,Legacy software Target Developer,text,Legacy software by report entry,missing,,C3,SPLegacySoftwareReporter/properties [target_developer_name],Declaration only
-System Information,Legacy software Process Name,text,Legacy software by report entry,missing,,C3,SPLegacySoftwareReporter/properties [process_name],Declaration only
-System Information,Legacy software Process Developer,text,Legacy software by report entry,missing,,C3,SPLegacySoftwareReporter/properties [process_developer_name],Declaration only
-System Information,Legacy software Process has native version,text,Legacy software by report entry,missing,,C3,SPLegacySoftwareReporter/properties [reason],Declaration only
-System Information,Legacy software Associated App,text,Legacy software by report entry,missing,,C3,SPLegacySoftwareReporter/properties [responsible_name],Declaration only
-System Information,Legacy software Associated App Developer,text,Legacy software by report entry,missing,,C3,SPLegacySoftwareReporter/properties [responsible_developer_name],Declaration only
-System Information,Legacy software Last Used Date,timestamp,Legacy software by report entry,missing,,C3,SPLegacySoftwareReporter/properties [previously_launched_date],Declaration only
-System Information,Legacy software Times Launched,count,Legacy software by report entry,missing,,C3,SPLegacySoftwareReporter/properties [number_of_times_launched],Declaration only
-System Information,Legacy software UserID,ID,Legacy software by report entry,missing,,C3,SPLegacySoftwareReporter/properties [process_uid],Declaration only
-System Information,Legacy software Team ID,ID,Legacy software by report entry,missing,,C3,SPLegacySoftwareReporter/properties [identity_team_id],Declaration only
-System Information,Legacy software Bundle ID,ID,Legacy software by report entry,missing,,C3,SPLegacySoftwareReporter/properties [identity_bundle_id],Declaration only
-System Information,Legacy software Version,version,Legacy software by report entry,missing,,C3,SPLegacySoftwareReporter/properties [identity_version],Declaration only
-System Information,Legacy software Path,path,Legacy software by report entry,missing,,C3,SPLegacySoftwareReporter/properties [identity_path],Declaration only
-System Information,Log file Source,text,Log file by report entry,missing,,C3,SPLogsReporter/properties [source],Declaration only
-System Information,Log file Size,bytes,Log file by report entry,missing,,C3,SPLogsReporter/properties [byteSize],Declaration only
-System Information,Log file Name,text,Log file by report entry,missing,,C3,SPLogsReporter/properties [_name],Declaration only
+System Information,Legacy software Process Name,text,Legacy software by report entry,missing,,C3,SPLegacySoftwareDataType [process_name],Report key observed
+System Information,Legacy software Process Developer,text,Legacy software by report entry,missing,,C3,SPLegacySoftwareDataType [process_developer_name],Report key observed
+System Information,Legacy software Process has native version,text,Legacy software by report entry,missing,,C3,SPLegacySoftwareDataType [reason],Report key observed
+System Information,Legacy software Associated App,text,Legacy software by report entry,missing,,C3,SPLegacySoftwareDataType [responsible_name],Report key observed
+System Information,Legacy software Associated App Developer,text,Legacy software by report entry,missing,,C3,SPLegacySoftwareDataType [responsible_developer_name],Report key observed
+System Information,Legacy software Last Used Date,timestamp,Legacy software by report entry,missing,,C3,SPLegacySoftwareDataType [previously_launched_date],Report key observed
+System Information,Legacy software Times Launched,count,Legacy software by report entry,missing,,C3,SPLegacySoftwareDataType [number_of_times_launched],Report key observed
+System Information,Legacy software UserID,ID,Legacy software by report entry,missing,,C3,SPLegacySoftwareDataType [process_uid],Report key observed
+System Information,Legacy software Team ID,ID,Legacy software by report entry,missing,,C3,SPLegacySoftwareDataType [identity_team_id],Report key observed
+System Information,Legacy software Bundle ID,ID,Legacy software by report entry,missing,,C3,SPLegacySoftwareDataType [identity_bundle_id],Report key observed
+System Information,Legacy software Version,version,Legacy software by report entry,missing,,C3,SPLegacySoftwareDataType [identity_version],Report key observed
+System Information,Legacy software Path,path,Legacy software by report entry,missing,,C3,SPLegacySoftwareDataType [identity_path],Report key observed
+System Information,Log file Source,text,Log file by report entry,missing,,C3,SPLogsDataType [source],Report key observed
+System Information,Log file Size,bytes,Log file by report entry,missing,,C3,SPLogsDataType [byteSize],Report key observed
+System Information,Log file Name,text,Log file by report entry,missing,,C3,SPLogsDataType [_name],Report key observed
 System Information,Log file Description,text,Log file by report entry,missing,,C3,SPLogsReporter/properties [description],Declaration only
-System Information,Log file Last Modified,timestamp,Log file by report entry,missing,,C3,SPLogsReporter/properties [lastModified],Declaration only
+System Information,Log file Last Modified,timestamp,Log file by report entry,missing,,C3,SPLogsDataType [lastModified],Report key observed
 System Information,Log file Location,path,Log file by report entry,missing,,C3,SPLogsReporter/properties [path],Declaration only
 System Information,Managed preference Name,text,Managed preference by report entry,missing,,C3,SPManagedClientReporter/properties [_name],Declaration only
 System Information,Managed preference Value,text,Managed preference by report entry,missing,,C3,SPManagedClientReporter/properties [data_keyValue],Declaration only
@@ -625,28 +648,28 @@ System Information,NVMe drive Partition content,text,drive by BSD name or serial
 System Information,NVMe drive partition map type,text,drive by BSD name or serial,missing,,C3,SPNVMeDataType [partition_map_type],Report key observed
 System Information,NVMe drive removable media,state,drive by BSD name or serial,missing,,C3,SPNVMeDataType [removable_media],Report key observed
 System Information,NVMe drive smart status,state,drive by BSD name or serial,missing,,C3,SPNVMeDataType [smart_status],Report key observed
-System Information,Network location Location Name,text,Network location by report entry,missing,,C3,SPNetworkLocationReporter/properties [_name],Declaration only
-System Information,Network location BSD Device Name,text,Network location by report entry,missing,,C3,SPNetworkLocationReporter/properties [bsd_device_name],Declaration only
+System Information,Network location Location Name,text,Network location by report entry,missing,,C3,SPNetworkLocationDataType [_name],Report key observed
+System Information,Network location BSD Device Name,text,Network location by report entry,missing,,C3,SPNetworkLocationDataType [bsd_device_name],Report key observed
 System Information,Network location DHCP Server Responses,text,Network location by report entry,missing,,C3,SPNetworkLocationReporter/properties [dhcp],Declaration only
-System Information,Network location Hardware (MAC) Address,ID,Network location by report entry,missing,,C3,SPNetworkLocationReporter/properties [hardware_address],Declaration only
-System Information,Network location Active Location,state,Network location by report entry,missing,,C3,SPNetworkLocationReporter/properties [spnetworklocation_isActive],Declaration only
-System Information,Network location Type,text,Network location by report entry,missing,,C3,SPNetworkLocationReporter/properties [type],Declaration only
+System Information,Network location Hardware (MAC) Address,ID,Network location by report entry,missing,,C3,SPNetworkLocationDataType [hardware_address],Report key observed
+System Information,Network location Active Location,state,Network location by report entry,missing,,C3,SPNetworkLocationDataType [spnetworklocation_isActive],Report key observed
+System Information,Network location Type,text,Network location by report entry,missing,,C3,SPNetworkLocationDataType [type],Report key observed
 System Information,Network service Sleep Proxies,state,service by BSD interface,missing,,C3,SPNetworkReporter/properties [sleep_proxies],Declaration only
-System Information,Network service Active Services,text,service by BSD interface,missing,,C3,SPNetworkReporter/properties [_name],Declaration only
+System Information,Network service Active Services,text,service by BSD interface,missing,,C3,SPNetworkDataType [_name],Report key observed
 System Information,Network service Broadcast Address,ID,service by BSD interface,missing,,C3,SPNetworkReporter/properties [broadcast_address],Declaration only
 System Information,Network service Destination Address,ID,service by BSD interface,missing,,C3,SPNetworkReporter/properties [destination_address],Declaration only
 System Information,Network service DHCP Server Responses,text,service by BSD interface,missing,,C3,SPNetworkReporter/properties [dhcp],Declaration only
 System Information,Network service Domain Name Servers,text,service by BSD interface,missing,,C3,SPNetworkReporter/properties [dns_servers],Declaration only
 System Information,Network service Domain,text,service by BSD interface,missing,,C3,SPNetworkReporter/properties [domain],Declaration only
 System Information,Network service Ethernet Address,ID,service by BSD interface,missing,,C3,SPNetworkReporter/properties [ethernet_address],Declaration only
-System Information,Network service Hardware,text,service by BSD interface,missing,,C3,SPNetworkReporter/properties [hardware],Declaration only
-System Information,Network service BSD Device Name,text,service by BSD interface,missing,,C3,SPNetworkReporter/properties [interface],Declaration only
+System Information,Network service Hardware,text,service by BSD interface,missing,,C3,SPNetworkDataType [hardware],Report key observed
+System Information,Network service BSD Device Name,text,service by BSD interface,missing,,C3,SPNetworkDataType [interface],Report key observed
 System Information,Network service IPv4 Addresses,ID,service by BSD interface,missing,,C3,SPNetworkReporter/properties [ip_address],Declaration only
 System Information,Network service Has IP Assigned,text,service by BSD interface,missing,,C3,SPNetworkReporter/properties [ip_assigned],Declaration only
 System Information,Network service IPv6 Addresses,ID,service by BSD interface,missing,,C3,SPNetworkReporter/properties [ipv6_addresses],Declaration only
 System Information,Network service Router Address,ID,service by BSD interface,missing,,C3,SPNetworkReporter/properties [router_address],Declaration only
 System Information,Network service Subnet Mask,text,service by BSD interface,missing,,C3,SPNetworkReporter/properties [subnet_mask],Declaration only
-System Information,Network service Type,text,service by BSD interface,missing,,C3,SPNetworkReporter/properties [type],Declaration only
+System Information,Network service Type,text,service by BSD interface,missing,,C3,SPNetworkDataType [type],Report key observed
 System Information,Network service Media Subtype,text,service by BSD interface,missing,,C3,SPNetworkReporter/labels [MediaSubType],Declaration only
 System Information,Network service MTU,bytes,service by BSD interface,missing,,C3,SPNetworkReporter/labels [MTU],Declaration only
 System Information,Network service Media Options,text,service by BSD interface,missing,,C3,SPNetworkReporter/labels [MediaOptions],Declaration only
@@ -674,10 +697,10 @@ System Information,Network service SOCKS Proxy Port,text,service by BSD interfac
 System Information,Network service Auto Configure Enabled,state,service by BSD interface,missing,,C3,SPNetworkReporter/labels [ProxyAutoConfigEnable],Declaration only
 System Information,Network service Auto Discovery Enabled,state,service by BSD interface,missing,,C3,SPNetworkReporter/labels [ProxyAutoDiscoveryEnable],Declaration only
 System Information,Network service Exceptions List,text,service by BSD interface,missing,,C3,SPNetworkReporter/labels [ExceptionsList],Declaration only
-System Information,Network volume Volume Name,text,Network volume by report entry,missing,,C3,SPNetworkVolumeReporter/properties [_name],Declaration only
-System Information,Network volume Mount Point,path,Network volume by report entry,missing,,C3,SPNetworkVolumeReporter/properties [spnetworkvolume_fsmtnonname],Declaration only
-System Information,Network volume Type,text,Network volume by report entry,missing,,C3,SPNetworkVolumeReporter/properties [spnetworkvolume_fstypename],Declaration only
-System Information,Network volume Mounted From,text,Network volume by report entry,missing,,C3,SPNetworkVolumeReporter/properties [spnetworkvolume_mntfromname],Declaration only
+System Information,Network volume Volume Name,text,Network volume by report entry,missing,,C3,SPNetworkVolumeDataType [_name],Report key observed
+System Information,Network volume Mount Point,path,Network volume by report entry,missing,,C3,SPNetworkVolumeDataType [spnetworkvolume_fsmtnonname],Report key observed
+System Information,Network volume Type,text,Network volume by report entry,missing,,C3,SPNetworkVolumeDataType [spnetworkvolume_fstypename],Report key observed
+System Information,Network volume Mounted From,text,Network volume by report entry,missing,,C3,SPNetworkVolumeDataType [spnetworkvolume_mntfromname],Report key observed
 System Information,Operating system Boot Mode,state,Mac,missing,,C3,SPSoftwareDataType [boot_mode],Report key observed
 System Information,Operating system Boot Volume,text,Mac,missing,,C3,SPSoftwareDataType [boot_volume],Report key observed
 System Information,Operating system Kernel Version,version,Mac,missing,,C3,SPSoftwareDataType [kernel_version],Report key observed
@@ -893,9 +916,9 @@ System Information,Printer queue Print Server,text,Printer queue by report entry
 System Information,Printer queue System Printer Sharing,text,Printer queue by report entry,missing,,C3,SPPrintersReporter/properties [printersharing],Declaration only
 System Information,Printer queue Shared,state,Printer queue by report entry,missing,,C3,SPPrintersReporter/properties [shared],Declaration only
 System Information,Printer queue PostScript Version,version,Printer queue by report entry,missing,,C3,SPPrintersReporter/properties [psversion],Declaration only
-System Information,Printer queue Status,state,Printer queue by report entry,missing,,C3,SPPrintersReporter/properties [status],Declaration only
+System Information,Printer queue Status,state,Printer queue by report entry,missing,,C3,SPPrintersDataType [status],Report key observed
 System Information,Printer queue URI,text,Printer queue by report entry,missing,,C3,SPPrintersReporter/properties [uri],Declaration only
-System Information,Printer queue CUPS Version,version,Printer queue by report entry,missing,,C3,SPPrintersReporter/properties [cupsversion],Declaration only
+System Information,Printer queue CUPS Version,version,Printer queue by report entry,missing,,C3,SPPrintersDataType [cupsversion],Report key observed
 System Information,Printer queue fax,text,Printer queue by report entry,missing,,C3,SPPrintersReporter/properties [fax],Declaration only
 System Information,Printer queue Scanning support,state,Printer queue by report entry,missing,,C3,SPPrintersReporter/properties [scanner],Declaration only
 System Information,Printer queue Scanning app,text,Printer queue by report entry,missing,,C3,SPPrintersReporter/properties [scannerapppath],Declaration only
@@ -918,10 +941,10 @@ System Information,Printer queue AirPrint Version,version,Printer queue by repor
 System Information,Printer queue URF Version,version,Printer queue by report entry,missing,,C3,SPPrintersReporter/properties [urfversion],Declaration only
 System Information,Printer queue Scanner Version,version,Printer queue by report entry,missing,,C3,SPPrintersReporter/properties [esclversion],Declaration only
 System Information,Printer queue Printer Firmware Version,version,Printer queue by report entry,missing,,C3,SPPrintersReporter/properties [printerfirmwareversion],Declaration only
-System Information,Printer software Printer Software,text,Printer software by report entry,missing,,C3,SPPrintersSoftwareReporter/properties [_name],Declaration only
-System Information,Printer software Path,path,Printer software by report entry,missing,,C3,SPPrintersSoftwareReporter/properties [info path],Declaration only
-System Information,Printer software Version,version,Printer software by report entry,missing,,C3,SPPrintersSoftwareReporter/properties [info version],Declaration only
-System Information,RAW camera Camera Name,text,RAW camera by report entry,missing,,C3,SPRawCameraReporter/properties [_name],Declaration only
+System Information,Printer software Printer Software,text,Printer software by report entry,missing,,C3,SPPrintersSoftwareDataType [_name],Report key observed
+System Information,Printer software Path,path,Printer software by report entry,missing,,C3,SPPrintersSoftwareDataType [info path],Report key observed
+System Information,Printer software Version,version,Printer software by report entry,missing,,C3,SPPrintersSoftwareDataType [info version],Report key observed
+System Information,RAW camera Camera Name,text,RAW camera by report entry,missing,,C3,SPRawCameraDataType [_name],Report key observed
 System Information,SAS drive BSD name,text,SAS drive by report entry,missing,,C3,SPSASReporter/properties [bsd_name],Declaration only
 System Information,SAS drive detachable drive,state,SAS drive by report entry,missing,,C3,SPSASReporter/properties [detachable_drive],Declaration only
 System Information,SAS drive device manufacturer,text,SAS drive by report entry,missing,,C3,SPSASReporter/properties [device_manufacturer],Declaration only
@@ -959,26 +982,26 @@ System Information,SAS drive Slot,text,SAS drive by report entry,missing,,C3,SPS
 System Information,SAS drive SCSI Target Identifier,ID,SAS drive by report entry,missing,,C3,SPSASReporter/properties [spsas_target],Declaration only
 System Information,SAS drive Vendor,text,SAS drive by report entry,missing,,C3,SPSASReporter/properties [spsas_vendor],Declaration only
 System Information,SAS drive writable,state,SAS drive by report entry,missing,,C3,SPSASReporter/properties [writable],Declaration only
-System Information,SPI device Product ID,ID,SPI device by report entry,missing,,C3,SPSPIReporter/properties [a_product_id],Declaration only
-System Information,SPI device Vendor ID,ID,SPI device by report entry,missing,,C3,SPSPIReporter/properties [b_vendor_id],Declaration only
-System Information,SPI device ST Version,version,SPI device by report entry,missing,,C3,SPSPIReporter/properties [c_stfw_version],Declaration only
-System Information,SPI device Serial Number,ID,SPI device by report entry,missing,,C3,SPSPIReporter/properties [d_serial_num],Declaration only
+System Information,SPI device Product ID,ID,SPI device by report entry,missing,,C3,SPSPIDataType [a_product_id],Report key observed
+System Information,SPI device Vendor ID,ID,SPI device by report entry,missing,,C3,SPSPIDataType [b_vendor_id],Report key observed
+System Information,SPI device ST Version,version,SPI device by report entry,missing,,C3,SPSPIDataType [c_stfw_version],Report key observed
+System Information,SPI device Serial Number,ID,SPI device by report entry,missing,,C3,SPSPIDataType [d_serial_num],Report key observed
 System Information,SPI device Speed,rate (scale unknown),SPI device by report entry,missing,,C3,SPSPIReporter/properties [e_device_speed],Declaration only
-System Information,SPI device Manufacturer,text,SPI device by report entry,missing,,C3,SPSPIReporter/properties [f_manufacturer],Declaration only
-System Information,SPI device Location ID,ID,SPI device by report entry,missing,,C3,SPSPIReporter/properties [g_location_id],Declaration only
-System Information,SPI device MT Version,version,SPI device by report entry,missing,,C3,SPSPIReporter/properties [h_mtfw_version],Declaration only
-System Information,Secure element Platform ID,ID,Secure element by report entry,missing,,C3,SPSecureElementReporter/properties [se_plt],Declaration only
-System Information,Secure element SEID,ID,Secure element by report entry,missing,,C3,SPSecureElementReporter/properties [se_id],Declaration only
-System Information,Secure element System OS SEID,ID,Secure element by report entry,missing,,C3,SPSecureElementReporter/properties [se_os_id],Declaration only
-System Information,Secure element Device,text,Secure element by report entry,missing,,C3,SPSecureElementReporter/properties [se_device],Declaration only
-System Information,Secure element Production Signed,text,Secure element by report entry,missing,,C3,SPSecureElementReporter/properties [se_prod_signed],Declaration only
-System Information,Secure element Restricted Mode,state,Secure element by report entry,missing,,C3,SPSecureElementReporter/properties [se_in_restricted_mode],Declaration only
-System Information,Secure element Hardware,text,Secure element by report entry,missing,,C3,SPSecureElementReporter/properties [se_hw],Declaration only
-System Information,Secure element Firmware,text,Secure element by report entry,missing,,C3,SPSecureElementReporter/properties [se_fw],Declaration only
-System Information,Secure element JCOP OS,text,Secure element by report entry,missing,,C3,SPSecureElementReporter/properties [se_os_version],Declaration only
-System Information,Secure element controller Hardware,text,Secure element controller by report entry,missing,,C3,SPSecureElementReporter/properties [ctl_hw],Declaration only
-System Information,Secure element controller Firmware,text,Secure element controller by report entry,missing,,C3,SPSecureElementReporter/properties [ctl_fw],Declaration only
-System Information,Secure element controller Middleware,text,Secure element controller by report entry,missing,,C3,SPSecureElementReporter/properties [ctl_mw],Declaration only
+System Information,SPI device Manufacturer,text,SPI device by report entry,missing,,C3,SPSPIDataType [f_manufacturer],Report key observed
+System Information,SPI device Location ID,ID,SPI device by report entry,missing,,C3,SPSPIDataType [g_location_id],Report key observed
+System Information,SPI device MT Version,version,SPI device by report entry,missing,,C3,SPSPIDataType [h_mtfw_version],Report key observed
+System Information,Secure element Platform ID,ID,Secure element by report entry,missing,,C3,SPSecureElementDataType [se_plt],Report key observed
+System Information,Secure element SEID,ID,Secure element by report entry,missing,,C3,SPSecureElementDataType [se_id],Report key observed
+System Information,Secure element System OS SEID,ID,Secure element by report entry,missing,,C3,SPSecureElementDataType [se_os_id],Report key observed
+System Information,Secure element Device,text,Secure element by report entry,missing,,C3,SPSecureElementDataType [se_device],Report key observed
+System Information,Secure element Production Signed,state,Secure element by report entry,missing,,C3,SPSecureElementDataType [se_prod_signed],Report key observed
+System Information,Secure element Restricted Mode,state,Secure element by report entry,missing,,C3,SPSecureElementDataType [se_in_restricted_mode],Report key observed
+System Information,Secure element Hardware,text,Secure element by report entry,missing,,C3,SPSecureElementDataType [se_hw],Report key observed
+System Information,Secure element Firmware,text,Secure element by report entry,missing,,C3,SPSecureElementDataType [se_fw],Report key observed
+System Information,Secure element JCOP OS,text,Secure element by report entry,missing,,C3,SPSecureElementDataType [se_os_version],Report key observed
+System Information,Secure element controller Hardware,text,Secure element controller by report entry,missing,,C3,SPSecureElementDataType [ctl_hw],Report key observed
+System Information,Secure element controller Firmware,text,Secure element controller by report entry,missing,,C3,SPSecureElementDataType [ctl_fw],Report key observed
+System Information,Secure element controller Middleware,text,Secure element controller by report entry,missing,,C3,SPSecureElementDataType [ctl_mw],Report key observed
 System Information,Serial ATA drive BSD name,text,Serial ATA drive by report entry,missing,,C3,SPSerialATAReporter/properties [bsd_name],Declaration only
 System Information,Serial ATA drive detachable drive,state,Serial ATA drive by report entry,missing,,C3,SPSerialATAReporter/properties [detachable_drive],Declaration only
 System Information,Serial ATA drive device manufacturer,text,Serial ATA drive by report entry,missing,,C3,SPSerialATAReporter/properties [device_manufacturer],Declaration only
@@ -1059,13 +1082,13 @@ System Information,Physical volume Status,state,Physical volume by report entry,
 System Information,Storage device Internal,state,Storage device by report entry,missing,,C3,SPStorageDataType [is_internal_disk],Report key observed
 System Information,Storage device Medium Type,text,Storage device by report entry,missing,,C3,SPStorageDataType [medium_type],Report key observed
 System Information,Storage device Protocol,text,Storage device by report entry,missing,,C3,SPStorageDataType [protocol],Report key observed
-System Information,Sync item Contents,text,Sync item by report entry,missing,,C3,SPSyncReporter/properties [contents],Declaration only
-System Information,Sync item Size,bytes,Sync item by report entry,missing,,C3,SPSyncReporter/properties [size],Declaration only
-System Information,Sync item Date Modified,timestamp,Sync item by report entry,missing,,C3,SPSyncReporter/properties [lastModified],Declaration only
-System Information,Sync item Description,text,Sync item by report entry,missing,,C3,SPSyncReporter/properties [description],Declaration only
+System Information,Sync item Contents,text,Sync item by report entry,missing,,C3,SPSyncServicesDataType [contents],Report key observed
+System Information,Sync item Size,bytes,Sync item by report entry,missing,,C3,SPSyncServicesDataType [size],Report key observed
+System Information,Sync item Date Modified,timestamp,Sync item by report entry,missing,,C3,SPSyncServicesDataType [lastModified],Report key observed
+System Information,Sync item Description,text,Sync item by report entry,missing,,C3,SPSyncServicesDataType [description],Report key observed
 System Information,Sync item Engine Version,version,Sync item by report entry,missing,,C3,SPSyncReporter/properties [engine_version_string],Declaration only
 System Information,Sync item Summary,text,Sync item by report entry,missing,,C3,SPSyncReporter/properties [summary],Declaration only
-System Information,Sync item Name,text,Sync item by report entry,missing,,C3,SPSyncReporter/properties [_name],Declaration only
+System Information,Sync item Name,text,Sync item by report entry,missing,,C3,SPSyncServicesDataType [_name],Report key observed
 System Information,Thunderbolt device Device Name,text,Thunderbolt device by report entry,missing,,C3,SPThunderboltDataType [device_name_key],Report key observed
 System Information,Thunderbolt device Device ID,ID,Thunderbolt device by report entry,missing,,C3,SPThunderboltReporter/properties [device_id_key],Declaration only
 System Information,Thunderbolt device Vendor ID,ID,Thunderbolt device by report entry,missing,,C3,SPThunderboltReporter/properties [vendor_id_key],Declaration only
@@ -1117,25 +1140,25 @@ System Information,USB device PCI Vendor ID,ID,device by location ID,missing,,C3
 System Information,USB device PCI Device ID,ID,device by location ID,missing,,C3,SPUSBHostReporter/properties [USBControllerKeyPCIDeviceID],Declaration only
 System Information,USB device PCI Device Revision,version,device by location ID,missing,,C3,SPUSBHostReporter/properties [USBControllerKeyPCIRevisionID],Declaration only
 System Information,USB device Owning Process,text,device by location ID,missing,,C3,SPUSBHostReporter/properties [USBControllerKeyUserHCICreator],Declaration only
-System Information,USB device Manufacturer,text,device by location ID,missing,,C3,SPUSBHostReporter/properties [USBDeviceKeyVendorName],Declaration only
-System Information,USB device Serial Number,ID,device by location ID,missing,,C3,SPUSBHostReporter/properties [USBDeviceKeySerialNumber],Declaration only
-System Information,USB device Link Speed,bit/s,device by location ID,missing,,C3,SPUSBHostReporter/properties [USBDeviceKeyLinkSpeed],Declaration only
+System Information,USB device Manufacturer,text,device by location ID,missing,,C3,SPUSBHostDataType [USBDeviceKeyVendorName],Report key observed
+System Information,USB device Serial Number,ID,device by location ID,missing,,C3,SPUSBHostDataType [USBDeviceKeySerialNumber],Report key observed
+System Information,USB device Link Speed,bit/s,device by location ID,missing,,C3,SPUSBHostDataType [USBDeviceKeyLinkSpeed],Report key observed
 System Information,USB device USB4,text,device by location ID,missing,,C3,SPUSBHostReporter/properties [USBDeviceKeyUSB4Tunnel],Declaration only
-System Information,USB device USB Vendor ID,ID,device by location ID,missing,,C3,SPUSBHostReporter/properties [USBDeviceKeyVendorID],Declaration only
-System Information,USB device USB Product ID,ID,device by location ID,missing,,C3,SPUSBHostReporter/properties [USBDeviceKeyProductID],Declaration only
-System Information,USB device USB Product Version,version,device by location ID,missing,,C3,SPUSBHostReporter/properties [USBDeviceKeyProductVersion],Declaration only
+System Information,USB device USB Vendor ID,ID,device by location ID,missing,,C3,SPUSBHostDataType [USBDeviceKeyVendorID],Report key observed
+System Information,USB device USB Product ID,ID,device by location ID,missing,,C3,SPUSBHostDataType [USBDeviceKeyProductID],Report key observed
+System Information,USB device USB Product Version,version,device by location ID,missing,,C3,SPUSBHostDataType [USBDeviceKeyProductVersion],Report key observed
 System Information,USB device Power Sink Capability,W and mA,device by location ID,missing,,C3,SPUSBHostReporter/properties [USBDeviceKeyPowerSinkCapability],Declaration only
-System Information,USB device Power Allocated,W and mA,device by location ID,missing,,C3,SPUSBHostReporter/properties [USBDeviceKeyPowerAllocation],Declaration only
+System Information,USB device Power Allocated,W and mA,device by location ID,missing,,C3,SPUSBHostDataType [USBDeviceKeyPowerAllocation],Report key observed
 System Information,USB device Driver,text,device by location ID,missing,,C3,SPUSBHostDataType [Driver],Report key observed
-System Information,Accessibility Cursor Magnification,text,Mac,missing,,C3,SPUniversalAccessReporter/properties [cursor_mag],Declaration only
-System Information,Accessibility Display,text,Mac,missing,,C3,SPUniversalAccessReporter/properties [display],Declaration only
-System Information,Accessibility Flash Screen,text,Mac,missing,,C3,SPUniversalAccessReporter/properties [flash_screen],Declaration only
-System Information,Accessibility Mouse Keys,text,Mac,missing,,C3,SPUniversalAccessReporter/properties [mouse_keys],Declaration only
-System Information,Accessibility Slow Keys,text,Mac,missing,,C3,SPUniversalAccessReporter/properties [slow_keys],Declaration only
-System Information,Accessibility Sticky Keys,text,Mac,missing,,C3,SPUniversalAccessReporter/properties [sticky_keys],Declaration only
-System Information,Accessibility VoiceOver,text,Mac,missing,,C3,SPUniversalAccessReporter/properties [voiceover],Declaration only
+System Information,Accessibility Cursor Magnification,text,Mac,missing,,C3,SPUniversalAccessDataType [cursor_mag],Report key observed
+System Information,Accessibility Display,text,Mac,missing,,C3,SPUniversalAccessDataType [display],Report key observed
+System Information,Accessibility Flash Screen,text,Mac,missing,,C3,SPUniversalAccessDataType [flash_screen],Report key observed
+System Information,Accessibility Mouse Keys,text,Mac,missing,,C3,SPUniversalAccessDataType [mouse_keys],Report key observed
+System Information,Accessibility Slow Keys,text,Mac,missing,,C3,SPUniversalAccessDataType [slow_keys],Report key observed
+System Information,Accessibility Sticky Keys,text,Mac,missing,,C3,SPUniversalAccessDataType [sticky_keys],Report key observed
+System Information,Accessibility VoiceOver,text,Mac,missing,,C3,SPUniversalAccessDataType [voiceover],Report key observed
 System Information,Accessibility zoom,text,Mac,missing,,C3,SPUniversalAccessReporter/properties [zoom],Declaration only
-System Information,Accessibility Zoom Mode,state,Mac,missing,,C3,SPUniversalAccessReporter/properties [zoomMode],Declaration only
+System Information,Accessibility Zoom Mode,state,Mac,missing,,C3,SPUniversalAccessDataType [zoomMode],Report key observed
 System Information,iBridge controller Model Name,text,iBridge controller by report entry,missing,,C3,SPiBridgeReporter/properties [ibridge_model_name],Declaration only
 System Information,iBridge controller Model Identifier,ID,iBridge controller by report entry,missing,,C3,SPiBridgeDataType [ibridge_model_identifier_top],Report key observed
 System Information,iBridge controller Firmware Version,version,iBridge controller by report entry,missing,,C3,SPiBridgeDataType [ibridge_build],Report key observed
@@ -1180,9 +1203,9 @@ Stats,Uptime,duration,Mac,recorded,T.continuous_ns,Acquisition,v3.1.4/Modules/CP
 Stats,1 minute load average,count,Mac,recorded,M.load_average_1,Acquisition,v3.1.4/Modules/CPU/popup.swift,
 Stats,5 minute load average,count,Mac,recorded,M.load_average_5,Acquisition,v3.1.4/Modules/CPU/popup.swift,
 Stats,15 minute load average,count,Mac,recorded,M.load_average_15,Acquisition,v3.1.4/Modules/CPU/popup.swift,
-Stats,GPU utilization,%,selected GPU,recorded,L.GpuActive,Reader,v3.1.4/Modules/GPU/popup.swift,
-Stats,Renderer utilization,%,selected GPU,missing,,C3,v3.1.4/Modules/GPU/main.swift,M5 Pro IOAccelerator exposes Renderer Utilization %. Sampling window unverified
-Stats,Tiler utilization,%,selected GPU,missing,,C3,v3.1.4/Modules/GPU/main.swift,M5 Pro IOAccelerator exposes Tiler Utilization %. Sampling window unverified
+Stats,GPU utilization,%,selected GPU,recorded,M.gpu_device_percent+D.gpu_registry_id,Acquisition,v3.1.4/Modules/GPU/reader.swift,Driver percentage on one accelerator. IOReport busy time can differ.
+Stats,Renderer utilization,%,selected GPU,recorded,M.gpu_renderer_percent+D.gpu_registry_id,Acquisition,v3.1.4/Modules/GPU/reader.swift,One built-in accelerator. Driver window unknown. The two percentages can overlap.
+Stats,Tiler utilization,%,selected GPU,recorded,M.gpu_tiler_percent+D.gpu_registry_id,Acquisition,v3.1.4/Modules/GPU/reader.swift,One built-in accelerator. Driver window unknown. The two percentages can overlap.
 Stats,Neural Engine utilization,%,Mac,missing,,C3,v3.1.4/Modules/GPU/popup.swift,
 Stats,GPU memory usage,bytes,selected GPU,recorded,M.gpu_memory_in_use_bytes,Acquisition,v3.1.4/Modules/GPU/popup.swift,
 Stats,Frame rate,frames/s,GPU dashboard,missing,,C3,v3.1.4/Modules/GPU/popup.swift,
@@ -1283,13 +1306,13 @@ Stats,Charge level,%,UPS by name,missing,,C3,v3.1.4/Modules/Battery/main.swift,
 Stats,Power source,state,UPS by name,missing,,C3,v3.1.4/Modules/Battery/main.swift,
 Stats,Charging state,state,UPS by name,missing,,C3,v3.1.4/Modules/Battery/main.swift,
 Stats,Battery level,%,Bluetooth device and component,missing,,C3,v3.1.4/Modules/Bluetooth/popup.swift,
-Stats,Temperature,°C or °F,sensor key,missing,D.sensor_key+L.CpuCelsius+L.GpuCelsius+L.SocCelsius,C3,v3.1.4/Modules/Sensors/values.swift,Only the hottest usable sensor per group survives each tick
+Stats,Temperature,°C or °F,SMC temperature sensor by key,recorded,D.sensor_celsius+D.sensor_age_ns+D.sensor_count,Acquisition,v3.1.4/Modules/Sensors/readers.swift,SMC float keys starting with T. Excludes optional HID readings. Check age and availability.
 Stats,Voltage,V,sensor key,missing,,C3,v3.1.4/Modules/Sensors/values.swift,
 Stats,Current,A,sensor key,missing,,C3,v3.1.4/Modules/Sensors/values.swift,
 Stats,Power,W,sensor key,missing,,C3,v3.1.4/Modules/Sensors/values.swift,
 Stats,Component power,W,"Apple silicon component (CPU, GPU, ANE, RAM, PCI)",missing,L.GpuPower,C3,v3.1.4/Modules/Sensors/readers.swift,
-Stats,Average temperature,°C or °F,"sensor group (CPU, GPU, SoC)",missing,L.CpuCelsius+L.GpuCelsius+L.SocCelsius,C3,v3.1.4/Modules/Sensors/readers.swift,
-Stats,Hottest temperature,°C or °F,"sensor group (CPU, GPU, SoC)",missing,L.CpuCelsius+L.GpuCelsius+L.SocCelsius,C3,v3.1.4/Modules/Sensors/readers.swift,
+Stats,Average temperature,°C or °F,"sensor group (CPU, GPU, SoC)",missing,L.CpuCelsius+L.GpuCelsius+L.SocCelsius,C3,v3.1.4/Modules/Sensors/readers.swift,Stats selects sensors by group and can include HID values.
+Stats,Hottest temperature,°C or °F,"sensor group (CPU, GPU, SoC)",missing,L.CpuCelsius+L.GpuCelsius+L.SocCelsius,C3,v3.1.4/Modules/Sensors/readers.swift,Stats selects sensors by group and can include HID values.
 Stats,System energy,Wh,Mac since first PSTR reading,missing,M.power_watts,C3,v3.1.4/Modules/Sensors/readers.swift,
 Stats,Average system power,W,Mac since first PSTR reading,missing,M.power_watts,C3,v3.1.4/Modules/Sensors/readers.swift,
 Stats,Fan speed,RPM,fan by name,missing,M.fan_rpm,C3,v3.1.4/Modules/Sensors/popup.swift,
@@ -1302,10 +1325,11 @@ Stats,CPU usage,%,signed-in remote device,missing,,Product,v3.1.4/Modules/Remote
 Stats,RAM usage,%,signed-in remote device,missing,,Product,v3.1.4/Modules/Remote/popup.swift,
 Stats,GPU usage,%,signed-in remote device,missing,,Product,v3.1.4/Modules/Remote/popup.swift,
 Stats,Disk usage,%,signed-in remote device,missing,,Product,v3.1.4/Modules/Remote/popup.swift,
+Stats,Temperature,°C or °F,optional HID sensor by name,missing,,C3,v3.1.4/Modules/Sensors/readers.swift,HID names cannot be recovered from SMC keys.
 iStat Menus,CPU usage,%,Mac,recorded,L.CpuBusy,Reader,https://bjango.com/mac/istatmenus/,
 iStat Menus,User CPU,%,Mac,recorded,M.cpu_user_ticks+M.cpu_nice_ticks+M.cpu_idle_ticks+M.cpu_system_ticks,Acquisition,https://bjango.com/images/mac/istatmenus7/menus-1.avif,
 iStat Menus,System CPU,%,Mac,recorded,M.cpu_system_ticks+M.cpu_user_ticks+M.cpu_nice_ticks+M.cpu_idle_ticks,Acquisition,https://bjango.com/images/mac/istatmenus7/menus-1.avif,
-iStat Menus,CPU usage,%,core class (efficiency or performance),recorded,L.CpuLevelBusy(Fastest)+L.CpuLevelBusy(Slower),Reader,https://bjango.com/images/mac/istatmenus7/menus-1.avif,
+iStat Menus,CPU usage,%,"core class (efficiency, performance or super)",recorded,L.CpuLevelBusy(Fastest)+L.CpuLevelBusy(Slower),Reader,https://bjango.com/images/mac/istatmenus7/menus-1.avif,
 iStat Menus,CPU usage,%,individual CPU core,recorded,L.LogicalCpuBusy(0),Reader,https://bjango.com/mac/istatmenus/,
 iStat Menus,CPU frequency,GHz,Mac,missing,L.CpuLevelFrequency(Fastest)+L.CpuLevelFrequency(Slower),C3,https://bjango.com/images/mac/istatmenus7/menus-1.avif,
 iStat Menus,CPU temperature,degrees,Mac,recorded,L.CpuCelsius,Reader,https://bjango.com/images/mac/istatmenus7/menus-1.avif,
@@ -1347,7 +1371,7 @@ iStat Menus,Network location,text,Mac,missing,,C3,https://bjango.com/mac/istatme
 iStat Menus,Ping destination,address,connectivity target,missing,,C3,https://bjango.com/mac/istatmenus/versionhistory/,
 iStat Menus,Ping time,duration,connectivity target,missing,,C3,https://bjango.com/mac/istatmenus/versionhistory/,
 iStat Menus,Internet connection,state,Mac,missing,,C3,https://bjango.com/mac/istatmenus/,
-iStat Menus,Temperature,degrees,"named sensor (airflow, battery, CPU core and others)",missing,L.CpuCelsius+L.GpuCelsius+L.SocCelsius,C3,https://bjango.com/images/mac/istatmenus7/menus-2.avif,
+iStat Menus,Temperature,degrees,"named sensor (airflow, battery, CPU core and others)",missing,D.sensor_celsius+D.sensor_age_ns+D.sensor_count,C3,https://bjango.com/images/mac/istatmenus7/menus-2.avif,SMC keys alone do not establish the named location or group.
 iStat Menus,Drive temperature,degrees,supported drive,missing,,C3,https://bjango.com/mac/istatmenus/,
 iStat Menus,Voltage,V,named sensor,missing,,C3,https://bjango.com/mac/istatmenus/,
 iStat Menus,Current,A,named sensor,missing,,C3,https://bjango.com/mac/istatmenus/,
@@ -1356,7 +1380,7 @@ iStat Menus,Fan speed,RPM,fan by name,missing,M.fan_rpm,C3,https://bjango.com/ma
 iStat Menus,Fan on or off,state,fan by name,missing,M.fan_rpm,C3,https://bjango.com/images/mac/istatmenus7/istatmenus7-mediakit.zip,
 iStat Menus,Charge level,%,internal battery,recorded,L.BatteryCharge,Reader,https://bjango.com/images/mac/istatmenus7/menus-2.avif,
 iStat Menus,Battery health,%,internal battery,recorded,L.BatteryHealth,Reader,https://bjango.com/images/mac/istatmenus7/menus-2.avif,
-iStat Menus,Battery time estimate,h:mm,internal battery,missing,,C3,https://bjango.com/images/mac/istatmenus7/menus-2.avif,Direction unspecified in image
+iStat Menus,Battery time estimate,h:mm,internal battery,missing,,C3,https://bjango.com/help/istatmenus7/power/,Time until drained on battery.
 iStat Menus,Charging state,state,internal battery,recorded,M.battery_charging,Acquisition,https://bjango.com/mac/istatmenus/,
 iStat Menus,Energy mode,state,Mac,missing,,C3,https://bjango.com/images/mac/istatmenus7/menus-2.avif,
 iStat Menus,Significant energy use,flag,app by name,missing,P.energy_nj,C2,https://bjango.com/images/mac/istatmenus7/istatmenus7-mediakit.zip,
@@ -1385,9 +1409,24 @@ iStat Menus,Golden hour,time,city and date,missing,,Product,https://bjango.com/m
 iStat Menus,Solar altitude,degrees,city and time,missing,,Product,https://bjango.com/mac/istatmenus/versionhistory/,
 iStat Menus,Lunar altitude,degrees,city and time,missing,,Product,https://bjango.com/mac/istatmenus/versionhistory/,
 iStat Menus,Moon phase,phase,city and date,missing,,Product,https://bjango.com/images/mac/istatmenus7/istatmenus7-mediakit.zip,
-TG Pro,Temperature,°C or °F,"named sensor (CPU core, GPU region, battery, memory, power, port and others)",missing,L.CpuCelsius+L.GpuCelsius+L.SocCelsius,C3,https://www.tunabellysoftware.com/tgpro/,
+iStat Menus,DNS server,address,network service,missing,,C3,https://bjango.com/mac/istatmenus/versionhistory/,
+iStat Menus,Daylight difference,duration,city,missing,,Product,https://bjango.com/mac/istatmenus/versionhistory/,
+iStat Menus,Week number,number,calendar date,missing,,Product,https://bjango.com/mac/istatmenus/versionhistory/,
+iStat Menus,Idle CPU,%,Mac,recorded,M.cpu_idle_ticks+M.cpu_user_ticks+M.cpu_system_ticks+M.cpu_nice_ticks,Acquisition,https://bjango.com/help/istatmenus7/glossary/,Glossary definition.
+iStat Menus,Active GPU,type,Mac with multiple GPUs,missing,,C3,https://bjango.com/help/istatmenus7/cpugpu/,
+iStat Menus,Purgeable space,bytes,disk by name,missing,,C3,https://bjango.com/help/istatmenus7/disks/,Optional disk space component.
+iStat Menus,Combined memory,bytes,App with child processes,missing,A.footprint_bytes,C2,https://bjango.com/help/istatmenus7/memory/,Bundle grouping cannot guarantee the same process tree.
+iStat Menus,CPU frequency,GHz,core class,recorded,L.CpuLevelFrequency(Fastest)+L.CpuLevelFrequency(Slower),Reader,https://bjango.com/images/help/istatmenus7/fan-menu-manual.png,Flightdeck reports active frequency.
+iStat Menus,CPU temperature,degrees,core class,missing,D.sensor_celsius,C3,https://bjango.com/images/help/istatmenus7/fan-menu-manual.png,Sensor mapping and aggregation unknown.
+iStat Menus,Total power,W,Mac,recorded,L.Power,Reader,https://bjango.com/images/help/istatmenus7/fan-menu-manual.png,Reference provider unconfirmed.
+iStat Menus,Graphics power,W,Mac,recorded,L.GpuPower,Reader,https://bjango.com/images/help/istatmenus7/fan-menu-manual.png,Reference provider unconfirmed.
+iStat Menus,Display power,W,Mac,missing,,C3,https://bjango.com/images/help/istatmenus7/fan-menu-manual.png,Whole-machine power cannot isolate this component.
+iStat Menus,CPU power,W,Mac,missing,,C3,https://bjango.com/images/help/istatmenus7/fan-menu-manual.png,Whole-machine power cannot isolate this component.
+iStat Menus,Control mode,state,fan control,missing,,C3,https://bjango.com/images/help/istatmenus7/fan-menu-manual.png,A target can differ from actual fan speed.
+iStat Menus,Manual target,%,fan control,missing,,C3,https://bjango.com/images/help/istatmenus7/fan-menu-manual.png,A target can differ from actual fan speed.
+TG Pro,Temperature,°C or °F,"named sensor (CPU core, GPU region, battery, memory, power, port and others)",missing,D.sensor_celsius+D.sensor_age_ns+D.sensor_count,C3,https://www.tunabellysoftware.com/tgpro/,SMC keys alone do not establish the named location or group.
 TG Pro,Drive temperature,°C or °F,SMART drive,missing,,C3,https://www.tunabellysoftware.com/tgpro/,Depends on drive support
-TG Pro,Maximum temperature,°C or °F,named sensor since reset,missing,L.CpuCelsius+L.GpuCelsius+L.SocCelsius,C3,https://www.tunabellysoftware.com/support/tgpro_tutorial/,
+TG Pro,Maximum temperature,°C or °F,named sensor since reset,missing,D.sensor_celsius+D.sensor_age_ns+D.sensor_count,C3,https://www.tunabellysoftware.com/support/tgpro_tutorial/,SMC keys alone do not establish the named location or group.
 TG Pro,Average computer temperature,°C or °F,Mac,missing,L.CpuCelsius+L.GpuCelsius+L.SocCelsius,C3,https://www.tunabellysoftware.com/tgpro/assets/hero-m5-pro-main-window.png,
 TG Pro,CPU summary temperature,°C or °F,CPU,missing,L.CpuCelsius+L.GpuCelsius+L.SocCelsius,C3,https://www.tunabellysoftware.com/tgpro/assets/hero-m5-pro-main-window.png,Aggregation unconfirmed
 TG Pro,Fan speed,RPM,fan by name,missing,M.fan_rpm,C3,https://www.tunabellysoftware.com/tgpro/assets/hero-m5-pro-main-window.png,
@@ -1401,6 +1440,14 @@ TG Pro,Normal or forced shutdown,state,last shutdown,missing,,C3,https://www.tun
 TG Pro,Battery condition,state,internal battery,missing,,C3,https://www.tunabellysoftware.com/support/tgpro_tutorial/,
 TG Pro,Battery errors,error,internal battery,missing,,C3,https://www.tunabellysoftware.com/support/tgpro_tutorial/,
 TG Pro,Charge cycles,count,internal battery,recorded,M.battery_cycle_count,Acquisition,https://www.tunabellysoftware.com/support/tgpro_tutorial/,
+TG Pro,Model identifier,ID,Mac,recorded,F.model,Acquisition,https://www.tunabellysoftware.com/tgpro/assets/tgpro-email-alert.png,
+TG Pro,Host name,text,Mac,missing,,C3,https://www.tunabellysoftware.com/tgpro/assets/tgpro-email-alert.png,
+TG Pro,OS version,version,Mac,missing,,C3,https://www.tunabellysoftware.com/tgpro/assets/tgpro-email-alert.png,
+TG Pro,OS build,ID,Mac,missing,,C3,https://www.tunabellysoftware.com/tgpro/assets/tgpro-email-alert.png,
+TG Pro,Average CPU temperature,°C or °F,CPU sensors,missing,D.sensor_celsius,C3,https://www.tunabellysoftware.com/support/tgpro_tutorial/#fan_control_auto_boost_rule,Auto Boost input. CPU sensor set unconfirmed.
+TG Pro,Highest CPU temperature,°C or °F,CPU sensors,missing,L.CpuCelsius,C3,https://www.tunabellysoftware.com/support/tgpro_tutorial/#fan_control_auto_boost_rule,Auto Boost input. CPU sensor set unconfirmed.
+TG Pro,Relative CPU temperature,degrees,supported Intel Xeon CPU,missing,,C3,https://www.tunabellysoftware.com/support/tgpro_tutorial/#temp_areas,Signed distance to ProcHot.
+TG Pro,Over alert threshold,state,named sensor,missing,,C3,https://www.tunabellysoftware.com/support/tgpro_tutorial/#logging,Depends on the configured limit.
 Stats,Connection status,state,signed-in remote host,missing,,Product,v3.1.4/Modules/Remote/popup.swift,
 TMOG,Kernel CPU,%,Mac,recorded,M.cpu_system_ticks+M.cpu_user_ticks+M.cpu_nice_ticks+M.cpu_idle_ticks,Acquisition,https://tmog.org/assets/screenshots/summary.webp,
 TMOG,Provider health,state,Mac,missing,,C3,https://tmog.org/assets/screenshots/summary.webp,
@@ -1507,6 +1554,13 @@ TMOG,Hardware address,text,Network interface by name,missing,,C3,https://tmog.or
 TMOG,IPv4 address,text,Network interface by name,missing,,C3,https://tmog.org/assets/screenshots/network.webp,Combined view shows placeholders for individual addresses
 TMOG,IPv6 address,text,Network interface by name,missing,,C3,https://tmog.org/assets/screenshots/network.webp,Combined view shows placeholders for individual addresses
 TMOG,Startup disk free space,B,Boot volume,missing,,C3,https://www.tmog.org/release-notes.html,
+TMOG,Chip,text,Mac,recorded,F.chip,Acquisition,https://store.tmog.org/assets/flight-recorder-poster.jpg,
+TMOG,Core count,count,core class,recorded,F.levels,Acquisition,https://store.tmog.org/assets/flight-recorder-poster.jpg,
+TMOG,CPU utilization,%,core class,recorded,L.CpuLevelBusy(Fastest)+L.CpuLevelBusy(Slower),Reader,https://store.tmog.org/assets/flight-recorder-poster.jpg,
+TMOG,Exposed port,port,local connection,missing,,C4,https://store.tmog.org/licenses,Pro feature description. Exact columns unverified.
+TMOG,Size,bytes,installed app,missing,,C3,https://store.tmog.org/licenses,Pro feature description. Exact columns unverified.
+TMOG,Size,bytes,largest file,missing,,C4,https://store.tmog.org/licenses,Pro feature description. Exact columns unverified.
+TMOG,Location,path,largest file,missing,,C4,https://store.tmog.org/licenses,Pro feature description. Exact columns unverified.
 btop,CPU utilization,%,Mac,recorded,L.CpuBusy,Reader,v1.4.8/src/osx/btop_collect.cpp,
 btop,User CPU,%,Mac,recorded,M.cpu_user_ticks+M.cpu_nice_ticks+M.cpu_idle_ticks+M.cpu_system_ticks,Acquisition,v1.4.8/src/osx/btop_collect.cpp,
 btop,Nice CPU,%,Mac,recorded,M.cpu_nice_ticks+M.cpu_user_ticks+M.cpu_idle_ticks+M.cpu_system_ticks,Acquisition,v1.4.8/src/osx/btop_collect.cpp,
@@ -1526,7 +1580,7 @@ btop,Time to empty,s,First power source,missing,,C3,v1.4.8/src/osx/btop_collect.
 btop,Battery status,state,First power source,missing,M.battery_charging,C3,v1.4.8/src/osx/btop_collect.cpp,
 btop,GPU active clock,MHz,Integrated GPU on Apple silicon,missing,,C3,v1.4.8/src/osx/btop_collect.cpp,Requires GPU support in build and working telemetry
 btop,GPU utilization,%,Integrated GPU on Apple silicon,recorded,L.GpuActive,Reader,v1.4.8/src/osx/btop_collect.cpp,Requires GPU support in build and working telemetry
-btop,GPU temperature,°C,Integrated GPU on Apple silicon,recorded,L.GpuCelsius,Reader,v1.4.8/src/osx/btop_collect.cpp,Requires GPU support in build and working telemetry
+btop,Mean GPU sensor temperature,°C,Integrated GPU on Apple silicon,missing,L.GpuCelsius,C3,v1.4.8/src/osx/btop_collect.cpp,btop averages HID temperatures. Flightdeck shows the hottest usable GPU key.
 btop,GPU power,W,Integrated GPU on Apple silicon,recorded,L.GpuPower,Reader,v1.4.8/src/osx/btop_collect.cpp,Requires GPU support in build and working telemetry
 btop,GPU name,text,Integrated GPU on Apple silicon,missing,,C3,v1.4.8/src/osx/btop_collect.cpp,Requires GPU support in build and working telemetry
 btop,Relative GPU power,%,Integrated GPU on Apple silicon,missing,,C3,v1.4.8/src/osx/btop_collect.cpp,Reference starts at 20 W and rises with observed power
@@ -1582,7 +1636,7 @@ btop,Disk bytes written,B,Process by PID,missing,P.disk_written_bytes,C2,v1.4.8/
 btop,CPU usage,%,Process by PID,recorded,P.user_ns+P.system_ns+T.elapsed_ns,Acquisition,v1.4.8/src/osx/btop_collect.cpp,Configurable denominator of one core or all cores
 btop,Resident memory share,%,Process by PID,recorded,P.resident_bytes+F.memory_bytes,Acquisition,v1.4.8/src/btop_draw.cpp,
 Mac Performance Monitor,CPU utilization,%,Mac,recorded,L.CpuBusy,Reader,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,
-Mac Performance Monitor,GPU utilization,%,Mac,recorded,L.GpuActive,Reader,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,
+Mac Performance Monitor,GPU utilization,%,Mac,recorded,M.gpu_device_percent+D.gpu_registry_id,Acquisition,v2.9.0.317/Sources/MacPerfMonitorCore/Sampling/GPUReader.swift,Driver percentage on one accelerator. IOReport busy time can differ.
 Mac Performance Monitor,Busiest disk utilization,%,Mac,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,
 Mac Performance Monitor,Load average 1 min,tasks,Mac,recorded,M.load_average_1,Acquisition,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,
 Mac Performance Monitor,Load average 5 min,tasks,Mac,recorded,M.load_average_5,Acquisition,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,
@@ -1591,7 +1645,7 @@ Mac Performance Monitor,Memory pressure index,index,Mac,missing,M.memory_pressur
 Mac Performance Monitor,App memory,B,Mac,recorded,L.MemoryApp,Reader,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,
 Mac Performance Monitor,Wired memory,B,Mac,recorded,M.memory_wired_bytes,Acquisition,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,
 Mac Performance Monitor,Compressed memory,B,Mac,recorded,M.memory_compressed_bytes,Acquisition,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,
-Mac Performance Monitor,Cached files,B,Mac,missing,M.memory_file_backed_bytes+M.memory_purgeable_bytes,C3,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,
+Mac Performance Monitor,Cached files,B,Mac,recorded,M.memory_file_backed_bytes+M.memory_purgeable_bytes,Reader,v2.9.0.317/Sources/MacPerfMonitorCore/Sampling/Taxonomy.swift,File-backed plus purgeable bytes.
 Mac Performance Monitor,Swap used,B,Mac,recorded,M.swap_used_bytes,Acquisition,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,
 Mac Performance Monitor,Network download rate,B/s,Mac,recorded,L.NetworkReceived,Reader,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,
 Mac Performance Monitor,Network upload rate,B/s,Mac,recorded,L.NetworkSent,Reader,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,
@@ -1602,7 +1656,7 @@ Mac Performance Monitor,Disk write operations,ops/s,Mac,recorded,L.DiskWrites,Re
 Mac Performance Monitor,Disk read service time,ms,Mac,recorded,L.DiskReadLatency,Reader,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,
 Mac Performance Monitor,Disk write service time,ms,Mac,recorded,L.DiskWriteLatency,Reader,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,
 Mac Performance Monitor,GPU power,W,Mac,recorded,L.GpuPower,Reader,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,
-Mac Performance Monitor,Neural Engine power,W,Mac,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,
+Mac Performance Monitor,Neural Engine power,W,Mac,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,Reference uses privileged powermetrics. Neural Engine time is a separate counter.
 Mac Performance Monitor,Neural Engine time,ms/s,Mac,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,
 Mac Performance Monitor,CPU die temperature,°C,Mac,recorded,L.CpuCelsius,Reader,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,
 Mac Performance Monitor,GPU die temperature,°C,Mac,recorded,L.GpuCelsius,Reader,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,
@@ -1615,7 +1669,7 @@ Mac Performance Monitor,SSD temperature,°C,Mac,missing,,C3,v2.9.0.317/Sources/M
 Mac Performance Monitor,Wireless temperature,°C,Mac,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,
 Mac Performance Monitor,Other sensor temperature,°C,Mac,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,
 Mac Performance Monitor,Fastest fan speed,rpm,Mac,recorded,M.fan_rpm,Acquisition,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,
-Mac Performance Monitor,Thermal state,state,Mac,recorded,D.thermal_state,Acquisition,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,Flightdeck uses Foundation. Reference provider unconfirmed.
+Mac Performance Monitor,Thermal state,state,Mac,recorded,D.thermal_state,Acquisition,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,Foundation thermalState in MacPerfMonitorCore/Sampling/Sampler.swift.
 Mac Performance Monitor,Boot volume free,B,Boot volume,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,
 Mac Performance Monitor,Boot volume capacity,B,Boot volume,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,
 Mac Performance Monitor,CPU usage,%,Process by PID and start time,recorded,P.user_ns+P.system_ns+T.elapsed_ns,Acquisition,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,
@@ -1642,20 +1696,20 @@ Mac Performance Monitor,Parent PID,ID,Process by PID and start time,missing,,C2,
 Mac Performance Monitor,Bundle ID,ID,Process by PID and start time,missing,I.app_path,C2,v2.9.0.317/Sources/MacPerfMonitorCore/Models/ProcessSample.swift,
 Mac Performance Monitor,Signing team ID,ID,Process by PID and start time,missing,,C2,v2.9.0.317/Sources/MacPerfMonitorCore/Models/ProcessSample.swift,
 Mac Performance Monitor,User ID,ID,Process by PID and start time,missing,,C2,v2.9.0.317/Sources/MacPerfMonitorCore/Models/ProcessSample.swift,
-Mac Performance Monitor,Coalition ID,ID,Process by PID and start time,missing,E.coalition,C2,v2.9.0.317/Sources/MacPerfMonitorCore/Models/ProcessSample.swift,
-Mac Performance Monitor,Responsible PID,ID,Process by PID and start time,missing,,C2,v2.9.0.317/Sources/MacPerfMonitorCore/Models/ProcessSample.swift,
+Mac Performance Monitor,Coalition ID,ID,Process by PID and start time,missing,E.coalition,C2,v2.9.0.317/Sources/MacPerfMonitorCore/Models/ProcessSample.swift,Model field. Display as a separate value unconfirmed.
+Mac Performance Monitor,Responsible PID,ID,Process by PID and start time,missing,,C2,v2.9.0.317/Sources/MacPerfMonitorCore/Models/ProcessSample.swift,Model field. Display as a separate value unconfirmed.
 Mac Performance Monitor,Process start,timestamp,Process by PID and start time,missing,I.start_awake_ns,C2,v2.9.0.317/Sources/MacPerfMonitorCore/Models/ProcessSample.swift,
-Mac Performance Monitor,Last GPU activity,timestamp,Process by PID and start time,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/ProcessSample.swift,
+Mac Performance Monitor,Last GPU activity,elapsed time,Process by PID and start time,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/ProcessOutlineTable.swift,ProcessOutlineTable shows elapsed time since the last activity.
 Mac Performance Monitor,Process name,text,Process by PID and start time,recorded,I.executable_name,Acquisition,v2.9.0.317/Sources/MacPerfMonitorCore/Models/ProcessSample.swift,
 Mac Performance Monitor,Executable path,text,Process by PID and start time,missing,I.executable_name+I.app_path,C2,v2.9.0.317/Sources/MacPerfMonitorCore/Models/ProcessSample.swift,
 Mac Performance Monitor,Command label,text,Process by PID and start time,missing,,C2,v2.9.0.317/Sources/MacPerfMonitorCore/Models/ProcessSample.swift,
 Mac Performance Monitor,Architecture,text,Process by PID and start time,missing,,C2,v2.9.0.317/Sources/MacPerfMonitorCore/Models/ProcessSample.swift,
-Mac Performance Monitor,Data source,text,Process by PID and start time,missing,,C2,v2.9.0.317/Sources/MacPerfMonitorCore/Models/ProcessSample.swift,
+Mac Performance Monitor,Data source,text,Process by PID and start time,missing,,C2,v2.9.0.317/Sources/MacPerfMonitorCore/Models/ProcessSample.swift,Model field. Display as a separate value unconfirmed.
 Mac Performance Monitor,Translated,state,Process by PID and start time,missing,,C2,v2.9.0.317/Sources/MacPerfMonitorCore/Models/ProcessSample.swift,
 Mac Performance Monitor,Suspended,state,Process by PID and start time,missing,,C2,v2.9.0.317/Sources/MacPerfMonitorCore/Models/ProcessSample.swift,
 Mac Performance Monitor,Footprint readable,state,Process by PID and start time,recorded,P.footprint_bytes,Acquisition,v2.9.0.317/Sources/MacPerfMonitorCore/Models/ProcessSample.swift,
 Mac Performance Monitor,Nice value,nice,Process by PID and start time,missing,,C2,v2.9.0.317/Sources/MacPerfMonitorCore/Models/ProcessSample.swift,
-Mac Performance Monitor,GPU time,ns,Process by PID and start time,missing,C.gpu_ns,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/ProcessSample.swift,
+Mac Performance Monitor,GPU time,ns,Process by PID and start time,missing,C.gpu_ns,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/ProcessSample.swift,Model field. Display as a separate value unconfirmed.
 Mac Performance Monitor,Disk bytes read,B,Process by PID and start time,missing,P.disk_read_bytes,C2,v2.9.0.317/Sources/MacPerfMonitorCore/Models/ProcessSample.swift,
 Mac Performance Monitor,Disk bytes written,B,Process by PID and start time,missing,P.disk_written_bytes,C2,v2.9.0.317/Sources/MacPerfMonitorCore/Models/ProcessSample.swift,
 Mac Performance Monitor,Mean CPU,%,Process group over selected interval,missing,A.cpu_ns,C2,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/GroupReport.swift,
@@ -1679,13 +1733,13 @@ Mac Performance Monitor,Core user CPU,%,Core by index,recorded,M.cpu_user_ticks+
 Mac Performance Monitor,Core system CPU,%,Core by index,recorded,M.cpu_system_ticks+M.cpu_user_ticks+M.cpu_nice_ticks+M.cpu_idle_ticks,Acquisition,v2.9.0.317/Sources/MacPerfMonitorCore/Models/CPUSample.swift,
 Mac Performance Monitor,Core class,state,Core by index,missing,F.levels,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/CPUSample.swift,
 Mac Performance Monitor,Physical memory,B,Mac,recorded,F.memory_bytes,Acquisition,v2.9.0.317/Sources/MacPerfMonitorCore/Models/SystemSample.swift,
-Mac Performance Monitor,Free memory,B,Mac,recorded,M.memory_free_bytes,Acquisition,v2.9.0.317/Sources/MacPerfMonitorCore/Models/SystemSample.swift,
+Mac Performance Monitor,Free memory,B,Mac,recorded,M.memory_free_bytes,Acquisition,v2.9.0.317/Sources/MacPerfMonitorCore/Models/SystemSample.swift,Raw model field. The dashboard calculates a separate remainder.
 Mac Performance Monitor,Active memory,B,Mac,recorded,M.memory_active_bytes,Acquisition,v2.9.0.317/Sources/MacPerfMonitorCore/Models/SystemSample.swift,
 Mac Performance Monitor,Inactive memory,B,Mac,recorded,M.memory_inactive_bytes,Acquisition,v2.9.0.317/Sources/MacPerfMonitorCore/Models/SystemSample.swift,
 Mac Performance Monitor,Speculative memory,B,Mac,recorded,M.memory_speculative_bytes,Acquisition,v2.9.0.317/Sources/MacPerfMonitorCore/Models/SystemSample.swift,
 Mac Performance Monitor,Uncompressed size of compressed pages,B,Mac,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/SystemSample.swift,
 Mac Performance Monitor,Swap total,B,Mac,recorded,M.swap_total_bytes,Acquisition,v2.9.0.317/Sources/MacPerfMonitorCore/Models/SystemSample.swift,
-Mac Performance Monitor,Memory page size,B,Mac,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/SystemSample.swift,hw.pagesize and vm_stat agreed on 16384 bytes on the M5 Pro
+Mac Performance Monitor,Memory page size,B,Mac,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Hardware/HardwareNativeReaders.swift,hw.pagesize and vm_stat agreed on 16384 bytes on the M5 Pro
 Mac Performance Monitor,Memory pressure,state,Mac,recorded,M.memory_pressure,Acquisition,v2.9.0.317/Sources/MacPerfMonitorCore/Models/SystemSample.swift,
 Mac Performance Monitor,Pressure sample valid,state,Mac,recorded,M.memory_pressure,Acquisition,v2.9.0.317/Sources/MacPerfMonitorCore/Models/SystemSample.swift,
 Mac Performance Monitor,Swap sample valid,state,Mac,recorded,M.swap_used_bytes,Acquisition,v2.9.0.317/Sources/MacPerfMonitorCore/Models/SystemSample.swift,
@@ -1738,15 +1792,15 @@ Mac Performance Monitor,Accessory charging,state,Accessory by device ID and part
 Mac Performance Monitor,Accessory connected,state,Accessory by device ID and part,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/System/AccessoryBatteryReader.swift,
 Mac Performance Monitor,Accessory name,text,Accessory by device ID and part,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/System/AccessoryBatteryReader.swift,
 Mac Performance Monitor,Accessory type,text,Accessory by device ID and part,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/System/AccessoryBatteryReader.swift,
-Mac Performance Monitor,Renderer utilization,%,Integrated GPU,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/GPUSample.swift,M5 Pro IOAccelerator exposes Renderer Utilization %. Sampling window unverified
-Mac Performance Monitor,Tiler utilization,%,Integrated GPU,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/GPUSample.swift,M5 Pro IOAccelerator exposes Tiler Utilization %. Sampling window unverified
+Mac Performance Monitor,Renderer utilization,%,Integrated GPU,recorded,M.gpu_renderer_percent+D.gpu_registry_id,Acquisition,v2.9.0.317/Sources/MacPerfMonitor/Views/GPUMenuBarContentView.swift,One built-in accelerator. Driver window unknown. The two percentages can overlap.
+Mac Performance Monitor,Tiler utilization,%,Integrated GPU,recorded,M.gpu_tiler_percent+D.gpu_registry_id,Acquisition,v2.9.0.317/Sources/MacPerfMonitor/Views/GPUMenuBarContentView.swift,One built-in accelerator. Driver window unknown. The two percentages can overlap.
 Mac Performance Monitor,Active residency,%,Integrated GPU,recorded,L.GpuActive,Reader,v2.9.0.317/Sources/MacPerfMonitorCore/Models/GPUSample.swift,
 Mac Performance Monitor,Power cap,%,Integrated GPU,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/GPUSample.swift,
 Mac Performance Monitor,GPU memory in use,B,Integrated GPU,recorded,M.gpu_memory_in_use_bytes,Acquisition,v2.9.0.317/Sources/MacPerfMonitorCore/Models/GPUSample.swift,
 Mac Performance Monitor,GPU memory allocated,B,Integrated GPU,recorded,M.gpu_memory_allocated_bytes,Acquisition,v2.9.0.317/Sources/MacPerfMonitorCore/Models/GPUSample.swift,
 Mac Performance Monitor,GPU cores,count,Integrated GPU,recorded,F.gpu_cores,Acquisition,v2.9.0.317/Sources/MacPerfMonitorCore/Models/GPUSample.swift,
 Mac Performance Monitor,GPU cores by cluster,count,Integrated GPU,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/GPUSample.swift,
-Mac Performance Monitor,GPU recoveries,count,Integrated GPU,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/GPUSample.swift,M5 Pro IOAccelerator exposes recoveryCount. Reset behavior unverified
+Mac Performance Monitor,GPU recoveries,count,Integrated GPU,recorded,M.gpu_recoveries+D.gpu_registry_id,Acquisition,v2.9.0.317/Sources/MacPerfMonitor/Views/GPUView.swift,Driver total. Reset behavior unverified.
 Mac Performance Monitor,GPU name,text,Integrated GPU,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/GPUSample.swift,
 Mac Performance Monitor,Clock source,text,Integrated GPU,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/GPUSample.swift,
 Mac Performance Monitor,CPU power,W,Integrated GPU,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/GPUSample.swift,
@@ -1782,7 +1836,7 @@ Mac Performance Monitor,Context switches,events/s,GPU by engine,missing,,C3,v2.9
 Mac Performance Monitor,GPU work killed,count,GPU by engine,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/GPUDiagnostics.swift,
 Mac Performance Monitor,Context switches in latency bucket,count,GPU by engine,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/GPUDiagnostics.swift,
 Mac Performance Monitor,Context switch p95,µs,GPU by engine,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/GPUDiagnostics.swift,
-Mac Performance Monitor,Sensor temperature,°C,Sensor by key and group,missing,D.sensor_key+M.cpu_celsius+M.gpu_celsius+M.soc_celsius,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Hardware/SensorInventoryReader.swift,Only the winning keys survive
+Mac Performance Monitor,Sensor temperature,°C,Sensor by key and group,missing,D.sensor_celsius+D.sensor_age_ns+D.sensor_count,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Hardware/SensorInventoryReader.swift,SMC keys alone do not establish the named location or group.
 Mac Performance Monitor,Session received,B,Mac,missing,M.interface_received_bytes,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/NetworkSample.swift,
 Mac Performance Monitor,Session sent,B,Mac,missing,M.interface_sent_bytes,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/NetworkSample.swift,
 Mac Performance Monitor,Primary IPv4 address,text,Mac,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/NetworkSample.swift,
@@ -2038,13 +2092,116 @@ Mac Performance Monitor,USB link speed,bit/s,USB device by port and location ID,
 Mac Performance Monitor,Allocated current,mA,USB device by port and location ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Hardware/PortInventory.swift,
 Mac Performance Monitor,Hub,state,USB device by port and location ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Hardware/PortInventory.swift,
 Mac Performance Monitor,Below declared speed,state,USB device by port and location ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Hardware/PortInventory.swift,
+Mac Performance Monitor,Working directory,path,Process by PID and start time,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/ProcessDetailView.swift,On demand. A program name cannot establish this detail.
+Mac Performance Monitor,Launch origin,text,Process by PID and start time,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/ProcessDetailView.swift,On demand. A program name cannot establish this detail.
+Mac Performance Monitor,Launch job label,text,Process by PID and start time,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/ProcessDetailView.swift,On demand. A program name cannot establish this detail.
+Mac Performance Monitor,Launch property list,path,Process by PID and start time,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/ProcessDetailView.swift,On demand. A program name cannot establish this detail.
+Mac Performance Monitor,User name,text,Process by PID and start time,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/ProcessDetailView.swift,On demand. A program name cannot establish this detail.
+Mac Performance Monitor,Command line,text,Process by PID and start time,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/ProcessDetailView.swift,On demand. A program name cannot establish this detail.
+Mac Performance Monitor,Process age,s,Process by PID and start time,missing,I.start_awake_ns+T.awake_ns,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/ProcessDetailView.swift,Wall clock age includes sleep. Awake time does not.
+Mac Performance Monitor,Share of machine CPU,%,Process by PID and start time,recorded,P.user_ns+P.system_ns+T.elapsed_ns+F.cpu_cores,Acquisition,v2.9.0.317/Sources/MacPerfMonitor/Views/ProcessDetailView.swift,Divide sampled core usage by logical core count.
+Mac Performance Monitor,Lifetime user CPU share,%,Process by PID and start time,missing,P.user_ns+P.system_ns,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/ProcessDetailView.swift,Interval deltas cannot reconstruct the split before recording.
+Mac Performance Monitor,Lifetime system CPU share,%,Process by PID and start time,missing,P.user_ns+P.system_ns,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/ProcessDetailView.swift,Interval deltas cannot reconstruct the split before recording.
+Mac Performance Monitor,Thread name,text,Thread within process,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/ThreadsView.swift,Inspector. Other users can require a helper.
+Mac Performance Monitor,CPU usage,%,Thread within process,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/ThreadsView.swift,Inspector. Other users can require a helper.
+Mac Performance Monitor,CPU time,s,Thread within process,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/ThreadsView.swift,Inspector. Other users can require a helper.
+Mac Performance Monitor,Thread state,state,Thread within process,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/ThreadsView.swift,Inspector. Other users can require a helper.
+Mac Performance Monitor,Current priority,priority,Thread within process,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/ThreadsView.swift,Inspector. Other users can require a helper.
+Mac Performance Monitor,Base priority,priority,Thread within process,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/ThreadsView.swift,Inspector. Other users can require a helper.
+Mac Performance Monitor,Running threads,count,Process by PID and start time,missing,P.threads,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/ThreadsView.swift,Thread count does not distinguish running from waiting.
+Mac Performance Monitor,Sum of thread CPU,%,Process by PID and start time,missing,P.user_ns+P.system_ns,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/ThreadsView.swift,Sampled threads only. An exited thread can affect process totals.
+Mac Performance Monitor,Descriptor number,ID,Descriptor within process,missing,,C4,v2.9.0.317/Sources/MacPerfMonitor/Views/OpenFilesView.swift,On demand. Other users can require a helper.
+Mac Performance Monitor,Descriptor kind,type,Descriptor within process,missing,,C4,v2.9.0.317/Sources/MacPerfMonitor/Views/OpenFilesView.swift,On demand. Other users can require a helper.
+Mac Performance Monitor,Resolved path,path,Descriptor within process,missing,,C4,v2.9.0.317/Sources/MacPerfMonitor/Views/OpenFilesView.swift,On demand. Other users can require a helper.
+Mac Performance Monitor,Socket endpoint,address and port,Descriptor within process,missing,,C4,v2.9.0.317/Sources/MacPerfMonitor/Views/OpenFilesView.swift,On demand. Other users can require a helper.
+Mac Performance Monitor,TCP state,state,Descriptor within process,missing,,C4,v2.9.0.317/Sources/MacPerfMonitor/Views/OpenFilesView.swift,On demand. Other users can require a helper.
+Mac Performance Monitor,Remote host name,text,Descriptor within process,missing,,C4,v2.9.0.317/Sources/MacPerfMonitor/Views/OpenFilesView.swift,On demand. Other users can require a helper.
+Mac Performance Monitor,Mapped files,count,Process by PID and start time,missing,,C4,v2.9.0.317/Sources/MacPerfMonitor/Views/OpenFilesView.swift,The common framework cache can combine libraries.
+Mac Performance Monitor,Mapped libraries,count,Process by PID and start time,missing,,C4,v2.9.0.317/Sources/MacPerfMonitor/Views/OpenFilesView.swift,The common framework cache can combine libraries.
+Mac Performance Monitor,Mapped path,path,Mapped file within process,missing,,C4,v2.9.0.317/Sources/MacPerfMonitor/Views/OpenFilesView.swift,Address space mapping. A file need not remain open.
+Mac Performance Monitor,Library,state,Mapped file within process,missing,,C4,v2.9.0.317/Sources/MacPerfMonitor/Views/OpenFilesView.swift,Address space mapping. A file need not remain open.
+Mac Performance Monitor,Mapped size,B,Mapped file within process,missing,,C4,v2.9.0.317/Sources/MacPerfMonitor/Views/OpenFilesView.swift,Address space mapping. A file need not remain open.
+Mac Performance Monitor,Heap size,B,Process by PID and start time,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/MemoryInspectorView.swift,On demand. Restricted inspection can overestimate leaks.
+Mac Performance Monitor,Heap nodes,count,Process by PID and start time,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/MemoryInspectorView.swift,On demand. Restricted inspection can overestimate leaks.
+Mac Performance Monitor,Leaked blocks,count,Process by PID and start time,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/MemoryInspectorView.swift,On demand. Restricted inspection can overestimate leaks.
+Mac Performance Monitor,Leaked bytes,B,Process by PID and start time,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/MemoryInspectorView.swift,On demand. Restricted inspection can overestimate leaks.
+Mac Performance Monitor,Allocated bytes,B,Process by PID and start time,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/MemoryInspectorView.swift,On demand. Restricted inspection can overestimate leaks.
+Mac Performance Monitor,Dirty memory,B,Region category within process,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/MemoryInspectorView.swift,
+Mac Performance Monitor,Baseline time,timestamp,Process heap baseline,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/MemoryInspectorView.swift,
+Mac Performance Monitor,Heap size,B,Process heap baseline,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/MemoryInspectorView.swift,
+Mac Performance Monitor,Heap nodes,count,Process heap baseline,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/MemoryInspectorView.swift,
+Mac Performance Monitor,Class name,text,Heap class within process,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/MemoryInspectorView.swift,Change requires a baseline.
+Mac Performance Monitor,Binary,text,Heap class within process,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/MemoryInspectorView.swift,Change requires a baseline.
+Mac Performance Monitor,Type,text,Heap class within process,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/MemoryInspectorView.swift,Change requires a baseline.
+Mac Performance Monitor,Instances,count,Heap class within process,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/MemoryInspectorView.swift,Change requires a baseline.
+Mac Performance Monitor,Size,B,Heap class within process,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/MemoryInspectorView.swift,Change requires a baseline.
+Mac Performance Monitor,Instance change,count,Heap class within process,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/MemoryInspectorView.swift,Change requires a baseline.
+Mac Performance Monitor,Size change,B,Heap class within process,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/MemoryInspectorView.swift,Change requires a baseline.
+Mac Performance Monitor,Free and available,B,Dashboard on Mac,recorded,M.memory_total_bytes+M.memory_wired_bytes+M.memory_compressed_bytes+M.memory_anonymous_bytes+M.memory_file_backed_bytes+M.memory_purgeable_bytes,Reader,v2.9.0.317/Sources/MacPerfMonitor/Views/MetricCard.swift,"Total less wired, compressed, app and cached bytes. Floor app memory and the remainder at zero."
+Mac Performance Monitor,Combined disk throughput,B/s,Process by PID and start time,recorded,P.disk_read_bytes+P.disk_written_bytes+T.elapsed_ns,Acquisition,v2.9.0.317/Sources/MacPerfMonitor/Views/PerformanceMetric.swift,Both deltas required.
+Mac Performance Monitor,Cumulative disk transfers,B,Process by PID and start time,missing,P.disk_read_bytes+P.disk_written_bytes,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/PerformanceMetric.swift,Deltas exclude activity before the first baseline.
+Mac Performance Monitor,Mean disk throughput,B/s,Process in selected range,missing,P.disk_read_bytes+P.disk_written_bytes+T.elapsed_ns,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskUsageView.swift,Averaging across absences unverified.
+Mac Performance Monitor,Combined errors,count,Physical disk by registry ID,missing,M.disk_read_errors+M.disk_write_errors,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskUsageView.swift,The reference counts since boot. Flightdeck stores deltas.
+Mac Performance Monitor,Combined retries,count,Physical disk by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskUsageView.swift,The reference counts since boot.
+Mac Performance Monitor,Maximum purgeable space across volumes,B,Mounted volumes on Mac,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskUsageView.swift,Largest reported value across volumes.
+Mac Performance Monitor,Memory headroom,B,Integrated GPU,missing,M.gpu_memory_in_use_bytes,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/GPUDevicePanel.swift,Requires the device memory limit.
+Mac Performance Monitor,Memory limit used,%,Integrated GPU,missing,M.gpu_memory_in_use_bytes,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/GPUDevicePanel.swift,Requires the device memory limit.
+Mac Performance Monitor,IPv4 address,address,Remote device in on-demand scan,missing,,Product,v2.9.0.317/Sources/MacPerfMonitor/Views/NetworkScanView.swift,Reference inventory only. No scan performed.
+Mac Performance Monitor,Local IPv6 address,address,Remote device in on-demand scan,missing,,Product,v2.9.0.317/Sources/MacPerfMonitor/Views/NetworkScanView.swift,Reference inventory only. No scan performed.
+Mac Performance Monitor,Global IPv6 address,address,Remote device in on-demand scan,missing,,Product,v2.9.0.317/Sources/MacPerfMonitor/Views/NetworkScanView.swift,Reference inventory only. No scan performed.
+Mac Performance Monitor,MAC address,address,Remote device in on-demand scan,missing,,Product,v2.9.0.317/Sources/MacPerfMonitor/Views/NetworkScanView.swift,Reference inventory only. No scan performed.
+Mac Performance Monitor,Host name,text,Remote device in on-demand scan,missing,,Product,v2.9.0.317/Sources/MacPerfMonitor/Views/NetworkScanView.swift,Reference inventory only. No scan performed.
+Mac Performance Monitor,Reachable,state,Remote device in on-demand scan,missing,,Product,v2.9.0.317/Sources/MacPerfMonitor/Views/NetworkScanView.swift,Reference inventory only. No scan performed.
+Mac Performance Monitor,Vendor,text,Remote device in on-demand scan,missing,,Product,v2.9.0.317/Sources/MacPerfMonitor/Views/NetworkScanView.swift,Reference inventory only. No scan performed.
+Mac Performance Monitor,Identification,text,Remote device in on-demand scan,missing,,Product,v2.9.0.317/Sources/MacPerfMonitor/Views/NetworkScanView.swift,Reference inventory only. No scan performed.
+Mac Performance Monitor,DNS name,text,Remote device in on-demand scan,missing,,Product,v2.9.0.317/Sources/MacPerfMonitor/Views/NetworkScanView.swift,Reference inventory only. No scan performed.
+Mac Performance Monitor,mDNS name,text,Remote device in on-demand scan,missing,,Product,v2.9.0.317/Sources/MacPerfMonitor/Views/NetworkScanView.swift,Reference inventory only. No scan performed.
+Mac Performance Monitor,SMB name,text,Remote device in on-demand scan,missing,,Product,v2.9.0.317/Sources/MacPerfMonitor/Views/NetworkScanView.swift,Reference inventory only. No scan performed.
+Mac Performance Monitor,SMB domain,text,Remote device in on-demand scan,missing,,Product,v2.9.0.317/Sources/MacPerfMonitor/Views/NetworkScanView.swift,Reference inventory only. No scan performed.
+Mac Performance Monitor,TCP ports,port,Remote device in on-demand scan,missing,,Product,v2.9.0.317/Sources/MacPerfMonitor/Views/NetworkScanView.swift,Reference inventory only. No scan performed.
+Mac Performance Monitor,Service name,text,Remote device in on-demand scan,missing,,Product,v2.9.0.317/Sources/MacPerfMonitor/Views/NetworkScanView.swift,Reference inventory only. No scan performed.
+Mac Performance Monitor,Start,timestamp,App sampled running interval,recorded,I.attribution+T.wall_ns+T.elapsed_ns,Acquisition,v2.9.0.317/Sources/MacPerfMonitor/Views/UsageTimelineView.swift,First and last contiguous observations only. No exact lifecycle boundary.
+Mac Performance Monitor,End,timestamp,App sampled running interval,recorded,I.attribution+T.wall_ns+T.elapsed_ns,Acquisition,v2.9.0.317/Sources/MacPerfMonitor/Views/UsageTimelineView.swift,First and last contiguous observations only. No exact lifecycle boundary.
+Mac Performance Monitor,Duration,s,App sampled running interval,recorded,I.attribution+T.wall_ns+T.elapsed_ns,Acquisition,v2.9.0.317/Sources/MacPerfMonitor/Views/UsageTimelineView.swift,First and last contiguous observations only. No exact lifecycle boundary.
+Mac Performance Monitor,Start,timestamp,App usage interval,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/UsageTimelineView.swift,Apple usage history can require Full Disk Access. Process presence cannot establish use.
+Mac Performance Monitor,End,timestamp,App usage interval,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/UsageTimelineView.swift,Apple usage history can require Full Disk Access. Process presence cannot establish use.
+Mac Performance Monitor,Duration,s,App usage interval,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/UsageTimelineView.swift,Apple usage history can require Full Disk Access. Process presence cannot establish use.
+Mac Performance Monitor,Start,timestamp,Media usage interval,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/UsageTimelineView.swift,Apple usage history can require Full Disk Access. Process presence cannot establish use.
+Mac Performance Monitor,End,timestamp,Media usage interval,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/UsageTimelineView.swift,Apple usage history can require Full Disk Access. Process presence cannot establish use.
+Mac Performance Monitor,Duration,s,Media usage interval,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/UsageTimelineView.swift,Apple usage history can require Full Disk Access. Process presence cannot establish use.
+Mac Performance Monitor,Recommended working set,B,Metal device by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Hardware/HardwareNativeReaders.swift,
+Mac Performance Monitor,Maximum threads per threadgroup,width x height x depth,Metal device by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Hardware/HardwareNativeReaders.swift,
+Mac Performance Monitor,Threadgroup memory,B,Metal device by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Hardware/HardwareNativeReaders.swift,
+Mac Performance Monitor,Argument buffers,tier,Metal device by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Hardware/HardwareNativeReaders.swift,
+Mac Performance Monitor,Read-write textures,tier,Metal device by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Hardware/HardwareNativeReaders.swift,
+Mac Performance Monitor,Location,type,Metal device by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Hardware/HardwareNativeReaders.swift,
+Mac Performance Monitor,Low power,state,Metal device by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Hardware/HardwareNativeReaders.swift,
+Mac Performance Monitor,Removable,state,Metal device by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Hardware/HardwareNativeReaders.swift,
+Mac Performance Monitor,Headless,state,Metal device by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Hardware/HardwareNativeReaders.swift,
+Mac Performance Monitor,Supported channels,count,Wi-Fi by interface,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Hardware/HardwareNativeReaders.swift,
+Mac Performance Monitor,Supported channels,count,Wi-Fi by interface and band,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Hardware/HardwareNativeReaders.swift,
+Mac Performance Monitor,Maximum fan speed,rpm,Fan by index,missing,M.fan_rpm,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Hardware/HardwareNativeReaders.swift,Reported limit can exceed observed speeds.
+Mac Performance Monitor,Fan count,count,Mac,recorded,D.fans_expected,Acquisition,v2.9.0.317/Sources/MacPerfMonitorCore/Hardware/HardwareNativeReaders.swift,Require all expected speeds before counting spinning fans.
+Mac Performance Monitor,Spinning fans,count,Mac,recorded,D.fans_expected+M.fan_rpm,Acquisition,v2.9.0.317/Sources/MacPerfMonitorCore/Hardware/HardwareNativeReaders.swift,Require all expected speeds before counting spinning fans.
+Mac Performance Monitor,Partner type,type,Power delivery partner by port,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Hardware/PortDiagnostics.swift,
+Mac Performance Monitor,Vendor ID,ID,Power delivery partner by port,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Hardware/PortDiagnostics.swift,
+Mac Performance Monitor,Product ID,ID,Power delivery partner by port,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Hardware/PortDiagnostics.swift,
+Mac Performance Monitor,Power delivery revision,version,Power delivery partner by port,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Hardware/PortDiagnostics.swift,
+Mac Performance Monitor,Cable type,type,Cable by port,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Hardware/PortDiagnostics.swift,
+Mac Performance Monitor,Vendor ID,ID,Cable by port,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Hardware/PortDiagnostics.swift,
+Mac Performance Monitor,Product ID,ID,Cable by port,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Hardware/PortDiagnostics.swift,
+Mac Performance Monitor,Electronic marker,state,Cable by port,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Hardware/PortDiagnostics.swift,
+Mac Performance Monitor,Input power,W,Active input by port,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Hardware/PortDiagnostics.swift,Separate live draw from the negotiated option and adapter rating. Battery telemetry lacks port identity.
+Mac Performance Monitor,Input voltage,V,Active input by port,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Hardware/PortDiagnostics.swift,Separate live draw from the negotiated option and adapter rating. Battery telemetry lacks port identity.
+Mac Performance Monitor,Input current,A,Active input by port,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Hardware/PortDiagnostics.swift,Separate live draw from the negotiated option and adapter rating. Battery telemetry lacks port identity.
+Mac Performance Monitor,Adapter rating,W,Active input by port,missing,M.battery_adapter_watts,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Hardware/PortDiagnostics.swift,Separate live draw from the negotiated option and adapter rating. Battery telemetry lacks port identity.
 sysmon,CPU,%,Mac,recorded,L.CpuBusy,Reader,mac-system#1.A cpu_seconds_total,
 sysmon,GPU,%,Mac,recorded,L.GpuActive,Reader,mac-system#2.A gpu_active_seconds_total,
 sysmon,Memory,%,Mac,recorded,L.MemoryUsed+L.MemoryTotal,Reader,mac-system#3.A memory_bytes+memory_total_bytes,
 sysmon,Fan 0,rpm,fan index,recorded,L.FanSpeed(0),Reader,mac-system#4.A fan_rpm,
 sysmon,Fan 1,rpm,fan index,recorded,L.FanSpeed(1),Reader,mac-system#5.A fan_rpm,
 sysmon,Power,W,Mac,recorded,L.Power,Reader,mac-system#6.A system_power_watts,
-sysmon,SoC temperature,°C,Mac,missing,L.SocCelsius,C3,mac-system#7.A temperature_celsius,Dashboard averages TP sensors. Flightdeck keeps a maximum over a wider group.
+sysmon,SoC temperature,°C,Mac,recorded,D.sensor_celsius+D.sensor_age_ns+D.sensor_count,Reader,mac-system#7.A temperature_celsius,Mean over the 20 measured TP keys at each fresh sweep.
 sysmon,Thermal state,state,Mac,recorded,D.thermal_state,Acquisition,mac-system#8.A thermal_state,Foundation levels 0 through 3
 sysmon,Swap used,B,Mac,recorded,L.SwapUsed,Reader,mac-system#9.A swap_used_bytes,
 sysmon,Download,B/s,Mac,recorded,L.NetworkReceived,Reader,mac-system#10.A network_received_bytes_total,
@@ -2061,7 +2218,7 @@ sysmon,Utilization by resource / Thermal state,%,Mac,recorded,D.thermal_state,Ac
 sysmon,"Load, power and heat together / CPU",%,Mac,recorded,L.CpuBusy,Reader,mac-system#16.A cpu_seconds_total,
 sysmon,"Load, power and heat together / GPU",%,Mac,recorded,L.GpuActive,Reader,mac-system#16.B gpu_active_seconds_total,
 sysmon,"Load, power and heat together / Power",W,Mac,recorded,L.Power,Reader,mac-system#16.C system_power_watts,
-sysmon,"Load, power and heat together / SoC temperature",°C,Mac,missing,L.SocCelsius,C3,mac-system#16.D temperature_celsius,Dashboard averages TP sensors. Flightdeck keeps a maximum over a wider group.
+sysmon,"Load, power and heat together / SoC temperature",°C,Mac,recorded,D.sensor_celsius+D.sensor_age_ns+D.sensor_count,Reader,mac-system#16.D temperature_celsius,Mean over the 20 measured TP keys at each fresh sweep.
 sysmon,"Load, power and heat together / Fans",rpm,Mac,recorded,L.FanMean,Reader,mac-system#16.E fan_rpm,
 sysmon,CPU / {{app}},%,App,recorded,A.cpu_ns,Reader,mac-system#18.A process_cpu_seconds_total,
 sysmon,Memory / {{app}},B,App,recorded,A.resident_bytes,Reader,mac-system#19.A process_resident_bytes,
@@ -2151,16 +2308,16 @@ sysmon,Disk latency / Read,s,Mac,recorded,L.DiskReadLatency,Reader,mac-system#68
 sysmon,Disk latency / Write,s,Mac,recorded,L.DiskWriteLatency,Reader,mac-system#68.B disk_write_seconds_total+disk_writes_total,
 sysmon,Open files / Open,count,Mac,recorded,L.OpenFiles,Reader,mac-system#69.A open_files,
 sysmon,Open files / Share of limit,%,Mac,recorded,L.OpenFilesShare,Reader,mac-system#69.B open_files+open_files_limit,
-sysmon,Hottest sensor by area / CPU,°C,sensor area,missing,L.CpuCelsius+D.sensor_key,C3,mac-system#71.A temperature_celsius,sysmon includes TC/Tp/Tf/Ts/Te. Flightdeck groups Tp/Tm.
-sysmon,Hottest sensor by area / GPU,°C,sensor area,missing,L.GpuCelsius+D.sensor_key,C3,mac-system#71.B temperature_celsius,sysmon includes TR/Tg. Flightdeck groups Tg.
-sysmon,Hottest sensor by area / SoC package,°C,sensor area,missing,L.SocCelsius+D.sensor_key,C3,mac-system#71.C temperature_celsius,sysmon selects TP alone. Flightdeck includes CPU and GPU.
-sysmon,Hottest sensor by area / Memory,°C,sensor area,missing,,C3,mac-system#71.D temperature_celsius,
-sysmon,Hottest sensor by area / Storage,°C,sensor area,missing,,C3,mac-system#71.E temperature_celsius,
-sysmon,Hottest sensor by area / Voltage regulators,°C,sensor area,missing,,C3,mac-system#71.F temperature_celsius,
-sysmon,Hottest sensor by area / Display,°C,sensor area,missing,,C3,mac-system#71.G temperature_celsius,
-sysmon,Hottest sensor by area / Board,°C,sensor area,missing,,C3,mac-system#71.H temperature_celsius,
-sysmon,Hottest sensor by area / Wireless,°C,sensor area,missing,,C3,mac-system#71.I temperature_celsius,
-sysmon,Hottest sensor by area / Ambient,°C,sensor area,missing,,C3,mac-system#71.J temperature_celsius,
+sysmon,Hottest sensor by area / CPU,°C,sensor area,recorded,D.sensor_celsius+D.sensor_age_ns+D.sensor_count,Reader,mac-system#71.A temperature_celsius,Maximum over measured TC/Tp/Tf/Ts/Te keys at each fresh sweep. 45 of 46 available.
+sysmon,Hottest sensor by area / GPU,°C,sensor area,recorded,D.sensor_celsius+D.sensor_age_ns+D.sensor_count,Reader,mac-system#71.B temperature_celsius,Maximum over measured TR/Tg keys at each fresh sweep.
+sysmon,Hottest sensor by area / SoC package,°C,sensor area,recorded,D.sensor_celsius+D.sensor_age_ns+D.sensor_count,Reader,mac-system#71.C temperature_celsius,Maximum over measured TP keys at each fresh sweep.
+sysmon,Hottest sensor by area / Memory,°C,sensor area,recorded,D.sensor_celsius+D.sensor_age_ns+D.sensor_count,Reader,mac-system#71.D temperature_celsius,Maximum over measured TM/Tm keys at each fresh sweep.
+sysmon,Hottest sensor by area / Storage,°C,sensor area,recorded,D.sensor_celsius+D.sensor_age_ns+D.sensor_count,Reader,mac-system#71.E temperature_celsius,Maximum over measured TH/TN/TS keys at each fresh sweep.
+sysmon,Hottest sensor by area / Voltage regulators,°C,sensor area,recorded,D.sensor_celsius+D.sensor_age_ns+D.sensor_count,Reader,mac-system#71.F temperature_celsius,Maximum over measured TV keys at each fresh sweep.
+sysmon,Hottest sensor by area / Display,°C,sensor area,recorded,D.sensor_celsius+D.sensor_age_ns+D.sensor_count,Reader,mac-system#71.G temperature_celsius,Maximum over measured TD keys at each fresh sweep.
+sysmon,Hottest sensor by area / Board,°C,sensor area,recorded,D.sensor_celsius+D.sensor_age_ns+D.sensor_count,Reader,mac-system#71.H temperature_celsius,Maximum over measured TB keys at each fresh sweep.
+sysmon,Hottest sensor by area / Wireless,°C,sensor area,recorded,D.sensor_celsius+D.sensor_age_ns+D.sensor_count,Reader,mac-system#71.I temperature_celsius,Maximum over measured TW keys at each fresh sweep.
+sysmon,Hottest sensor by area / Ambient,°C,sensor area,recorded,D.sensor_celsius+D.sensor_age_ns+D.sensor_count,Reader,mac-system#71.J temperature_celsius,Maximum over measured TA/Ta/TF keys at each fresh sweep.
 sysmon,Fans / Fan {{fan}},rpm,fan index,recorded,M.fan_rpm,Acquisition,mac-system#72.A fan_rpm,
 sysmon,Thermal state history,state,Mac,recorded,D.thermal_state,Acquisition,mac-system#73.A thermal_state,Exact seconds only
 sysmon,Battery / Charge,%,Mac,recorded,L.BatteryCharge,Reader,mac-system#75.A battery_charge_percent,
@@ -2399,7 +2556,7 @@ sysmon,Spent on compaction,fraction,claude usage,missing,,Product,claude-usage#6
 sysmon,Used now,%,claude usage,missing,,Product,claude-usage#37,Dashboard definition only.
 sysmon,Resets at,time,claude usage,missing,,Product,claude-usage#38,Dashboard definition only.
 sysmon,Headed for by the reset,%,claude usage,missing,,Product,claude-usage#39,Dashboard definition only.
-sysmon,Room per day until the reset,%,claude usage,missing,,Product,claude-usage#41,Dashboard definition only.
+sysmon,Room per day until the reset,percentage points/day,claude usage,missing,,Product,claude-usage#41,Dashboard definition only.
 sysmon,Weekly limits,%,claude usage,missing,,Product,claude-usage#40,Dashboard definition only.
 sysmon,Main conversation spend by context size,USD,claude usage,missing,,Product,claude-usage#29,Dashboard definition only.
 sysmon,Main conversation round trips / Requests per prompt,count,claude usage,missing,,Product,claude-usage#30,Dashboard definition only.
@@ -2407,7 +2564,7 @@ sysmon,Main conversation round trips / Cost per request,USD,claude usage,missing
 sysmon,Cache writes by cause,USD,claude usage,missing,,Product,claude-usage#31,Dashboard definition only.
 sysmon,Spend by what started the turn,USD,claude usage,missing,,Product,claude-usage#32,Dashboard definition only.
 sysmon,Main conversation spend by model,USD,claude usage,missing,,Product,claude-usage#35,Dashboard definition only.
-sysmon,Subagent cost per run,USD,claude usage,missing,,Product,claude-usage#33,Dashboard definition only.
+sysmon,Subagent cost per run,USD/run,claude usage,missing,,Product,claude-usage#33,Dashboard definition only.
 sysmon,Rule files and skills read into context,B,claude usage,missing,,Product,claude-usage#34,Dashboard definition only.
 sysmon,Spend by activity,USD,claude usage,missing,,Product,claude-usage#8,Dashboard definition only.
 sysmon,"Spend over time, by activity",USD,claude usage,missing,,Product,claude-usage#9,Dashboard definition only.
@@ -2437,6 +2594,7 @@ sysmon,"Costliest prompts, full text / repo",text,claude usage,missing,,Product,
 sysmon,"Costliest prompts, full text / prompt text",text,claude usage,missing,,Product,claude-usage#27,Dashboard definition only.
 sysmon,"Costliest prompts, full text / spend",USD,claude usage,missing,,Product,claude-usage#27,Dashboard definition only.
 sysmon,"Costliest prompts, full text / requests",count,claude usage,missing,,Product,claude-usage#27,Dashboard definition only.
+sysmon,Elapsed week at even pace,%,claude usage,missing,,Product,claude-usage#40.C,Fraction of seven days elapsed from the weekly reset schedule.
 Incident,Boot,ID,Freeze,recorded,T.boot,Acquisition,incident-reconstruction.md,
 Incident,Run,ID,Freeze,recorded,T.run,Acquisition,incident-reconstruction.md,
 Incident,Part,number,Freeze,recorded,T.part,Acquisition,incident-reconstruction.md,
@@ -2524,7 +2682,7 @@ Incident,SoC temperature,°C,Slowdown,recorded,M.soc_celsius,Acquisition,inciden
 Incident,Sensor key,ID,Slowdown,recorded,D.sensor_key+D.sensors_measured+D.sensors_expected+D.sensor_list_complete,Acquisition,incident-reconstruction.md,Hottest usable sensor per group at the held second
 Incident,Fan speed,rpm,Slowdown,recorded,M.fan_rpm,Acquisition,incident-reconstruction.md,
 Incident,Thermal pressure,level,Slowdown,recorded,M.thermal_pressure,Acquisition,incident-reconstruction.md,
-Incident,Thermal transition,event,Slowdown,recorded,D.thermal_state+M.thermal_pressure+T.elapsed_ns,Acquisition,incident-reconstruction.md,Compare each signal separately across adjacent ticks. Positive change markers still need installed verification.
+Incident,Thermal transition,event,Slowdown,recorded,D.thermal_state+M.thermal_pressure+T.elapsed_ns,Acquisition,incident-reconstruction.md,Check change markers against adjacent levels in the same run. No natural transition observed.
 Incident,System power,W,Slowdown,recorded,M.power_watts,Acquisition,incident-reconstruction.md,
 Incident,GPU power,W,Slowdown,recorded,L.GpuPower,Reader,incident-reconstruction.md,
 Incident,Job energy,nJ,Slowdown,recorded,P.energy_nj,Acquisition,incident-reconstruction.md,
