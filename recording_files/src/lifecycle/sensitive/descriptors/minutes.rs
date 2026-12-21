@@ -1,7 +1,7 @@
 //! One compressed batch per sampled minute of a controlled run. The file name is the
 //! last interval's lower bound, so the file expires when its last possible hold does.
 use std::path::Path;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use super::{
     Coverage, Detail, Enrollment, Error, Layout, Place, ProcessIdentity, Report, Source, Store,
@@ -79,25 +79,57 @@ impl Store {
         now: &ClockReading,
         samples: &[Sample<'_>],
     ) -> Result<(), Error> {
+        self.save_minute_checked(enrollment, now, samples, || Ok(now.continuous_ns))
+    }
+
+    /// Check the live permission and clock again after syncing the staging file.
+    /// A stalled write may have crossed the cutoff even inside a single minute.
+    pub fn save_minute_checked(
+        &mut self,
+        enrollment: &Enrollment,
+        now: &ClockReading,
+        samples: &[Sample<'_>],
+        continuous_now: impl Fn() -> Result<u64, Error>,
+    ) -> Result<(), Error> {
         if self.archive.storage.layout != Layout::Minutes
-            || !enrollment.0.ptr_eq(&Rc::downgrade(&self.archive.session))
+            || !enrollment.0.ptr_eq(&Arc::downgrade(&self.archive.session))
         {
             return Err(Error::Denied);
         }
 
-        let state = self.archive.write_access(now)?;
+        let mut state = self.archive.write_access(now)?;
         let key = check(&state, samples)?;
-        let samples = retained(&state, samples)?;
+        let mut remaining = retained(&state, samples)?;
+        // Each retry drops at least one expired tick. Never stage a
+        // shortened batch until the previous staging file has been removed.
+        for _ in 0..remaining.len() {
+            let storage = &mut self.archive.storage;
+            check_previous(storage, &state, &remaining[0])?;
+            let packed = codec::pack(self.source, remaining)?;
+            if storage.saved()? != Some(state) {
+                return Err(Error::Denied);
+            }
 
-        let storage = &mut self.archive.storage;
-        check_previous(storage, &state, &samples[0])?;
-
-        let packed = codec::pack(self.source, samples)?;
-        if storage.saved()? != Some(state) {
-            return Err(Error::Denied);
+            let mut at = *now;
+            let result = storage.seal_checked(&state, key, &packed, || {
+                at.continuous_ns = continuous_now()?;
+                if at.continuous_ns < state.last_ns {
+                    return Err(Error::Denied);
+                }
+                if remaining[0].interval.first_ns < super::super::earliest(&at, state.period) {
+                    return Err(Error::Expired);
+                }
+                Ok(())
+            });
+            if result != Err(Error::Expired) || at.continuous_ns <= state.last_ns {
+                return result;
+            }
+            state = self.archive.write_access(&at)?;
+            let fresh = retained(&state, remaining)?;
+            assert!(fresh.len() < remaining.len());
+            remaining = fresh;
         }
-
-        storage.seal(&state, key, &packed)
+        unreachable!("each retry removed at least one sample")
     }
 
     pub fn lookup_interval(

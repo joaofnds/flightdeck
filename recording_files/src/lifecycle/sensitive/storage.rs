@@ -315,10 +315,26 @@ impl Storage {
     }
 
     pub fn seal(&mut self, state: &Access, time: u64, data: &[u8]) -> Result<(), Error> {
+        self.seal_checked(state, time, data, || Ok(()))
+    }
+
+    pub(super) fn seal_checked(
+        &mut self,
+        state: &Access,
+        time: u64,
+        data: &[u8],
+        check: impl FnOnce() -> Result<(), Error>,
+    ) -> Result<(), Error> {
         if data.len() > self.layout.payload_max() || !self.room_for(None, data.len())? {
             return Err(Error::Full);
         }
         self.prepare(state, time, data)?;
+        if let Err(error) = check() {
+            self.remove(&Name::text(PENDING))
+                .map_err(|_| Error::PendingDeletion)?;
+            self.directory.sync()?;
+            return Err(error);
+        }
         self.directory
             .rename_exclusive(&Name::text(PENDING), &Name::decimal(time))?;
         self.directory.sync()?;

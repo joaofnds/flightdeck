@@ -317,6 +317,11 @@ fn a_wholly_expired_minute_cannot_block_a_fresh_one() {
         trial.save(&later, Source::Files),
         Err(SaveError::Storage(Error::Expired))
     );
+    assert_eq!(
+        trial.report(expired, identity, Source::Files),
+        Err(Gap::Expired)
+    );
+    assert!(trial.report(kept, identity, Source::Files).is_ok());
     trial.stop(&later).unwrap();
     drop(trial);
 
@@ -334,4 +339,167 @@ fn a_wholly_expired_minute_cannot_block_a_fresh_one() {
             .lookup_interval(&later, kept, identity, fresh.tick.continuous_ns, take)
             .unwrap()
     });
+}
+
+#[test]
+fn a_stalled_file_writer_loses_only_its_overflow_and_accepts_a_fresh_list() {
+    // Keep a save in flight while four ticks fill the queue. Change the
+    // file only on the lost tick, so reuse cannot depend on its bytes.
+    let mut child = Workload::new();
+    let original = child.path().to_owned();
+    let (root, stores) = grants("stalled");
+    let mut trial = Trial::new(stores, &mut [child.child()]).unwrap();
+    let identity = trial.enrollment()[0].unwrap();
+    let first = capture(&mut trial, 1);
+    let release = trial.pause_writer(Source::Files);
+    trial.start_save(&now(), Source::Files).unwrap();
+    let mut pending = Vec::new();
+    for tick in 2..=5 {
+        pending.push(capture(&mut trial, tick));
+        trial.save(&now(), Source::Network).unwrap();
+    }
+    child.replace();
+
+    let lost = capture(&mut trial, 6);
+    assert_eq!(
+        trial.report(lost.0, identity, Source::Files),
+        Err(Gap::Full)
+    );
+    trial.save(&now(), Source::Network).unwrap();
+    drop(release);
+    trial.finish_save(Source::Files).unwrap();
+    assert_eq!(
+        trial.save(&now(), Source::Files),
+        Err(SaveError::Gap(Gap::Full))
+    );
+    let fresh = capture(&mut trial, 7);
+    trial.save(&now(), Source::Files).unwrap();
+    trial.save(&now(), Source::Network).unwrap();
+    child.finish();
+    trial.stop(&now()).unwrap();
+    drop(trial);
+
+    let [mut files, mut peers] = reopen(&root);
+    for (place, sampled) in std::iter::once(first).chain(pending) {
+        check_file_rows(&child, &original, |take| {
+            files
+                .lookup_interval(&now(), place, identity, sampled, take)
+                .unwrap()
+        });
+    }
+    assert_eq!(
+        files.lookup_interval(&now(), lost.0, identity, lost.1, |_, _| unreachable!()),
+        Err(Error::Missing)
+    );
+    check_network_rows(&child, None, |take| {
+        peers
+            .lookup_interval(&now(), lost.0, identity, lost.1, take)
+            .unwrap()
+    });
+    check_file_rows(&child, child.path(), |take| {
+        files
+            .lookup_interval(&now(), fresh.0, identity, fresh.1, take)
+            .unwrap()
+    });
+}
+
+#[test]
+fn revoking_a_source_with_a_save_and_ticks_pending_leaves_only_the_other_archive() {
+    // Drop the pause immediately before revocation. Whether the writer
+    // starts that flush or skips it, deletion must finish before the reply.
+    let mut child = Workload::new();
+    let (root, stores) = grants("revoking");
+    let mut trial = Trial::new(stores, &mut [child.child()]).unwrap();
+    let identity = trial.enrollment()[0].unwrap();
+    capture(&mut trial, 1);
+    trial.save(&now(), Source::Files).unwrap();
+    let release = trial.pause_writer(Source::Files);
+    capture(&mut trial, 2);
+    trial.start_save(&now(), Source::Files).unwrap();
+    let (place, sampled) = capture(&mut trial, 3);
+
+    drop(release);
+    trial.revoke(Source::Files).unwrap();
+
+    assert_eq!(
+        std::fs::read_dir(root.join("trial-paths")).unwrap().count(),
+        0
+    );
+    assert_eq!(trial.report(place, identity, Source::Files), Err(Gap::Off));
+    let later = capture(&mut trial, 4);
+    assert_eq!(
+        trial.report(later.0, identity, Source::Files),
+        Err(Gap::Off)
+    );
+    assert_eq!(
+        trial.start_save(&now(), Source::Files),
+        Err(SaveError::Gap(Gap::Off))
+    );
+    trial.start_save(&now(), Source::Network).unwrap();
+    child.finish();
+    trial.stop(&now()).unwrap();
+    drop(trial);
+
+    assert_eq!(
+        std::fs::read_dir(root.join("trial-paths")).unwrap().count(),
+        0
+    );
+    let mut peers =
+        Store::open_minutes(&root, Source::Network, 2, &now(), RetentionPeriod::DEFAULT).unwrap();
+    check_network_rows(&child, None, |take| {
+        peers
+            .lookup_interval(&now(), place, identity, sampled, take)
+            .unwrap()
+    });
+}
+
+#[test]
+fn finishing_a_save_covers_only_the_ticks_before_its_request() {
+    // Stopping waits for the requested
+    // write but must not silently include the tick queued behind it.
+    let mut child = Workload::new();
+    let (root, stores) = grants("cut");
+    let mut trial = Trial::new(stores, &mut [child.child()]).unwrap();
+    let identity = trial.enrollment()[0].unwrap();
+    let first = capture(&mut trial, 1);
+    let release = trial.pause_writer(Source::Files);
+    let clock = now();
+    let calls = crate::allocator_count::allocator_calls_in(|| {
+        trial.start_save(&clock, Source::Files).unwrap();
+    });
+    assert_eq!(calls, 0);
+    let later = capture(&mut trial, 2);
+    assert_eq!(
+        trial.start_save(&now(), Source::Files),
+        Err(SaveError::Storage(Error::Busy))
+    );
+
+    drop(release);
+    trial.stop(&now()).unwrap();
+    child.finish();
+    drop(trial);
+
+    let [mut files, _] = reopen(&root);
+    check_file_rows(&child, child.path(), |take| {
+        files
+            .lookup_interval(&now(), first.0, identity, first.1, take)
+            .unwrap()
+    });
+    assert_eq!(
+        files.lookup_interval(&now(), later.0, identity, later.1, |_, _| unreachable!()),
+        Err(Error::Missing)
+    );
+}
+
+#[test]
+fn stopping_preserves_the_reason_for_an_empty_pending_save() {
+    // No successful append occurred. Stopping both archives must still
+    // distinguish the missing scan from a failed write.
+    let mut child = Workload::new();
+    let (_, stores) = grants("empty-save");
+    let mut trial = Trial::new(stores, &mut [child.child()]).unwrap();
+    trial.start_save(&now(), Source::Files).unwrap();
+    child.finish();
+
+    assert_eq!(trial.stop(&now()), Err(SaveError::Gap(Gap::Missed)));
 }

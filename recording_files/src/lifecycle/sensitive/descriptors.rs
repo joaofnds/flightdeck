@@ -3,7 +3,7 @@ use std::fs::File;
 use std::net::SocketAddr;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
-use std::rc::{Rc, Weak};
+use std::sync::{Arc, Weak};
 
 pub use super::Source;
 use super::{Archive, ClockReading, Error, RetentionPeriod};
@@ -156,12 +156,18 @@ impl Store {
         self.archive.access.is_some_and(|access| !access.stopped)
     }
 
+    /// The caller handing an enrolled store to a worker must also expire
+    /// observations still in memory under this grant.
+    pub fn retention(&self) -> Result<RetentionPeriod, Error> {
+        Ok(self.archive.access.ok_or(Error::Denied)?.period)
+    }
+
     pub fn enroll(&self) -> Result<Enrollment, Error> {
         if self.archive.access.ok_or(Error::Denied)?.stopped {
             return Err(Error::Stopped);
         }
 
-        Ok(Enrollment(Rc::downgrade(&self.archive.session)))
+        Ok(Enrollment(Arc::downgrade(&self.archive.session)))
     }
 
     /// Ask after lookup. Every replacement of the access record cancels earlier witnesses.
@@ -202,7 +208,7 @@ impl Store {
         bytes: &[u8],
     ) -> Result<(), Error> {
         if self.archive.storage.layout != Layout::Lists
-            || !enrollment.0.ptr_eq(&Rc::downgrade(&self.archive.session))
+            || !enrollment.0.ptr_eq(&Arc::downgrade(&self.archive.session))
             || place.boot != now.boot
             || identity.pid <= 0
             || identity.unique_id == 0

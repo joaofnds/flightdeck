@@ -32,6 +32,13 @@ pub struct Choices {
 }
 
 impl Choices {
+    fn enabled(self, source: Source) -> bool {
+        match source {
+            Source::Files => self.files,
+            Source::Network => self.network,
+        }
+    }
+
     fn accepts(self, detail: &Detail<'_>) -> bool {
         match detail {
             Detail::Internet { .. } => self.network,
@@ -100,6 +107,7 @@ impl Control {
     }
 }
 
+#[derive(Clone)]
 struct Snapshot {
     place: Place,
     identity: ProcessIdentity,
@@ -110,6 +118,7 @@ struct Snapshot {
     network: Span,
 }
 
+#[derive(Clone)]
 struct Span {
     bytes: Range<usize>,
     count: u32,
@@ -154,18 +163,22 @@ impl Pending {
             Source::Files => history.files.len(),
             Source::Network => history.network.len(),
         };
-        let previous = history.snapshots.iter().rev().find_map(|snapshot| {
-            if snapshot.place.boot != place.boot
-                || snapshot.place.run != place.run
-                || snapshot.identity != *identity
-                || snapshot.result.is_err()
-            {
-                return None;
-            }
+        let previous = if history.separate.enabled(source) {
+            None
+        } else {
+            history.snapshots.iter().rev().find_map(|snapshot| {
+                if snapshot.place.boot != place.boot
+                    || snapshot.place.run != place.run
+                    || snapshot.identity != *identity
+                    || snapshot.result.is_err()
+                {
+                    return None;
+                }
 
-            let span = snapshot.span(source);
-            (!span.full).then(|| span.bytes.clone())
-        });
+                let span = snapshot.span(source);
+                (!span.full).then(|| span.bytes.clone())
+            })
+        };
 
         Self {
             span: Span {
@@ -264,6 +277,7 @@ fn erase(bytes: &mut [u8]) {
 /// at startup. No command, setting or environment variable turns this on in the recorder.
 pub struct History {
     control: Arc<Control>,
+    separate: Choices,
     boot: u128,
     timebase: Timebase,
     began: Option<u64>,
@@ -273,6 +287,11 @@ pub struct History {
     snapshots: Vec<Snapshot>,
     files: Vec<u8>,
     network: Vec<u8>,
+}
+
+fn trial_time(began: u64, now: u64) -> Option<u64> {
+    let age = now.checked_sub(began)?;
+    (age < crate::u64_from_usize(SECONDS) * SECOND_NS).then_some(now)
 }
 
 impl History {
@@ -291,6 +310,7 @@ impl History {
         let reading = crate::recording::retention_reading(timebase)?;
         Ok(Self {
             control: Arc::new(Control::new(choices)),
+            separate: Choices::default(),
             boot: reading.boot,
             timebase,
             began: Some(reading.continuous_ns),
@@ -346,10 +366,7 @@ impl History {
     }
 
     fn trial_time(&self, now: Option<u64>) -> Option<u64> {
-        let now = now?;
-        let age = now.checked_sub(self.began?)?;
-
-        (age < crate::u64_from_usize(SECONDS) * SECOND_NS).then_some(now)
+        trial_time(self.began?, now?)
     }
 
     /// Take one snapshot per enrolled process present in this successful append.

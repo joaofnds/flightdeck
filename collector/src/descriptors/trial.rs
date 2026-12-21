@@ -12,9 +12,12 @@ use recording_files::second::{ProcessIdentity, Second};
 use std::io;
 use std::process::Child;
 
+mod queue;
+use queue::Writer;
+
 pub struct Trial<const SOURCES: usize> {
     history: History,
-    stores: [Destination; SOURCES],
+    stores: [Writer; SOURCES],
 }
 
 struct Destination {
@@ -56,11 +59,27 @@ impl<const SOURCES: usize> Trial<SOURCES> {
             *enabled = true;
         }
 
+        let mut history = History::new(choices, children)?;
+        let mut writers = Vec::with_capacity(SOURCES);
+        let timebase = history.timebase;
+        let began = history.began.ok_or(io::ErrorKind::InvalidInput)?;
+        for destination in enrolled {
+            let writer = Writer::start(destination, history.control(), began, move || {
+                timebase.checked_nanoseconds(crate::clock::now())
+            })?;
+            // With a shorter grant, each in-memory tick must be erasable
+            // independently. The minute encoder still shares identical lists.
+            match writer.source {
+                Source::Files => history.separate.files = writer.short(),
+                Source::Network => history.separate.network = writer.short(),
+            }
+            writers.push(writer);
+        }
         Ok(Self {
-            stores: enrolled
+            stores: writers
                 .try_into()
                 .map_err(|_| io::ErrorKind::InvalidInput)?,
-            history: History::new(choices, children)?,
+            history,
         })
     }
 
@@ -68,9 +87,32 @@ impl<const SOURCES: usize> Trial<SOURCES> {
         self.history.enrollment()
     }
 
+    /// Run between appends while idle, including immediately on wake.
+    pub fn maintain(&mut self) {
+        self.history.maintain();
+        for writer in &mut self.stores {
+            writer.maintain(&mut self.history);
+        }
+    }
+
     /// The bounded acquisition step does no file I/O.
     pub fn record(&mut self, position: AppendPosition, second: &Second) {
-        self.history.record(position, second);
+        self.maintain();
+        let history = &mut self.history;
+        let first = history.snapshots.len();
+        let files = history.files.len();
+        let network = history.network.len();
+        history.record(position, second);
+        if history.snapshots.len() <= first {
+            return;
+        }
+        for writer in &mut self.stores {
+            let (bytes, start) = match writer.source {
+                Source::Files => (&mut history.files, files),
+                Source::Network => (&mut history.network, network),
+            };
+            writer.offer(&mut history.snapshots[first..], bytes, start);
+        }
     }
 
     /// Per-child acquisition evidence remains available until stop, including
@@ -81,7 +123,16 @@ impl<const SOURCES: usize> Trial<SOURCES> {
         identity: ProcessIdentity,
         source: Source,
     ) -> Result<Reading, Gap> {
-        self.history.report(place, identity, source)
+        let reading = self.history.report(place, identity, source)?;
+        let writer = self
+            .stores
+            .iter()
+            .find(|writer| writer.source == source)
+            .ok_or(Gap::Off)?;
+        if reading.interval.first_ns < writer.floor() {
+            return Err(Gap::Expired);
+        }
+        Ok(reading)
     }
 
     /// Publish this source's pending ticks outside acquisition. Flush at minute
@@ -89,48 +140,56 @@ impl<const SOURCES: usize> Trial<SOURCES> {
     /// Report a gap even if other children were saved. Storage errors take
     /// precedence, and a failed batch never implies earlier writes rolled back.
     pub fn save(&mut self, now: &ClockReading, source: Source) -> Result<(), SaveError> {
+        self.start_save(now, source)?;
+        self.finish_save(source)
+    }
+
+    /// Queue a flush after the ticks already offered. Keep scanning while the
+    /// write runs. Only one flush per source can await acknowledgement.
+    pub fn start_save(&mut self, now: &ClockReading, source: Source) -> Result<(), SaveError> {
         if self.history.control.acquiring() == Choices::default() {
             return Err(SaveError::Gap(Gap::Off));
         }
+        self.history.readable(source).map_err(SaveError::Gap)?;
+        self.writer(source)?.start_save(now)
+    }
 
-        let bytes = self.history.readable(source).map_err(SaveError::Gap)?;
-        let destination = self
-            .stores
-            .iter_mut()
-            .find(|entry| entry.store.source() == source)
-            .ok_or(SaveError::Gap(Gap::Off))?;
-        let result = destination.save(now, &self.history.snapshots, bytes);
-        if !destination.store.recording() {
-            self.history.control.revoke(source);
-            self.history.maintain();
-        }
+    /// Wait outside acquisition. Later ticks belong to the next flush.
+    pub fn finish_save(&mut self, source: Source) -> Result<(), SaveError> {
+        let result = self.writer(source)?.finish_save();
+        self.maintain();
         result
+    }
+
+    fn writer(&mut self, source: Source) -> Result<&mut Writer, SaveError> {
+        self.stores
+            .iter_mut()
+            .find(|writer| writer.source == source)
+            .ok_or(SaveError::Gap(Gap::Off))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pause_writer(&mut self, source: Source) -> std::sync::mpsc::SyncSender<()> {
+        self.writer(source).unwrap().pause()
     }
 
     pub fn revoke(&mut self, source: Source) -> Result<(), Error> {
         self.history.control.revoke(source);
         self.history.maintain();
-        let destination = self
-            .stores
-            .iter_mut()
-            .find(|entry| entry.store.source() == source)
-            .ok_or(Error::Denied)?;
-
-        destination.store.revoke()
+        self.writer(source).map_err(|_| Error::Denied)?.revoke()
     }
 
-    pub fn stop(&mut self, now: &ClockReading) -> Result<(), Error> {
+    pub fn stop(&mut self, now: &ClockReading) -> Result<(), SaveError> {
         self.history.control.stop();
-        // This trial's earlier holds can now be read only from the saved copy.
         self.history.maintain_at(None);
+        let stops = self.stores.each_ref().map(|writer| writer.stop(now));
         let mut result = Ok(());
-        for Destination { store, .. } in &mut self.stores {
-            if store.recording() {
-                // Both grants must be stopped even if one write fails.
-                result = result.and(store.stop(now));
+        for (writer, stop) in self.stores.iter_mut().zip(stops) {
+            let stopped = writer.stopped(stop);
+            if result.is_ok() || matches!(stopped, Err(SaveError::Storage(_))) {
+                result = stopped;
             }
         }
-
         result
     }
 }
@@ -141,6 +200,7 @@ impl Destination {
         now: &ClockReading,
         snapshots: &[Snapshot],
         bytes: &[u8],
+        current: impl Fn() -> Result<u64, Error>,
     ) -> Result<(), SaveError> {
         let pending = &snapshots[self.next..];
         let mut ticks = pending.chunk_by(|a, b| a.place == b.place).peekable();
@@ -169,8 +229,19 @@ impl Destination {
             }
 
             assert!(next > self.next);
+            if let Some(last) = samples.last()
+                && last.interval.last_ns > now.continuous_ns
+            {
+                return Err(SaveError::Storage(Error::Denied));
+            }
+            let at = ClockReading {
+                continuous_ns: current().map_err(SaveError::Storage)?,
+                ..*now
+            };
             if !samples.is_empty()
-                && let Err(error) = self.store.save_minute(&self.enrollment, now, &samples)
+                && let Err(error) =
+                    self.store
+                        .save_minute_checked(&self.enrollment, &at, &samples, &current)
             {
                 match error {
                     // Neither an expired nor an oversized batch should block a later one.

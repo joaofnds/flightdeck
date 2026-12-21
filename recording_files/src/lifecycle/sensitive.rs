@@ -10,7 +10,7 @@ mod tests;
 pub use endpoint::Endpoint;
 
 use std::io;
-use std::rc::{Rc, Weak};
+use std::sync::{Arc, Weak};
 
 use storage::{Access, Layout, Storage};
 
@@ -45,7 +45,7 @@ impl From<io::Error> for Error {
 struct Archive {
     storage: Storage,
     access: Option<Access>,
-    session: Rc<()>,
+    session: Arc<()>,
     next_cleanup: u64,
 }
 
@@ -72,7 +72,7 @@ impl Archive {
         let mut archive = Self {
             storage,
             access: None,
-            session: Rc::new(()),
+            session: Arc::new(()),
             next_cleanup: now.continuous_ns,
         };
         let saved = archive.storage.saved()?;
@@ -119,7 +119,7 @@ impl Archive {
     }
 
     fn revoke(&mut self) -> Result<(), Error> {
-        self.session = Rc::new(());
+        self.session = Arc::new(());
         self.access = None;
         let saved = self.storage.save(None);
         let cleaned = self.storage.clean(None);
@@ -190,7 +190,7 @@ impl Archive {
 
     fn stop(&mut self, now: &ClockReading) -> Result<(), Error> {
         let state = self.access.ok_or(Error::Denied)?;
-        self.session = Rc::new(());
+        self.session = Arc::new(());
         self.change(now, state.period, true)
     }
 
@@ -206,7 +206,7 @@ impl Archive {
     fn begin(&mut self, now: &ClockReading) -> Result<Ticket, Error> {
         let state = self.write_access(now)?;
         Ok(Ticket {
-            session: Rc::downgrade(&self.session),
+            session: Arc::downgrade(&self.session),
             time_ns: now.continuous_ns,
             grant: state.grant,
             boot: state.boot,
@@ -216,7 +216,7 @@ impl Archive {
 
     fn seal(&mut self, now: &ClockReading, ticket: &Ticket, data: &[u8]) -> Result<(), Error> {
         let state = self.write_access(now)?;
-        if !ticket.session.ptr_eq(&Rc::downgrade(&self.session)) {
+        if !ticket.session.ptr_eq(&Arc::downgrade(&self.session)) {
             return Err(Error::Denied);
         }
         if ticket.time_ns < state.earliest_ns {

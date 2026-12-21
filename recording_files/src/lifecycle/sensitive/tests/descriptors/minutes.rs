@@ -545,3 +545,78 @@ fn a_files_grant_cannot_publish_or_delete_network_observations() {
 
 #[cfg(feature = "capacity")]
 mod capacity;
+
+#[test]
+fn a_prepared_minute_cannot_outlive_the_grant_or_the_retention_window() {
+    // Change permission or time after the write starts. Neither the staged
+    // file nor a readable minute may survive the refusal.
+    let (scratch, _) = root();
+    let mut store = Store::start_minutes(&scratch.0, Source::Files, GRANT, &at(1)).unwrap();
+    let mut bytes = Vec::with_capacity(128);
+    let processes = [observation(PROCESS, SHARED, &mut bytes)];
+    let samples = [Sample {
+        place: PLACE,
+        sampled_ns: SECOND,
+        interval: FIRST,
+        processes: &processes,
+    }];
+    let grant = store.enroll_minutes().unwrap();
+    for expected in [Error::Denied, Error::Expired] {
+        let result = store.save_minute_checked(&grant, &at(2), &samples, || {
+            if expected == Error::Denied {
+                Err(Error::Denied)
+            } else {
+                Ok(50_000 * SECOND)
+            }
+        });
+        assert_eq!(result, Err(expected));
+        assert_eq!(
+            std::fs::read_dir(scratch.0.join("trial-paths"))
+                .unwrap()
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn expiry_during_staging_preserves_the_unexpired_suffix() {
+    // At second 62 only the first of the two observations is too old.
+    let (scratch, _) = root();
+    let mut store = Store::start_minutes(&scratch.0, Source::Files, GRANT, &at(1)).unwrap();
+    let period = RetentionPeriod::from_seconds(60).unwrap();
+    store.maintain(&at(1), period).unwrap();
+    let mut bytes = Vec::with_capacity(128);
+    let processes = [observation(PROCESS, SHARED, &mut bytes)];
+    let samples = [
+        Sample {
+            place: PLACE,
+            sampled_ns: SECOND,
+            interval: FIRST,
+            processes: &processes,
+        },
+        Sample {
+            place: LATER,
+            sampled_ns: 3 * SECOND,
+            interval: LAST,
+            processes: &processes,
+        },
+    ];
+
+    store
+        .save_minute_checked(&store.enroll_minutes().unwrap(), &at(4), &samples, || {
+            Ok(62 * SECOND)
+        })
+        .unwrap();
+    drop(store);
+
+    let mut held = Store::open_minutes(&scratch.0, Source::Files, GRANT, &at(62), period).unwrap();
+    assert!(matches!(
+        held.lookup_interval(&at(62), PLACE, PROCESS, SECOND, |_, _| unreachable!()),
+        Err(Error::Expired | Error::Missing)
+    ));
+    let found = held
+        .lookup_interval(&at(62), LATER, PROCESS, 3 * SECOND, |_, _| {})
+        .unwrap();
+    assert_eq!(found.interval, LAST);
+}

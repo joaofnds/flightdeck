@@ -165,9 +165,11 @@ family failed. For both Unix and IPv4 stream sockets in the calling process,
 family. This is why [the socket rule](#what-a-socket-lookup-receives)
 permits temporary receipt.
 
-Each enabled choice reserves 4 MiB for rows. The scanner compares fresh rows
+The scanner reserves 4 MiB for rows per enabled choice. It compares fresh rows
 in order with the last successful list for that choice, run and process image.
-An exact match reuses the rows, even when the buffer is full. Each scan keeps
+An exact match reuses the rows, even when the buffer is full. For a grant
+shorter than the ten-minute trial, ticks use separate memory so each can be
+erased at its own cutoff. The archive still shares identical lists. Each scan keeps
 its own time and coverage. A missed scan leaves a gap. If a changed list
 cannot fit, that choice loses the whole snapshot. Earlier observations and
 the other choice remain readable.
@@ -186,9 +188,27 @@ validates each complete observation before saving it and again before returning
 any rows. It rejects duplicate descriptor numbers, conflicting observations,
 and a scan outside the selected second.
 
-The [scanner](../collector/src/descriptors/trial.rs) saves each choice
-separately, outside acquisition. The
-[minute archive](../recording_files/src/lifecycle/sensitive/descriptors/minutes.rs)
+Each choice has a [writer](../collector/src/descriptors/trial/queue.rs) and
+four slots for pending ticks. The scanner tries the next slot once. It copies
+only the new rows and the references for that tick. A busy or full slot
+leaves a gap for that choice. The scanner erases the rejected rows so a
+later scan cannot reuse them. The other writer can keep saving.
+
+The four slots and the writer's copy each reserve 4 MiB, bringing the
+row buffers to 24 MiB per enabled choice. That is reserved capacity.
+It excludes scan metadata, compression and the archive's working memory.
+The scanner's 4 MiB limit still bounds the distinct row bytes it can send.
+
+The [trial](../collector/src/descriptors/trial.rs) can request a save at
+a minute boundary and continue scanning. A save covers only ticks accepted
+before the request. A second request returns busy until the caller collects
+the first result. Stopping waits for requested saves and discards unsaved ticks.
+The caller waits up to five seconds per writer reply. A timeout leaves the
+outcome unconfirmed. Revocation closes admission immediately and only
+reports success after deletion. The writer checks permission and elapsed
+time again before publishing each staged file.
+
+The [minute archive](../recording_files/src/lifecycle/sensitive/descriptors/minutes.rs)
 groups up to 60 written ticks from one wall minute. At each tick the interval
 starts before the first successful child's identity check and ends after the
 last successful child's final check. A resource was seen somewhere in that
