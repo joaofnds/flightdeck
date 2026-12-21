@@ -12,6 +12,7 @@ pub(crate) enum Section {
     EnergyContext,
     ComputerReference,
     SystemFiles,
+    SMCTemperatures,
 }
 
 impl Section {
@@ -24,6 +25,7 @@ impl Section {
             Self::EnergyContext => 4,
             Self::ComputerReference => 5,
             Self::SystemFiles => 6,
+            Self::SMCTemperatures => 7,
         }
     }
 
@@ -36,6 +38,7 @@ impl Section {
             Self::EnergyContext => "energy-context",
             Self::ComputerReference => "computer-reference",
             Self::SystemFiles => "system-files",
+            Self::SMCTemperatures => "smc-temperatures",
         }
     }
 
@@ -48,14 +51,15 @@ impl Section {
             Self::EnergyContext => "Power breakdown and thermal context",
             Self::ComputerReference => "Schematic reference",
             Self::SystemFiles => "System file entries",
+            Self::SMCTemperatures => "SMC temperatures at the selected time",
         }
     }
 }
 
 #[derive(Default)]
 pub(crate) struct Sections {
-    collapsed: [bool; 7],
-    focus: [Option<FocusHandle>; 7],
+    collapsed: [bool; 8],
+    focus: [Option<FocusHandle>; 8],
 }
 
 impl Sections {
@@ -91,11 +95,14 @@ impl Row {
                     | Section::SystemFiles
                     | Section::MemoryQuantities
                     | Section::EnergyContext
+                    | Section::SMCTemperatures
             ),
             Self::OverviewAppHistories(_)
             | Self::OverviewAnalysis(_)
             | Self::SystemContext(_)
             | Self::MemoryQuantities
+            | Self::SMCTemperatureSummary
+            | Self::SMCTemperatures(_)
             | Self::ContextCharts { .. } => true,
             _ => false,
         }

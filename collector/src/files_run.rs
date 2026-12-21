@@ -629,11 +629,8 @@ impl Acquisition {
         collector.read_battery(times.continuous_ns, &mut self.meter)?;
         collector.read_disks(times.continuous_ns, &mut self.meter)?;
         collector.read_system(&mut self.meter)?;
-        if self.record_at_limit(tick) || stop::Stop::requested() {
-            collector.read_last(&mut self.meter)?;
-        } else {
-            collector.read(&mut self.meter)?;
-        }
+        let last = self.record_at_limit(tick) || stop::Stop::requested();
+        collector.read_at(times.continuous_ns, &mut self.meter, last)?;
         collector.prepare_process_gpu();
         Ok(times)
     }

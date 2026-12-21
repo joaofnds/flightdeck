@@ -32,6 +32,10 @@ pub mod detail {
     pub const GPU_UNIT: u16 = 125;
     pub const CORE_CLOCK_INFERRED: u16 = 126;
     pub const SENSOR_LIST_COMPLETE: u16 = 127;
+    /// Instance is the four-byte SMC key, big-endian. Value is the raw f32 bits or -1.
+    pub const TEMPERATURE_CELSIUS: u16 = 137;
+    pub const TEMPERATURE_AGE_NS: u16 = 138;
+    pub const TEMPERATURE_COUNT: u16 = 139;
 }
 
 /// How a reading is summarized and drawn.
@@ -219,6 +223,7 @@ const _: () = {
     while index < MACHINE_READINGS.len() {
         let code = MACHINE_READINGS[index].code;
         assert!(code < detail::THERMAL_STATE || code > detail::SENSOR_LIST_COMPLETE);
+        assert!(code < detail::TEMPERATURE_CELSIUS || code > detail::TEMPERATURE_COUNT);
         assert!(MACHINE_READINGS[index - 1].code < MACHINE_READINGS[index].code);
         index += 1;
     }

@@ -10,7 +10,7 @@ pub struct Smc {
     power: Option<FloatKey>,
     fan_count: Option<u8>,
     fans: Vec<Option<FloatKey>>,
-    sensors: Vec<FloatKey>,
+    sensors: Sensors,
     enumeration_started: bool,
     missing_indices: Vec<u32>,
     power_watts: Option<f32>,
@@ -21,6 +21,8 @@ pub struct Smc {
 /// Temperature keys are big-endian four-character codes. Each family counts the float
 /// sensors discovered on this connection and those yielding a usable temperature this tick.
 pub struct SmcReadings<'a> {
+    /// False if a held sweep is the only evidence and no channel yielded a fresh reading.
+    pub read_this_tick: bool,
     pub enumeration_complete: bool,
     pub power_watts: Option<f32>,
     pub fan_count: Option<u8>,
@@ -248,12 +250,7 @@ impl Controller {
     }
 
     /// Once the controller gives a count, revisit only indices that failed.
-    fn discover_sensors(
-        &self,
-        sensors: &mut Vec<FloatKey>,
-        started: &mut bool,
-        missing: &mut Vec<u32>,
-    ) {
+    fn discover_sensors(&self, sensors: &mut Sensors, started: &mut bool, missing: &mut Vec<u32>) {
         if !*started {
             let Some(count) = discover(self.key_count()) else {
                 return;
@@ -267,14 +264,14 @@ impl Controller {
             let Some(key) = discover(self.key_at(index)) else {
                 return true;
             };
-            if !key.is_soc_temperature() {
+            if !key.is_temperature() {
                 return false;
             }
             let Some(info) = discover(self.info(key)) else {
                 return true;
             };
-            if info.is(FLOAT) && !sensors.contains(&FloatKey(key)) {
-                push_without_growing(sensors, FloatKey(key));
+            if info.is(FLOAT) {
+                sensors.add(FloatKey(key));
             }
             false
         });
@@ -410,7 +407,7 @@ pub fn fixture(into: &mut impl io::Write) -> io::Result<()> {
     }
     for index in 0..key_count {
         let key = controller.key_at(index)?;
-        if key.is_soc_temperature() {
+        if key.is_temperature() {
             fixture_answer(&controller, key, into)?;
         }
     }
@@ -502,6 +499,10 @@ impl Key {
         assert!(fan_index < FANS_MAX);
 
         Key::named([FAN_SPEED_KEY_FIRST, b'0' + fan_index, b'A', b'c'])
+    }
+
+    fn is_temperature(self) -> bool {
+        self.0.to_be_bytes()[0] == b'T'
     }
 
     fn is_soc_temperature(self) -> bool {
@@ -634,6 +635,82 @@ const RETRY_TICKS: u8 = 60;
 // collector a chance to follow short jobs between batches of about 3 ms.
 const SENSORS_PER_BATCH: usize = 16;
 
+const SWEEP_NS: u64 = 10_000_000_000;
+const SWEEP_TICKS: u8 = 10;
+
+/// An SMC key and its usable temperature at the last sweep.
+type Temperature = (u32, Option<f32>);
+
+/// Chip keys come first so the nine intervening ticks skip the other batches.
+/// Sorting the chip keys would change which sensor wins a tie.
+struct Sensors {
+    keys: Vec<FloatKey>,
+    chip: usize,
+    snapshot: Vec<Temperature>,
+    source_ns: Option<u64>,
+    held_ticks: u8,
+}
+
+impl Sensors {
+    fn new() -> Self {
+        let capacity = crate::usize_from_u32(KEYS_MAX);
+        Self {
+            keys: Vec::with_capacity(capacity),
+            chip: 0,
+            snapshot: Vec::with_capacity(capacity),
+            source_ns: None,
+            held_ticks: 0,
+        }
+    }
+
+    fn clear(&mut self) {
+        self.keys.clear();
+        self.chip = 0;
+        self.snapshot.clear();
+        self.source_ns = None;
+        self.held_ticks = 0;
+    }
+
+    fn add(&mut self, sensor: FloatKey) {
+        if self.keys.contains(&sensor) {
+            return;
+        }
+        assert!(self.keys.len() < self.keys.capacity());
+        if sensor.0.is_soc_temperature() {
+            self.keys.insert(self.chip, sensor);
+            self.chip += 1;
+        } else {
+            self.keys.push(sensor);
+        }
+        self.source_ns = None;
+    }
+
+    fn begin(&mut self, continuous_ns: Option<u64>) {
+        let age = self
+            .source_ns
+            .and_then(|source| continuous_ns?.checked_sub(source));
+        if age.is_some_and(|age| age < SWEEP_NS) && self.held_ticks + 1 < SWEEP_TICKS {
+            self.held_ticks += 1;
+        } else {
+            self.held_ticks = 0;
+            self.source_ns = continuous_ns;
+            self.snapshot.clear();
+        }
+    }
+
+    fn due(&self) -> usize {
+        if self.held_ticks == 0 {
+            self.keys.len()
+        } else {
+            self.chip
+        }
+    }
+
+    fn measured_this_tick(&self) -> bool {
+        self.held_ticks == 0 && self.snapshot.iter().any(|(_, value)| value.is_some())
+    }
+}
+
 impl Smc {
     pub fn open() -> io::Result<Self> {
         Ok(Self::open_with(Controller::open()?)?)
@@ -658,7 +735,7 @@ impl Smc {
             power: None,
             fan_count: None,
             fans: Vec::with_capacity(usize::from(FANS_MAX)),
-            sensors: Vec::with_capacity(crate::usize_from_u32(KEYS_MAX)),
+            sensors: Sensors::new(),
             enumeration_started: false,
             missing_indices: Vec::with_capacity(crate::usize_from_u32(KEYS_MAX)),
             power_watts: None,
@@ -690,7 +767,9 @@ impl Smc {
             &mut self.enumeration_started,
             &mut self.missing_indices,
         );
-        if self.power.is_none() && self.fans.iter().all(Option::is_none) && self.sensors.is_empty()
+        if self.power.is_none()
+            && self.fans.iter().all(Option::is_none)
+            && self.sensors.keys.is_empty()
         {
             return Err(ReadError::NoChannels);
         }
@@ -709,15 +788,19 @@ impl Smc {
         connect: impl FnOnce() -> Result<Controller, ReadError>,
     ) -> Result<(), ReadError> {
         let mut status = Ok(());
-        for batch in 0..self.begin(connect, &mut status)? {
+        for batch in 0..self.begin(None, connect, &mut status)? {
             self.read_batch(batch, &mut status);
         }
         status
     }
 
     /// Read power and fans and return the number of temperature batches to finish this tick.
-    pub(crate) fn begin_read(&mut self, status: &mut Result<(), ReadError>) -> usize {
-        match self.begin(Controller::open, status) {
+    pub(crate) fn begin_read(
+        &mut self,
+        continuous_ns: u64,
+        status: &mut Result<(), ReadError>,
+    ) -> usize {
+        match self.begin(Some(continuous_ns), Controller::open, status) {
             Ok(count) => count,
             Err(error) => {
                 *status = Err(error);
@@ -728,6 +811,7 @@ impl Smc {
 
     fn begin(
         &mut self,
+        continuous_ns: Option<u64>,
         connect: impl FnOnce() -> Result<Controller, ReadError>,
         status: &mut Result<(), ReadError>,
     ) -> Result<usize, ReadError> {
@@ -765,8 +849,9 @@ impl Smc {
         }
 
         self.hottest = Hottest::default();
+        self.sensors.begin(continuous_ns);
         // Even a controller with only power or fans needs the final connection check.
-        Ok(self.sensors.len().div_ceil(SENSORS_PER_BATCH).max(1))
+        Ok(self.sensors.due().div_ceil(SENSORS_PER_BATCH).max(1))
     }
 
     pub(crate) fn read_batch(&mut self, batch: usize, status: &mut Result<(), ReadError>) {
@@ -774,29 +859,46 @@ impl Smc {
             unreachable!("only a connected controller returned a batch");
         };
         let start = batch.strict_mul(SENSORS_PER_BATCH);
-        let end = start.strict_add(SENSORS_PER_BATCH).min(self.sensors.len());
-        for &sensor in &self.sensors[start..end] {
+        let end = start.strict_add(SENSORS_PER_BATCH).min(self.sensors.due());
+        for &sensor in &self.sensors.keys[start..end] {
             let celsius = read_channel(controller, sensor, status).and_then(usable_celsius);
-            self.hottest.include(sensor, celsius);
+            if sensor.0.is_soc_temperature() {
+                self.hottest.include(sensor, celsius);
+            }
+            if self.sensors.held_ticks == 0 {
+                push_without_growing(&mut self.sensors.snapshot, (sensor.0.0, celsius));
+            }
         }
-        if end == self.sensors.len() && self.reading().is_none() {
+        if end == self.sensors.due() && self.reading().is_none() {
             self.controller = None;
+            self.sensors.clear();
             self.retry_ticks = RETRY_TICKS;
         }
+    }
+
+    /// The latest complete sweep and its age at the tick's observation clock.
+    pub(crate) fn temperatures(&self, continuous_ns: u64) -> Option<(u64, &[Temperature])> {
+        let age = continuous_ns.checked_sub(self.sensors.source_ns?)?;
+        (age < SWEEP_NS).then_some((age, &self.sensors.snapshot))
     }
 
     #[must_use]
     pub fn reading(&self) -> Option<SmcReadings<'_>> {
         let Hottest { soc, cpu, gpu } = &self.hottest;
-        if self.power_watts.is_none()
-            && soc.measured == 0
-            && self.fan_rpm.iter().all(Option::is_none)
-        {
+        let read_this_tick = self.power_watts.is_some()
+            || soc.measured > 0
+            || self.fan_rpm.iter().any(Option::is_some)
+            || self.sensors.measured_this_tick();
+        // An unavailable chip key cannot speak for the keys skipped on this tick.
+        // Only a sweep that tried every channel can establish a lost connection.
+        let skipped = self.sensors.due() < self.sensors.keys.len();
+        if !read_this_tick && !skipped {
             return None;
         }
 
         assert_eq!(self.fan_rpm.len(), self.fan_count.map_or(0, usize::from));
         Some(SmcReadings {
+            read_this_tick,
             enumeration_complete: self.enumeration_started && self.missing_indices.is_empty(),
             power_watts: self.power_watts,
             fan_count: self.fan_count,
@@ -1435,6 +1537,14 @@ pub(crate) mod tests {
                 },
                 READ_KEY_INFO => {
                     let Some(answer) = answer else {
+                        // This fixture predates reads beyond the chip. Treat a missing
+                        // description outside those families as an unsupported type.
+                        if key.is_temperature()
+                            && !key.is_soc_temperature()
+                            && self.keys.contains(&key)
+                        {
+                            return Message::default();
+                        }
                         assert!(!self.keys.contains(&key), "no answer for {key:?}");
                         return Message {
                             key: key.0,

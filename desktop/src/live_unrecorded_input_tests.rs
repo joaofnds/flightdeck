@@ -72,8 +72,8 @@ const STORAGE: UnrecordedPage = UnrecordedPage {
 
 const ENERGY: UnrecordedPage = UnrecordedPage {
     route: "energy",
-    line: "unrecorded:Not recorded: the hottest sensor of each area (Flightdeck does not read \
-        them yet).",
+    line: "unrecorded:Not recorded: temperatures by physical area (SMC keys do not reliably \
+        identify sensor locations).",
     left_out: &[
         "chart-card:live-area-maxima",
         "overview-context:soc-max:Unavailable",

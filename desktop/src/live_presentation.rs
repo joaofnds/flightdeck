@@ -174,6 +174,102 @@ impl LiveDashboard {
             .collect()
     }
 
+    pub(crate) fn smc_temperature_note(&self) -> String {
+        let Some(sample) = self.files_temperatures() else {
+            return "Unavailable at the selected time".into();
+        };
+
+        let total = sample.readings.len();
+        let measured = sample
+            .readings
+            .iter()
+            .filter(|sensor| sensor.celsius.is_some())
+            .count();
+        let partial = if sample.complete {
+            ""
+        } else {
+            "Partial sensor list · "
+        };
+        let age = std::time::Duration::from_nanos(sample.age_ns);
+        let age = if age.is_zero() {
+            "0 s".into()
+        } else if age.as_millis() < 100 {
+            "<0.1 s".into()
+        } else {
+            format!("{:.1} s", age.as_secs_f64())
+        };
+
+        format!("{partial}{measured} of {total} measured · Hottest first · Sample age {age}")
+    }
+
+    pub(crate) fn smc_temperature_columns(&self) -> u16 {
+        // The dashboard and the section inset each side by 24 and 12 points respectively.
+        let width = self.viewport_size.width - px(crate::live_views::chrome::SIDEBAR_WIDTH + 74.0);
+        (2..=8_u16)
+            .take_while(|columns| width >= px(180.0 * f32::from(*columns)))
+            .last()
+            .unwrap_or(1)
+    }
+
+    // Four lines per list item keep even a full second of machine readings well
+    // below the list's 4,096-item limit in a single-column window.
+    pub(crate) fn smc_temperatures_per_row(&self) -> usize {
+        4 * usize::from(self.smc_temperature_columns())
+    }
+
+    pub(crate) fn smc_temperature_cells(
+        &self,
+        first: usize,
+    ) -> impl Iterator<Item = (String, String, Option<f32>)> {
+        let readings = self
+            .files_temperatures()
+            .map_or(&[][..], |sample| &sample.readings);
+
+        readings
+            .iter()
+            .skip(first)
+            .take(self.smc_temperatures_per_row())
+            .map(|sensor| {
+                let bytes = sensor.key.to_be_bytes();
+                let key = if bytes.iter().all(u8::is_ascii_graphic) {
+                    bytes.map(char::from).into_iter().collect()
+                } else {
+                    format!("0x{:08X}", sensor.key)
+                };
+                let reading = match sensor.celsius {
+                    Some(celsius) if celsius < 0.1 => "<0.1 °C".into(),
+                    Some(celsius) => format!("{celsius:.1} °C"),
+                    None => "Unavailable".into(),
+                };
+                (key, reading, sensor.celsius)
+            })
+    }
+
+    pub(crate) fn smc_temperature_row(&self, first: usize) -> gpui::Div {
+        let cells = self.smc_temperature_cells(first).map(|(key, reading, _)| {
+            let selector = format!("smc:{key}:{reading}");
+            div()
+                .debug_selector(move || selector.clone())
+                .flex()
+                .justify_between()
+                .border_t_1()
+                .border_color(rgb(GRID))
+                .pt(px(6.0))
+                .child(div().text_color(rgb(MUTED)).child(key))
+                .child(div().font_weight(gpui::FontWeight::MEDIUM).child(reading))
+        });
+
+        div()
+            .grid()
+            .grid_cols(self.smc_temperature_columns())
+            .gap(px(8.0))
+            .gap_x(px(16.0))
+            .text_size(px(12.0))
+            .line_height(px(18.0))
+            .text_color(rgb(TEXT))
+            .children(cells)
+    }
+
     /// The prototype's temperature row: the component's chart beside a card with its sensor
     /// at the selected time, read from the summary key `sensor_key`.
     pub fn temperature(

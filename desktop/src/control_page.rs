@@ -195,6 +195,8 @@ impl LiveDashboard {
             Row::EnergyCooling { fans, thermal } => {
                 self.page_report_cooling(fans.as_ref(), thermal.as_ref())
             }
+            Row::SMCTemperatureSummary => self.page_report_smc_temperature_summary(),
+            Row::SMCTemperatures(first) => self.page_report_smc_temperatures(*first),
             Row::MemoryQuantities => {
                 json!({"readings": page_report_quantities(self.memory_quantities_readings())})
             }
@@ -317,6 +319,25 @@ impl LiveDashboard {
             "charts": self.page_report_charts(fans.into_iter().chain(thermal)),
             "readings": page_report_quantities(self.energy_cooling_quantities()),
         })
+    }
+
+    fn page_report_smc_temperature_summary(&self) -> Value {
+        let sample = self.files_temperatures();
+        json!({
+            "note": self.smc_temperature_note(),
+            "age_ns": sample.map(|sample| sample.age_ns),
+            "complete": sample.map(|sample| sample.complete),
+        })
+    }
+
+    fn page_report_smc_temperatures(&self, first: usize) -> Value {
+        let readings: Vec<_> = self
+            .smc_temperature_cells(first)
+            .map(|(key, reading, celsius)| {
+                json!({"label": key, "reading": reading, "celsius": celsius})
+            })
+            .collect();
+        json!({"readings": readings})
     }
 
     /// The ranking card of the measure at `index` among the rankings' metrics: the Apps it
@@ -704,6 +725,8 @@ fn page_report_row_kind(row: &Row) -> &'static str {
         Row::Charts { .. } => "charts",
         Row::ContextCharts { .. } => "context-charts",
         Row::EnergyCooling { .. } => "energy-cooling",
+        Row::SMCTemperatureSummary => "smc-temperature-summary",
+        Row::SMCTemperatures(_) => "smc-temperatures",
         Row::Heading(_) => "heading",
         Row::Disclosure(_) => "disclosure",
         Row::Hardware => "hardware",

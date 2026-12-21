@@ -193,6 +193,12 @@ impl LiveDashboard {
                 self.row_content_charts(panels, *columns, cx)
             }
             Row::EnergyCooling { fans, thermal } => self.energy_cooling(&[fans, thermal], cx),
+            Row::SMCTemperatureSummary => div()
+                .text_size(px(12.0))
+                .text_color(rgb(MUTED))
+                .child(self.smc_temperature_note())
+                .into_any_element(),
+            Row::SMCTemperatures(first) => self.smc_temperature_row(*first).into_any_element(),
             Row::Heading(title) => heading(title).into_any_element(),
             Row::Disclosure(Section::ComputerReference) => {
                 computer_view::schematic_reference(self, cx).into_any_element()

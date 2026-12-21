@@ -291,3 +291,165 @@ failure_test!(isolates_native_failure_without_allocating, Native);
 failure_test!(isolates_short_answer_without_allocating, Short);
 failure_test!(isolates_missing_key_without_allocating, Missing);
 failure_test!(isolates_controller_refusal_without_allocating, Refused);
+
+fn fake_with_extra_sensor() -> FakeSmc {
+    let mut fake = FakeSmc::m5_pro();
+    let mut bytes = [0; MESSAGE_BYTES_SIZE];
+    bytes[..4].copy_from_slice(&91.0_f32.to_ne_bytes());
+    fake.answers.push(Answer {
+        key: Key::named(*b"TB0T"),
+        info: FLOAT,
+        bytes,
+    });
+    fake
+}
+
+fn with_extra_sensor() -> Smc {
+    Smc::open_with(Controller::Fake(fake_with_extra_sensor())).unwrap()
+}
+
+#[test]
+fn a_temperature_outside_the_chip_is_read_but_cannot_win_a_peak() {
+    // Goal: a float T key beyond the chip families belongs only in the full sweep.
+    // Method: refuse the extra key, then check the read failed but the chip peak survived.
+    let mut smc = with_extra_sensor();
+    let Some(Controller::Fake(fake)) = &mut smc.controller else {
+        panic!("expected native-answer fixture");
+    };
+    fake.failure = Some((Key::named(*b"TB0T"), Failure::Refused));
+
+    let status = smc.read();
+
+    assert_eq!(Err(ReadError::Controller(135)), status);
+    assert_eq!(Some(60.253_124), smc.reading().unwrap().soc_celsius);
+}
+
+fn tick(smc: &mut Smc, continuous_ns: u64) -> Result<(), ReadError> {
+    let mut status = Ok(());
+    let batches = smc.begin_read(continuous_ns, &mut status);
+    for batch in 0..batches {
+        smc.read_batch(batch, &mut status);
+    }
+    status
+}
+
+#[test]
+fn the_peaks_follow_each_tick_but_individual_sensors_share_one_sweep_for_ten_ticks() {
+    // Goal: hold every sensor at a common time while peaks follow the live chip.
+    // Method: heat a core and refuse the extra sensor after the first sweep. Tick a little
+    // faster than once a second to exercise the tick limit independently of the clock.
+    let mut smc = with_extra_sensor();
+    let extra = u32::from_be_bytes(*b"TB0T");
+    let core = u32::from_be_bytes(*b"Tp0C");
+    let step = 999_000_000;
+    tick(&mut smc, 0).unwrap();
+    assert_eq!(Some(60.253_124), smc.reading().unwrap().soc_celsius);
+    let Some(Controller::Fake(fake)) = &mut smc.controller else {
+        panic!("expected native-answer fixture");
+    };
+    fake.failure = Some((Key(extra), Failure::Refused));
+    fake.set_value(Key(core), 80.0_f32.to_ne_bytes());
+
+    let calls = allocator_calls_in(|| {
+        for elapsed in 1..10 {
+            tick(&mut smc, elapsed * step).unwrap();
+            let (age, readings) = smc.temperatures(elapsed * step).unwrap();
+            assert_eq!(elapsed * step, age);
+            assert_eq!(166, readings.len());
+            assert!(readings.contains(&(extra, Some(91.0))));
+            assert!(readings.contains(&(core, Some(54.203_125))));
+            assert_eq!(Some(80.0), smc.reading().unwrap().soc_celsius);
+        }
+        assert_eq!(Err(ReadError::Controller(135)), tick(&mut smc, 10 * step));
+    });
+
+    assert_eq!(0, calls);
+    let (age, readings) = smc.temperatures(10 * step).unwrap();
+    assert_eq!(0, age);
+    assert!(readings.contains(&(extra, None)));
+    assert!(readings.contains(&(core, Some(80.0))));
+}
+
+#[test]
+fn sleep_or_clock_reversal_forces_the_next_sweep() {
+    // Goal: never present a stale or future sweep.
+    // Method: simulate ten continuous seconds between ticks, then move the clock backwards.
+    let mut smc = with_extra_sensor();
+    tick(&mut smc, 100).unwrap();
+
+    for now in [10_000_000_100, 99] {
+        assert!(smc.temperatures(now).is_none());
+        tick(&mut smc, now).unwrap();
+        assert_eq!(0, smc.temperatures(now).unwrap().0);
+    }
+}
+
+#[test]
+fn losing_the_controller_also_loses_the_held_temperatures() {
+    // Goal: a previous snapshot cannot sustain a connection after a failed full sweep.
+    // Method: make every float unusable and advance to the next scheduled refresh.
+    let mut smc = with_extra_sensor();
+    tick(&mut smc, 0).unwrap();
+    let Some(Controller::Fake(fake)) = &mut smc.controller else {
+        panic!("expected native-answer fixture");
+    };
+    for answer in &mut fake.answers {
+        if answer.info.is(FLOAT) {
+            answer.bytes[..4].copy_from_slice(&f32::NAN.to_ne_bytes());
+        }
+    }
+
+    tick(&mut smc, 10_000_000_000).unwrap();
+
+    assert!(smc.reading().is_none());
+    assert!(smc.temperatures(10_000_000_000).is_none());
+}
+
+#[test]
+fn a_controller_with_only_slow_sensors_can_skip_nine_ticks_without_disconnecting() {
+    // Goal: a scheduled pause is different from all attempted reads failing.
+    // Method: expose only TB0T and make it fail after the first sweep. The connection
+    // should survive until the scheduled read actually encounters that failure.
+    let mut fake = fake_with_extra_sensor();
+    fake.set_type(SYSTEM_POWER, UNSIGNED_8);
+    fake.set_value(FAN_COUNT, [0; 4]);
+    fake.keys = vec![Key::named(*b"TB0T")];
+    fake.set_value(KEY_COUNT, 1_u32.to_be_bytes());
+    let mut smc = Smc::open_with(Controller::Fake(fake)).unwrap();
+    tick(&mut smc, 0).unwrap();
+    let Some(Controller::Fake(fake)) = &mut smc.controller else {
+        panic!("expected native-answer fixture");
+    };
+    fake.failure = Some((Key::named(*b"TB0T"), Failure::Refused));
+
+    for elapsed in 1..10 {
+        tick(&mut smc, elapsed).unwrap();
+        assert!(!smc.reading().unwrap().read_this_tick);
+        let (age, readings) = smc.temperatures(elapsed).unwrap();
+        assert_eq!(elapsed, age);
+        assert_eq!(&[(u32::from_be_bytes(*b"TB0T"), Some(91.0))], readings);
+    }
+
+    assert_eq!(Err(ReadError::Controller(135)), tick(&mut smc, 10));
+    assert!(smc.temperatures(10).is_none());
+}
+
+#[test]
+fn an_unusable_chip_key_cannot_disconnect_a_working_slow_sensor() {
+    // Goal: a skipped key stays visible even when the only chip sensor always reports zero.
+    // Method: give a fanless controller one usable slow key and one unavailable chip key.
+    let mut fake = fake_with_extra_sensor();
+    fake.set_type(SYSTEM_POWER, UNSIGNED_8);
+    fake.set_value(FAN_COUNT, [0; 4]);
+    fake.keys = vec![Key::named(*b"TB0T"), Key::named(*b"TfCB")];
+    fake.set_value(KEY_COUNT, 2_u32.to_be_bytes());
+    let mut smc = Smc::open_with(Controller::Fake(fake)).unwrap();
+    tick(&mut smc, 0).unwrap();
+
+    tick(&mut smc, 1_000_000_000).unwrap();
+
+    let (age, readings) = smc.temperatures(1_000_000_000).unwrap();
+    assert_eq!(age, 1_000_000_000);
+    assert!(readings.contains(&(u32::from_be_bytes(*b"TB0T"), Some(91.0))));
+    assert!(!smc.reading().unwrap().read_this_tick);
+}

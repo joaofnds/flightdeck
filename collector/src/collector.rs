@@ -276,13 +276,22 @@ impl Collector {
     }
 
     pub fn read(&mut self, meter: &mut Meter) -> io::Result<()> {
-        self.read_inner(meter, None, false)
+        self.read_at(
+            self.timebase.nanoseconds(crate::clock::now())?,
+            meter,
+            false,
+        )
     }
 
     /// End background discovery at the last scheduled drain. The writer must never
     /// admit events for a tick beyond the recording's limit.
     pub fn read_last(&mut self, meter: &mut Meter) -> io::Result<()> {
-        self.read_inner(meter, None, true)
+        self.read_at(self.timebase.nanoseconds(crate::clock::now())?, meter, true)
+    }
+
+    /// Keep sensor age on the same clock as the recorded tick, including sleep.
+    pub fn read_at(&mut self, continuous_ns: u64, meter: &mut Meter, last: bool) -> io::Result<()> {
+        self.read_inner(continuous_ns, meter, None, last)
     }
 
     /// Uses the tick's observation clock, taken before any source acquisition begins.
@@ -349,11 +358,17 @@ impl Collector {
         if self.follower.acquire()?.dictionary.is_some() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        self.read_inner(meter, Some(dictionary), false)
+        self.read_inner(
+            self.timebase.nanoseconds(crate::clock::now())?,
+            meter,
+            Some(dictionary),
+            false,
+        )
     }
 
     fn read_inner<'dictionary>(
         &mut self,
+        continuous_ns: u64,
         meter: &mut Meter,
         mut dictionary: Option<&mut (dyn ProgramDictionary + 'dictionary)>,
         last: bool,
@@ -364,7 +379,7 @@ impl Collector {
         meter.measure(Source::Machine, || self.machine.read())?;
         self.follower
             .poll_borrowed(meter, dictionary.as_deref_mut())?;
-        self.read_inner_optional(meter, dictionary.as_deref_mut())?;
+        self.read_inner_optional(continuous_ns, meter, dictionary.as_deref_mut())?;
         // The dictionary still belongs to the recording after the worker joins. The
         // final sweep must compare and name processes even when it runs on its own.
         if dictionary.is_some() || self.follower.acquire()?.dictionary.is_some() {
@@ -428,6 +443,7 @@ impl Collector {
 
     fn read_inner_optional<'dictionary>(
         &mut self,
+        continuous_ns: u64,
         meter: &mut Meter,
         mut dictionary: Option<&mut (dyn ProgramDictionary + 'dictionary)>,
     ) -> io::Result<()> {
@@ -458,7 +474,9 @@ impl Collector {
         }
         if let Some(smc) = &mut self.smc {
             let mut status = Ok(());
-            let batches = meter.measure(Source::Smc, || Ok(smc.begin_read(&mut status)))?;
+            let batches = meter.measure(Source::Smc, || {
+                Ok(smc.begin_read(continuous_ns, &mut status))
+            })?;
             for batch in 0..batches {
                 self.follower
                     .poll_borrowed(meter, dictionary.as_deref_mut())?;
@@ -777,7 +795,7 @@ mod tests {
         let mut meter = Meter::default();
         for _attempt in 0..POLLS_MAX {
             collector
-                .read_inner_optional(&mut meter, Some(&mut dictionary))
+                .read_inner_optional(0, &mut meter, Some(&mut dictionary))
                 .unwrap();
             let tracking = collector.follower.acquire().unwrap();
             if tracking.tracker.observations().iter().any(

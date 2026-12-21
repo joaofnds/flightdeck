@@ -14,7 +14,9 @@ use recording_files::ReadError;
 use recording_files::apps::KeyKind;
 use recording_files::level::{Level, level_for};
 use recording_files::lines::Line;
-use recording_files::read::{Points, Reader, ReadingName, recording_check, retained_window};
+use recording_files::read::{
+    Points, Reader, ReadingName, Temperatures, recording_check, retained_window,
+};
 use serde_json::Value;
 
 use super::hold::Hold;
@@ -682,6 +684,24 @@ impl LiveDashboard {
     /// for the page.
     pub(crate) fn files_summary(&self) -> Option<&Value> {
         self.files_chart_shown()?.summary.as_ref()
+    }
+
+    /// Keep the published layout while a new pick loads, even if it returns identical data.
+    /// Only `files_temperatures` can supply the actual readings for the new selection.
+    pub(crate) fn files_temperature_slots(&self) -> usize {
+        self.files_chart_shown()
+            .and_then(|chart| chart.temperatures())
+            .map_or(0, |sample| sample.readings.len())
+    }
+
+    pub(crate) fn files_temperatures(&self) -> Option<&Temperatures> {
+        let chart = self.files_chart_shown()?;
+        let chosen = Chosen::of(&self.request, self.preview.as_ref(), self.hold.as_ref());
+        if (chart.read_second, chart.read_name) != (chosen.second, chosen.name) {
+            return None;
+        }
+
+        chart.temperatures()
     }
 
     /// The Apps the Top apps cards of a page the files draw rank, at the reading the readouts read,
@@ -1914,6 +1934,7 @@ impl FilesChart {
         };
         let asked = PointsAsked {
             lines: &lines,
+            temperatures: self.route == "energy" && level == Level::Second,
             app_measures: &app_measures,
             app_alone,
             groups: groups_asked(groups.app, &group_measures),
@@ -1989,6 +2010,7 @@ impl FilesChart {
     fn read_app_seconds(&mut self, listed: std::ops::Range<u64>) -> Result<(), FilesError> {
         let wanted = points_of(&PointsAsked {
             lines: &[],
+            temperatures: false,
             app_measures: &readout_app_measures(APP_LIST_ROUTE),
             app_alone: None,
             groups: None,
@@ -2108,6 +2130,7 @@ impl FilesChart {
         }
         points_of(&PointsAsked {
             lines: &lines,
+            temperatures: self.route == "energy",
             app_measures: &app_measures,
             app_alone: None,
             groups: groups_asked(groups_of, &group_measures),
@@ -2162,6 +2185,16 @@ impl Page {
             return &self.points;
         }
         seconds_of(&self.points, &self.seconds, self.read_second)
+    }
+
+    fn temperatures(&self) -> Option<&Temperatures> {
+        if self.route != "energy" || self.last_read != LastRead::Succeeded {
+            return None;
+        }
+
+        let seconds = self.seconds_points();
+        let shown = shown_of(seconds, self.read_second, self.read_name)?;
+        seconds.temperatures(shown)
     }
 
     fn repeated_second(&self, second: u64) -> bool {
@@ -2519,6 +2552,7 @@ struct GroupsRead<'a> {
 /// groups it ranks, none where it ranks none.
 struct PointsAsked<'a> {
     lines: &'a [Line],
+    temperatures: bool,
     app_measures: &'a [usize],
     app_alone: Option<&'a (KeyKind, Vec<u8>)>,
     groups: Option<GroupsAsked<'a>>,
@@ -2550,6 +2584,11 @@ fn points_of(asked: &PointsAsked<'_>) -> Points {
         Points::with_app_alone(asked.lines, app.clone(), asked.app_measures)
     } else {
         Points::with_apps(asked.lines, asked.app_measures)
+    };
+    let points = if asked.temperatures {
+        points.with_temperatures()
+    } else {
+        points
     };
     match &asked.groups {
         Some(groups) => points.with_groups(groups.app.clone(), groups.measures),

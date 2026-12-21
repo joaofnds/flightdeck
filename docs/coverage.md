@@ -89,6 +89,15 @@ fields seen only in a reference tool's model.
 | Did a short process spike in memory before it exited? | C2 peak footprint for the same process lifetime, parent identity, exit status or signal and final CPU evidence. | A lifetime peak can predate the selected interval. A sampled maximum can miss a spike. An exit signal alone cannot identify its sender. |
 | Why did the Mac stay awake? | Power mode and sleep assertions with their validity intervals and verified owners. | A system assertion observed once cannot identify a past owner or quantify its energy cost. |
 
+### Individual temperatures after the 0.6.14 inventory
+
+On 21 December 2026 a private five-minute recording on the M5 Pro preserved
+268 [SMC keys](recording-format.md#device-and-sensor-evidence) per sweep.
+Energy showed the same 257 temperatures and 11 unavailable readings at a held
+second in the 15-minute and one-day views. Compare the same key before and
+after a fan change. Check its age because the individual readings refresh every
+ten seconds. The key alone cannot establish the sensor's physical location.
+
 ### Source checks on the M5 Pro
 
 These are ordinary-user snapshots on macOS 27.3. They establish which fields

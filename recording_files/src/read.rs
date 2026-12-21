@@ -32,6 +32,8 @@ pub mod incident;
 mod open_cache;
 mod plan;
 mod summaries;
+mod temperatures;
+pub use temperatures::{Temperature, Temperatures};
 
 use apps::{FileOwners, OwnerMeasure, Owners};
 pub use apps::{OwnerLine, OwnerPoints, OwnerReading, RankedOwner, RankedOwners};
@@ -79,6 +81,8 @@ pub struct Points {
     places: Vec<Place>,
     /// A scan describes one tick. Never carry its status across a summary span.
     disk_scans: Vec<Option<(DisksScan, bool)>>,
+    /// Only readers inspecting individual sensors need these columns.
+    temperatures: Option<Vec<Option<Arc<Temperatures>>>>,
     /// Each span's first wall second, at a level of summaries.
     spans: Vec<u64>,
     /// Contributing ticks, independent of which lines were measured on each tick.
@@ -245,6 +249,7 @@ impl Points {
             level: Level::Second,
             places: Vec::new(),
             disk_scans: Vec::new(),
+            temperatures: None,
             spans: Vec::new(),
             span_ticks: Vec::new(),
             values: Vec::new(),
@@ -535,7 +540,7 @@ impl Points {
     /// other would read.
     #[must_use]
     pub fn reads_as(&self, other: &Self) -> bool {
-        other.asked() == self.asked()
+        other.temperatures.is_some() == self.temperatures.is_some() && other.asked() == self.asked()
     }
 
     /// What these points ask of each file.
@@ -713,6 +718,9 @@ impl Points {
     fn readings(&self) -> Vec<u16> {
         let mut readings = self.readings_of(|_| true);
         readings.extend(crate::lines::counts::LOSS_READINGS);
+        if self.temperatures.is_some() {
+            readings.extend(temperatures::READINGS);
+        }
         readings.sort_unstable();
         readings.dedup();
         readings
@@ -742,6 +750,9 @@ impl Points {
         self.owners.clear();
         self.places.clear();
         self.disk_scans.clear();
+        if let Some(surveys) = &mut self.temperatures {
+            surveys.clear();
+        }
         self.spans.clear();
         self.span_ticks.clear();
         self.values.clear();
@@ -812,6 +823,9 @@ impl Points {
             };
             self.places.push(place);
             self.disk_scans.push(readings.disk_scan());
+            if let Some(surveys) = &mut self.temperatures {
+                surveys.push(Temperatures::read(machine).map(Arc::new));
+            }
             self.of_file_losses(&place.name(), &readings.process_losses());
             self.of_file_lines(&readings, &gaps);
         }
@@ -884,6 +898,7 @@ impl Points {
             kept_from: self.kept_from,
             apps: self.apps.clone(),
             groups: self.groups.clone(),
+            temperatures: self.temperatures.as_ref().map(|_| Vec::new()),
             ..Self::new(&self.lines)
         }
     }
@@ -907,6 +922,10 @@ impl Points {
                 let start = index.strict_mul(lines);
                 self.places.push(*place);
                 self.disk_scans.push(other.disk_scans[index]);
+                if let (Some(surveys), Some(source)) = (&mut self.temperatures, &other.temperatures)
+                {
+                    surveys.push(source[index].clone());
+                }
                 self.evidence
                     .extend_from_slice(&other.evidence[start..start.strict_add(lines)]);
                 self.values
@@ -943,6 +962,9 @@ impl Points {
                 }
                 self.places.swap(row, source);
                 self.disk_scans.swap(row, source);
+                if let Some(surveys) = &mut self.temperatures {
+                    surveys.swap(row, source);
+                }
                 let left = row.strict_mul(lines);
                 let right = source.strict_mul(lines);
                 for line in 0..lines {

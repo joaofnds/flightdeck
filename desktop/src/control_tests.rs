@@ -686,6 +686,117 @@ page_readings_case!(
 );
 
 #[gpui::test]
+fn energy_shows_every_smc_temperature_hottest_first(cx: &mut TestAppContext) {
+    // Goal: a long sensor list reaches the window in full, hottest first.
+    // Method: record 257 keys in the opposite order and reveal the last row by its page key.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.draw_smc_temperatures();
+
+    let summary = driver.page_row("energy", "smc-temperature-summary");
+    let rows = driver.rows("smc-temperatures");
+
+    assert_eq!(
+        summary["note"],
+        "257 of 257 measured · Hottest first · Sample age 1.5 s"
+    );
+    assert_eq!(summary["age_ns"], 1_500_000_000);
+    assert_eq!(summary["complete"], true);
+    let readings: Vec<_> = rows
+        .iter()
+        .flat_map(|row| row["readings"].as_array().unwrap())
+        .collect();
+    assert_eq!(readings.len(), 257);
+    assert_eq!(readings[0]["label"], "T256");
+    assert_eq!(readings[0]["reading"], "84.0 °C");
+    let last = rows.last().unwrap()["key"].as_str().unwrap();
+    driver.result(&format!("reveal {last}"));
+    assert!(driver.context.debug_bounds("smc:T000:20.0 °C").is_some());
+    harness.teardown();
+}
+
+#[gpui::test]
+fn held_smc_temperatures_report_partial_coverage_inside_a_long_range(cx: &mut TestAppContext) {
+    // Goal: a summary chart still inspects the exact second and names unread sensors.
+    // Method: switch to a day and hold a partial survey two seconds before the full one.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.draw_smc_temperatures();
+    driver.result("navigate energy");
+    driver.result("range 1440");
+
+    driver.result("hold 172797");
+    let summary = &driver.rows("smc-temperature-summary")[0];
+    let rows = driver.rows("smc-temperatures");
+
+    assert_eq!(summary["complete"], false);
+    assert_eq!(
+        summary["note"],
+        "Partial sensor list · 1 of 2 measured · Hottest first · Sample age 0 s"
+    );
+    assert_eq!(
+        rows[0]["readings"],
+        json!([
+            {"label":"TA01", "reading":"54.5 °C", "celsius":54.5},
+            {"label":"0x544200FF", "reading":"Unavailable", "celsius":null},
+        ])
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn pausing_at_the_latest_second_keeps_the_sensor_rows(cx: &mut TestAppContext) {
+    // Goal: a selection change that reads identical data keeps every temperature on screen.
+    // Method: pause at the newest tick on a day chart with a long list already displayed.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.draw_smc_temperatures();
+    driver.result("navigate energy");
+    driver.result("range 1440");
+    let before = driver.rows("smc-temperatures");
+    assert!(!before.is_empty());
+
+    driver.result("hold 172799");
+
+    assert_eq!(driver.rows("smc-temperatures"), before);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_hold_without_smc_temperatures_clears_the_live_list(cx: &mut TestAppContext) {
+    // Goal: a missing sample cannot inherit the last visible temperatures.
+    // Method: start at a full sample and step back to a tick with no survey.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.draw_smc_temperatures();
+    driver.result("navigate energy");
+    assert!(!driver.rows("smc-temperatures").is_empty());
+
+    driver.result("hold 172798");
+
+    assert!(driver.rows("smc-temperatures").is_empty());
+    assert_eq!(
+        driver.rows("smc-temperature-summary")[0]["age_ns"],
+        json!(null)
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn energy_marks_smc_temperatures_unavailable_without_a_sample(cx: &mut TestAppContext) {
+    // Goal: a recording with only peak temperatures cannot supply individual sensors.
+    // Method: open Energy on a file with the peaks and ask for the temperature section.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+
+    let row = harness.driver.page_row("energy", "smc-temperature-summary");
+
+    assert_eq!(row["note"], "Unavailable at the selected time");
+    assert!(harness.driver.rows("smc-temperatures").is_empty());
+    harness.teardown();
+}
+
+#[gpui::test]
 fn page_answers_the_charts_a_card_row_draws(cx: &mut TestAppContext) {
     // Goal: a row that sets charts beside a card answers those charts too, so the state a
     // timeline shows is read with the card's readings.
@@ -4249,6 +4360,64 @@ impl ControlDriver {
         self.clock_second.set(last_second + 1);
         self.view.update(&mut self.context, LiveDashboard::tick);
         self.view.update(&mut self.context, |_, cx| cx.notify());
+        self.context.run_until_parked();
+    }
+
+    fn draw_smc_temperatures(&mut self) {
+        use recording_files::machine::detail::{
+            SENSOR_LIST_COMPLETE, TEMPERATURE_AGE_NS, TEMPERATURE_CELSIUS, TEMPERATURE_COUNT,
+        };
+        use recording_files::second::{MachineValue, Series};
+        let value = |reading, instance, value| MachineValue {
+            series: Series { reading, instance },
+            value,
+        };
+        let recording = Recording::open(&self.recording).unwrap();
+        let mut appender = appender_start(&recording, [1; 16]);
+        let mut second = Second::new();
+        cpu_second_at(&mut second, 172_797, 0);
+        second.machine.extend([
+            value(SENSOR_LIST_COMPLETE, 0, 0),
+            value(TEMPERATURE_AGE_NS, 0, 0),
+            value(TEMPERATURE_COUNT, 0, 2),
+            value(
+                TEMPERATURE_CELSIUS,
+                u32::from_be_bytes(*b"TA01"),
+                i64::from(54.5_f32.to_bits()),
+            ),
+            value(TEMPERATURE_CELSIUS, 0x5442_00ff, -1),
+        ]);
+        assert_eq!(
+            appender.append(&second, |_| unreachable!()),
+            Outcome::Written
+        );
+        cpu_second_at(&mut second, 172_798, 1);
+        assert_eq!(
+            appender.append(&second, |_| unreachable!()),
+            Outcome::Written
+        );
+        cpu_second_at(&mut second, 172_799, 2);
+        second.machine.extend([
+            value(SENSOR_LIST_COMPLETE, 0, 1),
+            value(TEMPERATURE_AGE_NS, 0, 1_500_000_000),
+            value(TEMPERATURE_COUNT, 0, 257),
+        ]);
+        for index in 0..=256_u16 {
+            let key = u32::from_be_bytes(format!("T{index:03}").as_bytes().try_into().unwrap());
+            let celsius = 20.0 + f32::from(index) / 4.0;
+            second.machine.push(value(
+                TEMPERATURE_CELSIUS,
+                key,
+                i64::from(celsius.to_bits()),
+            ));
+        }
+        assert_eq!(
+            appender.append(&second, |_| unreachable!()),
+            Outcome::Written
+        );
+        appender.close();
+        self.clock_second.set(172_800);
+        self.view.update(&mut self.context, LiveDashboard::tick);
         self.context.run_until_parked();
     }
 

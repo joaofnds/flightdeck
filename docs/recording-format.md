@@ -273,9 +273,18 @@ Interpret native 64-bit identifiers and unit codes as unsigned bit patterns.
 | 124, 125 | Native IOReport unit codes for the core and GPU slots in 115 and 123. State times are stored in ns and GPU energy in nJ. |
 | 126 | Per-core clock label confidence, 1 inferred or 0 unavailable. |
 | 127 | Temperature key enumeration, 1 complete or 0 incomplete. Even a complete list can have fewer usable readings than candidates. |
+| 137 | Individual SMC temperature. The instance holds the four key bytes in big-endian order. The value holds the unsigned IEEE 754 binary32 bits of °C, or −1 for an unavailable reading. |
+| 138 | Age of the full temperature sweep in continuous nanoseconds, including sleep. Zero marks a fresh sweep. |
+| 139 | Number of keys in the sweep before applying the tick's capacity limit. |
 
-The CPU and GPU temperature groups are inferred from key prefixes. Each temperature
-is the hottest usable value in °C for that tick. A change of key can move the peak.
+The CPU and GPU temperature groups are inferred from key prefixes. Each group reports
+the hottest usable value in °C for that tick. A change of key can move the peak.
+The individual readings cover four-byte float keys beginning with `T`. Only finite,
+positive temperatures are usable. Each second carries its own copy so a pick can
+recover the sweep even after the preceding minute expires. Missing age or count,
+or an age over ten seconds, leaves the sweep unavailable. A short list or incomplete
+enumeration leaves surviving keys visible with a partial list warning.
+
 System power uses `PSTR` in watts and fan slot N uses `FNAc` in RPM with N replaced
 by the decimal slot number. Zero watts and a stopped fan are valid measurements.
 

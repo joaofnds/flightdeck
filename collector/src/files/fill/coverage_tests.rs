@@ -386,6 +386,7 @@ fn a_failed_fan_and_missing_temperature_do_not_renumber_the_remaining_channels()
         fill_machine_smc(
             &mut machine,
             &crate::smc::SmcReadings {
+                read_this_tick: true,
                 enumeration_complete: true,
                 power_watts: None,
                 fan_count: Some(2),
@@ -422,4 +423,48 @@ fn a_failed_fan_and_missing_temperature_do_not_renumber_the_remaining_channels()
         assert_eq!(detail_value(&second, detail::SENSOR_KEY, detail::GPU), None);
         assert_eq!(value(&second, "gpu_celsius"), None);
     }
+}
+
+#[test]
+fn the_sensor_sweep_keeps_original_keys_bits_missing_values_and_age() {
+    // Goal: a held sensor remains distinguishable from a current peak or a measured zero.
+    // Method: capture the M5 Pro once, then fill a second nine seconds later. TfCB reports
+    // zero in the fixture, and Tp0C reports 54.203125 degrees.
+    let mut smc = crate::smc::tests::m5_pro();
+    let mut status = Ok(());
+    for batch in 0..smc.begin_read(100, &mut status) {
+        smc.read_batch(batch, &mut status);
+    }
+    status.unwrap();
+    let mut second = Second::new();
+    second.tick.continuous_ns = 9_000_000_100;
+    let mut machine = MachineValues::new(&mut second, 10);
+
+    let calls = crate::allocator_count::allocator_calls_in(|| {
+        fill_machine_temperatures(&mut machine, &smc);
+        assert_eq!(0, machine.finish());
+    });
+
+    assert_eq!(0, calls);
+    assert_eq!(
+        detail_value(&second, detail::TEMPERATURE_COUNT, 0),
+        Some(165)
+    );
+    assert_eq!(
+        detail_value(&second, detail::TEMPERATURE_AGE_NS, 0),
+        Some(9_000_000_000)
+    );
+    let temperature = |key| {
+        detail_value(
+            &second,
+            detail::TEMPERATURE_CELSIUS,
+            u32::from_be_bytes(key),
+        )
+    };
+    assert_eq!(
+        temperature(*b"Tp0C"),
+        Some(i64::from(54.203_125_f32.to_bits()))
+    );
+    assert_eq!(temperature(*b"TfCB"), Some(-1));
+    assert_eq!(temperature(*b"TR0Z"), None);
 }

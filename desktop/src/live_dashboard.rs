@@ -320,6 +320,9 @@ pub enum Row {
         fans: Option<Rc<Panel>>,
         thermal: Option<Rc<Panel>>,
     },
+    SMCTemperatureSummary,
+    /// First index in a row of the hottest-first list, so only visible rows build cells.
+    SMCTemperatures(usize),
     Heading(String),
     Disclosure(crate::live_sections::Section),
     Hardware,

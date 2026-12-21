@@ -471,6 +471,12 @@ dashed installed-capacity guide, all twelve selected VM/swap quantities, categor
 pressure and swap traffic. Page-ins, page-outs, compression and decompression use
 captured page rates. Energy includes available SoC temperature and indexed
 fan histories, preserving stopped zero readings and missing channels.
+On Energy, expand **SMC temperatures at the selected time** to compare individual
+keys, hottest first. Check the sample age before comparing a key with a fan speed.
+The list refreshes every ten seconds while the chip peaks update each second.
+In `flightctl`, use `navigate energy`, `hold SECOND` and `page`. The
+`smc-temperature-summary` row reports the age in nanoseconds and whether the list
+is complete. The `smc-temperatures` rows include keys that could not be measured.
 
 Overview ranks the top ten captured Apps by CPU, resident memory, process power and
 jointly measured disk I/O. Its App resource histories follow those rankings, pairing

@@ -64,8 +64,8 @@ const STORAGE_TEMPERATURE: Unrecorded = Unrecorded {
     reason: "Flightdeck does not read it yet",
 };
 const AREA_TEMPERATURES: Unrecorded = Unrecorded {
-    name: "the hottest sensor of each area",
-    reason: "Flightdeck does not read them yet",
+    name: "temperatures by physical area",
+    reason: "SMC keys do not reliably identify sensor locations",
 };
 
 fn unrecorded_line_readings(route: &str) -> &'static [Unrecorded] {

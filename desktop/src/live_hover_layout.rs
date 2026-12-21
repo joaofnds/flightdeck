@@ -39,6 +39,8 @@ impl Row {
             Self::Charts { panels, .. } => format!("charts-{}", panels[0].id),
             Self::ContextCharts { panels, .. } => format!("context-charts-{}", panels[0].id),
             Self::EnergyCooling { .. } => "energy-cooling".into(),
+            Self::SMCTemperatureSummary => "smc-temperature-summary".into(),
+            Self::SMCTemperatures(first) => format!("smc-temperatures-{first}"),
             Self::Heading(title) => {
                 if title.starts_with("Process group history") {
                     return "process-group-history-heading".into();
@@ -243,6 +245,7 @@ impl LiveDashboard {
         }
 
         let previous_columns = self.reading_chart_columns();
+        let previous_sensors = self.smc_temperature_columns();
         let previous_wide = self.viewport_size.width >= px(1100.0);
         self.viewport_size = size;
         self.row_heights.borrow_mut().clear();
@@ -251,7 +254,10 @@ impl LiveDashboard {
             preview.header_height = None;
             preview.retarget_geometry = preview.origin == Origin::Pointer;
         }
-        if previous_columns == self.reading_chart_columns() {
+        if previous_columns == self.reading_chart_columns()
+            && (self.request.route != "energy"
+                || previous_sensors == self.smc_temperature_columns())
+        {
             if matches!(self.request.route.as_str(), "cpu" | "memory") {
                 if previous_wide != (self.viewport_size.width >= px(1100.0)) {
                     self.rebuild();

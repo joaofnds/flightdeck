@@ -863,14 +863,14 @@ fn rate(change: u64, second: &SecondReadings<'_>) -> Option<f64> {
 }
 
 /// The values of `reading` in `machine`, which is sorted by series, each instance once.
-fn readings_of(machine: &[MachineValue], reading: u16) -> &[MachineValue] {
+pub(crate) fn readings_of(machine: &[MachineValue], reading: u16) -> &[MachineValue] {
     let start = machine.partition_point(|value| value.series.reading < reading);
     let end = machine.partition_point(|value| value.series.reading <= reading);
     &machine[start..end]
 }
 
 /// The value of the one series of `reading`, its instance 0.
-fn reading_value(machine: &[MachineValue], reading: u16) -> Option<i64> {
+pub(crate) fn reading_value(machine: &[MachineValue], reading: u16) -> Option<i64> {
     readings_of(machine, reading)
         .iter()
         .find(|value| value.series.instance == 0)

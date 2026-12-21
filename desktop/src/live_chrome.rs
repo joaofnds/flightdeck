@@ -11,7 +11,7 @@ use crate::live_source_mode::SourceMode;
 
 /// The window bar's height, which also places the macOS window buttons inside it.
 pub const BRAND_HEIGHT: f32 = 48.0;
-const SIDEBAR_WIDTH: f32 = 164.0;
+pub(crate) const SIDEBAR_WIDTH: f32 = 164.0;
 const SELECTED: u32 = 0x0057_94f2;
 const RAISED: u32 = 0x002c_2f35;
 const ICON_SIZE: f32 = 16.0;

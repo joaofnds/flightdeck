@@ -215,6 +215,8 @@ impl Points {
         [
             allocated(&self.lines),
             allocated(&self.places),
+            allocated(&self.disk_scans),
+            self.temperature_bytes(),
             allocated(&self.spans),
             allocated(&self.span_ticks),
             allocated(&self.values),

@@ -324,6 +324,19 @@ impl LiveDashboard {
             fans: find(crate::live_projection::FANS_ID),
             thermal: find(crate::live_projection::THERMAL_STATE_ID),
         });
+        self.reading_rows_smc_temperatures(rows);
+    }
+
+    fn reading_rows_smc_temperatures(&self, rows: &mut Vec<Row>) {
+        rows.push(Row::Disclosure(Section::SMCTemperatures));
+        if self.sections.expanded(Section::SMCTemperatures) {
+            rows.push(Row::SMCTemperatureSummary);
+            rows.extend(
+                (0..self.files_temperature_slots())
+                    .step_by(self.smc_temperatures_per_row())
+                    .map(Row::SMCTemperatures),
+            );
+        }
     }
 
     /// The Memory page's disclosure of every captured memory quantity.
