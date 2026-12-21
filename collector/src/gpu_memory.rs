@@ -1,5 +1,4 @@
-//! The unified memory the GPU driver reports in its performance statistics: the memory GPU
-//! work uses now and the memory the driver has allocated for it.
+//! The GPU driver's unified memory and other statistics from the same accelerator snapshot.
 
 use std::io;
 
@@ -10,7 +9,7 @@ pub struct GpuMemory {
     accelerator: Option<Accelerator>,
     skip_ticks: u8,
     statistics: Key,
-    names: [Key; 2],
+    names: [Key; STATISTICS],
 }
 
 struct Accelerator {
@@ -21,14 +20,78 @@ struct Accelerator {
 // A Mac without an Apple GPU driver needs at most one lookup per minute.
 const RETRY_TICKS: u8 = 60;
 const _: () = assert!(RETRY_TICKS > 1);
+const STATISTICS: usize = 11;
 
-/// One reading of the GPU driver's memory, in bytes, each none where the driver left it out.
+/// Each field is independent. A driver may publish only part of the dictionary.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GpuMemoryReading {
     /// The accelerator's I/O Registry identity during this boot.
     pub registry_id: u64,
     pub in_use_bytes: Option<u64>,
     pub allocated_bytes: Option<u64>,
+    pub device_percent: Option<u64>,
+    pub renderer_percent: Option<u64>,
+    pub tiler_percent: Option<u64>,
+    pub recovery_count: Option<u64>,
+    /// The driver's raw time. Its clock and unit are unknown.
+    pub last_recovery_time: Option<u64>,
+    pub driver_in_use_bytes: Option<u64>,
+    /// Allocated PB Size in the driver's native units.
+    pub allocated_pb_size: Option<u64>,
+    pub split_scene_count: Option<u64>,
+    pub tiled_scene_bytes: Option<u64>,
+}
+
+impl GpuMemoryReading {
+    pub(crate) fn from_counts(registry_id: u64, counts: &[Option<u64>; STATISTICS]) -> Self {
+        let [
+            in_use_bytes,
+            allocated_bytes,
+            device_percent,
+            renderer_percent,
+            tiler_percent,
+            recovery_count,
+            last_recovery_time,
+            driver_in_use_bytes,
+            allocated_pb_size,
+            split_scene_count,
+            tiled_scene_bytes,
+        ] = *counts;
+
+        Self {
+            registry_id,
+            in_use_bytes,
+            allocated_bytes,
+            device_percent: device_percent.filter(|&value| value <= 100),
+            renderer_percent: renderer_percent.filter(|&value| value <= 100),
+            tiler_percent: tiler_percent.filter(|&value| value <= 100),
+            recovery_count,
+            last_recovery_time,
+            driver_in_use_bytes,
+            allocated_pb_size,
+            split_scene_count,
+            tiled_scene_bytes,
+        }
+    }
+}
+
+/// Keep the driver's keys in the order consumed by `GpuMemoryReading::from_counts`.
+pub(crate) fn statistic_keys<T>(
+    key: impl Fn(&str) -> io::Result<T>,
+) -> io::Result<[T; STATISTICS]> {
+    Ok([
+        key("In use system memory")?,
+        key("Alloc system memory")?,
+        key("Device Utilization %")?,
+        key("Renderer Utilization %")?,
+        key("Tiler Utilization %")?,
+        key("recoveryCount")?,
+        key("lastRecoveryTime")?,
+        key("In use system memory (driver)")?,
+        key("Allocated PB Size")?,
+        key("SplitSceneCount")?,
+        key("TiledSceneBytes")?,
+    ])
 }
 
 impl GpuMemory {
@@ -38,14 +101,11 @@ impl GpuMemory {
             accelerator: None,
             skip_ticks: 0,
             statistics: Key::new("PerformanceStatistics")?,
-            names: [
-                Key::new("In use system memory")?,
-                Key::new("Alloc system memory")?,
-            ],
+            names: statistic_keys(Key::new)?,
         })
     }
 
-    /// The driver's memory now, or none where it publishes no performance statistics. Each
+    /// The driver's statistics now, or none where it publishes no dictionary. Each
     /// reading allocates the statistics dictionary, which the I/O Registry gives only as a
     /// CoreFoundation property, so a caller reads it at most once a second.
     #[must_use]
@@ -62,7 +122,7 @@ impl GpuMemory {
                 self.accelerator = None;
                 self.skip_ticks = RETRY_TICKS - 1;
                 crate::diagnostics::error(format_args!(
-                    "collector: GPU memory read failed: {:?}, retry in {RETRY_TICKS} ticks",
+                    "collector: GPU statistics read failed: {:?}, retry in {RETRY_TICKS} ticks",
                     error.kind()
                 ));
                 None
@@ -80,7 +140,7 @@ impl GpuMemory {
                 entry,
             })
         };
-        let [in_use_bytes, allocated_bytes] = accelerator
+        let counts = accelerator
             .entry
             .dictionary_counts(&self.statistics, &self.names)
             .ok_or(io::ErrorKind::InvalidData)?;
@@ -88,11 +148,10 @@ impl GpuMemory {
             return Err(io::ErrorKind::NotConnected.into());
         }
 
-        Ok(GpuMemoryReading {
-            registry_id: accelerator.registry_id,
-            in_use_bytes,
-            allocated_bytes,
-        })
+        Ok(GpuMemoryReading::from_counts(
+            accelerator.registry_id,
+            &counts,
+        ))
     }
 }
 

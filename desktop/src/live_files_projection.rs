@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use num_traits::ToPrimitive;
 use recording_files::level::Level;
-use recording_files::lines::{CpuLevel, Line, LoadWindow};
+use recording_files::lines::{CpuLevel, GpuStatistic, Line, LoadWindow};
 use recording_files::machine::{DisksScan, FANS_MAX};
 use recording_files::read::{Evidence, FileFacts, High, Place, Points, ReadingName};
 use serde_json::{Value, json};
@@ -236,6 +236,41 @@ const READOUTS: [Readout; 48] = [
     Readout::within("battery", "adapter_watts").kept_as(Form::Whole),
     Readout::machine("recording_cpu_percent"),
     Readout::machine("recording_footprint_bytes").kept_as(Form::Whole),
+];
+
+/// The GPU page alone reads these gauges. Keep the driver's raw readings at the
+/// selected second, since a span's average has no meaning for a recovery time.
+pub(crate) const GPU_DRIVER_DETAILS: [(&str, &str, Line); 6] = [
+    (
+        "gpu_driver_in_use_bytes",
+        "Driver memory in use",
+        Line::GpuDriver(GpuStatistic::DriverInUseBytes),
+    ),
+    (
+        "gpu_tiled_scene_bytes",
+        "Tiled scene memory",
+        Line::GpuDriver(GpuStatistic::TiledSceneBytes),
+    ),
+    (
+        "gpu_allocated_pb_size",
+        "Allocated PB size (raw)",
+        Line::GpuDriver(GpuStatistic::AllocatedPBSize),
+    ),
+    (
+        "gpu_split_scene_count",
+        "Split scenes",
+        Line::GpuDriver(GpuStatistic::SplitSceneCount),
+    ),
+    (
+        "gpu_recovery_count",
+        "Recoveries",
+        Line::GpuDriver(GpuStatistic::RecoveryCount),
+    ),
+    (
+        "gpu_last_recovery_time",
+        "Last recovery time (raw)",
+        Line::GpuDriver(GpuStatistic::LastRecoveryTime),
+    ),
 ];
 
 /// The lines the readouts of a second read of the files.
@@ -766,6 +801,9 @@ fn line_of_machine(key: &str) -> Option<Line> {
         "open_files_percent" => Line::OpenFilesShare,
         "cpu_celsius" => Line::CpuCelsius,
         "gpu_active_percent" => Line::GpuActive,
+        "gpu_device_percent" => Line::GpuDriver(GpuStatistic::DevicePercent),
+        "gpu_renderer_percent" => Line::GpuDriver(GpuStatistic::RendererPercent),
+        "gpu_tiler_percent" => Line::GpuDriver(GpuStatistic::TilerPercent),
         "gpu_watts" => Line::GpuPower,
         "gpu_memory_in_use_bytes" => Line::GpuMemoryInUse,
         "gpu_memory_allocated_bytes" => Line::GpuMemoryAllocated,

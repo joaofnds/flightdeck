@@ -122,7 +122,7 @@ handle that event, and it goes back to sleep until the deadline.
 
 When the deadline fires, the collector takes the tick's clocks and reads, in this order: the
 battery, which it refreshes only once every 60 seconds; the disks; the system readings, such
-as the load average, open files, thermal pressure, GPU memory and each core's clocks;
+as the load average, open files, thermal pressure, GPU driver statistics and each core's clocks;
 the machine's counters; the network interfaces; IOReport's frequency
 states and the GPU's energy; and the SMC's temperatures and fans. Then it lists every pid
 and reconciles that listing with the tracker before reading the processes in PID order.
@@ -161,6 +161,12 @@ The tracker installs the replacement's watch once the earlier watch ends.
 When the event list fills, a dropped start can belong to a process born after the
 scheduled listing. The recorder takes a fresh listing for coalition recovery in
 that case, leaving the sweep's PID order intact.
+
+The collector reads the accelerator's `PerformanceStatistics` dictionary once per
+tick. The GPU page shows device, renderer and tiler utilization together. Their
+work can overlap and the driver does not say how long it sampled. Keep each
+percentage separate from Busy, which Flightdeck computes from IOReport state
+times. Hold a second to inspect [driver memory, scene and recovery readings](recording-format.md#gpu-driver-readings).
 
 New process and App GPU readings are unavailable. The GPU driver's client counters name
 only a PID, which cannot establish the owning process after PID reuse. The collector
@@ -297,7 +303,7 @@ checks for the battery again after 60 seconds of continuous time, including slee
 The SMC reader checks the temperature candidates every tick, polling for process events
 between batches of 16 keys. A failed key leaves other temperatures, fan slots and power
 readings intact. Every 60 ticks it retries a lost connection or incomplete discovery.
-The GPU memory reader and thermal pressure listener also wait 60 ticks between attempts
+The GPU statistics reader and thermal pressure listener also wait 60 ticks between attempts
 to reconnect. A native call that never returns can still block collection.
 
 IOReport learns channel names, drivers, units and ordered states when it subscribes.

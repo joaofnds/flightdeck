@@ -199,6 +199,87 @@ fn detail_value(second: &Second, reading: u16, instance: u32) -> Option<i64> {
 }
 
 #[test]
+fn gpu_statistics_keep_independent_gauges_and_identity_on_the_first_tick() {
+    // Look up distinct values by registry key, so swapping two fields changes
+    // the recorded readings. Include both zero and an invalid percentage.
+    let counts = crate::gpu_memory::statistic_keys(|key| {
+        Ok(Some(match key {
+            "In use system memory" => 300,
+            "Alloc system memory" => 401,
+            "Device Utilization %" => 100,
+            "Renderer Utilization %" => 101,
+            "Tiler Utilization %" => 0,
+            "recoveryCount" => 5,
+            "lastRecoveryTime" => 123_456_789,
+            "In use system memory (driver)" => 80,
+            "Allocated PB Size" => 81,
+            "SplitSceneCount" => 9,
+            "TiledSceneBytes" => 253,
+            _ => panic!("unexpected key {key}"),
+        }))
+    })
+    .unwrap();
+    let mut second = Second::new();
+    let mut machine = MachineValues::new(&mut second, 0);
+    let reading = crate::system::SystemReading {
+        gpu_memory: Some(crate::gpu_memory::GpuMemoryReading::from_counts(
+            987, &counts,
+        )),
+        ..Default::default()
+    };
+
+    let calls = crate::allocator_count::allocator_calls_in(|| {
+        fill_machine_system(&mut machine, &reading);
+    });
+
+    assert_eq!(calls, 0);
+    assert_eq!(detail_value(&second, detail::GPU_REGISTRY_ID, 0), Some(987));
+    assert_eq!(value(&second, "gpu_memory_in_use_bytes"), Some(300));
+    assert_eq!(value(&second, "gpu_memory_allocated_bytes"), Some(401));
+    assert_eq!(value(&second, "gpu_device_percent"), Some(100));
+    assert_eq!(value(&second, "gpu_renderer_percent"), None);
+    assert_eq!(value(&second, "gpu_tiler_percent"), Some(0));
+    assert_eq!(value(&second, "gpu_recovery_count"), Some(5));
+    assert_eq!(value(&second, "gpu_last_recovery_time"), Some(123_456_789));
+    assert_eq!(value(&second, "gpu_driver_in_use_bytes"), Some(80));
+    assert_eq!(value(&second, "gpu_allocated_pb_size"), Some(81));
+    assert_eq!(value(&second, "gpu_split_scene_count"), Some(9));
+    assert_eq!(value(&second, "gpu_tiled_scene_bytes"), Some(253));
+}
+
+#[test]
+fn gpu_statistics_keep_the_renderer_when_other_percentages_are_invalid_and_memory_is_missing() {
+    // Omit both memory fields and give only the renderer a valid utilization.
+    let mut second = Second::new();
+    let mut machine = MachineValues::new(&mut second, 1);
+    let reading = crate::system::SystemReading {
+        gpu_memory: Some(crate::gpu_memory::GpuMemoryReading::from_counts(
+            988,
+            &[
+                None,
+                None,
+                Some(101),
+                Some(42),
+                Some(101),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            ],
+        )),
+        ..Default::default()
+    };
+
+    fill_machine_system(&mut machine, &reading);
+
+    assert_eq!(detail_value(&second, detail::GPU_REGISTRY_ID, 0), Some(988));
+    assert_eq!(value(&second, "gpu_renderer_percent"), Some(42));
+    assert_eq!(second.machine.len(), 2);
+}
+
+#[test]
 fn assigning_a_clock_needs_the_expected_cores_in_both_groups() {
     // Goal: never average a faster core into the slower group if a channel was absent at open.
     // Method: remove the first channel, swap the groups and supply an unknown family.

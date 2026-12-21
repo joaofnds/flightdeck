@@ -19,6 +19,7 @@ impl Row {
             Self::Summary => "summary".into(),
             Self::OverviewStatus => "overview-status".into(),
             Self::BatteryState(_) => "battery-state".into(),
+            Self::GpuDriverDetails(_) => "gpu-driver-details".into(),
             Self::Temperature { area, .. } => format!("temperature-{area}"),
             Self::OverviewRankings(slots) => format!("overview-rankings-{}", slots[0]),
             Self::OverviewAppHistories(slots) => format!("overview-app-histories-{}", slots[0]),
@@ -51,6 +52,7 @@ impl Row {
                 match title.as_str() {
                     "Swap and paging" => return "memory-swap-paging-heading".into(),
                     "Frequency and scheduling" => return "cpu-scheduling-heading".into(),
+                    "Memory and driver details" => return "gpu-driver-heading".into(),
                     "Top apps at the selected time"
                     | "App resource histories"
                     | "More resource context"
@@ -118,6 +120,7 @@ impl Row {
             | Self::Temperature {
                 panel: Some(panel), ..
             }
+            | Self::GpuDriverDetails(Some(panel))
             | Self::BatteryState(Some(panel)) => panel.id == source,
             Self::CPUTop(panel) => {
                 if source == "cpu-history-plot" {

@@ -54,6 +54,8 @@ pub enum Line {
     GpuMemoryInUse,
     GpuMemoryAllocated,
     GpuCelsius,
+    /// Driver snapshots, distinct from the `IOReport` time in active states.
+    GpuDriver(GpuStatistic),
     /// Anonymous memory macOS may not purge, which Activity Monitor calls app memory.
     MemoryApp,
     MemoryWired,
@@ -124,6 +126,49 @@ pub enum Line {
     RecordingCpu,
     /// The recording process's memory footprint.
     RecordingFootprint,
+}
+
+/// An individual field from the GPU driver's performance statistics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum GpuStatistic {
+    DevicePercent,
+    RendererPercent,
+    TilerPercent,
+    RecoveryCount,
+    LastRecoveryTime,
+    DriverInUseBytes,
+    AllocatedPBSize,
+    SplitSceneCount,
+    TiledSceneBytes,
+}
+
+impl GpuStatistic {
+    /// Each statistic has a permanent summary code and a single source gauge.
+    fn codes(self) -> (u16, &'static [u16]) {
+        match self {
+            Self::DevicePercent => (100, const { &[code("gpu_device_percent")] }),
+            Self::RendererPercent => (101, const { &[code("gpu_renderer_percent")] }),
+            Self::TilerPercent => (102, const { &[code("gpu_tiler_percent")] }),
+            Self::RecoveryCount => (103, const { &[code("gpu_recovery_count")] }),
+            Self::LastRecoveryTime => (104, const { &[code("gpu_last_recovery_time")] }),
+            Self::DriverInUseBytes => (105, const { &[code("gpu_driver_in_use_bytes")] }),
+            Self::AllocatedPBSize => (106, const { &[code("gpu_allocated_pb_size")] }),
+            Self::SplitSceneCount => (107, const { &[code("gpu_split_scene_count")] }),
+            Self::TiledSceneBytes => (108, const { &[code("gpu_tiled_scene_bytes")] }),
+        }
+    }
+
+    fn sample(self, machine: &[MachineValue]) -> Option<Sample> {
+        let raw = u64::try_from(reading_value(machine, self.codes().1[0])?).ok()?;
+        if matches!(
+            self,
+            Self::DevicePercent | Self::RendererPercent | Self::TilerPercent
+        ) && raw > 100
+        {
+            return None;
+        }
+        Some(Sample::Unsigned(raw))
+    }
 }
 
 /// One of the chip's two performance levels, as the machine's facts order them: the fastest
@@ -257,6 +302,7 @@ impl Line {
             Self::BatteryAdapter => 85,
             Self::RecordingCpu => 90,
             Self::RecordingFootprint => 91,
+            Self::GpuDriver(field) => field.codes().0,
         }
     }
 
@@ -279,6 +325,7 @@ impl Line {
             | Self::GpuMemoryInUse
             | Self::GpuMemoryAllocated
             | Self::GpuCelsius
+            | Self::GpuDriver(_)
             | Self::MemoryApp
             | Self::MemoryWired
             | Self::MemoryCompressed
@@ -347,7 +394,7 @@ impl Line {
 }
 
 /// Every line of one series, in the order of its code.
-const ONE_SERIES: [Line; 55] = [
+const ONE_SERIES: [Line; 64] = [
     Line::CpuBusy,
     Line::LogicalCpus,
     Line::CpuBusySum,
@@ -403,6 +450,15 @@ const ONE_SERIES: [Line; 55] = [
     Line::BatteryAdapter,
     Line::RecordingCpu,
     Line::RecordingFootprint,
+    Line::GpuDriver(GpuStatistic::DevicePercent),
+    Line::GpuDriver(GpuStatistic::RendererPercent),
+    Line::GpuDriver(GpuStatistic::TilerPercent),
+    Line::GpuDriver(GpuStatistic::RecoveryCount),
+    Line::GpuDriver(GpuStatistic::LastRecoveryTime),
+    Line::GpuDriver(GpuStatistic::DriverInUseBytes),
+    Line::GpuDriver(GpuStatistic::AllocatedPBSize),
+    Line::GpuDriver(GpuStatistic::SplitSceneCount),
+    Line::GpuDriver(GpuStatistic::TiledSceneBytes),
 ];
 
 impl CpuLevel {
@@ -476,6 +532,8 @@ pub fn line_value(line: Line, second: &SecondReadings<'_>) -> Option<f64> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Sample {
     Value(f64),
+    /// Keep the exact integer for inspection even when a summary rounds it.
+    Unsigned(u64),
     Idle,
 }
 
@@ -485,6 +543,7 @@ impl Sample {
     pub(crate) fn value(self) -> Option<f64> {
         match self {
             Self::Value(value) => Some(value),
+            Self::Unsigned(value) => Some(f64_from_u64(value)),
             Self::Idle => None,
         }
     }
@@ -526,6 +585,7 @@ pub(crate) fn line_sample(line: Line, second: &SecondReadings<'_>) -> Option<Sam
         | Line::BatteryCycles
         | Line::BatteryAdapter
         | Line::RecordingFootprint => line_value_as_read(line_reading(line), second),
+        Line::GpuDriver(field) => return field.sample(machine),
         Line::NetworkReceived
         | Line::NetworkSent
         | Line::NetworkReceivedPackets
@@ -720,6 +780,7 @@ pub fn line_readings(line: Line) -> &'static [u16] {
         Line::GpuMemoryInUse => const { &[code("gpu_memory_in_use_bytes")] },
         Line::GpuMemoryAllocated => const { &[code("gpu_memory_allocated_bytes")] },
         Line::GpuCelsius => const { &[code("gpu_celsius")] },
+        Line::GpuDriver(field) => field.codes().1,
         Line::MemoryWired => const { &[code("memory_wired_bytes")] },
         Line::MemoryCompressed => const { &[code("memory_compressed_bytes")] },
         Line::MemoryTotal => const { &[code("memory_total_bytes")] },

@@ -833,7 +833,7 @@ const FILES_CORE_STATES: [(u32, f64, u64); 3] = [
 /// The readings of `files_second` past the CPUs, each named, with its instance and value. Two
 /// interfaces received, two GPU states were active and two fans turned, each line the sum or the
 /// mean of its instances. The recording process spent 12.5 ms of CPU time at a 96 MiB footprint.
-const FILES_READINGS: [(&str, u32, f64); 53] = [
+const FILES_READINGS: [(&str, u32, f64); 61] = [
     ("load_average_1", 0, 2.25),
     ("load_average_5", 0, 3.5),
     ("load_average_15", 0, 4.75),
@@ -848,6 +848,14 @@ const FILES_READINGS: [(&str, u32, f64); 53] = [
     ("gpu_state_active_ns", 1, 25_000_000.0),
     ("gpu_memory_in_use_bytes", 0, 900_000_000.0),
     ("gpu_memory_allocated_bytes", 0, 1_200_000_000.0),
+    ("gpu_device_percent", 0, 42.0),
+    ("gpu_renderer_percent", 0, 27.0),
+    ("gpu_tiler_percent", 0, 18.0),
+    ("gpu_driver_in_use_bytes", 0, 33_554_432.0),
+    ("gpu_tiled_scene_bytes", 0, 2_097_152.0),
+    ("gpu_allocated_pb_size", 0, 4096.0),
+    ("gpu_recovery_count", 0, 0.0),
+    ("gpu_last_recovery_time", 0, 16_777_217.0),
     ("memory_total_bytes", 0, 34_359_738_368.0),
     ("memory_wired_bytes", 0, 3_000_000_000.0),
     ("memory_compressed_bytes", 0, 1_500_000_000.0),

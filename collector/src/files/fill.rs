@@ -2219,20 +2219,20 @@ fn fill_machine_system(machine: &mut MachineValues<'_>, reading: &crate::system:
     machine.float(code("load_average_15"), 0, averages[2]);
     machine.gauge(code("open_files"), 0, reading.open_files);
     machine.gauge(code("open_files_limit"), 0, reading.open_files_limit);
-    let gpu = reading.gpu_memory;
-    if let Some(device) = gpu {
-        machine.push(detail::GPU_REGISTRY_ID, 0, device.registry_id.cast_signed());
+    if let Some(gpu) = &reading.gpu_memory {
+        machine.push(detail::GPU_REGISTRY_ID, 0, gpu.registry_id.cast_signed());
+        machine.gauge(code("gpu_memory_in_use_bytes"), 0, gpu.in_use_bytes);
+        machine.gauge(code("gpu_memory_allocated_bytes"), 0, gpu.allocated_bytes);
+        machine.gauge(code("gpu_device_percent"), 0, gpu.device_percent);
+        machine.gauge(code("gpu_renderer_percent"), 0, gpu.renderer_percent);
+        machine.gauge(code("gpu_tiler_percent"), 0, gpu.tiler_percent);
+        machine.gauge(code("gpu_recovery_count"), 0, gpu.recovery_count);
+        machine.gauge(code("gpu_last_recovery_time"), 0, gpu.last_recovery_time);
+        machine.gauge(code("gpu_driver_in_use_bytes"), 0, gpu.driver_in_use_bytes);
+        machine.gauge(code("gpu_allocated_pb_size"), 0, gpu.allocated_pb_size);
+        machine.gauge(code("gpu_split_scene_count"), 0, gpu.split_scene_count);
+        machine.gauge(code("gpu_tiled_scene_bytes"), 0, gpu.tiled_scene_bytes);
     }
-    machine.gauge(
-        code("gpu_memory_in_use_bytes"),
-        0,
-        gpu.and_then(|gpu| gpu.in_use_bytes),
-    );
-    machine.gauge(
-        code("gpu_memory_allocated_bytes"),
-        0,
-        gpu.and_then(|gpu| gpu.allocated_bytes),
-    );
 }
 
 /// The processes the tick could not read, and the events the tracker dropped, by kind, as the

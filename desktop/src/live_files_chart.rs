@@ -26,7 +26,7 @@ use crate::live_cpu_history::files::CoreRead;
 use crate::live_cpu_history::{CONTEXT_SECONDS, CPUHistory};
 use crate::live_executables::Executable;
 use crate::live_hover::{Preview, Target};
-use crate::live_projection::files_projection::{AppColors, files_whole_spans};
+use crate::live_projection::files_projection::{AppColors, GPU_DRIVER_DETAILS, files_whole_spans};
 use crate::live_projection::{
     APP_LIST_ROUTE, BesideLines, COMPUTER_ROUTE, ChosenGroups, FILES_ROUTES, OVERVIEW_PLOT_PIXELS,
     OwnersDrawn, Shown, app_measures_join, files_point_index, files_point_seconds, newest_end,
@@ -834,14 +834,14 @@ impl LiveDashboard {
         Some((*value)? / source.1)
     }
 
-    pub(crate) fn files_named_value(&self, source: (Line, f32)) -> Option<f32> {
+    pub(crate) fn files_inspected_value(&self, source: (Line, f32)) -> Option<f32> {
         let chart = self.files_chart_shown()?;
-        let name = self.reading_target()?.name()?;
-        if chart.read_name != Some(name) {
+        let target = self.reading_target()?;
+        if chart.read_name != target.name() || chart.read_second != Some(target.second) {
             return None;
         }
         let seconds = chart.seconds_points();
-        let value = match shown_of(seconds, chart.read_second, Some(name)) {
+        let value = match shown_of(seconds, chart.read_second, chart.read_name) {
             Some(index) => seconds.value(index, source.0),
             None => chart.readouts_named_high(source.0),
         };
@@ -2122,6 +2122,9 @@ impl FilesChart {
             return Vec::new();
         }
         let mut lines = readout_lines();
+        if self.route == "gpu" {
+            lines.extend(GPU_DRIVER_DETAILS.map(|(_, _, line)| line));
+        }
         if self.route == "cpu" {
             lines_join(&mut lines, self.page.cores.lines());
         }
@@ -2321,7 +2324,14 @@ impl Page {
         let power = rankings
             .filter(|_| self.route == "energy")
             .and_then(|apps| apps.power.as_ref());
-        readout_summary(seconds, shown, power)
+        let mut summary = readout_summary(seconds, shown, power);
+        if self.route == "gpu" {
+            for (key, _, line) in GPU_DRIVER_DETAILS {
+                let value = seconds.unsigned_value(shown, line);
+                summary[key] = Value::from(value);
+            }
+        }
+        summary
     }
 
     /// The facts the Computer page shows, keyed as the summary of a second keys them: those of the

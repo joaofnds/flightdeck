@@ -239,6 +239,43 @@ fn leaving_a_chart_after_a_click_shows_the_held_second_everywhere(cx: &mut TestA
 }
 
 #[gpui::test]
+fn gpu_driver_details_follow_a_hold_and_clear_in_a_gap(cx: &mut TestAppContext) {
+    // Goal: a hold reads the driver's gauges at that tick, even when the latest tick differs.
+    // Method: pin a measured zero, hover a gap, then leave the chart to restore the hold.
+    const PLOT: &str = "live-gpu-driver-plot";
+    let recording = InputHarness::recording();
+    super::append_readings(
+        &Recording::open(&recording).unwrap(),
+        [1; 16],
+        OPENED_SECOND - 2,
+        &[
+            &[
+                ("gpu_device_percent", 0, 50.0),
+                ("gpu_split_scene_count", 0, 0.0),
+            ],
+            &[
+                ("gpu_device_percent", 0, 25.0),
+                ("gpu_split_scene_count", 0, 6.0),
+            ],
+        ],
+    );
+    let mut harness = open_over_drawn(cx, "gpu", recording);
+    let driver = &mut harness.driver;
+    assert!(driver.reading_is_visible("overview-context:gpu_split_scene_count:6"));
+
+    driver.hover_second_on(PLOT, OPENED_SECOND - 2);
+    driver.click_second_on(PLOT, OPENED_SECOND - 2);
+    driver.hover_second_on(PLOT, OPENED_SECOND - 6);
+
+    assert!(driver.reading_is_visible("overview-context:gpu_split_scene_count:Unavailable"));
+    driver.leave_plot(PLOT, PlotExit::Sidebar);
+    driver.context.run_until_parked();
+    assert_eq!(driver.pinned_second(), Some(OPENED_SECOND - 2));
+    assert!(driver.reading_is_visible("overview-context:gpu_split_scene_count:0"));
+    harness.teardown();
+}
+
+#[gpui::test]
 fn a_click_on_a_state_cell_holds_the_reading_that_reached_its_state(cx: &mut TestAppContext) {
     // Goal: a cell of a chart of states that covers ten seconds shows the highest state among
     // them, so a click on it holds the reading that reached that state rather than the second

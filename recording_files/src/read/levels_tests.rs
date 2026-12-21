@@ -593,6 +593,44 @@ fn a_read_of_seconds_wider_than_any_chart_reads_panics() {
 }
 
 #[test]
+fn a_missing_renderer_keeps_the_ticks_loss_count_through_each_build() {
+    // Omit the renderer while the machine reports a dropped value. Exact and
+    // reduced reads must both explain that loss before and after the seal.
+    let scratch = Scratch::new("gpu-evidence");
+    let path = recording_path(&scratch.0);
+    let mut mac = mac_at(MIDNIGHT - 1);
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    let mut second = Second::new();
+    cpu_second_at(&mut second, &mac, 1);
+    second.machine.push(crate::second::MachineValue {
+        series: crate::second::Series {
+            reading: crate::machine::code("machine_values_left_out"),
+            instance: 0,
+        },
+        value: 1,
+    });
+    assert_eq!(process.append(&second), Outcome::Written);
+    let check = || {
+        let line = Line::GpuDriver(crate::lines::GpuStatistic::RendererPercent);
+        let mut points = Points::new(&[line]);
+        let mut reader = Reader::new();
+        for level in Level::ALL {
+            reader
+                .read_at(&path, MIDNIGHT - HOUR..MIDNIGHT, level, &mut points)
+                .unwrap();
+            let counts = points.evidence(0, line);
+            assert_eq!(points.value(0, line), None);
+            assert_eq!((counts.missing, counts.dropped), (1, 1), "{level:?}");
+        }
+    };
+    check();
+    mac.wait(1);
+    drop(process);
+    let _next = Process::start(&path, &mac, [2; 16], &mut no_steps).unwrap();
+    check();
+}
+
+#[test]
 fn an_idle_interface_and_a_reset_keep_their_counts_through_each_build() {
     // Goal: a chart can explain a partial zero after the seal, hour and day builds.
     // Method: record one idle interface then a tick lacking its delta. Check exact

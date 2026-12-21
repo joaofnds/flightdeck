@@ -93,6 +93,15 @@ impl LinesRoom {
                 drawn = drawn.and_then(|()| {
                     let value = line_value(line, &readings);
                     let evidence = readings.evidence(line, value.is_some());
+                    // The reader can reconstruct a plain gap from the tick count.
+                    // Preserve additional evidence even without a reading.
+                    if matches!(line, Line::GpuDriver(_))
+                        && value.is_none()
+                        && evidence.dropped == 0
+                        && evidence.refused == 0
+                    {
+                        return Ok(());
+                    }
                     counts.add(Some(line), span, &Count { ticks: 1, evidence })?;
                     if let Some(value) = value {
                         summarize_add(lines, line, name, value)?;

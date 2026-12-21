@@ -744,6 +744,56 @@ fn a_held_second_is_the_cell_a_chart_of_states_shows(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn gpu_inspection_reads_the_selected_second_inside_a_span(cx: &mut TestAppContext) {
+    // Place two distinct driver samples and a missing second in the same span.
+    // The chart and raw time must agree on the tick, even above float precision.
+    let path = recording_path("gpu-second-in-span");
+    let recording = Recording::open(&path).unwrap();
+    let clock = now_second() / 10 * 10;
+    let driver = |percent, time| {
+        [
+            ("gpu_device_percent", percent),
+            ("gpu_last_recovery_time", time),
+        ]
+    };
+    append_machine(
+        &recording,
+        [1; 16],
+        clock - 5,
+        [driver(10, 0), driver(90, (1 << 54) + 1)],
+    );
+    let (page, mut context) = window_from_files_on(cx, "gpu", path, clock);
+    page.update(&mut context, |page, cx| {
+        page.set_range(Range::minutes(60), cx);
+    });
+    narrowed_to_spans(&page, &mut context, 450.0);
+
+    for (second, percent, time) in [
+        (clock - 4, "90%", "18014398509481985"),
+        (clock - 6, "Unavailable", "Unavailable"),
+        (clock - 5, "10%", "0"),
+    ] {
+        hold(&page, &mut context, second);
+        page.read_with(&context, |page, _| {
+            let panel = page
+                .panels
+                .iter()
+                .find(|panel| panel.id == crate::live_projection::GPU_DRIVER_ID)
+                .unwrap();
+            let index = page.chart_inspection_index(panel);
+            assert_eq!(page.chart_line_reading(panel, 0, index), percent);
+            let quantities = page.gpu_driver_quantities();
+            let raw = quantities
+                .iter()
+                .find(|field| field.0 == "gpu_last_recovery_time")
+                .unwrap();
+            assert_eq!(raw.2, time);
+        });
+    }
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn a_held_second_is_the_span_the_chart_shows(cx: &mut TestAppContext) {
     // Goal: where the charts read spans, a held second shows the point of the span that holds
     // it, so the chart shows the mean of the held second's span (GLOSSARY Point; TASK-224.7

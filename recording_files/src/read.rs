@@ -644,6 +644,15 @@ impl Points {
         self.values[self.position(index, line)]?.value()
     }
 
+    /// The original integer where a line keeps it. Summary points carry only floats.
+    #[must_use]
+    pub fn unsigned_value(&self, index: usize, line: Line) -> Option<u64> {
+        match self.values[self.position(index, line)]? {
+            Sample::Unsigned(value) => Some(value),
+            _ => None,
+        }
+    }
+
     /// True where intact counters show no active time or no completed operations.
     #[must_use]
     pub fn idle_at(&self, index: usize, line: Line) -> bool {
@@ -832,7 +841,10 @@ impl Points {
                     ..Evidence::default()
                 }
             } else {
-                readings.evidence(line, matches!(value, Some(Sample::Value(_))))
+                readings.evidence(
+                    line,
+                    matches!(value, Some(Sample::Value(_) | Sample::Unsigned(_))),
+                )
             });
         }
     }

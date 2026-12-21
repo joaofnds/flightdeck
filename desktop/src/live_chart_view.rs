@@ -237,9 +237,9 @@ impl LiveDashboard {
         let Some(target) = self.reading_target() else {
             return panel.selected_index;
         };
-        // A named peak can be a different tick than the representative sample.
-        // Read it from the selected tick. The cursor still follows the span.
-        if target.name().is_some()
+        // A named peak and the GPU driver's details describe an exact tick.
+        // Keep their legends on that tick while the cursor follows the span.
+        if (target.name().is_some() || self.request.route == "gpu")
             && self.files_read_spans()
             && panel.kind != "timeline"
             && !panel.lines.iter().any(|line| line.owner.is_some())
@@ -321,12 +321,10 @@ impl LiveDashboard {
             return chart_line_value(panel, line, index);
         }
         if let Some(source) = panel.lines.get(line)?.machine
-            && self
-                .reading_target()
-                .and_then(crate::live_hover::Target::name)
-                .is_some()
+            && let Some(target) = self.reading_target()
+            && (target.name().is_some() || self.request.route == "gpu" && self.files_read_spans())
         {
-            return self.files_named_value(source);
+            return self.files_inspected_value(source);
         }
         let summary = self.shown_summary();
         match crate::live_projection::reading_value(&self.request.route, &panel.id, line, summary) {
@@ -353,7 +351,7 @@ impl LiveDashboard {
                 && self.files_read_spans()
             {
                 let unit = series.unit.as_deref().unwrap_or(&panel.unit);
-                return line_reading(panel, self.files_named_value(source), unit);
+                return line_reading(panel, self.files_inspected_value(source), unit);
             }
             if let Some(owner) = series.owner
                 && (self.files_read_spans() || chart_line_combined(panel, line, index))

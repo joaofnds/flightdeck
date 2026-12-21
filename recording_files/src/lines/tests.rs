@@ -1,6 +1,6 @@
 use super::{
-    CpuLevel, LINE_CODES_COUNT, Line, LoadWindow, SecondReadings, line_each, line_readings,
-    line_reads_labels, line_value,
+    CpuLevel, GpuStatistic, LINE_CODES_COUNT, Line, LoadWindow, SecondReadings, line_each,
+    line_readings, line_reads_labels, line_value,
 };
 use crate::machine::{CORE_STATE_STRIDE, Kind, code};
 use crate::second::{Label, MachineValue, Series, Tick};
@@ -565,6 +565,70 @@ fn the_open_files_share_is_the_open_files_over_their_limit() {
 }
 
 #[test]
+fn a_raw_driver_time_never_becomes_a_different_integer() {
+    // Read neighboring timestamps where a float can only represent the even one.
+    let read = |time| {
+        let machine = [value("gpu_last_recovery_time", 0, time)];
+        super::line_sample(
+            Line::GpuDriver(GpuStatistic::LastRecoveryTime),
+            &second(&FOLLOWING, &machine, None),
+        )
+    };
+
+    assert_eq!(read(1 << 54), Some(super::Sample::Unsigned(1 << 54)));
+    assert_eq!(
+        read((1 << 54) + 1),
+        Some(super::Sample::Unsigned((1 << 54) + 1))
+    );
+}
+
+#[test]
+fn gpu_driver_snapshots_keep_their_own_values_on_the_first_tick() {
+    // Read the on-disk codes without a predecessor. A missing tiler must leave the
+    // measured zero for the renderer intact and a recovery count stays a total.
+    let tick = Tick {
+        elapsed_ns: None,
+        ..FOLLOWING
+    };
+    let machine = [
+        (128, 57),
+        (129, 0),
+        (131, 2),
+        (132, 901),
+        (133, 4096),
+        (134, 64),
+        (135, 5),
+        (136, 8192),
+    ]
+    .map(|(reading, value)| MachineValue {
+        series: Series {
+            reading,
+            instance: 0,
+        },
+        value,
+    });
+    let snapshot = second(&tick, &machine, None);
+
+    let values = [100, 101, 102, 103, 104, 105, 106, 107, 108]
+        .map(|code| line_value(Line::of(code, 0).unwrap(), &snapshot));
+
+    assert_eq!(
+        values,
+        [
+            Some(57.0),
+            Some(0.0),
+            None,
+            Some(2.0),
+            Some(901.0),
+            Some(4096.0),
+            Some(64.0),
+            Some(5.0),
+            Some(8192.0)
+        ]
+    );
+}
+
+#[test]
 fn the_gpu_activity_is_its_states_active_time_over_the_elapsed_time() {
     // Goal: the GPU activity line is the time the GPU spent in its active states over the
     // second's elapsed time, in percent, as the viewer's point_gpu reads it, and none where no
@@ -930,6 +994,9 @@ pub(crate) fn full_second() -> (Vec<MachineValue>, Vec<Label>) {
                 let raw = i64::from(reading.code) * 100 + i64::from(instance) + 1;
                 let one = match reading.kind {
                     Kind::Float => float(reading.name, instance, 1.5),
+                    Kind::Gauge if (128..=130).contains(&reading.code) => {
+                        value(reading.name, instance, 50)
+                    }
                     _ => value(reading.name, instance, raw),
                 };
                 machine.push(one);
@@ -1010,7 +1077,7 @@ fn line_each_visits_each_cpu_fan_level_and_window_and_every_other_line_once() {
     codes.dedup();
 
     assert_eq!(codes.len(), lines.len());
-    assert_eq!(lines.len(), 66);
+    assert_eq!(lines.len(), LINE_CODES_COUNT + 6);
     for line in [
         Line::LogicalCpuBusy(1),
         Line::FanSpeed(1),
@@ -1093,9 +1160,9 @@ fn each_line_s_code_and_instance_name_it_and_no_other() {
         }
     }
 
-    // The 60 lines at instance 0; at 1 the slower level's two lines, a load window, a CPU and a
+    // Every line at instance 0. At 1 the slower level's two lines, a load window, a CPU and a
     // fan; at 2 a load window, a CPU and a fan; at 3 and 9 a CPU and a fan; and CPU 1,023.
-    assert_eq!(named, 60 + 5 + 3 + 2 + 2 + 1);
+    assert_eq!(named, LINE_CODES_COUNT + 5 + 3 + 2 + 2 + 1);
 }
 
 #[test]

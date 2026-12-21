@@ -280,6 +280,8 @@ pub enum Row {
     },
     /// The Battery page's charging timeline beside its details card.
     BatteryState(Option<Rc<Panel>>),
+    /// GPU memory and the driver's readings at the selected second.
+    GpuDriverDetails(Option<Rc<Panel>>),
     OverviewRankings(Vec<usize>),
     OverviewAppHistories(Vec<usize>),
     /// The Overview's utilization panel beside the load, power and heat chart.

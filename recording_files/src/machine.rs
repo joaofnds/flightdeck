@@ -116,7 +116,7 @@ const fn readings(code: u16, name: &'static str, kind: Kind, instances: u32) -> 
 /// A CPU's ticks take its CPU as their instance, an
 /// interface's counters its interface, a frequency state's time its state, a core's state time
 /// the core times 256 plus the state, a fan its fan and a disk's counters its disk.
-pub const MACHINE_READINGS: [MachineReading; 79] = [
+pub const MACHINE_READINGS: [MachineReading; 88] = [
     reading(1, "gpu_energy_nj", Counter),
     reading(2, "power_watts", Float),
     reading(3, "soc_celsius", Float),
@@ -202,6 +202,16 @@ pub const MACHINE_READINGS: [MachineReading; 79] = [
     reading(109, "coalition_rows_left_out", Gauge),
     // Interfaces present this tick with a slot in the run, including any without a change.
     reading(110, "interfaces_seen", Gauge),
+    // Accelerator snapshots. Counts are driver totals as observed, including at startup.
+    reading(128, "gpu_device_percent", Gauge),
+    reading(129, "gpu_renderer_percent", Gauge),
+    reading(130, "gpu_tiler_percent", Gauge),
+    reading(131, "gpu_recovery_count", Gauge),
+    reading(132, "gpu_last_recovery_time", Gauge),
+    reading(133, "gpu_driver_in_use_bytes", Gauge),
+    reading(134, "gpu_allocated_pb_size", Gauge),
+    reading(135, "gpu_split_scene_count", Gauge),
+    reading(136, "gpu_tiled_scene_bytes", Gauge),
 ];
 
 const _: () = {

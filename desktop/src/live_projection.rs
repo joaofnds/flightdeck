@@ -962,7 +962,13 @@ fn cpu_specifications(levels: Option<&[PerformanceLevel; 2]>) -> Vec<Specificati
 
 /// The GPU page's machine charts.
 fn gpu_specifications() -> Vec<Specification> {
-    vec![gpu_activity(), gpu_power(), gpu_memory(), gpu_temperature()]
+    vec![
+        gpu_activity(),
+        gpu_driver(),
+        gpu_power(),
+        gpu_memory(),
+        gpu_temperature(),
+    ]
 }
 
 fn gpu_activity() -> Specification {
@@ -972,6 +978,26 @@ fn gpu_activity() -> Specification {
         "%",
         vec![reading("gpu_active_percent", "Busy", "#b877d9", 1.0)],
     )
+}
+
+pub const GPU_DRIVER_ID: &str = "live-gpu-driver";
+
+fn gpu_driver() -> Specification {
+    let mut specification = specification(
+        GPU_DRIVER_ID,
+        "GPU driver utilization",
+        "%",
+        vec![
+            reading("gpu_device_percent", "Device", "#5794f2", 1.0),
+            reading("gpu_renderer_percent", "Renderer", "#73bf69", 1.0),
+            reading("gpu_tiler_percent", "Tiler", "#ff9830", 1.0),
+        ],
+    );
+    specification.maximum = Some(100.0);
+    specification.help = "The GPU driver reports utilization for the device, renderer and \
+        tiler. These percentages can overlap. Busy on the GPU activity chart measures \
+        active time independently through IOReport.";
+    specification
 }
 
 pub const GPU_TEMPERATURE_ID: &str = "live-gpu-temperature";

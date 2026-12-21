@@ -186,6 +186,9 @@ impl LiveDashboard {
             Row::BatteryState(panel) => {
                 self.page_report_card(panel.as_ref(), self.battery_details_quantities())
             }
+            Row::GpuDriverDetails(panel) => {
+                self.page_report_card(panel.as_ref(), self.gpu_driver_quantities())
+            }
             Row::SystemContext(panel) => {
                 self.page_report_card(panel.as_ref(), self.system_context_quantities())
             }
@@ -682,6 +685,7 @@ fn page_report_row_kind(row: &Row) -> &'static str {
         Row::OverviewStatus => "overview-status",
         Row::Temperature { .. } => "temperature",
         Row::BatteryState(_) => "battery-state",
+        Row::GpuDriverDetails(_) => "gpu-driver-details",
         Row::OverviewRankings(_) => "overview-rankings",
         Row::OverviewAppHistories(_) => "overview-app-histories",
         Row::OverviewAnalysis(_) => "overview-analysis",

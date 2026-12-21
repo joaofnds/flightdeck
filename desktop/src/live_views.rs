@@ -98,6 +98,7 @@ impl LiveDashboard {
             | Row::EnergyCooling { .. }
             | Row::OverviewStatus
             | Row::BatteryState(_)
+            | Row::GpuDriverDetails(_)
             | Row::Temperature { .. }
             | Row::AppAttribution(_, _)
             | Row::CPUTop(_) => (4.0, 4.0),
@@ -161,6 +162,7 @@ impl LiveDashboard {
             Row::SystemContext(panel) => self.system_context(panel.as_ref(), cx).into_any_element(),
             Row::OverviewStatus => self.overview_status(cx).into_any_element(),
             Row::BatteryState(panel) => self.battery_state(panel.as_ref(), cx),
+            Row::GpuDriverDetails(panel) => self.gpu_driver_details(panel.as_ref(), cx),
             Row::Temperature {
                 sensor_key,
                 label,

@@ -1,10 +1,12 @@
 use gpui::{Context, IntoElement, div, prelude::*, px, rgb};
 use num_traits::ToPrimitive;
+use recording_files::lines::{GpuStatistic, Line};
 use serde_json::Value;
 
 use crate::charts::{GRID, MUTED, PANEL, TEXT};
 use crate::live_chart_view::timeline::{self, timeline_heading_text};
 use crate::live_dashboard::LiveDashboard;
+use crate::live_projection::files_projection::GPU_DRIVER_DETAILS;
 use crate::live_projection::{hardware_reading, quantity};
 
 pub fn clock(second: u64, seconds: bool) -> String {
@@ -188,6 +190,48 @@ impl LiveDashboard {
             self.temperature_quantities(sensor_key, label),
         );
 
+        self.chart_with_details(panel, details, cx)
+    }
+
+    pub fn gpu_driver_details(
+        &self,
+        panel: Option<&std::rc::Rc<crate::data::Panel>>,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let details = quantity_panel(
+            "gpu-driver-details",
+            "Driver at the selected time",
+            GPU_DRIVER_HELP,
+            self.gpu_driver_quantities(),
+        );
+
+        self.chart_with_details(panel, details, cx)
+    }
+
+    pub(crate) fn gpu_driver_quantities(&self) -> Vec<Quantity> {
+        let summary = self.shown_summary();
+        GPU_DRIVER_DETAILS
+            .into_iter()
+            .map(|(key, label, line)| {
+                let reading = match line {
+                    Line::GpuDriver(
+                        GpuStatistic::DriverInUseBytes | GpuStatistic::TiledSceneBytes,
+                    ) => quantity(summary, key, "GiB", 1_073_741_824.0),
+                    _ => summary[key]
+                        .as_u64()
+                        .map_or_else(|| "Unavailable".into(), |value| value.to_string()),
+                };
+                (key, label, reading)
+            })
+            .collect()
+    }
+
+    fn chart_with_details(
+        &self,
+        panel: Option<&std::rc::Rc<crate::data::Panel>>,
+        details: gpui::Div,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         div()
             .grid()
             .grid_cols(match self.reading_chart_columns() {
@@ -222,6 +266,10 @@ impl LiveDashboard {
 const FAN_ROWS_MIN: usize = 2;
 
 const FAN_HELP: &str = "Each fan channel's speed at the selected second.";
+
+const GPU_DRIVER_HELP: &str = "The GPU driver's readings at this second. Split scenes and \
+    recoveries are counts as reported. The units of allocated PB size and the time base \
+    of the last recovery are unknown, so both show the raw numbers.";
 
 const BATTERY_HELP: &str = "Health compares the full-charge capacity with the design \
     capacity. The adapter rating is the charger's limit, not a measurement of the power drawn.";

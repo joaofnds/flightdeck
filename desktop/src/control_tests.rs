@@ -568,6 +568,29 @@ fn page_answers_each_row_with_the_readings_the_window_shows(cx: &mut TestAppCont
     harness.teardown();
 }
 
+#[gpui::test]
+fn page_shows_the_gpu_driver_s_three_utilizations_apart_from_busy(cx: &mut TestAppContext) {
+    // Goal: distinguish the driver readings from the GPU's active time.
+    // Method: record three different percentages and read both charts on the GPU page.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.draw_every_reading_to(10_000);
+    harness.driver.page_row("gpu", "charts");
+
+    let activity = harness.driver.chart_card("live-gpu-activity");
+    let driver = harness.driver.chart_card("live-gpu-driver");
+
+    assert_eq!(activity["lines"][0]["name"], "Busy");
+    assert_eq!(
+        driver["lines"],
+        json!([
+            {"name": "Device", "reading": "42%", "hidden": false},
+            {"name": "Renderer", "reading": "27%", "hidden": false},
+            {"name": "Tiler", "reading": "18%", "hidden": false},
+        ])
+    );
+    harness.teardown();
+}
+
 macro_rules! page_readings_case {
     ($name:ident, $route:expr, $kind:expr, $readings:expr) => {
         #[gpui::test]
@@ -609,6 +632,19 @@ page_readings_case!(
     "gpu",
     "temperature",
     json!([{"label": "GPU sensor", "reading": "52.2 °C"}])
+);
+page_readings_case!(
+    page_answers_the_gpu_driver_details_with_the_reported_counts_and_raw_values,
+    "gpu",
+    "gpu-driver-details",
+    json!([
+        {"label": "Driver memory in use", "reading": "32 MiB"},
+        {"label": "Tiled scene memory", "reading": "2 MiB"},
+        {"label": "Allocated PB size (raw)", "reading": "4096"},
+        {"label": "Split scenes", "reading": "Unavailable"},
+        {"label": "Recoveries", "reading": "0"},
+        {"label": "Last recovery time (raw)", "reading": "16777217"},
+    ])
 );
 page_readings_case!(
     page_answers_the_mac_s_uptime,

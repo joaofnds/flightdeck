@@ -183,26 +183,23 @@ impl LiveDashboard {
         }
     }
 
-    /// The GPU's activity beside its power, then its memory across the page under its own
-    /// heading, as the prototype lays them out.
+    /// Keep driver utilization separate from active time, even at narrow widths.
     fn reading_rows_charts_gpu(&self, rows: &mut Vec<Row>) {
-        let primary = self.named_panels(&["live-gpu-activity", "live-gpu-power"]);
-        let columns = self.reading_chart_columns().min(primary.len().max(1));
-        for panels in primary.chunks(columns) {
+        let primary = self.named_panels(&[
+            "live-gpu-activity",
+            crate::live_projection::GPU_DRIVER_ID,
+            "live-gpu-power",
+        ]);
+        for panels in primary.chunks(self.reading_chart_columns()) {
             rows.push(Row::Charts {
                 panels: panels.to_vec(),
-                columns,
+                columns: panels.len(),
             });
         }
 
         let memory = self.named_panels(&[crate::live_projection::GPU_MEMORY_ID]);
-        if !memory.is_empty() {
-            rows.push(Row::Heading("Unified-memory allocations".into()));
-            rows.push(Row::Charts {
-                panels: memory,
-                columns: 1,
-            });
-        }
+        rows.push(Row::Heading("Memory and driver details".into()));
+        rows.push(Row::GpuDriverDetails(memory.into_iter().next()));
 
         rows.push(Row::Heading("GPU temperature".into()));
         let temperature = self.named_panels(&[crate::live_projection::GPU_TEMPERATURE_ID]);

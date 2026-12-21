@@ -234,6 +234,26 @@ before.
 **Never stored:** a made-up value. A failed source leaves its readings absent for that second, and
 an absent reading is a gap on the chart.
 
+### GPU driver readings
+
+These are whole-Mac gauges from one accelerator snapshot, including on the
+first tick. Code 114 identifies the provider within a boot. A missing field
+leaves a gap for that field alone. Zero is a reading.
+
+| Code | Driver field or meaning |
+| --- | --- |
+| 96, 97 | System memory in use and allocated, in bytes. |
+| 128, 129, 130 | Device, renderer and tiler utilization, each from 0 to 100 percent. |
+| 131, 132 | `recoveryCount` and `lastRecoveryTime`. The latter has no verified clock or unit. |
+| 133 | `In use system memory (driver)` in bytes. Keep it separate from 96. |
+| 134 | `Allocated PB Size` in the driver's own units. |
+| 135, 136 | `SplitSceneCount` and `TiledSceneBytes`. |
+
+Summary lines 100 through 108 follow gauges 128 through 136 in order. The
+page takes the six driver details from the selected second. Counts show the
+reported totals. Raw numbers come directly from integers at that tick, even
+when the floating-point summary would round them.
+
 ### Device and sensor evidence
 
 The following whole-Mac codes describe a single tick. They survive sealing and stay
