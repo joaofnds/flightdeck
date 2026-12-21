@@ -12,8 +12,9 @@ use crate::read::Place;
 use crate::second::ProcessIdentity;
 
 mod lists;
+pub mod minutes;
 pub mod rows;
-use super::storage::Layout;
+use super::storage::{Access, Layout};
 pub(super) use lists::clean;
 
 pub struct Store {
@@ -97,6 +98,16 @@ impl Store {
         grant: u128,
         now: &ClockReading,
     ) -> Result<Self, Error> {
+        Self::start_layout(parent, source, grant, now, Layout::Lists)
+    }
+
+    fn start_layout(
+        parent: &Path,
+        source: Source,
+        grant: u128,
+        now: &ClockReading,
+        layout: Layout,
+    ) -> Result<Self, Error> {
         let directory = Directory::open(parent)?;
         if grant == 0 || now.boot == 0 || !crate::lifecycle::owned_private(directory.file())? {
             return Err(Error::Denied);
@@ -104,7 +115,7 @@ impl Store {
 
         directory.make_directory(&source.name())?;
         directory.sync()?;
-        let archive = Archive::start(&directory, source, Layout::Lists, grant, now)?;
+        let archive = Archive::start(&directory, source, layout, grant, now)?;
 
         Ok(Self { archive, source })
     }
@@ -117,8 +128,19 @@ impl Store {
         now: &ClockReading,
         period: RetentionPeriod,
     ) -> Result<Self, Error> {
+        Self::open_layout(parent, source, grant, now, period, Layout::Lists)
+    }
+
+    fn open_layout(
+        parent: &Path,
+        source: Source,
+        grant: u128,
+        now: &ClockReading,
+        period: RetentionPeriod,
+        layout: Layout,
+    ) -> Result<Self, Error> {
         let directory = Directory::open(parent)?;
-        let archive = Archive::open(&directory, source, Layout::Lists, Some(grant), now, period)?;
+        let archive = Archive::open(&directory, source, layout, Some(grant), now, period)?;
         archive.access.ok_or(Error::Denied)?;
 
         Ok(Self { archive, source })
@@ -179,7 +201,8 @@ impl Store {
         report: &Report,
         bytes: &[u8],
     ) -> Result<(), Error> {
-        if !enrollment.0.ptr_eq(&Rc::downgrade(&self.archive.session))
+        if self.archive.storage.layout != Layout::Lists
+            || !enrollment.0.ptr_eq(&Rc::downgrade(&self.archive.session))
             || place.boot != now.boot
             || identity.pid <= 0
             || identity.unique_id == 0
@@ -206,18 +229,16 @@ impl Store {
         )
     }
 
-    /// The caller supplies the observation from the ordinary incident reader.
-    pub fn lookup(
+    fn lookup_access(
         &mut self,
         now: &ClockReading,
-        place: Place,
-        identity: ProcessIdentity,
+        layout: Layout,
+        boot: u128,
         sampled_ns: u64,
-        mut take: impl FnMut(i32, Detail<'_>),
-    ) -> Result<Report, Error> {
+    ) -> Result<Access, Error> {
         self.archive.maintain(now)?;
         let state = self.archive.access.ok_or(Error::Denied)?;
-        if place.boot != state.boot {
+        if self.archive.storage.layout != layout || boot != state.boot {
             return Err(Error::Denied);
         }
 
@@ -228,6 +249,19 @@ impl Store {
             return Err(Error::Expired);
         }
 
+        Ok(state)
+    }
+
+    /// The caller supplies the observation from the ordinary incident reader.
+    pub fn lookup(
+        &mut self,
+        now: &ClockReading,
+        place: Place,
+        identity: ProcessIdentity,
+        sampled_ns: u64,
+        take: impl FnMut(i32, Detail<'_>),
+    ) -> Result<Report, Error> {
+        let state = self.lookup_access(now, Layout::Lists, place.boot, sampled_ns)?;
         let (report, bytes) = lists::lookup(
             &mut self.archive.storage,
             &state,
@@ -235,22 +269,51 @@ impl Store {
             &identity,
             sampled_ns,
         )?;
-        let mut input = bytes.as_slice();
-        report.validate(self.source, input)?;
-
-        for _ in 0..report.count {
-            let (number, detail) = rows::next(&mut input).ok_or(Error::Damaged)?;
-            take(number, detail);
-        }
+        report.show(self.source, &bytes, take)?;
 
         Ok(report)
     }
 }
 
 impl Report {
+    fn append(&self, bytes: &mut Vec<u8>) {
+        let coverage = self.coverage;
+        for count in [
+            coverage.listed,
+            coverage.missed,
+            coverage.denied,
+            coverage.unsupported,
+            self.count,
+        ] {
+            bytes.extend_from_slice(&count.to_le_bytes());
+        }
+        bytes.push(u8::from(coverage.truncated));
+    }
+
+    fn show(
+        &self,
+        source: Source,
+        mut input: &[u8],
+        mut take: impl FnMut(i32, Detail<'_>),
+    ) -> Result<(), Error> {
+        self.validate(source, input)?;
+
+        for _ in 0..self.count {
+            let (number, detail) = rows::next(&mut input).ok_or(Error::Damaged)?;
+            take(number, detail);
+        }
+
+        Ok(())
+    }
+
     // The scanner reserves one entry beyond its limit to detect truncation.
     // Omitted rows, including those for the other source, do not count as misses.
-    fn validate(&self, source: Source, mut input: &[u8]) -> Result<(), Error> {
+    fn validate(&self, source: Source, input: &[u8]) -> Result<(), Error> {
+        self.validate_counts()?;
+        self.validate_rows(source, input)
+    }
+
+    fn validate_counts(&self) -> Result<(), Error> {
         const LIMIT: u32 = 8192;
         let scan = self.coverage;
         let accounted = u64::from(self.count)
@@ -264,6 +327,10 @@ impl Report {
             return Err(Error::Damaged);
         }
 
+        Ok(())
+    }
+
+    fn validate_rows(&self, source: Source, mut input: &[u8]) -> Result<(), Error> {
         let mut numbers = Vec::new();
         for _ in 0..self.count {
             let (number, detail) = rows::next(&mut input).ok_or(Error::Damaged)?;

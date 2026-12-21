@@ -19,18 +19,30 @@ pub(super) const SLOTS: usize = 128;
 pub(super) enum Layout {
     Single,
     Lists,
+    Minutes,
 }
 
 impl Layout {
+    fn payload_max(self) -> usize {
+        match self {
+            Self::Single | Self::Lists => PAYLOAD_MAX,
+            Self::Minutes => MINUTE_MAX,
+        }
+    }
+
     fn files(self) -> usize {
         match self {
             Self::Single => SLOTS,
             Self::Lists => 2 * SLOTS,
+            Self::Minutes => 768,
         }
     }
 }
 
+const LIST_TAG: u8 = 4;
+const MINUTE_TAG: u8 = 8;
 pub(super) const PAYLOAD_MAX: usize = 32 * 1024;
+pub(super) const MINUTE_MAX: usize = 512 * 1024;
 const ALLOCATED_MAX: u64 = 64 * 1024 * 1024;
 const RESERVE: u64 = 1024 * 1024;
 const ACCESS: &str = "access";
@@ -41,7 +53,8 @@ pub(super) struct Storage {
     _lock: RecordingLock,
     pub(super) identity: [u8; 17],
     listing: Listing,
-    layout: Layout,
+    pub(super) layout: Layout,
+    pub(super) source: Source,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -85,8 +98,12 @@ impl Storage {
         lock.try_lock().map_err(|_| Error::Busy)?;
         let metadata = parent.file().metadata()?;
         let mut identity = [0; 17];
-        identity[0] =
-            u8::from(source == Source::Network) | (u8::from(layout == Layout::Lists) << 2);
+        identity[0] = u8::from(source == Source::Network)
+            | match layout {
+                Layout::Single => 0,
+                Layout::Lists => LIST_TAG,
+                Layout::Minutes => MINUTE_TAG,
+            };
         identity[1..9].copy_from_slice(&metadata.dev().to_le_bytes());
         identity[9..].copy_from_slice(&metadata.ino().to_le_bytes());
         Ok(Self {
@@ -95,6 +112,7 @@ impl Storage {
             identity,
             listing: Listing::new(),
             layout,
+            source,
         })
     }
 
@@ -114,15 +132,24 @@ impl Storage {
         let file = self.directory.open_regular(name)?;
         self.private(&file)?;
         let mut bytes = Vec::new();
-        file.take(u64_from_usize(PAYLOAD_MAX + 128))
+        file.take(u64_from_usize(self.layout.payload_max().strict_add(128)))
             .read_to_end(&mut bytes)?;
         let end = bytes.len().checked_sub(4).ok_or(Error::Damaged)?;
         let mut expected = self.identity;
         if name.as_str() != ACCESS {
             expected[0] |= 2;
         }
-        if bytes.get(..17) != Some(&expected) || bytes[end..] != crc32c(&bytes[..end]).to_le_bytes()
+        if end < expected.len() || bytes[end..] != crc32c(&bytes[..end]).to_le_bytes() {
+            return Err(Error::Damaged);
+        }
+        // Opening a different fixture format must not revoke a valid grant.
+        if name.as_str() == ACCESS
+            && bytes[0] ^ expected[0] == LIST_TAG ^ MINUTE_TAG
+            && bytes[1..17] == expected[1..]
         {
+            return Err(Error::Denied);
+        }
+        if bytes[..17] != expected {
             return Err(Error::Damaged);
         }
         bytes.truncate(end);
@@ -273,6 +300,10 @@ impl Storage {
                 if !access.is_some_and(|state| (state.earliest_ns..=state.last_ns).contains(&time))
                 {
                     failed |= self.remove(&Name::decimal(time)).is_err();
+                } else if self.layout == Layout::Minutes
+                    && let Some(state) = access
+                {
+                    failed |= super::descriptors::minutes::trim(self, state, time).is_err();
                 }
             }
         }
@@ -284,7 +315,7 @@ impl Storage {
     }
 
     pub fn seal(&mut self, state: &Access, time: u64, data: &[u8]) -> Result<(), Error> {
-        if data.len() > PAYLOAD_MAX || !self.room(None)? {
+        if data.len() > self.layout.payload_max() || !self.room_for(None, data.len())? {
             return Err(Error::Full);
         }
         self.prepare(state, time, data)?;
@@ -295,8 +326,8 @@ impl Storage {
     }
 
     pub(super) fn replace(&self, state: &Access, slot: u64, data: &[u8]) -> Result<(), Error> {
-        assert!(self.layout == Layout::Lists);
-        assert!(data.len() <= PAYLOAD_MAX);
+        assert!(self.layout != Layout::Single);
+        assert!(data.len() <= self.layout.payload_max());
 
         self.prepare(state, slot, data)?;
         self.directory
@@ -319,6 +350,10 @@ impl Storage {
     }
 
     pub(super) fn room(&mut self, replacing: Option<u64>) -> Result<bool, Error> {
+        self.room_for(replacing, PAYLOAD_MAX)
+    }
+
+    fn room_for(&mut self, replacing: Option<u64>, size: usize) -> Result<bool, Error> {
         let mut blocks = self.directory.file().metadata()?.blocks();
         let mut rows = 0_usize;
         let mut names = Vec::new();
@@ -338,9 +373,14 @@ impl Storage {
             self.private(&file)?;
             blocks = blocks.saturating_add(file.metadata()?.blocks());
         }
+        // Include the identity, grant, boot, time and CRC in the incoming allocation.
+        let incoming = u64_from_usize(size.strict_add(61))
+            .div_ceil(4096)
+            .strict_mul(4096);
+
         Ok(!listed.past_bound
             && (rows < self.layout.files() || reuse)
-            && blocks.saturating_mul(512) <= ALLOCATED_MAX - RESERVE)
+            && blocks.saturating_mul(512).saturating_add(incoming) <= ALLOCATED_MAX - RESERVE)
     }
 
     pub fn reveal<T>(
@@ -350,7 +390,7 @@ impl Storage {
         show: impl FnOnce(&[u8]) -> T,
     ) -> Result<T, Error> {
         let bytes = self.read(&Name::decimal(time))?;
-        if !(57..=57 + PAYLOAD_MAX).contains(&bytes.len())
+        if !(57..=self.layout.payload_max().strict_add(57)).contains(&bytes.len())
             || wide(&bytes[17..33]) != state.grant
             || wide(&bytes[33..49]) != state.boot
             || word(&bytes[49..57]) != time

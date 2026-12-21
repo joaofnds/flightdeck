@@ -61,17 +61,7 @@ fn append(bytes: &mut Vec<u8>, place: &Place, report: &Report) -> Result<(), Err
 
     bytes.extend_from_slice(&report.continuous_ns.to_le_bytes());
     bytes.extend_from_slice(&sample(place));
-    let coverage = report.coverage;
-    for count in [
-        coverage.listed,
-        coverage.missed,
-        coverage.denied,
-        coverage.unsupported,
-        report.count,
-    ] {
-        bytes.extend_from_slice(&count.to_le_bytes());
-    }
-    bytes.push(u8::from(coverage.truncated));
+    report.append(bytes);
 
     Ok(())
 }

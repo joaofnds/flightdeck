@@ -595,3 +595,5 @@ fn a_full_store_still_accepts_new_observations_of_a_known_list() {
         Err(Error::Missing)
     );
 }
+
+mod minutes;
