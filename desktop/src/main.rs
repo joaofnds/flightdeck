@@ -6,6 +6,8 @@ mod charts;
 #[cfg(feature = "automation")]
 mod control;
 mod data;
+#[cfg(feature = "automation")]
+mod descriptor_trial;
 mod diagnostics;
 #[cfg(any(test, feature = "automation"))]
 mod footprint;
@@ -80,8 +82,26 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let first = std::env::args_os().nth(1);
+    match first.as_ref().and_then(|word| word.to_str()) {
+        #[cfg(feature = "automation")]
+        Some("--descriptor-child") if std::env::args_os().len() == 2 => {
+            return Ok(descriptor_trial::child()?);
+        }
+        #[cfg(feature = "automation")]
+        Some("--descriptor-trial") if std::env::args_os().len() == 3 => {
+            let mode = std::env::args_os().nth(2).ok_or("missing trial mode")?;
+            return Ok(control::headless::run_trial(
+                mode.to_str().ok_or("invalid trial mode")?,
+            )?);
+        }
+        Some("--descriptor-trial" | "--descriptor-child") => {
+            return Err("descriptor trials need automation and exactly one mode".into());
+        }
+        _ => {}
+    }
     diagnostics::initialize()?;
-    if std::env::args().nth(1).as_deref() == Some("--bundle") {
+    if first.as_deref() == Some(std::ffi::OsStr::new("--bundle")) {
         return bundle::create();
     }
     if let Some(recording) = read_recording()? {

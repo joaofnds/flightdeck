@@ -302,6 +302,27 @@ target/debug/flightctl --recording /tmp/stated-recording \
 
 A build without the feature, as the bundle's is, refuses `--read`.
 
+### Controlled descriptor replay
+
+With `just desktop-automation`, check a single held process after it exits.
+
+```sh
+target/debug/flightctl --descriptor-trial both --command page
+```
+
+Choose `files`, `network` or `both`. Each invocation starts a private child
+with a file, a Unix socket, a TCP listener and a loopback connection. It takes
+one sample, stops the trial and waits for the child to exit before opening
+its saved process card. It accepts only one `page` command and refuses to
+retain scratch data. It takes no PID or recording path.
+
+Read `result.process.detail.descriptors`. A file count includes local sockets.
+A network count includes listeners. Coverage describes the whole scan.
+An off or unavailable choice has no count. No command reveals a path,
+address or port. The installed bundle excludes the trial.
+
+### Timed windows
+
 Timed interactive live windows accept `--seconds 1..1800`. Run
 `target/release/flightdeck --files /tmp/flightdeck-files --seconds 900`
 to observe a full fifteen-minute history interval in the window, or use `1800` to

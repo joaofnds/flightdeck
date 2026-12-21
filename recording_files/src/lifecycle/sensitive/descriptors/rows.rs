@@ -12,15 +12,11 @@ const STATE: u8 = 2;
 
 // Every row has a descriptor, a tag and either a path length or transport and flags.
 const COMMON_BYTES: usize = 4 + 1 + 2;
+const FILE_BYTES: usize = COMMON_BYTES + size_of::<u32>() + size_of::<u64>();
 
 /// Check the whole row before writing, so even the last row cannot grow the buffer
 /// or leave a fragment after the last complete descriptor.
-pub(super) fn append(
-    bytes: &mut Vec<u8>,
-    limit: usize,
-    descriptor: i32,
-    detail: Detail<'_>,
-) -> bool {
+pub fn append(bytes: &mut Vec<u8>, limit: usize, descriptor: i32, detail: Detail<'_>) -> bool {
     if descriptor < 0 {
         return false;
     }
@@ -35,7 +31,7 @@ pub(super) fn append(
             let Ok(count) = u16::try_from(path.len()) else {
                 return false;
             };
-            let length = COMMON_BYTES + path.len() + size_of::<u32>() + size_of::<u64>();
+            let length = path.len().strict_add(FILE_BYTES);
             if !valid_path(path) || length > room {
                 return false;
             }
@@ -55,14 +51,15 @@ pub(super) fn append(
             state,
         } => {
             let length = COMMON_BYTES
-                + append_address_size(&local)
-                + peer.as_ref().map_or(0, append_address_size)
-                + usize::from(state.is_some()) * size_of::<u32>();
+                .strict_add(append_address_size(&local))
+                .strict_add(peer.as_ref().map_or(0, append_address_size))
+                .strict_add(if state.is_some() { size_of::<u32>() } else { 0 });
             if length > room {
                 return false;
             }
             bytes.extend_from_slice(&descriptor.to_le_bytes());
-            let flags = (u8::from(peer.is_some()) * PEER) | (u8::from(state.is_some()) * STATE);
+            let flags = u8::from(peer.is_some()).strict_mul(PEER)
+                | u8::from(state.is_some()).strict_mul(STATE);
             bytes.extend_from_slice(&[INTERNET, transport, flags]);
             append_address(bytes, &local);
             if let Some(address) = peer {
@@ -74,7 +71,7 @@ pub(super) fn append(
             length
         }
     };
-    assert_eq!(bytes.len() - start, length);
+    assert_eq!(bytes.len().strict_sub(start), length);
     length != 0
 }
 
@@ -88,7 +85,7 @@ fn append_local(
     let (Ok(local), Ok(remote)) = (u8::try_from(bound.len()), u8::try_from(peer.len())) else {
         return 0;
     };
-    let length = COMMON_BYTES + bound.len() + peer.len();
+    let length = COMMON_BYTES.strict_add(bound.len()).strict_add(peer.len());
     if !valid_local(bound, peer) || length > room {
         return 0;
     }
@@ -133,7 +130,7 @@ fn append_address(bytes: &mut Vec<u8>, address: &SocketAddr) {
 }
 
 /// Advance only on a complete row. A nonempty remainder on failure means damage.
-pub(super) fn next<'a>(input: &mut &'a [u8]) -> Option<(i32, Detail<'a>)> {
+pub fn next<'a>(input: &mut &'a [u8]) -> Option<(i32, Detail<'a>)> {
     let mut rest = *input;
     let descriptor = i32::from_le_bytes(take(&mut rest)?);
     if descriptor < 0 {
@@ -213,6 +210,3 @@ fn take<const COUNT: usize>(input: &mut &[u8]) -> Option<[u8; COUNT]> {
     *input = rest;
     Some(*value)
 }
-
-#[cfg(test)]
-mod tests;

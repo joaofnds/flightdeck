@@ -1,4 +1,6 @@
 mod after_scan;
+mod rows;
+mod saved;
 mod workload;
 
 use super::*;
@@ -13,12 +15,19 @@ const BOTH: Choices = Choices {
 };
 
 fn sample(history: &History, tick: u64) -> (AppendPosition, Second) {
-    let now = crate::recording::observation_times(history.timebase).unwrap();
+    sample_enrolled(history.enrollment(), tick)
+}
+
+fn sample_enrolled(
+    enrollment: &[Result<ProcessIdentity, Failure>],
+    tick: u64,
+) -> (AppendPosition, Second) {
+    let now = crate::recording::retention_reading(Timebase::read().unwrap()).unwrap();
     let mut second = Second::new();
     second.tick.tick = tick;
     second.tick.wall_ns = now.wall_ns;
     second.tick.continuous_ns = now.continuous_ns;
-    for &identity in history.enrollment().iter().flatten() {
+    for &identity in enrollment.iter().flatten() {
         second.processes.push(SecondProcess {
             identity,
             program: 0,
@@ -28,7 +37,7 @@ fn sample(history: &History, tick: u64) -> (AppendPosition, Second) {
     }
     (
         AppendPosition {
-            boot: history.boot,
+            boot: now.boot,
             run: [3; 16],
             part: Some(0),
             tick,
@@ -72,29 +81,33 @@ fn check_files(
         .flatten()
         .find(|row| row.pid == child.pid())
         .unwrap();
+    check_file_rows(child, expected, |take| {
+        history
+            .reveal(place, *identity, Source::Files, take)
+            .unwrap()
+    })
+}
+
+fn check_file_rows(
+    child: &Workload,
+    expected: &std::path::Path,
+    read: impl FnOnce(&mut dyn FnMut(i32, Detail<'_>)) -> Report,
+) -> u64 {
     let mut found = None;
     let mut local_socket = false;
-    let report = history
-        .reveal(
-            place,
-            *identity,
-            Source::Files,
-            |number, detail| match detail {
-                Detail::File { path, inode, .. } => {
-                    assert!(!path.eq(child.transient_path().as_os_str().as_bytes()));
-                    if number == child.descriptor() {
-                        assert!(path.eq(expected.as_os_str().as_bytes()));
-                        assert!(found.replace(inode).is_none());
-                    }
-                }
-                Detail::Local { bound, peer } => {
-                    local_socket |=
-                        peer.is_empty() && bound == child.local_path().as_os_str().as_bytes();
-                }
-                Detail::Internet { .. } => panic!("a network endpoint reached file history"),
-            },
-        )
-        .unwrap();
+    let report = read(&mut |number, detail| match detail {
+        Detail::File { path, inode, .. } => {
+            assert!(!path.eq(child.transient_path().as_os_str().as_bytes()));
+            if number == child.descriptor() {
+                assert!(path.eq(expected.as_os_str().as_bytes()));
+                assert!(found.replace(inode).is_none());
+            }
+        }
+        Detail::Local { bound, peer } => {
+            local_socket |= peer.is_empty() && bound == child.local_path().as_os_str().as_bytes();
+        }
+        Detail::Internet { .. } => panic!("a network endpoint reached file history"),
+    });
     assert!(local_socket);
     assert!(report.count >= 2);
     found.unwrap()
@@ -107,27 +120,39 @@ fn check_network(history: &History, child: &Workload, place: Place, other: &Work
         .flatten()
         .find(|row| row.pid == child.pid())
         .unwrap();
+    check_network_rows(child, Some(other), |take| {
+        history
+            .reveal(place, *identity, Source::Network, take)
+            .unwrap()
+    });
+}
+
+fn check_network_rows(
+    child: &Workload,
+    other: Option<&Workload>,
+    read: impl FnOnce(&mut dyn FnMut(i32, Detail<'_>)) -> Report,
+) {
     let mut listener = false;
     let mut connected = false;
-    let report = history
-        .reveal(place, *identity, Source::Network, |_, detail| {
-            let Detail::Internet {
-                local,
-                peer,
-                transport,
-                state,
-            } = detail
-            else {
-                panic!("a path reached network history")
-            };
+    let report = read(&mut |_, detail| {
+        let Detail::Internet {
+            local,
+            peer,
+            transport,
+            state,
+        } = detail
+        else {
+            panic!("a path reached network history")
+        };
+        if let Some(other) = other {
             assert!(!local.eq(&other.listener()));
-            assert_eq!(transport, 6);
-            if local == child.listener() {
-                listener |= peer.is_none() && state == Some(1);
-                connected |= peer == Some(child.peer()) && state == Some(4);
-            }
-        })
-        .unwrap();
+        }
+        assert_eq!(transport, 6);
+        if local == child.listener() {
+            listener |= peer.is_none() && state == Some(1);
+            connected |= peer == Some(child.peer()) && state == Some(4);
+        }
+    });
     assert!(listener);
     assert!(connected);
     assert_eq!(report.count, 3);

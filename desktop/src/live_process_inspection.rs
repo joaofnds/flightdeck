@@ -18,6 +18,9 @@ use recording_files::second::{DISK_WRITTEN_BYTES, FOOTPRINT_BYTES, NetworkBytes,
 use super::{GroupControls, IncidentReads, LiveDashboard, ReadingName, files_app_key};
 use crate::native_input::{Field, TextInput};
 
+#[cfg(feature = "automation")]
+#[path = "live_process_descriptors.rs"]
+mod descriptors;
 #[path = "live_process_detail.rs"]
 mod detail;
 
@@ -56,6 +59,8 @@ pub(super) struct Inspection {
     matches: Option<Rc<Matches>>,
     first: usize,
     selected: Option<Member>,
+    #[cfg(feature = "automation")]
+    reveal: Option<descriptors::Reveal>,
     detail: Option<Box<Detail>>,
     error: Option<ReadError>,
 }
@@ -71,6 +76,8 @@ struct HeldSample {
     resident_bytes: Option<u64>,
     footprint_bytes: Option<u64>,
     network: Option<NetworkBytes>,
+    #[cfg(feature = "automation")]
+    descriptors: Option<descriptors::Page>,
     transfer: Option<Transfer>,
     sampled: bool,
 }
@@ -148,6 +155,10 @@ struct Work {
     held: Option<ReadingName>,
     #[cfg(all(test, feature = "automation"))]
     test_flows: Option<std::sync::Weak<Vec<Flow>>>,
+    #[cfg(feature = "automation")]
+    trial: Option<Arc<crate::descriptor_trial::Trial>>,
+    #[cfg(feature = "automation")]
+    reveal: Option<descriptors::Reveal>,
     request: Request,
     cancelled: Arc<AtomicBool>,
 }
@@ -234,6 +245,8 @@ impl LiveDashboard {
             matches: None,
             first: 0,
             selected: None,
+            #[cfg(feature = "automation")]
+            reveal: None,
             detail: None,
             error: None,
         }));
@@ -311,6 +324,13 @@ impl LiveDashboard {
 
         let cancelled = Arc::new(AtomicBool::new(false));
         let work = Work {
+            #[cfg(feature = "automation")]
+            trial: cx
+                .try_global::<crate::control::headless::DescriptorAccess>()
+                .filter(|access| access.0.recording == path)
+                .map(|access| Arc::clone(&access.0)),
+            #[cfg(feature = "automation")]
+            reveal: panel.reveal,
             path: path.into(),
             kept_from: panel.kept_from,
             seconds: panel.seconds.clone(),
@@ -385,6 +405,10 @@ impl Inspection {
     fn clear_results(&mut self) {
         self.matches = None;
         self.first = 0;
+        #[cfg(feature = "automation")]
+        {
+            self.reveal = None;
+        }
         self.detail = None;
         self.error = None;
     }
@@ -396,6 +420,10 @@ impl Inspection {
             return;
         };
         self.selected = Some(list.members[index].clone());
+        #[cfg(feature = "automation")]
+        {
+            self.reveal = None;
+        }
         self.detail = None;
         self.error = None;
     }
@@ -473,6 +501,8 @@ impl Work {
         let mut incident =
             Incident::for_process(&self.path, selection, member.boot, &member.identity)?;
         let mut held = self.held.map(|_| HeldSample::default());
+        #[cfg(feature = "automation")]
+        let mut observation = None;
         for _page in 0..incident.pages_max() {
             if self.cancelled.load(Ordering::Relaxed) {
                 return Ok(None);
@@ -481,10 +511,29 @@ impl Work {
             if let Some(sample) = &mut held {
                 for row in &page.rows {
                     sample.observe(row, flows)?;
+                    #[cfg(feature = "automation")]
+                    if matches!(row.record, Record::Sample { .. }) {
+                        observation = Some((row.place, row.identity, row.continuous_ns));
+                    }
                 }
             }
             let Some(next) = page.continuation else {
                 let cpu = page.lifetime.ok_or(ReadError::Refused)?;
+                #[cfg(feature = "automation")]
+                if !cpu.conflict
+                    && let Some(sample) = &mut held
+                    && sample.transfer.is_some()
+                    && let Some((place, identity, time)) = observation
+                    && let Some(trial) = &self.trial
+                {
+                    sample.descriptors = Some(descriptors::Page::read(
+                        trial,
+                        place,
+                        identity,
+                        time,
+                        self.reveal,
+                    ));
+                }
                 return Ok(Some(Answer::Inspected(Box::new(Detail {
                     sampled: page.sampled,
                     cpu,

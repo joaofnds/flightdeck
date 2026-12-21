@@ -5,7 +5,7 @@
 //! others need the app.
 use std::io::{self, BufRead, Read, Write};
 use std::path::Path;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 
 use gpui::{TestAppContext, WindowOptions};
 use recording_files::ReadError;
@@ -63,14 +63,57 @@ const LINES_MAX: usize = 4096;
 /// Answers the commands of the standard input about the recording at `recording`, one a line,
 /// each with one line of the standard output, until the input ends.
 pub fn run(recording: &Path) -> Result<(), String> {
+    let mut pages = open_pages(recording)?;
+    converse(&mut pages, io::stdin().lock(), io::stdout().lock())
+}
+
+fn open_pages(recording: &Path) -> Result<Pages, String> {
     // The standard output carries the answers and nothing else.
     crate::render_evidence::silence();
-    // GPUI's test platform warns of the stand-ins it runs on, which every run has, so the
-    // standard error carries errors alone.
     log::set_max_level(log::LevelFilter::Error);
-    let mut pages = Pages::open(recording)?;
+    Pages::open(recording)
+}
 
-    converse(&mut pages, io::stdin().lock(), io::stdout().lock())
+pub(crate) struct DescriptorAccess(pub Arc<crate::descriptor_trial::Trial>);
+impl gpui::Global for DescriptorAccess {}
+
+// Read the single request before capture and discard all files before writing
+// the reply. A stalled client cannot keep the controlled history alive.
+pub fn run_trial(mode: &str) -> Result<(), String> {
+    let mut line = String::new();
+    io::stdin()
+        .lock()
+        .take(LINE_LIMIT)
+        .read_line(&mut line)
+        .map_err(|error| error.to_string())?;
+    if line.trim() != "page" {
+        return Err("a descriptor trial takes one page command".into());
+    }
+    let trial = Arc::new(crate::descriptor_trial::create(mode)?);
+    let answer = trial_page(&trial);
+    std::fs::remove_dir_all(&trial.root)
+        .map_err(|error| format!("trial cleanup failed: {}", error.kind()))?;
+    writeln!(io::stdout().lock(), "{}", answer?).map_err(|error| error.to_string())
+}
+
+fn trial_page(trial: &Arc<crate::descriptor_trial::Trial>) -> Result<String, String> {
+    let mut pages = open_pages(&trial.recording)?;
+    pages
+        .context
+        .update(|cx| cx.set_global(DescriptorAccess(Arc::clone(trial))));
+    for command in [
+        "navigate apps",
+        &format!("inspect {}", trial.second),
+        "process find",
+        &format!("process open {}", trial.process),
+    ] {
+        let reply = pages.answer(command);
+        if !reply.starts_with(r#"{"ok":true"#) {
+            return Err(format!("descriptor trial failed at {command}"));
+        }
+    }
+
+    Ok(pages.answer("page"))
 }
 
 /// Answers each line of `input` with one line of `output`, until the input ends.

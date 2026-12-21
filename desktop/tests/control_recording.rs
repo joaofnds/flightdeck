@@ -44,9 +44,10 @@ fn a_run_takes_one_source() {
     // names none is told what to name.
     // Method: give the CLI both a recording and a socket, a start and a socket, then nothing,
     // and read how each run ends.
-    let sources: [&[&str]; 3] = [
+    let sources: [&[&str]; 4] = [
         &["--recording", "/tmp/none", "--socket", "/tmp/none.sock"],
         &["--start", "/tmp/none", "--socket", "/tmp/none.sock"],
+        &["--descriptor-trial", "both", "--recording", "/tmp/none"],
         &[],
     ];
 
@@ -62,7 +63,8 @@ fn a_run_takes_one_source() {
         assert_eq!(output.status.code(), Some(2));
         assert_eq!(output.stdout, b"");
         let reported = std::str::from_utf8(&output.stderr).unwrap();
-        let refusal = "give one of --socket PATH, --recording PATH or --start FOLDER";
+        let refusal = "give one of --socket PATH, --recording PATH, \
+                       --descriptor-trial MODE or --start FOLDER";
         assert!(reported.contains(refusal), "{reported}");
     }
 }
@@ -79,6 +81,45 @@ mod automation {
     use recording_files::lifecycle::{Appender, AppenderStart, Outcome, Recording, Run, Shared};
     use recording_files::second::Second;
     use serde_json::Value;
+
+    #[test]
+    fn descriptor_trials_report_only_the_selected_sources_after_exit() {
+        // Each run takes one real snapshot and opens the exited child's held process card.
+        // Look for both the listener and private markers that must never reach stdout.
+        for mode in ["both", "files", "network"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_flightctl"))
+                .env_remove(scratch::RETAIN)
+                .args(["--descriptor-trial", mode, "--command", "page"])
+                .output()
+                .unwrap();
+
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let text = std::str::from_utf8(&output.stdout).unwrap();
+            for hidden in ["trial-file", "trial-socket", "127.0.0.1"] {
+                assert!(!text.contains(hidden));
+            }
+            let reply: Value = serde_json::from_str(text).unwrap();
+            let detail = &reply["result"]["process"]["detail"];
+            let counts = &detail["descriptors"];
+            if mode == "network" {
+                assert_eq!(counts["files"], serde_json::json!({"status":"Off"}));
+            } else {
+                assert!(counts["files"]["count"].as_u64().unwrap() >= 2);
+                assert_eq!(counts["files"]["local_sockets"], 1);
+            }
+            if mode == "files" {
+                assert_eq!(counts["network"], serde_json::json!({"status":"Off"}));
+            } else {
+                assert_eq!(counts["network"]["listeners"], 1);
+                assert_eq!(counts["network"]["count"], 3);
+            }
+            assert_eq!(detail["transfer"]["connections"], 0);
+        }
+    }
 
     /// Three seconds of two CPUs: in the second the slower is busy 30 of its 100 ticks and the
     /// faster 60, and in the third 10 and 20.

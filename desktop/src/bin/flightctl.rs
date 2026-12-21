@@ -39,7 +39,8 @@ fn run() -> Result<bool, String> {
     let (source, commands) = arguments()?;
     match source {
         Source::Socket(socket) => run_socket(&socket, &commands),
-        Source::Recording(recording) => run_recording(&recording, &commands),
+        Source::Recording(recording) => run_headless(["--read", &recording], &commands),
+        Source::Trial(mode) => run_headless(["--descriptor-trial", &mode], &commands),
         Source::Start(folder) => run_start(&folder, &commands),
     }
 }
@@ -50,6 +51,7 @@ enum Source {
     Socket(String),
     /// Those of the saved recording at this path, with no app running.
     Recording(String),
+    Trial(String),
     /// Those of an app this run starts in this folder and leaves running.
     Start(String),
 }
@@ -192,12 +194,11 @@ fn beside(name: &str) -> Result<std::path::PathBuf, String> {
         .with_file_name(name))
 }
 
-/// Starts the `flightdeck` beside this binary on `recording`, which answers from the
-/// recording's pages with no window, asks it the commands and waits for it to end.
-fn run_recording(recording: &str, commands: &[String]) -> Result<bool, String> {
+/// Ask the sibling binary for the pages of a saved recording or a private trial.
+fn run_headless(arguments: [&str; 2], commands: &[String]) -> Result<bool, String> {
     let flightdeck = beside("flightdeck")?;
     let mut pages = Command::new(&flightdeck)
-        .args(["--read", recording])
+        .args(arguments)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -257,9 +258,12 @@ fn write_reply(mut output: impl Write, reply: &str) -> Result<(), String> {
     writeln!(output, "{reply}").map_err(|error| format!("writing a reply: {error}"))
 }
 
+const SOURCES: &str = "--socket PATH, --recording PATH, --descriptor-trial MODE or --start FOLDER";
+
 fn arguments() -> Result<(Source, Vec<String>), String> {
     let mut socket = None;
     let mut recording = None;
+    let mut trial = None;
     let mut start = None;
     let mut commands = Vec::new();
     let mut arguments = std::env::args().skip(1).take(2 * COMMANDS_MAX + 4);
@@ -270,24 +274,28 @@ fn arguments() -> Result<(Source, Vec<String>), String> {
         match flag.as_str() {
             "--socket" => socket = Some(value),
             "--recording" => recording = Some(value),
+            "--descriptor-trial" => trial = Some(value),
             "--start" => start = Some(value),
             "--command" => commands.push(value),
             _ => {
                 return Err(format!(
-                    "unknown flag {flag}; use --socket PATH, --recording PATH or \
-                     --start FOLDER, then --command LINE"
+                    "unknown flag {flag}. Use {SOURCES}, then --command LINE"
                 ));
             }
         }
     }
-    let source = match (socket, recording, start) {
-        (Some(socket), None, None) => Source::Socket(socket),
-        (None, Some(recording), None) => Source::Recording(recording),
-        (None, None, Some(folder)) => Source::Start(folder),
+    let source = match (socket, recording, start, trial) {
+        (Some(socket), None, None, None) => Source::Socket(socket),
+        (None, Some(recording), None, None) => Source::Recording(recording),
+        (None, None, None, Some(mode)) => Source::Trial(mode),
+        (None, None, Some(folder), None) => Source::Start(folder),
         _ => {
-            return Err("give one of --socket PATH, --recording PATH or --start FOLDER".into());
+            return Err(format!("give one of {SOURCES}"));
         }
     };
+    if matches!(source, Source::Trial(_)) && commands != ["page"] {
+        return Err("a descriptor trial takes one --command page".into());
+    }
     if commands.is_empty() && !matches!(source, Source::Start(_)) {
         return Err("give at least one --command".into());
     }

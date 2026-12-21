@@ -198,7 +198,11 @@ impl LiveDashboard {
         }
     }
 
-    fn process_change(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Inspection)) {
+    pub(super) fn process_change(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Inspection),
+    ) {
         let mut reads = self.incident.borrow_mut();
         let Some(panel) = &mut reads.inspection else {
             return;
@@ -467,7 +471,7 @@ fn owner_name(group: &Group) -> String {
     name
 }
 
-fn note(text: impl Into<gpui::SharedString>) -> Div {
+pub(super) fn note(text: impl Into<gpui::SharedString>) -> Div {
     div()
         .text_size(px(12.0))
         .text_color(rgb(MUTED))
@@ -559,7 +563,7 @@ impl HeldSample {
 
     fn view(&self, cx: &mut Context<LiveDashboard>) -> Div {
         let status = self.network_status();
-        div()
+        let section = div()
             .flex()
             .flex_col()
             .gap(px(8.0))
@@ -569,7 +573,10 @@ impl HeldSample {
                     .debug_selector(move || format!("process-network:{status}")),
             )
             .children(self.network_rows().into_iter().map(NetworkReading::view))
-            .children(self.transfer.as_ref().map(|transfer| transfer.view(cx)))
+            .children(self.transfer.as_ref().map(|transfer| transfer.view(cx)));
+        #[cfg(feature = "automation")]
+        let section = section.children(self.descriptors.as_ref().map(|page| page.view(cx)));
+        section
     }
 }
 

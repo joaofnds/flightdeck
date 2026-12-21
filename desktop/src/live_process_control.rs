@@ -237,5 +237,12 @@ fn report_detail(member: &Member, detail: Option<&Detail>) -> Value {
     if let Some(transfer) = detail.held.as_ref().and_then(|held| held.transfer.as_ref()) {
         report["transfer"] = json!(transfer.reading());
     }
+    if let Some(page) = detail
+        .held
+        .as_ref()
+        .and_then(|held| held.descriptors.as_ref())
+    {
+        report["descriptors"] = page.counts();
+    }
     report
 }

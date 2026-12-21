@@ -1,5 +1,6 @@
-use super::{Detail, append, next};
+use super::Detail;
 use crate::allocator_count::allocator_calls_in;
+use recording_files::lifecycle::sensitive::descriptors::rows::{append, next};
 use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6};
 
 fn examples() -> [Detail<'static>; 6] {

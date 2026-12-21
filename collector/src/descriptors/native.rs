@@ -35,6 +35,20 @@ pub(super) struct Scanner {
     entries: Vec<ProcFdinfo>,
 }
 
+// libproc can return a family outside the selected source. Clear both records
+// at the end of every scan, including partial reads and early stops.
+struct Scratch<'a> {
+    file: &'a mut VnodeFdinfowithpath,
+    socket: &'a mut SocketFdinfo,
+}
+
+impl Drop for Scratch<'_> {
+    fn drop(&mut self) {
+        super::erase(self.file);
+        super::erase(self.socket);
+    }
+}
+
 // All bit patterns are valid, including on a short return.
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
@@ -89,15 +103,17 @@ impl Scanner {
             truncated: count > LIMIT,
             ..Coverage::default()
         };
-        let mut file = [0; size_of::<VnodeFdinfowithpath>()];
-        let mut socket = [0; size_of::<SocketFdinfo>()];
+        let scratch = Scratch {
+            file: &mut [0; size_of::<VnodeFdinfowithpath>()],
+            socket: &mut [0; size_of::<SocketFdinfo>()],
+        };
         for entry in &self.entries[..count.min(LIMIT)] {
             let choices = control.acquiring();
             if choices == Choices::default() {
                 break;
             }
 
-            match entry.read(pid, choices, &mut file, &mut socket) {
+            match entry.read(pid, choices, scratch.file, scratch.socket) {
                 Ok(Reading::Selected(detail)) if control.acquiring().accepts(&detail) => {
                     take(entry.proc_fd, detail);
                 }

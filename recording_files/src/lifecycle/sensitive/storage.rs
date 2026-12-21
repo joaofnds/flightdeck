@@ -15,7 +15,7 @@ use crate::retention::RetentionPeriod;
 // The trial reserves 128 slots of 32 KiB plus metadata. Admission also checks
 // actual allocated blocks and leaves room for both temporary files and cleanup.
 const SLOTS: usize = 128;
-const PAYLOAD_MAX: usize = 32 * 1024;
+pub(super) const PAYLOAD_MAX: usize = 32 * 1024;
 const ALLOCATED_MAX: u64 = 64 * 1024 * 1024;
 const RESERVE: u64 = 1024 * 1024;
 const ACCESS: &str = "access";
@@ -32,10 +32,20 @@ pub(super) struct Storage {
 pub(super) struct Access {
     pub grant: u128,
     pub boot: u128,
+    pub granted_ns: u64,
     pub last_ns: u64,
     pub earliest_ns: u64,
     pub period: RetentionPeriod,
     pub stopped: bool,
+}
+
+impl Source {
+    pub(super) fn name(self) -> Name {
+        Name::text(match self {
+            Self::Files => "trial-paths",
+            Self::Network => "trial-peers",
+        })
+    }
 }
 
 impl Storage {
@@ -43,11 +53,7 @@ impl Storage {
         if !owned_private(parent.file())? {
             return Err(Error::Denied);
         }
-        let name = Name::text(match source {
-            #[cfg(test)]
-            Source::Files => "trial-paths",
-            Source::Network => "trial-peers",
-        });
+        let name = source.name();
         match parent.make_directory(&name) {
             Ok(()) => {
                 parent.sync()?;
@@ -121,6 +127,12 @@ impl Storage {
         Ok(())
     }
 
+    pub fn marker(&self) -> Result<File, Error> {
+        let marker = self.directory.open_regular(&Name::text(ACCESS))?;
+        self.private(&marker)?;
+        Ok(marker)
+    }
+
     // An interrupted access change provides no authority to reuse old rows.
     pub fn saved(&self) -> Result<Option<Access>, Error> {
         let name = Name::text(ACCESS);
@@ -134,7 +146,7 @@ impl Storage {
             Err(Error::Missing | Error::Damaged) => return Ok(None),
             Err(error) => return Err(error),
         };
-        if bytes.len() != 74 || bytes[73] > 1 {
+        if bytes.len() != 82 || bytes[73] > 1 {
             return Ok(None);
         }
         let Some(period) = RetentionPeriod::from_seconds(word(&bytes[65..73])) else {
@@ -143,6 +155,7 @@ impl Storage {
         Ok(Some(Access {
             grant: wide(&bytes[17..33]),
             boot: wide(&bytes[33..49]),
+            granted_ns: word(&bytes[74..82]),
             last_ns: word(&bytes[49..57]),
             earliest_ns: word(&bytes[57..65]),
             period,
@@ -166,6 +179,7 @@ impl Storage {
                     &state.earliest_ns.to_le_bytes(),
                     &state.period.seconds().to_le_bytes(),
                     &[u8::from(state.stopped)],
+                    &state.granted_ns.to_le_bytes(),
                 ],
             )?;
             self.directory.rename(&temporary, &self.directory, &name)?;
@@ -190,8 +204,7 @@ impl Storage {
 
     // No names from disk reach a removal. Only canonical decimal times
     // and the two fixed staging names belong to this trial.
-    pub fn clean(&mut self, access: Option<&Access>) -> Result<(), Error> {
-        let mut failed = self.remove(&Name::text(PENDING)).is_err();
+    pub fn times(&mut self) -> Result<(Vec<u64>, bool), Error> {
         let mut times = Vec::new();
         let mut unknown = false;
         let found = self.listing.list(&self.directory, SLOTS + 1, |name| {
@@ -205,13 +218,19 @@ impl Storage {
                 }
             }
         })?;
+        Ok((times, !unknown && !found.past_bound && found.not_text == 0))
+    }
+
+    pub fn clean(&mut self, access: Option<&Access>) -> Result<(), Error> {
+        let mut failed = self.remove(&Name::text(PENDING)).is_err();
+        let (times, complete) = self.times()?;
         for time in times {
             if !access.is_some_and(|state| (state.earliest_ns..=state.last_ns).contains(&time)) {
                 failed |= self.remove(&Name::decimal(time)).is_err();
             }
         }
         self.directory.sync()?;
-        if failed || unknown || found.past_bound || found.not_text != 0 {
+        if failed || !complete {
             return Err(Error::Damaged);
         }
         Ok(())
@@ -259,12 +278,12 @@ impl Storage {
             && blocks.saturating_mul(512) <= ALLOCATED_MAX - RESERVE)
     }
 
-    pub fn reveal(
+    pub fn reveal<T>(
         &self,
         state: &Access,
         time: u64,
-        show: impl FnOnce(&[u8]) -> bool,
-    ) -> Result<bool, Error> {
+        show: impl FnOnce(&[u8]) -> T,
+    ) -> Result<T, Error> {
         let bytes = self.read(&Name::decimal(time))?;
         if !(57..=57 + PAYLOAD_MAX).contains(&bytes.len())
             || wide(&bytes[17..33]) != state.grant

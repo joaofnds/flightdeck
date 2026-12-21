@@ -8,6 +8,7 @@ publish = false
 [workspace]
 
 [dependencies]
+scratch = { path = "../scratch", optional = true }
 collector = { path = "../collector" }
 model = { path = "../model" }
 recording_files = { path = "../recording_files" }
@@ -93,7 +94,10 @@ features = ["font-kit", "runtime_shaders"]
 # every build takes them but the bundle's, which the justfile builds without default features.
 [features]
 default = ["automation"]
-automation = ["gpui/test-support", "gpui_macos/test-support"]
+automation = [
+    "gpui/test-support", "gpui_macos/test-support",
+    "dep:scratch", "collector/incident-probe", "recording_files/fixtures",
+]
 
 # On macOS rustc keeps a debug build's object files for their debug info, under new names at
 # every build, and deletes none, so a build with debug info grows the target without bound. A

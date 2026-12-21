@@ -128,9 +128,10 @@ overhead. It gives no guarantee of six hours of coverage on a real Mac.
 ## C4 controlled descriptor history
 
 The [collector trial](../collector/src/descriptors.rs) answers “What was open
-when this process was sampled?” after the process has exited. It keeps details in
-memory for the trial only. Closing the trial loses that history. The ordinary
-collector has no switch for it, and the desktop cannot display it yet.
+when this process was sampled?” after the process has exited. A test build can
+save a controlled child's observations in two private archives, reopen them
+and read the child's held process card. The ordinary collector and the
+installed app still leave both choices off.
 
 The trial accepts up to eight child processes. Each successful append supplies
 the boot, run, part, tick and wall time. The process row must match the enrolled
@@ -144,14 +145,45 @@ overflow. It counts unsupported kinds, missed reads and refusals separately.
 It decodes file paths and device and inode numbers, bound and peer Unix socket
 names, numeric TCP and UDP endpoints and TCP state. macOS returns the socket
 family and its details in one call. Even with one choice enabled, the other
-family can enter temporary memory. Only the selected details reach history.
-**Resolve this access limitation before rollout.**
+family can enter temporary memory. The scanner filters the result by choice
+and clears both kernel buffers when the scan ends.
+
+On the M5 Pro, asking `proc_pidfdinfo` for just enough bytes to read the
+family failed. For both Unix and IPv4 stream sockets in the calling process,
+`PROC_PIDFDSOCKETINFO` returned zero bytes with errno 12 for buffers of 188,
+264 and 791 bytes. A 792-byte buffer returned the full record and the correct
+family. **Resolve this access limitation before rollout.**
 
 Each enabled choice reserves 4 MiB for rows. If a snapshot cannot fit, that
 choice loses the whole snapshot. Earlier observations and the other choice
-remain readable. All reads stop ten minutes after the trial begins. The driver
-must run maintenance at least once a minute while idle and on wake to erase
-withdrawn or expired rows. Real descriptor details stay in memory.
+remain readable. The in-memory trial stops serving reads after ten minutes.
+Its driver must run maintenance at least once a minute while idle and on wake
+to erase withdrawn or expired rows.
+
+### What the desktop can replay
+
+The [one-shot check](../desktop/README.md#controlled-descriptor-replay) starts
+its own child and records one tick. Only a successful ordinary append supplies
+the key for the private observations. The trial binds each save to the original
+source and session. The [archive](../recording_files/src/lifecycle/sensitive/descriptors.rs)
+validates each complete observation before saving it and again before returning
+any rows. It rejects duplicate descriptor numbers, conflicting observations,
+and a scan outside the selected second. A snapshot including its header must
+fit in 32 KiB. That trial limit does not establish overnight coverage.
+
+After the child exited, the held card counted five file or local socket entries
+including one Unix socket, and three internet sockets including one TCP
+listener. Each single-choice run reported the other source off. Both choices
+together reported two unsupported descriptors, no denied or missed reads and
+no truncation. No socket supplied a transfer measurement. The test removes
+the private recording before returning its reply.
+
+A separate desktop test opens a six-hour-old observation on a controlled
+clock. The card initially hides the file path and the listener address.
+Revealing one source hides the other. The card shows at most eight rows at
+once and checks the grant again on reveal and redraw. Withdrawal hides an
+already revealed path. Returning to the results clears the reveal. Command
+replies contain only coverage and counts for these observations.
 
 ### What the holds showed
 
@@ -270,9 +302,10 @@ inside the first callback delivered one of three rows. The earlier file hold
 still worked. Stopping between a scan and its final identity check discarded
 the pending observation. A callback can keep a value it already received.
 
-The [disk fixture](../recording_files/src/lifecycle/sensitive.rs) uses invented
-values in separate owner-only directories. It admits up to 128 observations
-of 32 KiB per choice. It checks allocated blocks before writing and keeps
+The [disk fixture](../recording_files/src/lifecycle/sensitive.rs) stores
+invented values or controlled child observations in separate owner-only
+directories. It admits up to 128 observations of 32 KiB per choice.
+It checks allocated blocks before writing and keeps
 space for cleanup. Only the test driver supplies grants and clock readings.
 
 | What the trial changed | What survived |
@@ -305,7 +338,7 @@ Repeat the checks with diagnostic output visible.
 cargo test --locked -p collector --lib descriptors:: -- --no-capture
 cargo test --locked -p recording_files --lib sensitive:: -- --no-capture
 cargo test --locked --manifest-path desktop/Cargo.toml --bin flightdeck -- \
-  --no-capture endpoint connection
+  --no-capture endpoint connection descriptor
 ```
 
 **Before rollout**, resolve the socket-family limitation in C4. Verify real

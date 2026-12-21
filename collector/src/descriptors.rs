@@ -1,17 +1,22 @@
 //! Controlled, local descriptor trials. The ordinary recorder never scans for these details.
 
 mod native;
-mod rows;
+mod trial;
+
+pub use trial::{SaveError, Trial};
 #[cfg(test)]
 mod tests;
 
 use crate::clock::{self, Timebase};
 use crate::programs::{self, CreationError};
 use recording_files::lifecycle::AppendPosition;
+use recording_files::lifecycle::sensitive::descriptors::rows;
+pub use recording_files::lifecycle::sensitive::descriptors::{
+    Coverage, Detail, Failure, Gap, Report, Source,
+};
 use recording_files::read::Place;
 use recording_files::second::{ProcessIdentity, Second};
 use std::io;
-use std::net::SocketAddr;
 use std::ops::Range;
 use std::process::Child;
 use std::sync::Arc;
@@ -33,53 +38,11 @@ impl Choices {
     }
 }
 
-/// Borrowed only for an explicit reveal. Keep paths and endpoints out of diagnostics.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Detail<'a> {
-    File {
-        path: &'a [u8],
-        device: u32,
-        inode: u64,
-    },
-    Internet {
-        local: SocketAddr,
-        peer: Option<SocketAddr>,
-        transport: u8,
-        state: Option<u32>,
-    },
-    /// Each empty name is an unnamed side of the Unix socket.
-    Local { bound: &'a [u8], peer: &'a [u8] },
-}
-
-/// A descriptor may close or change between listing the numbers and reading one.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Coverage {
-    pub listed: u32,
-    pub missed: u32,
-    pub denied: u32,
-    pub unsupported: u32,
-    pub truncated: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Failure {
-    Denied,
-    Gone,
-    Unreadable,
-    Changed,
-}
-
 // Short trials only. One fixed grant per instance, no rotation, reuse or disk spill.
 const TARGETS: usize = 8;
 const SECONDS: usize = 600;
 const BYTES: usize = 4 * 1024 * 1024;
 const SECOND_NS: u64 = 1_000_000_000;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Source {
-    Files,
-    Network,
-}
 
 /// One trial's permissions can only shrink. A fresh grant needs a new history.
 pub struct Control {
@@ -133,23 +96,6 @@ impl Control {
             network: state & Self::NETWORK != 0,
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Gap {
-    Off,
-    Missed,
-    Full,
-    Expired,
-    Failed(Failure),
-}
-
-/// Coverage describes the whole scan. Only the count is specific to the selected source.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Report {
-    pub continuous_ns: u64,
-    pub coverage: Coverage,
-    pub count: u32,
 }
 
 struct Snapshot {
@@ -470,7 +416,9 @@ impl Drop for History {
     }
 }
 
-fn place_of(position: AppendPosition, second: &Second) -> Option<Place> {
+/// Only a written tick can identify a descriptor observation.
+#[must_use]
+pub fn place_of(position: AppendPosition, second: &Second) -> Option<Place> {
     if position.tick != second.tick.tick {
         return None;
     }

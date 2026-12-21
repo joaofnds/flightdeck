@@ -1,6 +1,7 @@
 //! Private synthetic recordings for exercising deletion independently of ordinary seals.
 use crate::retention::{ClockReading, NANOSECONDS_PER_SECOND, RetentionPeriod};
 
+pub mod descriptors;
 mod endpoint;
 mod storage;
 #[cfg(test)]
@@ -13,9 +14,8 @@ use std::rc::{Rc, Weak};
 
 use storage::{Access, Storage};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Source {
-    #[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
     Files,
     Network,
 }
@@ -79,6 +79,7 @@ impl Archive {
         if let Some(state) = saved
             && Some(state.grant) == verified
             && state.boot == now.boot
+            && state.granted_ns <= state.earliest_ns
             && state.earliest_ns <= state.last_ns
             && state.last_ns <= now.continuous_ns
         {
@@ -106,6 +107,7 @@ impl Archive {
         archive.publish(Access {
             grant,
             boot: now.boot,
+            granted_ns: now.continuous_ns,
             last_ns: now.continuous_ns,
             earliest_ns: now.continuous_ns,
             period,

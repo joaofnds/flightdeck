@@ -3251,6 +3251,159 @@ fn two_images_in_one_tick_keep_the_process_card_without_assigning_traffic(cx: &m
     harness.teardown();
 }
 
+#[gpui::test]
+fn held_descriptors_keep_paths_and_listeners_out_of_process_replies(cx: &mut TestAppContext) {
+    // Read both sources after reopening. Reveal a path locally and compare the public reply.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.open_descriptors("held-descriptors");
+
+    driver.result("process open 00000000000000000000000000000001:1001");
+    let before = driver.page()["process"].clone();
+
+    let counts = &before["detail"]["descriptors"];
+    assert_eq!(counts["files"]["count"], 1);
+    assert_eq!(counts["network"]["listeners"], 1);
+    assert_eq!(before["detail"]["transfer"]["connections"], 0);
+    assert!(!before.to_string().contains("hidden-path"));
+    assert!(!before.to_string().contains("192.0.2."));
+    let path = "FD 7 · /hidden-path";
+    let listener = "FD 8 · TCP 192.0.2.1:443 · Listening";
+    driver.view.update(&mut driver.context, |page, _| {
+        assert!(!page.descriptor_shown(path));
+        assert!(!page.descriptor_shown(listener));
+    });
+
+    driver.click_descriptor("Reveal files");
+    assert_eq!(driver.page()["process"], before);
+    driver.view.update(&mut driver.context, |page, _| {
+        assert!(page.descriptor_shown(path));
+        assert!(!page.descriptor_shown(listener));
+    });
+    driver.click_descriptor("Reveal sockets");
+    assert_eq!(driver.page()["process"], before);
+    driver.view.update(&mut driver.context, |page, _| {
+        assert!(!page.descriptor_shown(path));
+        assert!(page.descriptor_shown(listener));
+    });
+    driver.result("process results");
+    driver.result("process open 00000000000000000000000000000001:1001");
+    assert!(driver.context.debug_bounds("Reveal sockets").is_some());
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_descriptor_reveal_rechecks_the_grant(cx: &mut TestAppContext) {
+    // Revoke between drawing the control and pressing it. Only files must disappear.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    let trial = driver.open_descriptors("descriptor-revocation");
+    driver.result("process open 00000000000000000000000000000001:1001");
+    revoke_files(&trial);
+
+    driver.click_descriptor("Reveal files");
+
+    let counts = &driver.page()["process"]["detail"]["descriptors"];
+    assert_eq!(counts["files"], json!({"status":"Denied"}));
+    assert_eq!(counts["network"]["listeners"], 1);
+    assert!(driver.context.debug_bounds("Hide files").is_none());
+    harness.teardown();
+}
+
+fn descriptor_archive(label: &str) -> PathBuf {
+    use recording_files::lifecycle::sensitive::descriptors::{
+        Coverage, Detail, Report, Source, Store, rows,
+    };
+    use recording_files::retention::ClockReading;
+    use std::os::unix::fs::DirBuilderExt;
+    let root = recording_path(&format!("private-{label}"));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&root)
+        .unwrap();
+    let held = upload_flow();
+    let now = ClockReading {
+        boot: held.place.boot,
+        continuous_ns: held.end_ns,
+        wall_ns: held.place.wall_ns,
+    };
+    let report = Report {
+        count: 1,
+        coverage: Coverage {
+            listed: 2,
+            ..Coverage::default()
+        },
+        continuous_ns: held.end_ns,
+    };
+    let file = Detail::File {
+        path: b"/hidden-path",
+        device: 1,
+        inode: 2,
+    };
+    let listener = Detail::Internet {
+        local: held.peer,
+        peer: None,
+        state: Some(1),
+        transport: 6,
+    };
+    for (source, grant, number, detail) in [
+        (Source::Files, 1, 7, file),
+        (Source::Network, 2, 8, listener),
+    ] {
+        let mut store = Store::start(&root, source, grant, &now).unwrap();
+        let enrollment = store.enroll().unwrap();
+        let mut bytes = Vec::with_capacity(1024);
+        assert!(rows::append(&mut bytes, 1024, number, detail));
+        store
+            .save(
+                &enrollment,
+                &now,
+                held.place,
+                held.identity,
+                &report,
+                &bytes,
+            )
+            .unwrap();
+        store.stop(&now).unwrap();
+    }
+    root
+}
+
+fn revoke_files(trial: &crate::descriptor_trial::Trial) {
+    use recording_files::lifecycle::sensitive::descriptors::{Source, Store};
+    use recording_files::retention::RetentionPeriod;
+    let mut store = Store::open(
+        &trial.root,
+        Source::Files,
+        1,
+        &(trial.clock)().unwrap(),
+        RetentionPeriod::DEFAULT,
+    )
+    .unwrap();
+    store.revoke().unwrap();
+}
+
+#[gpui::test]
+fn revoked_descriptors_disappear_from_an_already_revealed_card(cx: &mut TestAppContext) {
+    // Withdraw access after the click and read the same card again, without a new search.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    let trial = driver.open_descriptors("descriptor-revealed");
+    driver.result("process open 00000000000000000000000000000001:1001");
+    driver.click_descriptor("Reveal files");
+    assert!(driver.context.debug_bounds("Hide files").is_some());
+
+    revoke_files(&trial);
+
+    let counts = &driver.page()["process"]["detail"]["descriptors"];
+    assert_eq!(counts["files"], json!({"status":"Denied"}));
+    assert_eq!(counts["network"]["listeners"], 1);
+    driver.view.update(&mut driver.context, |page, _| {
+        assert!(!page.descriptor_shown("FD 7 · /hidden-path"));
+    });
+    harness.teardown();
+}
+
 fn upload_flow() -> recording_files::read::incident::flow::Flow {
     use recording_files::read::incident::flow::{Flow, Interface, Transport};
     Flow {
@@ -4341,20 +4494,53 @@ impl ControlDriver {
         });
     }
 
-    fn load_overnight(&mut self, label: &str) {
+    fn load_overnight(&mut self, label: &str) -> PathBuf {
         let root = recording_path(label);
         std::fs::create_dir(&root).unwrap();
         let files = root.join("files");
         recording_files::overnight::write(&files, 10_000).unwrap();
         self.clock_second.set(31_601);
         self.result(&format!("open-recording {}", files.display()));
+        files
     }
 
-    fn open_overnight(&mut self, label: &str, second: u64) {
-        self.load_overnight(label);
+    fn open_overnight(&mut self, label: &str, second: u64) -> PathBuf {
+        let files = self.load_overnight(label);
         self.result("navigate apps");
         self.result(&format!("inspect {second}"));
         self.result("process find");
+        files
+    }
+
+    fn click_descriptor(&mut self, button: &'static str) {
+        let bounds = self.context.debug_bounds(button).unwrap();
+        self.context
+            .simulate_click(bounds.center(), gpui::Modifiers::none());
+    }
+
+    fn open_descriptors(&mut self, label: &str) -> std::sync::Arc<crate::descriptor_trial::Trial> {
+        use recording_files::retention::ClockReading;
+        use std::sync::Arc;
+        let recording = self.open_overnight(label, 10_000);
+        let root = descriptor_archive(label);
+        let trial = Arc::new(crate::descriptor_trial::Trial {
+            recording,
+            root,
+            second: 10_000,
+            clock: || {
+                Ok(ClockReading {
+                    boot: 1,
+                    wall_ns: 31_600_000_000_000,
+                    continuous_ns: 21_602_000_000_000,
+                })
+            },
+            process: String::new(),
+            files: Ok(1),
+            network: Ok(2),
+        });
+        self.context
+            .update(|_, cx| cx.set_global(super::headless::DescriptorAccess(Arc::clone(&trial))));
+        trial
     }
 
     fn open_overnight_endpoint(

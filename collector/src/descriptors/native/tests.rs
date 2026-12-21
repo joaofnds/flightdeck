@@ -236,3 +236,22 @@ fn a_malformed_socket_cannot_supply_a_partial_endpoint() {
         ));
     }
 }
+
+#[test]
+fn scratch_clears_the_kernel_records_when_a_scan_ends() {
+    // Cover even a partially written record by filling both buffers before leaving scope.
+    let mut file = [0; size_of::<VnodeFdinfowithpath>()];
+    let mut socket = [0; size_of::<SocketFdinfo>()];
+
+    {
+        let scratch = Scratch {
+            file: &mut file,
+            socket: &mut socket,
+        };
+        scratch.file.fill(1);
+        scratch.socket[..36].fill(2);
+    }
+
+    assert!(file.iter().all(|byte| *byte == 0));
+    assert!(socket.iter().all(|byte| *byte == 0));
+}
