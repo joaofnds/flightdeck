@@ -3,9 +3,9 @@ Activity Monitor,Process name,text,process by PID,recorded,I.executable_name,Acq
 Activity Monitor,PID,ID,process by PID,recorded,I.pid,Acquisition,ActivityMonitor.loctable (en_GB),
 Activity Monitor,User,name,process by PID,missing,,C2,ActivityMonitor.loctable (en_GB),
 Activity Monitor,CPU usage,%,process by PID,recorded,P.user_ns+P.system_ns+T.elapsed_ns,Acquisition,ActivityMonitor.loctable (en_GB),
-Activity Monitor,CPU time,s,process by PID,missing,P.user_ns+P.system_ns,C2,ActivityMonitor.loctable (en_GB),
-Activity Monitor,GPU usage,%,process by PID,missing,C.gpu_ns,C3,ActivityMonitor.loctable (en_GB),
-Activity Monitor,GPU time,s,process by PID,missing,C.gpu_ns,C3,ActivityMonitor.loctable (en_GB),
+Activity Monitor,CPU time,s,process by PID,missing,P.user_ns+P.system_ns,C2,ActivityMonitor.loctable (en_GB),Sampled CPU deltas can omit work before the first baseline
+Activity Monitor,GPU usage,%,process by PID,missing,C.gpu_ns,C3,ActivityMonitor.loctable (en_GB),A driver PID can be reused. Coalition time cannot establish process ownership
+Activity Monitor,GPU time,s,process by PID,missing,C.gpu_ns,C3,ActivityMonitor.loctable (en_GB),A driver PID can be reused. Coalition time cannot establish process ownership
 Activity Monitor,Threads,count,process by PID,recorded,P.threads,Acquisition,ActivityMonitor.loctable (en_GB),
 Activity Monitor,Mach ports,count,process by PID,missing,,C2,ActivityMonitor.loctable (en_GB),
 Activity Monitor,Kind,architecture,process by PID,missing,,C2,ActivityMonitor.loctable (en_GB),
@@ -15,8 +15,8 @@ Activity Monitor,Sent bytes,bytes,process by PID,missing,,C5,ActivityMonitor.loc
 Activity Monitor,Received bytes,bytes,process by PID,missing,,C5,ActivityMonitor.loctable (en_GB),
 Activity Monitor,Sent packets,packets,process by PID,missing,,C5,ActivityMonitor.loctable (en_GB),
 Activity Monitor,Received packets,packets,process by PID,missing,,C5,ActivityMonitor.loctable (en_GB),
-Activity Monitor,Disk bytes read,bytes,process by PID,missing,P.disk_read_bytes,C2,ActivityMonitor.loctable (en_GB),
-Activity Monitor,Disk bytes written,bytes,process by PID,missing,P.disk_written_bytes,C2,ActivityMonitor.loctable (en_GB),
+Activity Monitor,Disk bytes read,bytes,process by PID,missing,P.disk_read_bytes,C2,ActivityMonitor.loctable (en_GB),Deltas between samples can omit earlier reads
+Activity Monitor,Disk bytes written,bytes,process by PID,missing,P.disk_written_bytes,C2,ActivityMonitor.loctable (en_GB),Deltas between samples can omit earlier writes
 Activity Monitor,Real memory,bytes,process by PID,recorded,P.resident_bytes,Acquisition,ActivityMonitor.loctable (en_GB),Column outside default sets. Visibility unverified.
 Activity Monitor,Private real memory,bytes,process by PID,missing,,C2,ActivityMonitor.loctable (en_GB),Column outside default sets. Visibility unverified.
 Activity Monitor,Shared real memory,bytes,process by PID,missing,,C2,ActivityMonitor.loctable (en_GB),Column outside default sets. Visibility unverified.
@@ -72,7 +72,7 @@ Activity Monitor,Cached files,bytes,Mac,missing,M.memory_file_backed_bytes+M.mem
 Activity Monitor,Swap used,bytes,Mac,recorded,L.SwapUsed,Reader,https://support.apple.com/guide/activity-monitor/actmntr1004/mac,
 Activity Monitor,Energy Impact,relative score,app or process by name and PID,missing,A.energy_nj,C2,https://support.apple.com/guide/activity-monitor/actmntr43697/mac,
 Activity Monitor,App Nap,state,app or process by name and PID,missing,,C2,https://support.apple.com/guide/activity-monitor/actmntr43697/mac,
-Activity Monitor,Preventing sleep,state,app or process by name and PID,missing,,C2,https://support.apple.com/guide/activity-monitor/actmntr43697/mac,
+Activity Monitor,Preventing sleep,state,app or process by name and PID,missing,,C2,https://support.apple.com/guide/activity-monitor/actmntr43697/mac,System sleep assertions alone do not identify a process lifetime
 Activity Monitor,High performance graphics required,state,app or process by name and PID,missing,,C2,https://support.apple.com/guide/activity-monitor/actmntr43697/mac,Graphics card dependent
 Activity Monitor,12 hr Power,relative score,app by name,missing,A.energy_nj,C2,https://support.apple.com/guide/activity-monitor/actmntr43697/mac,Laptop average over 12 h or since startup
 Activity Monitor,Overall energy impact,relative score,Mac,missing,M.power_watts,C3,ActivityMonitor.loctable (en_GB),
@@ -1181,8 +1181,8 @@ Stats,1 minute load average,count,Mac,recorded,M.load_average_1,Acquisition,v3.1
 Stats,5 minute load average,count,Mac,recorded,M.load_average_5,Acquisition,v3.1.4/Modules/CPU/popup.swift,
 Stats,15 minute load average,count,Mac,recorded,M.load_average_15,Acquisition,v3.1.4/Modules/CPU/popup.swift,
 Stats,GPU utilization,%,selected GPU,recorded,L.GpuActive,Reader,v3.1.4/Modules/GPU/popup.swift,
-Stats,Renderer utilization,%,selected GPU,missing,,C3,v3.1.4/Modules/GPU/main.swift,
-Stats,Tiler utilization,%,selected GPU,missing,,C3,v3.1.4/Modules/GPU/main.swift,
+Stats,Renderer utilization,%,selected GPU,missing,,C3,v3.1.4/Modules/GPU/main.swift,M5 Pro IOAccelerator exposes Renderer Utilization %. Sampling window unverified
+Stats,Tiler utilization,%,selected GPU,missing,,C3,v3.1.4/Modules/GPU/main.swift,M5 Pro IOAccelerator exposes Tiler Utilization %. Sampling window unverified
 Stats,Neural Engine utilization,%,Mac,missing,,C3,v3.1.4/Modules/GPU/popup.swift,
 Stats,GPU memory usage,bytes,selected GPU,recorded,M.gpu_memory_in_use_bytes,Acquisition,v3.1.4/Modules/GPU/popup.swift,
 Stats,Frame rate,frames/s,GPU dashboard,missing,,C3,v3.1.4/Modules/GPU/popup.swift,
@@ -1623,7 +1623,7 @@ Mac Performance Monitor,GPU usage,%,Process by PID and start time,missing,C.gpu_
 Mac Performance Monitor,Memory footprint,B,Process by PID and start time,recorded,P.footprint_bytes,Acquisition,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,
 Mac Performance Monitor,Resident memory,B,Process by PID and start time,recorded,P.resident_bytes,Acquisition,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,
 Mac Performance Monitor,Virtual memory,B,Process by PID and start time,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,
-Mac Performance Monitor,Peak footprint,B,Process by PID and start time,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,
+Mac Performance Monitor,Peak footprint,B,Process by PID and start time,missing,P.footprint_bytes,C2,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,A sampled footprint can miss the lifetime peak
 Mac Performance Monitor,Threads,count,Process by PID and start time,recorded,P.threads,Acquisition,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,
 Mac Performance Monitor,File descriptors,count,Process by PID and start time,missing,,C4,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,
 Mac Performance Monitor,Socket descriptors,count,Process by PID and start time,missing,,C4,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,
@@ -1685,7 +1685,7 @@ Mac Performance Monitor,Inactive memory,B,Mac,recorded,M.memory_inactive_bytes,A
 Mac Performance Monitor,Speculative memory,B,Mac,recorded,M.memory_speculative_bytes,Acquisition,v2.9.0.317/Sources/MacPerfMonitorCore/Models/SystemSample.swift,
 Mac Performance Monitor,Uncompressed size of compressed pages,B,Mac,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/SystemSample.swift,
 Mac Performance Monitor,Swap total,B,Mac,recorded,M.swap_total_bytes,Acquisition,v2.9.0.317/Sources/MacPerfMonitorCore/Models/SystemSample.swift,
-Mac Performance Monitor,Memory page size,B,Mac,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/SystemSample.swift,
+Mac Performance Monitor,Memory page size,B,Mac,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/SystemSample.swift,hw.pagesize and vm_stat agreed on 16384 bytes on the M5 Pro
 Mac Performance Monitor,Memory pressure,state,Mac,recorded,M.memory_pressure,Acquisition,v2.9.0.317/Sources/MacPerfMonitorCore/Models/SystemSample.swift,
 Mac Performance Monitor,Pressure sample valid,state,Mac,recorded,M.memory_pressure,Acquisition,v2.9.0.317/Sources/MacPerfMonitorCore/Models/SystemSample.swift,
 Mac Performance Monitor,Swap sample valid,state,Mac,recorded,M.swap_used_bytes,Acquisition,v2.9.0.317/Sources/MacPerfMonitorCore/Models/SystemSample.swift,
@@ -1738,15 +1738,15 @@ Mac Performance Monitor,Accessory charging,state,Accessory by device ID and part
 Mac Performance Monitor,Accessory connected,state,Accessory by device ID and part,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/System/AccessoryBatteryReader.swift,
 Mac Performance Monitor,Accessory name,text,Accessory by device ID and part,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/System/AccessoryBatteryReader.swift,
 Mac Performance Monitor,Accessory type,text,Accessory by device ID and part,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/System/AccessoryBatteryReader.swift,
-Mac Performance Monitor,Renderer utilization,%,Integrated GPU,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/GPUSample.swift,
-Mac Performance Monitor,Tiler utilization,%,Integrated GPU,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/GPUSample.swift,
+Mac Performance Monitor,Renderer utilization,%,Integrated GPU,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/GPUSample.swift,M5 Pro IOAccelerator exposes Renderer Utilization %. Sampling window unverified
+Mac Performance Monitor,Tiler utilization,%,Integrated GPU,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/GPUSample.swift,M5 Pro IOAccelerator exposes Tiler Utilization %. Sampling window unverified
 Mac Performance Monitor,Active residency,%,Integrated GPU,recorded,L.GpuActive,Reader,v2.9.0.317/Sources/MacPerfMonitorCore/Models/GPUSample.swift,
 Mac Performance Monitor,Power cap,%,Integrated GPU,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/GPUSample.swift,
 Mac Performance Monitor,GPU memory in use,B,Integrated GPU,recorded,M.gpu_memory_in_use_bytes,Acquisition,v2.9.0.317/Sources/MacPerfMonitorCore/Models/GPUSample.swift,
 Mac Performance Monitor,GPU memory allocated,B,Integrated GPU,recorded,M.gpu_memory_allocated_bytes,Acquisition,v2.9.0.317/Sources/MacPerfMonitorCore/Models/GPUSample.swift,
 Mac Performance Monitor,GPU cores,count,Integrated GPU,recorded,F.gpu_cores,Acquisition,v2.9.0.317/Sources/MacPerfMonitorCore/Models/GPUSample.swift,
 Mac Performance Monitor,GPU cores by cluster,count,Integrated GPU,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/GPUSample.swift,
-Mac Performance Monitor,GPU recoveries,count,Integrated GPU,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/GPUSample.swift,
+Mac Performance Monitor,GPU recoveries,count,Integrated GPU,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/GPUSample.swift,M5 Pro IOAccelerator exposes recoveryCount. Reset behavior unverified
 Mac Performance Monitor,GPU name,text,Integrated GPU,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/GPUSample.swift,
 Mac Performance Monitor,Clock source,text,Integrated GPU,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/GPUSample.swift,
 Mac Performance Monitor,CPU power,W,Integrated GPU,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/GPUSample.swift,
@@ -1838,8 +1838,8 @@ Mac Performance Monitor,Mean read time,ms,Physical disk by registry ID,recorded,
 Mac Performance Monitor,Mean write time,ms,Physical disk by registry ID,recorded,M.disk_write_ns+M.disk_writes,Acquisition,v2.9.0.317/Sources/MacPerfMonitorCore/Models/DiskSample.swift,
 Mac Performance Monitor,Read errors,count,Physical disk by registry ID,missing,M.disk_read_errors,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/DiskSample.swift,
 Mac Performance Monitor,Write errors,count,Physical disk by registry ID,missing,M.disk_write_errors,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/DiskSample.swift,
-Mac Performance Monitor,Read retries,count,Physical disk by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/DiskSample.swift,
-Mac Performance Monitor,Write retries,count,Physical disk by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/DiskSample.swift,
+Mac Performance Monitor,Read retries,count,Physical disk by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/DiskSample.swift,M5 Pro IOBlockStorageDriver exposes Retries (Read) separately from errors
+Mac Performance Monitor,Write retries,count,Physical disk by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/DiskSample.swift,M5 Pro IOBlockStorageDriver exposes Retries (Write) separately from errors
 Mac Performance Monitor,Disk utilization,%,Physical disk by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/DiskSample.swift,
 Mac Performance Monitor,Registry ID,ID,Physical disk by registry ID,recorded,I.disk_driver+I.disk_media,Acquisition,v2.9.0.317/Sources/MacPerfMonitorCore/Models/DiskHardwareInfo.swift,
 Mac Performance Monitor,USB port,ID,Physical disk by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/DiskHardwareInfo.swift,
@@ -1885,12 +1885,12 @@ Mac Performance Monitor,Internal,state,Volume by mount point,missing,,C3,v2.9.0.
 Mac Performance Monitor,Ejectable,state,Volume by mount point,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/VolumeInfo.swift,
 Mac Performance Monitor,Encrypted,state,Volume by mount point,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/VolumeInfo.swift,
 Mac Performance Monitor,Volume capacity,B,Volume by mount point,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/VolumeInfo.swift,
-Mac Performance Monitor,Volume free,B,Volume by mount point,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/VolumeInfo.swift,
+Mac Performance Monitor,Volume free,B,Volume by mount point,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/VolumeInfo.swift,APFS CapacityFree belongs to the shared container
 Mac Performance Monitor,Volume available,B,Volume by mount point,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/VolumeInfo.swift,
 Mac Performance Monitor,Available for important use,B,Volume by mount point,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/VolumeInfo.swift,
 Mac Performance Monitor,Purgeable space,B,Volume by mount point,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/VolumeInfo.swift,
 Mac Performance Monitor,Block size,B,Volume by mount point,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/VolumeInfo.swift,
-Mac Performance Monitor,Space used,B,Volume by mount point,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/VolumeInfo.swift,
+Mac Performance Monitor,Space used,B,Volume by mount point,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/VolumeInfo.swift,APFS CapacityInUse observed per volume
 Mac Performance Monitor,Container name,text,APFS container by BSD name,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/VolumeInfo.swift,
 Mac Performance Monitor,Physical store names,text,APFS container by BSD name,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/VolumeInfo.swift,
 Mac Performance Monitor,Member volume names,text,APFS container by BSD name,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/VolumeInfo.swift,
@@ -2130,7 +2130,7 @@ sysmon,Swap / Used,B,Mac,recorded,L.SwapUsed,Reader,mac-system#58.A swap_used_by
 sysmon,Swap / Allocated,B,Mac,recorded,L.SwapTotal,Reader,mac-system#58.B swap_total_bytes,
 sysmon,Memory pressure,state,Mac,recorded,L.MemoryPressure,Reader,mac-system#59.A memory_pressure,
 sysmon,Paging / Read from swap,B/s,Mac,recorded,L.SwapIn,Reader,mac-system#60.A swap_in_bytes_total,
-sysmon,Paging / Paged out,B/s,Mac,missing,M.memory_pageouts,C3,mac-system#60.B memory_paged_out_bytes_total,
+sysmon,Paging / Paged out,B/s,Mac,missing,M.memory_pageouts,C3,mac-system#60.B memory_paged_out_bytes_total,Converting pages to bytes needs the recording Mac's page size
 sysmon,Paging / Write to swap,B/s,Mac,recorded,L.SwapOut,Reader,mac-system#60.C swap_out_bytes_total,
 sysmon,Page-ins and compression / Page-ins,count/s,Mac,recorded,L.Pageins,Reader,mac-system#61.A memory_pageins_total,
 sysmon,Page-ins and compression / Compressed,count/s,Mac,recorded,L.Compressions,Reader,mac-system#61.B memory_compressions_total,
@@ -2485,7 +2485,7 @@ Incident,App footprint,B,Freeze,recorded,A.footprint_bytes,Reader,incident-recon
 Incident,Disk read by device,B,Transfer,recorded,M.disk_read_bytes,Acquisition,incident-reconstruction.md,
 Incident,Disk write by device,B,Transfer,recorded,M.disk_written_bytes,Acquisition,incident-reconstruction.md,
 Incident,Physical disk identity,ID,Transfer,recorded,I.disk_driver+I.disk_media,Acquisition,incident-reconstruction.md,
-Incident,Volume free space,B,Transfer,missing,,C3,incident-reconstruction.md,Device bytes do not measure free space
+Incident,Volume free space,B,Transfer,missing,,C3,incident-reconstruction.md,Device bytes do not measure free space. System and Data share one APFS container on the M5 Pro
 Incident,Read by process,B,Transfer,recorded,P.disk_read_bytes,Acquisition,incident-reconstruction.md,
 Incident,Write by process,B,Transfer,recorded,P.disk_written_bytes,Acquisition,incident-reconstruction.md,
 Incident,Read by App,B,Transfer,recorded,A.disk_read_bytes,Reader,incident-reconstruction.md,
@@ -2497,8 +2497,8 @@ Incident,Loopback received,B,Transfer,missing,,C5,incident-reconstruction.md,Int
 Incident,Loopback sent,B,Transfer,missing,,C5,incident-reconstruction.md,Interface scan excludes loopback
 Incident,Disk scan state,code,Transfer,recorded,M.disks_scan_state,Acquisition,incident-reconstruction.md,
 Incident,Disk failed,flag,Transfer,recorded,M.disk_failed,Acquisition,incident-reconstruction.md,
-Incident,Received by process,B,Transfer,missing,,C5,incident-reconstruction.md,
-Incident,Sent by process,B,Transfer,missing,,C5,incident-reconstruction.md,
+Incident,Received by process,B,Transfer,missing,,C5,incident-reconstruction.md,C5 trial only. QUIC and UDP overlap remains unverified
+Incident,Sent by process,B,Transfer,missing,,C5,incident-reconstruction.md,C5 trial only. QUIC and UDP overlap remains unverified
 Incident,Local endpoint,address,Transfer,missing,,C7,incident-reconstruction.md,
 Incident,Remote endpoint,address,Transfer,missing,,C7,incident-reconstruction.md,
 Incident,Transport,protocol,Transfer,missing,,C7,incident-reconstruction.md,
@@ -2510,7 +2510,7 @@ Incident,Open socket descriptor,ID,Transfer,missing,,C4,incident-reconstruction.
 Incident,File identity,ID,Transfer,missing,,C4,incident-reconstruction.md,
 Incident,File path,path,Transfer,missing,,C4,incident-reconstruction.md,
 Incident,Descriptor observation time,time,Transfer,missing,,C4,incident-reconstruction.md,
-Incident,Direct file to flow evidence,relation,Transfer,missing,,C7,incident-reconstruction.md,
+Incident,Direct file to flow evidence,relation,Transfer,missing,,C7,incident-reconstruction.md,A process can hold a file open during an unrelated transfer
 Incident,Unattributed transfer,B,Transfer,missing,,C7,incident-reconstruction.md,Totals at different layers cannot be subtracted
 Incident,Work completed,work units,Slowdown,missing,,Validation,incident-reconstruction.md,Independent workload
 Incident,Throughput,work units/s,Slowdown,missing,,Validation,incident-reconstruction.md,Independent workload

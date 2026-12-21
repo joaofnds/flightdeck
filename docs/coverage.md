@@ -37,9 +37,10 @@ evidence for the requested quantity, identity or time basis. Keys beside a missi
 reading show the closest evidence and keep the gap open. For example, coalition
 GPU time cannot identify an App. The [collector](collector.md#one-tick) withholds
 process GPU attribution because a driver PID can be reused. A blank key has no
-demonstrated counterpart. Missing readings have no verified cadence, access, cost,
-retention or successful replay. **Inaccessible** requires a reproducible refusal
-with the OS, hardware, permission and reason recorded. None is claimed here.
+demonstrated counterpart. A source may be readable even when its cadence, cost,
+retention and replay in Flightdeck remain unverified. **Inaccessible** requires
+a reproducible refusal with the OS, hardware, permission and reason recorded.
+None is claimed here.
 
 ### Access and history
 
@@ -65,6 +66,51 @@ The [time picker](../desktop/src/live_files_chart.rs) shows up to a week within
 retention. Pin a second in a longer view to inspect its processes. To [search
 across a range](../desktop/src/live_process_inspection.rs), zoom to an hour
 or less.
+
+## Which gaps change an investigation?
+
+Filter the [catalog](coverage-sources.csv) by `Source = Incident` and
+`Status = missing`. Of the 30 rows, 18 concern transfers and eight concern
+freezes. The four assigned to Validation need independent evidence of CPU time,
+work completed, throughput or the cause of throttling.
+
+Across all sources, 2,076 rows are missing on 0.6.14. Set aside those four
+validation rows, 897 System Information declarations without an observed
+report key and 292 Product rows such as weather and service dashboards.
+The remaining 883 still include repeated readings, hardware inventory and
+fields seen only in a reference tool's model.
+
+| Question | Evidence worth adding | What would still be uncertain |
+| --- | --- | --- |
+| Which App uploaded data? | C5 process bytes by direction and interface class. Keep loopback separate. | The [QUIC trial](recording-research.md#quic-over-loopback) saw UDP counts only. Check for duplicate reporting on a flow with both providers. Linking a file to a destination needs [separate evidence](sensitive-detail.md#c7-six-hour-transfer-replay). |
+| Did disk space disappear or was the disk just busy? | C3 free space per APFS container and space in use per volume. For stalls, compare read and write retries with latency. | System and Data share free space. Count it once. Writes cannot identify which volume retained bytes. Retries alone cannot explain a stall. |
+| What spiked on the GPU? | C3 renderer and tiler activity alongside busy time, power and changes in the recovery count. | These are device readings. Neither the driver's PID nor coalition time identifies the responsible App. The [known Metal job](implementation-plan.md#gpu-and-power) also fell outside the top ten for CPU and process power. |
+| Which sensor heated up before the fan accelerated? | C3 temperature history by sensor key, including failed reads and sample age. | The [collector](collector.md#one-tick) already samples candidates. Replay preserves group maxima and their keys. When the winner changes, the two temperatures may come from different sensors. |
+| Did a short process spike in memory before it exited? | C2 peak footprint for the same process lifetime, parent identity, exit status or signal and final CPU evidence. | A lifetime peak can predate the selected interval. A sampled maximum can miss a spike. An exit signal alone cannot identify its sender. |
+| Why did the Mac stay awake? | Power mode and sleep assertions with their validity intervals and verified owners. | A system assertion observed once cannot identify a past owner or quantify its energy cost. |
+
+### Source checks on the M5 Pro
+
+These are ordinary-user snapshots on macOS 27.3. They establish which fields
+were visible on this Mac. The corresponding catalog entries stay missing until
+an ordinary recording can replay them.
+
+* With `ioreg -r -c IOAccelerator -d 1 -a`, one device exposed integer
+  `Renderer Utilization %`, `Tiler Utilization %` and `recoveryCount` fields
+  under `PerformanceStatistics`. Check the sampling window and counter resets
+  before comparing with IOReport. With class `IOBlockStorageDriver`, all four
+  entries exposed `Retries (Read)` and `Retries (Write)` under `Statistics`.
+* `diskutil apfs list -plist` showed two distinct volume UUIDs for System and
+  Data under one container UUID. Check `CapacityFree` on the container and
+  `CapacityInUse` on each volume. Keep purgeable and available space separate.
+* `netstat -ibn -I lo0` showed input and output bytes on the link row.
+  `pmset -g assertions` showed system sleep prevention. Neither observation
+  establishes a process lifetime.
+* `/usr/bin/time -l /usr/bin/true` reported peak footprint separately from
+  maximum resident size for that child. Access to other processes needs a
+  separate check. For paging, `sysctl hw.pagesize` and `vm_stat` agreed on
+  16,384 bytes. Converting recorded page counts to bytes requires the source
+  Mac's page size. The machine replaying the recording may differ.
 
 ## Installed replay
 
