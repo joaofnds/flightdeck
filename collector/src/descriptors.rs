@@ -10,9 +10,11 @@ mod tests;
 use crate::clock::{self, Timebase};
 use crate::programs::{self, CreationError};
 use recording_files::lifecycle::AppendPosition;
+use recording_files::lifecycle::sensitive::descriptors::minutes::Interval;
+pub use recording_files::lifecycle::sensitive::descriptors::minutes::Reading;
 use recording_files::lifecycle::sensitive::descriptors::rows;
 pub use recording_files::lifecycle::sensitive::descriptors::{
-    Coverage, Detail, Failure, Gap, Report, Source,
+    Coverage, Detail, Failure, Gap, Source,
 };
 use recording_files::read::Place;
 use recording_files::second::{ProcessIdentity, Second};
@@ -101,7 +103,8 @@ impl Control {
 struct Snapshot {
     place: Place,
     identity: ProcessIdentity,
-    continuous_ns: u64,
+    sampled_ns: u64,
+    interval: Interval,
     result: Result<Coverage, Failure>,
     files: Span,
     network: Span,
@@ -114,6 +117,21 @@ struct Span {
 }
 
 impl Snapshot {
+    fn reading<'a>(&self, source: Source, bytes: &'a [u8]) -> Result<(Reading, &'a [u8]), Gap> {
+        let coverage = self.result.map_err(Gap::Failed)?;
+        let span = self.span(source);
+        if span.full {
+            return Err(Gap::Full);
+        }
+        let reading = Reading {
+            interval: self.interval,
+            coverage,
+            count: span.count,
+        };
+
+        Ok((reading, &bytes[span.bytes.clone()]))
+    }
+
     fn span(&self, source: Source) -> &Span {
         match source {
             Source::Files => &self.files,
@@ -388,7 +406,7 @@ impl History {
             return;
         }
 
-        let Some(continuous_ns) = self.within_second(sampled) else {
+        let Some(first_ns) = self.within_second(sampled) else {
             return;
         };
         let mut files = Pending::new(self, &place, &identity, Source::Files);
@@ -405,17 +423,20 @@ impl History {
             check(identity)?;
             Ok(coverage)
         });
-        let late = self.within_second(sampled).is_none();
+        let end = self.within_second(sampled);
         let choices = self.control.acquiring();
 
-        let verified = result.is_ok() && !late;
+        let verified = result.is_ok() && end.is_some();
         let files = files.finish(&mut self.files, verified && choices.files);
         let network = network.finish(&mut self.network, verified && choices.network);
-        if !late && choices != Choices::default() {
+        if let Some(last_ns) = end
+            && choices != Choices::default()
+        {
             self.snapshots.push(Snapshot {
                 place,
                 identity,
-                continuous_ns,
+                sampled_ns: sampled,
+                interval: Interval { first_ns, last_ns },
                 result,
                 files,
                 network,
@@ -442,24 +463,14 @@ impl History {
         place: Place,
         identity: ProcessIdentity,
         source: Source,
-    ) -> Result<(Report, &[u8]), Gap> {
+    ) -> Result<(Reading, &[u8]), Gap> {
         let bytes = self.readable(source)?;
         let snapshot = self
             .snapshots
             .iter()
             .find(|item| item.place == place && item.identity == identity)
             .ok_or(Gap::Missed)?;
-        let coverage = snapshot.result.map_err(Gap::Failed)?;
-        let span = snapshot.span(source);
-        if span.full {
-            return Err(Gap::Full);
-        }
-        let report = Report {
-            continuous_ns: snapshot.continuous_ns,
-            coverage,
-            count: span.count,
-        };
-        Ok((report, &bytes[span.bytes.clone()]))
+        snapshot.reading(source, bytes)
     }
 
     /// Answer a held process observation without disclosing any names or addresses.
@@ -468,7 +479,7 @@ impl History {
         place: Place,
         identity: ProcessIdentity,
         source: Source,
-    ) -> Result<Report, Gap> {
+    ) -> Result<Reading, Gap> {
         self.held(place, identity, source).map(|(report, _)| report)
     }
 
@@ -479,7 +490,7 @@ impl History {
         identity: ProcessIdentity,
         source: Source,
         mut take: impl FnMut(i32, Detail<'_>),
-    ) -> Result<Report, Gap> {
+    ) -> Result<Reading, Gap> {
         let (report, mut bytes) = self.held(place, identity, source)?;
         for _ in 0..report.count {
             let (number, detail) =

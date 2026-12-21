@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use gpui::{Context, Div, IntoElement, div, prelude::*, px};
 use recording_files::lifecycle::sensitive::Error;
-use recording_files::lifecycle::sensitive::descriptors::{Detail, Report, Source, Store, Witness};
+use recording_files::lifecycle::sensitive::descriptors::minutes::{Interval, Reading};
+use recording_files::lifecycle::sensitive::descriptors::{Detail, Source, Store, Witness};
 use recording_files::read::Place;
 use recording_files::retention::RetentionPeriod;
 use recording_files::second::ProcessIdentity;
@@ -31,7 +32,7 @@ pub(super) struct Page {
 }
 
 struct Snapshot {
-    reading: Result<Report, &'static str>,
+    reading: Result<Reading, &'static str>,
     listeners: u32,
     local_sockets: u32,
     first: usize,
@@ -74,34 +75,36 @@ impl Snapshot {
         };
         let selected = reveal.filter(|choice| choice.source == source);
         let mut index = 0;
-        let result = Store::open(&trial.root, source, grant, &now, RetentionPeriod::DEFAULT)
-            .and_then(|mut store| {
-                let report = store.lookup(&now, place, identity, time, |number, detail| {
-                    match detail {
-                        Detail::Internet {
-                            transport: 6,
-                            state: Some(1),
-                            ..
-                        } => snapshot.listeners += 1,
-                        Detail::Local { .. } => snapshot.local_sockets += 1,
-                        _ => {}
-                    }
-                    if let Some(choice) = selected
-                        && index >= choice.first
-                        && snapshot.lines.get_mut().len() < PAGE
-                    {
-                        snapshot.first = choice.first;
-                        snapshot.lines.get_mut().push(line(number, detail));
-                    }
-                    index += 1;
-                })?;
-                snapshot.witness = Some(store.witness()?);
-                Ok(report)
-            });
+        let result =
+            Store::open_minutes(&trial.root, source, grant, &now, RetentionPeriod::DEFAULT)
+                .and_then(|mut store| {
+                    let report =
+                        store.lookup_interval(&now, place, identity, time, |number, detail| {
+                            match detail {
+                                Detail::Internet {
+                                    transport: 6,
+                                    state: Some(1),
+                                    ..
+                                } => snapshot.listeners += 1,
+                                Detail::Local { .. } => snapshot.local_sockets += 1,
+                                _ => {}
+                            }
+                            if let Some(choice) = selected
+                                && index >= choice.first
+                                && snapshot.lines.get_mut().len() < PAGE
+                            {
+                                snapshot.first = choice.first;
+                                snapshot.lines.get_mut().push(line(number, detail));
+                            }
+                            index += 1;
+                        })?;
+                    snapshot.witness = Some(store.witness()?);
+                    Ok(report)
+                });
         snapshot.finish(result)
     }
 
-    fn finish(mut self, result: Result<Report, Error>) -> Self {
+    fn finish(mut self, result: Result<Reading, Error>) -> Self {
         self.reading = result.map_err(|error| {
             self.lines.get_mut().clear();
             match error {
@@ -118,14 +121,12 @@ impl Snapshot {
 
     // A changed grant or a retention cut replaces the archive's access record.
     // Recheck even after a worker completed and before drawing a cached page.
-    fn current(&self) -> Result<Report, &'static str> {
+    fn current(&self) -> Result<Reading, &'static str> {
         let report = self.reading?;
         let reason = if !self.witness.as_ref().is_some_and(Witness::valid) {
             "Denied"
         } else if let Ok(now) = (self.clock)() {
-            if let Some(age) = now.continuous_ns.checked_sub(report.continuous_ns)
-                && age < 43_200_000_000_000
-            {
+            if current_at(report.interval, now.continuous_ns) {
                 return Ok(report);
             }
             "Expired"
@@ -154,7 +155,7 @@ impl Snapshot {
         counts
     }
 
-    fn title(&self, source: Source, reading: Result<Report, &'static str>) -> String {
+    fn title(&self, source: Source, reading: Result<Reading, &'static str>) -> String {
         let label = match source {
             Source::Files => "Files and local sockets",
             Source::Network => "Internet sockets",
@@ -183,6 +184,15 @@ impl Snapshot {
         }
         title
     }
+}
+
+// A cached reveal needs the whole scan to be in the past and its earliest
+// possible observation to be younger than the private twelve-hour limit.
+fn current_at(interval: Interval, now_ns: u64) -> bool {
+    now_ns >= interval.last_ns
+        && now_ns
+            .checked_sub(interval.first_ns)
+            .is_some_and(|age| age < 43_200_000_000_000)
 }
 
 fn line(number: i32, detail: Detail<'_>) -> String {
@@ -347,4 +357,18 @@ impl LiveDashboard {
                 })
             })
     }
+}
+
+#[test]
+fn a_descriptor_reveal_expires_from_the_start_of_its_scan() {
+    // Check both edges with a nonzero scan duration so exchanging them fails.
+    let scan = Interval {
+        first_ns: 10,
+        last_ns: 20,
+    };
+
+    assert!(!current_at(scan, 19));
+    assert!(current_at(scan, 20));
+    assert!(current_at(scan, 43_200_000_000_009));
+    assert!(!current_at(scan, 43_200_000_000_010));
 }

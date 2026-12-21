@@ -3311,8 +3311,11 @@ fn a_descriptor_reveal_rechecks_the_grant(cx: &mut TestAppContext) {
 }
 
 fn descriptor_archive(label: &str) -> PathBuf {
+    use recording_files::lifecycle::sensitive::descriptors::minutes::{
+        Interval, Observation, Sample,
+    };
     use recording_files::lifecycle::sensitive::descriptors::{
-        Coverage, Detail, Report, Source, Store, rows,
+        Coverage, Detail, Source, Store, rows,
     };
     use recording_files::retention::ClockReading;
     use std::os::unix::fs::DirBuilderExt;
@@ -3326,14 +3329,6 @@ fn descriptor_archive(label: &str) -> PathBuf {
         boot: held.place.boot,
         continuous_ns: held.end_ns,
         wall_ns: held.place.wall_ns,
-    };
-    let report = Report {
-        count: 1,
-        coverage: Coverage {
-            listed: 2,
-            ..Coverage::default()
-        },
-        continuous_ns: held.end_ns,
     };
     let file = Detail::File {
         path: b"/hidden-path",
@@ -3350,20 +3345,29 @@ fn descriptor_archive(label: &str) -> PathBuf {
         (Source::Files, 1, 7, file),
         (Source::Network, 2, 8, listener),
     ] {
-        let mut store = Store::start(&root, source, grant, &now).unwrap();
+        let mut store = Store::start_minutes(&root, source, grant, &now).unwrap();
         let enrollment = store.enroll().unwrap();
         let mut bytes = Vec::with_capacity(1024);
         assert!(rows::append(&mut bytes, 1024, number, detail));
-        store
-            .save(
-                &enrollment,
-                &now,
-                held.place,
-                held.identity,
-                &report,
-                &bytes,
-            )
-            .unwrap();
+        let processes = [Observation {
+            identity: held.identity,
+            count: 1,
+            coverage: Coverage {
+                listed: 2,
+                ..Coverage::default()
+            },
+            rows: &bytes,
+        }];
+        let tick = Sample {
+            place: held.place,
+            sampled_ns: held.end_ns,
+            interval: Interval {
+                first_ns: held.end_ns,
+                last_ns: held.end_ns,
+            },
+            processes: &processes,
+        };
+        store.save_minute(&enrollment, &now, &[tick]).unwrap();
         store.stop(&now).unwrap();
     }
     root
@@ -3372,7 +3376,7 @@ fn descriptor_archive(label: &str) -> PathBuf {
 fn revoke_files(trial: &crate::descriptor_trial::Trial) {
     use recording_files::lifecycle::sensitive::descriptors::{Source, Store};
     use recording_files::retention::RetentionPeriod;
-    let mut store = Store::open(
+    let mut store = Store::open_minutes(
         &trial.root,
         Source::Files,
         1,

@@ -62,6 +62,15 @@ impl Store {
         Self::open_layout(parent, source, grant, now, period, Layout::Minutes)
     }
 
+    /// Reject a mismatched archive before the trial starts scanning children.
+    pub fn enroll_minutes(&self) -> Result<Enrollment, Error> {
+        if self.archive.storage.layout != Layout::Minutes {
+            return Err(Error::Denied);
+        }
+
+        self.enroll()
+    }
+
     /// The caller holds the enrollment from before acquisition. Publish complete batches
     /// in order, never merging a delayed observation into already published history.
     pub fn save_minute(

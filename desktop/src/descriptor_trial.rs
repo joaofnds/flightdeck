@@ -99,7 +99,7 @@ fn capture<const N: usize>(child: &mut Child, sources: [Source; N]) -> io::Resul
     let mut stores = Vec::with_capacity(N);
     for source in sources {
         let permission = grant()?;
-        let store = Store::start(&root, source, permission, &start)
+        let store = Store::start_minutes(&root, source, permission, &start)
             .map_err(|error| io::Error::other(format!("starting storage failed: {error:?}")))?;
         match source {
             Source::Files => files = Ok(permission),
@@ -131,7 +131,7 @@ fn capture<const N: usize>(child: &mut Child, sources: [Source; N]) -> io::Resul
         .ok_or_else(|| io::Error::other("ordinary append lost its place"))?;
     let now = retention_reading(timebase)?;
     for source in sources {
-        if let Err(error) = trial.save(&now, place, identity, source) {
+        if let Err(error) = trial.save(&now, source) {
             let status = match source {
                 Source::Files => &mut files,
                 Source::Network => &mut network,

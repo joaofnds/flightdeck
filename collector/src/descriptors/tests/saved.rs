@@ -1,22 +1,49 @@
 use super::*;
+use recording_files::lifecycle::sensitive::Error;
 use recording_files::lifecycle::sensitive::descriptors::Store;
 use recording_files::retention::{ClockReading, RetentionPeriod};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 
-fn now() -> ClockReading {
+pub(super) fn now() -> ClockReading {
     crate::recording::retention_reading(Timebase::read().unwrap()).unwrap()
 }
 
-fn grants(name: &str) -> (PathBuf, [Store; 2]) {
+pub(super) fn grants(name: &str) -> (PathBuf, [Store; 2]) {
     let root = scratch::directory().join(name);
     std::fs::DirBuilder::new()
         .mode(0o700)
         .create(&root)
         .unwrap();
-    let files = Store::start(&root, Source::Files, 1, &now()).unwrap();
-    let network = Store::start(&root, Source::Network, 2, &now()).unwrap();
+    let files = Store::start_minutes(&root, Source::Files, 1, &now()).unwrap();
+    let network = Store::start_minutes(&root, Source::Network, 2, &now()).unwrap();
     (root, [files, network])
+}
+
+fn reopen(root: &std::path::Path) -> [Store; 2] {
+    [(Source::Files, 1), (Source::Network, 2)].map(|(source, grant)| {
+        Store::open_minutes(root, source, grant, &now(), RetentionPeriod::DEFAULT).unwrap()
+    })
+}
+
+pub(super) fn check_held(
+    root: &std::path::Path,
+    child: &Workload,
+    row: &recording_files::read::incident::Observation,
+) {
+    let [mut files, mut network] = reopen(root);
+    let time = row.continuous_ns;
+    let now = now();
+    check_file_rows(child, child.path(), |take| {
+        files
+            .lookup_interval(&now, row.place, row.identity, time, take)
+            .unwrap()
+    });
+    check_network_rows(child, None, |take| {
+        network
+            .lookup_interval(&now, row.place, row.identity, time, take)
+            .unwrap()
+    });
 }
 
 fn capture(trial: &mut Trial<2>, tick: u64) -> (Place, u64) {
@@ -45,27 +72,141 @@ fn the_reopened_observations_distinguish_reused_numbers_after_exit() {
     child.replace();
     let second = capture(&mut trial, 2);
     child.finish();
-    for (place, _) in [first, second] {
-        trial.save(&now(), place, identity, Source::Files).unwrap();
-        trial
-            .save(&now(), place, identity, Source::Network)
-            .unwrap();
-    }
+    trial.save(&now(), Source::Files).unwrap();
+    trial.save(&now(), Source::Network).unwrap();
     trial.stop(&now()).unwrap();
     drop(trial);
 
-    let mut files = Store::open(&root, Source::Files, 1, &now(), RetentionPeriod::DEFAULT).unwrap();
-    let mut network =
-        Store::open(&root, Source::Network, 2, &now(), RetentionPeriod::DEFAULT).unwrap();
+    let [mut files, mut network] = reopen(&root);
     for ((place, sampled), path) in [(first, original.as_path()), (second, child.path())] {
         check_file_rows(&child, path, |take| {
             files
-                .lookup(&now(), place, identity, sampled, take)
+                .lookup_interval(&now(), place, identity, sampled, take)
                 .unwrap()
         });
         check_network_rows(&child, None, |take| {
             network
-                .lookup(&now(), place, identity, sampled, take)
+                .lookup_interval(&now(), place, identity, sampled, take)
+                .unwrap()
+        });
+    }
+}
+
+#[test]
+fn a_shared_interval_covers_both_children_but_a_failed_scan_leaves_its_own_gap() {
+    // Scan both processes, then repeat with the first gone. The stale ordinary
+    // identity must yield no rows, even though its sibling is still observed.
+    let mut child = Workload::new();
+    let mut sibling = Workload::new();
+    let (root, stores) = grants("siblings");
+    let mut trial = Trial::new(stores, &mut [child.child(), sibling.child()]).unwrap();
+    let first = trial.enrollment()[0].unwrap();
+    let last = trial.enrollment()[1].unwrap();
+    let (place, sampled) = capture(&mut trial, 1);
+    let begun = trial.report(place, first, Source::Files).unwrap();
+    let ended = trial.report(place, last, Source::Files).unwrap();
+    let shared = Interval {
+        first_ns: begun.interval.first_ns,
+        last_ns: ended.interval.last_ns,
+    };
+    let finished = now().continuous_ns;
+    child.finish();
+    let (later, time) = capture(&mut trial, 2);
+    sibling.finish();
+
+    for source in [Source::Files, Source::Network] {
+        let reason = trial.report(later, first, source).unwrap_err();
+        assert!(matches!(reason, Gap::Failed(_)));
+        assert_eq!(trial.save(&now(), source), Err(SaveError::Gap(reason)));
+        assert!(trial.report(later, last, source).is_ok());
+    }
+    trial.stop(&now()).unwrap();
+    drop(trial);
+
+    let [mut files, mut network] = reopen(&root);
+    for (worker, other, identity) in [(&child, &sibling, first), (&sibling, &child, last)] {
+        check_file_rows(worker, worker.path(), |take| {
+            let reading = files
+                .lookup_interval(&now(), place, identity, sampled, take)
+                .unwrap();
+            assert!(reading.interval.first_ns >= sampled);
+            assert!(reading.interval.last_ns > reading.interval.first_ns);
+            assert!(reading.interval.last_ns <= finished);
+            assert_eq!(reading.interval, shared);
+            reading
+        });
+        check_network_rows(worker, Some(other), |take| {
+            let reading = network
+                .lookup_interval(&now(), place, identity, sampled, take)
+                .unwrap();
+            assert_eq!(reading.interval, shared);
+            reading
+        });
+    }
+    for store in [&mut files, &mut network] {
+        assert_eq!(
+            store.lookup_interval(&now(), later, first, time, |_, _| unreachable!()),
+            Err(Error::Missing)
+        );
+    }
+    check_file_rows(&sibling, sibling.path(), |take| {
+        let reading = files
+            .lookup_interval(&now(), later, last, time, take)
+            .unwrap();
+        assert!(reading.interval.first_ns >= time);
+        reading
+    });
+}
+
+#[test]
+fn publication_batches_ticks_and_resumes_each_source_independently() {
+    // Fix the wall minutes so the test cannot depend on the clock at launch.
+    // Publish files in two steps. Give network a clock from between the minutes
+    // so only its first write succeeds, then retry with the current clock.
+    let mut child = Workload::new();
+    let (root, stores) = grants("minutes");
+    let mut trial = Trial::new(stores, &mut [child.child()]).unwrap();
+    let identity = trial.enrollment()[0].unwrap();
+    let mut held = Vec::new();
+    let mut between = None;
+    for tick in 1..=4 {
+        let (position, mut second) = sample_enrolled(trial.enrollment(), tick);
+        second.tick.wall_ns = (57 + tick) * SECOND_NS;
+        trial.record(position, &second);
+        held.push((
+            place_of(position, &second).unwrap(),
+            second.tick.continuous_ns,
+        ));
+        if tick == 2 {
+            between = Some(now());
+            trial.save(&now(), Source::Files).unwrap();
+        }
+    }
+    child.finish();
+    trial.save(&now(), Source::Files).unwrap();
+    assert_eq!(
+        trial.save(&between.unwrap(), Source::Network),
+        Err(SaveError::Storage(Error::Denied))
+    );
+    trial.save(&now(), Source::Network).unwrap();
+    trial.stop(&now()).unwrap();
+    drop(trial);
+
+    // One access marker and two compressed files, regardless of the four scans.
+    assert_eq!(
+        std::fs::read_dir(root.join("trial-paths")).unwrap().count(),
+        3
+    );
+    let [mut files, mut network] = reopen(&root);
+    for (place, sampled) in held {
+        check_file_rows(&child, child.path(), |take| {
+            files
+                .lookup_interval(&now(), place, identity, sampled, take)
+                .unwrap()
+        });
+        check_network_rows(&child, None, |take| {
+            network
+                .lookup_interval(&now(), place, identity, sampled, take)
                 .unwrap()
         });
     }
@@ -78,17 +219,16 @@ fn pending_observations_cannot_follow_a_grant_into_another_trial() {
     let mut child = Workload::new();
     let (_, stores) = grants("initial");
     let mut trial = Trial::new(stores, &mut [child.child()]).unwrap();
-    let identity = trial.enrollment()[0].unwrap();
-    let (place, _) = capture(&mut trial, 1);
+    capture(&mut trial, 1);
 
     trial.revoke(Source::Files).unwrap();
     assert_eq!(
-        trial.save(&now(), place, identity, Source::Files),
+        trial.save(&now(), Source::Files),
         Err(SaveError::Gap(Gap::Off))
     );
     trial.stop(&now()).unwrap();
     assert_eq!(
-        trial.save(&now(), place, identity, Source::Network),
+        trial.save(&now(), Source::Network),
         Err(SaveError::Gap(Gap::Off))
     );
 
@@ -97,10 +237,10 @@ fn pending_observations_cannot_follow_a_grant_into_another_trial() {
         .mode(0o700)
         .create(&fresh_root)
         .unwrap();
-    let files = Store::start(&fresh_root, Source::Files, 3, &now()).unwrap();
+    let files = Store::start_minutes(&fresh_root, Source::Files, 3, &now()).unwrap();
     let mut fresh = Trial::new([files], &mut [child.child()]).unwrap();
     assert_eq!(
-        fresh.save(&now(), place, identity, Source::Files),
+        fresh.save(&now(), Source::Files),
         Err(SaveError::Gap(Gap::Missed))
     );
     child.finish();
@@ -132,4 +272,66 @@ fn a_stopped_or_revoked_store_cannot_start_a_new_capture() {
         assert!(matches!(trial, Err(error) if error.kind() == io::ErrorKind::InvalidInput));
     }
     child.finish();
+}
+
+#[test]
+fn the_scanner_refuses_a_store_that_cannot_publish_minutes() {
+    // Offer a valid grant in the list layout. Refuse before inspecting a child.
+    let mut child = Workload::new();
+    let root = scratch::directory().join("list-only");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&root)
+        .unwrap();
+    let files = Store::start(&root, Source::Files, 1, &now()).unwrap();
+
+    let trial = Trial::new([files], &mut [child.child()]);
+
+    assert!(matches!(trial, Err(error) if error.kind() == io::ErrorKind::InvalidInput));
+    child.finish();
+}
+
+#[test]
+fn a_wholly_expired_minute_cannot_block_a_fresh_one() {
+    // Put the retention floor between two scans on opposite sides of a
+    // wall minute and flush once. Only the newer observation must survive.
+    let mut child = Workload::new();
+    let (root, [mut files, _]) = grants("short");
+    let period = RetentionPeriod::from_seconds(60).unwrap();
+    files.maintain(&now(), period).unwrap();
+    let mut trial = Trial::new([files], &mut [child.child()]).unwrap();
+    let identity = trial.enrollment()[0].unwrap();
+    let (position, mut second) = sample_enrolled(trial.enrollment(), 1);
+    second.tick.wall_ns = 59 * SECOND_NS;
+    trial.record(position, &second);
+    let expired = place_of(position, &second).unwrap();
+    let mut later = now();
+    later.continuous_ns += 60 * SECOND_NS;
+    let (position, mut fresh) = sample_enrolled(trial.enrollment(), 2);
+    fresh.tick.wall_ns = 60 * SECOND_NS;
+    trial.record(position, &fresh);
+    let kept = place_of(position, &fresh).unwrap();
+    child.finish();
+
+    assert_eq!(
+        trial.save(&later, Source::Files),
+        Err(SaveError::Storage(Error::Expired))
+    );
+    trial.stop(&later).unwrap();
+    drop(trial);
+
+    let mut files = Store::open_minutes(&root, Source::Files, 1, &later, period).unwrap();
+    let missed = files.lookup_interval(
+        &later,
+        expired,
+        identity,
+        second.tick.continuous_ns,
+        |_, _| unreachable!(),
+    );
+    assert!(matches!(missed, Err(Error::Expired | Error::Missing)));
+    check_file_rows(&child, child.path(), |take| {
+        files
+            .lookup_interval(&later, kept, identity, fresh.tick.continuous_ns, take)
+            .unwrap()
+    });
 }

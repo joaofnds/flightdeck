@@ -186,16 +186,21 @@ validates each complete observation before saving it and again before returning
 any rows. It rejects duplicate descriptor numbers, conflicting observations,
 and a scan outside the selected second.
 
-On disk, [each list](../recording_files/src/lifecycle/sensitive/descriptors/lists.rs)
-has a separate file of observations. Both payloads start with the run, process
-identity and a random value that pairs the files if a slot is reused. Each
-payload has 32 KiB of space including this 56-byte header. Each observation
-uses 49 bytes, so one list can serve 667 scans. The archive compares the
-actual row bytes before reuse, including after a restart. It publishes the
-list first and atomically replaces the observations as scans arrive. Expiry
-removes individual observations and deletes the list when the last one goes.
-The trial discards earlier descriptor archives on open. Ordinary recordings
-keep their existing format.
+The [scanner](../collector/src/descriptors/trial.rs) saves each choice
+separately, outside acquisition. The
+[minute archive](../recording_files/src/lifecycle/sensitive/descriptors/minutes.rs)
+groups up to 60 written ticks from one wall minute. At each tick the interval
+starts before the first successful child's identity check and ends after the
+last successful child's final check. A resource was seen somewhere in that
+interval. It could have closed before the interval ended. Expiry uses the
+earliest possible observation time.
+
+Within a batch the same process image can reuse an identical ordered list.
+Each tick retains its own counts and coverage. The trial reports failed
+scans by child before it stops. Only verified observations go on disk.
+A failed scan leaves a gap after reopening, distinct from a verified empty
+list. An expired or oversized batch raises an error and the scanner still
+attempts later batches. Ordinary recordings keep their existing format.
 
 After the child exited, the held card counted five file or local socket entries
 including one Unix socket, and three internet sockets including one TCP
@@ -274,14 +279,15 @@ and 98.03% of endpoint bytes belonged to lists that appeared unchanged.
 These comparisons estimate repetition only. A matching fingerprint cannot
 prove equality.
 
-A separate replay simulated ten minutes for one process with 32 unchanged
-rows per source. It skipped second 99. Across the 599 saves per source,
+A separate [list storage experiment](../recording_files/src/lifecycle/sensitive/descriptors/lists.rs)
+simulated ten minutes for one process with 32 unchanged rows per source.
+It skipped second 99. Across the 599 saves per source,
 each list file kept its inode and modification time. The files including
 access records and observations occupied 68 KiB for paths and 40 KiB for
 endpoints. After reopening, second 99 still had no rows. Shortening retention
 kept the recent observations, and revoking each choice emptied its directory.
-These sizes measure retained file blocks. The trial still rewrites the
-observations on each save and scans the directory. Physical writes and CPU
+These sizes measure retained file blocks. That layout rewrites observations
+on each save and scans the directory. Physical writes and CPU
 cost at the full process count remain unmeasured.
 
 The collector used the process CPU clock after each scan. Each percentage
@@ -379,9 +385,10 @@ the pending observation. A callback can keep a value it already received.
 The [disk fixture](../recording_files/src/lifecycle/sensitive.rs) stores
 invented values or controlled child observations in separate owner-only
 directories. The single-endpoint fixture admits 128 individual observations.
-The descriptor trial admits 128 pairs of list and observation files per choice.
-It checks allocated blocks before writing and keeps
-space for cleanup. Only the test driver supplies grants and clock readings.
+The minute archive allows 768 batches per choice. Each batch can hold
+8 MiB decoded and 512 KiB compressed. The archive checks allocated blocks
+before writing and reserves 1 MiB of each 64 MiB allowance for cleanup.
+Only the test driver supplies grants and clock readings.
 
 | What the trial changed | What survived |
 | --- | --- |

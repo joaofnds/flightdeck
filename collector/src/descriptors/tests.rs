@@ -105,7 +105,7 @@ fn check_files(
 fn check_file_rows(
     child: &Workload,
     expected: &std::path::Path,
-    read: impl FnOnce(&mut dyn FnMut(i32, Detail<'_>)) -> Report,
+    read: impl FnOnce(&mut dyn FnMut(i32, Detail<'_>)) -> Reading,
 ) -> u64 {
     let mut found = None;
     let mut local_socket = false;
@@ -144,7 +144,7 @@ fn check_network(history: &History, child: &Workload, place: Place, other: &Work
 fn check_network_rows(
     child: &Workload,
     other: Option<&Workload>,
-    read: impl FnOnce(&mut dyn FnMut(i32, Detail<'_>)) -> Report,
+    read: impl FnOnce(&mut dyn FnMut(i32, Detail<'_>)) -> Reading,
 ) {
     let mut listener = false;
     let mut connected = false;
@@ -189,7 +189,7 @@ fn unchanged_lists_share_storage_but_each_observed_tick_has_its_own_report() {
     let compare = |source| {
         let (before, original) = history.held(first, identity, source).unwrap();
         let (after, repeated) = history.held(last, identity, source).unwrap();
-        assert!(after.continuous_ns > before.continuous_ns);
+        assert!(after.interval.first_ns > before.interval.last_ns);
         assert!(before.count > 0);
         assert_eq!(after.count, before.count);
         assert!(original.eq(repeated));
@@ -291,13 +291,13 @@ fn an_incident_row_selects_the_same_snapshot_after_the_worker_exits() {
     use recording_files::lifecycle::{Appender, AppenderStart, Outcome, Recording, Run, Shared};
     use recording_files::read::incident::{Incident, Selection};
     let mut child = Workload::new();
-    let mut history = History::new(BOTH, &mut [child.child()]).unwrap();
-    let root = scratch::directory().join("descriptor-history");
-    std::fs::create_dir(&root).unwrap();
+    let (root, stores) = saved::grants("descriptor-history");
+    let mut trial = Trial::new(stores, &mut [child.child()]).unwrap();
+    let identity = trial.enrollment()[0].unwrap();
     let path = root.join("files");
     let recording = Recording::create_trial(&path).unwrap();
     let run = Run {
-        boot: history.boot,
+        boot: saved::now().boot,
         identity: [7; 16],
         shared: Shared::new(),
     };
@@ -308,7 +308,7 @@ fn an_incident_row_selects_the_same_snapshot_after_the_worker_exits() {
         facts: &facts[..length],
     };
     let mut appender = Appender::new(&recording, run, &start).unwrap();
-    let (_, second) = sample(&history, 1);
+    let (_, second) = sample_enrolled(trial.enrollment(), 1);
     let name = b"controlled";
     let outcome = appender.append(&second, |_| Program {
         executable_name: name,
@@ -316,9 +316,13 @@ fn an_incident_row_selects_the_same_snapshot_after_the_worker_exits() {
     });
     assert_eq!(outcome, Outcome::Written);
     let position = appender.position(1);
-    history.record(position, &second);
+    trial.record(position, &second);
     child.finish();
     appender.end();
+    trial.save(&saved::now(), Source::Files).unwrap();
+    trial.save(&saved::now(), Source::Network).unwrap();
+    trial.stop(&saved::now()).unwrap();
+    drop(trial);
 
     let place = place_of(position, &second).unwrap();
     let wall = place.name().wall_second;
@@ -329,20 +333,15 @@ fn an_incident_row_selects_the_same_snapshot_after_the_worker_exits() {
         seconds: wall..wall + 1,
         held: Some(place.name()),
     };
-    let page = Incident::for_process(
-        &path,
-        selection,
-        history.boot,
-        &history.enrollment()[0].unwrap(),
-    )
-    .unwrap()
-    .page()
-    .unwrap();
+    let page = Incident::for_process(&path, selection, place.boot, &identity)
+        .unwrap()
+        .page()
+        .unwrap();
     assert!(page.continuation.is_none());
     assert_eq!(page.rows.len(), 1);
     let row = &page.rows[0];
-    assert_eq!(row.identity, history.enrollment()[0].unwrap());
-    check_files(&history, &child, row.place, child.path());
+    assert_eq!(row.identity, identity);
+    saved::check_held(&root, &child, row);
     check_ordinary_recording(&path, &child);
 }
 
