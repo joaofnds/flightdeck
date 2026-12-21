@@ -1359,10 +1359,10 @@ iStat Menus,Disk writes,scaled amount,top process by name,missing,P.disk_written
 iStat Menus,SMART status,state,supported disk,missing,,C3,https://bjango.com/mac/istatmenus/,
 iStat Menus,Upload rate,bytes/s,monitored network,recorded,M.interface_sent_bytes+T.elapsed_ns,Acquisition,https://bjango.com/images/mac/istatmenus7/menus-2.avif,
 iStat Menus,Download rate,bytes/s,monitored network,recorded,M.interface_received_bytes+T.elapsed_ns,Acquisition,https://bjango.com/images/mac/istatmenus7/menus-2.avif,
-iStat Menus,Peak upload rate,bytes/s,monitored network over graph range,missing,M.interface_sent_bytes,C3,https://bjango.com/images/mac/istatmenus7/istatmenus7-mediakit.zip,
-iStat Menus,Peak download rate,bytes/s,monitored network over graph range,missing,M.interface_received_bytes,C3,https://bjango.com/images/mac/istatmenus7/istatmenus7-mediakit.zip,
-iStat Menus,Upload rate,bytes/s,top app by name,missing,,C5,https://bjango.com/mac/istatmenus/,
-iStat Menus,Download rate,bytes/s,top app by name,missing,,C5,https://bjango.com/mac/istatmenus/,
+iStat Menus,Peak upload rate,bytes/s,monitored network over graph range,missing,M.interface_sent_bytes,C3,https://bjango.com/images/mac/istatmenus7/istatmenus7-mediakit.zip,History uses six-second averages for hourly graphs and 144-second averages for daily graphs. Peak window unconfirmed.
+iStat Menus,Peak download rate,bytes/s,monitored network over graph range,missing,M.interface_received_bytes,C3,https://bjango.com/images/mac/istatmenus7/istatmenus7-mediakit.zip,History uses six-second averages for hourly graphs and 144-second averages for daily graphs. Peak window unconfirmed.
+iStat Menus,Upload rate,bytes/s,top app by name,missing,,C5,https://bjango.com/mac/istatmenus/,Requires the process monitoring component. Display interval unconfirmed.
+iStat Menus,Download rate,bytes/s,top app by name,missing,,C5,https://bjango.com/mac/istatmenus/,Requires the process monitoring component. Display interval unconfirmed.
 iStat Menus,Public IP,address,external network,missing,,C3,https://bjango.com/mac/istatmenus/,
 iStat Menus,Local IP,address,interface by IP family (IPv4 or IPv6),missing,,C3,https://bjango.com/images/mac/istatmenus7/istatmenus7-mediakit.zip,
 iStat Menus,SSID,text,Wi-Fi interface,missing,,C3,https://bjango.com/images/mac/istatmenus7/menus-2.avif,
@@ -1381,7 +1381,7 @@ iStat Menus,Fan on or off,state,fan by name,missing,M.fan_rpm,C3,https://bjango.
 iStat Menus,Charge level,%,internal battery,recorded,L.BatteryCharge,Reader,https://bjango.com/images/mac/istatmenus7/menus-2.avif,
 iStat Menus,Battery health,%,internal battery,recorded,L.BatteryHealth,Reader,https://bjango.com/images/mac/istatmenus7/menus-2.avif,
 iStat Menus,Battery time estimate,h:mm,internal battery,missing,,C3,https://bjango.com/help/istatmenus7/power/,Time until drained on battery.
-iStat Menus,Charging state,state,internal battery,recorded,M.battery_charging,Acquisition,https://bjango.com/mac/istatmenus/,
+iStat Menus,Charging state,state,internal battery,recorded,M.battery_charging,Acquisition,https://bjango.com/mac/istatmenus/,Charging flag only. Draining and fully charged are separate states.
 iStat Menus,Energy mode,state,Mac,missing,,C3,https://bjango.com/images/mac/istatmenus7/menus-2.avif,
 iStat Menus,Significant energy use,flag,app by name,missing,P.energy_nj,C2,https://bjango.com/images/mac/istatmenus7/istatmenus7-mediakit.zip,
 iStat Menus,Battery level,%,Bluetooth device and component,missing,,C3,https://bjango.com/images/mac/istatmenus7/menus-2.avif,
@@ -1424,8 +1424,69 @@ iStat Menus,Display power,W,Mac,missing,,C3,https://bjango.com/images/help/istat
 iStat Menus,CPU power,W,Mac,missing,,C3,https://bjango.com/images/help/istatmenus7/fan-menu-manual.png,Whole-machine power cannot isolate this component.
 iStat Menus,Control mode,state,fan control,missing,,C3,https://bjango.com/images/help/istatmenus7/fan-menu-manual.png,A target can differ from actual fan speed.
 iStat Menus,Manual target,%,fan control,missing,,C3,https://bjango.com/images/help/istatmenus7/fan-menu-manual.png,A target can differ from actual fan speed.
+iStat Menus,Awake time,duration,Mac,recorded,T.awake_ns,Reader,7.50.3 BBRMenuKit.strings,Awake clock since boot.
+iStat Menus,Sleeping time,duration,Mac,recorded,T.continuous_ns+T.awake_ns,Reader,7.50.3 BBRMenuKit.strings,Since boot. Subtract awake time from continuous time for sleep.
+iStat Menus,Page ins,pages,Mac,missing,M.memory_pageins,C3,7.50.3 BBRMenuKit.strings,Flightdeck records interval changes. Menu time basis unknown.
+iStat Menus,Page outs,pages,Mac,missing,M.memory_pageouts,C3,7.50.3 BBRMenuKit.strings,Flightdeck records interval changes. Menu time basis unknown.
+iStat Menus,Power source,state,Mac,recorded,M.battery_external_power,Acquisition,7.50.3 BBRMenuKit.strings,English menu label. Conditional display.
+iStat Menus,Current,A,internal battery,recorded,M.battery_current_ma,Reader,7.50.3 BBRMenuKit.strings,Convert milliunits where applicable. Check sample age.
+iStat Menus,Voltage,V,internal battery,recorded,M.battery_voltage_mv,Reader,7.50.3 BBRMenuKit.strings,Convert milliunits where applicable. Check sample age.
+iStat Menus,Cycles,count,internal battery,recorded,M.battery_cycle_count,Acquisition,7.50.3 BBRMenuKit.strings,Check the battery sample age.
+iStat Menus,Current capacity,unknown,internal battery,missing,M.battery_charge_current,C3,7.50.3 BBRMenuKit.strings,Capacity units and battery sensor mapping unconfirmed.
+iStat Menus,Design capacity,unknown,internal battery,missing,M.battery_design_capacity,C3,7.50.3 BBRMenuKit.strings,Capacity units and battery sensor mapping unconfirmed.
+iStat Menus,Condition,state,internal battery,missing,,C3,7.50.3 BBRMenuKit.strings,Power submenu label. A charging flag alone cannot establish this.
+iStat Menus,Time to full,duration,internal battery,missing,,C3,7.50.3 BBRMenuKit.strings,Power submenu label. A charging flag alone cannot establish this.
+iStat Menus,Charging paused,state,internal battery,missing,,C3,7.50.3 BBRMenuKit.strings,Power submenu label. A charging flag alone cannot establish this.
+iStat Menus,Temperature,degrees,internal battery,missing,D.sensor_celsius,C3,7.50.3 BBRMenuKit.strings,A key alone does not identify a battery sensor.
+iStat Menus,Cell reading,unknown,Battery cell by index,missing,,C3,7.50.3 BBRMenuKit.strings,Cell number is explicit. Quantity and units unconfirmed.
+iStat Menus,Draining,state,internal battery,missing,M.battery_charging+M.battery_external_power,C3,https://bjango.com/help/istatmenus7/power/,Charging alone cannot distinguish these states.
+iStat Menus,Charged,state,internal battery,missing,M.battery_charging+L.BatteryCharge,C3,https://bjango.com/help/istatmenus7/power/,Charging alone cannot distinguish these states.
+iStat Menus,Memory clock,Hz,supported GPU,missing,,C3,7.50.3 BBRMenuKit.strings,Memory clock and processor clock are distinct labels. Device scope uncertain.
+iStat Menus,BSD name,text,network interface,recorded,I.interface,Acquisition,7.50.3 BBRMenuKit.strings,Non-loopback interfaces only.
+iStat Menus,MAC address,address,network interface,missing,,C3,7.50.3 BBRMenuKit.strings,English menu label. Conditional display.
+iStat Menus,Subnet mask,address,network interface,missing,,C3,7.50.3 BBRMenuKit.strings,English menu label. Conditional display.
+iStat Menus,Router,address,network interface,missing,,C3,7.50.3 BBRMenuKit.strings,English menu label. Conditional display.
+iStat Menus,Duplex,mode,network interface,missing,,C3,7.50.3 BBRMenuKit.strings,English menu label. Conditional display.
+iStat Menus,Flow control,state,network interface,missing,,C3,7.50.3 BBRMenuKit.strings,English menu label. Conditional display.
+iStat Menus,Media options,text,network interface,missing,,C3,7.50.3 BBRMenuKit.strings,English menu label. Conditional display.
+iStat Menus,BSSID,address,Wi-Fi interface,missing,,C3,7.50.3 BBRMenuKit.strings,Network submenu labels. Radio statistics depend on the adapter. Display units unconfirmed.
+iStat Menus,Channel,number,Wi-Fi interface,missing,,C3,7.50.3 BBRMenuKit.strings,Network submenu labels. Radio statistics depend on the adapter. Display units unconfirmed.
+iStat Menus,Mode,text,Wi-Fi interface,missing,,C3,7.50.3 BBRMenuKit.strings,Network submenu labels. Radio statistics depend on the adapter. Display units unconfirmed.
+iStat Menus,RSSI,dBm,Wi-Fi interface,missing,,C3,7.50.3 BBRMenuKit.strings,Network submenu labels. Radio statistics depend on the adapter. Display units unconfirmed.
+iStat Menus,Noise,dBm,Wi-Fi interface,missing,,C3,7.50.3 BBRMenuKit.strings,Network submenu labels. Radio statistics depend on the adapter. Display units unconfirmed.
+iStat Menus,Signal to noise,dB,Wi-Fi interface,missing,,C3,7.50.3 BBRMenuKit.strings,Network submenu labels. Radio statistics depend on the adapter. Display units unconfirmed.
+iStat Menus,Transmit rate,bit/s,Wi-Fi interface,missing,,C3,7.50.3 BBRMenuKit.strings,Network submenu labels. Radio statistics depend on the adapter. Display units unconfirmed.
+iStat Menus,VPN status,state,Mac,missing,,C3,7.50.3 BBRMenubarKit.strings,English menu label. Conditional display.
+iStat Menus,SSD health,unknown,supported disk,missing,,C3,7.50.3 BBRMenuKit.strings,Label only. The scale may differ from SMART pass or fail.
+iStat Menus,Data read,B,disk by name,missing,M.disk_read_bytes,C3,7.50.3 BBRMenuKit.strings,The time basis and correspondence to physical disks are unconfirmed.
+iStat Menus,Data written,B,disk by name,missing,M.disk_written_bytes,C3,7.50.3 BBRMenuKit.strings,The time basis and correspondence to physical disks are unconfirmed.
+iStat Menus,Volume name,text,Disk space menu,missing,,C3,https://bjango.com/images/help/istatmenus7/tab-disks.jpg,Network and removable volumes appear separately. The bar denominator is unconfirmed.
+iStat Menus,Volume class,type,Disk space menu,missing,,C3,https://bjango.com/images/help/istatmenus7/tab-disks.jpg,Network and removable volumes appear separately. The bar denominator is unconfirmed.
+iStat Menus,Network disk space indicator,fraction,Disk space menu,missing,,C3,https://bjango.com/images/help/istatmenus7/tab-disks.jpg,Network and removable volumes appear separately. The bar denominator is unconfirmed.
+iStat Menus,Read rate,B/s,Disk activity graph legend,missing,L.DiskRead,C3,https://bjango.com/images/help/istatmenus7/tab-disks.jpg,Second pair below the graph. The aggregation window is unspecified.
+iStat Menus,Write rate,B/s,Disk activity graph legend,missing,L.DiskWritten,C3,https://bjango.com/images/help/istatmenus7/tab-disks.jpg,Second pair below the graph. The aggregation window is unspecified.
+iStat Menus,Ambient light,lux,Sensors summary,missing,,C3,https://bjango.com/images/help/istatmenus7/tab-sensors.jpg,Menu preview. Requires a light sensor.
+iStat Menus,Fans,%,Sensors summary,missing,M.fan_rpm,C3,https://bjango.com/images/help/istatmenus7/tab-sensors.jpg,Fan percentage has no confirmed denominator.
+iStat Menus,Multiplier,ratio,named sensor,missing,,C3,7.50.3 BBRStatisticsKit.strings,English menu label. Conditional display.
+iStat Menus,Title,text,Calendar event,missing,,Product,https://bjango.com/images/mac/istatmenus7/istatmenus7-mediakit.zip,Calendar access required.
+iStat Menus,Start,timestamp,Calendar event,missing,,Product,https://bjango.com/images/mac/istatmenus7/istatmenus7-mediakit.zip,Calendar access required.
+iStat Menus,Precipitation amount,depth,location and forecast time,missing,,Product,7.50.3 BBRMenuKit.strings,Weather data required. Included access or a data pack.
+iStat Menus,Precipitation type,type,location and forecast time,missing,,Product,7.50.3 BBRMenuKit.strings,Weather data required. Included access or a data pack.
+iStat Menus,Wind gust speed,speed,location and forecast time,missing,,Product,7.50.3 BBRMenuKit.strings,Weather data required. Included access or a data pack.
+iStat Menus,Weather age,duration,location and forecast time,missing,,Product,7.50.3 BBRMenuKit.strings,Weather data required. Included access or a data pack.
+iStat Menus,Sunrise,time,city and date,missing,,Product,7.50.3 BBRMenuKit.strings,Sun and Moon menu labels. Events depend on location and date.
+iStat Menus,Sunset,time,city and date,missing,,Product,7.50.3 BBRMenuKit.strings,Sun and Moon menu labels. Events depend on location and date.
+iStat Menus,Moonrise,time,city and date,missing,,Product,7.50.3 BBRMenuKit.strings,Sun and Moon menu labels. Events depend on location and date.
+iStat Menus,Moonset,time,city and date,missing,,Product,7.50.3 BBRMenuKit.strings,Sun and Moon menu labels. Events depend on location and date.
+iStat Menus,Moon illumination,%,city and date,missing,,Product,7.50.3 BBRMenuKit.strings,Sun and Moon menu labels. Events depend on location and date.
+iStat Menus,Daylight duration,duration,city and date,missing,,Product,7.50.3 BBRMenuKit.strings,Sun and Moon menu labels. Events depend on location and date.
+iStat Menus,Civil twilight,time,city and date,missing,,Product,7.50.3 BBRMenuKit.strings,Sun and Moon menu labels. Events depend on location and date.
+iStat Menus,Nautical twilight,time,city and date,missing,,Product,7.50.3 BBRMenuKit.strings,Sun and Moon menu labels. Events depend on location and date.
+iStat Menus,Astronomical twilight,time,city and date,missing,,Product,7.50.3 BBRMenuKit.strings,Sun and Moon menu labels. Events depend on location and date.
+iStat Menus,Azimuth,degrees,observing location and time,missing,,Product,7.50.3 BBRMenuKit.strings,Weather labels. Target object unconfirmed.
+iStat Menus,Distance,unknown,observing location and time,missing,,Product,7.50.3 BBRMenuKit.strings,Weather labels. Target object unconfirmed.
 TG Pro,Temperature,°C or °F,"named sensor (CPU core, GPU region, battery, memory, power, port and others)",missing,D.sensor_celsius+D.sensor_age_ns+D.sensor_count,C3,https://www.tunabellysoftware.com/tgpro/,SMC keys alone do not establish the named location or group.
-TG Pro,Drive temperature,°C or °F,SMART drive,missing,,C3,https://www.tunabellysoftware.com/tgpro/,Depends on drive support
+TG Pro,Drive temperature,°C or °F,SMART drive,missing,,C3,https://www.tunabellysoftware.com/tgpro/,Optional SMART setting in TemperaturePrefsView.nib. Requires a supported drive.
 TG Pro,Maximum temperature,°C or °F,named sensor since reset,missing,D.sensor_celsius+D.sensor_age_ns+D.sensor_count,C3,https://www.tunabellysoftware.com/support/tgpro_tutorial/,SMC keys alone do not establish the named location or group.
 TG Pro,Average computer temperature,°C or °F,Mac,missing,L.CpuCelsius+L.GpuCelsius+L.SocCelsius,C3,https://www.tunabellysoftware.com/tgpro/assets/hero-m5-pro-main-window.png,
 TG Pro,CPU summary temperature,°C or °F,CPU,missing,L.CpuCelsius+L.GpuCelsius+L.SocCelsius,C3,https://www.tunabellysoftware.com/tgpro/assets/hero-m5-pro-main-window.png,Aggregation unconfirmed
@@ -1448,6 +1509,10 @@ TG Pro,Average CPU temperature,°C or °F,CPU sensors,missing,D.sensor_celsius,C
 TG Pro,Highest CPU temperature,°C or °F,CPU sensors,missing,L.CpuCelsius,C3,https://www.tunabellysoftware.com/support/tgpro_tutorial/#fan_control_auto_boost_rule,Auto Boost input. CPU sensor set unconfirmed.
 TG Pro,Relative CPU temperature,degrees,supported Intel Xeon CPU,missing,,C3,https://www.tunabellysoftware.com/support/tgpro_tutorial/#temp_areas,Signed distance to ProcHot.
 TG Pro,Over alert threshold,state,named sensor,missing,,C3,https://www.tunabellysoftware.com/support/tgpro_tutorial/#logging,Depends on the configured limit.
+TG Pro,Average fan speed,RPM,Mac fans,missing,M.fan_rpm,C3,TG Pro 2.105 en.lproj/Localizable.strings,Hardware can disable fans. The averaging window is unspecified. A boost is a control action.
+TG Pro,Hardware-disabled fans,state,Mac fans,missing,,C3,TG Pro 2.105 en.lproj/Localizable.strings,Hardware can disable fans. The averaging window is unspecified. A boost is a control action.
+TG Pro,Throttle prevention boost,%,Mac fans,missing,,C3,TG Pro 2.105 en.lproj/Localizable.strings,Hardware can disable fans. The averaging window is unspecified. A boost is a control action.
+TG Pro,Highest component temperature,°C or °F,Mac,missing,D.sensor_celsius+D.sensor_age_ns,C3,TG Pro 2.105 en.lproj/MainMenu.nib,Default menu item. Unverified component membership.
 Stats,Connection status,state,signed-in remote host,missing,,Product,v3.1.4/Modules/Remote/popup.swift,
 TMOG,Kernel CPU,%,Mac,recorded,M.cpu_system_ticks+M.cpu_user_ticks+M.cpu_nice_ticks+M.cpu_idle_ticks,Acquisition,https://tmog.org/assets/screenshots/summary.webp,
 TMOG,Provider health,state,Mac,missing,,C3,https://tmog.org/assets/screenshots/summary.webp,
@@ -1492,8 +1557,8 @@ TMOG,App memory,B,Mac,recorded,L.MemoryApp,Reader,https://tmog.org/assets/screen
 TMOG,Memory utilization,%,Mac,recorded,L.MemoryUsed+L.MemoryTotal,Reader,https://tmog.org/assets/screenshots/memory.webp,
 TMOG,Memory pressure load,%,Mac,missing,M.memory_pressure,C3,https://tmog.org/assets/screenshots/memory.webp,
 TMOG,Memory pressure,state,Mac,recorded,M.memory_pressure,Acquisition,https://tmog.org/assets/screenshots/memory.webp,
-TMOG,Page-ins,pages,Mac,missing,M.memory_pageins,C3,https://tmog.org/assets/screenshots/memory.webp,
-TMOG,Page-outs,pages,Mac,missing,M.memory_pageouts,C3,https://tmog.org/assets/screenshots/memory.webp,
+TMOG,Page-ins,pages,Mac,missing,M.memory_pageins,C3,https://tmog.org/assets/screenshots/memory.webp,Flightdeck stores deltas. The reference counter interval is unverified.
+TMOG,Page-outs,pages,Mac,missing,M.memory_pageouts,C3,https://tmog.org/assets/screenshots/memory.webp,Flightdeck stores deltas. The reference counter interval is unverified.
 TMOG,Memory manufacturer,text,Mac,missing,,C3,https://tmog.org/assets/screenshots/memory.webp,
 TMOG,Memory technology,text,Mac,missing,,C3,https://tmog.org/assets/screenshots/memory.webp,
 TMOG,Memory form factor,text,Mac,missing,,C3,https://tmog.org/assets/screenshots/memory.webp,
@@ -1513,7 +1578,7 @@ TMOG,Process start,timestamp,Process by PID and creation identity,missing,I.star
 TMOG,Process uptime,s,Process by PID and creation identity,recorded,I.start_awake_ns+T.awake_ns,Acquisition,https://tmog.org/assets/screenshots/processes.webp,
 TMOG,CPU time,s,Process by PID and creation identity,missing,P.user_ns+P.system_ns,C2,https://tmog.org/assets/screenshots/processes.webp,
 TMOG,Threads,count,Process by PID and creation identity,recorded,P.threads,Acquisition,https://tmog.org/assets/screenshots/processes.webp,
-TMOG,Page faults,count,Process by PID and creation identity,missing,P.faults,C2,https://tmog.org/assets/screenshots/processes.webp,
+TMOG,Page faults,count,Process by PID and creation identity,missing,P.faults,C2,https://tmog.org/assets/screenshots/processes.webp,Flightdeck stores deltas. The reference counter interval is unverified.
 TMOG,Scheduling priority,priority,Process by PID and creation identity,missing,,C2,https://tmog.org/assets/screenshots/processes.webp,
 TMOG,CPU usage,%,Process by PID and creation identity,recorded,P.user_ns+P.system_ns+T.elapsed_ns,Acquisition,https://tmog.org/assets/screenshots/processes.webp,
 TMOG,Memory footprint,B,Process by PID and creation identity,recorded,P.footprint_bytes,Acquisition,https://tmog.org/assets/screenshots/processes.webp,
@@ -1522,7 +1587,7 @@ TMOG,Disk read rate,B/s,Process by PID and creation identity,recorded,P.disk_rea
 TMOG,Disk write rate,B/s,Process by PID and creation identity,recorded,P.disk_written_bytes+T.elapsed_ns,Acquisition,https://tmog.org/assets/screenshots/processes.webp,
 TMOG,GPU usage,unknown,Process by PID and creation identity,missing,C.gpu_ns,C3,https://tmog.org/assets/screenshots/processes.webp,Shown as unavailable
 TMOG,Neural Engine usage,unknown,Process by PID and creation identity,missing,,C2,https://tmog.org/assets/screenshots/processes.webp,Shown as unavailable
-TMOG,Estimated energy demand,score,Process by PID and creation identity,missing,P.energy_nj,C2,https://tmog.org/assets/screenshots/energy.webp,Relative score based on CPU and resident memory
+TMOG,Estimated energy demand,score,Process by PID and creation identity,missing,P.user_ns+P.system_ns+T.elapsed_ns+P.resident_bytes,C2,https://tmog.org/assets/screenshots/energy.webp,Relative score based on CPU and resident memory. Weighting unknown.
 TMOG,Power consumption,W,Mac,recorded,M.power_watts,Acquisition,https://tmog.org/assets/screenshots/energy.webp,
 TMOG,Thermal state,state,Mac,recorded,D.thermal_state,Acquisition,https://tmog.org/assets/screenshots/energy.webp,Flightdeck uses Foundation. Reference provider unconfirmed.
 TMOG,Power mode,state,Mac,missing,,C3,https://tmog.org/assets/screenshots/energy.webp,
@@ -1557,10 +1622,118 @@ TMOG,Startup disk free space,B,Boot volume,missing,,C3,https://www.tmog.org/rele
 TMOG,Chip,text,Mac,recorded,F.chip,Acquisition,https://store.tmog.org/assets/flight-recorder-poster.jpg,
 TMOG,Core count,count,core class,recorded,F.levels,Acquisition,https://store.tmog.org/assets/flight-recorder-poster.jpg,
 TMOG,CPU utilization,%,core class,recorded,L.CpuLevelBusy(Fastest)+L.CpuLevelBusy(Slower),Reader,https://store.tmog.org/assets/flight-recorder-poster.jpg,
-TMOG,Exposed port,port,local connection,missing,,C4,https://store.tmog.org/licenses,Pro feature description. Exact columns unverified.
+TMOG,Exposed port,port,local connection,missing,,C4,https://store.tmog.org/licenses,Listeners on all interfaces or a public address. See the connection inspector labels.
 TMOG,Size,bytes,installed app,missing,,C3,https://store.tmog.org/licenses,Pro feature description. Exact columns unverified.
-TMOG,Size,bytes,largest file,missing,,C4,https://store.tmog.org/licenses,Pro feature description. Exact columns unverified.
+TMOG,Size,bytes,largest file,missing,,C4,https://store.tmog.org/licenses,Disk Space counts allocated bytes. APFS clones can share blocks.
 TMOG,Location,path,largest file,missing,,C4,https://store.tmog.org/licenses,Pro feature description. Exact columns unverified.
+TMOG,Installed drivers,count,Mac driver inventory,missing,,C3,TMOG 1.1.0 DriversSample.png,Included example. Values are illustrative.
+TMOG,Loaded drivers,count,Mac driver inventory,missing,,C3,TMOG 1.1.0 DriversSample.png,Included example. Values are illustrative.
+TMOG,Third-party drivers,count,Mac driver inventory,missing,,C3,TMOG 1.1.0 DriversSample.png,Included example. Values are illustrative.
+TMOG,Kernel memory held,B,Mac driver inventory,missing,,C3,TMOG 1.1.0 DriversSample.png,Included example. Values are illustrative.
+TMOG,Last refresh,timestamp,Mac driver inventory,missing,,C3,TMOG 1.1.0 DriversSample.png,Included example. Values are illustrative.
+TMOG,Driver name,text,Driver by bundle ID,missing,,C3,TMOG 1.1.0 DriversSample.png,Included example. Values are illustrative.
+TMOG,Bundle identifier,ID,Driver by bundle ID,missing,,C3,TMOG 1.1.0 DriversSample.png,Included example. Values are illustrative.
+TMOG,Kind,type,Driver by bundle ID,missing,,C3,TMOG 1.1.0 DriversSample.png,Included example. Values are illustrative.
+TMOG,Loaded,state,Driver by bundle ID,missing,,C3,TMOG 1.1.0 DriversSample.png,Included example. Values are illustrative.
+TMOG,Version,text,Driver by bundle ID,missing,,C3,TMOG 1.1.0 DriversSample.png,Included example. Values are illustrative.
+TMOG,Vendor,text,Driver by bundle ID,missing,,C3,TMOG 1.1.0 DriversSample.png,Included example. Values are illustrative.
+TMOG,Load index,index,Driver by bundle ID,missing,,C3,TMOG 1.1.0 DriversSample.png,Included example. Values are illustrative.
+TMOG,Referencing extensions,count,Driver by bundle ID,missing,,C3,TMOG 1.1.0 DriversSample.png,Included example. Values are illustrative.
+TMOG,Size,B,Driver by bundle ID,missing,,C3,TMOG 1.1.0 DriversSample.png,Included example. Values are illustrative.
+TMOG,Wired memory,B,Driver by bundle ID,missing,,C3,TMOG 1.1.0 DriversSample.png,Included example. Values are illustrative.
+TMOG,Dependencies,count,Driver by bundle ID,missing,,C3,TMOG 1.1.0 DriversSample.png,Included example. Values are illustrative.
+TMOG,UUID,ID,Driver by bundle ID,missing,,C3,TMOG 1.1.0 DriversSample.png,Included example. Values are illustrative.
+TMOG,Location,path,Driver by bundle ID,missing,,C3,TMOG 1.1.0 DriversSample.png,Included example. Values are illustrative.
+TMOG,L2 cache,B,core class,missing,,C3,TMOG 1.1.0 AppleSiliconSample.png,Included example. Values are illustrative. Live cluster and media telemetry requires Pro.
+TMOG,Cores per cluster,count,core class,missing,,C3,TMOG 1.1.0 AppleSiliconSample.png,Included example. Values are illustrative. Live cluster and media telemetry requires Pro.
+TMOG,Hardware blocks,count,Media Engine,missing,,C3,TMOG 1.1.0 AppleSiliconSample.png,Included example. Values are illustrative. Live cluster and media telemetry requires Pro.
+TMOG,Active residency,%,Media Engine,missing,,C3,TMOG 1.1.0 AppleSiliconSample.png,Included example. Values are illustrative. Live cluster and media telemetry requires Pro.
+TMOG,Active residency,%,Media Engine by block and index,missing,,C3,TMOG 1.1.0 AppleSiliconSample.png,"Video encode, decode and ProRes in the example. GPU busy time cannot isolate these blocks. Live cluster and media telemetry requires Pro."
+TMOG,System pressure,state,Mac,missing,M.memory_pressure+D.thermal_state,C3,TMOG 1.1.0 Localizable.strings,Composite. Neither memory pressure nor thermal state alone supplies it.
+TMOG,Busiest disk utilization,%,Mac,missing,,C3,TMOG 1.1.0 Localizable.strings,The reference does not specify the active-time basis.
+TMOG,Average core clock,Hz,Mac,missing,,C3,TMOG 1.1.0 Localizable.strings,Aggregation across core classes unconfirmed.
+TMOG,SoC package power,W,Mac,missing,,C3,TMOG 1.1.0 Localizable.strings,Whole-machine power cannot isolate this component.
+TMOG,DRAM power,W,Mac,missing,,C3,TMOG 1.1.0 Localizable.strings,DRAM label. Power attribution unconfirmed.
+TMOG,Boot reason,text,Mac,missing,,C3,TMOG 1.1.0 Localizable.strings,Resource reports that the boot reason can be unavailable.
+TMOG,Load average per logical processor,ratio,CPU queue,missing,L.LoadAverage(One)+L.LoadAverage(Five)+L.LoadAverage(Fifteen)+F.cpu_cores,C3,TMOG 1.1.0 Localizable.strings,Resource text gives the denominator. The averaging window is uncertain.
+TMOG,GPU power,W,Mac,recorded,L.GpuPower,Reader,TMOG 1.1.0 Localizable.strings,One built-in GPU. Reference provider unconfirmed.
+TMOG,GPU memory in use,B,Mac,recorded,L.GpuMemoryInUse,Reader,TMOG 1.1.0 Localizable.strings,One built-in GPU. Reference provider unconfirmed.
+TMOG,Renderer utilization,%,GPU by engine,missing,M.gpu_renderer_percent,C3,TMOG 1.1.0 Localizable.strings,Engine labels. Driver percentages alone do not establish the per-engine breakdown.
+TMOG,Tiler utilization,%,GPU by engine,missing,M.gpu_tiler_percent,C3,TMOG 1.1.0 Localizable.strings,Engine labels. Driver percentages alone do not establish the per-engine breakdown.
+TMOG,Compute utilization,%,GPU by engine,missing,,C3,TMOG 1.1.0 Localizable.strings,Engine labels. Driver percentages alone do not establish the per-engine breakdown.
+TMOG,Cycle count,count,Internal battery,recorded,M.battery_cycle_count,Acquisition,TMOG 1.1.0 Localizable.strings,Resource label. Conditional display.
+TMOG,Power supplied,W,Internal battery,recorded,L.BatteryPower,Reader,TMOG 1.1.0 Localizable.strings,Battery only. Whole-machine power can have a different source.
+TMOG,Condition,state,Internal battery,missing,,C3,TMOG 1.1.0 Localizable.strings,Resource label. Conditional display.
+TMOG,Powered blocks,count,Neural Engine,missing,,C3,TMOG 1.1.0 Localizable.strings,Resource label. Conditional display.
+TMOG,Consecutive failures,count,Provider diagnostics,missing,,C3,TMOG 1.1.0 Localizable.strings,Resource label. Conditional display.
+TMOG,Data age,duration,Provider diagnostics,missing,,C3,TMOG 1.1.0 Localizable.strings,Resource label. Conditional display.
+TMOG,Native error,code,Provider diagnostics,missing,,C3,TMOG 1.1.0 Localizable.strings,Resource label. Conditional display.
+TMOG,Affected readings,list,Provider diagnostics,missing,,C3,TMOG 1.1.0 Localizable.strings,Resource label. Conditional display.
+TMOG,Degraded providers,count,Mac provider summary,missing,,C3,TMOG 1.1.0 Localizable.strings,Resource label. Conditional display.
+TMOG,Unavailable providers,count,Mac provider summary,missing,,C3,TMOG 1.1.0 Localizable.strings,Resource label. Conditional display.
+TMOG,Resident memory,B,Process by PID and creation identity,recorded,P.resident_bytes,Acquisition,TMOG 1.1.0 Localizable.strings,At observations with known creation identity.
+TMOG,Peak resident memory,B,Process by PID and creation identity,missing,P.resident_bytes,C2,TMOG 1.1.0 Localizable.strings,Inspector labels. A current resident sample cannot establish a lifetime peak.
+TMOG,Virtual memory,B,Process by PID and creation identity,missing,,C2,TMOG 1.1.0 Localizable.strings,Inspector label. Access and display can depend on the target.
+TMOG,User ID,ID,Process by PID and creation identity,missing,,C2,TMOG 1.1.0 Localizable.strings,Inspector label. Access and display can depend on the target.
+TMOG,Command line,text,Process by PID and creation identity,missing,,C2,TMOG 1.1.0 Localizable.strings,Inspector label. Access and display can depend on the target.
+TMOG,Arguments,text,Process by PID and creation identity,missing,,C2,TMOG 1.1.0 Localizable.strings,Inspector label. Access and display can depend on the target.
+TMOG,Environment,key and value,Process by PID and creation identity,missing,,C2,TMOG 1.1.0 Localizable.strings,Inspector label. Access and display can depend on the target.
+TMOG,Open handles,count,Process by PID and creation identity,missing,,C2,TMOG 1.1.0 Localizable.strings,Inspector label. Access and display can depend on the target.
+TMOG,Open ports,count,Process by PID and creation identity,missing,,C4,TMOG 1.1.0 Localizable.strings,Conditional on process access. Ordinary recordings omit the descriptor trial.
+TMOG,Open sockets,count,Process by PID and creation identity,missing,,C4,TMOG 1.1.0 Localizable.strings,Conditional on process access. Ordinary recordings omit the descriptor trial.
+TMOG,Open file,path,Process by PID and creation identity,missing,,C4,TMOG 1.1.0 Localizable.strings,Conditional on process access. Ordinary recordings omit the descriptor trial.
+TMOG,Descriptor,number,Process by PID and creation identity,missing,,C4,TMOG 1.1.0 Localizable.strings,Conditional on process access. Ordinary recordings omit the descriptor trial.
+TMOG,Owner,process,Connection by socket,missing,,C4,TMOG 1.1.0 Localizable.strings,Connection inspector. Visibility can be limited to accessible owners.
+TMOG,Protocol,type,Connection by socket,missing,,C4,TMOG 1.1.0 Localizable.strings,Connection inspector. Visibility can be limited to accessible owners.
+TMOG,Local endpoint,address and port,Connection by socket,missing,,C4,TMOG 1.1.0 Localizable.strings,Connection inspector. Visibility can be limited to accessible owners.
+TMOG,Peer endpoint,address and port,Connection by socket,missing,,C4,TMOG 1.1.0 Localizable.strings,Connection inspector. Visibility can be limited to accessible owners.
+TMOG,Service,text,Connection by socket,missing,,C4,TMOG 1.1.0 Localizable.strings,Connection inspector. Visibility can be limited to accessible owners.
+TMOG,Socket descriptor,number,Connection by socket,missing,,C4,TMOG 1.1.0 Localizable.strings,Connection inspector. Visibility can be limited to accessible owners.
+TMOG,TCP state,state,Connection by socket,missing,,C4,TMOG 1.1.0 Localizable.strings,Connection inspector. Visibility can be limited to accessible owners.
+TMOG,Exposure,scope,Connection by socket,missing,,C4,TMOG 1.1.0 Localizable.strings,Connection inspector. Visibility can be limited to accessible owners.
+TMOG,Unix socket,path,Connection by socket,missing,,C4,TMOG 1.1.0 Localizable.strings,Connection inspector. Visibility can be limited to accessible owners.
+TMOG,SSID,text,Wi-Fi by interface,missing,,C3,TMOG 1.1.0 Localizable.strings,The Wi-Fi name can require Location access.
+TMOG,Signal strength,unknown,Wi-Fi by interface,missing,,C3,TMOG 1.1.0 Localizable.strings,The Wi-Fi name can require Location access.
+TMOG,Interface index,index,Network interface by name,recorded,I.interface,Acquisition,TMOG 1.1.0 Localizable.strings,Non-loopback interfaces only.
+TMOG,Drive temperature,°C,Physical drive,missing,,C3,TMOG 1.1.0 Localizable.strings,Resource label. Conditional display.
+TMOG,SMART health,state,Physical drive,missing,,C3,TMOG 1.1.0 Localizable.strings,Resource label. Conditional display.
+TMOG,Volumes,list,Physical drive,missing,,C3,TMOG 1.1.0 Localizable.strings,Resource label. Conditional display.
+TMOG,Account,text,User session,missing,,C2,TMOG 1.1.0 Localizable.strings,Session and account labels. Membership unverified.
+TMOG,User ID,ID,User session,missing,,C2,TMOG 1.1.0 Localizable.strings,Session and account labels. Membership unverified.
+TMOG,Session,ID,User session,missing,,C2,TMOG 1.1.0 Localizable.strings,Session and account labels. Membership unverified.
+TMOG,Process count,count,User session,missing,,C2,TMOG 1.1.0 Localizable.strings,Session and account labels. Membership unverified.
+TMOG,Shell,path,User session,missing,,C2,TMOG 1.1.0 Localizable.strings,Session and account labels. Membership unverified.
+TMOG,Name,text,Service or startup registration,missing,,C2,TMOG 1.1.0 Localizable.strings,Service and startup labels. Not every field applies to both.
+TMOG,Domain,text,Service or startup registration,missing,,C2,TMOG 1.1.0 Localizable.strings,Service and startup labels. Not every field applies to both.
+TMOG,Status,state,Service or startup registration,missing,,C2,TMOG 1.1.0 Localizable.strings,Service and startup labels. Not every field applies to both.
+TMOG,Enabled,state,Service or startup registration,missing,,C2,TMOG 1.1.0 Localizable.strings,Service and startup labels. Not every field applies to both.
+TMOG,Property list,path,Service or startup registration,missing,,C2,TMOG 1.1.0 Localizable.strings,Service and startup labels. Not every field applies to both.
+TMOG,Publisher,text,Service or startup registration,missing,,C2,TMOG 1.1.0 Localizable.strings,Service and startup labels. Not every field applies to both.
+TMOG,Command,text,Service or startup registration,missing,,C2,TMOG 1.1.0 Localizable.strings,Service and startup labels. Not every field applies to both.
+TMOG,Bundle identifier,ID,installed app,missing,,C3,TMOG 1.1.0 Localizable.strings,Resource label. Conditional display.
+TMOG,Version,text,installed app,missing,,C3,TMOG 1.1.0 Localizable.strings,Resource label. Conditional display.
+TMOG,Publisher,text,installed app,missing,,C3,TMOG 1.1.0 Localizable.strings,Resource label. Conditional display.
+TMOG,Location,path,installed app,missing,,C3,TMOG 1.1.0 Localizable.strings,Resource label. Conditional display.
+TMOG,Related files,count,installed app,missing,,C3,TMOG 1.1.0 Localizable.strings,Resource label. Conditional display.
+TMOG,Scanned files,count,Disk Space scan,missing,,C4,TMOG 1.1.0 Localizable.strings,Skipped folders can leave a lower bound.
+TMOG,Unreadable folders,count,Disk Space scan,missing,,C4,TMOG 1.1.0 Localizable.strings,Skipped folders can leave a lower bound.
+TMOG,Result completeness,state,Disk Space scan,missing,,C4,TMOG 1.1.0 Localizable.strings,Skipped folders can leave a lower bound.
+TMOG,Scan time,timestamp,Disk Space scan,missing,,C4,TMOG 1.1.0 Localizable.strings,Skipped folders can leave a lower bound.
+TMOG,Allocated size,B,Disk Space by folder or file type,missing,,C4,TMOG 1.1.0 Localizable.strings,Recursive folders overlap and APFS clones can share bytes.
+TMOG,File type,type,largest file,missing,,C4,TMOG 1.1.0 Localizable.strings,Resource label. Conditional display.
+TMOG,Last opened,timestamp,largest file,missing,,C4,TMOG 1.1.0 Localizable.strings,Resource label. Conditional display.
+TMOG,Modified,timestamp,largest file,missing,,C4,TMOG 1.1.0 Localizable.strings,Resource label. Conditional display.
+TMOG,TMOG score,score,Benchmark run,missing,,Product,TMOG 1.1.0 Localizable.strings,Pro test label. Compare only within a version and platform. Units for individual tests unconfirmed.
+TMOG,Single-core score,unknown,Benchmark run,missing,,Product,TMOG 1.1.0 Localizable.strings,Pro test label. Compare only within a version and platform. Units for individual tests unconfirmed.
+TMOG,Multi-core score,unknown,Benchmark run,missing,,Product,TMOG 1.1.0 Localizable.strings,Pro test label. Compare only within a version and platform. Units for individual tests unconfirmed.
+TMOG,Graphics score,unknown,Benchmark run,missing,,Product,TMOG 1.1.0 Localizable.strings,Pro test label. Compare only within a version and platform. Units for individual tests unconfirmed.
+TMOG,Compute score,unknown,Benchmark run,missing,,Product,TMOG 1.1.0 Localizable.strings,Pro test label. Compare only within a version and platform. Units for individual tests unconfirmed.
+TMOG,Read speed,unknown,Benchmark run,missing,,Product,TMOG 1.1.0 Localizable.strings,Pro test label. Compare only within a version and platform. Units for individual tests unconfirmed.
+TMOG,Write speed,unknown,Benchmark run,missing,,Product,TMOG 1.1.0 Localizable.strings,Pro test label. Compare only within a version and platform. Units for individual tests unconfirmed.
+TMOG,Download speed,unknown,Benchmark run,missing,,Product,TMOG 1.1.0 Localizable.strings,Pro test label. Compare only within a version and platform. Units for individual tests unconfirmed.
+TMOG,Upload speed,unknown,Benchmark run,missing,,Product,TMOG 1.1.0 Localizable.strings,Pro test label. Compare only within a version and platform. Units for individual tests unconfirmed.
+TMOG,GPU engines,count,Recorded Mac,missing,,C3,TMOG 1.1.0 FlightRecorderSample.png,Trace preview. Engine count differs from core count. Recording and replay require Pro.
+TMOG,Recording timestamp,timestamp,Recording,recorded,T.wall_ns,Acquisition,TMOG 1.1.0 Localizable.strings,Resource label. Conditional display.
 btop,CPU utilization,%,Mac,recorded,L.CpuBusy,Reader,v1.4.8/src/osx/btop_collect.cpp,
 btop,User CPU,%,Mac,recorded,M.cpu_user_ticks+M.cpu_nice_ticks+M.cpu_idle_ticks+M.cpu_system_ticks,Acquisition,v1.4.8/src/osx/btop_collect.cpp,
 btop,Nice CPU,%,Mac,recorded,M.cpu_nice_ticks+M.cpu_user_ticks+M.cpu_idle_ticks+M.cpu_system_ticks,Acquisition,v1.4.8/src/osx/btop_collect.cpp,
@@ -1689,27 +1862,27 @@ Mac Performance Monitor,Disk write rate,B/s,Process by PID and start time,record
 Mac Performance Monitor,Cumulative energy,J,Process by PID and start time,missing,P.energy_nj,C2,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,
 Mac Performance Monitor,User CPU time,s,Process by PID and start time,missing,P.user_ns,C2,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,
 Mac Performance Monitor,System CPU time,s,Process by PID and start time,missing,P.system_ns,C2,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/ExplorerMetrics.swift,
-Mac Performance Monitor,Combined network throughput,B/s,Process by PID and start time,missing,,C5,v2.9.0.317/Sources/MacPerfMonitorCore/Models/ProcessSample.swift,Opt-in nettop. Disabled samples can read zero
+Mac Performance Monitor,Combined network throughput,B/s,Process by PID and start time,missing,,C5,v2.9.0.317/Sources/MacPerfMonitor/App/MacPerfMonitorApp.swift,Configurable nettop. Enabled by default in build 317 despite the Network caption. Disabled samples can read zero.
 Mac Performance Monitor,Energy impact,score,Process by PID and start time,missing,P.energy_nj,C2,v2.9.0.317/Sources/MacPerfMonitorCore/Models/ProcessSample.swift,Power estimate falls back to CPU and wakeups
 Mac Performance Monitor,PID,ID,Process by PID and start time,recorded,I.pid,Acquisition,v2.9.0.317/Sources/MacPerfMonitorCore/Models/ProcessSample.swift,
-Mac Performance Monitor,Parent PID,ID,Process by PID and start time,missing,,C2,v2.9.0.317/Sources/MacPerfMonitorCore/Models/ProcessSample.swift,
+Mac Performance Monitor,Parent PID,ID,Process by PID and start time,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/ProcessDetailView.swift,Only a positive parent PID appears.
 Mac Performance Monitor,Bundle ID,ID,Process by PID and start time,missing,I.app_path,C2,v2.9.0.317/Sources/MacPerfMonitorCore/Models/ProcessSample.swift,
 Mac Performance Monitor,Signing team ID,ID,Process by PID and start time,missing,,C2,v2.9.0.317/Sources/MacPerfMonitorCore/Models/ProcessSample.swift,
 Mac Performance Monitor,User ID,ID,Process by PID and start time,missing,,C2,v2.9.0.317/Sources/MacPerfMonitorCore/Models/ProcessSample.swift,
-Mac Performance Monitor,Coalition ID,ID,Process by PID and start time,missing,E.coalition,C2,v2.9.0.317/Sources/MacPerfMonitorCore/Models/ProcessSample.swift,Model field. Display as a separate value unconfirmed.
-Mac Performance Monitor,Responsible PID,ID,Process by PID and start time,missing,,C2,v2.9.0.317/Sources/MacPerfMonitorCore/Models/ProcessSample.swift,Model field. Display as a separate value unconfirmed.
+Mac Performance Monitor,Coalition ID,ID,Process by PID and start time,missing,E.coalition,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/AppGroupDetailView.swift,Group lookup key. The inspector shows the group totals.
+Mac Performance Monitor,Responsible PID,ID,Process by PID and start time,missing,,C2,v2.9.0.317/Sources/MacPerfMonitorCore/Analysis/AppGrouping.swift,Input to group leader selection.
 Mac Performance Monitor,Process start,timestamp,Process by PID and start time,missing,I.start_awake_ns,C2,v2.9.0.317/Sources/MacPerfMonitorCore/Models/ProcessSample.swift,
 Mac Performance Monitor,Last GPU activity,elapsed time,Process by PID and start time,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/ProcessOutlineTable.swift,ProcessOutlineTable shows elapsed time since the last activity.
 Mac Performance Monitor,Process name,text,Process by PID and start time,recorded,I.executable_name,Acquisition,v2.9.0.317/Sources/MacPerfMonitorCore/Models/ProcessSample.swift,
 Mac Performance Monitor,Executable path,text,Process by PID and start time,missing,I.executable_name+I.app_path,C2,v2.9.0.317/Sources/MacPerfMonitorCore/Models/ProcessSample.swift,
 Mac Performance Monitor,Command label,text,Process by PID and start time,missing,,C2,v2.9.0.317/Sources/MacPerfMonitorCore/Models/ProcessSample.swift,
 Mac Performance Monitor,Architecture,text,Process by PID and start time,missing,,C2,v2.9.0.317/Sources/MacPerfMonitorCore/Models/ProcessSample.swift,
-Mac Performance Monitor,Data source,text,Process by PID and start time,missing,,C2,v2.9.0.317/Sources/MacPerfMonitorCore/Models/ProcessSample.swift,Model field. Display as a separate value unconfirmed.
+Mac Performance Monitor,Data source,text,Process by PID and start time,missing,,C2,v2.9.0.317/Sources/MacPerfMonitorCore/Persistence/SampleStore.swift,Stored field. Coverage displays footprint readability instead.
 Mac Performance Monitor,Translated,state,Process by PID and start time,missing,,C2,v2.9.0.317/Sources/MacPerfMonitorCore/Models/ProcessSample.swift,
-Mac Performance Monitor,Suspended,state,Process by PID and start time,missing,,C2,v2.9.0.317/Sources/MacPerfMonitorCore/Models/ProcessSample.swift,
-Mac Performance Monitor,Footprint readable,state,Process by PID and start time,recorded,P.footprint_bytes,Acquisition,v2.9.0.317/Sources/MacPerfMonitorCore/Models/ProcessSample.swift,
-Mac Performance Monitor,Nice value,nice,Process by PID and start time,missing,,C2,v2.9.0.317/Sources/MacPerfMonitorCore/Models/ProcessSample.swift,
-Mac Performance Monitor,GPU time,ns,Process by PID and start time,missing,C.gpu_ns,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/ProcessSample.swift,Model field. Display as a separate value unconfirmed.
+Mac Performance Monitor,Suspended,state,Process by PID and start time,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/ProcessDetailView.swift,Only a suspended process gets the state label.
+Mac Performance Monitor,Footprint readable,state,Process by PID and start time,recorded,P.footprint_bytes,Acquisition,v2.9.0.317/Sources/MacPerfMonitor/Views/ProcessDetailView.swift,Coverage describes the user-level read. Require a present footprint.
+Mac Performance Monitor,Nice value,nice,Process by PID and start time,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/ProcessDetailView.swift,Only a nonzero value appears.
+Mac Performance Monitor,GPU time,ns,Process by PID and start time,missing,C.gpu_ns,C3,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/SamplerModel.swift,Counter input for the rate. Coalition time has a different scope.
 Mac Performance Monitor,Disk bytes read,B,Process by PID and start time,missing,P.disk_read_bytes,C2,v2.9.0.317/Sources/MacPerfMonitorCore/Models/ProcessSample.swift,
 Mac Performance Monitor,Disk bytes written,B,Process by PID and start time,missing,P.disk_written_bytes,C2,v2.9.0.317/Sources/MacPerfMonitorCore/Models/ProcessSample.swift,
 Mac Performance Monitor,Mean CPU,%,Process group over selected interval,missing,A.cpu_ns,C2,v2.9.0.317/Sources/MacPerfMonitor/ViewModels/GroupReport.swift,
@@ -1783,7 +1956,7 @@ Mac Performance Monitor,Battery manufacturer,text,Internal battery,missing,,C3,v
 Mac Performance Monitor,Fuel gauge chip,text,Internal battery,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/BatterySample.swift,
 Mac Performance Monitor,Battery manufacture date,date,Internal battery,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/BatterySample.swift,
 Mac Performance Monitor,Cell voltage,mV,Battery cell by index,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/BatterySample.swift,
-Mac Performance Monitor,Adapter power,W,Connected adapter,missing,M.battery_adapter_watts,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/BatterySample.swift,
+Mac Performance Monitor,Adapter power,W,Connected adapter,missing,M.battery_adapter_watts,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/BatterySample.swift,Adapter rating alone cannot establish live power draw.
 Mac Performance Monitor,Adapter voltage,mV,Connected adapter,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/BatterySample.swift,
 Mac Performance Monitor,Adapter current,mA,Connected adapter,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/BatterySample.swift,
 Mac Performance Monitor,Adapter name,text,Connected adapter,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/BatterySample.swift,
@@ -1869,8 +2042,8 @@ Mac Performance Monitor,IPv6 address,text,Interface by BSD name and address,miss
 Mac Performance Monitor,Broadcast address,text,Interface by BSD name and address,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/NetworkInfo.swift,
 Mac Performance Monitor,Prefix length,bits,Interface by BSD name and address,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/NetworkInfo.swift,
 Mac Performance Monitor,Link-local address,state,Interface by BSD name and address,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/NetworkInfo.swift,
-Mac Performance Monitor,SSID,text,Wi-Fi by interface,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/NetworkInfo.swift,
-Mac Performance Monitor,BSSID,text,Wi-Fi by interface,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/NetworkInfo.swift,
+Mac Performance Monitor,SSID,text,Wi-Fi by interface,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/NetworkAdapterDetailView.swift,The reference warns that Location Services can hide this identifier.
+Mac Performance Monitor,BSSID,text,Wi-Fi by interface,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/NetworkAdapterDetailView.swift,The reference warns that Location Services can hide this identifier.
 Mac Performance Monitor,Band,text,Wi-Fi by interface,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/NetworkInfo.swift,
 Mac Performance Monitor,PHY mode,text,Wi-Fi by interface,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/NetworkInfo.swift,
 Mac Performance Monitor,Security,text,Wi-Fi by interface,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/NetworkInfo.swift,
@@ -1909,22 +2082,22 @@ Mac Performance Monitor,NAND status,text,Physical disk by registry ID,missing,,C
 Mac Performance Monitor,NVMe revision,text,Physical disk by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/DiskHardwareInfo.swift,
 Mac Performance Monitor,Solid state,state,Physical disk by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/DiskHardwareInfo.swift,
 Mac Performance Monitor,Physical block size,B,Physical disk by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/DiskHardwareInfo.swift,
-Mac Performance Monitor,Critical warning,flags,Physical disk by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/NVMeSMARTSnapshot.swift,When NVMe SMART data is available
-Mac Performance Monitor,NVMe temperature,°C,Physical disk by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/NVMeSMARTSnapshot.swift,When NVMe SMART data is available
-Mac Performance Monitor,Available spare,%,Physical disk by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/NVMeSMARTSnapshot.swift,When NVMe SMART data is available
-Mac Performance Monitor,Spare threshold,%,Physical disk by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/NVMeSMARTSnapshot.swift,When NVMe SMART data is available
-Mac Performance Monitor,Endurance used,%,Physical disk by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/NVMeSMARTSnapshot.swift,When NVMe SMART data is available
-Mac Performance Monitor,Lifetime bytes read,B,Physical disk by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/NVMeSMARTSnapshot.swift,When NVMe SMART data is available
-Mac Performance Monitor,Lifetime bytes written,B,Physical disk by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/NVMeSMARTSnapshot.swift,When NVMe SMART data is available
-Mac Performance Monitor,Host reads,count,Physical disk by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/NVMeSMARTSnapshot.swift,When NVMe SMART data is available
-Mac Performance Monitor,Host writes,count,Physical disk by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/NVMeSMARTSnapshot.swift,When NVMe SMART data is available
-Mac Performance Monitor,Power cycles,count,Physical disk by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/NVMeSMARTSnapshot.swift,When NVMe SMART data is available
-Mac Performance Monitor,Unsafe shutdowns,count,Physical disk by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/NVMeSMARTSnapshot.swift,When NVMe SMART data is available
-Mac Performance Monitor,Media errors,count,Physical disk by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/NVMeSMARTSnapshot.swift,When NVMe SMART data is available
-Mac Performance Monitor,Error log entries,count,Physical disk by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/NVMeSMARTSnapshot.swift,When NVMe SMART data is available
-Mac Performance Monitor,Controller busy time,min,Physical disk by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/NVMeSMARTSnapshot.swift,When NVMe SMART data is available
-Mac Performance Monitor,Power-on time,h,Physical disk by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/NVMeSMARTSnapshot.swift,When NVMe SMART data is available
-Mac Performance Monitor,SMART health,state,Physical disk by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/NVMeSMARTSnapshot.swift,When NVMe SMART data is available
+Mac Performance Monitor,Critical warning,flags,Physical disk by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/NVMeSMARTSnapshot.swift,Decoded log field. The disk view reports health rather than raw flags or command counters.
+Mac Performance Monitor,NVMe temperature,°C,Physical disk by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskUsageView.swift,Requires an available NVMe SMART log.
+Mac Performance Monitor,Available spare,%,Physical disk by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskUsageView.swift,Requires an available NVMe SMART log.
+Mac Performance Monitor,Spare threshold,%,Physical disk by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskUsageView.swift,Requires an available NVMe SMART log.
+Mac Performance Monitor,Endurance used,%,Physical disk by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskUsageView.swift,Requires an available NVMe SMART log.
+Mac Performance Monitor,Lifetime bytes read,B,Physical disk by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskUsageView.swift,Requires an available NVMe SMART log.
+Mac Performance Monitor,Lifetime bytes written,B,Physical disk by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskUsageView.swift,Requires an available NVMe SMART log.
+Mac Performance Monitor,Host reads,count,Physical disk by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/NVMeSMARTSnapshot.swift,Decoded log field. The disk view reports health rather than raw flags or command counters.
+Mac Performance Monitor,Host writes,count,Physical disk by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/NVMeSMARTSnapshot.swift,Decoded log field. The disk view reports health rather than raw flags or command counters.
+Mac Performance Monitor,Power cycles,count,Physical disk by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskUsageView.swift,Requires an available NVMe SMART log.
+Mac Performance Monitor,Unsafe shutdowns,count,Physical disk by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskUsageView.swift,Requires an available NVMe SMART log.
+Mac Performance Monitor,Media errors,count,Physical disk by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskUsageView.swift,Requires an available NVMe SMART log.
+Mac Performance Monitor,Error log entries,count,Physical disk by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskUsageView.swift,Requires an available NVMe SMART log.
+Mac Performance Monitor,Controller busy time,min,Physical disk by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/NVMeSMARTSnapshot.swift,Decoded log field. The disk view reports health rather than raw flags or command counters.
+Mac Performance Monitor,Power-on time,h,Physical disk by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskUsageView.swift,Requires an available NVMe SMART log.
+Mac Performance Monitor,SMART health,state,Physical disk by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskUsageView.swift,Requires an available NVMe SMART log.
 Mac Performance Monitor,Mount point,text,Volume by mount point,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/VolumeInfo.swift,
 Mac Performance Monitor,Volume name,text,Volume by mount point,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/VolumeInfo.swift,
 Mac Performance Monitor,BSD name,text,Volume by mount point,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Models/VolumeInfo.swift,
@@ -2140,7 +2313,7 @@ Mac Performance Monitor,Size change,B,Heap class within process,missing,,C2,v2.9
 Mac Performance Monitor,Free and available,B,Dashboard on Mac,recorded,M.memory_total_bytes+M.memory_wired_bytes+M.memory_compressed_bytes+M.memory_anonymous_bytes+M.memory_file_backed_bytes+M.memory_purgeable_bytes,Reader,v2.9.0.317/Sources/MacPerfMonitor/Views/MetricCard.swift,"Total less wired, compressed, app and cached bytes. Floor app memory and the remainder at zero."
 Mac Performance Monitor,Combined disk throughput,B/s,Process by PID and start time,recorded,P.disk_read_bytes+P.disk_written_bytes+T.elapsed_ns,Acquisition,v2.9.0.317/Sources/MacPerfMonitor/Views/PerformanceMetric.swift,Both deltas required.
 Mac Performance Monitor,Cumulative disk transfers,B,Process by PID and start time,missing,P.disk_read_bytes+P.disk_written_bytes,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/PerformanceMetric.swift,Deltas exclude activity before the first baseline.
-Mac Performance Monitor,Mean disk throughput,B/s,Process in selected range,missing,P.disk_read_bytes+P.disk_written_bytes+T.elapsed_ns,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskUsageView.swift,Averaging across absences unverified.
+Mac Performance Monitor,Mean disk throughput,B/s,Process in selected range,missing,P.disk_read_bytes+P.disk_written_bytes+T.elapsed_ns,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskUsageView.swift,Reference uses cumulative changes over the first-to-last readable span including gaps. Flightdeck can lose deltas across gaps.
 Mac Performance Monitor,Combined errors,count,Physical disk by registry ID,missing,M.disk_read_errors+M.disk_write_errors,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskUsageView.swift,The reference counts since boot. Flightdeck stores deltas.
 Mac Performance Monitor,Combined retries,count,Physical disk by registry ID,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskUsageView.swift,The reference counts since boot.
 Mac Performance Monitor,Maximum purgeable space across volumes,B,Mounted volumes on Mac,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskUsageView.swift,Largest reported value across volumes.
@@ -2160,9 +2333,9 @@ Mac Performance Monitor,SMB name,text,Remote device in on-demand scan,missing,,P
 Mac Performance Monitor,SMB domain,text,Remote device in on-demand scan,missing,,Product,v2.9.0.317/Sources/MacPerfMonitor/Views/NetworkScanView.swift,Reference inventory only. No scan performed.
 Mac Performance Monitor,TCP ports,port,Remote device in on-demand scan,missing,,Product,v2.9.0.317/Sources/MacPerfMonitor/Views/NetworkScanView.swift,Reference inventory only. No scan performed.
 Mac Performance Monitor,Service name,text,Remote device in on-demand scan,missing,,Product,v2.9.0.317/Sources/MacPerfMonitor/Views/NetworkScanView.swift,Reference inventory only. No scan performed.
-Mac Performance Monitor,Start,timestamp,App sampled running interval,recorded,I.attribution+T.wall_ns+T.elapsed_ns,Acquisition,v2.9.0.317/Sources/MacPerfMonitor/Views/UsageTimelineView.swift,First and last contiguous observations only. No exact lifecycle boundary.
-Mac Performance Monitor,End,timestamp,App sampled running interval,recorded,I.attribution+T.wall_ns+T.elapsed_ns,Acquisition,v2.9.0.317/Sources/MacPerfMonitor/Views/UsageTimelineView.swift,First and last contiguous observations only. No exact lifecycle boundary.
-Mac Performance Monitor,Duration,s,App sampled running interval,recorded,I.attribution+T.wall_ns+T.elapsed_ns,Acquisition,v2.9.0.317/Sources/MacPerfMonitor/Views/UsageTimelineView.swift,First and last contiguous observations only. No exact lifecycle boundary.
+Mac Performance Monitor,Start,timestamp,Process observation buckets by PID and start time,missing,I.pid+I.unique_id+I.start_awake_ns+T.wall_ns+T.boot,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/UsageTimelineView.swift,Uses process start in wall time. An awake timestamp alone cannot reproduce a clipped bucket.
+Mac Performance Monitor,End,timestamp,Process observation buckets by PID and start time,recorded,I.pid+I.unique_id+T.wall_ns+T.boot,Reader,v2.9.0.317/Sources/MacPerfMonitor/Views/UsageTimelineView.swift,"Bucket start plus selected width, clipped to the window. No exit implied."
+Mac Performance Monitor,Bucket width,s,Process observation buckets by PID and start time,missing,,Product,v2.9.0.317/Sources/MacPerfMonitor/Views/UsageTimelineView.swift,Reference setting from 60 to 3600 seconds. The hover omits individual durations.
 Mac Performance Monitor,Start,timestamp,App usage interval,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/UsageTimelineView.swift,Apple usage history can require Full Disk Access. Process presence cannot establish use.
 Mac Performance Monitor,End,timestamp,App usage interval,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/UsageTimelineView.swift,Apple usage history can require Full Disk Access. Process presence cannot establish use.
 Mac Performance Monitor,Duration,s,App usage interval,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/UsageTimelineView.swift,Apple usage history can require Full Disk Access. Process presence cannot establish use.
@@ -2195,6 +2368,90 @@ Mac Performance Monitor,Input power,W,Active input by port,missing,,C3,v2.9.0.31
 Mac Performance Monitor,Input voltage,V,Active input by port,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Hardware/PortDiagnostics.swift,Separate live draw from the negotiated option and adapter rating. Battery telemetry lacks port identity.
 Mac Performance Monitor,Input current,A,Active input by port,missing,,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Hardware/PortDiagnostics.swift,Separate live draw from the negotiated option and adapter rating. Battery telemetry lacks port identity.
 Mac Performance Monitor,Adapter rating,W,Active input by port,missing,M.battery_adapter_watts,C3,v2.9.0.317/Sources/MacPerfMonitorCore/Hardware/PortDiagnostics.swift,Separate live draw from the negotiated option and adapter rating. Battery telemetry lacks port identity.
+Mac Performance Monitor,Signal quality,state,Wi-Fi by interface,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/NetworkAdapterDetailView.swift,"Four ranges of RSSI with thresholds at -60, -70 and -80 dBm."
+Mac Performance Monitor,GPU work rate,ms/s,Process by PID and start time,missing,C.gpu_ns,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/ProcessOutlineTable.swift,GPU milliseconds per second for one process.
+Mac Performance Monitor,GPU workload category,type,Process by PID and start time,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/GPUView.swift,Classification. Runtime and model are conditional. Idle processes can be filtered after 60 seconds.
+Mac Performance Monitor,AI runtime,text,Process by PID and start time,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/GPUView.swift,Classification. Runtime and model are conditional. Idle processes can be filtered after 60 seconds.
+Mac Performance Monitor,AI model,text,Process by PID and start time,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/GPUView.swift,Classification. Runtime and model are conditional. Idle processes can be filtered after 60 seconds.
+Mac Performance Monitor,Share of busy time,%,Active GPU processes by workload category,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/GPUView.swift,Share is normalized across active process contributions.
+Mac Performance Monitor,Active processes,count,Active GPU processes by workload category,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/GPUView.swift,Share is normalized across active process contributions.
+Mac Performance Monitor,Member count,count,Coalition members at one observation,missing,E.coalition,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/AppGroupDetailView.swift,A start event does not establish current membership. The reference sum accepts partial coverage.
+Mac Performance Monitor,Summed footprint,B,Coalition members at one observation,missing,P.footprint_bytes+E.coalition,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/AppGroupDetailView.swift,A start event does not establish current membership. The reference sum accepts partial coverage.
+Mac Performance Monitor,CPU usage,%,Coalition members at one observation,missing,C.cpu_ns,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/AppGroupDetailView.swift,A start event does not establish current membership. The reference sum accepts partial coverage.
+Mac Performance Monitor,Threads,count,Coalition members at one observation,missing,P.threads+E.coalition,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/AppGroupDetailView.swift,A start event does not establish current membership. The reference sum accepts partial coverage.
+Mac Performance Monitor,File descriptors,count,Coalition members at one observation,missing,,C4,v2.9.0.317/Sources/MacPerfMonitor/Views/AppGroupDetailView.swift,Requires membership and descriptor counts for the same observation.
+Mac Performance Monitor,Mean machine CPU share,%,Process group over selected interval,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/GroupDetailView.swift,Reference group membership can differ from Flightdeck App membership.
+Mac Performance Monitor,Peak machine CPU share,%,Process group over selected interval,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/GroupDetailView.swift,Reference group membership can differ from Flightdeck App membership.
+Mac Performance Monitor,Mean equivalent cores,cores,Process group over selected interval,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/GroupDetailView.swift,Reference group membership can differ from Flightdeck App membership.
+Mac Performance Monitor,Peak equivalent cores,cores,Process group over selected interval,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/GroupDetailView.swift,Reference group membership can differ from Flightdeck App membership.
+Mac Performance Monitor,Mean RAM share,%,Process group over selected interval,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/GroupDetailView.swift,Reference group membership can differ from Flightdeck App membership.
+Mac Performance Monitor,Peak RAM share,%,Process group over selected interval,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/GroupDetailView.swift,Reference group membership can differ from Flightdeck App membership.
+Mac Performance Monitor,Instances,count,Member program within process group,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/GroupDetailView.swift,Combines restarts and simultaneous instances. Time present appears below 95% of the window.
+Mac Performance Monitor,Time present,duration,Member program within process group,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/GroupDetailView.swift,Combines restarts and simultaneous instances. Time present appears below 95% of the window.
+Mac Performance Monitor,Share of group score,%,Member program within process group,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/GroupDetailView.swift,Combines restarts and simultaneous instances. Time present appears below 95% of the window.
+Mac Performance Monitor,Mean footprint while present,B,Member program within process group,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/GroupDetailView.swift,Combines restarts and simultaneous instances. Time present appears below 95% of the window.
+Mac Performance Monitor,Mean CPU while present,%,Member program within process group,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/GroupDetailView.swift,Combines restarts and simultaneous instances. Time present appears below 95% of the window.
+Mac Performance Monitor,Used since unplugging,percentage points,Internal battery,missing,L.BatteryCharge+M.battery_external_power,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/EnergyMetricDetailSheet.swift,"Requires session boundaries, runtime estimates or daily history. Monthly counts need observations near both boundaries."
+Mac Performance Monitor,Estimate source,type,Internal battery,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/EnergyMetricDetailSheet.swift,"Requires session boundaries, runtime estimates or daily history. Monthly counts need observations near both boundaries."
+Mac Performance Monitor,Projected runtime from full,min,Internal battery,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/EnergyMetricDetailSheet.swift,"Requires session boundaries, runtime estimates or daily history. Monthly counts need observations near both boundaries."
+Mac Performance Monitor,Projected depletion,timestamp,Internal battery,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/EnergyMetricDetailSheet.swift,"Requires session boundaries, runtime estimates or daily history. Monthly counts need observations near both boundaries."
+Mac Performance Monitor,Health history begins,date,Internal battery,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/EnergyMetricDetailSheet.swift,"Requires session boundaries, runtime estimates or daily history. Monthly counts need observations near both boundaries."
+Mac Performance Monitor,Rated cycle reference,cycles,Internal battery,missing,,Product,v2.9.0.317/Sources/MacPerfMonitor/Views/BatteryView.swift,Fixed reference of 1000 cycles. Independent of the measured cycle count.
+Mac Performance Monitor,Monthly cycle increase,count,Internal battery,missing,M.battery_cycle_count,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/EnergyMetricDetailSheet.swift,Nondecreasing cycle counts within two days of each boundary. Requires daily history.
+Mac Performance Monitor,State,state,Internal battery power transitions,missing,M.battery_external_power+M.battery_charging,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/EnergyMetricDetailSheet.swift,Last eight observed states. The held battery series can miss intervening changes.
+Mac Performance Monitor,Time,timestamp,Internal battery power transitions,missing,T.wall_ns+T.battery_fresh,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/EnergyMetricDetailSheet.swift,Last eight observed states. The held battery series can miss intervening changes.
+Mac Performance Monitor,Adapter rating,W,Mac,recorded,M.battery_adapter_watts,Acquisition,v2.9.0.317/Sources/MacPerfMonitor/Views/EnergyMetricDetailSheet.swift,Adapter rating for the Mac. Cannot identify the supplying port or live draw.
+Mac Performance Monitor,Event time,timestamp,Rising serious or critical thermal state,missing,T.wall_ns+D.thermal_state,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/BatteryView.swift,Foundation state. The replay contains no positive transition.
+Mac Performance Monitor,New level,state,Rising serious or critical thermal state,missing,D.thermal_state,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/BatteryView.swift,Foundation state. The replay contains no positive transition.
+Mac Performance Monitor,Top CPU process,text,Rising serious or critical thermal state,missing,I.executable_name,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/BatteryView.swift,Reference allows a recent sample. No event observed. Correlation cannot establish cause.
+Mac Performance Monitor,Top CPU share,%,Rising serious or critical thermal state,missing,P.user_ns+P.system_ns+T.elapsed_ns,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/BatteryView.swift,Reference allows a recent sample. No event observed. Correlation cannot establish cause.
+Mac Performance Monitor,Event time,timestamp,Rising memory pressure,missing,T.wall_ns+M.memory_pressure,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/InsightsView.swift,No positive transition in the cited replay.
+Mac Performance Monitor,New level,state,Rising memory pressure,missing,M.memory_pressure,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/InsightsView.swift,No positive transition in the cited replay.
+Mac Performance Monitor,Largest process,text,Rising memory pressure,missing,I.executable_name,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/InsightsView.swift,No positive transition in the cited replay.
+Mac Performance Monitor,Largest footprint,B,Rising memory pressure,missing,P.footprint_bytes,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/InsightsView.swift,No positive transition in the cited replay.
+Mac Performance Monitor,Observation duration,min,Process memory growth finding,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/InsightsView.swift,Conditional on a detected growth interval. No matching finding verified.
+Mac Performance Monitor,Growth,B,Process memory growth finding,missing,P.footprint_bytes,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/InsightsView.swift,Conditional on a detected growth interval. No matching finding verified.
+Mac Performance Monitor,Fitted growth rate,B/s,Process memory growth finding,missing,P.footprint_bytes,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/InsightsView.swift,Conditional on a detected growth interval. No matching finding verified.
+Mac Performance Monitor,Latest footprint,B,Process memory growth finding,missing,P.footprint_bytes,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/InsightsView.swift,Conditional on a detected growth interval. No matching finding verified.
+Mac Performance Monitor,Mean footprint,B,Process in selected range,recorded,T.boot+I.unique_id+P.footprint_bytes+T.wall_ns,Reader,v2.9.0.317/Sources/MacPerfMonitor/Views/InsightsView.swift,Raw reference weights readable footprint rows to the next timestamp and gives the last row one second. See coverage.md for gaps.
+Mac Performance Monitor,Peak sampled footprint,B,Process in selected range,recorded,T.boot+I.unique_id+P.footprint_bytes+T.wall_ns,Reader,v2.9.0.317/Sources/MacPerfMonitor/Views/InsightsView.swift,Maximum readable footprint of one lifetime in the window. Can miss the lifetime peak.
+Mac Performance Monitor,Mean CPU,%,Process in selected range,recorded,T.boot+I.unique_id+P.footprint_bytes+T.wall_ns+P.user_ns+P.system_ns+T.elapsed_ns,Reader,v2.9.0.317/Sources/MacPerfMonitor/Views/InsightsView.swift,Raw reference weights readable footprint rows to the next timestamp and gives the last row one second. See coverage.md for gaps.
+Mac Performance Monitor,Sample count,count,Process in selected range,recorded,T.boot+I.unique_id+P.footprint_bytes+T.wall_ns,Reader,v2.9.0.317/Sources/MacPerfMonitor/Views/InsightsView.swift,Count readable footprint rows for the same lifetime. Tick count alone overstates coverage.
+Mac Performance Monitor,Mean energy impact,score,Process in selected range,missing,P.energy_nj,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/InsightsView.swift,A relative score differs from joules.
+Mac Performance Monitor,Mean network throughput,B/s,Process in selected range,missing,,C5,v2.9.0.317/Sources/MacPerfMonitor/Views/InsightsView.swift,Requires per-process receive and transmit bytes.
+Mac Performance Monitor,Process count,count,Translated processes,missing,,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/InsightsView.swift,Requires the translation state of each running process.
+Mac Performance Monitor,Summed footprint,B,Translated processes,missing,P.footprint_bytes,C2,v2.9.0.317/Sources/MacPerfMonitor/Views/InsightsView.swift,Requires the translation state of each running process.
+Mac Performance Monitor,Scanned bytes,B,Disk Map scan,missing,,C4,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskMap/DiskMapReconciliationBar.swift,On demand. A partial scan and shared blocks affect the comparison with volume usage.
+Mac Performance Monitor,Scanned items,count,Disk Map scan,missing,,C4,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskMap/DiskMapReconciliationBar.swift,On demand. A partial scan and shared blocks affect the comparison with volume usage.
+Mac Performance Monitor,Unaccounted bytes,B,Disk Map scan,missing,,C4,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskMap/DiskMapReconciliationBar.swift,On demand. A partial scan and shared blocks affect the comparison with volume usage.
+Mac Performance Monitor,Volume changed,state,Disk Map scan,missing,,C4,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskMap/DiskMapReconciliationBar.swift,On demand. A partial scan and shared blocks affect the comparison with volume usage.
+Mac Performance Monitor,Moved to Trash,B,Disk Map scan,missing,,C4,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskMap/DiskMapReconciliationBar.swift,On demand. A partial scan and shared blocks affect the comparison with volume usage.
+Mac Performance Monitor,Clone overcount,B,Disk Map scan,missing,,C4,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskMap/DiskMapReconciliationBar.swift,On demand. A partial scan and shared blocks affect the comparison with volume usage.
+Mac Performance Monitor,Shared bytes,B,Disk Map scan,missing,,C4,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskMap/DiskMapReconciliationBar.swift,On demand. A partial scan and shared blocks affect the comparison with volume usage.
+Mac Performance Monitor,Folders not permitted,count,Disk Map scan,missing,,C4,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskMap/DiskMapReconciliationBar.swift,On demand. A partial scan and shared blocks affect the comparison with volume usage.
+Mac Performance Monitor,Protected data vaults,count,Disk Map scan,missing,,C4,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskMap/DiskMapReconciliationBar.swift,On demand. A partial scan and shared blocks affect the comparison with volume usage.
+Mac Performance Monitor,Access denied,count,Disk Map scan,missing,,C4,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskMap/DiskMapReconciliationBar.swift,On demand. A partial scan and shared blocks affect the comparison with volume usage.
+Mac Performance Monitor,Separate volumes,count,Disk Map scan,missing,,C4,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskMap/DiskMapReconciliationBar.swift,On demand. A partial scan and shared blocks affect the comparison with volume usage.
+Mac Performance Monitor,System volumes used,B,Disk Map scan,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskMap/DiskMapReconciliationBar.swift,Requires volume or snapshot accounting. Disk throughput cannot establish these amounts.
+Mac Performance Monitor,Volume used,B,Disk Map scan,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskMap/DiskMapReconciliationBar.swift,Requires volume or snapshot accounting. Disk throughput cannot establish these amounts.
+Mac Performance Monitor,Volume capacity,B,Disk Map scan,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskMap/DiskMapReconciliationBar.swift,Requires volume or snapshot accounting. Disk throughput cannot establish these amounts.
+Mac Performance Monitor,Available space,B,Disk Map scan,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskMap/DiskMapReconciliationBar.swift,Requires volume or snapshot accounting. Disk throughput cannot establish these amounts.
+Mac Performance Monitor,Purgeable space,B,Disk Map scan,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskMap/DiskMapReconciliationBar.swift,Requires volume or snapshot accounting. Disk throughput cannot establish these amounts.
+Mac Performance Monitor,Local snapshots,count,Disk Map scan,missing,,C3,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskMap/DiskMapReconciliationBar.swift,Requires volume or snapshot accounting. Disk throughput cannot establish these amounts.
+Mac Performance Monitor,Baseline time,timestamp,Disk Map scan comparison,missing,,C4,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskMap/DiskMapChangesView.swift,Requires a saved scan of the same scope.
+Mac Performance Monitor,Previous size,B,Disk Map scan comparison,missing,,C4,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskMap/DiskMapChangesView.swift,Requires a saved scan of the same scope.
+Mac Performance Monitor,Current size,B,Disk Map scan comparison,missing,,C4,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskMap/DiskMapChangesView.swift,Requires a saved scan of the same scope.
+Mac Performance Monitor,Change,B,Disk Map scan comparison,missing,,C4,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskMap/DiskMapChangesView.swift,Requires a saved scan of the same scope.
+Mac Performance Monitor,Previous size,B,Disk Map change by path,missing,,C4,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskMap/DiskMapChangesView.swift,Requires two scans. A path can be reused.
+Mac Performance Monitor,Current size,B,Disk Map change by path,missing,,C4,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskMap/DiskMapChangesView.swift,Requires two scans. A path can be reused.
+Mac Performance Monitor,Change,B,Disk Map change by path,missing,,C4,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskMap/DiskMapChangesView.swift,Requires two scans. A path can be reused.
+Mac Performance Monitor,Added or removed,state,Disk Map change by path,missing,,C4,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskMap/DiskMapChangesView.swift,Requires two scans. A path can be reused.
+Mac Performance Monitor,Size,B,Disk Map by reclaim tier,missing,,C4,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskMap/DiskMapReclaimView.swift,On demand.
+Mac Performance Monitor,Size,B,Disk Map by suggestion,missing,,C4,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskMap/DiskMapReclaimView.swift,On demand.
+Mac Performance Monitor,Items,count,Disk Map by suggestion,missing,,C4,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskMap/DiskMapReclaimView.swift,On demand.
+Mac Performance Monitor,Size,B,Disk Map by kind,missing,,C4,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskMap/DiskMapReclaimView.swift,On demand.
+Mac Performance Monitor,Items,count,Disk Map by kind,missing,,C4,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskMap/DiskMapReclaimView.swift,On demand.
+Mac Performance Monitor,Share,%,Disk Map by kind,missing,,C4,v2.9.0.317/Sources/MacPerfMonitor/Views/DiskMap/DiskMapReclaimView.swift,On demand.
 sysmon,CPU,%,Mac,recorded,L.CpuBusy,Reader,mac-system#1.A cpu_seconds_total,
 sysmon,GPU,%,Mac,recorded,L.GpuActive,Reader,mac-system#2.A gpu_active_seconds_total,
 sysmon,Memory,%,Mac,recorded,L.MemoryUsed+L.MemoryTotal,Reader,mac-system#3.A memory_bytes+memory_total_bytes,

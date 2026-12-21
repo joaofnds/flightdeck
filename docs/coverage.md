@@ -76,10 +76,10 @@ Filter the [catalog](coverage-sources.csv) by `Source = Incident` and
 slowdowns. One freeze and all three slowdown rows need independent evidence of CPU time,
 work completed, throughput or the cause of throttling.
 
-Across nine tools and the incident questions, 498 rows have replay evidence
-and 2,196 are missing. Of the missing rows, 717 are System Information
-declarations without observed keys, 309 are Product decisions and four are
-validation measurements. The other 1,166 include repeated quantities, hardware
+Across nine tools and the incident questions, 515 rows have replay evidence
+and 2,436 are missing. Of the missing rows, 717 are System Information
+declarations without observed keys, 337 are Product decisions and four are
+validation measurements. The other 1,378 include repeated quantities, hardware
 inventory and fields seen only in a reference tool's model.
 
 | Question | Evidence worth adding | What would still be uncertain |
@@ -260,11 +260,74 @@ establish that a particular menu was visible.
 | [System Information](https://support.apple.com/guide/system-information/get-system-information-syspr35536/mac) 11.0 | 1,053 | 334 keys matched reports. The other 719 remain declarations only. See the [report check](#system-information-report-check). Under `/System/Library/SystemProfiler`, use the named reporter's `.spreporter/Contents/Resources/` and check `SPProperties.plist` or `Localizable.loctable`. |
 | sysmon at `e92d642` | 400 | In `grafana/dashboards/<name>.json` use panel ID and query letter. The Mac dashboard has 131 targets plus chip and model. Input names omit `sysmon_`. Other rows cover service health and the Claude and Codex usage dashboards, including table columns. Query definitions establish scope. The [sensor check](#replaying-the-sysmon-temperature-queries) uses the exporter too. |
 | [Stats](https://github.com/exelban/stats/tree/v3.1.4) | 140 | Tag and module path. Separate optional HID temperatures from SMC keys. Remote and accessory readings depend on configuration. |
-| [iStat Menus 7](https://bjango.com/mac/istatmenus/) | 98 | Product examples, media kit, [help](https://bjango.com/help/istatmenus7/) and version history. Cropped submenus and sensor variants remain open. |
-| [TG Pro](https://www.tunabellysoftware.com/support/tgpro_tutorial/) | 24 | Guide, alert example and M5 Pro example. Verify drive support and fan identity on the target hardware. |
-| [TMOG](https://www.tmog.org/) | 112 | Mac screenshots, [Pro examples](https://store.tmog.org/licenses) and [release notes](https://www.tmog.org/release-notes.html). Secondary dialogs and optional columns still need a walk-through. |
+| [iStat Menus 7](https://bjango.com/mac/istatmenus/) | 159 | Product examples, media kit, [help](https://bjango.com/help/istatmenus7/), version history and English menu resources from the [7.50.3 archive](https://cdn.istatmenus.app/files/istatmenus7/versions/iStatMenus7.50.3.zip). |
+| [TG Pro](https://www.tunabellysoftware.com/support/tgpro_tutorial/) | 28 | Guide, alert and M5 Pro examples, English resources in [2.105](https://www.tunabellysoftware.com/resources/TG%20Pro%202.105.dmg). |
+| [TMOG](https://www.tmog.org/) | 220 | Mac screenshots, [Pro examples](https://store.tmog.org/licenses), [release notes](https://www.tmog.org/release-notes.html) and the installed 1.1.0 examples and labels. |
 | [btop](https://github.com/aristocratos/btop/tree/v1.4.8) | 74 | Tag and macOS source path. Its used memory adds active and wired pages. Its GPU memory estimate uses system pages. Its GPU temperature averages HID sensors. |
-| [Mac Performance Monitor](https://github.com/Zesty0wl/mac-performance-monitor/tree/v2.9.0.317) | 560 | Zesty0wl build 317. The process inspectors, disk details and hardware views add on-demand fields. Model paths alone cannot confirm a visible reading or access without a helper. |
+| [Mac Performance Monitor](https://github.com/Zesty0wl/mac-performance-monitor/tree/v2.9.0.317) | 644 | Build 317. Follow each path from `Sources/`. A model can supply a calculation without appearing as its own column. |
+
+### Menus and optional views
+
+Use the files under each app's `Contents/Resources` unless noted below.
+An example confirms a display. A translation key identifies a candidate.
+It can belong to a different device, edition or screen. A sample image
+cannot establish that this Mac supplies the value.
+
+* **TMOG** ships three examples. `DriversSample.png` distinguishes kernel
+  memory held by a driver from its size. `AppleSiliconSample.png` shows
+  residency by media block. `FlightRecorderSample.png` counts GPU engines
+  separately from cores. The seven translations of `Localizable.strings`
+  share 1,377 English keys, including connection details, process inspectors
+  and storage scans. Live cluster and media detail and trace recording
+  require Pro. A socket owner does not establish how many bytes it sent.
+* **iStat Menus** puts menu labels under `Contents/Frameworks`. For
+  `BBRMenuKit`, `BBRMenubarKit` and `BBRStatisticsKit`, read the matching
+  strings file under `Versions/A/Resources/en.lproj` inside the framework.
+  The [sensor example](https://bjango.com/images/help/istatmenus7/tab-sensors.jpg)
+  separates fan percentage from RPM. The [disk example](https://bjango.com/images/help/istatmenus7/tab-disks.jpg)
+  shows two rate pairs without specifying the second window. Its
+  [history graphs](https://bjango.com/help/istatmenus7/historygraphs/) average
+  six seconds per hourly point and 144 seconds per daily point. A one-second
+  spike can therefore have a lower peak in history.
+* **TG Pro** distinguishes a hardware-disabled fan from a fan reporting
+  zero RPM. The SMART option in `TemperaturePrefsView.nib` cannot establish
+  drive support. A numbered Flightdeck fan has no verified left or right
+  label, and the averaging window for the menu's RPM remains unknown.
+
+### Process observations and access
+
+In Mac Performance Monitor, `UsageTimelineStore.swift` looks up PID and
+start time. It groups samples into buckets of 60 to 3,600 seconds. Creation
+can shorten the first bucket. The end follows the bucket width and the
+selected window. A bucket containing a sample does not prove continuous
+execution. Apple app and media use require a separate per-window opt-in
+and Full Disk Access. Neither establishes foreground use.
+
+`HistoryQuery.swift` counts raw process rows with readable footprints.
+It weights CPU and footprint by the time to the next such row and assigns
+the last row one second. A nine-second interval at 100 MiB followed by
+one second at 200 MiB gives 110 MiB. Flightdeck can compute a mean over
+covered intervals. It must leave an actual gap uncovered. The reference
+disk rate divides cumulative changes by the full first-to-last span.
+
+On 21 December 2026, the installed 0.6.15 replay from 16:57:00 through
+16:57:59 UTC held 60 collector footprints of 47,252,008 bytes for one
+boot and kernel ID. The CPU view counted 59 measured intervals and one
+unavailable. To repeat, copy a sealed minute as in [installed replay](#installed-replay).
+In `flightctl --recording ROOT`, use `range 15`, `navigate apps`, then
+`process find`, `process search PID`, `process open PROCESS_KEY` and `page`.
+Repeat with `hold SECOND` before the search for each footprint. Check
+the same process key and shown second. At 16:57:50 UTC, resident memory
+was 59,572,224 bytes. Battery reported 14 cycles, a 140 W adapter rating
+and 0 W battery flow. The rating cannot substitute for measured draw.
+
+Build 317 registers per-app network tracking as enabled in
+`MacPerfMonitorApp.swift` despite the Network view's caption. Users can
+disable it. Memory inspection can run locally for owned processes.
+Other owners, protected descriptors and threads can require the privileged
+helper. The helper also supplies Neural Engine power. The Disk view
+requires an available NVMe log for SMART health. These conditions describe
+the reference. No extra access was granted to Flightdeck.
 
 ### System Information report check
 
@@ -301,7 +364,8 @@ The [C5 trial](recording-research.md#c5-process-network-bytes) shows numeric
 traffic for a process at a held second. The ordinary recording still has only
 interface totals. Socket counts cannot identify a file, destination or cause.
 
-**C1 remains open.** Check remaining reference views and conditional fields,
-resolve uncertain units and scope, and compare new claims with installed recordings.
-Record refusals separately from untested fields. Keep each limitation open
-until accepted. Recheck the affected rows when a source, identity or format changes.
+**Limit of the comparison.** The catalog includes conditional fields even
+when the only evidence is a label. Exhaustive coverage still needs confirmation
+of the live TMOG Pro inspectors and device-specific iStat Menus and TG Pro
+menus. Check their labels, units and scopes against the catalog. Keep a
+missing reading separate from a tested access refusal.
