@@ -11,7 +11,10 @@ use crate::directory::Directory;
 use crate::read::Place;
 use crate::second::ProcessIdentity;
 
+mod lists;
 pub mod rows;
+use super::storage::Layout;
+pub(super) use lists::clean;
 
 pub struct Store {
     archive: Archive,
@@ -101,7 +104,7 @@ impl Store {
 
         directory.make_directory(&source.name())?;
         directory.sync()?;
-        let archive = Archive::start(&directory, source, grant, now)?;
+        let archive = Archive::start(&directory, source, Layout::Lists, grant, now)?;
 
         Ok(Self { archive, source })
     }
@@ -115,7 +118,7 @@ impl Store {
         period: RetentionPeriod,
     ) -> Result<Self, Error> {
         let directory = Directory::open(parent)?;
-        let archive = Archive::open(&directory, source, Some(grant), now, period)?;
+        let archive = Archive::open(&directory, source, Layout::Lists, Some(grant), now, period)?;
         archive.access.ok_or(Error::Denied)?;
 
         Ok(Self { archive, source })
@@ -184,29 +187,24 @@ impl Store {
         {
             return Err(Error::Denied);
         }
-        let mut ticket = self.archive.begin(now)?;
-        if bytes.len() > super::storage::PAYLOAD_MAX - HEADER {
+        self.archive.begin(now)?;
+        let state = self.archive.access.ok_or(Error::Denied)?;
+        if report.continuous_ns < state.earliest_ns {
+            return Err(Error::Expired);
+        }
+        if bytes.len() > super::storage::PAYLOAD_MAX - lists::HEADER {
             return Err(Error::Full);
         }
         report.validate(self.source, bytes)?;
 
-        let mut payload = key(&place, &identity);
-        let coverage = report.coverage;
-        for count in [
-            coverage.listed,
-            coverage.missed,
-            coverage.denied,
-            coverage.unsupported,
-            report.count,
-        ] {
-            payload.extend_from_slice(&count.to_le_bytes());
-        }
-        payload.push(u8::from(coverage.truncated));
-        assert_eq!(payload.len(), HEADER);
-        payload.extend_from_slice(bytes);
-
-        ticket.time_ns = report.continuous_ns;
-        self.archive.seal(now, &ticket, &payload)
+        lists::save(
+            &mut self.archive.storage,
+            &state,
+            &place,
+            &identity,
+            report,
+            bytes,
+        )
     }
 
     /// The caller supplies the observation from the ordinary incident reader.
@@ -231,37 +229,16 @@ impl Store {
             return Err(Error::Expired);
         }
 
-        let wanted = key(&place, &identity);
-        let storage = &mut self.archive.storage;
-        let (times, complete) = storage.times()?;
-        if !complete {
-            return Err(Error::Damaged);
-        }
-
-        let mut matched = None;
-        for time in times {
-            if time < sampled_ns
-                || time.strict_sub(sampled_ns) >= super::NANOSECONDS_PER_SECOND
-                || !(state.earliest_ns..=state.last_ns).contains(&time)
-            {
-                continue;
-            }
-
-            let bytes = storage.reveal(&state, time, |payload| {
-                payload.strip_prefix(wanted.as_slice()).map(<[u8]>::to_vec)
-            })?;
-            if let Some(bytes) = bytes {
-                if matched.is_some() {
-                    return Err(Error::Damaged);
-                }
-                matched = Some((time, bytes));
-            }
-        }
-
-        let (time, bytes) = matched.ok_or(Error::Missing)?;
+        let (report, bytes) = lists::lookup(
+            &mut self.archive.storage,
+            &state,
+            &place,
+            &identity,
+            sampled_ns,
+        )?;
         let mut input = bytes.as_slice();
-        let report = Report::read(time, &mut input)?;
         report.validate(self.source, input)?;
+
         for _ in 0..report.count {
             let (number, detail) = rows::next(&mut input).ok_or(Error::Damaged)?;
             take(number, detail);
@@ -269,25 +246,6 @@ impl Store {
 
         Ok(report)
     }
-}
-
-// Boot, grant, source and continuous time already have fields in the archive envelope.
-const KEY: usize = 8 + 16 + 4 + 8 + 4 + 8 + 4 + 8;
-const HEADER: usize = KEY + 5 * 4 + 1;
-
-fn key(place: &Place, identity: &ProcessIdentity) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(KEY);
-    bytes.extend_from_slice(&place.wall_ns.to_le_bytes());
-    bytes.extend_from_slice(&place.run);
-    bytes.extend_from_slice(&place.part.to_le_bytes());
-    bytes.extend_from_slice(&place.tick.to_le_bytes());
-    bytes.extend_from_slice(&identity.pid.to_le_bytes());
-    bytes.extend_from_slice(&identity.unique_id.to_le_bytes());
-    bytes.extend_from_slice(&identity.pid_version.to_le_bytes());
-    bytes.extend_from_slice(&identity.start_awake_ns.to_le_bytes());
-
-    assert_eq!(bytes.len(), KEY);
-    bytes
 }
 
 impl Report {

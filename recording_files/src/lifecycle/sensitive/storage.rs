@@ -12,9 +12,24 @@ use crate::lifecycle::{RecordingLock, acl, owned_private};
 use crate::names::Name;
 use crate::retention::RetentionPeriod;
 
-// The trial reserves 128 slots of 32 KiB plus metadata. Admission also checks
-// actual allocated blocks and leaves room for both temporary files and cleanup.
-const SLOTS: usize = 128;
+// A descriptor slot holds one immutable list and a replaceable file of observations.
+pub(super) const SLOTS: usize = 128;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Layout {
+    Single,
+    Lists,
+}
+
+impl Layout {
+    fn files(self) -> usize {
+        match self {
+            Self::Single => SLOTS,
+            Self::Lists => 2 * SLOTS,
+        }
+    }
+}
+
 pub(super) const PAYLOAD_MAX: usize = 32 * 1024;
 const ALLOCATED_MAX: u64 = 64 * 1024 * 1024;
 const RESERVE: u64 = 1024 * 1024;
@@ -26,6 +41,7 @@ pub(super) struct Storage {
     _lock: RecordingLock,
     pub(super) identity: [u8; 17],
     listing: Listing,
+    layout: Layout,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -49,7 +65,7 @@ impl Source {
 }
 
 impl Storage {
-    pub fn open(parent: &Directory, source: Source) -> Result<Self, Error> {
+    pub fn open(parent: &Directory, source: Source, layout: Layout) -> Result<Self, Error> {
         if !owned_private(parent.file())? {
             return Err(Error::Denied);
         }
@@ -69,7 +85,8 @@ impl Storage {
         lock.try_lock().map_err(|_| Error::Busy)?;
         let metadata = parent.file().metadata()?;
         let mut identity = [0; 17];
-        identity[0] = u8::from(source == Source::Network);
+        identity[0] =
+            u8::from(source == Source::Network) | (u8::from(layout == Layout::Lists) << 2);
         identity[1..9].copy_from_slice(&metadata.dev().to_le_bytes());
         identity[9..].copy_from_slice(&metadata.ino().to_le_bytes());
         Ok(Self {
@@ -77,6 +94,7 @@ impl Storage {
             _lock: RecordingLock::new(lock),
             identity,
             listing: Listing::new(),
+            layout,
         })
     }
 
@@ -194,7 +212,7 @@ impl Storage {
         Ok(())
     }
 
-    fn remove(&self, name: &Name) -> Result<(), Error> {
+    pub(super) fn remove(&self, name: &Name) -> Result<(), Error> {
         match self.directory.remove(name) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -202,31 +220,60 @@ impl Storage {
         }
     }
 
-    // No names from disk reach a removal. Only canonical decimal times
+    // No names from disk reach a removal. Only canonical decimal numbers
     // and the two fixed staging names belong to this trial.
     pub fn times(&mut self) -> Result<(Vec<u64>, bool), Error> {
         let mut times = Vec::new();
         let mut unknown = false;
-        let found = self.listing.list(&self.directory, SLOTS + 1, |name| {
-            if name != ACCESS {
-                if let Ok(time) = name.parse::<u64>()
-                    && Name::decimal(time).as_str() == name
-                {
-                    times.push(time);
-                } else {
-                    unknown = true;
-                }
-            }
-        })?;
+        let found =
+            self.listing
+                .list(&self.directory, self.layout.files().strict_add(1), |name| {
+                    if name != ACCESS {
+                        if let Ok(time) = name.parse::<u64>()
+                            && Name::decimal(time).as_str() == name
+                        {
+                            times.push(time);
+                        } else {
+                            unknown = true;
+                        }
+                    }
+                })?;
         Ok((times, !unknown && !found.past_bound && found.not_text == 0))
+    }
+
+    fn known_slots(&self) -> Result<Vec<u64>, Error> {
+        let mut known = Vec::new();
+        for slot in 0..u64_from_usize(self.layout.files()) {
+            match self.directory.open_regular(&Name::decimal(slot)) {
+                Ok(_) => known.push(slot),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                Err(error) => return Err(error.into()),
+            }
+        }
+
+        Ok(known)
     }
 
     pub fn clean(&mut self, access: Option<&Access>) -> Result<(), Error> {
         let mut failed = self.remove(&Name::text(PENDING)).is_err();
         let (times, complete) = self.times()?;
-        for time in times {
-            if !access.is_some_and(|state| (state.earliest_ns..=state.last_ns).contains(&time)) {
-                failed |= self.remove(&Name::decimal(time)).is_err();
+        if self.layout == Layout::Lists
+            && let Some(state) = access
+        {
+            if complete {
+                failed |= super::descriptors::clean(self, state, &times).is_err();
+            } else {
+                // A foreign name can displace one half of a pair from the bounded listing.
+                // Probe our slots directly. Refuse access until the directory is clean.
+                let known = self.known_slots()?;
+                failed |= super::descriptors::clean(self, state, &known).is_err();
+            }
+        } else {
+            for time in times {
+                if !access.is_some_and(|state| (state.earliest_ns..=state.last_ns).contains(&time))
+                {
+                    failed |= self.remove(&Name::decimal(time)).is_err();
+                }
             }
         }
         self.directory.sync()?;
@@ -237,9 +284,28 @@ impl Storage {
     }
 
     pub fn seal(&mut self, state: &Access, time: u64, data: &[u8]) -> Result<(), Error> {
-        if data.len() > PAYLOAD_MAX || !self.room()? {
+        if data.len() > PAYLOAD_MAX || !self.room(None)? {
             return Err(Error::Full);
         }
+        self.prepare(state, time, data)?;
+        self.directory
+            .rename_exclusive(&Name::text(PENDING), &Name::decimal(time))?;
+        self.directory.sync()?;
+        Ok(())
+    }
+
+    pub(super) fn replace(&self, state: &Access, slot: u64, data: &[u8]) -> Result<(), Error> {
+        assert!(self.layout == Layout::Lists);
+        assert!(data.len() <= PAYLOAD_MAX);
+
+        self.prepare(state, slot, data)?;
+        self.directory
+            .rename(&Name::text(PENDING), &self.directory, &Name::decimal(slot))?;
+        self.directory.sync()?;
+        Ok(())
+    }
+
+    fn prepare(&self, state: &Access, time: u64, data: &[u8]) -> Result<(), Error> {
         let pending = Name::text(PENDING);
         self.write(
             &pending,
@@ -249,32 +315,31 @@ impl Storage {
                 &time.to_le_bytes(),
                 data,
             ],
-        )?;
-        self.directory
-            .rename_exclusive(&pending, &Name::decimal(time))?;
-        self.directory.sync()?;
-        Ok(())
+        )
     }
 
-    fn room(&mut self) -> Result<bool, Error> {
+    pub(super) fn room(&mut self, replacing: Option<u64>) -> Result<bool, Error> {
         let mut blocks = self.directory.file().metadata()?.blocks();
         let mut rows = 0_usize;
         let mut names = Vec::new();
-        let listed = self.listing.list(&self.directory, SLOTS + 1, |name| {
-            if name == ACCESS {
-                names.push(Name::text(ACCESS));
-            } else if let Ok(time) = name.parse::<u64>() {
-                rows = rows.strict_add(1);
-                names.push(Name::decimal(time));
-            }
-        })?;
+        let listed =
+            self.listing
+                .list(&self.directory, self.layout.files().strict_add(1), |name| {
+                    if name == ACCESS {
+                        names.push(Name::text(ACCESS));
+                    } else if let Ok(time) = name.parse::<u64>() {
+                        rows = rows.strict_add(1);
+                        names.push(Name::decimal(time));
+                    }
+                })?;
+        let reuse = replacing.is_some_and(|slot| names.contains(&Name::decimal(slot)));
         for name in names {
             let file = self.directory.open_regular(&name)?;
             self.private(&file)?;
             blocks = blocks.saturating_add(file.metadata()?.blocks());
         }
         Ok(!listed.past_bound
-            && rows < SLOTS
+            && (rows < self.layout.files() || reuse)
             && blocks.saturating_mul(512) <= ALLOCATED_MAX - RESERVE)
     }
 

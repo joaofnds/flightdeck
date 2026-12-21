@@ -38,7 +38,7 @@ impl Choices {
     }
 }
 
-// Short trials only. One fixed grant per instance, no rotation, reuse or disk spill.
+// Short trials only. One fixed grant per instance, no rotation or disk spill.
 const TARGETS: usize = 8;
 const SECONDS: usize = 600;
 const BYTES: usize = 4 * 1024 * 1024;
@@ -113,28 +113,113 @@ struct Span {
     full: bool,
 }
 
-impl Span {
-    fn at(bytes: &[u8]) -> Self {
+impl Snapshot {
+    fn span(&self, source: Source) -> &Span {
+        match source {
+            Source::Files => &self.files,
+            Source::Network => &self.network,
+        }
+    }
+}
+
+// Match fresh rows as they arrive. Even when the buffer is full an unchanged
+// list can still be recorded. Only the new tail is ever ours to erase.
+struct Pending {
+    span: Span,
+    previous: Range<usize>,
+    matched: usize,
+}
+
+impl Pending {
+    fn new(history: &History, place: &Place, identity: &ProcessIdentity, source: Source) -> Self {
+        let start = match source {
+            Source::Files => history.files.len(),
+            Source::Network => history.network.len(),
+        };
+        let previous = history.snapshots.iter().rev().find_map(|snapshot| {
+            if snapshot.place.boot != place.boot
+                || snapshot.place.run != place.run
+                || snapshot.identity != *identity
+                || snapshot.result.is_err()
+            {
+                return None;
+            }
+
+            let span = snapshot.span(source);
+            (!span.full).then(|| span.bytes.clone())
+        });
+
         Self {
-            bytes: bytes.len()..bytes.len(),
-            count: 0,
-            full: false,
+            span: Span {
+                bytes: start..start,
+                count: 0,
+                full: false,
+            },
+            previous: previous.unwrap_or_default(),
+            matched: 0,
         }
     }
 
     fn add(&mut self, bytes: &mut Vec<u8>, number: i32, detail: Detail<'_>) {
-        if self.full {
+        if self.span.full {
             return;
         }
+
+        if !self.previous.is_empty() {
+            let mut remaining = &bytes[self.previous.start + self.matched..self.previous.end];
+            // The row encoding is canonical. Equality covers every field, including
+            // the descriptor number and IPv6 flow and scope.
+            if rows::next(&mut remaining) == Some((number, detail)) {
+                self.matched = self.previous.len() - remaining.len();
+                self.span.count += 1;
+                return;
+            }
+
+            self.copy_prefix(bytes);
+            if self.span.full {
+                return;
+            }
+        }
+
         if rows::append(bytes, BYTES, number, detail) {
-            self.bytes.end = bytes.len();
-            self.count += 1;
+            self.span.bytes.end = bytes.len();
+            self.span.count += 1;
         } else {
-            self.full = true;
-            self.discard(bytes);
+            self.span.full = true;
+            self.span.discard(bytes);
         }
     }
 
+    fn copy_prefix(&mut self, bytes: &mut Vec<u8>) {
+        assert_eq!(self.span.bytes.start, bytes.len());
+        assert!(bytes.capacity() >= BYTES);
+
+        if self.matched <= BYTES - bytes.len() {
+            bytes.extend_from_within(self.previous.start..self.previous.start + self.matched);
+            self.span.bytes.end = bytes.len();
+        } else {
+            self.span.full = true;
+            self.span.count = 0;
+        }
+        self.previous = 0..0;
+    }
+
+    fn finish(mut self, bytes: &mut Vec<u8>, accepted: bool) -> Span {
+        if !accepted {
+            self.span.discard(bytes);
+        } else if !self.previous.is_empty() {
+            if self.matched == self.previous.len() {
+                self.span.bytes = self.previous;
+            } else {
+                self.copy_prefix(bytes);
+            }
+        }
+
+        self.span
+    }
+}
+
+impl Span {
     fn discard(&mut self, bytes: &mut Vec<u8>) {
         erase(&mut bytes[self.bytes.clone()]);
         bytes.truncate(self.bytes.start);
@@ -306,8 +391,8 @@ impl History {
         let Some(continuous_ns) = self.within_second(sampled) else {
             return;
         };
-        let mut files = Span::at(&self.files);
-        let mut network = Span::at(&self.network);
+        let mut files = Pending::new(self, &place, &identity, Source::Files);
+        let mut network = Pending::new(self, &place, &identity, Source::Network);
         let result = check(identity).and_then(|()| {
             let coverage = self
                 .scanner
@@ -323,12 +408,9 @@ impl History {
         let late = self.within_second(sampled).is_none();
         let choices = self.control.acquiring();
 
-        if result.is_err() || late || !choices.files {
-            files.discard(&mut self.files);
-        }
-        if result.is_err() || late || !choices.network {
-            network.discard(&mut self.network);
-        }
+        let verified = result.is_ok() && !late;
+        let files = files.finish(&mut self.files, verified && choices.files);
+        let network = network.finish(&mut self.network, verified && choices.network);
         if !late && choices != Choices::default() {
             self.snapshots.push(Snapshot {
                 place,
@@ -368,10 +450,7 @@ impl History {
             .find(|item| item.place == place && item.identity == identity)
             .ok_or(Gap::Missed)?;
         let coverage = snapshot.result.map_err(Gap::Failed)?;
-        let span = match source {
-            Source::Files => &snapshot.files,
-            Source::Network => &snapshot.network,
-        };
+        let span = snapshot.span(source);
         if span.full {
             return Err(Gap::Full);
         }

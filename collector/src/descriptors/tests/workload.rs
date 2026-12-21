@@ -120,19 +120,28 @@ impl Workload {
     }
 
     pub(super) fn rename(&mut self) {
-        self.change(b'r', RENAMED);
+        self.change(b'r');
+        self.path.set_file_name(RENAMED);
     }
 
     /// Open and close `transient_path()` at the same number before opening the replacement.
     pub(super) fn replace(&mut self) {
-        self.change(b'x', REPLACEMENT);
+        self.change(b'x');
+        self.path.set_file_name(REPLACEMENT);
     }
 
-    fn change(&mut self, command: u8, name: &str) {
+    pub(super) fn open_another_file(&mut self) {
+        self.change(b'o');
+    }
+
+    pub(super) fn close_another_file(&mut self) {
+        self.change(b'c');
+    }
+
+    fn change(&mut self, command: u8) {
         self.control.write_all(&[command]).unwrap();
         let number = i32::from_ne_bytes(receive(&mut self.control));
         assert_eq!(number, self.descriptor);
-        self.path.set_file_name(name);
     }
 
     pub(super) fn finish(&mut self) {
@@ -207,6 +216,7 @@ fn worker() {
     client.set_write_timeout(Some(WITHIN)).unwrap();
     let mut name = FIRST;
     let mut file = File::create_new(name).unwrap();
+    let mut another = None;
     let mut source = (mode == "copy").then(|| {
         fs::write("source", vec![42; CHUNK * CHUNKS]).unwrap();
         File::open("source").unwrap()
@@ -231,6 +241,8 @@ fn worker() {
         };
         match command {
             b'q' => return,
+            b'o' => another = Some(File::open(name).unwrap()),
+            b'c' => drop(another.take().unwrap()),
             b'r' => {
                 fs::rename(name, RENAMED).unwrap();
                 name = RENAMED;

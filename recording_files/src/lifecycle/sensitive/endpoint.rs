@@ -19,7 +19,13 @@ impl Endpoint {
     pub fn new(path: &Path) -> Result<Self, Error> {
         std::fs::DirBuilder::new().mode(0o700).create(path)?;
         let directory = Directory::open(path)?;
-        let mut history = Archive::start(&directory, Source::Network, 1, &at(0))?;
+        let mut history = Archive::start(
+            &directory,
+            Source::Network,
+            super::Layout::Single,
+            1,
+            &at(0),
+        )?;
         let hold = history.begin(&at(0))?;
         history.seal(&at(0), &hold, b"192.0.2.1:443")?;
         history.stop(&at(0))?;
@@ -27,6 +33,7 @@ impl Endpoint {
         let history = Archive::open(
             &directory,
             Source::Network,
+            super::Layout::Single,
             Some(1),
             &at(0),
             RetentionPeriod::DEFAULT,

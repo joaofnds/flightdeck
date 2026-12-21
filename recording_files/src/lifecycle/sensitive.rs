@@ -12,7 +12,7 @@ pub use endpoint::Endpoint;
 use std::io;
 use std::rc::{Rc, Weak};
 
-use storage::{Access, Storage};
+use storage::{Access, Layout, Storage};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
@@ -63,11 +63,12 @@ impl Archive {
     fn open(
         parent: &crate::directory::Directory,
         source: Source,
+        layout: Layout,
         grant: Option<u128>,
         now: &ClockReading,
         period: RetentionPeriod,
     ) -> Result<Self, Error> {
-        let storage = Storage::open(parent, source)?;
+        let storage = Storage::open(parent, source, layout)?;
         let mut archive = Self {
             storage,
             access: None,
@@ -96,11 +97,12 @@ impl Archive {
     fn start(
         parent: &crate::directory::Directory,
         source: Source,
+        layout: Layout,
         grant: u128,
         now: &ClockReading,
     ) -> Result<Self, Error> {
         let period = RetentionPeriod::DEFAULT;
-        let mut archive = Self::open(parent, source, None, now, period)?;
+        let mut archive = Self::open(parent, source, layout, None, now, period)?;
         if grant == 0 || now.boot == 0 {
             return Err(Error::Denied);
         }

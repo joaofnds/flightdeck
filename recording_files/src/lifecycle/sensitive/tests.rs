@@ -25,13 +25,21 @@ fn root() -> (Scratch, Directory) {
 }
 
 fn start(directory: &Directory, second: u64) -> Archive {
-    Archive::start(directory, Source::Files, GRANT, &at(second)).unwrap()
+    Archive::start(
+        directory,
+        Source::Files,
+        super::Layout::Single,
+        GRANT,
+        &at(second),
+    )
+    .unwrap()
 }
 
 fn files(directory: &Directory, second: u64) -> Archive {
     Archive::open(
         directory,
         Source::Files,
+        super::Layout::Single,
         Some(GRANT),
         &at(second),
         RetentionPeriod::DEFAULT,
@@ -77,16 +85,16 @@ fn copies(root: &std::path::Path, marker: &[u8]) -> usize {
     use std::io::Read;
     let mut total = 0;
     let mut pending = vec![root.to_owned()];
-    // Two sources of at most 128 rows plus their control files and the
+    // Two sources of at most 128 pairs plus their control files and the
     // extra directory that deliberately obstructs one removal.
     let mut visited = 0;
     for _ in 0..4 {
         let Some(directory) = pending.pop() else {
             break;
         };
-        for entry in std::fs::read_dir(directory).unwrap().take(271) {
+        for entry in std::fs::read_dir(directory).unwrap().take(521) {
             visited += 1;
-            assert!(visited <= 270);
+            assert!(visited <= 520);
             let entry = entry.unwrap();
             let kind = entry.file_type().unwrap();
             let path = entry.path();
@@ -104,7 +112,10 @@ fn copies(root: &std::path::Path, marker: &[u8]) -> usize {
                     .read_to_end(&mut bytes)
                     .unwrap();
                 assert!(bytes.len() <= 33_000);
-                total += usize::from(bytes.windows(marker.len()).any(|part| part == marker));
+                total += bytes
+                    .windows(marker.len())
+                    .filter(|part| *part == marker)
+                    .count();
             }
         }
     }
@@ -119,7 +130,14 @@ fn revoking_one_choice_cancels_pending_writes_even_in_the_same_second() {
     let (scratch, directory) = root();
     let now = at(1);
     let mut paths = start(&directory, 1);
-    let mut network = Archive::start(&directory, Source::Network, GRANT, &now).unwrap();
+    let mut network = Archive::start(
+        &directory,
+        Source::Network,
+        super::Layout::Single,
+        GRANT,
+        &now,
+    )
+    .unwrap();
     let old = record(&mut paths, 1, MARKER);
     assert_eq!(network.seal(&now, &old, MARKER), Err(Error::Denied));
     let peer = record(&mut network, 1, ENDPOINT);
@@ -130,7 +148,14 @@ fn revoking_one_choice_cancels_pending_writes_even_in_the_same_second() {
     assert_eq!(copies(&scratch.0, MARKER), 0);
     assert!(network.reveal(&now, &peer, |row| row == ENDPOINT).unwrap());
     drop(paths);
-    let mut fresh = Archive::start(&directory, Source::Files, GRANT + 1, &now).unwrap();
+    let mut fresh = Archive::start(
+        &directory,
+        Source::Files,
+        super::Layout::Single,
+        GRANT + 1,
+        &now,
+    )
+    .unwrap();
     assert_eq!(fresh.seal(&now, &old, MARKER), Err(Error::Denied));
     let replacement = record(&mut fresh, 1, MARKER);
     assert_eq!(fresh.reveal(&now, &old, |_| true), Err(Error::Denied));
@@ -175,6 +200,7 @@ fn absence_of_a_grant_or_a_damaged_grant_cannot_reopen_old_data() {
         let mut history = Archive::open(
             &directory,
             Source::Files,
+            super::Layout::Single,
             grant,
             &at(1),
             RetentionPeriod::DEFAULT,
@@ -233,6 +259,7 @@ fn a_sleep_or_an_uncertain_clock_cannot_renew_a_hold() {
         let mut resumed = Archive::open(
             &directory,
             Source::Files,
+            super::Layout::Single,
             Some(GRANT),
             &now,
             RetentionPeriod::DEFAULT,
@@ -285,6 +312,7 @@ fn a_failed_unlink_closes_access_until_the_next_cleanup() {
         Archive::open(
             &directory,
             Source::Files,
+            super::Layout::Single,
             Some(GRANT),
             &at(61),
             RetentionPeriod::DEFAULT
@@ -316,6 +344,7 @@ fn an_uncertain_restart_never_restarts_a_stopped_capture() {
     let mut resumed = Archive::open(
         &directory,
         Source::Files,
+        super::Layout::Single,
         Some(GRANT),
         &now,
         RetentionPeriod::DEFAULT,
@@ -363,7 +392,8 @@ fn a_second_interruption_cannot_restore_an_old_access_record() {
     let paths = scratch.0.join("trial-paths");
     let temporary = paths.join(".access.tmp");
     std::fs::write(&temporary, b"unfinished").unwrap();
-    let mut storage = super::Storage::open(&directory, Source::Files).unwrap();
+    let mut storage =
+        super::Storage::open(&directory, Source::Files, super::Layout::Single).unwrap();
     assert!(storage.saved().unwrap().is_none());
     std::fs::remove_file(&temporary).unwrap();
     std::fs::create_dir(&temporary).unwrap();

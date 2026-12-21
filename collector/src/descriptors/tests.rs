@@ -173,6 +173,88 @@ fn check_network_rows(
 }
 
 #[test]
+fn unchanged_lists_share_storage_but_each_observed_tick_has_its_own_report() {
+    // Scan on either side of an unwritten tick and check the space used for the held rows.
+    let mut child = Workload::new();
+    let mut history = History::new(BOTH, &mut [child.child()]).unwrap();
+    let identity = history.enrollment()[0].unwrap();
+    let first = record(&mut history, 1);
+    let (position, second) = sample(&history, 2);
+    let missed = place_of(position, &second).unwrap();
+    let used = history.files.len() + history.network.len();
+
+    let last = record(&mut history, 3);
+
+    assert_eq!(history.files.len() + history.network.len(), used);
+    let compare = |source| {
+        let (before, original) = history.held(first, identity, source).unwrap();
+        let (after, repeated) = history.held(last, identity, source).unwrap();
+        assert!(after.continuous_ns > before.continuous_ns);
+        assert!(before.count > 0);
+        assert_eq!(after.count, before.count);
+        assert!(original.eq(repeated));
+        assert_eq!(history.report(missed, identity, source), Err(Gap::Missed));
+    };
+    compare(Source::Files);
+    compare(Source::Network);
+}
+
+#[test]
+fn opening_and_closing_a_file_updates_coverage_even_for_unchanged_sockets() {
+    // Add a final descriptor for one scan and compare both lists before, during and after.
+    let mut child = Workload::new();
+    let mut history = History::new(BOTH, &mut [child.child()]).unwrap();
+    let identity = history.enrollment()[0].unwrap();
+
+    let first = record(&mut history, 1);
+    child.open_another_file();
+    let second = record(&mut history, 2);
+    child.close_another_file();
+    let third = record(&mut history, 3);
+
+    let [(before, files), (during, extended), (after, restored)] =
+        [first, second, third].map(|place| history.held(place, identity, Source::Files).unwrap());
+    assert_eq!(during.count, before.count + 1);
+    assert!(extended.starts_with(files));
+    assert_eq!(after.count, before.count);
+    assert!(restored.eq(files));
+    let [(before, original), (during, repeated), (after, last)] =
+        [first, second, third].map(|place| history.held(place, identity, Source::Network).unwrap());
+    assert!(original.eq(repeated));
+    assert!(original.eq(last));
+    assert_eq!(during.coverage.listed, before.coverage.listed + 1);
+    assert_eq!(after.coverage, before.coverage);
+}
+
+#[test]
+fn a_failed_final_check_withholds_a_repeat_and_keeps_the_verified_hold() {
+    // Refuse the identity check after scanning the same file and socket rows again.
+    let mut child = Workload::new();
+    let mut history = History::new(BOTH, &mut [child.child()]).unwrap();
+    let identity = history.enrollment()[0].unwrap();
+    let first = record(&mut history, 1);
+    let (position, second) = sample(&history, 2);
+    let failed = place_of(position, &second).unwrap();
+    let mut checks = [Ok(()), Err(Failure::Denied)].into_iter();
+
+    history.capture(failed, identity, second.tick.continuous_ns, |_| {
+        checks.next().unwrap()
+    });
+
+    let sources = [Source::Files, Source::Network];
+    assert_eq!(
+        sources.map(|source| history.report(failed, identity, source)),
+        [Err(Gap::Failed(Failure::Denied)); 2]
+    );
+    check_files(&history, &child, first, child.path());
+    check_network_rows(&child, None, |take| {
+        history
+            .reveal(first, identity, Source::Network, take)
+            .unwrap()
+    });
+}
+
+#[test]
 fn holds_keep_the_actual_files_and_sockets_after_both_children_exit() {
     // Goal: neither a reused number nor a simultaneous transfer changes an earlier hold.
     // Method: rename without closing, then reuse twice between snapshots. Reap both before looking.
@@ -533,14 +615,40 @@ fn a_missing_process_cannot_be_backfilled_by_replaying_a_tick() {
 }
 
 #[test]
-fn a_full_file_snapshot_preserves_the_earlier_hold_and_the_current_endpoints() {
-    // Goal: no source lends the other its remaining space or retains a partial result.
-    // Method: leave enough space for one small row but not a whole file snapshot.
+fn unchanged_lists_stay_readable_when_neither_source_has_space_left() {
+    // Fill both buffers after the first scan, then reveal both observations after exit.
     let mut child = Workload::new();
     let mut history = History::new(BOTH, &mut [child.child()]).unwrap();
+    let identity = history.enrollment()[0].unwrap();
     let first = record(&mut history, 1);
-    history.files.resize(BYTES - 64, 0);
+    history.files.resize(BYTES, 0);
+    history.network.resize(BYTES, 0);
+
     let second = record(&mut history, 2);
+    child.finish();
+
+    let inode = check_files(&history, &child, first, child.path());
+    assert_eq!(check_files(&history, &child, second, child.path()), inode);
+    check_network_rows(&child, None, |take| {
+        history
+            .reveal(second, identity, Source::Network, take)
+            .unwrap()
+    });
+}
+
+#[test]
+fn a_full_file_snapshot_preserves_the_earlier_hold_and_the_current_endpoints() {
+    // Goal: no source lends the other its remaining space or retains a partial result.
+    // Method: rename the file and leave enough space for only one small row.
+    let mut child = Workload::new();
+    let mut history = History::new(BOTH, &mut [child.child()]).unwrap();
+    let original = child.path().to_owned();
+    let first = record(&mut history, 1);
+    child.rename();
+    history.files.resize(BYTES - 64, 0);
+
+    let second = record(&mut history, 2);
+
     let identity = history.enrollment()[0].unwrap();
     assert_eq!(history.files.len(), BYTES - 64);
     assert_eq!(
@@ -554,7 +662,7 @@ fn a_full_file_snapshot_preserves_the_earlier_hold_and_the_current_endpoints() {
             .count,
         3
     );
-    check_files(&history, &child, first, child.path());
+    check_files(&history, &child, first, &original);
 }
 
 #[test]

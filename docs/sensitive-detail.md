@@ -165,9 +165,14 @@ family failed. For both Unix and IPv4 stream sockets in the calling process,
 family. This is why [the socket rule](#what-a-socket-lookup-receives)
 permits temporary receipt.
 
-Each enabled choice reserves 4 MiB for rows. If a snapshot cannot fit, that
-choice loses the whole snapshot. Earlier observations and the other choice
-remain readable. The in-memory trial stops serving reads after ten minutes.
+Each enabled choice reserves 4 MiB for rows. The scanner compares fresh rows
+in order with the last successful list for that choice, run and process image.
+An exact match reuses the rows, even when the buffer is full. Each scan keeps
+its own time and coverage. A missed scan leaves a gap. If a changed list
+cannot fit, that choice loses the whole snapshot. Earlier observations and
+the other choice remain readable.
+
+The in-memory trial stops serving reads after ten minutes.
 Its driver must run maintenance at least once a minute while idle and on wake
 to erase withdrawn or expired rows.
 
@@ -179,8 +184,18 @@ the key for the private observations. The trial binds each save to the original
 source and session. The [archive](../recording_files/src/lifecycle/sensitive/descriptors.rs)
 validates each complete observation before saving it and again before returning
 any rows. It rejects duplicate descriptor numbers, conflicting observations,
-and a scan outside the selected second. A snapshot including its header must
-fit in 32 KiB. That trial limit does not establish overnight coverage.
+and a scan outside the selected second.
+
+On disk, [each list](../recording_files/src/lifecycle/sensitive/descriptors/lists.rs)
+has a separate file of observations. Both payloads start with the run, process
+identity and a random value that pairs the files if a slot is reused. Each
+payload has 32 KiB of space including this 56-byte header. Each observation
+uses 49 bytes, so one list can serve 667 scans. The archive compares the
+actual row bytes before reuse, including after a restart. It publishes the
+list first and atomically replaces the observations as scans arrive. Expiry
+removes individual observations and deletes the list when the last one goes.
+The trial discards earlier descriptor archives on open. Ordinary recordings
+keep their existing format.
 
 After the child exited, the held card counted five file or local socket entries
 including one Unix socket, and three internet sockets including one TCP
@@ -250,17 +265,24 @@ rows before scanning. These numbers count repeated observations.
 File rows alone took 143,707,612 bytes. At that rate, even without headers
 or indexes, writing every snapshot in full would consume 64 MiB in 140
 seconds. Internet socket rows took 1,172,727 bytes. The controlled archive
-also has only 128 observation slots per source, fewer than the number of
+has room for 128 distinct lists per source, fewer than the number of
 processes in a single tick.
 
 The probe compared each process's encoded rows by source with the preceding
 tick using a fresh random key per pair of ticks. About 99.65% of file bytes
 and 98.03% of endpoint bytes belonged to lists that appeared unchanged.
 These comparisons estimate repetition only. A matching fingerprint cannot
-prove equality. A recorder could store an unchanged list once if it compares
-the actual observations and records which seconds verified it. A missed scan
-must leave a gap, and expiry must still work when later observations refer
-to the same list.
+prove equality.
+
+A separate replay simulated ten minutes for one process with 32 unchanged
+rows per source. It skipped second 99. Across the 599 saves per source,
+each list file kept its inode and modification time. The files including
+access records and observations occupied 68 KiB for paths and 40 KiB for
+endpoints. After reopening, second 99 still had no rows. Shortening retention
+kept the recent observations, and revoking each choice emptied its directory.
+These sizes measure retained file blocks. The trial still rewrites the
+observations on each save and scans the directory. Physical writes and CPU
+cost at the full process count remain unmeasured.
 
 The collector used the process CPU clock after each scan. Each percentage
 below divides a difference 60 ticks apart by 60 scheduled seconds. Both
@@ -356,7 +378,8 @@ the pending observation. A callback can keep a value it already received.
 
 The [disk fixture](../recording_files/src/lifecycle/sensitive.rs) stores
 invented values or controlled child observations in separate owner-only
-directories. It admits up to 128 observations of 32 KiB per choice.
+directories. The single-endpoint fixture admits 128 individual observations.
+The descriptor trial admits 128 pairs of list and observation files per choice.
 It checks allocated blocks before writing and keeps
 space for cleanup. Only the test driver supplies grants and clock readings.
 
