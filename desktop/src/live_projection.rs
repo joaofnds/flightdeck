@@ -762,7 +762,7 @@ pub const CPU_TEMPERATURE_ID: &str = "live-cpu-temperature";
 /// The summary key of the CPU core sensor the collector records.
 pub const CPU_TEMPERATURE_KEY: &str = "cpu_celsius";
 
-/// The one CPU core sensor the collector reads each tick.
+/// The hottest CPU core sensor reading at each tick.
 fn cpu_temperature() -> Specification {
     let mut specification = specification(
         CPU_TEMPERATURE_ID,
@@ -771,8 +771,8 @@ fn cpu_temperature() -> Specification {
         vec![reading(CPU_TEMPERATURE_KEY, "CPU", "#5794f2", 1.0)],
     );
     specification.maximum = Some(125.0);
-    specification.help = "The CPU core sensor that read hottest when each collector run \
-        started, read each tick. A second without a reading leaves a gap.";
+    specification.help = "The highest temperature the CPU core sensors report at each tick. \
+        A second without a reading leaves a gap.";
     specification
 }
 
@@ -978,7 +978,7 @@ pub const GPU_TEMPERATURE_ID: &str = "live-gpu-temperature";
 /// The summary key of the GPU sensor the collector records.
 pub const GPU_TEMPERATURE_KEY: &str = "gpu_celsius";
 
-/// The one GPU sensor the collector reads each tick.
+/// The hottest GPU sensor reading at each tick.
 fn gpu_temperature() -> Specification {
     let mut specification = specification(
         GPU_TEMPERATURE_ID,
@@ -987,8 +987,8 @@ fn gpu_temperature() -> Specification {
         vec![reading(GPU_TEMPERATURE_KEY, "GPU", "#b877d9", 1.0)],
     );
     specification.maximum = Some(125.0);
-    specification.help = "The GPU sensor that read hottest when each collector run started, \
-        read each tick. A second without a reading leaves a gap.";
+    specification.help = "The highest temperature the GPU sensors report at each tick. \
+        A second without a reading leaves a gap.";
     specification
 }
 
@@ -1036,7 +1036,7 @@ fn energy_specifications(fan_channel_count: usize) -> Result<Vec<Specification>,
     ])
 }
 
-/// The one system-on-chip sensor the collector reads each tick.
+/// The hottest system-on-chip sensor reading at each tick.
 fn soc_temperature() -> Specification {
     let mut specification = specification(
         "live-soc-temperature",
@@ -1044,8 +1044,8 @@ fn soc_temperature() -> Specification {
         "°C",
         vec![reading("soc_celsius", "SoC sensor", "#f2495c", 1.0)],
     );
-    specification.help = "The SoC sensor that read hottest when each collector run started, \
-        read each tick. A second without a reading leaves a gap.";
+    specification.help = "The highest temperature the SoC sensors report at each tick. \
+        A second without a reading leaves a gap.";
     specification
 }
 
