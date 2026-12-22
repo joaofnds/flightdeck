@@ -3,18 +3,20 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use super::{FileOwners, Observed, owners_asked_group_key, read_apps_name};
-use crate::apps::{AppGrouping, KeyKind, slice};
+use super::{FileOwners, Observed, read_apps_name};
+use crate::apps::KeyKind;
 use crate::convert::{u32_from_usize, usize_from_u32};
 use crate::level::Level;
 use crate::minute::members::Member;
 use crate::minute::{SpanTotals, coalition_add, member_add};
-use crate::open_file::{DecodedCoalition, DecodedFile, DecodedProcess, DecodedSecond, OpenTables};
-use crate::read::question::{By, Question, Ranking};
+use crate::open_file::{DecodedCoalition, DecodedFile, DecodedProcess, DecodedSecond};
+use crate::read::question::{By, Ranking};
 use crate::read::{SECOND_NS, minute_seconds};
-use crate::second::Tick;
+use crate::second::{Attribution, Tick};
 use crate::summary::{AppSummary, Measure};
 use crate::{ReadError, Refusal};
+
+mod counted;
 
 #[cfg(test)]
 thread_local! {
@@ -25,6 +27,7 @@ thread_local! {
 /// The owners a question ranks in one file, and which of them each of the file's processes and
 /// coalitions counts for, none where the question leaves it out.
 pub(in super::super) struct RowOwners {
+    by: By,
     /// Sorted, each once.
     keys: Vec<(KeyKind, Vec<u8>)>,
     processes: Vec<Option<u32>>,
@@ -32,48 +35,6 @@ pub(in super::super) struct RowOwners {
 }
 
 impl RowOwners {
-    /// The owners of `question` in the file whose tables are `tables`, which `grouping` last
-    /// grouped, by the seal's rule.
-    pub(in super::super) fn new(
-        question: &Question,
-        grouping: &AppGrouping,
-        tables: &OpenTables,
-    ) -> Self {
-        assert_eq!(grouping.process_group.len(), tables.processes.len());
-        assert_eq!(grouping.coalition_group.len(), tables.coalitions.len());
-        let text = &tables.program_text;
-        let group_keys: Vec<Option<(KeyKind, Vec<u8>)>> = (grouping.groups.iter())
-            .map(|group| {
-                let app = &grouping.apps[usize_from_u32(group.app)];
-                let app = (app.kind, slice(text, &app.key));
-                new_group_key(question, app, slice(text, &group.name))
-            })
-            .collect();
-        let mut keys: Vec<_> = group_keys.iter().flatten().cloned().collect();
-        keys.sort_unstable();
-        keys.dedup();
-        let group_owner: Vec<Option<u32>> = (group_keys.iter())
-            .map(|key| {
-                let Ok(place) = keys.binary_search(key.as_ref()?) else {
-                    unreachable!("the list holds the key of every group");
-                };
-                Some(u32_from_usize(place))
-            })
-            .collect();
-        let owner = |group: u32| group_owner[usize_from_u32(group)];
-        Self {
-            processes: grouping
-                .process_group
-                .iter()
-                .map(|&group| owner(group))
-                .collect(),
-            coalitions: (grouping.coalition_group.iter())
-                .map(|group| group.and_then(owner))
-                .collect(),
-            keys,
-        }
-    }
-
     /// These owners under `ranking`, each second of `decoded` a point. Where the ticks before were
     /// read already, `previous` holds them, and only the later ticks' rows are read.
     pub(in super::super) fn seconds(
@@ -160,12 +121,7 @@ impl RowOwners {
         let rows = usize_from_u32(second.processes.start)..usize_from_u32(second.processes.end);
         #[cfg(test)]
         OPEN_ROWS.set(OPEN_ROWS.get().strict_add(rows.len()));
-        second_processes(
-            &decoded.process_rows[rows],
-            &self.processes,
-            measure,
-            seconds,
-        )?;
+        self.second_processes(&decoded.process_rows[rows], measure, seconds)?;
         let rows = usize_from_u32(second.coalitions.start)..usize_from_u32(second.coalitions.end);
         second_coalitions(
             &decoded.coalition_rows[rows],
@@ -173,6 +129,29 @@ impl RowOwners {
             measure,
             seconds,
         )
+    }
+
+    /// Adds one second's process `rows` to the seconds of their owners.
+    fn second_processes(
+        &self,
+        rows: &[DecodedProcess],
+        measure: &Measure,
+        seconds: &mut [Observed],
+    ) -> Result<(), Refusal> {
+        for row in rows {
+            let Some(owner) = self.processes[usize_from_u32(row.process)] else {
+                continue;
+            };
+            let attribution = match (self.by, row.attribution) {
+                // Its readings are its own, whatever App they count for.
+                (By::Process, Attribution::ProgramUnread(_)) => Attribution::App,
+                (_, attribution) => attribution,
+            };
+            let one = &mut seconds[usize_from_u32(owner)];
+            member_add(&mut one.second, &row.usage, attribution, *measure)?;
+            one.observe(Member::of(measure, &row.usage.absences, attribution, false));
+        }
+        Ok(())
     }
 }
 
@@ -215,47 +194,6 @@ pub(in super::super) fn row_totals(
 fn tick_span(tick: &Tick, level: Level) -> u64 {
     let second = tick.wall_ns / SECOND_NS; // floors to the second it was taken in
     second.strict_sub(second.strict_rem(level.span_seconds()))
-}
-
-/// The key of the owner that `question` counts the process group for whose App's key is `app` and
-/// whose executable's name is `name`, none where it leaves the group out.
-fn new_group_key(
-    question: &Question,
-    app: (KeyKind, &[u8]),
-    name: &[u8],
-) -> Option<(KeyKind, Vec<u8>)> {
-    if question
-        .app()
-        .is_some_and(|(kind, key)| (*kind, key.as_slice()) != app)
-    {
-        return None;
-    }
-    Some(match question.by() {
-        By::App => (app.0, app.1.to_vec()),
-        By::Executable => owners_asked_group_key(app.0, name),
-    })
-}
-
-/// Adds one second's process `rows` to the seconds of their owners, which `owner_of` gives.
-fn second_processes(
-    rows: &[DecodedProcess],
-    owner_of: &[Option<u32>],
-    measure: &Measure,
-    seconds: &mut [Observed],
-) -> Result<(), Refusal> {
-    for row in rows {
-        if let Some(owner) = owner_of[usize_from_u32(row.process)] {
-            let one = &mut seconds[usize_from_u32(owner)];
-            member_add(&mut one.second, &row.usage, row.attribution, *measure)?;
-            one.observe(Member::of(
-                measure,
-                &row.usage.absences,
-                row.attribution,
-                false,
-            ));
-        }
-    }
-    Ok(())
 }
 
 /// Adds one second's coalition `rows` as `second_processes` adds its processes, leaving out a

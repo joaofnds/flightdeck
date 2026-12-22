@@ -42,7 +42,7 @@ mod temperatures;
 pub use temperatures::{Temperature, Temperatures};
 
 use apps::{FileOwners, row_owners_bytes};
-pub use apps::{OwnerLine, OwnerPoints, OwnerReading, RankedOwner, RankedOwners};
+pub use apps::{OwnerLine, OwnerPoints, OwnerProcess, OwnerReading, RankedOwner, RankedOwners};
 use decoder::{FileDecoder, rows_owners};
 use open_cache::SharedBudget;
 use plan::{Plan, Runs};
@@ -411,7 +411,9 @@ impl Points {
 
     /// The question that ranks owners of kind `by`, none where the points ask none.
     fn question(&self, by: By) -> Option<&Arc<Question>> {
-        self.questions.iter().find(|question| question.by() == by)
+        self.questions
+            .iter()
+            .find(|question| question.by() == by && question.counts_every_process())
     }
 
     /// The Apps of wall seconds `seconds`, of those the read took, ranked under `measure`, such

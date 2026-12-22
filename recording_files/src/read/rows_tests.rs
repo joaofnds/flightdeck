@@ -21,21 +21,6 @@ use crate::minute::{MINUTE_MAGIC, ids};
 use crate::second::FAULTS;
 use crate::summary::{MEASURES, measure_named};
 
-mod answer;
-mod recording;
-use answer::{Answer, Key, asking, read};
-use recording::{RECORDED, sealed};
-
-/// The hour before midnight, which a day file holds, and the seconds after it, which minute files
-/// and an open file hold, but for the newest.
-const ACROSS_MIDNIGHT: Range<u64> = MIDNIGHT - HOUR..RECORDED.end - 7;
-/// The hour before midnight, all of it sealed.
-const LAST_HOUR: Range<u64> = MIDNIGHT - HOUR..MIDNIGHT;
-/// Seconds that start and end within a minute.
-const CUT: Range<u64> = RECORDED.start + 37..RECORDED.end - 7;
-
-const OUT_OF_MEMORY: ReadError = ReadError::Unreadable(io::ErrorKind::OutOfMemory);
-
 /// A name, a check, and the level and seconds the check reads.
 macro_rules! level_cases {
     ($($name:ident: $check:ident at $level:ident over $seconds:ident;)*) => {
@@ -49,6 +34,23 @@ macro_rules! level_cases {
         )*
     };
 }
+
+mod answer;
+mod processes;
+mod recording;
+mod written;
+use answer::{Answer, Key, asking, read};
+use recording::{RECORDED, sealed};
+
+/// The hour before midnight, which a day file holds, and the seconds after it, which minute files
+/// and an open file hold, but for the newest.
+const ACROSS_MIDNIGHT: Range<u64> = MIDNIGHT - HOUR..RECORDED.end - 7;
+/// The hour before midnight, all of it sealed.
+const LAST_HOUR: Range<u64> = MIDNIGHT - HOUR..MIDNIGHT;
+/// Seconds that start and end within a minute.
+const CUT: Range<u64> = RECORDED.start + 37..RECORDED.end - 7;
+
+const OUT_OF_MEMORY: ReadError = ReadError::Unreadable(io::ErrorKind::OutOfMemory);
 
 level_cases! {
     apps_from_rows_match_the_saved_seconds: apps_match at Second over ACROSS_MIDNIGHT;

@@ -561,7 +561,7 @@ impl Selection<'_> {
         let key = match self.kind {
             KeyKind::Bundle => AppKey::Bundle(self.app),
             KeyKind::Executable => AppKey::Executable(self.app),
-            KeyKind::Ungrouped => return false,
+            KeyKind::Ungrouped | KeyKind::Process => return false,
         };
 
         program.key() == key && program.executable_name == self.executable

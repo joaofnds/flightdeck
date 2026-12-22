@@ -319,6 +319,8 @@ pub(super) fn app_kind(kind: KeyKind) -> &'static str {
     match kind {
         KeyKind::Bundle => "bundle",
         KeyKind::Executable => "executable",
-        KeyKind::Ungrouped => unreachable!("the processes of no App rank as no App"),
+        KeyKind::Ungrouped | KeyKind::Process => {
+            unreachable!("the processes of no App rank as no App")
+        }
     }
 }

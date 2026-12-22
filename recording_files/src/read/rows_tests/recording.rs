@@ -47,7 +47,8 @@ const SHELL: u32 = 4;
 const TOOL: u32 = 5;
 const WINDOW_SERVER: u32 = 6;
 
-/// The process that starts another program, and the two that change nothing but their readings.
+/// The process that starts another program, one that never does, and one whose program is never
+/// read.
 pub(super) const SHELL_PID: i32 = 600;
 pub(super) const STEADY_PID: i32 = 100;
 pub(super) const UNREAD_PID: i32 = 400;
@@ -56,6 +57,10 @@ pub(super) const UNREAD_PID: i32 = 400;
 struct Chance(u64);
 
 impl Chance {
+    fn first() -> Self {
+        Self(0x9E37_79B9_7F4A_7C15)
+    }
+
     fn below(&mut self, bound: u64) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
@@ -94,15 +99,32 @@ impl Chance {
 /// The recording at `scratch`, its files still open.
 pub(super) fn recorded(scratch: &Scratch) -> (PathBuf, (Process, Mac)) {
     let path = recording_path(&scratch.0);
-    // The clock starts a minute after the boot.
-    let mut mac = Mac::booted_at(RECORDED.start - 60);
-    let mut chance = Chance(0x9E37_79B9_7F4A_7C15);
+    let mut mac = mac_started();
+    let mut chance = Chance::first();
     let first = Process::start(&path, &mac, [2; 16], &mut no_steps).unwrap();
     run_record(first, &mut mac, &mut chance);
     // The second run's identity sorts before the first's, as a restart's may.
     let second = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
     let process = run_record(second, &mut mac, &mut chance);
     (path, (process, mac))
+}
+
+/// Every second the recording holds, as its runs wrote it, handed to `each`.
+pub(super) fn written(mut each: impl FnMut(&Second)) {
+    let mut mac = mac_started();
+    let mut chance = Chance::first();
+    let mut second = Second::new();
+    for tick in (1..=RUN_SECONDS).chain(1..=RUN_SECONDS) {
+        if second_fill(&mut second, &mac, tick, &mut chance) {
+            each(&second);
+        }
+        mac.wait(1);
+    }
+}
+
+/// The Mac before the first run, a minute after its boot.
+fn mac_started() -> Mac {
+    Mac::booted_at(RECORDED.start - 60)
 }
 
 /// The recording `recorded` makes, sealed until midnight's day has its day file.
@@ -118,19 +140,27 @@ pub(super) fn sealed(scratch: &Scratch) -> (PathBuf, (Process, Mac)) {
 fn run_record(mut process: Process, mac: &mut Mac, chance: &mut Chance) -> Process {
     let mut second = Second::new();
     for tick in 1..=RUN_SECONDS {
-        if tick != TICK_MISSED {
-            second_at(&mut second, mac, tick, 0);
-            if tick == 1 || tick == TICK_MISSED + 1 {
-                second.tick.elapsed_ns = None;
-            }
-            processes_add(&mut second, tick, chance);
-            coalitions_add(&mut second, chance);
-            losses_add(&mut second, chance);
+        if second_fill(&mut second, mac, tick, chance) {
             assert_eq!(process.appender.append(&second, programs), Outcome::Written);
         }
         mac.wait(1);
     }
     process
+}
+
+/// Fills `second` with what tick `tick` of a run reads. False for the tick the run misses.
+fn second_fill(second: &mut Second, mac: &Mac, tick: u64, chance: &mut Chance) -> bool {
+    if tick == TICK_MISSED {
+        return false;
+    }
+    second_at(second, mac, tick, 0);
+    if tick == 1 || tick == TICK_MISSED + 1 {
+        second.tick.elapsed_ns = None;
+    }
+    processes_add(second, tick, chance);
+    coalitions_add(second, chance);
+    losses_add(second, chance);
+    true
 }
 
 fn processes_add(second: &mut Second, tick: u64, chance: &mut Chance) {
@@ -202,7 +232,7 @@ fn losses_add(second: &mut Second, chance: &mut Chance) {
     second.machine.sort_by_key(|value| value.series);
 }
 
-fn programs(program: u32) -> Program<'static> {
+pub(super) fn programs(program: u32) -> Program<'static> {
     let steady = Some(STEADY.as_bytes());
     let surge = Some(SURGE.as_bytes());
     let (executable_name, app_path): (&[u8], _) = match program {

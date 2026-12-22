@@ -295,6 +295,7 @@ pub(super) fn selection_bytes(
                 .strict_add(size_of::<[usize; 2]>())
                 .strict_add(size_of_val(question.measures()))
                 .strict_add(question.app().map_or(0, |(_, key)| key.capacity()))
+                .strict_add(question.name().map_or(0, str::len))
         })
         .fold(0, usize::strict_add);
     facts.strict_add(questions)

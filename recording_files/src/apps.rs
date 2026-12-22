@@ -24,6 +24,8 @@ pub enum KeyKind {
     Bundle,
     Executable,
     Ungrouped,
+    /// A process alone, which only a question names and no file holds.
+    Process,
 }
 
 impl KeyKind {
@@ -33,6 +35,7 @@ impl KeyKind {
             Self::Bundle => 0,
             Self::Executable => 1,
             Self::Ungrouped => 2,
+            Self::Process => unreachable!("a file holds the keys of Apps alone"),
         }
     }
 

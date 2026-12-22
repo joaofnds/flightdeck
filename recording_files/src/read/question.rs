@@ -34,11 +34,13 @@ impl<'a> Asked<'a> {
             .filter(|question| question.saved().is_none())
     }
 
-    /// The rankings that lost something to `losses`, and what each lost. The recording names no
-    /// App for a refused process, so only all Apps together count it.
+    /// The rankings that lost something to `losses`, and what each lost. The recording names
+    /// neither the App nor the pid of a refused process, so only a question about every process
+    /// counts it.
     pub(super) fn lost(self, losses: &Losses) -> impl Iterator<Item = (Ranking<'a>, Losses)> {
         self.rankings().filter_map(move |ranking| {
-            let lost = if ranking.question.app.is_none() {
+            let question = ranking.question;
+            let lost = if question.app.is_none() && question.counts_every_process() {
                 *losses
             } else {
                 Losses {
@@ -59,6 +61,9 @@ pub struct Question {
     by: By,
     /// The key of the one App it asks about, none where it asks about every App.
     app: Option<(KeyKind, Vec<u8>)>,
+    /// The text, in lowercase, that the name of a process's executable or App must hold.
+    name: Option<String>,
+    pid: Option<i32>,
 }
 
 /// What the owners a question ranks are.
@@ -67,6 +72,9 @@ pub enum By {
     App,
     /// Each executable name, which processes of several Apps may share.
     Executable,
+    /// Each process, once for each program it ran. What macOS gives of the processes it refuses
+    /// counts beside them for the executable's name it stands for.
+    Process,
 }
 
 /// Whose saved sums answer a question: every App's, those of the process groups of the App whose
@@ -95,6 +103,8 @@ impl Question {
             measures: measures.to_vec(),
             by,
             app: None,
+            name: None,
+            pid: None,
         }
     }
 
@@ -103,6 +113,31 @@ impl Question {
     pub fn of_app(self, app: (KeyKind, Vec<u8>)) -> Self {
         Self {
             app: Some(app),
+            ..self
+        }
+    }
+
+    /// The question about the processes alone whose executable or App shows a name that holds
+    /// `text` in any case, a bundle's name without its ".app".
+    ///
+    /// # Panics
+    ///
+    /// Where `text` is empty.
+    #[must_use]
+    pub fn named(self, text: &str) -> Self {
+        assert!(!text.is_empty());
+        Self {
+            name: Some(text.to_lowercase()),
+            ..self
+        }
+    }
+
+    /// The question about the processes of pid `pid` alone, one after another where macOS gave it
+    /// to several.
+    #[must_use]
+    pub fn of_process(self, pid: i32) -> Self {
+        Self {
+            pid: Some(pid),
             ..self
         }
     }
@@ -119,21 +154,31 @@ impl Question {
         self.app.as_ref()
     }
 
+    pub(super) fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
+    pub(super) fn pid(&self) -> Option<i32> {
+        self.pid
+    }
+
+    /// Whether it counts every process of the Apps it asks about.
+    pub(super) fn counts_every_process(&self) -> bool {
+        self.name.is_none() && self.pid.is_none()
+    }
+
     /// Whose saved sums answer it, none where a file keeps no sums of one of its measures or its
     /// owners. Its measures then all come from the rows, since they take one pass together.
     pub(super) fn saved(&self) -> Option<Owners<'_>> {
-        if self
-            .measures
-            .iter()
-            .any(|&measure| measure >= MEASURES.len())
-        {
+        let measures = &self.measures;
+        if !self.counts_every_process() || measures.iter().any(|&index| index >= MEASURES.len()) {
             return None;
         }
         match (self.by, &self.app) {
             (By::App, None) => Some(Owners::Apps),
             (By::App, Some(app)) => Some(Owners::App(app)),
             (By::Executable, Some(app)) => Some(Owners::GroupsOf(app)),
-            (By::Executable, None) => None,
+            (By::Executable, None) | (By::Process, _) => None,
         }
     }
 
