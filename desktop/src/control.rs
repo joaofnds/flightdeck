@@ -21,7 +21,7 @@ use objc2_app_kit::NSApplication;
 use objc2_foundation::NSString;
 use serde_json::{Value, json};
 
-use crate::live_dashboard::LiveDashboard;
+use crate::live_dashboard::{LiveDashboard, Move};
 use crate::live_routes::ROUTES;
 
 /// The longest command line the socket reads, which bounds each read.
@@ -997,7 +997,12 @@ fn execute_range(
     window: &mut Window,
     cx: &mut App,
 ) -> Result<Value, String> {
-    match word(words, 1)? {
+    let asked = word(words, 1)?;
+    let step = Move::ALL.into_iter().find(|step| step.word() == asked);
+    if let Some(step) = step {
+        return execute_move_in_time(step, dashboard, cx);
+    }
+    match asked {
         "menu" | "input" | "extended" => return execute_time_menu(words, dashboard, window, cx),
         "less" => dashboard.update(cx, |dashboard, cx| dashboard.range_custom_step(-1, cx)),
         "more" => dashboard.update(cx, |dashboard, cx| dashboard.range_custom_step(1, cx)),
@@ -1012,6 +1017,25 @@ fn execute_range(
             dashboard.update(cx, |dashboard, cx| dashboard.set_range(range, cx));
         }
     }
+
+    Ok(Value::Null)
+}
+
+/// Makes `step` as its button and key on a board do, and refuses where they do nothing, so a
+/// caller never takes an unchanged range for a moved one.
+fn execute_move_in_time(
+    step: Move,
+    dashboard: &Entity<LiveDashboard>,
+    cx: &mut App,
+) -> Result<Value, String> {
+    let page = dashboard.read(cx);
+    if !page.board_shown() {
+        return Err("only a board moves through time so".into());
+    }
+    if !page.time_move_leads(step) {
+        return Err(format!("{} leads nowhere from here", step.word()));
+    }
+    dashboard.update(cx, |page, cx| page.time_move(step, cx));
 
     Ok(Value::Null)
 }
@@ -1041,9 +1065,11 @@ const HELP: &[&str] = &[
     "range MINUTES|less|more|reset|extended",
     "range menu",
     "range input YYYY-MM-DD HH:MM:SS [±HHMM]",
+    "range input WORDS",
     "range at UNIX_SECOND",
     "range pan SIGNED_SECONDS",
     "range previous|zoom-in|zoom-out",
+    "range back|forward|earlier|later|narrower|wider",
     "state",
     "page",
     "chart PANEL_ID",

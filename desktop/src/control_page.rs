@@ -13,7 +13,7 @@ use crate::live_app_charts::Metric;
 use crate::live_app_views::AppColumn;
 use crate::live_chart_view::inspector::{CHART_DATA_HEADINGS, CHART_DATA_NO_LINE};
 use crate::live_chart_view::{AbsentChart, chart_legend_key};
-use crate::live_dashboard::{LiveDashboard, Picker, Row};
+use crate::live_dashboard::{LiveDashboard, Move, Picker, Row};
 use crate::live_presentation::Quantity;
 use crate::live_rankings::view as rankings_view;
 use crate::live_sections::Section;
@@ -53,6 +53,7 @@ impl LiveDashboard {
             "range": self.range_label(),
             "range_minutes": self.range_custom_minutes(),
             "range_resets": self.range_resets(),
+            "range_moves": self.page_report_moves(),
             "first_second": window.map(|window| window.first),
             "last_second": window.map(|window| window.first + window.span - 1),
             "shown_second": self.shown_second(),
@@ -64,6 +65,19 @@ impl LiveDashboard {
             "settings": self.page_report_settings(cx),
             "process": self.process_report(),
         })
+    }
+
+    /// The moves through time that lead anywhere from here on a board, by the words the `range`
+    /// command takes, null on a page without them.
+    fn page_report_moves(&self) -> Value {
+        if !self.board_shown() {
+            return Value::Null;
+        }
+        let steps = Move::ALL.into_iter();
+        steps
+            .filter(|step| self.time_move_leads(*step))
+            .map(Move::word)
+            .collect()
     }
 
     /// What Settings shows, null while it is closed: whether the fans move, whether the control

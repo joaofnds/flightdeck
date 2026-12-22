@@ -4370,6 +4370,62 @@ fn a_window_over_a_stated_recording_ranks_the_apps_stated(cx: &mut TestAppContex
     harness.teardown();
 }
 
+#[gpui::test]
+fn a_board_moves_through_time_by_command(cx: &mut TestAppContext) {
+    // Goal: every move a board's buttons and keys make can be sent, and one that leads nowhere is
+    // refused, so no caller takes an unchanged range for a moved one.
+    // Method: widen a followed range, move it earlier, go back twice, then forward, and read
+    // which moves the page says lead anywhere at both ends.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.draw_every_reading_to(172_799);
+    driver.result("navigate everything");
+    driver.result("range 1");
+    let start = driver.page();
+    assert_eq!(start["last_second"], 172_799);
+    let refused = driver.send("range later").unwrap();
+    assert!(
+        refused.contains("later leads nowhere from here"),
+        "{refused}"
+    );
+
+    driver.result("range wider");
+    driver.result("range earlier");
+
+    let moved = driver.page();
+    assert_eq!(moved["first_second"], 172_799 - 119 - 60);
+    assert_eq!(moved["last_second"], 172_799 - 60);
+    driver.result("range back");
+    driver.result("range back");
+    assert_eq!(driver.page()["first_second"], start["first_second"]);
+    driver.result("range forward");
+    let forward = driver.page();
+    assert_eq!(forward["first_second"], 172_799 - 119);
+    let leading = forward["range_moves"].as_array().unwrap();
+    assert!(leading.contains(&serde_json::json!("forward")));
+    assert!(!leading.contains(&serde_json::json!("later")));
+    harness.teardown();
+}
+
+#[gpui::test]
+fn words_typed_by_command_show_their_range(cx: &mut TestAppContext) {
+    // Goal: a check can type the words a user would.
+    // Method: open the board's ranges, type two hours and press Return.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.draw_every_reading_to(172_799);
+    driver.result("navigate everything");
+
+    driver.result("range menu");
+    driver.result("range input past 2 hours");
+    driver.result("key enter");
+
+    let page = driver.page();
+    assert_eq!(page["last_second"], 172_799);
+    assert_eq!(page["first_second"], 172_799 - 7_199);
+    harness.teardown();
+}
+
 struct ControlHarness {
     driver: ControlDriver,
 }

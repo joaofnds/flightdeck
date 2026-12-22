@@ -5,7 +5,7 @@ use gpui::{Context, Div, IntoElement, MouseButton, Stateful, div, prelude::*, px
 use super::{Icon, icon, move_window};
 use crate::charts;
 use crate::live_board::ink;
-use crate::live_dashboard::LiveDashboard;
+use crate::live_dashboard::{LiveDashboard, Move};
 use crate::live_presentation::clock;
 use crate::time_range::Range;
 
@@ -38,7 +38,7 @@ impl LiveDashboard {
 
     fn board_time(&self, cx: &mut Context<Self>) -> Div {
         let picker = self
-            .time_picker(cx)
+            .time_picker()
             .h(px(CONTROL_HEIGHT))
             .min_w(px(RANGE_WIDTH_MIN))
             .px(px(10.0))
@@ -46,6 +46,7 @@ impl LiveDashboard {
             .rounded(px(6.0))
             .bg(rgb(ink::MODULE))
             .hover(|style| style.bg(rgb(ink::RAISED)))
+            .on_click(cx.listener(|page, _, window, cx| page.board_ranges_toggle(window, cx)))
             .child(
                 div()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -56,23 +57,21 @@ impl LiveDashboard {
                 self.board_range_ends()
                     .map(|ends| div().ml_auto().text_color(rgb(ink::LABEL)).child(ends)),
             );
-        let reset = self.range_resets().then(|| {
-            control("board-range-reset", "Reset range")
-                .w(px(CONTROL_HEIGHT))
-                .justify_center()
-                .on_click(cx.listener(|page, _, _, cx| page.reset_range(cx)))
-                .child(icon(Icon::ZoomOut))
-        });
+        let ranges = self.board_ranges(cx);
+        let follow = self.board_follow(cx);
 
         div()
-            .relative()
             .flex()
             .flex_shrink_0()
             .items_center()
             .gap(px(4.0))
-            .child(picker)
-            .children(reset)
-            .child(self.board_follow(cx))
+            .child(self.board_move(Move::Back, cx))
+            .child(self.board_move(Move::Forward, cx))
+            .child(self.board_move(Move::Earlier, cx))
+            .child(div().relative().child(picker).children(ranges))
+            .child(self.board_move(Move::Later, cx))
+            .child(self.board_move(Move::Wider, cx))
+            .child(follow)
             .child(div().w(px(1.0)).h(px(18.0)).mx(px(6.0)).bg(rgb(ink::EDGE)))
             .child(
                 control("board-settings", "Settings")
@@ -80,7 +79,26 @@ impl LiveDashboard {
                     .on_click(cx.listener(|page, _, _, cx| page.open_settings(cx)))
                     .child("Settings"),
             )
-            .children(self.native.time_menu_open.then(|| self.time_menu(cx)))
+    }
+
+    /// The square button of one move, faint and out of the keyboard's way where it leads nowhere.
+    fn board_move(&self, step: Move, cx: &Context<Self>) -> Stateful<Div> {
+        let (id, label, shape) = match step {
+            Move::Back => ("board-back", "Back to the range before", Icon::Back),
+            Move::Forward => ("board-forward", "Forward to the range after", Icon::Forward),
+            Move::Earlier => ("board-earlier", "Earlier", Icon::Earlier),
+            Move::Later => ("board-later", "Later", Icon::Later),
+            Move::Wider => ("board-widen", "Zoom out", Icon::ZoomOut),
+            Move::Narrower => unreachable!("a drag on a chart zooms in"),
+        };
+        let button = control(id, label)
+            .w(px(CONTROL_HEIGHT))
+            .justify_center()
+            .child(icon(shape));
+        if !self.time_move_leads(step) {
+            return button.tab_stop(false).opacity(0.35);
+        }
+        button.on_click(cx.listener(move |page, _, _, cx| page.time_move(step, cx)))
     }
 
     /// Whether the charts follow the newest second, which a press starts or stops.

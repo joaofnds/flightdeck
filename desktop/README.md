@@ -225,6 +225,14 @@ Madrid. Escape dismisses the picker. Use the latest-reading button to follow Liv
 - `range zoom-in` halves the duration and `range zoom-out` doubles it. Both keep the
   pinned reading. `live` follows the newest tick again at the chosen width.
 
+On the Everything dashboard the picker's field takes words instead: a length such as `2h` or
+`past 30 minutes`, two times such as `14:00 - 15:30`, one time, `yesterday` or `all`. `range
+input WORDS` types them once `range menu` has opened the list. `range back|forward` returns to the
+ranges shown before, `range earlier|later` moves the range by half its length, and `range
+narrower|wider` halves or doubles it, as Command-Z, Shift-Command-Z, the arrow keys, plus and
+minus do. `page` answers under `range_moves` which of them lead anywhere, and the others are
+refused.
+
 Use the long chart to locate an interval. Zoom to an hour or less for exact App
 and process group peaks or coverage of a whole group over the interval. Pinning
 a reading still gives that tick's detail on a longer chart.

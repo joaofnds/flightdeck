@@ -47,12 +47,14 @@ impl LiveDashboard {
         second: u64,
         cx: &mut Context<Self>,
     ) {
-        // A held tick names its run too. Replacing it with a wall second
-        // would select a different reading after a restart in that second.
-        if self.pinned_second() != Some(second) {
-            self.pin_second(second, cx);
-        }
-        self.set_range(range, cx);
+        self.range_changed_by(cx, |page, cx| {
+            // A held tick names its run too. Replacing it with a wall second
+            // would select a different reading after a restart in that second.
+            if page.pinned_second() != Some(second) {
+                page.pin_second(second, cx);
+            }
+            page.range_apply(range, cx);
+        });
     }
 
     /// Starts selecting a stretch on `chart`, from the second under the pointer.

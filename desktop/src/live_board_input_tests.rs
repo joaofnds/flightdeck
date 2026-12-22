@@ -7,6 +7,9 @@ use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::close_dashboard_window;
 use crate::live_projection::EVERYTHING_ROUTE;
 
+#[path = "live_board_time_tests.rs"]
+mod time;
+
 struct Board {
     page: Entity<LiveDashboard>,
     context: VisualTestContext,

@@ -173,10 +173,13 @@ pub struct LiveDashboard {
     /// when it was held, while it holds one. It stays private to the page, which lets go of it
     /// only through `hold_let_go`.
     hold: Option<hold::Hold>,
+    /// The ranges back and forward return to.
+    views: board_time::ViewHistory,
 }
 
 pub(crate) struct WindowState {
     request: Request,
+    views: board_time::ViewHistory,
     range: crate::time_range::Range,
     pinning: Pinning,
     hidden: Vec<String>,
@@ -402,6 +405,7 @@ impl LiveDashboard {
             interval: None,
             pinning: Pinning::Unpinned,
             hold: None,
+            views: board_time::ViewHistory::default(),
         }
     }
 
@@ -409,6 +413,7 @@ impl LiveDashboard {
         self.files_live_again();
         WindowState {
             request: self.request.clone(),
+            views: std::mem::take(&mut self.views),
             range: self.range,
             pinning: self.pinning,
             hidden: self.hidden.clone(),
@@ -426,6 +431,7 @@ impl LiveDashboard {
         dashboard.files_restore(state.files);
         dashboard.incident = state.incident;
         dashboard.range = state.range;
+        dashboard.views = state.views;
         dashboard.pinning = state.pinning;
         dashboard.hidden = state.hidden;
         dashboard.hold = state.hold;
@@ -578,6 +584,7 @@ impl LiveDashboard {
         self.hold_let_go();
         // The new recording's page follows its newest second, so nothing stays pinned.
         self.pinning = Pinning::Unpinned;
+        self.views = board_time::ViewHistory::default();
         self.picker = None;
         self.cpu_inspection = None;
         self.native.alternative_page = 0;
@@ -614,11 +621,13 @@ impl LiveDashboard {
                 return;
             }
         }
-        if let crate::time_range::Range::Between { first, last } = self.range {
-            self.range = crate::time_range::Range::seconds(last - first + 1);
-        }
-        self.request.second = second;
-        self.select(cx);
+        self.range_changed_by(cx, |page, cx| {
+            if let crate::time_range::Range::Between { first, last } = page.range {
+                page.range = crate::time_range::Range::seconds(last - first + 1);
+            }
+            page.request.second = second;
+            page.select(cx);
+        });
     }
 
     /// The second Pause holds: none where the page holds a second, so it follows the newest
@@ -739,6 +748,11 @@ impl LiveDashboard {
 
     /// Shows `range`, which a menu choice or a drag picked, without asking for another reading.
     pub(crate) fn set_range(&mut self, range: crate::time_range::Range, cx: &mut Context<Self>) {
+        self.range_changed_by(cx, |page, cx| page.range_apply(range, cx));
+    }
+
+    /// Lays the charts out over `range`, which its caller keeps the view before it for.
+    pub(crate) fn range_apply(&mut self, range: crate::time_range::Range, cx: &mut Context<Self>) {
         self.native.cancel_open();
         self.leave_processes();
         self.range = range;
@@ -757,11 +771,13 @@ impl LiveDashboard {
     /// Shows a stretch the reader selected, and holds the view at the newest second so the
     /// stretch stays where it was drawn.
     pub(crate) fn select_range(&mut self, range: crate::time_range::Range, cx: &mut Context<Self>) {
-        self.hold_second(cx);
-        if self.board_shown() {
-            self.hold_range_end(range, cx);
-        }
-        self.set_range(range, cx);
+        self.range_changed_by(cx, |page, cx| {
+            page.hold_second(cx);
+            if page.board_shown() {
+                page.hold_range_end(range, cx);
+            }
+            page.range_apply(range, cx);
+        });
     }
 
     /// Holds the last second of `range` unless the user picked a second inside it. A board's
@@ -783,10 +799,12 @@ impl LiveDashboard {
 
     /// Goes back to the whole history, following the newest second.
     pub(crate) fn reset_range(&mut self, cx: &mut Context<Self>) {
-        self.hold_let_go();
-        self.request.second = None;
-        self.pinning = Pinning::Unpinned;
-        self.set_range(crate::time_range::Range::History, cx);
+        self.range_changed_by(cx, |page, cx| {
+            page.hold_let_go();
+            page.request.second = None;
+            page.pinning = Pinning::Unpinned;
+            page.range_apply(crate::time_range::Range::History, cx);
+        });
     }
 
     /// Holds the second now shown, as Pause does, so the view stops following without
@@ -878,6 +896,10 @@ fn status_at_newest(newest: u64, now: SystemTime) -> String {
 #[path = "live_files_chart.rs"]
 mod files_chart;
 pub(crate) use files_chart::{Clock, page_app_key};
+
+#[path = "live_board_time.rs"]
+mod board_time;
+pub(crate) use board_time::Move;
 
 #[path = "live_hold.rs"]
 mod hold;
@@ -1000,6 +1022,7 @@ impl LiveDashboard {
                     cx.stop_propagation();
                 }
             }))
+            .on_key_down(cx.listener(Self::board_keyboard))
             .on_mouse_move(cx.listener(|this, _: &gpui::MouseMoveEvent, _, _| {
                 this.pointer = crate::live_hover::controller::PointerPlace::InsideWindow;
             }))

@@ -902,6 +902,17 @@ impl LiveDashboard {
         Some(newest_wall_ns / NANOSECONDS_PER_SECOND) // floors to the second it was taken in
     }
 
+    /// The second a recorder that still runs has read by now, which is the one before the clock's.
+    /// None over a saved recording, which grows no further.
+    pub(crate) fn files_live_second(&self) -> Option<u64> {
+        let chart = self.files_chart.as_ref()?;
+        if chart.source() != SourceMode::Live {
+            return None;
+        }
+        let now = (chart.window.clock)().duration_since(UNIX_EPOCH).ok()?;
+        now.as_secs().checked_sub(1)
+    }
+
     /// Age of the reading, measured from its own timestamp even on a chart of long means.
     pub(crate) fn latest_age(&self, now: SystemTime) -> Option<Duration> {
         let newest = self.files_chart_shown()?.newest_wall_ns?;

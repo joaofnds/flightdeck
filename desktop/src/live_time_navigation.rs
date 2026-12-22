@@ -11,6 +11,25 @@ use crate::time_range::Navigation;
 
 const FORMAT: &str = "YYYY-MM-DD HH:MM:SS";
 
+const LOCAL_FIELD: Field = Field {
+    id: "time-local",
+    accessibility_id: "time-local",
+    label: "Local date and time",
+    placeholder: FORMAT,
+    hint: FORMAT,
+    width: 222.0,
+};
+const WORDS_HINT: &str = "Type a range, such as 2h or 14:00 - 15:30";
+/// The board's field, which takes a range in words.
+const WORDS_FIELD: Field = Field {
+    id: "range-words",
+    accessibility_id: "range-words",
+    label: "Range",
+    placeholder: WORDS_HINT,
+    hint: WORDS_HINT,
+    width: 296.0,
+};
+
 pub(crate) struct TimeNavigation {
     pub(crate) field: Entity<TextInput>,
     _subscription: Subscription,
@@ -24,20 +43,11 @@ impl LiveDashboard {
         if self.view_window().is_none() {
             return;
         }
+        let words = self.board_shown();
         let current = self.pinned_second().or_else(|| self.shown_second());
         let field = cx.new(|cx| {
-            let mut field = TextInput::new(
-                Field {
-                    id: "time-local",
-                    accessibility_id: "time-local",
-                    label: "Local date and time",
-                    placeholder: FORMAT,
-                    hint: FORMAT,
-                    width: 222.0,
-                },
-                cx,
-            );
-            if let Some(text) = current.and_then(local_text) {
+            let mut field = TextInput::new(if words { WORDS_FIELD } else { LOCAL_FIELD }, cx);
+            if let Some(text) = current.filter(|_| !words).and_then(local_text) {
                 assert!(field.text.replace(&crate::native_text::Edit {
                     replacement_range: None,
                     text: &text,
@@ -51,11 +61,14 @@ impl LiveDashboard {
             if !page.native.time_menu_open {
                 return;
             }
-            if field
-                .update(cx, |field, _| field.submission.take())
-                .is_some()
-            {
-                page.jump_to_time(cx);
+            let submitted = field.update(cx, |field, _| field.submission.take());
+            if let Some(text) = submitted {
+                if page.board_shown() {
+                    let result = page.show_words(&text, cx);
+                    page.move_window_done(result, cx);
+                } else {
+                    page.jump_to_time(cx);
+                }
             } else if let Some(navigation) = &mut page.native.navigation {
                 navigation.jump = None;
                 if navigation.error.take().is_some() {
@@ -181,7 +194,7 @@ pub(crate) fn local_text(second: u64) -> Option<String> {
 
 /// A wall time can be skipped or repeated. Try the offsets on both sides of the
 /// date and keep only those that round trip through the Mac's time zone.
-fn local_second(text: &str) -> Result<u64, String> {
+pub(crate) fn local_second(text: &str) -> Result<u64, String> {
     let mut words = text.split_whitespace();
     let invalid = || format!("Use {FORMAT}.");
     let date = words

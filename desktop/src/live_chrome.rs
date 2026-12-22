@@ -15,6 +15,8 @@ pub(crate) const SIDEBAR_WIDTH: f32 = 164.0;
 
 #[path = "live_board_bar.rs"]
 mod board_bar;
+#[path = "live_board_ranges.rs"]
+mod board_ranges;
 
 const SELECTED: u32 = 0x0057_94f2;
 const RAISED: u32 = 0x002c_2f35;
@@ -349,7 +351,7 @@ impl LiveDashboard {
     /// holds the native inspection and recording controls the prototype has no room for.
     fn time_controls(&self, trailing: AnyElement, cx: &mut Context<Self>) -> impl IntoElement {
         let picker = self
-            .time_picker(cx)
+            .time_picker()
             .min_w_0()
             .gap(px(8.0))
             .min_h(px(44.0))
@@ -360,6 +362,7 @@ impl LiveDashboard {
             .border_color(charts::alpha(TEXT, 0.12))
             .cursor_pointer()
             .hover(|style| style.bg(rgb(RAISED)))
+            .on_click(cx.listener(|page, _, _, cx| page.toggle_time_menu(cx)))
             .child(icon(Icon::Calendar))
             .child(div().min_w_0().child(self.range_label()))
             .child(icon(Icon::Chevron));
@@ -381,7 +384,7 @@ impl LiveDashboard {
     }
 
     /// The control that opens the time menu, for its page to dress.
-    fn time_picker(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    fn time_picker(&self) -> gpui::Stateful<Div> {
         let trigger = Rc::clone(&self.native.time_picker_bounds);
         div()
             .id("time-range")
@@ -401,9 +404,6 @@ impl LiveDashboard {
             .items_center()
             .focusable()
             .tab_stop(true)
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.toggle_time_menu(cx);
-            }))
     }
 
     pub(crate) fn toggle_time_menu(&mut self, cx: &mut Context<Self>) {
@@ -553,9 +553,13 @@ fn menu_heading(label: &'static str) -> impl IntoElement {
 
 #[derive(Clone, Copy)]
 enum Icon {
+    Back,
     Calendar,
     Chevron,
+    Earlier,
     Follow,
+    Forward,
+    Later,
     Latest,
     Pause,
     ZoomOut,
@@ -621,6 +625,12 @@ fn icon(shape: Icon) -> AnyElement {
             let at = |x: f32, y: f32| point(bounds.origin.x + unit * x, bounds.origin.y + unit * y);
             let mut path = PathBuilder::stroke(px(1.5));
             match shape {
+                Icon::Back => icon_turn(&mut path, at, unit),
+                Icon::Forward => icon_turn(&mut path, |x, y| at(24.0 - x, y), -unit),
+                Icon::Earlier => {
+                    icon_line(&mut path, [at(14.5, 6.5), at(9.0, 12.0), at(14.5, 17.5)]);
+                }
+                Icon::Later => icon_line(&mut path, [at(9.5, 6.5), at(15.0, 12.0), at(9.5, 17.5)]),
                 Icon::Calendar => icon_calendar(&mut path, at),
                 Icon::Chevron => {
                     path.move_to(at(7.0, 10.0));
@@ -648,6 +658,23 @@ fn icon(shape: Icon) -> AnyElement {
     .size(px(ICON_SIZE))
     .flex_shrink_0()
     .into_any_element()
+}
+
+fn icon_line(path: &mut PathBuilder, points: [Point<Pixels>; 3]) {
+    path.move_to(points[0]);
+    path.line_to(points[1]);
+    path.line_to(points[2]);
+}
+
+/// An arrow that turns back to the left, or to the right where `unit` is negative and `at`
+/// mirrors.
+fn icon_turn(path: &mut PathBuilder, at: impl Fn(f32, f32) -> Point<Pixels>, unit: Pixels) {
+    icon_line(path, [at(9.0, 4.5), at(4.5, 9.0), at(9.0, 13.5)]);
+    path.move_to(at(5.0, 9.0));
+    path.line_to(at(15.0, 9.0));
+    let radii = point(unit.abs() * 4.5, unit.abs() * 4.5);
+    path.arc_to(radii, px(0.0), false, unit > px(0.0), at(15.0, 18.0));
+    path.line_to(at(10.5, 18.0));
 }
 
 fn icon_calendar(path: &mut PathBuilder, at: impl Fn(f32, f32) -> Point<Pixels>) {

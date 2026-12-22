@@ -10,6 +10,9 @@ const RAISED: u32 = 0x002c_2f35;
 impl LiveDashboard {
     /// What the picker reads: the stretch the charts show.
     pub(crate) fn range_label(&self) -> String {
+        if self.board_shown() && self.shows_everything() {
+            return "Whole recording".into();
+        }
         self.displayed_range().label(&self.picker_anchor())
     }
 

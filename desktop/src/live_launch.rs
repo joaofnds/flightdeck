@@ -262,7 +262,7 @@ fn create_dashboard(
     entity.update(cx, |dashboard, cx| {
         dashboard.reveal_hardware = start.hardware;
         if !restored {
-            dashboard.set_range(range, cx);
+            dashboard.range_apply(range, cx);
         }
     });
     if let Err(error) = collection::start_timer(&entity, cx) {
