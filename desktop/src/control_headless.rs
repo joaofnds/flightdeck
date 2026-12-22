@@ -9,12 +9,15 @@ use std::sync::{Arc, mpsc};
 
 use gpui::{TestAppContext, WindowOptions};
 use recording_files::ReadError;
+use recording_files::lifecycle::sensitive::descriptors::{Source, Store};
 use recording_files::read::recording_check;
+use recording_files::retention::RetentionPeriod;
 use serde_json::json;
 
 use super::{
     CommandSender, HELP, LINE_LIMIT, READING_POLL, command_channel, failure, install, success,
 };
+use crate::descriptor_trial::{Replay, Trial};
 
 #[cfg(test)]
 #[path = "control_headless_tests.rs"]
@@ -74,7 +77,7 @@ fn open_pages(recording: &Path) -> Result<Pages, String> {
     Pages::open(recording)
 }
 
-pub(crate) struct DescriptorAccess(pub Arc<crate::descriptor_trial::Trial>);
+pub(crate) struct DescriptorAccess(pub Arc<Trial>);
 impl gpui::Global for DescriptorAccess {}
 
 // Read the single request before capture and discard all files before writing
@@ -89,24 +92,32 @@ pub fn run_trial(mode: &str) -> Result<(), String> {
     if line.trim() != "page" {
         return Err("a descriptor trial takes one page command".into());
     }
-    let trial = Arc::new(crate::descriptor_trial::create(mode)?);
-    let answer = trial_page(&trial);
+    let (trial, replay) = crate::descriptor_trial::create(mode)?;
+    let trial = Arc::new(trial);
+    let answer = trial_page(&trial, replay);
     std::fs::remove_dir_all(&trial.root)
         .map_err(|error| format!("trial cleanup failed: {}", error.kind()))?;
     writeln!(io::stdout().lock(), "{}", answer?).map_err(|error| error.to_string())
 }
 
-fn trial_page(trial: &Arc<crate::descriptor_trial::Trial>) -> Result<String, String> {
+fn trial_page(trial: &Arc<Trial>, replay: Replay) -> Result<String, String> {
+    let mut pages = trial_pages(trial)?;
+    trial_inspect(&mut pages, trial.history.seconds[0], &trial.processes[0])?;
+
+    match replay {
+        Replay::Only(_) | Replay::Both => Ok(pages.answer("page")),
+        Replay::History { withdraw } => trial_history(pages, trial, withdraw),
+    }
+}
+
+fn trial_pages(trial: &Arc<Trial>) -> Result<Pages, String> {
     let mut pages = open_pages(&trial.recording)?;
     pages
         .context
         .update(|cx| cx.set_global(DescriptorAccess(Arc::clone(trial))));
     trial_command(&mut pages, "navigate apps")?;
-    trial_inspect(&mut pages, trial.history.seconds[0], &trial.processes[0])?;
-    if trial.processes.len() == 1 {
-        return Ok(pages.answer("page"));
-    }
-    trial_history(&mut pages, trial)
+
+    Ok(pages)
 }
 
 fn trial_command(pages: &mut Pages, command: &str) -> Result<(), String> {
@@ -172,12 +183,10 @@ fn trial_history_exit(pages: &mut Pages, first: &str) -> Result<serde_json::Valu
 }
 
 fn trial_history(
-    pages: &mut Pages,
-    trial: &crate::descriptor_trial::Trial,
+    mut session: Pages,
+    trial: &Arc<Trial>,
+    withdraw: Source,
 ) -> Result<String, String> {
-    use recording_files::lifecycle::sensitive::descriptors::{Source, Store};
-    use recording_files::retention::RetentionPeriod;
-
     let [first, second] = trial.processes.as_slice() else {
         unreachable!()
     };
@@ -185,6 +194,8 @@ fn trial_history(
     else {
         unreachable!()
     };
+
+    let pages = &mut session;
     let mut history = json!({
         "second_start_ticks": trial.history.second_start_ticks,
         "second_exit_ticks": trial.history.second_exit_ticks,
@@ -222,19 +233,35 @@ fn trial_history(
         history[name] = trial_counts(pages)?;
     }
 
-    // Keep the card open. The next page must recheck the original grant.
-    let now = (trial.clock)().map_err(|_| "cannot read trial clock")?;
-    Store::open_minutes(
-        &trial.root,
-        Source::Files,
-        trial.files?,
-        &now,
-        RetentionPeriod::DEFAULT,
-    )
-    .and_then(|mut store| store.revoke())
-    .map_err(|_| "cannot withdraw trial file access")?;
+    // The open card must lose access without another search.
+    trial_history_withdraw(trial, withdraw)?;
     history["withdrawn"] = trial_counts(pages)?;
+    trial_command(pages, "process apps")?;
+    trial_inspect(pages, *after, second)?;
+    history["second_withdrawn"] = trial_counts(pages)?;
+    drop(session);
+
+    // Give a fresh desktop the same grants, including the one just withdrawn.
+    let mut reopened = trial_pages(trial)?;
+    trial_inspect(&mut reopened, *before, first)?;
+    history["reopened"]["first_before"] = trial_counts(&mut reopened)?;
+    trial_command(&mut reopened, "process apps")?;
+    trial_inspect(&mut reopened, *after, second)?;
+    history["reopened"]["second_after"] = trial_counts(&mut reopened)?;
+
     Ok(success(&history))
+}
+
+fn trial_history_withdraw(trial: &Trial, source: Source) -> Result<(), String> {
+    let grant = match source {
+        Source::Files => trial.files?,
+        Source::Network => trial.network?,
+    };
+    let now = (trial.clock)().map_err(|_| "cannot read trial clock")?;
+
+    Store::open_minutes(&trial.root, source, grant, &now, RetentionPeriod::DEFAULT)
+        .and_then(|mut store| store.revoke())
+        .map_err(|_| format!("cannot withdraw trial access to {source:?}"))
 }
 
 /// Answers each line of `input` with one line of `output`, until the input ends.

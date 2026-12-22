@@ -123,10 +123,24 @@ mod automation {
     #[test]
     fn held_descriptors_follow_the_selected_process_and_second_after_exit() {
         // The second child exits after its ordinary sample but before its scan.
-        // Check both cards across the gap and exit, then revisit earlier holds.
+        // Check both cards across the gap and exit, then withdraw file access.
+        let reply = held_descriptors_history("history");
+
+        assert_eq!(reply, held_descriptors_expected("files"));
+    }
+
+    #[test]
+    fn held_descriptors_keep_only_files_after_network_access_is_withdrawn() {
+        // Withdraw network access instead and reopen both holds with the original grants.
+        let reply = held_descriptors_history("history-revoke-network");
+
+        assert_eq!(reply, held_descriptors_expected("network"));
+    }
+
+    fn held_descriptors_history(mode: &str) -> Value {
         let output = Command::new(env!("CARGO_BIN_EXE_flightctl"))
             .env_remove(scratch::RETAIN)
-            .args(["--descriptor-trial", "history", "--command", "page"])
+            .args(["--descriptor-trial", mode, "--command", "page"])
             .output()
             .unwrap();
 
@@ -143,12 +157,20 @@ mod automation {
                 assert!(!line.contains(hidden));
             }
         }
-        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+
+    fn held_descriptors_expected(withdrawn: &str) -> Value {
         let first = held_descriptors_counts(6, 2);
         let second = held_descriptors_counts(13, 9);
         let missing = serde_json::json!({"status":"No observation"});
+        let mut first_remaining = first.clone();
+        let mut second_remaining = second.clone();
+        first_remaining[withdrawn] = serde_json::json!({"status":"Denied"});
+        second_remaining[withdrawn] = serde_json::json!({"status":"Denied"});
+
         // Check the whole reply so an extra field cannot disclose a path or port.
-        let expected = serde_json::json!({"ok":true, "result":{
+        serde_json::json!({"ok":true, "result":{
             "second_start_ticks":[2], "second_exit_ticks":[6],
             "before_start": {
                 "listed":1, "second_present":false, "first":held_descriptors_counts(5, 1)
@@ -174,9 +196,10 @@ mod automation {
             "second_revisited": second,
             "gap": {"files":missing, "network":missing},
             "revisited": first,
-            "withdrawn": {"files":{"status":"Denied"}, "network":first["network"]}
-        }});
-        assert_eq!(reply, expected);
+            "withdrawn": first_remaining,
+            "second_withdrawn": second_remaining,
+            "reopened": {"first_before":first_remaining, "second_after":second_remaining}
+        }})
     }
 
     fn held_descriptors_counts(files: u32, listeners: u32) -> Value {

@@ -350,10 +350,12 @@ A network count includes listeners. Coverage describes the whole scan.
 An off or unavailable choice has no count. No command reveals a path,
 address or port. The installed bundle excludes the trial.
 
-To check switching processes and seconds in one desktop session, run
+To check historical readings and withdraw each permission independently,
+run both commands. Each creates its own recording.
 
 ```sh
 target/debug/flightctl --descriptor-trial history --command page
+target/debug/flightctl --descriptor-trial history-revoke-network --command page
 ```
 
 The ordinary collector detects the children and their events. Its sweep
@@ -381,9 +383,17 @@ opens the recording.
 
 When only the first child appears, the command also checks that the
 search refuses the second child's key. `second_revisited` returns to
-`second_after` and `revisited` to `first_before`. `withdrawn` reads
-that same card after file access is revoked. Network counts stay visible.
-This mode returns only counts and availability for each hold.
+`second_after` and `revisited` to `first_before`.
+
+With the first card still open, `history` revokes access to files and local
+sockets. `history-revoke-network` revokes access to Internet sockets instead.
+Check `withdrawn` on that card and `second_withdrawn` on the second child's
+later card. The revoked source should report only `Denied`. The other source
+should keep its original counts.
+
+The trial then closes the desktop session and reopens the recording with
+the original grants. Under `reopened`, `first_before` and `second_after`
+should match `withdrawn` and `second_withdrawn` respectively.
 
 ### Timed windows
 

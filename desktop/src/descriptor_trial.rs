@@ -50,27 +50,39 @@ const WITHIN: Duration = Duration::from_secs(10);
 const PAIRS_MAX: usize = 8;
 
 #[derive(Clone, Copy)]
-enum Replay {
-    Single,
-    History,
+pub(crate) enum Replay {
+    Only(Source),
+    Both,
+    History { withdraw: Source },
 }
 
-pub fn create(mode: &str) -> Result<Trial, String> {
+pub(crate) fn create(mode: &str) -> Result<(Trial, Replay), String> {
     if std::env::var_os(scratch::RETAIN).is_some() {
         return Err("a descriptor trial cannot retain its scratch directory".into());
     }
-    if !matches!(mode, "files" | "network" | "both" | "history") {
-        return Err("choose files, network, both or history".into());
-    }
+
+    let replay = match mode {
+        "files" => Replay::Only(Source::Files),
+        "network" => Replay::Only(Source::Network),
+        "both" => Replay::Both,
+        "history" => Replay::History {
+            withdraw: Source::Files,
+        },
+        "history-revoke-network" => Replay::History {
+            withdraw: Source::Network,
+        },
+        _ => return Err("choose files, network, both, history or history-revoke-network".into()),
+    };
     create_recording_exclude_inherited().map_err(|error| error.to_string())?;
-    create_recording_child(|first| match mode {
-        "files" => capture(first, [Source::Files], Replay::Single),
-        "network" => capture(first, [Source::Network], Replay::Single),
-        "both" => capture(first, [Source::Files, Source::Network], Replay::Single),
-        "history" => capture(first, [Source::Files, Source::Network], Replay::History),
-        _ => unreachable!(),
+    let trial = create_recording_child(|first| match replay {
+        Replay::Only(source) => capture(first, [source], replay),
+        Replay::Both | Replay::History { .. } => {
+            capture(first, [Source::Files, Source::Network], replay)
+        }
     })
-    .map_err(|error| format!("descriptor trial failed: {error}"))
+    .map_err(|error| format!("descriptor trial failed: {error}"))?;
+
+    Ok((trial, replay))
 }
 
 struct Worker {
@@ -282,7 +294,7 @@ fn capture_ticks<const N: usize>(
         };
 
     let before = take(1, trial, None)?;
-    if matches!(replay, Replay::History) {
+    if matches!(replay, Replay::History { .. }) {
         capture_ticks_history(first, trial, before, take)?;
     }
     collector.stop_following()?;
