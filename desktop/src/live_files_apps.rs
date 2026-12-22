@@ -26,7 +26,9 @@ mod groups;
 #[path = "live_files_peaks.rs"]
 mod peaks;
 
-pub use board::{BoardApp, BoardRanks, BoardTable, EVERYTHING_ROUTE, board_ranked};
+pub use board::{
+    BoardApp, BoardRanks, BoardTable, EVERYTHING_ROUTE, board_leader, board_measure, board_ranked,
+};
 pub use groups::{ChosenGroups, page_app_groups, page_group_measures};
 
 /// The most Apps a chart by App draws on lines of their own. The others draw together as Other.

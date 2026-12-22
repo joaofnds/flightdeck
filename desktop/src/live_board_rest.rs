@@ -125,6 +125,7 @@ impl FilesChart {
             && selection.route == self.route
             && selection.laid == rest.laid
             && selection.reach_limit == rest.reach_limit
+            && self.programs_serve(selection.programs.as_ref())
             && selection.name.is_none()
             && selection.inspected.is_none()
             && rest.seconds.contains(&now.as_secs())
@@ -165,6 +166,7 @@ impl FilesChart {
         }
         (self.summary, self.rankings) = self.read_summary(EVERYTHING_ROUTE)?;
         self.board.second = self.read_board_second().map_err(FilesError::Read)?;
+        self.board.programs.second = self.programs_second().map_err(FilesError::Read)?;
         self.drawn_time(newest_wall_ns_before);
         self.last_read = LastRead::Succeeded;
         Ok(true)

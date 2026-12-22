@@ -184,12 +184,17 @@ pub(crate) struct Readings {
     pub(crate) fans: Option<Heard>,
     /// For the temperature, the App that kept the processor busy and its share of the work.
     pub(crate) busy: Option<(String, f32)>,
+    /// The program that did most of what the leading App did, and its part of that, none where the
+    /// App ran no other.
+    pub(crate) program: Option<(String, f32)>,
 }
 
 /// The age under which a recording is called young, since most of the chart is still empty.
 pub(crate) const YOUNG_SECONDS: u64 = 60;
 /// The cores under which the Mac counts as quiet.
 const QUIET_CORES: f32 = 0.8;
+/// The part of an App's work past which one program did it all, and naming it says nothing new.
+const PROGRAM_SHARE_ALL: f32 = 0.99;
 /// The longest range whose times read to the second.
 const SECONDS_READ_MAX: u64 = 300;
 /// The least part of a range without a reading worth a word, and the seconds that always are.
@@ -308,10 +313,27 @@ fn by_app(part: Part, readings: &Readings) -> Spoken {
     } else {
         format!("{name} {did} {most} {when}, {led} of it")
     };
-    Spoken {
-        headline,
-        lines: vec![whole_line],
+    let mut lines = vec![whole_line];
+    lines.extend(within(readings, leader).map(|program| vec![program]));
+    Spoken { headline, lines }
+}
+
+/// Which program used most of what `leader` did.
+fn within(readings: &Readings, leader: &Heard) -> Option<String> {
+    let (name, part) = readings.program.as_ref()?;
+    if *part >= PROGRAM_SHARE_ALL {
+        return None;
     }
+    let part = percent(*part);
+    Some(format!(
+        "Within {}, {} used the most, {part} of it.",
+        leader.name,
+        if name == flow::MAIN_PROGRAM {
+            "the main program"
+        } else {
+            name
+        }
+    ))
 }
 
 /// What the page says where macOS ties most of the part to no App, so none gets the headline.
@@ -345,7 +367,8 @@ fn of_no_app(
     }
     let mut lines = vec![owners];
     // The headline gives the mean already.
-    let rest: Vec<String> = whole_line.into_iter().skip(1).collect();
+    let mut rest: Vec<String> = whole_line.into_iter().skip(1).collect();
+    rest.extend(leader.and_then(|leader| within(readings, leader)));
     lines.extend((!rest.is_empty()).then_some(rest));
     Spoken {
         headline: format!("{mac} {reading}{average} {}", when.words),
@@ -358,22 +381,25 @@ fn memory(leader: Option<&Heard>, whole_line: Vec<String>, readings: &Readings) 
     let average = if when.second { "" } else { " on average" };
     let headline = match leader {
         Some(leader) => format!(
-            "{} held the most memory of any app {}, {}{average}",
+            "{} held the most memory {}, {}{average}",
             leader.name,
             when.words,
             Format::Gigabytes.reading(leader.value)
         ),
         None => format!("No single app held much memory {}", when.words),
     };
-    let mut lines = vec![whole_line];
-    lines.extend(readings.verdict.map(|level| {
+    let mut second = Vec::new();
+    second.extend(readings.verdict.map(|level| {
         let level = match level {
             0 => "normal",
             1 => "raised",
             _ => "critical",
         };
-        vec![format!("macOS reports {level} memory pressure.")]
+        format!("macOS reports {level} memory pressure.")
     }));
+    second.extend(leader.and_then(|leader| within(readings, leader)));
+    let mut lines = vec![whole_line];
+    lines.extend((!second.is_empty()).then_some(second));
     Spoken { headline, lines }
 }
 

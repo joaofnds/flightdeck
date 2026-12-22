@@ -27,10 +27,10 @@ pub(crate) mod board_charts;
 pub(crate) mod tests;
 
 pub use apps::{
-    APP_LIST_MEASURES, APP_LIST_ROUTE, AppColors, AppsPower, BoardApp, BoardTable, ChosenGroups,
-    EVERYTHING_ROUTE, OwnersDrawn, app_display_name, app_measures_join, app_name, board_ranked,
-    measure_index, page_app_groups, page_app_measures, page_app_totals, page_apps,
-    page_group_measures, page_total_lines, readout_app_measures,
+    APP_LIST_MEASURES, APP_LIST_ROUTE, AppColors, AppsPower, BoardApp, BoardRanks, BoardTable,
+    ChosenGroups, EVERYTHING_ROUTE, OwnersDrawn, app_display_name, app_measures_join, app_name,
+    board_leader, board_measure, board_ranked, measure_index, page_app_groups, page_app_measures,
+    page_app_totals, page_apps, page_group_measures, page_total_lines, readout_app_measures,
 };
 
 /// The Overview's plots' width at the default window, in a Retina display's device pixels

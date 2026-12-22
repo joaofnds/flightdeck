@@ -2,11 +2,13 @@
 use std::path::PathBuf;
 
 use gpui::{Modifiers, TestAppContext};
+use num_traits::ToPrimitive;
 use recording_files::lifecycle::{Outcome, Recording};
 use recording_files::second::Second;
 
 use super::super::apps_tests::two_apps;
 use super::super::everything_tests::process;
+use super::super::groups_tests::steady_groups;
 use super::super::tests::{SECOND_NS, window_from_files_on};
 use super::{Board, MORNING};
 use crate::live_board::Column;
@@ -43,10 +45,63 @@ fn busy_recording(label: &str) -> PathBuf {
     path
 }
 
+/// The six seconds from `MORNING` of a Mac whose two cores are busy with Steady's two programs, one
+/// with twice the work of the other, and in the fifth with Surge, whose one program did more.
+fn programs_recording(label: &str) -> PathBuf {
+    let path = recording_path(label);
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    for tick in 0..6 {
+        let mut second = Second::new();
+        tick_at(&mut second, MORNING + tick, tick);
+        for cpu in [0, 1] {
+            second.machine.extend([
+                files_value("cpu_user_ticks", cpu, 100.0),
+                files_value("cpu_system_ticks", cpu, 0.0),
+                files_value("cpu_nice_ticks", cpu, 0.0),
+                files_value("cpu_idle_ticks", cpu, 0.0),
+            ]);
+        }
+        let mut works = vec![(0, SECOND_NS / 5), (1, SECOND_NS / 5 * 2)];
+        works.extend((tick == 4).then_some((2, SECOND_NS)));
+        for (program, cpu_ns) in works {
+            second.processes.push(process(program, cpu_ns, 1 << 30));
+        }
+        assert_eq!(appender.append(&second, steady_groups), Outcome::Written);
+    }
+    appender.close();
+    path
+}
+
 impl Board {
+    /// The Simple page over the six seconds of Steady's two programs.
+    fn open_programs(cx: &mut TestAppContext, label: &str) -> Self {
+        Self::open_simple_on(cx, programs_recording(label))
+    }
+
+    /// The programs the page has for its split, each with its part of the App in percent.
+    fn programs(&self) -> Option<(String, Vec<(String, u32)>)> {
+        self.page.read_with(&self.context, |page, _| {
+            let programs = page.board_programs()?;
+            let percent = |part: f32| (part * 100.0).round().to_u32().unwrap();
+            let parts = programs.parts.iter();
+            let parts = parts.map(|(name, part)| (name.clone(), percent(*part)));
+            Some((programs.app_name()?, parts.collect()))
+        })
+    }
+
+    fn pick(&mut self, second: u64) {
+        let place = self.at("board-cpu-plot", second);
+        self.context.simulate_click(place, Modifiers::none());
+        self.context.run_until_parked();
+    }
+
     /// The Simple page over the busy Mac's six seconds.
     fn open_simple(cx: &mut TestAppContext, label: &str) -> Self {
-        let path = busy_recording(label);
+        Self::open_simple_on(cx, busy_recording(label))
+    }
+
+    fn open_simple_on(cx: &mut TestAppContext, path: PathBuf) -> Self {
         let (page, mut context) = window_from_files_on(cx, SIMPLE_ROUTE, path, MORNING + 6);
         page.update(&mut context, |page, cx| {
             page.set_range(crate::time_range::Range::Last(6), cx);
@@ -209,5 +264,76 @@ fn every_part_draws_small_beside_the_large_chart_of_one(cx: &mut TestAppContext)
     board.context.run_until_parked();
 
     assert_eq!(drawn(&board), (charts, Some(id::FANS.to_owned())));
+    board.close();
+}
+
+/// What `Board::programs` answers of an App and its programs' parts.
+fn programs(app: &str, parts: &[(&str, u32)]) -> (String, Vec<(String, u32)>) {
+    let parts = parts.iter();
+    let parts = parts.map(|(name, part)| ((*name).to_owned(), *part));
+    (app.to_owned(), parts.collect())
+}
+
+const STEADY_PARTS: [(&str, u32); 2] = [("steady helper", 67), ("steady", 33)];
+
+#[gpui::test]
+fn the_busiest_app_splits_into_its_programs(cx: &mut TestAppContext) {
+    // Goal: the page goes one step past the App, to what within it did the work. Method: open it
+    // on a Mac whose Steady ran two programs, and read the split and the words.
+    let mut board = Board::open_programs(cx, "simple-programs");
+
+    assert_eq!(board.programs(), Some(programs("Steady", &STEADY_PARTS)));
+    assert!(board.shows("simple-flow:steady helper:0.4 cores"));
+    assert!(board.shows("simple-flow:steady:0.2 cores"));
+    let lines = board.page.read_with(&board.context, |page, _| {
+        page.simple_spoken().unwrap().lines
+    });
+    // The Apps page would otherwise open on an App nobody chose.
+    let chosen = board
+        .page
+        .read_with(&board.context, |page, _| page.request.app.clone());
+    assert_eq!(chosen, None);
+    let within = "Within Steady, steady helper used the most, 67% of it.";
+    assert_eq!(lines[1].last().map(String::as_str), Some(within));
+    board.close();
+}
+
+#[gpui::test]
+fn a_held_second_splits_the_app_that_led_then(cx: &mut TestAppContext) {
+    // Goal: a spike names its own App's programs, whichever App led the range, and they stay while
+    // the pointer looks elsewhere. Method: hold the second Surge led, point at another, then hold
+    // one that Steady led.
+    let mut board = Board::open_programs(cx, "simple-programs-held");
+
+    board.pick(MORNING + 4);
+    let surge = Some(programs("Surge", &[("surge", 100)]));
+    assert_eq!(board.programs(), surge);
+    assert!(!board.shows("simple-flow:surge:1.0 cores"));
+    board.point_at("board-cpu-plot", MORNING + 2);
+    assert_eq!(board.programs(), surge);
+
+    board.pick(MORNING + 2);
+    assert_eq!(board.programs(), Some(programs("Steady", &STEADY_PARTS)));
+    board.close();
+}
+
+#[gpui::test]
+fn picking_another_part_splits_what_leads_it(cx: &mut TestAppContext) {
+    // Goal: the programs are of the part in view. Method: pick the memory, of which each program
+    // holds as much, and then the temperature, which the recording has for the whole Mac alone.
+    let mut board = Board::open_programs(cx, "simple-programs-part");
+
+    board.page.update(&mut board.context, |page, cx| {
+        page.simple_pick(Part::Memory, cx);
+    });
+    board.context.run_until_parked();
+    let halves = [("steady", 50), ("steady helper", 50)];
+    assert_eq!(board.programs(), Some(programs("Steady", &halves)));
+
+    board.page.update(&mut board.context, |page, cx| {
+        page.simple_pick(Part::Temperature, cx);
+    });
+    board.context.run_until_parked();
+    assert_eq!(board.programs(), None);
     board.close();
 }

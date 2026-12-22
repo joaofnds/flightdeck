@@ -1,13 +1,28 @@
-//! Where it went: what the whole Mac used of a part, split into a band for each App. This file
-//! works out how tall each band is and where it ends. It draws nothing.
+//! Where it went: what the whole Mac used of a part, split into a band for each App, and the band
+//! of the App that used most into its programs. This file works out how tall each band is and where
+//! it ends. It draws nothing.
 use std::ops::Range;
 
 use num_traits::ToPrimitive;
 
+use crate::live_board::ink;
 use crate::live_simple::Heard;
 
 /// What the smallest Apps are called together, where the module has no room to name each.
 const REST: &str = "All other apps";
+const PROGRAMS_REST: &str = "Other programs";
+/// What the program named as its App is called beside it.
+pub(crate) const MAIN_PROGRAM: &str = "Main program";
+/// The most programs named, past which none is large.
+const PROGRAMS_MAX: usize = 9;
+/// The least part of the whole a program is named for, as twice the least an App is.
+const PROGRAM_SHARE_MIN: f32 = 0.004;
+/// The least an App uses for its programs to matter, as a part of what a Mac at work uses.
+const PROGRAMS_CALM_MIN: f32 = 0.05;
+/// How far a program's color goes from its App's, to white for the largest and to the module's
+/// own dark for the smallest.
+const TINT_LIGHT: f32 = 0.42;
+const TINT_DARK: f32 = 0.45;
 /// The least part of the whole worth a band.
 const SHARE_MIN: f32 = 0.002;
 /// The room a name takes.
@@ -35,6 +50,16 @@ pub(crate) struct Band {
     pub(crate) share: Share,
     pub(crate) leaves: Range<f32>,
     pub(crate) arrives: Range<f32>,
+    /// The bands it splits into where it arrives, none for a share that is not split.
+    pub(crate) inner: Vec<Band>,
+}
+
+/// The programs of one of the shares, each a share too.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Inner {
+    /// The place of the share they are of.
+    index: usize,
+    programs: Vec<Share>,
 }
 
 /// The shares of a chart by App, `lines`, that a module `room` tall can name, in the chart's order.
@@ -73,32 +98,136 @@ pub(crate) fn shares(lines: &[Heard], room: f32) -> Vec<Share> {
     shares
 }
 
+/// The App of `lines`, those `shares` split, that used most.
+pub(crate) fn busiest<'a>(shares: &'a [Share], lines: &[Heard]) -> Option<(usize, &'a Share)> {
+    let apps = lines.len().saturating_sub(3);
+    let named = |share: &Share| lines[..apps].iter().any(|line| line.name == share.name);
+    shares
+        .iter()
+        .enumerate()
+        .filter(|(_, share)| named(share))
+        .max_by(|(_, left), (_, right)| left.value.total_cmp(&right.value))
+}
+
+/// The programs of the share at `index` of `shares`, each a part of it in `parts`, the largest
+/// first, that a module `room` tall can name beside the other shares. None where the App ran one
+/// program, which would say its name twice, or used too little of what a Mac at work does, `calm`.
+pub(crate) fn inner(
+    shares: &[Share],
+    index: usize,
+    parts: &[(String, f32)],
+    (room, calm): (f32, f32),
+) -> Inner {
+    let app = &shares[index];
+    if parts.len() < 2 || app.value < calm * PROGRAMS_CALM_MIN {
+        return Inner::default();
+    }
+    let whole: f32 = shares.iter().map(|share| share.value).sum();
+    let beside = row_height(0.0) * (shares.len() - 1).to_f32().unwrap_or(f32::MAX);
+    let rows = ((room - beside) / row_height(0.0)).floor().to_usize();
+    let rows = rows.unwrap_or(0).clamp(2, PROGRAMS_MAX);
+
+    let least = whole * PROGRAM_SHARE_MIN;
+    let named = parts.iter().filter(|(_, part)| part * app.value > least);
+    let named = named.count();
+    // The rest takes a row of its own wherever it is worth one.
+    let left: f32 = parts[named..].iter().map(|(_, part)| part).sum();
+    let named = if named > rows || (named == rows && left * app.value > least) {
+        rows - 1
+    } else {
+        named
+    };
+    let left: f32 = parts[named..].iter().map(|(_, part)| part).sum();
+    let mut programs: Vec<(String, f32)> = parts[..named].to_vec();
+    if left * app.value > least {
+        programs.push((PROGRAMS_REST.to_owned(), left));
+    }
+
+    let count = programs.len();
+    if count < 2 {
+        return Inner::default();
+    }
+    let programs = programs.into_iter().enumerate();
+    Inner {
+        index,
+        programs: programs
+            .map(|(place, (name, part))| Share {
+                name,
+                color: tint(app.color, place, count),
+                value: part * app.value,
+            })
+            .collect(),
+    }
+}
+
+/// The color of the program at `place` of `count`, a tint of its App's.
+fn tint(color: u32, place: usize, count: usize) -> u32 {
+    let last = count.saturating_sub(1).max(1);
+    let along = place.to_f32().unwrap_or(0.0) / last.to_f32().unwrap_or(1.0);
+    let toward = TINT_LIGHT - along * (TINT_LIGHT + TINT_DARK);
+    let (end, part) = if toward >= 0.0 {
+        (0x00ff_ffff, toward)
+    } else {
+        (ink::MODULE, -toward)
+    };
+    let mixed = [16, 8, 0].map(|shift| {
+        let channel = |color: u32| f32::from(u8::try_from((color >> shift) & 0xff).unwrap_or(0));
+        let mixed = channel(color) + (channel(end) - channel(color)) * part;
+        mixed.round().to_u32().unwrap_or(0) << shift
+    });
+    mixed.into_iter().sum()
+}
+
 /// The bands of `shares` in a room `room` tall, each as tall as its share of them all, with their
-/// far ends apart enough to name. A Mac that used less than `calm` altogether draws thinner ones,
-/// so a quiet Mac doesn't look like a busy one.
-pub(crate) fn bands(shares: Vec<Share>, room: f32, calm: f32) -> Vec<Band> {
+/// far ends apart enough to name, one of them split into `inner`. A Mac that used less than `calm`
+/// altogether draws thinner ones, so a quiet Mac doesn't look like a busy one.
+pub(crate) fn bands(shares: Vec<Share>, inner: &Inner, (room, calm): (f32, f32)) -> Vec<Band> {
     let total: f32 = shares.iter().map(|share| share.value).sum();
     if total <= 0.0 {
         return Vec::new();
     }
 
-    let scale = bands_scale(&shares, total, room);
+    let scale = bands_scale(&shares, inner, total, room);
     let scale = if total < calm {
         scale * total / calm
     } else {
         scale
     };
     let mut leaves = (room - total * scale) / 2.0;
-    let mut row = (room - rows_height(&shares, scale)) / 2.0;
+    let mut row = (room - rows_height(&shares, inner, scale)) / 2.0;
+    let shares = shares.into_iter().enumerate();
     shares
-        .into_iter()
+        .map(|(index, share)| {
+            let height = share.value * scale;
+            let inner = inner.of(index);
+            let room = share_height(height, inner, scale);
+            let middle = row + (room - ROW_GAP) / 2.0;
+            let arrives = middle - height / 2.0..middle + height / 2.0;
+            let band = Band {
+                leaves: leaves..leaves + height,
+                inner: bands_inner(inner, arrives.start, row, scale),
+                arrives,
+                share,
+            };
+            leaves += height;
+            row += room;
+            band
+        })
+        .collect()
+}
+
+/// The bands of `programs` from where their App's band arrives at `leaves`, their rows from `row`.
+fn bands_inner(programs: &[Share], mut leaves: f32, mut row: f32, scale: f32) -> Vec<Band> {
+    programs
+        .iter()
         .map(|share| {
             let height = share.value * scale;
             let middle = row + height.max(ROW_HEIGHT) / 2.0;
             let band = Band {
+                share: share.clone(),
                 leaves: leaves..leaves + height,
                 arrives: middle - height / 2.0..middle + height / 2.0,
-                share,
+                inner: Vec::new(),
             };
             leaves += height;
             row += row_height(height);
@@ -107,13 +236,24 @@ pub(crate) fn bands(shares: Vec<Share>, room: f32, calm: f32) -> Vec<Band> {
         .collect()
 }
 
+impl Inner {
+    /// The programs of the share at `index`, none where that one is not split.
+    pub(crate) fn of(&self, index: usize) -> &[Share] {
+        if index == self.index {
+            &self.programs
+        } else {
+            &[]
+        }
+    }
+}
+
 /// The most points a unit can take and leave each band its row.
-fn bands_scale(shares: &[Share], total: f32, room: f32) -> f32 {
+fn bands_scale(shares: &[Share], inner: &Inner, total: f32, room: f32) -> f32 {
     let mut fits = 0.0;
     let mut most = room.min(HEIGHT_MAX) / total;
     for _ in 0..SCALE_STEPS {
         let scale = f32::midpoint(fits, most);
-        if rows_height(shares, scale) <= room {
+        if rows_height(shares, inner, scale) <= room {
             fits = scale;
         } else {
             most = scale;
@@ -122,9 +262,18 @@ fn bands_scale(shares: &[Share], total: f32, room: f32) -> f32 {
     fits
 }
 
-fn rows_height(shares: &[Share], scale: f32) -> f32 {
-    let rows = shares.iter().map(|share| row_height(share.value * scale));
+fn rows_height(shares: &[Share], inner: &Inner, scale: f32) -> f32 {
+    let rows = shares.iter().enumerate();
+    let rows = rows.map(|(index, share)| share_height(share.value * scale, inner.of(index), scale));
     rows.sum::<f32>() - ROW_GAP
+}
+
+/// What a band `height` tall takes with its name, or with the rows of its `programs`.
+fn share_height(height: f32, programs: &[Share], scale: f32) -> f32 {
+    let rows = programs
+        .iter()
+        .map(|program| row_height(program.value * scale));
+    row_height(height).max(rows.sum())
 }
 
 /// What a band `height` tall takes with its name beside it.

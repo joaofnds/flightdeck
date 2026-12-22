@@ -120,6 +120,8 @@ mod apps_tests;
 #[cfg(test)]
 #[path = "live_board_input_tests.rs"]
 mod board_input_tests;
+#[path = "live_board_programs.rs"]
+pub(crate) mod board_programs;
 #[path = "live_board_rest.rs"]
 mod board_rest;
 #[cfg(test)]
@@ -140,6 +142,7 @@ mod incident;
 mod unread_apps_tests;
 #[path = "live_files_work.rs"]
 mod work;
+use board_programs::{BoardPrograms, ProgramsAsked};
 pub(super) use incident::IncidentReads;
 #[path = "live_files_executables.rs"]
 mod executables;
@@ -614,6 +617,7 @@ impl LiveDashboard {
                 chart.read_since_hidden
                     && chart.route == route
                     && chart.read_for_selection(&chosen)
+                    && chart.programs_asked == self.programs_asked()
                     && (route != APP_LIST_ROUTE
                         || chart.controls == Some(incident::GroupControls::of(self)))
             });
@@ -1114,6 +1118,18 @@ struct BoardTables {
     range: Option<BoardTable>,
     /// Their readings at the second the page shows, none where it shows the newest.
     second: Option<BoardTable>,
+    /// The programs of the App that leads the chart the Simple page shows large.
+    programs: BoardPrograms,
+}
+
+/// The Apps one read of the charts gives.
+#[derive(Default)]
+struct AppsRead {
+    drawn: Vec<OwnersDrawn>,
+    /// The Apps a board lists, empty on another page.
+    tables: BoardTables,
+    /// The App whose programs the page splits, none where it splits none.
+    leader: Option<(KeyKind, Vec<u8>)>,
 }
 
 /// A board's charts at the newest second alone.
@@ -1286,6 +1302,8 @@ pub(super) struct Page {
     rankings: Option<SecondApps>,
     /// The Apps a board lists.
     board: BoardTables,
+    /// What the page splits further than into Apps, none on a page that splits nothing.
+    programs_asked: Option<ProgramsAsked>,
     /// What the board's keys read as now where its charts draw means of many seconds, none where
     /// a point is one second.
     board_newest: BoardNewest,
@@ -1517,6 +1535,7 @@ impl Page {
             summary: None,
             rankings: None,
             board: BoardTables::default(),
+            programs_asked: None,
             board_newest: None,
             app_list: None,
             executables: Vec::new(),
@@ -1684,17 +1703,14 @@ impl FilesChart {
             app: groups_of.as_ref(),
             chosen: &groups,
         };
-        let mut seconds = self.read_range(laid, now_second, &groups_read)?;
+        let (mut seconds, board) = self.read_range_led(laid, now_second, &groups_read)?;
         self.fan_count = crate::live_projection::files_projection::files_fan_count(&self.points);
 
         let cores_changed =
             route == "cpu" && self.cores_draw(laid, &seconds, now_second, &groups_read)?;
         let (summary, rankings) = self.read_summary(route)?;
-        let app_list = if route == APP_LIST_ROUTE {
-            Some(self.app_list_read(ranked)?)
-        } else {
-            None
-        };
+        let listed = (route == APP_LIST_ROUTE).then(|| self.app_list_read(ranked));
+        let app_list = listed.transpose()?;
         // Where the newest seconds listed no App, as once the collector stopped, the page draws the
         // first App the charts' newest second lists, whose process groups they read again.
         let app = groups_of
@@ -1708,12 +1724,13 @@ impl FilesChart {
             seconds = self.read_range(laid, now_second, &first_app)?;
         }
         let executables = second_executables(self.seconds_points(), self.shown())?;
-        let (apps, board) = self
-            .read_apps(route, app.as_ref(), &groups, &seconds)
-            .map_err(FilesError::Read)?;
-        let panels_changed = self.draw_panels(route, &apps, laid, seconds)?;
+        let apps = match board {
+            Some(board) => board,
+            None => self.read_apps(route, app.as_ref(), &groups, &seconds)?,
+        };
+        let panels_changed = self.draw_panels(route, &apps.drawn, laid, seconds)?;
         let changed = panels_changed
-            || self.board != board
+            || self.board != apps.tables
             || self.summary != summary
             || self.rankings != rankings
             || self.app_list != app_list
@@ -1721,7 +1738,7 @@ impl FilesChart {
             || cores_changed;
         self.summary = summary;
         self.rankings = rankings;
-        self.board = board;
+        self.board = apps.tables;
         self.app_list = app_list;
         self.executables = executables;
         self.app = app.map(|(kind, key)| page_app_key(kind, &key));
@@ -1952,52 +1969,94 @@ impl FilesChart {
 
     /// The charts by owner of page `route` of the owners the read took, ranked over wall seconds
     /// `shown`, the range the charts show: on the Apps page those of the totals of the App whose
-    /// key is `app`, the App the page chose, and those of its `groups`. A board's Apps come with
-    /// its charts.
+    /// key is `app`, the App the page chose, and those of its `groups`. `read_board` reads a
+    /// board's.
     fn read_apps(
         &mut self,
         route: &str,
         app: Option<&(KeyKind, Vec<u8>)>,
         groups: &ChosenGroups,
         shown: &std::ops::Range<u64>,
-    ) -> Result<(Vec<OwnersDrawn>, BoardTables), ReadError> {
-        if route == EVERYTHING_ROUTE {
-            return self.read_board(shown);
-        }
-
+    ) -> Result<AppsRead, FilesError> {
         let drawn = if route == APP_LIST_ROUTE {
-            let mut drawn = page_app_totals(&self.points, app)?;
-            drawn.extend(page_app_groups(&self.points, groups, shown)?);
-            drawn
+            let groups = page_app_groups(&self.points, groups, shown);
+            page_app_totals(&self.points, app).and_then(|mut drawn| {
+                drawn.extend(groups?);
+                Ok(drawn)
+            })
         } else {
             let page = &mut self.page;
             let visible = page.read_shown.as_ref().map_or(Shown::Every, Shown::Drawn);
-            page_apps(route, &page.points, shown, visible, &mut page.app_colors)?
+            page_apps(route, &page.points, shown, visible, &mut page.app_colors)
         };
-        Ok((drawn, BoardTables::default()))
+        Ok(AppsRead {
+            drawn: drawn.map_err(FilesError::Read)?,
+            ..AppsRead::default()
+        })
     }
 
-    fn read_board(
+    /// Reads the charts' range as `read_range` does, and on a board the Apps it ranks, with the
+    /// programs of the App that led when it was last read. Only the ranking tells which App leads
+    /// now, so where another took the lead it reads the range once more, with that App's programs.
+    fn read_range_led(
         &mut self,
-        shown: &std::ops::Range<u64>,
-    ) -> Result<(Vec<OwnersDrawn>, BoardTables), ReadError> {
+        laid: Laid,
+        now_second: u64,
+        groups: &GroupsRead<'_>,
+    ) -> Result<(std::ops::Range<u64>, Option<AppsRead>), FilesError> {
+        if self.route != EVERYTHING_ROUTE {
+            return Ok((self.read_range(laid, now_second, groups)?, None));
+        }
+
+        let led = self.programs_app();
+        let mut groups = GroupsRead {
+            app: led.as_ref(),
+            ..*groups
+        };
+        let mut seconds = self.read_range(laid, now_second, &groups)?;
+        let mut read = self.read_board(&seconds).map_err(FilesError::Read)?;
+        let leader = read
+            .leader
+            .take()
+            .filter(|leader| groups.app != Some(leader));
+        if leader.is_some() {
+            groups.app = leader.as_ref();
+            seconds = self.read_range(laid, now_second, &groups)?;
+            read = self.read_board(&seconds).map_err(FilesError::Read)?;
+        }
+        Ok((seconds, Some(read)))
+    }
+
+    fn read_board(&mut self, shown: &std::ops::Range<u64>) -> Result<AppsRead, ReadError> {
         let page = &mut self.page;
         let visible = page.read_shown.as_ref().map_or(Shown::Every, Shown::Drawn);
         let ranks = board_ranked(&page.points, shown)?;
         let drawn = page
             .app_colors
             .board_apps(&page.points, ranks.as_ref(), visible)?;
-        let tables = BoardTables {
-            range: ranks.map(|ranks| page.app_colors.board_table(&ranks)),
-            second: page.read_board_second()?,
+        let programs = match &ranks {
+            Some(ranks) => page.programs_over(ranks, shown)?,
+            None => None,
         };
-        Ok((drawn, tables))
+        Ok(AppsRead {
+            drawn,
+            leader: programs.as_ref().and_then(|programs| programs.app.clone()),
+            tables: BoardTables {
+                range: ranks.map(|ranks| page.app_colors.board_table(&ranks)),
+                second: page.read_board_second()?,
+                programs: BoardPrograms {
+                    range: programs,
+                    second: page.programs_second()?,
+                },
+            },
+        })
     }
 
     fn range_points(&self, level: Level, groups: &GroupsRead<'_>) -> Points {
         let charts = self.charts_for_range(level);
         let lines = self.range_lines(level, charts);
         let mut group_measures = page_group_measures(self.read_charts(), groups.chosen);
+        app_measures_join(&mut group_measures, &self.programs_measures());
         if level == Level::Second {
             app_measures_join(&mut group_measures, &readout_group_measures(self.route));
         }

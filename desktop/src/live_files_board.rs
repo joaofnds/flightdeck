@@ -149,6 +149,21 @@ pub(super) fn board_app_measures() -> Vec<usize> {
     CHARTS.iter().map(BoardChart::measure_index).collect()
 }
 
+/// The measure the Apps of the chart `id` rank under, none for a chart not by App.
+pub fn board_measure(id: &str) -> Option<usize> {
+    let chart = CHARTS.iter().find(|chart| chart.id == id)?;
+    Some(chart.measure_index())
+}
+
+/// The App of `ranked` that read most, none where none read anything.
+pub fn board_leader(ranked: &RankedOwners) -> Option<AppKeyed> {
+    let apps = ranked.ranked().iter();
+    let app = apps
+        .filter(|owner| owner.kind != KeyKind::Ungrouped)
+        .max_by_key(|owner| ranked.reading(owner).sum)?;
+    (ranked.reading(app).sum > 0).then(|| (app.kind, app.key.clone()))
+}
+
 /// The colors a board's Apps hold and the order each chart last drew its Apps in.
 #[derive(Clone, Default)]
 pub(super) struct BoardColors {
@@ -196,6 +211,12 @@ impl BoardRanks {
 
     fn at(points: &Points, name: ReadingName) -> Result<Self, ReadError> {
         Self::each(|measure| points.ranked_apps_of(measure, name))
+    }
+
+    /// The App that reads most under the measure of the chart `id`, none where none read anything.
+    pub fn leader(&self, id: &str) -> Option<AppKeyed> {
+        let index = CHARTS.iter().position(|chart| chart.id == id)?;
+        board_leader(&self.by_chart[index])
     }
 
     fn each(ranked: impl Fn(usize) -> Result<RankedOwners, ReadError>) -> Result<Self, ReadError> {

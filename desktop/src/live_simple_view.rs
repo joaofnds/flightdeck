@@ -300,7 +300,13 @@ impl LiveDashboard {
         } else {
             (None, None)
         };
+        let program = self
+            .board_programs()
+            .filter(|_| self.board.part == part)
+            .and_then(|programs| programs.parts.first().filter(|_| programs.parts.len() > 1))
+            .cloned();
         Some(Readings {
+            program,
             lines: self.simple_heard(panel, &when),
             when,
             all,

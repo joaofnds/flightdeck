@@ -63,6 +63,7 @@ fn readings(lines: Vec<Heard>) -> Readings {
         verdict: None,
         fans: None,
         busy: None,
+        program: None,
     }
 }
 
@@ -181,6 +182,32 @@ mod by_app {
                 &[&["On average the Mac used 8.0 of 18 cores, 44% of what it can do."]]
             )
         );
+    }
+
+    #[test]
+    fn the_leading_app_s_busiest_program_is_named_where_it_ran_others() {
+        // Goal: the words go one step past the App, and say nothing its name said already.
+        // Method: give a program most of the App's work, then the program named as the App, then
+        // one that did it all.
+        let within = |name: &str, part: f32| {
+            let mut readings = readings(stack(&[("T3 Code", 6.0)], 1.0, 10.0));
+            readings.program = Some((name.into(), part));
+            spoken(Part::Processor, &readings).lines.get(1).cloned()
+        };
+
+        assert_eq!(
+            within("biome", 0.43),
+            Some(vec![
+                "Within T3 Code, biome used the most, 43% of it.".to_owned()
+            ])
+        );
+        assert_eq!(
+            within("Main program", 0.6),
+            Some(vec![
+                "Within T3 Code, the main program used the most, 60% of it.".to_owned()
+            ])
+        );
+        assert_eq!(within("node", 0.999), None);
     }
 
     #[test]
@@ -370,7 +397,7 @@ mod by_app {
         assert_eq!(
             words(Some(0)),
             said(
-                "node held the most memory of any app in the last 30 minutes, 2.0 GB on average",
+                "node held the most memory in the last 30 minutes, 2.0 GB on average",
                 &[
                     &["On average 24 of 48 GB was in use."],
                     &["macOS reports normal memory pressure."]

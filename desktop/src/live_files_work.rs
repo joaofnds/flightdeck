@@ -8,7 +8,8 @@ use gpui::{BackgroundExecutor, Context};
 
 use super::{
     APP_LIST_ROUTE, AppKey, Chosen, DrawnCharts, FilesChart, FilesError, FilesWatch, Laid, Level,
-    LiveDashboard, Page, Panel, Presence, Reader, ReadingName, Signal, incident::GroupControls,
+    LiveDashboard, Page, Panel, Presence, ProgramsAsked, Reader, ReadingName, Signal,
+    incident::GroupControls,
 };
 
 /// A failed read rests this many times as long as it took, up to a minute, so an error that lasts
@@ -78,6 +79,7 @@ pub(super) struct Selection {
     second: Option<u64>,
     pub(super) name: Option<ReadingName>,
     controls: Option<GroupControls>,
+    pub(super) programs: Option<ProgramsAsked>,
 }
 
 /// Keep the published revisions available while the worker owns the reader.
@@ -218,6 +220,7 @@ impl LiveDashboard {
             second: chosen.second,
             name: chosen.name,
             controls: Some(GroupControls::of(self)),
+            programs: self.programs_asked(),
         }
     }
 
@@ -476,6 +479,7 @@ pub(super) fn open_job(
             second: None,
             name: None,
             controls: None,
+            programs: None,
         }),
     );
     job.owner = Arc::downgrade(&previous.work.owner);
@@ -513,6 +517,8 @@ impl Job {
         next.panels_seconds.clone_from(&chart.panels_seconds);
         next.newest_wall_ns = chart.newest_wall_ns;
         next.app_colors.clone_from(&chart.app_colors);
+        next.board.programs.clone_from(&chart.board.programs);
+        next.programs_asked.clone_from(&selection.programs);
         if rests {
             chart.board_rest_begin(&mut next);
         }

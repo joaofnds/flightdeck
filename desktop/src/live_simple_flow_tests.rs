@@ -1,4 +1,4 @@
-use super::{Band, Share, bands, shares};
+use super::{Band, Inner, Share, bands, busiest, inner, shares};
 use crate::charts::facts::LineFacts;
 use crate::live_simple::Heard;
 
@@ -43,7 +43,7 @@ fn drawn(values: &[f32], room: f32, calm: f32) -> Vec<Band> {
         color: 0,
         value: *value,
     });
-    bands(shares.collect(), room, calm)
+    bands(shares.collect(), &Inner::default(), (room, calm))
 }
 
 #[test]
@@ -94,7 +94,7 @@ fn a_time_without_a_reading_has_no_share() {
     }
 
     assert_eq!(shares(&lines, 300.0), []);
-    assert_eq!(bands(Vec::new(), 300.0, 0.0), []);
+    assert_eq!(bands(Vec::new(), &Inner::default(), (300.0, 0.0)), []);
 }
 
 #[test]
@@ -151,4 +151,104 @@ fn a_tall_module_keeps_bands_and_no_blocks() {
     let together = height(&bands[0].leaves) + height(&bands[1].leaves);
     assert!((together - 190.0).abs() < TOLERANCE);
     assert!((bands[0].leaves.start - 355.0).abs() < TOLERANCE);
+}
+
+/// Two Apps, the first of which used six of the ten, and its programs' parts of that.
+fn split(parts: &[f32], room: f32) -> (Vec<Share>, Inner) {
+    let shares = shares(&chart(&[("App", 6.0), ("Beside", 3.0)], 1.0, 0.0), room);
+    let parts: Vec<_> = parts
+        .iter()
+        .enumerate()
+        .map(|(index, part)| (format!("program {index}"), *part))
+        .collect();
+    let inner = inner(&shares, 0, &parts, (room, 0.0));
+    (shares, inner)
+}
+
+#[test]
+fn the_app_that_used_most_is_the_one_split() {
+    // Goal: the programs shown are those of the App the sentence names, though a chart keeps its
+    // order when another App passes the first. Method: let the second App use more, and the other
+    // Apps more than either.
+    let lines = chart(&[("first", 2.0), ("second", 3.0)], 9.0, 1.0);
+    let shares = shares(&lines, 300.0);
+
+    let (index, share) = busiest(&shares, &lines).unwrap();
+
+    assert_eq!((index, share.name.as_str()), (1, "second"));
+}
+
+#[test]
+fn the_programs_together_are_as_tall_as_their_app() {
+    // Goal: the split reads as one, so what the programs used adds up to what the App did.
+    // Method: split an App in three, and read where the bands leave it.
+    let (shares, inner) = split(&[0.5, 0.3, 0.2], 300.0);
+    assert_eq!(
+        named(inner.of(0)),
+        [
+            ("program 0", 3.0),
+            ("program 1", 0.3 * 6.0),
+            ("program 2", 0.2 * 6.0)
+        ]
+    );
+
+    let bands = bands(shares, &inner, (300.0, 0.0));
+
+    let app = &bands[0];
+    let programs = &app.inner;
+    assert!((programs[0].leaves.start - app.arrives.start).abs() < TOLERANCE);
+    assert!((programs[2].leaves.end - app.arrives.end).abs() < TOLERANCE);
+    assert_eq!(bands[1].inner, []);
+}
+
+#[test]
+fn programs_past_the_room_and_too_small_to_see_add_up_in_one() {
+    // Goal: nothing the App used goes unsaid. Method: split an App in twelve in a module with room
+    // for six, and in three of which the last two are under what a row is worth.
+    let (_, many) = split(&[1.0 / 12.0; 12], 190.0);
+    let (_, small) = split(&[0.99, 0.006, 0.004], 300.0);
+
+    let last = |inner: &Inner| {
+        let share = inner.of(0).last().unwrap();
+        (inner.of(0).len(), share.name.clone(), share.value)
+    };
+    let (count, name, value) = last(&many);
+    assert_eq!((count, name.as_str()), (7, "Other programs"));
+    assert!((value - 3.0).abs() < TOLERANCE, "{value}");
+    let (count, name, value) = last(&small);
+    assert_eq!((count, name.as_str()), (2, "Other programs"));
+    assert!((value - 0.06).abs() < TOLERANCE, "{value}");
+}
+
+#[test]
+fn the_names_of_the_programs_have_room_and_push_the_next_app_down() {
+    // Goal: no name covers another in either column. Method: split an App in many small programs,
+    // and read the middles down the second column and across to the next App.
+    let (shares, inner) = split(&[0.93, 0.01, 0.01, 0.01, 0.01, 0.01, 0.02], 300.0);
+
+    let bands = bands(shares, &inner, (300.0, 0.0));
+
+    let middle = |band: &Band| f32::midpoint(band.arrives.start, band.arrives.end);
+    let programs = &bands[0].inner;
+    for pair in programs.windows(2) {
+        assert!(middle(&pair[1]) - middle(&pair[0]) >= 21.0 - TOLERANCE);
+    }
+    assert!(bands[1].arrives.start > programs.last().unwrap().arrives.end);
+    assert!(bands.last().unwrap().arrives.end <= 300.0 + TOLERANCE);
+}
+
+#[test]
+fn an_app_of_one_program_or_on_a_quiet_mac_is_not_split() {
+    // Goal: the split never says a name twice, nor takes apart what was next to nothing.
+    // Method: split an App of one program, and one that used a hundredth of what a Mac at work
+    // does.
+    let (shares, alone) = split(&[1.0], 300.0);
+    let parts = [("a".to_owned(), 0.5), ("b".to_owned(), 0.5)];
+
+    let quiet = inner(&shares, 0, &parts, (300.0, 600.0));
+
+    let (_, nearly_alone) = split(&[0.999, 0.001], 300.0);
+    assert_eq!(alone, Inner::default());
+    assert_eq!(nearly_alone, Inner::default());
+    assert_eq!(quiet, Inner::default());
 }
