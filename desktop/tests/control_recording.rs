@@ -122,9 +122,8 @@ mod automation {
 
     #[test]
     fn held_descriptors_follow_the_selected_process_and_second_after_exit() {
-        // The first child's lists stay unchanged when the second arrives.
-        // Check the earlier search, both children before and after the gap,
-        // then withdraw file access with the revisited card still open.
+        // Check the search on either side of the second child's lifetime.
+        // Return to both earlier cards before withdrawing file access.
         let output = Command::new(env!("CARGO_BIN_EXE_flightctl"))
             .env_remove(scratch::RETAIN)
             .args(["--descriptor-trial", "history", "--command", "page"])
@@ -138,15 +137,28 @@ mod automation {
         );
         assert!(output.stderr.is_empty());
         let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
-        let first = held_descriptors_counts(5, 1);
+        let first = held_descriptors_counts(6, 2);
+        let second = held_descriptors_counts(12, 8);
         let missing = serde_json::json!({"status":"No observation"});
         // Check the whole reply so an extra field cannot disclose a path or port.
         let expected = serde_json::json!({"ok":true, "result":{
-            "before_start": {"listed":1, "second_present":false, "first":first},
+            "before_start": {
+                "listed":1, "second_present":false, "first":held_descriptors_counts(5, 1)
+            },
             "first_before": first,
-            "second_before": held_descriptors_counts(7, 3),
-            "second_after": held_descriptors_counts(8, 4),
-            "first_after": held_descriptors_counts(6, 2),
+            "second_before": held_descriptors_counts(11, 7),
+            "second_after": second,
+            "first_after": held_descriptors_counts(7, 3),
+            "at_exit": {
+                "exited":true, "descriptors_present":false, "first":held_descriptors_counts(8, 4)
+            },
+            "after_exit": {
+                "listed":1, "second_present":false, "first":held_descriptors_counts(9, 5)
+            },
+            "continued": {
+                "listed":1, "second_present":false, "first":held_descriptors_counts(10, 6)
+            },
+            "second_revisited": second,
             "gap": {"files":missing, "network":missing},
             "revisited": first,
             "withdrawn": {"files":{"status":"Denied"}, "network":first["network"]}

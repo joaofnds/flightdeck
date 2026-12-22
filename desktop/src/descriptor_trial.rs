@@ -10,8 +10,9 @@ use recording_files::lifecycle::{Appender, AppenderStart, Outcome, Recording, Ru
 use recording_files::machine::code;
 use recording_files::retention::{Clock, ClockReading};
 use recording_files::second::{
-    Absence, Attribution, FOOTPRINT_BYTES, MachineValue, PROCESS_GAUGE_FIRST, PROCESS_READINGS,
-    ProcessIdentity, RESIDENT_BYTES, Second, SecondProcess, Series, THREADS, Usage,
+    Absence, Attribution, EventKind, ExitNoticed, FOOTPRINT_BYTES, MachineValue,
+    PROCESS_GAUGE_FIRST, PROCESS_READINGS, ProcessIdentity, RESIDENT_BYTES, Second, SecondEvent,
+    SecondProcess, Series, THREADS, Usage,
 };
 use std::fs::{DirBuilder, File};
 use std::io::{self, Read, Write};
@@ -38,6 +39,7 @@ fn current_time() -> io::Result<ClockReading> {
 }
 
 const WITHIN: Duration = Duration::from_secs(10);
+const PAIRS_MAX: usize = 7;
 
 #[derive(Clone, Copy)]
 enum Replay {
@@ -230,59 +232,84 @@ fn capture_ticks<const N: usize>(
 ) -> io::Result<Vec<u64>> {
     let mut machine = Machine::new(cpu_limit()?)?;
     machine.read()?;
-    let mut seconds = Vec::with_capacity(4);
+    let mut seconds = Vec::with_capacity(7);
     let mut previous = None;
-    let mut take = |tick, trial: &mut descriptors::Trial<N>| {
-        let mut second = capture_second(timebase, &mut machine, tick, trial.enrollment())?;
+    let mut take = |tick,
+                    trial: &mut descriptors::Trial<N>,
+                    reaped: Option<&ProcessIdentity>|
+     -> io::Result<u64> {
+        let mut second = capture_second(timebase, &mut machine, tick, trial.enrollment(), reaped)?;
         second.tick.elapsed_ns =
             previous.and_then(|before| second.tick.continuous_ns.checked_sub(before));
         previous = Some(second.tick.continuous_ns);
-        let outcome = appender.append(&second, |_| Program {
-            executable_name: b"controlled",
-            app_path: None,
-        });
-        if outcome != Outcome::Written {
-            return Err(io::Error::other(format!(
-                "ordinary append failed: {outcome:?}"
-            )));
-        }
-        let position = appender.position(tick);
-        // Keep the third ordinary sample without a private observation.
-        if tick != 3 {
-            trial.record(position, &second);
-        }
-        let place = descriptors::place_of(position, &second)
-            .ok_or_else(|| io::Error::other("ordinary append lost its place"))?;
-        seconds.push(place.name().wall_second);
+        seconds.push(capture_ticks_record(appender, trial, &second)?);
         Ok(second.tick.awake_ns)
     };
 
-    let before = take(1, trial)?;
+    let before = take(1, trial, None)?;
     if matches!(replay, Replay::History) {
         // Start the second child only after the first ordinary and private
         // samples. Keep both writers and the recording open across its arrival.
-        create_recording_child(|second| {
-            second.add_pair()?;
-            second.add_pair()?;
+        let departed = create_recording_child(|second| {
+            // Give every observed process and tick distinct counts. Leave
+            // room for the second child's final change after the gap.
+            first.add_pair()?;
+            for _ in 1..PAIRS_MAX {
+                second.add_pair()?;
+            }
             trial
                 .enroll_child(&mut second.process)
                 .map_err(|error| io::Error::other(format!("late enrollment failed: {error:?}")))?;
-            let after = take(2, trial)?;
+            let after = take(2, trial, None)?;
             // Delaying enrollment alone must not pass for a late process start.
             let [_, Ok(arrival)] = trial.enrollment() else {
                 return Err(io::Error::other("missing second child"));
             };
+            let arrival = *arrival;
             if !(before < arrival.start_awake_ns && arrival.start_awake_ns <= after) {
                 return Err(io::Error::other("child did not start between samples"));
             }
-            take(3, trial)?;
+            take(3, trial, None)?;
             first.add_pair()?;
             second.add_pair()?;
-            take(4, trial)?;
-            Ok(())
+            take(4, trial, None)?;
+            Ok(arrival)
         })?;
+
+        // The helper has reaped the child. Keep its enrollment for history,
+        // but never read its potentially reused PID in another ordinary tick.
+        for tick in 5..=7 {
+            first.add_pair()?;
+            take(tick, trial, Some(&departed))?;
+        }
     }
     Ok(seconds)
+}
+
+fn capture_ticks_record<const N: usize>(
+    appender: &mut Appender,
+    trial: &mut descriptors::Trial<N>,
+    second: &Second,
+) -> io::Result<u64> {
+    let outcome = appender.append(second, |_| Program {
+        executable_name: b"controlled",
+        app_path: None,
+    });
+    if outcome != Outcome::Written {
+        return Err(io::Error::other(format!(
+            "ordinary append failed: {outcome:?}"
+        )));
+    }
+
+    let position = appender.position(second.tick.tick);
+    // Keep the third ordinary sample without a private observation.
+    if second.tick.tick != 3 {
+        trial.record(position, second);
+    }
+
+    let place = descriptors::place_of(position, second)
+        .ok_or_else(|| io::Error::other("ordinary append lost its place"))?;
+    Ok(place.name().wall_second)
 }
 
 fn capture_failure(error: &SaveError) -> &'static str {
@@ -329,6 +356,7 @@ fn capture_second(
     machine: &mut Machine,
     tick: u64,
     identities: &[Result<ProcessIdentity, Failure>],
+    reaped: Option<&ProcessIdentity>,
 ) -> io::Result<Second> {
     let mut second = Second::new();
     let baseline = machine.cpus().to_vec();
@@ -362,7 +390,18 @@ fn capture_second(
     for &identity in identities {
         let identity =
             identity.map_err(|error| io::Error::other(format!("enrollment failed: {error:?}")))?;
-        capture_process(timebase, identity, &mut second)?;
+        if Some(&identity) != reaped {
+            capture_process(timebase, identity, &mut second)?;
+        } else if tick == 5 {
+            // The first tick after wait observes an exit without a live sample.
+            second.events.push(SecondEvent {
+                number: 1,
+                identity,
+                program: 0,
+                kind: EventKind::Exit(ExitNoticed::AlreadyExited),
+                exit: None,
+            });
+        }
     }
     Ok(second)
 }
@@ -415,16 +454,15 @@ fn child_hold() -> io::Result<()> {
     if peer != client.local_addr()? {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    // Keep at most three extra file and listener pairs. Acknowledge a pair
-    // only once both descriptors are open. EOF releases all resources.
-    let mut pairs = Vec::with_capacity(3);
-    for index in 0..=3 {
+    // Acknowledge a pair only once both descriptors are open. EOF releases all resources.
+    let mut pairs = Vec::with_capacity(PAIRS_MAX);
+    for index in 0..=PAIRS_MAX {
         control.write_all(b"r")?;
         let mut command = [0];
         if control.read(&mut command)? == 0 {
             break;
         }
-        if command != *b"+" || index == 3 {
+        if command != *b"+" || index == PAIRS_MAX {
             return Err(io::ErrorKind::InvalidData.into());
         }
         pairs.push((

@@ -102,6 +102,56 @@ fn a_child_started_during_recording_has_no_earlier_files_or_sockets() {
 }
 
 #[test]
+fn a_departed_child_keeps_only_its_earlier_files_and_sockets() {
+    // Omit the reaped child from the next ordinary tick. Look up both
+    // identities at that tick after reopening the two archives.
+    let mut child = Workload::new();
+    let mut sibling = Workload::new();
+    let (root, stores) = grants("departure");
+    let mut trial = Trial::new(stores, &mut [child.child(), sibling.child()]).unwrap();
+    let departed = trial.enrollment()[0].unwrap();
+    let remaining = trial.enrollment()[1].unwrap();
+    let (before, earlier) = capture(&mut trial, 1);
+    child.finish();
+    sibling.replace();
+    let (position, second) = sample_enrolled(&[Ok(remaining)], 2);
+    let after = place_of(position, &second).unwrap();
+    let sampled = second.tick.continuous_ns;
+
+    trial.record(position, &second);
+    sibling.finish();
+    for source in [Source::Files, Source::Network] {
+        assert_eq!(trial.report(after, departed, source), Err(Gap::Missed));
+        trial.save(&now(), source).unwrap();
+    }
+    trial.stop(&now()).unwrap();
+    drop(trial);
+
+    let [mut files, mut network] = reopen(&root);
+    for store in [&mut files, &mut network] {
+        assert_eq!(
+            store.lookup_interval(&now(), after, departed, sampled, |_, _| unreachable!()),
+            Err(Error::Missing)
+        );
+    }
+    for (worker, other, identity, place, time) in [
+        (&child, &sibling, departed, before, earlier),
+        (&sibling, &child, remaining, after, sampled),
+    ] {
+        check_file_rows(worker, worker.path(), |take| {
+            files
+                .lookup_interval(&now(), place, identity, time, take)
+                .unwrap()
+        });
+        check_network_rows(worker, Some(other), |take| {
+            network
+                .lookup_interval(&now(), place, identity, time, take)
+                .unwrap()
+        });
+    }
+}
+
+#[test]
 fn late_children_share_the_trial_limit_without_displacing_a_previous_child() {
     // Fill the trial one child at a time. Repeat the first enrollment and
     // try one too many, then check every original child at the same tick.

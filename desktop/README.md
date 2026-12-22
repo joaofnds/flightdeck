@@ -329,19 +329,25 @@ To check switching processes and seconds in one desktop session, run
 target/debug/flightctl --descriptor-trial history --command page
 ```
 
-Two children share an executable name. The second starts after the first
-sample and opens two extra files and two extra TCP listeners. Both add
-one file and one listener before the last sample. Both exit before the
-desktop opens the recording.
+Two children share an executable name. The second starts after recording
+begins and exits while the first continues. The trial records the exit
+after waiting for the child. Both children exit before the desktop opens
+the recording. Each observed file and TCP listener count pair is unique.
 
-Under `result.before_start`, the search lists only the first child.
-`second_present` is false and `first` gives the first child's counts.
-Then compare `first_before` and `second_before` with
-`first_after` and `second_after`. Their file counts change from 5 to 6
-and 7 to 8, and their listener counts from 1 to 2 and 3 to 4.
-`gap` holds an ordinary sample with no descriptor scan. `revisited`
-returns to the first child's earlier sample. `withdrawn` reads that
-same card after file access is revoked. Network counts stay visible.
+| Hold under `result` | First child, files / listeners | Second child, files / listeners |
+| --- | --- | --- |
+| `before_start` | 5 / 1 | Absent |
+| `first_before`, `second_before` | 6 / 2 | 11 / 7 |
+| `gap` | No descriptor scan | No descriptor scan |
+| `first_after`, `second_after` | 7 / 3 | 12 / 8 |
+| `at_exit` | 8 / 4 | Exited, no descriptor list |
+| `after_exit` | 9 / 5 | Absent |
+| `continued` | 10 / 6 | Absent |
+
+When only the first child appears, the command also checks that the
+search refuses the second child's key. `second_revisited` returns to
+`second_after` and `revisited` to `first_before`. `withdrawn` reads
+that same card after file access is revoked. Network counts stay visible.
 This mode returns only counts and availability for each hold.
 
 ### Timed windows

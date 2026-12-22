@@ -133,6 +133,44 @@ fn trial_counts(pages: &mut Pages) -> Result<serde_json::Value, String> {
     Ok(counts)
 }
 
+fn trial_history_first_only(pages: &mut Pages, second: &str) -> Result<serde_json::Value, String> {
+    let first = trial_counts(pages)?;
+    trial_command(pages, "process results")?;
+    let page: serde_json::Value =
+        serde_json::from_str(&pages.answer("page")).map_err(|_| "invalid process page")?;
+    let results = page["result"]["process"]["results"]
+        .as_array()
+        .ok_or("missing process results")?;
+
+    // A key saved from another hold must not reopen an unlisted process.
+    let reply = pages.answer(&format!("process open {second}"));
+    if reply != failure(&format!("the search lists no process {second}")) {
+        return Err("the search did not refuse the absent child".into());
+    }
+
+    Ok(json!({
+        "first": first,
+        "listed": results.len(),
+        "second_present": results.iter().any(|row| row["process"] == second),
+    }))
+}
+
+fn trial_history_exit(pages: &mut Pages, first: &str) -> Result<serde_json::Value, String> {
+    let page: serde_json::Value =
+        serde_json::from_str(&pages.answer("page")).map_err(|_| "invalid process page")?;
+    let detail = &page["result"]["process"]["detail"];
+    let rate = detail["rate"].as_str().ok_or("missing process rate")?;
+
+    trial_command(pages, "process results")?;
+    trial_command(pages, &format!("process open {first}"))?;
+
+    Ok(json!({
+        "exited": rate.starts_with("Exited · "),
+        "descriptors_present": detail.get("descriptors").is_some(),
+        "first": trial_counts(pages)?,
+    }))
+}
+
 fn trial_history(
     pages: &mut Pages,
     trial: &crate::descriptor_trial::Trial,
@@ -143,23 +181,10 @@ fn trial_history(
     let [first, second] = trial.processes.as_slice() else {
         unreachable!()
     };
-    let [_, before, gap, after] = trial.seconds.as_slice() else {
+    let [_, before, gap, after, exit, later, continued] = trial.seconds.as_slice() else {
         unreachable!()
     };
-    // The first hold predates the second child. Read the actual search
-    // results for that second, without returning either process key.
-    let initial = trial_counts(pages)?;
-    trial_command(pages, "process results")?;
-    let page: serde_json::Value =
-        serde_json::from_str(&pages.answer("page")).map_err(|_| "invalid process page")?;
-    let results = page["result"]["process"]["results"]
-        .as_array()
-        .ok_or("missing process results")?;
-    let mut history = json!({"before_start": {
-        "first": initial,
-        "listed": results.len(),
-        "second_present": results.iter().any(|row| row["process"] == second.as_str()),
-    }});
+    let mut history = json!({"before_start": trial_history_first_only(pages, second)?});
     trial_command(pages, "process apps")?;
     trial_inspect(pages, *before, first)?;
     history["first_before"] = trial_counts(pages)?;
@@ -172,9 +197,21 @@ fn trial_history(
     trial_command(pages, "process results")?;
     trial_command(pages, &format!("process open {first}"))?;
     history["first_after"] = trial_counts(pages)?;
-    for (name, time) in [("gap", gap), ("revisited", before)] {
+    trial_command(pages, "process apps")?;
+    trial_inspect(pages, *exit, second)?;
+    history["at_exit"] = trial_history_exit(pages, first)?;
+    for (name, time) in [("after_exit", later), ("continued", continued)] {
         trial_command(pages, "process apps")?;
         trial_inspect(pages, *time, first)?;
+        history[name] = trial_history_first_only(pages, second)?;
+    }
+    for (name, time, process) in [
+        ("second_revisited", after, second),
+        ("gap", gap, first),
+        ("revisited", before, first),
+    ] {
+        trial_command(pages, "process apps")?;
+        trial_inspect(pages, *time, process)?;
         history[name] = trial_counts(pages)?;
     }
 
