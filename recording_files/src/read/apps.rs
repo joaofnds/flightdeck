@@ -297,9 +297,9 @@ impl FileOwners {
         .fold(0, usize::strict_add)
     }
 
-    /// The owners `ranking` asks, whose keys are `keys`, of the minute file whose run, part, minute
-    /// and ticks `tables` gives, each wall second a point, from `readings`, each an owner's index in
-    /// `keys`, a tick's index in the file's ticks and the owner's second in the tick.
+    /// Build one point per wall second for the owners in `ranking`. The minute's
+    /// `tables` supply the run, part and ticks. Each reading pairs the owner's index
+    /// in `keys` and the tick index with that owner's observation for the tick.
     /// Refuses seconds whose totals pass a `u64`, and an owner whose sum over the file passes an
     /// `i64`, which only files a hand or a fault made reach.
     fn seconds(
@@ -411,9 +411,9 @@ impl FileOwners {
         )
     }
 
-    /// The owners `ranking` asks, whose keys are `keys`, of a file of spans, each span a point, whose
-    /// totals `totals` gives by the span's first wall second, from `readings`, each an owner's index
-    /// in `keys`, the first wall second of a span and the owner's summary over it.
+    /// Build one point per span for the owners in `ranking`. The first wall second
+    /// identifies a span in `totals`. Each reading gives the owner's index in `keys`,
+    /// the first wall second and that owner's summary for the span.
     /// Refuses an owner withheld for longer than its span holds, a counter's elapsed time or a
     /// gauge's seconds, and an owner whose sum over the file passes an `i64`, which only files a
     /// hand or a fault made hold. Owners within their points stay within the sum of any points,
