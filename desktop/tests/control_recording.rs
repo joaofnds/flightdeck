@@ -137,6 +137,23 @@ mod automation {
         assert_eq!(reply, held_descriptors_expected("network"));
     }
 
+    #[cfg(debug_assertions)]
+    #[test]
+    fn held_descriptors_match_the_files_and_listeners_each_child_opened() {
+        // Compare every local reveal with the child's own handles, including
+        // later pages and earlier holds revisited after both children exited.
+        let reply = held_descriptors_history("details");
+
+        assert_eq!(
+            reply,
+            serde_json::json!({"ok":true,"result":{
+                "first_verified_ticks":[1,2,4,5,6,7,8,2],
+                "second_verified_ticks":[2,4,4],
+                "no_observation":{"first":[3],"second":[3,5,6]}
+            }})
+        );
+    }
+
     fn held_descriptors_history(mode: &str) -> Value {
         let output = Command::new(env!("CARGO_BIN_EXE_flightctl"))
             .env_remove(scratch::RETAIN)

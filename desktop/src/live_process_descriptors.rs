@@ -14,6 +14,7 @@ use recording_files::second::ProcessIdentity;
 use serde_json::{Value, json};
 
 use super::{Inspection, LiveDashboard, detail::note};
+use crate::control::headless::descriptor_row;
 use crate::descriptor_trial::Trial;
 use crate::live_controls::control;
 
@@ -330,7 +331,12 @@ impl Page {
                     }
                 }
             }
-            section = section.child(row).children(lines.iter().cloned().map(note));
+            section = section
+                .child(row)
+                .children(lines.iter().enumerate().map(|(index, text)| {
+                    note(text.clone())
+                        .debug_selector(|| descriptor_row(cx, source, snapshot.first, index, text))
+                }));
         }
         section
     }

@@ -25,6 +25,9 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
+mod opened;
+pub(crate) use opened::Opened;
+
 pub struct Trial {
     pub recording: PathBuf,
     pub root: PathBuf,
@@ -40,6 +43,7 @@ pub struct History {
     pub seconds: Vec<u64>,
     pub second_start_ticks: Vec<u64>,
     pub second_exit_ticks: Vec<u64>,
+    pub(crate) opened: Option<Box<[Opened; 2]>>,
 }
 
 fn current_time() -> io::Result<ClockReading> {
@@ -54,6 +58,7 @@ pub(crate) enum Replay {
     Only(Source),
     Both,
     History { withdraw: Source },
+    Details,
 }
 
 pub(crate) fn create(mode: &str) -> Result<(Trial, Replay), String> {
@@ -65,18 +70,24 @@ pub(crate) fn create(mode: &str) -> Result<(Trial, Replay), String> {
         "files" => Replay::Only(Source::Files),
         "network" => Replay::Only(Source::Network),
         "both" => Replay::Both,
+        "details" if cfg!(debug_assertions) => Replay::Details,
+        "details" => return Err("details needs a debug build for the reveal controls".into()),
         "history" => Replay::History {
             withdraw: Source::Files,
         },
         "history-revoke-network" => Replay::History {
             withdraw: Source::Network,
         },
-        _ => return Err("choose files, network, both, history or history-revoke-network".into()),
+        _ => {
+            return Err(
+                "choose files, network, both, history, history-revoke-network or details".into(),
+            );
+        }
     };
     create_recording_exclude_inherited().map_err(|error| error.to_string())?;
     let trial = create_recording_child(|first| match replay {
         Replay::Only(source) => capture(first, [source], replay),
-        Replay::Both | Replay::History { .. } => {
+        Replay::Both | Replay::History { .. } | Replay::Details => {
             capture(first, [Source::Files, Source::Network], replay)
         }
     })
@@ -294,8 +305,8 @@ fn capture_ticks<const N: usize>(
         };
 
     let before = take(1, trial, None)?;
-    if matches!(replay, Replay::History { .. }) {
-        capture_ticks_history(first, trial, before, take)?;
+    if matches!(replay, Replay::History { .. } | Replay::Details) {
+        history.opened = capture_ticks_history(first, trial, before, replay, take)?;
     }
     collector.stop_following()?;
     Ok(history)
@@ -305,11 +316,12 @@ fn capture_ticks_history<const N: usize>(
     first: &mut Worker,
     trial: &mut descriptors::Trial<N>,
     before: u64,
+    replay: Replay,
     mut take: impl FnMut(u64, &mut descriptors::Trial<N>, Option<&Worker>) -> io::Result<u64>,
-) -> io::Result<()> {
+) -> io::Result<Option<Box<[Opened; 2]>>> {
     // Start the second child only after the first ordinary and private
     // samples. Keep both writers and the recording open across its arrival.
-    create_recording_child(|second| {
+    let second_opened = create_recording_child(|second| {
         // Give every observed process and tick distinct counts. Leave
         // room for the second child's final change after the gap.
         first.add_pair()?;
@@ -331,6 +343,9 @@ fn capture_ticks_history<const N: usize>(
         first.add_pair()?;
         second.add_pair()?;
         take(4, trial, None)?;
+        let opened = matches!(replay, Replay::Details)
+            .then(|| Opened::request(&mut second.control))
+            .transpose()?;
 
         // Exit between the ordinary append and private scan. Keep the child
         // unreaped through the next sweep so the tracker can read its exit.
@@ -338,14 +353,20 @@ fn capture_ticks_history<const N: usize>(
         take(5, trial, Some(second))?;
         first.add_pair()?;
         take(6, trial, None)?;
-        Ok(())
+        Ok(opened)
     })?;
 
     for tick in 7..=8 {
         first.add_pair()?;
         take(tick, trial, None)?;
     }
-    Ok(())
+    match second_opened {
+        Some(second) => Ok(Some(Box::new([
+            Opened::request(&mut first.control)?,
+            second,
+        ]))),
+        None => Ok(None),
+    }
 }
 
 fn capture_ticks_read(
@@ -531,6 +552,10 @@ fn child_hold() -> io::Result<()> {
         let mut command = [0];
         if control.read(&mut command)? == 0 {
             break;
+        }
+        if command == *b"?" {
+            let opened = Opened::held(&file, &local, &listener, &client, &server, &pairs)?;
+            return opened.send_and_wait(&mut control);
         }
         if command != *b"+" || index == PAIRS_MAX {
             return Err(io::ErrorKind::InvalidData.into());

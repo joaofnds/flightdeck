@@ -396,6 +396,27 @@ The trial then closes the desktop session and reopens the recording with
 the original grants. Under `reopened`, `first_before` and `second_after`
 should match `withdrawn` and `second_withdrawn` respectively.
 
+To check the exact rows on those cards, use the debug automation build.
+GPUI records the locations of the reveal controls only in debug builds.
+
+```sh
+target/debug/flightctl --descriptor-trial details --command page
+```
+
+Each child reports its own open handles to the parent over a private socket.
+The children only add files and listeners, so the earlier lists are prefixes
+of the final ones. After both children exit, the trial presses Reveal files,
+Reveal sockets and Next descriptors in the headless window. It checks the
+held second, boot and kernel ID, then checks each rendered row against the
+expected descriptor number, path, endpoints and TCP state. The public page
+must report only counts and coverage for the descriptors and stay unchanged
+during every reveal.
+
+`first_verified_ticks` and `second_verified_ticks` list the holds that matched.
+The final entries revisit ticks 2 and 4. `no_observation` lists tick 3 for both
+children and ticks 5 and 6 for the second child. Those cards must offer no
+reveal. The command reports a mismatch without printing either list.
+
 ### Timed windows
 
 Timed interactive live windows accept `--seconds 1..1800`. Run

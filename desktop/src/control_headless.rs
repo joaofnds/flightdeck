@@ -19,6 +19,10 @@ use super::{
 };
 use crate::descriptor_trial::{Replay, Trial};
 
+#[path = "control_descriptors.rs"]
+mod descriptors;
+pub(crate) use descriptors::descriptor_row;
+
 #[cfg(test)]
 #[path = "control_headless_tests.rs"]
 mod tests;
@@ -107,6 +111,9 @@ fn trial_page(trial: &Arc<Trial>, replay: Replay) -> Result<String, String> {
     match replay {
         Replay::Only(_) | Replay::Both => Ok(pages.answer("page")),
         Replay::History { withdraw } => trial_history(pages, trial, withdraw),
+        Replay::Details => {
+            descriptors::verify(&mut pages, trial).map_err(|error| error.to_string())
+        }
     }
 }
 
