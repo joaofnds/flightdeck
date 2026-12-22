@@ -1,7 +1,8 @@
-//! A day can have only its minute files. Keep each checked App summary in the
-//! recording's integer encoding, together with the member counts used by the
-//! reader. This buffer lives only in memory. An owner's offsets let a plot
-//! read its own rows without decoding every other App again.
+//! A day can have only its minute files, and an hour file holds every App's
+//! minutes. Keep each checked App summary in the recording's integer encoding,
+//! together with the member counts used by the reader. This buffer lives only
+//! in memory. An owner's offsets let a plot read its own rows without decoding
+//! every other App again.
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -118,7 +119,7 @@ impl FileOwners {
         }
         // A displayed chart can still own the old entry during a range change.
         let FileReadings::Packed(rows) = &file.readings else {
-            unreachable!("only packed minutes share keys");
+            unreachable!("only packed files share keys");
         };
         *file = Arc::new(Self {
             measure: file.measure,
@@ -169,14 +170,17 @@ impl FileOwners {
         Ok(())
     }
 
-    /// Keep a full minute as one point at `start`, or its ten-second points when
-    /// the chart needs them. A cached set of finer points can be folded later.
+    /// Keep a full minute as one point at `start`, or the points of a file as they
+    /// are when the chart needs them. A cached set of finer points can be folded later.
     pub(in super::super) fn packed(
         &self,
         start: Option<u64>,
         previous: Option<&Self>,
     ) -> Result<Option<Self>, ReadError> {
-        let fine = matches!(self.readings, FileReadings::Spans { .. });
+        let fine = matches!(
+            self.readings,
+            FileReadings::Spans { .. } | FileReadings::Minutes(_)
+        );
         let cached = matches!(self.readings, FileReadings::Packed(_));
         if self.points.is_empty() || !(fine || cached && start.is_some()) {
             return Ok(None);

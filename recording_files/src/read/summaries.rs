@@ -185,6 +185,23 @@ impl Spans {
         self.take_machine(&ticks, &summaries)
     }
 
+    /// Folds the minutes of an hour file into the spans of `level`, each of whole minutes, so
+    /// a chart of many hours keeps no row that it does not draw.
+    fn reduce_hour(&mut self, level: Level) -> Result<(), ReadError> {
+        assert!(self.level >= Level::Minute);
+        assert!(self.level < level);
+        let ticks = std::mem::take(&mut self.ticks);
+        let summaries = std::mem::take(&mut self.summaries);
+
+        for owner in &mut self.owners {
+            if let Some(reduced) = owner.reduced_hour(level)? {
+                *owner = Arc::new(reduced);
+            }
+        }
+        self.level = level;
+        self.take_machine(&ticks, &summaries)
+    }
+
     fn take_machine(
         &mut self,
         ticks: &BTreeMap<u64, u64>,
@@ -626,6 +643,20 @@ pub(super) struct SummarizedFile {
 }
 
 impl SummarizedFile {
+    /// The most points one of its lists of owners keeps.
+    #[cfg(test)]
+    pub(super) fn owner_points_max(&self) -> Option<usize> {
+        (self.spans.owners.iter())
+            .map(|owner| owner.point_count())
+            .max()
+    }
+
+    /// Whether each of its lists of owners is in the compact form a read keeps.
+    #[cfg(test)]
+    pub(super) fn owners_packed(&self) -> bool {
+        self.spans.owners.iter().all(|owner| owner.is_packed())
+    }
+
     /// Charge retained child data across the whole query. Share and charge
     /// against the same preceding keys, even when losses intervene.
     fn retain_for(
@@ -635,19 +666,17 @@ impl SummarizedFile {
         previous: Option<&Self>,
     ) -> Result<(), ReadError> {
         let minute = matches!(self.name, FileName::Minute { .. });
-        if !minute && level < Level::TenMinutes {
-            return Ok(());
-        }
         let fold = minute && self.spans.level == Level::TenSeconds && level >= Level::Minute;
         let start = fold.then_some(self.spans.seconds.start);
         if fold {
             self.spans.reduce_minute()?;
+        } else if !minute && self.spans.level < level {
+            self.spans.reduce_hour(level)?;
         }
 
         charge(left, allocated(&self.coverage.sources))?;
         self.spans.charge_spans(left)?;
         let mut preceding = previous
-            .filter(|file| matches!(file.name, FileName::Minute { .. }))
             .and_then(|file| {
                 file.spans
                     .owners
@@ -656,12 +685,10 @@ impl SummarizedFile {
             })
             .map(Arc::as_ref);
         for owner in &mut self.spans.owners {
-            if minute {
-                if let Some(packed) = owner.packed(start, preceding)? {
-                    *owner = Arc::new(packed);
-                } else if let Some(last) = preceding {
-                    FileOwners::share_cached(owner, last);
-                }
+            if let Some(packed) = owner.packed(start, preceding)? {
+                *owner = Arc::new(packed);
+            } else if let Some(last) = preceding {
+                FileOwners::share_cached(owner, last);
             }
             charge(left, owner.kept_after(preceding))?;
             if owner.has_shared_keys() {
@@ -1069,11 +1096,13 @@ fn period_spans_take(
     )?;
     let step = period.levels()[1].span_seconds();
     spans.counts_take(reader.column(file, counts::PERIOD_COUNTS)?, step)?;
-    let mut read = Vec::new();
-    for owners in owners_read(spans.asked()) {
-        read.push(Arc::new(read_apps_spans_period(
-            reader, file, level, owners,
-        )?));
+    let mut read = Vec::<Arc<FileOwners>>::new();
+    for asked in owners_read(spans.asked()) {
+        // An hour of one measure takes tens of megabytes decoded, so each is packed before the
+        // next is read.
+        let owners = read_apps_spans_period(reader, file, level, asked)?;
+        let packed = owners.packed(None, read.last().map(Arc::as_ref))?;
+        read.push(Arc::new(packed.unwrap_or(owners)));
     }
     spans.owners.extend(read);
     Ok(())

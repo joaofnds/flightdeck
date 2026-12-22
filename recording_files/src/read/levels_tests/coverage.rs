@@ -134,6 +134,45 @@ fn memory_and_overview_fit_a_day_of_apps_before_the_hour_files_are_built() {
 }
 
 #[test]
+fn an_hour_of_apps_keeps_only_the_spans_a_wide_range_draws() {
+    // Goal: a week of Apps fits a read, since each hour keeps a row for each span drawn and not
+    // for each of its minutes. Method: build the hour file of two minutes, read it by ten
+    // minutes, and compare the Apps with those of its minutes and the points kept with one.
+    let scratch = Scratch::new("hour-of-apps");
+    let path = recording_path(&scratch.0);
+    two_minutes_of_apps(&path);
+    let mac = mac_at(MORNING + 2 * HOUR);
+    let mut process = Process::start(&path, &mac, [2; 16], &mut no_steps).unwrap();
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let range = MORNING..MORNING + HOUR;
+    let read = |reader: &mut Reader, level| {
+        let mut points = Points::with_apps(&[LINE], &[CPU, 1, 2, 3]);
+        reader
+            .read_at(&path, range.clone(), level, &mut points)
+            .unwrap();
+        points
+    };
+    let minutes = read(&mut Reader::new(), Level::Minute);
+    let mut reader = Reader::new();
+
+    // A second read takes the spans the first one kept.
+    for _ in 0..2 {
+        let spans = read(&mut reader, Level::TenMinutes);
+
+        assert_eq!((minutes.count(), spans.count()), (2, 1));
+        for measure in [CPU, 1, 2, 3] {
+            let expected = minutes.ranked_apps(measure).unwrap();
+            let apps = spans.ranked_apps(measure).unwrap();
+            assert_eq!(apps.ranked(), expected.ranked());
+            assert_eq!(apps.evidence(), expected.evidence());
+        }
+        assert_eq!(reader.summarized.len(), 1);
+        assert_eq!(reader.summarized[0].owner_points_max(), Some(1));
+    }
+    assert_eq!(reader.files_read(), 1);
+}
+
+#[test]
 fn a_span_past_a_minute_draws_the_mean_of_its_minutes() {
     // Goal: ten minutes of the whole Mac draw as they do by the minute, and not as the one second
     // that begins them. Method: record a reading a minute for five minutes, and read them by ten
@@ -173,6 +212,51 @@ fn a_span_past_a_minute_draws_the_mean_of_its_minutes() {
     mac.wait(HOUR);
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
     check("an hour file");
+}
+
+#[test]
+fn an_hour_of_apps_counts_toward_one_read_at_every_level() {
+    // Goal: an hour file of Apps fills the memory one read may hold as minute files do, since a
+    // day of its minutes once took five times that. Method: read an hour with room for exactly
+    // what it charges, more for each list of owners, and then with a byte less.
+    use crate::ReadError;
+    use crate::directory::Directory;
+    use crate::read::{open_cache::POINT_BYTES_MAX, plan::Plan};
+    let scratch = Scratch::new("hour-charged");
+    let path = recording_path(&scratch.0);
+    two_minutes_of_apps(&path);
+    let mac = mac_at(MORNING + 2 * HOUR);
+    let mut process = Process::start(&path, &mac, [2; 16], &mut no_steps).unwrap();
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let range = MORNING..MORNING + HOUR;
+    let root = Directory::open(&path).unwrap();
+
+    for level in [Level::TenSeconds, Level::Minute, Level::TenMinutes] {
+        let plan = Plan::new(&range, level, 0);
+        let charged = |measures: &[usize]| {
+            let mut reader = Reader::new();
+            let mut points = Points::with_apps(&[LINE], measures);
+            points.clear(level, &range);
+            let mut left = POINT_BYTES_MAX;
+            reader
+                .read_summaries(&root, &plan, &mut points, &mut left)
+                .unwrap();
+            assert_eq!(reader.files_read(), 1);
+            assert!(reader.summarized[0].owners_packed());
+
+            let mut points = Points::with_apps(&[LINE], measures);
+            points.clear(level, &range);
+            let mut short = POINT_BYTES_MAX - left - 1;
+            let refused = Reader::new().read_summaries(&root, &plan, &mut points, &mut short);
+            assert_eq!(
+                refused,
+                Err(ReadError::Unreadable(std::io::ErrorKind::OutOfMemory))
+            );
+            POINT_BYTES_MAX - left
+        };
+
+        assert!(charged(&[CPU, 1, 2, 3]) > charged(&[CPU]));
+    }
 }
 
 fn two_minutes_of_apps(path: &Path) {

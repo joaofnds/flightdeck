@@ -247,6 +247,17 @@ impl FileOwners {
         Ok(ticks.len())
     }
 
+    #[cfg(test)]
+    pub(super) fn point_count(&self) -> usize {
+        self.points.len()
+    }
+
+    /// Whether these hold no row outside the compact form, as a loss does, which has none.
+    #[cfg(test)]
+    pub(super) fn is_packed(&self) -> bool {
+        self.points.is_empty() || matches!(self.readings, FileReadings::Packed(_))
+    }
+
     /// Buffer payload retained for this file and measure alone.
     pub(super) fn kept_bytes(&self) -> usize {
         self.kept_after(None)
@@ -357,6 +368,27 @@ impl FileOwners {
         if !matches!(self.readings, FileReadings::Seconds { .. }) {
             return Ok(());
         }
+        let reduced = self.reduced(level)?;
+        if reduced.kept_bytes() < self.kept_bytes() {
+            *self = reduced;
+        }
+        Ok(())
+    }
+
+    /// These owners of an hour file over the spans of `level`, none for a loss, which names no
+    /// owner and keeps its place in the hour.
+    pub(super) fn reduced_hour(&self, level: Level) -> Result<Option<Self>, ReadError> {
+        match self.readings {
+            FileReadings::Loss { .. } => Ok(None),
+            FileReadings::Seconds { .. } => unreachable!("an hour file keeps no ticks"),
+            FileReadings::Packed(_) | FileReadings::Minutes(_) | FileReadings::Spans { .. } => {
+                self.reduced(level).map(Some)
+            }
+        }
+    }
+
+    /// These owners over the spans of `level`, each holding whole points of these.
+    fn reduced(&self, level: Level) -> Result<Self, ReadError> {
         let width = level.span_seconds();
         let start = |second: u64| second.strict_sub(second.strict_rem(width));
         let mut totals = BTreeMap::<u64, SpanTotals>::new();
@@ -380,16 +412,12 @@ impl FileOwners {
                 Ok(())
             })?;
         }
-        let reduced = Self::spans(
+        Self::spans(
             (self.measure, self.held.owners()),
             self.keys.iter().cloned().collect(),
             totals,
             readings,
-        )?;
-        if reduced.kept_bytes() < self.kept_bytes() {
-            *self = reduced;
-        }
-        Ok(())
+        )
     }
 
     /// The owners `owners` under measure `measure`, whose keys are `keys`, of a file of spans, each
@@ -422,22 +450,27 @@ impl FileOwners {
         // A stable sort, so two summaries of one owner and span merge in the order the file gave
         // them.
         readings.sort_by_key(|&(owner, point_index, _)| (owner, point_index));
-        let mut merged: Vec<(u32, u32, AppSummary)> = Vec::with_capacity(readings.len());
-        for (owner, point_index, summary) in readings {
-            match merged.last_mut() {
-                Some(last) if (last.0, last.1) == (owner, point_index) => {
-                    last.2.merge(kind, &summary)?;
-                }
-                Some(_) | None => merged.push((owner, point_index, summary)),
+        // Merged in place, since an hour's readings take tens of megabytes.
+        let mut merged = 0;
+        for index in 0..readings.len() {
+            let (owner, point_index, summary) = readings[index];
+            if let Some(last) = readings[..merged].last_mut()
+                && (last.0, last.1) == (owner, point_index)
+            {
+                last.2.merge(kind, &summary)?;
+                continue;
             }
+            readings[merged] = (owner, point_index, summary);
+            merged = merged.strict_add(1);
         }
-        let starts = owner_starts(merged.iter().map(|&(owner, ..)| owner), keys.len());
+        readings.truncate(merged);
+        let starts = owner_starts(readings.iter().map(|&(owner, ..)| owner), keys.len());
         let readings = FileReadings::Spans {
-            point_indexes: merged
+            point_indexes: readings
                 .iter()
                 .map(|&(_, point_index, _)| point_index)
                 .collect(),
-            summaries: merged.iter().map(|&(.., summary)| summary).collect(),
+            summaries: readings.iter().map(|&(.., summary)| summary).collect(),
         };
         Self::of(owner_measure, keys, (points, starts, readings), None)
     }
