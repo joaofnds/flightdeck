@@ -168,6 +168,60 @@ fn first_interval(report: Reading, after: u64) -> Option<NetworkBytes> {
 }
 
 #[test]
+fn an_empty_udp_close_alone_cannot_prove_the_process_was_idle() {
+    // Goal: a transfer can leave only an empty UDP report in the query.
+    // Method: replay the lone close seen during an HTTP/3 download.
+    let close = Reading {
+        started: 120,
+        reported: 150,
+        provider: 4,
+        interface: Interface::Unknown,
+        closing: true,
+        ..reading(1, 0, 0)
+    };
+    assert_eq!(first_interval(close, 100), None);
+}
+
+#[test]
+fn an_empty_first_report_leaves_other_transfers_partial_until_the_next_query() {
+    // Goal: keep both one-way transfers and distinguish an idle socket from a new one.
+    // Method: add an empty socket alongside them and read its counters again at close.
+    let mut network = Network::new();
+    let mut second = second();
+    network.query_finished(100);
+    for (reference, received, sent) in [(1, 0, 0), (2, 0, 51), (3, 72, 0)] {
+        network.current.push(Reading {
+            started: 120,
+            reported: 150,
+            closing: reference != 1,
+            ..reading(reference, received, sent)
+        });
+    }
+    network.query_finished(200);
+    network.record(&mut second);
+    assert_eq!(
+        second.network[0].bytes,
+        NetworkBytes {
+            loopback_rx: 72,
+            loopback_tx: 51,
+            partial: true,
+            ..NetworkBytes::default()
+        }
+    );
+
+    second.network.clear();
+    network.current.push(Reading {
+        started: 120,
+        reported: 250,
+        closing: true,
+        ..reading(1, 0, 0)
+    });
+    network.query_finished(300);
+    network.record(&mut second);
+    assert_eq!(second.network[0].bytes, NetworkBytes::default());
+}
+
+#[test]
 fn the_first_query_only_sets_a_baseline() {
     // Goal: a first report cannot establish the interval on its own.
     // Method: read a socket with no earlier completion time.

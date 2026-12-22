@@ -539,7 +539,7 @@ impl HeldSample {
         match &self.network {
             None => "Unavailable",
             Some(bytes) if bytes.partial => "Partial · Some sockets lack comparable readings.",
-            Some(_) => "Measured",
+            Some(_) => "Reported sockets only · Some traffic may be missing.",
         }
     }
 

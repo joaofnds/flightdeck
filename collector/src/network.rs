@@ -249,7 +249,11 @@ fn difference(
             };
             paired += 1;
             delta
-        } else if control::started_in(reading, interval) {
+        } else if control::started_in(reading, interval)
+            && (reading.received != 0 || reading.sent != 0)
+        {
+            // A QUIC transfer can leave only an empty UDP close. Require
+            // comparable readings before reporting an idle interval.
             (reading.received, reading.sent, reading.interface)
         } else {
             continue;

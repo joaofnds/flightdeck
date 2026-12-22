@@ -155,9 +155,10 @@ than one at that tick. Without a hold, `memory` is null.
 The held card also includes `process.detail.network`.
 In a [network trial](../docs/recording-research.md#c5-process-network-bytes),
 the rows show bytes received and sent in the interval ending at that tick.
-Loopback, other interfaces and unknown interfaces have separate rows. Partial
-means only some sockets could be compared. Unavailable has no rows. A measured
-zero has rows with `0 B`. Without a hold the field is null.
+Loopback, other interfaces and unknown interfaces have separate rows.
+“Reported sockets only” means macOS may have omitted other traffic. “Partial”
+means some of the reported sockets also lack comparable readings. “Unavailable”
+has no rows. A measured zero has rows with `0 B`. Without a hold the field is null.
 
 For a single process sample, `process.detail.transfer` reports disk writes,
 the number of matched connections and measured bytes left unattributed in

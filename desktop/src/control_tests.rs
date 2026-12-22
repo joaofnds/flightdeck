@@ -3781,13 +3781,19 @@ fn a_held_process_keeps_measured_zero_network_bytes(cx: &mut TestAppContext) {
     assert_eq!(
         network,
         json!({
-            "status": "Measured",
+            "status": "Reported sockets only · Some traffic may be missing.",
             "rows": [
                 {"interface": "Loopback", "received": "0 B", "sent": "0 B"},
                 {"interface": "Other interfaces", "received": "0 B", "sent": "0 B"},
                 {"interface": "Unknown interface", "received": "0 B", "sent": "0 B"},
             ],
         })
+    );
+    assert!(
+        driver
+            .context
+            .debug_bounds("process-network:Reported sockets only · Some traffic may be missing.")
+            .is_some()
     );
     assert!(
         driver

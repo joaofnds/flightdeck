@@ -558,8 +558,11 @@ addresses, ports, socket names or payloads go into this reading.
 For a continuing socket, subtract readings on adjacent ticks with the same
 source reference, provider, socket start, PID and nonzero kernel process ID.
 For a new kernel TCP or UDP socket, count its first report in full only when
-the socket opened after the previous successful query finished. This includes
-a socket seen only when it closed. Compare the [kernel timestamps](https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/bsd/net/ntstat.c#L2509-L2512)
+the socket opened after the previous successful query finished and reported
+bytes in at least one direction. This includes a socket seen only when it
+closed. A first report with both counters at zero can serve as a baseline.
+Only adjacent readings can establish an idle interval.
+Compare the [kernel timestamps](https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/bsd/net/ntstat.c#L2509-L2512)
 and query completions on the continuous clock. A userland provider's
 registration time cannot establish when its counters began.
 
@@ -570,8 +573,9 @@ Discard counter reversals and rows that could name two process images. If
 only some sources contribute, show Partial. If none can, show Unavailable.
 A failed query, a reported loss of a final update or more than 16,384 reports
 resets the baseline. The next successful query establishes a new one.
-Measured covers the reported sources only. A socket that leaves no update
-or a process that leaves no matching row can still be missed.
+The card says “Reported sockets only” even when all reports contributed.
+A socket that leaves no update or a process that leaves no matching row
+can still be missed.
 
 Only consistent TCP interface flags identify loopback or another interface.
 The [kernel](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/net/ntstat.c)
@@ -612,6 +616,27 @@ Neither client produced a separate userland UDP or QUIC report. The
 depends on the flow. Before including that provider, find a flow that
 actually emits its counters and check for overlap with UDP. Adding both
 without that check risks counting the same traffic twice.
+
+#### Web traffic missing from the trial
+
+On 22 December 2026 on macOS 27.3, two separate URLSession clients each
+downloaded 1,099 B over HTTP/3. For the first client, `nettop` showed
+10,091 B received and 5,857 B sent on QUIC. A separate query of providers
+2, 3, 4, 5 and 8 saw only a kernel UDP close with both counters at zero
+for each client. The held cards showed zero. An HTTP/2 control also
+completed, with TCP traffic in `nettop` and no matching source in the query.
+The NetworkStatistics framework gave the same omissions in separate runs.
+
+After requiring adjacent readings for zero, a repeat HTTP/3 download
+showed Unavailable. In the same tick a local UDP client sent and received
+1,971 B. Its card showed both counts and then zero in the next idle second.
+All ten ticks reached disk without a slip. The network query and match
+used 0.15 ms of CPU per second in this short run.
+
+Keep the trial separate from ordinary recording. A source must account for
+both web transfers under the right process identity and interval before
+its totals can be trusted. Adding a process total to the socket counts
+could count traffic twice.
 
 #### Controlled transfer and cost
 
