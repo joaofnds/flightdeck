@@ -1,7 +1,8 @@
+use gpui::px;
 use serde_json::json;
 
 use super::{BoardPlot, Limit, SEPARATOR};
-use crate::charts::{CurveLook, Scale, Shade};
+use crate::charts::{CurveLook, Inspection, LeftEdge, Scale, Shade, TimeWindow, scales};
 use crate::data::Panel;
 
 fn plot(limits: &[Limit], top_min: f32) -> BoardPlot {
@@ -106,6 +107,41 @@ fn a_short_plot_labels_only_its_ends() {
 
     let labels: Vec<f32> = short.scale(0.0, 14.0).ticks().collect();
     assert_eq!(labels, [0.0, 15.0]);
+}
+
+#[test]
+fn a_chart_ends_over_the_points_it_draws_and_not_over_a_second_it_averages_away() {
+    // Goal: one busy second in a long range doesn't leave most of the plot empty, and where the
+    // plot has room to draw that second, it still fits.
+    // Method: read 10 for twenty seconds but for one second at 100, on a plot with room for a
+    // point every five seconds, whose highest is 28, and on one with room for every second.
+    let mut values = [10.0; 20];
+    values[7] = 100.0;
+    let positions: Vec<f32> = (0..20_u8)
+        .map(|second| (f32::from(second) + 0.3) / 20.0)
+        .collect();
+    let mut panel: Panel = serde_json::from_value(json!({
+        "id": "board-disk", "title": "Disk", "unit": "MB/s", "kind": "line",
+        "positions": positions,
+        "lines": [{"name": "Whole Mac", "color": "#ffffff", "values": values}],
+    }))
+    .unwrap();
+    panel.window = Some(TimeWindow {
+        first: 3600,
+        span: 20,
+    });
+    panel.board = Some(plot(&[], 0.0));
+    let seen = Inspection {
+        lower: 0,
+        upper: 19,
+        selected: 19,
+    };
+    let ends = |width: f32| {
+        scales(&panel, seen, &[], &LeftEdge::default(), Some(px(width)))["left"].maximum
+    };
+
+    assert_eq!(ends(20.0).to_bits(), 30.0_f32.to_bits());
+    assert_eq!(ends(400.0).to_bits(), 100.0_f32.to_bits());
 }
 
 /// A board's panel with a stacked layer and a total over it.

@@ -61,7 +61,7 @@ impl gpui::Render for SlidingPlot {
             upper,
             selected: upper,
         };
-        let axes = scales(&self.panel, inspection, &[], &LeftEdge::default());
+        let axes = scales(&self.panel, inspection, &[], &LeftEdge::default(), None);
         gpui::div()
             .w(self.width + PLOT_INSETS.right)
             .h(px(120.0))

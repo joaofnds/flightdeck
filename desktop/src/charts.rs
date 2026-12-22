@@ -350,7 +350,7 @@ fn prepare_lines(
         bounds,
         inspection,
         hidden,
-        &scales(panel, inspection, hidden, &LeftEdge::default()),
+        &scales(panel, inspection, hidden, &LeftEdge::default(), None),
         paint,
     );
 }
@@ -1530,15 +1530,23 @@ impl Scale {
 
 pub(crate) type Scales = std::collections::BTreeMap<String, Scale>;
 
-/// The grid, labels, strokes and fills share the same projection for a frame.
+/// The grid, labels, strokes and fills share the same projection for a frame. `board_width` is how
+/// wide a board draws the plot, none for a chart of a page.
 pub(crate) fn scales(
     panel: &Panel,
     inspection: Inspection,
     hidden: &[String],
     edge: &LeftEdge,
+    board_width: Option<Pixels>,
 ) -> Scales {
     let mut scales = Scales::new();
     if panel.kind == "timeline" {
+        return scales;
+    }
+    if let (Some(board), Some(width)) = (&panel.board, board_width) {
+        let drawn = scales_drawn_extent(panel, inspection, hidden, width);
+        let (low, high) = edge.extent("left", drawn);
+        scales.insert("left".into(), board.scale(low, high));
         return scales;
     }
     let axes = panel.lines.iter().filter_map(|line| line.axis.as_deref());
@@ -1551,6 +1559,44 @@ pub(crate) fn scales(
         }
     }
     scales
+}
+
+/// The range of the points the lines of a board's chart draw on a plot `width` wide. A second far
+/// above the mean its span draws at would leave most of the plot empty.
+fn scales_drawn_extent(
+    panel: &Panel,
+    inspection: Inspection,
+    hidden: &[String],
+    width: Pixels,
+) -> (f32, f32) {
+    if panel_clock(panel).is_none() {
+        return axis_extent(panel, inspection, hidden, "left");
+    }
+
+    // The points are read before they have heights, so any scale does.
+    let any = Scale {
+        minimum: 0.0,
+        maximum: 1.0,
+        step: 1.0,
+    };
+    let bounds = Bounds::new(gpui::Point::default(), size(width, px(1.0)));
+    let mut extent = (0.0_f32, 0.0_f32);
+    prepare_lines_on_axes(
+        panel,
+        bounds,
+        inspection,
+        hidden,
+        &Scales::from([("left".into(), any)]),
+        |_, values, geometry| {
+            paint_line_runs_curves(values, geometry, |curve| {
+                for reading in &curve.readings {
+                    extent.0 = extent.0.min(reading.top).min(reading.bottom);
+                    extent.1 = extent.1.max(reading.top).max(reading.bottom);
+                }
+            });
+        },
+    );
+    extent
 }
 
 /// The left axis range, which the tests read without building a whole scale.
@@ -1669,6 +1715,7 @@ pub fn axis_unit<'a>(panel: &'a Panel, axis: &str) -> &'a str {
 
 /// The range of the readings the lines on `axis` draw. It spans each reading, not the means a line
 /// draws its spans at, so the scale holds still as spans turn whole and every mean lies inside it.
+/// A board's chart takes `scales_drawn_extent` instead.
 fn axis_extent(panel: &Panel, inspection: Inspection, hidden: &[String], axis: &str) -> (f32, f32) {
     let floor = if axis == "left" {
         panel.minimum.unwrap_or(0.0).min(0.0)
@@ -2669,7 +2716,7 @@ mod live_tests {
                 plot,
                 inspection,
                 &[],
-                &scales(panel, inspection, &[], &edge),
+                &scales(panel, inspection, &[], &edge, None),
                 |line, values, geometry| {
                     edge.curves(line, panel, values, geometry, |curve| {
                         paths.push(held_curve_paths(line, panel, curve, geometry, Some(frame)));

@@ -172,6 +172,7 @@ impl LiveDashboard {
         } = self.chart_look(panel);
         let mut shown = Shown::new(std::rc::Rc::clone(panel), inspection, hidden, time);
         shown.look = Look::Mini;
+        shown.board_width = Some(room.width);
         shown.edge = self.plots.left_edge(&shown, cx);
         let (plot, _) = self.plots.plot(shown, cx);
         let bounds = gpui::Bounds::new(point(px(PART_PADDING), px(PART_HEADING)), room);

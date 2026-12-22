@@ -237,6 +237,9 @@ const MINI_KEY: &str = "mini:";
 pub(crate) struct Shown {
     pub(crate) edge: Rc<charts::LeftEdge>,
     pub(crate) look: Look,
+    /// How wide a board draws the plot, whose scale fits the points drawn there. None for a chart
+    /// of a page, whose scale fits its readings.
+    pub(crate) board_width: Option<Pixels>,
     panel: Rc<Panel>,
     inspection: Inspection,
     hidden: Rc<Vec<String>>,
@@ -253,6 +256,7 @@ impl Shown {
         Self {
             edge: Rc::default(),
             look: Look::Page,
+            board_width: None,
             inspection: charts::plot_inspection(&panel, inspection),
             panel,
             hidden,
@@ -276,8 +280,9 @@ impl Shown {
             return false;
         }
 
-        (self.inspection, &self.hidden, self.time, self.look)
-            == (other.inspection, &other.hidden, other.time, other.look)
+        self.board_width == other.board_width
+            && (self.inspection, &self.hidden, self.time, self.look)
+                == (other.inspection, &other.hidden, other.time, other.look)
     }
 
     fn transition(&self, previous: &Plot, now: Instant, clock: &PlotClock) -> Option<Motion> {
@@ -300,7 +305,13 @@ struct ValueAxes {
 
 impl ValueAxes {
     fn new(shown: &Shown, previous: Option<&Plot>, now: Instant) -> Self {
-        let mut target = charts::scales(&shown.panel, shown.inspection, &shown.hidden, &shown.edge);
+        let mut target = charts::scales(
+            &shown.panel,
+            shown.inspection,
+            &shown.hidden,
+            &shown.edge,
+            shown.board_width,
+        );
         if let (Look::Tall, Some(board)) = (shown.look, &shown.panel.board) {
             for scale in target.values_mut() {
                 board.label_steps(scale);

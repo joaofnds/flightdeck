@@ -165,6 +165,7 @@ impl LiveDashboard {
 
         let mut shown =
             crate::live_plot::Shown::new(Rc::clone(panel), inspection, Rc::clone(&hidden), time);
+        shown.board_width = Some(frame.plot.size.width);
         if self.simple_shown() {
             shown.look = Look::Tall;
         }

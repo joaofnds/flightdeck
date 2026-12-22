@@ -49,7 +49,7 @@ fn draw(values: &[Option<f32>], look: &serde_json::Value) -> Pixels4 {
         upper: values.len() - 1,
     };
     let edge = LeftEdge::default();
-    let scales = crate::charts::scales(&panel, inspection, &[], &edge);
+    let scales = crate::charts::scales(&panel, inspection, &[], &edge, None);
     let canvas = Canvas {
         plot: size(px(120.0), px(100.0)),
         lead: px(4.0),

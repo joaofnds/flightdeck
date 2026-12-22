@@ -458,7 +458,7 @@ things follow, the last two by inference:
    - The value axis still spans every reading in view, drawn or not. On a chart that scales to
      its readings, a new high in the newest span raises the axis before the line shows it, and
      above a burst shorter than a span the line leaves the headroom of the reading it no longer
-     reaches.
+     reaches. A board's chart scales to its points instead (Decision 5).
    - The newest point takes one tick to come fully into view. At the other edge, an outgoing
      point can keep the value axis raised while it still shapes the line. The legend, hover,
      Data table and held readings use the recording's exact values throughout.
@@ -518,6 +518,11 @@ things follow, the last two by inference:
      Apps add up to more, the top line follows them.
    - An axis ends at a round limit, or at everything the Mac has, and a short chart labels its
      ends alone.
+   - An axis fits the points the chart draws, not every reading in view as in Decision 1. Over half
+     an hour one second of disk traffic ended the axis at 2 GB/s while the line stayed under 400
+     MB/s, and on the Simple page, where one chart fills the window, most of it was empty. The
+     axis now moves in the tick that brings a new highest point, and no sooner. The second itself
+     is no longer hinted at by the empty room above the line, and pointing at it still reads it.
    - Pointing draws one line down every chart, with no second line across, which hid the layers
      of a chart this short.
    - Under the pointer or a menu the charts step once a second instead of gliding. No layer can
