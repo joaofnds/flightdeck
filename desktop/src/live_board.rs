@@ -41,6 +41,8 @@ pub(crate) enum Module {
     Parts,
     /// What the Simple page says of the part it shows.
     Answer,
+    /// Where what the Simple page shows went, by App.
+    Flow,
 }
 
 /// A module's place in the board's grid, in columns and rows.
@@ -98,7 +100,7 @@ pub(crate) fn modules(width: Pixels) -> Vec<Placed> {
         };
         let rows = match module {
             Module::Apps => FLOW_TABLE_ROWS,
-            Module::Chart(_) | Module::Parts | Module::Answer => wide.rows,
+            Module::Chart(_) | Module::Parts | Module::Answer | Module::Flow => wide.rows,
         };
         if column + columns > COLUMNS {
             row += tallest;

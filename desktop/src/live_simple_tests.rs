@@ -32,6 +32,7 @@ fn one_second() -> When {
 fn heard(name: &str, value: f32) -> Heard {
     Heard {
         name: name.into(),
+        color: 0,
         value: Some(value),
         facts: LineFacts {
             mean: Some(value),
@@ -122,14 +123,30 @@ mod the_layout {
     }
 
     #[test]
+    fn splits_only_what_the_recording_has_by_app() {
+        // Goal: a part the recording has for the whole Mac alone gives its chart all the room.
+        // Method: lay out one of each kind in one window, and read what stands under the chart.
+        let under = |part: Part| {
+            let placed = modules(size(px(1200.0), px(800.0)), part);
+            let chart = placed[2].1;
+            let flow = placed.get(3).map(|(module, place)| (*module, place.row));
+            (chart.row + chart.rows, flow)
+        };
+
+        assert_eq!(under(Part::Network), (26, None));
+        assert_eq!(under(Part::Power), (16, Some((Module::Flow, 16))));
+    }
+
+    #[test]
     fn gives_the_list_more_of_a_narrow_window() {
         // Goal: a part's name and reading fit beside each other at every width.
         // Method: read the list's columns at three widths, and that both sides fill the board.
         let columns = |width| {
             let placed = modules(size(px(width), px(800.0)), Part::Memory);
-            let [(_, list), (_, answer), (chart, plot)] = placed[..] else {
-                panic!("the page has three modules, not {}", placed.len());
+            let [(_, list), (_, answer), (chart, plot), (_, flow)] = placed[..] else {
+                panic!("the page has four modules, not {}", placed.len());
             };
+            assert_eq!(flow.columns, plot.columns);
             assert_eq!(chart, Module::Chart(id::MEMORY));
             assert_eq!(list.columns + answer.columns, COLUMNS);
             assert_eq!(list.columns + plot.columns, COLUMNS);

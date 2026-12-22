@@ -18,6 +18,9 @@ use crate::live_presentation::clock;
 use crate::live_simple::{self, Heard, Part, Readings, SIMPLE_ROUTE, Spoken, When};
 use crate::live_views::chrome::board_bar::HEIGHT as BAR_HEIGHT;
 
+#[path = "live_simple_flow_view.rs"]
+mod flow_view;
+
 /// The tallest a part stands in the list, past which its small chart gains nothing.
 const PART_HEIGHT_MAX: f32 = 168.0;
 const PART_GAP: f32 = 4.0;
@@ -261,6 +264,15 @@ impl LiveDashboard {
         Some(live_simple::spoken(part, &self.simple_readings(part)?))
     }
 
+    /// The lines of the picked part's chart over the time the page speaks of, none before the files
+    /// gave a reading of it.
+    fn simple_flow_lines(&self) -> Option<(Vec<Heard>, When)> {
+        self.files_summary()?;
+        let when = self.simple_when()?;
+        let panel = self.board_panel(self.board.part.chart())?;
+        Some((self.simple_heard(panel, &when), when))
+    }
+
     fn simple_readings(&self, part: Part) -> Option<Readings> {
         let when = self.simple_when()?;
         let panel = self.board_panel(part.chart())?;
@@ -316,6 +328,7 @@ impl LiveDashboard {
                 };
                 Heard {
                     name: panel.lines[line].name.clone(),
+                    color: charts::color(&panel.lines[line].color),
                     value,
                     facts,
                 }
@@ -403,6 +416,7 @@ impl LiveDashboard {
         serde_json::json!({
             "headline": spoken.map(|spoken| spoken.headline),
             "lines": lines,
+            "split": self.simple_flow_report(),
             "parts": parts,
         })
     }

@@ -243,7 +243,8 @@ read again and where it stands in the window.
 
 The Simple page shows one part of the Mac at a time, and `part NAME` picks one from its list, as
 a press on it does. `page` answers under `simple` the sentence over the chart, the lines under it,
-and each part with its reading.
+each part with its reading, and under `split` what Where it went shows, each App with its reading,
+or null for a part the recording does not have by App.
 
 Use the long chart to locate an interval. Zoom to an hour or less for exact App
 and process group peaks or coverage of a whole group over the interval. Pinning

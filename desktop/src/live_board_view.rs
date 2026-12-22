@@ -104,6 +104,7 @@ impl LiveDashboard {
             Module::Apps => "board-apps",
             Module::Parts => "simple-parts-module",
             Module::Answer => "simple-answer",
+            Module::Flow => "simple-flow",
         };
         let shell = div()
             .id(name)
@@ -131,6 +132,7 @@ impl LiveDashboard {
         match module {
             Module::Parts | Module::Answer => unreachable!("neither has a panel of its own"),
             Module::Apps => shell.child(self.board_table(bounds.size.width, cx)),
+            Module::Flow => shell.child(self.simple_flow(bounds.size, cx)),
             Module::Chart(id) => match self.board_panel(id) {
                 Some(panel) => shell.children(self.board_chart(panel, bounds.size, cx)),
                 None => shell,

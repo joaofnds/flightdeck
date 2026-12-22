@@ -9,6 +9,7 @@ use super::super::apps_tests::two_apps;
 use super::super::everything_tests::process;
 use super::super::tests::{SECOND_NS, window_from_files_on};
 use super::{Board, MORNING};
+use crate::live_board::Column;
 use crate::live_board_ids as id;
 use crate::live_presentation::clock;
 use crate::live_projection::files_projection::tests::{
@@ -164,6 +165,25 @@ fn picking_a_second_makes_the_page_speak_of_it(cx: &mut TestAppContext) {
     );
     let time = clock(MORNING + 3, true);
     assert_eq!(missed, format!("Nothing was recorded at {time}"));
+    board.close();
+}
+
+#[gpui::test]
+fn the_split_names_where_the_work_went_and_opens_every_app(cx: &mut TestAppContext) {
+    // Goal: the page shows who used what, and one press leads to all of them in that order.
+    // Method: read the split of the processor's work, pick the memory so the table is to be
+    // sorted by it, and press through.
+    let mut board = Board::open_simple(cx, "simple-split");
+    assert!(board.shows("simple-flow:Steady:1.5 cores"));
+    assert!(board.shows("simple-flow:No app:0.5 cores"));
+    board.press("simple-part:Memory:–");
+
+    board.press("simple-see-all");
+
+    assert!(board.shows("board-app:Steady"));
+    board.page.read_with(&board.context, |page, _| {
+        assert_eq!(page.board.sort.column, Column::Memory);
+    });
     board.close();
 }
 

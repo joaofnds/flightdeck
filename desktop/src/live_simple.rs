@@ -4,9 +4,12 @@ use gpui::Pixels;
 use num_traits::ToPrimitive;
 
 use crate::charts::facts::{LineFacts, seconds_f32, share};
-use crate::live_board::{COLUMNS, Format, Module, Placed, ROW_PITCH, decimal_bytes, place};
+use crate::live_board::{COLUMNS, Column, Format, Module, Placed, ROW_PITCH, decimal_bytes, place};
 use crate::live_board_ids as id;
 use crate::live_presentation::clock;
+
+#[path = "live_simple_flow.rs"]
+pub(crate) mod flow;
 
 /// The page that shows one part of the Mac at a time.
 pub(crate) const SIMPLE_ROUTE: &str = "simple";
@@ -59,6 +62,29 @@ impl Part {
         }
     }
 
+    /// The column of the table of Apps that gives the part, none where the recording has it for the
+    /// whole Mac alone.
+    pub(crate) fn column(self) -> Option<Column> {
+        match self {
+            Self::Processor => Some(Column::Processor),
+            Self::Memory => Some(Column::Memory),
+            Self::Power => Some(Column::Power),
+            Self::Disk => Some(Column::Disk),
+            Self::Network | Self::Graphics | Self::Temperature => None,
+        }
+    }
+
+    /// The least a Mac at work uses of it, in the chart's unit. A quiet Mac uses memory too, so
+    /// memory has none.
+    pub(crate) fn calm(self) -> f32 {
+        match self {
+            Self::Processor => 1.5,
+            Self::Power => 8.0,
+            Self::Disk => 5.0,
+            Self::Memory | Self::Network | Self::Graphics | Self::Temperature => 0.0,
+        }
+    }
+
     /// The part `steps` below this one in the list, which goes round.
     pub(crate) fn step(self, down: bool) -> Self {
         let count = Self::ALL.len();
@@ -71,6 +97,8 @@ impl Part {
 /// The least rows of the page, so its chart keeps its room in a short window and the page scrolls.
 const ROWS_MIN: u16 = 18;
 const ROWS_ANSWER: u16 = 3;
+/// How much of the room under the words a chart by App takes, over the module that splits it.
+const CHART_PERCENT: u16 = 55;
 /// The room between the page's last row and the window's edge.
 const FOOT: f32 = 4.0;
 /// The window's widths from which the list of parts takes a sixth and a quarter of it.
@@ -87,14 +115,26 @@ pub(crate) fn modules(size: gpui::Size<Pixels>, part: Part) -> Vec<Placed> {
         _ => 4,
     };
     let beside = COLUMNS - list;
-    vec![
+    let below = rows - ROWS_ANSWER;
+    let chart = if part.column().is_some() {
+        // Rounds to the nearest row.
+        (below * CHART_PERCENT + 50) / 100
+    } else {
+        below
+    };
+    let mut placed = vec![
         (Module::Parts, place(0, 0, list, rows)),
         (Module::Answer, place(list, 0, beside, ROWS_ANSWER)),
         (
             Module::Chart(part.chart()),
-            place(list, ROWS_ANSWER, beside, rows - ROWS_ANSWER),
+            place(list, ROWS_ANSWER, beside, chart),
         ),
-    ]
+    ];
+    if chart < below {
+        let row = ROWS_ANSWER + chart;
+        placed.push((Module::Flow, place(list, row, beside, below - chart)));
+    }
+    placed
 }
 
 /// What the page says of the part it shows.
@@ -109,6 +149,7 @@ pub(crate) struct Spoken {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Heard {
     pub(crate) name: String,
+    pub(crate) color: u32,
     /// The mean over the range, or the reading at the second.
     pub(crate) value: Option<f32>,
     pub(crate) facts: LineFacts,
@@ -542,6 +583,16 @@ fn missed(readings: &Readings, line: &Heard) -> Option<String> {
     let part = seconds_f32(unread) / seconds_f32(when.seconds.max(1));
     let matters = unread >= UNREAD_SECONDS_MIN || (unread > 1 && part >= UNREAD_SHARE_MIN);
     (matters && !when.second).then(|| format!("There is no reading for {} of it.", lasted(unread)))
+}
+
+/// What the whole Mac used, beside the title of the module that splits it.
+pub(crate) fn flow_note(part: Part, whole: Option<f32>, when: &When) -> String {
+    let Some(whole) = whole else {
+        return String::new();
+    };
+    let average = if when.second { "" } else { "average " };
+    let reading = format_of(part).reading(Some(whole));
+    format!("{average}{reading} {}", when.words)
 }
 
 fn unread(readings: &Readings) -> Spoken {

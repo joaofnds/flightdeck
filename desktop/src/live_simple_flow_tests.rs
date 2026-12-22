@@ -1,0 +1,154 @@
+use super::{Band, Share, bands, shares};
+use crate::charts::facts::LineFacts;
+use crate::live_simple::Heard;
+
+const TOLERANCE: f32 = 0.01;
+
+fn heard(name: &str, value: f32) -> Heard {
+    Heard {
+        name: name.into(),
+        color: 0x005b_9bff,
+        value: Some(value),
+        facts: LineFacts::default(),
+    }
+}
+
+/// A chart by App of `apps`, the other Apps and no App, over their sum.
+fn chart(apps: &[(&str, f32)], other: f32, no_app: f32) -> Vec<Heard> {
+    let sum: f32 = apps.iter().map(|(_, value)| value).sum();
+    let mut lines: Vec<_> = apps
+        .iter()
+        .map(|(name, value)| heard(name, *value))
+        .collect();
+    lines.push(heard("Other apps", other));
+    lines.push(heard("No app", no_app));
+    lines.push(heard("Whole Mac", sum + other + no_app));
+    lines
+}
+
+fn named(shares: &[Share]) -> Vec<(&str, f32)> {
+    shares
+        .iter()
+        .map(|share| (share.name.as_str(), share.value))
+        .collect()
+}
+
+fn height(end: &std::ops::Range<f32>) -> f32 {
+    end.end - end.start
+}
+
+fn drawn(values: &[f32], room: f32, calm: f32) -> Vec<Band> {
+    let shares = values.iter().map(|value| Share {
+        name: format!("{value}"),
+        color: 0,
+        value: *value,
+    });
+    bands(shares.collect(), room, calm)
+}
+
+#[test]
+fn the_module_names_what_the_chart_names_in_its_order() {
+    // Goal: a band is found by the name and the place its layer has beside the chart.
+    // Method: split a chart in which one App used nothing worth a band.
+    let lines = chart(&[("node", 2.0), ("idle", 0.001), ("rustc", 3.0)], 1.0, 0.5);
+
+    let shares = shares(&lines, 300.0);
+
+    assert_eq!(
+        named(&shares),
+        [
+            ("node", 2.0),
+            ("rustc", 3.0),
+            ("Other apps", 1.0),
+            ("No app", 0.5)
+        ]
+    );
+}
+
+#[test]
+fn a_short_module_adds_the_smallest_apps_to_the_others() {
+    // Goal: every name has room, and nothing used goes unsaid. Method: split five Apps in a
+    // module with room for five names.
+    let apps = [("a", 5.0), ("b", 1.0), ("c", 4.0), ("d", 2.0), ("e", 3.0)];
+
+    let shares = shares(&chart(&apps, 1.0, 1.0), 150.0);
+
+    assert_eq!(
+        named(&shares),
+        [
+            ("a", 5.0),
+            ("c", 4.0),
+            ("e", 3.0),
+            ("All other apps", 4.0),
+            ("No app", 1.0)
+        ]
+    );
+}
+
+#[test]
+fn a_time_without_a_reading_has_no_share() {
+    // Goal: nothing is split where nothing was read. Method: take every reading away.
+    let mut lines = chart(&[("node", 2.0)], 1.0, 0.5);
+    for line in &mut lines {
+        line.value = None;
+    }
+
+    assert_eq!(shares(&lines, 300.0), []);
+    assert_eq!(bands(Vec::new(), 300.0, 0.0), []);
+}
+
+#[test]
+fn a_band_is_as_tall_as_its_share_at_both_ends() {
+    // Goal: the eye can compare the bands, wherever along one it looks. Method: draw three, and
+    // read each height against the first, and that they leave without a gap.
+    let bands = drawn(&[6.0, 3.0, 1.0], 300.0, 0.0);
+
+    let first = height(&bands[0].leaves);
+    for (band, share) in bands.iter().zip([1.0, 0.5, 1.0 / 6.0]) {
+        assert!((height(&band.leaves) - first * share).abs() < TOLERANCE);
+        assert!((height(&band.arrives) - first * share).abs() < TOLERANCE);
+    }
+    assert!((bands[0].leaves.end - bands[1].leaves.start).abs() < TOLERANCE);
+    assert!((bands[1].leaves.end - bands[2].leaves.start).abs() < TOLERANCE);
+}
+
+#[test]
+fn every_band_ends_where_its_name_has_room_and_in_the_module() {
+    // Goal: no name covers another or leaves the module. Method: draw one large band among small
+    // ones in the shortest module, and read the middles.
+    let bands = drawn(&[0.1, 20.0, 0.1, 0.1, 0.1, 0.1], 148.0, 0.0);
+
+    let middles: Vec<f32> = bands
+        .iter()
+        .map(|band| f32::midpoint(band.arrives.start, band.arrives.end))
+        .collect();
+    assert!(
+        middles
+            .windows(2)
+            .all(|pair| pair[1] - pair[0] >= 21.0 - TOLERANCE)
+    );
+    assert!(middles[0] >= 9.5 - TOLERANCE);
+    assert!(middles[5] <= 148.0 - 9.5 + TOLERANCE);
+}
+
+#[test]
+fn a_quiet_mac_draws_thin_bands() {
+    // Goal: a Mac that did next to nothing doesn't look as full as one at work. Method: draw the
+    // same split at the least a busy Mac uses, and at a tenth of that.
+    let busy = drawn(&[1.0, 0.5], 300.0, 1.5);
+    let quiet = drawn(&[0.1, 0.05], 300.0, 1.5);
+
+    let share = height(&quiet[0].leaves) / height(&busy[0].leaves);
+    assert!((share - 0.1).abs() < TOLERANCE, "{share}");
+}
+
+#[test]
+fn a_tall_module_keeps_bands_and_no_blocks() {
+    // Goal: a full-screen window shows bands that turn, not slabs. Method: draw in a room far
+    // taller than they need.
+    let bands = drawn(&[6.0, 3.0], 900.0, 0.0);
+
+    let together = height(&bands[0].leaves) + height(&bands[1].leaves);
+    assert!((together - 190.0).abs() < TOLERANCE);
+    assert!((bands[0].leaves.start - 355.0).abs() < TOLERANCE);
+}
