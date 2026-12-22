@@ -52,6 +52,11 @@ impl ProcessCalls for Processes {
         Ok(self.find(pid).map(|process| process.coalition))
     }
 
+    fn readable(&mut self, pid: i32) -> io::Result<bool> {
+        let usage = self.find(pid).map(|process| process.usage);
+        Ok(usage == Some(UsageAvailability::Measured))
+    }
+
     fn creation(&mut self, pid: i32) -> Option<ProcessCreation> {
         self.find(pid).map(|process| process.creation)
     }
@@ -193,6 +198,8 @@ const HELPER: &str = "/usr/libexec/helper";
 
 #[test]
 fn a_coalition_macos_reads_no_process_of_runs_its_oldest_process_s_program() {
+    // Goal: the totals of a daemon and its helper count for the daemon.
+    // Method: sweep two refused processes of one coalition.
     let mut mac = Mac::new();
 
     mac.tick(&[refused(8, WINDOW_SERVER), refused(9, HELPER)], Vec::new());
@@ -250,6 +257,8 @@ fn a_leader_that_ran_another_program_gives_the_new_one() {
 
 #[test]
 fn a_path_read_after_another_process_took_the_pid_names_nothing() {
+    // Goal: no coalition takes the program of a process outside it.
+    // Method: give the swept pid to another process before its path is read.
     let mut mac = Mac::new();
     let mut taken = refused(8, HELPER);
     taken.creation.unique_id = 900;
@@ -276,6 +285,8 @@ fn a_coalition_of_the_last_process_that_exited_keeps_its_program_for_the_tick() 
 
 #[test]
 fn a_coalition_of_a_process_gone_before_the_sweep_read_it_keeps_its_program_for_the_tick() {
+    // Goal: the totals hold what a daemon used until it exited, though the sweep missed it.
+    // Method: sweep a named daemon as gone, with its exit not drained yet.
     let mut mac = Mac::new();
     mac.tick(&[refused(8, WINDOW_SERVER)], Vec::new());
     let mut gone = refused(8, WINDOW_SERVER);
@@ -354,6 +365,8 @@ mod when_the_tick_read_one_of_its_processes {
 
     #[test]
     fn a_coalition_names_no_program() {
+        // Goal: a process's row and its coalition's totals never both count its usage.
+        // Method: sweep a readable process beside the refused one that would lead.
         let mut mac = Mac::new();
 
         mac.tick(
@@ -366,6 +379,8 @@ mod when_the_tick_read_one_of_its_processes {
 
     #[test]
     fn only_that_process_s_coalition_loses_its_program() {
+        // Goal: a readable process elsewhere leaves a refused coalition its program.
+        // Method: sweep a refused process and a readable one of another coalition.
         let mut mac = Mac::new();
         let mut elsewhere = readable(9, HELPER);
         elsewhere.coalition = COALITION + 1;
@@ -402,6 +417,56 @@ mod when_the_tick_read_one_of_its_processes {
             &[refused(8, WINDOW_SERVER)],
             vec![start(&child), exit(&child)],
         );
+
+        assert_eq!(mac.name(), None);
+    }
+
+    #[test]
+    fn a_coalition_names_no_program_where_that_process_started_after_the_sweep() {
+        // Goal: the next tick counts a new process from its start, which these totals hold too.
+        // Method: drain the start of a child the sweep did not list while it runs.
+        let mut mac = Mac::new();
+        let daemon = refused(8, WINDOW_SERVER);
+        let child = readable(9, HELPER);
+        mac.tick(&[daemon], Vec::new());
+
+        mac.tick_from(&[daemon], &[daemon, child], vec![start(&child)]);
+
+        assert_eq!(mac.name(), None);
+    }
+
+    #[test]
+    fn a_coalition_names_no_program_where_the_sweep_lost_that_process_before_its_exit() {
+        // Goal: the tick that drains an exit counts the process from its start, though the sweep
+        // before listed it and could not read it.
+        // Method: sweep a child as gone in the tick that saw it start, then drain its exit.
+        let mut mac = Mac::new();
+        let daemon = refused(8, WINDOW_SERVER);
+        let child = readable(9, HELPER);
+        let gone = Running {
+            usage: UsageAvailability::Gone,
+            ..child
+        };
+        mac.tick_from(&[daemon, gone], &[daemon], vec![start(&child)]);
+
+        mac.tick(&[daemon], vec![exit(&child)]);
+
+        assert_eq!(mac.name(), None);
+    }
+
+    #[test]
+    fn a_coalition_names_no_program_where_that_process_ran_another_and_is_gone_since() {
+        // Goal: an exec changes a process's creation and not whose totals hold what it used.
+        // Method: sweep a child under another PID version than its start gave, and end it
+        // before its coalition can be asked again.
+        let mut mac = Mac::new();
+        let daemon = refused(8, WINDOW_SERVER);
+        let child = readable(9, HELPER);
+        let mut executed = child;
+        executed.creation.pid_version = 2;
+        mac.tick(&[daemon], Vec::new());
+
+        mac.tick_from(&[daemon, executed], &[daemon], vec![start(&child)]);
 
         assert_eq!(mac.name(), None);
     }
@@ -454,7 +519,42 @@ mod when_the_tick_read_one_of_its_processes {
     }
 
     #[test]
+    fn a_refused_child_that_started_after_the_sweep_changes_nothing() {
+        // Goal: a daemon that starts others keeps its program, since no row counts them.
+        // Method: drain the start of a refused child the sweep did not list while it runs.
+        let mut mac = Mac::new();
+        let daemon = refused(8, WINDOW_SERVER);
+        let child = refused(9, HELPER);
+
+        mac.tick_from(&[daemon], &[daemon, child], vec![start(&child)]);
+
+        assert_eq!(mac.name(), Some("WindowServer"));
+    }
+
+    #[test]
+    fn a_child_that_started_a_tick_ago_and_was_never_read_changes_nothing() {
+        // Goal: only the tick after its start counts a process from there, so a coalition keeps
+        // its program in the ticks that lose a process no row will count.
+        // Method: start a child after the sweep, then sweep it as gone while macOS still gives
+        // its usage, as it does until the parent collects its exit.
+        let mut mac = Mac::new();
+        let daemon = refused(8, WINDOW_SERVER);
+        let child = readable(9, HELPER);
+        let gone = Running {
+            usage: UsageAvailability::Gone,
+            ..child
+        };
+        mac.tick_from(&[daemon], &[daemon, child], vec![start(&child)]);
+
+        mac.tick_from(&[daemon, gone], &[daemon, child], Vec::new());
+
+        assert_eq!(mac.name(), Some("WindowServer"));
+    }
+
+    #[test]
     fn a_child_whose_usage_macos_refused_at_its_exit_changes_nothing() {
+        // Goal: a process macOS never gave a reading of has no row that counts it twice.
+        // Method: exit a refused child with its final usage refused too.
         let mut mac = Mac::new();
         let child = refused(9, HELPER);
         mac.tick(&[refused(8, WINDOW_SERVER), child], Vec::new());

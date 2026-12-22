@@ -9,6 +9,7 @@ use crate::identity::{
     IdentityObservation, ProcessCreation, ProcessIdentity, ProgramBytes, ProgramReference,
     UsageAvailability,
 };
+use crate::processes;
 use crate::programs::{self, CreationError, ProgramDictionary, split_program};
 use crate::push_without_growing;
 use crate::tracker::{EVENTS_PER_TICK_MAX, Event, EventCreation, EventIdentity};
@@ -40,6 +41,8 @@ struct Known {
     pid: i32,
     creation: Option<ProcessCreation>,
     coalition: u64,
+    /// Whether the tick being named saw the process start.
+    started: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -47,7 +50,7 @@ struct Member {
     coalition: u64,
     pid: i32,
     creation: Option<ProcessCreation>,
-    /// Whether the tick read the process's usage, alive or as it exited.
+    /// Whether a process row counts what the process used in the tick.
     read: bool,
 }
 
@@ -62,6 +65,8 @@ struct Leader {
 /// What this reads of a process whose usage macOS may refuse.
 trait ProcessCalls {
     fn coalition(&mut self, pid: i32) -> io::Result<Option<u64>>;
+    /// Whether macOS gives the usage of `pid`, false for a pid no process holds.
+    fn readable(&mut self, pid: i32) -> io::Result<bool>;
     fn creation(&mut self, pid: i32) -> Option<ProcessCreation>;
     /// The length of the path of `pid` in `scratch`, none where macOS gives none.
     fn path(&mut self, pid: i32, scratch: &mut [u8; 4096]) -> Option<usize>;
@@ -137,12 +142,7 @@ impl CoalitionPrograms {
         for observation in swept {
             self.update_swept(calls, observation)?;
         }
-        self.update_ended(swept);
-        for start in starts_of(events, identities) {
-            if observation_of(swept, start.pid).is_none() {
-                push_without_growing(&mut self.known_next, start);
-            }
-        }
+        self.update_unswept(calls, swept)?;
         std::mem::swap(&mut self.known, &mut self.known_next);
 
         self.update_leaders(calls, dictionary);
@@ -163,12 +163,14 @@ impl CoalitionPrograms {
         };
         let pid = observation.pid;
         let creation = observation.creation().copied();
-        let coalition = match coalition_known(&self.known, pid, creation) {
-            Some(coalition) => coalition,
-            None => match calls.coalition(pid)? {
-                Some(coalition) => coalition,
-                None => return Ok(()),
-            },
+        let known = known_of(&self.known, pid, creation);
+        let coalition = match known {
+            Some(known) if known.creation == creation => Some(known.coalition),
+            // An exec changes the creation, and macOS no longer answers for a process gone since.
+            _ => calls.coalition(pid)?.or(known.map(|known| known.coalition)),
+        };
+        let Some(coalition) = coalition else {
+            return Ok(());
         };
 
         push_without_growing(
@@ -177,6 +179,7 @@ impl CoalitionPrograms {
                 pid,
                 creation,
                 coalition,
+                started: false,
             },
         );
         push_without_growing(
@@ -193,16 +196,18 @@ impl CoalitionPrograms {
 
     /// Adds each process that ran since the tick before and that `swept` lacks, since its
     /// coalition's totals of the tick hold what it used, and each that exited with its usage
-    /// read, whose pid `swept` can give another process.
-    fn update_ended(&mut self, swept: &[IdentityObservation]) {
+    /// read, whose pid `swept` can give another process. The next tick counts a process this one
+    /// saw start and did not read from its start, so one macOS lets it read counts as read now.
+    fn update_unswept(
+        &mut self,
+        calls: &mut impl ProcessCalls,
+        swept: &[IdentityObservation],
+    ) -> io::Result<()> {
         for known in &self.known {
-            let read = self.exited.binary_search(&known.pid).is_ok();
-            let alive = observation_of(swept, known.pid).is_some_and(|observation| {
-                let unique_id = |creation: &ProcessCreation| creation.unique_id;
-                observation.usage != UsageAvailability::Gone
-                    && observation.creation().map(unique_id)
-                        == known.creation.as_ref().map(unique_id)
-            });
+            let exited = self.exited.binary_search(&known.pid).is_ok();
+            let alive = is_alive(swept, known);
+            let started = known.started && !alive;
+            let read = exited || (started && calls.readable(known.pid)?);
             if read || !alive {
                 push_without_growing(
                     &mut self.members,
@@ -214,7 +219,17 @@ impl CoalitionPrograms {
                     },
                 );
             }
+            if started {
+                push_without_growing(
+                    &mut self.known_next,
+                    Known {
+                        started: false,
+                        ..*known
+                    },
+                );
+            }
         }
+        Ok(())
     }
 
     /// Fills the next leaders from the members, asking for a path only where another process,
@@ -275,6 +290,7 @@ fn starts_of(events: &[Event], identities: &[EventIdentity]) -> impl Iterator<It
                 pid: *pid,
                 creation: creation_of(identity),
                 coalition: *coalition,
+                started: true,
             }),
             _ => None,
         })
@@ -294,16 +310,26 @@ fn observation_of(swept: &[IdentityObservation], pid: i32) -> Option<&IdentityOb
     index.ok().map(|index| &swept[index])
 }
 
-/// The coalition of the process `creation` names at `pid` among `known`, sorted by pid. An exec
-/// changes the creation, so it asks again.
-fn coalition_known(known: &[Known], pid: i32, creation: Option<ProcessCreation>) -> Option<u64> {
+/// Whether `swept` met `known`, which an exec leaves the same process, before it was gone.
+fn is_alive(swept: &[IdentityObservation], known: &Known) -> bool {
+    observation_of(swept, known.pid).is_some_and(|observation| {
+        observation.usage != UsageAvailability::Gone
+            && observation.creation().map(unique_id) == known.creation.as_ref().map(unique_id)
+    })
+}
+
+/// The process `creation` names at `pid` among `known`, sorted by pid, whatever it runs now.
+fn known_of(known: &[Known], pid: i32, creation: Option<ProcessCreation>) -> Option<&Known> {
     let creation = creation?;
     let first = known.partition_point(|known| known.pid < pid);
     known[first..]
         .iter()
         .take_while(|known| known.pid == pid)
-        .find(|known| known.creation == Some(creation))
-        .map(|known| known.coalition)
+        .find(|known| known.creation.as_ref().map(unique_id) == Some(creation.unique_id))
+}
+
+fn unique_id(creation: &ProcessCreation) -> u64 {
+    creation.unique_id
 }
 
 fn leader_of(leaders: &[Leader], coalition: u64) -> Option<&Leader> {
@@ -341,6 +367,10 @@ struct Native;
 impl ProcessCalls for Native {
     fn coalition(&mut self, pid: i32) -> io::Result<Option<u64>> {
         coalition_of(pid)
+    }
+
+    fn readable(&mut self, pid: i32) -> io::Result<bool> {
+        processes::usage_readable(pid)
     }
 
     fn creation(&mut self, pid: i32) -> Option<ProcessCreation> {
