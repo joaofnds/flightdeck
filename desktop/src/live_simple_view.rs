@@ -105,7 +105,6 @@ impl LiveDashboard {
         let chart = panel
             .filter(|_| plot.height >= px(MINI_HEIGHT_MIN))
             .map(|panel| self.simple_part_chart(panel, plot, cx));
-        let ink = |picked_ink, other| rgb(if picked { picked_ink } else { other });
 
         div()
             .id(name)
@@ -127,38 +126,7 @@ impl LiveDashboard {
                 }
             })
             .on_click(cx.listener(move |page, _, _, cx| page.simple_pick(part, cx)))
-            .child(
-                div()
-                    .absolute()
-                    .left(px(PART_PADDING))
-                    .right(px(PART_PADDING))
-                    .top(px(8.0))
-                    .h(px(20.0))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(6.0))
-                    .whitespace_nowrap()
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_size(px(13.0))
-                            .font_weight(if picked {
-                                gpui::FontWeight::SEMIBOLD
-                            } else {
-                                gpui::FontWeight::MEDIUM
-                            })
-                            .text_color(ink(ink::TEXT, ink::VALUE))
-                            .child(name),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(ink(ink::VALUE, ink::LABEL))
-                            .child(shown),
-                    ),
-            )
+            .child(simple_part_heading(name, shown, picked))
             .children(chart)
             .into_any_element()
     }
@@ -437,4 +405,39 @@ impl LiveDashboard {
             "parts": parts,
         })
     }
+}
+
+/// The name of a part and its reading, over its small chart.
+fn simple_part_heading(name: &'static str, reading: String, picked: bool) -> Div {
+    let (name_ink, reading_ink, weight) = if picked {
+        (ink::TEXT, ink::VALUE, gpui::FontWeight::SEMIBOLD)
+    } else {
+        (ink::VALUE, ink::LABEL, gpui::FontWeight::MEDIUM)
+    };
+    div()
+        .absolute()
+        .left(px(PART_PADDING))
+        .right(px(PART_PADDING))
+        .top(px(8.0))
+        .h(px(20.0))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(6.0))
+        .whitespace_nowrap()
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_size(px(13.0))
+                .font_weight(weight)
+                .text_color(rgb(name_ink))
+                .child(name),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(rgb(reading_ink))
+                .child(reading),
+        )
 }

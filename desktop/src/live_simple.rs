@@ -168,7 +168,8 @@ pub(crate) fn spoken(part: Part, readings: &Readings) -> Spoken {
         said.lines.insert(
             0,
             vec![format!(
-                "Flightdeck started recording {} ago, and the graph fills in as each second is read.",
+                "Flightdeck started recording {} ago, and the graph fills in as each second is \
+                 read.",
                 lasted(age)
             )],
         );
