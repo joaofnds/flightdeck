@@ -8,7 +8,10 @@ use super::{
     OpenTables,
 };
 use crate::allocator_count::allocator_calls_in;
-use crate::bounds::{PROCESS_ROWS_MAX, PROGRAMS_MAX, RECORD_HEAD_BYTES};
+use crate::bounds::{
+    PROCESS_ROWS_MAX, PROGRAMS_MAX, RECORD_HEAD_BYTES, RUN_PROGRAMS_MAX, SECOND_COALITIONS_MAX,
+    SECOND_EVENTS_MAX, SECOND_PROCESSES_MAX,
+};
 use crate::second::{
     Absence, Attribution, EventKind, ExitNoticed, Label, MachineValue, NetworkBytes, NetworkRow,
     PROCESS_READINGS, PROGRAM_UNREAD, ProcessIdentity, ProgramUnavailable, RESIDENT_BYTES, Second,
@@ -494,7 +497,7 @@ fn a_second_of_more_processes_than_a_tick_reads_stops_the_writer() {
     let mut sink = Vec::new();
     let mut second = Second::new();
     writer.begin(&header(), &mut sink).unwrap();
-    let processes = u64::try_from(crate::bounds::SECOND_PROCESSES_MAX + 1).unwrap();
+    let processes = u64::try_from(SECOND_PROCESSES_MAX + 1).unwrap();
     second_at(&mut second, 0, processes);
 
     writer.append(&second, programs, &mut sink).unwrap();
@@ -519,6 +522,47 @@ fn appending_a_second_allocates_nothing() {
             second.network.push(NetworkRow::default());
             writer.append(&second, programs, &mut sink).unwrap();
         }
+    });
+
+    assert_eq!(calls, 0);
+}
+
+#[test]
+fn a_first_second_that_names_a_whole_dictionary_allocates_nothing() {
+    // Goal: a file takes its first second whatever it holds, so the list of the programs it
+    // names has room for as many as its processes, events and coalitions can.
+    // Method: append a second at all three row limits, each row of a program of its own until
+    // the run's dictionary is spent, and count the allocator's calls.
+    let mut writer = OpenFileWriter::new();
+    let mut sink = Vec::with_capacity(64 << 20);
+    let mut second = Second::new();
+    writer.begin(&header(), &mut sink).unwrap();
+    let mut entries = (0_u32..).map(|entry| entry % u32::try_from(RUN_PROGRAMS_MAX).unwrap());
+    for unique_id in (1_u64..).take(SECOND_PROCESSES_MAX) {
+        let program = entries.next().unwrap();
+        second.processes.push(process(unique_id, program, 0, 0));
+    }
+    for number in (1_u64..).take(SECOND_EVENTS_MAX) {
+        second.events.push(SecondEvent {
+            number,
+            kind: EventKind::Exec,
+            identity: identity(number),
+            program: entries.next().unwrap(),
+            exit: None,
+        });
+    }
+    for id in (1_u64..).take(SECOND_COALITIONS_MAX) {
+        second
+            .coalitions
+            .push(coalition(id, entries.next().unwrap()));
+    }
+    let tool = |_entry| Program {
+        executable_name: b"tool",
+        app_path: None,
+    };
+
+    let calls = allocator_calls_in(|| {
+        writer.append(&second, tool, &mut sink).unwrap();
     });
 
     assert_eq!(calls, 0);
