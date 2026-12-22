@@ -12,11 +12,13 @@ use recording_files::second::{ProcessIdentity, Second};
 use std::io;
 use std::process::Child;
 
+mod latest;
 mod queue;
 use queue::Writer;
 
 pub struct Trial<const SOURCES: usize> {
     history: History,
+    latest: latest::Latest,
     stores: [Writer; SOURCES],
 }
 
@@ -59,7 +61,8 @@ impl<const SOURCES: usize> Trial<SOURCES> {
             *enabled = true;
         }
 
-        let mut history = History::new(choices, children)?;
+        // Two last verified lists, the most recent attempt and one incoming tick.
+        let mut history = History::with_capacity(choices, children, 4)?;
         let mut writers = Vec::with_capacity(SOURCES);
         let timebase = history.timebase;
         let began = history.began.ok_or(io::ErrorKind::InvalidInput)?;
@@ -80,6 +83,7 @@ impl<const SOURCES: usize> Trial<SOURCES> {
                 .try_into()
                 .map_err(|_| io::ErrorKind::InvalidInput)?,
             history,
+            latest: latest::Latest::new(),
         })
     }
 
@@ -113,22 +117,31 @@ impl<const SOURCES: usize> Trial<SOURCES> {
             };
             writer.offer(&mut history.snapshots[first..], bytes, start);
         }
+        self.latest.keep(history, first);
     }
 
-    /// Per-child acquisition evidence remains available until stop, including
-    /// failures that have no verified rows to put in the archive.
+    /// Inspect the current scan. For earlier observations use the archive,
+    /// since the scanner releases superseded lists after each handoff.
     pub fn report(
         &self,
         place: Place,
         identity: ProcessIdentity,
         source: Source,
     ) -> Result<Reading, Gap> {
-        let reading = self.history.report(place, identity, source)?;
+        let report = self.history.report(place, identity, source);
         let writer = self
             .stores
             .iter()
             .find(|writer| writer.source == source)
             .ok_or(Gap::Off)?;
+        if report == Err(Gap::Missed)
+            && self
+                .latest
+                .expired(&place, &identity, source, writer.floor())
+        {
+            return Err(Gap::Expired);
+        }
+        let reading = report?;
         if reading.interval.first_ns < writer.floor() {
             return Err(Gap::Expired);
         }

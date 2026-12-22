@@ -122,15 +122,15 @@ struct Snapshot {
 struct Span {
     bytes: Range<usize>,
     count: u32,
-    full: bool,
+    gap: Option<Gap>,
 }
 
 impl Snapshot {
     fn reading<'a>(&self, source: Source, bytes: &'a [u8]) -> Result<(Reading, &'a [u8]), Gap> {
         let coverage = self.result.map_err(Gap::Failed)?;
         let span = self.span(source);
-        if span.full {
-            return Err(Gap::Full);
+        if let Some(gap) = span.gap {
+            return Err(gap);
         }
         let reading = Reading {
             interval: self.interval,
@@ -139,6 +139,13 @@ impl Snapshot {
         };
 
         Ok((reading, &bytes[span.bytes.clone()]))
+    }
+
+    fn span_mut(&mut self, source: Source) -> &mut Span {
+        match source {
+            Source::Files => &mut self.files,
+            Source::Network => &mut self.network,
+        }
     }
 
     fn span(&self, source: Source) -> &Span {
@@ -176,7 +183,7 @@ impl Pending {
                 }
 
                 let span = snapshot.span(source);
-                (!span.full).then(|| span.bytes.clone())
+                span.gap.is_none().then(|| span.bytes.clone())
             })
         };
 
@@ -184,7 +191,7 @@ impl Pending {
             span: Span {
                 bytes: start..start,
                 count: 0,
-                full: false,
+                gap: None,
             },
             previous: previous.unwrap_or_default(),
             matched: 0,
@@ -192,7 +199,7 @@ impl Pending {
     }
 
     fn add(&mut self, bytes: &mut Vec<u8>, number: i32, detail: Detail<'_>) {
-        if self.span.full {
+        if self.span.gap.is_some() {
             return;
         }
 
@@ -207,7 +214,7 @@ impl Pending {
             }
 
             self.copy_prefix(bytes);
-            if self.span.full {
+            if self.span.gap.is_some() {
                 return;
             }
         }
@@ -216,7 +223,7 @@ impl Pending {
             self.span.bytes.end = bytes.len();
             self.span.count += 1;
         } else {
-            self.span.full = true;
+            self.span.gap = Some(Gap::Full);
             self.span.discard(bytes);
         }
     }
@@ -229,7 +236,7 @@ impl Pending {
             bytes.extend_from_within(self.previous.start..self.previous.start + self.matched);
             self.span.bytes.end = bytes.len();
         } else {
-            self.span.full = true;
+            self.span.gap = Some(Gap::Full);
             self.span.count = 0;
         }
         self.previous = 0..0;
@@ -297,6 +304,14 @@ fn trial_time(began: u64, now: u64) -> Option<u64> {
 impl History {
     /// Bind the trial to already running controlled children. Reaped PIDs cannot enroll.
     pub fn new(choices: Choices, children: &mut [&mut Child]) -> io::Result<Self> {
+        Self::with_capacity(choices, children, SECONDS)
+    }
+
+    fn with_capacity(
+        choices: Choices,
+        children: &mut [&mut Child],
+        ticks: usize,
+    ) -> io::Result<Self> {
         if children.is_empty() || children.len() > TARGETS {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -314,7 +329,7 @@ impl History {
             boot: reading.boot,
             timebase,
             began: Some(reading.continuous_ns),
-            snapshots: Vec::with_capacity(SECONDS * targets.len()),
+            snapshots: Vec::with_capacity(ticks * targets.len()),
             targets,
             last: None,
             scanner: native::Scanner::new(),

@@ -189,15 +189,25 @@ any rows. It rejects duplicate descriptor numbers, conflicting observations,
 and a scan outside the selected second.
 
 Each choice has a [writer](../collector/src/descriptors/trial/queue.rs) and
-four slots for pending ticks. The scanner tries the next slot once. It copies
-only the new rows and the references for that tick. A busy or full slot
-leaves a gap for that choice. The scanner erases the rejected rows so a
-later scan cannot reuse them. The other writer can keep saving.
+four slots for pending ticks. The scanner tries the next slot once and copies
+the complete tick for that choice. A busy or full slot leaves a gap for that
+choice. The scanner erases the rejected rows so a later scan cannot reuse them.
+The other writer can keep saving.
 
-The four slots and the writer's copy each reserve 4 MiB, bringing the
-row buffers to 24 MiB per enabled choice. That is reserved capacity.
-It excludes scan metadata, compression and the archive's working memory.
-The scanner's 4 MiB limit still bounds the distinct row bytes it can send.
+The scanner keeps the latest verified list per child and choice and reports
+the current attempt, including failures. Look up earlier saved observations
+in the archive. The writer shares identical lists within pending work when
+the grant covers the trial. It releases each published prefix, preserving
+any rows still needed by later ticks. A minute of observations plus four
+in-flight ticks fits at the eight-child limit, subject to the byte limit.
+A full buffer reports a gap.
+
+Each choice has seven 4 MiB row buffers. The scanner uses one, the queue
+uses four and the writer uses two for pending rows and compaction.
+The scanner uses another 4 MiB of scratch space across choices.
+These row buffers reserve 32 MiB for one choice or 60 MiB for both.
+Physical footprint also depends on which pages are touched,
+scan metadata, compression and the archive's working memory.
 
 The [trial](../collector/src/descriptors/trial.rs) can request a save at
 a minute boundary and continue scanning. A save covers only ticks accepted
@@ -217,7 +227,7 @@ earliest possible observation time.
 
 Within a batch the same process image can reuse an identical ordered list.
 Each tick retains its own counts and coverage. The trial reports failed
-scans by child before it stops. Only verified observations go on disk.
+scans by child at acquisition. Only verified observations go on disk.
 A failed scan leaves a gap after reopening, distinct from a verified empty
 list. An expired or oversized batch raises an error and the scanner still
 attempts later batches. Ordinary recordings keep their existing format.

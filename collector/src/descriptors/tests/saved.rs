@@ -321,6 +321,22 @@ fn a_wholly_expired_minute_cannot_block_a_fresh_one() {
         trial.report(expired, identity, Source::Files),
         Err(Gap::Expired)
     );
+    let wrong = ProcessIdentity {
+        pid: identity.pid + 1,
+        ..identity
+    };
+    assert_eq!(
+        trial.report(expired, wrong, Source::Files),
+        Err(Gap::Missed)
+    );
+    let absent = Place {
+        part: expired.part + 1,
+        ..expired
+    };
+    assert_eq!(
+        trial.report(absent, identity, Source::Files),
+        Err(Gap::Missed)
+    );
     assert!(trial.report(kept, identity, Source::Files).is_ok());
     trial.stop(&later).unwrap();
     drop(trial);
@@ -364,6 +380,14 @@ fn a_stalled_file_writer_loses_only_its_overflow_and_accepts_a_fresh_list() {
     assert_eq!(
         trial.report(lost.0, identity, Source::Files),
         Err(Gap::Full)
+    );
+    // The failed file offer cannot turn an already published network
+    // observation into a full network queue.
+    let prior = pending.last().unwrap().0;
+    assert!(trial.report(prior, identity, Source::Files).is_ok());
+    assert_eq!(
+        trial.report(prior, identity, Source::Network),
+        Err(Gap::Missed)
     );
     trial.save(&now(), Source::Network).unwrap();
     drop(release);
@@ -502,4 +526,38 @@ fn stopping_preserves_the_reason_for_an_empty_pending_save() {
     child.finish();
 
     assert_eq!(trial.stop(&now()), Err(SaveError::Gap(Gap::Missed)));
+}
+
+#[test]
+fn a_saved_list_survives_replacement_only_in_the_archive() {
+    // Change the file after publication. Only the new reading should still
+    // be held by the scanner, while the archive must answer both questions.
+    let mut child = Workload::new();
+    let original = child.path().to_owned();
+    let (root, stores) = grants("replacement");
+    let mut trial = Trial::new(stores, &mut [child.child()]).unwrap();
+    let identity = trial.enrollment()[0].unwrap();
+    let first = capture(&mut trial, 1);
+    for source in [Source::Files, Source::Network] {
+        trial.save(&now(), source).unwrap();
+    }
+
+    child.replace();
+    let second = capture(&mut trial, 2);
+    for source in [Source::Files, Source::Network] {
+        trial.save(&now(), source).unwrap();
+        assert_eq!(trial.report(first.0, identity, source), Err(Gap::Missed));
+        assert!(trial.report(second.0, identity, source).is_ok());
+    }
+    trial.stop(&now()).unwrap();
+    drop(trial);
+
+    let [mut files, _] = reopen(&root);
+    for ((place, sampled), path) in [(first, original.as_path()), (second, child.path())] {
+        check_file_rows(&child, path, |take| {
+            files
+                .lookup_interval(&now(), place, identity, sampled, take)
+                .unwrap()
+        });
+    }
 }

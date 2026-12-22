@@ -43,12 +43,12 @@ fn tick(second: u64, bytes: std::ops::Range<usize>) -> Snapshot {
         files: Span {
             bytes,
             count: 1,
-            full: false,
+            gap: None,
         },
         network: Span {
             bytes: 0..0,
             count: 0,
-            full: false,
+            gap: None,
         },
     }
 }
@@ -198,4 +198,277 @@ fn a_lost_save_receiver_does_not_cancel_queued_deletion() {
         std::fs::read_dir(root.join("trial-paths")).unwrap().count(),
         0
     );
+}
+
+#[test]
+fn a_saved_prefix_releases_only_lists_that_no_pending_tick_needs() {
+    // The second tick introduces a list shared by the third. Release both
+    // earlier ticks, append a changed list and then publish the rest.
+    let mut pending = Pending::new();
+    let mut slot = Buffer::new(1);
+    let source = Source::Files;
+    for (second, name) in [(1, b"old"), (2, b"new"), (3, b"new"), (4, b"end")] {
+        slot.copy_tick(source, &[tick(second, 0..name.len())], name);
+        pending.append(source, &mut slot, true);
+        slot.clear();
+        if second == 3 {
+            assert_eq!(pending.data.bytes, b"oldnew");
+            pending.discard(source, 2);
+            assert_eq!(pending.data.bytes, b"new");
+        }
+    }
+
+    assert_eq!(pending.data.snapshots.len(), 2);
+    for (index, expected) in [b"new", b"end"].into_iter().enumerate() {
+        let row = &pending.data.snapshots[index];
+        assert_eq!(
+            row.reading(source, &pending.data.bytes).unwrap().1,
+            expected
+        );
+    }
+    pending.discard(source, 2);
+    assert!(pending.data.snapshots.is_empty());
+    assert!(pending.data.bytes.is_empty());
+    assert_eq!(pending.consumed, 4);
+}
+
+#[test]
+fn the_next_batch_can_use_the_whole_byte_budget_during_a_save() {
+    // Hold the writer across the save request. Either batch fits on its own,
+    // but charging the second against the first would drop it.
+    let root = scratch::directory().join("two-large-saves");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&root)
+        .unwrap();
+    let control = Arc::new(Control::new(Choices {
+        files: true,
+        network: false,
+    }));
+    let clock = Arc::new(AtomicU64::new(at(6).continuous_ns));
+    let mut writer = file_writer(&root, control, clock);
+    let release = writer.pause();
+    for second in 2..=3 {
+        offer_large(&mut writer, second);
+        if second == 2 {
+            writer.start_save(&at(6)).unwrap();
+        }
+    }
+
+    drop(release);
+    writer.finish_save().unwrap();
+    writer.start_save(&at(6)).unwrap();
+    writer.finish_save().unwrap();
+
+    drop(writer);
+    let mut store = Store::open_minutes(
+        &root,
+        Source::Files,
+        1,
+        &at(6),
+        RetentionPeriod::from_seconds(60).unwrap(),
+    )
+    .unwrap();
+    for second in 2..=3 {
+        let row = tick(second, 0..0);
+        let reading = store
+            .lookup_interval(
+                &at(6),
+                row.place,
+                row.identity,
+                row.sampled_ns,
+                |_, detail| {
+                    assert!(matches!(detail, Detail::File { inode, .. } if inode == second));
+                },
+            )
+            .unwrap();
+        assert_eq!(reading.count, 2100);
+    }
+}
+
+#[test]
+fn discarding_a_prefix_keeps_the_last_version_for_every_child() {
+    // All children change their lists before a partial save. A repeat of the
+    // newer tick must share those lists even when the index is at capacity.
+    let mut pending = Pending::new();
+    let mut slot = Buffer::new(TARGETS);
+    for second in 1..=4 {
+        let version = u8::try_from(second.min(3_u64)).unwrap();
+        for index in 0..TARGETS {
+            let mut row = tick(second, 0..1);
+            row.identity.pid += i32::try_from(index).unwrap();
+            slot.copy_tick(Source::Files, &[row], &[version]);
+        }
+        pending.append(Source::Files, &mut slot, true);
+        slot.clear();
+        if second == 3 {
+            pending.discard(Source::Files, TARGETS);
+        }
+    }
+
+    assert_eq!(pending.data.bytes.len(), 2 * TARGETS);
+}
+
+#[test]
+fn expired_lists_give_back_their_space_before_the_next_scan() {
+    // Move the grant deadline past a list while the scanner is idle.
+    // The following tick needs the entire buffer, including the wiped prefix.
+    let root = scratch::directory().join("idle-expiry");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&root)
+        .unwrap();
+    let choices = Choices {
+        files: true,
+        network: false,
+    };
+    let clock = Arc::new(AtomicU64::new(at(62).continuous_ns));
+    let mut writer = file_writer(&root, Arc::new(Control::new(choices)), clock);
+    let mut history = History {
+        control: Arc::new(Control::new(choices)),
+        separate: choices,
+        boot: 1,
+        timebase: crate::clock::Timebase::read().unwrap(),
+        began: Some(SECOND_NS),
+        targets: Vec::new(),
+        last: None,
+        scanner: crate::descriptors::native::Scanner::new(),
+        snapshots: vec![tick(2, 0..3)],
+        files: b"old".to_vec(),
+        network: Vec::new(),
+    };
+
+    writer.maintain(&mut history);
+    assert!(history.files.is_empty());
+}
+
+fn offer_large(writer: &mut Writer, second: u64) {
+    let mut bytes = Vec::with_capacity(BYTES);
+    let file = Detail::File {
+        path: &[b'x'; 1024],
+        device: 42,
+        inode: second,
+    };
+    for fd in 0..2100 {
+        assert!(rows::append(&mut bytes, BYTES, fd, file));
+    }
+    let mut row = tick(second, 0..bytes.len());
+    row.files.count = 2100;
+    row.result.as_mut().unwrap().listed = 2100;
+    writer.offer(&mut [row], &mut bytes, 0);
+}
+
+#[test]
+fn an_expired_unsaved_batch_cannot_crowd_out_a_fresh_list() {
+    // Let a large list expire while the writer is paused. The next one
+    // must fit even when both minutes get the same save request.
+    let root = scratch::directory().join("pending-expiry");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&root)
+        .unwrap();
+    let control = Arc::new(Control::new(Choices {
+        files: true,
+        network: false,
+    }));
+    let clock = Arc::new(AtomicU64::new(at(3).continuous_ns));
+    let mut writer = file_writer(&root, control, Arc::clone(&clock));
+    offer_large(&mut writer, 2);
+    let release = writer.pause();
+
+    clock.store(at(65).continuous_ns, Ordering::Release);
+    offer_large(&mut writer, 64);
+    writer.start_save(&at(65)).unwrap();
+    drop(release);
+
+    assert_eq!(
+        writer.finish_save(),
+        Err(SaveError::Storage(Error::Expired))
+    );
+    drop(writer);
+    let mut store = Store::open_minutes(
+        &root,
+        Source::Files,
+        1,
+        &at(65),
+        RetentionPeriod::from_seconds(60).unwrap(),
+    )
+    .unwrap();
+    let row = tick(64, 0..0);
+    let reading = store
+        .lookup_interval(
+            &at(65),
+            row.place,
+            row.identity,
+            row.sampled_ns,
+            |_, detail| {
+                assert!(matches!(detail, Detail::File { inode: 64, .. }));
+            },
+        )
+        .unwrap();
+    assert_eq!(reading.count, 2100);
+}
+
+#[test]
+fn an_empty_list_after_a_partial_save_keeps_the_expiry_boundary() {
+    // At 120 only the first unsaved list expires. At 122 both expire at once.
+    for now in [120, 122] {
+        let mut pending = Pending::new();
+        let mut slot = Buffer::new(3);
+        let source = Source::Files;
+        let mut empty = tick(61, 6..6);
+        empty.files.count = 0;
+        empty.result.as_mut().unwrap().listed = 0;
+        slot.copy_tick(source, &[tick(59, 0..3), tick(60, 3..6), empty], b"oldnew");
+        pending.append(source, &mut slot, false);
+        pending.discard(source, 1);
+        let data = &mut pending.data;
+
+        release_expired(
+            source,
+            &mut data.snapshots,
+            &mut data.bytes,
+            at(now - 60).continuous_ns + 1,
+        );
+
+        assert!(data.bytes.is_empty());
+        assert_eq!(data.snapshots[1].files.bytes, 0..0);
+    }
+}
+
+#[test]
+fn draining_uses_the_deadline_of_the_newly_published_tick() {
+    // Pause the real worker and drive a single drain after the scanner
+    // advances the deadline. The previously pending list no longer counts.
+    let root = scratch::directory().join("expiry-before-drain");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&root)
+        .unwrap();
+    let control = Arc::new(Control::new(Choices {
+        files: true,
+        network: false,
+    }));
+    let clock = Arc::new(AtomicU64::new(at(61).continuous_ns));
+    let mut writer = file_writer(&root, control, Arc::clone(&clock));
+    let _release = writer.pause();
+    let mut pending = Pending::new();
+    let mut received = 0;
+    offer_large(&mut writer, 2);
+    writer
+        .queue
+        .drain(&mut received, &mut pending, Source::Files);
+    assert!(writer.queue.maintain(Source::Files, &mut pending));
+    assert!(pending.data.bytes.len() > BYTES / 2);
+
+    clock.store(at(65).continuous_ns, Ordering::Release);
+    writer.expire_queued(writer.floor());
+    offer_large(&mut writer, 64);
+    writer
+        .queue
+        .drain(&mut received, &mut pending, Source::Files);
+
+    assert_eq!(pending.data.snapshots[1].files.gap, None);
+    assert_eq!(pending.data.snapshots[1].files.count, 2100);
+    assert!(pending.data.snapshots[0].files.bytes.is_empty());
 }

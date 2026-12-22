@@ -10,6 +10,9 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+mod pending;
+use pending::Pending;
+
 const SLOTS: usize = 4;
 const WAIT: Duration = Duration::from_secs(5);
 type Reply = Result<(), SaveError>;
@@ -21,7 +24,6 @@ pub(super) struct Writer {
     replies: Receiver<Reply>,
     ended: Receiver<()>,
     worker: Option<JoinHandle<()>>,
-    expired: usize,
     accepted: usize,
     overflow: bool,
     saving: bool,
@@ -44,10 +46,11 @@ struct Queue {
     floor: AtomicU64,
     slots: [Mutex<Buffer>; SLOTS],
     sent: AtomicUsize,
+    released: AtomicUsize,
+    drain_until: AtomicUsize,
 }
 
 struct Buffer {
-    expired: usize,
     snapshots: Vec<Snapshot>,
     bytes: Vec<u8>,
 }
@@ -55,7 +58,6 @@ struct Buffer {
 impl Buffer {
     fn new(capacity: usize) -> Self {
         Self {
-            expired: 0,
             snapshots: Vec::with_capacity(capacity),
             bytes: Vec::with_capacity(BYTES),
         }
@@ -64,7 +66,6 @@ impl Buffer {
     fn clear(&mut self) {
         erase(&mut self.bytes);
         self.bytes.clear();
-        self.expired = 0;
         self.snapshots.clear();
     }
 }
@@ -94,22 +95,29 @@ impl Queue {
             .max(earliest)
     }
 
-    fn maintain(&self, source: Source, history: &mut Buffer) {
-        match self.time(source) {
-            Ok(now) => expire(
-                source,
-                &history.snapshots,
-                &mut history.bytes,
-                &mut history.expired,
-                self.floor(now),
-            ),
-            Err(_) => history.clear(),
+    fn maintain(&self, source: Source, pending: &mut Pending) -> bool {
+        let Ok(now) = self.time(source) else {
+            pending.clear();
+            return false;
+        };
+        // Shared lists cannot expire during the trial. Shorter grants have
+        // independently stored prefixes that can expire during acquisition.
+        if self.retention_ns >= crate::u64_from_usize(SECONDS) * SECOND_NS {
+            return true;
         }
+        let history = &mut pending.data;
+        release_expired(
+            source,
+            &mut history.snapshots,
+            &mut history.bytes,
+            self.floor(now),
+        );
+        true
     }
 
-    fn push(&self, snapshots: &[Snapshot], suffix: &[u8]) -> bool {
+    fn push(&self, source: Source, snapshots: &[Snapshot], bytes: &[u8]) -> bool {
         assert!(!snapshots.is_empty() && snapshots.len() <= TARGETS);
-        assert!(suffix.len() <= BYTES);
+        assert!(bytes.len() <= BYTES);
         let sent = self.sent.load(Ordering::Relaxed);
         let Ok(mut slot) = self.slots[sent % SLOTS].try_lock() else {
             return false;
@@ -117,25 +125,37 @@ impl Queue {
         if !slot.snapshots.is_empty() {
             return false;
         }
-        slot.snapshots.extend_from_slice(snapshots);
-        slot.bytes.extend_from_slice(suffix);
+        slot.copy_tick(source, snapshots, bytes);
         drop(slot);
         self.sent.store(sent.strict_add(1), Ordering::Release);
         true
     }
 
-    fn drain(&self, received: &mut usize, history: &mut Buffer, keep: bool) {
-        let end = self.sent.load(Ordering::Acquire);
+    fn drain(&self, received: &mut usize, pending: &mut Pending, source: Source) {
+        // Read the boundary after the slot count. Seeing a slot published
+        // after a save request also makes its boundary visible.
+        let sent = self.sent.load(Ordering::Acquire);
+        let end = sent.min(self.drain_until.load(Ordering::Acquire));
+        // The scanner may have advanced the deadline before publishing
+        // these slots. Reclaim pending bytes after observing publication.
+        let keep = self.maintain(source, pending);
         assert!(end.strict_sub(*received) <= SLOTS);
         for index in *received..end {
             let Ok(mut slot) = self.slots[index % SLOTS].lock() else {
                 unreachable!("scanner dropped a tick");
             };
             if keep {
-                assert!(history.bytes.len() + slot.bytes.len() <= BYTES);
-                assert!(history.snapshots.len() + slot.snapshots.len() <= SECONDS * TARGETS);
-                history.bytes.extend_from_slice(&slot.bytes);
-                history.snapshots.append(&mut slot.snapshots);
+                let share = self.retention_ns >= crate::u64_from_usize(SECONDS) * SECOND_NS;
+                if !share {
+                    let slot = &mut *slot;
+                    release_expired(
+                        source,
+                        &mut slot.snapshots,
+                        &mut slot.bytes,
+                        self.floor.load(Ordering::Acquire),
+                    );
+                }
+                pending.append(source, &mut slot, share);
             }
             slot.clear();
         }
@@ -143,21 +163,27 @@ impl Queue {
     }
 }
 
-// Ticks arrive in scan order. Only grants shorter than the trial
-// can reach this cutoff, and those ticks own disjoint byte ranges.
-fn expire(
-    source: Source,
-    snapshots: &[Snapshot],
-    bytes: &mut [u8],
-    expired: &mut usize,
-    floor: u64,
-) {
-    for tick in &snapshots[*expired..] {
-        if tick.interval.first_ns >= floor {
-            break;
-        }
-        erase(&mut bytes[tick.span(source).bytes.clone()]);
-        *expired += 1;
+// Keep the tick for the archive's expiry decision. Release its bytes
+// before admitting new rows, including after a long pause between saves.
+fn release_expired(source: Source, rows: &mut [Snapshot], bytes: &mut Vec<u8>, floor: u64) {
+    let end = rows.partition_point(|row| row.interval.first_ns < floor);
+    if end == 0 {
+        return;
+    }
+    let prefix = rows[end - 1].span(source).bytes.end;
+    if prefix == 0 {
+        return;
+    }
+    bytes.copy_within(prefix.., 0);
+    let kept = bytes.len() - prefix;
+    erase(&mut bytes[kept..]);
+    bytes.truncate(kept);
+    for row in &mut rows[..end] {
+        row.span_mut(source).bytes = 0..0;
+    }
+    for row in &mut rows[end..] {
+        let range = &mut row.span_mut(source).bytes;
+        *range = range.start - prefix..range.end - prefix;
     }
 }
 
@@ -181,19 +207,13 @@ impl Writer {
                 Source::Network => &mut history.network,
             };
             let floor = self.floor();
-            expire(
-                self.source,
-                &history.snapshots,
-                bytes,
-                &mut self.expired,
-                floor,
-            );
+            release_expired(self.source, &mut history.snapshots, bytes, floor);
             self.expire_queued(floor);
         }
     }
 
     // A worker stalled on an earlier save cannot clear the waiting ticks.
-    // Preserve each suffix's length so later offsets remain valid.
+    // Each queued tick has its own offsets starting at zero.
     fn expire_queued(&self, floor: u64) {
         for slot in &self.queue.slots {
             let Ok(mut slot) = slot.try_lock() else {
@@ -201,16 +221,14 @@ impl Writer {
             };
             if floor == u64::MAX {
                 slot.clear();
-            } else if let Some(first) = slot.snapshots.first() {
-                let base = first.span(self.source).bytes.start;
+            } else {
                 let end = slot
                     .snapshots
-                    .iter()
-                    .take_while(|row| row.interval.first_ns < floor)
-                    .map(|row| row.span(self.source).bytes.end)
-                    .last()
-                    .unwrap_or(base);
-                erase(&mut slot.bytes[..end.strict_sub(base)]);
+                    .partition_point(|row| row.interval.first_ns < floor);
+                if end > 0 {
+                    let prefix = slot.snapshots[end - 1].span(self.source).bytes.end;
+                    erase(&mut slot.bytes[..prefix]);
+                }
             }
         }
     }
@@ -234,6 +252,8 @@ impl Writer {
             began,
             slots: std::array::from_fn(|_| Mutex::new(Buffer::new(TARGETS))),
             sent: AtomicUsize::new(0),
+            released: AtomicUsize::new(0),
+            drain_until: AtomicUsize::new(usize::MAX),
         });
         // On macOS the first lock allocates the native mutex.
         for slot in &queue.slots {
@@ -257,7 +277,6 @@ impl Writer {
             replies,
             ended,
             worker: Some(worker),
-            expired: 0,
             accepted: 0,
             overflow: false,
             saving: false,
@@ -268,7 +287,12 @@ impl Writer {
         if !self.queue.enabled(self.source) {
             return;
         }
-        if self.queue.push(snapshots, &bytes[start..]) {
+        let outstanding = self
+            .accepted
+            .strict_sub(self.queue.released.load(Ordering::Acquire));
+        if outstanding + snapshots.len() <= pending::ROWS
+            && self.queue.push(self.source, snapshots, bytes)
+        {
             self.accepted = self.accepted.strict_add(snapshots.len());
             return;
         }
@@ -282,7 +306,7 @@ impl Writer {
                 Source::Files => &mut snapshot.files,
                 Source::Network => &mut snapshot.network,
             };
-            span.full = true;
+            span.gap = Some(Gap::Full);
             span.bytes = start..start;
             span.count = 0;
         }
@@ -292,9 +316,15 @@ impl Writer {
         if self.saving {
             return Err(SaveError::Storage(Error::Busy));
         }
-        self.commands
-            .try_send(Command::Save(*now, self.accepted, self.overflow))
-            .map_err(|_| SaveError::Storage(Error::Storage))?;
+        // A later tick has its own byte budget. Leave it in the queue
+        // until the worker has released the requested prefix.
+        let sent = self.queue.sent.load(Ordering::Relaxed);
+        self.queue.drain_until.store(sent, Ordering::Release);
+        let command = Command::Save(*now, self.accepted, self.overflow);
+        if self.commands.try_send(command).is_err() {
+            self.queue.drain_until.store(usize::MAX, Ordering::Release);
+            return Err(SaveError::Storage(Error::Storage));
+        }
         self.overflow = false;
         self.saving = true;
         Ok(())
@@ -389,35 +419,37 @@ impl Drop for Writer {
 impl Destination {
     fn run(mut self, queue: &Queue, inbox: &Receiver<Command>, reply: &SyncSender<Reply>) {
         let source = self.store.source();
-        let mut history = Buffer::new(SECONDS * TARGETS);
+        let mut pending = Pending::new();
         let mut received = 0;
         // A flush wakes an idle writer immediately. Between flushes collect
         // new observations twice per second without any producer-side wake.
         for _ in 0..u32::MAX {
             let command = inbox.recv_timeout(Duration::from_millis(500));
-            let keep = queue.time(source).is_ok();
-            queue.drain(&mut received, &mut history, keep);
-            queue.maintain(source, &mut history);
+            queue.drain(&mut received, &mut pending, source);
             match command {
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) | Ok(Command::Close) => return,
                 Ok(Command::Save(now, end, overflow)) => {
-                    let result = self.flush(queue, &history, &now, end, overflow);
+                    let result = self.flush(queue, &pending, &now, end, overflow);
+                    pending.discard(source, self.next);
+                    self.next = 0;
+                    queue.drain_until.store(usize::MAX, Ordering::Release);
+                    queue.released.store(pending.consumed, Ordering::Release);
                     if !self.store.recording() {
                         queue.control.revoke(source);
                     }
-                    queue.maintain(source, &mut history);
+                    queue.maintain(source, &mut pending);
                     // Even after the caller times out, honor queued deletion.
                     if let Err(error) = reply.try_send(result) {
                         crate::diagnostics::error(format_args!("late descriptor save: {error:?}"));
                     }
                 }
                 Ok(Command::Revoke(done)) => {
-                    history.clear();
+                    pending.clear();
                     changed(&done, self.store.revoke());
                 }
                 Ok(Command::Stop(mut now, done)) => {
-                    history.clear();
+                    pending.clear();
                     queue.control.revoke(source);
                     let result = if self.store.recording() {
                         (queue.clock)().ok_or(Error::Storage).and_then(|current| {
@@ -445,7 +477,7 @@ impl Destination {
     fn flush(
         &mut self,
         queue: &Queue,
-        history: &Buffer,
+        pending: &Pending,
         now: &ClockReading,
         end: usize,
         overflow: bool,
@@ -462,9 +494,10 @@ impl Destination {
         if current().is_err() {
             return Err(SaveError::Gap(Gap::Expired));
         }
+        let history = &pending.data;
         let snapshots = history
             .snapshots
-            .get(..end)
+            .get(..end.strict_sub(pending.consumed))
             .ok_or(SaveError::Gap(Gap::Expired))?;
         let saved = self.save(now, snapshots, &history.bytes, current);
         match saved {
