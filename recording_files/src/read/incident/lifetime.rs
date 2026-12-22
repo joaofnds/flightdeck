@@ -51,6 +51,8 @@ pub(super) struct Focus {
     first_run: Option<[u8; 16]>,
     intervals: Vec<([u8; 16], u64, u64)>,
     current: Option<([u8; 16], Tick)>,
+    /// The tick just before the current one, where the selection holds both.
+    before: Option<Tick>,
     span_start: u64,
     last_sample: Option<([u8; 16], Tick)>,
 }
@@ -70,6 +72,7 @@ impl Focus {
             first_run: None,
             intervals: Vec::new(),
             current: None,
+            before: None,
             span_start: 0,
             last_sample: None,
         }
@@ -99,8 +102,12 @@ impl Focus {
             return;
         }
 
-        let previous = self.current.replace((place.run, *tick));
-        if !previous.is_some_and(|(run, prior)| run == place.run && adjacent(&prior, tick)) {
+        self.before = self
+            .current
+            .replace((place.run, *tick))
+            .filter(|(run, prior)| *run == place.run && adjacent(prior, tick))
+            .map(|(_, prior)| prior);
+        if self.before.is_none() {
             self.span_start = tick.awake_ns;
         }
     }
@@ -202,29 +209,20 @@ impl Focus {
                 .map_or(tick.continuous_ns, |last| last.max(tick.continuous_ns)),
         );
         let previous = self.last_sample.replace((run, tick));
-        let follows =
-            previous.is_some_and(|(prior_run, prior)| run == prior_run && adjacent(&prior, &tick));
-        let work = &mut self.work;
-        let measured = usage.has(USER_NS) || usage.has(SYSTEM_NS);
-        if measured
-            && follows
-            && let Some((_, prior)) = previous
-        {
-            // The collector holds the recording lock across each run, so intervals
-            // from distinct runs on one boot can never intersect.
-            if let Some((last, _, end)) = self.intervals.last_mut()
-                && *last == run
-            {
-                *end = tick.continuous_ns;
-            } else {
-                self.intervals
-                    .push((run, prior.continuous_ns, tick.continuous_ns));
+        // A first sample can only change since the tick before it, and is invalid unless the
+        // process started after that tick.
+        let since = match previous {
+            Some((prior_run, prior)) => {
+                (run == prior_run && adjacent(&prior, &tick)).then_some(prior)
             }
-            self.latest_change_start = Some(
-                self.latest_change_start
-                    .map_or(prior.awake_ns, |latest| latest.max(prior.awake_ns)),
-            );
+            None => self.before,
+        };
+        let follows = since.is_some();
+        let measured = usage.has(USER_NS) || usage.has(SYSTEM_NS);
+        if measured && let Some(prior) = since {
+            self.sample_interval(run, &prior, &tick);
         }
+        let work = &mut self.work;
         if measured
             && let Some((prior_run, prior)) = previous
             && run == prior_run
@@ -250,6 +248,24 @@ impl Focus {
         }
 
         Ok(())
+    }
+
+    /// Keeps the span from `prior` to `tick` of `run`, over which a sample gave a change.
+    fn sample_interval(&mut self, run: [u8; 16], prior: &Tick, tick: &Tick) {
+        // The collector holds the recording lock across each run, so intervals
+        // from distinct runs on one boot can never intersect.
+        if let Some((last, _, end)) = self.intervals.last_mut()
+            && *last == run
+        {
+            *end = tick.continuous_ns;
+        } else {
+            self.intervals
+                .push((run, prior.continuous_ns, tick.continuous_ns));
+        }
+        self.latest_change_start = Some(
+            self.latest_change_start
+                .map_or(prior.awake_ns, |latest| latest.max(prior.awake_ns)),
+        );
     }
 
     pub(super) fn finish(mut self, sampled: &mut super::SampledCPU) -> Option<LifetimeCPU> {

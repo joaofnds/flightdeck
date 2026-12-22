@@ -457,7 +457,8 @@ fn page_row_image_start(
     }
 }
 
-/// Only the immediately preceding tick can disqualify an otherwise valid sampled change.
+/// Only the immediately preceding tick can disqualify an otherwise valid sampled change: it
+/// read the process as the change expects, or began before the process started.
 /// Index at most one tick, including the predecessor of a held row at rollover.
 #[derive(Default)]
 struct Previous {
@@ -467,15 +468,26 @@ struct Previous {
 
 impl Previous {
     fn remember(&mut self, file: &DecodedFile, index: usize, selection: &Selection<'_>) {
-        self.last = Some((file.tables.boot, file.tables.run, file.tables.ticks[index]));
+        let tick = &file.tables.ticks[index];
+        self.last = Some((file.tables.boot, file.tables.run, *tick));
         self.samples.clear();
         for index in file.seconds[index].processes.clone() {
             let sample = &file.process_rows[usize_from_u32(index)];
             let process = &file.tables.processes[usize_from_u32(sample.process)];
-            let overflow = [USER_NS, SYSTEM_NS]
-                .map(|field| sample.usage.absences[field] == Some(Absence::Overflow));
-            if process.identity.unique_id != 0 && selection.matches(file, process.program) {
+            if process.identity.unique_id == 0 {
+                continue;
+            }
+
+            if selection.matches(file, process.program) {
+                let overflow = [USER_NS, SYSTEM_NS]
+                    .map(|field| sample.usage.absences[field] == Some(Absence::Overflow));
                 self.samples.push((process.identity, overflow));
+            } else if process.identity.start_awake_ns == 0
+                || started_since(tick, process.identity.start_awake_ns)
+            {
+                // The next tick would otherwise take the change since this reading for all the
+                // process did since it started.
+                self.samples.push((process.identity, [true; 2]));
             }
         }
         self.samples.sort_unstable_by_key(|(id, _)| id.unique_id);
@@ -499,14 +511,17 @@ impl Previous {
         let index = self
             .samples
             .partition_point(|(before, _)| before.unique_id < id.unique_id);
-        let Some(&(before, overflow)) = self.samples.get(index) else {
-            return [true; 2];
+        let Some(&(before, overflow)) = self
+            .samples
+            .get(index)
+            .filter(|(before, _)| before.unique_id == id.unique_id)
+        else {
+            return [!started_since(&prior, id.start_awake_ns); 2];
         };
-        if before.unique_id != id.unique_id
-            || self
-                .samples
-                .get(index.strict_add(1))
-                .is_some_and(|(next, _)| next.unique_id == id.unique_id)
+        if self
+            .samples
+            .get(index.strict_add(1))
+            .is_some_and(|(next, _)| next.unique_id == id.unique_id)
             || before.pid != id.pid
             || before.pid_version != id.pid_version
             || before.start_awake_ns != 0
@@ -518,6 +533,12 @@ impl Previous {
 
         overflow
     }
+}
+
+/// Whether a process that started at `start`, zero where unknown, had yet to start at `tick`'s
+/// clock, so a reading at the next tick holds all it did since then.
+fn started_since(tick: &Tick, start: u64) -> bool {
+    start != 0 && start >= tick.awake_ns
 }
 
 impl Selection<'_> {

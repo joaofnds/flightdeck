@@ -104,13 +104,13 @@ by its transport, address and port. A listener can have a local endpoint without
 in watts.
 
 **Rate**: how fast a counter, such as a process's CPU time or the bytes it read from disk,
-grew between two ticks, its change divided by the time between them. An App's rates come
-only from two ticks in a row of one collector run, so the first tick after a missed tick
-or a collector restart has none.
+grew between two ticks, its change divided by the time between them. A process that started
+between them began with every counter at zero, so its first reading, or its final reading if it
+exited first, is its change. An App's rates come only from two ticks in a row of one collector
+run, so the first tick after a missed tick or a collector restart has none.
 
 **Lifetime CPU time** is the user and system CPU time a process accumulated from its start
-through exit. It includes the work already counted in changes between ticks. A process
-that ran entirely between ticks can have a measured lifetime total and no sampled rate.
+through exit. It includes the work already counted in changes between ticks.
 
 An **observed minimum** is the cumulative CPU time measured at the last trusted
 reading of a process whose final total is unavailable. The process may have used

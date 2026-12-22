@@ -278,6 +278,7 @@ fn a_dropped_live_row_reads_nothing_to_keep() {
         event_identities: &tick.event_identities,
         listing: &[],
         swept: &[],
+        before_awake_ns: None,
     };
 
     fill.fill_processes(&mut second, &read, 2, &|reference| reference.number());
@@ -314,6 +315,7 @@ fn a_minimum_costs_no_allocation() {
         event_identities: &tick.event_identities,
         listing: &[],
         swept: &[],
+        before_awake_ns: None,
     };
     let mut second = Second::new();
 

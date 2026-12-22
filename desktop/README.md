@@ -389,8 +389,8 @@ resident memory, footprint, process power, disk, wakeup, page-in and thread hist
 above the App totals. Those histories include captured members outside the loaded page.
 In the files view, the picker reports how many recorded process samples supplied an
 attributable CPU change and how many could not. The counts cover the displayed interval
-or the exact reading under inspection. A process that ran entirely between samples can
-be absent from both counts. All process groups
+or the exact reading under inspection. A process the collector never noticed is absent
+from both counts. All process groups
 is the default and shows those eight histories with the seven highest mean-CPU names
 over the context plus Other. It includes captured members outside the loaded page
 and clears the named selection and instance filter. Executable and process-instance
@@ -419,8 +419,8 @@ To compare across seconds, check that the boot and kernel ID still match.
 
 The card also shows CPU evidence. **Located** is time attributed by samples.
 **Unplaced** is the remaining verified CPU time that cannot be assigned to a second or
-App. The rate uses only measured changes. A job that ran between ticks can have
-lifetime CPU and no sampled rate. In a [trial recording](../CONTRIBUTING.md#collector),
+App. The rate uses only measured changes. A job that started and exited between two ticks
+has the rate of the second that holds its exit. In a [trial recording](../CONTRIBUTING.md#collector),
 the final reading is the CPU that macOS reported for the matching process at
 exit. Its [system time can differ](../docs/process-discovery.md#exit-accounting)
 from the value the parent receives when it collects the exit status.

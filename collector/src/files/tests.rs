@@ -18,6 +18,7 @@ use crate::processes::{Process, Task, Usage};
 use crate::programs::ProgramDictionary;
 use crate::tracker::{Event, EventCreation, EventIdentity, Noticed};
 
+mod births;
 mod exits;
 mod identity;
 mod minimum;
@@ -159,9 +160,19 @@ struct TickRead {
     listing: Vec<i32>,
     /// Where each chunk of the sweep ended, none for a tick whose events all came before it.
     swept: Vec<SweptChunk>,
+    /// The awake clock of the tick before, none where the tick follows none.
+    before_awake_ns: Option<u64>,
 }
 
 impl TickRead {
+    /// A tick that follows one read at `awake_ns`.
+    fn after(awake_ns: u64) -> Self {
+        Self {
+            before_awake_ns: Some(awake_ns),
+            ..Self::default()
+        }
+    }
+
     fn live(mut self, read: Process, identity: ProcessIdentity) -> Self {
         self.identities.push(observed(read.pid, identity));
         self.processes.push(read);
@@ -249,6 +260,7 @@ fn second_of(fill: &mut SecondFill, read: &TickRead, tick: u64) -> Second {
         event_identities: &read.event_identities,
         listing: &read.listing,
         swept: &read.swept,
+        before_awake_ns: read.before_awake_ns,
     };
     fill.fill_processes(&mut second, &read, tick, &|reference| reference.number());
     second
@@ -382,7 +394,7 @@ fn assert_exit_after_overflow(exit: &SecondProcess) {
 #[test]
 fn a_process_of_another_start_under_the_same_creation_has_no_change() {
     // Goal: a counter's change is taken only since a read of the same process, which its start
-    // tells where the creation agrees, as the App rule does (model/src/apps.rs, derive_deltas).
+    // tells where the creation agrees.
     // Method: read one creation at ticks 1 and 2 with another start at tick 2.
     let mut fill = fill();
     let seven = measured(creation(7, 0), 1);
@@ -502,7 +514,8 @@ fn a_pid_reused_within_a_tick_keeps_the_exited_process_s_change_and_the_new_one_
 
 #[test]
 fn a_verified_exit_between_sweeps_has_no_sampled_rate() {
-    // Goal: a final CPU total cannot by itself establish an adjacent-sample change.
+    // Goal: a final CPU total cannot by itself establish a change, where nothing shows that the
+    // process started since the tick before.
     // Method: convert the same 300 ms exit with and without a preceding 40 ms sample.
     let id = creation(7, 1);
     let ended = TickRead::default()

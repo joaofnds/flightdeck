@@ -7,6 +7,8 @@ use crate::lifecycle::{Outcome, no_steps};
 use crate::read::{Points, Reader};
 use crate::second::{NetworkBytes, NetworkRow, Second, USER_NS};
 
+mod births;
+
 const START: u64 = 1_796_119_260;
 const RUN: [u8; 16] = [1; 16];
 
@@ -273,7 +275,8 @@ fn a_final_below_the_measured_changes_exposes_the_conflict() {
 
 #[test]
 fn a_job_between_ticks_has_a_total_but_no_sampled_cpu() {
-    // The collector saves an exit row with NoBaseline when there was no live sample.
+    // The collector saves an exit row with NoBaseline when no sample came before it and its
+    // process had not started since the tick before.
     let scratch = Scratch::new("between");
     let path = recording_path(&scratch.0);
     record_lifetime(&path, |tick, second| {

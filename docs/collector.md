@@ -225,7 +225,10 @@ When a process exits, its final usage stays readable until its parent reaps it, 
 collector reads it on an admitted exit event. A process a rescan finds already gone is read
 then if the event fits and its usage is still readable. In five-minute research runs the
 collector read the final usage of 82 to 84% of the processes that exited (Process starts and
-exits without root).
+exits without root). That final usage, and the first reading of a process still running at the
+next tick, count from zero where the process started after the tick before, so a build's
+short compilers reach their App's rates
+([recording-format.md](recording-format.md), What one second holds).
 
 A tick holds at most 16,384 process events (`EVENTS_PER_TICK_MAX` in
 `collector/src/tracker.rs`), the most a second of the recording holds. A tick drops the events

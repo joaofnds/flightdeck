@@ -534,6 +534,7 @@ fn a_full_exit_batch_fits_without_allocating_and_clears_on_the_next_tick() {
         event_identities: &read.event_identities,
         listing: &[],
         swept: &[],
+        before_awake_ns: None,
     };
     let row = second_of(
         &mut fill,

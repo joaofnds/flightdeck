@@ -130,9 +130,8 @@ Each tick reads what the collector reads (docs/collector.md, One tick). One seco
     read and written, faults, context switches, Mach and Unix system calls, resident memory,
     memory footprint and threads. A bitmap says which readings are present, and each absent one
     has its reason: refused, gone, another creation under the pid, no baseline, a counter that went
-    back, an overflow, an exit whose final usage is not known. The App rule withholds each counter
-    on its own (`derive_deltas` in `model/src/apps.rs`), so a process can have a known CPU change
-    beside a wakeups counter that went back;
+    back, an overflow, an exit whose final usage is not known. Each counter is withheld on its
+    own, so a process can have a known CPU change beside a wakeups counter that went back;
   - **its App attribution:** none, or the reason no App takes its changes, by the App rule's
     `derive_app_attribution`: an exec (code 1), or a program that was not read, with the read's
     reason (codes 2 to 7: refused, gone, unsupported, changed, invalid, the dictionary full), as
@@ -189,7 +188,9 @@ source into a second and checks it against that read:
   or an exec holds 0. A start's coalition is 0 where the tracker read none.
 - **The sampled change at exit** stays on the process row. If the tick already has a live row
   for this creation, that row wins. Otherwise a final row after the live rows can supply changes
-  against a reading of the same creation on the preceding tick. Its task readings (faults,
+  against a reading of the same creation on the preceding tick, or since the process started
+  where it started after that tick. A process that started and exited between two ticks
+  therefore has its whole usage in the second of its exit. Its task readings (faults,
   context switches, system calls, threads) are absent as gone because an exit reads no task.
   Missing final usage leaves the readings absent as exit unknown or refused. Only a matching
   watch and verified final read can supply the row's identity and usage. A program needs a
@@ -212,11 +213,16 @@ counted with the whole-Mac values left out. The builders it starts run as their 
 and are not part of it.
 
 **Counters are stored as their change since the previous tick of the same run**, so a reading
-needs no tick before it in another file. The collector derives each change with the App rule of
-`model/src/apps.rs`, extended to every counter, so the rules that withhold a change live in one
-place. A withheld change is stored as its
+needs no tick before it in another file. The change of a process the previous tick read is taken
+since that reading. A process that started at or after the previous tick's awake clock began with
+every counter at zero, so its first reading is its change. Its start comes from the same macOS
+call as its counters. A process that is older than that and was not read then has no baseline, as
+does one whose kernel unique ID was not read, since the next tick could not tell that this one
+had counted it. `collector/src/files/fill.rs` holds these rules, and process search applies them
+again to the saved clocks and starts before it gives a rate. A withheld change is stored as its
 reason, never as a zero. The first tick of a run has no elapsed time, every counter is "no
-baseline", and its gauges are stored as read.
+baseline", and its gauges are stored as read. A run's first tick and one after a missed tick
+count no new process either, since they follow no tick.
 
 **Per-process GPU time is not recorded.** The GPU driver names each client only by a process ID,
 which cannot say which process created it after the ID is reused, so the collector keeps it
