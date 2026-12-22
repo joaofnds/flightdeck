@@ -801,6 +801,13 @@ fn mean_span_seconds(window_span: u64, width: Pixels, stride_seconds: u64) -> u6
         .unwrap_or(MEAN_SPAN_SECONDS_MAX)
 }
 
+/// The seconds each point of a board's chart over `window_span` seconds stands for on a plot
+/// `points_wide` wide, where its readings stand a second apart.
+pub(crate) fn board_span_seconds(window_span: u64, points_wide: u32) -> u64 {
+    let width = num_traits::ToPrimitive::to_f32(&points_wide.max(1)).unwrap_or(f32::MAX);
+    mean_span_seconds(window_span, px(width), 1)
+}
+
 /// The seconds each point of `panel`'s lines stands for on a plot `width` wide, none where the
 /// chart draws no line against the clock.
 pub(crate) fn point_seconds(panel: &Panel, width: Pixels) -> Option<u64> {

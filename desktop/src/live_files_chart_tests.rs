@@ -66,6 +66,27 @@ fn extended_ranges_fit_the_widest_plot_even_at_partial_edges() {
     }
 }
 
+#[test]
+fn a_board_reads_no_finer_than_it_draws() {
+    // Goal: a long range of every App costs little to rank each second, and a chart draws the
+    // points it would draw from finer readings. Method: ask for the level of each range on the
+    // default window's widest chart, and check that each point there holds whole readings.
+    for (duration, expected) in [
+        (60, Level::Second),
+        (1_800, Level::Second),
+        (HOUR_SECONDS, Level::TenSeconds),
+        (4 * HOUR_SECONDS, Level::Minute),
+        (12 * HOUR_SECONDS, Level::Minute),
+        (DAY_SECONDS, Level::Minute),
+        (7 * DAY_SECONDS, Level::TenMinutes),
+    ] {
+        let level = super::board_level(duration, 684);
+        assert_eq!(level, expected, "{duration} seconds");
+        let drawn = crate::charts::board_span_seconds(duration, 684);
+        assert_eq!(drawn % level.span_seconds(), 0, "{duration} seconds");
+    }
+}
+
 macro_rules! readout_cases {
     ($($name:ident, $route:literal, [$($unread:literal),*];)*) => {$(
         #[test]

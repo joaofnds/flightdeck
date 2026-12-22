@@ -68,15 +68,15 @@ impl Failed {
 }
 
 #[derive(PartialEq)]
-struct Selection {
-    reach_limit: u64,
-    route: &'static str,
-    inspected: Option<String>,
-    laid: Laid,
+pub(super) struct Selection {
+    pub(super) reach_limit: u64,
+    pub(super) route: &'static str,
+    pub(super) inspected: Option<String>,
+    pub(super) laid: Laid,
     app: Option<AppKey>,
     executable: Option<String>,
     second: Option<u64>,
-    name: Option<ReadingName>,
+    pub(super) name: Option<ReadingName>,
     controls: Option<GroupControls>,
 }
 
@@ -162,11 +162,14 @@ pub(super) struct Job {
     signal: Option<Signal>,
     pixels: u32,
     shown: Option<DrawnCharts>,
+    /// Whether the page's charts stay as they are, so only the readouts are read.
+    rests: bool,
 }
 
 pub(super) struct Finished {
     page: Box<Page>,
-    panels: Vec<Panel>,
+    /// The charts read, none where the page keeps those it shows.
+    panels: Option<Vec<Panel>>,
     directories_changed: bool,
     watched: Result<(), FilesError>,
     read: Result<bool, FilesError>,
@@ -450,6 +453,11 @@ impl LiveDashboard {
     }
 }
 
+/// The room of `points` for the next read, none while another page draws them.
+fn work_spare(points: Arc<super::Points>) -> Option<Box<super::Points>> {
+    Arc::into_inner(points).map(|points| Box::new(points.emptied()))
+}
+
 pub(super) fn open_job(
     previous: &FilesChart,
     chart: &mut FilesChart,
@@ -477,6 +485,8 @@ pub(super) fn open_job(
 
 impl Job {
     fn take(chart: &mut FilesChart, selection: Arc<Selection>) -> Self {
+        let now = (chart.window.clock)();
+        let rests = chart.board_rests(&selection, now);
         chart.opening_wake = false;
         // A different App can fill the viewport with executables before the first plot.
         // Its predecessor's visible charts say nothing about the new layout.
@@ -497,16 +507,22 @@ impl Job {
             next.cores.cpus = chart.cores.cpus;
         }
         next.route = selection.route;
+        next.too_fine = chart.too_fine;
+        next.board_newest.clone_from(&chart.board_newest);
         next.inspected.clone_from(&selection.inspected);
         next.panels_seconds.clone_from(&chart.panels_seconds);
         next.newest_wall_ns = chart.newest_wall_ns;
         next.app_colors.clone_from(&chart.app_colors);
+        if rests {
+            chart.board_rest_begin(&mut next);
+        }
         Self {
             serial: Arc::clone(&chart.window.serial),
             owner: Arc::downgrade(&chart.work.owner),
             shown: chart.window.charts_for(selection.route).cloned(),
             selection,
-            now: (chart.window.clock)(),
+            now,
+            rests,
             page: Box::new(next),
             signal: chart.window.signal.clone(),
             pixels: chart.window.plot_pixels,
@@ -545,12 +561,23 @@ impl Job {
             second: self.selection.second,
             name: self.selection.name,
         };
-        let read = chart.read(self.selection.route, self.selection.laid, self.now, &chosen);
+        let rested = if self.rests && !directories_changed {
+            chart.board_rest_read(self.now, &chosen)
+        } else {
+            Ok(false)
+        };
+        let kept = rested == Ok(true);
+        let read = if rested == Ok(false) {
+            chart.read(self.selection.route, self.selection.laid, self.now, &chosen)
+        } else {
+            rested
+        };
+        let panels = chart.panels.into_iter().map(Rc::unwrap_or_clone);
         Finished {
             read,
             watched,
             directories_changed,
-            panels: chart.panels.into_iter().map(Rc::unwrap_or_clone).collect(),
+            panels: (!kept).then(|| panels.collect()),
             page: Box::new(chart.page),
         }
     }
@@ -588,7 +615,7 @@ impl Finished {
             && self.read.is_ok()
             && self.page.shares_points(chart)
         {
-            chart.spare = Some(Box::new(self.page.points.emptied()));
+            chart.spare = work_spare(self.page.points);
         }
 
         chart.reader = self.page.reader;
@@ -609,13 +636,16 @@ impl Finished {
         self,
         chart: &mut FilesChart,
     ) -> (bool, Result<(), FilesError>, Result<bool, FilesError>) {
-        let panels = self.panels.into_iter().map(Rc::new).collect::<Vec<_>>();
-        let panels_changed = chart.panels != panels;
-        let changed = panels_changed
+        let panels = self
+            .panels
+            .map(|panels| panels.into_iter().map(Rc::new).collect::<Vec<_>>())
+            .filter(|panels| chart.panels != *panels);
+        let changed = panels.is_some()
             || chart.summary != self.page.summary
             || chart.temperatures() != self.page.temperatures()
             || chart.rankings != self.page.rankings
             || chart.board != self.page.board
+            || chart.board_newest != self.page.board_newest
             // A complete picker can contain just the previewed App.
             || (self.page.route == APP_LIST_ROUTE && chart.range_readout != self.page.range_readout)
             || chart.app_list != self.page.app_list
@@ -638,12 +668,12 @@ impl Finished {
                     .activity
                     .as_ref()
                     .map(|bars| &bars.observation);
-        if panels_changed {
+        if let Some(panels) = panels {
             chart.panels = panels;
         }
         let previous = std::mem::replace(&mut chart.page, *self.page);
         if self.read.is_ok() && previous.shares_points(chart) {
-            chart.spare = Some(Box::new(previous.points.emptied()));
+            chart.spare = work_spare(previous.points);
         }
         (
             self.directories_changed,

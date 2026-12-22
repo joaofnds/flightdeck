@@ -465,6 +465,15 @@ impl AppColors {
         board::board_apps(points, ranks, visible, &mut self.board)
     }
 
+    /// The Apps the board's charts drew last, at the seconds of `points`.
+    pub fn board_apps_beside(
+        &self,
+        points: &Points,
+        visible: Shown<'_>,
+    ) -> Result<Vec<OwnersDrawn>, ReadError> {
+        board::board_apps_beside(points, visible, &self.board)
+    }
+
     /// The Apps' means as `ranks` holds them, in the colors the board's charts give them.
     pub fn board_table(&self, ranks: &BoardRanks) -> BoardTable {
         BoardTable::over(ranks, &self.board)

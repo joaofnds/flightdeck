@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use recording_files::lifecycle::{Outcome, Recording};
+use recording_files::lifecycle::{Appender, Outcome, Recording};
 use recording_files::second::{FOOTPRINT_BYTES, PROCESS_READINGS, Second, USER_NS};
 
 use super::apps_tests::{STEADY, app_process, two_apps};
@@ -20,25 +20,30 @@ pub(super) fn recording(label: &str) -> PathBuf {
     let path = recording_path(label);
     let recording = Recording::open(&path).unwrap();
     let mut appender = appender_start(&recording, [1; 16]);
-    let mut second = Second::new();
     for tick in [0, 1, 2, 4, 5] {
-        tick_at(&mut second, MORNING + tick, tick);
-        for (cpu, busy) in [(0, 50.0), (1, 25.0)] {
-            second.machine.extend([
-                files_value("cpu_user_ticks", cpu, busy),
-                files_value("cpu_system_ticks", cpu, 0.0),
-                files_value("cpu_nice_ticks", cpu, 0.0),
-                files_value("cpu_idle_ticks", cpu, 100.0 - busy),
-            ]);
-        }
-        second.processes.push(process(0, SECOND_NS / 4, 1 << 30));
-        if tick == 5 {
-            second.processes.push(process(1, SECOND_NS / 2, 2 << 30));
-        }
-        assert_eq!(appender.append(&second, two_apps), Outcome::Written);
+        append_tick(&mut appender, tick, tick == 5);
     }
     appender.close();
     path
+}
+
+/// Appends tick `tick` of the board's recording, with Surge in it where it `surges`.
+pub(super) fn append_tick(appender: &mut Appender, tick: u64, surges: bool) {
+    let mut second = Second::new();
+    tick_at(&mut second, MORNING + tick, tick);
+    for (cpu, busy) in [(0, 50.0), (1, 25.0)] {
+        second.machine.extend([
+            files_value("cpu_user_ticks", cpu, busy),
+            files_value("cpu_system_ticks", cpu, 0.0),
+            files_value("cpu_nice_ticks", cpu, 0.0),
+            files_value("cpu_idle_ticks", cpu, 100.0 - busy),
+        ]);
+    }
+    second.processes.push(process(0, SECOND_NS / 4, 1 << 30));
+    if surges {
+        second.processes.push(process(1, SECOND_NS / 2, 2 << 30));
+    }
+    assert_eq!(appender.append(&second, two_apps), Outcome::Written);
 }
 
 fn process(program: u32, cpu_ns: u64, footprint: i64) -> recording_files::second::SecondProcess {

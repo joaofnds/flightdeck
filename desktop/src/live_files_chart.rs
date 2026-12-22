@@ -41,6 +41,7 @@ use crate::live_request::{AppKey, Request};
 use crate::live_source_mode::SourceMode;
 use crate::time_range::{Anchor, Range};
 use app_list::{AppList, second_app_list};
+use board_rest::BoardRest;
 use cores::{CoresDrawn, FilesCores};
 use executables::{readout_group_measures, second_executables};
 pub(crate) use rankings::page_app_key;
@@ -83,6 +84,31 @@ fn chart_level(seconds: u64, pixels: u32) -> Level {
     unreachable!("even ninety days fit in hourly spans");
 }
 
+/// The longest range whose every second a board reads. Reading them costs little so far, and an
+/// App that starts or stops keeps its second.
+const BOARD_SECONDS_MAX: u64 = 1_800;
+
+/// What a board of charts `points_wide` reads: spans no wider than the time one point of its
+/// widest chart stands for. A board ranks every App under four measures each second, and finer
+/// spans would cost more to rank without a difference in what it draws.
+fn board_level(seconds: u64, points_wide: u32) -> Level {
+    let finest = chart_level(seconds, u32::MAX);
+    if seconds <= BOARD_SECONDS_MAX {
+        return finest;
+    }
+    let drawn = crate::charts::board_span_seconds(seconds, points_wide);
+    // An hour's file ranks its Apps by the minute, so spans past one save no reading.
+    [Level::Minute, Level::TenSeconds]
+        .into_iter()
+        .find(|level| level.span_seconds() <= drawn)
+        .map_or(finest, |level| level.max(finest))
+}
+
+/// The level after `level`, none after the coarsest.
+fn coarser(level: Level) -> Option<Level> {
+    Level::ALL.into_iter().find(|coarser| *coarser > level)
+}
+
 #[path = "live_files_app_list.rs"]
 mod app_list;
 #[cfg(test)]
@@ -94,6 +120,11 @@ mod apps_tests;
 #[cfg(test)]
 #[path = "live_board_input_tests.rs"]
 mod board_input_tests;
+#[path = "live_board_rest.rs"]
+mod board_rest;
+#[cfg(test)]
+#[path = "live_board_rest_tests.rs"]
+mod board_rest_tests;
 #[cfg(test)]
 #[path = "live_files_computer_tests.rs"]
 pub(crate) mod computer_tests;
@@ -625,9 +656,13 @@ impl LiveDashboard {
             }
         }
         let width = self.plots.widest(cx).map(f32::from);
-        if let Some(pixels) =
-            width.and_then(|width| (width * window.scale_factor()).round().to_u32())
-        {
+        // A board reads as fine as it draws, and its charts place their points by points.
+        let scale = if route == Some(EVERYTHING_ROUTE) {
+            1.0
+        } else {
+            window.scale_factor()
+        };
+        if let Some(pixels) = width.and_then(|width| (width * scale).round().to_u32()) {
             chart.window.plot_pixels = pixels.max(1);
         }
 
@@ -754,6 +789,17 @@ impl LiveDashboard {
             return None;
         }
         self.files_app_list()
+    }
+
+    /// Line `name` of the board's chart `id` at the newest second alone, as the page follows it,
+    /// none where the charts draw that second themselves.
+    pub(crate) fn files_board_now(&self, id: &str, name: &str) -> Option<&crate::data::Line> {
+        if self.board_second_named() || !self.following_live_charts() {
+            return None;
+        }
+        let panels = self.files_chart_shown()?.board_newest.as_ref()?;
+        let panel = panels.iter().find(|panel| panel.id == id)?;
+        panel.lines.iter().find(|line| line.name == name)
     }
 
     /// The Apps page's process group table of the App the files drew, at the reading the page
@@ -1060,6 +1106,9 @@ struct BoardTables {
     second: Option<BoardTable>,
 }
 
+/// A board's charts at the newest second alone.
+type BoardNewest = Option<Arc<Vec<Panel>>>;
+
 /// What the page chose, as its request and the reading it shows name it: the App, of the App's
 /// processes the executable whose group it names, and the second a hover shows or else the one the
 /// page holds, with the reading of it a hold names.
@@ -1133,6 +1182,20 @@ impl std::ops::DerefMut for FilesChart {
     }
 }
 
+/// A level at which a page's range of `seconds` takes more memory than one read may.
+#[derive(Clone, Copy, Debug)]
+struct TooFine {
+    route: &'static str,
+    seconds: u64,
+    level: Level,
+    /// The clock's second from which the level is tried again, since the collector's summaries can
+    /// make a range smaller to read.
+    retried_from: u64,
+}
+
+/// How long a range that took more memory than a read may stays at a coarser level.
+const TOO_FINE_SECONDS: u64 = 600;
+
 /// Data that can cross the worker boundary. Panel handles and window controls stay local.
 pub(super) struct Page {
     recording: PathBuf,
@@ -1149,11 +1212,17 @@ pub(super) struct Page {
     kept_from: Option<u64>,
     /// What the charts read of the files at the level their range and plot give, and where that
     /// is the second level, the seconds `seconds` would hold too.
-    points: Points,
+    /// A board's page shares them with those that follow it while its charts rest.
+    points: Arc<Points>,
     /// Keep the channels seen in this range even when the pointer rests in a gap.
     fan_count: usize,
     /// The plot width the last read read for.
     read_pixels: u32,
+    /// The range and the level of a read that took more memory than one may, so the reads after
+    /// it start at the next level.
+    too_fine: Option<TooFine>,
+    /// The seconds for which a board's charts serve as they are, none where each read draws them.
+    rest: Option<BoardRest>,
     /// The charts the last read covered, including those ready to scroll into view.
     /// None where it read every chart of the page.
     read_shown: Option<BTreeSet<String>>,
@@ -1207,6 +1276,9 @@ pub(super) struct Page {
     rankings: Option<SecondApps>,
     /// The Apps a board lists.
     board: BoardTables,
+    /// What the board's keys read as now where its charts draw means of many seconds, none where
+    /// a point is one second.
+    board_newest: BoardNewest,
     /// The Apps page's list of the Apps of the newest second the readouts read, in the shape the
     /// page lists, none before the first read of the page and on another page.
     app_list: Option<AppList>,
@@ -1243,8 +1315,8 @@ struct FilesWindow {
     /// What wakes the page when the files change, none before the app gives it.
     signal: Option<Signal>,
     /// The width of the widest plot the page drew, in the display's pixels, which the charts read
-    /// the widest span no wider than one pixel's time of. The Overview's at the default window
-    /// before a frame measured one.
+    /// the widest span no wider than one pixel's time of, or in points for a board's. The
+    /// Overview's at the default window before a frame measured one.
     plot_pixels: u32,
     /// The charts in view the last time a frame drew any.
     shown: Option<DrawnCharts>,
@@ -1393,9 +1465,13 @@ impl Page {
 
     fn prepare_points(&mut self, level: Level, seconds: &std::ops::Range<u64>, wanted: Points) {
         if let Some(spare) = self.take_spare(level, seconds) {
-            self.points = *spare;
+            self.points = Arc::new(*spare);
         }
-        points_holding(&mut self.points, wanted);
+        match Arc::get_mut(&mut self.points) {
+            Some(points) => points_holding(points, wanted),
+            // The page shown still draws these.
+            None => self.points = Arc::new(wanted),
+        }
     }
 
     fn new(recording: PathBuf) -> Self {
@@ -1406,9 +1482,11 @@ impl Page {
             route: "overview",
             retention_seconds: None,
             kept_from: None,
-            points: Points::new(&page_lines("overview", Shown::Every)),
+            points: Arc::new(Points::new(&page_lines("overview", Shown::Every))),
             fan_count: 0,
             read_pixels: OVERVIEW_PLOT_PIXELS,
+            too_fine: None,
+            rest: None,
             read_shown: None,
             inspected: None,
             read_app: None,
@@ -1429,6 +1507,7 @@ impl Page {
             summary: None,
             rankings: None,
             board: BoardTables::default(),
+            board_newest: None,
             app_list: None,
             executables: Vec::new(),
             app: None,
@@ -1636,6 +1715,7 @@ impl FilesChart {
         self.app_list = app_list;
         self.executables = executables;
         self.app = app.map(|(kind, key)| page_app_key(kind, &key));
+        self.board_read_ends(laid, now_second)?;
         self.drawn_time(newest_wall_ns_before);
         self.last_read = LastRead::Succeeded;
         Ok(changed)
@@ -1802,7 +1882,7 @@ impl FilesChart {
                 if self.route == APP_LIST_ROUTE
                     && self.window.signal.is_some()
                     && self.read_shown.is_none()
-                    && chart_level(span, self.read_pixels) != Level::Second
+                    && self.range_level(span, now_second) != Level::Second
                 {
                     self.read_shown = Some(BTreeSet::new());
                 }
@@ -1852,6 +1932,7 @@ impl FilesChart {
             self.summary = None;
             self.rankings = None;
             self.board = BoardTables::default();
+            self.board_newest = None;
             self.app_list = None;
             self.executables = Vec::new();
             self.app = None;
@@ -1956,8 +2037,7 @@ impl FilesChart {
         if let Some(watch) = &mut self.page.watch {
             watch.follow_days(&self.page.recording, chart, chosen);
         }
-        let mut level = chart_level(seconds.end - seconds.start, self.read_pixels);
-        let mut first = self.read_files_at(level, seconds, groups)?;
+        let (mut level, mut first) = self.read_files_fitting(seconds, now_second, groups)?;
         // Each reading of a second is a point, and runs whose clocks overlap, as after the Mac's
         // clock was set back, read a second more than once, so an hour of seconds can hold more
         // points than a chart paints. A span merges every run that read it, so the spans of ten
@@ -1980,6 +2060,52 @@ impl FilesChart {
             self.read_chosen_second(chosen, groups.app)?;
         }
         Ok(first)
+    }
+
+    /// The level the page's range of `seconds` reads at the width drawn, past one that took more
+    /// memory than a read may.
+    fn range_level(&self, seconds: u64, now_second: u64) -> Level {
+        let level = if self.route == EVERYTHING_ROUTE {
+            board_level(seconds, self.read_pixels)
+        } else {
+            chart_level(seconds, self.read_pixels)
+        };
+        let too_fine = self.too_fine.filter(|read| {
+            read.route == self.route && read.seconds <= seconds && now_second < read.retried_from
+        });
+        let fits = too_fine.and_then(|read| coarser(read.level));
+        fits.map_or(level, |fits| fits.max(level))
+    }
+
+    /// Reads the charts' range `seconds` at the finest level that is worth reading and fits the
+    /// memory one read may take, since a chart of wider spans answers more than a refusal does.
+    /// The level read and the first second read.
+    fn read_files_fitting(
+        &mut self,
+        seconds: &std::ops::Range<u64>,
+        now_second: u64,
+        groups: &GroupsRead<'_>,
+    ) -> Result<(Level, u64), FilesError> {
+        let length = seconds.end - seconds.start;
+        let mut level = self.range_level(length, now_second);
+        for _ in Level::ALL {
+            let refused = match self.read_files_at(level, seconds, groups) {
+                Ok(first) => return Ok((level, first)),
+                Err(error) => error,
+            };
+            let too_large = FilesError::Read(ReadError::Unreadable(io::ErrorKind::OutOfMemory));
+            let Some(next) = coarser(level).filter(|_| refused == too_large) else {
+                return Err(refused);
+            };
+            self.page.too_fine = Some(TooFine {
+                route: self.route,
+                seconds: length,
+                level,
+                retried_from: now_second + TOO_FINE_SECONDS,
+            });
+            level = next;
+        }
+        unreachable!("no level is coarser than the last");
     }
 
     /// Keep the newest tick before a hold reuses the seconds buffer.
@@ -2031,7 +2157,9 @@ impl FilesChart {
         let page = &mut self.page;
         let reader = page.reader.get();
         let recording = &page.recording;
-        let points = &mut page.points;
+        let Some(points) = Arc::get_mut(&mut page.points) else {
+            unreachable!("only this page holds the points it prepared");
+        };
         let result = if level == Level::Second && Page::keeps_range(page.route, seconds) {
             reader.read_recent(recording, read, points)
         } else if page.route == APP_LIST_ROUTE && page.read_executable.is_some() {
@@ -2114,19 +2242,31 @@ impl FilesChart {
         now_second: u64,
         groups_of: Option<&(KeyKind, Vec<u8>)>,
     ) -> Result<Option<u64>, FilesError> {
-        let wanted = self.seconds_wanted(groups_of);
         let (Some(newest), Some(end)) = (
             self.page.points.count().checked_sub(1),
             newest_end(&self.page.points),
         ) else {
             // The charts drew no point, so the readouts read none.
-            self.page.seconds = wanted;
+            self.page.seconds = self.seconds_wanted(groups_of);
             return Ok(None);
         };
 
-        points_holding(&mut self.page.seconds, wanted);
         let first = self.page.points.wall_second(newest);
-        let last = end.min(now_second + 1);
+        self.read_newest_within(first..end.min(now_second + 1), groups_of)
+    }
+
+    /// Reads the newest minute of `seconds` that way, and all of them where it holds no reading.
+    fn read_newest_within(
+        &mut self,
+        seconds: std::ops::Range<u64>,
+        groups_of: Option<&(KeyKind, Vec<u8>)>,
+    ) -> Result<Option<u64>, FilesError> {
+        let wanted = self.seconds_wanted(groups_of);
+        points_holding(&mut self.page.seconds, wanted);
+        let std::ops::Range {
+            start: first,
+            end: last,
+        } = seconds;
         let newest_minute = ((last - 1) / 60 * 60).max(first);
 
         // Only bars following the newest tick need its predecessor here.
@@ -2560,6 +2700,11 @@ impl FilesChart {
     /// what the page `chosen`. A read for more charts than the frame drew serves it, since each
     /// chart it drew holds its readings, and so does one for every chart of the frame's page.
     fn read_for_frame(&self, chosen: &Chosen<'_>) -> bool {
+        self.read_for_layout() && self.read_for_selection(chosen)
+    }
+
+    /// Whether the last read read for every chart and the plot width the last frame drew.
+    fn read_for_layout(&self) -> bool {
         let charts_read = match self.window.drawn_of(self.route) {
             Some(drawn) => self
                 .read_shown
@@ -2567,9 +2712,7 @@ impl FilesChart {
                 .is_none_or(|read| drawn.is_subset(read)),
             None => self.read_shown.as_ref().is_none_or(BTreeSet::is_empty),
         };
-        charts_read
-            && self.read_pixels == self.window.plot_pixels
-            && self.read_for_selection(chosen)
+        charts_read && self.read_pixels == self.window.plot_pixels
     }
 
     fn read_for_selection(&self, chosen: &Chosen<'_>) -> bool {

@@ -203,10 +203,20 @@ impl LiveDashboard {
                 .all(|line| line.values.iter().all(Option::is_none))
     }
 
+    /// What `line` of `panel` reads beside the plot: its point at `index`, or the newest second
+    /// where the page follows it and a point is the mean of many.
+    fn board_value(&self, panel: &Panel, line: usize, index: Option<usize>) -> Option<f32> {
+        let name = &panel.lines.get(line)?.name;
+        match self.files_board_now(&panel.id, name) {
+            Some(now) => now.values.last().copied().flatten(),
+            None => chart_line_value(panel, line, index),
+        }
+    }
+
     fn board_chart_text(&self, panel: &Panel, index: Option<usize>) -> ChartText {
         let format = Format::of(&panel.id);
         let keyed = keyed(panel);
-        let value = |line| chart_line_value(panel, line, index);
+        let value = |line| self.board_value(panel, line, index);
         let reading = match keyed {
             Keyed::Alone => Some(format.reading(value(0))),
             Keyed::Stacked(layers) => Some(self.board_whole(panel, value(layers))),

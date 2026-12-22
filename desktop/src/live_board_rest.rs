@@ -1,0 +1,172 @@
+//! The rest of a board's charts between two reads of a long range. Each of their points stands for
+//! many seconds, and reading and ranking every App of the range for one more second draws nothing
+//! new, so until the next point ends a read takes the newest second alone, for the readouts.
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use recording_files::level::Level;
+
+use super::work::Selection;
+use super::{
+    BoardNewest, Chosen, FilesChart, FilesError, Laid, LastRead, NEWEST_TRAIL_SECONDS, Page,
+    shown_name, since_epoch,
+};
+use crate::live_projection::{EVERYTHING_ROUTE, page_panels};
+use crate::live_source_mode::SourceMode;
+
+/// The longest the charts go without a read, so an App that starts shows within a minute.
+const REST_SECONDS_MAX: u64 = 60;
+/// How far back the newest second may lie for the readouts to follow it while the charts rest.
+const NEWEST_REACH_SECONDS: u64 = 60;
+
+/// What a board's charts were read for, and the clock's seconds that read serves.
+#[derive(Clone)]
+pub(super) struct BoardRest {
+    laid: Laid,
+    reach_limit: u64,
+    pub(super) seconds: std::ops::Range<u64>,
+}
+
+impl Page {
+    /// What the later pages of this one start from while its charts rest, which is all of it but
+    /// what a read of the newest second replaces.
+    pub(super) fn board_rest_begin(&self, next: &mut Self) {
+        next.points = Arc::clone(&self.points);
+        next.fan_count = self.fan_count;
+        next.read_shown.clone_from(&self.read_shown);
+        next.board.range.clone_from(&self.board.range);
+        next.rest.clone_from(&self.rest);
+    }
+}
+
+impl FilesChart {
+    /// The charts at the newest second the readouts read, before a chosen second takes its place.
+    pub(super) fn read_board_newest(&self) -> Result<BoardNewest, FilesError> {
+        if self.route != EVERYTHING_ROUTE || self.points.level() == Level::Second {
+            return Ok(None);
+        }
+        let Some(newest) = shown_name(&self.seconds, None, None) else {
+            return Ok(None);
+        };
+
+        let apps = self
+            .app_colors
+            .board_apps_beside(&self.seconds, self.read_charts())
+            .map_err(FilesError::Read)?;
+        let second = newest.wall_second..newest.wall_second + 1;
+        let charts = self.read_charts();
+        let panels = page_panels(
+            EVERYTHING_ROUTE,
+            &self.seconds,
+            &apps,
+            second,
+            charts,
+            None,
+            None,
+        )
+        .map_err(FilesError::Chart)?;
+        let panels = panels.into_iter().map(Rc::unwrap_or_clone).collect();
+        Ok(Some(Arc::new(panels)))
+    }
+
+    /// Takes the newest second and the rest that follow a read of the charts at `now_second`.
+    pub(super) fn board_read_ends(
+        &mut self,
+        laid: Laid,
+        now_second: u64,
+    ) -> Result<(), FilesError> {
+        if self.read_second.is_none() {
+            self.board_newest = self.read_board_newest()?;
+        }
+        self.rest = self.board_rest_after(laid, now_second);
+        Ok(())
+    }
+
+    /// The rest that begins with a read of a board's charts at `now_second`, none where each
+    /// second is a point or the charts show more than the range alone.
+    pub(super) fn board_rest_after(&self, laid: Laid, now_second: u64) -> Option<BoardRest> {
+        if self.route != EVERYTHING_ROUTE
+            || self.points.level() == Level::Second
+            || self.read_name.is_some()
+            || self.inspected.is_some()
+        {
+            return None;
+        }
+
+        let length = self.panels_seconds.end - self.panels_seconds.start;
+        let point = crate::charts::board_span_seconds(length, self.read_pixels);
+        let point = point.clamp(1, REST_SECONDS_MAX);
+        // Points end at the multiples of their span, and the files hold a second one second later.
+        let newest = now_second.saturating_sub(NEWEST_TRAIL_SECONDS);
+        let next = (newest / point + 1) * point + NEWEST_TRAIL_SECONDS;
+        Some(BoardRest {
+            laid,
+            reach_limit: self.window.reach_limit,
+            seconds: now_second..next,
+        })
+    }
+
+    /// Whether the charts already drawn serve `selection` at `now`, so its read can take the
+    /// readouts' seconds alone.
+    pub(super) fn board_rests(&self, selection: &Selection, now: SystemTime) -> bool {
+        let Some(rest) = &self.rest else {
+            return false;
+        };
+        let Ok(now) = since_epoch(now) else {
+            return false;
+        };
+
+        self.source() == SourceMode::Live
+            && self.last_read == LastRead::Succeeded
+            && self.read_since_hidden
+            && !self.opening_wake
+            && self.read_for_layout()
+            && selection.route == self.route
+            && selection.laid == rest.laid
+            && selection.reach_limit == rest.reach_limit
+            && selection.name.is_none()
+            && selection.inspected.is_none()
+            && rest.seconds.contains(&now.as_secs())
+    }
+
+    /// Reads the readouts of the newest second up to `now`, or of the second `chosen`, under
+    /// charts that rest. Whether it found a newest second, without which the charts are to be
+    /// read too.
+    pub(super) fn board_rest_read(
+        &mut self,
+        now: SystemTime,
+        chosen: &Chosen<'_>,
+    ) -> Result<bool, FilesError> {
+        self.last_read = LastRead::Failed;
+        let shown = self.read_shown.take();
+        self.read_for(EVERYTHING_ROUTE, chosen)?;
+        self.read_shown = shown;
+
+        let newest_wall_ns_before = self.newest_wall_ns;
+        let now_second = since_epoch(now)?.as_secs();
+        let last = now_second + 1; // exclusive
+        if let Some(watch) = &mut self.page.watch {
+            // A new day begins under charts that rest as it does under charts that are read.
+            let charts = self.page.panels_seconds.start..last;
+            let chosen = self.page.read_second.map(|second| second..second + 1);
+            watch.follow_days(&self.page.recording, charts, chosen);
+        }
+        let reach = last.saturating_sub(NEWEST_REACH_SECONDS)..last;
+        self.newest_wall_ns = self.read_newest_within(reach, None)?;
+        if self.newest_wall_ns.is_none() {
+            return Ok(false);
+        }
+
+        self.keep_latest();
+        self.board_newest = self.read_board_newest()?;
+        if let Some(chosen) = self.read_second {
+            self.read_chosen_second(chosen, None)?;
+        }
+        (self.summary, self.rankings) = self.read_summary(EVERYTHING_ROUTE)?;
+        self.board.second = self.read_board_second().map_err(FilesError::Read)?;
+        self.drawn_time(newest_wall_ns_before);
+        self.last_read = LastRead::Succeeded;
+        Ok(true)
+    }
+}

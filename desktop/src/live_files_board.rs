@@ -238,7 +238,16 @@ pub(super) fn board_apps(
         colors.orders[index] = leaders;
     }
     colors.assign(&wanted);
+    board_apps_beside(points, visible, colors)
+}
 
+/// The board's charts by App of `points`, seconds apart from those the charts drew, with the Apps
+/// and the colors `colors` last gave the charts.
+pub(super) fn board_apps_beside(
+    points: &Points,
+    visible: Shown<'_>,
+    colors: &BoardColors,
+) -> Result<Vec<OwnersDrawn>, ReadError> {
     CHARTS
         .iter()
         .zip(&colors.orders)
