@@ -1162,6 +1162,13 @@ struct DayListing<'a> {
 }
 
 impl DayListing<'_> {
+    /// Opens the listed file `name` for a read.
+    fn opened(&self, name: &FileName) -> Result<File, ReadError> {
+        let file = regular_file_opened(self.day, name)?;
+        self.verify(&file, name)?;
+        Ok(file)
+    }
+
     /// A rename after the listing means the listed generation disappeared.
     /// Retry the whole day before associating decoded rows with an inode.
     fn verify(&self, file: &File, name: &FileName) -> Result<(), ReadError> {
@@ -2066,25 +2073,13 @@ impl Reader {
             .filter(|listed| listed.kept.is_none())
             .map(|listed| &listed.name)
             .collect();
-        // A read of many files comes after a long hide or a range switch, so the other threads'
-        // decoders end with it rather than hold a minute's rows each in the app's footprint.
-        let mut helpers: Vec<FileDecoder> = (1..unread.len().min(self.decode_threads))
-            .map(|_| FileDecoder::new())
-            .collect();
         let opened = AtomicU64::new(0);
-        // Most seconds seal no minute, so their reads take no room.
-        let decoded = if unread.is_empty() {
-            self.owner.check().map(|()| Vec::new())
-        } else {
-            read_sealed_listed_decoded(
-                (self.decoder.taken(), &mut helpers),
-                listing,
-                &unread,
-                (points, readings),
-                &self.owner,
-                &opened,
-            )
-        };
+        let decoded = self.files_decoded(unread.len(), |decoder, index| {
+            let name = unread[index];
+            let file = listing.opened(name)?;
+            opened.fetch_add(1, AtomicOrdering::Relaxed);
+            decoder.read_sealed_minute(&file, name, points, readings)
+        });
         self.files_read = self.files_read.strict_add(opened.into_inner());
 
         let mut decoded = decoded?.into_iter();
@@ -2119,6 +2114,32 @@ impl Reader {
         }
         assert!(decoded.next().is_none());
         Ok(!gone)
+    }
+
+    /// What `decode` makes of each of `count` files by its index, in their order. It decodes them
+    /// on several threads.
+    fn files_decoded<T: Send>(
+        &mut self,
+        count: usize,
+        decode: impl Fn(&mut FileDecoder, usize) -> T + Sync,
+    ) -> Result<Vec<T>, ReadError> {
+        self.owner.check()?;
+        // Most seconds seal no minute, so their reads take no room.
+        if count == 0 {
+            return Ok(Vec::new());
+        }
+
+        // A read of many files comes after a long hide or a range switch, so the other threads'
+        // decoders end with it rather than hold a minute's rows each in the app's footprint.
+        let mut helpers: Vec<FileDecoder> = (1..count.min(self.decode_threads))
+            .map(|_| FileDecoder::new())
+            .collect();
+        files_decoded_on_threads(
+            (self.decoder.taken(), &mut helpers),
+            count,
+            &self.owner,
+            &decode,
+        )
     }
 
     /// Each minute file of `listed` that `plan` takes and `sealed` does not, in the listing's
@@ -2285,60 +2306,51 @@ fn regular_file_opened(directory: &Directory, name: &FileName) -> Result<File, R
         })
 }
 
-/// The points of each of the minute files `names` of `day`, of the lines of `points` and their
-/// readings `readings`, in their order. Count opened files even if cancelled. A range's files are
+/// What `decode` makes of each of `count` files by its index, in their order. A range's files are
 /// independent and about half of a cold read on one thread waits for the disk, one read at a
-/// time, so this thread through `decoder`, and a thread through each of `helpers`, each open and
-/// decode the next file none has taken, which keeps them busy though a minute of many processes
-/// takes longer than a quiet one (docs/recording-format.md, open question 4). Each
-/// holds one file open at a time, so a read holds no more files open than it has threads,
-/// however many the range holds. A thread macOS refuses leaves its files to the others.
-fn read_sealed_listed_decoded(
+/// time, so this thread through `decoder`, and a thread through each of `helpers`, each take the
+/// next file none has taken, which keeps them busy though a minute of many processes takes longer
+/// than a quiet one (docs/recording-format.md, open question 4). Each holds one file open at a
+/// time, so a read holds no more files open than it has threads, however many the range holds. A
+/// thread macOS refuses leaves its files to the others.
+fn files_decoded_on_threads<T: Send>(
     (decoder, helpers): (&mut FileDecoder, &mut [FileDecoder]),
-    listing: &DayListing<'_>,
-    names: &[&FileName],
-    (points, readings): (&Points, &[u16]),
+    count: usize,
     owner: &ReadOwner,
-    opened: &AtomicU64,
-) -> Result<Vec<Result<Points, ReadError>>, ReadError> {
+    decode: &(impl Fn(&mut FileDecoder, usize) -> T + Sync),
+) -> Result<Vec<T>, ReadError> {
     let next = AtomicUsize::new(0);
-    let decode = |decoder: &mut FileDecoder| {
+    let decode_next = |decoder: &mut FileDecoder| {
         let mut files = Vec::new();
-        for _file in 0..names.len() {
+        for _file in 0..count {
             owner.check()?;
             let index = next.fetch_add(1, AtomicOrdering::Relaxed);
-            let Some(&name) = names.get(index) else {
+            if index >= count {
                 break;
-            };
-            let file = regular_file_opened(listing.day, name).and_then(|file| {
-                listing.verify(&file, name)?;
-                opened.fetch_add(1, AtomicOrdering::Relaxed);
-                decoder.read_sealed_minute(&file, name, points, readings)
-            });
-            files.push((index, file));
+            }
+            files.push((index, decode(decoder, index)));
         }
         Ok::<_, ReadError>(files)
     };
-    let mut slots: Vec<Option<Result<Points, ReadError>>> =
-        (0..names.len()).map(|_| None).collect();
-    let mut place = |files: Vec<(usize, Result<Points, ReadError>)>| {
+    let mut slots: Vec<Option<T>> = (0..count).map(|_| None).collect();
+    let mut place = |files: Vec<(usize, T)>| {
         for (index, file) in files {
             assert!(slots[index].is_none());
             slots[index] = Some(file);
         }
     };
     std::thread::scope(|scope| {
-        let decode = &decode;
+        let decode_next = &decode_next;
         let mut others = Vec::new();
         for helper in helpers {
             owner.check()?;
-            match std::thread::Builder::new().spawn_scoped(scope, move || decode(helper)) {
+            match std::thread::Builder::new().spawn_scoped(scope, move || decode_next(helper)) {
                 Ok(other) => others.push(other),
                 // A thread macOS refused leaves its files to the threads that started.
                 Err(_) => break,
             }
         }
-        place(decode(decoder)?);
+        place(decode_next(decoder)?);
         for other in others {
             place(
                 other
