@@ -189,8 +189,9 @@ On a summary chart, narrow the range to an hour or less to step by single second
 `page` answers the preview under `step_second`. `step hold` holds that second, as
 Enter does, and `step end` leaves it, as Escape does.
 `range MINUTES` shows that many minutes, `range less|more` presses a step of the picker's custom
-range, and `range reset` returns to the last 15 minutes or the shorter retention period, which
-`page` answers under `range_resets` beside the minutes shown under `range_minutes`.
+range, and `range reset` returns to the last 15 minutes, or to fewer where the recording is
+younger or keeps less. `page` answers under `range_resets` whether another range is shown, beside
+the minutes shown under `range_minutes`.
 
 Drag across a line chart with one-second readings to compare two points. The clock stops
 following Live while you drag. Each visible line shows the earlier reading, the later one
