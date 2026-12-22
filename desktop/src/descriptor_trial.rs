@@ -39,6 +39,12 @@ fn current_time() -> io::Result<ClockReading> {
 
 const WITHIN: Duration = Duration::from_secs(10);
 
+#[derive(Clone, Copy)]
+enum Replay {
+    Single,
+    History,
+}
+
 pub fn create(mode: &str) -> Result<Trial, String> {
     if std::env::var_os(scratch::RETAIN).is_some() {
         return Err("a descriptor trial cannot retain its scratch directory".into());
@@ -48,15 +54,10 @@ pub fn create(mode: &str) -> Result<Trial, String> {
     }
     create_recording_exclude_inherited().map_err(|error| error.to_string())?;
     create_recording_child(|first| match mode {
-        "files" => capture(&mut [first], [Source::Files]),
-        "network" => capture(&mut [first], [Source::Network]),
-        "both" => capture(&mut [first], [Source::Files, Source::Network]),
-        "history" => create_recording_child(|second| {
-            // The second child starts two pairs ahead. Each will add one more.
-            second.add_pair()?;
-            second.add_pair()?;
-            capture(&mut [first, second], [Source::Files, Source::Network])
-        }),
+        "files" => capture(first, [Source::Files], Replay::Single),
+        "network" => capture(first, [Source::Network], Replay::Single),
+        "both" => capture(first, [Source::Files, Source::Network], Replay::Single),
+        "history" => capture(first, [Source::Files, Source::Network], Replay::History),
         _ => unreachable!(),
     })
     .map_err(|error| format!("descriptor trial failed: {error}"))
@@ -83,7 +84,7 @@ impl Worker {
     }
 }
 
-fn create_recording_child(run: impl FnOnce(&mut Worker) -> io::Result<Trial>) -> io::Result<Trial> {
+fn create_recording_child<T>(run: impl FnOnce(&mut Worker) -> io::Result<T>) -> io::Result<T> {
     let (control, worker) = UnixStream::pair()?;
     control.set_read_timeout(Some(WITHIN))?;
     control.set_write_timeout(Some(WITHIN))?;
@@ -159,7 +160,11 @@ fn create_recording_reap(process: &mut Child) -> io::Result<std::process::ExitSt
     Ok(status)
 }
 
-fn capture<const N: usize>(workers: &mut [&mut Worker], sources: [Source; N]) -> io::Result<Trial> {
+fn capture<const N: usize>(
+    first: &mut Worker,
+    sources: [Source; N],
+    replay: Replay,
+) -> io::Result<Trial> {
     let root = scratch::directory().join("descriptors");
     DirBuilder::new().mode(0o700).create(&root)?;
     let recording = root.join("files");
@@ -179,25 +184,13 @@ fn capture<const N: usize>(workers: &mut [&mut Worker], sources: [Source; N]) ->
         stores.push(store);
     }
     let stores: [Store; N] = stores.try_into().unwrap_or_else(|_| unreachable!());
-    let mut children: Vec<_> = workers
-        .iter_mut()
-        .map(|worker| &mut worker.process)
-        .collect();
-    let mut trial = descriptors::Trial::new(stores, &mut children)?;
-    let identities = trial
-        .enrollment()
-        .iter()
-        .copied()
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| io::Error::other(format!("enrollment failed: {error:?}")))?;
+    let mut trial = descriptors::Trial::new(stores, &mut [&mut first.process])?;
     let ordinary =
         Recording::create_trial(&recording).map_err(|error| io::Error::other(error.to_string()))?;
     let mut appender = capture_appender(&ordinary, &start)?;
-    let seconds = capture_ticks(timebase, workers, &identities, &mut appender, &mut trial)?;
+    let seconds = capture_ticks(timebase, first, replay, &mut appender, &mut trial)?;
     // Both saves can outlast a child's control timeout. Only the scans need live children.
-    for worker in workers {
-        worker.control.shutdown(std::net::Shutdown::Write)?;
-    }
+    first.control.shutdown(std::net::Shutdown::Write)?;
     appender.end();
     let now = retention_reading(timebase)?;
     for source in sources {
@@ -216,8 +209,10 @@ fn capture<const N: usize>(workers: &mut [&mut Worker], sources: [Source; N]) ->
         recording,
         root,
         seconds,
-        processes: identities
+        processes: trial
+            .enrollment()
             .iter()
+            .flatten()
             .map(|identity| format!("{:032x}:{}", now.boot, identity.unique_id))
             .collect(),
         clock: current_time,
@@ -228,23 +223,17 @@ fn capture<const N: usize>(workers: &mut [&mut Worker], sources: [Source; N]) ->
 
 fn capture_ticks<const N: usize>(
     timebase: Timebase,
-    workers: &mut [&mut Worker],
-    identities: &[ProcessIdentity],
+    first: &mut Worker,
+    replay: Replay,
     appender: &mut Appender,
     trial: &mut descriptors::Trial<N>,
 ) -> io::Result<Vec<u64>> {
     let mut machine = Machine::new(cpu_limit()?)?;
     machine.read()?;
-    let mut seconds = Vec::new();
+    let mut seconds = Vec::with_capacity(4);
     let mut previous = None;
-    let ticks = if workers.len() == 2 { 3 } else { 1 };
-    for tick in 1..=ticks {
-        if tick == 3 {
-            for worker in &mut *workers {
-                worker.add_pair()?;
-            }
-        }
-        let mut second = capture_second(timebase, &mut machine, tick, identities)?;
+    let mut take = |tick, trial: &mut descriptors::Trial<N>| {
+        let mut second = capture_second(timebase, &mut machine, tick, trial.enrollment())?;
         second.tick.elapsed_ns =
             previous.and_then(|before| second.tick.continuous_ns.checked_sub(before));
         previous = Some(second.tick.continuous_ns);
@@ -258,13 +247,40 @@ fn capture_ticks<const N: usize>(
             )));
         }
         let position = appender.position(tick);
-        // Keep ordinary samples during the middle tick, with no private observation.
-        if tick != 2 {
+        // Keep the third ordinary sample without a private observation.
+        if tick != 3 {
             trial.record(position, &second);
         }
         let place = descriptors::place_of(position, &second)
             .ok_or_else(|| io::Error::other("ordinary append lost its place"))?;
         seconds.push(place.name().wall_second);
+        Ok(second.tick.awake_ns)
+    };
+
+    let before = take(1, trial)?;
+    if matches!(replay, Replay::History) {
+        // Start the second child only after the first ordinary and private
+        // samples. Keep both writers and the recording open across its arrival.
+        create_recording_child(|second| {
+            second.add_pair()?;
+            second.add_pair()?;
+            trial
+                .enroll_child(&mut second.process)
+                .map_err(|error| io::Error::other(format!("late enrollment failed: {error:?}")))?;
+            let after = take(2, trial)?;
+            // Delaying enrollment alone must not pass for a late process start.
+            let [_, Ok(arrival)] = trial.enrollment() else {
+                return Err(io::Error::other("missing second child"));
+            };
+            if !(before < arrival.start_awake_ns && arrival.start_awake_ns <= after) {
+                return Err(io::Error::other("child did not start between samples"));
+            }
+            take(3, trial)?;
+            first.add_pair()?;
+            second.add_pair()?;
+            take(4, trial)?;
+            Ok(())
+        })?;
     }
     Ok(seconds)
 }
@@ -312,7 +328,7 @@ fn capture_second(
     timebase: Timebase,
     machine: &mut Machine,
     tick: u64,
-    identities: &[ProcessIdentity],
+    identities: &[Result<ProcessIdentity, Failure>],
 ) -> io::Result<Second> {
     let mut second = Second::new();
     let baseline = machine.cpus().to_vec();
@@ -344,6 +360,8 @@ fn capture_second(
     }
 
     for &identity in identities {
+        let identity =
+            identity.map_err(|error| io::Error::other(format!("enrollment failed: {error:?}")))?;
         capture_process(timebase, identity, &mut second)?;
     }
     Ok(second)

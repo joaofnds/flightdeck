@@ -329,11 +329,14 @@ To check switching processes and seconds in one desktop session, run
 target/debug/flightctl --descriptor-trial history --command page
 ```
 
-Two children share an executable name. The second starts with two extra
-files and TCP listeners. Both add one file and one listener before the
-last sample. Both exit before the desktop opens the recording.
+Two children share an executable name. The second starts after the first
+sample and opens two extra files and two extra TCP listeners. Both add
+one file and one listener before the last sample. Both exit before the
+desktop opens the recording.
 
-Under `result`, compare `first_before` and `second_before` with
+Under `result.before_start`, the search lists only the first child.
+`second_present` is false and `first` gives the first child's counts.
+Then compare `first_before` and `second_before` with
 `first_after` and `second_after`. Their file counts change from 5 to 6
 and 7 to 8, and their listener counts from 1 to 2 and 3 to 4.
 `gap` holds an ordinary sample with no descriptor scan. `revisited`

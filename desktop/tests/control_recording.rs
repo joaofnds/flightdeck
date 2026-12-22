@@ -122,9 +122,9 @@ mod automation {
 
     #[test]
     fn held_descriptors_follow_the_selected_process_and_second_after_exit() {
-        // Give each process and time a distinct count in both archives so a
-        // stale result from either one fails. Revisit a hold across a gap, then
-        // withdraw file access with the same card still open.
+        // The first child's lists stay unchanged when the second arrives.
+        // Check the earlier search, both children before and after the gap,
+        // then withdraw file access with the revisited card still open.
         let output = Command::new(env!("CARGO_BIN_EXE_flightctl"))
             .env_remove(scratch::RETAIN)
             .args(["--descriptor-trial", "history", "--command", "page"])
@@ -142,6 +142,7 @@ mod automation {
         let missing = serde_json::json!({"status":"No observation"});
         // Check the whole reply so an extra field cannot disclose a path or port.
         let expected = serde_json::json!({"ok":true, "result":{
+            "before_start": {"listed":1, "second_present":false, "first":first},
             "first_before": first,
             "second_before": held_descriptors_counts(7, 3),
             "second_after": held_descriptors_counts(8, 4),

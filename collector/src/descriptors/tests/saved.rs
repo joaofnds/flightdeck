@@ -59,6 +59,126 @@ fn capture(trial: &mut Trial<2>, tick: u64) -> (Place, u64) {
 }
 
 #[test]
+fn a_child_started_during_recording_has_no_earlier_files_or_sockets() {
+    // Keep both ticks in the same trial. Query the actual files and endpoints
+    // only after the children and the in-memory history are gone.
+    let mut first = Workload::new();
+    let (root, stores) = grants("arrival");
+    let mut trial = Trial::new(stores, &mut [first.child()]).unwrap();
+    let (before, earlier) = capture(&mut trial, 1);
+    let mut later = Workload::new();
+
+    let calls = crate::allocator_count::allocator_calls_in(|| {
+        trial.enroll_child(later.child()).unwrap();
+    });
+    assert_eq!(calls, 0);
+    let identity = trial.enrollment()[1].unwrap();
+    let (after, sampled) = capture(&mut trial, 2);
+    later.finish();
+    first.finish();
+    for source in [Source::Files, Source::Network] {
+        trial.save(&now(), source).unwrap();
+    }
+    trial.stop(&now()).unwrap();
+    drop(trial);
+
+    let [mut files, mut network] = reopen(&root);
+    for store in [&mut files, &mut network] {
+        assert_eq!(
+            store.lookup_interval(&now(), before, identity, earlier, |_, _| unreachable!()),
+            Err(Error::Missing)
+        );
+    }
+    check_file_rows(&later, later.path(), |take| {
+        files
+            .lookup_interval(&now(), after, identity, sampled, take)
+            .unwrap()
+    });
+    check_network_rows(&later, Some(&first), |take| {
+        network
+            .lookup_interval(&now(), after, identity, sampled, take)
+            .unwrap()
+    });
+}
+
+#[test]
+fn late_children_share_the_trial_limit_without_displacing_a_previous_child() {
+    // Fill the trial one child at a time. Repeat the first enrollment and
+    // try one too many, then check every original child at the same tick.
+    let (_, stores) = grants("arrival-limit");
+    let mut first = Workload::new();
+    let mut trial = Trial::new(stores, &mut [first.child()]).unwrap();
+    let mut others = Vec::with_capacity(TARGETS);
+    for _ in 1..TARGETS {
+        let mut child = Workload::new();
+        trial.enroll_child(child.child()).unwrap();
+        others.push(child);
+    }
+
+    trial.enroll_child(first.child()).unwrap();
+    let mut extra = Workload::new();
+    assert_eq!(trial.enroll_child(extra.child()), Err(Gap::Full));
+    extra.finish();
+    assert_eq!(trial.enrollment().len(), TARGETS);
+    let (place, _) = capture(&mut trial, 1);
+    for (identity, child) in trial
+        .enrollment()
+        .iter()
+        .zip(std::iter::once(&first).chain(&others))
+    {
+        let identity = identity.unwrap();
+        assert_eq!(identity.pid, child.pid());
+        assert!(trial.report(place, identity, Source::Files).is_ok());
+    }
+    for child in &mut others {
+        child.finish();
+    }
+    first.finish();
+    trial.stop(&now()).unwrap();
+}
+
+#[test]
+fn a_gone_child_or_a_stopped_trial_cannot_extend_enrollment() {
+    // Try the reaped child while capture is active, then a live one after stop.
+    let (_, stores) = grants("arrival-refused");
+    let mut first = Workload::new();
+    let mut trial = Trial::new(stores, &mut [first.child()]).unwrap();
+    let mut gone = Workload::new();
+    gone.finish();
+
+    assert_eq!(
+        trial.enroll_child(gone.child()),
+        Err(Gap::Failed(Failure::Gone))
+    );
+    trial.stop(&now()).unwrap();
+    assert_eq!(trial.enroll_child(first.child()), Err(Gap::Off));
+    assert_eq!(trial.enrollment().len(), 1);
+    first.finish();
+}
+
+#[test]
+fn a_late_child_cannot_restart_a_revoked_or_expired_trial() {
+    // Revoke both choices in one trial and reach the time limit in another.
+    // Neither may add the second child to the original enrollment.
+    let mut first = Workload::new();
+    let (_, stores) = grants("arrival-revoked");
+    let mut revoked = Trial::new(stores, &mut [first.child()]).unwrap();
+    let (_, stores) = grants("arrival-expired");
+    let mut expired = Trial::new(stores, &mut [first.child()]).unwrap();
+    revoked.revoke(Source::Files).unwrap();
+    revoked.revoke(Source::Network).unwrap();
+    expired.expire();
+    let mut later = Workload::new();
+
+    assert_eq!(revoked.enroll_child(later.child()), Err(Gap::Off));
+    assert_eq!(expired.enroll_child(later.child()), Err(Gap::Expired));
+    assert_eq!(revoked.enrollment().len(), 1);
+    assert_eq!(expired.enrollment().len(), 1);
+    later.finish();
+    first.finish();
+}
+
+#[test]
 fn the_reopened_observations_distinguish_reused_numbers_after_exit() {
     // Reuse a descriptor twice. Ask each store for the two saved observations only
     // after the child has exited and the collector has destroyed its memory copy.

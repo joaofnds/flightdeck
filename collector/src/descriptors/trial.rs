@@ -67,7 +67,8 @@ impl<const SOURCES: usize> Trial<SOURCES> {
         }
 
         // Two last verified lists, the most recent attempt and one incoming tick.
-        let mut history = History::with_capacity(choices, children, 4)?;
+        // Reserve those four ticks for every child, including later arrivals.
+        let mut history = History::with_capacity(choices, children, 4, super::TARGETS)?;
         let mut writers = Vec::with_capacity(SOURCES);
         let timebase = history.timebase;
         let began = history.began.ok_or(io::ErrorKind::InvalidInput)?;
@@ -99,6 +100,28 @@ impl<const SOURCES: usize> Trial<SOURCES> {
 
     pub fn enrollment(&self) -> &[Result<ProcessIdentity, Failure>] {
         self.history.enrollment()
+    }
+
+    /// Include a controlled child in subsequent scans under the original grants.
+    /// Repeating the same verified identity consumes no additional slot.
+    pub fn enroll_child(&mut self, child: &mut Child) -> Result<(), Gap> {
+        self.maintain();
+        let history = &mut self.history;
+        if history.control.acquiring() == Choices::default() {
+            return Err(Gap::Off);
+        }
+        if history.now().is_none() {
+            return Err(Gap::Expired);
+        }
+        let identity = super::target(history.timebase, child).map_err(Gap::Failed)?;
+        if history.targets.contains(&Ok(identity)) {
+            return Ok(());
+        }
+        if history.targets.len() == super::TARGETS {
+            return Err(Gap::Full);
+        }
+        history.targets.push(Ok(identity));
+        Ok(())
     }
 
     /// Run between appends while idle, including immediately on wake.
@@ -189,6 +212,13 @@ impl<const SOURCES: usize> Trial<SOURCES> {
             .iter_mut()
             .find(|writer| writer.source == source)
             .ok_or(SaveError::Gap(Gap::Off))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn expire(&mut self) {
+        let cutoff =
+            self.history.began.unwrap() + crate::u64_from_usize(super::SECONDS) * SECOND_NS;
+        self.history.maintain_at(Some(cutoff));
     }
 
     #[cfg(test)]

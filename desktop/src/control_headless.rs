@@ -143,10 +143,26 @@ fn trial_history(
     let [first, second] = trial.processes.as_slice() else {
         unreachable!()
     };
-    let [before, gap, after] = trial.seconds.as_slice() else {
+    let [_, before, gap, after] = trial.seconds.as_slice() else {
         unreachable!()
     };
-    let mut history = json!({"first_before": trial_counts(pages)?});
+    // The first hold predates the second child. Read the actual search
+    // results for that second, without returning either process key.
+    let initial = trial_counts(pages)?;
+    trial_command(pages, "process results")?;
+    let page: serde_json::Value =
+        serde_json::from_str(&pages.answer("page")).map_err(|_| "invalid process page")?;
+    let results = page["result"]["process"]["results"]
+        .as_array()
+        .ok_or("missing process results")?;
+    let mut history = json!({"before_start": {
+        "first": initial,
+        "listed": results.len(),
+        "second_present": results.iter().any(|row| row["process"] == second.as_str()),
+    }});
+    trial_command(pages, "process apps")?;
+    trial_inspect(pages, *before, first)?;
+    history["first_before"] = trial_counts(pages)?;
     trial_command(pages, "process results")?;
     trial_command(pages, &format!("process open {second}"))?;
     history["second_before"] = trial_counts(pages)?;

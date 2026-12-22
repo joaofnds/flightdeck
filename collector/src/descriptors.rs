@@ -310,20 +310,26 @@ fn trial_time(began: u64, now: u64) -> Option<u64> {
 impl History {
     /// Bind the trial to already running controlled children. Reaped PIDs cannot enroll.
     pub fn new(choices: Choices, children: &mut [&mut Child]) -> io::Result<Self> {
-        Self::with_capacity(choices, children, SECONDS)
+        Self::with_capacity(choices, children, SECONDS, children.len())
     }
 
     fn with_capacity(
         choices: Choices,
         children: &mut [&mut Child],
         ticks: usize,
+        slots: usize,
     ) -> io::Result<Self> {
-        if children.is_empty() || children.len() > TARGETS {
+        if children.is_empty() || children.len() > slots || slots > TARGETS {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let timebase = Timebase::read()?;
-        let mut targets = Vec::with_capacity(children.len());
-        if choices.files || choices.network {
+        let slots = if choices == Choices::default() {
+            0
+        } else {
+            slots
+        };
+        let mut targets = Vec::with_capacity(slots);
+        if slots > 0 {
             for child in children {
                 targets.push(target(timebase, child));
             }
@@ -335,7 +341,7 @@ impl History {
             boot: reading.boot,
             timebase,
             began: Some(reading.continuous_ns),
-            snapshots: Vec::with_capacity(ticks * targets.len()),
+            snapshots: Vec::with_capacity(ticks * slots),
             targets,
             last: None,
             scanner: native::Scanner::new(),
