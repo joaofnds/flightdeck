@@ -282,6 +282,32 @@ fn a_span_where_a_stacked_line_starts_draws_each_reading_of_every_stacked_line()
 }
 
 #[test]
+fn a_span_no_stacked_line_reads_throughout_draws_as_the_mean_of_the_rest() {
+    // Goal: a collector's first second gives no App a rate, and the span it falls in still draws
+    // as calmly as those beside it. Method: leave the first second of a span out of both lines of
+    // a stack, and read the points each draws over the span.
+    let span_first = FIRST + 100;
+    let read = |(second, reading): (u64, f32)| (second, (second != span_first).then_some(reading));
+    let below = FIFTEEN_MINUTES.each_second(|second| match second.checked_sub(span_first) {
+        Some(offset) if offset < 5 => 10.0 * f32::from(u16::try_from(offset + 1).unwrap()),
+        _ => 5.0,
+    });
+    let above = FIFTEEN_MINUTES.each_second(|_| 10.0);
+
+    let drawn = FIFTEEN_MINUTES.stacked_between(
+        &[
+            below.into_iter().map(read).collect(),
+            above.into_iter().map(read).collect(),
+        ],
+        span_first,
+        span_first + 5,
+    );
+
+    let end = FIFTEEN_MINUTES.x_at(span_first + 5);
+    assert_eq!(drawn, [vec![(end, 65.0, 100.0)], vec![(end, 55.0, 65.0)]]);
+}
+
+#[test]
 fn reports_ten_seconds_apart_draw_as_the_mean_of_the_whole_reports_each_span_holds() {
     // Goal: a chart of reports ten seconds apart picks its span from how far apart its reports
     // stand, so each span holds whole reports and no report stands for itself beside the means.

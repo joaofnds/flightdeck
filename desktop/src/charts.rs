@@ -387,9 +387,9 @@ fn prepare_lines_on_axes(
 }
 
 /// The spans of a chart's mean in which some shown stacked line has a reading for only some of
-/// the seconds, as where an App starts or stops partway through one, in time order. Every line
-/// draws each reading of such a span, since a line's base is the sum of the lines below it at
-/// each second and would part from their means.
+/// the seconds others read, as where an App starts or stops partway through one, in time order.
+/// Every line draws each reading of such a span, since a line's base is the sum of the lines below
+/// it at each second and would part from their means.
 fn prepare_lines_partial_spans(
     panel: &Panel,
     inspection: Inspection,
@@ -423,12 +423,17 @@ fn prepare_lines_partial_spans(
     spans
         .chunk_by(|left, right| left.1 == right.1)
         .filter(|span| {
+            let reads = |line: &crate::data::Line, index: usize| {
+                line.values.get(index).copied().flatten().is_some()
+            };
+            // A second no line reads parts none from another, as the first of a collector's run.
+            let read = span
+                .iter()
+                .map(|(index, _)| *index)
+                .filter(|index| stack.iter().any(|line| reads(line, *index)));
             stack.iter().any(|line| {
-                let present = |(index, _): &&(usize, u64)| {
-                    line.values.get(*index).copied().flatten().is_some()
-                };
-                let count = span.iter().filter(present).count();
-                0 < count && count < span.len()
+                let missing = read.clone().any(|index| !reads(line, index));
+                missing && read.clone().any(|index| reads(line, index))
             })
         })
         .map(|span| span[0].1)
