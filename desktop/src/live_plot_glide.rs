@@ -15,8 +15,8 @@ use crate::live_plot::Frame;
 mod layer;
 pub(crate) use layer::{NativeLayer, window_view};
 
-/// How many times a second a moving chart steps at most. Each step has macOS put the window together
-/// again, whose cost grows with the steps: about 4% of a core at 20, and 6% at 30.
+/// How many times a second a moving chart steps at most. Each step has macOS put the window
+/// together again, whose cost grows with the steps: about 4% of a core at 20, and 6% at 30.
 const STEPS_PER_SECOND_MAX: f32 = 20.0;
 
 /// The part of the window a layer covers, and where the chart lies in it.
