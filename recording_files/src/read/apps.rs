@@ -17,11 +17,11 @@ use crate::convert::{
 use crate::level::Level;
 use crate::machine::Kind;
 use crate::minute::members::{Member, MemberStatus, SelectedStatuses};
-use crate::minute::{SPANS, SpanTotals, member_add};
-use crate::open_file::{DecodedFile, OpenTables};
+use crate::minute::{SPANS, SpanTotals, coalition_add, member_add};
+use crate::open_file::{DecodedCoalition, DecodedFile, DecodedProcess, OpenTables};
 use crate::period::PeriodFile;
 use crate::second::Tick;
-use crate::summary::{AppSecond, AppSummary, MEASURES, Name, Reading};
+use crate::summary::{AppSecond, AppSummary, MEASURES, Measure, Name, Reading};
 use crate::{ReadAt, ReadError, Refusal};
 
 mod minutes;
@@ -957,9 +957,9 @@ pub(super) fn read_apps_rows(
     let groups = groups.map(|group| (group.app, slice(text, &group.name).to_vec()));
     let AskedRows { keys, rows, .. } =
         owners_asked(apps.collect(), owners, |_| Ok(groups.collect()))?;
-    let process_owner = match owners {
-        Owners::GroupsOf(_) => &grouping.process_group,
-        Owners::Apps | Owners::App(_) => &grouping.process_app,
+    let (process_owner, coalition_owner) = match owners {
+        Owners::GroupsOf(_) => (&grouping.process_group, &grouping.coalition_group),
+        Owners::Apps | Owners::App(_) => (&grouping.process_app, &grouping.coalition_app),
     };
     let mut owner_seconds = vec![Observed::default(); keys.len()];
     let mut readings = Vec::new();
@@ -976,24 +976,20 @@ pub(super) fn read_apps_rows(
             usize_from_u32(second.processes.start)..usize_from_u32(second.processes.end);
         #[cfg(test)]
         OPEN_ROWS.set(OPEN_ROWS.get().strict_add(process_rows.len()));
-        for row in &decoded.process_rows[process_rows] {
-            let owner = usize_from_u32(process_owner[usize_from_u32(row.process)]);
-            if rows.contains(&owner) {
-                let one = &mut owner_seconds[owner.strict_sub(rows.start)];
-                member_add(
-                    &mut one.second,
-                    &row.usage,
-                    row.attribution,
-                    MEASURES[measure],
-                )?;
-                one.observe(Member::of(
-                    &MEASURES[measure],
-                    &row.usage.absences,
-                    row.attribution,
-                    false,
-                ));
-            }
-        }
+        read_apps_rows_processes(
+            &decoded.process_rows[process_rows],
+            process_owner,
+            (&MEASURES[measure], &rows),
+            &mut owner_seconds,
+        )?;
+        let coalition_rows =
+            usize_from_u32(second.coalitions.start)..usize_from_u32(second.coalitions.end);
+        read_apps_rows_coalitions(
+            &decoded.coalition_rows[coalition_rows],
+            coalition_owner,
+            (&MEASURES[measure], &rows),
+            &mut owner_seconds,
+        )?;
         for (owner, one) in (0_u32..).zip(&owner_seconds) {
             if one.second.known.strict_add(one.second.unknown) > 0 {
                 readings.push((owner, tick_index, *one));
@@ -1003,6 +999,52 @@ pub(super) fn read_apps_rows(
     let tables = &decoded.tables;
     assert_eq!(decoded.seconds.len(), tables.ticks.len());
     FileOwners::seconds((measure, owners), keys, tables, readings, retention)
+}
+
+/// Adds one second's process `rows` to the seconds of their owners, those `kept` of the owners
+/// `owner_of` gives.
+fn read_apps_rows_processes(
+    rows: &[DecodedProcess],
+    owner_of: &[u32],
+    (measure, kept): (&Measure, &Range<usize>),
+    seconds: &mut [Observed],
+) -> Result<(), Refusal> {
+    for row in rows {
+        let owner = usize_from_u32(owner_of[usize_from_u32(row.process)]);
+        if kept.contains(&owner) {
+            let one = &mut seconds[owner.strict_sub(kept.start)];
+            member_add(&mut one.second, &row.usage, row.attribution, *measure)?;
+            one.observe(Member::of(
+                measure,
+                &row.usage.absences,
+                row.attribution,
+                false,
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Adds one second's coalition `rows` as `read_apps_rows_processes` adds its processes, leaving
+/// out a coalition with no owner or no reading of `measure`.
+fn read_apps_rows_coalitions(
+    rows: &[DecodedCoalition],
+    owner_of: &[Option<u32>],
+    (measure, kept): (&Measure, &Range<usize>),
+    seconds: &mut [Observed],
+) -> Result<(), Refusal> {
+    for row in rows {
+        let owner = owner_of[usize_from_u32(row.coalition)].map(usize_from_u32);
+        let member = Member::of_coalition(measure, &row.usage.absences, false);
+        if let (Some(owner), Some(member)) = (owner, member)
+            && kept.contains(&owner)
+        {
+            let one = &mut seconds[owner.strict_sub(kept.start)];
+            coalition_add(&mut one.second, &row.usage, measure)?;
+            one.observe(member);
+        }
+    }
+    Ok(())
 }
 
 impl FileDecoder {
@@ -1086,7 +1128,7 @@ struct GroupMembers {
     unavailable: u16,
 }
 
-const _: () = assert!(crate::bounds::SECOND_PROCESSES_MAX < 1 << 16);
+const _: () = assert!(crate::bounds::SECOND_MEMBERS_MAX < 1 << 16);
 
 impl GroupMembers {
     fn add(&mut self, member: Member) -> Result<(), Refusal> {
@@ -1131,7 +1173,9 @@ fn read_owners_minute_members(
             added = Err(Refusal);
             return;
         }
-        let member = status.member(measure);
+        let Some(member) = status.member(measure) else {
+            return;
+        };
         let owner = usize_from_u32(summed.owner_of[row]);
         added = added.and(counts[row.strict_mul(seconds).strict_add(tick)].add(member));
         sums[owner.strict_mul(seconds).strict_add(tick)].observe(member);

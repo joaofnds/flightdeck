@@ -23,6 +23,8 @@ pub const SECONDS_MAX: usize = 120;
 pub const PROCESS_ROWS_MAX: usize = 131_072;
 /// The same for coalitions.
 pub const COALITION_ROWS_MAX: usize = 131_072;
+/// An App's members are processes and coalitions.
+pub const MEMBER_ROWS_MAX: usize = PROCESS_ROWS_MAX + COALITION_ROWS_MAX;
 /// The most events a file holds.
 pub const EVENTS_MAX: usize = 131_072;
 /// The most programs in a file's table, and the bytes of all their names together.
@@ -40,6 +42,7 @@ pub const LABEL_TEXT_BYTES_MAX: usize = 1024 * 1024;
 pub const SECOND_EVENTS_MAX: usize = 16_384;
 pub const SECOND_PROCESSES_MAX: usize = 12_000 + SECOND_EVENTS_MAX;
 pub const SECOND_COALITIONS_MAX: usize = 12_000 + SECOND_EVENTS_MAX;
+pub const SECOND_MEMBERS_MAX: usize = SECOND_PROCESSES_MAX + SECOND_COALITIONS_MAX;
 
 /// The most bytes of the machine's facts an open file's header holds.
 pub const FACTS_BYTES_MAX: usize = 16 * 1024;
@@ -133,6 +136,10 @@ const _: () =
 // A minute's per-row columns.
 const _: () = assert!(PROCESS_ROWS_MAX <= COLUMN_VALUES_MAX);
 const _: () = assert!(PROCESS_ROWS_MAX * VARINT_BYTES <= COLUMN_BYTES_MAX);
+// The members column, whose every row can have an owner of its own: an App, a group and a count,
+// then a second and a status.
+const _: () = assert!(MEMBER_ROWS_MAX <= COLUMN_VALUES_MAX);
+const _: () = assert!(MEMBER_ROWS_MAX * 5 * VARINT_BYTES <= COLUMN_BYTES_MAX);
 const _: () = assert!(EVENTS_MAX * 6 <= COLUMN_VALUES_MAX);
 const _: () = assert!(FILE_BYTES_MAX < 0xFFFF_FFFF);
 const _: () = assert!(PREFIX_BYTES + HEADER_BYTES_MAX < FILE_BYTES_MAX);

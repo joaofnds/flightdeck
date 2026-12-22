@@ -516,7 +516,7 @@ impl Acquisition {
     /// charging the work to appending, and gives what appending did.
     fn record_append(
         &mut self,
-        collector: &Collector,
+        collector: &mut Collector,
         appender: &mut Appender,
         checkpoints: &checkpoint::Checkpoints,
         due: TickDue,

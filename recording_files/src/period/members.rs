@@ -2,7 +2,7 @@
 //! three flags costs one byte for a typical span of a small, fully measured App.
 use super::{Detail, Part, PeriodFile, Rank, ids};
 use crate::bounds::{
-    COLUMN_BYTES_MAX, DAY_INPUTS_MAX, HOUR_INPUTS_MAX, OWNERS_MAX, PROCESS_ROWS_MAX,
+    COLUMN_BYTES_MAX, DAY_INPUTS_MAX, HOUR_INPUTS_MAX, MEMBER_ROWS_MAX, OWNERS_MAX,
 };
 use crate::column::FORM_NAMES;
 use crate::level::Level;
@@ -11,9 +11,9 @@ use crate::summary::AppSummary;
 use crate::varint::{Cursor, Writer};
 use crate::{ReadAt, ReadError, Refusal};
 
-const _: () = assert!(PROCESS_ROWS_MAX == 131_072);
-const MEMBERS_MAX: u64 = 131_072 * HOUR_INPUTS_MAX * DAY_INPUTS_MAX;
-const _: () = assert!(MEMBERS_MAX < 1 << 30);
+const _: () = assert!(MEMBER_ROWS_MAX == 262_144);
+const MEMBERS_MAX: u64 = 262_144 * HOUR_INPUTS_MAX * DAY_INPUTS_MAX;
+const _: () = assert!(MEMBERS_MAX < 1 << 32);
 /// Up to five bytes per count, even with three flags in the low bits.
 pub(super) const BYTES_MAX: usize = 4 * 5;
 const _: () = assert!(BYTES_MAX * OWNERS_MAX * 360 <= COLUMN_BYTES_MAX);

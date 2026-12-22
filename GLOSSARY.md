@@ -23,7 +23,10 @@ minute, and a minute with no second is not saved.
 
 **App**: the outermost `.app` bundle a process runs from, such as Brave Browser with all
 its helper processes. Processes outside any bundle group by executable name, so eleven
-`claude` processes are one app.
+`claude` processes are one app. macOS refuses the readings of some processes, such as
+`WindowServer`, and gives only their resource coalition's totals. While it gives no reading of
+any process of a coalition, the totals count for the App of the coalition's oldest process,
+which gets CPU, disk, energy and wakeups from them and no memory.
 
 A **process** keeps its PID for its entire **lifetime**, from start to exit. macOS can
 give that PID to another process after the first exits. Within one boot, the kernel
@@ -98,7 +101,8 @@ or other resource. The same process can reuse the number after closing it.
 A **network endpoint** is one end of a connection or a listening socket, identified
 by its transport, address and port. A listener can have a local endpoint without a peer.
 
-**Kernel time**: CPU time macOS spends on its own work, which belongs to no app.
+**Kernel time**: CPU time macOS spends on its own work. The part its own threads spend counts
+for the App `kernel_task`.
 
 **Energy**: what the chip spent running a process, in joules. Energy per second is power,
 in watts.
@@ -123,7 +127,8 @@ run read the same wall second.
 **Resource coalition**: the group macOS puts a process in together with related
 processes. macOS keeps CPU time, energy, disk bytes and GPU time per coalition, and a
 process's CPU time stays in those totals after it exits. A coalition and an App are
-separate groupings, so a coalition's totals are not an App's totals.
+separate groupings, so a coalition's totals count for an App only while macOS gives no reading
+of any of its processes.
 
 **Point**: one place on a line chart, where the time it stands for ends. A reading of a tick stands
 at the end of the second it was taken in, and a report the collector writes every few ticks stands

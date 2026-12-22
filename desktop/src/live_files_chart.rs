@@ -97,6 +97,9 @@ pub(crate) mod computer_tests;
 mod cores;
 #[path = "live_incident.rs"]
 mod incident;
+#[cfg(test)]
+#[path = "live_files_unread_apps_tests.rs"]
+mod unread_apps_tests;
 #[path = "live_files_work.rs"]
 mod work;
 pub(super) use incident::IncidentReads;

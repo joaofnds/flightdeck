@@ -2,13 +2,15 @@
 //! reader, so the rule lives once (docs/recording-format.md, Apps are grouped in one place).
 //! An App is its outermost bundle's path, or its executable's name outside a bundle (`AppKey` in
 //! `model/src/programs.rs`). A process group is an App's processes of one executable name. A
-//! process whose program the file left out belongs to the ungrouped App.
+//! process whose program the file left out belongs to the ungrouped App. A coalition belongs to
+//! the App and process group of its program, and to none where it has no program, since its
+//! processes then count for theirs.
 use std::cmp::Ordering;
 use std::ops::Range;
 
 use model::programs::{AppKey, Program};
 
-use crate::bounds::{PROCESS_ROWS_MAX, PROGRAMS_MAX};
+use crate::bounds::{COALITION_ROWS_MAX, PROCESS_ROWS_MAX, PROGRAMS_MAX};
 use crate::convert::{u32_from_usize, usize_from_u32};
 use crate::open_file::{FileProgram, OpenTables};
 
@@ -59,13 +61,15 @@ pub struct GroupEntry {
     pub name: Range<u32>,
 }
 
-/// A file's Apps and process groups, sorted by key, and each process's of them. Its lists are
-/// taken once, so a seal groups every minute without allocating.
+/// A file's Apps and process groups, sorted by key, and each process's and coalition's of them.
+/// Its lists are taken once, so a seal groups every minute without allocating.
 pub struct AppGrouping {
     pub apps: Vec<AppEntry>,
     pub groups: Vec<GroupEntry>,
     pub process_app: Vec<u32>,
     pub process_group: Vec<u32>,
+    pub coalition_app: Vec<Option<u32>>,
+    pub coalition_group: Vec<Option<u32>>,
     program_app: Vec<u32>,
     program_group: Vec<u32>,
     order: Vec<u32>,
@@ -82,13 +86,15 @@ impl AppGrouping {
             groups: Vec::with_capacity(PROGRAMS_MAX + 1),
             process_app: Vec::with_capacity(PROCESS_ROWS_MAX),
             process_group: Vec::with_capacity(PROCESS_ROWS_MAX),
+            coalition_app: Vec::with_capacity(COALITION_ROWS_MAX),
+            coalition_group: Vec::with_capacity(COALITION_ROWS_MAX),
             program_app: Vec::with_capacity(PROGRAMS_MAX),
             program_group: Vec::with_capacity(PROGRAMS_MAX),
             order: Vec::with_capacity(PROGRAMS_MAX),
         }
     }
 
-    /// Groups the processes of `tables`.
+    /// Groups the processes and coalitions of `tables`.
     pub fn group(&mut self, tables: &OpenTables) {
         let text = &tables.program_text;
         self.order.clear();
@@ -127,6 +133,7 @@ impl AppGrouping {
         }
         self.group_groups(tables);
         self.group_processes(tables);
+        self.group_coalitions(tables);
     }
 
     /// Sorts the programs by App and executable name and numbers the process groups.
@@ -189,6 +196,18 @@ impl AppGrouping {
                 self.process_app.push(ungrouped_app);
                 self.process_group.push(ungrouped_group);
             }
+        }
+    }
+
+    fn group_coalitions(&mut self, tables: &OpenTables) {
+        self.coalition_app.clear();
+        self.coalition_group.clear();
+        for coalition in &tables.coalitions {
+            let program = coalition.program.map(usize_from_u32);
+            self.coalition_app
+                .push(program.map(|program| self.program_app[program]));
+            self.coalition_group
+                .push(program.map(|program| self.program_group[program]));
         }
     }
 }

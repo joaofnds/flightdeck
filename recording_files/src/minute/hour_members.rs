@@ -65,15 +65,18 @@ impl HourMembers {
                 let mut row = start.strict_add(owner);
                 for measure in 0..MEASURES.len() {
                     let category = match status.member(measure) {
-                        Member::Measured => 0,
-                        Member::Missing => 1,
-                        Member::Refused => 2,
-                        Member::Dropped => 3,
+                        None => None,
+                        Some(Member::Measured) => Some(0),
+                        Some(Member::Missing) => Some(1),
+                        Some(Member::Refused) => Some(2),
+                        Some(Member::Dropped) => Some(3),
                     };
-                    let count = &mut self.counts[row][status.span()][category];
-                    let (next, overflow) = count.overflowing_add(1);
-                    fits &= !overflow;
-                    *count = next;
+                    if let Some(category) = category {
+                        let count: &mut u16 = &mut self.counts[row][status.span()][category];
+                        let (next, overflow) = count.overflowing_add(1);
+                        fits &= !overflow;
+                        *count = next;
+                    }
                     row = row.strict_add(owners);
                 }
             });

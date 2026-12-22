@@ -773,7 +773,7 @@ fn a_dropped_process_marks_subtotals_without_becoming_a_member_of_every_app() {
         assert_eq!(app["cpu_ns"]["evidence"]["dropped"], 3);
     }
     let group = &chart.executables[0];
-    assert_eq!(group.instances, 1);
+    assert_eq!(group.instances, Some(1));
     assert_eq!(group.metrics()[0], "50.0% *");
 
     read(&mut chart, "cpu");

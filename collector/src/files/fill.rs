@@ -281,7 +281,10 @@ impl SecondFill {
             before_awake_ns: follows.map(|before| before.awake_ns),
         };
         self.fill_processes(machine.second, &read, tick, &program_number);
-        self.fill_coalitions(machine.second, &collector.coalitions.readings, tick);
+        let readings = &collector.coalitions.readings;
+        self.fill_coalitions(machine.second, readings, tick, |coalition| {
+            collector.coalition_program(coalition).map(&program_number)
+        });
         machine.left_out += self.fill_recording(machine.second, tick);
         machine.count(code("process_rows_left_out"), self.process_rows_left_out);
         machine.count(
@@ -1063,12 +1066,14 @@ impl SecondFill {
         (identity, program)
     }
 
-    /// Each coalition's totals, as changes since the tick before for a coalition read then.
+    /// Each coalition's totals, as changes since the tick before for a coalition read then, with
+    /// the program `program_of` gives it.
     pub(crate) fn fill_coalitions(
         &mut self,
         second: &mut Second,
         readings: &[Coalition],
         tick: u64,
+        program_of: impl Fn(u64) -> Option<u32>,
     ) {
         assert!(readings.len() <= self.coalitions_next.capacity());
         self.coalitions_next.clear();
@@ -1114,6 +1119,7 @@ impl SecondFill {
                 &mut second.coalitions,
                 SecondCoalition {
                     coalition: now.id,
+                    program: program_of(now.id).unwrap_or(PROGRAM_UNREAD),
                     usage,
                 },
             );

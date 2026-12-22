@@ -104,7 +104,8 @@ chart, a ranking or a card takes no screenshot: the range and the second the win
 then every row in the window's order, each with its `key`, its `kind` and what its view draws.
 A row's `charts` give each chart's reading and each line's reading at the shown second, its
 `readings` give a card's labelled readings, and its `rankings` give each ranking card's Apps
-in the card's order. A row of the process group table gives the group's name, its instances
+in the card's order. A row of the process group table gives the group's name, its instances,
+null where macOS refuses its processes and gives only their coalition's totals,
 and each column's reading. The open App picker answers its search, the line beside it and its
 headings in one row, then a row for each App it lists, with the App's key under `app`. The open
 Process group picker answers its `choices`. While a chart's Data table is open, `table` gives
@@ -548,7 +549,9 @@ explicit. Hover inspection loads rankings for the exact observation or shows its
 loading/error state. Selecting a rank opens that App at the displayed observation.
 
 App tables include measured executable subtotals with explicit unavailable
-and overflow states. Selected named process groups and selected App histories
+and overflow states. An App macOS gives only coalition totals for, such as `WindowServer`,
+reads **Refused** under its members, instances, memory and threads, and has no memory,
+thread or page-in histories. Selected named process groups and selected App histories
 include CPU, resident memory,
 footprint, process power and disk rates. Disk charts show Read and Write in both
 the headline and accessible value, with separate measured-coverage counts;

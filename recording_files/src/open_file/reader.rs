@@ -6,9 +6,9 @@
 use std::ops::Range;
 
 use super::{
-    FORMAT_VERSION, GaugeTable, Gauges, ITEM_COALITION, ITEM_COALITION_ROW, ITEM_EVENT, ITEM_EXIT,
-    ITEM_LABEL, ITEM_MACHINE, ITEM_NETWORK, ITEM_PROCESS, ITEM_PROCESS_ROW, ITEM_PROGRAM,
-    ITEM_TICK, OPEN_MAGIC, OpenHeader, PIECE_LAST, RECORD_HEADER, RECORD_PIECE, Rows,
+    FORMAT_VERSION, GaugeTable, Gauges, ITEM_COALITION, ITEM_COALITION_NAMED, ITEM_COALITION_ROW,
+    ITEM_EVENT, ITEM_EXIT, ITEM_LABEL, ITEM_MACHINE, ITEM_NETWORK, ITEM_PROCESS, ITEM_PROCESS_ROW,
+    ITEM_PROGRAM, ITEM_TICK, OPEN_MAGIC, OpenHeader, PIECE_LAST, RECORD_HEADER, RECORD_PIECE, Rows,
     STATE_ATTRIBUTION, STATE_IDLE,
 };
 use crate::bounds::{
@@ -43,6 +43,14 @@ pub struct FileProgram {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FileProcess {
     pub identity: ProcessIdentity,
+    pub program: Option<u32>,
+}
+
+/// A coalition of a file's table, and the program whose App its totals count for, none where
+/// they count for no App.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileCoalition {
+    pub id: u64,
     pub program: Option<u32>,
 }
 
@@ -116,7 +124,7 @@ pub struct OpenTables {
     pub programs: Vec<FileProgram>,
     pub program_text: Rows<u8>,
     pub processes: Rows<FileProcess>,
-    pub coalitions: Vec<u64>,
+    pub coalitions: Vec<FileCoalition>,
     pub labels: Vec<Label>,
     pub label_text: Vec<u8>,
     pub ticks: Vec<Tick>,
@@ -455,7 +463,7 @@ pub(crate) trait Visit {
         Ok(())
     }
     /// The file's next coalition.
-    fn coalition(&mut self, _coalition: u64) -> Result<(), Refusal> {
+    fn coalition(&mut self, _coalition: FileCoalition) -> Result<(), Refusal> {
         Ok(())
     }
     /// The file's next label.
@@ -537,7 +545,7 @@ impl Visit for OpenTables {
         Ok(())
     }
 
-    fn coalition(&mut self, coalition: u64) -> Result<(), Refusal> {
+    fn coalition(&mut self, coalition: FileCoalition) -> Result<(), Refusal> {
         self.coalitions.push(coalition);
         Ok(())
     }
@@ -594,7 +602,7 @@ impl Visit for DecodedFile {
         self.tables.process(process)
     }
 
-    fn coalition(&mut self, coalition: u64) -> Result<(), Refusal> {
+    fn coalition(&mut self, coalition: FileCoalition) -> Result<(), Refusal> {
         self.tables.coalition(coalition)
     }
 
@@ -1282,10 +1290,15 @@ impl<V: Visit> Items<'_, V> {
         match tag {
             ITEM_PROGRAM => return self.program_read(cursor),
             ITEM_PROCESS => return self.process_read(cursor),
-            ITEM_COALITION => {
-                let coalition = cursor.unsigned()?;
+            ITEM_COALITION | ITEM_COALITION_NAMED => {
+                let id = cursor.unsigned()?;
+                let program = if tag == ITEM_COALITION_NAMED {
+                    Some(u32_from_usize(cursor.index(lengths.programs)?))
+                } else {
+                    None
+                };
                 counted(&mut lengths.coalitions, COALITION_ROWS_MAX)?;
-                self.visit.coalition(coalition)
+                self.visit.coalition(FileCoalition { id, program })
             }
             ITEM_LABEL => {
                 let series = series_read(cursor)?;

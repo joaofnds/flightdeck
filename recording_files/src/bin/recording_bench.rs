@@ -34,7 +34,7 @@
 //!
 //! A read of the Apps at the second level takes each App's seconds as the sum of its process
 //! groups' seconds the seal wrote into each minute file with `--app-seconds yes`, and otherwise
-//! decodes every process row.
+//! decodes every process and coalition row.
 //!
 //! `seal` writes and seals minutes as the recording process does, through one writer, reader
 //! and encoder made at its start, to files in `PATH` it removes after, so its peak footprint is
@@ -62,8 +62,8 @@ use recording_files::machine::{CORE_STATE_STRIDE, DisksScan, code};
 use recording_files::minute::{MinuteEncoder, MinuteFile, ids as minute_ids};
 use recording_files::names::{FileName, WALL_DAY_END, name_parse};
 use recording_files::open_file::{
-    Appended, DecodedFile, DecodedProcess, OpenFileReader, OpenFileWriter, OpenHeader, OpenTables,
-    Recovered,
+    Appended, DecodedCoalition, DecodedFile, DecodedProcess, OpenFileReader, OpenFileWriter,
+    OpenHeader, OpenTables, Recovered,
 };
 use recording_files::period::{
     DayBuilder, HourBuilder, Part, Period, PeriodFile, PeriodName, Rank, ids,
@@ -1658,6 +1658,18 @@ fn minute_seconds_read(
         if !seconds_sum(rows, &grouping.process_app, (second, seconds), sums) {
             return false;
         }
+        let (Ok(start), Ok(end)) = (
+            usize::try_from(entry.coalitions.start),
+            usize::try_from(entry.coalitions.end),
+        ) else {
+            return false;
+        };
+        let Some(rows) = decoded.coalition_rows.get(start..end) else {
+            return false;
+        };
+        if !coalitions_sum(rows, &grouping.coalition_app, (second, seconds), sums) {
+            return false;
+        }
     }
     for (app, entry) in grouping.apps.iter().enumerate() {
         let key = (
@@ -1697,6 +1709,42 @@ fn seconds_sum(
         };
         for (slot, measure) in OVERVIEW_MEASURES.into_iter().enumerate() {
             for &reading in MEASURES[measure].readings {
+                if row.usage.has(reading) {
+                    cell[slot] += row.usage.values[reading];
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Adds each of one second's coalition `rows` as `seconds_sum` adds its processes, leaving out a
+/// coalition whose totals count for no App.
+fn coalitions_sum(
+    rows: &[DecodedCoalition],
+    coalition_app: &[Option<u32>],
+    (second, seconds): (usize, usize),
+    sums: &mut [[i64; 4]],
+) -> bool {
+    assert!(second < seconds);
+    for row in rows {
+        let Some(&app) = usize::try_from(row.coalition)
+            .ok()
+            .and_then(|coalition| coalition_app.get(coalition))
+        else {
+            return false;
+        };
+        let Some(app) = app else {
+            continue;
+        };
+        let Some(cell) = usize::try_from(app)
+            .ok()
+            .and_then(|app| sums.get_mut(app * seconds + second))
+        else {
+            return false;
+        };
+        for (slot, measure) in OVERVIEW_MEASURES.into_iter().enumerate() {
+            for &reading in MEASURES[measure].coalition_readings {
                 if row.usage.has(reading) {
                     cell[slot] += row.usage.values[reading];
                 }

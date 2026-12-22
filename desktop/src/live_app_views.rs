@@ -181,7 +181,7 @@ impl LiveDashboard {
                 .to_owned(),
         );
         if let (Some(app), Some(groups)) = (self.current_app(), self.files_executables()) {
-            parts.extend(process_grouping_help_files(app, groups));
+            parts.push(process_grouping_help_files(app, groups));
         }
         if let Some(page) = self.apps_page_list() {
             if page["ungrouped_members"]
@@ -379,7 +379,7 @@ impl LiveDashboard {
             .aria_label(format!(
                 "{}; {} members; CPU {}",
                 text(&app["display_name"]),
-                text(&app["members"]),
+                texts[1],
                 texts[2]
             ))
             .aria_selected(selected)
@@ -547,20 +547,34 @@ impl LiveDashboard {
     }
 }
 
+const PROCESSES_REFUSED: &str = "macOS does not let Flightdeck read this App's processes one by \
+    one, only the totals of their group, so the App has CPU, disk, power and wakeups but no \
+    memory, threads or page-ins.";
+
 /// How much of `app`, as the files read it at their newest second, the files' table of its
 /// process groups `groups` covers: the processes the files hold of it and those the groups count.
 /// The files record no live members apart from the others and no completeness of membership, so
-/// the note claims neither. None where the files read no process of the App.
-fn process_grouping_help_files(app: &Value, groups: &[Executable]) -> Option<String> {
-    let members = app["members"].as_u64()?;
-    let covered = groups.iter().fold(0_u64, |covered, group| {
-        covered.strict_add(u64::from(group.instances))
-    });
+/// the note claims neither. Where macOS refused every process of the App, it says what that
+/// leaves the App without.
+fn process_grouping_help_files(app: &Value, groups: &[Executable]) -> String {
+    let Some(members) = app["members"].as_u64() else {
+        return PROCESSES_REFUSED.into();
+    };
+    let instances = groups.iter().filter_map(|group| group.instances);
+    let covered = instances.fold(0_u64, |covered, count| covered.strict_add(u64::from(count)));
     let noun = if members == 1 { "process" } else { "processes" };
-    Some(format!(
+    format!(
         "At this second the recording holds {members} {noun} of the App, of which the table \
         covers {covered}."
-    ))
+    )
+}
+
+/// How many processes the files hold of `app`, or that macOS refused each of them.
+fn members_text(app: &Value) -> String {
+    if app["members"].is_null() {
+        return crate::live_executables::REFUSED.into();
+    }
+    text(&app["members"])
 }
 
 /// An App's name as the prototype shows it, without the bundle's `.app` extension.
@@ -844,7 +858,7 @@ impl AppColumn {
     fn cell(self, app: &Value) -> String {
         let reading = match self {
             Self::Name => return app_name(app),
-            Self::Members => return text(&app["members"]),
+            Self::Members => return members_text(app),
             Self::Cpu => value_quantity(&app["cpu_percent_one_core"], "%"),
             Self::Resident => measure_memory(&app["resident_bytes"]),
             Self::Footprint => measure_memory(&app["footprint_bytes"]),

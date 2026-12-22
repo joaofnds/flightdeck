@@ -27,8 +27,8 @@ mod rows;
 mod tests;
 
 pub use reader::{
-    DecodedCoalition, DecodedEvent, DecodedFile, DecodedProcess, DecodedSecond, FileProcess,
-    FileProgram, OpenFileReader, OpenTables, Recovered,
+    DecodedCoalition, DecodedEvent, DecodedFile, DecodedProcess, DecodedSecond, FileCoalition,
+    FileProcess, FileProgram, OpenFileReader, OpenTables, Recovered,
 };
 pub(crate) use reader::{OpenRead, Visit};
 pub use rows::Rows;
@@ -49,6 +49,7 @@ const PIECE_LAST: u8 = 0x80;
 const ITEM_TICK: u8 = 1;
 const ITEM_PROGRAM: u8 = 2;
 const ITEM_PROCESS: u8 = 3;
+/// A coalition whose totals count for no App.
 const ITEM_COALITION: u8 = 4;
 const ITEM_LABEL: u8 = 5;
 const ITEM_MACHINE: u8 = 6;
@@ -57,6 +58,8 @@ const ITEM_COALITION_ROW: u8 = 8;
 const ITEM_EVENT: u8 = 9;
 const ITEM_EXIT: u8 = 10;
 const ITEM_NETWORK: u8 = 11;
+/// A coalition whose totals count for the App of a program the file already named.
+const ITEM_COALITION_NAMED: u8 = 12;
 const _: () = assert!(8 * crate::varint::VARINT_BYTES_MAX < ITEM_BYTES_MAX);
 const _: () = assert!(
     3 + 3 * crate::varint::VARINT_BYTES_MAX + crate::exit::EXIT_BYTES_MAX <= ITEM_BYTES_MAX
@@ -157,7 +160,7 @@ pub struct OpenFileWriter {
     processes: Interner<ProcessKey>,
     /// File number for each verified key. Unknown observations have a number but no key.
     process_numbers: Vec<u32>,
-    coalitions: Interner<u64>,
+    coalitions: Interner<CoalitionKey>,
     series: Interner<u64>,
     labels: Interner<u64>,
     /// Each run dictionary entry's number in the file's program table plus one, zero where the
@@ -191,7 +194,22 @@ impl Key for ProcessKey {
     }
 }
 
-/// A program that did not fit the file's table, whose processes count as ungrouped.
+/// A coalition counts for an App in the seconds that name its program and for none in the
+/// others, so each of the two takes an entry of its own.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CoalitionKey {
+    id: u64,
+    program: u32,
+}
+
+impl Key for CoalitionKey {
+    fn hash(&self) -> u64 {
+        (self.id ^ u64::from(self.program).rotate_left(40)).hash()
+    }
+}
+
+/// A program that did not fit the file's table, whose processes count as ungrouped and whose
+/// coalitions count for no App.
 const PROGRAM_LEFT_OUT: u32 = u32::MAX;
 
 /// The identity items a row needs ahead of it, where the file names its program or its process
@@ -361,6 +379,7 @@ impl OpenFileWriter {
     fn fits_programs(&self, second: &Second, programs: &impl Programs) -> (usize, usize) {
         let entries = second.processes.iter().map(|process| process.program);
         let entries = entries.chain(second.events.iter().map(|event| event.program));
+        let entries = entries.chain(second.coalitions.iter().map(|coalition| coalition.program));
         let mut count = 0_usize;
         let mut bytes = 0_usize;
         for entry in entries.filter(|&entry| entry != PROGRAM_UNREAD) {
@@ -439,7 +458,7 @@ impl OpenFileWriter {
         }
         written = written.strict_add(self.append_items_network(second, sink)?);
         for coalition in &second.coalitions {
-            written = written.strict_add(self.coalition_row(coalition, sink)?);
+            written = written.strict_add(self.coalition_row(coalition, programs, sink)?);
         }
         for event in &second.events {
             if let Some(exit) = &event.exit {
@@ -565,19 +584,7 @@ impl OpenFileWriter {
     ) -> io::Result<u64> {
         let mut written = 0_u64;
         if let Some(entry) = identity.program {
-            written = written.strict_add(self.item(sink, |writer| {
-                programs.with_program(entry, |program| {
-                    writer.byte(ITEM_PROGRAM)?;
-                    name_encode(program.executable_name, writer)?;
-                    match program.app_path {
-                        Some(path) => {
-                            writer.byte(1)?;
-                            name_encode(path, writer)
-                        }
-                        None => writer.byte(0),
-                    }
-                })
-            })?);
+            written = written.strict_add(self.program_item(entry, programs, sink)?);
         }
         if let Some((process, program)) = identity.process {
             written = written.strict_add(self.item(sink, |writer| {
@@ -590,6 +597,27 @@ impl OpenFileWriter {
             })?);
         }
         Ok(written)
+    }
+
+    fn program_item(
+        &mut self,
+        entry: u32,
+        programs: &impl Programs,
+        sink: &mut impl Write,
+    ) -> io::Result<u64> {
+        self.item(sink, |writer| {
+            programs.with_program(entry, |program| {
+                writer.byte(ITEM_PROGRAM)?;
+                name_encode(program.executable_name, writer)?;
+                match program.app_path {
+                    Some(path) => {
+                        writer.byte(1)?;
+                        name_encode(path, writer)
+                    }
+                    None => writer.byte(0),
+                }
+            })
+        })
     }
 
     fn process_row(
@@ -624,20 +652,28 @@ impl OpenFileWriter {
     fn coalition_row(
         &mut self,
         coalition: &SecondCoalition,
+        programs: &impl Programs,
         sink: &mut impl Write,
     ) -> io::Result<u64> {
-        let (number, new) = match self.coalitions.intern(coalition.coalition) {
-            Interned::Known(number) => (number, false),
-            Interned::New(number) => (number, true),
+        let (program, new_program) = self.program_number(coalition.program, programs);
+        let mut written = 0_u64;
+        if let Some(entry) = new_program {
+            written = written.strict_add(self.program_item(entry, programs, sink)?);
+        }
+
+        let key = CoalitionKey {
+            id: coalition.coalition,
+            program,
+        };
+        let number = match self.coalitions.intern(key) {
+            Interned::Known(number) => number,
+            Interned::New(number) => {
+                written =
+                    written.strict_add(self.item(sink, |writer| coalition_encode(key, writer))?);
+                number
+            }
             Interned::Full => unreachable!("`fits` keeps the coalition table within its bound"),
         };
-        let mut written = 0_u64;
-        if new {
-            written = written.strict_add(self.item(sink, |writer| {
-                writer.byte(ITEM_COALITION)?;
-                writer.unsigned(coalition.coalition)
-            })?);
-        }
         written = written.strict_add(self.item(sink, |writer| {
             writer.byte(ITEM_COALITION_ROW)?;
             writer.unsigned(u64::from(number))?;
@@ -784,6 +820,17 @@ fn usage_encode<const READINGS: usize>(
         }
     }
     Ok(())
+}
+
+fn coalition_encode(key: CoalitionKey, writer: &mut Writer<'_>) -> Result<(), crate::Refusal> {
+    if key.program == PROGRAM_LEFT_OUT {
+        writer.byte(ITEM_COALITION)?;
+        writer.unsigned(key.id)
+    } else {
+        writer.byte(ITEM_COALITION_NAMED)?;
+        writer.unsigned(key.id)?;
+        writer.unsigned(u64::from(key.program))
+    }
 }
 
 fn event_encode(

@@ -9,7 +9,7 @@ use std::io;
 
 use super::{
     APP_SUMMARY_COLUMNS, EVENT_FIELDS, FIXED_COLUMNS, MINUTE_MAGIC, NETWORK_FIELDS, PROCESS_FIELDS,
-    SPANS, SpanTotals, ids, member_add, minute_offset,
+    SPANS, SpanTotals, coalition_add, ids, member_add, members, minute_offset,
 };
 use crate::ReadError;
 use crate::Refusal;
@@ -28,8 +28,8 @@ use crate::convert::{
 use crate::facts::facts_decode;
 use crate::machine::{Kind, machine_reading};
 use crate::open_file::{
-    DecodedCoalition, DecodedEvent, DecodedFile, DecodedProcess, FileProcess, OpenFileReader,
-    OpenHeader, OpenTables, Rows, Visit,
+    DecodedCoalition, DecodedEvent, DecodedFile, DecodedProcess, FileCoalition, FileProcess,
+    OpenFileReader, OpenHeader, OpenTables, Rows, Visit,
 };
 use crate::read_at::ReadAt;
 use crate::second::{
@@ -200,7 +200,7 @@ impl<Visitor: Visit> Visit for TickCheck<'_, Visitor> {
         self.visit.process(process)
     }
 
-    fn coalition(&mut self, coalition: u64) -> Result<(), Refusal> {
+    fn coalition(&mut self, coalition: FileCoalition) -> Result<(), Refusal> {
         self.visit.coalition(coalition)
     }
 
@@ -614,6 +614,7 @@ impl MinuteEncoder {
         let readings = summary_readings(&self.series);
         let column_count = FIXED_COLUMNS
             .strict_add(usize::from(!rows.network.rows.is_empty()))
+            .strict_add(usize::from(coalitions_named(tables)))
             .strict_add(self.series.len())
             .strict_add(readings)
             .strict_add(self.lines.columns_count());
@@ -862,6 +863,15 @@ impl Stage<'_> {
         }
         start..start.strict_add(self.app_owners[usize::from(app_column(column).0)])
     }
+
+    /// The staged second of owner `owner` of column `column`.
+    fn app_second(&mut self, column: usize, owner: u32) -> &mut AppSecond {
+        let at = self
+            .app_range(column)
+            .start
+            .strict_add(usize_from_u32(owner));
+        &mut self.app_seconds[at]
+    }
 }
 
 impl Visit for Stage<'_> {
@@ -902,12 +912,8 @@ impl Visit for Stage<'_> {
             } else {
                 self.grouping.process_app[usize_from_u32(row.process)]
             };
-            let at = self
-                .app_range(column)
-                .start
-                .strict_add(usize_from_u32(owner));
             member_add(
-                &mut self.app_seconds[at],
+                self.app_second(column, owner),
                 &row.usage,
                 row.attribution,
                 MEASURES[measure],
@@ -928,6 +934,21 @@ impl Visit for Stage<'_> {
         let place = self
             .coalitions
             .place(row.coalition, second_of(self.second))?;
+        for column in self.apps.clone() {
+            let (groups, measure) = app_column(column);
+            let owner = if groups {
+                self.grouping.coalition_group[usize_from_u32(row.coalition)]
+            } else {
+                self.grouping.coalition_app[usize_from_u32(row.coalition)]
+            };
+            if let Some(owner) = owner {
+                coalition_add(
+                    self.app_second(column, owner),
+                    &row.usage,
+                    &MEASURES[measure],
+                )?;
+            }
+        }
         self.plan
             .coalitions
             .stage(place, &row.usage.values, self.values);
@@ -1166,41 +1187,48 @@ impl MinuteEncoder {
         tables: &OpenTables,
         out: &mut impl WriteAt,
     ) -> io::Result<()> {
-        let processes = &self.processes;
         let grouping = &self.grouping;
-        let absences = &self.process_absences;
-        let attribution = &self.process_attributions;
+        let (processes, coalitions) = (&self.processes, &self.coalitions);
+        let attributions = &self.process_attributions;
+        let process_absences = &self.process_absences;
+        let coalition_absences = &self.coalition_absences;
         column_streamed!(self.writer, out, ids::MEMBERS, FORM_NAMES, |segments| {
-            for (process, &present) in processes.presence.iter().enumerate() {
-                if present == 0 {
-                    continue;
-                }
-                let rows = processes.places(process);
-                let bytes = rows
-                    .len()
-                    .strict_mul(2)
-                    .strict_add(3)
-                    .strict_mul(VARINT_BYTES_MAX);
-                segments.segment(bytes, |values| {
-                    values.unsigned(u64::from(grouping.process_app[process]))?;
-                    values.unsigned(u64::from(grouping.process_group[process]))?;
-                    values.unsigned(u64_from_usize(rows.len()))?;
-                    let mut left = present;
-                    for row in rows.clone() {
-                        let index = left.trailing_zeros();
-                        left &= left.strict_sub(1);
-                        let tick = &tables.ticks[usize_from_u32(index)];
-                        let span = minute_offset(tick.wall_ns) / 10;
-                        values.unsigned(u64::from(index))?;
-                        values.unsigned(super::members::status(
+            for process in 0..processes.presence.len() {
+                let owners = [
+                    grouping.process_app[process],
+                    grouping.process_group[process],
+                ];
+                members_segment(
+                    &tables.ticks,
+                    (processes, process),
+                    owners,
+                    segments,
+                    |row, span, baseline| {
+                        members::process_status(
                             span,
-                            &absences[row],
-                            attribution[row],
-                            tick.elapsed_ns.is_none(),
-                        ))?;
-                    }
-                    Ok(rows.len())
-                })?;
+                            &process_absences[row],
+                            attributions[row],
+                            baseline,
+                        )
+                    },
+                )?;
+            }
+            for coalition in 0..coalitions.presence.len() {
+                let (Some(app), Some(group)) = (
+                    grouping.coalition_app[coalition],
+                    grouping.coalition_group[coalition],
+                ) else {
+                    continue;
+                };
+                members_segment(
+                    &tables.ticks,
+                    (coalitions, coalition),
+                    [app, group],
+                    segments,
+                    |row, span, baseline| {
+                        members::coalition_status(span, &coalition_absences[row], baseline)
+                    },
+                )?;
             }
             Ok(())
         });
@@ -1288,7 +1316,8 @@ impl MinuteEncoder {
             staged: ReadingsStaged::default(),
             values: &mut self.values,
             processes: &self.processes,
-            process_group: &self.grouping.process_group,
+            coalitions: &self.coalitions,
+            grouping: &self.grouping,
             groups,
             seconds: tables.ticks.len(),
         };
@@ -1332,9 +1361,9 @@ impl MinuteEncoder {
             processes_segments(&tables.processes, segments)
         });
         column_streamed!(writer, out, ids::COALITIONS, FORM_UNSIGNED, |segments| {
-            for &coalition in &tables.coalitions {
+            for coalition in &tables.coalitions {
                 segments.segment(VARINT_BYTES_MAX, |values| {
-                    values.unsigned(coalition)?;
+                    values.unsigned(coalition.id)?;
                     Ok(1)
                 })?;
             }
@@ -1352,6 +1381,18 @@ impl MinuteEncoder {
             }
             Ok(())
         });
+        if coalitions_named(tables) {
+            let id = ids::COALITION_PROGRAMS;
+            column_streamed!(writer, out, id, FORM_UNSIGNED, |segments| {
+                for coalition in &tables.coalitions {
+                    segments.segment(VARINT_BYTES_MAX, |values| {
+                        values.unsigned(program_reference(coalition.program))?;
+                        Ok(1)
+                    })?;
+                }
+                Ok(())
+            });
+        }
         Ok(())
     }
 
@@ -1732,6 +1773,43 @@ fn bitmaps_segments(owners: &Owners, segments: &mut impl Segments) -> io::Result
     Ok(())
 }
 
+/// Writes the seconds of owner `owner` of `rows` as a member of the App and process group
+/// `apps`: its App, group and count of seconds, then each second and what `status` gives for the
+/// row's place, its span and whether its tick had none before it. Nothing where it has no second.
+fn members_segment(
+    ticks: &[Tick],
+    (rows, owner): (&Owners, usize),
+    apps: [u32; 2],
+    segments: &mut impl Segments,
+    status: impl Fn(usize, u32, bool) -> u64,
+) -> io::Result<()> {
+    let places = rows.places(owner);
+    if places.is_empty() {
+        return Ok(());
+    }
+    let bytes = places
+        .len()
+        .strict_mul(2)
+        .strict_add(3)
+        .strict_mul(VARINT_BYTES_MAX);
+    segments.segment(bytes, |values| {
+        for app in apps {
+            values.unsigned(u64::from(app))?;
+        }
+        values.unsigned(u64_from_usize(places.len()))?;
+        let mut left = rows.presence[owner];
+        for place in places.clone() {
+            let index = left.trailing_zeros();
+            left &= left.strict_sub(1);
+            let tick = &ticks[usize_from_u32(index)];
+            let span = minute_offset(tick.wall_ns) / 10;
+            values.unsigned(u64::from(index))?;
+            values.unsigned(status(place, span, tick.elapsed_ns.is_none()))?;
+        }
+        Ok(places.len())
+    })
+}
+
 /// The present values of one reading, by owner and place, a gauge as its change from the
 /// owner's value before it in the column.
 fn values_segments(
@@ -1830,15 +1908,26 @@ fn processes_segments(processes: &[FileProcess], segments: &mut impl Segments) -
                     .wrapping_sub(before.start_awake_ns)
                     .cast_signed(),
             )?;
-            let program = process
-                .program
-                .map_or(0, |program| i64::from(program).strict_add(1));
-            values.signed(program)?;
+            values.signed(program_reference(process.program).cast_signed())?;
             Ok(PROCESS_FIELDS)
         })?;
         before = identity;
     }
     Ok(())
+}
+
+/// Whether any coalition's totals count for an App, which a minute file keeps in a column of
+/// its own.
+fn coalitions_named(tables: &OpenTables) -> bool {
+    tables
+        .coalitions
+        .iter()
+        .any(|coalition| coalition.program.is_some())
+}
+
+/// A program's reference in a table's column: its number plus one, or zero for none.
+fn program_reference(program: Option<u32>) -> u64 {
+    program.map_or(0, |program| u64::from(program).strict_add(1))
 }
 
 /// The summaries of one column's owners: for each, in table order, each span's flag and, where

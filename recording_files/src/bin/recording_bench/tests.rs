@@ -2,20 +2,23 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use model::programs::Program;
 use recording_files::facts::facts_decode;
 use recording_files::level::Level;
 use recording_files::lines::{Line, SecondReadings, line_each};
-use recording_files::minute::MinuteFile;
+use recording_files::minute::{MinuteEncoder, MinuteFile};
 use recording_files::names::WALL_DAY_END;
-use recording_files::open_file::DecodedFile;
+use recording_files::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader};
 use recording_files::read::{Points, Reader};
 use recording_files::retention::RetentionPeriod;
-use recording_files::second::Second;
+use recording_files::second::{
+    COALITION_CPU_NS, COALITION_READINGS, Second, SecondCoalition, Usage,
+};
 
 use super::{
     AGO_DAYS, ColdCopy, Flags, NEWEST_HOUR, OVERVIEW_LINES, OVERVIEW_PIXELS, Run, date,
     facts_m5_pro, generate, lines_read, lines_recording_copied, lines_shares, minute_bytes,
-    minute_parts_write, read, second_fill,
+    minute_parts_write, read, second_fill, window_files_read,
 };
 
 #[test]
@@ -275,6 +278,80 @@ fn a_read_of_a_window_days_back_draws_its_lines_without_a_gap() {
     });
 
     assert_eq!(reads, [Ok(()), Ok(())]);
+}
+
+#[test]
+fn both_reads_of_a_minute_s_seconds_count_a_coalition_named_for_an_app() {
+    // Goal: a run of `--app-seconds yes` and one of `no` are compared by the App totals each
+    // prints, so both must count a coalition whose totals count for an App. Method: seal a minute
+    // of three processes and one coalition of a program no process runs, and sum the Apps of its
+    // file both ways.
+    let recording = scratch::directory().join("recording_bench-coalition");
+    fs::create_dir_all(recording.join("open")).unwrap();
+    let wall_minute = NEWEST_HOUR * 60;
+    minute_parts_write(&recording, wall_minute, &[coalition_minute(wall_minute)]).unwrap();
+
+    let [rows, group_seconds] = [false, true].map(|app_seconds| {
+        let run = Run {
+            runs: 1,
+            cold: false,
+            threads: 1,
+            app_seconds,
+        };
+        let mut paths = [(minute_file_path(&recording), false)];
+        window_files_read(&mut paths, Level::Second, run)
+            .unwrap()
+            .sums
+    });
+
+    let coalition_cpu_ns: Vec<i64> = rows
+        .iter()
+        .filter(|((_, key), _)| key == b"WindowServer")
+        .map(|(_, sums)| sums[0])
+        .collect();
+    assert_eq!(coalition_cpu_ns, [7_000_000]);
+    assert_eq!(group_seconds, rows);
+}
+
+/// A sealed minute of one second, of three processes and a coalition named for `WindowServer`,
+/// which used 7 ms of CPU.
+fn coalition_minute(wall_minute: u64) -> Vec<u8> {
+    const COALITION_PROGRAM: u32 = 9;
+    let mut second = Second::new();
+    second_fill(&mut second, wall_minute * 60, 3, 100);
+    let mut readings = [0; COALITION_READINGS];
+    readings[COALITION_CPU_NS] = 7_000_000;
+    second.coalitions.push(SecondCoalition {
+        coalition: 1,
+        program: COALITION_PROGRAM,
+        usage: Usage::read(readings),
+    });
+    let programs = |entry: u32| Program {
+        executable_name: match entry {
+            COALITION_PROGRAM => b"WindowServer".as_slice(),
+            _ => b"tool".as_slice(),
+        },
+        app_path: None,
+    };
+    let header = OpenHeader {
+        run: [0xAB; 16],
+        part: 0,
+        wall_minute,
+        boot: 1,
+        retention_offset_ns: 0,
+        facts: &facts_m5_pro().unwrap(),
+    };
+    let mut open = Vec::new();
+    let mut writer = OpenFileWriter::new();
+    writer.begin(&header, &mut open).unwrap();
+    writer.append(&second, programs, &mut open).unwrap();
+    let mut file = DecodedFile::new();
+    OpenFileReader::new().read(open.as_slice(), &mut file);
+    let mut sealed = Vec::new();
+    MinuteEncoder::new()
+        .encode(&file, wall_minute * 60, &mut sealed)
+        .unwrap();
+    sealed
 }
 
 #[test]

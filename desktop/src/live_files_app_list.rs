@@ -8,7 +8,7 @@ use recording_files::read::{OwnerReading, Points, RankedOwner, RankedOwners, Rea
 use serde_json::{Value, json};
 
 use super::FilesError;
-use super::rankings::{app_kind, reading_known, reading_sum};
+use super::rankings::{REFUSED, app_kind, processes_counted, reading_known, reading_sum};
 use crate::live_projection::{APP_LIST_MEASURES, app_display_name, measure_index};
 use crate::live_request::{APP_KEY_BYTES_MAX, app_key_bytes_hex};
 
@@ -174,7 +174,8 @@ impl ListedApp {
         }
     }
 
-    /// The App's row at place `index` of the list: its key and name, its processes, each
+    /// The App's row at place `index` of the list: its key and name, its processes, null where
+    /// macOS refused each of them and gave their coalition's totals, each
     /// measure the list reads, and the rates the page shows.
     fn row(&self, index: usize) -> Result<Value, FilesError> {
         let reading = |name| self.readings[list_place(name)].as_ref();
@@ -183,6 +184,12 @@ impl ListedApp {
         let disk = reading("disk_bytes");
         let mut key_display = String::with_capacity(self.key.len().strict_mul(4));
         model::byte_display::append(&mut key_display, &self.key);
+        let counts = APP_LIST_MEASURES.iter().zip(&self.readings);
+        let members = counts
+            .filter_map(|(name, reading)| processes_counted(measure_index(name), reading.as_ref()?))
+            .max();
+        // Every process of an App reads under these, so only its coalition gives it none.
+        let alone = |name| measure(reading(name).or(Some(&REFUSED)));
         let rate = |reading: Option<&OwnerReading>, divisor: f64| {
             reading
                 .and_then(|reading| reading.value)
@@ -197,12 +204,12 @@ impl ListedApp {
                 "bytes_hex": app_key_bytes_hex(&self.key),
                 "display": key_display,
             },
-            "members": self.readings.iter().flatten().map(reading_members).max(),
+            "members": members,
             "cpu_ns": measure(cpu)?,
             "energy_nj": measure(energy)?,
             "disk_io_bytes": measure(disk)?,
-            "resident_bytes": measure(reading("resident_bytes"))?,
-            "footprint_bytes": measure(reading("footprint_bytes"))?,
+            "resident_bytes": alone("resident_bytes")?,
+            "footprint_bytes": alone("footprint_bytes")?,
             // Nanoseconds of CPU time a second, of which one core's 1e9 is 100%.
             "cpu_percent_one_core": rate(cpu, 1e7),
             // Nanojoules over the second, to joules.

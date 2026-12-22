@@ -55,9 +55,15 @@ pub const PROCESS_GAUGES: usize = PROCESS_READINGS - PROCESS_GAUGE_FIRST;
 /// A coalition's totals, all counters: tasks started and exited, CPU time, interrupt and idle
 /// wakeups, disk bytes read and written, GPU time and energy.
 pub const COALITION_READINGS: usize = 9;
+pub const COALITION_CPU_NS: usize = 2;
+pub const COALITION_IDLE_WAKEUPS: usize = 4;
+pub const COALITION_DISK_READ_BYTES: usize = 5;
+pub const COALITION_DISK_WRITTEN_BYTES: usize = 6;
+pub const COALITION_ENERGY_NJ: usize = 8;
 
 const _: () = assert!(THREADS == PROCESS_READINGS - 1);
 const _: () = assert!(PROCESS_GAUGES == 3);
+const _: () = assert!(COALITION_ENERGY_NJ == COALITION_READINGS - 1);
 
 /// Why a reading is absent from a second. Zero is no reason, so a decoder refuses it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,8 +151,9 @@ impl Attribution {
     }
 }
 
-/// The program entry of a process or an event whose program was not read. A file names no
-/// program for it, so its process belongs to no App.
+/// The program entry of a process or an event whose program was not read, and of a coalition
+/// whose totals count for no App. A file names no program for it, so its process belongs to no
+/// App.
 pub const PROGRAM_UNREAD: u32 = u32::MAX;
 
 /// The readings of a process or a coalition in one second, each with its own presence: bit `i`
@@ -308,6 +315,9 @@ impl NetworkBytes {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SecondCoalition {
     pub coalition: u64,
+    /// The dictionary entry of the program whose App the totals count for, `PROGRAM_UNREAD` where
+    /// a process of the coalition was read, since its readings count already.
+    pub program: u32,
     pub usage: Usage<COALITION_READINGS>,
 }
 

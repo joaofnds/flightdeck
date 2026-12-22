@@ -1,0 +1,466 @@
+use super::*;
+use crate::allocator_count::allocator_calls_in;
+use crate::processes::{ExitTimeUnavailable, Unreadable, Usage, UsageOverflow};
+use crate::programs::test_dictionary::TestDictionary;
+use crate::tracker::{ExitSource, Noticed};
+
+const COALITION: u64 = 395;
+
+/// A process of the fake Mac below, and what a sweep makes of its usage.
+#[derive(Clone, Copy)]
+struct Running {
+    pid: i32,
+    creation: ProcessCreation,
+    coalition: u64,
+    path: &'static str,
+    usage: UsageAvailability,
+}
+
+/// A process whose usage macOS refuses, with a unique id of its pid, so the lowest pid is the
+/// oldest.
+fn refused(pid: i32, path: &'static str) -> Running {
+    Running {
+        pid,
+        creation: ProcessCreation {
+            unique_id: u64::try_from(pid).unwrap(),
+            pid_version: 1,
+        },
+        coalition: COALITION,
+        path,
+        usage: UsageAvailability::Refused,
+    }
+}
+
+fn readable(pid: i32, path: &'static str) -> Running {
+    Running {
+        usage: UsageAvailability::Measured,
+        ..refused(pid, path)
+    }
+}
+
+/// The processes running now, in order of pid.
+struct Processes(Vec<Running>);
+
+impl Processes {
+    fn find(&self, pid: i32) -> Option<&Running> {
+        self.0.iter().find(|process| process.pid == pid)
+    }
+}
+
+impl ProcessCalls for Processes {
+    fn coalition(&mut self, pid: i32) -> io::Result<Option<u64>> {
+        Ok(self.find(pid).map(|process| process.coalition))
+    }
+
+    fn creation(&mut self, pid: i32) -> Option<ProcessCreation> {
+        self.find(pid).map(|process| process.creation)
+    }
+
+    fn path(&mut self, pid: i32, scratch: &mut [u8; 4096]) -> Option<usize> {
+        let path = self.find(pid)?.path;
+        if path.is_empty() {
+            return None;
+        }
+        scratch[..path.len()].copy_from_slice(path.as_bytes());
+        Some(path.len())
+    }
+}
+
+/// A Mac whose ticks sweep the processes running at each.
+struct Mac {
+    running: Processes,
+    programs: CoalitionPrograms,
+    dictionary: TestDictionary,
+}
+
+impl Mac {
+    fn new() -> Self {
+        Self {
+            running: Processes(Vec::new()),
+            programs: CoalitionPrograms::new(8),
+            dictionary: TestDictionary::new(8),
+        }
+    }
+
+    /// Ticks once with `running` listed and `events` drained.
+    fn tick(&mut self, running: &[Running], events: Vec<(Event, EventIdentity)>) {
+        self.tick_from(running, running, events);
+    }
+
+    /// Ticks once with `listed` swept and the processes of `now` running once it was.
+    fn tick_from(
+        &mut self,
+        listed: &[Running],
+        now: &[Running],
+        events: Vec<(Event, EventIdentity)>,
+    ) {
+        self.running = Processes(now.to_vec());
+        let swept: Vec<_> = listed.iter().map(observed).collect();
+        let (events, identities): (Vec<_>, Vec<_>) = events.into_iter().unzip();
+        self.programs
+            .update_with(
+                &mut self.running,
+                &swept,
+                (&events, &identities),
+                &mut self.dictionary,
+            )
+            .unwrap();
+    }
+
+    fn name(&self) -> Option<&str> {
+        self.name_of(COALITION)
+    }
+
+    fn name_of(&self, coalition: u64) -> Option<&str> {
+        let program = self.programs.program_of(coalition)?;
+        Some(std::str::from_utf8(self.dictionary.program(program).0).unwrap())
+    }
+}
+
+/// What a sweep keeps of `process`.
+fn observed(process: &Running) -> IdentityObservation {
+    IdentityObservation {
+        pid: process.pid,
+        usage: process.usage,
+        identity: unnamed(process.creation),
+    }
+}
+
+fn unnamed(creation: ProcessCreation) -> ProcessIdentity {
+    ProcessIdentity::Unavailable {
+        creation: Some(creation),
+        reason: crate::identity::IdentityUnavailable::Refused,
+    }
+}
+
+fn start(process: &Running) -> (Event, EventIdentity) {
+    let event = Event::Start {
+        pid: process.pid,
+        coalition: Some(process.coalition),
+    };
+    let identity = EventIdentity {
+        pid: process.pid,
+        creation: EventCreation::Program(unnamed(process.creation), None),
+    };
+    (event, identity)
+}
+
+/// The exit of `process`, with its final usage where a sweep reads it.
+fn exit(process: &Running) -> (Event, EventIdentity) {
+    let last = if process.usage == UsageAvailability::Measured {
+        Ok(USAGE)
+    } else {
+        Err(Unreadable::Refused)
+    };
+    let event = Event::Exit {
+        pid: process.pid,
+        last,
+        noticed: Noticed::OnExit,
+    };
+    let identity = EventIdentity {
+        pid: process.pid,
+        creation: EventCreation::Exit(ExitSource {
+            creation: Ok(process.creation),
+            parent: None,
+            watched_unique_id: Some(process.creation.unique_id),
+            exit_awake_ns: Err(ExitTimeUnavailable::Unread),
+            overflow: UsageOverflow::default(),
+        }),
+    };
+    (event, identity)
+}
+
+/// The final usage of a process, whose readings nothing here looks at.
+const USAGE: Usage = Usage {
+    awake_ns_at_start: 0,
+    user_ns: 0,
+    system_ns: 0,
+    energy_nj: 0,
+    instructions: 0,
+    super_instructions: 0,
+    cycles: 0,
+    idle_wakeups: 0,
+    interrupt_wakeups: 0,
+    pageins: 0,
+    resident_bytes: 0,
+    footprint_bytes: 0,
+    disk_read_bytes: 0,
+    disk_written_bytes: 0,
+};
+
+const WINDOW_SERVER: &str = "/System/Library/WindowServer";
+const HELPER: &str = "/usr/libexec/helper";
+
+#[test]
+fn a_coalition_macos_reads_no_process_of_runs_its_oldest_process_s_program() {
+    let mut mac = Mac::new();
+
+    mac.tick(&[refused(8, WINDOW_SERVER), refused(9, HELPER)], Vec::new());
+
+    assert_eq!(mac.name(), Some("WindowServer"));
+}
+
+#[test]
+fn an_older_process_leads_whatever_its_pid() {
+    // Goal: macOS reuses low pids, so the oldest process is the one with the lowest unique id.
+    let mut mac = Mac::new();
+    let mut reused = refused(3, HELPER);
+    reused.creation.unique_id = 900;
+
+    mac.tick(&[reused, refused(8, WINDOW_SERVER)], Vec::new());
+
+    assert_eq!(mac.name(), Some("WindowServer"));
+}
+
+#[test]
+fn the_kernel_s_coalition_runs_kernel_task() {
+    // Goal: the kernel's process has no path, and its coalition is named all the same.
+    let mut mac = Mac::new();
+
+    mac.tick(&[refused(0, ""), refused(1, "/sbin/launchd")], Vec::new());
+
+    assert_eq!(mac.name(), Some("kernel_task"));
+}
+
+#[test]
+fn a_coalition_keeps_the_path_its_leader_had_when_it_was_first_read() {
+    // Goal: a leader's path is read once and not at every tick.
+    // Method: give the same process another path at the second tick, which no process gets
+    // without an exec.
+    let mut mac = Mac::new();
+    mac.tick(&[refused(8, WINDOW_SERVER)], Vec::new());
+
+    mac.tick(&[refused(8, HELPER)], Vec::new());
+
+    assert_eq!(mac.name(), Some("WindowServer"));
+}
+
+#[test]
+fn a_leader_that_ran_another_program_gives_the_new_one() {
+    // Goal: launchd starts a program through another, so an exec names the coalition again.
+    let mut mac = Mac::new();
+    mac.tick(&[refused(8, "/usr/libexec/xpcproxy")], Vec::new());
+    let mut executed = refused(8, WINDOW_SERVER);
+    executed.creation.pid_version = 2;
+
+    mac.tick(&[executed], Vec::new());
+
+    assert_eq!(mac.name(), Some("WindowServer"));
+}
+
+#[test]
+fn a_path_read_after_another_process_took_the_pid_names_nothing() {
+    let mut mac = Mac::new();
+    let mut taken = refused(8, HELPER);
+    taken.creation.unique_id = 900;
+
+    mac.tick_from(&[refused(8, WINDOW_SERVER)], &[taken], Vec::new());
+
+    assert_eq!(mac.name(), None);
+}
+
+#[test]
+fn a_coalition_of_the_last_process_that_exited_keeps_its_program_for_the_tick() {
+    // Goal: the totals of the tick a daemon exits in hold what it used until then.
+    let mut mac = Mac::new();
+    let daemon = refused(8, WINDOW_SERVER);
+    mac.tick(&[daemon], Vec::new());
+
+    mac.tick(&[], vec![exit(&daemon)]);
+    let exited = mac.name().map(str::to_owned);
+    mac.tick(&[], Vec::new());
+
+    assert_eq!(exited.as_deref(), Some("WindowServer"));
+    assert_eq!(mac.name(), None);
+}
+
+#[test]
+fn a_coalition_of_a_process_gone_before_the_sweep_read_it_keeps_its_program_for_the_tick() {
+    let mut mac = Mac::new();
+    mac.tick(&[refused(8, WINDOW_SERVER)], Vec::new());
+    let mut gone = refused(8, WINDOW_SERVER);
+    gone.usage = UsageAvailability::Gone;
+
+    mac.tick_from(&[gone], &[], Vec::new());
+
+    assert_eq!(mac.name(), Some("WindowServer"));
+}
+
+#[test]
+fn a_pid_that_changed_hands_names_both_coalitions() {
+    // Goal: the new process belongs to its own coalition, and the old one still names the
+    // totals of the tick it exited in.
+    // Method: exit a daemon unread and give its pid to a process of another coalition.
+    let mut mac = Mac::new();
+    let daemon = refused(8, WINDOW_SERVER);
+    mac.tick(&[daemon], Vec::new());
+    let mut next = refused(8, HELPER);
+    next.creation.unique_id = 900;
+    next.coalition = COALITION + 1;
+
+    mac.tick(&[next], vec![exit(&daemon)]);
+
+    assert_eq!(mac.name(), Some("WindowServer"));
+    assert_eq!(mac.name_of(COALITION + 1), Some("helper"));
+}
+
+#[test]
+fn a_forgotten_program_is_named_again_at_the_next_tick() {
+    // Goal: a dictionary's reclaim can give a number to another program, so nothing read
+    // before it names a coalition after.
+    // Method: forget, then tick with a dictionary that numbers another program first.
+    let mut mac = Mac::new();
+    mac.tick(&[refused(8, WINDOW_SERVER)], Vec::new());
+
+    mac.programs.clear();
+    mac.dictionary = TestDictionary::new(8);
+    let mut other = None;
+    mac.dictionary.intern_program(&KERNEL, &mut other).unwrap();
+    mac.tick(&[refused(8, WINDOW_SERVER)], Vec::new());
+
+    assert_eq!(mac.name(), Some("WindowServer"));
+}
+
+#[test]
+fn naming_allocates_nothing_after_startup() {
+    // Goal: every tick costs the same (coding-style.md, Memory).
+    // Method: count the allocator's calls over two ticks that name, exec, start and exit.
+    let mut programs = CoalitionPrograms::new(8);
+    let mut dictionary = TestDictionary::new(8);
+    let mut running = Processes(vec![refused(8, WINDOW_SERVER), readable(9, HELPER)]);
+    let swept: Vec<_> = running.0.iter().map(observed).collect();
+    let (events, identities): (Vec<_>, Vec<_>) = [start(&running.0[0]), exit(&running.0[1])]
+        .into_iter()
+        .unzip();
+
+    let calls = allocator_calls_in(|| {
+        for _tick in 0..2 {
+            programs
+                .update_with(
+                    &mut running,
+                    &swept,
+                    (&events, &identities),
+                    &mut dictionary,
+                )
+                .unwrap();
+        }
+    });
+
+    assert_eq!(calls, 0);
+}
+
+mod when_the_tick_read_one_of_its_processes {
+    use super::*;
+
+    #[test]
+    fn a_coalition_names_no_program() {
+        let mut mac = Mac::new();
+
+        mac.tick(
+            &[refused(8, WINDOW_SERVER), readable(9, HELPER)],
+            Vec::new(),
+        );
+
+        assert_eq!(mac.name(), None);
+    }
+
+    #[test]
+    fn only_that_process_s_coalition_loses_its_program() {
+        let mut mac = Mac::new();
+        let mut elsewhere = readable(9, HELPER);
+        elsewhere.coalition = COALITION + 1;
+
+        mac.tick(&[refused(8, WINDOW_SERVER), elsewhere], Vec::new());
+
+        assert_eq!(mac.name(), Some("WindowServer"));
+        assert_eq!(mac.name_of(COALITION + 1), None);
+    }
+
+    #[test]
+    fn a_coalition_names_no_program_in_the_tick_that_process_exits() {
+        // Goal: a process's last row holds what it used since the tick before.
+        let mut mac = Mac::new();
+        let child = readable(9, HELPER);
+        mac.tick(&[refused(8, WINDOW_SERVER), child], Vec::new());
+
+        mac.tick(&[refused(8, WINDOW_SERVER)], vec![exit(&child)]);
+        let exited = mac.name().map(str::to_owned);
+        mac.tick(&[refused(8, WINDOW_SERVER)], Vec::new());
+
+        assert_eq!(exited, None);
+        assert_eq!(mac.name(), Some("WindowServer"));
+    }
+
+    #[test]
+    fn a_coalition_names_no_program_where_no_sweep_met_that_process() {
+        // Goal: a process that starts and exits between two sweeps still has a row.
+        let mut mac = Mac::new();
+        let child = readable(9, HELPER);
+        mac.tick(&[refused(8, WINDOW_SERVER)], Vec::new());
+
+        mac.tick(
+            &[refused(8, WINDOW_SERVER)],
+            vec![start(&child), exit(&child)],
+        );
+
+        assert_eq!(mac.name(), None);
+    }
+
+    #[test]
+    fn a_coalition_names_no_program_where_that_process_started_after_the_sweep_before() {
+        // Goal: a start the tick before drained after its sweep still says whose exit this is.
+        let mut mac = Mac::new();
+        let child = readable(9, HELPER);
+        mac.tick(&[refused(8, WINDOW_SERVER)], vec![start(&child)]);
+
+        mac.tick(&[refused(8, WINDOW_SERVER)], vec![exit(&child)]);
+
+        assert_eq!(mac.name(), None);
+    }
+
+    #[test]
+    fn a_coalition_names_no_program_where_that_process_is_gone_since() {
+        // Goal: a process read just before it exited has a row, and macOS no longer says its
+        // coalition.
+        // Method: sweep a child whose start this tick saw, on a pid below one met before, and
+        // end it before its coalition can be asked.
+        let mut mac = Mac::new();
+        mac.tick(&[refused(8, WINDOW_SERVER)], Vec::new());
+        let mut child = readable(7, HELPER);
+        child.creation.unique_id = 900;
+
+        mac.tick_from(
+            &[child, refused(8, WINDOW_SERVER)],
+            &[refused(8, WINDOW_SERVER)],
+            vec![start(&child)],
+        );
+
+        assert_eq!(mac.name(), None);
+    }
+
+    #[test]
+    fn a_coalition_names_no_program_where_that_process_gave_up_root_before_it_exited() {
+        // Goal: macOS can refuse a process to the sweep and give its final usage, which has a row.
+        let mut mac = Mac::new();
+        let child = refused(9, HELPER);
+        mac.tick(&[refused(8, WINDOW_SERVER), child], Vec::new());
+
+        mac.tick(
+            &[refused(8, WINDOW_SERVER), child],
+            vec![exit(&readable(9, HELPER))],
+        );
+
+        assert_eq!(mac.name(), None);
+    }
+
+    #[test]
+    fn a_child_whose_usage_macos_refused_at_its_exit_changes_nothing() {
+        let mut mac = Mac::new();
+        let child = refused(9, HELPER);
+        mac.tick(&[refused(8, WINDOW_SERVER), child], Vec::new());
+
+        mac.tick(&[refused(8, WINDOW_SERVER)], vec![exit(&child)]);
+
+        assert_eq!(mac.name(), Some("WindowServer"));
+    }
+}

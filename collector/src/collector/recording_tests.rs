@@ -4,9 +4,9 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use recording_files::open_file::{
-    Appended, DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader,
+    Appended, DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader, Programs,
 };
-use recording_files::second::EventKind;
+use recording_files::second::{EventKind, PROGRAM_UNREAD};
 
 use super::*;
 use crate::identity::{ProcessCreation, ProgramReference};
@@ -126,6 +126,71 @@ fn the_next_tick_keeps_one_named_start_for_a_child_reaped_during_a_write() {
     assert!(!recovered.stopped_early);
     assert_eq!(decoded.seconds.len(), 2);
     check_child(&decoded, child.unwrap(), name.as_bytes());
+}
+
+#[test]
+fn a_recording_names_the_coalition_of_the_kernel_and_leaves_its_own_to_its_processes() {
+    // Goal: a second names the program of a coalition whose processes macOS refuses to read,
+    // before and after the dictionary reclaims, and none where it read one of its processes.
+    // Method: record two ticks with a reclaim between them. launchd's coalition holds only
+    // launchd and the kernel, and this test process reads its own.
+    let timebase = Timebase::read().unwrap();
+    let (mut collector, _) = Collector::new_with_identity(timebase).unwrap();
+    let own = processes::own_pid().unwrap();
+    let coalitions = [1, own].map(|pid| coalitions::coalition_of(pid).unwrap().unwrap());
+    let mut readings = SecondFill::new(&collector, own);
+    let mut second = Second::new();
+    let mut tick_of = |collector: &mut Collector, tick| {
+        let times = crate::recording::observation_times(timebase).unwrap();
+        collector.read(&mut Meter::default()).unwrap();
+        readings.fill(
+            &mut second,
+            collector,
+            tick,
+            &times,
+            ProgramReference::number,
+        );
+        collector.reclaim_programs(&second, &readings).unwrap();
+        coalitions.map(|coalition| {
+            let mut rows = second.coalitions.iter();
+            let row = rows.find(|row| row.coalition == coalition).unwrap();
+            let programs = collector.programs().unwrap();
+            (row.program != PROGRAM_UNREAD).then(|| {
+                programs.with_program(row.program, |program| program.executable_name.to_vec())
+            })
+        })
+    };
+
+    let first = tick_of(&mut collector, 1);
+    let second = tick_of(&mut collector, 2);
+
+    let expected = [Some(b"kernel_task".to_vec()), None];
+    assert_eq!(first, expected);
+    assert_eq!(second, expected);
+}
+
+#[test]
+fn a_coalition_is_named_again_after_a_reclaim_gave_its_program_s_number_away() {
+    // Goal: a number the dictionary freed never names a coalition again.
+    // Method: name launchd's coalition, which holds only launchd and the kernel, then reclaim
+    // twice with a second and a history that name nothing, which frees every program.
+    let (mut collector, _) = Collector::new_with_identity(Timebase::read().unwrap()).unwrap();
+    let launchd = coalitions::coalition_of(1).unwrap().unwrap();
+    collector.read(&mut Meter::default()).unwrap();
+    assert!(collector.coalition_program(launchd).is_some());
+    for _reclaim in 0..2 {
+        let history = SecondFill::new(&collector, processes::own_pid().unwrap());
+        collector
+            .reclaim_programs(&Second::new(), &history)
+            .unwrap();
+    }
+
+    collector.read(&mut Meter::default()).unwrap();
+
+    let program = collector.coalition_program(launchd).unwrap().number();
+    let programs = collector.programs().unwrap();
+    let name = programs.with_program(program, |program| program.executable_name.to_vec());
+    assert_eq!(name, b"kernel_task");
 }
 
 fn check_child(decoded: &DecodedFile, (pid, expected): (i32, ProcessCreation), executable: &[u8]) {

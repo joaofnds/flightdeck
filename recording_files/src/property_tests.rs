@@ -20,8 +20,9 @@ use crate::names::{day_of_date, minute_temp_name, period_temp_name, temporary_pa
 use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader, OpenTables};
 use crate::period::{DayBuilder, HourBuilder, Period, PeriodFile, PeriodName, Rank};
 use crate::second::{
-    Absence, Attribution, EventKind, MachineValue, PROCESS_READINGS, ProcessIdentity,
-    RESIDENT_BYTES, Second, SecondCoalition, SecondEvent, SecondProcess, Tick, USER_NS, Usage,
+    Absence, Attribution, EventKind, MachineValue, PROCESS_READINGS, PROGRAM_UNREAD,
+    ProcessIdentity, RESIDENT_BYTES, Second, SecondCoalition, SecondEvent, SecondProcess, Tick,
+    USER_NS, Usage,
 };
 use crate::summary::{MEASURES, Summarized};
 use crate::test_files::{
@@ -109,31 +110,11 @@ fn open_file_of(processes: u64) -> Vec<u8> {
                 .map(|one| scaled(one, scale)),
         );
         for unique_id in 0..processes {
-            let mut values = [7; PROCESS_READINGS];
-            values[USER_NS] = i64::try_from(offset * unique_id).unwrap();
-            values[RESIDENT_BYTES] = i64::try_from(unique_id << 20).unwrap();
-            let mut usage = Usage::read(values);
-            if unique_id == 4 {
-                usage.withhold(USER_NS, Absence::WentBack);
-            }
-            second.processes.push(SecondProcess {
-                identity: ProcessIdentity {
-                    pid: 1,
-                    unique_id,
-                    pid_version: 0,
-                    start_awake_ns: 0,
-                },
-                program: u32::try_from(unique_id).unwrap(),
-                usage,
-                attribution: if unique_id == 5 {
-                    Attribution::WithheldAcrossExec
-                } else {
-                    Attribution::App
-                },
-            });
+            second.processes.push(open_file_process(offset, unique_id));
         }
         second.coalitions.push(SecondCoalition {
             coalition: 9,
+            program: if offset % 2 == 0 { 3 } else { PROGRAM_UNREAD },
             usage: Usage::read([1; 9]),
         });
         second.events.push(SecondEvent {
@@ -146,6 +127,33 @@ fn open_file_of(processes: u64) -> Vec<u8> {
         writer.append(&second, programs, &mut bytes).unwrap();
     }
     bytes
+}
+
+/// Process `unique_id` of `open_file_of` in the second `offset`, the fourth with its user time
+/// withheld and the fifth across an exec.
+fn open_file_process(offset: u64, unique_id: u64) -> SecondProcess {
+    let mut values = [7; PROCESS_READINGS];
+    values[USER_NS] = i64::try_from(offset * unique_id).unwrap();
+    values[RESIDENT_BYTES] = i64::try_from(unique_id << 20).unwrap();
+    let mut usage = Usage::read(values);
+    if unique_id == 4 {
+        usage.withhold(USER_NS, Absence::WentBack);
+    }
+    SecondProcess {
+        identity: ProcessIdentity {
+            pid: 1,
+            unique_id,
+            pid_version: 0,
+            start_awake_ns: 0,
+        },
+        program: u32::try_from(unique_id).unwrap(),
+        usage,
+        attribution: if unique_id == 5 {
+            Attribution::WithheldAcrossExec
+        } else {
+            Attribution::App
+        },
+    }
 }
 
 /// The readings of two CPUs' ticks and two fans' speeds, which lines of one instance and of many
@@ -469,6 +477,14 @@ fn decoded_valid(file: &DecodedFile) {
         .processes
         .iter()
         .filter_map(|process| process.program)
+    {
+        assert!(in_table(program, file.tables.programs.len()));
+    }
+    for program in file
+        .tables
+        .coalitions
+        .iter()
+        .filter_map(|coalition| coalition.program)
     {
         assert!(in_table(program, file.tables.programs.len()));
     }

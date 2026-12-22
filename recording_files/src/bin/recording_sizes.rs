@@ -142,7 +142,7 @@ fn minute_group(id: u64) -> String {
         Column::GroupSeconds(measure) => format!("seconds: group {}", measure_name(measure)),
         Column::Programs => "identity: programs".to_owned(),
         Column::Processes => "identity: processes".to_owned(),
-        Column::Coalitions => "identity: coalitions".to_owned(),
+        Column::Coalitions | Column::CoalitionPrograms => "identity: coalitions".to_owned(),
         Column::Labels => "identity: labels".to_owned(),
         Column::Machine(series) => format!("whole Mac: reading {}", series.reading),
         Column::ProcessPresence => "processes: presence".to_owned(),

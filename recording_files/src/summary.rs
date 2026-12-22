@@ -9,8 +9,9 @@ use crate::convert::usize_from_u32;
 use crate::lines::{LINE_INSTANCES_MAX, Line};
 use crate::machine::{Kind, MachineReading, instances_max, machine_reading};
 use crate::second::{
-    DISK_READ_BYTES, DISK_WRITTEN_BYTES, ENERGY_NJ, FOOTPRINT_BYTES, IDLE_WAKEUPS, PAGEINS,
-    RESIDENT_BYTES, SYSTEM_NS, THREADS, USER_NS,
+    COALITION_CPU_NS, COALITION_DISK_READ_BYTES, COALITION_DISK_WRITTEN_BYTES, COALITION_ENERGY_NJ,
+    COALITION_IDLE_WAKEUPS, DISK_READ_BYTES, DISK_WRITTEN_BYTES, ENERGY_NJ, FOOTPRINT_BYTES,
+    IDLE_WAKEUPS, PAGEINS, RESIDENT_BYTES, SYSTEM_NS, THREADS, USER_NS,
 };
 use crate::varint::{Cursor, Writer};
 
@@ -287,13 +288,16 @@ pub(crate) fn named_decode(cursor: &mut Cursor<'_>) -> Result<Named, Refusal> {
     })
 }
 
-/// A measure of an App or a process group: what it sums of each member's readings, and whether
-/// it is drawn as a rate or as a value.
+/// A measure of an App or a process group: what it sums of each process's readings and of each
+/// coalition's, and whether it is drawn as a rate or as a value. macOS keeps totals of only some
+/// of what a process reads, so a coalition is no member of its App under a measure it has no
+/// reading of.
 #[derive(Clone, Copy, Debug)]
 pub struct Measure {
     pub name: &'static str,
     pub kind: Kind,
     pub readings: &'static [usize],
+    pub coalition_readings: &'static [usize],
 }
 
 /// The measures, the Overview's four first (CPU, memory, disk, power), so a page that draws them
@@ -303,53 +307,74 @@ pub const MEASURES: [Measure; 10] = [
         name: "cpu_ns",
         kind: Kind::Counter,
         readings: &[USER_NS, SYSTEM_NS],
+        coalition_readings: &[COALITION_CPU_NS],
     },
     Measure {
         name: "resident_bytes",
         kind: Kind::Gauge,
         readings: &[RESIDENT_BYTES],
+        coalition_readings: &[],
     },
     Measure {
         name: "disk_bytes",
         kind: Kind::Counter,
         readings: &[DISK_READ_BYTES, DISK_WRITTEN_BYTES],
+        coalition_readings: &[COALITION_DISK_READ_BYTES, COALITION_DISK_WRITTEN_BYTES],
     },
     Measure {
         name: "energy_nj",
         kind: Kind::Counter,
         readings: &[ENERGY_NJ],
+        coalition_readings: &[COALITION_ENERGY_NJ],
     },
     Measure {
         name: "disk_read_bytes",
         kind: Kind::Counter,
         readings: &[DISK_READ_BYTES],
+        coalition_readings: &[COALITION_DISK_READ_BYTES],
     },
     Measure {
         name: "disk_written_bytes",
         kind: Kind::Counter,
         readings: &[DISK_WRITTEN_BYTES],
+        coalition_readings: &[COALITION_DISK_WRITTEN_BYTES],
     },
     Measure {
         name: "idle_wakeups",
         kind: Kind::Counter,
         readings: &[IDLE_WAKEUPS],
+        coalition_readings: &[COALITION_IDLE_WAKEUPS],
     },
     Measure {
         name: "pageins",
         kind: Kind::Counter,
         readings: &[PAGEINS],
+        coalition_readings: &[],
     },
     Measure {
         name: "footprint_bytes",
         kind: Kind::Gauge,
         readings: &[FOOTPRINT_BYTES],
+        coalition_readings: &[],
     },
     Measure {
         name: "threads",
         kind: Kind::Gauge,
         readings: &[THREADS],
+        coalition_readings: &[],
     },
 ];
+
+// A coalition's totals are all counters, so they give rates only.
+const _: () = {
+    let mut measure = 0_usize;
+    while measure < MEASURES.len() {
+        if !MEASURES[measure].coalition_readings.is_empty() {
+            assert!(matches!(MEASURES[measure].kind, Kind::Counter));
+        }
+        measure = measure.strict_add(1);
+    }
+};
 
 /// One second of an App or a process group under one measure: the sum of its members whose
 /// value is known, and how many members it had of each kind.

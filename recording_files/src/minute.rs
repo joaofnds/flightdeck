@@ -67,6 +67,8 @@ pub mod ids {
     pub const PROCESSES: u64 = (6 << 56) | 1;
     pub const COALITIONS: u64 = (6 << 56) | 2;
     pub const LABELS: u64 = (6 << 56) | 3;
+    /// Each coalition's program, in a minute that counts one's totals for an App.
+    pub const COALITION_PROGRAMS: u64 = (6 << 56) | 4;
     /// The group of the whole-Mac series' columns.
     pub const MACHINE: u64 = 7 << 56;
     pub const PROCESS_PRESENCE: u64 = 8 << 56;
@@ -143,6 +145,7 @@ pub mod ids {
         Programs,
         Processes,
         Coalitions,
+        CoalitionPrograms,
         Labels,
         Machine(Series),
         ProcessPresence,
@@ -169,6 +172,7 @@ pub mod ids {
             (PROGRAMS, Column::Programs),
             (PROCESSES, Column::Processes),
             (COALITIONS, Column::Coalitions),
+            (COALITION_PROGRAMS, Column::CoalitionPrograms),
             (LABELS, Column::Labels),
             (PROCESS_PRESENCE, Column::ProcessPresence),
             (PROCESS_ABSENCES, Column::ProcessAbsences),
@@ -282,13 +286,38 @@ pub fn member_add(
     attribution: Attribution,
     measure: crate::summary::Measure,
 ) -> Result<(), Refusal> {
-    let withheld = measure.kind == Kind::Counter && attribution != Attribution::App;
-    if withheld || !measure.readings.iter().all(|&reading| usage.has(reading)) {
+    if measure.kind == Kind::Counter && attribution != Attribution::App {
+        second.unknown = second.unknown.strict_add(1);
+        return Ok(());
+    }
+    readings_add(second, usage, measure.readings)
+}
+
+/// Adds a coalition's value under `measure` to its App's second as `member_add` adds a process's,
+/// and nothing where a coalition has no reading of the measure.
+pub(crate) fn coalition_add(
+    second: &mut AppSecond,
+    usage: &Usage<COALITION_READINGS>,
+    measure: &crate::summary::Measure,
+) -> Result<(), Refusal> {
+    if measure.coalition_readings.is_empty() {
+        return Ok(());
+    }
+    readings_add(second, usage, measure.coalition_readings)
+}
+
+/// Adds the sum of `usage`'s readings `readings` to `second`, unknown where one is absent.
+fn readings_add<const READINGS: usize>(
+    second: &mut AppSecond,
+    usage: &Usage<READINGS>,
+    readings: &[usize],
+) -> Result<(), Refusal> {
+    if !readings.iter().all(|&reading| usage.has(reading)) {
         second.unknown = second.unknown.strict_add(1);
         return Ok(());
     }
     second.known = second.known.strict_add(1);
-    for &reading in measure.readings {
+    for &reading in readings {
         second.known_sum = second
             .known_sum
             .checked_add(usage.values[reading])

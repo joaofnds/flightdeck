@@ -139,7 +139,8 @@ Each tick reads what the collector reads (docs/collector.md, One tick). One seco
     changes known and withholds only its App's share, so the attribution is stored apart from the
     readings. A process whose program was not read names no program, so it belongs to no App.
 - **Each resource coalition the tick read:** its index in the file's coalition table and its
-  totals, with presence and reasons as for processes.
+  totals, with presence and reasons as for processes. Its table entry names the program whose App
+  the totals count for, or none.
 - **The tick's events:** each fork, exec and exit, with its number in the run, kind, process,
   coalition and how it was noticed, and the events the tracker dropped, by kind. A trial can
   also carry [evidence at exit](#optional-exit-evidence).
@@ -186,6 +187,13 @@ source into a second and checks it against that read:
 - **The events** take the tracker's numbers, from 1 in a run. Kind 1 is a start, 2 an exec and 3 an
   exit. An exit was noticed as it happened (1) or after the process had exited (2), and a start
   or an exec holds 0. A start's coalition is 0 where the tracker read none.
+- **A coalition's program** is its oldest process's, the one of the lowest kernel unique ID, in a
+  tick that read the usage of none of its processes, neither alive nor at exit. macOS refuses the
+  usage of another user's process and gives its coalition's totals, so those totals are then the
+  only reading of what the coalition's processes spent. A tick that read one of them names no
+  program, since the totals hold that process's usage too and would count it twice. The rest of
+  the coalition then counts for no App. macOS gives no path for pid 0, so its program is
+  `kernel_task`. A coalition whose oldest process gave no creation or no path names no program.
 - **The sampled change at exit** stays on the process row. If the tick already has a live row
   for this creation, that row wins. Otherwise a final row after the live rows can supply changes
   against a reading of the same creation on the preceding tick, or since the process started
@@ -303,6 +311,9 @@ program gets a file entry ahead of its first row. If a later observation recover
 name or start, the earlier evidence remains unchanged. Each observation with a zero unique
 ID gets its own entry. A shared table index alone cannot establish continuity.
 
+Each distinct combination of coalition and program gets an entry too, so a coalition that
+counts for an App in some seconds and for none in others has two.
+
 Each second references entries by their index. Programs (executable name and the path of
 the outermost `.app` bundle), coalitions, network interfaces, physical disks and frequency
 states also have tables. Machine facts (model, chip, architecture, core counts, memory
@@ -360,6 +371,8 @@ payload      one zstd frame of raw_length bytes, made with ZSTD_compress2
   assume a quarter of processes change at rest, which these counts suggest is high.
 - **Gauges** (resident memory, footprint, threads) are stored as their change since the same
   process's previous second in the file, and as read where the file first names the process.
+- **A coalition's entry** is item 4 and the coalition's ID where it names no program. Where it
+  names one, it is item 12, the ID and the program's index, after that program's own item.
 - **Recovery** reads record by record and stops at the first that fails: a length shorter than its
   header and kind, or past the file's end, or past 257 KiB; a CRC that differs; a kind it does not
   know; a payload without the zstd frame magic; a frame whose content size is not `raw_length`;
@@ -480,7 +493,9 @@ columns one page reads next to each other, so a reader merges them into one read
   reason, so its row's place is written once and not once for each reading. *Measured* in
   recording-research.md, Compression: data sorted by process first compressed 1.9 to 7.8 times
   better than data sorted by time first.
-- The same for coalitions, without attributions.
+- The same for coalitions, without attributions. Where an entry of the coalition table names a
+  program, the optional unsigned column `(6 << 56) | 4` gives each entry's program in table order,
+  its index plus one, or 0 for none. A minute that names none has no such column.
 - The events, each its second's index, its number and its process's table index as their change
   from the event before it, then its kind, its coalition and how it was noticed, so the events of
   a burst of forks, numbered one after another, take a few small values each. Form 0 uses
@@ -488,7 +503,10 @@ columns one page reads next to each other, so a reader merges them into one read
   by the same [length and payload](#optional-exit-evidence) as item 10. The reader returns
   kind 3 with evidence. The column checksum covers the payload. Its directory still counts
   six fields per event, with a bound of 155 bytes per event in form 3.
-- **Each process group's seconds**, one column for each measure: for each group in its table's
+- **Each process group's seconds**, one column for each measure. A group's members are its
+  processes and the coalitions whose program is one of its own. A coalition is a member only under
+  the measures macOS totals, which are CPU, disk, power and idle wakeups, so memory, threads and
+  page-ins count processes alone. For each group in its table's
   order, a bitmap of the file's seconds it had a member in, as two varints, low bits first, then for
   each of those seconds its known members, its unknown members, and, where any member is known, the
   sum of the known members' values as its change from the group's sum at its last such second. A
@@ -529,9 +547,10 @@ groups, which lie together since the group table is sorted by App. Neither reads
 a failed process column costs neither, and a failed column of the groups' seconds costs only its
 measure.
 
-**Apps are grouped in one place.** The seal groups a minute's process rows into Apps and process
+**Apps are grouped in one place.** The seal groups a minute's rows into Apps and process
 groups for the summaries and the groups' seconds, and the reader of an open file groups its rows by
-the same function in the format's crate, so the knowledge lives once.
+the same function in the format's crate, so the knowledge lives once. A coalition joins the App
+and the process group of its program, and none where it names no program.
 
 **Encodings.** Integers are varints. A float reading (watts, degrees, fan speed, load average) is
 stored as its IEEE bits. Columns are zstd frames at level 3 with the content size in the frame,
@@ -877,12 +896,14 @@ writer cannot identify which lines lost inputs.
 
 The following columns use the names form and unsigned varints.
 
-- **Minute members** `(3 << 56) | (2 << 32)`. The directory counts process rows.
-  For each process with rows, write its App index, group index and row count,
+- **Minute members** `(3 << 56) | (2 << 32)`. The directory counts the process rows and
+  the rows of coalitions that name a program. For each process with rows, and then for each
+  such coalition, write its App index, group index and row count,
   followed by a tick index and status for each row. The low three bits give the
   ten-second span. Each measure in table order takes two bits above them, with
   0 measured, 1 missing, 2 refused and 3 dropped. A combined measure counts
   the member once, with a drop taking precedence over refusal and then absence.
+  Bit 23 marks a coalition, which holds 0 under the measures it is no member of.
 - **Hour and day members** use part 3 of each owner measure at each level.
   In owner order, then span order, write the measured count shifted left three
   bits. Bits 2, 1 and 0 indicate positive missing, refused and dropped counts.
@@ -1049,7 +1070,7 @@ The writer, reader and sealer apply the same limits to each tick.
 | A varint | 10 bytes, within its type's range | |
 
 \* A single second that names more programs than a fresh file holds leaves its further programs
-out, and their processes count as ungrouped.
+out. Their processes count as ungrouped, and their coalitions count for no App.
 
 A tick holds at most 12,000 live processes on this Mac (`kern.maxproc`) and 16,384 events, 28,384
 rows, so one second always fits a new file. On a Mac whose `kern.maxproc` is higher, a second keeps
@@ -1099,8 +1120,9 @@ It checks, before any value is used:
   count against the second count;
 - each process group's seconds against the file: one group's segment for each group of the group
   table and the column consumed exactly where a read decodes every group, each set bit of a bitmap
-  under the second count, each second's members at least one and at most 28,384, a second's
-  process bound, and each sum within the minute's sum bound;
+  under the second count, each second's members at least one and at most 56,768, a second's
+  bounds of processes and coalitions together, and each sum within the minute's sum bound;
+- each coalition's member status against the measures it is a member of;
 - every index against its table: process, program, coalition, interface, disk, state, App, process
   group and run;
 - second offsets never decreasing and under 60, and tick numbers increasing within a run;

@@ -646,6 +646,22 @@ fn a_reclaim_keeps_the_programs_the_new_file_s_first_second_names() {
 }
 
 #[test]
+fn a_reclaim_keeps_the_program_a_coalition_of_the_new_file_s_first_second_names() {
+    let mut dictionary = FilesDictionary::new();
+    let named = intern(&mut dictionary, b"WindowServer", None);
+    dictionary.reclaim(&Second::new(), &fill());
+    let mut second = Second::new();
+    let mut fill = fill();
+    fill.fill_coalitions(&mut second, &[coalition(9)], 1, |_coalition| Some(named));
+
+    dictionary.reclaim(&second, &fill);
+    let other = intern(&mut dictionary, b"other", None);
+
+    assert_ne!(other, named);
+    assert_eq!(dictionary.program(named).executable_name, b"WindowServer");
+}
+
+#[test]
 fn a_run_naming_many_more_programs_than_the_bound_over_time_never_runs_out() {
     // Goal: a long run that names more distinct programs than the dictionary holds, a few
     // at a time, as test binaries with hashed names do, keeps naming them and never grows its
@@ -722,7 +738,7 @@ fn coalition_rows_past_the_second_s_room_are_counted() {
         .collect();
     let mut second = Second::new();
 
-    fill.fill_coalitions(&mut second, &readings, 1);
+    fill.fill_coalitions(&mut second, &readings, 1, |_coalition| None);
 
     assert_eq!(second.coalitions.len(), SECOND_COALITIONS_MAX);
     assert_eq!(fill.coalition_rows_left_out(), 1);

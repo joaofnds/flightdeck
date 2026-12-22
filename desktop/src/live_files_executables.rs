@@ -6,7 +6,7 @@ use recording_files::apps::KeyKind;
 use recording_files::read::{OwnerReading, Points, ReadingName};
 
 use super::FilesError;
-use super::rankings::{counted, reading_known, reading_sum};
+use super::rankings::{REFUSED, counted, processes_counted, reading_sum};
 use crate::live_executables::{Executable, Subtotal};
 use crate::live_projection::{APP_LIST_ROUTE, app_display_name, measure_index};
 use crate::live_request::app_key_bytes_hex;
@@ -83,8 +83,9 @@ pub fn second_executables(
     let mut places: BTreeMap<Vec<u8>, usize> = BTreeMap::new();
     let mut losses = Vec::new();
     for column in &TABLE_COLUMNS {
+        let measure = measure_index(column.measure);
         let ranked = seconds
-            .ranked_groups_of(measure_index(column.measure), reading)
+            .ranked_groups_of(measure, reading)
             .map_err(FilesError::Read)?;
         if let Some(loss) = super::rankings::column_loss(&ranked) {
             losses.push((column, loss));
@@ -96,7 +97,10 @@ pub fn second_executables(
             });
             let reading = ranked.reading(group);
             let executable = &mut groups[index];
-            executable.instances = executable.instances.max(reading_members(&reading)?);
+            let instances = processes_counted(measure, &reading)
+                .map(counted)
+                .transpose()?;
+            executable.instances = executable.instances.max(instances);
             *(column.subtotal)(executable) = subtotal(&reading)?;
         }
     }
@@ -104,6 +108,14 @@ pub fn second_executables(
     for (column, loss) in losses {
         for group in &mut groups {
             *(column.subtotal)(group) = subtotal(&loss)?;
+        }
+    }
+    for group in groups.iter_mut().filter(|group| group.instances.is_none()) {
+        for column in &TABLE_COLUMNS {
+            let refused = (column.subtotal)(group);
+            if *refused == Subtotal::default() {
+                *refused = subtotal(&REFUSED)?;
+            }
         }
     }
     Ok(groups)
@@ -135,10 +147,4 @@ fn subtotal(reading: &OwnerReading) -> Result<Subtotal, FilesError> {
         known,
         evidence: reading.evidence,
     })
-}
-
-/// The processes of a group `reading` read, those whose reading the second knew and those it did
-/// not.
-fn reading_members(reading: &OwnerReading) -> Result<u32, FilesError> {
-    counted(reading_known(reading.known).strict_add(reading.unknown))
 }

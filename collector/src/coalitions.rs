@@ -7,6 +7,8 @@ use crate::kernel::ESRCH;
 use crate::processes::{self, Unreadable};
 use crate::push_without_growing;
 
+pub(crate) mod programs;
+
 pub struct Coalitions {
     timebase: Timebase,
     /// The most coalitions the list holds.

@@ -4,7 +4,9 @@ use super::{
 };
 use crate::minute::MinuteFile;
 use crate::open_file::DecodedFile;
-use crate::second::{COALITION_READINGS, EventKind, SecondCoalition, SecondEvent, Usage};
+use crate::second::{
+    COALITION_READINGS, EventKind, PROGRAM_UNREAD, SecondCoalition, SecondEvent, Usage,
+};
 
 #[test]
 fn restart_keeps_a_full_event_batch_and_the_tick_after_it() {
@@ -50,6 +52,7 @@ fn write_burst(mut process: Process, mac: &mut Mac) {
         for owner in 1..=rows {
             second.coalitions.push(SecondCoalition {
                 coalition: u64::try_from(owner).unwrap(),
+                program: PROGRAM_UNREAD,
                 usage: Usage::read([0; COALITION_READINGS]),
             });
         }

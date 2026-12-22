@@ -1873,7 +1873,7 @@ fn a_damaged_group_column_explains_the_app_and_executable_readings_it_lost() {
     assert_eq!(cards[3].note, "1 refused");
     assert_eq!(app["members"], 1);
     let executable = &chart.executables[0];
-    assert_eq!(executable.instances, 1);
+    assert_eq!(executable.instances, Some(1));
     assert_eq!(executable.metrics()[4], "Refused");
 }
 

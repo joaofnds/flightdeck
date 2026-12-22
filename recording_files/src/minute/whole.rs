@@ -12,8 +12,8 @@ use crate::bounds::{
 use crate::convert::{u32_from_usize, usize_from_u32};
 use crate::minute::MinuteFile;
 use crate::open_file::{
-    DecodedCoalition, DecodedEvent, DecodedFile, DecodedProcess, DecodedSecond, FileProcess,
-    FileProgram, Rows,
+    DecodedCoalition, DecodedEvent, DecodedFile, DecodedProcess, DecodedSecond, FileCoalition,
+    FileProcess, FileProgram, Rows,
 };
 use crate::read_at::ReadAt;
 use crate::second::{
@@ -333,7 +333,38 @@ impl MinuteFile {
         }
         let mut cursor = Cursor::new(bytes);
         for _coalition in 0..count {
-            file.tables.coalitions.push(cursor.unsigned()?);
+            file.tables.coalitions.push(FileCoalition {
+                id: cursor.unsigned()?,
+                program: None,
+            });
+        }
+        if !cursor.is_empty() {
+            return Err(ReadError::Refused);
+        }
+
+        self.coalition_programs_read(source, file)
+    }
+
+    /// Gives each coalition its program. A minute without the column counts no coalition for an
+    /// App.
+    fn coalition_programs_read(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        file: &mut DecodedFile,
+    ) -> Result<(), ReadError> {
+        if self.columns.entry(ids::COALITION_PROGRAMS).is_none() {
+            return Ok(());
+        }
+
+        let programs = file.tables.programs.len();
+        let (entry, bytes) = self.column(source, ids::COALITION_PROGRAMS)?;
+        if usize_from_u32(entry.value_count) != file.tables.coalitions.len() {
+            return Err(ReadError::Refused);
+        }
+        let mut cursor = Cursor::new(bytes);
+        for coalition in &mut file.tables.coalitions {
+            let reference = cursor.index(programs.strict_add(1))?;
+            coalition.program = reference.checked_sub(1).map(u32_from_usize);
         }
         if cursor.is_empty() {
             Ok(())

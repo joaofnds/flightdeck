@@ -15,7 +15,7 @@ use super::{MINUTE_MAGIC, SECONDS_BITMAP_WORDS, SPANS, SpanTotals};
 use crate::apps::KeyKind;
 use crate::bounds::{
     COLUMN_BYTES_MAX, FACTS_BYTES_MAX, MINUTE_SUM_MAX, NAME_BYTES_MAX, PROGRAMS_MAX,
-    SECOND_PROCESSES_MAX, SECONDS_MAX,
+    SECOND_MEMBERS_MAX, SECONDS_MAX,
 };
 use crate::column::{CheckedColumns, ColumnFile, Entry};
 use crate::compression::Decompressor;
@@ -370,9 +370,9 @@ impl MinuteFile {
             self.members
                 .resize(rows.len(), [Evidence::default(); SPANS]);
             for &(row, _, status) in statuses {
-                status
-                    .member(measure)
-                    .add(&mut self.members[usize::from(row)][status.span()]);
+                if let Some(member) = status.member(measure) {
+                    member.add(&mut self.members[usize::from(row)][status.span()]);
+                }
             }
         } else {
             self.count_members(source, (measure, groups), owners, &rows)?;
@@ -690,7 +690,7 @@ fn group_seconds_decode(
             let unknown = cursor.unsigned_u32()?;
             read = read.strict_add(2);
             let members = u64::from(known).strict_add(u64::from(unknown));
-            if members == 0 || members > u64_from_usize(SECOND_PROCESSES_MAX) {
+            if members == 0 || members > u64_from_usize(SECOND_MEMBERS_MAX) {
                 return Err(Refusal);
             }
             let mut known_sum = 0_i64;

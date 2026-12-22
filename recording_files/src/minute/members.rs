@@ -1,21 +1,25 @@
-//! One observation per process row. The seal already keeps these absences and
-//! attributions, so it need not read process counters again to explain a subtotal.
+//! One observation per process row, and per row of a coalition that counts for an App. The seal
+//! already keeps these absences and attributions, so it need not read counters again to explain
+//! a subtotal.
 use std::ops::Range;
 
 use super::{MinuteFile, SPANS};
-use crate::bounds::{PROCESS_ROWS_MAX, PROGRAMS_MAX, SECONDS_MAX};
+use crate::bounds::{MEMBER_ROWS_MAX, PROGRAMS_MAX, SECONDS_MAX};
 use crate::column::FORM_NAMES;
 use crate::convert::{u16_from_usize, usize_from_u32, usize_from_u64};
 use crate::machine::Kind;
 use crate::read::Evidence;
-use crate::second::{Absence, Attribution, PROCESS_READINGS, ProgramUnavailable};
+use crate::second::{
+    Absence, Attribution, COALITION_READINGS, PROCESS_READINGS, ProgramUnavailable,
+};
 use crate::summary::{MEASURES, Measure};
 use crate::varint::Cursor;
 use crate::{ReadAt, ReadError, Refusal};
 
 pub(crate) const MEMBERS: u64 = (3 << 56) | (2 << 32);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// What an App's second makes of one member under one measure, the graver verdict later.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Member {
     Measured,
     Missing,
@@ -40,27 +44,65 @@ impl Member {
         attribution: Attribution,
         baseline: bool,
     ) -> Self {
-        let counter = measure.kind == Kind::Counter;
-        let has = |reason| {
-            measure
-                .readings
-                .iter()
-                .any(|&reading| absences[reading] == Some(reason))
-        };
-        if has(Absence::Overflow)
-            || counter && attribution == Attribution::ProgramUnread(ProgramUnavailable::Exhausted)
-        {
-            Self::Dropped
-        } else if has(Absence::Refused)
-            || counter && attribution == Attribution::ProgramUnread(ProgramUnavailable::Refused)
-        {
-            Self::Refused
-        } else if counter && (attribution != Attribution::App || baseline)
-            || measure
-                .readings
-                .iter()
-                .any(|&reading| absences[reading].is_some())
-        {
+        let readings = Self::of_readings(measure.readings, absences);
+        if measure.kind == Kind::Counter {
+            readings
+                .max(Self::of_attribution(attribution))
+                .max(Self::of_baseline(baseline))
+        } else {
+            readings
+        }
+    }
+
+    /// The verdict on a coalition, none where it has no reading of `measure` and so is no member.
+    pub(crate) fn of_coalition(
+        measure: &Measure,
+        absences: &[Option<Absence>; COALITION_READINGS],
+        baseline: bool,
+    ) -> Option<Self> {
+        if measure.coalition_readings.is_empty() {
+            return None;
+        }
+        let readings = Self::of_readings(measure.coalition_readings, absences);
+        Some(readings.max(Self::of_baseline(baseline)))
+    }
+
+    fn of_readings(readings: &[usize], absences: &[Option<Absence>]) -> Self {
+        let mut member = Self::Measured;
+        for &reading in readings {
+            member = member.max(match absences[reading] {
+                None => Self::Measured,
+                Some(Absence::Overflow) => Self::Dropped,
+                Some(Absence::Refused) => Self::Refused,
+                Some(
+                    Absence::Gone
+                    | Absence::OtherCreation
+                    | Absence::NoBaseline
+                    | Absence::WentBack
+                    | Absence::ExitUnknown,
+                ) => Self::Missing,
+            });
+        }
+        member
+    }
+
+    fn of_attribution(attribution: Attribution) -> Self {
+        match attribution {
+            Attribution::App => Self::Measured,
+            Attribution::ProgramUnread(ProgramUnavailable::Exhausted) => Self::Dropped,
+            Attribution::ProgramUnread(ProgramUnavailable::Refused) => Self::Refused,
+            Attribution::WithheldAcrossExec
+            | Attribution::ProgramUnread(
+                ProgramUnavailable::Gone
+                | ProgramUnavailable::Unsupported
+                | ProgramUnavailable::Changed
+                | ProgramUnavailable::Invalid,
+            ) => Self::Missing,
+        }
+    }
+
+    fn of_baseline(baseline: bool) -> Self {
+        if baseline {
             Self::Missing
         } else {
             Self::Measured
@@ -79,6 +121,8 @@ impl Member {
 }
 
 const STATUS_BITS: usize = MEASURES.len() * 2 + 3;
+/// The bit past the measures' bits, set for a coalition.
+const COALITION: u32 = 1 << STATUS_BITS;
 const _: () = assert!(STATUS_BITS < 32);
 
 fn shift(measure: usize) -> usize {
@@ -87,7 +131,7 @@ fn shift(measure: usize) -> usize {
 const _: () = assert!(SPANS <= 8);
 
 /// The low three bits give the span. Each measure uses two more bits.
-pub(super) fn status(
+pub(super) fn process_status(
     span: u32,
     absences: &[Option<Absence>; PROCESS_READINGS],
     attribution: Attribution,
@@ -101,31 +145,62 @@ pub(super) fn status(
     value
 }
 
-/// One member's status as the members column holds it, checked: a span below `SPANS` and no bit
-/// past the measures' bits.
+/// A coalition's status, laid out as a process's, with `COALITION` set and nothing under the
+/// measures it is no member of.
+pub(super) fn coalition_status(
+    span: u32,
+    absences: &[Option<Absence>; COALITION_READINGS],
+    baseline: bool,
+) -> u64 {
+    let mut value = u64::from(span | COALITION);
+    for (index, measure) in MEASURES.iter().enumerate() {
+        if let Some(member) = Member::of_coalition(measure, absences, baseline) {
+            value |= member.code() << shift(index);
+        }
+    }
+    value
+}
+
+/// One member's status as the members column holds it, checked: a span below `SPANS`, no bit past
+/// `COALITION`, and for a coalition nothing under the measures it is no member of.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct MemberStatus(u32);
 
 impl MemberStatus {
     fn checked(status: u32) -> Result<Self, ReadError> {
-        if usize_from_u32(status & 7) >= SPANS || status >> STATUS_BITS != 0 {
+        if usize_from_u32(status & 7) >= SPANS || status >= COALITION << 1 {
             return Err(ReadError::Refused);
         }
-        Ok(Self(status))
+        let status = Self(status);
+        for measure in 0..MEASURES.len() {
+            if status.member(measure).is_none() && status.code(measure) != 0 {
+                return Err(ReadError::Refused);
+            }
+        }
+        Ok(status)
     }
 
     pub(crate) fn span(self) -> usize {
         usize_from_u32(self.0 & 7)
     }
 
-    pub(crate) fn member(self, measure: usize) -> Member {
+    /// What the App's second makes of the member under measure `measure`, none for a coalition
+    /// under a measure it has no reading of.
+    pub(crate) fn member(self, measure: usize) -> Option<Member> {
         assert!(measure < MEASURES.len());
-        match (self.0 >> shift(measure)) & 3 {
+        if self.0 & COALITION != 0 && MEASURES[measure].coalition_readings.is_empty() {
+            return None;
+        }
+        Some(match self.code(measure) {
             0 => Member::Measured,
             1 => Member::Missing,
             2 => Member::Refused,
             _ => Member::Dropped,
-        }
+        })
+    }
+
+    fn code(self, measure: usize) -> u32 {
+        (self.0 >> shift(measure)) & 3
     }
 }
 
@@ -141,7 +216,9 @@ impl MinuteFile {
     ) -> Result<(), ReadError> {
         assert!(measure < MEASURES.len());
         self.member_statuses(file, groups, owners, |owner, tick, status| {
-            each(owner, tick, status.span(), status.member(measure));
+            if let Some(member) = status.member(measure) {
+                each(owner, tick, status.span(), member);
+            }
         })
     }
 
@@ -168,7 +245,7 @@ impl MinuteFile {
         assert_eq!(start, seconds);
         let (entry, bytes) = self.column(file, MEMBERS)?;
         let rows = usize_from_u32(entry.value_count);
-        if entry.form != FORM_NAMES || rows > PROCESS_ROWS_MAX || owners > PROGRAMS_MAX + 1 {
+        if entry.form != FORM_NAMES || rows > MEMBER_ROWS_MAX || owners > PROGRAMS_MAX + 1 {
             return Err(ReadError::Refused);
         }
         let mut cursor = Cursor::new(bytes);
@@ -200,7 +277,7 @@ impl MinuteFile {
 
 /// One minute's checked statuses for one selection of App or group rows. Each
 /// measure counts its own evidence from the same rows. At most one eight-byte
-/// entry per process row survives until the last measure of this table.
+/// entry per member row survives until the last measure of this table.
 #[derive(Default)]
 pub(crate) struct SelectedStatuses {
     /// Whether the statuses were gathered or the column refused, none before the first read.
@@ -231,7 +308,7 @@ impl SelectedStatuses {
                     statuses.push((row, u16_from_usize(tick), status));
                 }
             });
-            assert!(self.statuses.len() <= PROCESS_ROWS_MAX);
+            assert!(self.statuses.len() <= MEMBER_ROWS_MAX);
             self.gathered = Some(match read {
                 Ok(()) => Ok(()),
                 Err(ReadError::Refused) => Err(Refusal),

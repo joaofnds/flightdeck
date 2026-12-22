@@ -11,7 +11,8 @@ use crate::bounds::{
 };
 use crate::column::Entry;
 use crate::open_file::{
-    DecodedCoalition, DecodedEvent, DecodedProcess, DecodedSecond, FileProcess, FileProgram,
+    DecodedCoalition, DecodedEvent, DecodedProcess, DecodedSecond, FileCoalition, FileProcess,
+    FileProgram,
 };
 use crate::second::{Label, MachineValue, NetworkRow, PROCESS_GAUGES, ProcessIdentity, Tick};
 
@@ -20,7 +21,7 @@ const DECODED: usize = FACTS_BYTES_MAX
     + PROGRAMS_MAX * size_of::<FileProgram>()
     + PROGRAM_TEXT_BYTES_MAX
     + PROCESS_ROWS_MAX * (size_of::<FileProcess>() + size_of::<DecodedProcess>())
-    + COALITION_ROWS_MAX * (size_of::<u64>() + size_of::<DecodedCoalition>())
+    + COALITION_ROWS_MAX * (size_of::<FileCoalition>() + size_of::<DecodedCoalition>())
     + LABELS_MAX * size_of::<Label>()
     + LABEL_TEXT_BYTES_MAX
     + SECONDS_MAX * (size_of::<Tick>() + size_of::<DecodedSecond>())

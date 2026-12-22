@@ -128,9 +128,11 @@ states and the GPU's energy; and the SMC's temperatures and fans. Then it lists 
 and reconciles that listing with the tracker before reading the processes in PID order.
 Otherwise a listing taken before a fork could undo a later discovery and cause a second
 start for the same process on the next tick. The collector drains the tick's events and
-reads the resource coalitions those processes belong to. Every reading of the tick carries
-the same tick number and the clocks taken at its start, so readings of one second join on
-equality.
+reads the resource coalitions those processes belong to. It names a program for each coalition
+none of whose processes gave the tick a reading, so that the coalition's totals count for that
+program's App ([recording-format.md](recording-format.md), What one second holds). Every reading
+of the tick carries the same tick number and the clocks taken at its start, so readings of one
+second join on equality.
 
 A fork notice identifies the parent. The recorder has to find the child before it
 disappears. While acquisition reads sensors, reads coalitions or appends a second,
@@ -365,12 +367,15 @@ in total, and Reading the kernel is what costs CPU).
 
 **Coalitions catch some of what the process reads miss.** A resource coalition's CPU time,
 energy, disk bytes and GPU time include tasks that have exited, and every coalition answers
-without root, root's included. So the cost of a short process, or of one that refuses to be read,
-lands in its coalition's totals, provided the collector learned that coalition from a process it
-listed or saw start. A coalition whose processes are all gone before a rescan is never read, a
-coalition with no process left is dropped, and 8 to 74% of the GPU's active time was charged to
-no coalition (Coalitions keep what polling misses). The call has no SDK header and its struct
-layout comes from XNU's source, so a macOS update can break it.
+without root, root's included. So the cost of a short process, or of one that refuses to be
+read, lands in its coalition's totals, provided the collector learned that coalition from a
+process it listed or saw start. The Apps count those totals only where no process of the
+coalition gave a reading, since they do not say which share a read process already counted, so
+what a short process of a readable App used can still show in no App. A coalition whose
+processes are all gone before a rescan is never read, a coalition with no process left is
+dropped, and 8 to 74% of the GPU's active time was charged to no coalition (Coalitions keep
+what polling misses). The call has no SDK header and its struct layout comes from XNU's
+source, so a macOS update can break it.
 
 **Buffers sized at startup, no allocation of its own per tick.** Every buffer the collector owns
 is sized at startup from the machine's limits (`kern.maxproc` for the pid list, the core count,
@@ -445,7 +450,10 @@ collector tries again after 60 ticks. The rest of the recording continues.
 
 Without root, about a third of processes, those of other users such as `launchd` and
 `WindowServer`, refuse `proc_pid_rusage`. Their starts and exits still arrive through kqueue
-and part of their usage through coalition totals.
+and their CPU time, energy, disk bytes and wakeups through coalition totals, which count for the
+App of the coalition's oldest process. macOS totals no memory, threads or page-ins for a
+coalition, so those Apps have none. One coalition holds the kernel's own process and `launchd`,
+so `kernel_task` counts both.
 
 The retention period is one day unless set otherwise, in Settings or, for a collector run
 without the app, in `period` inside the recording, a file holding a whole number of seconds from
@@ -542,6 +550,7 @@ recording's state, which the app reads (`collector/src/files/told.rs`).
 - `collector/src/tracker.rs`: the kqueue watches, rescans and exit reads.
 - `collector/src/processes.rs`, `coalitions.rs`, `ioreport.rs`, `smc.rs`, `machine.rs`,
   `interfaces.rs`, `battery.rs`, `disks.rs`, `system.rs`: one source each.
+- `collector/src/coalitions/programs.rs`: the program whose App a coalition's totals count for.
 - `collector/src/programs/`: the executable path of each process.
 - `collector/src/identity.rs`: the identity of a process and the program it runs.
 - `collector/src/files.rs` and `files/fill.rs`: the run's program dictionary and the filling of

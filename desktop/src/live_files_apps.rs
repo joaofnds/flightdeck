@@ -69,7 +69,7 @@ const CHARTS: [AppChart; 4] = [
         measure: "cpu_ns",
         help: "CPU time of each App's processes per second, where 100% is one core, so an App \
             can pass 100%. The dashed All CPU line adds up every CPU's busy share on the same \
-            scale, the whole Mac's CPU, which counts kernel time too.",
+            scale, the whole Mac's CPU, which also counts work that belongs to no App.",
         total: Some(WholeMacTotal {
             name: "All CPU",
             resource: None,

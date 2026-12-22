@@ -1,5 +1,5 @@
 use super::{AppGrouping, KeyKind, slice};
-use crate::open_file::{DecodedFile, FileProcess, FileProgram};
+use crate::open_file::{DecodedFile, FileCoalition, FileProcess, FileProgram};
 use crate::second::ProcessIdentity;
 
 /// Adds a program of `name`, run from `bundle` where it has one, to `file`.
@@ -108,4 +108,64 @@ fn an_app_s_process_groups_are_its_executables() {
     assert_eq!(groups[1], groups[4]);
     assert_ne!(groups[1], groups[2]);
     assert_eq!(grouping.groups[usize::try_from(groups[1]).unwrap()].app, 0);
+}
+
+#[test]
+fn a_coalition_joins_the_app_and_process_group_of_its_program() {
+    // Goal: a coalition whose program a second gave counts for that program's App and process
+    // group, as a process of it does.
+    // Method: name one coalition for the program of Brave's helpers and one for claude, and
+    // compare their App and group with a process's of the same program.
+    let mut file = file();
+    file.tables.coalitions = vec![
+        FileCoalition {
+            id: 40,
+            program: Some(1),
+        },
+        FileCoalition {
+            id: 41,
+            program: Some(0),
+        },
+    ];
+    let mut grouping = AppGrouping::new();
+
+    grouping.group(&file.tables);
+
+    assert_eq!(
+        grouping.coalition_app,
+        [Some(grouping.process_app[1]), Some(grouping.process_app[0])]
+    );
+    assert_eq!(
+        grouping.coalition_group,
+        [
+            Some(grouping.process_group[1]),
+            Some(grouping.process_group[0])
+        ]
+    );
+}
+
+#[test]
+fn a_coalition_with_no_program_joins_no_app() {
+    // Goal: a coalition whose processes were read counts for no App, not even the ungrouped one,
+    // since its processes already count for theirs.
+    // Method: group a file whose processes all have a program and whose one coalition has none.
+    let mut file = DecodedFile::new();
+    let claude = program(&mut file, "claude", None);
+    process(&mut file, Some(claude));
+    file.tables.coalitions = vec![FileCoalition {
+        id: 40,
+        program: None,
+    }];
+    let mut grouping = AppGrouping::new();
+
+    grouping.group(&file.tables);
+
+    assert_eq!(grouping.coalition_app, [None]);
+    assert_eq!(grouping.coalition_group, [None]);
+    assert!(
+        grouping
+            .apps
+            .iter()
+            .all(|app| app.kind != KeyKind::Ungrouped)
+    );
 }

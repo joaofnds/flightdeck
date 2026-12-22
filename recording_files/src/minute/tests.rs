@@ -86,6 +86,7 @@ fn second_at(second: &mut Second, offset: u64, processes: u64) {
     }
     second.coalitions.push(SecondCoalition {
         coalition: 5,
+        program: PROGRAM_UNREAD,
         usage: Usage::read(
             [0, 0, offset * 7, 0, 0, 0, 0, 0, 0].map(|value| i64::try_from(value).unwrap()),
         ),
@@ -213,6 +214,7 @@ fn open_minute_of_coalitions(seconds: u64, processes: u64, coalitions: u64) -> D
         for coalition in 0..coalitions {
             second.coalitions.push(SecondCoalition {
                 coalition: 100 + coalition,
+                program: PROGRAM_UNREAD,
                 usage: Usage::read(
                     [offset, coalition, offset * coalition, 0, 1, 2, 3, 4, 5]
                         .map(|value| i64::try_from(value).unwrap()),
@@ -286,10 +288,62 @@ reads_back_cases! {
         open_minute(60, 2_000);
     a_sealed_minute_of_more_coalitions_than_processes_reads_back_as_its_open_file_held_it:
         open_minute_of_coalitions(60, 400, 700);
+    a_sealed_minute_of_coalitions_with_programs_reads_back_as_its_open_file_held_it:
+        open_minute_with(12, 3, |offset, second| {
+            second.coalitions[0].program = if offset % 3 == 0 { PROGRAM_UNREAD } else { 13 };
+        });
     a_sealed_minute_whose_apps_seconds_take_several_passes_reads_back_as_its_open_file_held_it:
         open_minute_of_many_apps();
     a_sealed_minute_of_every_whole_mac_reading_reads_back_as_its_open_file_held_it:
         open_minute_of_lines();
+}
+
+#[test]
+fn a_minute_whose_coalitions_name_no_program_holds_no_column_of_them() {
+    // Goal: the recorder writes a minute without a named coalition as earlier builds did, so
+    // the reader that takes their files, which lack the column, is the one its own files use.
+    // Method: seal a minute whose coalition names no program and one whose coalition does with
+    // one encoder, then the first again, and look for the column in each.
+    let unnamed = open_minute(2, 3);
+    let named = open_minute_with(2, 3, |_offset, second| second.coalitions[0].program = 1);
+    let mut encoder = MinuteEncoder::new();
+    let mut holds = |open: &DecodedFile| {
+        let mut bytes = Vec::new();
+        encoder.encode(open, 1_234, &mut bytes).unwrap();
+        let (columns, _) = columns_of(&bytes, super::MINUTE_MAGIC);
+        columns
+            .iter()
+            .any(|column| column.id == super::ids::COALITION_PROGRAMS)
+    };
+
+    let held = [holds(&unnamed), holds(&named), holds(&unnamed)];
+
+    assert_eq!(held, [false, true, false]);
+}
+
+fn refuses_coalition_programs(edit: impl FnOnce(&mut Vec<u64>), count: impl FnOnce(u32) -> u32) {
+    let open = open_minute_with(1, 3, |_offset, second| second.coalitions[0].program = 1);
+    let bytes = with_column_values(&sealed(&open), super::ids::COALITION_PROGRAMS, edit, count);
+    let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
+
+    let read = minute.decode_whole(bytes.as_slice(), &mut DecodedFile::new());
+
+    assert_eq!(read, Err(crate::ReadError::Refused));
+}
+
+#[test]
+fn a_coalition_program_outside_the_program_table_is_refused() {
+    refuses_coalition_programs(|values| values[0] = 4, |count| count);
+}
+
+#[test]
+fn coalition_programs_of_fewer_coalitions_than_the_table_are_refused() {
+    refuses_coalition_programs(Vec::clear, |_count| 0);
+}
+
+#[test]
+fn coalition_programs_followed_by_another_value_are_refused() {
+    refuses_coalition_programs(|values| values.push(0), |count| count);
 }
 
 #[test]
@@ -881,6 +935,41 @@ fn a_member_cannot_move_to_another_populated_span() {
     }
 }
 
+/// Checks that a minute gives its members with its members column rewritten as it was, and is
+/// refused with `edit` made to its one coalition's status.
+fn refuses_a_coalition_member(edit: fn(&mut u64)) {
+    let open = open_minute_with(1, 3, |_offset, second| second.coalitions[0].program = 1);
+    let valid = sealed(&open);
+    let apps = open.tables.programs.len();
+    // Each of the three processes and then the coalition gives its App, its group, its one
+    // second, the second and the status, and is one row.
+    let read_with = |edit: fn(&mut u64)| {
+        let members = super::ids::MEMBERS;
+        let bytes = with_column_values(&valid, members, |values| edit(&mut values[19]), |_| 4);
+        let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
+        minute
+            .app_summaries(bytes.as_slice(), (0, false), apps)
+            .map(|_summaries| ())
+    };
+
+    let unchanged = read_with(|_status| {});
+    let changed = read_with(edit);
+
+    assert_eq!(unchanged, Ok(()));
+    assert_eq!(changed, Err(crate::ReadError::Refused));
+}
+
+#[test]
+fn a_coalition_with_a_status_of_memory_is_refused() {
+    // Resident memory is measure 1, whose two bits follow the span's three and the CPU's two.
+    refuses_a_coalition_member(|status| *status |= 1 << 5);
+}
+
+#[test]
+fn a_member_with_a_status_past_the_coalition_s_mark_is_refused() {
+    refuses_a_coalition_member(|status| *status |= 1 << 24);
+}
+
 #[test]
 fn an_empty_app_summary_cannot_hide_a_recorded_member() {
     // Goal: a damaged summary cannot silently discard the measurements or losses of a member.
@@ -1242,6 +1331,8 @@ allocates_nothing_cases! {
     a_seal_of_a_thousand_processes_allocates_nothing: open_minute(60, 1_000);
     a_seal_of_more_coalitions_than_processes_allocates_nothing:
         open_minute_of_coalitions(60, 400, 700);
+    a_seal_of_coalitions_with_programs_allocates_nothing:
+        open_minute_with(60, 400, |_offset, second| second.coalitions[0].program = 13);
     a_seal_whose_apps_seconds_take_several_passes_allocates_nothing: open_minute_of_many_apps();
 }
 
@@ -1745,7 +1836,7 @@ refused_group_seconds_cases! {
         },
         |count| count;
     refuses_a_group_second_of_more_members_than_a_second_holds:
-        |values| values[3] = u64::try_from(crate::bounds::SECOND_PROCESSES_MAX).unwrap(),
+        |values| values[3] = u64::try_from(crate::bounds::SECOND_MEMBERS_MAX).unwrap(),
         |count| count;
     refuses_a_group_second_summing_past_what_a_minute_holds:
         |values| {
@@ -1785,11 +1876,11 @@ macro_rules! group_seconds_at_a_bound_cases {
 
 group_seconds_at_a_bound_cases! {
     reads_a_group_second_of_as_many_members_as_a_second_holds:
-        |values| values[3] = u64::try_from(crate::bounds::SECOND_PROCESSES_MAX - 1).unwrap(),
+        |values| values[3] = u64::try_from(crate::bounds::SECOND_MEMBERS_MAX - 1).unwrap(),
         AppSecond {
             known_sum: 1 << 20,
             known: 1,
-            unknown: u32::try_from(crate::bounds::SECOND_PROCESSES_MAX - 1).unwrap(),
+            unknown: u32::try_from(crate::bounds::SECOND_MEMBERS_MAX - 1).unwrap(),
         };
     reads_a_group_second_summing_what_a_minute_holds:
         |values| {
@@ -2001,6 +2092,7 @@ fn each_column_id_names_the_column_it_was_made_for() {
         (ids::PROGRAMS, Column::Programs),
         (ids::PROCESSES, Column::Processes),
         (ids::COALITIONS, Column::Coalitions),
+        (ids::COALITION_PROGRAMS, Column::CoalitionPrograms),
         (ids::LABELS, Column::Labels),
         (ids::PROCESS_PRESENCE, Column::ProcessPresence),
         (ids::PROCESS_ABSENCES, Column::ProcessAbsences),
@@ -2364,6 +2456,7 @@ fn two_ticks_of_coalitions() -> DecodedFile {
         for coalition in owners {
             second.coalitions.push(SecondCoalition {
                 coalition,
+                program: PROGRAM_UNREAD,
                 usage: Usage::read([0; crate::second::COALITION_READINGS]),
             });
         }

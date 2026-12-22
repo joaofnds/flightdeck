@@ -8,7 +8,8 @@ use crate::live_dashboard::LiveDashboard;
 pub struct Executable {
     pub key: String,
     pub name: String,
-    pub instances: u32,
+    /// The group's processes, none where macOS refused each and gave their coalition's totals.
+    pub instances: Option<u32>,
     pub cpu_ns: Subtotal,
     pub energy_nj: Subtotal,
     pub resident_bytes: Subtotal,
@@ -53,6 +54,8 @@ pub const COLUMNS: [&str; 7] = [
 pub(crate) const ROW_UNAVAILABLE: &str = "Executable unavailable";
 /// The reading of a cell whose reading is missing, which the prototype marks so.
 const MISSING: &str = "—";
+/// What a count of processes reads where macOS refused each of them.
+pub(crate) const REFUSED: &str = "Refused";
 /// The index of Disk I/O in `COLUMNS`.
 const DISK_COLUMN: usize = 3;
 const PROCESS_ROWS_MAX: usize = 512;
@@ -92,7 +95,7 @@ impl Executable {
         Self {
             key,
             name,
-            instances: 0,
+            instances: None,
             cpu_ns: Subtotal::default(),
             energy_nj: Subtotal::default(),
             resident_bytes: Subtotal::default(),
@@ -114,6 +117,12 @@ impl Executable {
             cpu_ns,
             elapsed_ns: self.elapsed_ns?,
         })
+    }
+
+    /// How many processes the group stands for, as its row reads it.
+    pub(crate) fn instances_text(&self) -> String {
+        self.instances
+            .map_or_else(|| REFUSED.into(), |instances| instances.to_string())
     }
 
     /// Process groups use the same memory and power units as the App they belong to.
@@ -238,7 +247,8 @@ impl LiveDashboard {
             .role(gpui::Role::Button)
             .aria_label(format!(
                 "{}; {} instances; {selection_help}",
-                group.name, group.instances,
+                group.name,
+                group.instances_text(),
             ))
             .aria_selected(selected)
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -249,7 +259,7 @@ impl LiveDashboard {
             .child(crate::live_panel_table::cells(
                 [
                     group.name.clone(),
-                    group.instances.to_string(),
+                    group.instances_text(),
                     cpu,
                     resident,
                     footprint,

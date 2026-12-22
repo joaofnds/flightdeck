@@ -1141,6 +1141,7 @@ fn an_unrelated_coalition_column_cannot_hide_a_process() {
     record_lifetime(&path, |_, second| {
         second.coalitions.push(crate::second::SecondCoalition {
             coalition: 7,
+            program: crate::second::PROGRAM_UNREAD,
             usage: crate::second::Usage::read([0; crate::second::COALITION_READINGS]),
         });
     });

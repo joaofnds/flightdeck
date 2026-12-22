@@ -4,10 +4,11 @@ use std::sync::LazyLock;
 use model::programs::Program;
 
 use super::{
-    Appended, DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader, OpenRead, OpenTables,
+    Appended, DecodedFile, FileCoalition, OpenFileReader, OpenFileWriter, OpenHeader, OpenRead,
+    OpenTables,
 };
 use crate::allocator_count::allocator_calls_in;
-use crate::bounds::{PROCESS_ROWS_MAX, RECORD_HEAD_BYTES};
+use crate::bounds::{PROCESS_ROWS_MAX, PROGRAMS_MAX, RECORD_HEAD_BYTES};
 use crate::second::{
     Absence, Attribution, EventKind, ExitNoticed, Label, MachineValue, NetworkBytes, NetworkRow,
     PROCESS_READINGS, PROGRAM_UNREAD, ProcessIdentity, ProgramUnavailable, RESIDENT_BYTES, Second,
@@ -71,6 +72,15 @@ fn process(unique_id: u64, program: u32, cpu: i64, resident: i64) -> SecondProce
         program,
         usage: Usage::read(values),
         attribution: Attribution::App,
+    }
+}
+
+/// A coalition that spent 30 ns of CPU time and whose totals count for the App of `program`.
+fn coalition(coalition: u64, program: u32) -> SecondCoalition {
+    SecondCoalition {
+        coalition,
+        program,
+        usage: Usage::read([1, 0, 30, 0, 0, 0, 0, 0, 0]),
     }
 }
 
@@ -183,10 +193,7 @@ fn a_second_reads_back_as_it_was_written() {
         .usage
         .withhold(USER_NS, Absence::WentBack);
     second.processes[2].attribution = Attribution::WithheldAcrossExec;
-    second.coalitions.push(SecondCoalition {
-        coalition: 41,
-        usage: Usage::read([1, 0, 30, 0, 0, 0, 0, 0, 0]),
-    });
+    second.coalitions.push(coalition(41, PROGRAM_UNREAD));
     second.events.push(SecondEvent {
         exit: None,
         number: 9,
@@ -210,7 +217,13 @@ fn a_second_reads_back_as_it_was_written() {
     }
     assert_eq!(file.machine[2..4], second.machine[..]);
     assert_eq!(file.coalition_rows[0].usage, second.coalitions[0].usage);
-    assert_eq!(file.tables.coalitions, [41]);
+    assert_eq!(
+        file.tables.coalitions,
+        [FileCoalition {
+            id: 41,
+            program: None
+        }]
+    );
     let event = file.events[0];
     let written_event = second.events[0];
     assert_eq!(
@@ -242,10 +255,7 @@ fn a_recovery_read_keeps_the_rows_an_ordinary_read_keeps() {
     writer.begin(&header(), &mut sink).unwrap();
     for offset in 0..3 {
         second_at(&mut second, offset, 3);
-        second.coalitions.push(SecondCoalition {
-            coalition: 41,
-            usage: Usage::read([1, 0, 30, 0, 0, 0, 0, 0, 0]),
-        });
+        second.coalitions.push(coalition(41, PROGRAM_UNREAD));
         if offset == 1 {
             second.events.push(SecondEvent {
                 exit: None,
@@ -273,6 +283,129 @@ fn a_recovery_read_keeps_the_rows_an_ordinary_read_keeps() {
     assert_eq!(recovery.coalition_rows.len(), 2);
     assert_eq!(recovery.events.len(), 1);
     assert_eq!(recovery.process_rows.capacity(), PROCESS_ROWS_MAX);
+}
+
+#[test]
+fn a_coalition_keeps_the_program_each_second_gave_it() {
+    // Goal: a coalition counts for its program's App only in the seconds that name the program,
+    // so a second in which one of its processes was read never counts it twice.
+    // Method: write a coalition with its program, then without one, then with it again, and
+    // read what each second's row names.
+    let mut second = Second::new();
+    let mut writer = OpenFileWriter::new();
+    let mut sink = Vec::new();
+    writer.begin(&header(), &mut sink).unwrap();
+    for (offset, program) in [(0, 1_005), (1, PROGRAM_UNREAD), (2, 1_005)] {
+        second_at(&mut second, offset, 1);
+        second.coalitions.push(coalition(41, program));
+        writer.append(&second, programs, &mut sink).unwrap();
+    }
+
+    let (file, recovered) = read(&sink);
+
+    assert!(!recovered.stopped_early);
+    let named = FileCoalition {
+        id: 41,
+        program: Some(1),
+    };
+    let unnamed = FileCoalition {
+        id: 41,
+        program: None,
+    };
+    let rows = file.coalition_rows.iter();
+    let rows: Vec<_> = rows
+        .map(|row| file.tables.coalitions[crate::convert::usize_from_u32(row.coalition)])
+        .collect();
+    assert_eq!(rows, [named, unnamed, named]);
+    let program = &file.tables.programs[1];
+    assert_eq!(
+        DecodedFile::text(&file.tables.program_text, &program.executable_name),
+        programs(1_005).executable_name
+    );
+}
+
+#[test]
+fn a_file_whose_program_table_is_nearly_full_asks_for_a_new_part_before_a_coalition_s_program() {
+    // Goal: a coalition's program takes a place in the file's program table as a process's does,
+    // so a second whose coalitions name more programs than the table has left goes to a new part
+    // rather than leaving a program out.
+    // Method: fill the table but for one place, then append a second whose two coalitions name
+    // two new programs.
+    let mut second = Second::new();
+    let mut writer = OpenFileWriter::new();
+    let mut sink = Vec::new();
+    let named = u32::try_from(PROGRAMS_MAX).unwrap() - 1;
+    writer.begin(&header(), &mut sink).unwrap();
+    second_at(&mut second, 0, 0);
+    let one_name = |_entry: u32| programs(0);
+    for program in 0..named {
+        second
+            .processes
+            .push(process(u64::from(program) + 1, program, 0, 0));
+    }
+    writer.append(&second, one_name, &mut sink).unwrap();
+    second_at(&mut second, 1, 0);
+    second.coalitions.push(coalition(41, named));
+    second.coalitions.push(coalition(42, named + 1));
+
+    let appended = writer.append(&second, one_name, &mut sink).unwrap();
+
+    assert!(matches!(appended, Appended::NewPartNeeded));
+}
+
+#[test]
+fn a_file_written_before_coalitions_named_a_program_reads_as_it_did() {
+    // Goal: a recording keeps the open files of earlier builds, so the item those builds wrote
+    // for a coalition still reads, as a coalition of no program.
+    // Method: read a literal pair of that item and its row, framed by the production encoder.
+    let mut sink = Vec::new();
+    let mut writer = OpenFileWriter::new();
+    writer.begin(&header(), &mut sink).unwrap();
+    let mut second = Second::new();
+    second_at(&mut second, 0, 0);
+    writer
+        .item(&mut sink, |out| {
+            super::tick_encode(&second, out)?;
+            out.bytes(&[4, 41, 8, 0, 8])
+        })
+        .unwrap();
+    writer.flush_piece(super::PIECE_LAST, &mut sink).unwrap();
+
+    let (file, recovered) = read(&sink);
+
+    assert!(!recovered.stopped_early);
+    assert_eq!(
+        file.tables.coalitions,
+        [FileCoalition {
+            id: 41,
+            program: None
+        }]
+    );
+    assert_eq!(file.coalition_rows.len(), 1);
+}
+
+#[test]
+fn a_coalition_of_a_program_the_file_does_not_hold_invalidates_the_whole_tick() {
+    // Goal: a coalition names only a program the file already named, so a reader never indexes
+    // past the file's program table.
+    // Method: read a literal item that names program 0 in a file of no program.
+    let mut sink = Vec::new();
+    let mut writer = OpenFileWriter::new();
+    writer.begin(&header(), &mut sink).unwrap();
+    let mut second = Second::new();
+    second_at(&mut second, 0, 0);
+    writer
+        .item(&mut sink, |out| {
+            super::tick_encode(&second, out)?;
+            out.bytes(&[12, 41, 0])
+        })
+        .unwrap();
+    writer.flush_piece(super::PIECE_LAST, &mut sink).unwrap();
+
+    let (file, recovered) = read(&sink);
+
+    assert!(recovered.stopped_early);
+    assert!(file.seconds.is_empty());
 }
 
 #[test]

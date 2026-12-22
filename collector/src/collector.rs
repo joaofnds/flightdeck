@@ -5,10 +5,12 @@ use recording_files::second::Second;
 
 use crate::battery::Battery;
 use crate::clock::Timebase;
+use crate::coalitions::programs::CoalitionPrograms;
 use crate::coalitions::{self, Coalitions};
 use crate::cost::{Meter, Snapshot, Source};
 use crate::disks::Disks;
 use crate::files::{FilesDictionary, SecondFill};
+use crate::identity::ProgramReference;
 use crate::interfaces::Interfaces;
 use crate::ioreport::{ACTIVE_STATES_MAX, IOReport};
 use crate::machine::{self, Machine};
@@ -44,6 +46,7 @@ pub struct Collector {
     pub processes: Sweep,
     pub identities: programs::sweep::Sweep,
     pub coalitions: Coalitions,
+    coalition_programs: CoalitionPrograms,
     /// Scratch for a fresh listing after a dropped start. The sweep still needs its own list.
     coalition_listing: Vec<i32>,
     events: Vec<Event>,
@@ -138,6 +141,7 @@ impl Collector {
             processes: Sweep::new(limits.process_limit),
             identities: programs::sweep::Sweep::new(limits.process_limit),
             coalitions: Coalitions::new(timebase, coalition_limit),
+            coalition_programs: CoalitionPrograms::new(limits.process_limit),
             coalition_listing: processes::pid_list(limits.process_limit),
             // The tracker holds at most this many events a tick, so a tick's events fit.
             events: Vec::with_capacity(limits.events_per_tick_max),
@@ -184,6 +188,12 @@ impl Collector {
     #[must_use]
     pub(crate) fn swept_chunks(&self) -> &[SweptChunk] {
         &self.swept
+    }
+
+    /// The program of `coalition` where the last tick read none of its processes, none after a
+    /// tick read without identities.
+    pub(crate) fn coalition_program(&self, coalition: u64) -> Option<ProgramReference> {
+        self.coalition_programs.program_of(coalition)
     }
 
     /// What the tracker counted in the last tick, such as the events it dropped.
@@ -266,12 +276,13 @@ impl Collector {
 
     /// A program interned since the drain is marked as named until this reclaim. The
     /// next drain brings its event into a second before another reclaim can take place.
-    pub fn reclaim_programs(&self, second: &Second, fill: &SecondFill) -> io::Result<()> {
+    pub fn reclaim_programs(&mut self, second: &Second, fill: &SecondFill) -> io::Result<()> {
         let mut tracking = self.follower.acquire()?;
         let Some(dictionary) = &mut tracking.dictionary else {
             return Err(io::ErrorKind::InvalidInput.into());
         };
         dictionary.reclaim(second, fill);
+        self.coalition_programs.clear();
         Ok(())
     }
 
@@ -385,7 +396,7 @@ impl Collector {
         if dictionary.is_some() || self.follower.acquire()?.dictionary.is_some() {
             self.read_processes_with_identity(
                 meter,
-                dictionary,
+                dictionary.as_deref_mut(),
                 |tracker, capture, meter, dictionary| {
                     tracker.poll_with_identity(meter, capture, dictionary)
                 },
@@ -408,6 +419,9 @@ impl Collector {
                 &mut self.coalition_listing,
                 &mut self.coalitions,
             )
+        })?;
+        meter.measure(Source::Coalitions, || {
+            self.read_coalition_programs(dictionary)
         })?;
 
         assert!(!self.listing.is_empty());
@@ -439,6 +453,31 @@ impl Collector {
             tracking.tracker.set_event_room(EVENTS_PER_TICK_MAX);
             Ok(())
         })
+    }
+
+    /// Names each coalition none of whose processes the tick read. A caller's dictionary lasts
+    /// one tick, so no program named in it is kept for the next.
+    fn read_coalition_programs(
+        &mut self,
+        supplied: Option<&mut (dyn ProgramDictionary + '_)>,
+    ) -> io::Result<()> {
+        let mut tracking = self.follower.acquire()?;
+        let dictionary: &mut dyn ProgramDictionary = match (&mut tracking.dictionary, supplied) {
+            (Some(names), None) => names,
+            (None, supplied) => {
+                self.coalition_programs.clear();
+                match supplied {
+                    Some(names) => names,
+                    None => return Ok(()),
+                }
+            }
+            (Some(_), Some(_)) => unreachable!("a sweep and its notices share one dictionary"),
+        };
+        self.coalition_programs.update(
+            self.identities.observations(),
+            (&self.events, &self.event_identities),
+            dictionary,
+        )
     }
 
     fn read_inner_optional<'dictionary>(
@@ -762,6 +801,33 @@ mod tests {
         assert_eq!(reclaim.unwrap_err().kind(), io::ErrorKind::InvalidInput);
         let programs = collector.programs();
         assert!(matches!(programs, Err(error) if error.kind() == io::ErrorKind::InvalidInput));
+    }
+
+    #[test]
+    fn a_coalition_is_named_in_the_dictionary_lent_for_the_tick() {
+        // Goal: a program's number means nothing in another dictionary.
+        // Method: lend one dictionary, then another that numbered a program of its own first,
+        // and look up launchd's coalition, which holds only launchd and the kernel, in it.
+        let mut collector = collector_now();
+        let mut meter = Meter::default();
+        collector
+            .read_with_identity(&mut meter, &mut FilesDictionary::new())
+            .unwrap();
+        let mut dictionary = FilesDictionary::new();
+        let other = crate::identity::ProgramBytes {
+            executable_name: b"other",
+            app_path: None,
+        };
+        dictionary.intern_program(&other, &mut None).unwrap();
+
+        collector
+            .read_with_identity(&mut meter, &mut dictionary)
+            .unwrap();
+
+        let launchd = coalitions::coalition_of(1).unwrap().unwrap();
+        let program = collector.coalition_program(launchd).unwrap();
+        let name = dictionary.program(program.number()).executable_name;
+        assert_eq!(name, b"kernel_task");
     }
 
     #[test]

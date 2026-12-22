@@ -5,7 +5,8 @@ use std::sync::Arc;
 use num_traits::ToPrimitive;
 use recording_files::ReadError;
 use recording_files::apps::KeyKind;
-use recording_files::read::{Points, RankedOwners, ReadingName};
+use recording_files::read::{Evidence, OwnerReading, Points, RankedOwners, ReadingName};
+use recording_files::summary::MEASURES;
 
 use super::FilesError;
 use crate::live_projection::{AppsPower, app_name, measure_index};
@@ -51,7 +52,7 @@ pub fn second_apps(
         unavailable: app_count,
         overflowed: 0,
         partial: 0,
-        evidence: recording_files::read::Evidence::default(),
+        evidence: Evidence::default(),
     });
     for (ranking, apps) in metrics.iter_mut().zip(&ranked) {
         if let Some(apps) = apps {
@@ -147,18 +148,44 @@ fn second_apps_rank(
 
 /// A failed column can lose every owner name. The other columns still name the rows
 /// that need the explanation. The loss supplies no members and no measured zero.
-pub(super) fn column_loss(apps: &RankedOwners) -> Option<recording_files::read::OwnerReading> {
+pub(super) fn column_loss(apps: &RankedOwners) -> Option<OwnerReading> {
     let evidence = apps.evidence();
     if !apps.ranked().is_empty() || !evidence.incomplete() {
         return None;
     }
-    Some(recording_files::read::OwnerReading {
+    Some(OwnerReading {
         value: None,
         sum: 0,
         known: Some(0),
         unknown: 0,
         evidence,
     })
+}
+
+/// What an owner reads under a measure macOS gives of each process alone, where it refused each
+/// of the owner's processes and gave their coalition's totals.
+pub(super) const REFUSED: OwnerReading = OwnerReading {
+    value: None,
+    sum: 0,
+    known: Some(0),
+    unknown: 0,
+    evidence: Evidence {
+        measured: 0,
+        missing: 0,
+        refused: 1,
+        dropped: 0,
+    },
+};
+
+/// The processes of an owner that `reading`, of the measure at `measure` in `MEASURES`, counts,
+/// known or not, none where it counts none. A measure a coalition has too counts the coalition
+/// beside the processes, so it tells no count of them.
+pub(super) fn processes_counted(measure: usize, reading: &OwnerReading) -> Option<u64> {
+    if !MEASURES[measure].coalition_readings.is_empty() {
+        return None;
+    }
+    let count = reading_known(reading.known).strict_add(reading.unknown);
+    (count > 0).then_some(count)
 }
 
 /// `count`, a count of one second's Apps or processes, in the width a card counts in, refused as

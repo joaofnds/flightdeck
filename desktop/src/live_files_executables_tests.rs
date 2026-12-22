@@ -135,7 +135,7 @@ fn a_process_group_counts_its_processes_and_marks_a_reading_some_of_them_lack() 
         )
         .unwrap();
 
-    let cpu: Vec<(String, u32, String)> = chart
+    let cpu: Vec<(String, Option<u32>, String)> = chart
         .executables
         .iter()
         .map(|group| {
@@ -146,7 +146,7 @@ fn a_process_group_counts_its_processes_and_marks_a_reading_some_of_them_lack() 
             )
         })
         .collect();
-    assert_eq!(cpu, [("surge".to_owned(), 2, "200.0% *".to_owned())]);
+    assert_eq!(cpu, [("surge".to_owned(), Some(2), "200.0% *".to_owned())]);
 }
 
 #[gpui::test]
@@ -296,7 +296,7 @@ fn steady_table() -> Vec<TableRow> {
 }
 
 /// A row of the table: its group's key, its name, its processes and its cells.
-type TableRow = (String, String, u32, [String; COLUMNS.len()]);
+type TableRow = (String, String, Option<u32>, [String; COLUMNS.len()]);
 
 /// The table's rows the files gave: each group's key, its name, its processes and its cells.
 fn table_rows(chart: &FilesChart) -> Vec<TableRow> {
@@ -316,7 +316,12 @@ fn table_rows(chart: &FilesChart) -> Vec<TableRow> {
 
 /// The row of the group of one process keyed `key` and named `name`, whose cells are `cells`.
 fn row(key: &str, name: &str, cells: [&str; COLUMNS.len()]) -> TableRow {
-    (key.to_owned(), name.to_owned(), 1, cells.map(str::to_owned))
+    (
+        key.to_owned(),
+        name.to_owned(),
+        Some(1),
+        cells.map(str::to_owned),
+    )
 }
 
 /// `process`'s readings in the places of a process's readings.

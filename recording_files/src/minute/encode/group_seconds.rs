@@ -9,13 +9,14 @@ use super::{
     second_of,
 };
 use crate::Refusal;
+use crate::apps::AppGrouping;
 use crate::bounds::{MINUTE_SUM_MAX, SECONDS_MAX};
 use crate::column::Segments;
 use crate::convert::{u32_from_u64, usize_from_u32};
-use crate::minute::{SECONDS_BITMAP_WORDS, member_add};
-use crate::open_file::{DecodedProcess, Visit};
+use crate::minute::{SECONDS_BITMAP_WORDS, coalition_add, member_add};
+use crate::open_file::{DecodedCoalition, DecodedProcess, Visit};
 use crate::second::Tick;
-use crate::summary::{AppSecond, MEASURES};
+use crate::summary::{AppSecond, MEASURES, Measure};
 use crate::varint::{VARINT_BYTES_MAX, Writer};
 
 /// The values the staging keeps of one second of one group under one measure: its known sum,
@@ -27,16 +28,17 @@ const _: () = assert!(SECOND_VALUES * SECONDS_MAX <= STAGED_VALUES_MAX);
 
 /// What the columns of the groups' seconds read their values from: the minute's `rows`, which a
 /// pass stages into `values` where `plan` leaves room, checking each row against the census's
-/// `processes`, the groups by `process_group`, `groups` of them, over `seconds` seconds. A unit
-/// is one measure of one group, measure by measure, and `staged` holds the units a pass staged,
-/// each as `SECOND_VALUES` values for each second.
+/// `processes` and `coalitions`, the groups by `grouping`, `groups` of them, over `seconds`
+/// seconds. A unit is one measure of one group, measure by measure, and `staged` holds the units a
+/// pass staged, each as `SECOND_VALUES` values for each second.
 pub(super) struct GroupSecondsStaging<'pass, Rows: MinuteRows> {
     pub(super) rows: &'pass mut Rows,
     pub(super) plan: &'pass mut Plan,
     pub(super) staged: ReadingsStaged,
     pub(super) values: &'pass mut Vec<i64>,
     pub(super) processes: &'pass Owners,
-    pub(super) process_group: &'pass [u32],
+    pub(super) coalitions: &'pass Owners,
+    pub(super) grouping: &'pass AppGrouping,
     pub(super) groups: usize,
     pub(super) seconds: usize,
 }
@@ -86,21 +88,52 @@ impl<Rows: MinuteRows> GroupSecondsStaging<'_, Rows> {
             staged,
             groups: self.groups,
             processes: self.processes,
-            process_group: self.process_group,
+            coalitions: self.coalitions,
+            grouping: self.grouping,
             values: self.values,
         };
         self.rows.pass(&mut stage)
     }
 }
 
-/// A pass's visitor that adds each process row to its group's staged seconds.
+/// A pass's visitor that adds each process row, and each row of a coalition that counts for an
+/// App, to its group's staged seconds.
 struct GroupSecondsStage<'pass> {
     second: Option<usize>,
     staged: ReadingsStaged,
     groups: usize,
     processes: &'pass Owners,
-    process_group: &'pass [u32],
+    coalitions: &'pass Owners,
+    grouping: &'pass AppGrouping,
     values: &'pass mut [i64],
+}
+
+impl GroupSecondsStage<'_> {
+    /// Adds a member of group `group` in second `second` under each staged measure.
+    fn group_add(
+        &mut self,
+        group: u32,
+        second: usize,
+        add: impl Fn(&mut AppSecond, &Measure) -> Result<(), Refusal>,
+    ) -> Result<(), Refusal> {
+        for (index, measure) in MEASURES.iter().enumerate() {
+            let unit = index
+                .strict_mul(self.groups)
+                .strict_add(usize_from_u32(group));
+            if self.staged.holds(unit) {
+                let at = self
+                    .staged
+                    .values_of(unit)
+                    .start
+                    .strict_add(second.strict_mul(SECOND_VALUES));
+                let staged = &mut self.values[at..at.strict_add(SECOND_VALUES)];
+                let mut sum = unpacked(staged);
+                add(&mut sum, measure)?;
+                packed(sum, staged);
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Visit for GroupSecondsStage<'_> {
@@ -114,23 +147,21 @@ impl Visit for GroupSecondsStage<'_> {
         // seal (docs/recording-format.md, How a seal transposes).
         let second = second_of(self.second);
         self.processes.place(row.process, second)?;
-        let process = usize_from_u32(row.process);
-        let group = usize_from_u32(*self.process_group.get(process).ok_or(Refusal)?);
-        for (index, measure) in MEASURES.iter().enumerate() {
-            let unit = index.strict_mul(self.groups).strict_add(group);
-            if self.staged.holds(unit) {
-                let at = self
-                    .staged
-                    .values_of(unit)
-                    .start
-                    .strict_add(second.strict_mul(SECOND_VALUES));
-                let staged = &mut self.values[at..at.strict_add(SECOND_VALUES)];
-                let mut sum = unpacked(staged);
-                member_add(&mut sum, &row.usage, row.attribution, *measure)?;
-                packed(sum, staged);
-            }
-        }
-        Ok(())
+        let group = self.grouping.process_group[usize_from_u32(row.process)];
+        self.group_add(group, second, |sum, measure| {
+            member_add(sum, &row.usage, row.attribution, *measure)
+        })
+    }
+
+    fn coalition_row(&mut self, row: &DecodedCoalition) -> Result<(), Refusal> {
+        let second = second_of(self.second);
+        self.coalitions.place(row.coalition, second)?;
+        let Some(group) = self.grouping.coalition_group[usize_from_u32(row.coalition)] else {
+            return Ok(());
+        };
+        self.group_add(group, second, |sum, measure| {
+            coalition_add(sum, &row.usage, measure)
+        })
     }
 }
 

@@ -565,7 +565,7 @@ fn the_sweep_names_the_part_that_took_the_tick() {
         times.wall_ns = wall_ns;
         let outcome = acquired
             .record_append(
-                &run.collector,
+                &mut run.collector,
                 &mut run.appender,
                 &checkpoints,
                 super::TickDue {
@@ -621,7 +621,13 @@ fn a_failed_append_replaces_the_good_state_and_retries_with_the_same_sources() {
             next_deadline: u64::MAX,
         };
         run.acquisition
-            .record_append(&run.collector, &mut run.appender, &checkpoints, due, &times)
+            .record_append(
+                &mut run.collector,
+                &mut run.appender,
+                &checkpoints,
+                due,
+                &times,
+            )
             .unwrap();
 
         let report = run.acquisition.reporter.current;
