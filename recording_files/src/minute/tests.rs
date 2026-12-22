@@ -333,16 +333,22 @@ fn refuses_coalition_programs(edit: impl FnOnce(&mut Vec<u64>), count: impl FnOn
 
 #[test]
 fn a_coalition_program_outside_the_program_table_is_refused() {
+    // Goal: no index of a damaged minute reaches past its program table.
+    // Method: give the first coalition a program one past the last.
     refuses_coalition_programs(|values| values[0] = 4, |count| count);
 }
 
 #[test]
 fn coalition_programs_of_fewer_coalitions_than_the_table_are_refused() {
+    // Goal: every coalition of a minute that has the column says whether it names a program.
+    // Method: write the column empty.
     refuses_coalition_programs(Vec::clear, |_count| 0);
 }
 
 #[test]
 fn coalition_programs_followed_by_another_value_are_refused() {
+    // Goal: a reader takes no column longer than the coalition table.
+    // Method: write one value too many.
     refuses_coalition_programs(|values| values.push(0), |count| count);
 }
 
@@ -961,12 +967,16 @@ fn refuses_a_coalition_member(edit: fn(&mut u64)) {
 
 #[test]
 fn a_coalition_with_a_status_of_memory_is_refused() {
+    // Goal: macOS gives a coalition no memory total, so a file that claims one is damaged.
+    // Method: mark resident memory in a coalition's status.
     // Resident memory is measure 1, whose two bits follow the span's three and the CPU's two.
     refuses_a_coalition_member(|status| *status |= 1 << 5);
 }
 
 #[test]
 fn a_member_with_a_status_past_the_coalition_s_mark_is_refused() {
+    // Goal: a status holds no bit this build gives no meaning to.
+    // Method: set the bit after the coalition's mark.
     refuses_a_coalition_member(|status| *status |= 1 << 24);
 }
 

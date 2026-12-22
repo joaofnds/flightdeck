@@ -47,21 +47,29 @@ fn its_cpu_counts_for_its_program_s_app_in_an_open_minute() {
 
 #[test]
 fn its_cpu_counts_for_its_program_s_app_in_a_sealed_minute_s_seconds() {
+    // Goal: sealing a minute keeps the coalition's CPU in its App.
+    // Method: read the sealed minute at one second a reading.
     check_cpu(&sealed_apps("coalition-seconds", Level::Second, CPU));
 }
 
 #[test]
 fn its_cpu_counts_for_its_program_s_app_over_ten_seconds() {
+    // Goal: the older readings of a chart keep the coalition's CPU in its App.
+    // Method: read the sealed files at ten seconds a reading.
     check_cpu(&sealed_apps("coalition-ten", Level::TenSeconds, CPU));
 }
 
 #[test]
 fn its_cpu_counts_for_its_program_s_app_over_a_minute() {
+    // Goal: a chart of some hours keeps the coalition's CPU in its App.
+    // Method: read the sealed files at one minute a reading.
     check_cpu(&sealed_apps("coalition-minute", Level::Minute, CPU));
 }
 
 #[test]
 fn its_cpu_counts_for_its_program_s_app_over_ten_minutes() {
+    // Goal: a chart of some days keeps the coalition's CPU in its App.
+    // Method: read the sealed files at ten minutes a reading.
     check_cpu(&sealed_apps(
         "coalition-ten-minutes",
         Level::TenMinutes,
@@ -71,6 +79,8 @@ fn its_cpu_counts_for_its_program_s_app_over_ten_minutes() {
 
 #[test]
 fn its_cpu_counts_for_its_program_s_app_over_an_hour() {
+    // Goal: the widest readings keep the coalition's CPU in its App.
+    // Method: read the sealed files at one hour a reading.
     check_cpu(&sealed_apps("coalition-hour", Level::Hour, CPU));
 }
 
@@ -87,6 +97,8 @@ fn its_app_has_no_memory_reading_in_an_open_minute() {
 
 #[test]
 fn its_app_has_no_memory_reading_in_a_sealed_minute_s_seconds() {
+    // Goal: sealing a minute gives the App no memory and counts none as unread.
+    // Method: read the sealed minute at one second a reading.
     check_memory(&sealed_apps(
         "coalition-memory-seconds",
         Level::Second,
@@ -96,6 +108,8 @@ fn its_app_has_no_memory_reading_in_a_sealed_minute_s_seconds() {
 
 #[test]
 fn its_app_has_no_memory_reading_over_ten_seconds() {
+    // Goal: the older readings of a memory chart count the App's memory as neither zero nor unread.
+    // Method: read the sealed files at ten seconds a reading.
     check_memory(&sealed_apps(
         "coalition-memory-ten",
         Level::TenSeconds,
@@ -105,6 +119,8 @@ fn its_app_has_no_memory_reading_over_ten_seconds() {
 
 #[test]
 fn its_app_has_no_memory_reading_over_an_hour() {
+    // Goal: the widest readings give the App no memory and count none as unread.
+    // Method: read the sealed files at one hour a reading.
     check_memory(&sealed_apps("coalition-memory-hour", Level::Hour, RESIDENT));
 }
 

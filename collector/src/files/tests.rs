@@ -647,6 +647,8 @@ fn a_reclaim_keeps_the_programs_the_new_file_s_first_second_names() {
 
 #[test]
 fn a_reclaim_keeps_the_program_a_coalition_of_the_new_file_s_first_second_names() {
+    // Goal: the second a new file starts with keeps the name of a program only a coalition runs.
+    // Method: reclaim with a second whose one coalition names it.
     let mut dictionary = FilesDictionary::new();
     let named = intern(&mut dictionary, b"WindowServer", None);
     dictionary.reclaim(&Second::new(), &fill());
