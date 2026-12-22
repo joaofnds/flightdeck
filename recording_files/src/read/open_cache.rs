@@ -239,7 +239,7 @@ impl Points {
 
 /// Selections and machine facts are owned by both open and sealed results.
 pub(super) fn selection_bytes(
-    (_, apps, groups): super::Asked<'_>,
+    asked: super::question::Asked<'_>,
     facts: Option<&(Minute, super::FileFacts)>,
 ) -> usize {
     let facts = facts.map_or(0, |(_, facts)| {
@@ -257,16 +257,17 @@ pub(super) fn selection_bytes(
                 .sum::<usize>(),
         )
     });
-    let app = apps.alone.as_ref().map_or(0, |(_, key)| key.capacity());
-    let group = groups.map_or(0, |groups| {
-        groups
-            .app
-            .1
-            .capacity()
-            .strict_add(allocated(&groups.measures))
-    });
-    facts
-        .strict_add(app)
-        .strict_add(group)
-        .strict_add(allocated(&apps.measures))
+    let questions = asked
+        .questions
+        .iter()
+        .map(|question| {
+            // Each question shared has strong and weak reference counts.
+            size_of_val(question)
+                .strict_add(size_of_val(&**question))
+                .strict_add(size_of::<[usize; 2]>())
+                .strict_add(size_of_val(question.measures()))
+                .strict_add(question.app().map_or(0, |(_, key)| key.capacity()))
+        })
+        .fold(0, usize::strict_add);
+    facts.strict_add(questions)
 }

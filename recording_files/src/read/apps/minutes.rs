@@ -3,7 +3,7 @@
 use std::fs::File;
 use std::ops::Range;
 
-use super::{FileOwners, FilePoint, FileReadings, Owners, OwnersTotal, read_apps_span_start};
+use super::{FileOwners, FilePoint, FileReadings, OwnersTotal, Ranking, read_apps_span_start};
 use crate::apps::KeyKind;
 use crate::convert::{u32_from_usize, usize_from_u32};
 use crate::level::Level;
@@ -17,9 +17,8 @@ use crate::{ReadError, Refusal};
 mod tests;
 
 pub(super) fn read(
-    reader: &mut PeriodFile,
-    file: &File,
-    measure: usize,
+    (reader, file): (&mut PeriodFile, &File),
+    ranking: Ranking<'_>,
     keys: Vec<(KeyKind, Vec<u8>)>,
     start: u64,
     totals: &[SpanTotals],
@@ -34,7 +33,7 @@ pub(super) fn read(
     reader.owner_summaries_rows(
         file,
         Level::Minute,
-        (measure, false),
+        (ranking.measure, false),
         0..keys.len(),
         |owner, span, summary| {
             present[span] = true;
@@ -54,7 +53,7 @@ pub(super) fn read(
     };
 
     FileOwners::of(
-        (measure, Owners::Apps),
+        ranking,
         keys,
         (points, starts, FileReadings::Minutes(minutes)),
         None,

@@ -58,7 +58,7 @@ fn loss_counts_and_their_points_survive_a_whole_and_a_partial_read() {
 fn consecutive_minutes_keep_their_own_apps_and_missing_rows() {
     // Two entries, one reading. Change the key alone, then the entry that has
     // the reading. Neither change may attach the reading to the previous App.
-    use super::super::{FileOwners, Owners, RankedOwners};
+    use super::super::{FileOwners, Question, RankedOwners, Ranking};
     use crate::apps::KeyKind;
     use crate::minute::SpanTotals;
     use std::collections::BTreeMap;
@@ -77,11 +77,16 @@ fn consecutive_minutes_keep_their_own_apps_and_missing_rows() {
         },
         ..AppSummary::default()
     };
+    let question = Arc::new(Question::apps(&[1]));
+    let ranking = Ranking {
+        question: &question,
+        measure: 1,
+    };
     let mut previous = None;
     for (first, index, expected) in [("A", 0, "A"), ("B", 0, "B"), ("B", 1, "C")] {
         let keys = [first, "C"].map(|name| (KeyKind::Executable, name.as_bytes().to_vec()));
         let owners = FileOwners::spans(
-            (1, Owners::Apps),
+            ranking,
             keys.into(),
             BTreeMap::from([(0, totals)]),
             vec![(index, 0, reading)],
@@ -98,7 +103,7 @@ fn consecutive_minutes_keep_their_own_apps_and_missing_rows() {
         );
 
         let file = Arc::new(minute);
-        let apps = RankedOwners::of((1, Owners::Apps), [&file], &(0..60)).unwrap();
+        let apps = RankedOwners::of(ranking, [&file], &(0..60)).unwrap();
         let [app] = apps.ranked() else {
             panic!("only one App has readings");
         };

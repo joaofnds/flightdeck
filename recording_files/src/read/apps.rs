@@ -9,6 +9,7 @@ use std::fs::File;
 use std::ops::Range;
 use std::sync::Arc;
 
+use super::question::{Owners, Question, Ranking};
 use super::{Evidence, FileDecoder, Losses, ReadingName, SECOND_NS, minute_seconds};
 use crate::apps::{AppGrouping, KeyKind, slice};
 use crate::convert::{
@@ -21,7 +22,7 @@ use crate::minute::{SPANS, SpanTotals, coalition_add, member_add};
 use crate::open_file::{DecodedCoalition, DecodedFile, DecodedProcess, OpenTables};
 use crate::period::PeriodFile;
 use crate::second::Tick;
-use crate::summary::{AppSecond, AppSummary, MEASURES, Measure, Name, Reading};
+use crate::summary::{AppSecond, AppSummary, Measure, Name, Reading};
 use crate::{ReadAt, ReadError, Refusal};
 
 mod minutes;
@@ -35,7 +36,7 @@ pub use points::{OwnerLine, OwnerPoints};
 
 /// The owners of a range ranked under one measure, each with its summary over the range.
 pub struct RankedOwners {
-    measure: usize,
+    kind: Kind,
     /// The totals of the range's points.
     totals: SpanTotals,
     owners: Vec<RankedOwner>,
@@ -76,9 +77,9 @@ pub struct RankedOwner {
 /// a point the owner had no member in, so it grows with the owners' readings and not with the
 /// owners times the points, since most of a busy Mac's Apps run in few of its seconds.
 pub(super) struct FileOwners {
+    /// What these owners answer, under its measure `measure`.
+    question: Arc<Question>,
     measure: usize,
-    /// Whose owners these are.
-    held: OwnersHeld,
     /// Each owner's key: an App's, or a process group's, its executable's name as an executable's
     /// key, and the ungrouped App's one group an ungrouped key.
     keys: packed::Keys,
@@ -268,10 +269,6 @@ impl FileOwners {
     /// entry paid for can be omitted from this one's cost.
     pub(super) fn kept_after(&self, previous: Option<&Self>) -> usize {
         use super::open_cache::allocated;
-        let selection = match &self.held {
-            OwnersHeld::Apps => 0,
-            OwnersHeld::GroupsOf((_, app)) | OwnersHeld::App((_, app)) => app.capacity(),
-        };
         let readings = match &self.readings {
             FileReadings::Packed(rows) => rows.kept_bytes(),
             FileReadings::Minutes(minutes) => minutes.kept_bytes(),
@@ -290,7 +287,6 @@ impl FileOwners {
         };
         [
             size_of::<Self>(),
-            selection,
             readings,
             self.keys.kept_after(previous.map(|file| &file.keys)),
             allocated(&self.points),
@@ -301,14 +297,13 @@ impl FileOwners {
         .fold(0, usize::strict_add)
     }
 
-    /// The owners `owners` under measure `measure`, whose keys are `keys`, of the minute file
-    /// whose run, part, minute and ticks `tables` gives, each wall second a point, from
-    /// `readings`, each an owner's index in `keys`, a tick's index in the file's ticks and the
-    /// owner's second in the tick.
+    /// The owners `ranking` asks, whose keys are `keys`, of the minute file whose run, part, minute
+    /// and ticks `tables` gives, each wall second a point, from `readings`, each an owner's index in
+    /// `keys`, a tick's index in the file's ticks and the owner's second in the tick.
     /// Refuses seconds whose totals pass a `u64`, and an owner whose sum over the file passes an
     /// `i64`, which only files a hand or a fault made reach.
     fn seconds(
-        owner_measure: OwnerMeasure<'_>,
+        ranking: Ranking<'_>,
         keys: Vec<(KeyKind, Vec<u8>)>,
         tables: &OpenTables,
         mut readings: Vec<(u32, u32, Observed)>,
@@ -355,12 +350,7 @@ impl FileOwners {
             seconds: seconds::Seconds::new(&readings),
             ticks: file_ticks,
         };
-        Self::of(
-            owner_measure,
-            keys,
-            (points, starts, readings),
-            Some((run, part)),
-        )
+        Self::of(ranking, keys, (points, starts, readings), Some((run, part)))
     }
 
     /// A minute read through exact rows can hold far more owner ticks than
@@ -399,7 +389,7 @@ impl FileOwners {
                 .or_default()
                 .add(point.totals)?;
         }
-        let kind = MEASURES[self.measure].kind;
+        let kind = self.ranking().kind();
         let mut readings = Vec::<(u32, u64, AppSummary)>::new();
         for owner in 0..self.keys.len() {
             self.owner_readings(owner, 0..self.points.len(), None, |index, summary| {
@@ -414,29 +404,28 @@ impl FileOwners {
             })?;
         }
         Self::spans(
-            (self.measure, self.held.owners()),
+            self.ranking(),
             self.keys.iter().cloned().collect(),
             totals,
             readings,
         )
     }
 
-    /// The owners `owners` under measure `measure`, whose keys are `keys`, of a file of spans, each
-    /// span a point, whose totals `totals` gives by the span's first wall second, from
-    /// `readings`, each an owner's index in `keys`, the first wall second of a span and the
-    /// owner's summary over it.
+    /// The owners `ranking` asks, whose keys are `keys`, of a file of spans, each span a point, whose
+    /// totals `totals` gives by the span's first wall second, from `readings`, each an owner's index
+    /// in `keys`, the first wall second of a span and the owner's summary over it.
     /// Refuses an owner withheld for longer than its span holds, a counter's elapsed time or a
     /// gauge's seconds, and an owner whose sum over the file passes an `i64`, which only files a
     /// hand or a fault made hold. Owners within their points stay within the sum of any points,
     /// so a ranking and a chart take the withheld time from the time a range holds without a
     /// check that could fail.
     fn spans(
-        owner_measure: OwnerMeasure<'_>,
+        ranking: Ranking<'_>,
         keys: Vec<(KeyKind, Vec<u8>)>,
         mut totals: BTreeMap<u64, SpanTotals>,
         readings: Vec<(u32, u64, AppSummary)>,
     ) -> Result<Self, ReadError> {
-        let kind = MEASURES[owner_measure.0].kind;
+        let kind = ranking.kind();
         for &(_, second, _) in &readings {
             totals.entry(second).or_default();
         }
@@ -476,24 +465,23 @@ impl FileOwners {
             point_indexes,
             summaries,
         };
-        Self::of(owner_measure, keys, (points, starts, readings), None)
+        Self::of(ranking, keys, (points, starts, readings), None)
     }
 
-    /// The owners `owners` under measure `measure`, whose keys are `keys`, whose points are
-    /// `points` and whose readings are `readings`, each owner's starting at its place in
-    /// `starts`, of the run and part `run_part`, with each owner's summary over the file and the
-    /// readings of each point together.
+    /// The owners `ranking` asks, whose keys are `keys`, whose points are `points` and whose
+    /// readings are `readings`, each owner's starting at its place in `starts`, of the run and part
+    /// `run_part`, with each owner's summary over the file and the readings of each point together.
     /// Refuses an owner whose sum over the file passes an `i64`.
     fn of(
-        (measure, owners): OwnerMeasure<'_>,
+        ranking: Ranking<'_>,
         keys: Vec<(KeyKind, Vec<u8>)>,
         (points, starts, readings): (Vec<FilePoint>, Vec<u32>, FileReadings),
         run_part: Option<([u8; 16], u32)>,
     ) -> Result<Self, ReadError> {
         assert_eq!(starts.len(), keys.len().strict_add(1));
         let mut file = Self {
-            measure,
-            held: OwnersHeld::of(owners),
+            question: Arc::clone(ranking.question),
+            measure: ranking.measure,
             keys: packed::Keys::Owned(keys),
             points,
             starts,
@@ -501,7 +489,7 @@ impl FileOwners {
             whole: Vec::new(),
             run_part,
         };
-        let kind = MEASURES[measure].kind;
+        let kind = ranking.kind();
         let all = 0..file.points.len();
         let mut owners_totals = vec![OwnersTotal::default(); file.points.len()];
         let mut whole = Vec::with_capacity(file.keys.len());
@@ -526,14 +514,14 @@ impl FileOwners {
     /// Record a refused source or a dropped process separately from the owners
     /// that survived. Counting it per member would multiply one loss by the number of Apps.
     pub(super) fn loss(
-        (measure, owners): OwnerMeasure<'_>,
+        ranking: Ranking<'_>,
         second: u64,
         name: Option<&ReadingName>,
         losses: &Losses,
     ) -> Self {
         Self {
-            measure,
-            held: OwnersHeld::of(owners),
+            question: Arc::clone(ranking.question),
+            measure: ranking.measure,
             keys: packed::Keys::Owned(Vec::new()),
             points: Vec::new(),
             starts: vec![0],
@@ -547,9 +535,16 @@ impl FileOwners {
         }
     }
 
-    /// Whether these are the owners `owners` under measure `measure`.
-    fn holds(&self, (measure, owners): OwnerMeasure<'_>) -> bool {
-        self.measure == measure && self.held.owners() == owners
+    /// Whether these are the owners `ranking` asks.
+    fn holds(&self, ranking: Ranking<'_>) -> bool {
+        self.ranking() == ranking
+    }
+
+    fn ranking(&self) -> Ranking<'_> {
+        Ranking {
+            question: &self.question,
+            measure: self.measure,
+        }
     }
 
     /// Whether the run and part these owners' points are of read the reading `name` names.
@@ -618,7 +613,7 @@ impl FileOwners {
         tick: Option<u64>,
         mut each: impl FnMut(usize, &AppSummary) -> Result<(), Refusal>,
     ) -> Result<(), ReadError> {
-        let kind = MEASURES[self.measure].kind;
+        let kind = self.ranking().kind();
         let readings =
             usize_from_u32(self.starts[owner])..usize_from_u32(self.starts[owner.strict_add(1)]);
         match &self.readings {
@@ -787,43 +782,39 @@ fn owner_starts(owners: impl Iterator<Item = u32>, count: usize) -> Vec<u32> {
 }
 
 impl RankedOwners {
-    /// The owners under measure `measure` of `files`, which may hold other measures' owners and
-    /// other kinds of owner too, ranked over the points that start within wall seconds `seconds`:
-    /// the owners `owners`.
+    /// The owners `ranking` asks of `files`, which may hold other questions' owners too, ranked
+    /// over the points that start within wall seconds `seconds`.
     /// Refuses a sum past an `i64`, which only files a hand or a fault made reach.
     pub(super) fn of<'a>(
-        (measure, owners): OwnerMeasure<'_>,
+        ranking: Ranking<'_>,
         files: impl IntoIterator<Item = &'a Arc<FileOwners>>,
         seconds: &Range<u64>,
     ) -> Result<Self, ReadError> {
-        Self::select((measure, owners), files, None, seconds)
+        Self::select(ranking, files, None, seconds)
     }
 
     /// The named tick alone, even when the clock repeats a second in a single part.
     pub(super) fn at<'a>(
-        owner_measure: OwnerMeasure<'_>,
+        ranking: Ranking<'_>,
         files: impl IntoIterator<Item = &'a Arc<FileOwners>>,
         name: &ReadingName,
         seconds: &Range<u64>,
     ) -> Result<Self, ReadError> {
-        Self::select(owner_measure, files, Some(name.tick), seconds)
+        Self::select(ranking, files, Some(name.tick), seconds)
     }
 
     fn select<'a>(
-        (measure, owners): OwnerMeasure<'_>,
+        ranking: Ranking<'_>,
         files: impl IntoIterator<Item = &'a Arc<FileOwners>>,
         tick: Option<u64>,
         seconds: &Range<u64>,
     ) -> Result<Self, ReadError> {
-        let kind = MEASURES[measure].kind;
+        let kind = ranking.kind();
         let mut totals = SpanTotals::default();
         let mut ranked: Vec<RankedOwner> = Vec::new();
         let mut places = BTreeMap::new();
         let mut losses = Losses::default();
-        for file in files
-            .into_iter()
-            .filter(|file| file.holds((measure, owners)))
-        {
+        for file in files.into_iter().filter(|file| file.holds(ranking)) {
             if let FileReadings::Loss {
                 second,
                 tick: lost_tick,
@@ -868,7 +859,7 @@ impl RankedOwners {
             owner.count_unavailable(&losses.anyone)?;
         }
         Ok(Self {
-            measure,
+            kind,
             totals,
             evidence,
             losses: losses.anyone,
@@ -879,7 +870,7 @@ impl RankedOwners {
     /// What `owner`, one of these owners, read over the range.
     #[must_use]
     pub fn reading(&self, owner: &RankedOwner) -> OwnerReading {
-        let kind = MEASURES[self.measure].kind;
+        let kind = self.kind;
         let value = rank_reading(kind, self.totals, &owner.summary).map(|reading| match kind {
             Kind::Counter => f64_from_i64(reading.value) * 1e9 / f64_from_u64(reading.elapsed),
             Kind::Gauge | Kind::Float => f64_from_i64(reading.value),
@@ -1019,12 +1010,12 @@ thread_local! {
     pub(super) static OPEN_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// The owners under measure `measure` of the rows `decoded` holds of an open file, each second a
-/// point, grouped by `grouping` by the seal's rule: the owners `owners`.
+/// The owners `ranking` asks of the rows `decoded` holds of an open file, each second a point,
+/// grouped by `grouping` by the seal's rule.
 pub(super) fn read_apps_rows(
     grouping: &AppGrouping,
     decoded: &DecodedFile,
-    (measure, owners): OwnerMeasure<'_>,
+    ranking: Ranking<'_>,
     retention: (u64, i64),
     previous: Option<&FileOwners>,
 ) -> Result<FileOwners, ReadError> {
@@ -1034,8 +1025,11 @@ pub(super) fn read_apps_rows(
     let groups = grouping.groups.iter();
     let groups = groups.map(|group| (group.app, slice(text, &group.name).to_vec()));
     let AskedRows { keys, rows, .. } =
-        owners_asked(apps.collect(), owners, |_| Ok(groups.collect()))?;
-    let (process_owner, coalition_owner) = match owners {
+        owners_asked(apps.collect(), ranking.question.owners(), |_| {
+            Ok(groups.collect())
+        })?;
+    let measure = ranking.measured();
+    let (process_owner, coalition_owner) = match ranking.question.owners() {
         Owners::GroupsOf(_) => (&grouping.process_group, &grouping.coalition_group),
         Owners::Apps | Owners::App(_) => (&grouping.process_app, &grouping.coalition_app),
     };
@@ -1043,7 +1037,7 @@ pub(super) fn read_apps_rows(
     let mut readings = Vec::new();
     let first = match previous {
         Some(file) => {
-            assert!(file.holds((measure, owners)));
+            assert!(file.holds(ranking));
             file.rows_before_append(&keys, &mut readings)?
         }
         None => 0,
@@ -1057,7 +1051,7 @@ pub(super) fn read_apps_rows(
         read_apps_rows_processes(
             &decoded.process_rows[process_rows],
             process_owner,
-            (&MEASURES[measure], &rows),
+            (measure, &rows),
             &mut owner_seconds,
         )?;
         let coalition_rows =
@@ -1065,7 +1059,7 @@ pub(super) fn read_apps_rows(
         read_apps_rows_coalitions(
             &decoded.coalition_rows[coalition_rows],
             coalition_owner,
-            (&MEASURES[measure], &rows),
+            (measure, &rows),
             &mut owner_seconds,
         )?;
         for (owner, one) in (0_u32..).zip(&owner_seconds) {
@@ -1076,7 +1070,7 @@ pub(super) fn read_apps_rows(
     }
     let tables = &decoded.tables;
     assert_eq!(decoded.seconds.len(), tables.ticks.len());
-    FileOwners::seconds((measure, owners), keys, tables, readings, retention)
+    FileOwners::seconds(ranking, keys, tables, readings, retention)
 }
 
 /// Adds one second's process `rows` to the seconds of their owners, those `kept` of the owners
@@ -1126,18 +1120,19 @@ fn read_apps_rows_coalitions(
 }
 
 impl FileDecoder {
-    /// The owners `asked` under measure `measure` of the minute file `file`, which `self.minute`
-    /// last read and whose ticks `self.decoded` holds, each second a point, from its column of
-    /// each process group's seconds: an App's second is the sum of its groups' seconds, since
+    /// The owners `ranking` asks of the minute file `file`, which `self.minute` last read and
+    /// whose ticks `self.decoded` holds, each second a point, from its column of each process
+    /// group's seconds: an App's second is the sum of its groups' seconds, since
     /// each member of an App is a member of exactly one of its groups, and of an App's groups,
     /// or of the App read alone, only its groups' rows are summed.
     pub(super) fn read_owners_minute(
         &mut self,
         file: &(impl ReadAt + ?Sized),
-        (measure, asked): OwnerMeasure<'_>,
+        ranking: Ranking<'_>,
         kept_from: u64,
         selected: Option<&mut SelectedStatuses>,
     ) -> Result<FileOwners, ReadError> {
+        let (measure, asked) = (ranking.measure, ranking.question.owners());
         let minute = &mut self.minute;
         let apps = minute.apps(file)?;
         // An App's seconds are the sums of its groups' seconds, so every owner takes the groups.
@@ -1170,8 +1165,8 @@ impl FileDecoder {
             |group, tick, one| {
                 let row = group.strict_sub(summed.rows.start);
                 let at = row.strict_mul(seconds).strict_add(tick);
-                let baseline = MEASURES[measure].kind == Kind::Counter
-                    && tables.ticks[tick].elapsed_ns.is_none();
+                let baseline =
+                    ranking.kind() == Kind::Counter && tables.ticks[tick].elapsed_ns.is_none();
                 added = added.and(members[at].take(one, baseline));
 
                 let owner = usize_from_u32(summed.owner_of[row]);
@@ -1189,7 +1184,7 @@ impl FileDecoder {
 
         let readings = read_owners_minute_readings(&sums, keys.len(), seconds);
         FileOwners::seconds(
-            (measure, asked),
+            ranking,
             keys,
             tables,
             readings,
@@ -1344,14 +1339,15 @@ fn read_owners_minute_add(sum: &mut AppSecond, one: AppSecond) -> Result<(), Ref
 }
 
 impl FileDecoder {
-    /// The owners under measure `measure` of the minute file `file`, which `self.minute` last
-    /// read, each of its ten-second spans that holds a second a point: the owners `asked`.
+    /// The owners `ranking` asks of the minute file `file`, which `self.minute` last read, each
+    /// of its ten-second spans that holds a second a point.
     pub(super) fn read_apps_spans_minute(
         &mut self,
         file: &(impl ReadAt + ?Sized),
-        (measure, asked): OwnerMeasure<'_>,
+        ranking: Ranking<'_>,
         selected: Option<&mut SelectedStatuses>,
     ) -> Result<FileOwners, ReadError> {
+        let asked = ranking.question.owners();
         let minute = &mut self.minute;
         let apps = minute.apps(file)?;
         let AskedRows { keys, rows, kept } =
@@ -1360,14 +1356,14 @@ impl FileDecoder {
         let start = minute_seconds(header.wall_minute).start;
         let spans = header.spans;
         read_apps_spans(
-            ((measure, asked), keys),
+            (ranking, keys),
             &rows,
             (start, Level::TenSeconds, &spans[..SPANS]),
             |each| {
                 let groups = matches!(asked, Owners::GroupsOf(_));
                 minute.selected_summaries_rows(
                     file,
-                    (measure, groups),
+                    (ranking.measure, groups),
                     kept,
                     rows.clone(),
                     selected,
@@ -1378,41 +1374,38 @@ impl FileDecoder {
     }
 }
 
-/// The owners under measure `measure` of the hour or day file `file`, which `reader` last read,
-/// each of its spans of `level` that holds a second a point: the owners `asked`.
+/// The owners `ranking` asks of the hour or day file `file`, which `reader` last read, each of
+/// its spans of `level` that holds a second a point.
 pub(super) fn read_apps_spans_period(
     reader: &mut PeriodFile,
     file: &File,
     level: Level,
-    (measure, asked): OwnerMeasure<'_>,
+    ranking: Ranking<'_>,
 ) -> Result<FileOwners, ReadError> {
+    let asked = ranking.question.owners();
     let apps = reader.apps(file)?;
     let AskedRows { keys, rows, .. } = owners_asked(apps, asked, |_| reader.groups(file))?;
     let period = reader.period();
     let start = reader.header().start.strict_mul(period.seconds());
     let totals = reader.header().totals(period, level).to_vec();
     if period == crate::period::Period::Hour && level == Level::Minute && asked == Owners::Apps {
-        return minutes::read(reader, file, measure, keys, start, &totals);
+        return minutes::read((reader, file), ranking, keys, start, &totals);
     }
 
-    read_apps_spans(
-        ((measure, asked), keys),
-        &rows,
-        (start, level, &totals),
-        |each| {
-            let groups = matches!(asked, Owners::GroupsOf(_));
-            reader.owner_summaries_rows(file, level, (measure, groups), rows.clone(), each)
-        },
-    )
+    read_apps_spans((ranking, keys), &rows, (start, level, &totals), |each| {
+        let groups = matches!(asked, Owners::GroupsOf(_));
+        let measure = ranking.measure;
+        reader.owner_summaries_rows(file, level, (measure, groups), rows.clone(), each)
+    })
 }
 
-/// The owners `owners` under measure `measure`, whose keys are `keys`, of rows `rows` of a file,
-/// a point for each of its spans of `level` from wall second `start` that holds a second, whose
-/// totals are `totals`, from the summary of each owner over each span, which `decode` passes to
-/// the function it is given, each with its row and its span.
+/// The owners `ranking` asks, whose keys are `keys`, of rows `rows` of a file, a point for each of
+/// its spans of `level` from wall second `start` that holds a second, whose totals are `totals`,
+/// from the summary of each owner over each span, which `decode` passes to the function it is
+/// given, each with its row and its span.
 /// Refuses what `FileOwners::spans` refuses.
 fn read_apps_spans(
-    (owner_measure, keys): (OwnerMeasure<'_>, Vec<(KeyKind, Vec<u8>)>),
+    (ranking, keys): (Ranking<'_>, Vec<(KeyKind, Vec<u8>)>),
     rows: &Range<usize>,
     (start, level, totals): (u64, Level, &[SpanTotals]),
     decode: impl FnOnce(&mut dyn FnMut(usize, usize, &AppSummary)) -> Result<(), ReadError>,
@@ -1432,46 +1425,7 @@ fn read_apps_spans(
         let owner = u32_from_usize(owner.strict_sub(rows.start));
         readings.push((owner, span_start(span), *summary));
     })?;
-    FileOwners::spans(owner_measure, keys, held, readings)
-}
-
-/// A measure of `crate::summary::MEASURES` a read ranks owners under, with the key of the App whose
-/// process groups it ranks under it, none where it ranks the Apps.
-pub(super) type OwnerMeasure<'a> = (usize, Owners<'a>);
-
-/// Whose owners a read ranks: the Apps, the process groups of the App whose key it holds, or that
-/// App alone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Owners<'a> {
-    Apps,
-    GroupsOf(&'a (KeyKind, Vec<u8>)),
-    App(&'a (KeyKind, Vec<u8>)),
-}
-
-/// Whose owners a file's owners are, as `Owners` names them, with the App's key their own.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum OwnersHeld {
-    Apps,
-    GroupsOf((KeyKind, Vec<u8>)),
-    App((KeyKind, Vec<u8>)),
-}
-
-impl OwnersHeld {
-    fn of(owners: Owners<'_>) -> Self {
-        match owners {
-            Owners::Apps => Self::Apps,
-            Owners::GroupsOf(app) => Self::GroupsOf(app.clone()),
-            Owners::App(app) => Self::App(app.clone()),
-        }
-    }
-
-    fn owners(&self) -> Owners<'_> {
-        match self {
-            Self::Apps => Owners::Apps,
-            Self::GroupsOf(app) => Owners::GroupsOf(app),
-            Self::App(app) => Owners::App(app),
-        }
-    }
+    FileOwners::spans(ranking, keys, held, readings)
 }
 
 /// The owners a read asks of a file, as rows of the file's owners of their kind.

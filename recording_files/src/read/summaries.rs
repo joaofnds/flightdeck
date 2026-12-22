@@ -6,13 +6,13 @@ use std::fs::File;
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::apps::{FileOwners, Owners, read_apps_spans_period};
+use super::apps::{FileOwners, read_apps_spans_period};
 use super::open_cache::{POINT_BYTES_MAX, allocated, charge, selection_bytes};
 use super::plan::Plan;
+use super::question::{Asked, Owners, Question};
 use super::{
-    AppsAsked, Asked, DayListing, FileDecoder, FileFacts, Gap, GroupsAsked, High, Losses, Minute,
-    Points, Reader, ReadingName, Untaken, facts_newer, minute_seconds, of_file_facts, owners_lost,
-    owners_read,
+    DayListing, FileDecoder, FileFacts, Gap, High, Losses, Minute, Points, Reader, ReadingName,
+    Untaken, facts_newer, minute_seconds, of_file_facts,
 };
 use crate::Refusal;
 use crate::convert::{u64_from_usize, usize_from_u32};
@@ -95,13 +95,8 @@ pub(super) struct Spans {
     /// The facts of the newest open or minute file the read took, and that file's minute, run
     /// and part. Hour and day files keep no facts.
     facts: Option<(Minute, FileFacts)>,
-    /// The Apps the read ranks.
-    apps: AppsAsked,
-    /// The process groups of one App the read ranks, and the measures it ranks them under, none
-    /// where it ranks no App's groups.
-    groups: Option<GroupsAsked>,
-    /// The Apps under each measure `apps` asks, and the groups under each measure `groups` asks, of
-    /// each file the read took, over the file's own points.
+    questions: Vec<Arc<Question>>,
+    /// The owners each question asks of each file the read took, over the file's own points.
     owners: Vec<Arc<FileOwners>>,
 }
 
@@ -110,23 +105,22 @@ impl Spans {
         Self::of(plan.level(), plan.seconds().clone(), points.asked())
     }
 
-    /// The spans of `level` over wall seconds `seconds` of the lines, the Apps under the measures
-    /// and the groups that `(lines, apps, groups)` asks, before a file gives any.
-    fn of(level: Level, seconds: Range<u64>, (lines, apps, groups): Asked<'_>) -> Self {
+    /// The spans of `level` over wall seconds `seconds` of the lines and the owners `asked` names,
+    /// before a file gives any.
+    fn of(level: Level, seconds: Range<u64>, asked: Asked<'_>) -> Self {
         Self {
             kept_from: 0,
             first_stamp: 0,
             level,
             seconds,
-            lines: lines.to_vec(),
+            lines: asked.lines.to_vec(),
             summaries: BTreeMap::new(),
             ticks: BTreeMap::new(),
             gaps: Vec::new(),
             unread: Vec::new(),
             incomplete: false,
             facts: None,
-            apps: apps.clone(),
-            groups: groups.cloned(),
+            questions: asked.questions.to_vec(),
             owners: Vec::new(),
         }
     }
@@ -153,7 +147,10 @@ impl Spans {
 
     /// What these spans ask of each file.
     fn asked(&self) -> Asked<'_> {
-        (&self.lines, &self.apps, self.groups.as_ref())
+        Asked {
+            lines: &self.lines,
+            questions: &self.questions,
+        }
     }
 
     /// Takes in the spans, gaps and facts of `file`, the spans of the lines of these that a
@@ -275,9 +272,8 @@ impl Spans {
             for line in lines {
                 line.count.evidence.merge(&refused)?;
             }
-            let asked = (&self.lines[..], &self.apps, self.groups.as_ref());
-            for owner in owners_read(asked) {
-                let loss = FileOwners::loss(owner, start, None, &unread);
+            for ranking in (self.questions.iter()).flat_map(Question::rankings) {
+                let loss = FileOwners::loss(ranking, start, None, &unread);
                 charge(
                     left,
                     loss.kept_bytes().strict_add(size_of::<Arc<FileOwners>>()),
@@ -434,11 +430,14 @@ impl Spans {
             if self.ticks.get(&start) != Some(&count.ticks) {
                 return Err(ReadError::Refused);
             }
-            let asked = (&self.lines[..], &self.apps, self.groups.as_ref());
             let losses = Losses::of_row(&count.evidence);
-            for (owner, lost) in owners_lost(asked, &losses) {
+            let asked = Asked {
+                lines: &self.lines,
+                questions: &self.questions,
+            };
+            for (ranking, lost) in asked.lost(&losses) {
                 self.owners
-                    .push(Arc::new(FileOwners::loss(owner, start, None, &lost)));
+                    .push(Arc::new(FileOwners::loss(ranking, start, None, &lost)));
             }
         }
         Ok(())
@@ -980,8 +979,7 @@ impl FileDecoder {
             Err(error) => return Err(error),
         }
         let request = Points {
-            apps: spans.apps.clone(),
-            groups: spans.groups.clone(),
+            questions: spans.questions.clone(),
             kept_from: spans.kept_from,
             ..Points::new(&spans.lines)
         };
@@ -1028,21 +1026,12 @@ impl FileDecoder {
         )?;
         spans.counts_take(minute.column(file, counts::MINUTE_COUNTS)?, 10)?;
         let mut read = Vec::new();
-        // An App and its groups use different row numbers in the same members column.
-        let (_, apps, groups) = spans.asked();
-        let mut totals =
-            (apps.alone.is_some() && apps.measures.len() > 1).then(SelectedStatuses::default);
-        let mut ranked = groups
-            .filter(|asked| asked.measures.len() > 1)
-            .map(|_| SelectedStatuses::default());
-        for owners in owners_read(spans.asked()) {
-            let selected = match owners.1 {
-                Owners::GroupsOf(_) => ranked.as_mut(),
-                Owners::App(_) | Owners::Apps => totals.as_mut(),
-            };
-            read.push(Arc::new(
-                self.read_apps_spans_minute(file, owners, selected)?,
-            ));
+        for question in &spans.questions {
+            let mut shared = question.shares_statuses().then(SelectedStatuses::default);
+            for ranking in Question::rankings(question) {
+                let owners = self.read_apps_spans_minute(file, ranking, shared.as_mut())?;
+                read.push(Arc::new(owners));
+            }
         }
         spans.owners.extend(read);
         spans.verify(&sources, &[run])
@@ -1053,19 +1042,20 @@ impl FileDecoder {
 /// summaries of its lines, and the owners and their summaries under each measure it ranks owners
 /// under. Include the tick column so a peak must name one of the recorded seconds.
 fn summaries_minute_columns(asked: Asked<'_>) -> Vec<u64> {
-    let (lines, ..) = asked;
-    let mut columns: Vec<u64> = lines
+    let mut columns: Vec<u64> = asked
+        .lines
         .iter()
         .map(|line| ids::line_summary(line.code()))
         .collect();
     columns.extend([ids::SECONDS, counts::MINUTE_COUNTS]);
-    if owners_read(asked).next().is_some() {
+    if !asked.questions.is_empty() {
         columns.push(crate::minute::members::MEMBERS);
     }
-    for (measure, owners) in owners_read(asked) {
+    for ranking in asked.rankings() {
+        let measure = ranking.measure;
         // A read of an App's process groups finds the App among the Apps first.
         columns.push(ids::APPS);
-        match owners {
+        match ranking.question.owners() {
             Owners::Apps | Owners::App(_) => {
                 columns.push(ids::app_summary(measure));
             }
@@ -1098,10 +1088,10 @@ fn period_spans_take(
     let step = period.levels()[1].span_seconds();
     spans.counts_take(reader.column(file, counts::PERIOD_COUNTS)?, step)?;
     let mut read = Vec::<Arc<FileOwners>>::new();
-    for asked in owners_read(spans.asked()) {
+    for ranking in spans.asked().rankings() {
         // An hour of one measure takes tens of megabytes decoded, so each is packed before the
         // next is read.
-        let owners = read_apps_spans_period(reader, file, level, asked)?;
+        let owners = read_apps_spans_period(reader, file, level, ranking)?;
         let packed = owners.packed(None, read.last().map(Arc::as_ref))?;
         read.push(Arc::new(packed.unwrap_or(owners)));
     }

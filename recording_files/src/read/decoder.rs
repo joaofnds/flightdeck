@@ -2,8 +2,9 @@
 //! kept from one file to the next.
 use std::sync::Arc;
 
-use super::apps::{FileOwners, OwnerMeasure, Owners, owners_kept, read_apps_rows};
-use super::{Points, owners_read};
+use super::Points;
+use super::apps::{FileOwners, owners_kept, read_apps_rows};
+use super::question::{Asked, Question, Ranking};
 use crate::ReadAt;
 use crate::ReadError;
 use crate::apps::AppGrouping;
@@ -57,43 +58,37 @@ impl FileDecoder {
             &refused,
             self.decoded.tables.retention_offset_ns,
         )?;
-        let asked: Vec<_> = owners_read(points.asked()).collect();
+        let questions = &points.questions;
         let mut columns = vec![ids::APPS, ids::GROUPS];
-        if !asked.is_empty() {
+        if !questions.is_empty() {
             columns.push(crate::minute::members::MEMBERS);
         }
-        columns.extend(
-            asked
-                .iter()
-                .map(|&(measure, _)| ids::group_seconds(measure)),
-        );
+        columns
+            .extend((points.asked().rankings()).map(|ranking| ids::group_seconds(ranking.measure)));
         self.minute.load(file, &columns)?;
-        // A ranked App's groups asked under several measures read the members column once for
-        // all of them. Every other read streams it, as a single measure needs it once.
-        let gather = points
-            .asked()
-            .2
-            .is_some_and(|groups| groups.measures.len() > 1);
-        let mut selected = SelectedStatuses::default();
-        for owner in asked {
-            let selected =
-                (gather && matches!(owner.1, Owners::GroupsOf(_))).then_some(&mut selected);
-            let mut read = self.read_owners_minute(file, owner, points.kept_from, selected);
-            if let Ok(owners) = &mut read {
-                owners.share_keys(minute.owners.last().map(Arc::as_ref));
+        for question in questions {
+            // The measures of one App's owners take the members column once together. A read of
+            // every App streams it, since those statuses are the whole minute's.
+            let mut shared = question.shares_statuses().then(SelectedStatuses::default);
+            for ranking in Question::rankings(question) {
+                let kept_from = points.kept_from;
+                let mut read = self.read_owners_minute(file, ranking, kept_from, shared.as_mut());
+                if let Ok(owners) = &mut read {
+                    owners.share_keys(minute.owners.last().map(Arc::as_ref));
+                }
+                minute.owners_take(ranking, read)?;
             }
-            minute.owners_take(owner, read)?;
         }
         Ok(minute)
     }
 }
 
-/// The owners each of `asked` names of the rows `decoded` holds of an open file, grouped into Apps
-/// by `grouping`, which the first read of owners makes.
-pub(super) fn rows_owners<'a>(
+/// The owners each ranking of `asked` asks of the rows `decoded` holds of an open file, grouped
+/// into Apps by `grouping`, which the first read of owners makes.
+pub(super) fn rows_owners(
     grouping: &mut Option<AppGrouping>,
     decoded: &DecodedFile,
-    asked: impl IntoIterator<Item = OwnerMeasure<'a>>,
+    asked: Asked<'_>,
     retention: (u64, i64),
     (points, left): (&mut Points, &mut usize),
 ) -> Result<(), ReadError> {
@@ -106,19 +101,18 @@ pub(super) fn rows_owners<'a>(
         .collect();
     let mut previous = previous.iter();
     points.charge_open(left)?;
-    let mut asked = asked.into_iter().peekable();
-    if asked.peek().is_none() {
+    if asked.questions.is_empty() {
         return Ok(());
     }
     let grouping = grouping.get_or_insert_with(AppGrouping::new);
     grouping.group(&decoded.tables);
-    for owner in asked {
+    for ranking in asked.rankings() {
         let first = points.owners.len();
         let before = allocated(&points.owners);
         let kept = previous.next().map(Arc::as_ref);
         points.owners_take(
-            owner,
-            read_apps_rows(grouping, decoded, owner, retention, kept),
+            ranking,
+            read_apps_rows(grouping, decoded, ranking, retention, kept),
         )?;
         charge(left, allocated(&points.owners).strict_sub(before))?;
         for added in &points.owners[first..] {
@@ -134,7 +128,7 @@ impl Points {
     /// tick once for this measure, including ticks sharing a wall second.
     fn owners_take(
         &mut self,
-        owner: OwnerMeasure<'_>,
+        ranking: Ranking<'_>,
         read: Result<FileOwners, ReadError>,
     ) -> Result<(), ReadError> {
         if let Some(result) = owners_kept(read)? {
@@ -151,7 +145,7 @@ impl Points {
             for place in &self.places {
                 let name = place.name();
                 self.owners.push(Arc::new(FileOwners::loss(
-                    owner,
+                    ranking,
                     name.wall_second,
                     Some(&name),
                     &lost,

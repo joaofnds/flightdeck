@@ -4,19 +4,19 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::{Evidence, FileOwners, FileReadings, Losses, OwnerMeasure, OwnersTotal};
+use super::{Evidence, FileOwners, FileReadings, Losses, OwnersTotal, Ranking};
 use crate::apps::KeyKind;
 use crate::convert::{f64_from_i64, f64_from_u64};
 use crate::level::Level;
 use crate::machine::Kind;
 use crate::minute::SpanTotals;
-use crate::summary::{AppSummary, MEASURES};
+use crate::summary::AppSummary;
 use crate::{ReadError, Refusal};
 
 /// The points of a chart by owner under one measure, oldest first, each a span of the read's level
 /// that holds a second, or at the second level each wall second that holds a reading.
 pub struct OwnerPoints {
-    measure: usize,
+    kind: Kind,
     /// Each point's first wall second and its sums, oldest first.
     points: Vec<(u64, OwnerPoint)>,
 }
@@ -43,15 +43,15 @@ struct OwnerPoint {
 
 impl OwnerPoints {
     /// The points at `level` of the owners `drawn` and of the others together, from the points of
-    /// the owners under measure `measure` of `files`, which may hold other measures' owners and
-    /// other kinds of owner too, that start within wall seconds `seconds`: the owners `owners`.
+    /// the owners `ranking` asks of `files`, which may hold other questions' owners too, that
+    /// start within wall seconds `seconds`.
     /// Refuses a sum past an `i64`, which only files a hand or a fault made reach.
     ///
     /// # Panics
     ///
     /// Where `drawn` names an owner twice.
     pub(in super::super) fn of(
-        ((measure, owners), level): (OwnerMeasure<'_>, Level),
+        (ranking, level): (Ranking<'_>, Level),
         drawn: &[(KeyKind, Vec<u8>)],
         files: &[Arc<FileOwners>],
         seconds: &Range<u64>,
@@ -62,9 +62,9 @@ impl OwnerPoints {
                 "a chart draws each owner once"
             );
         }
-        let kind = MEASURES[measure].kind;
+        let kind = ranking.kind();
         let mut points: BTreeMap<u64, OwnerPoint> = BTreeMap::new();
-        for file in files.iter().filter(|file| file.holds((measure, owners))) {
+        for file in files.iter().filter(|file| file.holds(ranking)) {
             if let FileReadings::Loss { second, losses, .. } = &file.readings {
                 if seconds.contains(second) {
                     let first = second.strict_sub(second.strict_rem(level.span_seconds()));
@@ -113,7 +113,7 @@ impl OwnerPoints {
         }
         of_losses(&mut points)?;
         Ok(Self {
-            measure,
+            kind,
             points: points.into_iter().collect(),
         })
     }
@@ -160,7 +160,7 @@ impl OwnerPoints {
     #[must_use]
     pub fn reads(&self, index: usize) -> bool {
         let totals = self.points[index].1.totals;
-        owner_mean(MEASURES[self.measure].kind, totals, (0, 0)).is_some()
+        owner_mean(self.kind, totals, (0, 0)).is_some()
     }
 
     /// What `line` reads at point `index`: a counter's change per second over the point's
@@ -168,7 +168,7 @@ impl OwnerPoints {
     /// withheld; none where the line has no member in the point, or no time is left.
     #[must_use]
     pub fn value(&self, index: usize, line: OwnerLine) -> Option<f64> {
-        let kind = MEASURES[self.measure].kind;
+        let kind = self.kind;
         let (_, point) = &self.points[index];
         match line {
             OwnerLine::Drawn(place) => {

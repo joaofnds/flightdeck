@@ -1,4 +1,6 @@
-use super::{FileOwners, Observed, Owners, SECOND_NS, owners_asked};
+use std::sync::Arc;
+
+use super::{FileOwners, Observed, Owners, Question, Ranking, SECOND_NS, owners_asked};
 use crate::ReadError;
 use crate::allocator_count::bytes_kept_by;
 use crate::apps::KeyKind;
@@ -56,11 +58,15 @@ fn owner_seconds_round_trip(count: u32, distinct: u32) -> usize {
         readings.push((index / 32, index % 32, observed));
     }
 
+    let question = Arc::new(Question::apps(&[1]));
     let mut file = None;
     let bytes = bytes_kept_by(|| {
         file = Some(
             FileOwners::seconds(
-                (1, Owners::Apps),
+                Ranking {
+                    question: &question,
+                    measure: 1,
+                },
                 keys.clone(),
                 &tables,
                 readings.clone(),

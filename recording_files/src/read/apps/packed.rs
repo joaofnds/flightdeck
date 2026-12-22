@@ -12,7 +12,7 @@ use crate::convert::{u32_from_usize, u64_from_usize, usize_from_u64};
 use crate::minute::SpanTotals;
 use crate::read::open_cache::allocated;
 use crate::summary::{
-    APP_SUMMARY_VALUES_MAX, AppSummary, MEASURES, Name, app_summary_decode, app_summary_encode,
+    APP_SUMMARY_VALUES_MAX, AppSummary, Name, app_summary_decode, app_summary_encode,
 };
 use crate::varint::{Cursor, VARINT_BYTES_MAX, Writer};
 use crate::{ReadError, Refusal};
@@ -129,8 +129,8 @@ impl FileOwners {
             return;
         };
         *file = Arc::new(Self {
+            question: Arc::clone(&file.question),
             measure: file.measure,
-            held: file.held.clone(),
             keys,
             points: file.points.clone(),
             starts: file.starts.clone(),
@@ -156,14 +156,14 @@ impl FileOwners {
             else {
                 continue;
             };
-            let measure = (owner.measure, owner.held.owners());
-            if let Some(loss) = losses.iter_mut().find(|loss| loss.holds(measure)) {
+            let ranking = owner.ranking();
+            if let Some(loss) = losses.iter_mut().find(|loss| loss.holds(ranking)) {
                 let FileReadings::Loss { losses: counts, .. } = &mut loss.readings else {
                     unreachable!("only losses were gathered");
                 };
                 counts.merge(lost)?;
             } else {
-                losses.push(Self::loss(measure, start, None, lost));
+                losses.push(Self::loss(ranking, start, None, lost));
             }
         }
         if !losses.is_empty() {
@@ -210,8 +210,8 @@ impl FileOwners {
             None => self.points.clone(),
         };
         Ok(Some(Self {
+            question: Arc::clone(&self.question),
             measure: self.measure,
-            held: self.held.clone(),
             keys: self.keys.share(previous.map(|file| &file.keys)),
             points,
             starts,
@@ -229,7 +229,7 @@ impl FileOwners {
         self.owner_readings(owner, 0..self.points.len(), None, |_, summary| {
             total
                 .get_or_insert_with(AppSummary::default)
-                .merge(MEASURES[self.measure].kind, summary)
+                .merge(self.ranking().kind(), summary)
         })?;
         Ok(total)
     }
