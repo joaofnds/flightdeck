@@ -30,6 +30,8 @@ const WIDE_COLUMN_EXTRA: f32 = 24.0;
 #[derive(Default)]
 pub(crate) struct BoardState {
     pub(crate) sort: Sort,
+    /// The part of the Mac the Simple page shows.
+    pub(crate) part: crate::live_simple::Part,
     /// How far the board is scrolled, as the frame being drawn began.
     pub(crate) scrolled: Pixels,
     table: gpui::UniformListScrollHandle,

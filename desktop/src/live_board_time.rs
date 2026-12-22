@@ -204,6 +204,15 @@ impl LiveDashboard {
         Some(read.map_or(kept, |first| first.max(kept)))
     }
 
+    /// The recording's first second, none before it was read and where the recording reaches
+    /// further back than the charts can.
+    pub(crate) fn recording_began(&self) -> Option<u64> {
+        let kept = self
+            .newest_second()?
+            .saturating_sub(self.range_reach_seconds() - 1);
+        self.strip_first().filter(|first| *first > kept)
+    }
+
     /// The newest second the recording holds. While the page holds a second, its files are read
     /// only up to the range it shows, so the clock gives how far the live recording went on.
     pub(super) fn newest_second(&self) -> Option<u64> {

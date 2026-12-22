@@ -645,6 +645,7 @@ impl LiveDashboard {
         }
         let route = self.files_page_route();
         let mut drawn = self.plots.drawn_ids();
+        drawn.extend(self.simple_charts_behind());
         drawn.extend(self.chart_inspector_panel_id().map(str::to_owned));
         let inspected = self.inspected_chart().map(str::to_owned);
         let Some(chart) = &mut self.files_chart else {
@@ -1091,7 +1092,7 @@ impl LiveDashboard {
     fn files_page_route(&self) -> Option<&'static str> {
         FILES_ROUTES
             .into_iter()
-            .find(|route| *route == self.request.route)
+            .find(|route| *route == self.charts_route())
     }
 }
 

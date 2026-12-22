@@ -22,8 +22,8 @@ pub(crate) mod ink {
     pub(crate) const NO_APP: u32 = 0x0045_4a55;
 }
 
-const COLUMNS: u16 = 12;
-const ROW_PITCH: f32 = 30.0;
+pub(crate) const COLUMNS: u16 = 12;
+pub(crate) const ROW_PITCH: f32 = 30.0;
 const GAP: f32 = 8.0;
 pub(crate) const PAGE_PADDING: f32 = 12.0;
 /// The window's width under which the modules flow in two columns, since a quarter of a narrower
@@ -37,6 +37,10 @@ pub(crate) enum Module {
     /// The chart of that id.
     Chart(&'static str),
     Apps,
+    /// The Simple page's list of the Mac's parts.
+    Parts,
+    /// What the Simple page says of the part it shows.
+    Answer,
 }
 
 /// A module's place in the board's grid, in columns and rows.
@@ -50,7 +54,7 @@ pub(crate) struct Place {
 
 pub(crate) type Placed = (Module, Place);
 
-const fn at(column: u16, row: u16, columns: u16, rows: u16) -> Place {
+pub(crate) const fn place(column: u16, row: u16, columns: u16, rows: u16) -> Place {
     Place {
         column,
         row,
@@ -60,22 +64,22 @@ const fn at(column: u16, row: u16, columns: u16, rows: u16) -> Place {
 }
 
 const EVERYTHING: [Placed; 16] = [
-    (Module::Chart(id::CPU), at(0, 0, 7, 12)),
-    (Module::Apps, at(7, 0, 5, 18)),
-    (Module::Chart(id::MEMORY), at(0, 12, 4, 6)),
-    (Module::Chart(id::POWER), at(4, 12, 3, 6)),
-    (Module::Chart(id::DISK), at(0, 18, 3, 5)),
-    (Module::Chart(id::NETWORK), at(3, 18, 3, 5)),
-    (Module::Chart(id::GRAPHICS), at(6, 18, 3, 5)),
-    (Module::Chart(id::TEMPERATURE), at(9, 18, 3, 5)),
-    (Module::Chart(id::CLOCK), at(0, 23, 3, 5)),
-    (Module::Chart(id::FANS), at(3, 23, 3, 5)),
-    (Module::Chart(id::LOAD), at(6, 23, 3, 5)),
-    (Module::Chart(id::OPERATIONS), at(9, 23, 3, 5)),
-    (Module::Chart(id::BATTERY), at(0, 28, 3, 5)),
-    (Module::Chart(id::SWAP), at(3, 28, 3, 5)),
-    (Module::Chart(id::PAGE_INS), at(6, 28, 3, 5)),
-    (Module::Chart(id::PACKETS), at(9, 28, 3, 5)),
+    (Module::Chart(id::CPU), place(0, 0, 7, 12)),
+    (Module::Apps, place(7, 0, 5, 18)),
+    (Module::Chart(id::MEMORY), place(0, 12, 4, 6)),
+    (Module::Chart(id::POWER), place(4, 12, 3, 6)),
+    (Module::Chart(id::DISK), place(0, 18, 3, 5)),
+    (Module::Chart(id::NETWORK), place(3, 18, 3, 5)),
+    (Module::Chart(id::GRAPHICS), place(6, 18, 3, 5)),
+    (Module::Chart(id::TEMPERATURE), place(9, 18, 3, 5)),
+    (Module::Chart(id::CLOCK), place(0, 23, 3, 5)),
+    (Module::Chart(id::FANS), place(3, 23, 3, 5)),
+    (Module::Chart(id::LOAD), place(6, 23, 3, 5)),
+    (Module::Chart(id::OPERATIONS), place(9, 23, 3, 5)),
+    (Module::Chart(id::BATTERY), place(0, 28, 3, 5)),
+    (Module::Chart(id::SWAP), place(3, 28, 3, 5)),
+    (Module::Chart(id::PAGE_INS), place(6, 28, 3, 5)),
+    (Module::Chart(id::PACKETS), place(9, 28, 3, 5)),
 ];
 
 /// The board's modules in a window `width` wide.
@@ -94,13 +98,13 @@ pub(crate) fn modules(width: Pixels) -> Vec<Placed> {
         };
         let rows = match module {
             Module::Apps => FLOW_TABLE_ROWS,
-            Module::Chart(_) => wide.rows,
+            Module::Chart(_) | Module::Parts | Module::Answer => wide.rows,
         };
         if column + columns > COLUMNS {
             row += tallest;
             (column, tallest) = (0, 0);
         }
-        placed.push((module, at(column, row, columns, rows)));
+        placed.push((module, place(column, row, columns, rows)));
         column += columns;
         tallest = tallest.max(rows);
     }
@@ -419,7 +423,7 @@ fn rate(megabytes: f32) -> String {
 }
 
 /// Bytes counted in powers of ten, as disks and networks are, given in megabytes.
-fn decimal_bytes(megabytes: f32) -> String {
+pub(crate) fn decimal_bytes(megabytes: f32) -> String {
     if megabytes == 0.0 {
         return "0 KB".into();
     }

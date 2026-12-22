@@ -99,6 +99,8 @@ pub(crate) mod board_view;
 pub(crate) mod inspector;
 #[path = "live_chart_interval.rs"]
 mod interval;
+#[path = "live_simple_view.rs"]
+mod simple_view;
 #[path = "live_timeline_view.rs"]
 pub(crate) mod timeline;
 
@@ -341,7 +343,7 @@ impl LiveDashboard {
             return self.files_inspected_value(source);
         }
         let summary = self.shown_summary();
-        match crate::live_projection::reading_value(&self.request.route, &panel.id, line, summary) {
+        match crate::live_projection::reading_value(self.charts_route(), &panel.id, line, summary) {
             Ok(value) => value,
             Err(error) => {
                 eprintln!("Reading of a chart: {error}");

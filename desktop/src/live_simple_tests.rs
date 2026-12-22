@@ -1,0 +1,585 @@
+use gpui::{px, size};
+
+use super::{Heard, Part, Readings, Spoken, When, busiest, lasted, modules, percent, spoken};
+use crate::charts::facts::{Highest, LineFacts};
+use crate::live_board::{Module, Placed};
+use crate::live_presentation::clock;
+
+/// The last second of the half hour the page speaks of, at noon in UTC.
+const LAST: u64 = 1_796_126_400;
+const HALF_HOUR: u64 = 1800;
+
+fn half_hour() -> When {
+    When {
+        words: "in the last 30 minutes".into(),
+        second: false,
+        seconds: HALF_HOUR,
+        last: LAST,
+        young: None,
+    }
+}
+
+fn one_second() -> When {
+    When {
+        words: "at 12:00:00".into(),
+        second: true,
+        seconds: 1,
+        ..half_hour()
+    }
+}
+
+/// A line that read `value` in every second, and never went apart from it.
+fn heard(name: &str, value: f32) -> Heard {
+    Heard {
+        name: name.into(),
+        value: Some(value),
+        facts: LineFacts {
+            mean: Some(value),
+            highest: None,
+            seconds_read: HALF_HOUR,
+            seconds_active: if value > 0.0 { HALF_HOUR } else { 0 },
+        },
+    }
+}
+
+/// The lines of a chart by App: `apps`, then what no App used and what the whole Mac did.
+fn stack(apps: &[(&str, f32)], no_app: f32, whole: f32) -> Vec<Heard> {
+    let mut lines: Vec<_> = apps
+        .iter()
+        .map(|(name, value)| heard(name, *value))
+        .collect();
+    lines.push(heard("Other apps", 0.0));
+    lines.push(heard("No app", no_app));
+    lines.push(heard("Whole Mac", whole));
+    lines
+}
+
+fn readings(lines: Vec<Heard>) -> Readings {
+    Readings {
+        when: half_hour(),
+        lines,
+        all: None,
+        verdict: None,
+        fans: None,
+        busy: None,
+    }
+}
+
+/// The highest the line went, over `seconds`, five minutes before the last second.
+const fn highest(value: f32, seconds: u64) -> Highest {
+    Highest {
+        value,
+        seconds,
+        second: LAST - 300,
+    }
+}
+
+fn said(headline: &str, lines: &[&[&str]]) -> Spoken {
+    let line = |sentences: &&[&str]| sentences.iter().map(|text| (*text).to_owned()).collect();
+    Spoken {
+        headline: headline.into(),
+        lines: lines.iter().map(line).collect(),
+    }
+}
+
+/// The rows the last module of `placed` ends at.
+fn end_row(placed: &[Placed]) -> u16 {
+    placed
+        .iter()
+        .map(|(_, place)| place.row + place.rows)
+        .max()
+        .unwrap()
+}
+
+mod the_layout {
+    use super::{Module, Part, end_row, modules, px, size};
+    use crate::live_board::{COLUMNS, ROW_PITCH};
+    use crate::live_board_ids as id;
+
+    #[test]
+    fn fills_the_window_and_never_passes_its_foot() {
+        // Goal: the page has no scroll and no empty stretch in a window tall enough for it.
+        // Method: lay it out at each height a window can have, a pixel apart.
+        for height in 544_u16..1_400 {
+            let room = f32::from(height);
+
+            let placed = modules(size(px(1200.0), px(room)), Part::Processor);
+
+            let end = f32::from(end_row(&placed)) * ROW_PITCH;
+            assert!(end <= room, "{height} px holds rows to {end}");
+            assert!(room - end < ROW_PITCH + 4.0, "{height} px leaves {end}");
+        }
+    }
+
+    #[test]
+    fn keeps_the_chart_its_room_in_a_short_window() {
+        // Goal: a short window scrolls rather than squash the one chart the page is for.
+        // Method: lay it out in two windows too short for it.
+        let rows = |height| end_row(&modules(size(px(900.0), px(height)), Part::Disk));
+
+        assert_eq!(rows(120.0), rows(1.0));
+        assert!(rows(1.0) > 12);
+    }
+
+    #[test]
+    fn gives_the_list_more_of_a_narrow_window() {
+        // Goal: a part's name and reading fit beside each other at every width.
+        // Method: read the list's columns at three widths, and that both sides fill the board.
+        let columns = |width| {
+            let placed = modules(size(px(width), px(800.0)), Part::Memory);
+            let [(_, list), (_, answer), (chart, plot)] = placed[..] else {
+                panic!("the page has three modules, not {}", placed.len());
+            };
+            assert_eq!(chart, Module::Chart(id::MEMORY));
+            assert_eq!(list.columns + answer.columns, COLUMNS);
+            assert_eq!(list.columns + plot.columns, COLUMNS);
+            list.columns
+        };
+
+        assert_eq!([1400.0, 1000.0, 700.0].map(columns), [2, 3, 4]);
+    }
+}
+
+#[test]
+fn the_list_goes_round_at_its_ends() {
+    // Goal: holding a key never leaves the list. Method: step past each end, and within it.
+    assert_eq!(Part::Temperature.step(true), Part::Processor);
+    assert_eq!(Part::Processor.step(false), Part::Temperature);
+    assert_eq!(Part::Processor.step(true), Part::Memory);
+}
+
+mod by_app {
+    use super::{Part, Spoken, clock, heard, highest, one_second, readings, said, spoken, stack};
+
+    #[test]
+    fn the_app_behind_most_of_it_leads_with_its_share() {
+        // Goal: the first thing read is who did it. Method: one App at three quarters of the work.
+        let mut readings = readings(stack(&[("node", 6.0), ("Safari", 1.0)], 1.0, 8.0));
+        readings.all = Some(18.0);
+
+        assert_eq!(
+            spoken(Part::Processor, &readings),
+            said(
+                "node did 75% of the processor's work in the last 30 minutes",
+                &[&["On average the Mac used 8.0 of 18 cores, 44% of what it can do."]]
+            )
+        );
+    }
+
+    #[test]
+    fn an_app_that_leads_with_less_than_half_is_not_said_to_be_behind_it_all() {
+        // Goal: leading is not the same as causing. Method: the same App at a quarter of it.
+        let lines = || stack(&[("Safari", 1.0), ("node", 2.0)], 1.0, 8.0);
+        let headline = |part| spoken(part, &readings(lines())).headline;
+
+        assert_eq!(
+            headline(Part::Processor),
+            "node did the most processor work in the last 30 minutes, 25% of it"
+        );
+        assert_eq!(
+            headline(Part::Power),
+            "node used the most power in the last 30 minutes, 25% of it"
+        );
+        assert_eq!(
+            headline(Part::Disk),
+            "node moved the most data on the disk in the last 30 minutes, 25% of it"
+        );
+    }
+
+    #[test]
+    fn what_belongs_to_no_app_is_not_blamed_on_the_leading_one() {
+        // Goal: where macOS ties most of it to no App, the page says so before it names one.
+        // Method: no App has three quarters of the power.
+        assert_eq!(
+            spoken(Part::Power, &readings(stack(&[("node", 8.0)], 30.0, 40.0))),
+            said(
+                "The Mac drew 40 W on average in the last 30 minutes",
+                &[&[
+                    "75% of it belongs to no app.",
+                    "node used the most of any app, 20%.",
+                    "macOS measures the whole Mac, but gives apps only the power their own work \
+                     used.",
+                ]]
+            )
+        );
+    }
+
+    #[test]
+    fn a_disk_no_app_touched_names_none() {
+        // Goal: no App is made up to fill the sentence. Method: every byte is no App's.
+        let Spoken { headline, lines } =
+            spoken(Part::Disk, &readings(stack(&[("node", 0.0)], 4.0, 4.0)));
+
+        assert_eq!(
+            headline,
+            "The disk moved 4.0 MB/s on average in the last 30 minutes"
+        );
+        assert_eq!(lines, [["None of it belongs to an app."]]);
+    }
+
+    #[test]
+    fn a_quiet_mac_blames_nobody() {
+        // Goal: an idle Mac reads as good news, though some App always leads.
+        // Method: under a core in use, all of it one App's.
+        let quiet = readings(stack(&[("node", 0.4)], 0.0, 0.4));
+
+        assert_eq!(
+            spoken(Part::Processor, &quiet),
+            said(
+                "This Mac was quiet in the last 30 minutes",
+                &[
+                    &["On average the Mac used 0.4 cores."],
+                    &["No single app used much."]
+                ]
+            )
+        );
+        assert_eq!(super::busiest(&quiet.lines), None);
+    }
+
+    #[test]
+    fn an_idle_disk_is_idle_and_not_missing() {
+        // Goal: a measured zero has words of its own. Method: a disk that moved nothing.
+        let idle = readings(stack(&[("node", 0.0)], 0.0, 0.0));
+
+        assert_eq!(
+            spoken(Part::Disk, &idle),
+            said("The disk was idle in the last 30 minutes", &[])
+        );
+    }
+
+    #[test]
+    fn a_time_without_a_reading_is_not_called_zero() {
+        // Goal: a missing reading never looks like an idle Mac. Method: the Mac's line has none.
+        let mut lines = stack(&[("node", 1.0)], 0.0, 1.0);
+        lines.last_mut().unwrap().value = None;
+        let missing = said(
+            "Nothing was recorded in the last 30 minutes",
+            &[&["There is no reading for this time, which is not the same as zero."]],
+        );
+
+        for part in [Part::Processor, Part::Memory, Part::Power, Part::Disk] {
+            assert_eq!(spoken(part, &readings(lines.clone())), missing);
+        }
+        for part in [Part::Network, Part::Graphics, Part::Temperature] {
+            assert_eq!(spoken(part, &readings(Vec::new())), missing);
+        }
+    }
+
+    #[test]
+    fn a_part_with_gaps_says_how_long_it_was_not_read() {
+        // Goal: a mean over half the time doesn't pass for the whole. Method: a third went unread.
+        let mut lines = stack(&[("node", 6.0)], 0.0, 8.0);
+        lines.last_mut().unwrap().facts.seconds_read = 1200;
+
+        let said = spoken(Part::Processor, &readings(lines));
+
+        assert_eq!(
+            said.lines[0][1],
+            "There is no reading for 10 minutes of it."
+        );
+    }
+
+    #[test]
+    fn the_highest_point_says_how_long_it_lasted_and_when() {
+        // Goal: a peak the words name can be found on the line. Method: a minute, then a second.
+        let highest_said = |value, seconds| {
+            let mut lines = stack(&[("node", 6.0)], 0.0, 8.0);
+            lines.last_mut().unwrap().facts.highest = Some(highest(value, seconds));
+            spoken(Part::Processor, &readings(lines)).lines[0][1].clone()
+        };
+        let time = clock(super::LAST - 300, false);
+
+        assert_eq!(
+            highest_said(12.0, 60),
+            format!("The highest minute averaged 12 cores, around {time}.")
+        );
+        assert_eq!(
+            highest_said(12.0, 20),
+            format!("The highest 20 seconds averaged 12 cores, around {time}.")
+        );
+        assert_eq!(
+            highest_said(12.0, 1),
+            format!("The most was 12 cores at {time}.")
+        );
+    }
+
+    #[test]
+    fn a_highest_point_of_another_day_says_which() {
+        // Goal: "at 12:00" of a long range is not taken for today's. Method: two days before.
+        let second = super::LAST - 2 * 86_400;
+        let mut lines = stack(&[("node", 6.0)], 0.0, 8.0);
+        lines.last_mut().unwrap().facts.highest = Some(super::Highest {
+            second,
+            ..highest(12.0, 60)
+        });
+        lines.last_mut().unwrap().facts.seconds_read = 3 * 86_400;
+        let mut readings = readings(lines);
+        readings.when.seconds = 3 * 86_400;
+
+        let said = &spoken(Part::Processor, &readings).lines[0][1];
+
+        let time = clock(second, false);
+        assert!(
+            said.ends_with(&format!("around {time} on 29 Nov.")),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn a_picked_second_is_read_and_not_averaged() {
+        // Goal: one second has no average. Method: speak of one.
+        let mut readings = readings(stack(&[("node", 6.0)], 0.0, 8.0));
+        readings.when = one_second();
+
+        assert_eq!(
+            spoken(Part::Processor, &readings),
+            said(
+                "node did 75% of the processor's work at 12:00:00",
+                &[&["The Mac used 8.0 cores."]]
+            )
+        );
+    }
+
+    #[test]
+    fn memory_names_the_app_that_held_most_and_what_macos_makes_of_it() {
+        // Goal: how much memory is in use says little without macOS's own verdict on it.
+        // Method: read a Mac of 48 GB at each verdict, and at a time without one.
+        let words = |verdict| {
+            let mut readings = readings(stack(&[("node", 2.0)], 20.0, 24.0));
+            (readings.all, readings.verdict) = (Some(48.0), verdict);
+            spoken(Part::Memory, &readings)
+        };
+
+        assert_eq!(
+            words(Some(0)),
+            said(
+                "node held the most memory of any app in the last 30 minutes, 2.0 GB on average",
+                &[
+                    &["On average 24 of 48 GB was in use."],
+                    &["macOS reports normal memory pressure."]
+                ]
+            )
+        );
+        assert_eq!(
+            words(Some(2)).lines[1],
+            ["macOS reports critical memory pressure."]
+        );
+        assert_eq!(words(None).lines.len(), 1);
+    }
+
+    #[test]
+    fn the_app_that_heated_the_mac_is_the_one_that_did_its_work() {
+        // Goal: heat has no App of its own, so the page names the one that worked.
+        // Method: ask who was behind the work of a busy Mac.
+        assert_eq!(
+            super::busiest(&stack(&[("node", 6.0)], 0.0, 8.0)),
+            Some(("node".into(), 0.75))
+        );
+        assert_eq!(super::busiest(&[heard("CPU", 1.0)]), None);
+    }
+}
+
+mod for_the_whole_mac {
+    use super::{
+        HALF_HOUR, Heard, LAST, Part, clock, heard, highest, one_second, readings, said, spoken,
+    };
+
+    const NO_APP: &[&str] = &[
+        "This counts the whole Mac.",
+        "Flightdeck doesn't record which app it was for yet.",
+    ];
+
+    #[test]
+    fn the_network_adds_up_what_it_moved() {
+        // Goal: bytes a person knows from a download, not a rate they would have to multiply.
+        // Method: a megabyte a second in and half of it out, with a third of the time unread.
+        let mut lines = vec![heard("In", 1.0), heard("Out", 0.5)];
+        lines[0].facts.seconds_read = 1200;
+
+        let spoken = spoken(Part::Network, &readings(lines));
+
+        assert_eq!(
+            spoken,
+            said(
+                "This Mac received 1.2 GB and sent 900 MB in the last 30 minutes",
+                &[&["There is no reading for 10 minutes of it."], NO_APP]
+            )
+        );
+    }
+
+    #[test]
+    fn the_network_gives_its_rate_at_one_second() {
+        // Goal: at a second, the reading is a rate. Method: speak of one.
+        let mut readings = readings(vec![heard("In", 1.0), heard("Out", 0.5)]);
+        readings.when = one_second();
+
+        assert_eq!(
+            spoken(Part::Network, &readings).headline,
+            "This Mac received 1.0 MB/s and sent 500 KB/s at 12:00:00"
+        );
+    }
+
+    #[test]
+    fn graphics_are_busy_or_idle() {
+        // Goal: an idle chip is said to be idle, and a busy one has its highest point.
+        // Method: read each.
+        let mut busy = heard("Graphics", 12.0);
+        busy.facts.highest = Some(highest(80.0, 60));
+        let time = clock(LAST - 300, false);
+
+        assert_eq!(
+            spoken(Part::Graphics, &readings(vec![heard("Graphics", 0.0)])),
+            said("Graphics were idle in the last 30 minutes", &[NO_APP])
+        );
+        assert_eq!(
+            spoken(Part::Graphics, &readings(vec![busy])),
+            said(
+                "Graphics were 12% busy on average in the last 30 minutes",
+                &[
+                    &[&format!("The highest minute averaged 80%, around {time}.")],
+                    NO_APP
+                ]
+            )
+        );
+    }
+
+    /// The temperature's words where the fans ran for `seconds` of the half hour.
+    fn heat(seconds: u64) -> super::Spoken {
+        spoken(Part::Temperature, &hot(seconds))
+    }
+
+    fn hot(seconds: u64) -> super::Readings {
+        let mut processor = heard("Processor", 60.0);
+        processor.facts.highest = Some(highest(92.0, 60));
+        let mut fans = heard("Fans", 900.0);
+        fans.facts.seconds_active = seconds;
+        let mut readings = readings(vec![heard("Graphics", 50.0), processor]);
+        readings.fans = Some(fans);
+        readings.busy = Some(("node".into(), 0.61));
+        readings.verdict = Some(0);
+        readings
+    }
+
+    #[test]
+    fn the_temperature_says_how_hot_it_got_and_who_was_at_work() {
+        // Goal: heat, fans and the App behind them stand together. Method: a hot half hour whose
+        // fans ran for ten minutes.
+        let time = clock(LAST - 300, false);
+
+        assert_eq!(
+            heat(600),
+            said(
+                &format!("The processor reached 92 °C at {time}"),
+                &[
+                    &[
+                        "It averaged 60 °C in the last 30 minutes.",
+                        "The fans ran for 10 minutes of it.",
+                        "node did 61% of the processor's work.",
+                    ],
+                    &["macOS reports no heat pressure."],
+                ]
+            )
+        );
+    }
+
+    #[test]
+    fn fans_that_never_or_always_ran_say_so() {
+        // Goal: "for 0 seconds" and "for 30 minutes of it" are not how a person says it.
+        // Method: fans still the whole time, and turning the whole time.
+        assert_eq!(heat(0).lines[0][1], "The fans stayed off.");
+        assert_eq!(heat(HALF_HOUR).lines[0][1], "The fans ran the whole time.");
+    }
+
+    #[test]
+    fn fans_not_always_read_are_not_said_to_have_run_the_whole_time() {
+        // Goal: words claim no more than was read. Method: a third of the time has no fan speed.
+        let words = |active| {
+            let mut readings = hot(active);
+            readings.fans.as_mut().unwrap().facts.seconds_read = 1200;
+            spoken(Part::Temperature, &readings).lines[0][1].clone()
+        };
+
+        assert_eq!(words(1200), "The fans ran in every reading.");
+        assert_eq!(words(0), "The fans were off in every reading.");
+    }
+
+    #[test]
+    fn a_second_has_one_temperature_and_one_fan_speed() {
+        // Goal: a picked second reads as it was. Method: fans that stood and that turned.
+        let words = |fan_speed| {
+            let mut readings = readings(vec![heard("Graphics", 50.0), heard("Processor", 60.0)]);
+            readings.when = one_second();
+            readings.fans = Some(Heard {
+                value: Some(fan_speed),
+                ..heard("Fans", fan_speed)
+            });
+            readings.verdict = Some(1);
+            spoken(Part::Temperature, &readings)
+        };
+
+        assert_eq!(
+            words(0.0),
+            said(
+                "The processor was at 60 °C at 12:00:00",
+                &[
+                    &["The fans were off."],
+                    &["macOS reports heat pressure, so it may slow the Mac down."]
+                ]
+            )
+        );
+        assert_eq!(words(2300.0).lines[0], ["The fans were at 2,300 rpm."]);
+    }
+}
+
+#[test]
+fn a_recording_just_begun_says_why_its_graph_is_empty() {
+    // Goal: a new user's first screen explains its empty chart. Method: ten seconds recorded.
+    let mut readings = readings(stack(&[("node", 6.0)], 0.0, 8.0));
+    readings.when.young = Some(10);
+
+    let said = spoken(Part::Processor, &readings);
+
+    assert_eq!(
+        said.lines[0],
+        [
+            "Flightdeck started recording 10 seconds ago, and the graph fills in as each second is \
+          read."
+        ]
+    );
+    assert_eq!(said.lines.len(), 2);
+}
+
+#[test]
+fn a_length_of_time_reads_as_a_person_gives_it() {
+    // Goal: no "1 minutes" and no "5400 seconds". Method: each unit on both sides of its edge.
+    let said = [
+        1, 60, 89, 90, 150, 3_600, 5_399, 5_400, 7_200, 172_799, 172_800, 216_000,
+    ]
+    .map(lasted);
+
+    assert_eq!(
+        said,
+        [
+            "1 second",
+            "1 minute",
+            "89 seconds",
+            "2 minutes",
+            "3 minutes",
+            "1 hour",
+            "90 minutes",
+            "1.5 hours",
+            "2 hours",
+            "48 hours",
+            "2 days",
+            "2.5 days",
+        ]
+    );
+}
+
+#[test]
+fn a_share_is_never_rounded_to_none_or_to_all() {
+    // Goal: an App that did a little did not do nothing. Method: shares beside each end.
+    let said = [0.004, 0.01, 0.456, 0.99, 0.996].map(percent);
+
+    assert_eq!(said, ["under 1%", "1%", "46%", "99%", "almost all"]);
+}

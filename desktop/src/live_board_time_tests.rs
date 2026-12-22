@@ -22,21 +22,6 @@ impl Board {
         self.context.run_until_parked();
     }
 
-    fn press(&mut self, selector: &'static str) {
-        let bounds = self
-            .context
-            .debug_bounds(selector)
-            .unwrap_or_else(|| panic!("{selector}"));
-        self.context
-            .simulate_click(bounds.center(), Modifiers::none());
-        self.context.run_until_parked();
-    }
-
-    fn keys(&mut self, keys: &str) {
-        self.context.simulate_keystrokes(keys);
-        self.context.run_until_parked();
-    }
-
     /// The first and last second the charts show, and whether they follow the newest.
     fn window(&self) -> (u64, u64, bool) {
         self.page.read_with(&self.context, |page, _| {

@@ -390,6 +390,12 @@ pub(crate) fn interval_label(first: u64, last: u64) -> String {
     format!("{} to {}", label(&start), label(&end))
 }
 
+/// The day of `second`, as in `21 Dec`, none where it is that of `last`.
+pub(crate) fn other_day(second: u64, last: u64) -> Option<String> {
+    let (of, end) = (local_parts(second)?, local_parts(last)?);
+    ((of.tm_year, of.tm_yday) != (end.tm_year, end.tm_yday)).then(|| day_month(&of))
+}
+
 fn day_month(parts: &libc::tm) -> String {
     let Ok(index) = usize::try_from(parts.tm_mon) else {
         return "Unavailable".into();

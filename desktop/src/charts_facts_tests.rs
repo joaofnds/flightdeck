@@ -1,0 +1,131 @@
+use gpui::px;
+
+use super::{Highest, LineFacts, line_facts, share};
+use crate::charts::TimeWindow;
+use crate::data::Panel;
+
+/// A second every span starts on.
+const FIRST: u64 = 3600;
+/// Room to draw each of twenty seconds as its own point.
+const WIDE: f32 = 400.0;
+/// Room for a point every five seconds of twenty.
+const NARROW: f32 = 20.0;
+
+/// A chart of twenty seconds from `FIRST` whose one line holds `readings`, each beside the second
+/// it was taken in.
+fn chart(readings: &[(u16, Option<f32>)]) -> Panel {
+    let (positions, values): (Vec<_>, Vec<_>) = readings
+        .iter()
+        .map(|(second, value)| ((f32::from(*second) + 0.3) / 20.0, *value))
+        .unzip();
+    let mut panel: Panel = serde_json::from_value(serde_json::json!({
+        "id": "power", "title": "Power", "unit": "W", "kind": "line", "positions": positions,
+        "lines": [{"name": "Whole Mac", "color": "#ffffff", "values": values}]
+    }))
+    .unwrap();
+    panel.window = Some(TimeWindow {
+        first: FIRST,
+        span: 20,
+    });
+    panel
+}
+
+#[test]
+fn a_line_comes_to_the_mean_of_what_was_read_and_not_of_what_was_missed() {
+    // Goal: a second nobody read counts neither as a zero nor as a second read.
+    // Method: read 2, a gap, 4 and 0, and leave the other sixteen seconds out.
+    let panel = chart(&[(0, Some(2.0)), (1, None), (2, Some(4.0)), (3, Some(0.0))]);
+
+    let facts = line_facts(&panel, 0, px(WIDE));
+
+    assert_eq!(
+        facts,
+        LineFacts {
+            mean: Some(2.0),
+            highest: Some(Highest {
+                value: 4.0,
+                seconds: 1,
+                second: FIRST + 2,
+            }),
+            seconds_read: 3,
+            seconds_active: 2,
+        }
+    );
+}
+
+#[test]
+fn a_chart_with_no_reading_comes_to_nothing() {
+    // Goal: words beside an empty chart have no number to give.
+    // Method: read a chart without points, one whose only point was missed, and a line the chart
+    // does not have.
+    let empty = LineFacts::default();
+
+    assert_eq!(line_facts(&chart(&[]), 0, px(WIDE)), empty);
+    assert_eq!(line_facts(&chart(&[(4, None)]), 0, px(WIDE)), empty);
+    assert_eq!(line_facts(&chart(&[(4, Some(1.0))]), 1, px(WIDE)), empty);
+}
+
+#[test]
+fn the_highest_is_the_highest_point_the_chart_draws() {
+    // Goal: the words name a height the reader can find on the line, not one second it hides.
+    // Method: on a plot with a point every five seconds, a second of 50 stands among zeros, and
+    // five seconds of 20 beat its mean of 10.
+    let readings: Vec<_> = (0..20)
+        .map(|second| match second {
+            7 => (second, Some(50.0)),
+            10..15 => (second, Some(20.0)),
+            _ => (second, Some(0.0)),
+        })
+        .collect();
+
+    let facts = line_facts(&chart(&readings), 0, px(NARROW));
+
+    let highest = Highest {
+        value: 20.0,
+        seconds: 5,
+        second: FIRST + 15,
+    };
+    assert_eq!(facts.highest, Some(highest));
+    assert_eq!(facts.mean, Some(7.5));
+}
+
+#[test]
+fn a_point_the_chart_cuts_is_never_the_highest() {
+    // Goal: the chart draws no mean of a span its range cuts, so the words name none.
+    // Method: start the range two seconds into a span whose readings are the highest.
+    let mut panel = chart(&[
+        (0, Some(90.0)),
+        (1, Some(90.0)),
+        (4, Some(3.0)),
+        (9, Some(1.0)),
+    ]);
+    panel.window = Some(TimeWindow {
+        first: FIRST + 2,
+        span: 20,
+    });
+
+    let facts = line_facts(&panel, 0, px(NARROW));
+
+    assert_eq!(facts.highest.map(|highest| highest.value), Some(3.0));
+}
+
+#[test]
+fn a_line_drawn_below_zero_reads_as_what_it_stands_for() {
+    // Goal: the bytes a Mac sent are an amount, though the chart draws them downwards.
+    // Method: read a line of negative values.
+    let facts = line_facts(&chart(&[(0, Some(-2.0)), (1, Some(-6.0))]), 0, px(WIDE));
+
+    assert_eq!(facts.mean, Some(4.0));
+    assert_eq!(facts.highest.map(|highest| highest.value), Some(6.0));
+    assert_eq!(facts.seconds_active, 2);
+}
+
+#[test]
+fn a_part_is_between_none_and_all_of_its_whole() {
+    // Goal: counters read a moment apart never say an App did more than the Mac, and an idle Mac
+    // divides by nothing.
+    // Method: ask for a half, for more than the whole, and for a part of nothing.
+    assert_eq!(share(1.0, 2.0).to_bits(), 0.5_f32.to_bits());
+    assert_eq!(share(3.0, 2.0).to_bits(), 1.0_f32.to_bits());
+    assert_eq!(share(1.0, 0.0).to_bits(), 0.0_f32.to_bits());
+}

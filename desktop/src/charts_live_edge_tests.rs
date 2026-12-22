@@ -70,7 +70,7 @@ impl gpui::Render for SlidingPlot {
                 inspection,
                 Rc::default(),
                 Rc::default(),
-                Some(clock),
+                (Some(clock), crate::live_plot::Look::Page),
                 (Rc::default(), Rc::new(axes)),
                 (Rc::clone(&self.held), frame, None),
             ))

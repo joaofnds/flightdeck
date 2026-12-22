@@ -1,0 +1,440 @@
+//! The Simple page as it draws: the list of the Mac's parts, and the sentence over the chart.
+use gpui::{
+    AnyElement, Context, Div, IntoElement, Pixels, Size, div, point, prelude::*, px, rgb, size,
+};
+use num_traits::ToPrimitive;
+
+use super::board_view::plot_area;
+use super::{ChartLook, chart_line_value};
+use crate::charts;
+use crate::charts::facts::{LineFacts, line_facts};
+use crate::data::Panel;
+use crate::live_board::{Format, Module, Placed, frame, ink, module_bounds, modules};
+use crate::live_board_ids as id;
+use crate::live_chart_view::board_view::keyed;
+use crate::live_dashboard::{LiveDashboard, STRIP_HEIGHT};
+use crate::live_plot::{Look, Shown};
+use crate::live_presentation::clock;
+use crate::live_simple::{self, Heard, Part, Readings, SIMPLE_ROUTE, Spoken, When};
+use crate::live_views::chrome::board_bar::HEIGHT as BAR_HEIGHT;
+
+/// The tallest a part stands in the list, past which its small chart gains nothing.
+const PART_HEIGHT_MAX: f32 = 168.0;
+const PART_GAP: f32 = 4.0;
+const PART_PADDING: f32 = 10.0;
+/// The room over a part's small chart, for its name and reading.
+const PART_HEADING: f32 = 32.0;
+/// The least height a small chart is worth drawing at.
+const MINI_HEIGHT_MIN: f32 = 14.0;
+const ANSWER_PADDING: f32 = 12.0;
+const HEADLINE_SIZE: f32 = 22.0;
+/// The size of a headline too long for its line at the first.
+const HEADLINE_SIZE_LONG: f32 = 18.0;
+/// The widest a headline's letters stand on average, as a share of their size.
+const HEADLINE_GLYPH_SHARE: f32 = 0.53;
+
+impl LiveDashboard {
+    pub(crate) fn simple_shown(&self) -> bool {
+        self.request.route == SIMPLE_ROUTE && self.board_shown()
+    }
+
+    /// The modules of the page shown, where the board places them.
+    pub(super) fn board_modules(&self) -> Vec<Placed> {
+        let viewport = self.viewport_size;
+        if !self.simple_shown() {
+            return modules(viewport.width);
+        }
+        let bars = BAR_HEIGHT + STRIP_HEIGHT;
+        let room = size(viewport.width, viewport.height - px(bars));
+        live_simple::modules(room, self.board.part)
+    }
+
+    /// Shows `part` in the Simple page's chart.
+    pub(crate) fn simple_pick(&mut self, part: Part, cx: &mut Context<Self>) {
+        self.board.part = part;
+        cx.notify();
+    }
+
+    /// The charts the page's words read and it does not draw.
+    pub(crate) fn simple_charts_behind(&self) -> Option<String> {
+        (self.simple_shown() && self.board.part == Part::Temperature).then(|| id::FANS.to_owned())
+    }
+
+    /// The list of the Mac's parts, one of which the chart shows. It is one stop for the keyboard,
+    /// whose up and down keys pick.
+    pub(super) fn simple_parts(&self, module: Size<Pixels>, cx: &mut Context<Self>) -> AnyElement {
+        let count = Part::ALL.len().to_f32().unwrap_or(f32::MAX);
+        let height = (f32::from(module.height) / count).floor();
+        let cell = size(module.width, px(height.min(PART_HEIGHT_MAX) - PART_GAP));
+        let parts = Part::ALL.map(|part| self.simple_part(part, cell, cx));
+
+        div()
+            .id("simple-parts")
+            .role(gpui::Role::TabList)
+            .aria_label("Parts of this Mac")
+            .size_full()
+            .rounded(px(8.0))
+            .focusable()
+            .tab_stop(true)
+            .focus(charts::focus_ring)
+            .on_key_down(cx.listener(|page, event: &gpui::KeyDownEvent, window, cx| {
+                let down = match event.keystroke.key.as_str() {
+                    "down" => true,
+                    "up" => false,
+                    _ => return,
+                };
+                page.simple_pick(page.board.part.step(down), cx);
+                window.prevent_default();
+                cx.stop_propagation();
+            }))
+            .children(parts)
+            .into_any_element()
+    }
+
+    fn simple_part(&self, part: Part, cell: Size<Pixels>, cx: &mut Context<Self>) -> AnyElement {
+        let picked = part == self.board.part;
+        let name = part.name();
+        let panel = self.board_panel(part.chart());
+        let reading = self.simple_part_text(part);
+        let label = format!("{name}, {reading}");
+        let shown = reading.clone();
+        let plot = size(
+            cell.width - px(2.0 * PART_PADDING),
+            cell.height - px(PART_HEADING + PART_PADDING),
+        );
+        let chart = panel
+            .filter(|_| plot.height >= px(MINI_HEIGHT_MIN))
+            .map(|panel| self.simple_part_chart(panel, plot, cx));
+        let ink = |picked_ink, other| rgb(if picked { picked_ink } else { other });
+
+        div()
+            .id(name)
+            .debug_selector(move || format!("simple-part:{name}:{reading}"))
+            .role(gpui::Role::Tab)
+            .aria_label(label)
+            .aria_selected(picked)
+            .relative()
+            .w_full()
+            .h(cell.height)
+            .mb(px(PART_GAP))
+            .rounded(px(8.0))
+            .overflow_hidden()
+            .map(|tab| {
+                if picked {
+                    tab.bg(rgb(ink::RAISED))
+                } else {
+                    tab.hover(|style| style.bg(rgb(ink::MODULE)))
+                }
+            })
+            .on_click(cx.listener(move |page, _, _, cx| page.simple_pick(part, cx)))
+            .child(
+                div()
+                    .absolute()
+                    .left(px(PART_PADDING))
+                    .right(px(PART_PADDING))
+                    .top(px(8.0))
+                    .h(px(20.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.0))
+                    .whitespace_nowrap()
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(13.0))
+                            .font_weight(if picked {
+                                gpui::FontWeight::SEMIBOLD
+                            } else {
+                                gpui::FontWeight::MEDIUM
+                            })
+                            .text_color(ink(ink::TEXT, ink::VALUE))
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(ink(ink::VALUE, ink::LABEL))
+                            .child(shown),
+                    ),
+            )
+            .children(chart)
+            .into_any_element()
+    }
+
+    /// The part's reading, blank before the files gave any.
+    fn simple_part_text(&self, part: Part) -> String {
+        self.board_panel(part.chart())
+            .map_or_else(String::new, |panel| self.simple_part_reading(part, panel))
+    }
+
+    fn simple_part_reading(&self, part: Part, panel: &Panel) -> String {
+        if self.files_summary().is_none() {
+            return String::new();
+        }
+        let format = Format::of(&panel.id);
+        let index = self.chart_inspection_index(panel);
+        let value = match part {
+            // What came in and what went out, which the chart draws apart.
+            Part::Network => (0..panel.lines.len())
+                .map(|line| self.board_value(panel, line, index).map(f32::abs))
+                .try_fold(0.0, |sum, value| Some(sum + value?)),
+            _ => panel
+                .lines
+                .len()
+                .checked_sub(1)
+                .and_then(|last| self.board_value(panel, last, index)),
+        };
+        value.map_or_else(|| "–".into(), |value| format.reading(Some(value)))
+    }
+
+    fn simple_part_chart(
+        &self,
+        panel: &std::rc::Rc<Panel>,
+        room: Size<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let ChartLook {
+            cursor,
+            inspection,
+            hidden,
+            time,
+            ..
+        } = self.chart_look(panel);
+        let mut shown = Shown::new(std::rc::Rc::clone(panel), inspection, hidden, time);
+        shown.look = Look::Mini;
+        shown.edge = self.plots.left_edge(&shown, cx);
+        let (plot, _) = self.plots.plot(shown, cx);
+        let bounds = gpui::Bounds::new(point(px(PART_PADDING), px(PART_HEADING)), room);
+        let area = plot_area(bounds);
+        let cursor = cursor.map(|fraction| {
+            div()
+                .absolute()
+                .left(px(PART_PADDING) + room.width * fraction)
+                .top(px(PART_HEADING))
+                .w(px(1.0))
+                .h(room.height)
+                .bg(charts::cursor_color())
+        });
+
+        div()
+            .absolute()
+            .inset_0()
+            .child(
+                div()
+                    .absolute()
+                    .left(area.left())
+                    .top(area.top())
+                    .w(area.size.width)
+                    .h(area.size.height)
+                    .child(plot),
+            )
+            .children(cursor)
+    }
+
+    /// The sentence over the chart, and the lines that explain it.
+    pub(super) fn simple_answer(&self, module: Size<Pixels>) -> AnyElement {
+        let Some(spoken) = self.simple_spoken() else {
+            return div().into_any_element();
+        };
+        let letters = spoken.headline.chars().count().to_f32().unwrap_or(f32::MAX);
+        let room = f32::from(module.width) - 2.0 * ANSWER_PADDING;
+        let headline_size = if letters * HEADLINE_SIZE * HEADLINE_GLYPH_SHARE <= room {
+            HEADLINE_SIZE
+        } else {
+            HEADLINE_SIZE_LONG
+        };
+        let selector = format!("simple-headline:{}", spoken.headline);
+        // A sentence that does not fit wraps under the line, which hides it whole.
+        let line = |sentences: &Vec<String>| {
+            div()
+                .h(px(20.0))
+                .line_height(px(20.0))
+                .flex()
+                .flex_wrap()
+                .gap_x(px(4.0))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .children(sentences.iter().map(|text| div().child(text.clone())))
+        };
+
+        div()
+            .px(px(ANSWER_PADDING))
+            .pt(px(9.0))
+            .child(
+                div()
+                    .id("simple-headline")
+                    .debug_selector(move || selector)
+                    .role(gpui::Role::Heading)
+                    .aria_label(spoken.headline.clone())
+                    .h(px(28.0))
+                    .line_height(px(28.0))
+                    .truncate()
+                    .text_size(px(headline_size))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(spoken.headline.clone()),
+            )
+            .child(
+                div()
+                    .pt(px(5.0))
+                    .text_size(px(13.0))
+                    .text_color(rgb(ink::LABEL))
+                    .children(spoken.lines.iter().take(2).map(line)),
+            )
+            .into_any_element()
+    }
+
+    /// What the page says of the part it shows, none before the files gave a reading of it.
+    pub(crate) fn simple_spoken(&self) -> Option<Spoken> {
+        self.files_summary()?;
+        let part = self.board.part;
+        Some(live_simple::spoken(part, &self.simple_readings(part)?))
+    }
+
+    fn simple_readings(&self, part: Part) -> Option<Readings> {
+        let when = self.simple_when()?;
+        let panel = self.board_panel(part.chart())?;
+        let all = matches!(part, Part::Processor | Part::Memory)
+            .then(|| panel.board.as_ref()?.all)
+            .flatten();
+        let verdict = match part {
+            Part::Memory => Some("pressure"),
+            Part::Temperature => Some("thermal_pressure"),
+            _ => None,
+        };
+        // macOS's verdict is one of the moment, and says nothing of a range long past.
+        let verdict = verdict
+            .filter(|_| when.second || self.following_live_charts())
+            .and_then(|key| self.shown_summary()[key].as_u64());
+        let (fans, busy) = if part == Part::Temperature {
+            let fans = self
+                .board_panel(id::FANS)
+                .and_then(|panel| self.simple_heard(panel, &when).pop());
+            let work = self.board_panel(id::CPU);
+            (
+                fans,
+                work.and_then(|panel| live_simple::busiest(&self.simple_heard(panel, &when))),
+            )
+        } else {
+            (None, None)
+        };
+        Some(Readings {
+            lines: self.simple_heard(panel, &when),
+            when,
+            all,
+            verdict,
+            fans,
+            busy,
+        })
+    }
+
+    /// Each line of `panel` at the second or over the range of `when`.
+    fn simple_heard(&self, panel: &Panel, when: &When) -> Vec<Heard> {
+        let index = self.files_point_index(when.last, None);
+        let width = self.simple_plot_width(panel);
+        (0..panel.lines.len())
+            .map(|line| {
+                let facts = if when.second {
+                    LineFacts::default()
+                } else {
+                    line_facts(panel, line, width)
+                };
+                let value = if when.second {
+                    chart_line_value(panel, line, index).map(f32::abs)
+                } else {
+                    facts.mean
+                };
+                Heard {
+                    name: panel.lines[line].name.clone(),
+                    value,
+                    facts,
+                }
+            })
+            .collect()
+    }
+
+    /// How wide the page's chart of `panel` draws its plot, which sets the seconds a point is the
+    /// mean of.
+    fn simple_plot_width(&self, panel: &Panel) -> Pixels {
+        let modules = self.board_modules();
+        let chart = modules
+            .iter()
+            .find(|(module, _)| matches!(module, Module::Chart(_)));
+        let Some((_, place)) = chart else {
+            unreachable!("the Simple page always has a chart");
+        };
+        let module = module_bounds(*place, self.viewport_size.width).size;
+        frame(module, (keyed(panel), Format::of(&panel.id)), false)
+            .plot
+            .size
+            .width
+    }
+
+    /// When the page speaks of: the second the user picked, or the range the charts show. The
+    /// pointer never changes it, since the words would then change under a reader's eyes.
+    fn simple_when(&self) -> Option<When> {
+        let newest = self.files_newest_second()?;
+        if let Some(second) = self.displayed_pin() {
+            let day = crate::chart_axes::other_day(second, newest);
+            let day = day.map_or_else(String::new, |day| format!(" on {day}"));
+            return Some(When {
+                words: format!("at {}{day}", clock(second, true)),
+                second: true,
+                seconds: 1,
+                last: second,
+                young: None,
+            });
+        }
+
+        let window = self.view_window()?;
+        let following = self.following_live_charts();
+        let last = window.first + window.span - 1;
+        let last = if following { last.min(newest) } else { last };
+        let began = self.recording_began().filter(|began| *began > window.first);
+        let first = began.unwrap_or(window.first).min(last);
+        let seconds = last - first + 1;
+        let words = if self.shows_everything() {
+            "in the whole recording".into()
+        } else if !following {
+            format!("from {}", crate::chart_axes::interval_label(first, last))
+        } else if began.is_some() {
+            "since the recording began".into()
+        } else {
+            format!("in the {}", self.range_label().replacen('L', "l", 1))
+        };
+        Some(When {
+            words,
+            second: false,
+            seconds,
+            last,
+            young: (following && began.is_some() && seconds < live_simple::YOUNG_SECONDS)
+                .then_some(seconds),
+        })
+    }
+
+    /// What the page shows, for a command that reads it.
+    #[cfg(feature = "automation")]
+    pub(super) fn simple_report(&self) -> serde_json::Value {
+        if !self.simple_shown() {
+            return serde_json::Value::Null;
+        }
+        let spoken = self.simple_spoken();
+        let lines = spoken.as_ref().map(|spoken| {
+            let lines = spoken.lines.iter();
+            lines.map(|line| line.join(" ")).collect::<Vec<_>>()
+        });
+        let parts = Part::ALL.map(|part| {
+            serde_json::json!({
+                "name": part.name(),
+                "reading": self.simple_part_text(part),
+                "picked": part == self.board.part,
+            })
+        });
+        serde_json::json!({
+            "headline": spoken.map(|spoken| spoken.headline),
+            "lines": lines,
+            "parts": parts,
+        })
+    }
+}

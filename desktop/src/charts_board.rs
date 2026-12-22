@@ -81,6 +81,13 @@ impl BoardPlot {
         }
     }
 
+    /// Labels each step of `scale`, for a plot tall enough to tell them apart.
+    pub(crate) fn label_steps(&self, scale: &mut Scale) {
+        if !self.mirrored {
+            scale.step = self.limit(scale.maximum).step;
+        }
+    }
+
     fn limit(&self, reach: f32) -> Limit {
         let reach = match self.all {
             Some(all) if reach <= all * ALL_OVERSHOOT => reach.min(all),

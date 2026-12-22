@@ -23,7 +23,7 @@ use crate::recording_strip::{GRIP_REACH, Grip, Strip, StripDrag, grip_at, grips,
 #[path = "live_board_strip_outline_tests.rs"]
 mod tests;
 
-const HEIGHT: f32 = 44.0;
+pub(crate) const HEIGHT: f32 = 44.0;
 const BAND_HEIGHT: f32 = 26.0;
 const BAND_CORNER: f32 = 4.0;
 /// The room the busiest part leaves above it.

@@ -46,7 +46,11 @@ pub(super) fn append_tick(appender: &mut Appender, tick: u64, surges: bool) {
     assert_eq!(appender.append(&second, two_apps), Outcome::Written);
 }
 
-fn process(program: u32, cpu_ns: u64, footprint: i64) -> recording_files::second::SecondProcess {
+pub(super) fn process(
+    program: u32,
+    cpu_ns: u64,
+    footprint: i64,
+) -> recording_files::second::SecondProcess {
     let mut values = [0; PROCESS_READINGS];
     values[USER_NS] = i64::try_from(cpu_ns).unwrap();
     values[FOOTPRINT_BYTES] = footprint;

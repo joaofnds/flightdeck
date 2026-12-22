@@ -4408,6 +4408,38 @@ fn a_board_moves_through_time_by_command(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn part_picks_what_the_simple_page_speaks_of(cx: &mut TestAppContext) {
+    // Goal: a check can read what the page says of each part, and a part or a page without one
+    // is refused by name. Method: send part on Everything, then on Simple with a wrong name and
+    // a right one.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.draw_every_reading_to(10_000);
+    driver.result("navigate everything");
+    assert_eq!(
+        driver.send("part memory").as_deref(),
+        Some(r#"{"ok":false,"error":"only the Simple page lists the Mac's parts"}"#)
+    );
+    driver.result("navigate simple");
+
+    let refused = driver.send("part fans").unwrap();
+    driver.result("part memory");
+
+    assert!(refused.contains("not fans"), "{refused}");
+    let simple = driver.rows("board")[0]["simple"].clone();
+    let picked: Vec<_> = simple["parts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|part| part["picked"] == true)
+        .map(|part| part["name"].clone())
+        .collect();
+    assert_eq!(picked, ["Memory"]);
+    assert!(simple["headline"].is_string(), "{simple}");
+    harness.teardown();
+}
+
+#[gpui::test]
 fn the_strip_moves_the_charts_by_command(cx: &mut TestAppContext) {
     // Goal: a check can drag every part of the strip as the pointer does and read where it stands.
     // Method: record two runs half an hour apart, then pick, move, resize and center a range on

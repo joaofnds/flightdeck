@@ -10,7 +10,7 @@ use num_traits::ToPrimitive;
 
 use crate::chart_axes::TimeWindow;
 use crate::charts::picture::{Canvas, Content, Subject};
-use crate::live_plot::Frame;
+use crate::live_plot::{Frame, Look};
 
 #[path = "live_plot_glide_layer.rs"]
 mod layer;
@@ -209,15 +209,17 @@ pub(crate) struct Turn {
     glide: Rc<Glide>,
     frame: Frame,
     time: TimeWindow,
+    look: Look,
     started: Cell<Option<(Size<Pixels>, f32)>>,
 }
 
 impl Turn {
-    pub(crate) fn new(glide: Rc<Glide>, frame: Frame, time: TimeWindow) -> Self {
+    pub(crate) fn new(glide: Rc<Glide>, frame: Frame, (time, look): (TimeWindow, Look)) -> Self {
         Self {
             glide,
             frame,
             time,
+            look,
             started: Cell::new(None),
         }
     }
@@ -248,7 +250,11 @@ impl Turn {
             return false;
         };
 
-        let ticks = crate::chart_axes::time_ticks(self.time, f32::from(width));
+        let ticks = if self.look == Look::Mini {
+            Vec::new()
+        } else {
+            crate::chart_axes::time_ticks(self.time, f32::from(width))
+        };
         let scene = Scene {
             labels: crate::chart_axes::TimeLook::of(subject.panel).labels(&ticks, f32::from(width)),
             subject: Subject {

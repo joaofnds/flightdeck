@@ -14,7 +14,7 @@ pub const BRAND_HEIGHT: f32 = 48.0;
 pub(crate) const SIDEBAR_WIDTH: f32 = 164.0;
 
 #[path = "live_board_bar.rs"]
-mod board_bar;
+pub(crate) mod board_bar;
 #[path = "live_board_ranges.rs"]
 mod board_ranges;
 

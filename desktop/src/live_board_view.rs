@@ -14,12 +14,14 @@ use crate::charts;
 use crate::data::Panel;
 use crate::live_board::{
     FACTS_HEIGHT, Format, Frame, KEY_BESIDE_WIDTH, KEY_ROW, Key, Keyed, MODULE_PADDING, Module,
-    TIME_HEIGHT, board_height, frame, ink, module_bounds, modules, name_width_max,
+    TIME_HEIGHT, board_height, frame, ink, module_bounds, name_width_max,
 };
 use crate::live_board_ids as id;
 use crate::live_dashboard::{LiveDashboard, Row};
+use crate::live_plot::Look;
 use crate::live_presentation::clock;
 use crate::live_projection::EVERYTHING_ROUTE;
+use crate::live_simple::SIMPLE_ROUTE;
 
 /// How far past the window's edge a module is drawn, so one scrolled in is never blank.
 const VIEW_MARGIN: f32 = 60.0;
@@ -51,7 +53,7 @@ struct KeyText {
 
 impl LiveDashboard {
     pub(crate) fn board_shown(&self) -> bool {
-        self.request.route == EVERYTHING_ROUTE
+        matches!(self.request.route.as_str(), SIMPLE_ROUTE | EVERYTHING_ROUTE)
             && !self.settings.open
             && !self.inspecting_processes()
     }
@@ -66,7 +68,7 @@ impl LiveDashboard {
 
     pub(crate) fn board(&self, cx: &mut Context<Self>) -> AnyElement {
         let width = self.viewport_size.width;
-        let modules = modules(width);
+        let modules = self.board_modules();
         let top = self.board.scrolled - px(VIEW_MARGIN);
         let bottom = self.board.scrolled + self.viewport_size.height + px(VIEW_MARGIN);
         let visible = modules
@@ -100,6 +102,8 @@ impl LiveDashboard {
         let name = match module {
             Module::Chart(id) => id,
             Module::Apps => "board-apps",
+            Module::Parts => "simple-parts-module",
+            Module::Answer => "simple-answer",
         };
         let shell = div()
             .id(name)
@@ -110,10 +114,22 @@ impl LiveDashboard {
             .w(bounds.size.width)
             .h(bounds.size.height)
             .rounded(px(8.0))
-            .overflow_hidden()
-            .bg(rgb(ink::MODULE));
+            .overflow_hidden();
+        // The list and the sentence stand on the window itself.
+        if module == Module::Parts {
+            return shell
+                .child(self.simple_parts(bounds.size, cx))
+                .into_any_element();
+        }
+        if module == Module::Answer {
+            return shell
+                .child(self.simple_answer(bounds.size))
+                .into_any_element();
+        }
 
+        let shell = shell.bg(rgb(ink::MODULE));
         match module {
+            Module::Parts | Module::Answer => unreachable!("neither has a panel of its own"),
             Module::Apps => shell.child(self.board_table(bounds.size.width, cx)),
             Module::Chart(id) => match self.board_panel(id) {
                 Some(panel) => shell.children(self.board_chart(panel, bounds.size, cx)),
@@ -123,7 +139,7 @@ impl LiveDashboard {
         .into_any_element()
     }
 
-    fn board_panel(&self, id: &str) -> Option<&Rc<Panel>> {
+    pub(super) fn board_panel(&self, id: &str) -> Option<&Rc<Panel>> {
         self.panels
             .iter()
             .take(LINES_MAX)
@@ -149,6 +165,9 @@ impl LiveDashboard {
 
         let mut shown =
             crate::live_plot::Shown::new(Rc::clone(panel), inspection, Rc::clone(&hidden), time);
+        if self.simple_shown() {
+            shown.look = Look::Tall;
+        }
         shown.edge = self.plots.left_edge(&shown, cx);
         let (plot, measured) = self.plots.plot(shown, cx);
         let scale = self.plots.scales(&panel.id, cx)["left"];
@@ -205,7 +224,12 @@ impl LiveDashboard {
 
     /// What `line` of `panel` reads beside the plot: its point at `index`, or the newest second
     /// where the page follows it and a point is the mean of many.
-    fn board_value(&self, panel: &Panel, line: usize, index: Option<usize>) -> Option<f32> {
+    pub(super) fn board_value(
+        &self,
+        panel: &Panel,
+        line: usize,
+        index: Option<usize>,
+    ) -> Option<f32> {
         let name = &panel.lines.get(line)?.name;
         match self.files_board_now(&panel.id, name) {
             Some(now) => now.values.last().copied().flatten(),
@@ -242,7 +266,11 @@ impl LiveDashboard {
         ChartText {
             reading,
             keys,
-            facts: board_chart_facts(&panel.id, self.shown_summary()),
+            facts: if self.simple_shown() {
+                Vec::new()
+            } else {
+                board_chart_facts(&panel.id, self.shown_summary())
+            },
         }
     }
 
@@ -370,13 +398,17 @@ impl LiveDashboard {
                 })
             })
             .collect::<Vec<_>>();
-        serde_json::json!({"charts": charts, "apps": self.board_table_report()})
+        serde_json::json!({
+            "charts": charts,
+            "apps": self.board_table_report(),
+            "simple": self.simple_report(),
+        })
     }
 }
 
 /// How many lines `panel` names, and how it draws them. A stack's last line is the whole its
 /// layers add up to, which the heading reads.
-fn keyed(panel: &Panel) -> Keyed {
+pub(super) fn keyed(panel: &Panel) -> Keyed {
     let mirrored = panel.board.as_ref().is_some_and(|board| board.mirrored);
     match panel.lines.len() {
         _ if mirrored => Keyed::Mirrored,
@@ -430,7 +462,7 @@ fn board_chart_facts(chart: &str, summary: &Value) -> Vec<(String, String)> {
 }
 
 /// The box the plot draws in, which keeps room above and right of the plot for its strokes.
-fn plot_area(plot: Bounds<Pixels>) -> Bounds<Pixels> {
+pub(super) fn plot_area(plot: Bounds<Pixels>) -> Bounds<Pixels> {
     let insets = charts::PLOT_INSETS;
     Bounds::new(
         point(plot.left() - insets.left, plot.top() - insets.top),

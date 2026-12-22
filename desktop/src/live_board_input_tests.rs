@@ -7,6 +7,8 @@ use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::close_dashboard_window;
 use crate::live_projection::EVERYTHING_ROUTE;
 
+#[path = "live_simple_input_tests.rs"]
+mod simple;
 #[path = "live_board_strip_tests.rs"]
 mod strip;
 #[path = "live_board_time_tests.rs"]
@@ -59,6 +61,21 @@ impl Board {
         // The pointer leaves the chart, which would otherwise read the second under it.
         let away = gpui::point(gpui::px(1.0), gpui::px(1.0));
         self.context.simulate_mouse_move(away, None, keys);
+        self.context.run_until_parked();
+    }
+
+    fn press(&mut self, selector: &'static str) {
+        let bounds = self
+            .context
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector}"));
+        self.context
+            .simulate_click(bounds.center(), Modifiers::none());
+        self.context.run_until_parked();
+    }
+
+    fn keys(&mut self, keys: &str) {
+        self.context.simulate_keystrokes(keys);
         self.context.run_until_parked();
     }
 

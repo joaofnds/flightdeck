@@ -7,9 +7,12 @@ use crate::hardware_motion::{HardwareState, reduce_motion};
 use crate::live_request::Request;
 use gpui::{Context, ListAlignment, ListState, Render, Window, div, list, prelude::*, px, rgb};
 
-/// The sidebar's groups: the board first, then the older pages in their prototype's order.
+/// The sidebar's groups: the boards first, then the older pages in their prototype's order.
 pub const NAVIGATION: [&[&str]; 4] = [
-    &[crate::live_projection::EVERYTHING_ROUTE],
+    &[
+        crate::live_simple::SIMPLE_ROUTE,
+        crate::live_projection::EVERYTHING_ROUTE,
+    ],
     &["overview", "cpu"],
     &[
         "apps", "gpu", "memory", "energy", "storage", "network", "battery",
@@ -522,7 +525,7 @@ impl LiveDashboard {
     /// Gives a page with no readings to show the charts its readings will fill, empty, so each
     /// row takes its final size before the files draw it and that draw moves nothing.
     fn install_loading_panels(&mut self) {
-        match crate::live_projection::empty_panels(&self.request.route) {
+        match crate::live_projection::empty_panels(self.charts_route()) {
             Ok(panels) => self.panels = panels,
             Err(error) => eprintln!("Empty charts of the page: {error}"),
         }
@@ -556,6 +559,16 @@ impl LiveDashboard {
         self.discard_preview();
         self.chart_inspector = None;
         self.cpu_inspection = None;
+    }
+
+    /// The page whose charts this one shows. The Simple page shows those of Everything, one at a
+    /// time, so the two share what they read.
+    pub(crate) fn charts_route(&self) -> &str {
+        if self.request.route == crate::live_simple::SIMPLE_ROUTE {
+            crate::live_projection::EVERYTHING_ROUTE
+        } else {
+            &self.request.route
+        }
     }
 
     pub fn navigate(&mut self, route: &str, cx: &mut Context<Self>) {
@@ -912,7 +925,7 @@ pub(crate) use board_time::Move;
 mod board_strip;
 #[cfg(feature = "automation")]
 pub(crate) use board_strip::StripPull;
-pub(crate) use board_strip::StripState;
+pub(crate) use board_strip::{HEIGHT as STRIP_HEIGHT, StripState};
 
 #[path = "live_hold.rs"]
 mod hold;

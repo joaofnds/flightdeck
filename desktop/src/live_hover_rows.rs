@@ -34,7 +34,7 @@ impl LiveDashboard {
             return vec![Row::Inventory];
         }
 
-        if self.request.route == crate::live_projection::EVERYTHING_ROUTE {
+        if self.charts_route() == crate::live_projection::EVERYTHING_ROUTE {
             return vec![Row::Board];
         }
 

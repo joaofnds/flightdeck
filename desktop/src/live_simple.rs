@@ -1,0 +1,615 @@
+//! The Simple page: one part of the Mac at a time, its chart, and what was behind it said in
+//! words first. This file holds the parts, the layout and the words. It draws nothing.
+use gpui::Pixels;
+use num_traits::ToPrimitive;
+
+use crate::charts::facts::{LineFacts, seconds_f32, share};
+use crate::live_board::{COLUMNS, Format, Module, Placed, ROW_PITCH, decimal_bytes, place};
+use crate::live_board_ids as id;
+use crate::live_presentation::clock;
+
+/// The page that shows one part of the Mac at a time.
+pub(crate) const SIMPLE_ROUTE: &str = "simple";
+
+/// A part of the Mac the page shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Part {
+    #[default]
+    Processor,
+    Memory,
+    Power,
+    Disk,
+    Network,
+    Graphics,
+    Temperature,
+}
+
+impl Part {
+    pub(crate) const ALL: [Self; 7] = [
+        Self::Processor,
+        Self::Memory,
+        Self::Power,
+        Self::Disk,
+        Self::Network,
+        Self::Graphics,
+        Self::Temperature,
+    ];
+
+    pub(crate) fn chart(self) -> &'static str {
+        match self {
+            Self::Processor => id::CPU,
+            Self::Memory => id::MEMORY,
+            Self::Power => id::POWER,
+            Self::Disk => id::DISK,
+            Self::Network => id::NETWORK,
+            Self::Graphics => id::GRAPHICS,
+            Self::Temperature => id::TEMPERATURE,
+        }
+    }
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Processor => "Processor",
+            Self::Memory => "Memory",
+            Self::Power => "Power",
+            Self::Disk => "Disk",
+            Self::Network => "Network",
+            Self::Graphics => "Graphics",
+            Self::Temperature => "Temperature",
+        }
+    }
+
+    /// The part `steps` below this one in the list, which goes round.
+    pub(crate) fn step(self, down: bool) -> Self {
+        let count = Self::ALL.len();
+        let index = Self::ALL.iter().position(|part| *part == self).unwrap_or(0);
+        let next = if down { index + 1 } else { index + count - 1 };
+        Self::ALL[next % count]
+    }
+}
+
+/// The least rows of the page, so its chart keeps its room in a short window and the page scrolls.
+const ROWS_MIN: u16 = 18;
+const ROWS_ANSWER: u16 = 3;
+/// The room between the page's last row and the window's edge.
+const FOOT: f32 = 4.0;
+/// The window's widths from which the list of parts takes a sixth and a quarter of it.
+const PARTS_NARROW_WIDTH: f32 = 1200.0;
+const PARTS_WIDE_WIDTH: f32 = 760.0;
+
+/// The page's modules where `size` is left for them, which they fill.
+pub(crate) fn modules(size: gpui::Size<Pixels>, part: Part) -> Vec<Placed> {
+    let rows = (f32::from(size.height) - FOOT) / ROW_PITCH;
+    let rows = rows.floor().to_u16().unwrap_or(ROWS_MIN).max(ROWS_MIN);
+    let list = match f32::from(size.width) {
+        width if width >= PARTS_NARROW_WIDTH => 2,
+        width if width >= PARTS_WIDE_WIDTH => 3,
+        _ => 4,
+    };
+    let beside = COLUMNS - list;
+    vec![
+        (Module::Parts, place(0, 0, list, rows)),
+        (Module::Answer, place(list, 0, beside, ROWS_ANSWER)),
+        (
+            Module::Chart(part.chart()),
+            place(list, ROWS_ANSWER, beside, rows - ROWS_ANSWER),
+        ),
+    ]
+}
+
+/// What the page says of the part it shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Spoken {
+    pub(crate) headline: String,
+    /// Each line's sentences, so one too long for the window loses whole ones.
+    pub(crate) lines: Vec<Vec<String>>,
+}
+
+/// One line of the part's chart, at the second or over the range the page speaks of.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Heard {
+    pub(crate) name: String,
+    /// The mean over the range, or the reading at the second.
+    pub(crate) value: Option<f32>,
+    pub(crate) facts: LineFacts,
+}
+
+/// When the page speaks of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct When {
+    /// The words for it, such as "in the last 30 minutes".
+    pub(crate) words: String,
+    /// Whether it is one second.
+    pub(crate) second: bool,
+    /// The seconds the recording ran through.
+    pub(crate) seconds: u64,
+    /// The last second, whose day a time of day is taken to be on.
+    pub(crate) last: u64,
+    /// How long ago the recording began, where it is still short and its newest second shows.
+    pub(crate) young: Option<u64>,
+}
+
+/// What the page reads to say what happened.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Readings {
+    pub(crate) when: When,
+    /// The lines of the part's chart, in the order it draws them.
+    pub(crate) lines: Vec<Heard>,
+    /// All the Mac has of it, in the chart's unit, where that has an end.
+    pub(crate) all: Option<f32>,
+    /// macOS's own verdict on the part now, none while the page speaks of an earlier time.
+    pub(crate) verdict: Option<u64>,
+    /// For the temperature, the fans.
+    pub(crate) fans: Option<Heard>,
+    /// For the temperature, the App that kept the processor busy and its share of the work.
+    pub(crate) busy: Option<(String, f32)>,
+}
+
+/// The age under which a recording is called young, since most of the chart is still empty.
+pub(crate) const YOUNG_SECONDS: u64 = 60;
+/// The cores under which the Mac counts as quiet.
+const QUIET_CORES: f32 = 0.8;
+/// The longest range whose times read to the second.
+const SECONDS_READ_MAX: u64 = 300;
+/// The least part of a range without a reading worth a word, and the seconds that always are.
+const UNREAD_SHARE_MIN: f32 = 0.01;
+const UNREAD_SECONDS_MIN: u64 = 60;
+
+/// What the page says of `part`.
+pub(crate) fn spoken(part: Part, readings: &Readings) -> Spoken {
+    let mut said = match part {
+        Part::Processor | Part::Memory | Part::Power | Part::Disk => by_app(part, readings),
+        Part::Network => network(readings),
+        Part::Graphics => graphics(readings),
+        Part::Temperature => temperature(readings),
+    };
+    if let Some(age) = readings.when.young {
+        said.lines.truncate(1);
+        said.lines.insert(
+            0,
+            vec![format!(
+                "Flightdeck started recording {} ago, and the graph fills in as each second is read.",
+                lasted(age)
+            )],
+        );
+    }
+    said
+}
+
+/// A chart by App, taken apart.
+struct Stack<'a> {
+    /// What the whole Mac read.
+    value: f32,
+    whole: &'a Heard,
+    /// The App that read most, none where none read anything.
+    leader: Option<&'a Heard>,
+    /// The share of the whole that belongs to no App.
+    without: f32,
+}
+
+impl<'a> Stack<'a> {
+    /// None where the time has no reading of the Mac.
+    fn of(lines: &'a [Heard]) -> Option<Self> {
+        // Over the Mac's own line a chart stacks no App, the other Apps, and then its Apps.
+        let [apps @ .., _, no_app, whole] = lines else {
+            return None;
+        };
+        let value = whole.value?;
+        let reading = |heard: &Heard| heard.value.unwrap_or(0.0);
+        let leader = apps
+            .iter()
+            .filter(|app| reading(app) > 0.0)
+            .max_by(|left, right| reading(left).total_cmp(&reading(right)));
+        Some(Self {
+            value,
+            whole,
+            leader,
+            without: share(reading(no_app), value),
+        })
+    }
+}
+
+/// The App that did most of the processor's work and its share, none on a quiet Mac.
+pub(crate) fn busiest(lines: &[Heard]) -> Option<(String, f32)> {
+    let stack = Stack::of(lines)?;
+    let leader = stack.leader.filter(|_| stack.value >= QUIET_CORES)?;
+    Some((leader.name.clone(), share(leader.value?, stack.value)))
+}
+
+fn by_app(part: Part, readings: &Readings) -> Spoken {
+    let when = &readings.when.words;
+    let Some(Stack {
+        value,
+        whole,
+        leader,
+        without,
+    }) = Stack::of(&readings.lines)
+    else {
+        return unread(readings);
+    };
+    let whole_line = whole_line(part, value, readings, whole);
+
+    if part == Part::Memory {
+        return memory(leader, whole_line, readings);
+    }
+    if part == Part::Processor && value < QUIET_CORES {
+        return Spoken {
+            headline: format!("This Mac was quiet {when}"),
+            lines: vec![whole_line, vec!["No single app used much.".into()]],
+        };
+    }
+    if value == 0.0 {
+        let idle = match part {
+            Part::Power => "The Mac drew no power",
+            _ => "The disk was idle",
+        };
+        return Spoken {
+            headline: format!("{idle} {when}"),
+            lines: Vec::new(),
+        };
+    }
+
+    let Some(leader) = leader.filter(|_| without <= 0.5) else {
+        return of_no_app(part, (value, without, leader), whole_line, readings);
+    };
+    let led = share(leader.value.unwrap_or(0.0), value);
+    let most_of_it = led >= 0.5;
+    let (did, work, most) = match part {
+        Part::Processor => ("did", "the processor's work", "the most processor work"),
+        Part::Power => ("used", "the power", "the most power"),
+        _ => ("moved", "the disk's data", "the most data on the disk"),
+    };
+    let name = &leader.name;
+    let led = percent(led);
+    let headline = if most_of_it {
+        format!("{name} {did} {led} of {work} {when}")
+    } else {
+        format!("{name} {did} {most} {when}, {led} of it")
+    };
+    Spoken {
+        headline,
+        lines: vec![whole_line],
+    }
+}
+
+/// What the page says where macOS ties most of the part to no App, so none gets the headline.
+fn of_no_app(
+    part: Part,
+    (value, without, leader): (f32, f32, Option<&Heard>),
+    whole_line: Vec<String>,
+    readings: &Readings,
+) -> Spoken {
+    let when = &readings.when;
+    let average = if when.second { "" } else { " on average" };
+    let mac = match part {
+        Part::Processor => "The Mac used",
+        Part::Power => "The Mac drew",
+        _ => "The disk moved",
+    };
+    let reading = format_of(part).reading(Some(value));
+    let mut owners = vec![match leader {
+        Some(_) => format!("{} of it belongs to no app.", percent(without)),
+        None => "None of it belongs to an app.".into(),
+    }];
+    if let Some(leader) = leader {
+        let led = percent(share(leader.value.unwrap_or(0.0), value));
+        owners.push(format!("{} used the most of any app, {led}.", leader.name));
+    }
+    if part == Part::Power {
+        owners.push(
+            "macOS measures the whole Mac, but gives apps only the power their own work used."
+                .into(),
+        );
+    }
+    let mut lines = vec![owners];
+    // The headline gives the mean already.
+    let rest: Vec<String> = whole_line.into_iter().skip(1).collect();
+    lines.extend((!rest.is_empty()).then_some(rest));
+    Spoken {
+        headline: format!("{mac} {reading}{average} {}", when.words),
+        lines,
+    }
+}
+
+fn memory(leader: Option<&Heard>, whole_line: Vec<String>, readings: &Readings) -> Spoken {
+    let when = &readings.when;
+    let average = if when.second { "" } else { " on average" };
+    let headline = match leader {
+        Some(leader) => format!(
+            "{} held the most memory of any app {}, {}{average}",
+            leader.name,
+            when.words,
+            Format::Gigabytes.reading(leader.value)
+        ),
+        None => format!("No single app held much memory {}", when.words),
+    };
+    let mut lines = vec![whole_line];
+    lines.extend(readings.verdict.map(|level| {
+        let level = match level {
+            0 => "normal",
+            1 => "raised",
+            _ => "critical",
+        };
+        vec![format!("macOS reports {level} memory pressure.")]
+    }));
+    Spoken { headline, lines }
+}
+
+fn network(readings: &Readings) -> Spoken {
+    let when = &readings.when;
+    let [received, sent] = readings.lines.as_slice() else {
+        return unread(readings);
+    };
+    let (Some(received_rate), Some(sent_rate)) = (received.value, sent.value) else {
+        return unread(readings);
+    };
+    let headline = if when.second {
+        format!(
+            "This Mac received {} and sent {} {}",
+            Format::Rate.reading(received.value),
+            Format::Rate.reading(sent.value),
+            when.words
+        )
+    } else {
+        let moved =
+            |rate: f32, line: &Heard| decimal_bytes(rate * seconds_f32(line.facts.seconds_read));
+        format!(
+            "This Mac received {} and sent {} {}",
+            moved(received_rate, received),
+            moved(sent_rate, sent),
+            when.words
+        )
+    };
+    let mut first = Vec::new();
+    first.extend(missed(readings, received));
+    first.extend(highest(received, Format::Rate, when).map(|most| format!("Receiving, {most}")));
+    let mut lines = Vec::new();
+    lines.extend((!first.is_empty()).then_some(first));
+    lines.push(vec![
+        "This counts the whole Mac.".into(),
+        "Flightdeck doesn't record which app it was for yet.".into(),
+    ]);
+    Spoken { headline, lines }
+}
+
+fn graphics(readings: &Readings) -> Spoken {
+    let when = &readings.when;
+    let Some((line, value)) = readings
+        .lines
+        .first()
+        .and_then(|line| Some((line, line.value?)))
+    else {
+        return unread(readings);
+    };
+    let average = if when.second { "" } else { " on average" };
+    let headline = if value == 0.0 {
+        format!("Graphics were idle {}", when.words)
+    } else {
+        let busy = Format::Percent.reading(Some(value));
+        format!("Graphics were {busy} busy{average} {}", when.words)
+    };
+    let mut first = Vec::new();
+    first.extend(missed(readings, line));
+    if value > 0.0 {
+        first.extend(highest(line, Format::Percent, when).map(|most| capitalized(&most)));
+    }
+    let mut lines = Vec::new();
+    lines.extend((!first.is_empty()).then_some(first));
+    lines.push(vec![
+        "This counts the whole Mac.".into(),
+        "Flightdeck doesn't record which app it was for yet.".into(),
+    ]);
+    Spoken { headline, lines }
+}
+
+fn temperature(readings: &Readings) -> Spoken {
+    let when = &readings.when;
+    // The processor's line draws last, over the graphics'.
+    let Some((line, value)) = readings
+        .lines
+        .last()
+        .and_then(|line| Some((line, line.value?)))
+    else {
+        return unread(readings);
+    };
+    let degrees = |value: f32| Format::Degrees.reading(Some(value));
+    let busy = readings
+        .busy
+        .iter()
+        .map(|(name, led)| format!("{name} did {} of the processor's work.", percent(*led)));
+
+    let (headline, mut first) = match line.facts.highest {
+        Some(highest) if !when.second => (
+            format!(
+                "The processor reached {} {}",
+                degrees(highest.value),
+                at_time(highest.second, when, "at")
+            ),
+            vec![format!("It averaged {} {}.", degrees(value), when.words)],
+        ),
+        _ => (
+            format!("The processor was at {} {}", degrees(value), when.words),
+            Vec::new(),
+        ),
+    };
+    first.extend(missed(readings, line));
+    first.extend(
+        readings
+            .fans
+            .as_ref()
+            .and_then(|fans| fans_said(fans, readings)),
+    );
+    first.extend(busy);
+    let mut lines = vec![first];
+    lines.extend(readings.verdict.map(|level| {
+        vec![if level == 0 {
+            "macOS reports no heat pressure.".to_owned()
+        } else {
+            "macOS reports heat pressure, so it may slow the Mac down.".to_owned()
+        }]
+    }));
+    Spoken { headline, lines }
+}
+
+fn fans_said(fans: &Heard, readings: &Readings) -> Option<String> {
+    let value = fans.value?;
+    if readings.when.second {
+        return Some(if value == 0.0 {
+            "The fans were off.".into()
+        } else {
+            format!("The fans were at {}.", Format::Fans.reading(Some(value)))
+        });
+    }
+    let (active, read) = (fans.facts.seconds_active, fans.facts.seconds_read);
+    let whole = missed(readings, fans).is_none();
+    Some(if active == 0 {
+        if whole {
+            "The fans stayed off."
+        } else {
+            "The fans were off in every reading."
+        }
+        .into()
+    } else if active >= read {
+        if whole {
+            "The fans ran the whole time."
+        } else {
+            "The fans ran in every reading."
+        }
+        .into()
+    } else {
+        format!("The fans ran for {} of it.", lasted(active))
+    })
+}
+
+/// What the whole Mac used of `part`, the highest it went, and how much went unread.
+fn whole_line(part: Part, value: f32, readings: &Readings, whole: &Heard) -> Vec<String> {
+    let when = &readings.when;
+    let format = format_of(part);
+    let amount = match readings.all {
+        Some(all) => format!(
+            "{} of {}",
+            format.short(Some(value)),
+            format.limit(all, true)
+        ),
+        None => format.reading(Some(value)),
+    };
+    let of_all = match readings.all {
+        Some(all) if part == Part::Processor => {
+            format!(", {} of what it can do", percent(share(value, all)))
+        }
+        _ => String::new(),
+    };
+    let used = match part {
+        Part::Processor => format!("the Mac used {amount}{of_all}"),
+        Part::Memory => format!("{amount} was in use"),
+        Part::Power => format!("the Mac drew {amount}"),
+        _ => format!("the disk moved {amount}"),
+    };
+    let mut said = Vec::new();
+    if when.second {
+        said.push(format!("{}.", capitalized(&used)));
+    } else {
+        said.push(format!("On average {used}."));
+        said.extend(missed(readings, whole));
+        said.extend(highest(whole, format, when).map(|most| capitalized(&most)));
+    }
+    said
+}
+
+/// The line's highest point in words, none where the range is too short to have one apart.
+fn highest(line: &Heard, format: Format, when: &When) -> Option<String> {
+    let highest = line.facts.highest?;
+    if when.second || when.seconds < 2 * highest.seconds {
+        return None;
+    }
+    let value = format.reading(Some(highest.value));
+    if highest.seconds == 1 {
+        let time = at_time(highest.second, when, "at");
+        return Some(format!("the most was {value} {time}."));
+    }
+    let time = at_time(highest.second, when, "around");
+    let length = lasted(highest.seconds);
+    let length = length.strip_prefix("1 ").unwrap_or(&length);
+    Some(format!("the highest {length} averaged {value}, {time}."))
+}
+
+/// How much of the time has no reading, said before a peak so a narrow window still has room for
+/// it, none where that is too little to matter.
+fn missed(readings: &Readings, line: &Heard) -> Option<String> {
+    let when = &readings.when;
+    let unread = when.seconds.saturating_sub(line.facts.seconds_read);
+    let part = seconds_f32(unread) / seconds_f32(when.seconds.max(1));
+    let matters = unread >= UNREAD_SECONDS_MIN || (unread > 1 && part >= UNREAD_SHARE_MIN);
+    (matters && !when.second).then(|| format!("There is no reading for {} of it.", lasted(unread)))
+}
+
+fn unread(readings: &Readings) -> Spoken {
+    Spoken {
+        headline: format!("Nothing was recorded {}", readings.when.words),
+        lines: vec![vec![
+            "There is no reading for this time, which is not the same as zero.".into(),
+        ]],
+    }
+}
+
+fn format_of(part: Part) -> Format {
+    Format::of(part.chart())
+}
+
+/// "at 09:06", with the day where it is not that of the range's end.
+fn at_time(second: u64, when: &When, word: &str) -> String {
+    let seconds = when.seconds <= SECONDS_READ_MAX;
+    let time = clock(second, seconds);
+    match crate::chart_axes::other_day(second, when.last) {
+        Some(day) => format!("{word} {time} on {day}"),
+        None => format!("{word} {time}"),
+    }
+}
+
+/// `part` of a whole, as a person says it. A part that rounds to none or to all is neither.
+fn percent(part: f32) -> String {
+    let percent = part * 100.0;
+    if percent >= 99.5 {
+        return "almost all".into();
+    }
+    if percent < 1.0 {
+        return "under 1%".into();
+    }
+    format!("{percent:.0}%")
+}
+
+/// How long `seconds` are, in the unit a person would give it.
+pub(crate) fn lasted(seconds: u64) -> String {
+    let (count, unit) = if seconds < 90 && seconds != 60 {
+        (seconds.to_string(), "second")
+    } else if seconds < 5_400 && seconds != 3_600 {
+        // Rounds to the nearest minute.
+        (((seconds + 30) / 60).to_string(), "minute")
+    } else if seconds < 2 * 86_400 {
+        // Rounds to the nearest tenth of an hour.
+        (tenths((seconds + 180) / 360), "hour")
+    } else {
+        (tenths((seconds + 4_320) / 8_640), "day")
+    };
+    let plural = if count == "1" { "" } else { "s" };
+    format!("{count} {unit}{plural}")
+}
+
+fn tenths(count: u64) -> String {
+    match count % 10 {
+        0 => (count / 10).to_string(),
+        tenth => format!("{}.{tenth}", count / 10),
+    }
+}
+
+fn capitalized(text: &str) -> String {
+    let mut characters = text.chars();
+    match characters.next() {
+        Some(first) => first.to_uppercase().chain(characters).collect(),
+        None => String::new(),
+    }
+}
+
+#[cfg(test)]
+#[path = "live_simple_tests.rs"]
+mod tests;

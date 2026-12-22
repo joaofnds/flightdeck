@@ -10,6 +10,9 @@ pub(crate) mod trend;
 #[path = "charts_board.rs"]
 pub(crate) mod board;
 
+#[path = "charts_facts.rs"]
+pub(crate) mod facts;
+
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -87,7 +90,7 @@ pub fn plot_without_cursor(
     inspection: Inspection,
     hidden: Rc<Vec<String>>,
     measured: Rc<Cell<Bounds<Pixels>>>,
-    time: Option<TimeWindow>,
+    (time, look): (Option<TimeWindow>, crate::live_plot::Look),
     (edge, scales): (Rc<LeftEdge>, Rc<Scales>),
     (held_curves, frame, turn): (
         Rc<HeldCurves>,
@@ -95,6 +98,7 @@ pub fn plot_without_cursor(
         Option<crate::live_plot_glide::Turn>,
     ),
 ) -> impl IntoElement {
+    let framed = look != crate::live_plot::Look::Mini;
     canvas(
         |_, _, _| (),
         move |bounds, (), window, cx| {
@@ -104,7 +108,7 @@ pub fn plot_without_cursor(
             measured.set(axis);
             let moving = plot_bounds(axis);
             crate::render_evidence::chart(&panel, inspection, chart, window);
-            if matches!(panel.kind.as_str(), "line" | "self-chart") {
+            if framed && matches!(panel.kind.as_str(), "line" | "self-chart") {
                 paint_grid(chart, scales["left"], GridInk::of(&panel), window);
             }
             if let Some(turn) = &turn {
@@ -120,7 +124,7 @@ pub fn plot_without_cursor(
                     return;
                 }
             }
-            if let Some(time) = time.filter(|_| panel.kind != "timeline") {
+            if let Some(time) = time.filter(|_| framed && panel.kind != "timeline") {
                 paint_time_axis((&panel, time), (chart, moving), window, cx);
             }
             let clip = plot_clip(&panel, chart, frame);

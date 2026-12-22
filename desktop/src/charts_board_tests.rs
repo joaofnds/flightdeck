@@ -75,6 +75,27 @@ fn a_chart_ends_at_all_the_mac_has_when_a_late_second_reads_past_it() {
 }
 
 #[test]
+fn a_tall_plot_labels_each_step_and_a_mirrored_one_its_ends() {
+    // Goal: the one large chart of a page has the labels a short one leaves out.
+    // Method: take the scale of a short plot, and label its steps.
+    let short = BoardPlot {
+        ends_only: true,
+        ..plot(&[], 10.0)
+    };
+    let network = BoardPlot {
+        mirrored: true,
+        ..plot(&[], 0.1)
+    };
+    let (mut upright, mut both) = (short.scale(0.0, 14.0), network.scale(-14.0, 2.0));
+
+    short.label_steps(&mut upright);
+    network.label_steps(&mut both);
+
+    assert_eq!(upright, scale(0.0, 15.0, 5.0));
+    assert_eq!(both, scale(-15.0, 15.0, 15.0));
+}
+
+#[test]
 fn a_short_plot_labels_only_its_ends() {
     // Goal: labels don't touch on a plot too short for more than two.
     // Method: the same readings on a tall and on a short plot.

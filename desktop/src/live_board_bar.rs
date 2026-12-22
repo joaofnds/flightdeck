@@ -7,9 +7,11 @@ use crate::charts;
 use crate::live_board::ink;
 use crate::live_dashboard::{LiveDashboard, Move};
 use crate::live_presentation::clock;
+use crate::live_projection::EVERYTHING_ROUTE;
+use crate::live_simple::SIMPLE_ROUTE;
 use crate::time_range::Range;
 
-const HEIGHT: f32 = 46.0;
+pub(crate) const HEIGHT: f32 = 46.0;
 const CONTROL_HEIGHT: f32 = 28.0;
 /// The room the macOS window buttons take.
 const WINDOW_BUTTONS_WIDTH: f32 = 84.0;
@@ -17,7 +19,7 @@ const RANGE_WIDTH_MIN: f32 = 236.0;
 const FOLLOW_WIDTH_MIN: f32 = 92.0;
 /// The longest range whose ends read to the second.
 const SECONDS_SPAN_MAX: u64 = 600;
-/// The older page the bar's second tab opens, whose sidebar leads to the others.
+/// The older page the bar's last tab opens, whose sidebar leads to the others.
 const OTHER_PAGES_ROUTE: &str = "overview";
 
 impl LiveDashboard {
@@ -31,7 +33,7 @@ impl LiveDashboard {
             .items_center()
             .text_color(rgb(ink::VALUE))
             .child(window_handle().w(px(WINDOW_BUTTONS_WIDTH)))
-            .child(board_tabs(cx))
+            .child(board_tabs(&self.request.route, cx))
             .child(window_handle().flex_1())
             .child(self.board_time(cx))
     }
@@ -165,24 +167,27 @@ impl LiveDashboard {
     }
 }
 
-fn board_tabs(cx: &mut Context<LiveDashboard>) -> Div {
+fn board_tabs(shown: &str, cx: &mut Context<LiveDashboard>) -> Div {
+    let boards = [
+        ("board-tab-simple", "Simple", SIMPLE_ROUTE),
+        ("board-tab-everything", "Everything", EVERYTHING_ROUTE),
+        ("board-tab-other", "Other pages", OTHER_PAGES_ROUTE),
+    ];
     div()
         .flex()
         .gap(px(2.0))
-        .child(
-            tab("board-tab-everything", "Everything")
-                .aria_selected(true)
-                .bg(rgb(ink::MODULE))
-                .text_color(rgb(ink::TEXT))
-                .font_weight(gpui::FontWeight::SEMIBOLD),
-        )
-        .child(
-            tab("board-tab-other", "Other pages")
-                .text_color(rgb(ink::LABEL))
-                .on_click(cx.listener(|page, _, _, cx| {
-                    page.navigate(OTHER_PAGES_ROUTE, cx);
-                })),
-        )
+        .children(boards.map(|(id, label, route)| {
+            let tab = tab(id, label);
+            if route == shown {
+                return tab
+                    .aria_selected(true)
+                    .bg(rgb(ink::MODULE))
+                    .text_color(rgb(ink::TEXT))
+                    .font_weight(gpui::FontWeight::SEMIBOLD);
+            }
+            tab.text_color(rgb(ink::LABEL))
+                .on_click(cx.listener(move |page, _, _, cx| page.navigate(route, cx)))
+        }))
 }
 
 /// A stretch of the bar that moves the window.

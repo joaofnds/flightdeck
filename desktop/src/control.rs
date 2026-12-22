@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 
 use crate::live_dashboard::{LiveDashboard, Move, StripPull};
 use crate::live_routes::ROUTES;
+use crate::live_simple::Part;
 
 /// The longest command line the socket reads, which bounds each read.
 const LINE_LIMIT: u64 = 4096;
@@ -901,6 +902,7 @@ pub(crate) fn execute(
         "help" => Ok(json!(HELP)),
         "drag" => drag(words, window, cx),
         "strip" => execute_strip(words, dashboard, window, cx),
+        "part" => execute_part(word(words, 1)?, dashboard, cx),
         "accessibility" => accessibility(words),
         "capture" => capture::capture(window, word(words, 1)?),
         "move" => execute_move(words, dashboard, window, cx),
@@ -1072,6 +1074,7 @@ const HELP: &[&str] = &[
     "range previous|zoom-in|zoom-out",
     "range back|forward|earlier|later|narrower|wider",
     "strip start SECOND|end SECOND|move SIGNED_SECONDS|pick FIRST_SECOND LAST_SECOND|center SECOND",
+    "part processor|memory|power|disk|network|graphics|temperature",
     "state",
     "page",
     "chart PANEL_ID",
@@ -1169,6 +1172,25 @@ fn scroll_vertical(words: &[&str]) -> Result<PlatformInput, String> {
         modifiers: Modifiers::default(),
         touch_phase: gpui::TouchPhase::Moved,
     }))
+}
+
+/// Picks the part of the Mac called `name` as a press on it in the Simple page's list does.
+fn execute_part(
+    name: &str,
+    dashboard: &Entity<LiveDashboard>,
+    cx: &mut App,
+) -> Result<Value, String> {
+    if !dashboard.read(cx).simple_shown() {
+        return Err("only the Simple page lists the Mac's parts".into());
+    }
+    let mut parts = Part::ALL.into_iter();
+    let Some(part) = parts.find(|part| part.name().eq_ignore_ascii_case(name)) else {
+        let names = Part::ALL.map(Part::name).join(", ");
+        return Err(format!("the page lists {names}, not {name}"));
+    };
+    dashboard.update(cx, |page, cx| page.simple_pick(part, cx));
+
+    Ok(Value::Null)
 }
 
 /// Drags the strip of the whole recording as the pointer does: one end of the range or the range

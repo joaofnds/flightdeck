@@ -217,11 +217,26 @@ impl Frame {
     }
 }
 
+/// How much of a chart its plot draws.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Look {
+    #[default]
+    Page,
+    /// The curves alone, in a plot too small to read a value off.
+    Mini,
+    /// With each step of the value axis labelled, where a board's shorter charts label its ends.
+    Tall,
+}
+
+/// What the key of a small plot starts with, since a page can draw the same chart large too.
+const MINI_KEY: &str = "mini:";
+
 /// What a chart's plot shows. A plot that shows the same as in the last frame keeps the
 /// primitives GPUI drew for it then, so a frame that changes nothing a chart shows, such as a
 /// frame of the fan animation, draws no chart again.
 pub(crate) struct Shown {
     pub(crate) edge: Rc<charts::LeftEdge>,
+    pub(crate) look: Look,
     panel: Rc<Panel>,
     inspection: Inspection,
     hidden: Rc<Vec<String>>,
@@ -237,10 +252,19 @@ impl Shown {
     ) -> Self {
         Self {
             edge: Rc::default(),
+            look: Look::Page,
             inspection: charts::plot_inspection(&panel, inspection),
             panel,
             hidden,
             time,
+        }
+    }
+
+    /// What the page holds the plot under.
+    fn key(&self) -> String {
+        match self.look {
+            Look::Mini => format!("{MINI_KEY}{}", self.panel.id),
+            Look::Page | Look::Tall => self.panel.id.clone(),
         }
     }
 
@@ -252,7 +276,8 @@ impl Shown {
             return false;
         }
 
-        (self.inspection, &self.hidden, self.time) == (other.inspection, &other.hidden, other.time)
+        (self.inspection, &self.hidden, self.time, self.look)
+            == (other.inspection, &other.hidden, other.time, other.look)
     }
 
     fn transition(&self, previous: &Plot, now: Instant, clock: &PlotClock) -> Option<Motion> {
@@ -275,12 +300,13 @@ struct ValueAxes {
 
 impl ValueAxes {
     fn new(shown: &Shown, previous: Option<&Plot>, now: Instant) -> Self {
-        let target = Rc::new(charts::scales(
-            &shown.panel,
-            shown.inspection,
-            &shown.hidden,
-            &shown.edge,
-        ));
+        let mut target = charts::scales(&shown.panel, shown.inspection, &shown.hidden, &shown.edge);
+        if let (Look::Tall, Some(board)) = (shown.look, &shown.panel.board) {
+            for scale in target.values_mut() {
+                board.label_steps(scale);
+            }
+        }
+        let target = Rc::new(target);
         let start = previous.and_then(|plot| {
             if plot.shown.hidden != shown.hidden {
                 return None;
@@ -360,7 +386,8 @@ impl Plot {
     fn turn(&self, frame: Frame) -> Option<Turn> {
         let glide = self.carrier()?;
         let time = self.shown.time?;
-        matches!(frame, Frame::Slide { .. }).then(|| Turn::new(Rc::clone(glide), frame, time))
+        matches!(frame, Frame::Slide { .. })
+            .then(|| Turn::new(Rc::clone(glide), frame, (time, self.shown.look)))
     }
 
     /// Where the plot's motion stands in this frame, after it joins a slide already under way.
@@ -448,7 +475,7 @@ impl Render for Plot {
             self.shown.inspection,
             Rc::clone(&self.shown.hidden),
             Rc::clone(&self.measured),
-            self.shown.time,
+            (self.shown.time, self.shown.look),
             (Rc::clone(&self.shown.edge), scales),
             (Rc::clone(&self.curves), frame, turn),
         );
@@ -714,7 +741,9 @@ impl Plots {
     pub(crate) fn drawn_ids(&self) -> std::collections::BTreeSet<String> {
         let views = self.clock.views.borrow();
         let drawn = views.iter().filter(|(_, held)| held.drawn);
-        drawn.map(|(id, _)| id.clone()).collect()
+        drawn
+            .map(|(key, _)| key.strip_prefix(MINI_KEY).unwrap_or(key).to_owned())
+            .collect()
     }
 
     /// Lets go of the plots the last frame did not draw, before the page draws the next.
@@ -740,7 +769,7 @@ impl Plots {
 
     pub(crate) fn left_edge(&self, shown: &Shown, cx: &App) -> Rc<charts::LeftEdge> {
         let views = self.clock.views.borrow();
-        let Some(held) = views.get(&shown.panel.id) else {
+        let Some(held) = views.get(&shown.key()) else {
             return Rc::default();
         };
         let plot = held.view.read(cx);
@@ -782,8 +811,9 @@ impl Plots {
     ) -> (AnyElement, Rc<Cell<Bounds<Pixels>>>) {
         let mut views = self.clock.views.borrow_mut();
         let follows = self.following.is_some() && charts::slides(&shown.panel);
+        let key = shown.key();
         let mut entering = None;
-        let (measured, curves, motion, glide) = if let Some(held) = views.get_mut(&shown.panel.id) {
+        let (measured, curves, motion, glide) = if let Some(held) = views.get_mut(&key) {
             held.drawn = true;
             let plot = held.view.read(cx);
             let motion = self
@@ -811,9 +841,8 @@ impl Plots {
             (Rc::default(), Rc::new(curves), None, self.glide(follows))
         };
 
-        let id = shown.panel.id.clone();
         let previous = views
-            .get(&id)
+            .get(&key)
             .filter(|_| matches!(motion, Some(Motion::Advance { .. })))
             .map(|held| held.view.read(cx));
         let axes = ValueAxes::new(&shown, previous, self.clock.now.get());
@@ -841,7 +870,7 @@ impl Plots {
             follows,
             glide,
         };
-        views.insert(id, held);
+        views.insert(key, held);
 
         (plot_held(view), measured)
     }
