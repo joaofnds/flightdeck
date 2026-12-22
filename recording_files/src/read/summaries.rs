@@ -32,6 +32,49 @@ use crate::{ReadAt, ReadError};
 struct LineSpan {
     values: SeriesSummary<ReadingName>,
     count: Count,
+    minutes: MinuteReadings,
+}
+
+/// The first readings of the minutes of a span longer than one, whose mean a chart draws. A day
+/// file kept only its span's first reading, which counts once.
+#[derive(Clone, Copy, Default)]
+struct MinuteReadings {
+    sum: f64,
+    count: u32,
+}
+
+impl MinuteReadings {
+    fn of(value: f64) -> Self {
+        Self {
+            sum: value,
+            count: 1,
+        }
+    }
+
+    fn add(&mut self, other: Self) {
+        self.sum += other.sum;
+        self.count = self.count.strict_add(other.count);
+    }
+}
+
+impl LineSpan {
+    /// What this span adds to a longer one's mean.
+    fn minute_readings(&self) -> MinuteReadings {
+        if self.minutes.count > 0 {
+            return self.minutes;
+        }
+        self.values
+            .first
+            .map_or_else(MinuteReadings::default, |first| {
+                MinuteReadings::of(first.reading.line_value())
+            })
+    }
+
+    /// The mean of the first readings of the minutes the span holds.
+    fn mean(&self) -> Option<f64> {
+        let readings = self.minute_readings();
+        (readings.count > 0).then(|| readings.sum / f64::from(readings.count))
+    }
 }
 
 /// The spans of a read and, for each, the summary of each line of its points as far as the
@@ -151,9 +194,13 @@ impl Spans {
             self.add_ticks(start, ticks);
         }
 
+        let averages = self.level > Level::Minute;
         for (&start, summaries) in summaries {
             for (position, summary) in summaries.iter().enumerate() {
                 if let Some(target) = self.line(start, position) {
+                    if averages {
+                        target.minutes.add(summary.minute_readings());
+                    }
                     target.values.merge(Kind::Float, &summary.values);
                     target.count.merge(&summary.count)?;
                 }
@@ -260,10 +307,12 @@ impl Spans {
         if let Some(facts) = &seconds.facts {
             facts_newer(&mut self.facts, facts);
         }
+        // An open file holds one minute, whose first reading alone counts, as once it is sealed.
+        let mut averaged = vec![self.level <= Level::Minute; self.lines.len()];
         for index in 0..seconds.count() {
             let name = seconds.place(index).name();
             self.add_ticks(name.wall_second, 1);
-            for position in 0..self.lines.len() {
+            for (position, averaged) in averaged.iter_mut().enumerate() {
                 let line = self.lines[position];
                 let Some(target) = self.line(name.wall_second, position) else {
                     continue;
@@ -273,6 +322,10 @@ impl Spans {
                     evidence: seconds.evidence(index, line),
                 })?;
                 if let Some(value) = seconds.value(index, line) {
+                    if !*averaged && value.is_finite() {
+                        target.minutes.add(MinuteReadings::of(value));
+                        *averaged = true;
+                    }
                     target.values.add(
                         Kind::Float,
                         Named {
@@ -309,6 +362,9 @@ impl Spans {
                         .first
                         .map(|first| super::Sample::Value(first.reading.line_value())),
                 );
+                if points.level > Level::Minute {
+                    points.means.push(line.mean());
+                }
                 points.highs.push(summary.high.map(|high| High {
                     value: high.reading.line_value(),
                     name: high.name,

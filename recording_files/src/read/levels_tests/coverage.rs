@@ -133,6 +133,48 @@ fn memory_and_overview_fit_a_day_of_apps_before_the_hour_files_are_built() {
     }
 }
 
+#[test]
+fn a_span_past_a_minute_draws_the_mean_of_its_minutes() {
+    // Goal: ten minutes of the whole Mac draw as they do by the minute, and not as the one second
+    // that begins them. Method: record a reading a minute for five minutes, and read them by ten
+    // minutes and by the hour while the newest is open, once sealed and from their hour file.
+    let scratch = Scratch::new("minute-means");
+    let path = recording_path(&scratch.0);
+    let mut mac = mac_at(START);
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    let mut second = Second::new();
+    for (tick, value) in [90, 10, 20, 30, 40].into_iter().enumerate() {
+        for (second_of_minute, value) in [(0, value), (1, 1_000)] {
+            let tick = u64::try_from(tick * 2 + second_of_minute).unwrap();
+            second_at(&mut second, &mac, tick, 1);
+            second.machine[0].series.reading = code("memory_wired_bytes");
+            second.machine[0].value = value;
+            assert_eq!(process.append(&second), Outcome::Written);
+            mac.wait(1);
+        }
+        mac.wait(58);
+    }
+    let check = |what: &str| {
+        for level in [Level::TenMinutes, Level::Hour] {
+            let mut points = Points::new(&[LINE]);
+            let mut reader = Reader::new();
+            reader
+                .read_at(&path, MORNING..MORNING + HOUR, level, &mut points)
+                .unwrap();
+            assert_eq!(points.count(), 1, "{what} by {level:?}");
+            assert_eq!(points.value(0, LINE), Some(90.0), "{what} by {level:?}");
+            assert_eq!(points.drawn(0, LINE), Some(38.0), "{what} by {level:?}");
+        }
+    };
+
+    check("the newest minute open");
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    check("every minute sealed");
+    mac.wait(HOUR);
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    check("an hour file");
+}
+
 fn two_minutes_of_apps(path: &Path) {
     use crate::second::{
         Absence, DISK_READ_BYTES, ENERGY_NJ, MachineValue, RESIDENT_BYTES, Series,
