@@ -1,19 +1,20 @@
 //! One private recording for headless inspection. All children exit before the first query.
-use collector::clock::Timebase;
+use collector::clock::{self, Timebase};
+use collector::collector::Collector;
+use collector::cost::Meter;
 use collector::descriptors::{self, Failure, Gap, SaveError};
-use collector::machine::{Machine, cpu_limit};
+use collector::files::SecondFill;
+use collector::identity::ProgramReference;
+use collector::machine::cpu_limit;
 use collector::recording::{observation_times, retention_reading};
+use collector::tracker::EVENTS_PER_TICK_MAX;
 use model::programs::Program;
 use recording_files::facts::{Facts, facts_encode};
 use recording_files::lifecycle::sensitive::descriptors::{Source, Store};
 use recording_files::lifecycle::{Appender, AppenderStart, Outcome, Recording, Run, Shared};
 use recording_files::machine::code;
 use recording_files::retention::{Clock, ClockReading};
-use recording_files::second::{
-    Absence, Attribution, EventKind, ExitNoticed, FOOTPRINT_BYTES, MachineValue,
-    PROCESS_GAUGE_FIRST, PROCESS_READINGS, ProcessIdentity, RESIDENT_BYTES, Second, SecondEvent,
-    SecondProcess, Series, THREADS, Usage,
-};
+use recording_files::second::{EventKind, ProcessIdentity, Second};
 use std::fs::{DirBuilder, File};
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
@@ -27,11 +28,18 @@ use std::time::Duration;
 pub struct Trial {
     pub recording: PathBuf,
     pub root: PathBuf,
-    pub seconds: Vec<u64>,
+    pub history: History,
     pub processes: Vec<String>,
     pub clock: fn() -> io::Result<ClockReading>,
     pub files: Result<u128, &'static str>,
     pub network: Result<u128, &'static str>,
+}
+
+#[derive(Default)]
+pub struct History {
+    pub seconds: Vec<u64>,
+    pub second_start_ticks: Vec<u64>,
+    pub second_exit_ticks: Vec<u64>,
 }
 
 fn current_time() -> io::Result<ClockReading> {
@@ -83,6 +91,18 @@ impl Worker {
     fn add_pair(&mut self) -> io::Result<()> {
         self.control.write_all(b"+")?;
         self.ready()
+    }
+
+    fn exit_unreaped(&self) -> io::Result<()> {
+        self.control.shutdown(std::net::Shutdown::Write)?;
+        let start = std::time::Instant::now();
+        while !crate::live_launch::exited_unreaped(self.process.id())? {
+            if start.elapsed() >= WITHIN {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Ok(())
     }
 }
 
@@ -187,10 +207,13 @@ fn capture<const N: usize>(
     }
     let stores: [Store; N] = stores.try_into().unwrap_or_else(|_| unreachable!());
     let mut trial = descriptors::Trial::new(stores, &mut [&mut first.process])?;
+    if !matches!(trial.enrollment(), [Ok(_)]) {
+        return Err(io::Error::other("could not enroll the first child"));
+    }
     let ordinary =
         Recording::create_trial(&recording).map_err(|error| io::Error::other(error.to_string()))?;
     let mut appender = capture_appender(&ordinary, &start)?;
-    let seconds = capture_ticks(timebase, first, replay, &mut appender, &mut trial)?;
+    let history = capture_ticks(timebase, first, replay, &mut appender, &mut trial)?;
     // Both saves can outlast a child's control timeout. Only the scans need live children.
     first.control.shutdown(std::net::Shutdown::Write)?;
     appender.end();
@@ -210,7 +233,7 @@ fn capture<const N: usize>(
     Ok(Trial {
         recording,
         root,
-        seconds,
+        history,
         processes: trial
             .enrollment()
             .iter()
@@ -229,61 +252,153 @@ fn capture_ticks<const N: usize>(
     replay: Replay,
     appender: &mut Appender,
     trial: &mut descriptors::Trial<N>,
-) -> io::Result<Vec<u64>> {
-    let mut machine = Machine::new(cpu_limit()?)?;
-    machine.read()?;
-    let mut seconds = Vec::with_capacity(7);
-    let mut previous = None;
-    let mut take = |tick,
-                    trial: &mut descriptors::Trial<N>,
-                    reaped: Option<&ProcessIdentity>|
-     -> io::Result<u64> {
-        let mut second = capture_second(timebase, &mut machine, tick, trial.enrollment(), reaped)?;
-        second.tick.elapsed_ns =
-            previous.and_then(|before| second.tick.continuous_ns.checked_sub(before));
-        previous = Some(second.tick.continuous_ns);
-        seconds.push(capture_ticks_record(appender, trial, &second)?);
-        Ok(second.tick.awake_ns)
+) -> io::Result<History> {
+    let (mut collector, _) = Collector::new_with_identity(timebase)?;
+    let mut meter = Meter::default();
+    collector.read_system(&mut meter)?;
+    let mut fill = SecondFill::new(&collector, collector::processes::own_pid()?);
+    let mut second = Second::new();
+    let mut history = History::default();
+    let mut take = |tick, trial: &mut descriptors::Trial<N>| -> io::Result<u64> {
+        let times = capture_ticks_read(&mut collector, &mut meter, timebase, tick)?;
+        fill.fill(
+            &mut second,
+            &collector,
+            tick,
+            &times,
+            ProgramReference::number,
+        );
+
+        capture_ticks_select(&mut second, trial.enrollment(), &mut history);
+        history
+            .seconds
+            .push(capture_ticks_record(appender, trial, &second)?);
+        Ok(times.awake_ns)
     };
 
-    let before = take(1, trial, None)?;
+    let before = take(1, trial)?;
     if matches!(replay, Replay::History) {
-        // Start the second child only after the first ordinary and private
-        // samples. Keep both writers and the recording open across its arrival.
-        let departed = create_recording_child(|second| {
-            // Give every observed process and tick distinct counts. Leave
-            // room for the second child's final change after the gap.
-            first.add_pair()?;
-            for _ in 1..PAIRS_MAX {
-                second.add_pair()?;
-            }
-            trial
-                .enroll_child(&mut second.process)
-                .map_err(|error| io::Error::other(format!("late enrollment failed: {error:?}")))?;
-            let after = take(2, trial, None)?;
-            // Delaying enrollment alone must not pass for a late process start.
-            let [_, Ok(arrival)] = trial.enrollment() else {
-                return Err(io::Error::other("missing second child"));
-            };
-            let arrival = *arrival;
-            if !(before < arrival.start_awake_ns && arrival.start_awake_ns <= after) {
-                return Err(io::Error::other("child did not start between samples"));
-            }
-            take(3, trial, None)?;
-            first.add_pair()?;
-            second.add_pair()?;
-            take(4, trial, None)?;
-            Ok(arrival)
-        })?;
+        capture_ticks_history(first, trial, before, take)?;
+    }
+    collector.stop_following()?;
+    Ok(history)
+}
 
-        // The helper has reaped the child. Keep its enrollment for history,
-        // but never read its potentially reused PID in another ordinary tick.
-        for tick in 5..=7 {
-            first.add_pair()?;
-            take(tick, trial, Some(&departed))?;
+fn capture_ticks_history<const N: usize>(
+    first: &mut Worker,
+    trial: &mut descriptors::Trial<N>,
+    before: u64,
+    mut take: impl FnMut(u64, &mut descriptors::Trial<N>) -> io::Result<u64>,
+) -> io::Result<()> {
+    // Start the second child only after the first ordinary and private
+    // samples. Keep both writers and the recording open across its arrival.
+    create_recording_child(|second| {
+        // Give every observed process and tick distinct counts. Leave
+        // room for the second child's final change after the gap.
+        first.add_pair()?;
+        for _ in 1..PAIRS_MAX {
+            second.add_pair()?;
+        }
+        trial
+            .enroll_child(&mut second.process)
+            .map_err(|error| io::Error::other(format!("late enrollment failed: {error:?}")))?;
+        let after = take(2, trial)?;
+        // Delaying enrollment alone must not pass for a late process start.
+        let [_, Ok(arrival)] = trial.enrollment() else {
+            return Err(io::Error::other("missing second child"));
+        };
+        if !(before < arrival.start_awake_ns && arrival.start_awake_ns <= after) {
+            return Err(io::Error::other("child did not start between samples"));
+        }
+        take(3, trial)?;
+        first.add_pair()?;
+        second.add_pair()?;
+        take(4, trial)?;
+
+        // Let the tracker read the final identity before wait can remove it.
+        second.exit_unreaped()?;
+        first.add_pair()?;
+        take(5, trial)?;
+        Ok(())
+    })?;
+
+    for tick in 6..=7 {
+        first.add_pair()?;
+        take(tick, trial)?;
+    }
+    Ok(())
+}
+
+fn capture_ticks_read(
+    collector: &mut Collector,
+    meter: &mut Meter,
+    timebase: Timebase,
+    tick: u64,
+) -> io::Result<clock::ObservationTimes> {
+    let delay = if tick == 1 {
+        100_000_000
+    } else {
+        1_000_000_000
+    };
+    let deadline = clock::now().strict_add(timebase.ticks(delay)?);
+    collector.wait_until(deadline, EVENTS_PER_TICK_MAX, meter)?;
+    let times = observation_times(timebase)?;
+    collector.read_battery(times.continuous_ns, meter)?;
+    collector.read_disks(times.continuous_ns, meter)?;
+    collector.read_system(meter)?;
+    collector.read_at(times.continuous_ns, meter, false)?;
+    collector.prepare_process_gpu();
+
+    Ok(times)
+}
+
+// The ordinary sweep sees the whole machine. Only the controlled lifetimes
+// and per-core CPU ticks may reach the scratch recording or private scan.
+fn capture_ticks_select(
+    second: &mut Second,
+    enrolled: &[Result<ProcessIdentity, Failure>],
+    history: &mut History,
+) {
+    let matches = |identity: &ProcessIdentity, child: &ProcessIdentity| {
+        identity.pid == child.pid
+            && identity.unique_id != 0
+            && identity.unique_id == child.unique_id
+    };
+    let selected = |identity: &ProcessIdentity| {
+        enrolled
+            .iter()
+            .flatten()
+            .any(|child| matches(identity, child))
+    };
+    second.processes.retain(|row| selected(&row.identity));
+    second.events.retain(|event| selected(&event.identity));
+    second.network.clear();
+    second.coalitions.clear();
+    second.labels.clear();
+    second.label_text.clear();
+    second.tick.sources = 0;
+    let readings = [
+        "cpu_user_ticks",
+        "cpu_system_ticks",
+        "cpu_nice_ticks",
+        "cpu_idle_ticks",
+    ]
+    .map(code);
+    second
+        .machine
+        .retain(|value| readings.contains(&value.series.reading));
+
+    if let [_, Ok(child)] = enrolled {
+        for event in &second.events {
+            if matches(&event.identity, child) {
+                match event.kind {
+                    EventKind::Start { .. } => history.second_start_ticks.push(second.tick.tick),
+                    EventKind::Exit(_) => history.second_exit_ticks.push(second.tick.tick),
+                    EventKind::Exec => (),
+                }
+            }
         }
     }
-    Ok(seconds)
 }
 
 fn capture_ticks_record<const N: usize>(
@@ -349,87 +464,6 @@ fn capture_appender(recording: &Recording, start: &ClockReading) -> io::Result<A
         facts: &bytes[..length],
     };
     Appender::new(recording, run, &start)
-}
-
-fn capture_second(
-    timebase: Timebase,
-    machine: &mut Machine,
-    tick: u64,
-    identities: &[Result<ProcessIdentity, Failure>],
-    reaped: Option<&ProcessIdentity>,
-) -> io::Result<Second> {
-    let mut second = Second::new();
-    let baseline = machine.cpus().to_vec();
-    std::thread::sleep(Duration::from_millis(if tick == 1 { 100 } else { 1000 }));
-    machine.read()?;
-    let times = observation_times(timebase)?;
-    second.tick.tick = tick;
-    second.tick.wall_ns = times.wall_ns;
-    second.tick.continuous_ns = times.continuous_ns;
-    second.tick.awake_ns = times.awake_ns;
-    for (index, (before, after)) in baseline.iter().zip(machine.cpus()).enumerate() {
-        let instance = u32::try_from(index).map_err(io::Error::other)?;
-        for (name, first, last) in [
-            ("cpu_user_ticks", before.user, after.user),
-            ("cpu_system_ticks", before.system, after.system),
-            ("cpu_nice_ticks", before.nice, after.nice),
-            ("cpu_idle_ticks", before.idle, after.idle),
-        ] {
-            let series = Series {
-                reading: code(name),
-                instance,
-            };
-            let change = last.checked_sub(first).ok_or(io::ErrorKind::InvalidData)?;
-            second.machine.push(MachineValue {
-                series,
-                value: i64::from(change),
-            });
-        }
-    }
-
-    for &identity in identities {
-        let identity =
-            identity.map_err(|error| io::Error::other(format!("enrollment failed: {error:?}")))?;
-        if Some(&identity) != reaped {
-            capture_process(timebase, identity, &mut second)?;
-        } else if tick == 5 {
-            // The first tick after wait observes an exit without a live sample.
-            second.events.push(SecondEvent {
-                number: 1,
-                identity,
-                program: 0,
-                kind: EventKind::Exit(ExitNoticed::AlreadyExited),
-                exit: None,
-            });
-        }
-    }
-    Ok(second)
-}
-
-fn capture_process(
-    timebase: Timebase,
-    identity: ProcessIdentity,
-    second: &mut Second,
-) -> io::Result<()> {
-    // The trial reads only gauges and keeps no counter baseline.
-    let process = collector::processes::read(timebase, identity.pid)?
-        .map_err(|error| io::Error::other(format!("child reading failed: {error:?}")))?;
-    let mut usage = Usage::read([0; PROCESS_READINGS]);
-    for index in 0..PROCESS_GAUGE_FIRST {
-        usage.withhold(index, Absence::NoBaseline);
-    }
-    usage.values[RESIDENT_BYTES] =
-        i64::try_from(process.usage.resident_bytes).map_err(io::Error::other)?;
-    usage.values[FOOTPRINT_BYTES] =
-        i64::try_from(process.usage.footprint_bytes).map_err(io::Error::other)?;
-    usage.values[THREADS] = i64::from(process.task.threads);
-    second.processes.push(SecondProcess {
-        identity,
-        program: 0,
-        attribution: Attribution::App,
-        usage,
-    });
-    Ok(())
 }
 
 pub fn child() -> Result<(), String> {
@@ -507,4 +541,61 @@ fn child_hold_accept(listener: &TcpListener) -> io::Result<(TcpStream, std::net:
         }
     }
     Err(io::ErrorKind::TimedOut.into())
+}
+
+#[test]
+fn only_the_controlled_lifetimes_reach_the_recording_even_at_the_scan_gap() {
+    // Mix in a reused PID, an unrelated PID and an unknown identity at
+    // the tick that has no private scan. Check both ordinary lists.
+    use recording_files::second::{
+        Attribution, PROCESS_READINGS, SecondEvent, SecondProcess, Usage,
+    };
+
+    let child = ProcessIdentity {
+        pid: 40,
+        unique_id: 100,
+        pid_version: 1,
+        start_awake_ns: 1,
+    };
+    let mut second = Second::new();
+    second.tick.tick = 3;
+    for (number, identity) in [
+        (
+            1,
+            ProcessIdentity {
+                unique_id: 99,
+                ..child
+            },
+        ),
+        (2, child),
+        (3, ProcessIdentity { pid: 41, ..child }),
+        (
+            4,
+            ProcessIdentity {
+                unique_id: 0,
+                ..child
+            },
+        ),
+    ] {
+        second.processes.push(SecondProcess {
+            identity,
+            program: 0,
+            usage: Usage::read([0; PROCESS_READINGS]),
+            attribution: Attribution::App,
+        });
+        second.events.push(SecondEvent {
+            number,
+            identity,
+            program: 0,
+            kind: EventKind::Exec,
+            exit: None,
+        });
+    }
+    let row = second.processes[1];
+    let event = second.events[1];
+
+    capture_ticks_select(&mut second, &[Ok(child)], &mut History::default());
+
+    assert_eq!(second.processes, [row]);
+    assert_eq!(second.events, [event]);
 }

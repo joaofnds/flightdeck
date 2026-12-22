@@ -4536,7 +4536,10 @@ impl ControlDriver {
         let trial = Arc::new(crate::descriptor_trial::Trial {
             recording,
             root,
-            seconds: vec![10_000],
+            history: crate::descriptor_trial::History {
+                seconds: vec![10_000],
+                ..Default::default()
+            },
             clock: || {
                 Ok(ClockReading {
                     boot: 1,

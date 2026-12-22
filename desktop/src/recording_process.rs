@@ -457,7 +457,7 @@ fn exit_described(status: ExitStatus) -> String {
 }
 
 /// Whether the process `pid`, a child of this app, has exited, leaving it to be reaped.
-fn exited_unreaped(pid: u32) -> io::Result<bool> {
+pub(crate) fn exited_unreaped(pid: u32) -> io::Result<bool> {
     let id = libc::id_t::from(pid);
     // SAFETY: an all-zero `siginfo_t` is a valid value of the plain C struct `waitid` fills.
     let mut information: libc::siginfo_t = unsafe { std::mem::zeroed() };

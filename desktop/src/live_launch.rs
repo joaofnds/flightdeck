@@ -26,6 +26,8 @@ pub(crate) use background::menu_bar_controls;
 #[cfg(feature = "automation")]
 pub(crate) use background::shown;
 pub use collection::{collector_cleanup, collector_progress, collector_status, retry_collector};
+#[cfg(feature = "automation")]
+pub(crate) use recording_process::exited_unreaped;
 
 pub(crate) fn animate_fans(cx: &App) -> bool {
     preferences::animate_fans(cx)

@@ -329,10 +329,16 @@ To check switching processes and seconds in one desktop session, run
 target/debug/flightctl --descriptor-trial history --command page
 ```
 
-Two children share an executable name. The second starts after recording
-begins and exits while the first continues. The trial records the exit
-after waiting for the child. Both children exit before the desktop opens
-the recording. Each observed file and TCP listener count pair is unique.
+The ordinary collector detects the children and their events. Its sweep
+covers the Mac. The trial keeps only the controlled processes, their
+events and per-core CPU ticks. It scans descriptors only for enrolled
+children and uses a shared executable name in the scratch recording.
+
+The second child starts after the first sample and exits while the first
+continues. Check that `second_start_ticks` is `[2]` and `second_exit_ticks`
+is `[5]`. The trial lets the tracker read the exit before reaping the child.
+The final usage row gives no live file or socket list. Both children exit
+before the desktop opens the recording.
 
 | Hold under `result` | First child, files / listeners | Second child, files / listeners |
 | --- | --- | --- |
@@ -340,7 +346,7 @@ the recording. Each observed file and TCP listener count pair is unique.
 | `first_before`, `second_before` | 6 / 2 | 11 / 7 |
 | `gap` | No descriptor scan | No descriptor scan |
 | `first_after`, `second_after` | 7 / 3 | 12 / 8 |
-| `at_exit` | 8 / 4 | Exited, no descriptor list |
+| `at_exit` | 8 / 4 | Exited, No observation |
 | `after_exit` | 9 / 5 | Absent |
 | `continued` | 10 / 6 | Absent |
 

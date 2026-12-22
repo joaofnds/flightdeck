@@ -102,7 +102,7 @@ fn trial_page(trial: &Arc<crate::descriptor_trial::Trial>) -> Result<String, Str
         .context
         .update(|cx| cx.set_global(DescriptorAccess(Arc::clone(trial))));
     trial_command(&mut pages, "navigate apps")?;
-    trial_inspect(&mut pages, trial.seconds[0], &trial.processes[0])?;
+    trial_inspect(&mut pages, trial.history.seconds[0], &trial.processes[0])?;
     if trial.processes.len() == 1 {
         return Ok(pages.answer("page"));
     }
@@ -166,7 +166,7 @@ fn trial_history_exit(pages: &mut Pages, first: &str) -> Result<serde_json::Valu
 
     Ok(json!({
         "exited": rate.starts_with("Exited · "),
-        "descriptors_present": detail.get("descriptors").is_some(),
+        "descriptors": detail.get("descriptors"),
         "first": trial_counts(pages)?,
     }))
 }
@@ -181,10 +181,14 @@ fn trial_history(
     let [first, second] = trial.processes.as_slice() else {
         unreachable!()
     };
-    let [_, before, gap, after, exit, later, continued] = trial.seconds.as_slice() else {
+    let [_, before, gap, after, exit, later, continued] = trial.history.seconds.as_slice() else {
         unreachable!()
     };
-    let mut history = json!({"before_start": trial_history_first_only(pages, second)?});
+    let mut history = json!({
+        "second_start_ticks": trial.history.second_start_ticks,
+        "second_exit_ticks": trial.history.second_exit_ticks,
+        "before_start": trial_history_first_only(pages, second)?,
+    });
     trial_command(pages, "process apps")?;
     trial_inspect(pages, *before, first)?;
     history["first_before"] = trial_counts(pages)?;

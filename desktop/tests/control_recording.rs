@@ -135,13 +135,21 @@ mod automation {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        assert!(output.stderr.is_empty());
+        // A Mac without a sensor can report that source on every ordinary tick.
+        let diagnostics = std::str::from_utf8(&output.stderr).unwrap();
+        for line in diagnostics.lines() {
+            assert!(line.starts_with("collector: "), "{line}");
+            for hidden in ["trial-file", "trial-socket", "127.0.0.1"] {
+                assert!(!line.contains(hidden));
+            }
+        }
         let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
         let first = held_descriptors_counts(6, 2);
         let second = held_descriptors_counts(12, 8);
         let missing = serde_json::json!({"status":"No observation"});
         // Check the whole reply so an extra field cannot disclose a path or port.
         let expected = serde_json::json!({"ok":true, "result":{
+            "second_start_ticks":[2], "second_exit_ticks":[5],
             "before_start": {
                 "listed":1, "second_present":false, "first":held_descriptors_counts(5, 1)
             },
@@ -150,7 +158,8 @@ mod automation {
             "second_after": second,
             "first_after": held_descriptors_counts(7, 3),
             "at_exit": {
-                "exited":true, "descriptors_present":false, "first":held_descriptors_counts(8, 4)
+                "exited":true, "descriptors":{"files":missing, "network":missing},
+                "first":held_descriptors_counts(8, 4)
             },
             "after_exit": {
                 "listed":1, "second_present":false, "first":held_descriptors_counts(9, 5)
