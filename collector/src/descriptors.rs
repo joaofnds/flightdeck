@@ -17,7 +17,7 @@ pub use recording_files::lifecycle::sensitive::descriptors::{
     Coverage, Detail, Failure, Gap, Source,
 };
 use recording_files::read::Place;
-use recording_files::second::{ProcessIdentity, Second};
+use recording_files::second::{EventKind, ProcessIdentity, Second};
 use std::io;
 use std::ops::Range;
 use std::process::Child;
@@ -425,6 +425,15 @@ impl History {
                 continue;
             };
             if !second.processes.iter().any(|row| row.identity == identity) {
+                continue;
+            }
+            // The final usage reading has a process row even after exit.
+            // A PID alone could name a different lifetime in the same tick.
+            if second.events.iter().any(|event| {
+                event.identity.pid == identity.pid
+                    && event.identity.unique_id == identity.unique_id
+                    && matches!(event.kind, EventKind::Exit(_))
+            }) {
                 continue;
             }
             if self.snapshots.len() == self.snapshots.capacity() {

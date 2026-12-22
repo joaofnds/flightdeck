@@ -152,6 +152,48 @@ fn a_departed_child_keeps_only_its_earlier_files_and_sockets() {
 }
 
 #[test]
+fn a_final_process_row_never_triggers_a_scan_after_exit() {
+    // A final usage row shares its tick with the exit. Give the surviving
+    // sibling an exit for a different lifetime under its PID as well.
+    use recording_files::second::{EventKind, ExitNoticed, SecondEvent};
+
+    let mut child = Workload::new();
+    let mut sibling = Workload::new();
+    let (_root, stores) = grants("final-row");
+    let mut trial = Trial::new(stores, &mut [child.child(), sibling.child()]).unwrap();
+    let departed = trial.enrollment()[0].unwrap();
+    let remaining = trial.enrollment()[1].unwrap();
+    capture(&mut trial, 1);
+    child.finish();
+    let (position, mut second) = sample_enrolled(trial.enrollment(), 2);
+    let place = place_of(position, &second).unwrap();
+    let earlier = ProcessIdentity {
+        unique_id: remaining.unique_id + 1,
+        ..remaining
+    };
+    for (number, identity) in [(1, departed), (2, earlier)] {
+        second.events.push(SecondEvent {
+            number,
+            identity,
+            program: 0,
+            kind: EventKind::Exit(ExitNoticed::OnExit),
+            exit: None,
+        });
+    }
+
+    let calls = crate::allocator_count::allocator_calls_in(|| trial.record(position, &second));
+    sibling.finish();
+
+    assert_eq!(calls, 0);
+    for source in [Source::Files, Source::Network] {
+        assert_eq!(trial.report(place, departed, source), Err(Gap::Missed));
+        assert!(trial.report(place, remaining, source).is_ok());
+        trial.save(&now(), source).unwrap();
+    }
+    trial.stop(&now()).unwrap();
+}
+
+#[test]
 fn late_children_share_the_trial_limit_without_displacing_a_previous_child() {
     // Fill the trial one child at a time. Repeat the first enrollment and
     // try one too many, then check every original child at the same tick.
