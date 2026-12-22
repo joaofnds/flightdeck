@@ -54,6 +54,7 @@ impl LiveDashboard {
             "range_minutes": self.range_custom_minutes(),
             "range_resets": self.range_resets(),
             "range_moves": self.page_report_moves(),
+            "strip": self.strip_report(),
             "first_second": window.map(|window| window.first),
             "last_second": window.map(|window| window.first + window.span - 1),
             "shown_second": self.shown_second(),

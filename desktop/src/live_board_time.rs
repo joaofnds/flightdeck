@@ -10,6 +10,11 @@ use crate::time_range::{Range, SHORTEST_SECONDS};
 
 /// The most views back leads through.
 const VIEWS_MAX: usize = 50;
+/// The share of what a recording may keep that its first reading can be short of it, since it
+/// deletes its oldest readings a file at a time.
+const WHOLE_SHARE: u64 = 50;
+/// The shortest whole recording whose range is made of whole minutes.
+const WHOLE_MINUTES_MIN: u64 = 600;
 
 /// What the charts show of the recording: a range that follows the newest second, or one that
 /// stays with a held second.
@@ -17,6 +22,8 @@ const VIEWS_MAX: usize = 50;
 struct View {
     range: Range,
     held: Option<Held>,
+    /// Whether the range is the whole recording's, and grows as a young recording does.
+    whole: bool,
 }
 
 #[derive(Clone)]
@@ -33,6 +40,8 @@ pub(crate) struct ViewHistory {
     past: Vec<View>,
     /// The views back returned from, the one forward shows next at the end.
     future: Vec<View>,
+    /// Whether the user asked for the whole recording, as `View::whole` says of a view left.
+    whole: bool,
 }
 
 impl View {
@@ -48,6 +57,11 @@ impl View {
 }
 
 impl ViewHistory {
+    /// Notes that the range shown is one of its own and not the whole recording's.
+    pub(super) fn range_picked(&mut self) {
+        self.whole = false;
+    }
+
     fn left(&mut self, view: View) {
         self.future.clear();
         if self.past.len() == VIEWS_MAX {
@@ -109,6 +123,7 @@ impl LiveDashboard {
                 pinning: self.pinning,
                 last: hold.last,
             }),
+            whole: self.views.whole,
         }
     }
 
@@ -135,6 +150,7 @@ impl LiveDashboard {
             self.hold_target(held.target, held.last, cx);
         }
         self.range_apply(view.range, cx);
+        self.views.whole = view.whole;
     }
 
     fn view_visit(&mut self, view: View, cx: &mut Context<Self>) {
@@ -174,20 +190,23 @@ impl LiveDashboard {
 
     /// The seconds the user asked for last, which the charts still show the ones before while the
     /// files are read for them, so two quick steps move twice.
-    fn asked_window(&self) -> Option<TimeWindow> {
+    pub(super) fn asked_window(&self) -> Option<TimeWindow> {
         let window = self.held_window();
         window.or_else(|| Some(self.range.window(&self.files_anchor()?)))
     }
 
-    /// The oldest second the charts can show.
+    /// The oldest second the charts can show: the recording's first reading, or the oldest second
+    /// it keeps until the strip has read which that is.
     fn oldest_second(&self) -> Option<u64> {
         let newest = self.newest_second()?;
-        Some(newest.saturating_sub(self.range_reach_seconds() - 1))
+        let kept = newest.saturating_sub(self.range_reach_seconds() - 1);
+        let read = self.strip_first().filter(|first| *first <= newest);
+        Some(read.map_or(kept, |first| first.max(kept)))
     }
 
     /// The newest second the recording holds. While the page holds a second, its files are read
     /// only up to the range it shows, so the clock gives how far the live recording went on.
-    fn newest_second(&self) -> Option<u64> {
+    pub(super) fn newest_second(&self) -> Option<u64> {
         let read = self.files_newest_second();
         let held = self.hold.as_ref().map(|hold| hold.last);
         let known = read.max(held)?;
@@ -196,8 +215,12 @@ impl LiveDashboard {
 
     /// Follows the newest second over the last `seconds`.
     pub(crate) fn follow_seconds(&mut self, seconds: u64, cx: &mut Context<Self>) {
-        let range = Range::seconds(seconds);
-        self.view_visit(View { range, held: None }, cx);
+        let view = View {
+            range: Range::seconds(seconds),
+            held: None,
+            whole: false,
+        };
+        self.view_visit(view, cx);
     }
 
     /// Shows the `span` seconds from `first`, moved inside the recording, and follows the newest
@@ -211,7 +234,7 @@ impl LiveDashboard {
         let first = first.clamp(oldest, newest + 1 - span);
         let last = first + span - 1;
         if last == newest {
-            self.follow_seconds(span, cx);
+            self.follow_seconds(followed_length(span), cx);
             return;
         }
 
@@ -238,6 +261,7 @@ impl LiveDashboard {
             View {
                 range,
                 held: Some(held),
+                whole: false,
             },
             cx,
         );
@@ -283,7 +307,11 @@ impl LiveDashboard {
             let (Some(oldest), Some(newest)) = (self.oldest_second(), self.newest_second()) else {
                 return;
             };
-            self.follow_seconds(wanted.min(newest - oldest + 1), cx);
+            if wanted > newest - oldest {
+                self.follow_everything(cx);
+            } else {
+                self.follow_seconds(wanted, cx);
+            }
             return;
         }
         let middle = shown.first + shown.span / 2; // floors
@@ -321,21 +349,46 @@ impl LiveDashboard {
 
     /// Follows the newest second over everything the recording holds.
     pub(crate) fn follow_everything(&mut self, cx: &mut Context<Self>) {
-        let Some(window) = self.whole_recording() else {
+        let Some(range) = self.whole_range() else {
             return;
         };
-        self.follow_seconds(window.span, cx);
+        let view = View {
+            range,
+            held: None,
+            whole: true,
+        };
+        self.view_visit(view, cx);
+    }
+
+    /// The range that follows the newest second over everything the recording holds. One whose
+    /// first reading is almost as old as it keeps any is the range it keeps, which grows no more.
+    fn whole_range(&self) -> Option<Range> {
+        let whole = self.whole_recording()?.span;
+        let kept = self.range_reach_seconds();
+        let missing = kept.saturating_sub(whole);
+        if missing <= kept / WHOLE_SHARE {
+            return Some(Range::seconds(kept));
+        }
+        if whole < WHOLE_MINUTES_MIN {
+            return Some(Range::seconds(whole));
+        }
+        // The other pages name a range by its minutes.
+        Some(Range::seconds(whole.div_ceil(60) * 60))
+    }
+
+    /// Lets the whole recording's range grow with it.
+    pub(super) fn whole_fit(&mut self, cx: &mut Context<Self>) {
+        if !self.shows_everything() || self.drag.is_some() {
+            return;
+        }
+        if let Some(range) = self.whole_range().filter(|range| *range != self.range) {
+            self.range_lay(range, cx);
+        }
     }
 
     /// Whether the charts follow the newest second over everything the recording holds.
     pub(crate) fn shows_everything(&self) -> bool {
-        let Some(whole) = self.whole_recording() else {
-            return false;
-        };
-        match self.range.shown(self.range_reach_seconds()) {
-            Range::Last(seconds) => !self.holds_second() && seconds >= whole.span,
-            Range::History | Range::Between { .. } => false,
-        }
+        self.views.whole && !self.holds_second()
     }
 
     /// The seconds the charts can show, from the oldest to the newest.
@@ -368,6 +421,7 @@ impl LiveDashboard {
                     pinning: Pinning::Pinned,
                     last: newest,
                 }),
+                whole: false,
             },
             cx,
         );
@@ -387,4 +441,14 @@ impl LiveDashboard {
                 .is_some_and(|(shown, whole)| shown.span < whole.span),
         }
     }
+}
+
+/// The length a range takes when `span` seconds are moved to the newest second, which it then
+/// follows: whole minutes from two on, since a pointer places no end to the second and the length
+/// names the range.
+pub(super) fn followed_length(span: u64) -> u64 {
+    if span < 120 {
+        return span;
+    }
+    (span + 30) / 60 * 60 // rounds to the nearest minute
 }

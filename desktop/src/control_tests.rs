@@ -4408,6 +4408,59 @@ fn a_board_moves_through_time_by_command(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_strip_moves_the_charts_by_command(cx: &mut TestAppContext) {
+    // Goal: a check can drag every part of the strip as the pointer does and read where it stands.
+    // Method: record two runs half an hour apart, then pick, move, resize and center a range on
+    // the strip, and press where another part would take the press.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    {
+        let recording = Recording::open(&driver.recording).unwrap();
+        append_every_reading_of_apps(&recording, [3; 16], 170_998, 2);
+    }
+    driver.draw_every_reading_to(172_799);
+    driver.result("navigate everything");
+    driver.result("range 5");
+    driver.view.update(&mut driver.context, LiveDashboard::tick);
+    driver.context.run_until_parked();
+    let strip = driver.page()["strip"]["shown"].clone();
+    let first = strip["first_second"].as_u64().unwrap();
+    assert!((170_998..171_001).contains(&first), "{strip}");
+    assert_eq!(strip["last_second"], 172_799);
+    let stands = |driver: &mut ControlDriver| {
+        let page = driver.page();
+        let window = (page["first_second"].as_u64(), page["last_second"].as_u64());
+        (window.0.unwrap(), window.1.unwrap(), page["status"].clone())
+    };
+
+    driver.result("strip pick 171300 171599");
+    assert_eq!(stands(driver), (171_300, 171_599, "Paused".into()));
+
+    driver.result("strip move 120");
+    assert_eq!(stands(driver), (171_420, 171_719, "Paused".into()));
+
+    driver.result("strip start 171360");
+    driver.result("strip end 171899");
+    assert_eq!(stands(driver), (171_360, 171_899, "Paused".into()));
+
+    driver.result("strip center 172300");
+    let (centered_first, centered_last, _) = stands(driver);
+    assert_eq!(centered_last - centered_first + 1, 540);
+    assert!((172_029..=172_031).contains(&centered_first));
+
+    let refused = driver.send("strip center 172300").unwrap();
+    assert!(refused.contains("takes hold of Range"), "{refused}");
+    driver.result("strip move 3600");
+    // No collector writes here, so following the newest second waits for one.
+    assert_eq!(stands(driver), (172_260, 172_799, "Waiting".into()));
+
+    // The end now stands at the strip's very edge, and the drag starts right on it.
+    driver.result("strip end 172599");
+    assert_eq!(stands(driver), (172_260, 172_599, "Paused".into()));
+    harness.teardown();
+}
+
+#[gpui::test]
 fn words_typed_by_command_show_their_range(cx: &mut TestAppContext) {
     // Goal: a check can type the words a user would.
     // Method: open the board's ranges, type two hours and press Return.

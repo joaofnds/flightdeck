@@ -35,10 +35,10 @@ impl LiveDashboard {
         let picker = std::rc::Rc::clone(&self.native.time_picker_bounds);
         let navigation = self.native.navigation.as_ref();
         let error = navigation.and_then(|navigation| navigation.error.clone());
-        let reach = self.range_reach_seconds();
+        let whole = self.whole_recording().map_or(0, |window| window.span);
         let choices = CHOICES
             .into_iter()
-            .take_while(|(_, _, seconds)| *seconds < reach)
+            .take_while(|(_, _, seconds)| *seconds < whole)
             .map(|(name, short, seconds)| self.board_range(name, short, Some(seconds), cx));
         let list = div()
             .id("board-ranges")

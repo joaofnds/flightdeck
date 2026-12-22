@@ -462,6 +462,7 @@ impl LiveDashboard {
             self.preview_tick(cx);
         }
         self.files_chart_tick(cx);
+        self.strip_refresh(cx);
         if self.presence.visible() {
             let status = self.source_status_at(SystemTime::now());
             if self.last_status != status {
@@ -585,6 +586,7 @@ impl LiveDashboard {
         // The new recording's page follows its newest second, so nothing stays pinned.
         self.pinning = Pinning::Unpinned;
         self.views = board_time::ViewHistory::default();
+        self.board.strip = board_strip::StripState::default();
         self.picker = None;
         self.cpu_inspection = None;
         self.native.alternative_page = 0;
@@ -755,13 +757,18 @@ impl LiveDashboard {
     pub(crate) fn range_apply(&mut self, range: crate::time_range::Range, cx: &mut Context<Self>) {
         self.native.cancel_open();
         self.leave_processes();
-        self.range = range;
+        self.views.range_picked();
         self.drag = None;
         self.interval = None;
         if let Some(hold) = &mut self.hold {
             // A range picked while a second is held is laid against that second.
             hold.anchor_second = hold.reading.target.second;
         }
+        self.range_lay(range, cx);
+    }
+
+    fn range_lay(&mut self, range: crate::time_range::Range, cx: &mut Context<Self>) {
+        self.range = range;
         self.files_chart_read(cx);
         self.zoom_panels();
         self.rebuild();
@@ -901,6 +908,12 @@ pub(crate) use files_chart::{Clock, page_app_key};
 mod board_time;
 pub(crate) use board_time::Move;
 
+#[path = "live_board_strip.rs"]
+mod board_strip;
+#[cfg(feature = "automation")]
+pub(crate) use board_strip::StripPull;
+pub(crate) use board_strip::StripState;
+
 #[path = "live_hold.rs"]
 mod hold;
 
@@ -959,7 +972,7 @@ impl LiveDashboard {
             return false;
         }
 
-        let dragging = self.drag.take().is_some();
+        let dragging = self.drag.take().is_some() || self.strip_let_go();
         self.clear_interval(cx) || dragging
     }
 
@@ -967,7 +980,11 @@ impl LiveDashboard {
         if self.board_shown() {
             return ShellLook {
                 background: crate::live_board::ink::WINDOW,
-                bar: self.board_bar(cx).into_any_element(),
+                bar: gpui::div()
+                    .flex_shrink_0()
+                    .child(self.board_bar(cx))
+                    .child(self.board_strip(cx))
+                    .into_any_element(),
                 sidebar: None,
             };
         }

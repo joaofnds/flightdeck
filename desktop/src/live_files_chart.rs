@@ -987,6 +987,15 @@ impl LiveDashboard {
         Some(self.files_chart.as_ref()?.reach_seconds())
     }
 
+    /// The days the charts reach back where the recording keeps readings for longer, none where
+    /// they reach all of it.
+    pub(crate) fn files_reach_cut(&self) -> Option<u64> {
+        let chart = self.files_chart.as_ref()?;
+        let limit = chart.window.reach_limit;
+        let kept = chart.retention_seconds?;
+        (kept > limit).then_some(limit / 86_400) // the limit is whole days
+    }
+
     /// The heatmap of the logical CPUs the files' CPU page drew, which the page shows in place
     /// of its own: none where the files draw no CPU page, and none before they first read for it.
     pub(crate) fn files_cpu_history(&self) -> Option<&Arc<CPUHistory>> {

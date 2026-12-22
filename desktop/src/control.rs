@@ -21,7 +21,7 @@ use objc2_app_kit::NSApplication;
 use objc2_foundation::NSString;
 use serde_json::{Value, json};
 
-use crate::live_dashboard::{LiveDashboard, Move};
+use crate::live_dashboard::{LiveDashboard, Move, StripPull};
 use crate::live_routes::ROUTES;
 
 /// The longest command line the socket reads, which bounds each read.
@@ -900,6 +900,7 @@ pub(crate) fn execute(
         }
         "help" => Ok(json!(HELP)),
         "drag" => drag(words, window, cx),
+        "strip" => execute_strip(words, dashboard, window, cx),
         "accessibility" => accessibility(words),
         "capture" => capture::capture(window, word(words, 1)?),
         "move" => execute_move(words, dashboard, window, cx),
@@ -1070,6 +1071,7 @@ const HELP: &[&str] = &[
     "range pan SIGNED_SECONDS",
     "range previous|zoom-in|zoom-out",
     "range back|forward|earlier|later|narrower|wider",
+    "strip start SECOND|end SECOND|move SIGNED_SECONDS|pick FIRST_SECOND LAST_SECOND|center SECOND",
     "state",
     "page",
     "chart PANEL_ID",
@@ -1169,10 +1171,54 @@ fn scroll_vertical(words: &[&str]) -> Result<PlatformInput, String> {
     }))
 }
 
+/// Drags the strip of the whole recording as the pointer does: one end of the range or the range
+/// itself, or a stretch beside it. Refuses a press that would take hold of another part.
+fn execute_strip(
+    words: &[&str],
+    dashboard: &Entity<LiveDashboard>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<Value, String> {
+    let second = |index| -> Result<u64, String> {
+        word(words, index)?
+            .parse()
+            .map_err(|_| "expected a Unix second".to_owned())
+    };
+    let pull = match word(words, 1)? {
+        "start" => StripPull::Start(second(2)?),
+        "end" => StripPull::End(second(2)?),
+        "move" => StripPull::Range(
+            word(words, 2)?
+                .parse()
+                .map_err(|_| "expected a signed offset in seconds")?,
+        ),
+        "pick" => StripPull::Pick(second(2)?, second(3)?),
+        "center" => StripPull::Center(second(2)?),
+        other => {
+            return Err(format!(
+                "strip takes start, end, move, pick or center, not {other}"
+            ));
+        }
+    };
+    let [from, to] = dashboard.read(cx).strip_pull(pull)?;
+
+    Ok(drag_between(from, to, window, cx))
+}
+
 /// Presses at one point, moves to another with the button down, and releases there.
 fn drag(words: &[&str], window: &mut Window, cx: &mut App) -> Result<Value, String> {
     let from = point(px(number(words, 1)?), px(number(words, 2)?));
     let to = point(px(number(words, 3)?), px(number(words, 4)?));
+
+    Ok(drag_between(from, to, window, cx))
+}
+
+fn drag_between(
+    from: gpui::Point<gpui::Pixels>,
+    to: gpui::Point<gpui::Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Value {
     let modifiers = Modifiers::default();
     let events = [
         PlatformInput::MouseDown(gpui::MouseDownEvent {
@@ -1197,9 +1243,11 @@ fn drag(words: &[&str], window: &mut Window, cx: &mut App) -> Result<Value, Stri
 
     let mut handled = false;
     for event in events {
+        // A press can add what hears the pointer from then on, which a frame puts in place.
         handled |= !window.dispatch_event(event, cx).propagate;
+        window.draw(cx).clear(cx);
     }
-    Ok(json!({"handled": handled}))
+    json!({"handled": handled})
 }
 
 fn click(position: gpui::Point<gpui::Pixels>, modifiers: Modifiers) -> [PlatformInput; 2] {

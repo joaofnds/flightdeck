@@ -33,6 +33,7 @@ pub(crate) struct BoardState {
     /// How far the board is scrolled, as the frame being drawn began.
     pub(crate) scrolled: Pixels,
     table: gpui::UniformListScrollHandle,
+    pub(crate) strip: crate::live_dashboard::StripState,
 }
 
 /// How wide the parts of a table's row are.

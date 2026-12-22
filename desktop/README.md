@@ -233,6 +233,14 @@ narrower|wider` halves or doubles it, as Command-Z, Shift-Command-Z, the arrow k
 minus do. `page` answers under `range_moves` which of them lead anywhere, and the others are
 refused.
 
+The strip above the dashboard draws the processor's use over the whole recording, or over its
+newest seven days where it is kept for longer, and marks the range the charts show. `strip pick
+FIRST_SECOND LAST_SECOND` drags across it, `strip start|end UNIX_SECOND` drags an end of the
+marked range, `strip move SIGNED_SECONDS` drags the range itself and `strip center UNIX_SECOND`
+presses beside it, each with the presses a pointer would make. One that would take hold of
+another part is refused. `page` answers under `strip` the seconds the strip covers, how often it is
+read again and where it stands in the window.
+
 Use the long chart to locate an interval. Zoom to an hour or less for exact App
 and process group peaks or coverage of a whole group over the interval. Pinning
 a reading still gives that tick's detail on a longer chart.
@@ -431,7 +439,9 @@ toolchain or hooks are installed.
 
 Live mode opens on Everything, a board of charts and a table of Apps that all answer for one
 moment. Point at any chart and every module reads that second. Drag across one and all of them
-show that range, with the table averaging each App over it. An App keeps one color in every
+show that range, with the table averaging each App over it. The strip under the bar holds the
+whole recording: drag across it to pick a range, drag the marked range or its ends to move or
+resize it, and press beside it to bring it there. An App keeps one color in every
 chart, legend and row, and pressing its row opens it on Apps. Other pages leads to Overview,
 CPU, Apps, Memory, GPU, Storage, Energy, Network, Battery, Computer and Self-monitoring.
 

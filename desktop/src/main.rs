@@ -63,6 +63,7 @@ mod native_text;
 mod native_workflows;
 mod performance;
 mod range_words;
+mod recording_strip;
 mod render_evidence;
 mod time_range;
 

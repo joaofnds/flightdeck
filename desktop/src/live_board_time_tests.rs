@@ -2,6 +2,7 @@
 use gpui::{Modifiers, TestAppContext};
 
 use super::{Board, MORNING};
+use crate::live_dashboard::board_time::followed_length;
 use crate::time_range::Range;
 
 /// The newest second of the recording the board opens.
@@ -43,6 +44,21 @@ impl Board {
             let last = window.first + window.span - 1;
             (window.first, last, !page.holds_second())
         })
+    }
+}
+
+#[test]
+fn a_range_moved_to_the_newest_second_keeps_a_length_with_a_name() {
+    // Goal: a range dragged to the end reads as minutes and never as 1201 seconds.
+    // Method: ask for the length of ranges under two minutes and over.
+    for (dragged, followed) in [
+        (90, 90),
+        (119, 119),
+        (120, 120),
+        (1_201, 1_200),
+        (1_799, 1_800),
+    ] {
+        assert_eq!(followed_length(dragged), followed);
     }
 }
 

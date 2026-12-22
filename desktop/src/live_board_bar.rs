@@ -51,7 +51,7 @@ impl LiveDashboard {
                 div()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(rgb(ink::TEXT))
-                    .child(self.range_label()),
+                    .child(self.board_range_label()),
             )
             .children(
                 self.board_range_ends()
@@ -131,9 +131,20 @@ impl LiveDashboard {
             )
     }
 
+    /// The range the charts show, or the one a drag on the strip would leave them showing.
+    fn board_range_label(&self) -> String {
+        match self.strip_stretch() {
+            Some(stretch) => {
+                crate::chart_axes::interval_label(stretch.first, stretch.first + stretch.span - 1)
+            }
+            None => self.range_label(),
+        }
+    }
+
     /// The ends of the range beside its name, none where its name already gives them.
     fn board_range_ends(&self) -> Option<String> {
-        if matches!(self.displayed_range(), Range::Between { .. }) {
+        if self.strip_stretch().is_some() || matches!(self.displayed_range(), Range::Between { .. })
+        {
             return None;
         }
         self.board_range_text()
