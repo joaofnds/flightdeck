@@ -400,6 +400,7 @@ impl BoardChart {
             _ => Vec::new(),
         };
         BoardPlot {
+            all: limits.last().map(|limit| limit.top),
             limits,
             top_min: self.top_min,
             mirrored: false,

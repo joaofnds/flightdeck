@@ -10,6 +10,9 @@ pub(crate) const GRID_ZERO: u32 = 0x0047_4b55;
 pub(crate) const SEPARATOR: u32 = 0x0014_1518;
 /// The room between a limit and a reading just past it, which the stroke covers.
 const TOP_OVERSHOOT: f32 = 1.02;
+/// How far past all the Mac has a reading may go and still end the chart there. A second read a
+/// moment late holds more than a second's work, so 18 cores can read as 19.
+const ALL_OVERSHOOT: f32 = 1.25;
 /// The limits a chart may end at when none of its own fits, each with the step between its
 /// labels, as a multiple of a power of ten.
 const ROUND_LIMITS: [Limit; 8] = [
@@ -37,6 +40,8 @@ pub struct BoardPlot {
     pub limits: Vec<Limit>,
     /// The lowest limit, so an idle Mac's small changes don't fill the plot.
     pub top_min: f32,
+    /// All the Mac has of it, such as its cores, where that has an end.
+    pub all: Option<f32>,
     /// Whether the chart draws one direction below zero, at the same scale as the one above.
     pub mirrored: bool,
     /// Whether the plot is too short to label more than its ends.
@@ -77,6 +82,10 @@ impl BoardPlot {
     }
 
     fn limit(&self, reach: f32) -> Limit {
+        let reach = match self.all {
+            Some(all) if reach <= all * ALL_OVERSHOOT => reach.min(all),
+            _ => reach,
+        };
         self.limits
             .iter()
             .copied()

@@ -111,6 +111,7 @@ fn plot(limits: &[Limit], top_min: f32) -> BoardPlot {
     BoardPlot {
         limits: limits.to_vec(),
         top_min,
+        all: None,
         mirrored: false,
         ends_only: true,
     }

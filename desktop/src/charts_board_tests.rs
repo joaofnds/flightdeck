@@ -8,6 +8,7 @@ fn plot(limits: &[Limit], top_min: f32) -> BoardPlot {
     BoardPlot {
         limits: limits.to_vec(),
         top_min,
+        all: None,
         mirrored: false,
         ends_only: false,
     }
@@ -58,6 +59,19 @@ fn a_mirrored_chart_gives_both_directions_the_same_scale() {
 
     assert_eq!(network.scale(-14.0, 2.0), scale(-15.0, 15.0, 15.0));
     assert_eq!(network.scale(-14.0, 2.0).ticks().count(), 3);
+}
+
+#[test]
+fn a_chart_ends_at_all_the_mac_has_when_a_late_second_reads_past_it() {
+    // Goal: 18 cores never look like 30, while a reading far past all of them still shows.
+    // Method: read a second that came a little late, and one no lateness explains.
+    let cores = BoardPlot {
+        all: Some(18.0),
+        ..plot(&[Limit::of(12.0, 4.0), Limit::of(18.0, 6.0)], 0.0)
+    };
+
+    assert_eq!(cores.scale(0.0, 19.5), scale(0.0, 18.0, 6.0));
+    assert_eq!(cores.scale(0.0, 25.0), scale(0.0, 30.0, 10.0));
 }
 
 #[test]
