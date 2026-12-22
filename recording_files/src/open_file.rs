@@ -261,7 +261,7 @@ impl OpenFileWriter {
                 marked_max: LABELS_MAX,
             }),
             programs: vec![0; RUN_PROGRAMS_MAX],
-            programs_since_mark: Vec::with_capacity(per_second),
+            programs_since_mark: Vec::with_capacity(per_second + SECOND_COALITIONS_MAX),
             gauges: GaugeTable::new(PROCESS_ROWS_MAX),
             // New slots disappear on undo. Only process rows can change existing gauges.
             gauges_since_mark: Vec::with_capacity(SECOND_PROCESSES_MAX),
