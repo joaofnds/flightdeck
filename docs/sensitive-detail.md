@@ -206,6 +206,8 @@ After handoff, each writer keeps the recording position, sample time and
 verified interval once per tick. Each process needs at most 64 bytes for
 its identity, coverage or gap, count and list location. The writer reserves
 room for one tick per process entry because a scan may find just one child.
+When the grant is shorter than the trial, the writer releases all lists
+for an expired tick before admitting the next one.
 
 Each choice has seven 4 MiB row buffers. The scanner uses one, the queue
 uses four and the writer uses two for pending rows and compaction.

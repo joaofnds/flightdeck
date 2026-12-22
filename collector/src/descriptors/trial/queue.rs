@@ -140,16 +140,12 @@ impl Queue {
             };
             if keep {
                 let share = self.retention_ns >= crate::u64_from_usize(SECONDS) * SECOND_NS;
-                if !share {
-                    let slot = &mut *slot;
-                    release_expired(
-                        source,
-                        &mut slot.snapshots,
-                        &mut slot.bytes,
-                        self.floor.load(Ordering::Acquire),
-                    );
-                }
                 pending.append(source, &mut slot, share);
+                if !share {
+                    // The earliest verified scan expires the whole tick.
+                    // Reclaim it before admitting the next queued list.
+                    pending.release_expired(self.floor.load(Ordering::Acquire));
+                }
             }
             slot.clear();
         }

@@ -339,7 +339,7 @@ fn expired_lists_give_back_their_space_before_the_next_scan() {
     assert!(history.files.is_empty());
 }
 
-fn offer_large(writer: &mut Writer, second: u64) {
+fn large_list(second: u64) -> (Snapshot, Vec<u8>) {
     let mut bytes = Vec::with_capacity(BYTES);
     let file = Detail::File {
         path: &[b'x'; 1024],
@@ -352,6 +352,11 @@ fn offer_large(writer: &mut Writer, second: u64) {
     let mut row = tick(second, 0..bytes.len());
     row.files.count = 2100;
     row.result.as_mut().unwrap().listed = 2100;
+    (row, bytes)
+}
+
+fn offer_large(writer: &mut Writer, second: u64) {
+    let (row, mut bytes) = large_list(second);
     writer.offer(&mut [row], &mut bytes, 0);
 }
 
@@ -383,23 +388,28 @@ fn an_expired_unsaved_batch_cannot_crowd_out_a_fresh_list() {
         Err(SaveError::Storage(Error::Expired))
     );
     drop(writer);
+    check_large_list(&root, 64);
+}
+
+fn check_large_list(root: &std::path::Path, second: u64) {
+    let now = at(second + 1);
     let mut store = Store::open_minutes(
-        &root,
+        root,
         Source::Files,
         1,
-        &at(65),
+        &now,
         RetentionPeriod::from_seconds(60).unwrap(),
     )
     .unwrap();
-    let row = tick(64, 0..0);
+    let row = tick(second, 0..0);
     let reading = store
         .lookup_interval(
-            &at(65),
+            &now,
             row.place,
             row.identity,
             row.sampled_ns,
             |_, detail| {
-                assert!(matches!(detail, Detail::File { inode: 64, .. }));
+                assert!(matches!(detail, Detail::File { inode, .. } if inode == second));
             },
         )
         .unwrap();
@@ -462,6 +472,44 @@ fn draining_uses_the_deadline_of_the_newly_published_tick() {
     assert!(pending.data.snapshots[1].coverage.is_ok());
     assert_eq!(pending.data.snapshots[1].count, 2100);
     assert!(pending.data.snapshots[0].bytes.is_empty());
+}
+
+#[test]
+fn an_expired_tick_releases_all_its_lists_in_the_same_drain() {
+    let root = scratch::directory().join("expiry-within-tick");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&root)
+        .unwrap();
+    let control = Arc::new(Control::new(Choices {
+        files: true,
+        network: false,
+    }));
+    let clock = Arc::new(AtomicU64::new(at(3).continuous_ns));
+    let mut writer = file_writer(&root, control, Arc::clone(&clock));
+    let release = writer.pause();
+    // The verified empty scan expires exactly at 62. The archive uses that
+    // boundary for the whole tick, including the list ten nanoseconds later.
+    let mut first = tick(2, 0..0);
+    first.files.count = 0;
+    first.result = Ok(Coverage::default());
+    let (mut later, mut bytes) = large_list(2);
+    later.identity.pid += 1;
+    later.identity.unique_id += 1;
+    later.interval.first_ns += 10;
+    later.interval.last_ns += 10;
+    writer.offer(&mut [first, later], &mut bytes, 0);
+    clock.store(at(62).continuous_ns, Ordering::Release);
+    offer_large(&mut writer, 61);
+    writer.start_save(&at(62)).unwrap();
+    drop(release);
+
+    assert_eq!(
+        writer.finish_save(),
+        Err(SaveError::Storage(Error::Expired))
+    );
+    drop(writer);
+    check_large_list(&root, 61);
 }
 
 #[test]
