@@ -794,9 +794,12 @@ struct OwnerObservations<'drawn> {
 }
 
 impl OwnerObservations<'_> {
-    /// Whether the files hold the Apps at the page's point `index`.
+    /// Whether the files hold a reading of the Apps at the page's point `index`.
     fn holds(&self, index: usize) -> bool {
-        self.places.iter().all(|places| places[index].is_some())
+        self.points
+            .iter()
+            .zip(&self.places)
+            .all(|((_, points), places)| places[index].is_some_and(|place| points.reads(place)))
     }
 
     /// An owner point can combine ticks even at the finest level when the wall clock repeats.

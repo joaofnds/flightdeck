@@ -104,6 +104,25 @@ fn a_board_s_processor_chart_accounts_for_the_whole_mac() {
 }
 
 #[test]
+fn the_first_second_of_a_run_has_no_rate_and_not_a_zero() {
+    // Goal: a rate takes two ticks, so the second a collector starts in never looks idle, while
+    // the memory held then is read. Method: chart the recording from its first tick.
+    let mut chart = FilesChart::new(recording("board-first-tick"));
+    let laid = Laid::Newest(Range::Last(6));
+    let now = wall_second(MORNING + 6);
+    chart
+        .read(EVERYTHING_ROUTE, laid, now, &app_chosen(None))
+        .unwrap();
+
+    let first = |id, name| values(panel(&chart, id), name)[0];
+
+    assert_eq!(first("board-cpu", "Steady"), None);
+    assert_eq!(first("board-cpu", "Other apps"), None);
+    assert_eq!(first("board-memory", "Steady"), Some(1.0));
+    assert_eq!(first("board-memory", "Surge"), Some(0.0));
+}
+
+#[test]
 fn a_reading_the_mac_does_not_have_leaves_its_apps_and_no_total() {
     // Goal: a Mac without a memory reading shows the Apps' memory and guesses no total.
     // Method: the recording holds no memory reading of the whole Mac.

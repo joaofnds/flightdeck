@@ -155,6 +155,14 @@ impl OwnerPoints {
         }
     }
 
+    /// Whether an owner could be read at point `index`. A counter's change needs a tick before it,
+    /// so the first tick of a run reads none, and an owner without a value there was not idle.
+    #[must_use]
+    pub fn reads(&self, index: usize) -> bool {
+        let totals = self.points[index].1.totals;
+        owner_mean(MEASURES[self.measure].kind, totals, (0, 0)).is_some()
+    }
+
     /// What `line` reads at point `index`: a counter's change per second over the point's
     /// elapsed time and a gauge's mean over its seconds, less those in which the line's share was
     /// withheld; none where the line has no member in the point, or no time is left.
