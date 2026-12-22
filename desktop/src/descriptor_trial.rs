@@ -47,7 +47,7 @@ fn current_time() -> io::Result<ClockReading> {
 }
 
 const WITHIN: Duration = Duration::from_secs(10);
-const PAIRS_MAX: usize = 7;
+const PAIRS_MAX: usize = 8;
 
 #[derive(Clone, Copy)]
 enum Replay {
@@ -219,13 +219,17 @@ fn capture<const N: usize>(
     appender.end();
     let now = retention_reading(timebase)?;
     for source in sources {
-        if let Err(error) = trial.save(&now, source) {
-            let status = match source {
-                Source::Files => &mut files,
-                Source::Network => &mut network,
-            };
-            *status = Err(capture_failure(&error));
-        }
+        // A departure leaves only that observation out of the archive.
+        // Keep the grant so each held process can look up its own reading.
+        let error = match trial.save(&now, source) {
+            Ok(()) | Err(SaveError::Gap(Gap::Failed(Failure::Gone))) => continue,
+            Err(error) => error,
+        };
+        let status = match source {
+            Source::Files => &mut files,
+            Source::Network => &mut network,
+        };
+        *status = Err(capture_failure(&error));
     }
     trial
         .stop(&now)
@@ -259,24 +263,25 @@ fn capture_ticks<const N: usize>(
     let mut fill = SecondFill::new(&collector, collector::processes::own_pid()?);
     let mut second = Second::new();
     let mut history = History::default();
-    let mut take = |tick, trial: &mut descriptors::Trial<N>| -> io::Result<u64> {
-        let times = capture_ticks_read(&mut collector, &mut meter, timebase, tick)?;
-        fill.fill(
-            &mut second,
-            &collector,
-            tick,
-            &times,
-            ProgramReference::number,
-        );
+    let mut take =
+        |tick, trial: &mut descriptors::Trial<N>, departing: Option<&Worker>| -> io::Result<u64> {
+            let times = capture_ticks_read(&mut collector, &mut meter, timebase, tick)?;
+            fill.fill(
+                &mut second,
+                &collector,
+                tick,
+                &times,
+                ProgramReference::number,
+            );
 
-        capture_ticks_select(&mut second, trial.enrollment(), &mut history);
-        history
-            .seconds
-            .push(capture_ticks_record(appender, trial, &second)?);
-        Ok(times.awake_ns)
-    };
+            capture_ticks_select(&mut second, trial.enrollment(), &mut history);
+            history
+                .seconds
+                .push(capture_ticks_record(appender, trial, &second, departing)?);
+            Ok(times.awake_ns)
+        };
 
-    let before = take(1, trial)?;
+    let before = take(1, trial, None)?;
     if matches!(replay, Replay::History) {
         capture_ticks_history(first, trial, before, take)?;
     }
@@ -288,7 +293,7 @@ fn capture_ticks_history<const N: usize>(
     first: &mut Worker,
     trial: &mut descriptors::Trial<N>,
     before: u64,
-    mut take: impl FnMut(u64, &mut descriptors::Trial<N>) -> io::Result<u64>,
+    mut take: impl FnMut(u64, &mut descriptors::Trial<N>, Option<&Worker>) -> io::Result<u64>,
 ) -> io::Result<()> {
     // Start the second child only after the first ordinary and private
     // samples. Keep both writers and the recording open across its arrival.
@@ -302,7 +307,7 @@ fn capture_ticks_history<const N: usize>(
         trial
             .enroll_child(&mut second.process)
             .map_err(|error| io::Error::other(format!("late enrollment failed: {error:?}")))?;
-        let after = take(2, trial)?;
+        let after = take(2, trial, None)?;
         // Delaying enrollment alone must not pass for a late process start.
         let [_, Ok(arrival)] = trial.enrollment() else {
             return Err(io::Error::other("missing second child"));
@@ -310,21 +315,23 @@ fn capture_ticks_history<const N: usize>(
         if !(before < arrival.start_awake_ns && arrival.start_awake_ns <= after) {
             return Err(io::Error::other("child did not start between samples"));
         }
-        take(3, trial)?;
+        take(3, trial, None)?;
         first.add_pair()?;
         second.add_pair()?;
-        take(4, trial)?;
+        take(4, trial, None)?;
 
-        // Let the tracker read the final identity before wait can remove it.
-        second.exit_unreaped()?;
+        // Exit between the ordinary append and private scan. Keep the child
+        // unreaped through the next sweep so the tracker can read its exit.
         first.add_pair()?;
-        take(5, trial)?;
+        take(5, trial, Some(second))?;
+        first.add_pair()?;
+        take(6, trial, None)?;
         Ok(())
     })?;
 
-    for tick in 6..=7 {
+    for tick in 7..=8 {
         first.add_pair()?;
-        take(tick, trial)?;
+        take(tick, trial, None)?;
     }
     Ok(())
 }
@@ -405,6 +412,7 @@ fn capture_ticks_record<const N: usize>(
     appender: &mut Appender,
     trial: &mut descriptors::Trial<N>,
     second: &Second,
+    departing: Option<&Worker>,
 ) -> io::Result<u64> {
     let outcome = appender.append(second, |_| Program {
         executable_name: b"controlled",
@@ -417,6 +425,9 @@ fn capture_ticks_record<const N: usize>(
     }
 
     let position = appender.position(second.tick.tick);
+    if let Some(child) = departing {
+        child.exit_unreaped()?;
+    }
     // Keep the third ordinary sample without a private observation.
     if second.tick.tick != 3 {
         trial.record(position, second);
@@ -424,6 +435,19 @@ fn capture_ticks_record<const N: usize>(
 
     let place = descriptors::place_of(position, second)
         .ok_or_else(|| io::Error::other("ordinary append lost its place"))?;
+    if departing.is_some() {
+        // A missing process row or a skipped scan would give the same empty
+        // card. Check that the scanner actually found the child gone.
+        let [_, Ok(child)] = trial.enrollment() else {
+            return Err(io::Error::other("missing second child"));
+        };
+        for source in [Source::Files, Source::Network] {
+            if trial.report(place, *child, source) != Err(Gap::Failed(Failure::Gone)) {
+                return Err(io::Error::other("scan did not observe the departure"));
+            }
+        }
+    }
+
     Ok(place.name().wall_second)
 }
 

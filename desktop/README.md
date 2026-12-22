@@ -338,21 +338,23 @@ covers the Mac. The trial keeps only the controlled processes, their
 events and per-core CPU ticks. It scans descriptors only for enrolled
 children and uses a shared executable name in the scratch recording.
 
-The second child starts after the first sample and exits while the first
-continues. Check that `second_start_ticks` is `[2]` and `second_exit_ticks`
-is `[5]`. The trial lets the tracker read the exit before reaping the child.
-The final usage row gives no live file or socket list. Both children exit
-before the desktop opens the recording.
+The second child starts on tick 2. On tick 5 it exits after the ordinary
+sample and before the file and socket scan. The trial checks that both
+sources report the child gone. The tracker sees the exit on tick 6, before the
+trial reaps the child. Check that `second_start_ticks` is `[2]` and
+`second_exit_ticks` is `[6]`. Both children exit before the desktop
+opens the recording.
 
 | Hold under `result` | First child, files / listeners | Second child, files / listeners |
 | --- | --- | --- |
 | `before_start` | 5 / 1 | Absent |
-| `first_before`, `second_before` | 6 / 2 | 11 / 7 |
+| `first_before`, `second_before` | 6 / 2 | 12 / 8 |
 | `gap` | No descriptor scan | No descriptor scan |
-| `first_after`, `second_after` | 7 / 3 | 12 / 8 |
-| `at_exit` | 8 / 4 | Exited, No observation |
-| `after_exit` | 9 / 5 | Absent |
-| `continued` | 10 / 6 | Absent |
+| `first_after`, `second_after` | 7 / 3 | 13 / 9 |
+| `before_scan` | 8 / 4 | Present, No observation |
+| `at_exit` | 9 / 5 | Exited, No observation |
+| `after_exit` | 10 / 6 | Absent |
+| `continued` | 11 / 7 | Absent |
 
 When only the first child appears, the command also checks that the
 search refuses the second child's key. `second_revisited` returns to

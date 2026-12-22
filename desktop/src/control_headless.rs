@@ -181,7 +181,8 @@ fn trial_history(
     let [first, second] = trial.processes.as_slice() else {
         unreachable!()
     };
-    let [_, before, gap, after, exit, later, continued] = trial.history.seconds.as_slice() else {
+    let [_, before, gap, after, race, exit, later, continued] = trial.history.seconds.as_slice()
+    else {
         unreachable!()
     };
     let mut history = json!({
@@ -201,9 +202,11 @@ fn trial_history(
     trial_command(pages, "process results")?;
     trial_command(pages, &format!("process open {first}"))?;
     history["first_after"] = trial_counts(pages)?;
-    trial_command(pages, "process apps")?;
-    trial_inspect(pages, *exit, second)?;
-    history["at_exit"] = trial_history_exit(pages, first)?;
+    for (name, time) in [("before_scan", race), ("at_exit", exit)] {
+        trial_command(pages, "process apps")?;
+        trial_inspect(pages, *time, second)?;
+        history[name] = trial_history_exit(pages, first)?;
+    }
     for (name, time) in [("after_exit", later), ("continued", continued)] {
         trial_command(pages, "process apps")?;
         trial_inspect(pages, *time, first)?;
