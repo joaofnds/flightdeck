@@ -523,6 +523,12 @@ things follow, the last two by inference:
    - Under the pointer or a menu the charts step once a second instead of gliding. No layer can
      carry a chart there (Decision 4), and with the window drawing each step of all fifteen, a
      pointer left on a chart took 13% of a core. Stepping takes 2.3% to 2.6%.
+   - A chart that moves slowly keeps its picture until it would move by half a pixel or gains a
+     point. Drawing all fifteen again each second, to move them a tenth of a pixel, took 3.1% of
+     a core over one hour, and 2.1% this way.
+   - A stack's curve between two points under 4 points apart is straight. It strayed from a
+     straight line by under half a point, and over five minutes it made the board's shapes four
+     times as heavy.
 
    Fifteen charts gliding over one minute, on the Mac and window of Decision 4, took 1.7% to 2.3%
    of a core, the most on a quiet Mac, whose cores run at a slower clock. WindowServer took 13%

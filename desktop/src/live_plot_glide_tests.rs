@@ -37,9 +37,11 @@ impl Layer for FakeLayer {
     }
 }
 
-/// A page of one chart over a minute.
+/// A page of one chart.
 struct Page {
     plots: Plots,
+    /// The seconds the chart shows.
+    span: u64,
     /// The plot's width, in points.
     width: f32,
     first: u64,
@@ -58,7 +60,9 @@ impl Render for Page {
         self.plots.begin_frame(following, self.clear);
         let mut page = gpui::div().size_full();
         if self.drawn {
-            let (plot, _) = self.plots.plot(shown(self.first, self.newest), cx);
+            let (plot, _) = self
+                .plots
+                .plot(shown((self.first, self.span), self.newest), cx);
             page = page.child(gpui::div().w(px(self.width + 8.0)).h(px(112.0)).child(plot));
         }
         let finish = self.plots.finish_frame();
@@ -66,17 +70,21 @@ impl Render for Page {
     }
 }
 
-fn shown(first: u64, newest: f32) -> Shown {
+fn shown((first, span): (u64, u64), newest: f32) -> Shown {
     let mut panel: Panel = serde_json::from_value(serde_json::json!({
         "id": "live-memory", "kind": "line", "title": "Memory", "unit": "W",
         "lines": [{"name": "Busy", "color": "#5794f2", "values": [20.0, newest]}]
     }))
     .unwrap();
-    let time = TimeWindow { first, span: 60 };
+    let time = TimeWindow { first, span };
     panel.window = Some(time);
     panel.positions = Some(
         [129, 130]
-            .map(|second| crate::charts::number(usize::try_from(second - first).unwrap()) / 60.0)
+            .map(|second| {
+                let [offset, span] = [second - first, span]
+                    .map(|seconds| crate::charts::number(usize::try_from(seconds).unwrap()));
+                offset / span
+            })
             .to_vec(),
     );
     let inspection = Inspection {
@@ -98,6 +106,7 @@ fn slide(clear: bool, cx: &mut gpui::TestAppContext) -> (gpui::Entity<Page>, Rec
         plots.carry_with(Rc::new(move |_| Ok(Box::new(FakeLayer(Rc::clone(&told))))));
         Page {
             plots,
+            span: 60,
             width: 600.0,
             first: 100,
             newest: 100.0,
@@ -179,6 +188,7 @@ fn a_chart_first_drawn_at_rest_glides_once_the_page_follows(cx: &mut gpui::TestA
         plots.carry_with(Rc::new(move |_| Ok(Box::new(FakeLayer(Rc::clone(&told))))));
         Page {
             plots,
+            span: 60,
             width: 600.0,
             first: 100,
             newest: 100.0,
@@ -313,4 +323,60 @@ fn a_cover_counts_until_it_is_dropped(cx: &mut gpui::TestAppContext) {
     drop(cover);
 
     assert!(!cx.update(|cx| Cover::raised(cx)));
+}
+
+/// Opens a page of an hour, a pixel of which takes several seconds to pass, on a layer.
+fn slow(cx: &mut gpui::TestAppContext) -> (gpui::Entity<Page>, Record) {
+    let (page, record, _) = slide(true, cx);
+    change(&page, &mut visual(cx), |page| {
+        page.span = 3_600;
+        page.first = 102;
+    });
+    // A new span stands still until the next second slides it.
+    change(&page, &mut visual(cx), |page| page.first = 103);
+    record.borrow_mut().clear();
+    (page, record)
+}
+
+#[gpui::test]
+fn a_slow_chart_keeps_its_picture_until_it_would_move_half_a_pixel(cx: &mut gpui::TestAppContext) {
+    // Goal: fifteen charts of an hour cost little to leave open, since drawing their pictures
+    // again each second to move them a tenth of a pixel took 3% of a core. Method: let seconds
+    // pass with no new point on a plot 600 pixels wide, a third of one a second at the test's
+    // two pixels a point, and count the pictures drawn.
+    let (page, record) = slow(cx);
+
+    change(&page, &mut visual(cx), |page| page.first = 104);
+    assert_eq!(events(&record), [""; 0]);
+
+    change(&page, &mut visual(cx), |page| page.first = 105);
+    assert_eq!(events(&record), ["moving"]);
+}
+
+#[gpui::test]
+fn a_slow_chart_draws_a_new_point_at_once(cx: &mut gpui::TestAppContext) {
+    // Goal: a chart that keeps its picture never shows an old reading. Method: change the newest
+    // reading in the second after the picture was drawn.
+    let (page, record) = slow(cx);
+
+    change(&page, &mut visual(cx), |page| {
+        page.first = 104;
+        page.newest = 60.0;
+    });
+
+    assert_eq!(events(&record), ["moving"]);
+}
+
+#[gpui::test]
+fn a_slow_chart_draws_again_when_its_plot_is_resized(cx: &mut gpui::TestAppContext) {
+    // Goal: a kept picture never stretches over a plot of another size. Method: widen the plot
+    // in the second after the picture was drawn.
+    let (page, record) = slow(cx);
+
+    change(&page, &mut visual(cx), |page| {
+        page.first = 104;
+        page.width = 640.0;
+    });
+
+    assert_eq!(events(&record), ["moving"]);
 }

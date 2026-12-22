@@ -6,9 +6,10 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{App, Bounds, Pixels, Size, Window};
+use num_traits::ToPrimitive;
 
 use crate::chart_axes::TimeWindow;
-use crate::charts::picture::{Canvas, Subject};
+use crate::charts::picture::{Canvas, Content, Subject};
 use crate::live_plot::Frame;
 
 #[path = "live_plot_glide_layer.rs"]
@@ -18,6 +19,11 @@ pub(crate) use layer::{NativeLayer, window_view};
 /// How many times a second a moving chart steps at most. Each step has macOS put the window
 /// together again, whose cost grows with the steps: about 4% of a core at 20, and 6% at 30.
 const STEPS_PER_SECOND_MAX: f32 = 20.0;
+
+/// How far a picture may lag behind its chart, in the screen's pixels, before it is drawn again.
+/// Drawing fifteen charts of an hour each second, to move them a tenth of a pixel, took 3% of a
+/// core.
+const LAG_PIXELS_MAX: f32 = 0.5;
 
 /// The part of the window a layer covers, and where the chart lies in it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -52,6 +58,34 @@ pub(crate) struct Scene<'a> {
     pub labels: Vec<(f32, String)>,
 }
 
+/// What the picture on a layer shows, and of which plot at which time.
+struct Drawn {
+    content: Content,
+    size: Size<Pixels>,
+    scale: f32,
+    time: TimeWindow,
+}
+
+impl Drawn {
+    /// Whether a picture of `next` would look the same as this one, but for a move too small to
+    /// see.
+    fn still_shows(&self, next: &Self) -> bool {
+        let (Some(seconds), Some(span)) = (
+            self.time.first.abs_diff(next.time.first).to_f32(),
+            next.time.span.to_f32(),
+        ) else {
+            unreachable!("a chart's seconds fit in f32");
+        };
+        let lag = f32::from(next.size.width) * next.scale * seconds / span;
+
+        lag < LAG_PIXELS_MAX
+            && self.time.span == next.time.span
+            && self.size == next.size
+            && self.scale.to_bits() == next.scale.to_bits()
+            && self.content == next.content
+    }
+}
+
 pub(crate) trait Layer {
     fn place(&self, place: Place, lead: Pixels);
     /// Shows `scene` and sets it moving. False where macOS gave no picture.
@@ -73,6 +107,8 @@ pub(crate) struct Glide {
     refused: Cell<bool>,
     lead: Cell<Pixels>,
     showing: Cell<bool>,
+    /// None where the picture's points name no second.
+    drawn: RefCell<Option<Drawn>>,
 }
 
 impl Glide {
@@ -83,6 +119,7 @@ impl Glide {
             refused: Cell::new(false),
             lead: Cell::new(Pixels::ZERO),
             showing: Cell::new(false),
+            drawn: RefCell::default(),
         }
     }
 
@@ -92,6 +129,15 @@ impl Glide {
 
     pub(crate) fn showing(&self) -> bool {
         self.showing.get()
+    }
+
+    fn still_shows(&self, next: Option<&Drawn>) -> bool {
+        let drawn = self.drawn.borrow();
+        self.showing.get()
+            && drawn
+                .as_ref()
+                .zip(next)
+                .is_some_and(|(drawn, next)| drawn.still_shows(next))
     }
 
     /// Moves the layer with its chart, where the page scrolled or was laid out again.
@@ -215,7 +261,20 @@ impl Turn {
                 scale,
             },
         };
+        let drawn = Content::of(&scene.subject, scene.canvas).map(|content| Drawn {
+            content,
+            size: plot.size,
+            scale,
+            time: self.time,
+        });
+        if self.glide.still_shows(drawn.as_ref()) {
+            self.glide.place(place);
+            self.started.set(Some((plot.size, scale)));
+            return true;
+        }
+
         let started = self.glide.start(&scene, place, &travel, window);
+        self.glide.drawn.replace(drawn);
         self.started.set(started.then_some((plot.size, scale)));
         started
     }

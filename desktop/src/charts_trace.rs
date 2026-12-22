@@ -114,6 +114,10 @@ fn tangent(left: Point<Pixels>, middle: Point<Pixels>, right: Point<Pixels>) -> 
     2.0 * rise * next / (before * next + after * rise)
 }
 
+/// A stack's curve strays from a straight line by at most a tenth of its width, so a narrower
+/// one stays within half a point of it.
+const STACK_CURVE_WIDTH_MIN: f32 = 4.0;
+
 /// A cubic with uniformly spaced horizontal controls, expressed relative to the chord.
 /// Stacks use the same easing for both edges of every layer so they cannot cross.
 fn outline_extend(
@@ -128,7 +132,12 @@ fn outline_extend(
     let width = f32::from(right.top.x - left.top.x);
     let rise = f32::from(right.top.y - left.top.y);
     let base = f32::from(right.bottom.y - left.bottom.y);
-    if width <= 2.0 || (rise == 0.0 && base == 0.0) {
+    let straight = if stacked {
+        width < STACK_CURVE_WIDTH_MIN
+    } else {
+        width <= 2.0
+    };
+    if straight || (rise == 0.0 && base == 0.0) {
         outline.push(right);
         return;
     }
@@ -367,6 +376,23 @@ mod tests {
             }
         }
         assert!(outline.len() > points.len());
+    }
+
+    #[test]
+    fn a_stack_of_close_points_draws_straight_between_them() {
+        // Goal: five minutes of twelve Apps across the board's widest plot stand 2.3 points
+        // apart, and cutting each stretch in four made shapes four times as heavy for a
+        // difference under half a point. Method: draw a jump between two points under four
+        // apart and between two that are four apart, and count the cuts.
+        let cuts = |width: f32| {
+            let jump = [reading(0.0, 90.0, 100.0), reading(width, 10.0, 100.0)];
+            let mut outline = Vec::new();
+            outline_extend(&mut outline, &jump, 1, true, px(100.0));
+            outline.len()
+        };
+
+        assert_eq!(cuts(3.9), 1);
+        assert_eq!(cuts(4.0), 4);
     }
 
     #[test]

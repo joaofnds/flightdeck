@@ -16,7 +16,9 @@ use objc2_core_graphics::{
 use objc2_foundation::{NSDictionary, NSString};
 
 use super::trace::{self, Outline};
-use super::{CurveLook, DOT_RADIUS, Inspection, LeftEdge, Panel, Scales, Shade, alpha};
+use super::{
+    Curve, CurveLook, CurveReading, DOT_RADIUS, Inspection, LeftEdge, Panel, Scales, Shade, alpha,
+};
 use crate::chart_axes::TimeLook;
 
 /// The widest and tallest a picture gets, in pixels, which is Metal's own limit for a layer.
@@ -200,8 +202,37 @@ fn grid(context: &CGContext, ticks: &[(f32, u64)], ink: gpui::Rgba, canvas: Canv
     }
 }
 
-fn curves(context: &CGContext, subject: &Subject<'_>, canvas: Canvas, spaces: &Spaces) {
-    let bounds = canvas.bounds();
+/// What a picture draws, at the seconds it stands for, so two of the same content differ only in
+/// where they lie on the plot.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Content {
+    curves: Vec<(CurveLook, Pixels, Vec<CurveReading>)>,
+    scales: Scales,
+    ticks: Vec<u64>,
+}
+
+impl Content {
+    /// None where a curve's points name no second.
+    pub(crate) fn of(subject: &Subject<'_>, canvas: Canvas) -> Option<Self> {
+        let mut curves = Vec::new();
+        let mut timed = true;
+        each_curve(subject, canvas.bounds(), |look, curve| {
+            timed = timed && curve.readings.len() == curve.points.len();
+            curves.push((look, curve.dash_phase, curve.readings));
+        });
+        timed.then(|| Self {
+            curves,
+            scales: subject.scales.clone(),
+            ticks: subject.grid.iter().map(|&(_, second)| second).collect(),
+        })
+    }
+}
+
+fn each_curve(
+    subject: &Subject<'_>,
+    bounds: Bounds<Pixels>,
+    mut each: impl FnMut(CurveLook, Curve),
+) {
     super::prepare_lines_on_axes(
         subject.panel,
         bounds,
@@ -213,19 +244,25 @@ fn curves(context: &CGContext, subject: &Subject<'_>, canvas: Canvas, spaces: &S
             subject
                 .edge
                 .curves(line, subject.panel, values, geometry, |curve| {
-                    match curve.points.as_slice() {
-                        [] => {}
-                        [point] => dot(context, look, point.top),
-                        points => {
-                            let outline =
-                                trace::outline(look, points, bounds.right(), curve.dash_phase);
-                            area(context, look, &outline, bounds, spaces);
-                            stroke(context, look, &outline, curve.dash_phase);
-                        }
-                    }
+                    each(look, curve);
                 });
         },
     );
+}
+
+fn curves(context: &CGContext, subject: &Subject<'_>, canvas: Canvas, spaces: &Spaces) {
+    let bounds = canvas.bounds();
+    each_curve(subject, bounds, |look, curve| {
+        match curve.points.as_slice() {
+            [] => {}
+            [point] => dot(context, look, point.top),
+            points => {
+                let outline = trace::outline(look, points, bounds.right(), curve.dash_phase);
+                area(context, look, &outline, bounds, spaces);
+                stroke(context, look, &outline, curve.dash_phase);
+            }
+        }
+    });
 }
 
 fn dot(context: &CGContext, look: CurveLook, center: Point<Pixels>) {
