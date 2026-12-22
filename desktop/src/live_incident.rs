@@ -107,7 +107,7 @@ impl GroupControls {
     pub(super) fn of(page: &LiveDashboard) -> Self {
         let pin = page.pinned_second();
         Self {
-            range: page.range,
+            range: page.laid_range(),
             pin,
             dragged: matches!(page.range, super::Range::Between { .. })
                 && page.hold.is_some()
@@ -353,7 +353,7 @@ impl LiveDashboard {
 
     pub(crate) fn displayed_range(&self) -> super::Range {
         self.pending_group()
-            .map_or(self.range, |frame| frame.controls.range)
+            .map_or_else(|| self.laid_range(), |frame| frame.controls.range)
     }
 
     pub(crate) fn pending_window(&self) -> Option<super::TimeWindow> {

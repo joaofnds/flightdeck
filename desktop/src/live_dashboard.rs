@@ -5,7 +5,9 @@ use crate::charts::TEXT;
 use crate::data::Panel;
 use crate::hardware_motion::{HardwareState, reduce_motion};
 use crate::live_request::Request;
-use gpui::{Context, ListAlignment, ListState, Render, Window, div, list, prelude::*, px, rgb};
+use gpui::{
+    App, Context, ListAlignment, ListState, Render, Window, div, list, prelude::*, px, rgb,
+};
 
 /// The sidebar's groups: the boards first, then the older pages in their prototype's order.
 pub const NAVIGATION: [&[&str]; 4] = [
@@ -718,13 +720,13 @@ impl LiveDashboard {
         }
 
         let anchor = self.range_anchor()?;
-        Some(self.range.window(&anchor))
+        Some(self.laid_range().window(&anchor))
     }
 
     /// The seconds the charts keep while a second is held, none while none is.
     pub(crate) fn held_window(&self) -> Option<crate::chart_axes::TimeWindow> {
         let anchor = self.hold_anchor()?;
-        Some(self.range.held_window(&anchor))
+        Some(self.laid_range().held_window(&anchor))
     }
 
     /// What the range is laid against while a second is held: the hold's anchor second and the
@@ -937,14 +939,16 @@ pub(crate) mod input_tests;
 impl LiveDashboard {
     /// Why the window cannot follow the files, above the page it left in place, else why the
     /// charts drawn from the files may not be current.
-    pub(crate) fn page_error(&self) -> Option<String> {
-        self.error
-            .clone()
-            .or_else(|| self.files_chart_error().map(ToString::to_string))
+    pub(crate) fn page_error(&self, cx: &App) -> Option<String> {
+        self.error.clone().or_else(|| {
+            let error = self.files_chart_error()?;
+            let awaited = crate::live_launch::collector_runs(cx) && self.files_awaited();
+            (!awaited).then(|| error.to_string())
+        })
     }
 
-    fn error_notice(&self) -> Option<gpui::Div> {
-        self.page_error().map(|error| {
+    fn error_notice(&self, cx: &App) -> Option<gpui::Div> {
+        self.page_error(cx).map(|error| {
             div()
                 .px(px(24.0))
                 .py(px(8.0))
@@ -972,7 +976,7 @@ impl LiveDashboard {
             .min_h_0()
             .children(header)
             .child(self.native_notice(cx))
-            .children(self.error_notice())
+            .children(self.error_notice(cx))
             .child(body)
     }
 

@@ -214,7 +214,7 @@ impl LiveDashboard {
             inspected: self.inspected_chart().map(str::to_owned),
             laid: self
                 .held_window()
-                .map_or(Laid::Newest(self.range), Laid::Held),
+                .map_or(Laid::Newest(self.laid_range()), Laid::Held),
             app: chosen.app.cloned(),
             executable: chosen.executable.map(str::to_owned),
             second: chosen.second,

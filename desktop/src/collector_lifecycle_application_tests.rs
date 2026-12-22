@@ -110,6 +110,30 @@ fn three_hidden_crashes_stop_the_recorder_until_the_user_retries(cx: &mut TestAp
     cx.update(gpui::App::shutdown);
 }
 
+#[gpui::test]
+fn a_recording_about_to_begin_shows_no_error(cx: &mut TestAppContext) {
+    // Goal: the first second of a new recording says that it starts, and not that its files, which
+    // nothing has written yet, could not be read.
+    // Method: open a page over a recording that does not exist, in an app that records nothing and
+    // then in one whose recorder has not started.
+    let recording = scratch::directory().join("recording-awaited");
+    let window = recording_window(cx, &recording);
+    let page = window.root(cx).unwrap();
+    page.update(cx, LiveDashboard::tick);
+    cx.run_until_parked();
+    let error = |cx: &TestAppContext| page.read_with(cx, LiveDashboard::page_error);
+    assert_eq!(
+        error(cx).as_deref(),
+        Some("The recording's files could not be read: entity not found")
+    );
+
+    install_recording(cx, &recording);
+
+    assert_eq!(error(cx), None);
+    assert!(cx.read(collector_status).is_some());
+    cx.update(gpui::App::shutdown);
+}
+
 fn install_recording(cx: &TestAppContext, recording: &Path) {
     let session = RecordingProcess::new(super::super::recording_process::Configuration {
         binary: collector_built(),

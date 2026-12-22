@@ -192,7 +192,7 @@ impl LiveDashboard {
     /// files are read for them, so two quick steps move twice.
     pub(super) fn asked_window(&self) -> Option<TimeWindow> {
         let window = self.held_window();
-        window.or_else(|| Some(self.range.window(&self.files_anchor()?)))
+        window.or_else(|| Some(self.laid_range().window(&self.files_anchor()?)))
     }
 
     /// The oldest second the charts can show: the recording's first reading, or the oldest second
@@ -211,6 +211,21 @@ impl LiveDashboard {
             .newest_second()?
             .saturating_sub(self.range_reach_seconds() - 1);
         self.strip_first().filter(|first| *first > kept)
+    }
+
+    /// The range the charts are laid over, which is the user's unless that is the default one.
+    pub(crate) fn laid_range(&self) -> Range {
+        self.range_filled(self.range)
+    }
+
+    /// `range` as `Range::filled` gives it for the recording the charts show.
+    pub(crate) fn range_filled(&self, range: Range) -> Range {
+        let recorded = self.recording_began().and_then(|began| {
+            // A hold keeps the seconds its charts had, however long the recording goes on.
+            let last = self.range_anchor()?.context_last;
+            Some(last.checked_sub(began)? + 1)
+        });
+        recorded.map_or(range, |seconds| range.filled(seconds))
     }
 
     /// The newest second the recording holds. While the page holds a second, its files are read

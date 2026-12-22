@@ -2,6 +2,7 @@
 use gpui::{Modifiers, TestAppContext};
 
 use super::{Board, MORNING};
+use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::board_time::followed_length;
 use crate::time_range::Range;
 
@@ -321,5 +322,28 @@ fn a_pause_keeps_the_second_it_stopped_at(cx: &mut TestAppContext) {
     board.press("board-follow");
 
     assert!(board.shows("board-key-reading:board-cpu:Surge:0.5"));
+    board.close();
+}
+
+#[gpui::test]
+fn a_young_recording_fills_the_default_range(cx: &mut TestAppContext) {
+    // Goal: the first page of a new recording draws its seconds wide enough to read, and says how
+    // long a stretch it shows.
+    // Method: ask for the default range over a recording of six seconds, read its strip, which
+    // says where the recording began, and pause.
+    let mut board = Board::open(cx, "board-time-young");
+    board.choose(Range::History);
+    board.page.update(&mut board.context, LiveDashboard::tick);
+    board.context.run_until_parked();
+
+    assert_eq!(board.window(), (NEWEST - 59, NEWEST, true));
+    board.page.read_with(&board.context, |page, _| {
+        assert_eq!(page.range_label(), "Last 1 minute");
+        assert!(!page.range_resets());
+    });
+
+    board.press("board-follow");
+
+    assert_eq!(board.window(), (NEWEST - 59, NEWEST, false));
     board.close();
 }

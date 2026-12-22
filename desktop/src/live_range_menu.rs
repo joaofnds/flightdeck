@@ -36,7 +36,7 @@ impl LiveDashboard {
     /// Whether the page shows the control that goes back to the last 15 minutes, which it does
     /// while it shows any other range.
     pub(crate) fn range_resets(&self) -> bool {
-        self.displayed_range() != Range::History
+        self.displayed_range() != self.range_filled(Range::History)
     }
 
     fn reset_button(&self, cx: &mut Context<Self>) -> impl IntoElement {

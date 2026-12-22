@@ -706,6 +706,19 @@ impl LiveDashboard {
         self.files_chart.as_ref()?.error.as_ref()
     }
 
+    /// Whether the live recording had no files at the last read, and none before it, as one that is
+    /// about to begin. What records it says when it cannot.
+    pub(crate) fn files_awaited(&self) -> bool {
+        self.source() == SourceMode::Live
+            && self.files_newest_second().is_none()
+            && matches!(
+                self.files_chart_error(),
+                Some(FilesError::Read(ReadError::Unreadable(
+                    io::ErrorKind::NotFound
+                )))
+            )
+    }
+
     /// How long each second the files' charts drew took to reach them, and why the charts may
     /// not be current, for a timed run's report.
     pub(crate) fn files_chart_report(&self) -> Value {

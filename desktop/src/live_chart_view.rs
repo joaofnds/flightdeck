@@ -55,7 +55,7 @@ impl PaintedPlot {
 
     fn same_page(&self, page: &LiveDashboard) -> bool {
         self.request == page.request
-            && self.range == page.range
+            && self.range == page.laid_range()
             && self.recording.as_deref() == page.files_shown_recording()
     }
 

@@ -25,7 +25,9 @@ mod recording_process;
 pub(crate) use background::menu_bar_controls;
 #[cfg(feature = "automation")]
 pub(crate) use background::shown;
-pub use collection::{collector_cleanup, collector_progress, collector_status, retry_collector};
+pub use collection::{
+    collector_cleanup, collector_progress, collector_runs, collector_status, retry_collector,
+};
 #[cfg(feature = "automation")]
 pub(crate) use recording_process::exited_unreaped;
 

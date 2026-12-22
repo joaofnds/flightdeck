@@ -476,11 +476,12 @@ toolchain or hooks are installed.
 Live mode opens on Everything, a board of charts and a table of Apps that all answer for one
 moment. Point at any chart and every module reads that second. Drag across one and all of
 them show that range, each reading beside a chart and each App in the table its average over
-it. The strip under the bar holds the whole recording: drag across it to pick a range, drag
-the marked range or its ends to move or resize it, and press beside it to bring it there. An
-App keeps one color in every chart, legend and row, and pressing its row opens it on Apps.
-Other pages leads to Overview, CPU, Apps, Memory, GPU, Storage, Energy, Network, Battery,
-Computer and Self-monitoring.
+it. While a recording is younger than 15 minutes, the default range is as many whole minutes
+as it needs to hold all of it. The strip under the bar holds the whole recording: drag across
+it to pick a range, drag the marked range or its ends to move or resize it, and press beside
+it to bring it there. An App keeps one color in every chart, legend and row, and pressing its
+row opens it on Apps. Other pages leads to Overview, CPU, Apps, Memory, GPU, Storage, Energy,
+Network, Battery, Computer and Self-monitoring.
 
 Click a chart to pause at a second; use the arrow keys to step between seconds,
 and Go to latest reading to follow the live Mac again. Page

@@ -101,6 +101,20 @@ impl Range {
         }
     }
 
+    /// The range a recording of `recorded` seconds shows of this one: of the default range, as much
+    /// as it can fill, so that its first minutes are not a sliver at the edge of an empty chart. It
+    /// grows by whole minutes, since a chart drawn to a new scale each second is hard to follow. A
+    /// range the user picked stays theirs.
+    pub(crate) fn filled(self, recorded: u64) -> Self {
+        match self {
+            Self::History => {
+                let seconds = recorded.div_ceil(60).max(1).saturating_mul(60);
+                Self::seconds(seconds.min(HISTORY_SECONDS))
+            }
+            Self::Last(_) | Self::Between { .. } => self,
+        }
+    }
+
     /// How the picker names the range, as much of it as the page reaches back.
     #[must_use]
     pub fn label(self, anchor: &Anchor) -> String {
@@ -478,6 +492,35 @@ mod tests {
                 span: 60
             }
         );
+    }
+
+    #[test]
+    fn a_young_recording_fills_the_default_range_by_whole_minutes() {
+        // Goal: a new recording's charts are at least half full after its first half minute, and
+        // the default range is its own from the end of its fourteenth minute.
+        // Method: ask for the range at each side of the minutes it changes at.
+        let filled = |recorded| Range::History.filled(recorded);
+
+        assert_eq!(filled(0), Range::Last(60));
+        assert_eq!(filled(1), Range::Last(60));
+        assert_eq!(filled(60), Range::Last(60));
+        assert_eq!(filled(61), Range::Last(120));
+        assert_eq!(filled(840), Range::Last(840));
+        assert_eq!(filled(841), Range::History);
+        assert_eq!(filled(u64::MAX), Range::History);
+    }
+
+    #[test]
+    fn a_range_the_user_picked_stays_theirs_over_a_young_recording() {
+        // Goal: only the default range follows what a new recording holds.
+        // Method: fill two picked ranges from a recording of ten seconds.
+        let stretch = Range::Between {
+            first: 100,
+            last: 109,
+        };
+
+        assert_eq!(Range::Last(1_800).filled(10), Range::Last(1_800));
+        assert_eq!(stretch.filled(10), stretch);
     }
 
     #[test]

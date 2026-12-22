@@ -207,6 +207,11 @@ pub fn collector_cleanup(cx: &App) -> Option<&recording_files::lifecycle::Cleanu
         .and_then(|collection| collection.session.cleanup())
 }
 
+/// Whether the app records, so that a recording with no files yet is about to get them.
+pub fn collector_runs(cx: &App) -> bool {
+    cx.has_global::<Collection>()
+}
+
 pub fn collector_status(cx: &App) -> Option<(String, bool)> {
     cx.try_global::<Collection>()
         .and_then(|collection| collection.session.status())
