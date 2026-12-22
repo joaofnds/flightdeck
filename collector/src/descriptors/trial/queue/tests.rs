@@ -670,12 +670,10 @@ fn an_expired_tick_releases_all_its_lists_in_the_same_drain() {
     check_large_list(&root, 61);
 }
 
-#[test]
-fn a_full_minute_keeps_at_most_64_bytes_per_process_outside_shared_timing() {
-    // Exercise every process slot over a minute, including repeated lists.
+fn full_minute() -> Pending {
     let mut pending = Pending::new();
     let mut slot = Buffer::new(TARGETS);
-    for second in 1..=60 {
+    for second in 60..120 {
         for index in 0..TARGETS {
             let mut row = tick(second, 0..1);
             row.identity.pid += i32::try_from(index).unwrap();
@@ -684,6 +682,13 @@ fn a_full_minute_keeps_at_most_64_bytes_per_process_outside_shared_timing() {
         pending.append(Source::Files, &mut slot, true);
         slot.clear();
     }
+    pending
+}
+
+#[test]
+fn a_full_minute_keeps_at_most_64_bytes_per_process_outside_shared_timing() {
+    // Exercise every process slot over a minute, including repeated lists.
+    let pending = full_minute();
 
     assert_eq!(pending.data.ticks.len(), 60);
     assert_eq!(pending.data.snapshots.len(), 60 * TARGETS);
@@ -691,8 +696,34 @@ fn a_full_minute_keeps_at_most_64_bytes_per_process_outside_shared_timing() {
 }
 
 #[test]
+fn preparing_a_full_minute_allocates_at_most_once_for_rows_and_once_for_samples() {
+    // Stop at the clock check before storage so only preparation and cleanup count.
+    let root = scratch::directory().join("minute-allocations");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&root)
+        .unwrap();
+    let store = Store::start_minutes(&root, Source::Files, 1, &at(60)).unwrap();
+    let mut destination = Destination {
+        enrollment: store.enroll_minutes().unwrap(),
+        store,
+        next: 0,
+    };
+    let pending = full_minute();
+    let batch = &pending.data;
+
+    let calls = crate::allocator_count::allocator_calls_in(|| {
+        let result = destination.save(&at(120), batch, batch.snapshots.len(), || Err(Error::Busy));
+        assert_eq!(result, Err(SaveError::Storage(Error::Busy)));
+    });
+
+    assert!(calls <= 4, "{calls} allocator calls including frees");
+}
+
+#[test]
 fn a_saved_interval_spans_only_the_verified_processes_in_the_tick() {
     // Two measured empty lists lie between two failed scans at distinct times.
+    // A wholly missed tick must not shift the next verified list into this one.
     let root = scratch::directory().join("verified-interval");
     std::fs::DirBuilder::new()
         .mode(0o700)
@@ -702,7 +733,7 @@ fn a_saved_interval_spans_only_the_verified_processes_in_the_tick() {
         files: true,
         network: false,
     }));
-    let clock = Arc::new(AtomicU64::new(at(4).continuous_ns));
+    let clock = Arc::new(AtomicU64::new(at(5).continuous_ns));
     let mut writer = file_writer(&root, control, clock);
     let mut scans = [0, 1, 2, 3].map(|index| {
         let mut row = tick(2, 0..0);
@@ -717,9 +748,16 @@ fn a_saved_interval_spans_only_the_verified_processes_in_the_tick() {
     let missing = Gap::Failed(crate::descriptors::Failure::Gone);
     scans[0].result = Err(crate::descriptors::Failure::Gone);
     scans[3].files.gap = Some(Gap::Full);
+    let mut missed = tick(3, 0..0);
+    missed.files.gap = Some(Gap::Full);
+    let mut later = tick(4, 0..0);
+    later.files.count = 0;
+    later.result = Ok(Coverage::default());
 
     writer.offer(&mut scans, &mut Vec::new(), 0);
-    writer.start_save(&at(4)).unwrap();
+    writer.offer(std::slice::from_mut(&mut missed), &mut Vec::new(), 0);
+    writer.offer(std::slice::from_mut(&mut later), &mut Vec::new(), 0);
+    writer.start_save(&at(5)).unwrap();
     assert_eq!(writer.finish_save(), Err(SaveError::Gap(missing)));
     drop(writer);
 
@@ -727,22 +765,25 @@ fn a_saved_interval_spans_only_the_verified_processes_in_the_tick() {
         &root,
         Source::Files,
         1,
-        &at(4),
+        &at(5),
         RetentionPeriod::from_seconds(60).unwrap(),
     )
     .unwrap();
+    let mut lookup = |row: &Snapshot| {
+        store.lookup_interval(
+            &at(5),
+            row.place,
+            row.identity,
+            row.sampled_ns,
+            |_, _| unreachable!(),
+        )
+    };
     for row in &scans[1..3] {
-        let saved = store
-            .lookup_interval(
-                &at(4),
-                row.place,
-                row.identity,
-                row.sampled_ns,
-                |_, _| unreachable!(),
-            )
-            .unwrap();
+        let saved = lookup(row).unwrap();
         assert_eq!(saved.interval.first_ns, scans[1].interval.first_ns);
         assert_eq!(saved.interval.last_ns, scans[2].interval.last_ns);
         assert_eq!(saved.count, 0);
     }
+    assert_eq!(lookup(&missed), Err(Error::Missing));
+    assert_eq!(lookup(&later).unwrap().interval, later.interval);
 }

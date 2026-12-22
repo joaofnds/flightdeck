@@ -236,6 +236,7 @@ struct Process {
 }
 
 const _: () = assert!(size_of::<Process>() <= 64);
+const TICKS_PER_MINUTE: usize = 60;
 
 impl Destination {
     fn save(
@@ -246,30 +247,27 @@ impl Destination {
         current: impl Fn() -> Result<u64, Error>,
     ) -> Result<(), SaveError> {
         let count = batch.ticks.partition_point(|tick| tick.end <= end);
-        let mut ticks = batch.ticks[..count].iter().peekable();
+        let mut ticks = &batch.ticks[..count];
         if count == 0 {
             return Err(SaveError::Gap(Gap::Missed));
         }
         let mut gap = None;
         let mut failure = None;
-        // Each batch consumes at least one tick. Only row references live
-        // here, even when the same list occurs at every tick.
+        // Each batch consumes at least one tick.
         for _ in 0..count {
-            let Some(&first) = ticks.peek() else { break };
-            let mut lists: [_; 60] = std::array::from_fn(|_| Vec::new());
-            let mut samples = Vec::with_capacity(lists.len());
-            let mut next = self.next;
-            for processes in &mut lists {
-                let Some(tick) = ticks.next_if(|tick| same_minute(first, tick)) else {
-                    break;
-                };
-                if let Some(sample) = save_sample(tick, batch, next, processes, &mut gap) {
-                    samples.push(sample);
-                }
-                next = tick.end;
-            }
-
+            let Some(first) = ticks.first() else { break };
+            let length = ticks
+                .iter()
+                .take(TICKS_PER_MINUTE)
+                .take_while(|tick| same_minute(first, tick))
+                .count();
+            assert!(length > 0);
+            let (minute, rest) = ticks.split_at(length);
+            ticks = rest;
+            let next = minute[length - 1].end;
             assert!(next > self.next);
+            let mut observations = Vec::with_capacity(next - self.next);
+            let samples = save_samples(batch, minute, self.next, &mut observations, &mut gap);
             if let Some(last) = samples.last()
                 && last.interval.last_ns > now.continuous_ns
             {
@@ -316,31 +314,48 @@ fn same_minute(first: &Tick, next: &Tick) -> bool {
         && next.sampled_ns.saturating_sub(first.sampled_ns) < MINUTE
 }
 
-fn save_sample<'a, 'rows>(
-    tick: &Tick,
+fn save_samples<'a, 'rows>(
     batch: &'rows Batch,
-    start: usize,
-    processes: &'a mut Vec<Observation<'rows>>,
+    ticks: &[Tick],
+    mut start: usize,
+    observations: &'a mut Vec<Observation<'rows>>,
     gap: &mut Option<Gap>,
-) -> Option<Sample<'a>> {
-    for row in &batch.snapshots[start..tick.end] {
-        match row.coverage {
-            Ok(coverage) => processes.push(Observation {
-                identity: row.identity,
-                coverage,
-                count: row.count,
-                rows: &batch.bytes[row.bytes.clone()],
-            }),
-            Err(reason) => {
-                gap.get_or_insert(reason);
+) -> Vec<Sample<'a>> {
+    // A gap consumes a snapshot but no observation. Record the compacted
+    // boundaries before borrowing slices from the finished minute.
+    let mut ends = [0; TICKS_PER_MINUTE];
+    for (index, tick) in ticks.iter().enumerate() {
+        for row in &batch.snapshots[start..tick.end] {
+            match row.coverage {
+                Ok(coverage) => observations.push(Observation {
+                    identity: row.identity,
+                    coverage,
+                    count: row.count,
+                    rows: &batch.bytes[row.bytes.clone()],
+                }),
+                Err(reason) => {
+                    gap.get_or_insert(reason);
+                }
             }
         }
+        ends[index] = observations.len();
+        start = tick.end;
     }
 
-    Some(Sample {
-        place: tick.place,
-        sampled_ns: tick.sampled_ns,
-        interval: tick.interval?,
-        processes,
-    })
+    let mut samples = Vec::with_capacity(ticks.len());
+    let mut first = 0;
+    for (tick, end) in ticks.iter().zip(ends) {
+        if let Some(interval) = tick.interval {
+            samples.push(Sample {
+                place: tick.place,
+                sampled_ns: tick.sampled_ns,
+                interval,
+                processes: &observations[first..end],
+            });
+        } else {
+            assert_eq!(first, end);
+        }
+        first = end;
+    }
+    samples
 }
