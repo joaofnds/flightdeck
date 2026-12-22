@@ -12,6 +12,7 @@ use gpui::{
 use crate::chart_axes::TimeWindow;
 use crate::charts::{self, HeldCurves, Inspection};
 use crate::data::Panel;
+use crate::live_plot_glide::{Glide, Layers, Step, Travel, Turn};
 
 #[cfg(test)]
 #[path = "live_plot_motion_tests.rs"]
@@ -93,6 +94,9 @@ impl Motion {
     }
 }
 
+/// The most steps one slide takes on a layer.
+const TRAVEL_STEPS_MAX: f32 = 256.0;
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Frame {
     Still,
@@ -134,20 +138,68 @@ impl Frame {
             Self::Slide {
                 span, time_left, ..
             } => {
-                let whole = Self::Slide {
-                    span,
-                    remaining: 1.0,
-                    time_left: 1.0,
-                };
-                let extra = charts::incoming_span(panel, width, self)
-                    .map_or(Pixels::ZERO, |(extra, _)| extra);
-                let distance = f32::from(whole.offset(width) + extra) * scale;
-                let slow = (4.0 * distance).min(6.0);
-                let steps = (2.0 * distance).max(slow).ceil().clamp(2.0, 40.0);
+                let steps = self.steps_per_second(span, panel, width, scale);
                 let step = (1.0 / f64::from(steps)).min(f64::from(time_left));
                 Some(Duration::from_secs_f64(step.max(0.008)))
             }
         }
+    }
+
+    fn steps_per_second(self, span: u64, panel: &Panel, width: Pixels, scale: f32) -> f32 {
+        let whole = Self::Slide {
+            span,
+            remaining: 1.0,
+            time_left: 1.0,
+        };
+        let extra =
+            charts::incoming_span(panel, width, self).map_or(Pixels::ZERO, |(extra, _)| extra);
+        let distance = f32::from(whole.offset(width) + extra) * scale;
+        let slow = (4.0 * distance).min(6.0);
+        (2.0 * distance).max(slow).ceil().clamp(2.0, 40.0)
+    }
+
+    /// The whole way a slide has left to go on a plot `width` wide, in steps no closer than
+    /// `steps_per_second_max` allows, or none where nothing slides.
+    pub(crate) fn travel(
+        self,
+        panel: &Panel,
+        width: Pixels,
+        scale: f32,
+        steps_per_second_max: f32,
+    ) -> Option<Travel> {
+        let Self::Slide {
+            span,
+            remaining,
+            time_left,
+        } = self
+        else {
+            return None;
+        };
+
+        let pace = self
+            .steps_per_second(span, panel, width, scale)
+            .min(steps_per_second_max);
+        let count = (time_left * pace).ceil().clamp(1.0, TRAVEL_STEPS_MAX);
+        let mut steps = Vec::new();
+        let mut taken = 0.0;
+        while taken < count {
+            let left = 1.0 - taken / count;
+            let frame = Self::Slide {
+                span,
+                remaining: remaining * left,
+                time_left: time_left * left,
+            };
+            steps.push(Step {
+                distance: frame.offset(width),
+                covered: charts::covered(panel, width, frame),
+            });
+            taken += 1.0;
+        }
+
+        Some(Travel {
+            steps,
+            seconds: time_left,
+        })
     }
 
     pub(crate) fn offset(self, width: Pixels) -> Pixels {
@@ -277,12 +329,71 @@ pub(crate) struct Plot {
     motion_frames: Rc<Cell<u64>>,
     measured: Rc<Cell<Bounds<Pixels>>>,
     curves: Rc<HeldCurves>,
+    glide: Option<Rc<Glide>>,
+    /// Whether nothing the window draws lies over the charts, so a layer may.
+    clear: bool,
     renders: Rc<Cell<u64>>,
 }
 
 impl Plot {
+    /// Whether the plot, as the window last drew it, still looks right in a frame that may
+    /// use layers, or may not where not `clear`. A plot a layer carries has no curves of its own.
+    fn stands(&self, clear: bool) -> bool {
+        let carried = self.glide.as_ref().is_some_and(|glide| glide.showing());
+        !carried || (clear && self.motion.is_some())
+    }
+
+    /// What carries the plot while it slides, none where the window has to draw it.
+    fn carrier(&self) -> Option<&Rc<Glide>> {
+        self.glide
+            .as_ref()
+            .filter(|_| self.clear)
+            .filter(|glide| glide.available())
+    }
+
+    /// The plot's turn on a layer, where its motion from `frame` on can be one.
+    fn turn(&self, frame: Frame) -> Option<Turn> {
+        let glide = self.carrier()?;
+        let time = self.shown.time?;
+        matches!(frame, Frame::Slide { .. }).then(|| Turn::new(Rc::clone(glide), frame, time))
+    }
+
+    /// Where the plot's motion stands in this frame, after it joins a slide already under way.
+    fn frame(&mut self, clock: Option<&PlotClock>, window: &Window, cx: &App) -> Frame {
+        // The dashboard has now laid out all siblings, including any that started
+        // a slide after this new plot was created.
+        if let (Some(now), Some(clock)) = (self.entering.take(), clock)
+            && let Some((_, window, motion)) = clock.last.get()
+            && self.shown.time == Some(window)
+            && matches!(motion.frame(now), Frame::Slide { .. })
+        {
+            self.motion = Some(motion);
+        }
+
+        match (self.motion, clock) {
+            (Some(motion), Some(clock)) if window.is_visible() && !cx.reduce_motion() => {
+                motion.frame(clock.now.get())
+            }
+            _ => Frame::Still,
+        }
+    }
+
+    /// A plot entering mid-slide has no layout yet. Use the viewport for
+    /// its first timer so a wide line cannot wait half a second to move.
+    fn width(&self, window: &Window) -> Pixels {
+        let bounds = self.measured.get();
+        if bounds.size.width == Pixels::ZERO {
+            window.viewport_size().width
+        } else {
+            charts::plot_bounds(bounds).size.width
+        }
+    }
+
+    /// The value axes the plot draws now. A layer shows one picture for the whole slide, so its
+    /// axes change at once rather than leave a new high cut off until the next reading.
     fn scales(&self) -> Rc<charts::Scales> {
         if let Some(Motion::Advance { .. }) = self.motion
+            && self.carrier().is_none()
             && let Some(clock) = self.clock.upgrade()
         {
             return self.axes.at(&self.shown.panel, clock.now.get());
@@ -295,29 +406,8 @@ impl Render for Plot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders.set(self.renders.get() + 1);
         let clock = self.clock.upgrade();
-        // The dashboard has now laid out all siblings, including any that started
-        // a slide after this new plot was created.
-        if let (Some(now), Some(clock)) = (self.entering.take(), &clock)
-            && let Some((_, window, motion)) = clock.last.get()
-            && self.shown.time == Some(window)
-            && matches!(motion.frame(now), Frame::Slide { .. })
-        {
-            self.motion = Some(motion);
-        }
-        let frame = match (self.motion, &clock) {
-            (Some(motion), Some(clock)) if window.is_visible() && !cx.reduce_motion() => {
-                motion.frame(clock.now.get())
-            }
-            _ => Frame::Still,
-        };
-        // A plot entering mid-slide has no layout yet. Use the viewport for
-        // its first timer so a wide line cannot wait half a second to move.
-        let bounds = self.measured.get();
-        let width = if bounds.size.width == Pixels::ZERO {
-            window.viewport_size().width
-        } else {
-            charts::plot_bounds(bounds).size.width
-        };
+        let frame = self.frame(clock.as_deref(), window, cx);
+        let width = self.width(window);
         #[cfg(any(test, feature = "automation"))]
         {
             self.rendered = frame;
@@ -328,11 +418,19 @@ impl Render for Plot {
             self.scales()
         };
         self.rendered_scales = Rc::clone(&scales);
+        let turn = self.turn(frame);
+        if turn.is_none()
+            && let Some(glide) = &self.glide
+        {
+            glide.hide(cx);
+        }
         let mut delay = frame.delay(&self.shown.panel, width, window.scale_factor());
         if !Rc::ptr_eq(&scales, &self.axes.target) {
             delay = delay.map(|delay| delay.min(Duration::from_millis(16)));
         }
-        if let (Some(clock), Some(delay)) = (clock, delay) {
+        if turn.is_some() {
+            // The layer moves the plot, and the next reading replaces it.
+        } else if let (Some(clock), Some(delay)) = (clock, delay) {
             #[cfg(feature = "automation")]
             self.motion_frames.set(self.motion_frames.get() + 1);
             clock.request(delay, cx);
@@ -347,7 +445,7 @@ impl Render for Plot {
             Rc::clone(&self.measured),
             self.shown.time,
             (Rc::clone(&self.shown.edge), scales),
-            (Rc::clone(&self.curves), frame),
+            (Rc::clone(&self.curves), frame, turn),
         );
         let opacity = match frame {
             Frame::Reveal { progress } => 0.65 + 0.35 * progress,
@@ -366,6 +464,9 @@ pub(crate) struct Plots {
     clock: Rc<PlotClock>,
     renders: Rc<Cell<u64>>,
     curve_builds: Rc<Cell<u64>>,
+    /// Makes the layers that carry the charts, none where the window draws every step.
+    layers: Option<Layers>,
+    clear: bool,
 }
 
 /// One timer per dashboard. All visible plots draw the same instant, at the cadence
@@ -433,6 +534,7 @@ struct Held {
     view: Entity<Plot>,
     drawn: bool,
     follows: bool,
+    glide: Option<Rc<Glide>>,
 }
 
 impl Plots {
@@ -449,7 +551,40 @@ impl Plots {
             }),
             renders: Rc::new(Cell::new(0)),
             curve_builds: Rc::new(Cell::new(0)),
+            layers: None,
+            clear: false,
         }
+    }
+
+    /// Lets layers made by `layers` carry the charts between readings.
+    pub(crate) fn carry_with(&mut self, layers: Layers) {
+        self.layers = Some(layers);
+    }
+
+    /// What ends a frame: it takes the layers of the charts the frame did not draw off the
+    /// window.
+    pub(crate) fn finish_frame(&self) -> impl Fn(&mut App) + 'static {
+        let clock = Rc::clone(&self.clock);
+        move |cx| {
+            for held in clock.views.borrow().values() {
+                if !held.drawn
+                    && let Some(glide) = &held.glide
+                {
+                    glide.hide(cx);
+                }
+            }
+        }
+    }
+
+    /// How many pixels each chart a layer carries has left to travel now.
+    #[cfg(feature = "automation")]
+    pub(crate) fn gliding(&self) -> BTreeMap<String, f32> {
+        let views = self.clock.views.borrow();
+        let carried = views.iter().filter_map(|(id, held)| {
+            let remaining = held.glide.as_ref()?.remaining()?;
+            Some((id.clone(), remaining))
+        });
+        carried.collect()
     }
 
     /// How many times a plot has rendered, which the page's reports give.
@@ -578,8 +713,10 @@ impl Plots {
     }
 
     /// Lets go of the plots the last frame did not draw, before the page draws the next.
-    pub(crate) fn begin_frame(&mut self, following: Option<Instant>) {
+    /// Layers may carry the charts while the page is `clear` of anything drawn over them.
+    pub(crate) fn begin_frame(&mut self, following: Option<Instant>, clear: bool) {
         self.following = following;
+        self.clear = clear;
         if let Some(now) = following {
             // After all moving lines leave the viewport the clock stops ticking.
             if self.clock.timer.borrow().is_none() {
@@ -623,6 +760,13 @@ impl Plots {
         self.clock.views.borrow()[id].view.read(cx).scales()
     }
 
+    /// What carries a chart that `follows` the newest second. A chart first drawn at rest, as each
+    /// is before the first reading, has none until it follows.
+    fn glide(&self, follows: bool) -> Option<Rc<Glide>> {
+        let layers = self.layers.as_ref().filter(|_| follows)?;
+        Some(Rc::new(Glide::new(Rc::clone(layers))))
+    }
+
     /// The plot that shows `shown`, and where it was laid out. The plot is the last frame's
     /// when it showed the same, and a new view otherwise, since a view notified while the
     /// window draws is drawn again only in the next frame.
@@ -634,29 +778,32 @@ impl Plots {
         let mut views = self.clock.views.borrow_mut();
         let follows = self.following.is_some() && charts::slides(&shown.panel);
         let mut entering = None;
-        let (measured, curves, motion) = if let Some(held) = views.get_mut(&shown.panel.id) {
+        let (measured, curves, motion, glide) = if let Some(held) = views.get_mut(&shown.panel.id) {
             held.drawn = true;
             let plot = held.view.read(cx);
             let motion = self
                 .following
                 .filter(|_| follows && held.follows)
                 .and_then(|now| shown.transition(plot, now, &self.clock));
-            if plot.shown.same(&shown) && motion == plot.motion {
+            if plot.shown.same(&shown) && motion == plot.motion && plot.stands(self.clear) {
                 held.follows = follows;
                 return (plot_held(held.view.clone()), Rc::clone(&plot.measured));
             }
 
-            (Rc::clone(&plot.measured), Rc::clone(&plot.curves), motion)
+            (
+                Rc::clone(&plot.measured),
+                Rc::clone(&plot.curves),
+                motion,
+                held.glide.clone().or_else(|| self.glide(follows)),
+            )
         } else {
             if views.len() >= PLOTS_MAX {
                 views.clear();
             }
 
-            if follows {
-                entering = self.following;
-            }
+            entering = self.following.filter(|_| follows);
             let curves = HeldCurves::new(Rc::clone(&self.curve_builds));
-            (Rc::new(Cell::new(Bounds::default())), Rc::new(curves), None)
+            (Rc::default(), Rc::new(curves), None, self.glide(follows))
         };
 
         let id = shown.panel.id.clone();
@@ -678,6 +825,8 @@ impl Plots {
             motion_frames: Rc::clone(&self.motion_frames),
             measured: Rc::clone(&measured),
             curves,
+            glide: glide.clone(),
+            clear: self.clear,
             renders: Rc::clone(&self.renders),
         };
         let view = cx.new(|_| plot);
@@ -685,6 +834,7 @@ impl Plots {
             view: view.clone(),
             drawn: true,
             follows,
+            glide,
         };
         views.insert(id, held);
 

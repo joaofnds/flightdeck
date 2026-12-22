@@ -190,6 +190,10 @@ fn open_window(opening: Opening, cx: &mut App) -> Result<(), String> {
             dashboard.update(cx, |page, cx| page.prepare_show(cx));
         }
         crate::hardware_motion::observe_window(&dashboard, window, cx);
+        dashboard.update(cx, |page, _| {
+            page.plots
+                .carry_with(std::rc::Rc::new(crate::live_plot_glide::NativeLayer::boxed));
+        });
         background::keep_state(&dashboard, cx);
         // Controlled windows read their pages even while hidden.
         if !controlled {

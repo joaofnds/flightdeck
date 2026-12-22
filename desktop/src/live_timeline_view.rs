@@ -146,7 +146,7 @@ pub(crate) fn timeline_heading_text(title: &str, help: String, glyph: &'static s
             super::chart_head_button(selector.clone(), glyph)
                 .debug_selector(move || selector.clone())
                 .px(px(8.0))
-                .tooltip(move |_, cx| cx.new(|_| ChartHelp(help.clone())).into()),
+                .tooltip(move |_, cx| cx.new(|cx| ChartHelp::new(help.clone(), cx)).into()),
         )
 }
 

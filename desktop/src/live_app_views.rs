@@ -167,7 +167,7 @@ impl LiveDashboard {
             .cursor_pointer()
             .child(label)
             .tooltip(move |_, cx| {
-                cx.new(|_| crate::live_chart_view::ChartHelp(help.clone()))
+                cx.new(|cx| crate::live_chart_view::ChartHelp::new(help.clone(), cx))
                     .into()
             })
     }
@@ -771,7 +771,7 @@ pub(crate) fn row_coverage(
     }
     let help = details.join("\n");
     row.aria_description(help.clone()).tooltip(move |_, cx| {
-        cx.new(|_| crate::live_chart_view::ChartHelp(help.clone()))
+        cx.new(|cx| crate::live_chart_view::ChartHelp::new(help.clone(), cx))
             .into()
     })
 }

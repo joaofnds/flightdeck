@@ -10,7 +10,7 @@ struct Pair {
 
 impl Render for Pair {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.plots.begin_frame(Some(self.now));
+        self.plots.begin_frame(Some(self.now), false);
         let mut page = gpui::div().size_full();
         for line in &self.lines {
             let shown = Shown::new(
@@ -217,7 +217,7 @@ fn live_resource_lines_move_the_same_fraction_of_a_second_together(cx: &mut gpui
 
     cx.update(|cx| {
         for first in [100, 101] {
-            plots.begin_frame(Some(start));
+            plots.begin_frame(Some(start), false);
             for id in lines {
                 let shown = resource_plot(id, "line", first);
                 drop(plots.plot(shown, cx));

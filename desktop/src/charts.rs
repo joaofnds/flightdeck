@@ -86,7 +86,11 @@ pub fn plot_without_cursor(
     measured: Rc<Cell<Bounds<Pixels>>>,
     time: Option<TimeWindow>,
     (edge, scales): (Rc<LeftEdge>, Rc<Scales>),
-    (held_curves, frame): (Rc<HeldCurves>, crate::live_plot::Frame),
+    (held_curves, frame, turn): (
+        Rc<HeldCurves>,
+        crate::live_plot::Frame,
+        Option<crate::live_plot_glide::Turn>,
+    ),
 ) -> impl IntoElement {
     canvas(
         |_, _, _| (),
@@ -99,6 +103,19 @@ pub fn plot_without_cursor(
             crate::render_evidence::chart(&panel, inspection, chart, window);
             if matches!(panel.kind.as_str(), "line" | "self-chart") {
                 paint_grid(chart, scales["left"], window);
+            }
+            if let Some(turn) = &turn {
+                let subject = picture::Subject {
+                    panel: &panel,
+                    inspection,
+                    hidden: &hidden,
+                    edge: &edge,
+                    scales: &scales,
+                    grid: &[],
+                };
+                if turn.paint(chart, &subject, window) {
+                    return;
+                }
             }
             if let Some(time) = time {
                 if panel.kind != "timeline" {
@@ -140,10 +157,14 @@ fn plot_clip(
     mut chart: Bounds<Pixels>,
     frame: crate::live_plot::Frame,
 ) -> Bounds<Pixels> {
-    if let Some((extra, remaining)) = incoming_span(panel, chart.size.width, frame) {
-        chart.size.width -= extra * remaining;
-    }
+    chart.size.width -= covered(panel, chart.size.width, frame);
     chart
+}
+
+/// How much of the plot's right end `frame` leaves out, where a newly completed span has yet to
+/// come into view.
+pub(crate) fn covered(panel: &Panel, width: Pixels, frame: crate::live_plot::Frame) -> Pixels {
+    incoming_span(panel, width, frame).map_or(Pixels::ZERO, |(extra, remaining)| extra * remaining)
 }
 
 pub(crate) fn incoming_span(
@@ -911,6 +932,9 @@ impl CurveLook {
 #[path = "charts_trace.rs"]
 mod trace;
 use trace::curve_paths;
+
+#[path = "charts_picture.rs"]
+pub(crate) mod picture;
 
 /// The prototype fades every area from its full opacity at the plot's top to nothing at the
 /// plot's bottom, however tall the area is. A gradient spans the bounds of the path it fills,

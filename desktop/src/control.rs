@@ -2,7 +2,8 @@
 //! per line to a Unix socket and reads one JSON reply per line. Its window opens hidden;
 //! only an explicit show command takes focus. The app outlives its window, so a command can
 //! close the window and another show it again. Built only with the automation feature.
-//! Screenshots render GPUI's frame offscreen, excluding native animation surfaces.
+//! Screenshots render GPUI's frame offscreen, excluding native animation surfaces, which a
+//! capture of the window on the screen includes.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
@@ -479,6 +480,10 @@ async fn respond(
             return Some(failure("screenshot needs a path"));
         };
         let settled = settle(dashboard, cx, Settled::Page).await?;
+        // The picture is of what the window draws, so no layer may carry a chart meanwhile.
+        let _cover = cx
+            .update(|_, cx| crate::live_plot_glide::Cover::raise(cx))
+            .ok()?;
         // Two frames apart, so rows measured in the first frame lay out in the second.
         cx.update(|window, cx| draw(dashboard, window, cx)).ok()?;
         cx.background_executor().timer(SETTLE).await;
@@ -896,6 +901,7 @@ pub(crate) fn execute(
         "help" => Ok(json!(HELP)),
         "drag" => drag(words, window, cx),
         "accessibility" => accessibility(words),
+        "capture" => capture::capture(window, word(words, 1)?),
         "move" => execute_move(words, dashboard, window, cx),
         _ => actions::execute(words, dashboard, window, cx),
     }
@@ -1083,6 +1089,7 @@ const HELP: &[&str] = &[
     "accessibility increment|decrement TITLE",
     "menu-bar [click|pick TITLE]",
     "screenshot PATH",
+    "capture PATH",
     "quit",
 ];
 
@@ -1343,6 +1350,7 @@ fn state(dashboard: &LiveDashboard, window: &Window, cx: &App) -> Value {
         "plot_renders": dashboard.plots.renders(),
         "motion_frames": dashboard.plots.motion_frames(),
         "sliding_seconds": dashboard.plots.sliding_seconds(cx),
+        "gliding": dashboard.plots.gliding(),
         "plot_axes": dashboard.plots.plot_axes(cx),
         "reduce_motion": cx.reduce_motion() || crate::hardware_motion::reduce_motion(),
         "plots_held": dashboard.plots.held(),
@@ -1385,6 +1393,8 @@ fn number(words: &[&str], index: usize) -> Result<f32, String> {
 
 #[path = "control_actions.rs"]
 mod actions;
+#[path = "control_capture.rs"]
+mod capture;
 
 #[path = "control_headless.rs"]
 pub mod headless;

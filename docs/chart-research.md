@@ -486,6 +486,25 @@ things follow, the last two by inference:
    no usable reading, missed ticks and changes of run break the line. An idle tick stays
    unavailable on inspection. Coarser summaries do not retain this distinction.
 
+4. **Glide between readings on a macOS layer.** The owner chose gliding over a step a second on
+   2026-12-22 ("I like gliding"), against a limit of 3% of one core for the visible app. At each
+   reading the plot draws its curves and time labels into one picture, and
+   [the layer](../desktop/src/live_plot_glide.rs) moves it to rest over the second in at most 20
+   steps, so the window draws once a reading however many steps it takes. On a MacBook Pro
+   Mac17,8 (M5 Pro), six charts over one minute in a window of 1320 by 900 took 5.2% of a core
+   when the window drew each step, 1.6% to 2.0% on layers and 0.9% to 1.5% standing still. Those
+   figures are the app's alone. WindowServer, which moves the layers, took 2.4% to 2.7% with the
+   charts still and 6.6% to 10.9% with them gliding.
+
+   Its costs:
+   - One picture serves the whole second. A new high moves the value axis at once rather than
+     over a third of a second, and the bend before the new segment takes its final slope at
+     once (Decision 2).
+   - A layer covers whatever the window draws. While a cursor, a menu, a help box or Settings
+     lies over the charts, the window draws every step itself, at its own cost.
+   - The layer stays 50 ms after the window takes a chart back, since the chart would otherwise
+     blink empty, so a moving line can look doubled for that long.
+
 Ideas from the sources not yet tried: a rate cue beside the current value, a normal range drawn
 behind the trend, and a per-core utilization heat map.
 

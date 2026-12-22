@@ -22,12 +22,19 @@ metal = "0.33"
 foreign-types = "0.5"
 raw-window-handle = "0.6"
 objc2-core-foundation = "0.3.2"
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = [
+    "std", "objc2", "CGBitmapContext", "CGColor", "CGColorSpace", "CGContext",
+    "CGDataProvider", "CGGradient", "CGImage", "CGPath", "CGWindow",
+] }
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
-    "std", "CALayer", "CAMetalLayer", "CATransaction", "objc2-metal", "objc2-core-foundation",
+    "std", "CAAnimation", "CALayer", "CAMediaTiming", "CAMetalLayer",
+    "CATransaction", "CATransform3D", "objc2-metal", "objc2-core-foundation", "objc2-core-graphics",
 ] }
 num-traits = "0.2"
 objc2 = "0.6"
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std", "NSArray", "NSDictionary", "NSString", "NSValue",
+] }
 
 [dependencies.objc2-app-kit]
 version = "0.3.2"
@@ -36,10 +43,14 @@ features = [
     "std",
     "NSApplication",
     "NSAccessibility",
+    "NSAttributedString",
     "NSButton",
     "NSCell",
+    "NSColor",
     "NSControl",
     "NSEvent",
+    "NSFont",
+    "NSGraphicsContext",
     "NSImage",
     "NSMenu",
     "NSMenuItem",
@@ -47,10 +58,13 @@ features = [
     "NSStatusBar",
     "NSStatusBarButton",
     "NSStatusItem",
+    "NSStringDrawing",
     "NSView",
+    "NSWindow",
     "NSWorkspace",
     "objc2-quartz-core",
     "objc2-core-foundation",
+    "objc2-core-graphics",
 ]
 
 # The recording process's tests fill a disk as the recording's own tests do.

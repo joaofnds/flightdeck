@@ -53,7 +53,7 @@ pub struct AxisLabels {
     entries: Vec<(f32, String)>,
 }
 
-const LABEL_SIZE: f32 = 12.0;
+pub(crate) const LABEL_SIZE: f32 = 12.0;
 /// A label character's width as a share of the label size, as the prototype estimates it.
 const GLYPH_WIDTH: f32 = 0.62;
 const GUTTER_PADDING: f32 = 16.0;
@@ -62,10 +62,10 @@ const GUTTER_MAX: f32 = 128.0;
 /// The gap between a value label and the plot it labels, and the margin beyond the labels.
 const LABEL_GAP: f32 = 7.0;
 /// Where a time label's line starts below the plot, in a row `TIME_ROW_HEIGHT` tall.
-const TIME_LABEL_TOP: f32 = 8.5;
+pub(crate) const TIME_LABEL_TOP: f32 = 8.5;
 pub const TIME_ROW_HEIGHT: f32 = 28.0;
-const LABEL_LINE: f32 = 15.0;
-const TIME_LABEL_WIDTH: f32 = 60.0;
+pub(crate) const LABEL_LINE: f32 = 15.0;
+pub(crate) const TIME_LABEL_WIDTH: f32 = 60.0;
 const DAY: u64 = 86_400;
 const TIME_INTERVALS: [u64; 25] = [
     1,

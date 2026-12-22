@@ -30,6 +30,7 @@ mod live_launch;
 mod live_memory;
 mod live_panel_table;
 mod live_plot;
+mod live_plot_glide;
 mod live_presentation;
 mod live_process_history;
 mod live_projection;

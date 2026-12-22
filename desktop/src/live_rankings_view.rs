@@ -395,7 +395,7 @@ fn ranking_heading_text(
                 .px(px(8.0))
                 .aria_label(label)
                 .aria_description(description)
-                .tooltip(move |_, cx| cx.new(|_| ChartHelp(help.clone())).into()),
+                .tooltip(move |_, cx| cx.new(|cx| ChartHelp::new(help.clone(), cx)).into()),
         )
 }
 

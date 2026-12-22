@@ -125,7 +125,9 @@ reports the effective preference and `motion_frames` counts plot renders that re
 animation frame. Several plots can render in one window frame. `sliding_seconds` gives the
 distance each moving line chart has left to travel in its last render, in seconds of chart
 time. An early reading can carry up to one unfinished second into the next slide. A stopped
-chart leaves the list.
+chart leaves the list. `gliding` gives the points left to travel now for each line chart a
+macOS layer carries, which requests no animation frame. The window draws every step itself
+while the pointer is over a chart or something lies over the page.
 A named action does what a press on its control does and takes no coordinates. While Settings
 or the process search stands in the page's place the window draws none of the page's rows, so
 `page` lists none, `chart` refuses, and an action on the page refuses and names the command
@@ -249,9 +251,11 @@ for a hover that ended, or whose read failed, before then. `count` counts every 
 launch. The socket answers at the window's own pace, so its round trip cannot time a hover.
 Pointer commands take window coordinates in points. `scroll-x X Y DELTA_X` sends a
 horizontal wheel delta to inspect tables wider than their viewport. A screenshot renders
-GPUI's frame offscreen at its scale factor. Native Metal fan animation is a separate surface and needs
-a visible window capture. The socket screenshot waits up to five seconds for the readings and
-reports in `settled` whether they arrived. Builds without the feature refuse `--control`.
+GPUI's frame offscreen at its scale factor, so it leaves out the fan animation, which is a
+surface of its own, and the window draws the charts itself for it. The socket screenshot waits
+up to five seconds for the readings and reports in `settled` whether they arrived.
+`capture PATH` saves the shown window as it stands on the screen, with the fans and the gliding
+charts, at once and without waiting for readings. It refuses a hidden window. Builds without the feature refuse `--control`.
 
 A driven window records the live Mac, whose readings differ on every run. Where a check must
 name the readings it expects, write a recording that states them and open it by command.

@@ -2522,7 +2522,7 @@ missing an entry, and on a case whose crate no member depends on.
 ## Desktop animation dependencies
 
 The separate desktop workspace uses these direct dependencies for the optional fan
-surface. They were already present transitively through GPUI; none runs in the collector.
+surface and for the layers that carry the live charts. They were already present transitively through GPUI; none runs in the collector.
 
 On 2026-10-24, experiment pfan09 compared a 30 Hz independent Metal surface with the
 dashboard-driven animation from f4501b4, both on GPUI 8766c4ad and common sources from
@@ -2546,7 +2546,8 @@ repository clone. Animation remains an opt-in resource cost.
 
 ### `raw-window-handle`
 
-- Used: GPUI's trait implementation supplies the AppKit view that hosts the fan layer.
+- Used: GPUI's trait implementation supplies the AppKit view that hosts the fan layer
+  and the charts' layers.
 - Performance: the handle is checked on ordinary paints, never obtained for each fan frame.
   A local replacement would still need GPUI's published handle contract.
 - Maintenance: the crate provides that shared typed contract, avoiding guessed native pointers.
@@ -2555,10 +2556,23 @@ repository clone. Animation remains an opt-in resource cost.
 
 - Used: typed layer attachment, clipping, hidden state and transactions, with CGRect/CGSize
   types for coordinates. AppKit's existing dependency supplies the Reduce Motion preference.
-- Performance: layer geometry changes only with ordinary layout; the worker handles animation.
+  Keyframe animations step each live chart's picture between readings.
+- Performance: layer geometry changes only with ordinary layout; the worker handles the fans'
+  animation and macOS the charts'.
   Hand-written declarations would invoke the same native methods.
 - Maintenance: generated Apple bindings keep signatures and object ownership explicit instead
   of adding local Objective-C declarations for these APIs.
+
+### `objc2-core-graphics`
+
+- Used: the bitmap a live chart draws its curves and time labels into, with its paths, gradient
+  and dashes, and in builds with the automation feature the picture of the window `capture`
+  saves. AppKit's existing dependency supplies the labels' font and text drawing.
+- Performance: a layer takes a Core Graphics image without a copy through another format. On a
+  MacBook Pro Mac17,8, six charts gliding on such pictures took 1.6% to 2.0% of a core, against
+  5.2% when the window drew each step. Hand-written declarations would call the same functions.
+- Maintenance: GPUI's graph already holds this version. Its generated bindings carry the
+  ownership of each context and image, which local declarations would have to restate.
 
 ## Desktop test dependencies
 

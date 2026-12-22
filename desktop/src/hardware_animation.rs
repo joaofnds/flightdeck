@@ -11,7 +11,6 @@ use objc2::MainThreadMarker;
 use objc2::rc::autoreleasepool;
 use objc2_app_kit::NSView;
 use objc2_quartz_core::{CAMetalLayer, CATransaction};
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use crate::hardware::Readings;
 use crate::hardware_layout::Layout;
@@ -265,12 +264,9 @@ fn new_layer(layer: &metal::MetalLayerRef, device: &metal::DeviceRef) {
 }
 
 fn window_view(window: &Window) -> Result<std::ptr::NonNull<NSView>, String> {
-    let handle = HasWindowHandle::window_handle(window).map_err(|error| error.to_string())?;
-    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
-        return Err("Hardware animation requires an AppKit window".into());
-    };
+    let view = crate::live_plot_glide::window_view(window)?;
 
-    Ok(handle.ns_view.cast())
+    Ok(std::ptr::NonNull::from(&*view))
 }
 
 fn native_layer(layer: &metal::MetalLayerRef) -> &CAMetalLayer {

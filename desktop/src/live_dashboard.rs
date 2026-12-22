@@ -910,8 +910,6 @@ impl LiveDashboard {
         body: gpui::AnyElement,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let hardware_state = Rc::clone(&self.hardware_state);
-
         div()
             .id("flightdeck-live")
             .track_focus(root_focus)
@@ -960,17 +958,24 @@ impl LiveDashboard {
                     .child(body),
             )
             .children(self.chart_inspector_overlay(cx))
-            .child(
-                gpui::canvas(
-                    |_, _, _| (),
-                    move |_, (), _, _| hardware_state.finish_frame(),
-                )
-                .absolute()
-                .top_0()
-                .left_0()
-                .size(px(0.0)),
-            )
+            .child(self.frame_end())
             .into_any_element()
+    }
+
+    /// Drawn last, so what it ends knows everything the frame drew.
+    fn frame_end(&self) -> impl gpui::IntoElement + use<> {
+        let hardware_state = Rc::clone(&self.hardware_state);
+        let finish_plots = self.plots.finish_frame();
+        let end = move |cx: &mut gpui::App| {
+            hardware_state.finish_frame();
+            finish_plots(cx);
+        };
+
+        gpui::canvas(|_, _, _| (), move |_, (), _, cx| end(cx))
+            .absolute()
+            .top_0()
+            .left_0()
+            .size(px(0.0))
     }
 
     /// The window's own focus, taken at the first frame so a key pressed before any control
@@ -993,6 +998,15 @@ impl LiveDashboard {
         self.root_focus = Some(focus.clone());
 
         focus
+    }
+
+    /// Whether the window draws nothing over the charts, neither a menu nor a cursor.
+    fn charts_clear(&self, cx: &gpui::App) -> bool {
+        !self.settings.open
+            && !self.native.time_menu_open
+            && self.chart_inspector.is_none()
+            && self.chart_hover.is_none()
+            && !crate::live_plot_glide::Cover::raised(cx)
     }
 
     pub(crate) fn following_live_charts(&self) -> bool {
@@ -1034,8 +1048,9 @@ impl Render for LiveDashboard {
             && self.following_live_charts()
             && !cx.reduce_motion()
             && !self.hardware_state.reduce_motion();
+        let clear = self.charts_clear(cx);
         self.plots
-            .begin_frame(following.then(|| cx.background_executor().now()));
+            .begin_frame(following.then(|| cx.background_executor().now()), clear);
         self.renders += 1;
         self.files_chart_rendered(SystemTime::now());
         if self.renders == 1 {

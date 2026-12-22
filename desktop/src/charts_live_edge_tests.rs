@@ -72,7 +72,7 @@ impl gpui::Render for SlidingPlot {
                 Rc::default(),
                 Some(clock),
                 (Rc::default(), Rc::new(axes)),
-                (Rc::clone(&self.held), frame),
+                (Rc::clone(&self.held), frame, None),
             ))
     }
 }

@@ -3,8 +3,8 @@
 use super::{CurveLook, CurvePaths, RunPoint, built_path, curve_fill};
 use gpui::{Bounds, Path, PathBuilder, Pixels, Point, point, px};
 
-const DASH: f32 = 6.0;
-const GAP: f32 = 4.0;
+pub(super) const DASH: f32 = 6.0;
+pub(super) const GAP: f32 = 4.0;
 
 pub(super) fn curve_paths(
     look: CurveLook,
@@ -20,31 +20,16 @@ pub(super) fn curve_paths(
             area: None,
         };
     }
-    assert!(points.len() > 1);
-    let mut outline = Vec::with_capacity(points.len() * 2);
-    let mut phases = Vec::new();
-    if look.dashed {
-        phases.reserve_exact(points.len());
-        phases.push(dash_phase);
-    }
-    outline.push(points[0]);
-    for index in 1..points.len() {
-        let start = outline.len() - 1;
-        outline_extend(&mut outline, points, index, look.stacked, plot.right());
-        if look.dashed {
-            let mut distance = f32::from(phases[index - 1]);
-            for pair in outline[start..].windows(2) {
-                let step = pair[1].top - pair[0].top;
-                distance += f32::from(step.x).hypot(f32::from(step.y));
-            }
-            phases.push(px(distance % (DASH + GAP)));
-        }
-    }
+    let Outline {
+        points: outline,
+        phases,
+    } = outline(look, points, plot.right(), dash_phase);
 
     let stroke = if look.dashed {
         // GPUI starts with a full dash. Begin the pattern offscreen by
         // the distance already travelled in the current dash and gap.
-        let mut dashed = PathBuilder::stroke(px(1.5)).dash_array(&[px(DASH), px(GAP)]);
+        let width = px(stroke_width(look));
+        let mut dashed = PathBuilder::stroke(width).dash_array(&[px(DASH), px(GAP)]);
         dashed.move_to(outline[0].top - point(dash_phase, Pixels::ZERO));
         if dash_phase > Pixels::ZERO {
             dashed.line_to(outline[0].top);
@@ -54,7 +39,7 @@ pub(super) fn curve_paths(
         }
         built_path(dashed)
     } else {
-        stroke(&outline, if look.stacked { 0.55 } else { 0.9 })
+        stroke(&outline, stroke_width(look) / 2.0)
     };
     let area = if look.dashed || look.opacity <= 0.0 {
         None
@@ -70,6 +55,57 @@ pub(super) fn curve_paths(
         dot: None,
         stroke,
         area,
+    }
+}
+
+/// The line and base of one curve, cut finely enough to look smooth, with how far into the
+/// dash pattern a dashed line is at each of its readings.
+pub(super) struct Outline {
+    pub points: Vec<RunPoint>,
+    phases: Vec<Pixels>,
+}
+
+/// The outline through `points` on a plot whose right edge is at `right`.
+pub(super) fn outline(
+    look: CurveLook,
+    points: &[RunPoint],
+    right: Pixels,
+    dash_phase: Pixels,
+) -> Outline {
+    assert!(points.len() > 1);
+    let mut outline = Vec::with_capacity(points.len() * 2);
+    let mut phases = Vec::new();
+    if look.dashed {
+        phases.reserve_exact(points.len());
+        phases.push(dash_phase);
+    }
+    outline.push(points[0]);
+    for index in 1..points.len() {
+        let start = outline.len() - 1;
+        outline_extend(&mut outline, points, index, look.stacked, right);
+        if look.dashed {
+            let mut distance = f32::from(phases[index - 1]);
+            for pair in outline[start..].windows(2) {
+                let step = pair[1].top - pair[0].top;
+                distance += f32::from(step.x).hypot(f32::from(step.y));
+            }
+            phases.push(px(distance % (DASH + GAP)));
+        }
+    }
+
+    Outline {
+        points: outline,
+        phases,
+    }
+}
+
+pub(super) fn stroke_width(look: CurveLook) -> f32 {
+    if look.dashed {
+        1.5
+    } else if look.stacked {
+        1.1
+    } else {
+        1.8
     }
 }
 

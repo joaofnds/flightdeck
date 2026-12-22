@@ -918,7 +918,7 @@ impl LiveDashboard {
             );
         let about = chart_head_button(format!("about-{}", panel.id), "ⓘ")
             .px(px(8.0))
-            .tooltip(move |_, cx| cx.new(|_| ChartHelp(help.clone())).into());
+            .tooltip(move |_, cx| cx.new(|cx| ChartHelp::new(help.clone(), cx)).into());
 
         div()
             .flex()
@@ -1180,7 +1180,19 @@ pub(crate) fn plot_notice(notice: String) -> gpui::Div {
 /// the lines alone, as the prototype's does, and the inspector holds the readings.
 const LEGEND_VALUE_LINES_MAX: usize = 4;
 
-pub(crate) struct ChartHelp(pub(crate) String);
+pub(crate) struct ChartHelp {
+    text: String,
+    _cover: crate::live_plot_glide::Cover,
+}
+
+impl ChartHelp {
+    pub(crate) fn new(text: String, cx: &mut gpui::App) -> Self {
+        Self {
+            text,
+            _cover: crate::live_plot_glide::Cover::raise(cx),
+        }
+    }
+}
 
 fn chart_hover_second(
     window: Option<charts::TimeWindow>,
@@ -1356,7 +1368,7 @@ fn drag_input(
 
 impl Render for ChartHelp {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let text = self.0.clone();
+        let text = self.text.clone();
         div()
             .debug_selector(move || text.clone())
             .w(px(320.0))
@@ -1368,7 +1380,7 @@ impl Render for ChartHelp {
             .text_size(px(12.0))
             .text_color(rgb(crate::charts::TEXT))
             .font_family("Helvetica Neue")
-            .child(self.0.clone())
+            .child(self.text.clone())
     }
 }
 
