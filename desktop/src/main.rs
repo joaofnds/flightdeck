@@ -15,6 +15,7 @@ mod hardware;
 mod hardware_animation;
 mod hardware_layout;
 mod hardware_motion;
+mod large_blocks;
 mod live_app_charts;
 mod live_app_views;
 mod live_board;
