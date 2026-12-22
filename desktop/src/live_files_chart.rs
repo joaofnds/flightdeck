@@ -298,9 +298,9 @@ impl LiveDashboard {
 
     /// At the window's tick, lets go of the watch on the files where the page draws no charts
     /// from them, and reads them where no watch follows them, since a watch's wake reads them
-    /// as they change. A page the charts were not drawn for, a read that failed, or charts or a
-    /// plot width the last frame drew that they were not read for, reads them at once, since the
-    /// files may not change for a while.
+    /// as they change. A page the charts were not drawn for, a read that failed and has rested,
+    /// or charts or a plot width the last frame drew that they were not read for, reads them at
+    /// once, since the files may not change for a while.
     pub(crate) fn files_chart_tick(&mut self, cx: &mut Context<Self>) {
         if self.settings.open {
             return;
@@ -1132,8 +1132,9 @@ pub(super) struct Page {
     /// A change reported while opening that the next read must cover.
     opening_wake: bool,
     /// What came of the last read. One that failed left the charts read in part, so the page
-    /// shows nothing of them, and its next tick reads again whether or not the files changed,
-    /// while a frame waits for that tick rather than read again at every frame the error lasts.
+    /// shows nothing of them, and its next tick after the failed read's rest reads again whether
+    /// or not the files changed, while a frame waits for that tick rather than read again at
+    /// every frame the error lasts.
     last_read: LastRead,
     /// When the tick took the newest reading the last read found, none where it found none.
     newest_wall_ns: Option<u64>,

@@ -2,7 +2,7 @@
 //! controls are the pending request, so repeated wakes never queue snapshots.
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, Weak};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{BackgroundExecutor, Context};
 
@@ -11,12 +11,30 @@ use super::{
     LiveDashboard, Page, Panel, Presence, Reader, ReadingName, Signal, incident::GroupControls,
 };
 
+/// A failed read rests this many times as long as it took, up to a minute, so an error that lasts
+/// keeps the worker busy about a fiftieth of the time, however often the files change. A read
+/// that fails at once, as before the recorder makes the files, still repeats at every tick.
+const FAILED_REST_FACTOR: u32 = 50;
+const FAILED_REST_MAX: Duration = Duration::from_secs(60);
+
 #[derive(Default)]
 pub(super) struct Queue {
-    active: Option<Arc<Selection>>,
+    active: Option<Active>,
+    failed: Option<Failed>,
     refresh: bool,
     owner: Arc<()>,
     waiting: Option<gpui::Task<()>>,
+}
+
+struct Active {
+    selection: Arc<Selection>,
+    started: Instant,
+}
+
+/// The selection the last read failed for, which is not read again before `rests_until`.
+struct Failed {
+    selection: Arc<Selection>,
+    rests_until: Instant,
 }
 
 impl Queue {
@@ -27,6 +45,25 @@ impl Queue {
 
     pub(super) fn active(&self) -> bool {
         self.active.is_some()
+    }
+
+    fn rests(&self, selection: &Selection, now: Instant) -> bool {
+        self.failed
+            .as_ref()
+            .is_some_and(|failed| *failed.selection == *selection && now < failed.rests_until)
+    }
+}
+
+impl Failed {
+    fn new(selection: &Arc<Selection>, started: Instant, now: Instant) -> Self {
+        let rest = now
+            .duration_since(started)
+            .saturating_mul(FAILED_REST_FACTOR)
+            .min(FAILED_REST_MAX);
+        Self {
+            selection: Arc::clone(selection),
+            rests_until: now + rest,
+        }
     }
 }
 
@@ -276,11 +313,19 @@ impl LiveDashboard {
             return true;
         }
         let selection = Arc::new(self.page_selection(route));
+        let started = cx.background_executor().now();
         let Some(chart) = &mut self.files_chart else {
             return false;
         };
+        if chart.work.rests(&selection, started) {
+            return false;
+        }
+
         let job = Job::take(chart, Arc::clone(&selection));
-        chart.work.active = Some(Arc::clone(&selection));
+        chart.work.active = Some(Active {
+            selection: Arc::clone(&selection),
+            started,
+        });
         let owner = Arc::downgrade(&chart.work.owner);
         let executor = cx.background_executor().clone();
         let worker = cx.background_executor().spawn(async move {
@@ -307,15 +352,18 @@ impl LiveDashboard {
             return;
         };
         // A recording change or closing the window retires the entire queue.
-        if !chart
+        let Some(active) = chart
             .work
             .active
-            .as_ref()
-            .is_some_and(|active| Arc::ptr_eq(active, selection))
-        {
+            .take_if(|active| Arc::ptr_eq(&active.selection, selection))
+        else {
             return;
-        }
+        };
         let again = std::mem::take(&mut chart.work).refresh || chart.opening_wake;
+        if finished.read.is_err() {
+            let now = cx.background_executor().now();
+            chart.work.failed = Some(Failed::new(selection, active.started, now));
+        }
         let visible = !matches!(self.presence, Presence::Hidden | Presence::Hiding)
             && !self.settings.open
             && !self.inspecting_processes();

@@ -2321,6 +2321,96 @@ fn a_failed_page_waits_for_a_tick_even_when_the_error_changes_the_plot_width(
     crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
 }
 
+/// Opens the Memory page on a recording of its own named `name`, and fails its next read, which
+/// takes `took`, by taking away the permission to list the recording until that read ends.
+fn window_whose_read_failed_in(
+    cx: &mut TestAppContext,
+    name: &str,
+    took: Duration,
+) -> (Entity<LiveDashboard>, VisualTestContext) {
+    let path = recording_path(name);
+    let recording = Recording::open(&path).unwrap();
+    append_at(&mut appender_start(&recording, [1; 16]), MORNING, 0);
+    let (page, mut context) =
+        window_from_files_on(cx, "memory", path.clone(), MORNING + NEWEST_TRAIL_SECONDS);
+
+    set_mode(&path, 0o300);
+    page.update(&mut context, LiveDashboard::files_chart_wake);
+    context.dispatcher.scheduler().clock().advance(took);
+    context.run_until_parked();
+    set_mode(&path, 0o700);
+
+    assert!(page.read_with(&context, |page, _| page.files_read_failed()));
+    (page, context)
+}
+
+/// Whether the page's read still stands failed after the files woke it and its tick came.
+fn failed_after_a_wake_and_a_tick(
+    page: &Entity<LiveDashboard>,
+    context: &mut VisualTestContext,
+) -> bool {
+    page.update(context, LiveDashboard::files_chart_wake);
+    page.update(context, LiveDashboard::tick);
+    context.run_until_parked();
+    page.read_with(context, |page, _| page.files_read_failed())
+}
+
+#[gpui::test]
+fn a_failed_read_rests_fifty_times_as_long_as_it_took(cx: &mut TestAppContext) {
+    // Goal: an error that lasts costs a small share of a core, however often the files change.
+    // Method: fail a read that takes 300 ms, let the files read again, then wake and tick the
+    // page a millisecond before its rest ends and once it has ended.
+    let (page, mut context) =
+        window_whose_read_failed_in(cx, "failed-read-rests", Duration::from_millis(300));
+
+    context
+        .executor()
+        .advance_clock(Duration::from_millis(14_999));
+    let resting = failed_after_a_wake_and_a_tick(&page, &mut context);
+    context.executor().advance_clock(Duration::from_millis(1));
+    let rested = failed_after_a_wake_and_a_tick(&page, &mut context);
+
+    assert!(resting);
+    assert!(!rested);
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_failed_read_rests_a_minute_at_most(cx: &mut TestAppContext) {
+    // Goal: a page whose read failed slowly recovers soon after its files do.
+    // Method: fail a read that takes 10 s, let the files read again, then wake and tick the page
+    // a millisecond before a minute has passed and once it has.
+    let (page, mut context) =
+        window_whose_read_failed_in(cx, "failed-read-rest-bound", Duration::from_secs(10));
+
+    context
+        .executor()
+        .advance_clock(Duration::from_millis(59_999));
+    let resting = failed_after_a_wake_and_a_tick(&page, &mut context);
+    context.executor().advance_clock(Duration::from_millis(1));
+    let rested = failed_after_a_wake_and_a_tick(&page, &mut context);
+
+    assert!(resting);
+    assert!(!rested);
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn another_range_reads_at_once_while_a_failed_one_rests(cx: &mut TestAppContext) {
+    // Goal: the error asks for a shorter range, so picking one must not wait for the rest.
+    // Method: fail a read that takes 300 ms, let the files read again, then pick five minutes.
+    let (page, mut context) =
+        window_whose_read_failed_in(cx, "failed-read-other-range", Duration::from_millis(300));
+
+    page.update(&mut context, |page, cx| {
+        page.set_range(Range::minutes(5), cx);
+    });
+    context.run_until_parked();
+
+    assert!(!page.read_with(&context, |page, _| page.files_read_failed()));
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
 macro_rules! refused_request_cases {
     ($($name:ident: $kind:literal, $bytes_hex:literal, $executable:expr;)*) => {$(
         #[test]
