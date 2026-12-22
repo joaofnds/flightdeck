@@ -1,0 +1,222 @@
+//! A recording whose processes, coalitions, losses and clock change as a busy Mac's do, so two
+//! ways of reading it agree only where both follow every rule.
+use std::ops::Range;
+use std::path::PathBuf;
+
+use model::programs::Program;
+
+use super::super::apps_tests::{STEADY, SURGE, holds};
+use super::super::coalitions_tests::MIDNIGHT;
+use crate::convert::{u64_from_usize, usize_from_u64};
+use crate::directory::tests::Scratch;
+use crate::lifecycle::harness::{Mac, Process, recording_path, second_at};
+use crate::lifecycle::{Outcome, no_steps};
+use crate::machine::code;
+use crate::names::FileName;
+use crate::second::{
+    Absence, Attribution, COALITION_READINGS, MachineValue, PROCESS_READINGS, PROGRAM_UNREAD,
+    ProcessIdentity, ProgramUnavailable, Second, SecondCoalition, SecondProcess, Series, Usage,
+};
+
+/// The seconds each of the recording's two runs reads.
+const RUN_SECONDS: u64 = 140;
+/// The seconds of the recording, enough of them after midnight for a seal to end the day.
+pub(super) const RECORDED: Range<u64> = MIDNIGHT - 180..MIDNIGHT + 100;
+const _: () = assert!(RECORDED.end - RECORDED.start == 2 * RUN_SECONDS);
+/// The tick each run misses, so the tick after it has no change to give.
+const TICK_MISSED: u64 = 70;
+/// The tick at which the shell of each run starts another program in its process.
+const TICK_EXEC: u64 = 50;
+
+const ABSENCES: [Absence; 7] = [
+    Absence::Refused,
+    Absence::Gone,
+    Absence::OtherCreation,
+    Absence::NoBaseline,
+    Absence::WentBack,
+    Absence::Overflow,
+    Absence::ExitUnknown,
+];
+
+/// The programs of the runs' dictionary, each by its entry.
+const STEADY_MAIN: u32 = 0;
+const STEADY_HELPER: u32 = 1;
+const SURGE_MAIN: u32 = 2;
+const SURGE_NAMED_AS_STEADY: u32 = 3;
+const SHELL: u32 = 4;
+const TOOL: u32 = 5;
+const WINDOW_SERVER: u32 = 6;
+
+/// The process that starts another program, and the two that change nothing but their readings.
+pub(super) const SHELL_PID: i32 = 600;
+pub(super) const STEADY_PID: i32 = 100;
+pub(super) const UNREAD_PID: i32 = 400;
+
+/// Values that look random and come out the same on every run.
+struct Chance(u64);
+
+impl Chance {
+    fn below(&mut self, bound: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % bound
+    }
+
+    fn index(&mut self, count: usize) -> usize {
+        usize_from_u64(self.below(u64_from_usize(count)))
+    }
+
+    fn one_in(&mut self, count: u64) -> bool {
+        self.below(count) == 0
+    }
+
+    /// Readings of which about one row in six lacks some.
+    fn usage<const READINGS: usize>(&mut self) -> Usage<READINGS> {
+        let mut usage = Usage::read(std::array::from_fn(|_| {
+            if self.one_in(3) {
+                0
+            } else {
+                i64::try_from(self.below(1_000_000)).unwrap()
+            }
+        }));
+        if self.one_in(6) {
+            for _ in 0..3 {
+                let reading = self.index(READINGS);
+                let absence = self.index(ABSENCES.len());
+                usage.withhold(reading, ABSENCES[absence]);
+            }
+        }
+        usage
+    }
+}
+
+/// The recording at `scratch`, its files still open.
+pub(super) fn recorded(scratch: &Scratch) -> (PathBuf, (Process, Mac)) {
+    let path = recording_path(&scratch.0);
+    // The clock starts a minute after the boot.
+    let mut mac = Mac::booted_at(RECORDED.start - 60);
+    let mut chance = Chance(0x9E37_79B9_7F4A_7C15);
+    let first = Process::start(&path, &mac, [2; 16], &mut no_steps).unwrap();
+    run_record(first, &mut mac, &mut chance);
+    // The second run's identity sorts before the first's, as a restart's may.
+    let second = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    let process = run_record(second, &mut mac, &mut chance);
+    (path, (process, mac))
+}
+
+/// The recording `recorded` makes, sealed until midnight's day has its day file.
+pub(super) fn sealed(scratch: &Scratch) -> (PathBuf, (Process, Mac)) {
+    let (path, (mut process, mac)) = recorded(scratch);
+    for _ in 0..3 {
+        process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    }
+    assert!(holds(&path, |name| matches!(name, FileName::Day { .. })));
+    (path, (process, mac))
+}
+
+fn run_record(mut process: Process, mac: &mut Mac, chance: &mut Chance) -> Process {
+    let mut second = Second::new();
+    for tick in 1..=RUN_SECONDS {
+        if tick != TICK_MISSED {
+            second_at(&mut second, mac, tick, 0);
+            if tick == 1 || tick == TICK_MISSED + 1 {
+                second.tick.elapsed_ns = None;
+            }
+            processes_add(&mut second, tick, chance);
+            coalitions_add(&mut second, chance);
+            losses_add(&mut second, chance);
+            assert_eq!(process.appender.append(&second, programs), Outcome::Written);
+        }
+        mac.wait(1);
+    }
+    process
+}
+
+fn processes_add(second: &mut Second, tick: u64, chance: &mut Chance) {
+    let shell = if tick < TICK_EXEC { SHELL } else { TOOL };
+    for (pid, program, one_in) in [
+        (STEADY_PID, Some(STEADY_MAIN), 1),
+        (101, Some(STEADY_HELPER), 1),
+        (102, Some(STEADY_HELPER), 3),
+        (200, Some(SURGE_MAIN), 4),
+        (201, Some(SURGE_NAMED_AS_STEADY), 2),
+        (UNREAD_PID, None, 1),
+        (401, None, 5),
+        (SHELL_PID, Some(shell), 1),
+    ] {
+        if !chance.one_in(one_in) {
+            continue;
+        }
+        let exec = pid == SHELL_PID && tick == TICK_EXEC;
+        second.processes.push(SecondProcess {
+            identity: ProcessIdentity {
+                pid,
+                unique_id: u64::from(pid.unsigned_abs()),
+                pid_version: i32::from(pid == SHELL_PID && tick >= TICK_EXEC),
+                start_awake_ns: 0,
+            },
+            program: program.unwrap_or(PROGRAM_UNREAD),
+            usage: chance.usage::<PROCESS_READINGS>(),
+            attribution: match program {
+                None => Attribution::ProgramUnread(ProgramUnavailable::Refused),
+                Some(_) if exec => Attribution::WithheldAcrossExec,
+                Some(_) => Attribution::App,
+            },
+        });
+    }
+}
+
+fn coalitions_add(second: &mut Second, chance: &mut Chance) {
+    for (coalition, program, one_in) in [
+        (395, WINDOW_SERVER, 1),
+        (396, PROGRAM_UNREAD, 1),
+        (397, STEADY_MAIN, 4),
+    ] {
+        if chance.one_in(one_in) {
+            second.coalitions.push(SecondCoalition {
+                coalition,
+                program,
+                usage: chance.usage::<COALITION_READINGS>(),
+            });
+        }
+    }
+}
+
+fn losses_add(second: &mut Second, chance: &mut Chance) {
+    for (reading, one_in) in [
+        ("process_rows_left_out", 20),
+        ("processes_refused", 1),
+        ("processes_gone", 10),
+    ] {
+        if chance.one_in(one_in) {
+            second.machine.push(MachineValue {
+                series: Series {
+                    reading: code(reading),
+                    instance: 0,
+                },
+                value: 2,
+            });
+        }
+    }
+    second.machine.sort_by_key(|value| value.series);
+}
+
+fn programs(program: u32) -> Program<'static> {
+    let steady = Some(STEADY.as_bytes());
+    let surge = Some(SURGE.as_bytes());
+    let (executable_name, app_path): (&[u8], _) = match program {
+        STEADY_MAIN => (b"steady", steady),
+        STEADY_HELPER => (b"Steady Helper", steady),
+        SURGE_MAIN => (b"surge", surge),
+        SURGE_NAMED_AS_STEADY => (b"steady", surge),
+        SHELL => (b"zsh", None),
+        TOOL => (b"tool", None),
+        WINDOW_SERVER => (b"WindowServer", None),
+        _ => panic!("the recording runs no program {program}"),
+    };
+    Program {
+        executable_name,
+        app_path,
+    }
+}

@@ -20,6 +20,7 @@ pub(crate) const DETAIL_PREFETCH_BYTES_MAX: u64 = 8 * 1_024 * 1_024;
 
 pub use decode::{MinuteFile, MinuteHeader};
 pub use encode::MinuteEncoder;
+pub(crate) use whole::RowReadings;
 
 pub const MINUTE_MAGIC: [u8; 8] = *b"FDMINUT4";
 /// The values of a process in a minute's process table: pid, unique id, pid version, start and

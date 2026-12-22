@@ -848,7 +848,8 @@ fn a_minute_file_gone_after_its_listing_is_read_from_the_next_listing() {
     let lines = [Line::CpuBusy, Line::MemoryWired];
     let file = minute_file(&path);
 
-    let (points, steps) = read_with_file_gone(&path, &file, 1, Level::Second, RANGE, &lines);
+    let (points, steps) =
+        read_with_file_gone(&path, &file, 1, Level::Second, RANGE, Points::new(&lines));
 
     let mut whole = Points::new(&lines);
     Reader::new()
@@ -880,7 +881,8 @@ fn a_minute_file_gone_at_three_listings_is_a_gap_of_its_minute() {
     let lines = [Line::CpuBusy, Line::MemoryWired];
     let file = minute_file(&path);
 
-    let (points, steps) = read_with_file_gone(&path, &file, 3, Level::Second, RANGE, &lines);
+    let (points, steps) =
+        read_with_file_gone(&path, &file, 3, Level::Second, RANGE, Points::new(&lines));
 
     let day = RANGE.start / DAY;
     let gone = [ReadStep::DayListed(day), ReadStep::Gone(name_of(&file))];
@@ -916,7 +918,14 @@ fn an_hour_file_gone_after_its_listing_is_read_from_the_next_listing() {
     let lines = [Line::CpuBusy, Line::MemoryWired];
     let range = start..MORNING + HOUR;
 
-    let (points, _) = read_with_file_gone(&path, &file, 1, Level::Minute, range.clone(), &lines);
+    let (points, _) = read_with_file_gone(
+        &path,
+        &file,
+        1,
+        Level::Minute,
+        range.clone(),
+        Points::new(&lines),
+    );
 
     let mut whole = Points::new(&lines);
     Reader::new()
@@ -943,7 +952,14 @@ fn a_day_file_gone_after_its_listing_is_read_from_the_next_listing() {
     let lines = [Line::CpuBusy, Line::MemoryWired];
     let range = midnight - 2 * HOUR..midnight + HOUR;
 
-    let (points, _) = read_with_file_gone(&path, &file, 1, Level::Hour, range.clone(), &lines);
+    let (points, _) = read_with_file_gone(
+        &path,
+        &file,
+        1,
+        Level::Hour,
+        range.clone(),
+        Points::new(&lines),
+    );
 
     let whole = read_whole(&path, Level::Hour, range, &lines);
     assert_eq!(
@@ -965,7 +981,8 @@ fn an_hour_gone_at_three_listings_falls_back_to_minutes() {
     let range = start..MORNING + HOUR;
 
     let expected = read_whole(&path, Level::Minute, range.clone(), &lines);
-    let (points, _) = read_with_file_gone(&path, &file, 3, Level::Minute, range, &lines);
+    let (points, _) =
+        read_with_file_gone(&path, &file, 3, Level::Minute, range, Points::new(&lines));
 
     assert!(points.gaps().is_empty());
     assert_eq!(spans_drawn(&points, &lines), spans_drawn(&expected, &lines));
@@ -1094,17 +1111,17 @@ fn an_open_directory_past_its_bound_is_a_gap_of_every_day_a_longer_range_reads()
     assert_eq!(points.gaps(), gaps_of(&lines, end - 7 * DAY..end));
 }
 
-/// Reads `range` of the recording at `path` at `level` into points of `lines`, with `file` gone
+/// Reads `range` of the recording at `path` at `level` into `points`, with `file` gone
 /// when the reader opens it after each of the reader's first `listings` listings of its day, as
 /// a seal or retention can move a file after a listing, and back before the next listing; and
 /// the steps of the read.
-fn read_with_file_gone(
+pub(super) fn read_with_file_gone(
     path: &Path,
     file: &Path,
     listings: usize,
     level: Level,
     range: Range<u64>,
-    lines: &[Line],
+    mut points: Points,
 ) -> (Points, Vec<ReadStep>) {
     let steps = Arc::new(Mutex::new(Vec::new()));
     let hidden = path.with_extension("hidden");
@@ -1121,8 +1138,6 @@ fn read_with_file_gone(
             ReadStep::DayListed(_) | ReadStep::LeadingListed => {}
         }
     });
-    let mut points = Points::new(lines);
-
     reader.read_at(path, range, level, &mut points).unwrap();
 
     let steps = steps.lock().unwrap().clone();
@@ -1229,7 +1244,7 @@ pub(super) fn file_named(path: &Path, wanted: impl Fn(&FileName) -> bool) -> Pat
 }
 
 /// Cuts the file at `path` in half.
-fn truncated(path: &Path) {
+pub(super) fn truncated(path: &Path) {
     let bytes = std::fs::read(path).unwrap();
     std::fs::write(path, &bytes[..bytes.len() / 2]).unwrap();
 }

@@ -41,11 +41,13 @@ mod summaries;
 mod temperatures;
 pub use temperatures::{Temperature, Temperatures};
 
-use apps::FileOwners;
+use apps::{FileOwners, row_owners_bytes};
 pub use apps::{OwnerLine, OwnerPoints, OwnerReading, RankedOwner, RankedOwners};
 use decoder::{FileDecoder, rows_owners};
+use open_cache::SharedBudget;
 use plan::{Plan, Runs};
-use question::{Asked, By, Question, Ranking};
+use question::{Asked, Ranking};
+pub use question::{By, Question};
 use room::Room;
 
 #[cfg(test)]
@@ -68,6 +70,8 @@ mod newest_tests;
 mod refusals_tests;
 #[cfg(test)]
 mod retention_tests;
+#[cfg(test)]
+mod rows_tests;
 #[cfg(test)]
 mod tests;
 
@@ -249,10 +253,10 @@ impl Points {
     ///
     /// # Panics
     ///
-    /// Where `app_measures` names no measure, a measure twice, or a measure `MEASURES` lacks.
+    /// Where `app_measures` names no measure, a measure twice, or a number no measure has.
     #[must_use]
     pub fn with_apps(lines: &[Line], app_measures: &[usize]) -> Self {
-        Self::new(lines).asking(Question::apps(app_measures))
+        Self::new(lines).asking(Question::new(By::App, app_measures))
     }
 
     /// The points of `lines` that read the App whose key is `app` alone under each of `measures`,
@@ -261,10 +265,10 @@ impl Points {
     ///
     /// # Panics
     ///
-    /// Where `measures` names no measure, a measure twice, or a measure `MEASURES` lacks.
+    /// Where `measures` names no measure, a measure twice, or a number no measure has.
     #[must_use]
     pub fn with_app_alone(lines: &[Line], app: (KeyKind, Vec<u8>), measures: &[usize]) -> Self {
-        Self::new(lines).asking(Question::app_alone(measures, app))
+        Self::new(lines).asking(Question::new(By::App, measures).of_app(app))
     }
 
     /// These points ranking the process groups of the App whose key is `app` under each of
@@ -273,16 +277,45 @@ impl Points {
     ///
     /// # Panics
     ///
-    /// Where `measures` names no measure, a measure twice, or a measure `MEASURES` lacks.
+    /// Where `measures` names no measure, a measure twice, or a number no measure has.
     #[must_use]
     pub fn with_groups(self, app: (KeyKind, Vec<u8>), measures: &[usize]) -> Self {
-        self.asking(Question::groups_of(measures, app))
+        self.asking(Question::new(By::Executable, measures).of_app(app))
     }
 
-    /// These points asking `question` too.
-    fn asking(mut self, question: Question) -> Self {
+    /// These points asking `question` too, answered by `ranked`.
+    ///
+    /// # Panics
+    ///
+    /// Where the points ask `question` already.
+    #[must_use]
+    pub fn asking(mut self, question: Question) -> Self {
+        assert!(!self.questions.iter().any(|asked| **asked == question));
         self.questions.push(Arc::new(question));
         self
+    }
+
+    /// The owners `question` groups processes into, of the seconds the read took, ranked under
+    /// `measure`.
+    ///
+    /// # Panics
+    ///
+    /// Where the points were not made to ask `question` under `measure`.
+    pub fn ranked(&self, question: &Question, measure: usize) -> Result<RankedOwners, ReadError> {
+        RankedOwners::of(self.ranking(question, measure), &self.owners, &self.seconds)
+    }
+
+    /// The ranking of `question` under `measure`.
+    fn ranking(&self, question: &Question, measure: usize) -> Ranking<'_> {
+        let ranking = self
+            .questions
+            .iter()
+            .find(|asked| asked.as_ref() == question)
+            .and_then(|asked| Question::ranking(asked, measure));
+        let Some(ranking) = ranking else {
+            panic!("the points do not ask {question:?} under measure {measure}");
+        };
+        ranking
     }
 
     /// The Apps of the seconds the read took, ranked under `measure`.
@@ -1012,6 +1045,8 @@ pub struct Reader {
     grouping: Option<AppGrouping>,
     /// The threads a read decodes a range's minute files on at most.
     decode_threads: usize,
+    /// The most bytes the answers one read takes from the rows of sealed minutes may keep.
+    row_bytes_max: usize,
     hour: Room<PeriodFile>,
     day: Room<PeriodFile>,
     open: OpenFileReader,
@@ -1247,6 +1282,7 @@ impl Reader {
             decoder: Room::new(FileDecoder::new),
             grouping: None,
             decode_threads: read_threads(),
+            row_bytes_max: open_cache::POINT_BYTES_MAX,
             hour: Room::new(|| PeriodFile::with_room(Period::Hour)),
             day: Room::new(|| PeriodFile::with_room(Period::Day)),
             open: OpenFileReader::new(),
@@ -1317,6 +1353,15 @@ impl Reader {
     pub(crate) fn on_one_thread() -> Self {
         Self {
             decode_threads: 1,
+            ..Self::new()
+        }
+    }
+
+    /// A reader whose answers from rows keep at most `row_bytes_max` bytes.
+    #[cfg(test)]
+    pub(crate) fn with_row_bytes(row_bytes_max: usize) -> Self {
+        Self {
+            row_bytes_max,
             ..Self::new()
         }
     }
@@ -2074,11 +2119,18 @@ impl Reader {
             .map(|listed| &listed.name)
             .collect();
         let opened = AtomicU64::new(0);
+        let row_bytes = SharedBudget::new(self.row_bytes_max);
+        let kept = listed.iter().filter_map(|listed| listed.kept.as_ref());
+        for points in sealed.iter().map(|file| &file.points).chain(kept) {
+            row_bytes.charge(row_owners_bytes(&points.owners))?;
+        }
         let decoded = self.files_decoded(unread.len(), |decoder, index| {
             let name = unread[index];
             let file = listing.opened(name)?;
             opened.fetch_add(1, AtomicOrdering::Relaxed);
-            decoder.read_sealed_minute(&file, name, points, readings)
+            let read = decoder.read_sealed_minute(&file, name, points, readings)?;
+            row_bytes.charge(row_owners_bytes(&read.owners))?;
+            Ok(read)
         });
         self.files_read = self.files_read.strict_add(opened.into_inner());
 

@@ -23,6 +23,9 @@ use crate::second::{
 use crate::varint::Cursor;
 use crate::{ReadError, Refusal};
 
+mod owner_rows;
+pub(crate) use owner_rows::RowReadings;
+
 const MINUTE_NS: u64 = 60_000_000_000;
 /// Every coalition reading, a bit for each.
 const COALITION_READINGS_ALL: u32 = (1 << COALITION_READINGS) - 1;
@@ -691,7 +694,12 @@ impl MinuteFile {
     ) -> Result<(), ReadError> {
         let mut in_file_order = std::mem::take(&mut self.placement.rows);
         let read = self
-            .owner_rows::<PROCESS_READINGS, DecodedProcess>(source, file, &mut in_file_order)
+            .owner_rows::<PROCESS_READINGS, DecodedProcess>(
+                source,
+                file,
+                &mut in_file_order,
+                PROCESS_READINGS_ALL,
+            )
             .and_then(|held| {
                 if held != PROCESS_READINGS_ALL {
                     return Err(ReadError::Refused);
@@ -714,6 +722,7 @@ impl MinuteFile {
             source,
             file,
             &mut in_file_order,
+            COALITION_READINGS_ALL,
         );
         self.placement.rows = in_file_order;
         if read? == COALITION_READINGS_ALL {
@@ -724,16 +733,17 @@ impl MinuteFile {
     }
 
     /// Reads one kind of owner's rows into `file`, in second order, then owner order: the bitmaps
-    /// that place them, and their absences and the values of each reading, with every count
-    /// checked against the others. Returns the readings whose columns passed their
-    /// checks, a bit for each, since a reading's column that fails costs only that reading, and
-    /// leaves in `in_file_order`, the reader's buffer, each row's place in `file` in the order the
-    /// file stores the rows, owner by owner.
+    /// that place them, and their absences and the values of each reading of `wanted`, a bit for
+    /// each, with every count checked against the others. Returns those of the readings whose
+    /// columns passed their checks, since a reading's column that fails costs only that reading,
+    /// and leaves in `in_file_order`, the reader's buffer, each row's place in `file` in the order
+    /// the file stores the rows, owner by owner.
     fn owner_rows<const READINGS: usize, Row: OwnerRow<READINGS>>(
         &mut self,
         source: &(impl ReadAt + ?Sized),
         file: &mut DecodedFile,
         in_file_order: &mut Vec<u32>,
+        wanted: u32,
     ) -> Result<u32, ReadError> {
         let (rows, seconds, owners) = Row::of(file);
         let (entry, bytes) = self.column(source, Row::PRESENCE)?;
@@ -774,7 +784,7 @@ impl MinuteFile {
         }
         self.absences_read::<READINGS, Row>(source, rows, in_file_order)?;
         let mut held = 0_u32;
-        for reading in 0..READINGS {
+        for reading in (0..READINGS).filter(|&reading| wanted & (1 << reading) != 0) {
             match self.reading_read::<READINGS, Row>(source, rows, in_file_order, reading) {
                 Ok(()) => held |= 1 << reading,
                 Err(ReadError::Refused) => {}

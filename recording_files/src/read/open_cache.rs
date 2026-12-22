@@ -1,5 +1,7 @@
 //! Open parts can outlive a restart. Bound both the decoded rows and the chart data
 //! kept across all of them, including the keys and readings in each App ranking.
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use super::{FileName, Minute, OpenRead, Points, Reader, SECOND_NS};
 use crate::ReadError;
 
@@ -13,6 +15,32 @@ const LIMIT: ReadError = ReadError::Unreadable(std::io::ErrorKind::OutOfMemory);
 pub(super) fn charge(left: &mut usize, bytes: usize) -> Result<(), ReadError> {
     *left = left.checked_sub(bytes).ok_or(LIMIT)?;
     Ok(())
+}
+
+/// Bytes that a read's threads take from one bound together.
+pub(super) struct SharedBudget(AtomicUsize);
+
+impl SharedBudget {
+    pub(super) fn new(bytes: usize) -> Self {
+        Self(AtomicUsize::new(bytes))
+    }
+
+    pub(super) fn charge(&self, bytes: usize) -> Result<(), ReadError> {
+        (self.0)
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                left.checked_sub(bytes)
+            })
+            .map(|_| ())
+            .map_err(|_| LIMIT)
+    }
+
+    pub(super) fn give_back(&self, bytes: usize) {
+        self.0.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    pub(super) fn left(&self) -> usize {
+        self.0.load(Ordering::Relaxed)
+    }
 }
 
 /// Runs may overlap inside one summary span. Compare their contributing tick

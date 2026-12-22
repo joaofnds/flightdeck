@@ -29,6 +29,8 @@ use crate::period::{Period, PeriodFile, Source};
 use crate::summary::{Name, Named, Reading, SeriesSummary, Summarized};
 use crate::{ReadAt, ReadError};
 
+mod rows;
+
 #[derive(Clone, Copy, Default)]
 struct LineSpan {
     values: SeriesSummary<ReadingName>,
@@ -98,6 +100,8 @@ pub(super) struct Spans {
     questions: Vec<Arc<Question>>,
     /// The owners each question asks of each file the read took, over the file's own points.
     owners: Vec<Arc<FileOwners>>,
+    /// The wall seconds of the file whose rows answered the questions its sums do not.
+    rows: Range<u64>,
 }
 
 impl Spans {
@@ -122,6 +126,7 @@ impl Spans {
             facts: None,
             questions: asked.questions.to_vec(),
             owners: Vec::new(),
+            rows: 0..0,
         }
     }
 
@@ -895,6 +900,9 @@ impl Reader {
                 }
             }
         }
+        if !self.read_summaries_rows(listing, plan, asked, &mut day.files, left)? {
+            return Ok(None);
+        }
         Ok(Some(day))
     }
 
@@ -916,6 +924,7 @@ impl Reader {
                 && file.spans.asked() == asked
                 && (file.spans.kept_from..=file.spans.first_stamp).contains(&cutoff)
                 && file.coverage.matches(name, listing, cutoff)
+                && (file.spans.rows.is_empty() || file.rows_reach(plan))
         });
         if let Some(index) = kept {
             return Ok(self.summarized.swap_remove(index));
@@ -992,6 +1001,7 @@ impl FileDecoder {
         spans.kept_from = request.kept_from;
         spans.first_stamp = seconds.first_stamp;
         spans.add_seconds(&seconds)?;
+        spans.rows = spans.seconds.clone();
         Ok(())
     }
 
@@ -1026,10 +1036,11 @@ impl FileDecoder {
         )?;
         spans.counts_take(minute.column(file, counts::MINUTE_COUNTS)?, 10)?;
         let mut read = Vec::new();
-        for question in &spans.questions {
+        for (question, asked) in spans.asked().saved() {
             let mut shared = question.shares_statuses().then(SelectedStatuses::default);
             for ranking in Question::rankings(question) {
-                let owners = self.read_apps_spans_minute(file, ranking, shared.as_mut())?;
+                let owners =
+                    self.read_apps_spans_minute(file, (ranking, asked), shared.as_mut())?;
                 read.push(Arc::new(owners));
             }
         }
@@ -1048,19 +1059,15 @@ fn summaries_minute_columns(asked: Asked<'_>) -> Vec<u64> {
         .map(|line| ids::line_summary(line.code()))
         .collect();
     columns.extend([ids::SECONDS, counts::MINUTE_COUNTS]);
-    if !asked.questions.is_empty() {
-        columns.push(crate::minute::members::MEMBERS);
-    }
-    for ranking in asked.rankings() {
-        let measure = ranking.measure;
+    for (question, owners) in asked.saved() {
         // A read of an App's process groups finds the App among the Apps first.
-        columns.push(ids::APPS);
-        match ranking.question.owners() {
-            Owners::Apps | Owners::App(_) => {
-                columns.push(ids::app_summary(measure));
-            }
-            Owners::GroupsOf(_) => {
-                columns.extend([ids::GROUPS, ids::group_summary(measure)]);
+        columns.extend([crate::minute::members::MEMBERS, ids::APPS]);
+        for &measure in question.measures() {
+            match owners {
+                Owners::Apps | Owners::App(_) => columns.push(ids::app_summary(measure)),
+                Owners::GroupsOf(_) => {
+                    columns.extend([ids::GROUPS, ids::group_summary(measure)]);
+                }
             }
         }
     }
@@ -1088,12 +1095,14 @@ fn period_spans_take(
     let step = period.levels()[1].span_seconds();
     spans.counts_take(reader.column(file, counts::PERIOD_COUNTS)?, step)?;
     let mut read = Vec::<Arc<FileOwners>>::new();
-    for ranking in spans.asked().rankings() {
-        // An hour of one measure takes tens of megabytes decoded, so each is packed before the
-        // next is read.
-        let owners = read_apps_spans_period(reader, file, level, ranking)?;
-        let packed = owners.packed(None, read.last().map(Arc::as_ref))?;
-        read.push(Arc::new(packed.unwrap_or(owners)));
+    for (question, asked) in spans.asked().saved() {
+        for ranking in Question::rankings(question) {
+            // An hour of one measure takes tens of megabytes decoded, so each is packed before the
+            // next is read.
+            let owners = read_apps_spans_period(reader, file, level, (ranking, asked))?;
+            let packed = owners.packed(None, read.last().map(Arc::as_ref))?;
+            read.push(Arc::new(packed.unwrap_or(owners)));
+        }
     }
     spans.owners.extend(read);
     Ok(())

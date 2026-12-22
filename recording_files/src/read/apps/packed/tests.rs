@@ -77,7 +77,7 @@ fn consecutive_minutes_keep_their_own_apps_and_missing_rows() {
         },
         ..AppSummary::default()
     };
-    let question = Arc::new(Question::apps(&[1]));
+    let question = Arc::new(Question::new(crate::read::By::App, &[1]));
     let ranking = Ranking {
         question: &question,
         measure: 1,

@@ -10,8 +10,10 @@ use crate::lines::{LINE_INSTANCES_MAX, Line};
 use crate::machine::{Kind, MachineReading, instances_max, machine_reading};
 use crate::second::{
     COALITION_CPU_NS, COALITION_DISK_READ_BYTES, COALITION_DISK_WRITTEN_BYTES, COALITION_ENERGY_NJ,
-    COALITION_IDLE_WAKEUPS, DISK_READ_BYTES, DISK_WRITTEN_BYTES, ENERGY_NJ, FOOTPRINT_BYTES,
-    IDLE_WAKEUPS, PAGEINS, RESIDENT_BYTES, SYSTEM_NS, THREADS, USER_NS,
+    COALITION_IDLE_WAKEUPS, COALITION_INTERRUPT_WAKEUPS, CONTEXT_SWITCHES, CYCLES, DISK_READ_BYTES,
+    DISK_WRITTEN_BYTES, ENERGY_NJ, FAULTS, FOOTPRINT_BYTES, IDLE_WAKEUPS, INSTRUCTIONS,
+    INTERRUPT_WAKEUPS, MACH_SYSCALLS, PAGEINS, PROCESS_GAUGE_FIRST, PROCESS_READINGS,
+    RESIDENT_BYTES, SUPER_INSTRUCTIONS, SYSTEM_NS, THREADS, UNIX_SYSCALLS, USER_NS,
 };
 use crate::varint::{Cursor, Writer};
 
@@ -300,8 +302,8 @@ pub struct Measure {
     pub coalition_readings: &'static [usize],
 }
 
-/// The measures, the Overview's four first (CPU, memory, disk, power), so a page that draws them
-/// reads their columns in one read.
+/// The measures the files keep sums of, the Overview's four first (CPU, memory, disk, power), so a
+/// page that draws them reads their columns in one read.
 pub const MEASURES: [Measure; 10] = [
     Measure {
         name: "cpu_ns",
@@ -365,15 +367,85 @@ pub const MEASURES: [Measure; 10] = [
     },
 ];
 
-// A coalition's totals are all counters, so they give rates only.
-const _: () = {
-    let mut measure = 0_usize;
-    while measure < MEASURES.len() {
-        if !MEASURES[measure].coalition_readings.is_empty() {
-            assert!(matches!(MEASURES[measure].kind, Kind::Counter));
-        }
-        measure = measure.strict_add(1);
+/// The readings the files keep no sums of, so a read adds them up from the rows of each second.
+/// They number on from `MEASURES`.
+pub const ROW_MEASURES: [Measure; 10] = [
+    row_measure("user_ns", &[USER_NS], &[]),
+    row_measure("system_ns", &[SYSTEM_NS], &[]),
+    row_measure("instructions", &[INSTRUCTIONS], &[]),
+    row_measure("super_instructions", &[SUPER_INSTRUCTIONS], &[]),
+    row_measure("cycles", &[CYCLES], &[]),
+    row_measure(
+        "interrupt_wakeups",
+        &[INTERRUPT_WAKEUPS],
+        &[COALITION_INTERRUPT_WAKEUPS],
+    ),
+    row_measure("faults", &[FAULTS], &[]),
+    row_measure("context_switches", &[CONTEXT_SWITCHES], &[]),
+    row_measure("mach_syscalls", &[MACH_SYSCALLS], &[]),
+    row_measure("unix_syscalls", &[UNIX_SYSCALLS], &[]),
+];
+pub const MEASURES_ALL: usize = MEASURES.len() + ROW_MEASURES.len();
+
+/// Every gauge of a process has its sums kept, so a measure without them is a counter.
+const fn row_measure(
+    name: &'static str,
+    readings: &'static [usize],
+    coalition_readings: &'static [usize],
+) -> Measure {
+    Measure {
+        name,
+        kind: Kind::Counter,
+        readings,
+        coalition_readings,
     }
+}
+
+/// Measure number `index`, of `MEASURES`, then of `ROW_MEASURES`.
+#[must_use]
+pub const fn measure(index: usize) -> &'static Measure {
+    const SAVED: &[Measure] = &MEASURES;
+    const ROWS: &[Measure] = &ROW_MEASURES;
+    assert!(index < MEASURES_ALL);
+    if index < SAVED.len() {
+        &SAVED[index]
+    } else {
+        &ROWS[index.strict_sub(SAVED.len())]
+    }
+}
+
+/// The number of the measure named `name`, none where no measure has that name.
+#[must_use]
+pub fn measure_named(name: &str) -> Option<usize> {
+    (0..MEASURES_ALL).find(|&index| measure(index).name == name)
+}
+
+// A coalition's totals are all counters, so they give rates only. A measure sums readings of its
+// own kind, and each reading of a process is a measure alone.
+const _: () = {
+    let mut alone = 0_u32;
+    let mut index = 0_usize;
+    while index < MEASURES_ALL {
+        let Measure {
+            kind,
+            readings,
+            coalition_readings,
+            ..
+        } = measure(index);
+        let counter = matches!(kind, Kind::Counter);
+        assert!(coalition_readings.is_empty() || counter);
+        let mut at = 0_usize;
+        while at < readings.len() {
+            assert!((readings[at] < PROCESS_GAUGE_FIRST) == counter);
+            at = at.strict_add(1);
+        }
+        if readings.len() == 1 {
+            assert!(alone & (1 << readings[0]) == 0);
+            alone |= 1 << readings[0];
+        }
+        index = index.strict_add(1);
+    }
+    assert!(alone == (1 << PROCESS_READINGS) - 1);
 };
 
 /// One second of an App or a process group under one measure: the sum of its members whose

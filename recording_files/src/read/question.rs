@@ -4,7 +4,8 @@ use std::sync::Arc;
 use super::Losses;
 use crate::apps::KeyKind;
 use crate::lines::Line;
-use crate::summary::{MEASURES, Measure};
+use crate::machine::Kind;
+use crate::summary::{MEASURES, MEASURES_ALL, Measure, measure};
 
 /// What a read asks of each file: its lines, and its questions about owners.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -19,25 +20,41 @@ impl<'a> Asked<'a> {
         self.questions.iter().flat_map(Question::rankings)
     }
 
+    /// The questions the files keep sums for, each with whose sums it asks.
+    pub(super) fn saved(self) -> impl Iterator<Item = (&'a Arc<Question>, Owners<'a>)> {
+        self.questions
+            .iter()
+            .filter_map(|question| Some((question, question.saved()?)))
+    }
+
+    /// The questions only the rows of each second answer.
+    pub(super) fn unsaved(self) -> impl Iterator<Item = &'a Arc<Question>> {
+        self.questions
+            .iter()
+            .filter(|question| question.saved().is_none())
+    }
+
     /// The rankings that lost something to `losses`, and what each lost. The recording names no
     /// App for a refused process, so only all Apps together count it.
     pub(super) fn lost(self, losses: &Losses) -> impl Iterator<Item = (Ranking<'a>, Losses)> {
         self.rankings().filter_map(move |ranking| {
-            let lost = match ranking.question.owners() {
-                Owners::Apps => *losses,
-                Owners::GroupsOf(_) | Owners::App(_) => Losses {
+            let lost = if ranking.question.app.is_none() {
+                *losses
+            } else {
+                Losses {
                     processes_refused: 0,
                     ..*losses
-                },
+                }
             };
             lost.incomplete().then_some((ranking, lost))
         })
     }
 }
 
-/// The owners a read ranks, and the measures of `crate::summary::MEASURES` it ranks them under.
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct Question {
+/// The owners a read ranks, and the measures it ranks them under, each by its number in
+/// `crate::summary::measure`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Question {
     measures: Vec<usize>,
     by: By,
     /// The key of the one App it asks about, none where it asks about every App.
@@ -46,14 +63,14 @@ pub(super) struct Question {
 
 /// What the owners a question ranks are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum By {
+pub enum By {
     App,
-    /// Each executable name of the one App the question asks about, its process groups.
+    /// Each executable name, which processes of several Apps may share.
     Executable,
 }
 
-/// Whose owners a question ranks: the Apps, the process groups of the App whose key it holds, or
-/// that App alone.
+/// Whose saved sums answer a question: every App's, those of the process groups of the App whose
+/// key it holds, or that App's alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Owners<'a> {
     Apps,
@@ -62,33 +79,31 @@ pub(super) enum Owners<'a> {
 }
 
 impl Question {
+    /// Ranks what `by` groups processes into under each of `measures`, over every App.
+    ///
     /// # Panics
     ///
-    /// Where `measures` names no measure, a measure twice, or a measure `MEASURES` lacks.
-    pub(super) fn apps(measures: &[usize]) -> Self {
+    /// Where `measures` names no measure, a measure twice, or a number no measure has.
+    #[must_use]
+    pub fn new(by: By, measures: &[usize]) -> Self {
         assert!(!measures.is_empty());
         for (index, measure) in measures.iter().enumerate() {
-            assert!(*measure < MEASURES.len());
+            assert!(*measure < MEASURES_ALL);
             assert!(!measures[..index].contains(measure));
         }
         Self {
             measures: measures.to_vec(),
-            by: By::App,
+            by,
             app: None,
         }
     }
 
-    pub(super) fn app_alone(measures: &[usize], app: (KeyKind, Vec<u8>)) -> Self {
+    /// The question about the App whose key is `app` alone.
+    #[must_use]
+    pub fn of_app(self, app: (KeyKind, Vec<u8>)) -> Self {
         Self {
             app: Some(app),
-            ..Self::apps(measures)
-        }
-    }
-
-    pub(super) fn groups_of(measures: &[usize], app: (KeyKind, Vec<u8>)) -> Self {
-        Self {
-            by: By::Executable,
-            ..Self::app_alone(measures, app)
+            ..self
         }
     }
 
@@ -104,12 +119,21 @@ impl Question {
         self.app.as_ref()
     }
 
-    pub(super) fn owners(&self) -> Owners<'_> {
+    /// Whose saved sums answer it, none where a file keeps no sums of one of its measures or its
+    /// owners. Its measures then all come from the rows, since they take one pass together.
+    pub(super) fn saved(&self) -> Option<Owners<'_>> {
+        if self
+            .measures
+            .iter()
+            .any(|&measure| measure >= MEASURES.len())
+        {
+            return None;
+        }
         match (self.by, &self.app) {
-            (By::App, None) => Owners::Apps,
-            (By::App, Some(app)) => Owners::App(app),
-            (By::Executable, Some(app)) => Owners::GroupsOf(app),
-            (By::Executable, None) => unreachable!("a read ranks the process groups of one App"),
+            (By::App, None) => Some(Owners::Apps),
+            (By::App, Some(app)) => Some(Owners::App(app)),
+            (By::Executable, Some(app)) => Some(Owners::GroupsOf(app)),
+            (By::Executable, None) => None,
         }
     }
 
@@ -136,17 +160,16 @@ impl Question {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Ranking<'a> {
     pub(super) question: &'a Arc<Question>,
-    /// An index into `crate::summary::MEASURES`.
+    /// The number of the measure in `crate::summary::measure`.
     pub(super) measure: usize,
 }
 
 impl Ranking<'_> {
-    pub(super) fn kind(self) -> crate::machine::Kind {
+    pub(super) fn kind(self) -> Kind {
         self.measured().kind
     }
 
     pub(super) fn measured(self) -> &'static Measure {
-        let measures: &'static [Measure] = &MEASURES;
-        &measures[self.measure]
+        measure(self.measure)
     }
 }
