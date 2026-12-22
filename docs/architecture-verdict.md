@@ -4,21 +4,23 @@
 
 **Replace one layer and keep the rest. Don't start over.** Replace the read path between the saved files and the charts: the reader's fixed list of requests and the chart definitions written into the code. Keep the collector, the split into processes, the file format and the GPUI renderer.
 
+The [read path experiment](read-path-experiment.md) then tested that replacement. It supports a smaller one, for process readings only, and its costs and gains replace this document's estimates for the read path.
+
 Three goals fail because of how that layer was designed:
 
 - **Nobody can chart what wasn't planned.** The app can ask only for about 70 whole-Mac lines, ten measures by App or process group, and a process search over at most an hour. The files already hold more. A 72-line prototype read them directly and charted any process reading, grouped by App, in 6 to 23 ms for an hour and 143 to 274 ms for a day.
 - **Memory is unbounded in heavy use.** With App histories on screen the desktop peaked at 803 MiB. A read keeps every App's summary for every file, to draw eight Apps. The prototype ranked and charted all 224 Apps over a week in 34 MiB.
-- **Each new reading needs new code in every layer.** Three added on 21 December touched 25, 26 and 29 files.
+- **Each new reading needs new code in every layer.** Three added on 21 December touched 25, 26 and 29 files. All three are readings of the whole Mac, and the read path is 27% of the lines they added, so replacing it saves about a quarter of that cost.
 
 Pages, reader and results share one contract, so a fix inside the reader alone leaves the pages unable to ask. That is why I call it a replacement. It is about 21,000 of 121,000 lines without tests.
 
 Starting over isn't justified. The recorder's cost is mostly macOS calls any rewrite would repeat. The files answer quickly, readings reach the screen in about 16 ms, and the app launches in a quarter of a second.
 
-**One defect to fix first.** On ranges over about 1.6 hours at the default window size, whole-Mac lines are built from one sampled second per span. By my calculation over 20 real minutes, a day chart's samples put disk reads at 102 MB/s when the true mean was 28 MB/s.
+**Long-range charts mislead.** On ranges over about 1.6 hours at the default window size, whole-Mac lines are built from one sampled second per span. By my calculation over 20 real minutes, a day chart's samples put disk reads at 102 MB/s when the true mean was 28 MB/s.
 
 **What would change my mind**
 
-- The new query can't draw today's pages within 100 ms and 416 MiB. Then the file format is at fault too.
+- The new query can't draw today's pages within 100 ms and 416 MiB. Then the file format is at fault too. The prototype met the time and peaked at 448 MiB, and graphics memory explains the excess.
 - The recorder still breaks its CPU limit at 1,000 process starts a second after the cuts below. Then collection needs a redesign.
 - The old read path can't be deleted afterwards. Then this was an addition, and it made the app heavier.
 
@@ -46,7 +48,7 @@ I wrote my limits before opening the two earlier reviews. "Project" is the limit
 
 The interaction timings come from three to seven trials each, so they show typical cost and can't establish a 95th percentile.
 
-**Two of my limits were wrong.** 250 MiB a day is out of reach at full detail: Parquet needs about 340 MiB for the process rows alone. Use 1.5 GB. Percent of a core also misleads, as the next section shows. I'd add a limit of 64 million cycles a second, chosen after measuring, because `btop` uses that here at the same refresh rate. The installed recorder uses 75 to 100 million.
+**Two of my limits were wrong.** 250 MiB a day is out of reach at full detail: Parquet needs about 340 MiB for the process rows alone. Use 1.5 GB. Percent of a core also misleads, as the next section shows. Cycles a second compare fairly: `btop` uses 64 million here at the same refresh rate, and the installed recorder 75 to 100 million.
 
 **Comparable tools on this Mac.** Activity Monitor and its helper used about 2.7% and 68 to 104 MiB. `btop` used 2.4% and 10 MiB. TMOG used 18% and 272 to 286 MiB.
 
@@ -108,7 +110,7 @@ Costs are my estimates. One session is one agent thread, reviewers included. Fro
 
 | # | Change | Why | Cost | Risk | If skipped |
 | --- | --- | --- | --- | --- | --- |
-| 1 | One streaming query (reading, filter, group, range) with charts defined as data. Move every page onto it, then delete the old path | Unplanned charts, memory, cost per reading | 150 to 250 sessions, 1 to 2 weeks | Two read paths survive | The core goal stays out of reach. Ranking Apps before keeping them would fix the memory alone in 5 to 10 sessions |
+| 1 | One streaming query over process readings (reading, filter, group, range) with charts defined as data. Build the redesigned pages on it, then delete the old App ranking | Unplanned charts, peak memory | 40 to 80 sessions | Two read paths survive | The core goal stays out of reach. Ranking Apps before keeping them would fix the memory alone in 5 to 10 sessions |
 | 2 | Save true sums in whole-Mac summaries | Long ranges mislead | 10 to 20 sessions, 1 to 2 days | Hour and day files need rebuilding | Day and week charts stay wrong |
 | 3 | Cut the recorder: sweep sensors once a minute, then find the cause of the 13% minute | Closed cost, and room for files | 10 to 20 sessions, 2 to 3 days | The cause may be in process tracking | No room for open files |
 | 4 | Ship network bytes by process | Largest missing data, almost free | 10 to 20 sessions, 2 to 3 days | QUIC may be counted twice | "Who used the network?" has no answer |
@@ -128,7 +130,7 @@ Git history says the earlier estimates were far too high. The reviews priced a s
 | Path | Cost | What you get or lose |
 | --- | --- | --- |
 | Continue as is | No upfront cost, then about 25 files and 700 to 1,100 lines per reading. Three landed on 21 December, so the tax is code and upkeep more than days | Unplanned charts never arrive |
-| Replace the read path | 150 to 250 sessions, 1 to 2 weeks | Risks regressions in hold, gaps and ranking. Current tests can compare old and new results |
+| Replace the read path for process readings | 40 to 80 sessions | Risks regressions in hold, gaps and ranking. Current tests can compare old and new results |
 | Start over | 1,500 to 2,500 sessions, 5 to 8 weeks, low confidence | Loses tested crash recovery, process accounting, sensor handling and 99,000 lines of tests, then meets the same macOS costs |
 
 ## The independent reviewer said "continue", and we differ on one word
@@ -151,9 +153,9 @@ The reviewer got the evidence and the question without my verdict. It also kept 
 - Week-long behavior with real data. The week was generated, with 1,000 processes.
 - The probes and the prototype again later. They were scratch code outside the repository, and I deleted them.
 
-## Approve the read path replacement, with the sampling fix first
+## I recommend building the query with the redesigned pages
 
-1. **Replace the read path and delete the old one?** Yes. The three failing goals share it, and no smaller fix I found covers all three.
-2. **Fix the long-range means before that work starts?** Yes. Day and week charts mislead today, and the fix survives the replacement.
-3. **Adopt 64 million cycles a second beside the 5% CPU limit, and keep 1.5 GB a day?** Yes. Cycles stay comparable whichever cores macOS picks.
-4. **Turn on network bytes by process before open files?** Yes. Network is nearly free, and files need the recorder cuts first.
+1. **Replace the read path and delete the old one?** Yes, for process readings, with the redesigned pages. The [experiment](read-path-experiment.md) has the numbers.
+2. **Fix the long-range means?** Yes, and the owner moved it to the separate work on how charts are drawn.
+3. **Add a limit of 64 million cycles a second beside the 5% CPU limit?** No. Record cycles beside percent, because they stay comparable whichever cores macOS picks. Keep 5% as the only limit, and keep 1.5 GB a day.
+4. **Turn on network bytes by process before open files?** Yes, and the owner approved it.
