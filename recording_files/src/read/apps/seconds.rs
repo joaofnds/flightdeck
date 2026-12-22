@@ -16,7 +16,7 @@ pub(super) struct Runs {
     length: usize,
     starts: Box<[Starts]>,
     sums: Box<[i64]>,
-    indexes: Box<[u8]>,
+    indexes: Box<[u16]>,
     counts: Box<[[u32; 4]]>,
 }
 
@@ -28,14 +28,19 @@ struct Starts {
     runs_before: u32,
 }
 
-// For a small file, skip building a table. At this size even a full table of readings that
-// never repeat leaves the retained readings under half their original size.
+/// For a small file, skip building a table.
 const READINGS_MIN: usize = 2_048;
+/// The readings a file holds for each combination of counts its table may name. A build starts and
+/// ends enough processes to give one minute hundreds of combinations among its thousands of
+/// readings.
+const COMBINATION_READINGS: usize = 8;
+// Even a full table of readings that never repeat leaves the retained readings under two thirds of
+// their original size.
 const _: () = {
-    let rows = READINGS_MIN * (size_of::<i64>() + size_of::<u8>());
+    let rows = READINGS_MIN * (size_of::<i64>() + size_of::<u16>());
     let starts = READINGS_MIN.div_ceil(Starts::READINGS) * size_of::<Starts>();
-    let table = 256 * size_of::<[u32; 4]>();
-    assert!((rows + starts + table) * 2 < READINGS_MIN * size_of::<Observed>());
+    let table = READINGS_MIN / COMBINATION_READINGS * size_of::<[u32; 4]>();
+    assert!((rows + starts + table) * 3 < READINGS_MIN * size_of::<Observed>() * 2);
 };
 
 impl Seconds {
@@ -75,8 +80,10 @@ impl Seconds {
 }
 
 impl Runs {
-    /// None where the readings have more combinations of counts than an index names.
+    /// None where the readings have more combinations of counts than the table may name.
     fn new(readings: &[(u32, u32, Observed)]) -> Option<Self> {
+        // Floors, so a full table is never larger than the share checked above.
+        let combinations_max = readings.len() / COMBINATION_READINGS;
         let mut table = BTreeMap::new();
         let mut counts = Vec::new();
         let mut starts = vec![Starts::default(); readings.len().div_ceil(Starts::READINGS)];
@@ -92,7 +99,10 @@ impl Runs {
             let index = match table.entry(key) {
                 Entry::Occupied(entry) => *entry.get(),
                 Entry::Vacant(entry) => {
-                    let index = u8::try_from(counts.len()).ok()?;
+                    if counts.len() == combinations_max {
+                        return None;
+                    }
+                    let index = u16::try_from(counts.len()).ok()?;
                     counts.push(key);
                     entry.insert(index);
                     index

@@ -48,6 +48,43 @@ fn an_app_whose_members_change_while_its_sum_stays_reads_back_whole() {
     assert_eq!(read_back(&seconds), readings);
 }
 
+#[test]
+fn a_minute_whose_apps_all_count_different_processes_stays_as_small() {
+    // Goal: a build starts and ends enough processes to give a minute hundreds of combinations of
+    // counts, and that minute costs no more than a calm one. Method: give each App a count of its
+    // own, let its sum change every eighth second, read every reading back, and count the bytes.
+    let mut readings = readings(|owner, tick| i64::from(owner) << 32 | i64::from(tick / 8));
+    for (owner, _, observed) in &mut readings {
+        observed.second.known = *owner;
+    }
+
+    let seconds = Seconds::new(&readings);
+
+    assert_eq!(read_back(&seconds), readings);
+    assert!(
+        seconds.kept_bytes() < readings.len() * 2,
+        "kept {} bytes of {} readings",
+        seconds.kept_bytes(),
+        readings.len()
+    );
+}
+
+#[test]
+fn a_minute_whose_counts_never_repeat_takes_no_more_than_its_readings() {
+    // Goal: the table of combinations never outgrows what it saves. Method: give every reading a
+    // combination of its own, read every reading back, and count the bytes.
+    let mut readings = readings(|_, _| 0);
+    for (owner, tick, observed) in &mut readings {
+        observed.second.known = *owner;
+        observed.refused = *tick;
+    }
+
+    let seconds = Seconds::new(&readings);
+
+    assert_eq!(read_back(&seconds), readings);
+    assert!(seconds.kept_bytes() <= readings.len() * size_of::<Observed>());
+}
+
 fn readings(sum: impl Fn(u32, u32) -> i64) -> Vec<(u32, u32, Observed)> {
     let of_owner = |owner| {
         let sum = &sum;
