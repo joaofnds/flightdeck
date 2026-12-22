@@ -83,6 +83,44 @@ mod automation {
     use serde_json::Value;
 
     #[test]
+    fn a_descriptor_trial_keeps_the_launchers_extra_descriptor_out_of_the_scan() {
+        // Give flightctl an extra copy of its output pipe. The trial child must
+        // still pass its three-stream check and report only its own sockets.
+        use std::os::unix::process::CommandExt;
+
+        let mut command = Command::new(env!("CARGO_BIN_EXE_flightctl"));
+        command.env_remove(scratch::RETAIN).args([
+            "--descriptor-trial",
+            "both",
+            "--command",
+            "page",
+        ]);
+        // SAFETY: fcntl is async-signal-safe. Duplicate into a free slot in
+        // this child only, without the close-on-exec flag.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::fcntl(libc::STDOUT_FILENO, libc::F_DUPFD, 3) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let counts = &reply["result"]["process"]["detail"]["descriptors"];
+        // Three standard streams, control copy, scratch lock, file, Unix listener
+        // and three TCP sockets. A leaked pipe would also appear in this list.
+        assert_eq!(counts["files"]["listed"], 10);
+        assert_eq!(counts["files"]["local_sockets"], 1);
+        assert_eq!(counts["network"]["count"], 3);
+    }
+
+    #[test]
     fn descriptor_trials_report_only_the_selected_sources_after_exit() {
         // Each run takes one real snapshot and opens the exited child's held process card.
         // Look for both the listener and private markers that must never reach stdout.

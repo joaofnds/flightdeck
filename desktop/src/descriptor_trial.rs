@@ -53,6 +53,7 @@ pub fn create(mode: &str) -> Result<Trial, String> {
 }
 
 fn create_recording<const N: usize>(sources: [Source; N]) -> io::Result<Trial> {
+    create_recording_exclude_inherited()?;
     let (mut control, worker) = UnixStream::pair()?;
     control.set_read_timeout(Some(WITHIN))?;
     let mut process = Command::new(std::env::current_exe()?)
@@ -69,10 +70,50 @@ fn create_recording<const N: usize>(sources: [Source; N]) -> io::Result<Trial> {
         .read_exact(&mut [0])
         .and_then(|()| capture(&mut process, sources));
     drop(control);
-    if !create_recording_reap(&mut process)?.success() {
-        return Err(io::Error::other("the controlled child failed"));
+    let status = create_recording_reap(&mut process)?;
+    if !status.success() {
+        return Err(io::Error::other(format!(
+            "the controlled child failed with {status}"
+        )));
     }
     result
+}
+
+// This one-shot headless process can inherit files or pipes from the launcher.
+// Leave them open here, but keep them out of the child we are about to inspect.
+fn create_recording_exclude_inherited() -> io::Result<()> {
+    // Allow the scanner's 8,192 descriptors plus one slot to detect truncation.
+    let mut entries = vec![
+        libc::proc_fdinfo {
+            proc_fd: 0,
+            proc_fdtype: 0,
+        };
+        8193
+    ];
+    let size = i32::try_from(size_of_val(entries.as_slice())).map_err(io::Error::other)?;
+    // SAFETY: proc_pidinfo writes at most size bytes of descriptor numbers and types.
+    let bytes = unsafe {
+        libc::proc_pidinfo(
+            libc::getpid(),
+            libc::PROC_PIDLISTFDS,
+            0,
+            entries.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if bytes <= 0 || bytes >= size || bytes % libc::PROC_PIDLISTFD_SIZE != 0 {
+        return Err(io::Error::other("cannot list all inherited descriptors"));
+    }
+    let count = usize::try_from(bytes / libc::PROC_PIDLISTFD_SIZE).map_err(io::Error::other)?;
+    for entry in &entries[..count] {
+        if entry.proc_fd > libc::STDERR_FILENO {
+            // SAFETY: F_SETFD takes a flag, and affects only this process's descriptor.
+            if unsafe { libc::fcntl(entry.proc_fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+    }
+    Ok(())
 }
 
 fn create_recording_reap(process: &mut Child) -> io::Result<std::process::ExitStatus> {
