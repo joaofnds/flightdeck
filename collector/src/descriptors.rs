@@ -1,6 +1,7 @@
 //! Controlled, local descriptor trials. The ordinary recorder never scans for these details.
 
 mod native;
+mod selection;
 mod trial;
 
 pub use trial::{SaveError, Trial};
@@ -291,11 +292,10 @@ fn erase(bytes: &mut [u8]) {
 pub struct History {
     control: Arc<Control>,
     separate: Choices,
-    boot: u128,
+    selection: selection::Selection,
     timebase: Timebase,
     began: Option<u64>,
     targets: Vec<Result<ProcessIdentity, Failure>>,
-    last: Option<Place>,
     scanner: native::Scanner,
     snapshots: Vec<Snapshot>,
     files: Vec<u8>,
@@ -338,12 +338,11 @@ impl History {
         Ok(Self {
             control: Arc::new(Control::new(choices)),
             separate: Choices::default(),
-            boot: reading.boot,
+            selection: selection::Selection::new(reading.boot),
             timebase,
             began: Some(reading.continuous_ns),
             snapshots: Vec::with_capacity(ticks * slots),
             targets,
-            last: None,
             scanner: native::Scanner::new(),
             files: Vec::with_capacity(if choices.files { BYTES } else { 0 }),
             network: Vec::with_capacity(if choices.network { BYTES } else { 0 }),
@@ -404,38 +403,24 @@ impl History {
             return;
         }
 
-        let Some(place) = place_of(position, second) else {
+        if self
+            .began
+            .is_none_or(|began| second.tick.continuous_ns < began)
+        {
+            return;
+        }
+
+        let Some(place) = self.selection.select(position, second) else {
             return;
         };
-        if place.boot != self.boot
-            || self
-                .began
-                .is_none_or(|began| second.tick.continuous_ns < began)
-        {
-            return;
-        }
-        if let Some(last) = self.last
-            && (last.run != place.run || place.tick <= last.tick)
-        {
-            return;
-        }
-        self.last = Some(place);
-        for index in 0..self.targets.len() {
-            let Ok(identity) = self.targets[index] else {
-                continue;
-            };
-            if !second.processes.iter().any(|row| row.identity == identity) {
+
+        for index in 0..self.selection.processes.len() {
+            let identity = self.selection.processes[index];
+            // Automatic selection grants no access to the native scanner.
+            if !self.targets.contains(&Ok(identity)) {
                 continue;
             }
-            // The final usage reading has a process row even after exit.
-            // A PID alone could name a different lifetime in the same tick.
-            if second.events.iter().any(|event| {
-                event.identity.pid == identity.pid
-                    && event.identity.unique_id == identity.unique_id
-                    && matches!(event.kind, EventKind::Exit(_))
-            }) {
-                continue;
-            }
+
             if self.snapshots.len() == self.snapshots.capacity() {
                 return;
             }

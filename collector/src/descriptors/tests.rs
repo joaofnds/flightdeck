@@ -2,6 +2,7 @@ mod after_scan;
 pub(super) mod child;
 mod rows;
 mod saved;
+mod selection;
 mod workload;
 
 use super::*;
@@ -59,6 +60,45 @@ fn sample_enrolled(
         },
         second,
     )
+}
+
+#[test]
+fn a_live_sibling_in_the_same_tick_cannot_inherit_a_childs_grant() {
+    // Both children pass the OS ownership check. Only one was enrolled.
+    let mut enrolled = Workload::new();
+    let mut sibling = Workload::new();
+    let mut history = History::new(BOTH, &mut [enrolled.child()]).unwrap();
+    let allowed = history.enrollment()[0].unwrap();
+    let other = target(history.timebase, sibling.child()).unwrap();
+    let (position, second) = sample_enrolled(&[Ok(other), Ok(allowed)], 1);
+    let place = place_of(position, &second).unwrap();
+
+    history.record(position, &second);
+
+    for source in [Source::Files, Source::Network] {
+        assert!(history.report(place, allowed, source).unwrap().count > 0);
+        assert_eq!(history.report(place, other, source), Err(Gap::Missed));
+    }
+}
+
+#[test]
+fn two_live_identities_at_one_pid_leave_a_gap_even_for_an_enrolled_child() {
+    // A conflicting row must rule out the first match before any scan.
+    let mut child = Workload::new();
+    let mut history = History::new(BOTH, &mut [child.child()]).unwrap();
+    let (position, mut second) = sample(&history, 1);
+    let place = place_of(position, &second).unwrap();
+    let identity = history.enrollment()[0].unwrap();
+    let mut other = second.processes[0];
+    other.identity.unique_id += 1;
+    second.processes.push(other);
+
+    history.record(position, &second);
+
+    assert_eq!(
+        history.report(place, identity, Source::Files),
+        Err(Gap::Missed)
+    );
 }
 
 #[test]

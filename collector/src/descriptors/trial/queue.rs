@@ -1,7 +1,7 @@
 //! One producer and one worker per source. Only control requests use a
 //! channel. The scanner tries exactly one slot and never waits on the worker.
 use super::{Destination, Error, Gap, History, SaveError, Snapshot, Source};
-use crate::descriptors::{BYTES, Control, SECOND_NS, SECONDS, TARGETS, erase, trial_time};
+use crate::descriptors::{BYTES, Control, SECOND_NS, SECONDS, erase, trial_time};
 use recording_files::retention::ClockReading;
 use std::io;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -13,6 +13,9 @@ use std::time::Duration;
 mod pending;
 use pending::Pending;
 
+// The trial observed up to 915 live candidates in a tick. The child
+// allowlist limits native scans independently of this queue budget.
+const PROCESSES: usize = 1024;
 const SLOTS: usize = 4;
 const WAIT: Duration = Duration::from_secs(5);
 const MAINTENANCE: Duration = Duration::from_millis(500);
@@ -167,7 +170,10 @@ impl Queue {
     }
 
     fn push(&self, source: Source, snapshots: &[Snapshot], bytes: &[u8]) -> bool {
-        assert!(!snapshots.is_empty() && snapshots.len() <= TARGETS);
+        assert!(!snapshots.is_empty());
+        if snapshots.len() > PROCESSES {
+            return false;
+        }
         assert!(bytes.len() <= BYTES);
         let sent = self.sent.load(Ordering::Relaxed);
         let Ok(mut slot) = self.slots[sent % SLOTS].try_lock() else {
@@ -307,7 +313,7 @@ impl Writer {
             saves,
             clock: Box::new(clock),
             began,
-            slots: std::array::from_fn(|_| Mutex::new(Buffer::new(TARGETS))),
+            slots: std::array::from_fn(|_| Mutex::new(Buffer::new(PROCESSES))),
             sent: AtomicUsize::new(0),
             released: AtomicUsize::new(0),
             drain_until: AtomicUsize::new(usize::MAX),

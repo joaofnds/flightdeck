@@ -2,13 +2,13 @@
 //! so neither a lost offer nor an acknowledged save can leave a dangling offset.
 
 use super::super::{Batch, Process, Tick};
-use super::{BYTES, Buffer, Snapshot, Source, TARGETS, erase};
+use super::{BYTES, Buffer, PROCESSES, Snapshot, Source, erase};
 use crate::descriptors::{Gap, Span};
 use crate::usize_from_u32;
 use std::collections::HashMap;
 
 // A minute of observations plus the slots offered during its publication.
-pub(super) const ROWS: usize = (60 + super::SLOTS) * TARGETS;
+pub(super) const ROWS: usize = (super::super::TICKS_PER_MINUTE + super::SLOTS) * PROCESSES;
 
 const UNUSED: u32 = u32::MAX;
 const _: () = assert!(ROWS < 1 << u32::BITS);
@@ -24,14 +24,15 @@ impl Pending {
     pub(super) fn new() -> Self {
         Self {
             data: Batch {
-                // A sparse scan can produce a single process per tick.
-                ticks: Vec::with_capacity(ROWS),
+                // Reserve one tick per second of the trial. Even at higher
+                // cadence each nonempty tick costs at least one of ROWS.
+                ticks: Vec::with_capacity(super::SECONDS),
                 snapshots: Vec::with_capacity(ROWS),
                 indexes: Vec::with_capacity(ROWS),
                 bytes: Vec::with_capacity(BYTES),
             },
             consumed: 0,
-            latest: HashMap::with_capacity(TARGETS),
+            latest: HashMap::with_capacity(PROCESSES),
             spare: Vec::with_capacity(BYTES),
         }
     }
@@ -144,7 +145,7 @@ impl Pending {
         for &index in &data.indexes {
             let index = usize_from_u32(index);
             let pid = data.snapshots[index].identity.pid;
-            remember(&mut self.latest, pid, index);
+            self.latest.insert(pid, index);
         }
         erase(&mut data.bytes);
         data.bytes.clear();
@@ -186,16 +187,11 @@ fn append_process(
         bytes: span.bytes,
     });
     if share {
-        remember(latest, pid, index);
+        // Each key names a pending snapshot, so ROWS also bounds the
+        // index. A new PID must not evict other processes' shared lists.
+        latest.insert(pid, index);
     }
     Ok(index)
-}
-
-fn remember(latest: &mut HashMap<i32, usize>, pid: i32, index: usize) {
-    if latest.len() == TARGETS && !latest.contains_key(&pid) {
-        latest.clear();
-    }
-    latest.insert(pid, index);
 }
 
 // A suffix can still name any earlier process, even one first seen in

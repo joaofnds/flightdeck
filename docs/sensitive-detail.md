@@ -143,9 +143,16 @@ save a controlled child's observations in two private archives, reopen them
 and read the child's held process card. The ordinary collector and the
 installed app still leave both choices off.
 
-The trial accepts up to eight child processes. Each successful append supplies
-the boot, run, part, tick and wall time. The process row must match the enrolled
-PID, kernel unique ID, image version and start time. The scanner checks ownership
+Each successful append supplies the boot, run, part, tick and wall time.
+The [selector](../collector/src/descriptors/selection.rs) takes candidates
+from that tick's process rows. It excludes invalid PIDs, unknown kernel IDs
+and exits identified by the final read or its watch. A replacement at the
+same PID can qualify. If surviving rows repeat a PID or kernel ID, all rows
+in that conflict are skipped.
+
+The trial scans only enrolled children. It has eight enrollment slots.
+A child exiting does not free its slot. The process row must match the
+enrolled PID, kernel unique ID, image version and start time. The scanner checks ownership
 and creation before and after the read. It discards late results once a second
 has elapsed since sampling began. A hold uses the exact place and identity read
 back by the [incident reader](../recording_files/src/read/incident.rs).
@@ -198,9 +205,12 @@ The scanner keeps the latest verified list per child and choice and reports
 the current attempt, including failures. Look up earlier saved observations
 in the archive. The writer shares identical lists within pending work when
 the grant covers the trial. It releases each published prefix, preserving
-any rows still needed by later ticks. A minute of observations plus four
-in-flight ticks fits at the eight-child limit, subject to the byte limit.
-A full buffer reports a gap.
+any rows still needed by later ticks. Each writer accepts up to 1,024
+processes per tick and 65,536 pending observations, enough for a minute
+plus four full ticks, subject to the byte limit. An oversized offer leaves
+a gap for the whole tick for that choice.
+The [scale tests](../collector/src/descriptors/trial/queue/tests/scale.rs)
+generate file and socket records for the selected identities in memory.
 
 Both writers can accept a save at the same tick. Within one trial, only
 one writer at a time builds and publishes a batch and releases its saved
@@ -212,7 +222,8 @@ never waits for a turn.
 After handoff, each writer keeps the recording position, sample time and
 verified interval once per tick. Each process needs at most 64 bytes for
 its identity, coverage or gap, count and list location. The writer reserves
-room for one tick per process entry because a scan may find just one child.
+one tick per second of the ten-minute trial. Each pending tick and each
+entry in the index of latest lists requires at least one observation.
 When the grant is shorter than the trial, the writer releases all lists
 for an expired tick before admitting the next one.
 

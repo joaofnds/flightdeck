@@ -1,3 +1,5 @@
+mod scale;
+
 use super::*;
 use crate::descriptors::Trial;
 use crate::descriptors::{Choices, Coverage, Detail, Interval, Span, rows};
@@ -446,10 +448,10 @@ fn discarding_a_prefix_keeps_the_last_version_for_every_child() {
     // All children change their lists before a partial save. A repeat of the
     // newer tick must share those lists even when the index is at capacity.
     let mut pending = Pending::new();
-    let mut slot = Buffer::new(TARGETS);
+    let mut slot = Buffer::new(PROCESSES);
     for second in 1..=4 {
         let version = u8::try_from(second.min(3_u64)).unwrap();
-        for index in 0..TARGETS {
+        for index in 0..PROCESSES {
             let mut row = tick(second, 0..1);
             row.identity.pid += i32::try_from(index).unwrap();
             slot.copy_tick(Source::Files, &[row], &[version]);
@@ -457,11 +459,11 @@ fn discarding_a_prefix_keeps_the_last_version_for_every_child() {
         pending.append(Source::Files, &mut slot, true);
         slot.clear();
         if second == 3 {
-            pending.discard(TARGETS);
+            pending.discard(PROCESSES);
         }
     }
 
-    assert_eq!(pending.data.bytes.len(), 2 * TARGETS);
+    assert_eq!(pending.data.bytes.len(), 2 * PROCESSES);
 }
 
 #[test]
@@ -482,11 +484,10 @@ fn expired_lists_give_back_their_space_before_the_next_scan() {
     let mut history = History {
         control: Arc::new(Control::new(choices)),
         separate: choices,
-        boot: 1,
+        selection: crate::descriptors::selection::Selection::new(1),
         timebase: crate::clock::Timebase::read().unwrap(),
         began: Some(SECOND_NS),
         targets: Vec::new(),
-        last: None,
         scanner: crate::descriptors::native::Scanner::new(),
         snapshots: vec![tick(2, 0..3)],
         files: b"old".to_vec(),
@@ -672,9 +673,9 @@ fn an_expired_tick_releases_all_its_lists_in_the_same_drain() {
 
 fn full_minute() -> Pending {
     let mut pending = Pending::new();
-    let mut slot = Buffer::new(TARGETS);
+    let mut slot = Buffer::new(PROCESSES);
     for second in 60..120 {
-        for index in 0..TARGETS {
+        for index in 0..PROCESSES {
             let mut row = tick(second, 0..1);
             row.identity.pid += i32::try_from(index).unwrap();
             slot.copy_tick(Source::Files, &[row], b"x");
@@ -691,8 +692,8 @@ fn a_stable_minute_keeps_one_record_per_process_and_every_tick() {
     let pending = full_minute();
 
     assert_eq!(pending.data.ticks.len(), 60);
-    assert_eq!(pending.data.snapshots.len(), TARGETS);
-    assert_eq!(pending.data.indexes.len(), 60 * TARGETS);
+    assert_eq!(pending.data.snapshots.len(), PROCESSES);
+    assert_eq!(pending.data.indexes.len(), 60 * PROCESSES);
 }
 
 #[test]
@@ -812,7 +813,7 @@ fn a_partial_save_preserves_identity_coverage_and_gaps_in_the_suffix() {
         pending.append(Source::Files, &mut slot, true);
         slot.clear();
     }
-    let mut destination = suffix_destination();
+    let mut destination = file_destination("suffix");
 
     pending.discard(2);
     // A temporary resource refusal before publication must leave the suffix retryable.
@@ -854,8 +855,8 @@ fn a_partial_save_preserves_identity_coverage_and_gaps_in_the_suffix() {
     assert_eq!(lookup(&reused), Err(Error::Missing));
 }
 
-fn suffix_destination() -> Destination {
-    let root = scratch::directory().join("suffix");
+fn file_destination(name: &str) -> Destination {
+    let root = scratch::directory().join(name);
     std::fs::DirBuilder::new()
         .mode(0o700)
         .create(&root)
@@ -884,9 +885,9 @@ fn every_list_can_change_until_the_pending_queue_is_full() {
     // Change every path at every tick and retain all scans up to the
     // save boundary plus the four slots the scanner can still offer.
     let mut pending = Pending::new();
-    let mut slot = Buffer::new(TARGETS);
-    for second in 1..=pending::ROWS / TARGETS {
-        for index in 0..TARGETS {
+    let mut slot = Buffer::new(PROCESSES);
+    for second in 1..=pending::ROWS / PROCESSES {
+        for index in 0..PROCESSES {
             let mut row = tick(u64::try_from(second).unwrap(), 0..1);
             row.identity.pid += i32::try_from(index).unwrap();
             row.identity.unique_id += u64::try_from(index).unwrap();
@@ -898,8 +899,8 @@ fn every_list_can_change_until_the_pending_queue_is_full() {
 
     assert_eq!(pending.data.indexes.len(), pending::ROWS);
     assert_eq!(pending.data.snapshots.len(), pending::ROWS);
-    pending.discard(60 * TARGETS);
-    assert_eq!(pending.data.offered(), SLOTS * TARGETS);
-    assert_eq!(pending.data.bytes.len(), SLOTS * TARGETS);
-    assert_eq!(&pending.data.bytes[..TARGETS], &[61; TARGETS]);
+    pending.discard(60 * PROCESSES);
+    assert_eq!(pending.data.offered(), SLOTS * PROCESSES);
+    assert_eq!(pending.data.bytes.len(), SLOTS * PROCESSES);
+    assert_eq!(&pending.data.bytes[..PROCESSES], &[61; PROCESSES]);
 }
