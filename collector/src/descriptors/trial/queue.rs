@@ -6,7 +6,7 @@ use recording_files::retention::ClockReading;
 use std::io;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -15,6 +15,8 @@ use pending::Pending;
 
 const SLOTS: usize = 4;
 const WAIT: Duration = Duration::from_secs(5);
+const MAINTENANCE: Duration = Duration::from_millis(500);
+const _: () = assert!(MAINTENANCE.as_millis() * 2 == 1_000);
 type Reply = Result<(), SaveError>;
 
 pub(super) struct Writer {
@@ -40,6 +42,7 @@ enum Command {
 
 struct Queue {
     control: Arc<Control>,
+    saves: Arc<Saves>,
     clock: Box<dyn Fn() -> Option<u64> + Send + Sync>,
     began: u64,
     retention_ns: u64,
@@ -48,6 +51,60 @@ struct Queue {
     sent: AtomicUsize,
     released: AtomicUsize,
     drain_until: AtomicUsize,
+}
+
+// Only the two workers of one trial compete for space to encode a minute.
+// Never hold the mutex during I/O or maintenance.
+#[derive(Default)]
+pub(super) struct Saves {
+    active: Mutex<bool>,
+    finished: Condvar,
+    #[cfg(test)]
+    waiting: Option<SyncSender<()>>,
+}
+
+struct Saving<'a>(&'a Saves);
+
+impl Saves {
+    fn begin(&self, mut maintain: impl FnMut() -> Reply) -> Result<Saving<'_>, SaveError> {
+        // A caller timeout leaves the original request outstanding. While
+        // waiting, keep the same expiry and withdrawal checks as an idle
+        // worker. Even a trial just started expires after this many waits.
+        #[cfg(test)]
+        let mut waiting = self.waiting.as_ref();
+        for _ in 0..SECONDS * 2 {
+            let active = self
+                .active
+                .lock()
+                .map_err(|_| SaveError::Storage(Error::Storage))?;
+            #[cfg(test)]
+            if *active && let Some(ready) = waiting.take() {
+                ready.try_send(()).unwrap();
+            }
+            let (mut active, _) = self
+                .finished
+                .wait_timeout_while(active, MAINTENANCE, |busy| *busy)
+                .map_err(|_| SaveError::Storage(Error::Storage))?;
+            if !*active {
+                *active = true;
+                return Ok(Saving(self));
+            }
+            drop(active);
+            maintain()?;
+        }
+        Err(SaveError::Gap(Gap::Expired))
+    }
+}
+
+impl Drop for Saving<'_> {
+    fn drop(&mut self) {
+        let Ok(mut active) = self.0.active.lock() else {
+            unreachable!("save state poisoned while the worker was saving");
+        };
+        assert!(*active);
+        *active = false;
+        self.0.finished.notify_one();
+    }
 }
 
 struct Buffer {
@@ -234,6 +291,7 @@ impl Writer {
     pub(super) fn start(
         destination: Destination,
         control: Arc<Control>,
+        saves: Arc<Saves>,
         began: u64,
         clock: impl Fn() -> Option<u64> + Send + Sync + 'static,
     ) -> io::Result<Self> {
@@ -246,6 +304,7 @@ impl Writer {
             retention_ns: period.seconds().strict_mul(SECOND_NS),
             floor: AtomicU64::new(0),
             control,
+            saves,
             clock: Box::new(clock),
             began,
             slots: std::array::from_fn(|_| Mutex::new(Buffer::new(TARGETS))),
@@ -329,12 +388,16 @@ impl Writer {
     }
 
     pub(super) fn finish_save(&mut self) -> Reply {
+        self.finish_save_within(WAIT)
+    }
+
+    fn finish_save_within(&mut self, timeout: Duration) -> Reply {
         if !self.saving {
             return Err(SaveError::Gap(Gap::Missed));
         }
         let saved = self
             .replies
-            .recv_timeout(WAIT)
+            .recv_timeout(timeout)
             .map_err(|error| SaveError::Storage(wait_error(error)))?;
         self.saving = false;
         saved
@@ -422,15 +485,13 @@ impl Destination {
         // A flush wakes an idle writer immediately. Between flushes collect
         // new observations twice per second without any producer-side wake.
         for _ in 0..u32::MAX {
-            let command = inbox.recv_timeout(Duration::from_millis(500));
+            let command = inbox.recv_timeout(MAINTENANCE);
             queue.drain(&mut received, &mut pending, source);
             match command {
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) | Ok(Command::Close) => return,
                 Ok(Command::Save(now, end, overflow)) => {
-                    let result = self.flush(queue, &pending, &now, end, overflow);
-                    pending.discard(self.next);
-                    self.next = 0;
+                    let result = self.run_save(queue, &mut pending, &now, end, overflow);
                     queue.drain_until.store(usize::MAX, Ordering::Release);
                     queue.released.store(pending.consumed, Ordering::Release);
                     if !self.store.recording() {
@@ -470,6 +531,30 @@ impl Destination {
             }
         }
         panic!("descriptor trial exceeded its command bound");
+    }
+
+    fn run_save(
+        &mut self,
+        queue: &Queue,
+        pending: &mut Pending,
+        now: &ClockReading,
+        end: usize,
+        overflow: bool,
+    ) -> Reply {
+        let source = self.store.source();
+        let _saving = queue.saves.begin(|| {
+            if queue.maintain(source, pending) {
+                Ok(())
+            } else if queue.enabled(source) {
+                Err(SaveError::Gap(Gap::Expired))
+            } else {
+                Err(SaveError::Gap(Gap::Off))
+            }
+        })?;
+        let result = self.flush(queue, pending, now, end, overflow);
+        pending.discard(self.next);
+        self.next = 0;
+        result
     }
 
     fn flush(

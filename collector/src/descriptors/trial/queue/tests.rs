@@ -1,10 +1,13 @@
 use super::*;
+use crate::descriptors::Trial;
 use crate::descriptors::{Choices, Coverage, Detail, Interval, Span, rows};
+use crate::test_process::OwnedChild;
 use recording_files::lifecycle::sensitive::descriptors::Store;
 use recording_files::read::Place;
 use recording_files::retention::RetentionPeriod;
 use recording_files::second::ProcessIdentity;
 use std::os::unix::fs::DirBuilderExt;
+use std::process::Stdio;
 use std::sync::atomic::AtomicU64;
 
 fn at(second: u64) -> ClockReading {
@@ -54,7 +57,19 @@ fn tick(second: u64, bytes: std::ops::Range<usize>) -> Snapshot {
 }
 
 fn file_writer(root: &std::path::Path, control: Arc<Control>, clock: Arc<AtomicU64>) -> Writer {
-    let mut store = Store::start_minutes(root, Source::Files, 1, &at(1)).unwrap();
+    writer(root, Source::Files, control, Arc::default(), move || {
+        Some(clock.load(Ordering::Acquire))
+    })
+}
+
+fn writer(
+    root: &std::path::Path,
+    source: Source,
+    control: Arc<Control>,
+    saves: Arc<Saves>,
+    clock: impl Fn() -> Option<u64> + Send + Sync + 'static,
+) -> Writer {
+    let mut store = Store::start_minutes(root, source, 1, &at(1)).unwrap();
     let period = RetentionPeriod::from_seconds(60).unwrap();
     store.maintain(&at(1), period).unwrap();
     let enrollment = store.enroll_minutes().unwrap();
@@ -65,10 +80,153 @@ fn file_writer(root: &std::path::Path, control: Arc<Control>, clock: Arc<AtomicU
             next: 0,
         },
         control,
+        saves,
         SECOND_NS,
-        move || Some(clock.load(Ordering::Acquire)),
+        clock,
     )
     .unwrap()
+}
+
+#[test]
+fn only_writers_in_the_same_trial_share_a_turn() {
+    // Enroll both choices twice. A per-writer lock permits overlapping
+    // saves and a global lock would let one trial stall another.
+    let mut child = OwnedChild::spawn(std::process::Command::new("/bin/cat").stdin(Stdio::piped()));
+    let [first, second] = ["first-trial", "second-trial"].map(|name| {
+        let root = scratch::directory().join(name);
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&root)
+            .unwrap();
+        let files = Store::start_minutes(&root, Source::Files, 1, &at(1)).unwrap();
+        let network = Store::start_minutes(&root, Source::Network, 2, &at(1)).unwrap();
+        let trial = Trial::new([files, network], &mut [&mut child.child]).unwrap();
+        let [files, network] = &trial.stores;
+        assert!(Arc::ptr_eq(&files.queue.saves, &network.queue.saves));
+        Arc::clone(&files.queue.saves)
+    });
+
+    assert!(!Arc::ptr_eq(&first, &second));
+    drop(child.child.stdin.take());
+    assert!(child.wait(WAIT).success());
+}
+
+#[test]
+fn a_reply_timeout_preserves_the_pending_save_its_gap_and_the_next_byte_budget() {
+    // Overflow the paused writer, then stall it behind a network save.
+    // The later list fits only after the requested prefix is published.
+    let clock = Arc::new(AtomicU64::new(at(8).continuous_ns));
+    let (root, mut files, waiting) = waiting_writer("retry", clock);
+    let (mut network, resume) = saving_network(&root, &files);
+    let release = files.pause();
+    offer_large(&mut files, 2);
+    for second in 3..=6 {
+        let mut empty = tick(second, 0..0);
+        empty.files.count = 0;
+        empty.result.as_mut().unwrap().listed = 0;
+        files.offer(&mut [empty], &mut Vec::new(), 0);
+    }
+    assert!(files.overflow);
+    files.start_save(&at(8)).unwrap();
+    drop(release);
+    waiting.recv_timeout(WAIT).unwrap();
+    offer_large(&mut files, 7);
+
+    assert_eq!(
+        files.finish_save_within(Duration::ZERO),
+        Err(SaveError::Storage(Error::Busy))
+    );
+    assert_eq!(files.queue.released.load(Ordering::Acquire), 0);
+    resume.send(()).unwrap();
+    network.finish_save().unwrap();
+    assert_eq!(files.finish_save(), Err(SaveError::Gap(Gap::Full)));
+    assert_eq!(files.queue.released.load(Ordering::Acquire), 4);
+    files.start_save(&at(8)).unwrap();
+    files.finish_save().unwrap();
+    drop(files);
+    check_large_list(&root, 7);
+}
+
+fn saving_network(root: &std::path::Path, files: &Writer) -> (Writer, SyncSender<()>) {
+    let (ready, saving) = sync_channel(1);
+    let (resume, paused) = sync_channel::<()>(1);
+    let paused = Mutex::new(paused);
+    let calls = Arc::new(AtomicUsize::new(2));
+    let clock = Arc::clone(&calls);
+    let mut network = writer(
+        root,
+        Source::Network,
+        Arc::clone(&files.queue.control),
+        Arc::clone(&files.queue.saves),
+        move || {
+            // After resuming, drain reads the clock once. Hold the next
+            // read inside flush so an early release of the turn is visible.
+            if clock.fetch_add(1, Ordering::Relaxed) == 1 {
+                ready.send(()).unwrap();
+                paused.lock().unwrap().recv_timeout(WAIT).unwrap();
+            }
+            Some(at(8).continuous_ns)
+        },
+    );
+    let release = network.pause();
+    calls.store(0, Ordering::Relaxed);
+    network.offer(&mut [tick(2, 0..0)], &mut Vec::new(), 0);
+    network.start_save(&at(8)).unwrap();
+    drop(release);
+    saving.recv_timeout(WAIT).unwrap();
+    (network, resume)
+}
+
+#[test]
+fn a_writer_rechecks_withdrawal_and_expiry_after_waiting_for_the_other_save() {
+    // Change the grant only after the tick has drained and the writer is
+    // waiting. Even an already accepted list must be withheld.
+    for (name, expected) in [("withdraw", Gap::Off), ("expire", Gap::Expired)] {
+        let clock = Arc::new(AtomicU64::new(at(6).continuous_ns));
+        let (root, mut files, waiting) = waiting_writer(name, Arc::clone(&clock));
+        let saves = Arc::clone(&files.queue.saves);
+        let network = saves.begin(|| unreachable!()).unwrap();
+        offer_large(&mut files, 2);
+        files.start_save(&at(6)).unwrap();
+        waiting.recv_timeout(WAIT).unwrap();
+        if expected == Gap::Off {
+            files.queue.control.revoke(Source::Files);
+        } else {
+            clock.store(at(601).continuous_ns, Ordering::Release);
+        }
+        assert_eq!(files.finish_save(), Err(SaveError::Gap(expected)));
+        assert_eq!(
+            std::fs::read_dir(root.join("trial-paths")).unwrap().count(),
+            1
+        );
+        files.revoke().unwrap();
+        drop(network);
+        assert_eq!(
+            std::fs::read_dir(root.join("trial-paths")).unwrap().count(),
+            0
+        );
+    }
+}
+
+fn waiting_writer(name: &str, clock: Arc<AtomicU64>) -> (std::path::PathBuf, Writer, Receiver<()>) {
+    let root = scratch::directory().join(name);
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&root)
+        .unwrap();
+    let control = Arc::new(Control::new(Choices {
+        files: true,
+        network: true,
+    }));
+    let (ready, waiting) = sync_channel(1);
+    let saves = Arc::new(Saves {
+        waiting: Some(ready),
+        ..Saves::default()
+    });
+    let files = writer(&root, Source::Files, control, saves, move || {
+        Some(clock.load(Ordering::Acquire))
+    });
+    (root, files, waiting)
 }
 
 #[test]

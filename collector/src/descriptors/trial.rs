@@ -13,6 +13,7 @@ use recording_files::retention::ClockReading;
 use recording_files::second::{ProcessIdentity, Second};
 use std::io;
 use std::process::Child;
+use std::sync::Arc;
 
 mod latest;
 mod queue;
@@ -68,10 +69,15 @@ impl<const SOURCES: usize> Trial<SOURCES> {
         let mut writers = Vec::with_capacity(SOURCES);
         let timebase = history.timebase;
         let began = history.began.ok_or(io::ErrorKind::InvalidInput)?;
+        let saves = Arc::new(queue::Saves::default());
         for destination in enrolled {
-            let writer = Writer::start(destination, history.control(), began, move || {
-                timebase.checked_nanoseconds(crate::clock::now())
-            })?;
+            let writer = Writer::start(
+                destination,
+                history.control(),
+                Arc::clone(&saves),
+                began,
+                move || timebase.checked_nanoseconds(crate::clock::now()),
+            )?;
             // With a shorter grant, each in-memory tick must be erasable
             // independently. The minute encoder still shares identical lists.
             match writer.source {

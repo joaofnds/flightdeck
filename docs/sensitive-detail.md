@@ -202,6 +202,13 @@ any rows still needed by later ticks. A minute of observations plus four
 in-flight ticks fits at the eight-child limit, subject to the byte limit.
 A full buffer reports a gap.
 
+Both writers can accept a save at the same tick. Within one trial, only
+one writer at a time builds and publishes a batch and releases its saved
+rows. The other keeps checking permission and expiry while it waits
+and checks again before saving. A caller timeout leaves the original
+request pending with its own byte budget and gap report. The scanner
+never waits for a turn.
+
 After handoff, each writer keeps the recording position, sample time and
 verified interval once per tick. Each process needs at most 64 bytes for
 its identity, coverage or gap, count and list location. The writer reserves
@@ -218,8 +225,9 @@ scan metadata, compression and the archive's working memory.
 
 The [trial](../collector/src/descriptors/trial.rs) can request a save at
 a minute boundary and continue scanning. A save covers only ticks accepted
-before the request. A second request returns busy until the caller collects
-the first result. Stopping waits for requested saves and discards unsaved ticks.
+before the request. Another request for the same choice returns busy until
+the caller collects the first result. Stopping waits for requested saves
+and discards unsaved ticks.
 The caller waits up to five seconds per writer reply. A timeout leaves the
 outcome unconfirmed. Revocation closes admission immediately and only
 reports success after deletion. The writer checks permission and elapsed
