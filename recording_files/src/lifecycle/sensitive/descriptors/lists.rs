@@ -8,7 +8,7 @@ use crate::names::Name;
 
 const OWNER: usize = 16 + 4 + 8 + 4 + 8;
 const SAMPLE: usize = 8 + 4 + 8;
-const OBSERVATION: usize = 8 + SAMPLE + 5 * 4 + 1;
+const OBSERVATION: usize = 8 + SAMPLE + Report::BYTES;
 pub(super) const HEADER: usize = OWNER + 16;
 const _: () = assert!(HEADER + 600 * OBSERVATION <= PAYLOAD_MAX);
 
@@ -61,7 +61,7 @@ fn append(bytes: &mut Vec<u8>, place: &Place, report: &Report) -> Result<(), Err
 
     bytes.extend_from_slice(&report.continuous_ns.to_le_bytes());
     bytes.extend_from_slice(&sample(place));
-    report.append(bytes);
+    bytes.extend_from_slice(&report.encoded());
 
     Ok(())
 }

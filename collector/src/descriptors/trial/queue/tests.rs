@@ -627,7 +627,7 @@ fn draining_uses_the_deadline_of_the_newly_published_tick() {
         .queue
         .drain(&mut received, &mut pending, Source::Files);
 
-    assert!(pending.data.snapshots[1].coverage.is_ok());
+    assert_eq!(pending.data.snapshots[1].coverage.listed, 2100);
     assert_eq!(pending.data.snapshots[1].count, 2100);
     assert!(pending.data.snapshots[0].bytes.is_empty());
 }
@@ -686,13 +686,13 @@ fn full_minute() -> Pending {
 }
 
 #[test]
-fn a_full_minute_keeps_at_most_64_bytes_per_process_outside_shared_timing() {
+fn a_stable_minute_keeps_one_record_per_process_and_every_tick() {
     // Exercise every process slot over a minute, including repeated lists.
     let pending = full_minute();
 
     assert_eq!(pending.data.ticks.len(), 60);
-    assert_eq!(pending.data.snapshots.len(), 60 * TARGETS);
-    assert!(size_of_val(&pending.data.snapshots[..]) <= 64 * 60 * TARGETS);
+    assert_eq!(pending.data.snapshots.len(), TARGETS);
+    assert_eq!(pending.data.indexes.len(), 60 * TARGETS);
 }
 
 #[test]
@@ -713,7 +713,7 @@ fn preparing_a_full_minute_allocates_at_most_once_for_rows_and_once_for_samples(
     let batch = &pending.data;
 
     let calls = crate::allocator_count::allocator_calls_in(|| {
-        let result = destination.save(&at(120), batch, batch.snapshots.len(), || Err(Error::Busy));
+        let result = destination.save(&at(120), batch, batch.offered(), || Err(Error::Busy));
         assert_eq!(result, Err(SaveError::Storage(Error::Busy)));
     });
 
@@ -786,4 +786,120 @@ fn a_saved_interval_spans_only_the_verified_processes_in_the_tick() {
     }
     assert_eq!(lookup(&missed), Err(Error::Missing));
     assert_eq!(lookup(&later).unwrap().interval, later.interval);
+}
+
+#[test]
+fn a_partial_save_preserves_identity_coverage_and_gaps_in_the_suffix() {
+    // Drop the first two ticks. The suffix still uses the second list after
+    // a gap, then has the same bytes with new coverage and a reused PID.
+    let mut pending = Pending::new();
+    let mut slot = Buffer::new(1);
+    let rows = shared_file();
+    let scan = |second| tick(second, 0..rows.len());
+    let mut old = scan(2);
+    let shared = scan(3);
+    let mut missed = scan(4);
+    let repeated = scan(5);
+    let mut changed = scan(6);
+    let mut reused = scan(7);
+    old.identity.unique_id -= 1;
+    missed.files.gap = Some(Gap::Full);
+    changed.result.as_mut().unwrap().listed += 1;
+    changed.result.as_mut().unwrap().denied = 1;
+    reused.identity.unique_id += 1;
+    for row in [&old, &shared, &missed, &repeated, &changed, &reused] {
+        slot.copy_tick(Source::Files, std::slice::from_ref(row), &rows);
+        pending.append(Source::Files, &mut slot, true);
+        slot.clear();
+    }
+    let mut destination = suffix_destination();
+
+    pending.discard(2);
+    // A temporary resource refusal before publication must leave the suffix retryable.
+    let staged = std::cell::Cell::new(false);
+    let first_attempt = destination.save(&at(8), &pending.data, 4, || {
+        if staged.replace(true) {
+            Err(Error::Busy)
+        } else {
+            Ok(at(8).continuous_ns)
+        }
+    });
+    assert_eq!(first_attempt, Err(SaveError::Storage(Error::Busy)));
+    assert_eq!(destination.next, 0);
+    pending.discard(destination.next);
+    let result = destination.save(&at(8), &pending.data, 4, || Ok(at(8).continuous_ns));
+
+    assert_eq!(result, Err(SaveError::Gap(Gap::Full)));
+    assert_eq!(destination.next, 4);
+    let mut lookup = |row: &Snapshot| {
+        destination.store.lookup_interval(
+            &at(8),
+            row.place,
+            row.identity,
+            row.sampled_ns,
+            |number, detail| {
+                assert_eq!(number, 3);
+                assert!(matches!(detail, Detail::File { inode: 23, .. }));
+            },
+        )
+    };
+    assert_eq!(lookup(&missed), Err(Error::Missing));
+    for row in [&repeated, &changed, &reused] {
+        let saved = lookup(row).unwrap();
+        assert_eq!(saved.coverage, row.result.unwrap());
+        assert_eq!(saved.interval, row.interval);
+        assert_eq!(saved.count, 1);
+    }
+    reused.identity = shared.identity;
+    assert_eq!(lookup(&reused), Err(Error::Missing));
+}
+
+fn suffix_destination() -> Destination {
+    let root = scratch::directory().join("suffix");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&root)
+        .unwrap();
+    let store = Store::start_minutes(&root, Source::Files, 1, &at(1)).unwrap();
+    Destination {
+        enrollment: store.enroll_minutes().unwrap(),
+        store,
+        next: 0,
+    }
+}
+
+fn shared_file() -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(128);
+    let file = Detail::File {
+        path: b"/shared",
+        device: 42,
+        inode: 23,
+    };
+    assert!(rows::append(&mut bytes, BYTES, 3, file));
+    bytes
+}
+
+#[test]
+fn every_list_can_change_until_the_pending_queue_is_full() {
+    // Change every path at every tick and retain all scans up to the
+    // save boundary plus the four slots the scanner can still offer.
+    let mut pending = Pending::new();
+    let mut slot = Buffer::new(TARGETS);
+    for second in 1..=pending::ROWS / TARGETS {
+        for index in 0..TARGETS {
+            let mut row = tick(u64::try_from(second).unwrap(), 0..1);
+            row.identity.pid += i32::try_from(index).unwrap();
+            row.identity.unique_id += u64::try_from(index).unwrap();
+            slot.copy_tick(Source::Files, &[row], &[u8::try_from(second).unwrap()]);
+        }
+        pending.append(Source::Files, &mut slot, true);
+        slot.clear();
+    }
+
+    assert_eq!(pending.data.indexes.len(), pending::ROWS);
+    assert_eq!(pending.data.snapshots.len(), pending::ROWS);
+    pending.discard(60 * TARGETS);
+    assert_eq!(pending.data.offered(), SLOTS * TARGETS);
+    assert_eq!(pending.data.bytes.len(), SLOTS * TARGETS);
+    assert_eq!(&pending.data.bytes[..TARGETS], &[61; TARGETS]);
 }

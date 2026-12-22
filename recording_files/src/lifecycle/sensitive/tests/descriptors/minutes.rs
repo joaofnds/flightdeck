@@ -1,5 +1,7 @@
 use super::*;
-use crate::lifecycle::sensitive::descriptors::minutes::{Interval, Observation, Sample};
+use crate::lifecycle::sensitive::descriptors::minutes::{
+    IndexedSample, Interval, Observation, Sample,
+};
 
 const OTHER: ProcessIdentity = ProcessIdentity {
     pid: 322,
@@ -128,17 +130,103 @@ fn cutoff() -> crate::retention::ClockReading {
     now
 }
 
+#[test]
+fn malformed_indexes_never_publish_the_valid_prefix() {
+    // Omit every observation, repeat one PID, or address past the table in the last tick.
+    let (scratch, _) = root();
+    let mut store = Store::start_minutes(&scratch.0, Source::Files, GRANT, &at(1)).unwrap();
+
+    for indexes in [&[][..], &[2, 2], &[1, 2], &[2, 3], &[u32::MAX]] {
+        let result = save_indexed_pair(&mut store, indexes, 4 * SECOND);
+        assert_eq!(result, Err(Error::Damaged), "indexes {indexes:?}");
+    }
+
+    save_pair(&mut store, &at(4)).unwrap();
+}
+
+#[test]
+fn an_expired_first_index_cannot_publish_its_file_on_retry() {
+    // Cross the first tick's deadline during sync. Keep only the two later observations.
+    let (scratch, _) = root();
+    let mut store = Store::start_minutes(&scratch.0, Source::Files, GRANT, &at(1)).unwrap();
+    store
+        .maintain(&at(1), RetentionPeriod::from_seconds(60).unwrap())
+        .unwrap();
+
+    save_indexed_pair(&mut store, &[2, 0], 62 * SECOND).unwrap();
+    drop(store);
+
+    let bytes = saved_bytes(&scratch.0);
+    assert_eq!(copies(&bytes, MARKER), 0);
+    assert_eq!(copies(&bytes, NEW), 1);
+    assert_eq!(copies(&bytes, SHARED), 1);
+}
+
+#[test]
+fn shared_process_indexes_write_the_same_minute_as_separate_observations() {
+    // The shared process comes first in memory but second in both recorded ticks.
+    let (plain, _) = root();
+    let mut store = Store::start_minutes(&plain.0, Source::Files, GRANT, &at(1)).unwrap();
+    save_pair(&mut store, &at(4)).unwrap();
+    drop(store);
+    let (indexed, _) = root();
+    let mut store = Store::start_minutes(&indexed.0, Source::Files, GRANT, &at(1)).unwrap();
+
+    save_indexed_pair(&mut store, &[2, 0], 4 * SECOND).unwrap();
+    drop(store);
+
+    assert_eq!(saved_bytes(&indexed.0), saved_bytes(&plain.0));
+}
+
+fn save_indexed_pair(store: &mut Store, last: &[u32], publication_ns: u64) -> Result<(), Error> {
+    let mut before = Vec::with_capacity(128);
+    let mut after = Vec::with_capacity(128);
+    let mut shared = Vec::with_capacity(128);
+    let processes = [
+        observation(OTHER, SHARED, &mut shared),
+        observation(PROCESS, MARKER, &mut before),
+        observation(PROCESS, NEW, &mut after),
+    ];
+    let samples = [
+        IndexedSample {
+            sample: Sample {
+                place: PLACE,
+                sampled_ns: SECOND,
+                interval: FIRST,
+                processes: &processes,
+            },
+            indexes: &[1, 0],
+        },
+        IndexedSample {
+            sample: Sample {
+                place: LATER,
+                sampled_ns: 3 * SECOND,
+                interval: LAST,
+                processes: &processes,
+            },
+            indexes: last,
+        },
+    ];
+    store.save_indexed_minute_checked(&store.enroll_minutes()?, &at(4), &samples, || {
+        Ok(publication_ns)
+    })
+}
+
 fn saved_bytes(root: &std::path::Path) -> Vec<u8> {
+    saved_at(root, LAST.first_ns)
+}
+
+fn saved_at(root: &std::path::Path, key: u64) -> Vec<u8> {
     use crate::compression::Decompressor;
     use crate::directory::Directory;
     use crate::lifecycle::sensitive::storage::{Layout, Storage};
 
     let directory = Directory::open(root).unwrap();
     let mut storage = Storage::open(&directory, Source::Files, Layout::Minutes).unwrap();
-    assert_eq!(storage.times().unwrap(), (vec![LAST.first_ns], true));
+    assert_eq!(storage.times().unwrap(), (vec![key], true));
     let state = storage.saved().unwrap().unwrap();
     storage
-        .reveal(&state, LAST.first_ns, |frame| {
+        .reveal(&state, key, |frame| {
             let length = u32::from_le_bytes(*frame.first_chunk().unwrap());
             assert!(length < 4096);
             let mut bytes = vec![0; usize::try_from(length).unwrap()];
@@ -419,27 +507,28 @@ fn a_wholly_expired_sample_is_distinct_from_a_missing_scan() {
     assert_eq!(result, Err(Error::Expired));
 }
 
-fn damaged(mutate: impl FnOnce(&mut Vec<u8>)) {
+fn replace_minute(directory: &crate::directory::Directory, key: u64, bytes: &[u8]) {
     use crate::compression::Compressor;
     use crate::lifecycle::sensitive::storage::{Layout, Storage};
 
+    let mut packed = vec![0; 8192];
+    let length = Compressor::new(1, 4096)
+        .compress(bytes, &mut packed[4..])
+        .unwrap();
+    packed[..4].copy_from_slice(&u32::try_from(bytes.len()).unwrap().to_le_bytes());
+    let storage = Storage::open(directory, Source::Files, Layout::Minutes).unwrap();
+    let state = storage.saved().unwrap().unwrap();
+    storage.replace(&state, key, &packed[..4 + length]).unwrap();
+}
+
+fn damaged(mutate: impl FnOnce(&mut Vec<u8>)) {
     let (scratch, directory) = root();
     let mut store = Store::start_minutes(&scratch.0, Source::Files, GRANT, &at(1)).unwrap();
     save_pair(&mut store, &at(4)).unwrap();
     drop(store);
     let mut bytes = saved_bytes(&scratch.0);
     mutate(&mut bytes);
-    let mut packed = vec![0; 8192];
-    let length = Compressor::new(1, 4096)
-        .compress(&bytes, &mut packed[4..])
-        .unwrap();
-    packed[..4].copy_from_slice(&u32::try_from(bytes.len()).unwrap().to_le_bytes());
-    let storage = Storage::open(&directory, Source::Files, Layout::Minutes).unwrap();
-    let state = storage.saved().unwrap().unwrap();
-    storage
-        .replace(&state, LAST.first_ns, &packed[..4 + length])
-        .unwrap();
-    drop(storage);
+    replace_minute(&directory, LAST.first_ns, &bytes);
 
     let result = Store::open_minutes(
         &scratch.0,
@@ -457,6 +546,57 @@ fn damaged(mutate: impl FnOnce(&mut Vec<u8>)) {
             .join(LAST.first_ns.to_string())
             .exists()
     );
+}
+
+fn save_empty_list(store: &mut Store, second: u64) -> Result<(), Error> {
+    let time = at(second);
+    let sample = Sample {
+        place: Place {
+            tick: second,
+            wall_ns: time.wall_ns,
+            ..PLACE
+        },
+        sampled_ns: time.continuous_ns,
+        interval: Interval {
+            first_ns: time.continuous_ns,
+            last_ns: time.continuous_ns,
+        },
+        processes: &[Observation {
+            identity: PROCESS,
+            coverage: Coverage::default(),
+            count: 0,
+            rows: &[],
+        }],
+    };
+    store.save_minute(&store.enroll()?, &time, &[sample])
+}
+
+#[test]
+fn appending_checks_the_owner_even_when_no_previous_rows_are_kept() {
+    // Far from expiry, maintenance checks only the envelope. Keep it valid
+    // but clear the PID after the run, tick, list ordinal and report.
+    let (scratch, directory) = root();
+    let mut store = Store::start_minutes(&scratch.0, Source::Files, GRANT, &at(1)).unwrap();
+    save_empty_list(&mut store, 90).unwrap();
+    drop(store);
+    let key = 90 * SECOND;
+    let mut bytes = saved_at(&scratch.0, key);
+    let pid = 16 + 48 + 4 + 21;
+    assert_eq!(&bytes[pid..pid + 4], &PROCESS.pid.to_le_bytes());
+    bytes[pid..pid + 4].fill(0);
+    replace_minute(&directory, key, &bytes);
+    let mut store = Store::open_minutes(
+        &scratch.0,
+        Source::Files,
+        GRANT,
+        &at(91),
+        RetentionPeriod::DEFAULT,
+    )
+    .unwrap();
+
+    let result = save_empty_list(&mut store, 150);
+
+    assert_eq!(result, Err(Error::Damaged));
 }
 
 #[test]
@@ -545,6 +685,25 @@ fn a_files_grant_cannot_publish_or_delete_network_observations() {
 
 #[cfg(feature = "capacity")]
 mod capacity;
+
+#[test]
+fn a_failed_minute_mapping_leaves_the_store_usable() {
+    // Fail the write before publication, retry it and fail a read without losing the minute.
+    use crate::open_file::FAIL_MAP;
+    let (scratch, _) = root();
+    let mut store = Store::start_minutes(&scratch.0, Source::Files, GRANT, &at(1)).unwrap();
+    FAIL_MAP.set(1);
+    assert_eq!(save_pair(&mut store, &at(4)), Err(Error::Busy));
+    save_pair(&mut store, &at(4)).unwrap();
+    // Let retention check the minute first, then refuse the actual lookup.
+    FAIL_MAP.set(2);
+
+    let result = store.lookup_interval(&at(4), PLACE, PROCESS, SECOND, |_, _| panic!());
+    drop(store);
+
+    assert_eq!(result, Err(Error::Busy));
+    assert_eq!(copies(&saved_bytes(&scratch.0), NEW), 1);
+}
 
 #[test]
 fn a_prepared_minute_cannot_outlive_the_grant_or_the_retention_window() {

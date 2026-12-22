@@ -6,12 +6,13 @@ use crate::compression::{Compressor, Decompressor};
 use crate::convert::{u32_from_usize, usize_from_u32};
 use crate::lifecycle::sensitive::descriptors::read_count;
 use crate::lifecycle::sensitive::storage::MINUTE_MAX;
+use crate::open_file::Rows;
 use std::collections::{HashMap, HashSet};
 
 const DECODED_MAX: usize = 8 * 1024 * 1024;
 const PROCESSES_MAX: usize = 12_000;
 const OWNER: usize = 4 + 8 + 4 + 8;
-const OBSERVATION: usize = 4 + 5 * 4 + 1;
+const OBSERVATION: usize = 4 + Report::BYTES;
 const TICK: usize = 4 + 5 * 8 + 4;
 
 pub(super) struct Tick<'a> {
@@ -21,11 +22,21 @@ pub(super) struct Tick<'a> {
     pub processes: Vec<Observation<'a>>,
 }
 
-pub(super) fn pack(source: Source, samples: &[Sample<'_>]) -> Result<Vec<u8>, Error> {
-    let mut bytes = samples.first().ok_or(Error::Expired)?.place.run.to_vec();
+// Scratch is reserved before publication. Busy lets the worker retry the
+// same batch. Storage could mean a rename succeeded before a failed sync.
+fn scratch(size: usize) -> Result<Rows<u8>, Error> {
+    Rows::mapped(size).map_err(|_| Error::Busy)
+}
+
+pub(super) fn pack(source: Source, samples: &[impl super::Input]) -> Result<Vec<u8>, Error> {
+    let first = samples.first().ok_or(Error::Expired)?.sample();
+    let mut bytes = scratch(DECODED_MAX)?;
+    bytes.extend_from_slice(&first.place.run);
     let mut lists = HashMap::new();
-    for sample in samples {
-        if sample.processes.len() > PROCESSES_MAX || bytes.len() > DECODED_MAX - TICK {
+    for input in samples {
+        let sample = input.sample();
+        let count = input.count();
+        if count > PROCESSES_MAX || bytes.len() > DECODED_MAX - TICK {
             return Err(Error::Full);
         }
 
@@ -39,10 +50,14 @@ pub(super) fn pack(source: Source, samples: &[Sample<'_>]) -> Result<Vec<u8>, Er
         ] {
             bytes.extend_from_slice(&value.to_le_bytes());
         }
-        bytes.extend_from_slice(&u32_from_usize(sample.processes.len()).to_le_bytes());
+        bytes.extend_from_slice(&u32_from_usize(count).to_le_bytes());
 
         let mut owners = Owners::default();
-        for process in sample.processes {
+        for position in 0..count {
+            let index = input
+                .indexes()
+                .map_or(position, |indexes| usize_from_u32(indexes[position]));
+            let process = sample.processes.get(index).ok_or(Error::Damaged)?;
             owners.insert(&process.identity)?;
             if process.rows.len() > DECODED_MAX || bytes.len() > DECODED_MAX - OBSERVATION {
                 return Err(Error::Full);
@@ -55,7 +70,7 @@ pub(super) fn pack(source: Source, samples: &[Sample<'_>]) -> Result<Vec<u8>, Er
             let index = *lists.entry((owner, process.rows)).or_insert(next);
 
             bytes.extend_from_slice(&index.to_le_bytes());
-            report.append(&mut bytes);
+            bytes.extend_from_slice(&report.encoded());
             if index == next {
                 if bytes
                     .len()
@@ -112,13 +127,14 @@ impl Owners {
     }
 }
 
-pub(super) fn unpack(mut input: &[u8]) -> Result<Vec<u8>, Error> {
+pub(super) fn unpack(mut input: &[u8]) -> Result<Rows<u8>, Error> {
     let size = usize_from_u32(read_count(&mut input)?);
-    if size > DECODED_MAX {
+    if size == 0 || size > DECODED_MAX {
         return Err(Error::Damaged);
     }
 
-    let mut bytes = vec![0; size];
+    let mut bytes = scratch(size)?;
+    bytes.resize(size, 0);
     Decompressor::new()
         .decompress(input, &mut bytes)
         .map_err(|_| Error::Damaged)?;
@@ -141,11 +157,31 @@ pub(super) fn decode<'a>(
     source: Source,
     state: &Access,
     key: u64,
+    input: &'a [u8],
+) -> Result<Vec<Tick<'a>>, Error> {
+    read_ticks(source, state, key, input, Keep::All)
+}
+
+/// Every read validates the whole minute. Only lookups and a cut
+/// inside the minute need the processes after validation.
+#[derive(Clone, Copy)]
+pub(super) enum Keep {
+    All,
+    None,
+    Suffix,
+}
+
+pub(super) fn read_ticks<'a>(
+    source: Source,
+    state: &Access,
+    key: u64,
     mut input: &'a [u8],
+    keep: Keep,
 ) -> Result<Vec<Tick<'a>>, Error> {
     let run = take(&mut input)?;
     let mut ticks = Vec::new();
     let mut lists = Vec::new();
+    let mut trimming = false;
     for _ in 0..60 {
         if input.is_empty() {
             break;
@@ -164,16 +200,25 @@ pub(super) fn decode<'a>(
             last_ns: u64::from_le_bytes(take(&mut input)?),
         };
         let count = usize_from_u32(read_count(&mut input)?);
-        if count > PROCESSES_MAX || input.len() < count.strict_mul(OBSERVATION) {
+        if count == 0 || count > PROCESSES_MAX || input.len() < count.strict_mul(OBSERVATION) {
             return Err(Error::Damaged);
         }
 
-        let mut processes = Vec::with_capacity(count);
+        let expired = interval.first_ns < state.earliest_ns;
+        trimming |= expired;
+        let retain = match keep {
+            Keep::All => true,
+            Keep::None => false,
+            Keep::Suffix => trimming && !expired,
+        };
+        let mut processes = Vec::with_capacity(if retain { count } else { 0 });
         let mut owners = Owners::default();
         for _ in 0..count {
             let process = decode_process(source, interval, &mut lists, &mut input)?;
             owners.insert(&process.identity)?;
-            processes.push(process);
+            if retain {
+                processes.push(process);
+            }
         }
         ticks.push(Tick {
             place,
@@ -184,7 +229,8 @@ pub(super) fn decode<'a>(
     }
 
     let samples: Vec<_> = ticks.iter().map(Tick::sample).collect();
-    if !input.is_empty() || super::check(state, &samples).map_err(|_| Error::Damaged)? != key {
+    if !input.is_empty() || super::check_times(state, &samples).map_err(|_| Error::Damaged)? != key
+    {
         return Err(Error::Damaged);
     }
 

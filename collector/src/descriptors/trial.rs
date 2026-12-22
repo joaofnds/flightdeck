@@ -6,7 +6,9 @@ use super::{
 };
 use recording_files::lifecycle::AppendPosition;
 use recording_files::lifecycle::sensitive::Error;
-use recording_files::lifecycle::sensitive::descriptors::minutes::{Observation, Sample};
+use recording_files::lifecycle::sensitive::descriptors::minutes::{
+    IndexedSample, Observation, Sample,
+};
 use recording_files::lifecycle::sensitive::descriptors::{Enrollment, Store};
 use recording_files::read::Place;
 use recording_files::retention::ClockReading;
@@ -218,6 +220,7 @@ impl<const SOURCES: usize> Trial<SOURCES> {
 struct Batch {
     ticks: Vec<Tick>,
     snapshots: Vec<Process>,
+    indexes: Vec<u32>,
     bytes: Vec<u8>,
 }
 
@@ -225,12 +228,33 @@ struct Tick {
     place: Place,
     sampled_ns: u64,
     interval: Option<Interval>,
+    // Save requests count all offered scans. Only verified ones have indexes.
     end: usize,
+    verified: std::ops::Range<usize>,
+    gap: Option<Gap>,
+}
+
+impl Batch {
+    fn offered(&self) -> usize {
+        self.ticks.last().map_or(0, |tick| tick.end)
+    }
+
+    fn observations(&self) -> Vec<Observation<'_>> {
+        self.snapshots
+            .iter()
+            .map(|row| Observation {
+                identity: row.identity,
+                coverage: row.coverage,
+                count: row.count,
+                rows: &self.bytes[row.bytes.clone()],
+            })
+            .collect()
+    }
 }
 
 struct Process {
     identity: ProcessIdentity,
-    coverage: Result<Coverage, Gap>,
+    coverage: Coverage,
     count: u32,
     bytes: std::ops::Range<usize>,
 }
@@ -253,6 +277,7 @@ impl Destination {
         }
         let mut gap = None;
         let mut failure = None;
+        let observations = batch.observations();
         // Each batch consumes at least one tick.
         for _ in 0..count {
             let Some(first) = ticks.first() else { break };
@@ -266,10 +291,9 @@ impl Destination {
             ticks = rest;
             let next = minute[length - 1].end;
             assert!(next > self.next);
-            let mut observations = Vec::with_capacity(next - self.next);
-            let samples = save_samples(batch, minute, self.next, &mut observations, &mut gap);
+            let samples = save_samples(batch, minute, &observations, &mut gap);
             if let Some(last) = samples.last()
-                && last.interval.last_ns > now.continuous_ns
+                && last.sample.interval.last_ns > now.continuous_ns
             {
                 return Err(SaveError::Storage(Error::Denied));
             }
@@ -278,9 +302,12 @@ impl Destination {
                 ..*now
             };
             if !samples.is_empty()
-                && let Err(error) =
-                    self.store
-                        .save_minute_checked(&self.enrollment, &at, &samples, &current)
+                && let Err(error) = self.store.save_indexed_minute_checked(
+                    &self.enrollment,
+                    &at,
+                    &samples,
+                    &current,
+                )
             {
                 match error {
                     // Neither an expired nor an oversized batch should block a later one.
@@ -314,48 +341,32 @@ fn same_minute(first: &Tick, next: &Tick) -> bool {
         && next.sampled_ns.saturating_sub(first.sampled_ns) < MINUTE
 }
 
-fn save_samples<'a, 'rows>(
-    batch: &'rows Batch,
+fn save_samples<'a>(
+    batch: &'a Batch,
     ticks: &[Tick],
-    mut start: usize,
-    observations: &'a mut Vec<Observation<'rows>>,
+    observations: &'a [Observation<'a>],
     gap: &mut Option<Gap>,
-) -> Vec<Sample<'a>> {
-    // A gap consumes a snapshot but no observation. Record the compacted
-    // boundaries before borrowing slices from the finished minute.
-    let mut ends = [0; TICKS_PER_MINUTE];
-    for (index, tick) in ticks.iter().enumerate() {
-        for row in &batch.snapshots[start..tick.end] {
-            match row.coverage {
-                Ok(coverage) => observations.push(Observation {
-                    identity: row.identity,
-                    coverage,
-                    count: row.count,
-                    rows: &batch.bytes[row.bytes.clone()],
-                }),
-                Err(reason) => {
-                    gap.get_or_insert(reason);
-                }
-            }
-        }
-        ends[index] = observations.len();
-        start = tick.end;
-    }
-
+) -> Vec<IndexedSample<'a>> {
     let mut samples = Vec::with_capacity(ticks.len());
-    let mut first = 0;
-    for (tick, end) in ticks.iter().zip(ends) {
+    for tick in ticks {
+        if let Some(reason) = tick.gap {
+            gap.get_or_insert(reason);
+        }
+        let indexes = &batch.indexes[tick.verified.clone()];
         if let Some(interval) = tick.interval {
-            samples.push(Sample {
-                place: tick.place,
-                sampled_ns: tick.sampled_ns,
-                interval,
-                processes: &observations[first..end],
+            assert!(!indexes.is_empty());
+            samples.push(IndexedSample {
+                sample: Sample {
+                    place: tick.place,
+                    sampled_ns: tick.sampled_ns,
+                    interval,
+                    processes: observations,
+                },
+                indexes,
             });
         } else {
-            assert_eq!(first, end);
+            assert!(indexes.is_empty());
         }
-        first = end;
     }
     samples
 }

@@ -33,7 +33,7 @@ pub use reader::{
 pub(crate) use reader::{OpenRead, Visit};
 pub use rows::Rows;
 #[cfg(test)]
-pub(crate) use rows::{fail_next_release, fail_next_reuse, peak_mappings_in};
+pub(crate) use rows::{FAIL_MAP, fail_next_release, fail_next_reuse, peak_mappings_in};
 
 /// The magic an open file's header starts with.
 pub const OPEN_MAGIC: [u8; 8] = *b"FDOPEN03";

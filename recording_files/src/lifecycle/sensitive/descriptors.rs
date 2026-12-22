@@ -282,18 +282,23 @@ impl Store {
 }
 
 impl Report {
-    fn append(&self, bytes: &mut Vec<u8>) {
+    const BYTES: usize = 5 * 4 + 1;
+
+    fn encoded(&self) -> [u8; Self::BYTES] {
         let coverage = self.coverage;
-        for count in [
+        let counts = [
             coverage.listed,
             coverage.missed,
             coverage.denied,
             coverage.unsupported,
             self.count,
-        ] {
-            bytes.extend_from_slice(&count.to_le_bytes());
+        ];
+        let mut bytes = [0; Self::BYTES];
+        for (field, count) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(counts) {
+            field.copy_from_slice(&count.to_le_bytes());
         }
-        bytes.push(u8::from(coverage.truncated));
+        bytes[Self::BYTES - 1] = u8::from(coverage.truncated);
+        bytes
     }
 
     fn show(

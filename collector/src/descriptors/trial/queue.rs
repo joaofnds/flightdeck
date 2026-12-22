@@ -578,7 +578,7 @@ impl Destination {
             return Err(SaveError::Gap(Gap::Expired));
         }
         let count = end.strict_sub(pending.consumed);
-        if count > pending.data.snapshots.len() {
+        if count > pending.data.offered() {
             return Err(SaveError::Gap(Gap::Expired));
         }
         let saved = self.save(now, &pending.data, count, current);

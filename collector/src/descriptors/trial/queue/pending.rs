@@ -4,10 +4,14 @@
 use super::super::{Batch, Process, Tick};
 use super::{BYTES, Buffer, Snapshot, Source, TARGETS, erase};
 use crate::descriptors::{Gap, Span};
+use crate::usize_from_u32;
 use std::collections::HashMap;
 
 // A minute of observations plus the slots offered during its publication.
 pub(super) const ROWS: usize = (60 + super::SLOTS) * TARGETS;
+
+const UNUSED: u32 = u32::MAX;
+const _: () = assert!(ROWS < 1 << u32::BITS);
 
 pub(super) struct Pending {
     pub(super) data: Batch,
@@ -23,6 +27,7 @@ impl Pending {
                 // A sparse scan can produce a single process per tick.
                 ticks: Vec::with_capacity(ROWS),
                 snapshots: Vec::with_capacity(ROWS),
+                indexes: Vec::with_capacity(ROWS),
                 bytes: Vec::with_capacity(BYTES),
             },
             consumed: 0,
@@ -35,13 +40,14 @@ impl Pending {
         erase(&mut self.data.bytes);
         self.data.bytes.clear();
         self.data.snapshots.clear();
+        self.data.indexes.clear();
         self.data.ticks.clear();
         self.latest.clear();
     }
 
     pub(super) fn append(&mut self, source: Source, slot: &mut Buffer, share: bool) {
         let data = &mut self.data;
-        assert!(data.snapshots.len() + slot.snapshots.len() <= ROWS);
+        assert!(data.offered() + slot.snapshots.len() <= ROWS);
         for tick in slot.snapshots.chunk_by(|a, b| a.place == b.place) {
             self.append_tick(source, tick, &slot.bytes, share);
         }
@@ -51,45 +57,29 @@ impl Pending {
     fn append_tick(&mut self, source: Source, tick: &[Snapshot], payload: &[u8], share: bool) {
         let data = &mut self.data;
         let mut interval = None;
+        let mut gap = None;
+        let first = data.indexes.len();
         for row in tick {
-            let mut span = row.span(source).clone();
-            let bytes = &payload[span.bytes.clone()];
-            let previous = self
-                .latest
-                .get(&row.identity.pid)
-                .map(|&i| &data.snapshots[i]);
-            if share
-                && let Some(old) = previous
-                && row.identity == old.identity
-                && data.bytes[old.bytes.clone()] == *bytes
-            {
-                span.bytes = old.bytes.clone();
-            } else {
-                span.copy_into(bytes, &mut data.bytes);
-            }
-            let coverage = span.coverage(row.result);
-            // Only verified scans contribute to this source's time bounds.
-            if coverage.is_ok() {
-                interval.get_or_insert(row.interval).last_ns = row.interval.last_ns;
-            }
-            if share && coverage.is_ok() {
-                if self.latest.len() == TARGETS && !self.latest.contains_key(&row.identity.pid) {
-                    self.latest.clear();
+            match append_process(data, &mut self.latest, row, source, payload, share) {
+                Ok(index) => {
+                    interval.get_or_insert(row.interval).last_ns = row.interval.last_ns;
+                    let Ok(index) = u32::try_from(index) else {
+                        unreachable!("process index bounded by ROWS");
+                    };
+                    data.indexes.push(index);
                 }
-                self.latest.insert(row.identity.pid, data.snapshots.len());
+                Err(reason) => {
+                    gap.get_or_insert(reason);
+                }
             }
-            data.snapshots.push(Process {
-                identity: row.identity,
-                coverage,
-                count: span.count,
-                bytes: span.bytes,
-            });
         }
         data.ticks.push(Tick {
             place: tick[0].place,
             sampled_ns: tick[0].sampled_ns,
             interval,
-            end: data.snapshots.len(),
+            end: data.offered().strict_add(tick.len()),
+            verified: first..data.indexes.len(),
+            gap,
         });
     }
 
@@ -97,6 +87,7 @@ impl Pending {
     // Keep metadata so the save still reports expiry, including after a pause.
     pub(super) fn release_expired(&mut self, floor: u64) {
         let data = &mut self.data;
+        assert_eq!(data.indexes.len(), data.snapshots.len());
         let end = data
             .ticks
             .iter()
@@ -105,7 +96,7 @@ impl Pending {
                     .is_none_or(|interval| interval.first_ns < floor)
             })
             .last()
-            .map_or(0, |tick| tick.end);
+            .map_or(0, |tick| tick.verified.end);
         super::release_prefix(&mut data.snapshots, &mut data.bytes, end, |row| {
             &mut row.bytes
         });
@@ -119,16 +110,24 @@ impl Pending {
         self.consumed = self.consumed.strict_add(count);
         let ticks = data.ticks.partition_point(|tick| tick.end <= count);
         assert_eq!(data.ticks[ticks - 1].end, count);
+        if ticks == data.ticks.len() {
+            self.clear();
+            return;
+        }
+        let verified = data.ticks[ticks - 1].verified.end;
         data.ticks.drain(..ticks);
         for tick in &mut data.ticks {
             tick.end -= count;
+            tick.verified.start -= verified;
+            tick.verified.end -= verified;
         }
-        data.snapshots.drain(..count);
+        data.indexes.drain(..verified);
+        discard_unused(data);
         self.latest.clear();
         // Keep shared ranges intact even if their first use was in the saved prefix.
         // Old offsets name immutable lists, appended in scan order.
         let mut offsets = HashMap::new();
-        for (index, row) in data.snapshots.iter_mut().enumerate() {
+        for row in &mut data.snapshots {
             if row.bytes.is_empty() {
                 // Expiry can end at an empty list or just before it.
                 let at = self.spare.len();
@@ -141,13 +140,82 @@ impl Pending {
                 start..self.spare.len()
             });
             row.bytes = range.clone();
-            if self.latest.len() < TARGETS || self.latest.contains_key(&row.identity.pid) {
-                self.latest.insert(row.identity.pid, index);
-            }
+        }
+        for &index in &data.indexes {
+            let index = usize_from_u32(index);
+            let pid = data.snapshots[index].identity.pid;
+            remember(&mut self.latest, pid, index);
         }
         erase(&mut data.bytes);
         data.bytes.clear();
         std::mem::swap(&mut self.spare, &mut data.bytes);
+    }
+}
+
+fn append_process(
+    data: &mut Batch,
+    latest: &mut HashMap<i32, usize>,
+    row: &Snapshot,
+    source: Source,
+    payload: &[u8],
+    share: bool,
+) -> Result<usize, Gap> {
+    let mut span = row.span(source).clone();
+    let coverage = span.coverage(row.result)?;
+    let bytes = &payload[span.bytes.clone()];
+    let pid = row.identity.pid;
+    let previous = latest.get(&pid).copied().filter(|&index| {
+        let old = &data.snapshots[index];
+        share && row.identity == old.identity && data.bytes[old.bytes.clone()] == *bytes
+    });
+    if let Some(index) = previous {
+        let old = &data.snapshots[index];
+        if old.coverage == coverage && old.count == span.count {
+            return Ok(index);
+        }
+        span.bytes = old.bytes.clone();
+    } else {
+        span.copy_into(bytes, &mut data.bytes);
+        span.coverage(row.result)?;
+    }
+    let index = data.snapshots.len();
+    data.snapshots.push(Process {
+        identity: row.identity,
+        coverage,
+        count: span.count,
+        bytes: span.bytes,
+    });
+    if share {
+        remember(latest, pid, index);
+    }
+    Ok(index)
+}
+
+fn remember(latest: &mut HashMap<i32, usize>, pid: i32, index: usize) {
+    if latest.len() == TARGETS && !latest.contains_key(&pid) {
+        latest.clear();
+    }
+    latest.insert(pid, index);
+}
+
+// A suffix can still name any earlier process, even one first seen in
+// the acknowledged prefix. Keep the original order of surviving rows.
+fn discard_unused(data: &mut Batch) {
+    let mut positions = vec![UNUSED; data.snapshots.len()];
+    for &index in &data.indexes {
+        positions[usize_from_u32(index)] = 0;
+    }
+    let mut next = 0;
+    for (index, position) in positions.iter_mut().enumerate() {
+        if *position != UNUSED {
+            data.snapshots.swap(index, usize_from_u32(next));
+            *position = next;
+            next += 1;
+        }
+    }
+    data.snapshots.truncate(usize_from_u32(next));
+    for index in &mut data.indexes {
+        *index = positions[usize_from_u32(*index)];
     }
 }
 

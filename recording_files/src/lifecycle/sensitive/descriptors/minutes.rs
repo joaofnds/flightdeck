@@ -7,6 +7,7 @@ use super::{
     Coverage, Detail, Enrollment, Error, Layout, Place, ProcessIdentity, Report, Source, Store,
 };
 use crate::lifecycle::sensitive::storage::{Access, Storage};
+use crate::open_file::Rows;
 use crate::retention::{ClockReading, NANOSECONDS_PER_SECOND, RetentionPeriod};
 
 mod codec;
@@ -26,6 +27,43 @@ pub struct Sample<'a> {
     pub sampled_ns: u64,
     pub interval: Interval,
     pub processes: &'a [Observation<'a>],
+}
+
+/// Only the indexes identify observations made at this tick. The process
+/// table can also contain earlier or later observations of the same PID.
+pub struct IndexedSample<'a> {
+    pub sample: Sample<'a>,
+    pub indexes: &'a [u32],
+}
+
+trait Input {
+    fn sample(&self) -> &Sample<'_>;
+    fn indexes(&self) -> Option<&[u32]>;
+
+    fn count(&self) -> usize {
+        self.indexes()
+            .map_or(self.sample().processes.len(), <[u32]>::len)
+    }
+}
+
+impl Input for Sample<'_> {
+    fn sample(&self) -> &Sample<'_> {
+        self
+    }
+
+    fn indexes(&self) -> Option<&[u32]> {
+        None
+    }
+}
+
+impl Input for IndexedSample<'_> {
+    fn sample(&self) -> &Sample<'_> {
+        &self.sample
+    }
+
+    fn indexes(&self) -> Option<&[u32]> {
+        Some(self.indexes)
+    }
 }
 
 pub struct Observation<'a> {
@@ -91,6 +129,27 @@ impl Store {
         samples: &[Sample<'_>],
         continuous_now: impl Fn() -> Result<u64, Error>,
     ) -> Result<(), Error> {
+        self.save_batch(enrollment, now, samples, continuous_now)
+    }
+
+    /// Save a minute directly from a shared process table, in each tick's scan order.
+    pub fn save_indexed_minute_checked(
+        &mut self,
+        enrollment: &Enrollment,
+        now: &ClockReading,
+        samples: &[IndexedSample<'_>],
+        continuous_now: impl Fn() -> Result<u64, Error>,
+    ) -> Result<(), Error> {
+        self.save_batch(enrollment, now, samples, continuous_now)
+    }
+
+    fn save_batch(
+        &mut self,
+        enrollment: &Enrollment,
+        now: &ClockReading,
+        samples: &[impl Input],
+        continuous_now: impl Fn() -> Result<u64, Error>,
+    ) -> Result<(), Error> {
         if self.archive.storage.layout != Layout::Minutes
             || !enrollment.0.ptr_eq(&Arc::downgrade(&self.archive.session))
         {
@@ -98,13 +157,17 @@ impl Store {
         }
 
         let mut state = self.archive.write_access(now)?;
-        let key = check(&state, samples)?;
+        let key = check_times(&state, samples)?;
+        if samples.iter().any(|input| input.count() == 0) {
+            return Err(Error::Damaged);
+        }
         let mut remaining = retained(&state, samples)?;
         // Each retry drops at least one expired tick. Never stage a
         // shortened batch until the previous staging file has been removed.
         for _ in 0..remaining.len() {
             let storage = &mut self.archive.storage;
-            check_previous(storage, &state, &remaining[0])?;
+            let first = remaining[0].sample();
+            check_previous(storage, &state, first)?;
             let packed = codec::pack(self.source, remaining)?;
             if storage.saved()? != Some(state) {
                 return Err(Error::Denied);
@@ -116,7 +179,7 @@ impl Store {
                 if at.continuous_ns < state.last_ns {
                     return Err(Error::Denied);
                 }
-                if remaining[0].interval.first_ns < super::super::earliest(&at, state.period) {
+                if first.interval.first_ns < super::super::earliest(&at, state.period) {
                     return Err(Error::Expired);
                 }
                 Ok(())
@@ -200,7 +263,7 @@ fn check_previous(storage: &mut Storage, state: &Access, first: &Sample<'_>) -> 
     };
 
     let bytes = read(storage, state, key)?;
-    let ticks = codec::decode(storage.source, state, key, &bytes)?;
+    let ticks = codec::read_ticks(storage.source, state, key, &bytes, codec::Keep::None)?;
     let prior = ticks.last().ok_or(Error::Damaged)?;
     if !follows(&prior.sample(), first) {
         return Err(Error::Damaged);
@@ -217,8 +280,9 @@ fn follows(prior: &Sample<'_>, next: &Sample<'_>) -> bool {
 
 // A verified scan might have happened at the very first instant of the interval.
 // Apply the persisted floor even to batches queued before retention was shortened.
-fn retained<'a>(state: &Access, samples: &'a [Sample<'a>]) -> Result<&'a [Sample<'a>], Error> {
-    let first = samples.partition_point(|sample| sample.interval.first_ns < state.earliest_ns);
+fn retained<'a, T: Input>(state: &Access, samples: &'a [T]) -> Result<&'a [T], Error> {
+    let first =
+        samples.partition_point(|input| input.sample().interval.first_ns < state.earliest_ns);
     if first == samples.len() {
         return Err(Error::Expired);
     }
@@ -247,7 +311,7 @@ pub(in crate::lifecycle::sensitive) fn trim(
 
 fn trim_partial(storage: &Storage, state: &Access, key: u64) -> Result<(), Error> {
     let bytes = read(storage, state, key)?;
-    let ticks = codec::decode(storage.source, state, key, &bytes)?;
+    let ticks = codec::read_ticks(storage.source, state, key, &bytes, codec::Keep::Suffix)?;
     let samples: Vec<_> = ticks.iter().map(codec::Tick::sample).collect();
     let kept = retained(state, &samples)?;
     if kept.len() < samples.len() {
@@ -258,18 +322,19 @@ fn trim_partial(storage: &Storage, state: &Access, key: u64) -> Result<(), Error
     Ok(())
 }
 
-fn read(storage: &Storage, state: &Access, key: u64) -> Result<Vec<u8>, Error> {
+fn read(storage: &Storage, state: &Access, key: u64) -> Result<Rows<u8>, Error> {
     storage.reveal(state, key, codec::unpack)?
 }
 
-fn check(state: &Access, samples: &[Sample<'_>]) -> Result<u64, Error> {
-    let first = samples.first().ok_or(Error::Damaged)?;
+fn check_times(state: &Access, samples: &[impl Input]) -> Result<u64, Error> {
+    let first = samples.first().ok_or(Error::Damaged)?.sample();
     if samples.len() > 60 {
         return Err(Error::Full);
     }
 
     let mut previous: Option<&Sample<'_>> = None;
-    for sample in samples {
+    for input in samples {
+        let sample = input.sample();
         let interval = sample.interval;
         if sample.place.boot != state.boot
             || interval.first_ns < state.granted_ns
@@ -286,7 +351,6 @@ fn check(state: &Access, samples: &[Sample<'_>]) -> Result<u64, Error> {
             || interval.last_ns < interval.first_ns
             || interval.last_ns.strict_sub(sample.sampled_ns) >= NANOSECONDS_PER_SECOND
             || sample.sampled_ns.saturating_sub(first.sampled_ns) >= MINUTE
-            || sample.processes.is_empty()
             || previous.is_some_and(|prior| !follows(prior, sample))
         {
             return Err(Error::Damaged);
@@ -294,7 +358,12 @@ fn check(state: &Access, samples: &[Sample<'_>]) -> Result<u64, Error> {
         previous = Some(sample);
     }
 
-    Ok(samples.last().ok_or(Error::Damaged)?.interval.first_ns)
+    Ok(samples
+        .last()
+        .ok_or(Error::Damaged)?
+        .sample()
+        .interval
+        .first_ns)
 }
 
 impl Observation<'_> {
