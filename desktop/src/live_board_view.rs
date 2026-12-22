@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use super::{ChartLook, chart_cursor, chart_line_value};
 use crate::charts;
+use crate::charts::facts::line_mean;
 use crate::data::Panel;
 use crate::live_board::{
     FACTS_HEIGHT, Format, Frame, KEY_BESIDE_WIDTH, KEY_ROW, Key, Keyed, MODULE_PADDING, Module,
@@ -22,6 +23,7 @@ use crate::live_plot::Look;
 use crate::live_presentation::clock;
 use crate::live_projection::EVERYTHING_ROUTE;
 use crate::live_simple::SIMPLE_ROUTE;
+use crate::time_range::Range;
 
 /// How far past the window's edge a module is drawn, so one scrolled in is never blank.
 const VIEW_MARGIN: f32 = 60.0;
@@ -41,8 +43,9 @@ struct ChartText {
     /// The whole chart's reading, none where each line has its own in the key.
     reading: Option<String>,
     keys: Vec<KeyText>,
-    /// What macOS says of the same resource that the chart does not draw.
-    facts: Vec<(String, String)>,
+    /// What macOS says of the same resource that the chart does not draw, as the row under the
+    /// chart gives it. An empty row keeps its room, so that pointing at a second moves no plot.
+    facts: Option<Vec<(String, String)>>,
 }
 
 struct KeyText {
@@ -163,7 +166,7 @@ impl LiveDashboard {
         } = self.chart_look(panel);
         let format = Format::of(&panel.id);
         let text = self.board_chart_text(panel, index);
-        let frame = frame(module, (keyed(panel), format), !text.facts.is_empty());
+        let frame = frame(module, (keyed(panel), format), text.facts.is_some());
 
         let mut shown =
             crate::live_plot::Shown::new(Rc::clone(panel), inspection, Rc::clone(&hidden), time);
@@ -196,7 +199,8 @@ impl LiveDashboard {
             cx,
         );
         let heading = board_heading(panel, &text, &frame);
-        let facts = (!text.facts.is_empty()).then(|| board_facts(&text.facts));
+        let facts = text.facts.as_deref().filter(|facts| !facts.is_empty());
+        let facts = facts.map(board_facts);
 
         let mut parts = vec![
             heading.into_any_element(),
@@ -225,14 +229,18 @@ impl LiveDashboard {
                 .all(|line| line.values.iter().all(Option::is_none))
     }
 
-    /// What `line` of `panel` reads beside the plot: its point at `index`, or the newest second
-    /// where the page follows it and a point is the mean of many.
+    /// What `line` of `panel` reads beside the plot: its point at `index`, the newest second where
+    /// the page follows it and a point is the mean of many, or the mean of a range that names no
+    /// moment.
     pub(super) fn board_value(
         &self,
         panel: &Panel,
         line: usize,
         index: Option<usize>,
     ) -> Option<f32> {
+        if self.board_averages() {
+            return line_mean(panel, line);
+        }
         let name = &panel.lines.get(line)?.name;
         match self.files_board_now(&panel.id, name) {
             Some(now) => now.values.last().copied().flatten(),
@@ -269,11 +277,16 @@ impl LiveDashboard {
         ChartText {
             reading,
             keys,
-            facts: if self.simple_shown() {
-                Vec::new()
-            } else {
-                board_chart_facts(&panel.id, self.shown_summary())
-            },
+            facts: board_chart_facts(&panel.id, self.shown_summary())
+                .filter(|_| !self.simple_shown())
+                // macOS says them of a moment.
+                .map(|facts| {
+                    if self.board_averages() {
+                        Vec::new()
+                    } else {
+                        facts
+                    }
+                }),
         }
     }
 
@@ -306,8 +319,19 @@ impl LiveDashboard {
         self.preview.is_some() || self.displayed_pin().is_some()
     }
 
+    /// Whether the readings beside the charts are averages over the range: it ends where the user
+    /// put its end, and they named no second of it. A pause has the second it stopped at.
+    fn board_averages(&self) -> bool {
+        matches!(self.displayed_range(), Range::Between { .. })
+            && !self.board_second_named()
+            && !self.following_live_charts()
+    }
+
     /// When the readings beside the charts were taken.
     fn board_when(&self) -> String {
+        if self.board_averages() {
+            return "on average".into();
+        }
         if !self.board_second_named() {
             return if self.following_live_charts() {
                 "now".into()
@@ -388,7 +412,7 @@ impl LiveDashboard {
                     .keys
                     .iter()
                     .map(|key| serde_json::json!({"name": key.name, "reading": key.reading}));
-                let facts = text.facts.iter().map(
+                let facts = text.facts.iter().flatten().map(
                     |(label, reading)| serde_json::json!({"label": label, "reading": reading}),
                 );
                 serde_json::json!({
@@ -425,7 +449,8 @@ fn gigabytes(bytes: &Value) -> Option<f64> {
     Some(bytes.as_f64()? / 1_073_741_824.0)
 }
 
-fn board_chart_facts(chart: &str, summary: &Value) -> Vec<(String, String)> {
+/// None for a chart without a row of them.
+fn board_chart_facts(chart: &str, summary: &Value) -> Option<Vec<(String, String)>> {
     let short = |value: &Value| value.as_f64().and_then(|value| value.to_f32());
     match chart {
         id::CPU => {
@@ -436,7 +461,7 @@ fn board_chart_facts(chart: &str, summary: &Value) -> Vec<(String, String)> {
                 let busy = Format::Percent.short(short(&summary["cpu_level_percent"][index]));
                 facts.push((name.unwrap_or(fallback).to_owned(), busy));
             }
-            facts
+            Some(facts)
         }
         id::MEMORY => {
             let amount = |key: &str| {
@@ -453,14 +478,14 @@ fn board_chart_facts(chart: &str, summary: &Value) -> Vec<(String, String)> {
                 Some(_) => crate::live_views::pressure(&summary["pressure"]).to_lowercase(),
                 None => "–".into(),
             };
-            vec![
+            Some(vec![
                 ("Cached".into(), amount("memory_file_backed_bytes")),
                 ("Compressed".into(), amount("memory_compressed_bytes")),
                 ("Swap".into(), amount("swap_used_bytes")),
                 ("Pressure".into(), pressure),
-            ]
+            ])
         }
-        _ => Vec::new(),
+        _ => None,
     }
 }
 

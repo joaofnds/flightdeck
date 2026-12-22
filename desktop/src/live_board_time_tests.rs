@@ -22,6 +22,14 @@ impl Board {
         self.context.run_until_parked();
     }
 
+    /// Shows the stretch from `first` to `last`, as a drag across a chart does.
+    fn select(&mut self, first: u64, last: u64) {
+        self.page.update(&mut self.context, |page, cx| {
+            page.select_range(Range::Between { first, last }, cx);
+        });
+        self.context.run_until_parked();
+    }
+
     /// The first and last second the charts show, and whether they follow the newest.
     fn window(&self) -> (u64, u64, bool) {
         self.page.read_with(&self.context, |page, _| {
@@ -284,5 +292,34 @@ fn a_choice_from_the_list_closes_it(cx: &mut TestAppContext) {
 
     assert!(!board.shows("board-ranges"));
     assert_eq!(board.window(), (NEWEST - 59, NEWEST, true));
+    board.close();
+}
+
+#[gpui::test]
+fn a_picked_range_reads_its_averages(cx: &mut TestAppContext) {
+    // Goal: a range that ends in the past has no moment to read, so what stands beside a chart is
+    // its average, as in the table, and what macOS said at the range's end is left out.
+    // Method: choose the last four seconds, one of them missed, in whose last alone Surge used
+    // half a core.
+    let mut board = Board::open(cx, "board-time-averages");
+    assert!(board.shows("board-fact:Load:–"));
+
+    board.select(NEWEST - 3, NEWEST);
+
+    assert!(board.shows("board-key-reading:board-cpu:Surge:0.2"));
+    assert!(board.shows("board-key-reading:board-cpu:Steady:0.2"));
+    assert!(!board.shows("board-fact:Load:–"));
+    board.close();
+}
+
+#[gpui::test]
+fn a_pause_keeps_the_second_it_stopped_at(cx: &mut TestAppContext) {
+    // Goal: a pause stops the readings where they stood, and averages nothing.
+    // Method: pause the board at the second in which Surge used half a core.
+    let mut board = Board::open(cx, "board-time-pause-second");
+
+    board.press("board-follow");
+
+    assert!(board.shows("board-key-reading:board-cpu:Surge:0.5"));
     board.close();
 }

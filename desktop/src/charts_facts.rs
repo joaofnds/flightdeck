@@ -50,47 +50,24 @@ impl Mean {
 /// What line `line` of `panel` comes to on a plot `width` wide. A line drawn below zero reads as
 /// what it stands for, above it.
 pub(crate) fn line_facts(panel: &Panel, line: usize, width: Pixels) -> LineFacts {
-    let (Some(clock), Some(positions), Some(line)) = (
-        panel_clock(panel),
-        panel.positions.as_deref(),
-        panel.lines.get(line),
-    ) else {
+    let Some(clock) = panel_clock(panel) else {
         return LineFacts::default();
     };
 
-    let readings = ClockedReadings {
-        clock,
-        positions,
-        places: panel.places.as_deref(),
-        lower: 0,
-    };
     let window = clock.window.first..clock.window.first + clock.window.span;
     let mut mean = Mean::default();
-    let mut points = Drawn::new(clock.span_seconds(width), window.clone());
+    let mut points = Drawn::new(clock.span_seconds(width), window);
     let (mut seconds_read, mut seconds_active) = (0, 0);
-    let mut read_to = window.start;
-    for (index, value) in line.values.iter().enumerate() {
-        let Some((second, covered)) = readings.at(index) else {
+    for reading in line_readings(panel, line) {
+        seconds_read += reading.seconds;
+        let Some(value) = reading.value else {
             continue;
         };
-        // Runs whose clocks overlap read a second twice, and it counts once.
-        let start = covered.start.max(read_to);
-        let end = covered.end.min(window.end);
-        let read = value.is_some() || line.idle_at(index);
-        if start >= end || !window.contains(&second) || !read {
-            continue;
-        }
-        let seconds = end - start;
-        seconds_read += seconds;
-        read_to = end;
-
-        let Some(value) = value.map(f32::abs) else {
-            continue;
-        };
-        mean.add(value, seconds);
-        points.add(clock.span_index(second, points.seconds), value, seconds);
+        mean.add(value, reading.seconds);
+        let span = clock.span_index(reading.second, points.seconds);
+        points.add(span, value, reading.seconds);
         if value > 0.0 {
-            seconds_active += seconds;
+            seconds_active += reading.seconds;
         }
     }
 
@@ -100,6 +77,61 @@ pub(crate) fn line_facts(panel: &Panel, line: usize, width: Pixels) -> LineFacts
         seconds_read,
         seconds_active,
     }
+}
+
+/// The mean of what line `line` of `panel` read, as its `LineFacts` give it.
+pub(crate) fn line_mean(panel: &Panel, line: usize) -> Option<f32> {
+    let mut mean = Mean::default();
+    for reading in line_readings(panel, line) {
+        if let Some(value) = reading.value {
+            mean.add(value, reading.seconds);
+        }
+    }
+    mean.value()
+}
+
+/// One reading of a line, over the seconds of the window that it alone covers.
+struct LineReading {
+    /// The second it was taken in.
+    second: u64,
+    seconds: u64,
+    /// None where the line was read idle, which has no value.
+    value: Option<f32>,
+}
+
+/// What line `line` of `panel` read over the chart's window.
+fn line_readings(panel: &Panel, line: usize) -> impl Iterator<Item = LineReading> {
+    let read = panel_clock(panel).and_then(|clock| {
+        let readings = ClockedReadings {
+            clock,
+            positions: panel.positions.as_deref()?,
+            places: panel.places.as_deref(),
+            lower: 0,
+        };
+        Some((readings, panel.lines.get(line)?))
+    });
+    read.into_iter().flat_map(|(readings, line)| {
+        let window = readings.clock.window;
+        let window = window.first..window.first + window.span;
+        let mut read_to = window.start;
+        let values = line.values.iter().enumerate();
+        values.filter_map(move |(index, value)| {
+            let (second, covered) = readings.at(index)?;
+            // Runs whose clocks overlap read a second twice, and it counts once.
+            let start = covered.start.max(read_to);
+            let end = covered.end.min(window.end);
+            let read = value.is_some() || line.idle_at(index);
+            if start >= end || !window.contains(&second) || !read {
+                return None;
+            }
+            read_to = end;
+            Some(LineReading {
+                second,
+                seconds: end - start,
+                value: value.map(f32::abs),
+            })
+        })
+    })
 }
 
 /// The points a line draws, one at a time, and the highest of those gone by.

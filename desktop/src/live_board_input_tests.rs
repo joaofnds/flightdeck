@@ -145,7 +145,7 @@ fn pointing_at_a_missed_second_reads_a_dash(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn dragging_across_a_chart_shows_that_range_and_its_end(cx: &mut TestAppContext) {
+fn dragging_across_a_chart_shows_that_range(cx: &mut TestAppContext) {
     // Goal: a picked range shows itself, not the second the page stood at outside it.
     // Method: drag over the first five seconds, before Surge started, and read the table and the
     // processor's key.
