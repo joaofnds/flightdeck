@@ -745,9 +745,9 @@ impl Reader {
                 let read = self.file_opened(listing.day, &name).and_then(|file| {
                     listing.verify(&file, &name)?;
                     let reader = if matches!(name, FileName::Day { .. }) {
-                        &mut self.day
+                        self.day.taken()
                     } else {
-                        &mut self.hour
+                        self.hour.taken()
                     };
                     proof.read(reader, name, &file)
                 });
@@ -933,12 +933,13 @@ impl Reader {
         match name {
             FileName::Minute { .. } => self
                 .decoder
+                .taken()
                 .read_summaries_minute(&file, &name, &mut spans)?,
             FileName::Hour { .. } | FileName::Day { .. } => {
                 let reader = if matches!(name, FileName::Day { .. }) {
-                    &mut self.day
+                    self.day.taken()
                 } else {
-                    &mut self.hour
+                    self.hour.taken()
                 };
                 let sources = coverage.read(reader, name, &file)?;
                 coverage.missing(name, listing, plan, missing);

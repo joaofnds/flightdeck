@@ -13,14 +13,10 @@ use crate::names::FileName;
 use crate::open_file::DecodedFile;
 
 /// The buffers one file decodes through: a minute file's prefix, header and columns, the seconds
-/// and rows of a minute file, the header of an open file, and the grouping of a file's processes
-/// into Apps.
+/// and rows of a minute file, and the header of an open file.
 pub(super) struct FileDecoder {
     pub(super) minute: MinuteFile,
     pub(super) decoded: DecodedFile,
-    /// The grouping of a file's processes into Apps, made at the first read of Apps from rows,
-    /// since most readers read none.
-    pub(super) grouping: Option<AppGrouping>,
 }
 
 impl FileDecoder {
@@ -28,7 +24,6 @@ impl FileDecoder {
         Self {
             minute: MinuteFile::with_room(),
             decoded: DecodedFile::for_readings(),
-            grouping: None,
         }
     }
 
@@ -83,7 +78,10 @@ impl FileDecoder {
         for owner in asked {
             let selected =
                 (gather && matches!(owner.1, Owners::GroupsOf(_))).then_some(&mut selected);
-            let read = self.read_owners_minute(file, owner, points.kept_from, selected);
+            let mut read = self.read_owners_minute(file, owner, points.kept_from, selected);
+            if let Ok(owners) = &mut read {
+                owners.share_keys(minute.owners.last().map(Arc::as_ref));
+            }
             minute.owners_take(owner, read)?;
         }
         Ok(minute)

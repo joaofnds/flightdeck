@@ -109,6 +109,12 @@ impl FileOwners {
         matches!(&self.keys, Keys::Shared(keys) if !keys.is_empty())
     }
 
+    /// Takes the names `previous` holds too from it. A minute's measures rank nearly the same
+    /// Apps, and half an hour of a busy Mac held 160,000 names of a few hundred of them.
+    pub(in super::super) fn share_keys(&mut self, previous: Option<&Self>) {
+        self.keys = self.keys.share(previous.map(|file| &file.keys));
+    }
+
     pub(in super::super) fn share_cached(file: &mut Arc<Self>, previous: &Self) {
         let Some(keys) = file.keys.shared_again(&previous.keys) else {
             return;
@@ -117,9 +123,10 @@ impl FileOwners {
             unique.keys = keys;
             return;
         }
-        // A displayed chart can still own the old entry during a range change.
+        // A displayed chart can still own the old entry during a range change. Seconds a read
+        // kept in place of spans are few, and keep the names they have.
         let FileReadings::Packed(rows) = &file.readings else {
-            unreachable!("only packed files share keys");
+            return;
         };
         *file = Arc::new(Self {
             measure: file.measure,

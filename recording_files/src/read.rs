@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::{Arc, Weak};
 
 use crate::ReadError;
+use crate::apps::AppGrouping;
 use crate::apps::KeyKind;
 use crate::convert::usize_from_u32;
 use crate::directory::{Directory, Listing};
@@ -34,6 +35,7 @@ pub(crate) use evidence::Losses;
 pub mod incident;
 mod open_cache;
 mod plan;
+mod room;
 mod summaries;
 mod temperatures;
 pub use temperatures::{Temperature, Temperatures};
@@ -42,6 +44,7 @@ use apps::{FileOwners, OwnerMeasure, Owners};
 pub use apps::{OwnerLine, OwnerPoints, OwnerReading, RankedOwner, RankedOwners};
 use decoder::{FileDecoder, rows_owners};
 use plan::{Plan, Runs};
+use room::Room;
 
 #[cfg(test)]
 mod alone_tests;
@@ -1085,11 +1088,14 @@ impl Points {
 pub struct Reader {
     owner: ReadOwner,
     listing: Listing,
-    decoder: FileDecoder,
+    decoder: Room<FileDecoder>,
+    /// The grouping of the open files' processes into Apps, made at the first read of Apps and
+    /// kept, since each second's read groups them again.
+    grouping: Option<AppGrouping>,
     /// The threads a read decodes a range's minute files on at most.
     decode_threads: usize,
-    hour: PeriodFile,
-    day: PeriodFile,
+    hour: Room<PeriodFile>,
+    day: Room<PeriodFile>,
     open: OpenFileReader,
     open_window: ReadWindow,
     /// Most recently used last. A read evicts old decoders before allocating another.
@@ -1292,13 +1298,17 @@ fn facts_newer(held: &mut Option<(Minute, FileFacts)>, taken: &(Minute, FileFact
     }
 }
 
-/// The threads a read decodes a range's minute files on at most: one for each core macOS reports,
-/// since the files decode apart and a window waits on the read (docs/recording-format.md, open
-/// question 4). Where macOS reports no count, the read decodes on its own thread, which reads the
-/// same points, only more slowly.
+/// Each thread fills a room of its own with a minute, so a read of half an hour on every core of
+/// an 18-core Mac took 40 MB more than on six, to finish 30 ms sooner.
+const READ_THREADS_MAX: usize = 6;
+
+/// The threads a read decodes a range's minute files on at most: one for each core macOS reports
+/// up to the maximum, since the files decode apart and a window waits on the read
+/// (docs/recording-format.md, open question 4). Where macOS reports no count, the read decodes on
+/// its own thread, which reads the same points, only more slowly.
 fn read_threads() -> usize {
     match std::thread::available_parallelism() {
-        Ok(cores) => cores.get(),
+        Ok(cores) => cores.get().min(READ_THREADS_MAX),
         Err(_) => 1,
     }
 }
@@ -1309,10 +1319,11 @@ impl Reader {
         Self {
             owner: ReadOwner::default(),
             listing: Listing::new(),
-            decoder: FileDecoder::new(),
+            decoder: Room::new(FileDecoder::new),
+            grouping: None,
             decode_threads: read_threads(),
-            hour: PeriodFile::with_room(Period::Hour),
-            day: PeriodFile::with_room(Period::Day),
+            hour: Room::new(|| PeriodFile::with_room(Period::Hour)),
+            day: Room::new(|| PeriodFile::with_room(Period::Day)),
             open: OpenFileReader::new(),
             open_window: ReadWindow::default(),
             opens: Vec::new(),
@@ -1412,6 +1423,16 @@ impl Reader {
         recording: &Path,
         until: u64,
     ) -> Result<Option<u64>, ReadError> {
+        let newest = self.newest_second_files(recording, until);
+        self.rooms_give_back();
+        newest
+    }
+
+    fn newest_second_files(
+        &mut self,
+        recording: &Path,
+        until: u64,
+    ) -> Result<Option<u64>, ReadError> {
         self.owner.check()?;
         let root = match Directory::open(recording) {
             Ok(root) => root,
@@ -1490,7 +1511,7 @@ impl Reader {
             Err(ReadError::Unreadable(io::ErrorKind::NotFound)) => return Ok(None),
             Err(error) => return Err(error),
         };
-        let tables = &mut self.decoder.decoded.tables;
+        let tables = &mut self.decoder.taken().decoded.tables;
         if window.kept_from > 0 {
             let read = self.open.read_tables(&file, tables);
             if let Some(error) = read.unreadable {
@@ -1739,6 +1760,26 @@ impl Reader {
         points: &mut Points,
         mode: ReadMode,
     ) -> Result<(), ReadError> {
+        let read = self.read_at_runs_files(recording, seconds, level, runs, points, mode);
+        self.rooms_give_back();
+        read
+    }
+
+    fn rooms_give_back(&mut self) {
+        self.decoder.give_back();
+        self.hour.give_back();
+        self.day.give_back();
+    }
+
+    fn read_at_runs_files(
+        &mut self,
+        recording: &Path,
+        seconds: Range<u64>,
+        level: Level,
+        runs: Runs,
+        points: &mut Points,
+        mode: ReadMode,
+    ) -> Result<(), ReadError> {
         assert!(seconds.start <= seconds.end);
         // A recording keeps no reading longer than its retention period, so a longer range is a
         // caller's bug, and the bound bounds the days the read lists.
@@ -1779,6 +1820,7 @@ impl Reader {
             return self.read_summaries(&root, &plan, points, &mut left);
         }
 
+        self.summarized = Vec::new();
         self.read_at_runs_seconds(&root, &plan, points, recent)
     }
 
@@ -1936,7 +1978,7 @@ impl Reader {
         file.kept_from = points.kept_from;
         file.of_file_append(decoded, &[], offset_ns)?;
         rows_owners(
-            &mut self.decoder.grouping,
+            &mut self.grouping,
             decoded,
             owners_read(points.asked()),
             (points.kept_from, offset_ns),
@@ -2112,14 +2154,19 @@ impl Reader {
             .map(|_| FileDecoder::new())
             .collect();
         let opened = AtomicU64::new(0);
-        let decoded = read_sealed_listed_decoded(
-            (&mut self.decoder, &mut helpers),
-            listing,
-            &unread,
-            (points, readings),
-            &self.owner,
-            &opened,
-        );
+        // Most seconds seal no minute, so their reads take no room.
+        let decoded = if unread.is_empty() {
+            self.owner.check().map(|()| Vec::new())
+        } else {
+            read_sealed_listed_decoded(
+                (self.decoder.taken(), &mut helpers),
+                listing,
+                &unread,
+                (points, readings),
+                &self.owner,
+                &opened,
+            )
+        };
         self.files_read = self.files_read.strict_add(opened.into_inner());
 
         let mut decoded = decoded?.into_iter();

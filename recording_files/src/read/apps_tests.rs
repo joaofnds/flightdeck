@@ -2080,24 +2080,7 @@ fn a_read_keeps_memory_in_proportion_to_its_apps_readings() {
     // read keeps against the Apps of each minute and their readings.
     let scratch = Scratch::new("read-apps-kept");
     let path = recording_path(&scratch.0);
-    let mut mac = Mac::booted_at(MORNING);
-    let first = mac.wall_ns / SECOND_NS;
-    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
-    record_programs(
-        &mut process,
-        &mut mac,
-        (&[USER_NS], 0..4 * MINUTE, many_apps),
-        |tick| {
-            std::array::from_fn::<_, MANY_APPS, _>(|program| {
-                if u64::try_from(program).unwrap() % MINUTE == tick % MINUTE {
-                    Ran::Using(SECOND_NS)
-                } else {
-                    Ran::Not
-                }
-            })
-        },
-    );
-    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let first = many_apps_recorded(&path);
     let mut points = Points::with_apps(&[], &[CPU]);
     let mut reader = Reader::on_one_thread();
 
@@ -2110,6 +2093,59 @@ fn a_read_keeps_memory_in_proportion_to_its_apps_readings() {
     // Each App is one of each minute's Apps and has one reading in it.
     let held = i64::try_from(MANY_APPS * 3 * 2).unwrap();
     assert!(kept < held * BYTES_HELD_MAX, "{kept} bytes kept");
+}
+
+/// Records four minutes of `MANY_APPS` programs, each its own App and running in one tick a minute,
+/// and seals the ended minutes. The first second recorded.
+fn many_apps_recorded(path: &Path) -> u64 {
+    let mut mac = Mac::booted_at(MORNING);
+    let first = mac.wall_ns / SECOND_NS;
+    let mut process = Process::start(path, &mac, [1; 16], &mut no_steps).unwrap();
+    record_programs(
+        &mut process,
+        &mut mac,
+        (&[USER_NS, RESIDENT_BYTES], 0..4 * MINUTE, many_apps),
+        |tick| {
+            std::array::from_fn::<_, MANY_APPS, _>(|program| {
+                if u64::try_from(program).unwrap() % MINUTE == tick % MINUTE {
+                    Ran::Using(SECOND_NS)
+                } else {
+                    Ran::Not
+                }
+            })
+        },
+    );
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    first
+}
+
+#[test]
+fn a_measure_more_of_the_same_apps_keeps_their_names_once() {
+    // Goal: a board that ranks every App under five measures keeps each App's name once a minute,
+    // since half an hour of a busy Mac held 160,000 names of a few hundred Apps. Method: read the
+    // same three minutes of many Apps under one measure and under two, and hold what the second
+    // adds to an App's readings alone.
+    let scratch = Scratch::new("read-apps-names");
+    let path = recording_path(&scratch.0);
+    let first = many_apps_recorded(&path);
+    let kept = |measures: &[usize]| {
+        let mut points = Points::with_apps(&[], measures);
+        let mut reader = Reader::on_one_thread();
+        bytes_kept_by(|| {
+            reader
+                .read_at(&path, first..first + 3 * MINUTE, Level::Second, &mut points)
+                .unwrap();
+        })
+    };
+
+    let added = kept(&[CPU, MEMORY]) - kept(&[CPU]);
+
+    let held = i64::try_from(MANY_APPS * 3).unwrap();
+    assert!(
+        added < held * NAMELESS_BYTES_MAX,
+        "{} bytes an App",
+        added / held
+    );
 }
 
 #[test]
@@ -2171,6 +2207,8 @@ fn a_minute_with_damaged_line_counts_and_four_hundred_apps_fits_its_share_of_the
 
 /// The programs of `many_apps`.
 const MANY_APPS: usize = 600;
+/// An App's summary and its one reading of a minute, without its name.
+const NAMELESS_BYTES_MAX: i64 = 192;
 /// The most bytes a read keeps for each App of a file and for each of its readings: its key, its
 /// summary over the file, and the reading, each well under this.
 const BYTES_HELD_MAX: i64 = 256;

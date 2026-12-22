@@ -15,6 +15,9 @@ use crate::second::USER_NS;
 const LINE: Line = Line::MemoryWired;
 const START: u64 = MORNING + 5;
 const RANGE: Range<u64> = MORNING..MORNING + HOUR;
+/// What a reader at rest may hold, most of it the buffers each second's read of the open file
+/// goes through.
+const KEPT_BYTES_MAX: i64 = 8 * 1_024 * 1_024;
 
 #[test]
 fn a_sealed_minute_with_thirty_lines_and_app_rankings_fits_its_share_of_a_day() {
@@ -170,6 +173,65 @@ fn an_hour_of_apps_keeps_only_the_spans_a_wide_range_draws() {
         assert_eq!(reader.summarized[0].owner_points_max(), Some(1));
     }
     assert_eq!(reader.files_read(), 1);
+}
+
+#[test]
+fn a_reader_gives_back_the_rooms_it_decoded_files_in() {
+    // Goal: a window that once drew a long range does not hold the room of an hour file and a
+    // minute file in each of its readers until it closes. Method: count what a reader keeps after
+    // it read an hour from its hour file, and after it read the same minutes by the second.
+    let scratch = Scratch::new("reader-rooms");
+    let path = recording_path(&scratch.0);
+    two_minutes_of_apps(&path);
+    let read = |level, seconds: Range<u64>| {
+        crate::allocator_count::bytes_kept_by(|| {
+            let mut points = Points::with_apps(&[LINE], &[CPU]);
+            let mut reader = Reader::on_one_thread();
+            reader.read_at(&path, seconds, level, &mut points).unwrap();
+            assert!(points.count() > 0);
+            // Counted as kept, since the count ends before the allocator takes them back.
+            std::mem::forget((points, reader));
+        })
+    };
+
+    let minute = read(Level::Second, MORNING..MORNING + 60);
+    let mac = mac_at(MORNING + 2 * HOUR);
+    let mut process = Process::start(&path, &mac, [2; 16], &mut no_steps).unwrap();
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let hour = read(Level::Minute, RANGE);
+
+    assert!(minute < KEPT_BYTES_MAX, "{minute} bytes kept");
+    assert!(hour < KEPT_BYTES_MAX, "{hour} bytes kept");
+}
+
+#[test]
+fn a_reader_lets_go_of_a_long_range_once_it_reads_a_short_one() {
+    // Goal: a window that once drew a day does not hold every minute of that day while it draws
+    // the last minutes. Method: count what a reader keeps after it read an hour by the minute and
+    // then a minute by the second, against a reader that read the minute alone.
+    let scratch = Scratch::new("reader-lets-go");
+    let path = recording_path(&scratch.0);
+    two_minutes_of_apps(&path);
+    let read = |levels: &[(Level, Range<u64>)]| {
+        crate::allocator_count::bytes_kept_by(|| {
+            let mut points = Points::with_apps(&[LINE], &[CPU]);
+            let mut reader = Reader::on_one_thread();
+            for (level, seconds) in levels {
+                reader
+                    .read_at(&path, seconds.clone(), *level, &mut points)
+                    .unwrap();
+                assert!(points.count() > 0);
+            }
+            // Counted as kept, since the count ends before the allocator takes them back.
+            std::mem::forget(reader);
+        })
+    };
+
+    let short = (Level::Second, MORNING..MORNING + 60);
+    let alone = read(std::slice::from_ref(&short));
+    let after_long = read(&[(Level::Minute, RANGE), short]);
+
+    assert_eq!(after_long, alone);
 }
 
 #[test]

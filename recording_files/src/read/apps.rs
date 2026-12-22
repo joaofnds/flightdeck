@@ -152,7 +152,7 @@ enum FileReadings {
     /// as it is read, since a second takes under a quarter of the memory a summary does.
     Seconds {
         ticks: Vec<FileTick>,
-        tick_indexes: Vec<u32>,
+        tick_indexes: Vec<u8>,
         seconds: seconds::Seconds,
     },
     /// A file whose points are spans: the index into the file's points of each reading's point,
@@ -242,7 +242,7 @@ impl FileOwners {
             let (owner, _) = current.find(|(_, next)| *next == key).ok_or(Refusal)?;
             let rows = usize_from_u32(bounds[0])..usize_from_u32(bounds[1]);
             for (index, &tick) in rows.clone().zip(&tick_indexes[rows]) {
-                readings.push((owner, tick, seconds.at(index)));
+                readings.push((owner, u32::from(tick), seconds.at(index)));
             }
         }
         Ok(ticks.len())
@@ -350,7 +350,7 @@ impl FileOwners {
         let readings = FileReadings::Seconds {
             tick_indexes: readings
                 .iter()
-                .map(|&(_, tick_index, _)| tick_index)
+                .map(|&(_, tick_index, _)| tick_index_kept(tick_index))
                 .collect(),
             seconds: seconds::Seconds::new(&readings),
             ticks: file_ticks,
@@ -466,12 +466,15 @@ impl FileOwners {
         }
         readings.truncate(merged);
         let starts = owner_starts(readings.iter().map(|&(owner, ..)| owner), keys.len());
+        let point_indexes = readings
+            .iter()
+            .map(|&(_, point_index, _)| point_index)
+            .collect();
+        // The list itself becomes the summaries, since a copy of an hour's would double them.
+        let summaries = readings.into_iter().map(|(.., summary)| summary).collect();
         let readings = FileReadings::Spans {
-            point_indexes: readings
-                .iter()
-                .map(|&(_, point_index, _)| point_index)
-                .collect(),
-            summaries: readings.iter().map(|&(.., summary)| summary).collect(),
+            point_indexes,
+            summaries,
         };
         Self::of(owner_measure, keys, (points, starts, readings), None)
     }
@@ -627,9 +630,8 @@ impl FileOwners {
                 tick_indexes,
                 seconds,
             } => {
-                let point_index_of = |tick_index: &u32| {
-                    usize_from_u32(ticks[usize_from_u32(*tick_index)].point_index)
-                };
+                let point_index_of =
+                    |tick_index: &u8| usize_from_u32(ticks[usize::from(*tick_index)].point_index);
                 let tick_indexes_read = &tick_indexes[readings.clone()];
                 let first = tick_indexes_read
                     .partition_point(|tick_index| point_index_of(tick_index) < taken.start);
@@ -638,7 +640,7 @@ impl FileOwners {
                 for reading_index in
                     readings.start.strict_add(first)..readings.start.strict_add(end)
                 {
-                    let file_tick = &ticks[usize_from_u32(tick_indexes[reading_index])];
+                    let file_tick = &ticks[usize::from(tick_indexes[reading_index])];
                     if tick.is_some_and(|held| held != file_tick.name.tick) {
                         continue;
                     }
@@ -704,6 +706,16 @@ fn file_point_index(points: &[FilePoint], second: u64) -> usize {
     let index = points.partition_point(|point| point.second < second);
     assert_eq!(points[index].second, second);
     index
+}
+
+/// The index of one of a file's ticks in the byte it is kept in, since a minute of every App
+/// keeps one for each reading.
+fn tick_index_kept(tick_index: u32) -> u8 {
+    const { assert!(crate::bounds::SECONDS_MAX <= 256) };
+    match u8::try_from(tick_index) {
+        Ok(kept) => kept,
+        Err(_) => unreachable!("a file holds no more ticks than a minute file may"),
+    }
 }
 
 /// The column indexes the original ticks. Keep its owner rows aligned even
@@ -851,13 +863,7 @@ impl RankedOwners {
         let mut evidence = losses.total()?;
         for owner in &mut ranked {
             evidence.merge(&owner.summary.evidence)?;
-            let counts = &owner.summary.evidence;
-            owner.unavailable = counts
-                .missing
-                .checked_add(counts.refused)
-                .and_then(|total| total.checked_add(counts.dropped))
-                .ok_or(Refusal)?;
-            owner.summary.evidence.merge(&losses.anyone)?;
+            owner.count_unavailable(&losses.anyone)?;
         }
         Ok(Self {
             measure,
@@ -913,6 +919,21 @@ impl RankedOwners {
     #[must_use]
     pub fn ranked(&self) -> &[RankedOwner] {
         &self.owners
+    }
+}
+
+impl RankedOwner {
+    /// Counts this owner's readings that gave no value, and then `anyone`, the losses that can be
+    /// any one owner's.
+    fn count_unavailable(&mut self, anyone: &Evidence) -> Result<(), ReadError> {
+        let counts = &self.summary.evidence;
+        self.unavailable = counts
+            .missing
+            .checked_add(counts.refused)
+            .and_then(|total| total.checked_add(counts.dropped))
+            .ok_or(Refusal)?;
+        self.summary.evidence.merge(anyone)?;
+        Ok(())
     }
 }
 

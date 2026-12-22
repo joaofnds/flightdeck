@@ -22,7 +22,7 @@ fn a_257th_set_of_counts_preserves_every_reading_without_an_extra_table() {
     let small = owner_seconds_round_trip(2_047, 2);
     let varied = owner_seconds_round_trip(2_048, 257);
 
-    assert_eq!(varied, small + size_of::<Observed>() + size_of::<u32>());
+    assert_eq!(varied, small + size_of::<Observed>() + size_of::<u8>());
 }
 
 fn owner_seconds_round_trip(count: u32, distinct: u32) -> usize {
