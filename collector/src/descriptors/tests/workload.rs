@@ -12,6 +12,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use super::child::spawn_with_streams_only;
 use crate::test_process::OwnedChild;
 
 const WITHIN: Duration = Duration::from_secs(10);
@@ -58,7 +59,7 @@ impl Workload {
         let (mut control, worker) = UnixStream::pair().unwrap();
         control.set_read_timeout(Some(WITHIN)).unwrap();
         control.set_write_timeout(Some(WITHIN)).unwrap();
-        let process = OwnedChild::spawn(
+        let process = spawn_with_streams_only(
             Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",

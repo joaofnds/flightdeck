@@ -1,4 +1,5 @@
 mod after_scan;
+pub(super) mod child;
 mod rows;
 mod saved;
 mod workload;

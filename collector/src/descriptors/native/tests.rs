@@ -1,11 +1,57 @@
 use super::*;
 use crate::allocator_count::allocator_calls_in;
-use crate::test_process::OwnedChild;
+use crate::descriptors::tests::child::spawn_with_streams_only;
 use std::net::TcpListener;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
+use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::time::Duration;
+
+unsafe extern "C" {
+    fn fcntl(descriptor: i32, command: i32, ...) -> i32;
+}
+
+#[test]
+fn a_scanned_child_holds_only_the_streams_its_test_gave_it() {
+    // Goal: a descriptor that reaches a child by chance, as another test's pipe does, never shows
+    // in a scan. Method: copy the child's standard error to a free number before it starts, then
+    // list what it holds.
+    let mut command = Command::new("/bin/cat");
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // SAFETY: the closure runs in the forked child, where it calls only fcntl, which is
+    // async-signal-safe, and allocates nothing.
+    unsafe {
+        command.pre_exec(|| {
+            const F_DUPFD: i32 = 0;
+            if fcntl(2, F_DUPFD, 3) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = spawn_with_streams_only(&mut command);
+    let pid = i32::try_from(child.child.id()).unwrap();
+    let choices = Choices {
+        files: true,
+        network: true,
+    };
+    let mut numbers = Vec::new();
+
+    let coverage = Scanner::new()
+        .scan(pid, &Control::new(choices), |number, _| {
+            numbers.push(number);
+        })
+        .unwrap();
+
+    assert_eq!(coverage.missed, 0);
+    assert_eq!(numbers, [1, 2]);
+    drop(child.child.stdin.take());
+    assert!(child.wait(Duration::from_secs(5)).success());
+}
 
 #[test]
 fn a_child_lists_its_file_and_listener_under_separate_choices() {
@@ -13,7 +59,7 @@ fn a_child_lists_its_file_and_listener_under_separate_choices() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let null = std::fs::metadata("/dev/null").unwrap();
-    let mut child = OwnedChild::spawn(
+    let mut child = spawn_with_streams_only(
         Command::new("/bin/cat")
             .stdin(Stdio::piped())
             .stdout(Stdio::from(OwnedFd::from(listener)))
@@ -87,7 +133,7 @@ fn connected_sockets_keep_their_own_addresses_and_ports() {
     let destination = other.local_addr().unwrap();
     datagram.connect(destination).unwrap();
     let datagram_address = datagram.local_addr().unwrap();
-    let mut child = OwnedChild::spawn(
+    let mut child = spawn_with_streams_only(
         Command::new("/bin/cat")
             .stdin(Stdio::piped())
             .stdout(Stdio::from(OwnedFd::from(stream)))
