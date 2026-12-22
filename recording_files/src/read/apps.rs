@@ -842,11 +842,12 @@ impl RankedOwners {
             // A file the range holds whole ranks each owner by its summary over the file.
             let whole =
                 tick.is_none() && taken.len() == file.points.len() && !file.whole.is_empty();
+            let mut next = 0;
             for (index, key) in file.keys.iter().enumerate() {
                 let mut place = None;
                 let mut rank = |summary: &AppSummary| {
-                    let place =
-                        *place.get_or_insert_with(|| of_place(&mut ranked, &mut places, key));
+                    let place = *place
+                        .get_or_insert_with(|| of_place(&mut ranked, &mut places, (key, next)));
                     let owner = &mut ranked[place];
                     owner.summary.merge(kind, summary)
                 };
@@ -857,6 +858,7 @@ impl RankedOwners {
                 } else {
                     file.owner_readings(index, taken.clone(), tick, |_, summary| rank(summary))?;
                 }
+                next = place.map_or(next, |place| place.strict_add(1));
             }
         }
         of_sort(kind, totals, &mut ranked);
@@ -938,12 +940,20 @@ impl RankedOwner {
 }
 
 /// The place in `ranked` of the owner `key`, which `places` holds by key, added where it holds
-/// none.
+/// none. Files name nearly the same owners in the same order, so all but a few stand at `likely`,
+/// the place after the last one, and need no search.
 fn of_place<'a>(
     ranked: &mut Vec<RankedOwner>,
     places: &mut BTreeMap<&'a (KeyKind, Vec<u8>), usize>,
-    key: &'a (KeyKind, Vec<u8>),
+    (key, likely): (&'a (KeyKind, Vec<u8>), usize),
 ) -> usize {
+    if ranked
+        .get(likely)
+        .is_some_and(|owner| owner.kind == key.0 && owner.key == key.1)
+    {
+        return likely;
+    }
+
     let next = ranked.len();
     let place = *places.entry(key).or_insert(next);
     if place == next {
