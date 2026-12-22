@@ -322,6 +322,24 @@ A network count includes listeners. Coverage describes the whole scan.
 An off or unavailable choice has no count. No command reveals a path,
 address or port. The installed bundle excludes the trial.
 
+To check switching processes and seconds in one desktop session, run
+
+```sh
+target/debug/flightctl --descriptor-trial history --command page
+```
+
+Two children share an executable name. The second starts with two extra
+files and TCP listeners. Both add one file and one listener before the
+last sample. Both exit before the desktop opens the recording.
+
+Under `result`, compare `first_before` and `second_before` with
+`first_after` and `second_after`. Their file counts change from 5 to 6
+and 7 to 8, and their listener counts from 1 to 2 and 3 to 4.
+`gap` holds an ordinary sample with no descriptor scan. `revisited`
+returns to the first child's earlier sample. `withdrawn` reads that
+same card after file access is revoked. Network counts stay visible.
+This mode returns only counts and availability for each hold.
+
 ### Timed windows
 
 Timed interactive live windows accept `--seconds 1..1800`. Run

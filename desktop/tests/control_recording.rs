@@ -121,6 +121,55 @@ mod automation {
     }
 
     #[test]
+    fn held_descriptors_follow_the_selected_process_and_second_after_exit() {
+        // Give each process and time a distinct count in both archives so a
+        // stale result from either one fails. Revisit a hold across a gap, then
+        // withdraw file access with the same card still open.
+        let output = Command::new(env!("CARGO_BIN_EXE_flightctl"))
+            .env_remove(scratch::RETAIN)
+            .args(["--descriptor-trial", "history", "--command", "page"])
+            .output()
+            .unwrap();
+
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.stderr.is_empty());
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let first = held_descriptors_counts(5, 1);
+        let missing = serde_json::json!({"status":"No observation"});
+        // Check the whole reply so an extra field cannot disclose a path or port.
+        let expected = serde_json::json!({"ok":true, "result":{
+            "first_before": first,
+            "second_before": held_descriptors_counts(7, 3),
+            "second_after": held_descriptors_counts(8, 4),
+            "first_after": held_descriptors_counts(6, 2),
+            "gap": {"files":missing, "network":missing},
+            "revisited": first,
+            "withdrawn": {"files":{"status":"Denied"}, "network":first["network"]}
+        }});
+        assert_eq!(reply, expected);
+    }
+
+    fn held_descriptors_counts(files: u32, listeners: u32) -> Value {
+        // The loopback connection adds two sockets. Two descriptors are unsupported.
+        let sockets = listeners + 2;
+        let listed = files + sockets + 2;
+        let observed = serde_json::json!({
+            "status":"Observed", "listed":listed, "missed":0, "denied":0,
+            "unsupported":2, "truncated":false
+        });
+        let mut counts = serde_json::json!({"files":observed, "network":observed});
+        counts["files"]["count"] = files.into();
+        counts["files"]["local_sockets"] = 1.into();
+        counts["network"]["count"] = sockets.into();
+        counts["network"]["listeners"] = listeners.into();
+        counts
+    }
+
+    #[test]
     fn descriptor_trials_report_only_the_selected_sources_after_exit() {
         // Each run takes one real snapshot and opens the exited child's held process card.
         // Look for both the listener and private markers that must never reach stdout.

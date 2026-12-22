@@ -1,4 +1,4 @@
-//! One private recording for headless inspection. The child is gone before the first query.
+//! One private recording for headless inspection. All children exit before the first query.
 use collector::clock::Timebase;
 use collector::descriptors::{self, Failure, Gap, SaveError};
 use collector::machine::{Machine, cpu_limit};
@@ -26,8 +26,8 @@ use std::time::Duration;
 pub struct Trial {
     pub recording: PathBuf,
     pub root: PathBuf,
-    pub second: u64,
-    pub process: String,
+    pub seconds: Vec<u64>,
+    pub processes: Vec<String>,
     pub clock: fn() -> io::Result<ClockReading>,
     pub files: Result<u128, &'static str>,
     pub network: Result<u128, &'static str>,
@@ -43,20 +43,51 @@ pub fn create(mode: &str) -> Result<Trial, String> {
     if std::env::var_os(scratch::RETAIN).is_some() {
         return Err("a descriptor trial cannot retain its scratch directory".into());
     }
-    match mode {
-        "files" => create_recording([Source::Files]),
-        "network" => create_recording([Source::Network]),
-        "both" => create_recording([Source::Files, Source::Network]),
-        _ => return Err("choose files, network or both".into()),
+    if !matches!(mode, "files" | "network" | "both" | "history") {
+        return Err("choose files, network, both or history".into());
     }
+    create_recording_exclude_inherited().map_err(|error| error.to_string())?;
+    create_recording_child(|first| match mode {
+        "files" => capture(&mut [first], [Source::Files]),
+        "network" => capture(&mut [first], [Source::Network]),
+        "both" => capture(&mut [first], [Source::Files, Source::Network]),
+        "history" => create_recording_child(|second| {
+            // The second child starts two pairs ahead. Each will add one more.
+            second.add_pair()?;
+            second.add_pair()?;
+            capture(&mut [first, second], [Source::Files, Source::Network])
+        }),
+        _ => unreachable!(),
+    })
     .map_err(|error| format!("descriptor trial failed: {error}"))
 }
 
-fn create_recording<const N: usize>(sources: [Source; N]) -> io::Result<Trial> {
-    create_recording_exclude_inherited()?;
-    let (mut control, worker) = UnixStream::pair()?;
+struct Worker {
+    process: Child,
+    control: UnixStream,
+}
+
+impl Worker {
+    fn ready(&mut self) -> io::Result<()> {
+        let mut reply = [0];
+        self.control.read_exact(&mut reply)?;
+        if reply != *b"r" {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(())
+    }
+
+    fn add_pair(&mut self) -> io::Result<()> {
+        self.control.write_all(b"+")?;
+        self.ready()
+    }
+}
+
+fn create_recording_child(run: impl FnOnce(&mut Worker) -> io::Result<Trial>) -> io::Result<Trial> {
+    let (control, worker) = UnixStream::pair()?;
     control.set_read_timeout(Some(WITHIN))?;
-    let mut process = Command::new(std::env::current_exe()?)
+    control.set_write_timeout(Some(WITHIN))?;
+    let process = Command::new(std::env::current_exe()?)
         .arg("--descriptor-child")
         .env_clear()
         .env("TMPDIR", "/private/tmp")
@@ -66,11 +97,10 @@ fn create_recording<const N: usize>(sources: [Source; N]) -> io::Result<Trial> {
         .spawn()?;
 
     // Close the socket and reap even when the ordinary append or either save fails.
-    let result = control
-        .read_exact(&mut [0])
-        .and_then(|()| capture(&mut process, sources));
-    drop(control);
-    let status = create_recording_reap(&mut process)?;
+    let mut child = Worker { process, control };
+    let result = child.ready().and_then(|()| run(&mut child));
+    drop(child.control);
+    let status = create_recording_reap(&mut child.process)?;
     if !status.success() {
         return Err(io::Error::other(format!(
             "the controlled child failed with {status}"
@@ -129,7 +159,7 @@ fn create_recording_reap(process: &mut Child) -> io::Result<std::process::ExitSt
     Ok(status)
 }
 
-fn capture<const N: usize>(child: &mut Child, sources: [Source; N]) -> io::Result<Trial> {
+fn capture<const N: usize>(workers: &mut [&mut Worker], sources: [Source; N]) -> io::Result<Trial> {
     let root = scratch::directory().join("descriptors");
     DirBuilder::new().mode(0o700).create(&root)?;
     let recording = root.join("files");
@@ -149,27 +179,26 @@ fn capture<const N: usize>(child: &mut Child, sources: [Source; N]) -> io::Resul
         stores.push(store);
     }
     let stores: [Store; N] = stores.try_into().unwrap_or_else(|_| unreachable!());
-    let mut trial = descriptors::Trial::new(stores, &mut [child])?;
-    let identity = trial.enrollment()[0]
+    let mut children: Vec<_> = workers
+        .iter_mut()
+        .map(|worker| &mut worker.process)
+        .collect();
+    let mut trial = descriptors::Trial::new(stores, &mut children)?;
+    let identities = trial
+        .enrollment()
+        .iter()
+        .copied()
+        .collect::<Result<Vec<_>, _>>()
         .map_err(|error| io::Error::other(format!("enrollment failed: {error:?}")))?;
     let ordinary =
         Recording::create_trial(&recording).map_err(|error| io::Error::other(error.to_string()))?;
     let mut appender = capture_appender(&ordinary, &start)?;
-    let second = capture_second(timebase, identity)?;
-    let outcome = appender.append(&second, |_| Program {
-        executable_name: b"controlled",
-        app_path: None,
-    });
-    if outcome != Outcome::Written {
-        return Err(io::Error::other(format!(
-            "ordinary append failed: {outcome:?}"
-        )));
+    let seconds = capture_ticks(timebase, workers, &identities, &mut appender, &mut trial)?;
+    // Both saves can outlast a child's control timeout. Only the scans need live children.
+    for worker in workers {
+        worker.control.shutdown(std::net::Shutdown::Write)?;
     }
-    let position = appender.position(second.tick.tick);
-    trial.record(position, &second);
     appender.end();
-    let place = descriptors::place_of(position, &second)
-        .ok_or_else(|| io::Error::other("ordinary append lost its place"))?;
     let now = retention_reading(timebase)?;
     for source in sources {
         if let Err(error) = trial.save(&now, source) {
@@ -186,12 +215,58 @@ fn capture<const N: usize>(child: &mut Child, sources: [Source; N]) -> io::Resul
     Ok(Trial {
         recording,
         root,
-        second: place.name().wall_second,
-        process: format!("{:032x}:{}", now.boot, identity.unique_id),
+        seconds,
+        processes: identities
+            .iter()
+            .map(|identity| format!("{:032x}:{}", now.boot, identity.unique_id))
+            .collect(),
         clock: current_time,
         files,
         network,
     })
+}
+
+fn capture_ticks<const N: usize>(
+    timebase: Timebase,
+    workers: &mut [&mut Worker],
+    identities: &[ProcessIdentity],
+    appender: &mut Appender,
+    trial: &mut descriptors::Trial<N>,
+) -> io::Result<Vec<u64>> {
+    let mut machine = Machine::new(cpu_limit()?)?;
+    machine.read()?;
+    let mut seconds = Vec::new();
+    let mut previous = None;
+    let ticks = if workers.len() == 2 { 3 } else { 1 };
+    for tick in 1..=ticks {
+        if tick == 3 {
+            for worker in &mut *workers {
+                worker.add_pair()?;
+            }
+        }
+        let mut second = capture_second(timebase, &mut machine, tick, identities)?;
+        second.tick.elapsed_ns =
+            previous.and_then(|before| second.tick.continuous_ns.checked_sub(before));
+        previous = Some(second.tick.continuous_ns);
+        let outcome = appender.append(&second, |_| Program {
+            executable_name: b"controlled",
+            app_path: None,
+        });
+        if outcome != Outcome::Written {
+            return Err(io::Error::other(format!(
+                "ordinary append failed: {outcome:?}"
+            )));
+        }
+        let position = appender.position(tick);
+        // Keep ordinary samples during the middle tick, with no private observation.
+        if tick != 2 {
+            trial.record(position, &second);
+        }
+        let place = descriptors::place_of(position, &second)
+            .ok_or_else(|| io::Error::other("ordinary append lost its place"))?;
+        seconds.push(place.name().wall_second);
+    }
+    Ok(seconds)
 }
 
 fn capture_failure(error: &SaveError) -> &'static str {
@@ -233,15 +308,18 @@ fn capture_appender(recording: &Recording, start: &ClockReading) -> io::Result<A
     Appender::new(recording, run, &start)
 }
 
-fn capture_second(timebase: Timebase, identity: ProcessIdentity) -> io::Result<Second> {
+fn capture_second(
+    timebase: Timebase,
+    machine: &mut Machine,
+    tick: u64,
+    identities: &[ProcessIdentity],
+) -> io::Result<Second> {
     let mut second = Second::new();
-    let mut machine = Machine::new(cpu_limit()?)?;
-    machine.read()?;
     let baseline = machine.cpus().to_vec();
-    std::thread::sleep(Duration::from_millis(100));
+    std::thread::sleep(Duration::from_millis(if tick == 1 { 100 } else { 1000 }));
     machine.read()?;
     let times = observation_times(timebase)?;
-    second.tick.tick = 1;
+    second.tick.tick = tick;
     second.tick.wall_ns = times.wall_ns;
     second.tick.continuous_ns = times.continuous_ns;
     second.tick.awake_ns = times.awake_ns;
@@ -265,7 +343,18 @@ fn capture_second(timebase: Timebase, identity: ProcessIdentity) -> io::Result<S
         }
     }
 
-    // Only gauges are known on this child's first observation.
+    for &identity in identities {
+        capture_process(timebase, identity, &mut second)?;
+    }
+    Ok(second)
+}
+
+fn capture_process(
+    timebase: Timebase,
+    identity: ProcessIdentity,
+    second: &mut Second,
+) -> io::Result<()> {
+    // The trial reads only gauges and keeps no counter baseline.
     let process = collector::processes::read(timebase, identity.pid)?
         .map_err(|error| io::Error::other(format!("child reading failed: {error:?}")))?;
     let mut usage = Usage::read([0; PROCESS_READINGS]);
@@ -283,7 +372,7 @@ fn capture_second(timebase: Timebase, identity: ProcessIdentity) -> io::Result<S
         attribution: Attribution::App,
         usage,
     });
-    Ok(second)
+    Ok(())
 }
 
 pub fn child() -> Result<(), String> {
@@ -296,7 +385,8 @@ fn child_hold() -> io::Result<()> {
     if std::env::var_os(scratch::RETAIN).is_some() || !control.peer_addr()?.is_unnamed() {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    control.set_read_timeout(Some(WITHIN))?;
+    // The first child can also wait through the second child's startup.
+    control.set_read_timeout(Some(WITHIN * 2))?;
     control.set_write_timeout(Some(WITHIN))?;
     let root = scratch::directory();
     let file = File::create_new(root.join("trial-file"))?;
@@ -307,11 +397,24 @@ fn child_hold() -> io::Result<()> {
     if peer != client.local_addr()? {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    control.write_all(b"r")?;
-    if control.read(&mut [0])? != 0 {
-        return Err(io::ErrorKind::InvalidData.into());
+    // Keep at most three extra file and listener pairs. Acknowledge a pair
+    // only once both descriptors are open. EOF releases all resources.
+    let mut pairs = Vec::with_capacity(3);
+    for index in 0..=3 {
+        control.write_all(b"r")?;
+        let mut command = [0];
+        if control.read(&mut command)? == 0 {
+            break;
+        }
+        if command != *b"+" || index == 3 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        pairs.push((
+            File::create_new(root.join(format!("trial-file-{index}")))?,
+            TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?,
+        ));
     }
-    drop((file, local, listener, client, server));
+    drop((file, local, listener, client, server, pairs));
     Ok(())
 }
 

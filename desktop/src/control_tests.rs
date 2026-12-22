@@ -4536,7 +4536,7 @@ impl ControlDriver {
         let trial = Arc::new(crate::descriptor_trial::Trial {
             recording,
             root,
-            second: 10_000,
+            seconds: vec![10_000],
             clock: || {
                 Ok(ClockReading {
                     boot: 1,
@@ -4544,7 +4544,7 @@ impl ControlDriver {
                     continuous_ns: 21_602_000_000_000,
                 })
             },
-            process: String::new(),
+            processes: Vec::new(),
             files: Ok(1),
             network: Ok(2),
         });

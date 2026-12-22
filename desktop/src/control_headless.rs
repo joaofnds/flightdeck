@@ -101,19 +101,80 @@ fn trial_page(trial: &Arc<crate::descriptor_trial::Trial>) -> Result<String, Str
     pages
         .context
         .update(|cx| cx.set_global(DescriptorAccess(Arc::clone(trial))));
-    for command in [
-        "navigate apps",
-        &format!("inspect {}", trial.second),
-        "process find",
-        &format!("process open {}", trial.process),
-    ] {
-        let reply = pages.answer(command);
-        if !reply.starts_with(r#"{"ok":true"#) {
-            return Err(format!("descriptor trial failed at {command}"));
-        }
+    trial_command(&mut pages, "navigate apps")?;
+    trial_inspect(&mut pages, trial.seconds[0], &trial.processes[0])?;
+    if trial.processes.len() == 1 {
+        return Ok(pages.answer("page"));
+    }
+    trial_history(&mut pages, trial)
+}
+
+fn trial_command(pages: &mut Pages, command: &str) -> Result<(), String> {
+    if !pages.answer(command).starts_with(r#"{"ok":true"#) {
+        let action = command.split_whitespace().next().unwrap_or_default();
+        return Err(format!("descriptor trial failed at {action}"));
+    }
+    Ok(())
+}
+
+fn trial_inspect(pages: &mut Pages, second: u64, process: &str) -> Result<(), String> {
+    trial_command(pages, &format!("inspect {second}"))?;
+    trial_command(pages, "process find")?;
+    trial_command(pages, &format!("process open {process}"))
+}
+
+fn trial_counts(pages: &mut Pages) -> Result<serde_json::Value, String> {
+    let mut page: serde_json::Value =
+        serde_json::from_str(&pages.answer("page")).map_err(|_| "invalid process page")?;
+    let counts = page["result"]["process"]["detail"]["descriptors"].take();
+    if !counts.is_object() {
+        return Err("the held process has no descriptor report".into());
+    }
+    Ok(counts)
+}
+
+fn trial_history(
+    pages: &mut Pages,
+    trial: &crate::descriptor_trial::Trial,
+) -> Result<String, String> {
+    use recording_files::lifecycle::sensitive::descriptors::{Source, Store};
+    use recording_files::retention::RetentionPeriod;
+
+    let [first, second] = trial.processes.as_slice() else {
+        unreachable!()
+    };
+    let [before, gap, after] = trial.seconds.as_slice() else {
+        unreachable!()
+    };
+    let mut history = json!({"first_before": trial_counts(pages)?});
+    trial_command(pages, "process results")?;
+    trial_command(pages, &format!("process open {second}"))?;
+    history["second_before"] = trial_counts(pages)?;
+    trial_command(pages, "process apps")?;
+    trial_inspect(pages, *after, second)?;
+    history["second_after"] = trial_counts(pages)?;
+    trial_command(pages, "process results")?;
+    trial_command(pages, &format!("process open {first}"))?;
+    history["first_after"] = trial_counts(pages)?;
+    for (name, time) in [("gap", gap), ("revisited", before)] {
+        trial_command(pages, "process apps")?;
+        trial_inspect(pages, *time, first)?;
+        history[name] = trial_counts(pages)?;
     }
 
-    Ok(pages.answer("page"))
+    // Keep the card open. The next page must recheck the original grant.
+    let now = (trial.clock)().map_err(|_| "cannot read trial clock")?;
+    Store::open_minutes(
+        &trial.root,
+        Source::Files,
+        trial.files?,
+        &now,
+        RetentionPeriod::DEFAULT,
+    )
+    .and_then(|mut store| store.revoke())
+    .map_err(|_| "cannot withdraw trial file access")?;
+    history["withdrawn"] = trial_counts(pages)?;
+    Ok(success(&history))
 }
 
 /// Answers each line of `input` with one line of `output`, until the input ends.
