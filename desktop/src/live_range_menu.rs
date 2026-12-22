@@ -13,7 +13,12 @@ impl LiveDashboard {
         if self.board_shown() && self.shows_everything() {
             return "Whole recording".into();
         }
-        self.displayed_range().label(&self.picker_anchor())
+
+        let (range, anchor) = (self.displayed_range(), self.picker_anchor());
+        if self.board_shown() && self.displayed_pause() {
+            return range.length_label(&anchor);
+        }
+        range.label(&anchor)
     }
 
     /// The buttons beside the picker: back to the last 15 minutes while zoomed, and to the

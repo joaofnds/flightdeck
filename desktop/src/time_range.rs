@@ -104,18 +104,29 @@ impl Range {
     /// How the picker names the range, as much of it as the page reaches back.
     #[must_use]
     pub fn label(self, anchor: &Anchor) -> String {
+        let name = self.length_label(anchor);
+        match self {
+            Self::History | Self::Last(_) => format!("Last {name}"),
+            Self::Between { .. } => name,
+        }
+    }
+
+    /// The name of the range where its end is not the newest second, so it says how long the
+    /// range is and not when.
+    #[must_use]
+    pub fn length_label(self, anchor: &Anchor) -> String {
         match self.shown(anchor.reach_seconds) {
-            Self::History => "Last 15 minutes".into(),
-            Self::Last(60) => "Last 1 minute".into(),
-            Self::Last(DAY_SECONDS) => "Last 1 day".into(),
+            Self::History => "15 minutes".into(),
+            Self::Last(60) => "1 minute".into(),
+            Self::Last(DAY_SECONDS) => "1 day".into(),
             Self::Last(seconds) if seconds % DAY_SECONDS == 0 => {
-                format!("Last {} days", seconds / DAY_SECONDS)
+                format!("{} days", seconds / DAY_SECONDS)
             }
             Self::Last(seconds) if seconds > HOUR_SECONDS && seconds % HOUR_SECONDS == 0 => {
-                format!("Last {} hours", seconds / HOUR_SECONDS)
+                format!("{} hours", seconds / HOUR_SECONDS)
             }
-            Self::Last(seconds) if seconds % 60 == 0 => format!("Last {} minutes", seconds / 60),
-            Self::Last(seconds) => format!("Last {seconds} seconds"),
+            Self::Last(seconds) if seconds % 60 == 0 => format!("{} minutes", seconds / 60),
+            Self::Last(seconds) => format!("{seconds} seconds"),
             Self::Between { .. } => {
                 let window = self.window(anchor);
                 let last = window.first + window.span - 1;

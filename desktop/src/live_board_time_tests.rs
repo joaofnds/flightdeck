@@ -80,6 +80,23 @@ fn back_returns_to_the_range_before_and_forward_to_the_one_after(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn a_paused_range_is_not_called_the_last_minutes(cx: &mut TestAppContext) {
+    // Goal: a pause an hour old does not say that it shows the last three seconds.
+    // Method: read the name of a range that follows, then of the same range paused.
+    let mut board = Board::open_at_three(cx, "board-time-paused");
+    let name = |board: &Board| {
+        board
+            .page
+            .read_with(&board.context, |page, _| page.range_label())
+    };
+    assert_eq!(name(&board), "Last 3 seconds");
+
+    board.press("board-follow");
+    assert_eq!(name(&board), "3 seconds");
+    board.close();
+}
+
+#[gpui::test]
 fn back_returns_to_the_second_the_user_had_picked(cx: &mut TestAppContext) {
     // Goal: back restores what was on screen, a picked second included.
     // Method: pick a second, choose a shorter range, and go back by its key.
