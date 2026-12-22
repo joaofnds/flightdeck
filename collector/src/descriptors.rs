@@ -125,16 +125,22 @@ struct Span {
     gap: Option<Gap>,
 }
 
-impl Snapshot {
-    fn reading<'a>(&self, source: Source, bytes: &'a [u8]) -> Result<(Reading, &'a [u8]), Gap> {
-        let coverage = self.result.map_err(Gap::Failed)?;
-        let span = self.span(source);
-        if let Some(gap) = span.gap {
+impl Span {
+    fn coverage(&self, scan: Result<Coverage, Failure>) -> Result<Coverage, Gap> {
+        let coverage = scan.map_err(Gap::Failed)?;
+        if let Some(gap) = self.gap {
             return Err(gap);
         }
+        Ok(coverage)
+    }
+}
+
+impl Snapshot {
+    fn reading<'a>(&self, source: Source, bytes: &'a [u8]) -> Result<(Reading, &'a [u8]), Gap> {
+        let span = self.span(source);
         let reading = Reading {
             interval: self.interval,
-            coverage,
+            coverage: span.coverage(self.result)?,
             count: span.count,
         };
 

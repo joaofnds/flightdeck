@@ -67,12 +67,7 @@ impl Pending {
             } else {
                 span.copy_into(bytes, &mut data.bytes);
             }
-            let mut coverage = row.result.map_err(Gap::Failed);
-            if coverage.is_ok()
-                && let Some(reason) = span.gap
-            {
-                coverage = Err(reason);
-            }
+            let coverage = span.coverage(row.result);
             // Only verified scans contribute to this source's time bounds.
             if coverage.is_ok() {
                 interval.get_or_insert(row.interval).last_ns = row.interval.last_ns;
