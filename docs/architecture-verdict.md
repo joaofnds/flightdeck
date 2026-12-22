@@ -153,9 +153,9 @@ The reviewer got the evidence and the question without my verdict. It also kept 
 - Week-long behavior with real data. The week was generated, with 1,000 processes.
 - The probes and the prototype again later. They were scratch code outside the repository, and I deleted them.
 
-## I recommend building the query with the redesigned pages
+## The owner chose the query, built with the redesigned pages
 
-1. **Replace the read path and delete the old one?** Yes, for process readings, with the redesigned pages. The [experiment](read-path-experiment.md) has the numbers.
-2. **Fix the long-range means?** Yes, and the owner moved it to the separate work on how charts are drawn.
-3. **Add a limit of 64 million cycles a second beside the 5% CPU limit?** No. Record cycles beside percent, because they stay comparable whichever cores macOS picks. Keep 5% as the only limit, and keep 1.5 GB a day.
-4. **Turn on network bytes by process before open files?** Yes, and the owner approved it.
+1. **Replace the read path for process readings**, with the redesigned pages, and delete the old App ranking when its last page goes. The [experiment](read-path-experiment.md) has the numbers.
+2. **Fix the long-range means** in the separate work on how charts are drawn.
+3. **Keep 5% as the only CPU limit, and record cycles beside it**, because cycles stay comparable whichever cores macOS picks. Storage stays at 1.5 GB a day.
+4. **Turn on network bytes by process before open files.**

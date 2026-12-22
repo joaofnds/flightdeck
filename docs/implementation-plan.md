@@ -134,6 +134,8 @@ Count user and system CPU time for the recorder and all its helpers together, on
 
 Check every rolling window, including windows that cross minute boundaries. Allow at most 15 CPU seconds in 300 awake seconds and 3.6 CPU seconds in 60 awake seconds. The shorter limit gives a restart some room to catch up. The longer limit keeps the sustained cost at 5%.
 
+Record the CPU cycles of the same windows beside their percentages, from `ri_cycles` of `proc_pid_rusage`. Percent of a core depends on which cores macOS picks, so the [same work read 3.76% from launchd and 2.69% from a shell](architecture-verdict.md#the-43-and-the-216-are-nearly-the-same-work) for about the same cycles. Compare two builds by cycles. Cycles have no limit of their own.
+
 Run each required workload for at least 300 awake seconds. Report the worst window at each length and bound the uncertainty at both edges, including helper lifetimes. A lower bound above either limit is a miss, even in a short run. A pass requires both upper bounds within their limits. An incomplete run or an interval that straddles a limit leaves the check open.
 
 #### Hidden desktop CPU

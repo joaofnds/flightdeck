@@ -70,15 +70,14 @@ The verdict's three readings that touched 25, 26 and 29 files are readings of th
 
 The prototype is a patch against `71c69d84`, kept outside this repository with its measuring scripts.
 
-## A failed chart read uses a whole core
+## A failed chart read used a whole core
 
-Today's app has this defect, reproduced at `971050fe`. When a chart read fails, the page tries again every quarter second for as long as it stays open. That held 101% of a core.
+The app had this defect at `971050fe`. When a chart read failed, the page tried again every quarter second for as long as it stayed open. That held 101% of a core.
 
-I triggered it by opening six hours of App histories on a copied recording. Copying changes the files' identities, so the reader refuses the hour files and falls back to minutes, which exceed its 32 MiB budget. [The page's timer](../desktop/src/live_files_chart.rs#L304) doesn't wait after a failure. [Held-second reads](../desktop/src/live_incident.rs#L533) already wait two seconds.
+I triggered it by opening six hours of App histories on a copied recording. Copying changes the files' identities, so the reader refuses the hour files and falls back to minutes, which exceed its 32 MiB budget. A page whose read failed now rests [fifty times as long as that read took](../desktop/src/live_files_work.rs), up to a minute. Another range or page still reads at once.
 
-## Go ahead with the query, on the new pages
+## The owner chose to build the query with the new pages
 
-1. **Build the query with the redesigned pages, and delete the old App ranking when its last page goes?** Yes. I estimate 40 to 80 sessions, down from 150 to 250, because whole-Mac lines stay where they are.
-2. **Fix the repeated failing read first?** Yes. It is small and wastes a core today.
+The old App ranking goes when its last page does. I estimate 40 to 80 sessions, down from 150 to 250, because whole-Mac lines stay where they are.
 
-I would skip the parallel change. It saves a tenth of a second or two on the first open of a long range, raises a peak that is already over its limit, and the query would replace it.
+The parallel change isn't worth making on its own. It saves a tenth of a second or two on the first open of a long range, raises a peak that is already over its limit, and the query replaces it.
