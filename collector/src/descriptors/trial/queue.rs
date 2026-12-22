@@ -105,13 +105,7 @@ impl Queue {
         if self.retention_ns >= crate::u64_from_usize(SECONDS) * SECOND_NS {
             return true;
         }
-        let history = &mut pending.data;
-        release_expired(
-            source,
-            &mut history.snapshots,
-            &mut history.bytes,
-            self.floor(now),
-        );
+        pending.release_expired(self.floor(now));
         true
     }
 
@@ -163,14 +157,22 @@ impl Queue {
     }
 }
 
-// Keep the tick for the archive's expiry decision. Release its bytes
-// before admitting new rows, including after a long pause between saves.
+// The scanner still reports each process at its individual scan time.
 fn release_expired(source: Source, rows: &mut [Snapshot], bytes: &mut Vec<u8>, floor: u64) {
     let end = rows.partition_point(|row| row.interval.first_ns < floor);
+    release_prefix(rows, bytes, end, |row| &mut row.span_mut(source).bytes);
+}
+
+fn release_prefix<T>(
+    rows: &mut [T],
+    bytes: &mut Vec<u8>,
+    end: usize,
+    range: impl Fn(&mut T) -> &mut std::ops::Range<usize>,
+) {
     if end == 0 {
         return;
     }
-    let prefix = rows[end - 1].span(source).bytes.end;
+    let prefix = range(&mut rows[end - 1]).end;
     if prefix == 0 {
         return;
     }
@@ -179,10 +181,10 @@ fn release_expired(source: Source, rows: &mut [Snapshot], bytes: &mut Vec<u8>, f
     erase(&mut bytes[kept..]);
     bytes.truncate(kept);
     for row in &mut rows[..end] {
-        row.span_mut(source).bytes = 0..0;
+        *range(row) = 0..0;
     }
     for row in &mut rows[end..] {
-        let range = &mut row.span_mut(source).bytes;
+        let range = range(row);
         *range = range.start - prefix..range.end - prefix;
     }
 }
@@ -431,7 +433,7 @@ impl Destination {
                 Err(RecvTimeoutError::Disconnected) | Ok(Command::Close) => return,
                 Ok(Command::Save(now, end, overflow)) => {
                     let result = self.flush(queue, &pending, &now, end, overflow);
-                    pending.discard(source, self.next);
+                    pending.discard(self.next);
                     self.next = 0;
                     queue.drain_until.store(usize::MAX, Ordering::Release);
                     queue.released.store(pending.consumed, Ordering::Release);
@@ -494,12 +496,11 @@ impl Destination {
         if current().is_err() {
             return Err(SaveError::Gap(Gap::Expired));
         }
-        let history = &pending.data;
-        let snapshots = history
-            .snapshots
-            .get(..end.strict_sub(pending.consumed))
-            .ok_or(SaveError::Gap(Gap::Expired))?;
-        let saved = self.save(now, snapshots, &history.bytes, current);
+        let count = end.strict_sub(pending.consumed);
+        if count > pending.data.snapshots.len() {
+            return Err(SaveError::Gap(Gap::Expired));
+        }
+        let saved = self.save(now, &pending.data, count, current);
         match saved {
             Err(SaveError::Storage(_)) => saved,
             _ if overflow => Err(SaveError::Gap(Gap::Full)),

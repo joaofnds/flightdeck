@@ -213,7 +213,7 @@ fn a_saved_prefix_releases_only_lists_that_no_pending_tick_needs() {
         slot.clear();
         if second == 3 {
             assert_eq!(pending.data.bytes, b"oldnew");
-            pending.discard(source, 2);
+            pending.discard(2);
             assert_eq!(pending.data.bytes, b"new");
         }
     }
@@ -221,12 +221,9 @@ fn a_saved_prefix_releases_only_lists_that_no_pending_tick_needs() {
     assert_eq!(pending.data.snapshots.len(), 2);
     for (index, expected) in [b"new", b"end"].into_iter().enumerate() {
         let row = &pending.data.snapshots[index];
-        assert_eq!(
-            row.reading(source, &pending.data.bytes).unwrap().1,
-            expected
-        );
+        assert_eq!(&pending.data.bytes[row.bytes.clone()], expected);
     }
-    pending.discard(source, 2);
+    pending.discard(2);
     assert!(pending.data.snapshots.is_empty());
     assert!(pending.data.bytes.is_empty());
     assert_eq!(pending.consumed, 4);
@@ -302,7 +299,7 @@ fn discarding_a_prefix_keeps_the_last_version_for_every_child() {
         pending.append(Source::Files, &mut slot, true);
         slot.clear();
         if second == 3 {
-            pending.discard(Source::Files, TARGETS);
+            pending.discard(TARGETS);
         }
     }
 
@@ -421,18 +418,12 @@ fn an_empty_list_after_a_partial_save_keeps_the_expiry_boundary() {
         empty.result.as_mut().unwrap().listed = 0;
         slot.copy_tick(source, &[tick(59, 0..3), tick(60, 3..6), empty], b"oldnew");
         pending.append(source, &mut slot, false);
-        pending.discard(source, 1);
-        let data = &mut pending.data;
+        pending.discard(1);
 
-        release_expired(
-            source,
-            &mut data.snapshots,
-            &mut data.bytes,
-            at(now - 60).continuous_ns + 1,
-        );
+        pending.release_expired(at(now - 60).continuous_ns + 1);
 
-        assert!(data.bytes.is_empty());
-        assert_eq!(data.snapshots[1].files.bytes, 0..0);
+        assert!(pending.data.bytes.is_empty());
+        assert_eq!(pending.data.snapshots[1].bytes, 0..0);
     }
 }
 
@@ -468,7 +459,84 @@ fn draining_uses_the_deadline_of_the_newly_published_tick() {
         .queue
         .drain(&mut received, &mut pending, Source::Files);
 
-    assert_eq!(pending.data.snapshots[1].files.gap, None);
-    assert_eq!(pending.data.snapshots[1].files.count, 2100);
-    assert!(pending.data.snapshots[0].files.bytes.is_empty());
+    assert!(pending.data.snapshots[1].coverage.is_ok());
+    assert_eq!(pending.data.snapshots[1].count, 2100);
+    assert!(pending.data.snapshots[0].bytes.is_empty());
+}
+
+#[test]
+fn a_full_minute_keeps_at_most_64_bytes_per_process_outside_shared_timing() {
+    // Exercise every process slot over a minute, including repeated lists.
+    let mut pending = Pending::new();
+    let mut slot = Buffer::new(TARGETS);
+    for second in 1..=60 {
+        for index in 0..TARGETS {
+            let mut row = tick(second, 0..1);
+            row.identity.pid += i32::try_from(index).unwrap();
+            slot.copy_tick(Source::Files, &[row], b"x");
+        }
+        pending.append(Source::Files, &mut slot, true);
+        slot.clear();
+    }
+
+    assert_eq!(pending.data.ticks.len(), 60);
+    assert_eq!(pending.data.snapshots.len(), 60 * TARGETS);
+    assert!(size_of_val(&pending.data.snapshots[..]) <= 64 * 60 * TARGETS);
+}
+
+#[test]
+fn a_saved_interval_spans_only_the_verified_processes_in_the_tick() {
+    // Two measured empty lists lie between two failed scans at distinct times.
+    let root = scratch::directory().join("verified-interval");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&root)
+        .unwrap();
+    let control = Arc::new(Control::new(Choices {
+        files: true,
+        network: false,
+    }));
+    let clock = Arc::new(AtomicU64::new(at(4).continuous_ns));
+    let mut writer = file_writer(&root, control, clock);
+    let mut scans = [0, 1, 2, 3].map(|index| {
+        let mut row = tick(2, 0..0);
+        row.identity.pid += index;
+        row.identity.unique_id += u64::try_from(index).unwrap();
+        row.interval.first_ns += u64::try_from(index).unwrap() * 10;
+        row.interval.last_ns = row.interval.first_ns + 5;
+        row.files.count = 0;
+        row.result = Ok(Coverage::default());
+        row
+    });
+    let missing = Gap::Failed(crate::descriptors::Failure::Gone);
+    scans[0].result = Err(crate::descriptors::Failure::Gone);
+    scans[3].files.gap = Some(Gap::Full);
+
+    writer.offer(&mut scans, &mut Vec::new(), 0);
+    writer.start_save(&at(4)).unwrap();
+    assert_eq!(writer.finish_save(), Err(SaveError::Gap(missing)));
+    drop(writer);
+
+    let mut store = Store::open_minutes(
+        &root,
+        Source::Files,
+        1,
+        &at(4),
+        RetentionPeriod::from_seconds(60).unwrap(),
+    )
+    .unwrap();
+    for row in &scans[1..3] {
+        let saved = store
+            .lookup_interval(
+                &at(4),
+                row.place,
+                row.identity,
+                row.sampled_ns,
+                |_, _| unreachable!(),
+            )
+            .unwrap();
+        assert_eq!(saved.interval.first_ns, scans[1].interval.first_ns);
+        assert_eq!(saved.interval.last_ns, scans[2].interval.last_ns);
+        assert_eq!(saved.count, 0);
+    }
 }

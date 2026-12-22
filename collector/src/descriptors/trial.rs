@@ -1,7 +1,9 @@
 //! A controlled trial owns the grants it enrolled with. A caller cannot attach
 //! another store to pending observations or keep a separate control for a save.
 
-use super::{Choices, Failure, Gap, History, Reading, SECOND_NS, Snapshot, Source};
+use super::{
+    Choices, Coverage, Failure, Gap, History, Interval, Reading, SECOND_NS, Snapshot, Source,
+};
 use recording_files::lifecycle::AppendPosition;
 use recording_files::lifecycle::sensitive::Error;
 use recording_files::lifecycle::sensitive::descriptors::minutes::{Observation, Sample};
@@ -207,38 +209,58 @@ impl<const SOURCES: usize> Trial<SOURCES> {
     }
 }
 
+struct Batch {
+    ticks: Vec<Tick>,
+    snapshots: Vec<Process>,
+    bytes: Vec<u8>,
+}
+
+struct Tick {
+    place: Place,
+    sampled_ns: u64,
+    interval: Option<Interval>,
+    end: usize,
+}
+
+struct Process {
+    identity: ProcessIdentity,
+    coverage: Result<Coverage, Gap>,
+    count: u32,
+    bytes: std::ops::Range<usize>,
+}
+
+const _: () = assert!(size_of::<Process>() <= 64);
+
 impl Destination {
     fn save(
         &mut self,
         now: &ClockReading,
-        snapshots: &[Snapshot],
-        bytes: &[u8],
+        batch: &Batch,
+        end: usize,
         current: impl Fn() -> Result<u64, Error>,
     ) -> Result<(), SaveError> {
-        let pending = &snapshots[self.next..];
-        let mut ticks = pending.chunk_by(|a, b| a.place == b.place).peekable();
-        if pending.is_empty() {
+        let count = batch.ticks.partition_point(|tick| tick.end <= end);
+        let mut ticks = batch.ticks[..count].iter().peekable();
+        if count == 0 {
             return Err(SaveError::Gap(Gap::Missed));
         }
         let mut gap = None;
         let mut failure = None;
         // Each batch consumes at least one tick. Only row references live
         // here, even when the same list occurs at every tick.
-        for _ in 0..pending.len() {
+        for _ in 0..count {
             let Some(&first) = ticks.peek() else { break };
             let mut lists: [_; 60] = std::array::from_fn(|_| Vec::new());
             let mut samples = Vec::with_capacity(lists.len());
             let mut next = self.next;
             for processes in &mut lists {
-                let Some(tick) = ticks.next_if(|tick| same_minute(&first[0], &tick[0])) else {
+                let Some(tick) = ticks.next_if(|tick| same_minute(first, tick)) else {
                     break;
                 };
-                next = next.strict_add(tick.len());
-                if let Some(sample) =
-                    save_sample(tick, self.store.source(), bytes, processes, &mut gap)
-                {
+                if let Some(sample) = save_sample(tick, batch, next, processes, &mut gap) {
                     samples.push(sample);
                 }
+                next = tick.end;
             }
 
             assert!(next > self.next);
@@ -272,7 +294,7 @@ impl Destination {
             }
             self.next = next;
         }
-        assert_eq!(self.next, snapshots.len());
+        assert_eq!(self.next, end);
         if let Some(error) = failure {
             return Err(SaveError::Storage(error));
         }
@@ -280,7 +302,7 @@ impl Destination {
     }
 }
 
-fn same_minute(first: &Snapshot, next: &Snapshot) -> bool {
+fn same_minute(first: &Tick, next: &Tick) -> bool {
     // Floor wall times to minute numbers. Limit elapsed time separately
     // because a wall clock adjustment can stretch the same minute.
     const MINUTE: u64 = 60 * SECOND_NS;
@@ -289,36 +311,30 @@ fn same_minute(first: &Snapshot, next: &Snapshot) -> bool {
 }
 
 fn save_sample<'a, 'rows>(
-    tick: &[Snapshot],
-    source: Source,
-    bytes: &'rows [u8],
+    tick: &Tick,
+    batch: &'rows Batch,
+    start: usize,
     processes: &'a mut Vec<Observation<'rows>>,
     gap: &mut Option<Gap>,
 ) -> Option<Sample<'a>> {
-    let mut interval = None;
-    for snapshot in tick {
-        let (reading, rows) = match snapshot.reading(source, bytes) {
-            Ok(pair) => pair,
+    for row in &batch.snapshots[start..tick.end] {
+        match row.coverage {
+            Ok(coverage) => processes.push(Observation {
+                identity: row.identity,
+                coverage,
+                count: row.count,
+                rows: &batch.bytes[row.bytes.clone()],
+            }),
             Err(reason) => {
                 gap.get_or_insert(reason);
-                continue;
             }
-        };
-        // One interval bounds all verified scans for this source. A failed
-        // child contributes neither rows nor a claim about its scan time.
-        interval.get_or_insert(reading.interval).last_ns = reading.interval.last_ns;
-        processes.push(Observation {
-            identity: snapshot.identity,
-            coverage: reading.coverage,
-            count: reading.count,
-            rows,
-        });
+        }
     }
 
     Some(Sample {
-        place: tick[0].place,
-        sampled_ns: tick[0].sampled_ns,
-        interval: interval?,
+        place: tick.place,
+        sampled_ns: tick.sampled_ns,
+        interval: tick.interval?,
         processes,
     })
 }
