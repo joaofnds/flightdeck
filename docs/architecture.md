@@ -107,8 +107,9 @@ cannot establish process-creation ownership. Machine GPU measurements remain sup
 
 ## How a page reads the files
 
-The page reads the recording's files on the main thread
-([`live_files_chart.rs`](../desktop/src/live_files_chart.rs)). A watch on the files the
+The page reads the recording's files on a background worker
+([`live_files_work.rs`](../desktop/src/live_files_work.rs)). Only the first frame after the window
+shows waits for it. A watch on the files the
 recording appends to signals each time one of them grows and each time the recording opens or
 removes one, and its wake reads the files, so a second reaches the charts as it lands
 ([`live_files_watch.rs`](../desktop/src/live_files_watch.rs)). Where no watch follows them, the
