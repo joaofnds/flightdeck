@@ -6,7 +6,7 @@ use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_app_kit::NSView;
-use objc2_core_foundation::{CFRetained, CGFloat, CGPoint, CGRect, CGSize};
+use objc2_core_foundation::{CGFloat, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGColorSpace, CGImage, kCGColorSpaceSRGB};
 use objc2_foundation::{NSArray, NSNumber, NSString};
 use objc2_quartz_core::{
@@ -17,7 +17,7 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use super::{Layer, Place, Scene, Travel};
 use crate::chart_axes::{LABEL_LINE, TIME_LABEL_TOP};
-use crate::charts::picture::{self, LABELS_MARGIN};
+use crate::charts::picture::{self, LABELS_MARGIN, Spaces};
 
 const TRANSLATION: &str = "transform.translation.x";
 
@@ -28,7 +28,7 @@ const LEAVE_SECONDS: f64 = 0.05;
 pub(crate) struct NativeLayer {
     curves: Strip,
     labels: Strip,
-    space: CFRetained<CGColorSpace>,
+    spaces: Spaces,
     _main_thread: MainThreadMarker,
 }
 
@@ -45,15 +45,21 @@ impl NativeLayer {
         let host = view.layer().ok_or("the window has no layer")?;
         // macOS reads the colors of the window's own drawing as sRGB, so the picture's are too.
         // SAFETY: Core Graphics exports the name for the life of the process.
-        let space = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB }))
+        let colors = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB }))
             .ok_or("macOS has no sRGB color space")?;
+        let shown = view.window().and_then(|window| window.colorSpace());
+        let pixels = shown.and_then(|space| space.CGColorSpace());
+        let spaces = Spaces {
+            pixels: pixels.map_or_else(|| colors.clone(), Into::into),
+            colors,
+        };
 
         let (curves, labels) = transaction(|| (Strip::new(&host), Strip::new(&host)));
 
         Ok(Box::new(Self {
             curves,
             labels,
-            space,
+            spaces,
             _main_thread: main_thread,
         }))
     }
@@ -79,8 +85,9 @@ impl Layer for NativeLayer {
 
     fn start(&self, scene: &Scene<'_>, travel: &Travel) -> bool {
         let canvas = scene.canvas;
-        let curves = picture::picture(&scene.subject, canvas, &self.space);
-        let labels = picture::labels_picture(&scene.labels, canvas, &self.space);
+        let look = crate::chart_axes::TimeLook::of(scene.subject.panel);
+        let curves = picture::picture(&scene.subject, canvas, &self.spaces);
+        let labels = picture::labels_picture((&scene.labels, look), canvas, &self.spaces);
         let (Some(curves), Some(labels)) = (curves, labels) else {
             return false;
         };

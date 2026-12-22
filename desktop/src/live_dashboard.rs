@@ -7,8 +7,9 @@ use crate::hardware_motion::{HardwareState, reduce_motion};
 use crate::live_request::Request;
 use gpui::{Context, ListAlignment, ListState, Render, Window, div, list, prelude::*, px, rgb};
 
-/// The sidebar's groups, in the approved prototype's order.
-pub const NAVIGATION: [&[&str]; 3] = [
+/// The sidebar's groups: the board first, then the older pages in their prototype's order.
+pub const NAVIGATION: [&[&str]; 4] = [
+    &[crate::live_projection::EVERYTHING_ROUTE],
     &["overview", "cpu"],
     &[
         "apps", "gpu", "memory", "energy", "storage", "network", "battery",
@@ -83,6 +84,9 @@ pub enum Picker {
     ProcessGroup,
 }
 
+/// The color behind the older pages.
+const WINDOW: u32 = 0x0011_1217;
+
 /// What a reading reads on a page whose first reading the files have not given yet.
 pub(crate) const LOADING: &str = "Loading";
 
@@ -148,6 +152,7 @@ pub struct LiveDashboard {
     /// The order the App picker lists its Apps in and the search that narrows them.
     pub(crate) app_list: crate::live_app_views::AppList,
     pub(crate) app_table_scroll: gpui::ScrollHandle,
+    pub(crate) board: crate::live_board_table::BoardState,
     pub cpu_inspection: Option<crate::live_cpu_history::CPUInspection>,
     pub cpu_history_focus: Option<gpui::FocusHandle>,
     pub(crate) root_focus: Option<gpui::FocusHandle>,
@@ -248,6 +253,13 @@ impl Interval {
     }
 }
 
+/// What stands around a page. A board has every page of its own in its bar, and no sidebar.
+struct ShellLook {
+    background: u32,
+    bar: gpui::AnyElement,
+    sidebar: Option<gpui::AnyElement>,
+}
+
 /// Whether a click or Return holds the selected second, which every chart then marks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Pinning {
@@ -266,6 +278,8 @@ pub struct ChartHover {
 }
 
 pub enum Row {
+    /// Every module of the board, which places its own.
+    Board,
     Summary,
     OverviewStatus,
     /// A component's temperature chart beside the card of its reading at the selected time.
@@ -373,6 +387,7 @@ impl LiveDashboard {
             picker: None,
             app_list: crate::live_app_views::AppList::default(),
             app_table_scroll: gpui::ScrollHandle::new(),
+            board: crate::live_board_table::BoardState::default(),
             cpu_inspection: None,
             cpu_history_focus: None,
             root_focus: None,
@@ -743,7 +758,27 @@ impl LiveDashboard {
     /// stretch stays where it was drawn.
     pub(crate) fn select_range(&mut self, range: crate::time_range::Range, cx: &mut Context<Self>) {
         self.hold_second(cx);
+        if self.board_shown() {
+            self.hold_range_end(range, cx);
+        }
         self.set_range(range, cx);
+    }
+
+    /// Holds the last second of `range` unless the user picked a second inside it. A board's
+    /// modules read the range they show, and one held outside it would leave them no reading.
+    fn hold_range_end(&mut self, range: crate::time_range::Range, cx: &mut Context<Self>) {
+        let crate::time_range::Range::Between { first, last } = range else {
+            return;
+        };
+        let picked = self.pinned_second();
+        if picked.is_some_and(|second| (first..=last).contains(&second)) {
+            return;
+        }
+        self.pinning = Pinning::Unpinned;
+        match self.live_window_last() {
+            Some(end) => self.hold_target(crate::live_hover::Target::of_second(last), end, cx),
+            None => self.request.second = Some(last),
+        }
     }
 
     /// Goes back to the whole history, following the newest second.
@@ -842,7 +877,7 @@ fn status_at_newest(newest: u64, now: SystemTime) -> String {
 
 #[path = "live_files_chart.rs"]
 mod files_chart;
-pub(crate) use files_chart::Clock;
+pub(crate) use files_chart::{Clock, page_app_key};
 
 #[path = "live_hold.rs"]
 mod hold;
@@ -877,7 +912,9 @@ impl LiveDashboard {
         self.reading_viewport(window.viewport_size());
         self.install_cpu_focus(window, cx);
         let inspection_focus = self.install_inspection_focus(window, cx);
+        self.board_measure_scroll();
         let body = self.inspection_body(&inspection_focus, cx);
+        let header = (!self.board_shown()).then(|| self.header(cx).into_any_element());
 
         div()
             .flex()
@@ -885,7 +922,7 @@ impl LiveDashboard {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .child(self.header(cx))
+            .children(header)
             .child(self.native_notice(cx))
             .children(self.error_notice())
             .child(body)
@@ -904,12 +941,33 @@ impl LiveDashboard {
         self.clear_interval(cx) || dragging
     }
 
+    fn shell_look(&self, cx: &mut Context<Self>) -> ShellLook {
+        if self.board_shown() {
+            return ShellLook {
+                background: crate::live_board::ink::WINDOW,
+                bar: self.board_bar(cx).into_any_element(),
+                sidebar: None,
+            };
+        }
+        ShellLook {
+            background: WINDOW,
+            bar: self.brandbar().into_any_element(),
+            sidebar: Some(self.navigation(cx).into_any_element()),
+        }
+    }
+
     fn render_shell(
         &self,
         root_focus: &gpui::FocusHandle,
         body: gpui::AnyElement,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        let ShellLook {
+            background,
+            bar,
+            sidebar,
+        } = self.shell_look(cx);
+
         div()
             .id("flightdeck-live")
             .track_focus(root_focus)
@@ -924,7 +982,7 @@ impl LiveDashboard {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(0x11_12_17))
+            .bg(rgb(background))
             .text_color(rgb(TEXT))
             .font_family(".AppleSystemUIFont")
             .text_size(px(13.0))
@@ -948,13 +1006,13 @@ impl LiveDashboard {
             .on_mouse_exit(cx.listener(|this, _: &gpui::MouseExitEvent, _, cx| {
                 this.pointer_left_window(cx);
             }))
-            .child(self.brandbar())
+            .child(bar)
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .child(self.navigation(cx))
+                    .children(sidebar)
                     .child(body),
             )
             .children(self.chart_inspector_overlay(cx))
@@ -1009,6 +1067,13 @@ impl LiveDashboard {
             && !crate::live_plot_glide::Cover::raised(cx)
     }
 
+    /// Whether a new second slides the charts in rather than draw them where they come to rest.
+    /// Under the pointer or a menu no layer can carry a chart, and a window that drew every step
+    /// of a board's fifteen would cost several times the app's limit for as long as it lies there.
+    fn charts_slide(&self, clear: bool) -> bool {
+        self.following_live_charts() && (clear || !self.board_shown())
+    }
+
     pub(crate) fn following_live_charts(&self) -> bool {
         self.source() == crate::live_source_mode::SourceMode::Live
             && self.request.second.is_none()
@@ -1044,11 +1109,11 @@ impl Render for LiveDashboard {
         // them.
         #[cfg(feature = "automation")]
         self.measure_resume_frame(window, cx);
+        let clear = self.charts_clear(cx);
         let following = window.is_visible()
-            && self.following_live_charts()
+            && self.charts_slide(clear)
             && !cx.reduce_motion()
             && !self.hardware_state.reduce_motion();
-        let clear = self.charts_clear(cx);
         self.plots
             .begin_frame(following.then(|| cx.background_executor().now()), clear);
         self.renders += 1;

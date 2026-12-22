@@ -19,16 +19,22 @@ use super::super::{
 use super::{FilesPoints, Shown, files_whole_spans, line_of};
 use crate::live_app_charts::{RESIDENT_PANEL_ID, RESIDENT_TITLE};
 
+#[path = "live_files_board.rs"]
+mod board;
 #[path = "live_files_groups.rs"]
 mod groups;
 #[path = "live_files_peaks.rs"]
 mod peaks;
 
+pub use board::{BoardApp, BoardRanks, BoardTable, EVERYTHING_ROUTE, board_ranked};
 pub use groups::{ChosenGroups, page_app_groups, page_group_measures};
 
 /// The most Apps a chart by App draws on lines of their own. The others draw together as Other.
 const DRAWN_MAX: usize = 8;
 const _: () = assert!(APP_COLORS.len() == DRAWN_MAX + 1);
+
+/// An App as the files key it.
+pub type AppKeyed = (KeyKind, Vec<u8>);
 
 /// The chart by App of a page.
 struct AppChart {
@@ -205,6 +211,7 @@ impl AppTotal {
             fill: 0.1,
             help: self.help,
             caption: None,
+            board: None,
         }
     }
 }
@@ -320,14 +327,16 @@ impl AppChart {
 /// The whole-Mac lines the charts by App of page `route` draw dashed where the `shown` charts
 /// hold them, which the page's read of the files reads.
 pub fn page_total_lines(route: &str, shown: Shown<'_>) -> impl Iterator<Item = Line> {
+    let board = (route == EVERYTHING_ROUTE).then(|| board::board_total_lines(shown));
     let charts = AppChart::of(route).filter(move |chart| shown.shows(chart.id));
-    charts.filter_map(|chart| {
+    let totals = charts.filter_map(|chart| {
         let total = chart.total.as_ref()?;
         let Some(line) = line_of(total.resource, total.key, None) else {
             unreachable!("the files hold no {} line", total.key);
         };
         Some(line)
-    })
+    });
+    totals.chain(board.into_iter().flatten())
 }
 
 /// The measures of `MEASURES` whose Apps the page `route` ranks for the `shown` charts, none
@@ -337,6 +346,9 @@ pub fn page_app_measures(route: &str, shown: Shown<'_>) -> Vec<usize> {
     if route == APP_LIST_ROUTE {
         let totals = APP_TOTALS.iter().filter(|total| shown.shows(total.id));
         return totals.map(|total| measure_index(total.measure)).collect();
+    }
+    if route == EVERYTHING_ROUTE {
+        return board::board_app_measures();
     }
     AppChart::of(route)
         .filter(|chart| shown.shows(chart.id))
@@ -365,6 +377,9 @@ pub const APP_LIST_MEASURES: [&str; 5] = [
 pub fn readout_app_measures(route: &str) -> Vec<usize> {
     if route == APP_LIST_ROUTE {
         return APP_LIST_MEASURES.map(measure_index).into();
+    }
+    if route == EVERYTHING_ROUTE {
+        return board::board_app_measures();
     }
     AppChart::of(route).map(AppChart::measure_index).collect()
 }
@@ -435,6 +450,35 @@ pub struct OwnersDrawn {
 #[derive(Clone, Default)]
 pub struct AppColors {
     by_measure: [Vec<AppColor>; MEASURES.len()],
+    /// A board's charts share theirs.
+    board: board::BoardColors,
+}
+
+impl AppColors {
+    /// The board's charts by App of `points`, whose Apps rank as `ranks`.
+    pub fn board_apps(
+        &mut self,
+        points: &Points,
+        ranks: Option<&BoardRanks>,
+        visible: Shown<'_>,
+    ) -> Result<Vec<OwnersDrawn>, ReadError> {
+        board::board_apps(points, ranks, visible, &mut self.board)
+    }
+
+    /// The Apps' means as `ranks` holds them, in the colors the board's charts give them.
+    pub fn board_table(&self, ranks: &BoardRanks) -> BoardTable {
+        BoardTable::over(ranks, &self.board)
+    }
+
+    /// The Apps' readings at one second, as `board_table` colors them.
+    pub fn board_table_at(
+        &self,
+        points: &Points,
+        second: u64,
+        name: Option<recording_files::read::ReadingName>,
+    ) -> Result<BoardTable, ReadError> {
+        BoardTable::at(points, (second, name), &self.board)
+    }
 }
 
 /// The App using a color and the name its legend controls recognize.
@@ -453,6 +497,10 @@ pub fn page_apps(
     visible: Shown<'_>,
     colors: &mut AppColors,
 ) -> Result<Vec<OwnersDrawn>, ReadError> {
+    assert_ne!(
+        route, EVERYTHING_ROUTE,
+        "a board draws from its own ranking"
+    );
     AppChart::of(route)
         .map(|chart| page_apps_chart(chart, route, points, shown, visible, colors))
         .collect()
@@ -605,6 +653,7 @@ impl OwnersDrawn {
                 fill: if stack { 1.0 } else { 0.0 },
                 help: chart.help,
                 caption: None,
+                board: None,
             },
             points,
             help: chart.help_text(),
@@ -643,14 +692,23 @@ impl OwnersDrawn {
                 .map(|(_, points)| owner_places(drawn, points))
                 .collect(),
         };
-        let mut panel = panels_panel(&self.specification, domain, &observations, coordinates)?;
-        observations.mark_combined(&mut panel, &self.specification.lines);
-        for (line, reading) in panel.lines.iter_mut().zip(&self.specification.lines) {
-            if reading.dashed {
+        let lines = &self.specification.lines;
+        let mut panel = if self.specification.board.is_some() {
+            let stack = board::StackObservations::of(observations, lines)?;
+            let mut panel = panels_panel(&self.specification, domain, &stack, coordinates)?;
+            stack.owners().mark_combined(&mut panel, lines);
+            panel
+        } else {
+            let mut panel = panels_panel(&self.specification, domain, &observations, coordinates)?;
+            observations.mark_combined(&mut panel, lines);
+            panel
+        };
+        for (line, reading) in panel.lines.iter_mut().zip(lines) {
+            if MEASURES.iter().any(|measure| measure.name == reading.key) {
+                line.owner = Some(crate::data::OwnerData::default());
+            } else {
                 let key = line_of(reading.resource, reading.key, reading.channel);
                 line.machine = key.map(|key| (key, reading.divisor));
-            } else {
-                line.owner = Some(crate::data::OwnerData::default());
             }
         }
         self.own_put(&mut panel);
@@ -727,6 +785,11 @@ struct OwnerObservations<'drawn> {
 }
 
 impl OwnerObservations<'_> {
+    /// Whether the files hold the Apps at the page's point `index`.
+    fn holds(&self, index: usize) -> bool {
+        self.places.iter().all(|places| places[index].is_some())
+    }
+
     /// An owner point can combine ticks even at the finest level when the wall clock repeats.
     /// The whole Mac's dashed total still reads the individual tick there.
     fn mark_combined(&self, panel: &mut Panel, readings: &[Reading]) {

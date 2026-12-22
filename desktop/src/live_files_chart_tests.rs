@@ -938,6 +938,35 @@ fn a_window_shown_again_draws_its_first_frame_from_the_files_as_they_stand_at_th
 }
 
 #[gpui::test]
+fn a_new_second_draws_the_window_once(cx: &mut TestAppContext) {
+    // Goal: a second that lands costs one frame, the one that shows its readings. A frame drawn
+    // when the read starts would show nothing new, once a second for as long as the window is open.
+    // Method: append a second to the recording a window follows, wake the window as the files'
+    // watch does, and count the frames until its readings are on the page.
+    let path = recording_path("files-chart-one-frame-a-second");
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    append_at(&mut appender, MORNING, 0);
+    append_at(&mut appender, MORNING + 1, 1);
+    let (page, mut context) = window_from_files(cx, path, MORNING + 1 + NEWEST_TRAIL_SECONDS);
+    append_at(&mut appender, MORNING + 2, 2);
+    let renders = page.update(&mut context, |page, _| {
+        let chart = page.files_chart.as_mut().unwrap();
+        chart.window.clock = Box::new(|| wall_second(MORNING + 2 + NEWEST_TRAIL_SECONDS));
+        page.renders
+    });
+
+    page.update(&mut context, LiveDashboard::files_chart_wake);
+    context.run_until_parked();
+
+    let drawn = page.read_with(&context, |page, _| {
+        (page.renders - renders, page.files_newest_second())
+    });
+    assert_eq!(drawn, (1, Some(MORNING + 2)));
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn a_window_shown_again_on_settings_reads_no_file_in_its_first_frame(cx: &mut TestAppContext) {
     // Goal: the first frame of a window shown again with Settings open, which draws no chart,
     // reads none of the files, so their read does not hold up the frame, and the page's next tick
@@ -1592,9 +1621,12 @@ fn a_hovered_read_of_spans_on_the_cpu_page_finds_the_newest_reading_in_the_newes
 }
 
 #[gpui::test]
-fn every_page_the_files_draw_lays_out_a_row_of_cards_but_the_computer_s(cx: &mut TestAppContext) {
-    // Goal: a page the files draw lays out its summary cards in a row of their own, and the
-    // Computer page, which tells of the Mac's parts and has no cards, lays out none.
+fn every_page_the_files_draw_but_everything_and_the_computer_s_lays_out_a_row_of_cards(
+    cx: &mut TestAppContext,
+) {
+    // Goal: a page the files draw lays out its summary cards in a row of their own. The Computer
+    // page, which tells of the Mac's parts, and Everything, whose modules carry their own
+    // readings, have no cards and lay out none.
     // Method: open each page of `FILES_ROUTES` over a recording holding no second, tick it, and
     // say whether its rows hold the cards.
     let recording = recording_path("files-chart-summary-rows");
@@ -1611,7 +1643,7 @@ fn every_page_the_files_draw_lays_out_a_row_of_cards_but_the_computer_s(cx: &mut
         .collect();
 
     let cards: Vec<_> = FILES_ROUTES
-        .map(|route| (route, route != "computer"))
+        .map(|route| (route, !matches!(route, "everything" | "computer")))
         .into();
     assert_eq!(laid, cards);
 }

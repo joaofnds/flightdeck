@@ -16,6 +16,7 @@ pub struct Layout {
 impl Row {
     pub(crate) fn layout_key(&self) -> String {
         match self {
+            Self::Board => "board".into(),
             Self::Summary => "summary".into(),
             Self::OverviewStatus => "overview-status".into(),
             Self::BatteryState(_) => "battery-state".into(),
@@ -104,6 +105,7 @@ impl Row {
 
     pub(crate) fn owns_plot(&self, source: &str) -> bool {
         match self {
+            Self::Board => source.starts_with("board-"),
             Self::Charts { panels, .. } | Self::ContextCharts { panels, .. } => {
                 panels.iter().take(3).any(|panel| panel.id == source)
             }

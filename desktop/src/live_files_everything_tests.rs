@@ -1,0 +1,165 @@
+use std::path::PathBuf;
+
+use recording_files::lifecycle::{Outcome, Recording};
+use recording_files::second::{FOOTPRINT_BYTES, PROCESS_READINGS, Second, USER_NS};
+
+use super::apps_tests::{STEADY, app_process, two_apps};
+use super::tests::{MORNING, SECOND_NS, app_chosen, wall_second};
+use super::{Chosen, FilesChart, Laid};
+use crate::data::Panel;
+use crate::live_projection::EVERYTHING_ROUTE;
+use crate::live_projection::files_projection::tests::{
+    appender_start, files_value, recording_path, tick_at,
+};
+use crate::time_range::Range;
+
+/// A recording of ticks 0 to 5 of one run, a second apart from `MORNING`, tick 3 missed, of a
+/// Mac whose two CPUs are 50% and 25% busy. Steady keeps a quarter of a core busy and holds
+/// 1 GiB in each, and Surge half a core and 2 GiB in tick 5 alone.
+pub(super) fn recording(label: &str) -> PathBuf {
+    let path = recording_path(label);
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    let mut second = Second::new();
+    for tick in [0, 1, 2, 4, 5] {
+        tick_at(&mut second, MORNING + tick, tick);
+        for (cpu, busy) in [(0, 50.0), (1, 25.0)] {
+            second.machine.extend([
+                files_value("cpu_user_ticks", cpu, busy),
+                files_value("cpu_system_ticks", cpu, 0.0),
+                files_value("cpu_nice_ticks", cpu, 0.0),
+                files_value("cpu_idle_ticks", cpu, 100.0 - busy),
+            ]);
+        }
+        second.processes.push(process(0, SECOND_NS / 4, 1 << 30));
+        if tick == 5 {
+            second.processes.push(process(1, SECOND_NS / 2, 2 << 30));
+        }
+        assert_eq!(appender.append(&second, two_apps), Outcome::Written);
+    }
+    appender.close();
+    path
+}
+
+fn process(program: u32, cpu_ns: u64, footprint: i64) -> recording_files::second::SecondProcess {
+    let mut values = [0; PROCESS_READINGS];
+    values[USER_NS] = i64::try_from(cpu_ns).unwrap();
+    values[FOOTPRINT_BYTES] = footprint;
+    app_process(program, values)
+}
+
+/// The board over ticks 1 to 5 of `recording`, at the reading of wall second `second` where one is
+/// given.
+fn board(label: &str, second: Option<u64>) -> FilesChart {
+    let mut chart = FilesChart::new(recording(label));
+    let chosen = Chosen {
+        second,
+        ..app_chosen(None)
+    };
+    let laid = Laid::Newest(Range::Last(5));
+    let now = wall_second(MORNING + 6);
+    chart.read(EVERYTHING_ROUTE, laid, now, &chosen).unwrap();
+    chart
+}
+
+fn panel<'a>(chart: &'a FilesChart, id: &str) -> &'a Panel {
+    chart.panels.iter().find(|panel| panel.id == id).unwrap()
+}
+
+fn values(panel: &Panel, name: &str) -> Vec<Option<f32>> {
+    let line = panel.lines.iter().find(|line| line.name == name);
+    line.unwrap().values.clone()
+}
+
+#[test]
+fn a_board_s_processor_chart_accounts_for_the_whole_mac() {
+    // Goal: every core in use has a layer, an App's or no App's, and a missed tick has none.
+    // Method: read a Mac at three quarters of a core of which Steady takes a quarter, and Surge
+    // the rest in the last tick alone.
+    let chart = board("board-processor", None);
+
+    let cpu = panel(&chart, "board-cpu");
+
+    let names: Vec<_> = cpu.lines.iter().map(|line| line.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["Steady", "Surge", "Other apps", "No app", "Whole Mac"]
+    );
+    assert_eq!(values(cpu, "Steady"), [Some(0.25); 4]);
+    assert_eq!(
+        values(cpu, "Surge"),
+        [Some(0.0), Some(0.0), Some(0.0), Some(0.5)]
+    );
+    assert_eq!(values(cpu, "Other apps"), [Some(0.0); 4]);
+    assert_eq!(
+        values(cpu, "No app"),
+        [Some(0.5), Some(0.5), Some(0.5), Some(0.0)]
+    );
+    assert_eq!(values(cpu, "Whole Mac"), [Some(0.75); 4]);
+}
+
+#[test]
+fn a_reading_the_mac_does_not_have_leaves_its_apps_and_no_total() {
+    // Goal: a Mac without a memory reading shows the Apps' memory and guesses no total.
+    // Method: the recording holds no memory reading of the whole Mac.
+    let chart = board("board-memory-missing", None);
+
+    let memory = panel(&chart, "board-memory");
+
+    assert_eq!(values(memory, "Steady"), [Some(1.0); 4]);
+    assert_eq!(values(memory, "No app"), [None; 4]);
+    assert_eq!(values(memory, "Whole Mac"), [None; 4]);
+}
+
+#[test]
+fn an_app_has_one_color_on_the_whole_board() {
+    // Goal: a color learned in one chart names the same App in the others and in the table.
+    // Method: Surge leads the memory and Steady the processor, and both keep their color.
+    let chart = board("board-colors", None);
+    let color = |id: &str, name: &str| {
+        let panel = panel(&chart, id);
+        let line = panel.lines.iter().find(|line| line.name == name);
+        line.unwrap().color.clone()
+    };
+
+    let table = chart.board.range.as_ref().unwrap();
+
+    assert_ne!(color("board-cpu", "Steady"), color("board-cpu", "Surge"));
+    for app in &table.apps {
+        assert_eq!(app.color, Some(color("board-cpu", &app.name).as_str()));
+        assert_eq!(app.color, Some(color("board-memory", &app.name).as_str()));
+    }
+}
+
+#[test]
+fn a_board_s_table_averages_the_range_and_reads_the_second_shown() {
+    // Goal: the table says what each App used over the range, and at a second only what ran.
+    // Method: read the range, then the second before Surge started.
+    let range = board("board-table-range", None);
+    let second = board("board-table-second", Some(MORNING + 4));
+
+    let table = range.board.range.as_ref().unwrap();
+    let surge = table.apps.iter().find(|app| app.name == "Surge").unwrap();
+    assert_eq!(table.second, None);
+    assert_eq!(surge.cores, Some(0.125));
+    assert_eq!(surge.memory_bytes, Some(2.0_f64.powi(29)));
+    assert_eq!(surge.processes, Some(0.25));
+    let table = second.board.second.as_ref().unwrap();
+    let names: Vec<_> = table.apps.iter().map(|app| app.name.as_str()).collect();
+    assert_eq!(table.second, Some(MORNING + 4));
+    assert_eq!(names, ["Steady"]);
+    assert_eq!(table.apps[0].cores, Some(0.25));
+    assert_eq!(table.apps[0].key.1, STEADY.as_bytes());
+}
+
+#[test]
+fn a_missed_second_lists_no_app() {
+    // Goal: a second the recording missed lists no App at zero.
+    // Method: show the missed tick.
+    let chart = board("board-table-missed", Some(MORNING + 3));
+
+    let table = chart.board.second.as_ref().unwrap();
+
+    assert_eq!(table.second, Some(MORNING + 3));
+    assert_eq!(table.apps, []);
+}

@@ -1,5 +1,5 @@
 /// The page a live window opens on when neither `--page` nor the user chose one.
-pub const DEFAULT_PAGE: &str = "overview";
+pub const DEFAULT_PAGE: &str = "everything";
 
 pub struct Options {
     /// The recording `--files` names, which the launch records into in place of the user's own.

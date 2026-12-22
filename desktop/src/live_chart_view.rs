@@ -93,6 +93,8 @@ const CHART_STEP_SOURCE: &str = "chart-step";
 /// The source of the readings a selection shows of its second while the reader reads it.
 pub(crate) const SELECTION_SOURCE: &str = "selection";
 
+#[path = "live_board_view.rs"]
+pub(crate) mod board_view;
 #[path = "live_chart_inspector.rs"]
 pub(crate) mod inspector;
 #[path = "live_chart_interval.rs"]
@@ -297,6 +299,9 @@ impl LiveDashboard {
             );
         }
 
+        if panel.board.is_some() {
+            return self.board_chart_reading(panel, index);
+        }
         if let Some(state) = self.chart_state(panel) {
             return state.into();
         }

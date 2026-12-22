@@ -34,6 +34,10 @@ impl LiveDashboard {
             return vec![Row::Inventory];
         }
 
+        if self.request.route == crate::live_projection::EVERYTHING_ROUTE {
+            return vec![Row::Board];
+        }
+
         if self.request.route == "apps" {
             return self.reading_rows_apps();
         }

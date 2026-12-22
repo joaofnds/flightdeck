@@ -56,6 +56,8 @@ pub struct AxisLabels {
 pub(crate) const LABEL_SIZE: f32 = 12.0;
 /// A label character's width as a share of the label size, as the prototype estimates it.
 const GLYPH_WIDTH: f32 = 0.62;
+/// The same of a time's characters, which are digits and colons.
+const TIME_GLYPH_WIDTH: f32 = 0.52;
 const GUTTER_PADDING: f32 = 16.0;
 const GUTTER_MIN: f32 = 28.0;
 const GUTTER_MAX: f32 = 128.0;
@@ -161,16 +163,61 @@ pub fn axis_column(labels: AxisLabels, height: Pixels, side: AxisSide) -> impl I
     column
 }
 
+/// How a chart writes the times beneath it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TimeLook {
+    pub size: f32,
+    pub color: u32,
+    /// The room right of the plot. A label that needs more is left out rather than cut in half,
+    /// none where the chart's surroundings always have room.
+    room: Option<f32>,
+}
+
+impl TimeLook {
+    pub(crate) const PAGE: Self = Self {
+        size: LABEL_SIZE,
+        color: MUTED,
+        room: None,
+    };
+    /// A board's own labels, which stay clear of the edge of their module.
+    pub(crate) const BOARD: Self = Self {
+        size: 11.0,
+        color: crate::live_board::ink::LABEL,
+        room: Some(crate::live_board::MODULE_PADDING - 4.0),
+    };
+
+    pub(crate) fn of(panel: &crate::data::Panel) -> Self {
+        if panel.board.is_some() {
+            Self::BOARD
+        } else {
+            Self::PAGE
+        }
+    }
+
+    /// The labels of `ticks` under a plot `width` wide.
+    pub(crate) fn labels(self, ticks: &[(f32, u64)], width: f32) -> Vec<(f32, String)> {
+        let mut labels = tick_labels(ticks);
+        if let Some(room) = self.room {
+            labels.retain(|(share, label)| {
+                let characters = u16::try_from(label.len()).map_or(f32::MAX, f32::from);
+                let half = characters * self.size * TIME_GLYPH_WIDTH / 2.0;
+                width * *share + half <= width + room
+            });
+        }
+        labels
+    }
+}
+
 pub(crate) fn paint_time_labels(
-    ticks: &[(f32, u64)],
+    (ticks, look): (&[(f32, u64)], TimeLook),
     origin: gpui::Point<Pixels>,
     width: Pixels,
     window: &mut Window,
     cx: &mut App,
 ) {
-    for (fraction, label) in tick_labels(ticks) {
+    for (fraction, label) in look.labels(ticks, f32::from(width)) {
         let x = origin.x + width * fraction;
-        paint_label(&label, point(x, origin.y), width, (window, cx));
+        paint_label(&label, look, (point(x, origin.y), width), (window, cx));
     }
 }
 
@@ -192,7 +239,7 @@ pub fn time_labels_between(
             let plot_width = bounds.size.width - left - right;
             let ticks = time_ticks(time, f32::from(plot_width));
             let origin = point(bounds.origin.x + left, bounds.origin.y);
-            paint_time_labels(&ticks, origin, plot_width, window, cx);
+            paint_time_labels((&ticks, TimeLook::PAGE), origin, plot_width, window, cx);
         },
     )
     .size_full()
@@ -200,14 +247,14 @@ pub fn time_labels_between(
 
 fn paint_label(
     label: &str,
-    center: gpui::Point<Pixels>,
-    plot_width: Pixels,
+    look: TimeLook,
+    (center, plot_width): (gpui::Point<Pixels>, Pixels),
     (window, cx): (&mut Window, &mut App),
 ) {
-    let color: Hsla = rgb(MUTED).into();
+    let color: Hsla = rgb(look.color).into();
     let line = window.text_system().shape_line(
         label.to_owned().into(),
-        px(LABEL_SIZE),
+        px(look.size),
         &[TextRun {
             len: label.len(),
             font: font(".SystemUIFont"),

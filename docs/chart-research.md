@@ -505,6 +505,33 @@ things follow, the last two by inference:
    - The layer stays 50 ms after the window takes a chart back, since the chart would otherwise
      blink empty, so a moving line can look doubled for that long.
 
+5. **Many charts share one board.** The owner approved a prototype of it on 2026-12-22
+   ("approved"), after asking for "something that feels like a well-built Datadog dashboard".
+   [The board](../desktop/src/live_board_view.rs) keeps Decisions 1 to 4 and changes what a chart
+   needs when fourteen others stand beside it.
+   - Color names an App or a direction and nothing else. A chart of the Mac's parts is white and
+     gray. The owner could not follow charts without names beside their colors, so every stack
+     names its layers.
+   - A chart by App is a stack of opaque layers with the whole Mac's reading as its top line. What
+     no App accounts for is a layer of its own, so the stack never leaves part of the Mac out
+     unsaid. The Apps' sum and the Mac's reading come from counters read a moment apart. Where the
+     Apps add up to more, the top line follows them.
+   - An axis ends at a round limit, or at everything the Mac has, and a short chart labels its
+     ends alone.
+   - Pointing draws one line down every chart, with no second line across, which hid the layers
+     of a chart this short.
+   - Under the pointer or a menu the charts step once a second instead of gliding. No layer can
+     carry a chart there (Decision 4), and with the window drawing each step of all fifteen, a
+     pointer left on a chart took 13% of a core. Stepping takes 2.3% to 2.6%.
+
+   Fifteen charts gliding over one minute, on the Mac and window of Decision 4, took 1.7% to 2.3%
+   of a core, the most on a quiet Mac, whose cores run at a slower clock. WindowServer took 13%
+   to 18%, and the app's footprint moved between 244 and 377 MB. The first build took 4.2% while
+   the Mac was busy. Three things brought it down. Flat fills replaced a gradient of one color,
+   which Core Graphics works out for every pixel. The pictures are in the window's own color
+   space, so macOS converts none of them. And the page draws once a second, where it also drew
+   when a read started and when an age no board shows had changed.
+
 Ideas from the sources not yet tried: a rate cue beside the current value, a normal range drawn
 behind the trend, and a per-core utilization heat map.
 

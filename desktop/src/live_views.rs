@@ -25,6 +25,11 @@ impl LiveDashboard {
             return div().h(*height).into_any_element();
         }
 
+        // The board pads itself, and its height is its layout's, so it is not measured.
+        if matches!(self.rows[index], Row::Board) {
+            return self.board(cx);
+        }
+
         let content = self.row_content(index, cx);
         let (padding, padding_bottom) = Self::row_padding(&self.rows[index]);
         let above = self.rows[..index]
@@ -155,6 +160,7 @@ impl LiveDashboard {
 
     fn row_content(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         match &self.rows[index] {
+            Row::Board => self.board(cx),
             Row::Summary => self.summary().into_any_element(),
             Row::CPUTop(panel) => self.cpu_top(panel.as_ref(), cx).into_any_element(),
             Row::CPUActivity => self.cpu_activity().into_any_element(),

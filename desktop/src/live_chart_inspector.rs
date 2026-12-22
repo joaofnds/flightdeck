@@ -648,19 +648,23 @@ impl LiveDashboard {
                 tooltip.child(self.chart_tooltip_row(panel, line_index, index, rank, statistics));
         }
 
+        Some(self.tooltip_overlay(fraction, tooltip))
+    }
+
+    /// Lays `tooltip` over the page beside the pointer, or beside the cursor at `fraction` of
+    /// its plot where a key moved it.
+    pub(super) fn tooltip_overlay(&self, fraction: f32, tooltip: gpui::Div) -> gpui::Div {
         // The padding keeps the pointer clear of the tooltip on whichever side it flips to.
         let mut overlay = anchored().child(div().p(px(TOOLTIP_POINTER_GAP)).child(tooltip));
         if let Some(pointer) = self.chart_pointer {
             overlay = overlay.position(pointer);
         }
 
-        Some(
-            div()
-                .absolute()
-                .top(crate::charts::PLOT_INSETS.top)
-                .left(gpui::relative(fraction))
-                .child(deferred(overlay)),
-        )
+        div()
+            .absolute()
+            .top(crate::charts::PLOT_INSETS.top)
+            .left(gpui::relative(fraction))
+            .child(deferred(overlay))
     }
 
     fn tooltip_interval<'panel>(

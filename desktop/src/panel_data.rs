@@ -45,6 +45,9 @@ pub struct Panel {
     /// Where the panel's readings are thinned, before which they stand further apart.
     #[serde(skip)]
     pub thinning: Option<Thinning>,
+    /// How the panel draws on a board, none on a page of its own.
+    #[serde(skip)]
+    pub board: Option<crate::charts::board::BoardPlot>,
     /// The seconds between two of the panel's readings where none is missed: a tick for the
     /// readings of each tick, longer for reports the collector writes every few ticks, each of
     /// which names the second this app read it, the end of the seconds it covers. Thinned

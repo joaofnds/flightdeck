@@ -862,6 +862,12 @@ impl RankedOwners {
         self.totals.elapsed_ns
     }
 
+    /// How many seconds of the range the files hold, over which a gauge's sum is its mean.
+    #[must_use]
+    pub fn seconds(&self) -> u64 {
+        self.totals.seconds
+    }
+
     /// The owners, highest first.
     #[must_use]
     pub fn ranked(&self) -> &[RankedOwner] {

@@ -1,7 +1,8 @@
 //! The pages of the live window, which the charts' projection reads too, so it holds no gpui.
 
 /// Every page, by its route and the title the sidebar gives it.
-pub const ROUTES: [(&str, &str); 11] = [
+pub const ROUTES: [(&str, &str); 12] = [
+    ("everything", "Everything"),
     ("overview", "Overview"),
     ("cpu", "CPU & Processes"),
     ("apps", "Apps"),

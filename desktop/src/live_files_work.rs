@@ -615,6 +615,7 @@ impl Finished {
             || chart.summary != self.page.summary
             || chart.temperatures() != self.page.temperatures()
             || chart.rankings != self.page.rankings
+            || chart.board != self.page.board
             // A complete picker can contain just the previewed App.
             || (self.page.route == APP_LIST_ROUTE && chart.range_readout != self.page.range_readout)
             || chart.app_list != self.page.app_list

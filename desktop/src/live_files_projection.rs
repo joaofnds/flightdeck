@@ -20,15 +20,17 @@ use crate::data::NamedReading;
 
 #[path = "live_files_apps.rs"]
 mod apps;
+#[path = "live_files_board_charts.rs"]
+pub(crate) mod board_charts;
 #[cfg(test)]
 #[path = "live_files_projection_tests.rs"]
 pub(crate) mod tests;
 
 pub use apps::{
-    APP_LIST_MEASURES, APP_LIST_ROUTE, AppColors, AppsPower, ChosenGroups, OwnersDrawn,
-    app_display_name, app_measures_join, app_name, measure_index, page_app_groups,
-    page_app_measures, page_app_totals, page_apps, page_group_measures, page_total_lines,
-    readout_app_measures,
+    APP_LIST_MEASURES, APP_LIST_ROUTE, AppColors, AppsPower, BoardApp, BoardTable, ChosenGroups,
+    EVERYTHING_ROUTE, OwnersDrawn, app_display_name, app_measures_join, app_name, board_ranked,
+    measure_index, page_app_groups, page_app_measures, page_app_totals, page_apps,
+    page_group_measures, page_total_lines, readout_app_measures,
 };
 
 /// The Overview's plots' width at the default window, in a Retina display's device pixels
@@ -51,7 +53,8 @@ pub fn newest_end(points: &Points) -> Option<u64> {
 }
 
 /// The pages the files draw.
-pub const FILES_ROUTES: [&str; 11] = [
+pub const FILES_ROUTES: [&str; 12] = [
+    EVERYTHING_ROUTE,
     "overview",
     "cpu",
     "memory",
@@ -106,6 +109,10 @@ impl Reading {
 pub fn page_lines(route: &str, shown: Shown<'_>) -> Vec<Line> {
     assert!(FILES_ROUTES.contains(&route));
     let mut lines = Vec::new();
+    if route == EVERYTHING_ROUTE {
+        // The processor chart ends at the Mac's own count of cores.
+        lines.push(Line::LogicalCpus);
+    }
     // The Energy page reads every fan the files can hold, since its fan chart draws those they
     // read.
     let specifications = page_specifications(route, None, FILES_FANS_MAX);
@@ -484,6 +491,7 @@ fn page_specifications(
         // The Apps page draws no chart of the whole Mac.
         APP_LIST_ROUTE => Vec::new(),
         SELF_ROUTE => self_specifications(),
+        EVERYTHING_ROUTE => board_charts::board_specifications(levels),
         "energy" => match super::energy_specifications(fan_count) {
             Ok(specifications) => specifications,
             Err(error) => {

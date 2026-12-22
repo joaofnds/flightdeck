@@ -306,7 +306,12 @@ impl ValueAxes {
         let mut scales = (*self.target).clone();
         for (axis, scale) in &mut scales {
             if let Some(from) = previous.get(axis) {
+                let step = scale.step;
                 *scale = from.toward(*scale, progress, charts::axis_unit(panel, axis));
+                // A board labels a chart's ends alone, and the steps between would flash by.
+                if panel.board.is_some() {
+                    scale.step = step;
+                }
             }
         }
         Rc::new(scales)

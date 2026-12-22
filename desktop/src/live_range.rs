@@ -78,7 +78,9 @@ impl LiveDashboard {
     }
 
     pub(crate) fn can_compare_chart(&self, chart: &str) -> bool {
-        !self.files_read_spans()
+        // On a board a drag picks the range at once, since its charts read one moment together.
+        !self.board_shown()
+            && !self.files_read_spans()
             && !self.inspecting_processes()
             && self.panels.iter().any(|panel| {
                 panel.id == chart
@@ -296,6 +298,12 @@ impl LiveDashboard {
         };
         let (left, right) = band_edges(window, ends)?;
         let selector = format!("chart-band:{chart}");
+        // Blue is an App's color on a board.
+        let ink = if self.board_shown() {
+            charts::TEXT
+        } else {
+            BLUE
+        };
 
         Some(
             div()
@@ -305,10 +313,10 @@ impl LiveDashboard {
                 .bottom_0()
                 .left(relative(left))
                 .w(relative(right - left))
-                .bg(charts::alpha(BLUE, 0.2))
+                .bg(charts::alpha(ink, 0.2))
                 .border_l(px(1.0))
                 .border_r(px(1.0))
-                .border_color(charts::alpha(BLUE, 0.8)),
+                .border_color(charts::alpha(ink, 0.8)),
         )
     }
 }

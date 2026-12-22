@@ -1400,7 +1400,7 @@ mod capture;
 pub mod headless;
 
 #[path = "control_page.rs"]
-mod page;
+pub(crate) mod page;
 
 #[cfg(test)]
 #[path = "control_tests.rs"]

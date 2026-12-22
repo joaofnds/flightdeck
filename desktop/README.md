@@ -135,7 +135,10 @@ that leaves. `picker app` and `picker process-group` open a picker of the Apps p
 on a page that shows no such picker, and `picker none` closes whichever is open. Over the open
 App picker, `search-apps TEXT` leaves the search field holding the text,
 `sort-apps COLUMN` presses a heading, so a second press on the column the Apps are sorted by
-turns the order around, and `open-app APP_KEY` presses the row of the App with that key.
+turns the order around, and `open-app APP_KEY` presses the row of the App with that key. On
+Everything both press the table of Apps the page shows, whose columns are `app`, `cpu`,
+`memory`, `disk`, `power` and `processes`. There `page` answers one row, with each chart's
+reading, lines and facts under `charts`, and the table's order and rows under `apps`.
 `pick-process-group GROUP_KEY` shows the histories of the group with the key its row answers
 under `group`, and `pick-process-group all` shows every group again.
 `open-ranked-app APP_KEY` presses the row of the App with that key in a ranking card the page
@@ -418,9 +421,13 @@ shaders during startup instead of requiring Xcode's separate Metal compiler comp
 Startup measurements include that cost; steady-state measurements begin after warmup. No
 toolchain or hooks are installed.
 
-Live mode provides Overview, CPU, Apps, Memory, GPU, Storage,
-Energy, Network, Battery, Computer and Self-monitoring
-destinations. Click a chart to pause at a second; use the arrow keys to step between seconds,
+Live mode opens on Everything, a board of charts and a table of Apps that all answer for one
+moment. Point at any chart and every module reads that second. Drag across one and all of them
+show that range, with the table averaging each App over it. An App keeps one color in every
+chart, legend and row, and pressing its row opens it on Apps. Other pages leads to Overview,
+CPU, Apps, Memory, GPU, Storage, Energy, Network, Battery, Computer and Self-monitoring.
+
+Click a chart to pause at a second; use the arrow keys to step between seconds,
 and Go to latest reading to follow the live Mac again. Page
 through App and process results, and
 select an App to inspect its observed histories and process instances. Executable

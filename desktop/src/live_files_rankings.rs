@@ -252,7 +252,7 @@ pub(super) fn files_app_key(key: &AppKey) -> Result<(KeyKind, Vec<u8>), String> 
 
 /// The key of the App whose key the files keep as kind `kind` and bytes `key`, as the pages key
 /// an App.
-pub(super) fn page_app_key(kind: KeyKind, key: &[u8]) -> AppKey {
+pub(crate) fn page_app_key(kind: KeyKind, key: &[u8]) -> AppKey {
     AppKey {
         kind: app_kind(kind).into(),
         bytes_hex: app_key_bytes_hex(key),

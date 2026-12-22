@@ -7,6 +7,9 @@
 #[path = "charts_trend.rs"]
 pub(crate) mod trend;
 
+#[path = "charts_board.rs"]
+pub(crate) mod board;
+
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -102,7 +105,7 @@ pub fn plot_without_cursor(
             let moving = plot_bounds(axis);
             crate::render_evidence::chart(&panel, inspection, chart, window);
             if matches!(panel.kind.as_str(), "line" | "self-chart") {
-                paint_grid(chart, scales["left"], window);
+                paint_grid(chart, scales["left"], GridInk::of(&panel), window);
             }
             if let Some(turn) = &turn {
                 let subject = picture::Subject {
@@ -117,16 +120,8 @@ pub fn plot_without_cursor(
                     return;
                 }
             }
-            if let Some(time) = time {
-                if panel.kind != "timeline" {
-                    let ticks = crate::chart_axes::time_ticks(time, f32::from(chart.size.width));
-                    let width = moving.size.width;
-                    let origin = point(moving.origin.x, bounds.bottom());
-                    crate::chart_axes::paint_time_labels(&ticks, origin, width, window, cx);
-                    clip_plot(chart, window, |window| {
-                        paint_time_grid(moving, &ticks, window);
-                    });
-                }
+            if let Some(time) = time.filter(|_| panel.kind != "timeline") {
+                paint_time_axis((&panel, time), (chart, moving), window, cx);
             }
             let clip = plot_clip(&panel, chart, frame);
             clip_plot(clip, window, |window| match panel.kind.as_str() {
@@ -148,6 +143,23 @@ pub fn plot_without_cursor(
     )
     .w_full()
     .h_full()
+}
+
+/// The times beneath `chart` and their lines across it, both carried with `moving`.
+fn paint_time_axis(
+    (panel, time): (&Panel, TimeWindow),
+    (chart, moving): (Bounds<Pixels>, Bounds<Pixels>),
+    window: &mut Window,
+    cx: &mut gpui::App,
+) {
+    let width = moving.size.width;
+    let ticks = crate::chart_axes::time_ticks(time, f32::from(width));
+    let look = crate::chart_axes::TimeLook::of(panel);
+    let origin = point(moving.origin.x, chart.bottom());
+    crate::chart_axes::paint_time_labels((&ticks, look), origin, width, window, cx);
+    clip_plot(chart, window, |window| {
+        paint_time_grid(moving, &ticks, GridInk::of(panel), window);
+    });
 }
 
 /// The axis already slides one second through the right edge. Reveal the
@@ -235,15 +247,37 @@ pub fn number(value: usize) -> f32 {
     }
 }
 
-fn paint_grid(bounds: Bounds<Pixels>, scale: Scale, window: &mut Window) {
+/// The colors of a plot's grid.
+#[derive(Clone, Copy)]
+struct GridInk {
+    value: gpui::Rgba,
+    zero: gpui::Rgba,
+    time: gpui::Rgba,
+}
+
+impl GridInk {
+    fn of(panel: &Panel) -> Self {
+        if panel.board.is_some() {
+            return Self {
+                value: rgb(board::GRID),
+                zero: rgb(board::GRID_ZERO),
+                time: rgb(board::GRID_TIME),
+            };
+        }
+
+        Self {
+            value: rgb(GRID),
+            zero: alpha(TEXT, 0.12),
+            time: alpha(GRID, 0.55),
+        }
+    }
+}
+
+fn paint_grid(bounds: Bounds<Pixels>, scale: Scale, ink: GridInk, window: &mut Window) {
     let hairline = px(1.0 / window.scale_factor());
     for value in scale.ticks() {
         let y = bounds.bottom() - bounds.size.height * scale.fraction(value);
-        let color = if value == 0.0 {
-            alpha(TEXT, 0.12)
-        } else {
-            rgb(GRID)
-        };
+        let color = if value == 0.0 { ink.zero } else { ink.value };
         window.paint_quad(fill(
             Bounds::new(point(bounds.origin.x, y), size(bounds.size.width, hairline)),
             color,
@@ -251,7 +285,12 @@ fn paint_grid(bounds: Bounds<Pixels>, scale: Scale, window: &mut Window) {
     }
 }
 
-fn paint_time_grid(bounds: Bounds<Pixels>, ticks: &[(f32, u64)], window: &mut Window) {
+fn paint_time_grid(
+    bounds: Bounds<Pixels>,
+    ticks: &[(f32, u64)],
+    ink: GridInk,
+    window: &mut Window,
+) {
     let hairline = px(1.0 / window.scale_factor());
     for (fraction, _) in ticks.iter().take(64) {
         window.paint_quad(fill(
@@ -262,7 +301,7 @@ fn paint_time_grid(bounds: Bounds<Pixels>, ticks: &[(f32, u64)], window: &mut Wi
                 ),
                 size(hairline, bounds.size.height),
             ),
-            alpha(GRID, 0.55),
+            ink.time,
         ));
     }
 }
@@ -762,6 +801,12 @@ fn mean_span_seconds(window_span: u64, width: Pixels, stride_seconds: u64) -> u6
         .unwrap_or(MEAN_SPAN_SECONDS_MAX)
 }
 
+/// The seconds each point of `panel`'s lines stands for on a plot `width` wide, none where the
+/// chart draws no line against the clock.
+pub(crate) fn point_seconds(panel: &Panel, width: Pixels) -> Option<u64> {
+    panel_clock(panel).map(|clock| clock.span_seconds(width))
+}
+
 /// `seconds` within a span, as a float.
 fn span_seconds_f64(seconds: u64) -> f64 {
     match u32::try_from(seconds) {
@@ -821,7 +866,7 @@ fn paint_curve(
     frame: Option<&mut CurveFrame<'_>>,
     window: &mut Window,
 ) {
-    let tint = color(&line.color);
+    let CurveLook { tint, ink, .. } = CurveLook::of(line, panel);
     if curve.points.is_empty() {
         return;
     }
@@ -845,7 +890,7 @@ fn paint_curve(
         window.paint_path(area, fill);
     }
     if let Some(stroke) = paths.stroke {
-        window.paint_path(stroke, rgb(tint));
+        window.paint_path(stroke, rgb(ink));
     }
 }
 
@@ -882,7 +927,7 @@ fn held_curve_paths(
 
     let window = clock.clock.window;
     let mut visible = geometry.bounds;
-    if !look.stacked && points.last().is_some_and(|point| point.top.x > frame.right) {
+    if !look.layered && points.last().is_some_and(|point| point.top.x > frame.right) {
         visible.size.width = frame.right - visible.left();
     }
     let shape = CurveShape {
@@ -907,24 +952,89 @@ fn held_curve_paths(
 /// How a line's curve is drawn, whatever its points.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct CurveLook {
+    /// The color of the area, and of a reading alone.
     tint: u32,
+    /// The color of the stroke.
+    ink: u32,
+    width: f32,
     dashed: bool,
-    stacked: bool,
+    /// Whether the curve bends as the layers of a stack do, so it lies exactly on one.
+    layered: bool,
     /// The opacity of the area beneath the curve at the plot's top.
     opacity: f32,
-    negative: bool,
+    shade: Shade,
+}
+
+/// How the opacity of a curve's area changes over the plot's height.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shade {
+    /// The same from the curve to its base.
+    Flat,
+    /// Full at the plot's top and nothing at its bottom.
+    FadingDown,
+    /// Full at the plot's bottom, for an area that hangs from its axis.
+    FadingUp,
 }
 
 impl CurveLook {
     fn of(line: &crate::data::Line, panel: &Panel) -> Self {
         let stacked = stacked(panel, line);
         let default_opacity = if stacked { 0.45 } else { 0.12 };
-        Self {
-            tint: color(&line.color),
-            dashed: line.dashed == Some(true),
-            stacked,
+        let tint = color(&line.color);
+        let dashed = line.dashed == Some(true);
+        let look = Self {
+            tint,
+            ink: tint,
+            width: if dashed {
+                1.5
+            } else if stacked {
+                1.1
+            } else {
+                1.8
+            },
+            dashed,
+            layered: stacked,
             opacity: line.fill.or(panel.fill).unwrap_or(default_opacity),
-            negative: line.negative == Some(true),
+            shade: if line.negative == Some(true) {
+                Shade::FadingUp
+            } else {
+                Shade::FadingDown
+            },
+        };
+        if panel.board.is_some() {
+            look.on_board(stacked, panel.stack == Some(true))
+        } else {
+            look
+        }
+    }
+
+    /// A stack on a board hides the grid behind it, so its layers are opaque and a thin line
+    /// parts each from the next. The line over it is the whole Mac's, which is its top.
+    fn on_board(self, stacked: bool, over_stack: bool) -> Self {
+        if stacked {
+            return Self {
+                ink: board::SEPARATOR,
+                width: 0.5,
+                opacity: 1.0,
+                shade: Shade::Flat,
+                ..self
+            };
+        }
+
+        if over_stack {
+            return Self {
+                width: 1.25,
+                layered: true,
+                opacity: 0.0,
+                shade: Shade::Flat,
+                ..self
+            };
+        }
+
+        Self {
+            width: 1.5,
+            shade: Shade::Flat,
+            ..self
         }
     }
 }
@@ -942,10 +1052,17 @@ pub(crate) mod picture;
 fn curve_fill(look: CurveLook, plot: Bounds<Pixels>, area: Bounds<Pixels>) -> Background {
     let fade = |y: Pixels| {
         let depth = ((y - plot.origin.y) / plot.size.height).clamp(0.0, 1.0);
-        let level = if look.negative { depth } else { 1.0 - depth };
+        let level = match look.shade {
+            Shade::Flat => 1.0,
+            Shade::FadingDown => 1.0 - depth,
+            Shade::FadingUp => depth,
+        };
         alpha(look.tint, look.opacity * level)
     };
 
+    if look.shade == Shade::Flat {
+        return fade(area.top()).into();
+    }
     linear_gradient(
         180.0,
         linear_color_stop(fade(area.top()), 0.0),
@@ -1495,6 +1612,10 @@ fn own_scale(
     edge: &LeftEdge,
 ) -> Scale {
     let (low, high) = edge.extent(axis, axis_extent(panel, inspection, hidden, axis));
+    if let Some(board) = &panel.board {
+        return board.scale(low, high);
+    }
+
     let fixed = if axis == "left" {
         panel.maximum.filter(|maximum| *maximum > 0.0)
     } else {
@@ -2096,10 +2217,12 @@ mod live_tests {
         let points = area_points(1.0, &[(95.0, 100.0), (5.0, 100.0), (95.0, 100.0)]);
         let look = CurveLook {
             tint: BLUE,
+            ink: BLUE,
+            width: 1.8,
             dashed: false,
-            stacked: false,
+            layered: false,
             opacity: 0.0,
-            negative: false,
+            shade: Shade::FadingDown,
         };
         let path = curve_paths(look, &points, plot_at(0.0, 0.0), Pixels::ZERO)
             .stroke
@@ -2789,10 +2912,12 @@ mod live_tests {
     fn curve_area(points: &[RunPoint]) -> Option<Path<Pixels>> {
         let look = CurveLook {
             tint: BLUE,
+            ink: BLUE,
+            width: 1.8,
             dashed: false,
-            stacked: false,
+            layered: false,
             opacity: 0.5,
-            negative: false,
+            shade: Shade::FadingDown,
         };
         curve_paths(look, points, plot_at(0.0, 0.0), Pixels::ZERO)
             .area
@@ -2808,10 +2933,12 @@ mod live_tests {
         // and compare its fill with a gradient between the plot-wide fade at those two heights.
         let look = CurveLook {
             tint: 0x004f_8cff,
+            ink: 0x004f_8cff,
+            width: 1.8,
             dashed: false,
-            stacked: false,
+            layered: false,
             opacity: 0.5,
-            negative: true,
+            shade: Shade::FadingUp,
         };
         let points: Vec<_> = [25.0, 75.0, 50.0]
             .iter()
@@ -3027,10 +3154,12 @@ mod live_tests {
         // halfway and at three quarters.
         let look = CurveLook {
             tint: 0x004f_8cff,
+            ink: 0x004f_8cff,
+            width: 1.1,
             dashed: false,
-            stacked: true,
+            layered: true,
             opacity: 1.0,
-            negative: false,
+            shade: Shade::FadingDown,
         };
         let heights = [(25.0, 25.0), (75.0, 75.0), (50.0, 75.0), (50.0, 75.0)];
         let points = area_points(30.0, &heights);

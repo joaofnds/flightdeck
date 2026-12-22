@@ -12,9 +12,10 @@ use crate::live_inventory::PerformanceLevel;
 #[path = "live_files_projection.rs"]
 pub(crate) mod files_projection;
 pub use files_projection::{
-    APP_LIST_MEASURES, APP_LIST_ROUTE, AppsPower, BesideLines, COMPUTER_ROUTE, ChosenGroups,
-    FILES_ROUTES, OVERVIEW_PLOT_PIXELS, OwnersDrawn, Shown, app_display_name, app_measures_join,
-    app_name, files_point_index, files_point_seconds, measure_index, newest_end, page_app_groups,
+    APP_LIST_MEASURES, APP_LIST_ROUTE, AppsPower, BesideLines, BoardApp, BoardTable,
+    COMPUTER_ROUTE, ChosenGroups, EVERYTHING_ROUTE, FILES_ROUTES, OVERVIEW_PLOT_PIXELS,
+    OwnersDrawn, Shown, app_display_name, app_measures_join, app_name, board_ranked,
+    files_point_index, files_point_seconds, measure_index, newest_end, page_app_groups,
     page_app_measures, page_app_totals, page_apps, page_group_measures, page_lines, page_panels,
     readout_app_measures, readout_lines, readout_summary, readout_summary_of,
 };
@@ -26,6 +27,8 @@ pub const OVERVIEW_PRIMARY_PANELS: usize = 6;
 pub const CORRELATION_ID: &str = "live-correlation";
 pub const OVERVIEW_PANELS_MAX: usize = 9;
 pub const ROUTE_PANELS_MAX: usize = 7;
+/// The charts of a board, few enough that the lookups of a chart by its id stay short.
+pub const BOARD_PANELS_MAX: usize = 16;
 const _: () = assert!(OVERVIEW_PRIMARY_PANELS < OVERVIEW_PANELS_MAX);
 const GIBIBYTE: f32 = 1_073_741_824.0;
 /// The most fans a chart of fan speeds draws, every fan a Mac's files may hold.
@@ -142,10 +145,10 @@ fn panels_limit(route: &str, process: bool) -> usize {
     if process {
         return 8;
     }
-    if route == "overview" {
-        OVERVIEW_PANELS_MAX
-    } else {
-        ROUTE_PANELS_MAX
+    match route {
+        "overview" => OVERVIEW_PANELS_MAX,
+        EVERYTHING_ROUTE => BOARD_PANELS_MAX,
+        _ => ROUTE_PANELS_MAX,
     }
 }
 
@@ -233,6 +236,8 @@ struct Specification {
     help: &'static str,
     /// The line of text under the legend, as the prototype gives the battery's power flow.
     caption: Option<&'static str>,
+    /// How the chart draws on a board, none on a page of its own.
+    board: Option<crate::charts::board::BoardPlot>,
 }
 
 struct Reading {
@@ -596,6 +601,7 @@ fn panel<O: Observations + ?Sized>(
         window: Some(coordinates.window),
         places: coordinates.places.clone(),
         edge_total: None,
+        board: specification.board.clone(),
         thinning: Some(coordinates.thinning),
         reading_seconds: crate::charts::TICK_SECONDS,
     })
@@ -711,6 +717,7 @@ fn specification(
         fill: 0.18,
         help: "Recorded readings over the range shown. Unavailable intervals remain gaps.",
         caption: None,
+        board: None,
     }
 }
 

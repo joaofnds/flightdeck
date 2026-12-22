@@ -12,6 +12,10 @@ use crate::live_source_mode::SourceMode;
 /// The window bar's height, which also places the macOS window buttons inside it.
 pub const BRAND_HEIGHT: f32 = 48.0;
 pub(crate) const SIDEBAR_WIDTH: f32 = 164.0;
+
+#[path = "live_board_bar.rs"]
+mod board_bar;
+
 const SELECTED: u32 = 0x0057_94f2;
 const RAISED: u32 = 0x002c_2f35;
 const ICON_SIZE: f32 = 16.0;
@@ -90,13 +94,7 @@ impl LiveDashboard {
             .justify_between()
             .border_b_1()
             .border_color(charts::alpha(TEXT, 0.12))
-            .on_mouse_down(MouseButton::Left, |event, window, _| {
-                if event.click_count == 2 {
-                    window.titlebar_double_click();
-                } else {
-                    window.start_window_move();
-                }
-            })
+            .on_mouse_down(MouseButton::Left, move_window)
             .child(
                 div()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -311,10 +309,13 @@ impl LiveDashboard {
         })
     }
 
+    /// What the window shows of its source, which is drawn again when it changes. A board's bar
+    /// shows no age, and one here would draw the whole board again each second.
     pub(crate) fn source_status_at(&self, now: std::time::SystemTime) -> (String, Option<String>) {
         let status = self.status_at(now);
+        let aged = self.chart_hover.is_none() && !self.board_shown();
         let age = match status.as_str() {
-            "Live" | "Waiting" if self.chart_hover.is_none() => self.latest_age(now),
+            "Live" | "Waiting" if aged => self.latest_age(now),
             _ => None,
         };
         let label = age.map(reading_age);
@@ -347,24 +348,9 @@ impl LiveDashboard {
     /// The prototype's range picker and go-to-latest button. The picker opens a menu that also
     /// holds the native inspection and recording controls the prototype has no room for.
     fn time_controls(&self, trailing: AnyElement, cx: &mut Context<Self>) -> impl IntoElement {
-        let trigger = Rc::clone(&self.native.time_picker_bounds);
-        let picker = div()
-            .id("time-range")
-            .debug_selector(|| "time-range".into())
-            .role(gpui::Role::Button)
-            .aria_label("Time range and inspection")
-            .aria_expanded(self.native.time_menu_open)
+        let picker = self
+            .time_picker(cx)
             .min_w_0()
-            .relative()
-            .child(
-                canvas(move |bounds, _, _| trigger.set(bounds), |_, (), _, _| {})
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full(),
-            )
-            .flex()
-            .items_center()
             .gap(px(8.0))
             .min_h(px(44.0))
             .px(px(12.0))
@@ -373,12 +359,7 @@ impl LiveDashboard {
             .border_1()
             .border_color(charts::alpha(TEXT, 0.12))
             .cursor_pointer()
-            .focusable()
-            .tab_stop(true)
             .hover(|style| style.bg(rgb(RAISED)))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.toggle_time_menu(cx);
-            }))
             .child(icon(Icon::Calendar))
             .child(div().min_w_0().child(self.range_label()))
             .child(icon(Icon::Chevron));
@@ -397,6 +378,32 @@ impl LiveDashboard {
                     .time_menu_open
                     .then(|| self.time_menu(cx).into_any_element()),
             )
+    }
+
+    /// The control that opens the time menu, for its page to dress.
+    fn time_picker(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let trigger = Rc::clone(&self.native.time_picker_bounds);
+        div()
+            .id("time-range")
+            .debug_selector(|| "time-range".into())
+            .role(gpui::Role::Button)
+            .aria_label("Time range and inspection")
+            .aria_expanded(self.native.time_menu_open)
+            .relative()
+            .child(
+                canvas(move |bounds, _, _| trigger.set(bounds), |_, (), _, _| {})
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+            )
+            .flex()
+            .items_center()
+            .focusable()
+            .tab_stop(true)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.toggle_time_menu(cx);
+            }))
     }
 
     pub(crate) fn toggle_time_menu(&mut self, cx: &mut Context<Self>) {
@@ -519,6 +526,15 @@ impl LiveDashboard {
     }
 }
 
+/// Moves the window by a press on its bar, or zooms it by a double one, as macOS does.
+fn move_window(event: &gpui::MouseDownEvent, window: &mut gpui::Window, _: &mut gpui::App) {
+    if event.click_count == 2 {
+        window.titlebar_double_click();
+    } else {
+        window.start_window_move();
+    }
+}
+
 fn route_title(route: &str) -> &'static str {
     ROUTES
         .iter()
@@ -539,7 +555,10 @@ fn menu_heading(label: &'static str) -> impl IntoElement {
 enum Icon {
     Calendar,
     Chevron,
+    Follow,
     Latest,
+    Pause,
+    ZoomOut,
 }
 
 /// The prototype's select control: the choice made, and the arrow of a menu, in a box of the
@@ -608,6 +627,16 @@ fn icon(shape: Icon) -> AnyElement {
                     path.line_to(at(12.0, 15.0));
                     path.line_to(at(17.0, 10.0));
                 }
+                Icon::Follow => {
+                    path.add_polygon(&[at(8.0, 5.0), at(19.0, 12.0), at(8.0, 19.0)], true);
+                }
+                Icon::Pause => {
+                    for x in [9.0, 15.0] {
+                        path.move_to(at(x, 6.0));
+                        path.line_to(at(x, 18.0));
+                    }
+                }
+                Icon::ZoomOut => icon_zoom_out(&mut path, at, unit),
                 Icon::Latest => icon_latest(&mut path, at, unit),
             }
             match path.build() {
@@ -631,6 +660,18 @@ fn icon_calendar(path: &mut PathBuilder, at: impl Fn(f32, f32) -> Point<Pixels>)
         ((8.0, 3.0), (8.0, 7.0)),
         ((3.0, 11.0), (21.0, 11.0)),
     ] {
+        path.move_to(at(start.0, start.1));
+        path.line_to(at(end.0, end.1));
+    }
+}
+
+/// A magnifying glass of radius 7 holding a minus.
+fn icon_zoom_out(path: &mut PathBuilder, at: impl Fn(f32, f32) -> Point<Pixels>, unit: Pixels) {
+    let radii = gpui::point(unit * 7.0, unit * 7.0);
+    path.move_to(at(3.0, 10.0));
+    path.arc_to(radii, px(0.0), false, true, at(17.0, 10.0));
+    path.arc_to(radii, px(0.0), false, true, at(3.0, 10.0));
+    for (start, end) in [((15.0, 15.0), (21.0, 21.0)), ((7.0, 10.0), (13.0, 10.0))] {
         path.move_to(at(start.0, start.1));
         path.line_to(at(end.0, end.1));
     }

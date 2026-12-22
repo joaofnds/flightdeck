@@ -57,6 +57,10 @@ fn draw(values: &[Option<f32>], look: &serde_json::Value) -> Pixels4 {
     };
     // SAFETY: Core Graphics exports the name for the life of the process.
     let space = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB })).unwrap();
+    let spaces = Spaces {
+        colors: space.clone(),
+        pixels: space,
+    };
     let subject = Subject {
         panel: &panel,
         inspection,
@@ -66,7 +70,7 @@ fn draw(values: &[Option<f32>], look: &serde_json::Value) -> Pixels4 {
         grid: &[],
     };
 
-    let image = picture(&subject, canvas, &space).unwrap();
+    let image = picture(&subject, canvas, &spaces).unwrap();
 
     assert_eq!(CGImage::width(Some(&image)), 248);
     assert_eq!(CGImage::height(Some(&image)), 200);
@@ -145,8 +149,17 @@ fn a_time_label_stands_centered_on_its_second() {
     };
     // SAFETY: Core Graphics exports the name for the life of the process.
     let space = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB })).unwrap();
+    let spaces = Spaces {
+        colors: space.clone(),
+        pixels: space,
+    };
 
-    let image = labels_picture(&[(0.5, "16:40:30".into())], canvas, &space).unwrap();
+    let image = labels_picture(
+        (&[(0.5, "16:40:30".into())], TimeLook::PAGE),
+        canvas,
+        &spaces,
+    )
+    .unwrap();
 
     let margin = f32::from(LABELS_MARGIN).to_usize().unwrap();
     let height = CGImage::height(Some(&image)) / 2;

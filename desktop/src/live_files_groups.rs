@@ -335,6 +335,7 @@ impl GroupChart {
                 fill: if self.stacked { 0.45 } else { 0.1 },
                 help: groups.help,
                 caption: None,
+                board: None,
             },
             points: owners,
             help: groups.help.to_owned(),

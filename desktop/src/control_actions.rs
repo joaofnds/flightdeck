@@ -13,6 +13,7 @@ use super::page::{
 use super::word;
 use crate::charts;
 use crate::live_app_views::{APP_CHOICES_MAX, AppColumn};
+use crate::live_board::Column as BoardColumn;
 use crate::live_chart_view::chart_legend_key;
 use crate::live_dashboard::{LiveDashboard, Picker, Row};
 use crate::live_hover::Target;
@@ -492,12 +493,18 @@ fn execute_table(
     Ok(Value::Null)
 }
 
-/// Presses the heading of the App table's column that `words` name.
+/// Presses the heading that `words` name of the board's table of Apps or of the open App picker.
 fn execute_sort_apps(
     words: &[&str],
     dashboard: &Entity<LiveDashboard>,
     cx: &mut App,
 ) -> Result<Value, String> {
+    if dashboard.read(cx).board_shown() {
+        let column = board_column_word(word(words, 1)?)?;
+        dashboard.update(cx, |dashboard, cx| dashboard.board_sort(column, cx));
+        return Ok(Value::Null);
+    }
+
     let column = app_column_word(word(words, 1)?)?;
     app_picker_open(dashboard.read(cx))?;
 
@@ -524,12 +531,26 @@ fn execute_search_apps(
     Ok(Value::Null)
 }
 
-/// Presses the open App picker's row of the App whose key reads `key`, as page answers it.
+/// Presses the row of the App whose key reads `key`, as page answers it, in the board's table of
+/// Apps or in the open App picker.
 fn execute_open_app(
     key: &str,
     dashboard: &Entity<LiveDashboard>,
     cx: &mut App,
 ) -> Result<Value, String> {
+    if dashboard.read(cx).board_shown() {
+        let table = dashboard.read(cx).files_board_table();
+        let app = table.and_then(|table| {
+            let mut apps = table.apps.iter();
+            apps.find(|app| app_key_word(&app.page_key()) == key)
+        });
+        let Some(app) = app.cloned() else {
+            return Err(format!("the board lists no App {key}"));
+        };
+        dashboard.update(cx, |dashboard, cx| dashboard.board_open_app(&app, cx));
+        return Ok(Value::Null);
+    }
+
     app_picker_open(dashboard.read(cx))?;
     let Some(app) = execute_open_app_listed(dashboard.read(cx), key) else {
         return Err(format!("the App picker lists no App {key}"));
@@ -617,7 +638,22 @@ fn execute_pick_process_group(
     Ok(Value::Null)
 }
 
-/// The App table's column `word` names.
+/// The column `word` names of the board's table of Apps.
+fn board_column_word(word: &str) -> Result<BoardColumn, String> {
+    match word {
+        "app" => Ok(BoardColumn::Name),
+        "cpu" => Ok(BoardColumn::Processor),
+        "memory" => Ok(BoardColumn::Memory),
+        "disk" => Ok(BoardColumn::Disk),
+        "power" => Ok(BoardColumn::Power),
+        "processes" => Ok(BoardColumn::Processes),
+        _ => Err(format!(
+            "column must be app, cpu, memory, disk, power or processes, not {word}"
+        )),
+    }
+}
+
+/// The App picker's column `word` names.
 fn app_column_word(word: &str) -> Result<AppColumn, String> {
     match word {
         "app" => Ok(AppColumn::Name),

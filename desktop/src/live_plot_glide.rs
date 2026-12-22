@@ -204,7 +204,7 @@ impl Turn {
 
         let ticks = crate::chart_axes::time_ticks(self.time, f32::from(width));
         let scene = Scene {
-            labels: crate::chart_axes::tick_labels(&ticks),
+            labels: crate::chart_axes::TimeLook::of(subject.panel).labels(&ticks, f32::from(width)),
             subject: Subject {
                 grid: &ticks,
                 ..*subject

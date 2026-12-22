@@ -165,6 +165,7 @@ impl LiveDashboard {
     /// What the view of `row` draws.
     fn page_report_row_content(&self, row: &Row) -> Value {
         match row {
+            Row::Board => self.board_report(),
             Row::Summary => json!({"cards": self.page_report_cards()}),
             Row::Charts { panels, .. } | Row::ContextCharts { panels, .. } => {
                 json!({"charts": self.page_report_charts(panels.iter())})
@@ -710,6 +711,7 @@ fn chart_report_cell_seconds(panel: &Panel, index: usize) -> Option<std::ops::Ra
 /// The name of the kind of `row`, which says what its answer holds.
 fn page_report_row_kind(row: &Row) -> &'static str {
     match row {
+        Row::Board => "board",
         Row::Summary => "summary",
         Row::OverviewStatus => "overview-status",
         Row::Temperature { .. } => "temperature",
@@ -791,6 +793,6 @@ pub(super) fn row_ranking_indexes(row: &Row) -> Vec<usize> {
 }
 
 /// An App's key as one word, its kind before the hexadecimal text of its bytes.
-pub(super) fn app_key_word(key: &crate::live_request::AppKey) -> String {
+pub(crate) fn app_key_word(key: &crate::live_request::AppKey) -> String {
     format!("{}:{}", key.kind, key.bytes_hex)
 }

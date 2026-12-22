@@ -1,0 +1,731 @@
+//! The board, which draws each module where the layout places it and leaves out those scrolled out
+//! of view, so a tall board costs what its visible part costs.
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, Bounds, Context, Div, IntoElement, Pixels, SharedString, div, point, prelude::*,
+    px, rgb, size,
+};
+use num_traits::ToPrimitive;
+use serde_json::Value;
+
+use super::{ChartLook, chart_cursor, chart_line_value};
+use crate::charts;
+use crate::data::Panel;
+use crate::live_board::{
+    FACTS_HEIGHT, Format, Frame, KEY_BESIDE_WIDTH, KEY_ROW, Key, Keyed, MODULE_PADDING, Module,
+    TIME_HEIGHT, board_height, frame, ink, module_bounds, modules, name_width_max,
+};
+use crate::live_board_ids as id;
+use crate::live_dashboard::{LiveDashboard, Row};
+use crate::live_presentation::clock;
+use crate::live_projection::EVERYTHING_ROUTE;
+
+/// How far past the window's edge a module is drawn, so one scrolled in is never blank.
+const VIEW_MARGIN: f32 = 60.0;
+const LABEL_LINE: f32 = 16.0;
+const LABEL_GAP: f32 = 8.0;
+const TOOLTIP_WIDTH: f32 = 216.0;
+const KEY_ROW_GAP: f32 = 8.0;
+const SWATCH_GAP: f32 = 5.0;
+const SWATCH_WIDTH: f32 = 8.0;
+/// The widest a character of a key's name stands on average.
+const KEY_GLYPH_WIDTH: f32 = 6.2;
+/// The most lines a board's chart draws.
+const LINES_MAX: usize = 16;
+
+/// What a chart's module says beside its plot.
+struct ChartText {
+    /// The whole chart's reading, none where each line has its own in the key.
+    reading: Option<String>,
+    keys: Vec<KeyText>,
+    /// What macOS says of the same resource that the chart does not draw.
+    facts: Vec<(String, String)>,
+}
+
+struct KeyText {
+    name: String,
+    color: u32,
+    reading: String,
+}
+
+impl LiveDashboard {
+    pub(crate) fn board_shown(&self) -> bool {
+        self.request.route == EVERYTHING_ROUTE
+            && !self.settings.open
+            && !self.inspecting_processes()
+    }
+
+    /// Notes how far the page is scrolled before its list draws the board, since the list cannot
+    /// be asked while it draws.
+    pub(crate) fn board_measure_scroll(&mut self) {
+        let top = self.list.logical_scroll_top();
+        let board = matches!(self.rows.get(top.item_ix), Some(Row::Board));
+        self.board.scrolled = if board { top.offset_in_item } else { px(0.0) };
+    }
+
+    pub(crate) fn board(&self, cx: &mut Context<Self>) -> AnyElement {
+        let width = self.viewport_size.width;
+        let modules = modules(width);
+        let top = self.board.scrolled - px(VIEW_MARGIN);
+        let bottom = self.board.scrolled + self.viewport_size.height + px(VIEW_MARGIN);
+        let visible = modules
+            .iter()
+            .map(|(module, place)| (*module, module_bounds(*place, width)))
+            .filter(|(_, bounds)| bounds.bottom() > top && bounds.top() < bottom);
+
+        div()
+            .id("board")
+            .debug_selector(|| "row:board".into())
+            .relative()
+            .w_full()
+            .h(board_height(&modules))
+            .font_features(gpui::FontFeatures(std::sync::Arc::new(vec![(
+                "tnum".into(),
+                1,
+            )])))
+            .text_size(px(12.0))
+            .line_height(px(LABEL_LINE))
+            .text_color(rgb(ink::TEXT))
+            .children(visible.map(|(module, bounds)| self.board_module(module, bounds, cx)))
+            .into_any_element()
+    }
+
+    fn board_module(
+        &self,
+        module: Module,
+        bounds: Bounds<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let name = match module {
+            Module::Chart(id) => id,
+            Module::Apps => "board-apps",
+        };
+        let shell = div()
+            .id(name)
+            .debug_selector(move || format!("board-module:{name}"))
+            .absolute()
+            .left(bounds.left())
+            .top(bounds.top())
+            .w(bounds.size.width)
+            .h(bounds.size.height)
+            .rounded(px(8.0))
+            .overflow_hidden()
+            .bg(rgb(ink::MODULE));
+
+        match module {
+            Module::Apps => shell.child(self.board_table(bounds.size.width, cx)),
+            Module::Chart(id) => match self.board_panel(id) {
+                Some(panel) => shell.children(self.board_chart(panel, bounds.size, cx)),
+                None => shell,
+            },
+        }
+        .into_any_element()
+    }
+
+    fn board_panel(&self, id: &str) -> Option<&Rc<Panel>> {
+        self.panels
+            .iter()
+            .take(LINES_MAX)
+            .find(|panel| panel.id == id)
+    }
+
+    fn board_chart(
+        &self,
+        panel: &Rc<Panel>,
+        module: gpui::Size<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let ChartLook {
+            index,
+            cursor,
+            inspection,
+            hidden,
+            time,
+        } = self.chart_look(panel);
+        let format = Format::of(&panel.id);
+        let text = self.board_chart_text(panel, index);
+        let frame = frame(module, (keyed(panel), format), !text.facts.is_empty());
+
+        let mut shown =
+            crate::live_plot::Shown::new(Rc::clone(panel), inspection, Rc::clone(&hidden), time);
+        shown.edge = self.plots.left_edge(&shown, cx);
+        let (plot, measured) = self.plots.plot(shown, cx);
+        let scale = self.plots.scales(&panel.id, cx)["left"];
+        let area = plot_area(frame.plot);
+        let chart = self.chart_events(
+            div()
+                .absolute()
+                .left(area.left())
+                .top(area.top())
+                .w(area.size.width)
+                .h(area.size.height)
+                .child(plot)
+                .child(chart_cursor(
+                    cursor,
+                    self.chart_hover.clone(),
+                    false,
+                    // A second line across a chart this short would hide its layers.
+                    None,
+                ))
+                .children(self.board_tooltip(panel, index, cursor)),
+            measured,
+            panel,
+            cx,
+        );
+        let heading = board_heading(panel, &text, &frame);
+        let facts = (!text.facts.is_empty()).then(|| board_facts(&text.facts));
+
+        let mut parts = vec![
+            heading.into_any_element(),
+            chart.into_any_element(),
+            board_limits(panel, scale, (frame.plot, module.width)).into_any_element(),
+        ];
+        parts.extend(
+            board_key(&panel.id, (&text.keys, keyed(panel)), &frame, module.width)
+                .map(IntoElement::into_any_element),
+        );
+        parts.extend(facts.map(IntoElement::into_any_element));
+        if self.board_unread(panel) {
+            parts.push(board_notice("No readings", frame.plot).into_any_element());
+        }
+        parts
+    }
+
+    /// Whether the recording holds nothing of what `panel` draws, once the files were read. A Mac
+    /// without a battery has no battery reading, and an empty plot alone would not say so.
+    fn board_unread(&self, panel: &Panel) -> bool {
+        self.files_summary().is_some()
+            && self.files_drew(panel)
+            && panel
+                .lines
+                .iter()
+                .all(|line| line.values.iter().all(Option::is_none))
+    }
+
+    fn board_chart_text(&self, panel: &Panel, index: Option<usize>) -> ChartText {
+        let format = Format::of(&panel.id);
+        let keyed = keyed(panel);
+        let value = |line| chart_line_value(panel, line, index);
+        let reading = match keyed {
+            Keyed::Alone => Some(format.reading(value(0))),
+            Keyed::Stacked(layers) => Some(self.board_whole(panel, value(layers))),
+            Keyed::Mirrored | Keyed::Crossing(_) => None,
+        };
+        let named = match keyed {
+            Keyed::Alone => 0,
+            Keyed::Stacked(layers) => layers,
+            Keyed::Mirrored | Keyed::Crossing(_) => panel.lines.len(),
+        };
+        let keys = panel.lines.iter().take(named).enumerate();
+        let mut keys: Vec<_> = keys
+            .map(|(line, series)| KeyText {
+                name: series.name.clone(),
+                color: charts::color(&series.color),
+                reading: format.short(value(line)),
+            })
+            .collect();
+        // The line to read first draws last, so that it stands over the others.
+        if matches!(keyed, Keyed::Crossing(_)) {
+            keys.reverse();
+        }
+        ChartText {
+            reading,
+            keys,
+            facts: board_chart_facts(&panel.id, self.shown_summary()),
+        }
+    }
+
+    /// The whole Mac's reading, against all the Mac has where that has an end.
+    fn board_whole(&self, panel: &Panel, value: Option<f32>) -> String {
+        let format = Format::of(&panel.id);
+        if value.is_none() {
+            return format.reading(value);
+        }
+
+        // The highest limit of these charts is everything the Mac has.
+        let limits = panel.board.as_ref().map(|board| board.limits.as_slice());
+        let all = limits.and_then(|limits| limits.last());
+        let reading = match all {
+            Some(all) => {
+                let all = format.limit(all.top, true);
+                format!("{} of {all}", format.short(value))
+            }
+            None => format.reading(value),
+        };
+        if panel.id == id::CPU {
+            return format!("{reading} {}", self.board_when());
+        }
+        reading
+    }
+
+    /// Whether the user points at a second or picked one. A range picked or a pause names none,
+    /// so the table then keeps the means over the range.
+    pub(crate) fn board_second_named(&self) -> bool {
+        self.preview.is_some() || self.displayed_pin().is_some()
+    }
+
+    /// When the readings beside the charts were taken.
+    fn board_when(&self) -> String {
+        if !self.board_second_named() {
+            return if self.following_live_charts() {
+                "now".into()
+            } else {
+                "at the end".into()
+            };
+        }
+        self.shown_second()
+            .map_or_else(String::new, |second| format!("at {}", clock(second, true)))
+    }
+
+    /// What a screen reader reads of a board's chart, and a command replies with.
+    pub(super) fn board_chart_reading(&self, panel: &Panel, index: Option<usize>) -> String {
+        let text = self.board_chart_text(panel, index);
+        let keys = text.keys.into_iter();
+        let keys = keys.map(|key| format!("{} {}", key.name, key.reading));
+        text.reading
+            .into_iter()
+            .chain(keys)
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+
+    fn board_tooltip(
+        &self,
+        panel: &Panel,
+        index: Option<usize>,
+        fraction: Option<f32>,
+    ) -> Option<Div> {
+        if self.reading_target_source().map(SharedString::as_ref) != Some(panel.id.as_str()) {
+            return None;
+        }
+
+        let second = self.reading_target()?.second;
+        let format = Format::of(&panel.id);
+        // The rows stand as the layers do, the whole over the layers it is made of.
+        let rows = panel.lines.iter().take(LINES_MAX).enumerate().rev();
+        let swatch = swatch_of(keyed(panel));
+        let tooltip = div()
+            .debug_selector(|| format!("chart-tooltip:{}", panel.id))
+            .w(px(TOOLTIP_WIDTH))
+            .p(px(10.0))
+            .rounded(px(8.0))
+            .shadow_md()
+            .bg(rgb(ink::RAISED))
+            .border_1()
+            .border_color(rgb(ink::EDGE))
+            .child(
+                div()
+                    .pb(px(6.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(clock(second, true)),
+            )
+            .children(rows.map(|(line, series)| {
+                let reading = format.reading(chart_line_value(panel, line, index));
+                let selector = format!("chart-tooltip-row:{}:{}:{reading}", panel.id, series.name);
+                named_reading(
+                    (&series.name, charts::color(&series.color), swatch),
+                    reading,
+                )
+                .debug_selector(move || selector)
+                .h(px(20.0))
+            }));
+
+        self.tooltip_overlay(fraction?, tooltip).into()
+    }
+
+    /// What each module shows, for a command that reads the page.
+    #[cfg(feature = "automation")]
+    pub(crate) fn board_report(&self) -> Value {
+        let charts = self
+            .panels
+            .iter()
+            .take(LINES_MAX)
+            .map(|panel| {
+                let text = self.board_chart_text(panel, self.chart_inspection_index(panel));
+                let keys = text
+                    .keys
+                    .iter()
+                    .map(|key| serde_json::json!({"name": key.name, "reading": key.reading}));
+                let facts = text.facts.iter().map(
+                    |(label, reading)| serde_json::json!({"label": label, "reading": reading}),
+                );
+                serde_json::json!({
+                    "id": panel.id,
+                    "title": panel.title,
+                    "reading": text.reading,
+                    "lines": keys.collect::<Vec<_>>(),
+                    "facts": facts.collect::<Vec<_>>(),
+                    "unread": self.board_unread(panel),
+                })
+            })
+            .collect::<Vec<_>>();
+        serde_json::json!({"charts": charts, "apps": self.board_table_report()})
+    }
+}
+
+/// How many lines `panel` names, and how it draws them. A stack's last line is the whole its
+/// layers add up to, which the heading reads.
+fn keyed(panel: &Panel) -> Keyed {
+    let mirrored = panel.board.as_ref().is_some_and(|board| board.mirrored);
+    match panel.lines.len() {
+        _ if mirrored => Keyed::Mirrored,
+        0 | 1 => Keyed::Alone,
+        lines if panel.lines[lines - 1].stack == Some(false) => Keyed::Stacked(lines - 1),
+        lines => Keyed::Crossing(lines),
+    }
+}
+
+fn gigabytes(bytes: &Value) -> Option<f64> {
+    Some(bytes.as_f64()? / 1_073_741_824.0)
+}
+
+fn board_chart_facts(chart: &str, summary: &Value) -> Vec<(String, String)> {
+    let short = |value: &Value| value.as_f64().and_then(|value| value.to_f32());
+    match chart {
+        id::CPU => {
+            let load = Format::Load.short(short(&summary["load_average"][0]));
+            let mut facts = vec![("Load".to_owned(), load)];
+            for (index, fallback) in ["Super", "Performance"].into_iter().enumerate() {
+                let name = summary["performance_levels"][index]["name"].as_str();
+                let busy = Format::Percent.short(short(&summary["cpu_level_percent"][index]));
+                facts.push((name.unwrap_or(fallback).to_owned(), busy));
+            }
+            facts
+        }
+        id::MEMORY => {
+            let amount = |key: &str| {
+                let value = gigabytes(&summary[key]).and_then(|value| value.to_f32());
+                if value == Some(0.0) {
+                    return "none".to_owned();
+                }
+                value.map_or_else(
+                    || "–".to_owned(),
+                    |value| Format::Gigabytes.reading(Some(value)),
+                )
+            };
+            let pressure = match summary["pressure"].as_u64() {
+                Some(_) => crate::live_views::pressure(&summary["pressure"]).to_lowercase(),
+                None => "–".into(),
+            };
+            vec![
+                ("Cached".into(), amount("memory_file_backed_bytes")),
+                ("Compressed".into(), amount("memory_compressed_bytes")),
+                ("Swap".into(), amount("swap_used_bytes")),
+                ("Pressure".into(), pressure),
+            ]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The box the plot draws in, which keeps room above and right of the plot for its strokes.
+fn plot_area(plot: Bounds<Pixels>) -> Bounds<Pixels> {
+    let insets = charts::PLOT_INSETS;
+    Bounds::new(
+        point(plot.left() - insets.left, plot.top() - insets.top),
+        size(
+            plot.size.width + insets.left + insets.right,
+            plot.size.height + insets.top + insets.bottom,
+        ),
+    )
+}
+
+fn board_heading(panel: &Panel, text: &ChartText, frame: &Frame) -> Div {
+    let heading = module_heading(&panel.title).children(text.reading.clone().map(|reading| {
+        let selector = format!("board-reading:{}:{reading}", panel.id);
+        div()
+            .debug_selector(move || selector)
+            .min_w_0()
+            .truncate()
+            .text_color(rgb(ink::VALUE))
+            .child(reading)
+    }));
+    let trailing = div().ml_auto().flex().flex_shrink_0().text_size(px(11.0));
+    if frame.key == Key::Heading {
+        let keys = text
+            .keys
+            .iter()
+            .map(|key| key_with_reading(key, (Swatch::Line, frame.plot.size.width)));
+        return heading.child(trailing.gap(px(8.0)).children(keys));
+    }
+
+    let averages = averages_text(panel, frame.plot.size.width);
+    heading.child(
+        trailing
+            .text_color(rgb(ink::LABEL))
+            .children(averages.map(|text| div().child(text))),
+    )
+}
+
+/// A module's heading, which its title starts.
+pub(crate) fn module_heading(title: &str) -> Div {
+    div()
+        .absolute()
+        .left(px(MODULE_PADDING))
+        .right(px(MODULE_PADDING))
+        .top(px(6.0))
+        .h(px(24.0))
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .whitespace_nowrap()
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_size(px(13.0))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(title.to_owned()),
+        )
+}
+
+/// How long each point of `panel` on a plot `width` wide stands for, so a reading averaged over
+/// half a minute is not taken for the second it is drawn at.
+fn averages_text(panel: &Panel, width: Pixels) -> Option<String> {
+    let seconds = charts::point_seconds(panel, width)?;
+    Some(match seconds {
+        1 => "every second".into(),
+        seconds if seconds.is_multiple_of(3600) => format!("{} h averages", seconds / 3600),
+        seconds if seconds.is_multiple_of(60) => format!("{} min averages", seconds / 60),
+        seconds => format!("{seconds} s averages"),
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Swatch {
+    Area,
+    Line,
+}
+
+fn swatch_of(keyed: Keyed) -> Swatch {
+    match keyed {
+        Keyed::Crossing(_) | Keyed::Alone => Swatch::Line,
+        Keyed::Stacked(_) | Keyed::Mirrored => Swatch::Area,
+    }
+}
+
+fn swatch(color: u32, shape: Swatch) -> Div {
+    if shape == Swatch::Line {
+        return div()
+            .flex_shrink_0()
+            .w(px(10.0))
+            .h(px(2.0))
+            .rounded(px(1.0))
+            .bg(rgb(color));
+    }
+
+    div()
+        .flex_shrink_0()
+        .size(px(8.0))
+        .rounded(px(2.0))
+        .bg(rgb(color))
+        // A dark layer needs an outline to be found on the module's own dark.
+        .when(color == ink::NO_APP, |swatch| {
+            swatch.border_1().border_color(rgb(ink::LABEL))
+        })
+}
+
+fn key_inline(key: &KeyText, (shape, name_max): (Swatch, Pixels)) -> Div {
+    let selector = format!("board-key:{}:{}", key.name, key.reading);
+    div()
+        .debug_selector(move || selector)
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(SWATCH_GAP))
+        .child(swatch(key.color, shape))
+        .child(
+            div()
+                .max_w(name_max)
+                .truncate()
+                .text_color(rgb(ink::LABEL))
+                .child(key.name.clone()),
+        )
+}
+
+fn key_with_reading(key: &KeyText, look: (Swatch, Pixels)) -> Div {
+    let reading = div()
+        .flex_shrink_0()
+        .text_color(rgb(ink::VALUE))
+        .child(key.reading.clone());
+    key_inline(key, look).child(reading)
+}
+
+/// A name with its color at the left of a row and its reading at the right.
+fn named_reading((name, color, shape): (&str, u32, Swatch), reading: String) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .child(swatch(color, shape))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(rgb(ink::VALUE))
+                .child(name.to_owned()),
+        )
+        .child(div().flex_shrink_0().child(reading))
+}
+
+/// The names of a chart's lines in one row under its heading.
+fn board_key_row((keys, keyed): (&[KeyText], Keyed), width: Pixels) -> Div {
+    // A short chart by App has room for the names alone.
+    let readings = !matches!(keyed, Keyed::Stacked(_));
+    let text = |text: &str| {
+        let characters = text.chars().count().to_f32().unwrap_or(f32::MAX);
+        characters * KEY_GLYPH_WIDTH
+    };
+    let names: Vec<f32> = keys.iter().map(|key| text(&key.name)).collect();
+    let taken: f32 = keys
+        .iter()
+        .map(|key| {
+            let reading = if readings {
+                text(&key.reading) + SWATCH_GAP
+            } else {
+                0.0
+            };
+            SWATCH_WIDTH + SWATCH_GAP + reading + KEY_ROW_GAP
+        })
+        .sum();
+    let room = f32::from(width) - 2.0 * MODULE_PADDING + KEY_ROW_GAP - taken;
+    let name_max = px(name_width_max(&names, room));
+
+    div()
+        .absolute()
+        .left(px(MODULE_PADDING))
+        .right(px(MODULE_PADDING))
+        .top(px(30.0))
+        .h(px(LABEL_LINE))
+        .flex()
+        .gap(px(KEY_ROW_GAP))
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_size(px(11.0))
+        .children(keys.iter().map(|key| {
+            let shape = swatch_of(keyed);
+            if readings {
+                key_with_reading(key, (shape, name_max))
+            } else {
+                key_inline(key, (shape, name_max))
+            }
+        }))
+}
+
+fn board_key(
+    chart: &str,
+    (keys, keyed): (&[KeyText], Keyed),
+    frame: &Frame,
+    width: Pixels,
+) -> Option<Div> {
+    let rows = |wide: Pixels| {
+        keys.iter().map(move |key| {
+            let selector = format!("board-key-reading:{chart}:{}:{}", key.name, key.reading);
+            named_reading((&key.name, key.color, Swatch::Area), key.reading.clone())
+                .debug_selector(move || selector)
+                .w(wide)
+                .h(px(KEY_ROW))
+        })
+    };
+    match frame.key {
+        Key::None | Key::Heading => None,
+        Key::Row => Some(board_key_row((keys, keyed), width)),
+        Key::Below { columns } => {
+            let gap = 16.0;
+            let gaps = gap * f32::from(columns - 1);
+            let column = (width - px(2.0 * MODULE_PADDING + gaps)) / f32::from(columns);
+            Some(
+                div()
+                    .absolute()
+                    .left(px(MODULE_PADDING))
+                    .right(px(MODULE_PADDING - 1.0))
+                    .top(frame.plot.bottom() + px(TIME_HEIGHT))
+                    .flex()
+                    .flex_wrap()
+                    .gap_x(px(gap))
+                    .children(rows(column)),
+            )
+        }
+        Key::Beside => Some(
+            div()
+                .absolute()
+                .right(px(MODULE_PADDING))
+                .top(frame.plot.top() - px(LABEL_LINE / 2.0))
+                .w(px(KEY_BESIDE_WIDTH))
+                .children(rows(px(KEY_BESIDE_WIDTH))),
+        ),
+    }
+}
+
+fn board_facts(facts: &[(String, String)]) -> Div {
+    div()
+        .absolute()
+        .left(px(MODULE_PADDING))
+        .right(px(MODULE_PADDING))
+        .bottom_0()
+        .h(px(FACTS_HEIGHT))
+        .flex()
+        .items_center()
+        .gap(px(12.0))
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .border_t_1()
+        .border_color(rgb(ink::HAIRLINE))
+        .text_size(px(11.0))
+        .children(facts.iter().map(|(label, reading)| {
+            let selector = format!("board-fact:{label}:{reading}");
+            div()
+                .debug_selector(move || selector)
+                .flex()
+                .gap(px(4.0))
+                .child(div().text_color(rgb(ink::LABEL)).child(label.clone()))
+                .child(div().text_color(rgb(ink::VALUE)).child(reading.clone()))
+        }))
+}
+
+/// The limits of the value axis, against the plot's left edge.
+fn board_limits(
+    panel: &Panel,
+    scale: charts::Scale,
+    (plot, module_width): (Bounds<Pixels>, Pixels),
+) -> Div {
+    let format = Format::of(&panel.id);
+    let mirrored = panel.board.as_ref().is_some_and(|board| board.mirrored);
+    let outermost = |value: f32| {
+        let last = scale.maximum - scale.step / 2.0;
+        value > last || (mirrored && value < scale.minimum + scale.step / 2.0)
+    };
+    // A chart that draws both ways has its zero in the middle, which its line already shows.
+    let labelled = scale.ticks().filter(|value| !mirrored || outermost(*value));
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .text_size(px(11.0))
+        .text_color(rgb(ink::LABEL))
+        .children(labelled.map(|value| {
+            let line = plot.top() + plot.size.height * (1.0 - scale.fraction(value));
+            div()
+                .absolute()
+                .whitespace_nowrap()
+                .right(module_width - plot.left() + px(LABEL_GAP))
+                .top(line - px(LABEL_LINE / 2.0))
+                .child(format.limit(value, outermost(value)))
+        }))
+}
+
+pub(crate) fn board_notice(text: &str, area: Bounds<Pixels>) -> Div {
+    div()
+        .absolute()
+        .left(area.left())
+        .top(area.top())
+        .w(area.size.width)
+        .h(area.size.height)
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(rgb(ink::VALUE))
+        .child(text.to_owned())
+}

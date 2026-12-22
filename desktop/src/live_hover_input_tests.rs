@@ -147,6 +147,37 @@ fn a_live_line_slides_under_a_stationary_pointer(cx: &mut TestAppContext) {
     harness.teardown();
 }
 
+#[cfg(feature = "automation")]
+#[gpui::test]
+fn a_board_holds_still_under_the_pointer(cx: &mut TestAppContext) {
+    // Goal: a pointer left on a board costs one drawing a second. No layer can carry a chart
+    // under the pointer's line, so the window would draw every step of fifteen charts itself.
+    // Method: bring a second, which slides the charts in, then rest the pointer on one of them
+    // and bring another.
+    let mut harness = InputHarness::setup_route(cx, "everything");
+    let driver = &mut harness.driver;
+    driver.show_range(crate::time_range::Range::minutes(1));
+    let sliding = |driver: &InputDriver| {
+        driver.view.read_with(&driver.context, |page, cx| {
+            page.plots.sliding_seconds(cx).len()
+        })
+    };
+    driver.collect_later_readings(&[&[("soc_celsius", 0, 70.0)]]);
+    assert!(sliding(driver) > 0);
+
+    let position = driver.second_position("board-cpu-plot", 0.5);
+    driver.hover_position(position);
+    assert_eq!(sliding(driver), 0);
+    let recording = Recording::open(&driver.shown_recording()).unwrap();
+    let next = driver.clock_second.get();
+    append_readings(&recording, [3; 16], next, &[&[("soc_celsius", 0, 71.0)]]);
+    driver.pass_seconds(1);
+
+    assert_eq!(sliding(driver), 0);
+    assert!(driver.reading_is_visible("chart-tooltip:board-cpu"));
+    harness.teardown();
+}
+
 #[gpui::test]
 fn a_move_before_repaint_updates_the_overview_tooltip(cx: &mut TestAppContext) {
     // The move hits the displayed axis. After repaint, the tooltip must follow

@@ -1,0 +1,189 @@
+use gpui::{Pixels, px, size};
+use recording_files::apps::KeyKind;
+
+use super::{
+    Column, Format, Key, Keyed, Module, Sort, board_height, frame, module_bounds, modules,
+};
+use crate::live_projection::BoardApp;
+
+fn app(name: &str, cores: Option<f64>) -> BoardApp {
+    BoardApp {
+        key: (KeyKind::Bundle, name.as_bytes().to_vec()),
+        name: name.into(),
+        color: None,
+        cores,
+        memory_bytes: None,
+        disk_bytes: None,
+        watts: None,
+        processes: None,
+    }
+}
+
+fn assert_fits(width: Pixels) {
+    let placed = modules(width);
+    let bounds: Vec<_> = placed
+        .iter()
+        .map(|(_, place)| module_bounds(*place, width))
+        .collect();
+
+    for (index, module) in bounds.iter().enumerate() {
+        assert!(module.left() >= px(11.99));
+        assert!(module.right() <= width - px(11.99));
+        assert!(module.bottom() <= board_height(&placed));
+        for other in &bounds[index + 1..] {
+            assert!(!module.intersects(other), "{module:?} covers {other:?}");
+        }
+    }
+}
+
+#[test]
+fn a_wide_board_keeps_every_module_apart_and_inside_the_window() {
+    // Goal: no module covers another or leaves the window.
+    // Method: place the board in a window at the width where it stops flowing.
+    assert_fits(px(1000.0));
+}
+
+#[test]
+fn a_narrow_board_keeps_every_module_apart_and_inside_the_window() {
+    // Goal: a small window reflows the modules instead of squeezing them.
+    // Method: place the board in a window just under that width.
+    assert_fits(px(999.0));
+    let placed = modules(px(999.0));
+
+    assert_eq!(placed.len(), 16);
+    assert!(placed.iter().all(|(_, place)| place.columns >= 6));
+}
+
+#[test]
+fn the_first_screen_shows_the_processor_the_apps_memory_and_power() {
+    // Goal: at the window's first size nothing has to be scrolled to for the main readings.
+    // Method: list the modules whose bottom lies within the 854 pixels under the bar.
+    let first: Vec<_> = modules(px(1320.0))
+        .into_iter()
+        .filter(|(_, place)| module_bounds(*place, px(1320.0)).bottom() <= px(854.0))
+        .map(|(module, _)| module)
+        .collect();
+
+    for id in [
+        "board-cpu",
+        "board-memory",
+        "board-power",
+        "board-disk",
+        "board-network",
+        "board-graphics",
+        "board-temperature",
+    ] {
+        assert!(first.contains(&Module::Chart(id)), "{id}");
+    }
+    assert!(first.contains(&Module::Apps));
+}
+
+#[test]
+fn every_chart_keeps_room_for_its_plot() {
+    // Goal: a key and facts never take a plot's last room.
+    // Method: frame a stacked chart of seven lines in the smallest module that shows facts.
+    let place = modules(px(1000.0))[2].1;
+    let module = module_bounds(place, px(1000.0));
+
+    let frame = frame(module.size, (Keyed::Stacked(7), Format::Gigabytes), true);
+
+    assert!(frame.plot.size.height >= px(60.0));
+    assert!(frame.plot.size.width >= px(200.0));
+}
+
+#[test]
+fn a_key_with_readings_stands_beside_a_wide_plot_and_under_a_narrower_one() {
+    // Goal: a tall chart by App names each layer with its reading at any width.
+    // Method: frame the same chart on either side of the width that gives the key a column.
+    let stacked = (Keyed::Stacked(7), Format::Cores);
+
+    let wide = frame(size(px(945.0), px(352.0)), stacked, true);
+    let narrow = frame(size(px(944.0), px(352.0)), stacked, true);
+
+    assert_eq!(wide.key, Key::Beside);
+    assert_eq!(narrow.key, Key::Below { columns: 4 });
+    assert!(narrow.plot.size.height < wide.plot.size.height);
+}
+
+#[test]
+fn a_missing_reading_never_reads_as_a_zero() {
+    // Goal: no format turns a missing reading into a number.
+    // Method: read a missing reading and a zero in each place that shows one.
+    assert_eq!(Format::Watts.reading(None), "No reading");
+    assert_eq!(Format::Watts.short(None), "–");
+    assert_eq!(Column::Processor.reading(&app("a", None)), "–");
+    assert_eq!(Format::Watts.reading(Some(0.0)), "0 W");
+    assert_eq!(Column::Processor.reading(&app("a", Some(0.0))), "0");
+}
+
+#[test]
+fn a_small_reading_never_reads_as_a_zero() {
+    // Goal: work too small for the decimals shown still shows as work.
+    // Method: read the smallest readings of each kind of number.
+    assert_eq!(Format::Cores.short(Some(0.004)), "<0.1");
+    assert_eq!(Format::Rate.reading(Some(0.000_2)), "1 KB/s");
+    assert_eq!(Format::Events.reading(Some(0.2)), "<1/s");
+    assert_eq!(Column::Processor.reading(&app("a", Some(0.004))), "<0.1");
+}
+
+#[test]
+fn readings_drop_the_digits_nobody_compares() {
+    // Goal: a reading stays short at every size.
+    // Method: read one of each size the Mac gives.
+    assert_eq!(Format::Cores.reading(Some(14.83)), "14.8 cores");
+    assert_eq!(Format::Cores.short(Some(18.0)), "18");
+    assert_eq!(Format::Gigabytes.reading(Some(26.4)), "26 GB");
+    assert_eq!(Format::Rate.reading(Some(33.2)), "33 MB/s");
+    assert_eq!(Format::Rate.reading(Some(1240.0)), "1.2 GB/s");
+    assert_eq!(Format::Fans.reading(Some(3381.6)), "3,382 rpm");
+    assert_eq!(Format::Events.reading(Some(71_200.0)), "71k/s");
+}
+
+#[test]
+fn an_axis_names_its_unit_once() {
+    // Goal: the outermost limit has the unit, and the ones between are bare.
+    // Method: label limits of a processor chart and of one that draws below zero too.
+    assert_eq!(Format::Cores.limit(18.0, true), "18 cores");
+    assert_eq!(Format::Cores.limit(6.0, false), "6");
+    assert_eq!(Format::Clock.limit(2.5, false), "2.5");
+    assert_eq!(Format::Rate.limit(-0.4, true), "400 KB/s");
+    assert_eq!(Format::Rate.limit(0.0, true), "0");
+}
+
+#[test]
+fn an_app_without_a_reading_sorts_last_in_both_directions() {
+    // Goal: an App macOS gives no reading of never looks like the smallest or the biggest.
+    // Method: sort three Apps by a reading one of them lacks, then press the heading again.
+    let apps = [app("b", None), app("a", Some(1.0)), app("c", Some(2.0))];
+    let biggest_first = Sort::default();
+
+    let smallest_first = biggest_first.pressed(Column::Processor);
+
+    assert_eq!(biggest_first.order(&apps), [2, 1, 0]);
+    assert_eq!(smallest_first.order(&apps), [1, 2, 0]);
+}
+
+#[test]
+fn a_press_on_another_heading_sorts_by_it_from_the_top() {
+    // Goal: a new column starts from its biggest reading, or its first name.
+    // Method: press the name's heading after the processor's was reversed.
+    let apps = [app("beta", Some(2.0)), app("Alpha", Some(1.0))];
+    let reversed = Sort::default().pressed(Column::Processor);
+
+    let by_name = reversed.pressed(Column::Name);
+
+    assert!(by_name.ascending());
+    assert_eq!(by_name.order(&apps), [1, 0]);
+}
+
+#[test]
+fn a_long_name_gives_way_before_a_short_one() {
+    // Goal: a row too narrow for its names keeps the short ones whole and shares what they leave.
+    // Method: fit names of 20, 50 and 90 in rows with room for all, for none cut but the longest,
+    // and for the shortest alone.
+    let names = [90.0, 20.0, 50.0];
+
+    assert!((super::name_width_max(&names, 200.0) - 200.0).abs() < 0.01);
+    assert!((super::name_width_max(&names, 140.0) - 70.0).abs() < 0.01);
+    assert!((super::name_width_max(&names, 80.0) - 30.0).abs() < 0.01);
+}
