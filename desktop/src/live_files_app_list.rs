@@ -8,7 +8,10 @@ use recording_files::read::{OwnerReading, Points, RankedOwner, RankedOwners, Rea
 use serde_json::{Value, json};
 
 use super::FilesError;
-use super::rankings::{REFUSED, app_kind, processes_counted, reading_known, reading_sum};
+use super::rankings::{
+    NO_MEMBER, app_kind, coalitions_refused, processes_counted, reading_known, reading_members,
+    reading_sum, with_coalitions_refused,
+};
 use crate::live_projection::{APP_LIST_MEASURES, app_display_name, measure_index};
 use crate::live_request::{APP_KEY_BYTES_MAX, app_key_bytes_hex};
 
@@ -112,7 +115,7 @@ fn listed_apps(
     let mut apps: Vec<ListedApp> = Vec::new();
     let mut places: BTreeMap<(KeyKind, Vec<u8>), usize> = BTreeMap::new();
     let mut ungrouped_members: u64 = 0;
-    let mut losses = Vec::new();
+    let mut losses = [None; APP_LIST_MEASURES.len()];
     let mut prepared = ranked
         .filter(|ranks| ranks.reading == reading)
         .into_iter()
@@ -122,9 +125,7 @@ fn listed_apps(
             Some(column) => column,
             None => ranked_column(seconds, reading, name)?,
         };
-        if let Some(loss) = super::rankings::column_loss(&ranked) {
-            losses.push((place, loss));
-        }
+        losses[place] = super::rankings::column_loss(&ranked);
         for app in ranked.ranked() {
             let reading = ranked.reading(app);
             if app.kind == KeyKind::Ungrouped {
@@ -141,10 +142,8 @@ fn listed_apps(
         }
     }
 
-    for (place, loss) in losses {
-        for app in &mut apps {
-            app.readings[place] = Some(loss);
-        }
+    for app in &mut apps {
+        app.complete(&losses);
     }
     Ok((apps, ungrouped_members))
 }
@@ -162,6 +161,8 @@ struct ListedApp {
     kind: KeyKind,
     key: Vec<u8>,
     readings: [Option<OwnerReading>; APP_LIST_MEASURES.len()],
+    /// How many of the App's coalitions macOS gave only the totals of.
+    coalitions_refused: u64,
 }
 
 impl ListedApp {
@@ -171,6 +172,31 @@ impl ListedApp {
             kind: app.kind,
             key: app.key.clone(),
             readings: [None; APP_LIST_MEASURES.len()],
+            coalitions_refused: 0,
+        }
+    }
+
+    /// Gives the App the loss of each measure the recording lost, which `losses` holds, and marks
+    /// each other measure that misses a coalition macOS refused.
+    fn complete(&mut self, losses: &[Option<OwnerReading>; APP_LIST_MEASURES.len()]) {
+        let measures = APP_LIST_MEASURES.map(measure_index);
+        let kept = (0..measures.len()).filter(|place| losses[*place].is_none());
+        self.coalitions_refused = coalitions_refused(kept.map(|place| {
+            let reading = self.readings[place].as_ref();
+            (measures[place], reading.map_or(0, reading_members))
+        }));
+
+        for (place, loss) in losses.iter().enumerate() {
+            if loss.is_some() {
+                self.readings[place] = *loss;
+            } else {
+                let reading = self.readings[place].get_or_insert(NO_MEMBER);
+                reading.evidence = with_coalitions_refused(
+                    measures[place],
+                    reading.evidence,
+                    self.coalitions_refused,
+                );
+            }
         }
     }
 
@@ -189,12 +215,6 @@ impl ListedApp {
         let members = counts
             .filter_map(|(name, reading)| processes_counted(measure_index(name), reading.as_ref()?))
             .max();
-        // A coalition alone gives an App no reading under these, where their columns are whole.
-        let refused = members.is_none()
-            && ["resident_bytes", "footprint_bytes"]
-                .into_iter()
-                .any(|name| reading(name).is_none());
-        let alone = |name| measure(reading(name).or(Some(&REFUSED)));
         let rate = |reading: Option<&OwnerReading>, divisor: f64| {
             reading
                 .and_then(|reading| reading.value)
@@ -210,12 +230,12 @@ impl ListedApp {
                 "display": key_display,
             },
             "members": members,
-            "members_refused": refused,
+            "members_refused": members.is_none() && self.coalitions_refused > 0,
             "cpu_ns": measure(cpu)?,
             "energy_nj": measure(energy)?,
             "disk_io_bytes": measure(disk)?,
-            "resident_bytes": alone("resident_bytes")?,
-            "footprint_bytes": alone("footprint_bytes")?,
+            "resident_bytes": measure(reading("resident_bytes"))?,
+            "footprint_bytes": measure(reading("footprint_bytes"))?,
             // Nanoseconds of CPU time a second, of which one core's 1e9 is 100%.
             "cpu_percent_one_core": rate(cpu, 1e7),
             // Nanojoules over the second, to joules.
@@ -255,12 +275,6 @@ fn measure(reading: Option<&OwnerReading>) -> Result<Value, FilesError> {
             crate::live_projection::files_projection::evidence_counts(&reading.evidence);
     }
     Ok(result)
-}
-
-/// The processes of an App `reading` read, those whose reading the second knew and those it did
-/// not.
-fn reading_members(reading: &OwnerReading) -> u64 {
-    reading_known(reading.known).strict_add(reading.unknown)
 }
 
 /// The place in `APP_LIST_MEASURES` of the measure named `name`.

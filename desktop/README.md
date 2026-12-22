@@ -597,9 +597,12 @@ loading/error state. Selecting a rank opens that App at the displayed observatio
 App tables include measured executable subtotals with explicit unavailable
 and overflow states. An App macOS gives only coalition totals for, such as `WindowServer`,
 reads **Refused** under its members, instances, memory and threads, and has no memory,
-thread or page-in histories. Selected named process groups and selected App histories
-include CPU, resident memory,
-footprint, process power and disk rates. Disk charts show Read and Write in both
+thread or page-in histories. An App with other processes that macOS does give, such as
+`cfprefsd`, shows its memory and threads at the shown second as subtotals, since they miss the
+refused coalition, and its CPU, disk, power and wakeups unmarked, since they hold its totals.
+Its memory and thread histories carry no mark. Selected named process groups and selected App
+histories include CPU, resident memory, footprint, process power and disk rates. Disk charts
+show Read and Write in both
 the headline and accessible value, with separate measured-coverage counts;
 missing observations remain gaps and small nonzero rates retain useful units.
 The schematic shows the selected Battery charge and signed power independently;

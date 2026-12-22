@@ -85,7 +85,7 @@ impl LinesRoom {
                 span,
                 &Count {
                     ticks: 1,
-                    evidence: readings.process_losses(),
+                    evidence: readings.process_losses().total()?,
                 },
             )?;
             let mut drawn = Ok(());

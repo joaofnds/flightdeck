@@ -12,23 +12,27 @@ use crate::directory::tests::Scratch;
 use crate::level::Level;
 use crate::lifecycle::harness::{Mac, Process, recording_path, second_at};
 use crate::lifecycle::{Outcome, no_steps};
+use crate::machine::code;
 use crate::names::FileName;
 use crate::second::{
-    Absence, Attribution, COALITION_CPU_NS, COALITION_READINGS, PROCESS_READINGS, PROGRAM_UNREAD,
-    ProcessIdentity, RESIDENT_BYTES, Second, SecondCoalition, SecondProcess, USER_NS, Usage,
+    Absence, Attribution, COALITION_CPU_NS, COALITION_READINGS, MachineValue, PROCESS_READINGS,
+    PROGRAM_UNREAD, ProcessIdentity, RESIDENT_BYTES, Second, SecondCoalition, SecondProcess,
+    Series, USER_NS, Usage,
 };
 
-const HOUR: u64 = 60 * MINUTE;
+pub(super) const HOUR: u64 = 60 * MINUTE;
 /// 2026-12-02 at 00:00 UTC.
-const MIDNIGHT: u64 = MORNING + 14 * HOUR;
+pub(super) const MIDNIGHT: u64 = MORNING + 14 * HOUR;
 /// The seconds of a recording before midnight, and after it.
-const SECONDS_BEFORE: u64 = 90;
+pub(super) const SECONDS_BEFORE: u64 = 90;
 const SECONDS_AFTER: u64 = 100;
 /// Resident memory, as an index into `MEASURES`.
-const RESIDENT: usize = 1;
+pub(super) const RESIDENT: usize = 1;
 /// The program every tick reads the process of, and the one macOS lets no tick read.
 const STEADY_PROGRAM: u32 = 0;
-const WINDOW_SERVER_PROGRAM: u32 = 1;
+pub(super) const WINDOW_SERVER_PROGRAM: u32 = 1;
+/// The processes macOS refuses each tick, those of the coalition and one more.
+pub(super) const PROCESSES_REFUSED: u64 = 3;
 const WINDOW_SERVER: &str = "WindowServer";
 const STEADY_NS: i64 = 300_000_000;
 const WINDOW_SERVER_NS: i64 = 500_000_000;
@@ -87,7 +91,7 @@ fn its_cpu_counts_for_its_program_s_app_over_an_hour() {
 #[test]
 fn its_app_has_no_memory_reading_in_an_open_minute() {
     // Goal: macOS gives a coalition no memory total, so its App reads no memory and the memory
-    // chart counts nothing as unread.
+    // chart counts its processes as unread once.
     // Method: record 190 seconds, seal none, and read the open files.
     let scratch = Scratch::new("coalition-memory-open");
     let (path, _process) = recorded(&scratch, WINDOW_SERVER_PROGRAM, |_| {});
@@ -97,7 +101,7 @@ fn its_app_has_no_memory_reading_in_an_open_minute() {
 
 #[test]
 fn its_app_has_no_memory_reading_in_a_sealed_minute_s_seconds() {
-    // Goal: sealing a minute gives the App no memory and counts none as unread.
+    // Goal: sealing a minute gives the App no memory and counts its processes as unread once.
     // Method: read the sealed minute at one second a reading.
     check_memory(&sealed_apps(
         "coalition-memory-seconds",
@@ -108,7 +112,7 @@ fn its_app_has_no_memory_reading_in_a_sealed_minute_s_seconds() {
 
 #[test]
 fn its_app_has_no_memory_reading_over_ten_seconds() {
-    // Goal: the older readings of a memory chart count the App's memory as neither zero nor unread.
+    // Goal: the older readings of a memory chart never count the App's memory as zero.
     // Method: read the sealed files at ten seconds a reading.
     check_memory(&sealed_apps(
         "coalition-memory-ten",
@@ -119,7 +123,7 @@ fn its_app_has_no_memory_reading_over_ten_seconds() {
 
 #[test]
 fn its_app_has_no_memory_reading_over_an_hour() {
-    // Goal: the widest readings give the App no memory and count none as unread.
+    // Goal: the widest readings give the App no memory and never count it as zero.
     // Method: read the sealed files at one hour a reading.
     check_memory(&sealed_apps("coalition-memory-hour", Level::Hour, RESIDENT));
 }
@@ -173,7 +177,7 @@ fn a_refused_total_is_a_refused_member_of_its_app() {
         Evidence {
             measured: SECONDS_BEFORE,
             missing: 0,
-            refused: SECONDS_BEFORE,
+            refused: (1 + PROCESSES_REFUSED) * SECONDS_BEFORE,
             dropped: 0,
         }
     );
@@ -202,13 +206,13 @@ fn check_cpu(apps: &RankedOwners) {
         Evidence {
             measured: 2 * SECONDS_BEFORE,
             missing: 0,
-            refused: 0,
+            refused: PROCESSES_REFUSED * SECONDS_BEFORE,
             dropped: 0,
         }
     );
 }
 
-/// Checks that `apps` give memory to Steady alone and count no second as unread.
+/// Checks that `apps` give memory to Steady alone and count each refused process once.
 fn check_memory(apps: &RankedOwners) {
     assert_eq!(keys(apps), [STEADY]);
     assert_eq!(
@@ -216,7 +220,7 @@ fn check_memory(apps: &RankedOwners) {
         Evidence {
             measured: SECONDS_BEFORE,
             missing: 0,
-            refused: 0,
+            refused: PROCESSES_REFUSED * SECONDS_BEFORE,
             dropped: 0,
         }
     );
@@ -224,7 +228,7 @@ fn check_memory(apps: &RankedOwners) {
 
 /// A recording of one process of Steady's beside coalition 395, whose totals `withhold` changes
 /// and count for program `program`, each second from `SECONDS_BEFORE` before midnight.
-fn recorded(
+pub(super) fn recorded(
     scratch: &Scratch,
     program: u32,
     withhold: impl Fn(&mut Usage<COALITION_READINGS>),
@@ -236,6 +240,13 @@ fn recorded(
     for tick in 1..=SECONDS_BEFORE + SECONDS_AFTER {
         second_at(&mut second, &mac, tick, 0);
         second.processes.push(steady_process());
+        second.machine.push(MachineValue {
+            series: Series {
+                reading: code("processes_refused"),
+                instance: 0,
+            },
+            value: i64::try_from(PROCESSES_REFUSED).unwrap(),
+        });
         let mut totals = [0; COALITION_READINGS];
         totals[COALITION_CPU_NS] = WINDOW_SERVER_NS;
         let mut usage = Usage::read(totals);
@@ -252,7 +263,7 @@ fn recorded(
 }
 
 /// The recording `recorded` makes, sealed so midnight's day has its day file.
-fn sealed(
+pub(super) fn sealed(
     scratch: &Scratch,
     program: u32,
     withhold: impl Fn(&mut Usage<COALITION_READINGS>),
@@ -296,7 +307,7 @@ fn programs(program: u32) -> Program<'static> {
 }
 
 /// The Apps under measure `measure` of the hour before midnight.
-fn apps_of(path: &Path, level: Level, measure: usize) -> RankedOwners {
+pub(super) fn apps_of(path: &Path, level: Level, measure: usize) -> RankedOwners {
     let seconds: Range<u64> = MIDNIGHT - HOUR..MIDNIGHT;
     let mut points = Points::with_apps(&[], &[measure]);
     Reader::new()
@@ -305,7 +316,7 @@ fn apps_of(path: &Path, level: Level, measure: usize) -> RankedOwners {
     points.ranked_apps(measure).unwrap()
 }
 
-fn reading_of(owners: &RankedOwners, key: &str) -> OwnerReading {
+pub(super) fn reading_of(owners: &RankedOwners, key: &str) -> OwnerReading {
     let owner = owners
         .ranked()
         .iter()

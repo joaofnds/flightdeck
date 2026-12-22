@@ -5,7 +5,9 @@ use std::sync::Arc;
 use num_traits::ToPrimitive;
 use recording_files::ReadError;
 use recording_files::apps::KeyKind;
-use recording_files::read::{Evidence, OwnerReading, Points, RankedOwners, ReadingName};
+use recording_files::read::{
+    Evidence, OwnerReading, Points, RankedOwner, RankedOwners, ReadingName,
+};
 use recording_files::summary::MEASURES;
 
 use super::FilesError;
@@ -21,6 +23,9 @@ pub struct SecondApps {
     pub reading: ReadingName,
 }
 
+/// The Apps of one second ranked under each of `RANKED_METRICS`, none where the read asks for none.
+type RankedByMetric = [Option<RankedOwners>; RANKED_METRICS.len()];
+
 /// The Top apps of the reading `shown` names, of those `seconds` hold, a read at the second
 /// level, under each measure it ranks the Apps under. None where it names no reading or ranks no
 /// App, as on a page with no Top apps card.
@@ -31,7 +36,7 @@ pub fn second_apps(
     let Some(reading) = shown else {
         return Ok(None);
     };
-    let mut ranked: [Option<RankedOwners>; 5] = [None, None, None, None, None];
+    let mut ranked: RankedByMetric = [None, None, None, None, None];
     for (place, metric) in ranked.iter_mut().zip(RANKED_METRICS) {
         let Some(measure) = metric_measure(metric) else {
             continue;
@@ -55,8 +60,8 @@ pub fn second_apps(
         evidence: Evidence::default(),
     });
     for (ranking, apps) in metrics.iter_mut().zip(&ranked) {
-        if let Some(apps) = apps {
-            second_apps_rank(ranking, apps, app_count)?;
+        if let (Some(apps), Some(measure)) = (apps, metric_measure(ranking.metric)) {
+            second_apps_rank((ranking, measure), apps, &ranked, app_count)?;
         }
     }
     let top = TopApps {
@@ -93,9 +98,7 @@ fn second_apps_members(ranked: &[Option<RankedOwners>]) -> Result<(u32, u32), Fi
             .iter()
             .find(|app| app.kind == KeyKind::Ungrouped);
         if let Some(app) = ungrouped {
-            let reading = apps.reading(app);
-            let members = reading_known(reading.known).strict_add(reading.unknown);
-            ungrouped_members = ungrouped_members.max(members);
+            ungrouped_members = ungrouped_members.max(reading_members(&apps.reading(app)));
         }
     }
     Ok((counted(app_count)?, counted(ungrouped_members)?))
@@ -105,8 +108,9 @@ fn second_apps_members(ranked: &[Option<RankedOwners>]) -> Result<(u32, u32), Fi
 /// as many as a card shows, each with a reading, and the others counted unavailable. The
 /// processes of no App rank as no App.
 fn second_apps_rank(
-    ranking: &mut Ranking,
+    (ranking, measure): (&mut Ranking, usize),
     apps: &RankedOwners,
+    ranked_by_metric: &RankedByMetric,
     app_count: u32,
 ) -> Result<(), FilesError> {
     // A row omitted from the tick has no known owner. Count it once across this measure.
@@ -123,10 +127,10 @@ fn second_apps_rank(
         };
 
         ranked = ranked.strict_add(1);
-        if reading.evidence.incomplete() {
-            ranking.partial = ranking.partial.strict_add(1);
-        }
+        let mut evidence = reading.evidence;
         if ranking.entries.len() < RANKS_MAX {
+            let coalitions = second_apps_rank_coalitions(app, ranked_by_metric);
+            evidence = with_coalitions_refused(measure, evidence, coalitions);
             let amount = value
                 .round()
                 .to_u64()
@@ -138,33 +142,44 @@ fn second_apps_rank(
                 }),
                 amount,
                 rate: metric_rate(ranking.metric, value),
-                evidence: reading.evidence,
+                evidence,
             });
+        }
+        if evidence.incomplete() {
+            ranking.partial = ranking.partial.strict_add(1);
         }
     }
     ranking.unavailable = app_count.strict_sub(ranked);
     Ok(())
 }
 
+/// How many of the coalitions of `app` macOS gave only the totals of, which the rankings
+/// `ranked_by_metric` of its second tell together.
+fn second_apps_rank_coalitions(app: &RankedOwner, ranked_by_metric: &RankedByMetric) -> u64 {
+    let counts = RANKED_METRICS.into_iter().zip(ranked_by_metric);
+    coalitions_refused(counts.filter_map(|(metric, apps)| {
+        let apps = apps.as_ref()?;
+        let same = |other: &&RankedOwner| other.kind == app.kind && other.key == app.key;
+        let reading = apps.reading(apps.ranked().iter().find(same)?);
+        Some((metric_measure(metric)?, reading_members(&reading)))
+    }))
+}
+
 /// A failed column can lose every owner name. The other columns still name the rows
 /// that need the explanation. The loss supplies no members and no measured zero.
 pub(super) fn column_loss(apps: &RankedOwners) -> Option<OwnerReading> {
-    let evidence = apps.evidence();
+    let evidence = apps.losses();
     if !apps.ranked().is_empty() || !evidence.incomplete() {
         return None;
     }
     Some(OwnerReading {
-        value: None,
-        sum: 0,
-        known: Some(0),
-        unknown: 0,
         evidence,
+        ..NO_MEMBER
     })
 }
 
-/// What an owner reads under a measure macOS gives of each process alone, where it refused each
-/// of the owner's processes and gave their coalition's totals.
-pub(super) const REFUSED: OwnerReading = OwnerReading {
+/// What an owner reads under a measure that counts none of its processes.
+pub(super) const NO_MEMBER: OwnerReading = OwnerReading {
     value: None,
     sum: 0,
     known: Some(0),
@@ -172,10 +187,44 @@ pub(super) const REFUSED: OwnerReading = OwnerReading {
     evidence: Evidence {
         measured: 0,
         missing: 0,
-        refused: 1,
+        refused: 0,
         dropped: 0,
     },
 };
+
+/// How many of an owner's coalitions macOS gave only the totals of, refusing each of their
+/// processes. `counts` holds how many members of the owner each measure counts, none where the
+/// recording lost the measure. A measure with such totals counts each coalition beside the
+/// processes, and one without counts the processes alone.
+pub(super) fn coalitions_refused(counts: impl IntoIterator<Item = (usize, u64)>) -> u64 {
+    let mut members = 0;
+    let mut processes = None;
+    for (measure, count) in counts {
+        if MEASURES[measure].coalition_readings.is_empty() {
+            processes = processes.max(Some(count));
+        } else {
+            members = members.max(count);
+        }
+    }
+    // No measure with totals is left where a damaged recording lost them all.
+    processes.map_or(0, |processes| members.saturating_sub(processes))
+}
+
+/// `evidence` of an owner under measure `measure`, `coalitions` of whose coalitions macOS gave
+/// only the totals of: a measure with totals holds what they used, and one without misses it.
+pub(super) fn with_coalitions_refused(
+    measure: usize,
+    evidence: Evidence,
+    coalitions: u64,
+) -> Evidence {
+    if !MEASURES[measure].coalition_readings.is_empty() {
+        return evidence;
+    }
+    Evidence {
+        refused: evidence.refused.strict_add(coalitions),
+        ..evidence
+    }
+}
 
 /// The processes of an owner that `reading`, of the measure at `measure` in `MEASURES`, counts,
 /// known or not, none where it counts none. A measure a coalition has too counts the coalition
@@ -184,8 +233,14 @@ pub(super) fn processes_counted(measure: usize, reading: &OwnerReading) -> Optio
     if !MEASURES[measure].coalition_readings.is_empty() {
         return None;
     }
-    let count = reading_known(reading.known).strict_add(reading.unknown);
+    let count = reading_members(reading);
     (count > 0).then_some(count)
+}
+
+/// The members of an owner `reading` counts, those whose reading the second knew and those it did
+/// not.
+pub(super) fn reading_members(reading: &OwnerReading) -> u64 {
+    reading_known(reading.known).strict_add(reading.unknown)
 }
 
 /// `count`, a count of one second's Apps or processes, in the width a card counts in, refused as

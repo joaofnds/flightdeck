@@ -888,9 +888,16 @@ counter without a baseline. A refusal comes from the source or a failed file che
 A drop records a capacity loss. A subtotal keeps its measured value and reports
 its losses. Without a measurement, the reading stays absent. Other subtracts the
 selected owners' contributions and counts. A process that vanished before the
-sweep counts as missing. A denied read counts as refused. These and dropped rows
-have no known owner, so they qualify each affected subtotal and count once in
-the overall loss. They do not increase an individual App's membership.
+sweep counts as missing. It and a dropped row can be any App's, so each qualifies
+every subtotal and counts once in the overall loss. They do not increase an
+individual App's membership.
+
+A process macOS refused counts as refused in what all Apps add up to and in a
+chart's Other, and qualifies no App, since the recording counts these processes
+and names none. Where macOS gave their coalition's totals, those count for an App.
+A measure with such totals then counts one member more than a measure without
+them, which tells how many coalitions the App's memory misses. Nothing marks an App
+for a refused process that shares its coalition with a process that was read.
 
 If a column fails and its member count is unknowable, each affected tick counts
 as one refusal for that measure. If a whole source disappears, the number of

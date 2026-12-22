@@ -4,7 +4,7 @@ use crate::Refusal;
 use crate::column::{Entry, FORM_NAMES, Segments};
 use crate::convert::{u64_from_usize, usize_from_u32, usize_from_u64};
 use crate::machine::code;
-use crate::read::Evidence;
+use crate::read::{Evidence, Losses};
 use crate::varint::{Cursor, VARINT_BYTES_MAX, Writer};
 
 pub(crate) const LOSS_READINGS: [u16; 7] = [
@@ -31,14 +31,18 @@ impl SecondReadings<'_> {
         0
     }
 
-    pub(crate) fn process_losses(&self) -> Evidence {
-        let mut result = Evidence::default();
+    pub(crate) fn process_losses(&self) -> Losses {
         // A PID that disappeared or refused the sweep never supplied a process row.
-        result.dropped = self.count(code("process_rows_left_out"), &mut result);
-        result.missing = self.count(code("processes_gone"), &mut result);
-        let refused = self.count(code("processes_refused"), &mut result);
-        result.refused = result.refused.strict_add(refused);
-        result
+        let mut anyone = Evidence::default();
+        anyone.dropped = self.count(code("process_rows_left_out"), &mut anyone);
+        anyone.missing = self.count(code("processes_gone"), &mut anyone);
+
+        let mut refused = Evidence::default();
+        let processes = self.count(code("processes_refused"), &mut refused);
+        Losses {
+            anyone,
+            processes_refused: refused.refused.strict_add(processes),
+        }
     }
 
     pub(crate) fn machine_evidence(&self, measured: bool) -> Evidence {

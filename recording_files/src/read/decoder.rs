@@ -143,9 +143,12 @@ impl Points {
             self.owners.push(result);
         } else {
             self.incomplete = true;
-            let lost = super::Evidence {
-                refused: 1,
-                ..super::Evidence::default()
+            let lost = super::Losses {
+                anyone: super::Evidence {
+                    refused: 1,
+                    ..super::Evidence::default()
+                },
+                ..super::Losses::default()
             };
             for place in &self.places {
                 let name = place.name();
@@ -153,7 +156,7 @@ impl Points {
                     owner,
                     name.wall_second,
                     Some(&name),
-                    lost,
+                    &lost,
                 )));
             }
         }

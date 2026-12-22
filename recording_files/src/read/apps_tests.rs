@@ -719,6 +719,31 @@ fn a_minute_whose_groups_seconds_fail_their_checks_adds_no_app_and_keeps_its_lin
 }
 
 #[test]
+fn a_minute_file_cut_short_marks_every_app_of_its_hour() {
+    // Goal: an App whose readings a lost file may have held never looks whole.
+    // Method: record Steady and Surge each second, seal the ended minutes, cut the second
+    // minute's file in half, and read the Apps of the hour from the minutes left.
+    let scratch = Scratch::new("read-apps-lost-minute");
+    let (path, first) = recording_of_a_surge(&scratch, 0..10);
+    let lost = minute_file_of(&path, (first + MINUTE) / MINUTE);
+    let bytes = std::fs::read(&lost).unwrap();
+    std::fs::write(&lost, &bytes[..bytes.len() / 2]).unwrap();
+    let hour = first - first % HOUR;
+    let mut points = Points::with_apps(&[], &[CPU]);
+
+    Reader::new()
+        .read_at(&path, hour..hour + HOUR, Level::Hour, &mut points)
+        .unwrap();
+
+    let apps = points.ranked_apps(CPU).unwrap();
+    let refused: Vec<(&str, u64)> = readings(&apps)
+        .into_iter()
+        .map(|(app, reading)| (app, reading.evidence.refused))
+        .collect();
+    assert_eq!(refused, [(STEADY, 1), (SURGE, 1)]);
+}
+
+#[test]
 fn a_refused_second_keeps_its_place_and_has_no_app_value() {
     // Goal: an unavailable reading keeps its reason and cannot show an older value.
     // Method: record Steady and Surge each second, seal the ended minutes, flip a byte of the

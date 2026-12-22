@@ -6,7 +6,10 @@ use recording_files::apps::KeyKind;
 use recording_files::read::{OwnerReading, Points, ReadingName};
 
 use super::FilesError;
-use super::rankings::{REFUSED, counted, processes_counted, reading_sum};
+use super::rankings::{
+    coalitions_refused, counted, processes_counted, reading_members, reading_sum,
+    with_coalitions_refused,
+};
 use crate::live_executables::{Executable, Subtotal};
 use crate::live_projection::{APP_LIST_ROUTE, app_display_name, measure_index};
 use crate::live_request::app_key_bytes_hex;
@@ -81,21 +84,22 @@ pub fn second_executables(
 
     let mut groups: Vec<Executable> = Vec::new();
     let mut places: BTreeMap<Vec<u8>, usize> = BTreeMap::new();
-    let mut losses = Vec::new();
-    for column in &TABLE_COLUMNS {
+    let mut members: Vec<[u64; TABLE_COLUMNS.len()]> = Vec::new();
+    let mut losses = [None; TABLE_COLUMNS.len()];
+    for (place, column) in TABLE_COLUMNS.iter().enumerate() {
         let measure = measure_index(column.measure);
         let ranked = seconds
             .ranked_groups_of(measure, reading)
             .map_err(FilesError::Read)?;
-        if let Some(loss) = super::rankings::column_loss(&ranked) {
-            losses.push((column, loss));
-        }
+        losses[place] = super::rankings::column_loss(&ranked);
         for group in ranked.ranked() {
             let index = *places.entry(group.key.clone()).or_insert_with(|| {
                 groups.push(second_executables_group(group.kind, &group.key, &ranked));
+                members.push([0; TABLE_COLUMNS.len()]);
                 groups.len() - 1
             });
             let reading = ranked.reading(group);
+            members[index][place] = reading_members(&reading);
             let executable = &mut groups[index];
             let instances = processes_counted(measure, &reading)
                 .map(counted)
@@ -105,20 +109,33 @@ pub fn second_executables(
         }
     }
 
-    for (column, loss) in losses {
-        for group in &mut groups {
-            *(column.subtotal)(group) = subtotal(&loss)?;
-        }
-    }
-    for group in groups.iter_mut().filter(|group| group.instances.is_none()) {
-        for column in &TABLE_COLUMNS {
-            let refused = (column.subtotal)(group);
-            if *refused == Subtotal::default() {
-                *refused = subtotal(&REFUSED)?;
-            }
-        }
+    for (group, members) in groups.iter_mut().zip(&members) {
+        second_executables_complete(group, members, &losses)?;
     }
     Ok(groups)
+}
+
+/// Gives `group` the loss of each column the recording lost, which `losses` holds, and marks each
+/// other column that misses a coalition macOS refused. `members` holds how many of the group's
+/// members each column counts.
+fn second_executables_complete(
+    group: &mut Executable,
+    members: &[u64; TABLE_COLUMNS.len()],
+    losses: &[Option<OwnerReading>; TABLE_COLUMNS.len()],
+) -> Result<(), FilesError> {
+    let measures = TABLE_COLUMNS.map(|column| measure_index(column.measure));
+    let coalitions = coalitions_refused(measures.into_iter().zip(*members));
+
+    for (place, column) in TABLE_COLUMNS.iter().enumerate() {
+        let reading = (column.subtotal)(group);
+        if let Some(loss) = &losses[place] {
+            *reading = subtotal(loss)?;
+        } else {
+            reading.evidence =
+                with_coalitions_refused(measures[place], reading.evidence, coalitions);
+        }
+    }
+    Ok(())
 }
 
 /// The group of executable `name`, of kind `kind`, before any of its readings, its rates over the

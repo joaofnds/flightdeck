@@ -30,3 +30,47 @@ impl Evidence {
         Ok(())
     }
 }
+
+/// What the owners of a chart or a ranking lost before a row named one of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Losses {
+    /// Losses that can be any owner's, such as a dropped row or a damaged file.
+    pub(crate) anyone: Evidence,
+    /// The processes macOS refused. The recording counts them without their Apps, so they shorten
+    /// what all Apps add up to and mark no App for another's process.
+    pub(crate) processes_refused: u64,
+}
+
+impl Losses {
+    /// The losses of the ticks whose saved row over every process is `row`. Its refusals are all
+    /// refused processes, since a seal takes no second with a count it could not read.
+    pub(crate) fn of_row(row: &Evidence) -> Self {
+        Self {
+            anyone: Evidence { refused: 0, ..*row },
+            processes_refused: row.refused,
+        }
+    }
+
+    pub(crate) fn incomplete(&self) -> bool {
+        self.anyone.incomplete() || self.processes_refused > 0
+    }
+
+    pub(crate) fn merge(&mut self, other: &Self) -> Result<(), Refusal> {
+        self.anyone.merge(&other.anyone)?;
+        self.processes_refused = self
+            .processes_refused
+            .checked_add(other.processes_refused)
+            .ok_or(Refusal)?;
+        Ok(())
+    }
+
+    /// The losses of all owners together.
+    pub(crate) fn total(&self) -> Result<Evidence, Refusal> {
+        let mut total = self.anyone;
+        total.merge(&Evidence {
+            refused: self.processes_refused,
+            ..Evidence::default()
+        })?;
+        Ok(total)
+    }
+}

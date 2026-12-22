@@ -143,7 +143,7 @@ impl FileOwners {
         for owner in &*owners {
             let FileReadings::Loss {
                 tick: None,
-                evidence,
+                losses: lost,
                 ..
             } = &owner.readings
             else {
@@ -151,15 +151,12 @@ impl FileOwners {
             };
             let measure = (owner.measure, owner.held.owners());
             if let Some(loss) = losses.iter_mut().find(|loss| loss.holds(measure)) {
-                let FileReadings::Loss {
-                    evidence: counts, ..
-                } = &mut loss.readings
-                else {
+                let FileReadings::Loss { losses: counts, .. } = &mut loss.readings else {
                     unreachable!("only losses were gathered");
                 };
-                counts.merge(evidence)?;
+                counts.merge(lost)?;
             } else {
-                losses.push(Self::loss(measure, start, None, *evidence));
+                losses.push(Self::loss(measure, start, None, lost));
             }
         }
         if !losses.is_empty() {

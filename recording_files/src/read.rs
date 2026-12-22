@@ -30,6 +30,7 @@ mod apps;
 mod decoder;
 mod evidence;
 pub use evidence::Evidence;
+pub(crate) use evidence::Losses;
 pub mod incident;
 mod open_cache;
 mod plan;
@@ -58,6 +59,8 @@ mod groups_tests;
 mod levels_tests;
 #[cfg(test)]
 mod newest_tests;
+#[cfg(test)]
+mod refusals_tests;
 #[cfg(test)]
 mod retention_tests;
 #[cfg(test)]
@@ -172,6 +175,24 @@ fn owners_read((_, apps, groups): Asked<'_>) -> impl Iterator<Item = OwnerMeasur
             .map(move |&measure| (measure, Owners::GroupsOf(app)))
     });
     apps.chain(groups)
+}
+
+/// The owners `asked` reads that lost something to `losses`, and what each lost. The recording
+/// names no App for a refused process, so only all Apps together count it.
+fn owners_lost<'a>(
+    asked: Asked<'a>,
+    losses: &Losses,
+) -> impl Iterator<Item = (OwnerMeasure<'a>, Losses)> {
+    owners_read(asked).filter_map(move |owner| {
+        let lost = match owner.1 {
+            Owners::Apps => *losses,
+            Owners::GroupsOf(_) | Owners::App(_) => Losses {
+                processes_refused: 0,
+                ..*losses
+            },
+        };
+        lost.incomplete().then_some((owner, lost))
+    })
 }
 
 /// Wall seconds `seconds` of `line`, which a file holds and whose bytes failed their checks, so
@@ -916,17 +937,15 @@ impl Points {
         }
     }
 
-    fn of_file_losses(&mut self, name: &ReadingName, losses: &Evidence) {
-        if losses.incomplete() {
-            let asked = (&self.lines[..], &self.apps, self.groups.as_ref());
-            for owner in owners_read(asked) {
-                self.owners.push(Arc::new(FileOwners::loss(
-                    owner,
-                    name.wall_second,
-                    Some(name),
-                    *losses,
-                )));
-            }
+    fn of_file_losses(&mut self, name: &ReadingName, losses: &Losses) {
+        let asked = (&self.lines[..], &self.apps, self.groups.as_ref());
+        for (owner, lost) in owners_lost(asked, losses) {
+            self.owners.push(Arc::new(FileOwners::loss(
+                owner,
+                name.wall_second,
+                Some(name),
+                &lost,
+            )));
         }
     }
 

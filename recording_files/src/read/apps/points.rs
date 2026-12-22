@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::{Evidence, FileOwners, FileReadings, OwnerMeasure, OwnersTotal};
+use super::{Evidence, FileOwners, FileReadings, Losses, OwnerMeasure, OwnersTotal};
 use crate::apps::KeyKind;
 use crate::convert::{f64_from_i64, f64_from_u64};
 use crate::level::Level;
@@ -38,7 +38,7 @@ struct OwnerPoint {
     drawn: Vec<Option<AppSummary>>,
     other: Option<i64>,
     evidence: Evidence,
-    losses: Evidence,
+    losses: Losses,
 }
 
 impl OwnerPoints {
@@ -65,15 +65,12 @@ impl OwnerPoints {
         let kind = MEASURES[measure].kind;
         let mut points: BTreeMap<u64, OwnerPoint> = BTreeMap::new();
         for file in files.iter().filter(|file| file.holds((measure, owners))) {
-            if let FileReadings::Loss {
-                second, evidence, ..
-            } = &file.readings
-            {
+            if let FileReadings::Loss { second, losses, .. } = &file.readings {
                 if seconds.contains(second) {
                     let first = second.strict_sub(second.strict_rem(level.span_seconds()));
                     of_point(&mut points, first, drawn.len())
                         .losses
-                        .merge(evidence)?;
+                        .merge(losses)?;
                 }
                 continue;
             }
@@ -153,7 +150,7 @@ impl OwnerPoints {
         match line {
             OwnerLine::Drawn(place) => point.drawn[place]
                 .as_ref()
-                .map_or(point.losses, |summary| summary.evidence),
+                .map_or(point.losses.anyone, |summary| summary.evidence),
             OwnerLine::Other => point.evidence,
         }
     }
@@ -176,12 +173,13 @@ impl OwnerPoints {
     }
 }
 
-/// A dropped process or unreadable column can affect any one of the drawn owners.
+/// A dropped process or unreadable column can affect any one of the drawn owners. A process macOS
+/// refused shortens only what the others add up to.
 fn of_losses(points: &mut BTreeMap<u64, OwnerPoint>) -> Result<(), Refusal> {
     for point in points.values_mut() {
-        point.evidence.merge(&point.losses)?;
+        point.evidence.merge(&point.losses.total()?)?;
         for summary in point.drawn.iter_mut().flatten() {
-            summary.evidence.merge(&point.losses)?;
+            summary.evidence.merge(&point.losses.anyone)?;
         }
     }
     Ok(())
@@ -195,7 +193,7 @@ fn of_point(points: &mut BTreeMap<u64, OwnerPoint>, first: u64, drawn: usize) ->
         drawn: vec![None; drawn],
         other: None,
         evidence: Evidence::default(),
-        losses: Evidence::default(),
+        losses: Losses::default(),
     })
 }
 

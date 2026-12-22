@@ -9,7 +9,7 @@ use std::fs::File;
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::{Evidence, FileDecoder, ReadingName, SECOND_NS, minute_seconds};
+use super::{Evidence, FileDecoder, Losses, ReadingName, SECOND_NS, minute_seconds};
 use crate::apps::{AppGrouping, KeyKind, slice};
 use crate::convert::{
     f64_from_i64, f64_from_u64, u32_from_u64, u32_from_usize, u64_from_usize, usize_from_u32,
@@ -40,6 +40,7 @@ pub struct RankedOwners {
     totals: SpanTotals,
     owners: Vec<RankedOwner>,
     evidence: Evidence,
+    losses: Evidence,
 }
 
 /// What an owner read over a range under one measure.
@@ -144,7 +145,7 @@ enum FileReadings {
     Loss {
         second: u64,
         tick: Option<u64>,
-        evidence: Evidence,
+        losses: Losses,
     },
     /// A file whose points are seconds: each of its ticks, and the index into `ticks` of each
     /// reading's tick, and the owner's second in it, which the summary of the reading is made from
@@ -525,7 +526,7 @@ impl FileOwners {
         (measure, owners): OwnerMeasure<'_>,
         second: u64,
         name: Option<&ReadingName>,
-        evidence: Evidence,
+        losses: &Losses,
     ) -> Self {
         Self {
             measure,
@@ -536,7 +537,7 @@ impl FileOwners {
             readings: FileReadings::Loss {
                 second,
                 tick: name.map(|held| held.tick),
-                evidence,
+                losses: *losses,
             },
             whole: Vec::new(),
             run_part: name.map(|held| (held.run, held.part)),
@@ -806,19 +807,19 @@ impl RankedOwners {
         let mut totals = SpanTotals::default();
         let mut ranked: Vec<RankedOwner> = Vec::new();
         let mut places = BTreeMap::new();
-        let mut losses = Evidence::default();
+        let mut losses = Losses::default();
         for file in files
             .into_iter()
             .filter(|file| file.holds((measure, owners)))
         {
             if let FileReadings::Loss {
                 second,
-                tick: lost,
-                evidence,
+                tick: lost_tick,
+                losses: lost,
             } = &file.readings
             {
-                if seconds.contains(second) && (tick.is_none() || tick == *lost) {
-                    losses.merge(evidence)?;
+                if seconds.contains(second) && (tick.is_none() || tick == *lost_tick) {
+                    losses.merge(lost)?;
                 }
                 continue;
             }
@@ -847,7 +848,7 @@ impl RankedOwners {
             }
         }
         of_sort(kind, totals, &mut ranked);
-        let mut evidence = losses;
+        let mut evidence = losses.total()?;
         for owner in &mut ranked {
             evidence.merge(&owner.summary.evidence)?;
             let counts = &owner.summary.evidence;
@@ -856,12 +857,13 @@ impl RankedOwners {
                 .checked_add(counts.refused)
                 .and_then(|total| total.checked_add(counts.dropped))
                 .ok_or(Refusal)?;
-            owner.summary.evidence.merge(&losses)?;
+            owner.summary.evidence.merge(&losses.anyone)?;
         }
         Ok(Self {
             measure,
             totals,
             evidence,
+            losses: losses.anyone,
             owners: ranked,
         })
     }
@@ -887,6 +889,12 @@ impl RankedOwners {
     #[must_use]
     pub fn evidence(&self) -> Evidence {
         self.evidence
+    }
+
+    /// The losses that can be any one of these owners', which each owner's own evidence counts.
+    #[must_use]
+    pub fn losses(&self) -> Evidence {
+        self.losses
     }
 
     /// The nanoseconds the range's seconds took, over which a counter's sum is its change.

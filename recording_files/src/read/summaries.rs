@@ -10,8 +10,9 @@ use super::apps::{FileOwners, Owners, read_apps_spans_period};
 use super::open_cache::{POINT_BYTES_MAX, allocated, charge, selection_bytes};
 use super::plan::Plan;
 use super::{
-    AppsAsked, Asked, DayListing, FileDecoder, FileFacts, Gap, GroupsAsked, High, Minute, Points,
-    Reader, ReadingName, Untaken, facts_newer, minute_seconds, of_file_facts, owners_read,
+    AppsAsked, Asked, DayListing, FileDecoder, FileFacts, Gap, GroupsAsked, High, Losses, Minute,
+    Points, Reader, ReadingName, Untaken, facts_newer, minute_seconds, of_file_facts, owners_lost,
+    owners_read,
 };
 use crate::Refusal;
 use crate::convert::{u64_from_usize, usize_from_u32};
@@ -255,6 +256,10 @@ impl Spans {
             refused: 1,
             ..super::Evidence::default()
         };
+        let unread = Losses {
+            anyone: refused,
+            ..Losses::default()
+        };
         for &start in self.ticks.keys() {
             while gaps.next_if(|gap| gap.end <= start).is_some() {}
             if gaps
@@ -272,7 +277,7 @@ impl Spans {
             }
             let asked = (&self.lines[..], &self.apps, self.groups.as_ref());
             for owner in owners_read(asked) {
-                let loss = FileOwners::loss(owner, start, None, refused);
+                let loss = FileOwners::loss(owner, start, None, &unread);
                 charge(
                     left,
                     loss.kept_bytes().strict_add(size_of::<Arc<FileOwners>>()),
@@ -429,16 +434,11 @@ impl Spans {
             if self.ticks.get(&start) != Some(&count.ticks) {
                 return Err(ReadError::Refused);
             }
-            if count.evidence.incomplete() {
-                let asked = (&self.lines[..], &self.apps, self.groups.as_ref());
-                for owner in owners_read(asked) {
-                    self.owners.push(Arc::new(FileOwners::loss(
-                        owner,
-                        start,
-                        None,
-                        count.evidence,
-                    )));
-                }
+            let asked = (&self.lines[..], &self.apps, self.groups.as_ref());
+            let losses = Losses::of_row(&count.evidence);
+            for (owner, lost) in owners_lost(asked, &losses) {
+                self.owners
+                    .push(Arc::new(FileOwners::loss(owner, start, None, &lost)));
             }
         }
         Ok(())
