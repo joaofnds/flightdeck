@@ -175,8 +175,9 @@ impl ListedApp {
     }
 
     /// The App's row at place `index` of the list: its key and name, its processes, null where
-    /// macOS refused each of them and gave their coalition's totals, each
-    /// measure the list reads, and the rates the page shows.
+    /// macOS refused each of them and gave their coalition's totals, which `members_refused`
+    /// says, or where the recording lost their count, each measure the list reads, and the rates
+    /// the page shows.
     fn row(&self, index: usize) -> Result<Value, FilesError> {
         let reading = |name| self.readings[list_place(name)].as_ref();
         let cpu = reading("cpu_ns");
@@ -188,7 +189,11 @@ impl ListedApp {
         let members = counts
             .filter_map(|(name, reading)| processes_counted(measure_index(name), reading.as_ref()?))
             .max();
-        // Every process of an App reads under these, so only its coalition gives it none.
+        // A coalition alone gives an App no reading under these, where their columns are whole.
+        let refused = members.is_none()
+            && ["resident_bytes", "footprint_bytes"]
+                .into_iter()
+                .any(|name| reading(name).is_none());
         let alone = |name| measure(reading(name).or(Some(&REFUSED)));
         let rate = |reading: Option<&OwnerReading>, divisor: f64| {
             reading
@@ -205,6 +210,7 @@ impl ListedApp {
                 "display": key_display,
             },
             "members": members,
+            "members_refused": refused,
             "cpu_ns": measure(cpu)?,
             "energy_nj": measure(energy)?,
             "disk_io_bytes": measure(disk)?,

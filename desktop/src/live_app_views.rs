@@ -550,15 +550,22 @@ impl LiveDashboard {
 const PROCESSES_REFUSED: &str = "macOS does not let Flightdeck read this App's processes one by \
     one, only the totals of their group, so the App has CPU, disk, power and wakeups but no \
     memory, threads or page-ins.";
+const PROCESSES_LOST: &str = "The recording lost its count of this App's processes at this \
+    second, since the readings that hold it are damaged.";
 
 /// How much of `app`, as the files read it at their newest second, the files' table of its
 /// process groups `groups` covers: the processes the files hold of it and those the groups count.
 /// The files record no live members apart from the others and no completeness of membership, so
 /// the note claims neither. Where macOS refused every process of the App, it says what that
-/// leaves the App without.
+/// leaves the App without, and where the recording lost their count, it says so.
 fn process_grouping_help_files(app: &Value, groups: &[Executable]) -> String {
     let Some(members) = app["members"].as_u64() else {
-        return PROCESSES_REFUSED.into();
+        let reason = if members_refused(app) {
+            PROCESSES_REFUSED
+        } else {
+            PROCESSES_LOST
+        };
+        return reason.into();
     };
     let instances = groups.iter().filter_map(|group| group.instances);
     let covered = instances.fold(0_u64, |covered, count| covered.strict_add(u64::from(count)));
@@ -571,10 +578,14 @@ fn process_grouping_help_files(app: &Value, groups: &[Executable]) -> String {
 
 /// How many processes the files hold of `app`, or that macOS refused each of them.
 fn members_text(app: &Value) -> String {
-    if app["members"].is_null() {
+    if members_refused(app) {
         return crate::live_executables::REFUSED.into();
     }
     text(&app["members"])
+}
+
+fn members_refused(app: &Value) -> bool {
+    app["members_refused"] == true
 }
 
 /// An App's name as the prototype shows it, without the bundle's `.app` extension.

@@ -1136,6 +1136,7 @@ fn app_row(index: usize, (path, name): (&str, &str), readings: &Readings) -> Val
         "display_name": name,
         "key": {"kind": "bundle", "bytes_hex": app_key_bytes_hex(path.as_bytes()), "display": path},
         "members": 1,
+        "members_refused": false,
         "cpu_ns": measured(readings.user_ns),
         "energy_nj": measured(readings.energy_nj),
         "disk_io_bytes": measured(disk_io_bytes),

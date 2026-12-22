@@ -2177,7 +2177,7 @@ fn truncated(path: &Path) {
 
 /// Flips a byte of column `id` of the minute file `file`, so the column's CRC no longer matches
 /// its bytes and the file's header still does.
-fn column_damaged(file: &Path, id: u64) {
+pub(super) fn column_damaged(file: &Path, id: u64) {
     let mut bytes = std::fs::read(file).unwrap();
     let mut columns = ColumnFile::new();
     columns.read(bytes.as_slice(), MINUTE_MAGIC).unwrap();

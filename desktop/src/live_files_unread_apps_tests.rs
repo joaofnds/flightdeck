@@ -2,12 +2,14 @@ use std::path::PathBuf;
 
 use gpui::TestAppContext;
 use recording_files::lifecycle::{Outcome, Recording};
+use recording_files::minute::ids;
 use recording_files::second::{
-    COALITION_CPU_NS, COALITION_READINGS, PROCESS_READINGS, Second, SecondCoalition, Usage,
+    COALITION_CPU_NS, COALITION_READINGS, PROCESS_READINGS, Second, SecondCoalition, USER_NS, Usage,
 };
 
 use super::app_list_tests::bundle_key;
-use super::apps_tests::{STEADY, SURGE, app_process, two_apps};
+use super::apps_tests::{STEADY, SURGE, app_process, recording_of_apps, two_apps};
+use super::hold_tests::{column_damaged, minute_file, process_started};
 use super::tests::{MORNING, window_from_files_on};
 use crate::live_projection::files_projection::tests::{appender_start, recording_path, tick_at};
 
@@ -106,6 +108,32 @@ fn an_app_macos_refuses_every_process_of_has_cpu_and_says_why_it_has_no_memory(
         incomplete. macOS does not let Flightdeck read this App's processes one by one, only \
         the totals of their group, so the App has CPU, disk, power and wakeups but no memory, \
         threads or page-ins."
+    );
+}
+
+#[gpui::test]
+fn an_app_whose_recording_lost_its_memory_does_not_say_macos_refused_it(cx: &mut TestAppContext) {
+    // Goal: where a file lost every count of an App's processes, the note blames the recording
+    // and not macOS, which let Flightdeck read them.
+    // Method: seal Steady and Surge, then damage the columns of the three measures that count an
+    // App's processes alone.
+    let recording = recording_of_apps(("apps-damaged-memory", 6), USER_NS, [1_000_000_000, 0]);
+    process_started(&Recording::open(&recording).unwrap(), MORNING + 120);
+    for measure in ["resident_bytes", "footprint_bytes", "threads"] {
+        let column = ids::group_seconds(crate::live_projection::measure_index(measure));
+        column_damaged(&minute_file(&recording, [1; 16], MORNING), column);
+    }
+
+    let page = app_page(cx, recording, STEADY);
+
+    assert_eq!(page.row[1..3], ["Unavailable", "100%"]);
+    assert!(
+        page.note.ends_with(
+            "The recording lost its count of this App's processes at this second, since the \
+            readings that hold it are damaged."
+        ),
+        "{}",
+        page.note
     );
 }
 
