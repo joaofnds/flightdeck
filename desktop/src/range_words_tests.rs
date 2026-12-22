@@ -45,21 +45,32 @@ rows! {
     reads_today_as_the_seconds_since_midnight:
         "today" => Ok(Asked::Past(at(NOW) - at("2026-12-22 00:00:00") + 1));
     reads_yesterday: "yesterday" => Ok(between("2026-12-21 00:00:00", "2026-12-22 00:00:00"));
-    reads_two_times_today: "13:00 - 14:10" => Ok(between("2026-12-22 13:00:00", "2026-12-22 14:10:00"));
-    reads_two_times_without_spaces: "13:00-14:10" => Ok(between("2026-12-22 13:00:00", "2026-12-22 14:10:00"));
+    reads_two_times_today:
+        "13:00 - 14:10" => Ok(between("2026-12-22 13:00:00", "2026-12-22 14:10:00"));
+    reads_two_times_without_spaces:
+        "13:00-14:10" => Ok(between("2026-12-22 13:00:00", "2026-12-22 14:10:00"));
     reads_an_en_dash: "13:00 – 14:10" => Ok(between("2026-12-22 13:00:00", "2026-12-22 14:10:00"));
-    reads_to_between_hours: "9am to 1pm" => Ok(between("2026-12-22 09:00:00", "2026-12-22 13:00:00"));
-    reads_seconds: "13:00:05 - 13:00:15" => Ok(between("2026-12-22 13:00:05", "2026-12-22 13:00:15"));
-    reads_noon_and_midnight: "12am - 12pm" => Ok(between("2026-12-22 00:00:00", "2026-12-22 12:00:00"));
+    reads_to_between_hours:
+        "9am to 1pm" => Ok(between("2026-12-22 09:00:00", "2026-12-22 13:00:00"));
+    reads_seconds:
+        "13:00:05 - 13:00:15" => Ok(between("2026-12-22 13:00:05", "2026-12-22 13:00:15"));
+    reads_noon_and_midnight:
+        "12am - 12pm" => Ok(between("2026-12-22 00:00:00", "2026-12-22 12:00:00"));
     puts_a_time_still_to_come_on_the_day_before:
         "14:00 - 15:30" => Ok(between("2026-12-21 14:00:00", "2026-12-21 15:30:00"));
-    reads_two_times_across_midnight: "23:00 - 1:00" => Ok(between("2026-12-21 23:00:00", "2026-12-22 01:00:00"));
-    reads_a_day_before_the_first_time: "mon 23:00 - 1:00" => Ok(between("2026-12-21 23:00:00", "2026-12-22 01:00:00"));
+    reads_two_times_across_midnight:
+        "23:00 - 1:00" => Ok(between("2026-12-21 23:00:00", "2026-12-22 01:00:00"));
+    reads_a_day_before_the_first_time:
+        "mon 23:00 - 1:00" => Ok(between("2026-12-21 23:00:00", "2026-12-22 01:00:00"));
     reads_a_weekday_as_the_latest_past_one:
         "wednesday 9:00 - 10:00" => Ok(between("2026-12-16 09:00:00", "2026-12-16 10:00:00"));
-    reads_yesterday_before_a_time: "yesterday 9:00 - 10:00" => Ok(between("2026-12-21 09:00:00", "2026-12-21 10:00:00"));
-    reads_dates: "2026-12-20 09:00 - 2026-12-21 10:00" => Ok(between("2026-12-20 09:00:00", "2026-12-21 10:00:00"));
-    reads_a_time_until_now: "13:00 - now" => Ok(Asked::Past(at(NOW) - at("2026-12-22 13:00:00") + 1));
+    reads_yesterday_before_a_time:
+        "yesterday 9:00 - 10:00" => Ok(between("2026-12-21 09:00:00", "2026-12-21 10:00:00"));
+    reads_dates:
+        "2026-12-20 09:00 - 2026-12-21 10:00"
+            => Ok(between("2026-12-20 09:00:00", "2026-12-21 10:00:00"));
+    reads_a_time_until_now:
+        "13:00 - now" => Ok(Asked::Past(at(NOW) - at("2026-12-22 13:00:00") + 1));
     reads_since: "since 13:00" => Ok(Asked::Past(at(NOW) - at("2026-12-22 13:00:00") + 1));
     reads_one_time_as_a_second_to_go_to: "13:05" => Ok(Asked::At(at("2026-12-22 13:05:00")));
     reads_a_full_local_time_as_a_second_to_go_to:
