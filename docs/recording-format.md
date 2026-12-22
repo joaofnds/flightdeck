@@ -188,15 +188,16 @@ source into a second and checks it against that read:
   exit. An exit was noticed as it happened (1) or after the process had exited (2), and a start
   or an exec holds 0. A start's coalition is 0 where the tracker read none.
 - **A coalition's program** is its oldest process's, the one of the lowest kernel unique ID, in a
-  tick that read the usage of none of its processes, neither alive nor at exit, and that saw none
-  start whose usage the next tick counts from its start. macOS refuses the usage of another user's
-  process and gives its coalition's totals, so those totals are then the only reading of what the
-  coalition's processes spent. A tick that read one of them names no program, since the totals hold
-  that process's usage too and would count it twice. The rest of the coalition then counts for no
-  App. A new process gone before the collector could ask whether macOS gives its usage takes no
-  program away, so what it used by then can count twice. macOS gives no path for pid 0, so its
-  program is `kernel_task`. A process that gave no creation has no age and is not the oldest, and a
-  coalition names no program where none gave one or where the oldest gave no path.
+  tick that read the usage of none of its processes, neither alive nor at exit. macOS refuses the
+  usage of another user's process and gives its coalition's totals, so those totals are then the
+  only reading of what the coalition's processes spent. A tick that read one of them names no
+  program, since the totals hold that process's usage too and would count it twice. The rest of the
+  coalition then counts for no App. What a process used between its start and the tick's read of
+  the coalitions counts twice where the tick did not read the process and the next one counts it
+  from its start. Leaving the coalition out of the tick would lose a second of its daemon to save
+  those milliseconds. macOS gives no path for pid 0, so its program is `kernel_task`. A process
+  that gave no creation has no age and is not the oldest, and a coalition names no program where
+  none gave one or where the oldest gave no path.
 - **The sampled change at exit** stays on the process row. If the tick already has a live row
   for this creation, that row wins. Otherwise a final row after the live rows can supply changes
   against a reading of the same creation on the preceding tick, or since the process started

@@ -417,8 +417,9 @@ pub(crate) fn read_exit_usage(
     *exit_awake_ns = Err(ExitTimeUnavailable::Unread);
     *overflow = UsageOverflow::default();
 
-    let mut usage = std::mem::MaybeUninit::zeroed();
-    if let Err(unreadable) = read_rusage(pid, &mut usage)? {
+    let mut usage = std::mem::MaybeUninit::<RusageInfoV6>::zeroed();
+    let returned = unsafe { proc_pid_rusage(pid, RUSAGE_INFO_V6, usage.as_mut_ptr().cast()) };
+    if let Err(unreadable) = read_usage_returned(returned, io::Error::last_os_error())? {
         return Ok(Err(unreadable));
     }
 
@@ -555,25 +556,6 @@ const RUSAGE_CHILDREN: c_int = -1;
 
 unsafe extern "C" {
     fn getrusage(who: c_int, usage: *mut Rusage) -> c_int;
-}
-
-/// Returns whether macOS gives the usage of the process at `pid`, which it refuses for another
-/// user's, false where no process holds the pid.
-pub(crate) fn usage_readable(pid: i32) -> io::Result<bool> {
-    assert!(pid >= 0);
-    assert!(pid <= PID_MAX);
-
-    Ok(read_rusage(pid, &mut std::mem::MaybeUninit::zeroed())?.is_ok())
-}
-
-/// Fills `usage` with the usage of the process at `pid`, whole where this returns no reason.
-fn read_rusage(
-    pid: i32,
-    usage: &mut std::mem::MaybeUninit<RusageInfoV6>,
-) -> io::Result<Result<(), Unreadable>> {
-    // SAFETY: `usage` has room for the version asked for, which bounds what the call writes.
-    let returned = unsafe { proc_pid_rusage(pid, RUSAGE_INFO_V6, usage.as_mut_ptr().cast()) };
-    read_usage_returned(returned, io::Error::last_os_error())
 }
 
 /// Reads what a `proc_pid_rusage` `returned`, and the `error` it set where it failed, which it
@@ -1171,21 +1153,6 @@ mod tests {
         let returned = read_usage_returned(-1, io::Error::from_raw_os_error(EINVAL));
 
         assert_eq!(Some(EINVAL), returned.unwrap_err().raw_os_error());
-    }
-
-    #[test]
-    fn tells_a_usage_macos_gives_from_one_it_refuses() {
-        // Goal: only a process macOS gives the usage of is readable, and not one it refuses or a
-        // pid no process holds.
-        // Method: ask about this process, about launchd, which is root's, and about a child that
-        // was reaped.
-        let own = std::process::id().cast_signed();
-        let mut child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
-        child.wait().unwrap();
-
-        assert!(usage_readable(own).unwrap());
-        assert!(!usage_readable(1).unwrap());
-        assert!(!usage_readable(child.id().cast_signed()).unwrap());
     }
 
     #[test]

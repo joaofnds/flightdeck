@@ -9,7 +9,6 @@ use crate::identity::{
     IdentityObservation, ProcessCreation, ProcessIdentity, ProgramBytes, ProgramReference,
     UsageAvailability,
 };
-use crate::processes;
 use crate::programs::{self, CreationError, ProgramDictionary, split_program};
 use crate::push_without_growing;
 use crate::tracker::{EVENTS_PER_TICK_MAX, Event, EventCreation, EventIdentity};
@@ -41,8 +40,6 @@ struct Known {
     pid: i32,
     creation: Option<ProcessCreation>,
     coalition: u64,
-    /// Whether the tick being named saw the process start.
-    started: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -50,7 +47,7 @@ struct Member {
     coalition: u64,
     pid: i32,
     creation: Option<ProcessCreation>,
-    /// Whether a process row counts what the process used in the tick.
+    /// Whether the tick read the process's usage, alive or as it exited.
     read: bool,
 }
 
@@ -65,8 +62,6 @@ struct Leader {
 /// What this reads of a process whose usage macOS may refuse.
 trait ProcessCalls {
     fn coalition(&mut self, pid: i32) -> io::Result<Option<u64>>;
-    /// Whether macOS gives the usage of `pid`, false for a pid no process holds.
-    fn readable(&mut self, pid: i32) -> io::Result<bool>;
     fn creation(&mut self, pid: i32) -> Option<ProcessCreation>;
     /// The length of the path of `pid` in `scratch`, none where macOS gives none.
     fn path(&mut self, pid: i32, scratch: &mut [u8; 4096]) -> Option<usize>;
@@ -142,7 +137,12 @@ impl CoalitionPrograms {
         for observation in swept {
             self.update_swept(calls, observation)?;
         }
-        self.update_unswept(calls, swept)?;
+        self.update_ended(swept);
+        for start in starts_of(events, identities) {
+            if !is_alive(swept, &start) {
+                push_without_growing(&mut self.known_next, start);
+            }
+        }
         std::mem::swap(&mut self.known, &mut self.known_next);
 
         self.update_leaders(calls, dictionary);
@@ -179,7 +179,6 @@ impl CoalitionPrograms {
                 pid,
                 creation,
                 coalition,
-                started: false,
             },
         );
         push_without_growing(
@@ -196,19 +195,11 @@ impl CoalitionPrograms {
 
     /// Adds each process that ran since the tick before and that `swept` lacks, since its
     /// coalition's totals of the tick hold what it used, and each that exited with its usage
-    /// read, whose pid `swept` can give another process. The next tick counts a process this one
-    /// saw start and did not read from its start, so one macOS lets it read counts as read now.
-    fn update_unswept(
-        &mut self,
-        calls: &mut impl ProcessCalls,
-        swept: &[IdentityObservation],
-    ) -> io::Result<()> {
+    /// read, whose pid `swept` can give another process.
+    fn update_ended(&mut self, swept: &[IdentityObservation]) {
         for known in &self.known {
-            let exited = self.exited.binary_search(&known.pid).is_ok();
-            let alive = is_alive(swept, known);
-            let started = known.started && !alive;
-            let read = exited || (started && calls.readable(known.pid)?);
-            if read || !alive {
+            let read = self.exited.binary_search(&known.pid).is_ok();
+            if read || !is_alive(swept, known) {
                 push_without_growing(
                     &mut self.members,
                     Member {
@@ -219,17 +210,7 @@ impl CoalitionPrograms {
                     },
                 );
             }
-            if started {
-                push_without_growing(
-                    &mut self.known_next,
-                    Known {
-                        started: false,
-                        ..*known
-                    },
-                );
-            }
         }
-        Ok(())
     }
 
     /// Fills the next leaders from the members, asking for a path only where another process,
@@ -290,7 +271,6 @@ fn starts_of(events: &[Event], identities: &[EventIdentity]) -> impl Iterator<It
                 pid: *pid,
                 creation: creation_of(identity),
                 coalition: *coalition,
-                started: true,
             }),
             _ => None,
         })
@@ -367,10 +347,6 @@ struct Native;
 impl ProcessCalls for Native {
     fn coalition(&mut self, pid: i32) -> io::Result<Option<u64>> {
         coalition_of(pid)
-    }
-
-    fn readable(&mut self, pid: i32) -> io::Result<bool> {
-        processes::usage_readable(pid)
     }
 
     fn creation(&mut self, pid: i32) -> Option<ProcessCreation> {

@@ -52,11 +52,6 @@ impl ProcessCalls for Processes {
         Ok(self.find(pid).map(|process| process.coalition))
     }
 
-    fn readable(&mut self, pid: i32) -> io::Result<bool> {
-        let usage = self.find(pid).map(|process| process.usage);
-        Ok(usage == Some(UsageAvailability::Measured))
-    }
-
     fn creation(&mut self, pid: i32) -> Option<ProcessCreation> {
         self.find(pid).map(|process| process.creation)
     }
@@ -422,20 +417,6 @@ mod when_the_tick_read_one_of_its_processes {
     }
 
     #[test]
-    fn a_coalition_names_no_program_where_that_process_started_after_the_sweep() {
-        // Goal: the next tick counts a new process from its start, which these totals hold too.
-        // Method: drain the start of a child the sweep did not list while it runs.
-        let mut mac = Mac::new();
-        let daemon = refused(8, WINDOW_SERVER);
-        let child = readable(9, HELPER);
-        mac.tick(&[daemon], Vec::new());
-
-        mac.tick_from(&[daemon], &[daemon, child], vec![start(&child)]);
-
-        assert_eq!(mac.name(), None);
-    }
-
-    #[test]
     fn a_coalition_names_no_program_where_the_sweep_lost_that_process_before_its_exit() {
         // Goal: the tick that drains an exit counts the process from its start, though the sweep
         // before listed it and could not read it.
@@ -519,34 +500,14 @@ mod when_the_tick_read_one_of_its_processes {
     }
 
     #[test]
-    fn a_refused_child_that_started_after_the_sweep_changes_nothing() {
-        // Goal: a daemon that starts others keeps its program, since no row counts them.
-        // Method: drain the start of a refused child the sweep did not list while it runs.
-        let mut mac = Mac::new();
-        let daemon = refused(8, WINDOW_SERVER);
-        let child = refused(9, HELPER);
-
-        mac.tick_from(&[daemon], &[daemon, child], vec![start(&child)]);
-
-        assert_eq!(mac.name(), Some("WindowServer"));
-    }
-
-    #[test]
-    fn a_child_that_started_a_tick_ago_and_was_never_read_changes_nothing() {
-        // Goal: only the tick after its start counts a process from there, so a coalition keeps
-        // its program in the ticks that lose a process no row will count.
-        // Method: start a child after the sweep, then sweep it as gone while macOS still gives
-        // its usage, as it does until the parent collects its exit.
+    fn a_child_that_started_after_the_sweep_changes_nothing() {
+        // Goal: a daemon keeps the tick in which it starts a process macOS lets the next one read.
+        // Method: drain the start of a readable child the sweep did not list while it runs.
         let mut mac = Mac::new();
         let daemon = refused(8, WINDOW_SERVER);
         let child = readable(9, HELPER);
-        let gone = Running {
-            usage: UsageAvailability::Gone,
-            ..child
-        };
-        mac.tick_from(&[daemon], &[daemon, child], vec![start(&child)]);
 
-        mac.tick_from(&[daemon, gone], &[daemon, child], Vec::new());
+        mac.tick_from(&[daemon], &[daemon, child], vec![start(&child)]);
 
         assert_eq!(mac.name(), Some("WindowServer"));
     }
