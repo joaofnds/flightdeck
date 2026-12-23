@@ -247,7 +247,7 @@ impl LiveDashboard {
                 }),
             route,
             graphs: Arc::clone(&self.board.dashboard.graphs),
-            placed: self.board.dashboard.placed(),
+            placed: self.board_placed(),
             inspected: self.inspected_chart().map(str::to_owned),
             laid: self.page_laid(),
             app: chosen.app.cloned(),

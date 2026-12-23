@@ -28,6 +28,8 @@ const FACTS_MAX: usize = 4;
 const APART_MAX: usize = 8;
 /// The module a description places as it does a graph: the table of Apps.
 const TABLE: &str = "apps";
+/// The module a description places as it does a graph: where what the Mac used went.
+const FLOW: &str = "flow";
 
 /// The graphs a dashboard has and where its modules stand.
 #[derive(Clone, Debug, PartialEq)]
@@ -172,7 +174,9 @@ impl Dashboard {
         assert!(graphs.len() + described.graphs.len() <= DASHBOARD_GRAPHS_MAX);
         for graph in &described.graphs {
             let graph = Graph::described(graph)?;
-            if graph.id == TABLE || graphs.iter().any(|other| other.id == graph.id) {
+            if [TABLE, FLOW].contains(&graph.id.as_str())
+                || graphs.iter().any(|other| other.id == graph.id)
+            {
                 return Err(format!("Two things to show are called {}.", graph.id));
             }
             graphs.push(graph);
@@ -202,7 +206,8 @@ pub(crate) fn module_id(module: &Module) -> &str {
     match module {
         Module::Chart(id) => id,
         Module::Apps => TABLE,
-        Module::Parts | Module::Answer | Module::Flow => {
+        Module::Flow => FLOW,
+        Module::Parts | Module::Answer => {
             unreachable!("no description places the Simple page's modules")
         }
     }
@@ -226,6 +231,9 @@ impl Graphs {
         if id == TABLE {
             return Some(Module::Apps);
         }
+        if id == FLOW {
+            return Some(Module::Flow);
+        }
         self.graph(id)
             .map(|graph| Module::Chart(SharedString::from(graph.id.clone())))
     }
@@ -238,7 +246,7 @@ impl Graphs {
     }
 
     fn arranged_modules(&self, described: &[ModuleDescribed]) -> Result<Vec<Placed>, String> {
-        let mut modules: Vec<Placed> = Vec::with_capacity(self.len() + 1);
+        let mut modules: Vec<Placed> = Vec::with_capacity(described.len());
         for module in described {
             let place = module.place()?;
             let Some(shows) = self.module(&module.show) else {
@@ -339,7 +347,7 @@ struct ArrangementDescribed {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct ModuleDescribed {
-    /// The id of a graph, or `apps` for the table of Apps.
+    /// The id of a graph, `apps` for the table of Apps, or `flow` for where what they used went.
     show: String,
     column: u16,
     row: u16,

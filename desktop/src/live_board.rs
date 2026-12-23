@@ -45,7 +45,7 @@ pub(crate) enum Module {
     Parts,
     /// What the Simple page says of the part it shows.
     Answer,
-    /// Where what the Simple page shows went, by App.
+    /// Where what the Mac used of one part went, by App and by the busiest App's programs.
     Flow,
 }
 

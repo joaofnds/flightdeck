@@ -1185,21 +1185,34 @@ fn scroll_vertical(words: &[&str]) -> Result<PlatformInput, String> {
     }))
 }
 
-/// Picks the part of the Mac called `name` as a press on it in the Simple page's list does.
+/// Picks the part of the Mac called `name` as a press on it does, in the Simple page's list or in
+/// Where it went on a dashboard.
 fn execute_part(
     name: &str,
     dashboard: &Entity<LiveDashboard>,
     cx: &mut App,
 ) -> Result<Value, String> {
-    if !dashboard.read(cx).simple_shown() {
-        return Err("only the Simple page lists the Mac's parts".into());
+    let page = dashboard.read(cx);
+    let simple = page.simple_shown();
+    if !simple && page.flow_part().is_none() {
+        return Err("the page shown lists no parts of the Mac".into());
     }
-    let mut parts = Part::ALL.into_iter();
-    let Some(part) = parts.find(|part| part.name().eq_ignore_ascii_case(name)) else {
-        let names = Part::ALL.map(Part::name).join(", ");
-        return Err(format!("the page lists {names}, not {name}"));
+    let parts = Part::ALL.into_iter();
+    let parts: Vec<_> = parts
+        .filter(|part| simple || part.column().is_some())
+        .collect();
+    let mut listed = parts.iter();
+    let Some(&part) = listed.find(|part| part.name().eq_ignore_ascii_case(name)) else {
+        let names: Vec<_> = parts.iter().map(|part| part.name()).collect();
+        return Err(format!("the page lists {}, not {name}", names.join(", ")));
     };
-    dashboard.update(cx, |page, cx| page.simple_pick(part, cx));
+    dashboard.update(cx, |page, cx| {
+        if simple {
+            page.simple_pick(part, cx);
+        } else {
+            page.flow_pick(part, cx);
+        }
+    });
 
     Ok(Value::Null)
 }

@@ -8,6 +8,7 @@ use gpui::{
 
 use crate::live_board::{COLUMNS, Module, Place, board_height, ink, module_bounds, place};
 use crate::live_board_arrange::Grip;
+use crate::live_chart_view::simple_view::flow_view::FLOW_TITLE;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_graphs::module_id;
 
@@ -93,7 +94,11 @@ impl LiveDashboard {
     /// The title `module` has.
     pub(crate) fn edit_title(&self, module: &Module) -> String {
         let graph = self.board.dashboard.graphs.graph(module_id(module));
-        graph.map_or_else(|| "Table of Apps".into(), |graph| graph.title.clone())
+        match (graph, module) {
+            (Some(graph), _) => graph.title.clone(),
+            (None, Module::Flow) => FLOW_TITLE.into(),
+            (None, _) => "Table of Apps".into(),
+        }
     }
 }
 

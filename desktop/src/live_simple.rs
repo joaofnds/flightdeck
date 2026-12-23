@@ -76,6 +76,12 @@ impl Part {
         }
     }
 
+    /// The part `column` of the table of Apps gives, none for one that gives no part of the Mac.
+    pub(crate) fn of(column: Column) -> Option<Self> {
+        let mut parts = Self::ALL.into_iter();
+        parts.find(|part| part.column() == Some(column))
+    }
+
     /// The least a Mac at work uses of it, in the chart's unit. A quiet Mac uses memory too, so
     /// memory has none.
     pub(crate) fn calm(self) -> f32 {

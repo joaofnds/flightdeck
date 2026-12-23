@@ -229,8 +229,8 @@ fn the_split_names_where_the_work_went_and_opens_every_app(cx: &mut TestAppConte
     // Method: read the split of the processor's work, pick the memory so the table is to be
     // sorted by it, and press through.
     let mut board = Board::open_simple(cx, "simple-split");
-    assert!(board.shows("simple-flow:Steady:1.5 cores"));
-    assert!(board.shows("simple-flow:No app:0.5 cores"));
+    assert!(board.shows("flow:Steady:1.5 cores"));
+    assert!(board.shows("flow:No app:0.5 cores"));
     board.press("simple-part:Memory:–");
 
     board.press("simple-see-all");
@@ -238,7 +238,38 @@ fn the_split_names_where_the_work_went_and_opens_every_app(cx: &mut TestAppConte
     assert!(board.shows("board-app:Steady"));
     board.page.read_with(&board.context, |page, _| {
         assert_eq!(page.board.sort.column, Column::Memory);
+        assert_eq!(page.flow_part(), Some(Part::Memory));
     });
+    board.close();
+}
+
+#[gpui::test]
+fn a_dashboard_splits_a_part_it_has_no_chart_of(cx: &mut TestAppContext) {
+    // Goal: where the work went stands on a dashboard of its own, though the chart it splits does
+    // not. Method: turn to Apps, which has no chart of the processor, and then split the memory.
+    let mut board = Board::open_programs(cx, "flow-dashboard");
+    board.press("board-tab-apps-dashboard");
+
+    assert!(board.shows("flow:steady helper:0.4 cores"));
+    assert!(!board.shows("board-module:board-cpu"));
+
+    board.press("flow-part:Memory");
+    assert!(!board.shows("flow:steady helper:0.4 cores"));
+    let halves = [("steady", 50), ("steady helper", 50)];
+    assert_eq!(board.programs(), Some(programs("Steady", &halves)));
+    board.close();
+}
+
+#[gpui::test]
+fn a_dashboard_without_the_split_reads_no_programs(cx: &mut TestAppContext) {
+    // Goal: a page pays for the programs only where it shows them. Method: turn from the Simple
+    // page, which splits the busiest App, to Everything, which does not.
+    let mut board = Board::open_programs(cx, "flow-absent");
+    assert!(board.programs().is_some());
+
+    board.press("board-tab-everything");
+
+    assert_eq!(board.programs(), None);
     board.close();
 }
 
@@ -251,7 +282,7 @@ fn every_part_draws_small_beside_the_large_chart_of_one(cx: &mut TestAppContext)
     let drawn = |board: &Board| {
         board.page.read_with(&board.context, |page, _| {
             let charts: Vec<_> = page.plots.drawn_ids().into_iter().collect();
-            (charts, page.simple_charts_behind())
+            (charts, page.board_charts_behind())
         })
     };
     let mut charts = Part::ALL.map(|part| part.chart().to_owned()).to_vec();
@@ -283,8 +314,8 @@ fn the_busiest_app_splits_into_its_programs(cx: &mut TestAppContext) {
     let mut board = Board::open_programs(cx, "simple-programs");
 
     assert_eq!(board.programs(), Some(programs("Steady", &STEADY_PARTS)));
-    assert!(board.shows("simple-flow:steady helper:0.4 cores"));
-    assert!(board.shows("simple-flow:steady:0.2 cores"));
+    assert!(board.shows("flow:steady helper:0.4 cores"));
+    assert!(board.shows("flow:steady:0.2 cores"));
     let lines = board.page.read_with(&board.context, |page, _| {
         page.simple_spoken().unwrap().lines
     });
@@ -308,7 +339,7 @@ fn a_held_second_splits_the_app_that_led_then(cx: &mut TestAppContext) {
     board.pick(MORNING + 4);
     let surge = Some(programs("Surge", &[("surge", 100)]));
     assert_eq!(board.programs(), surge);
-    assert!(!board.shows("simple-flow:surge:1.0 cores"));
+    assert!(!board.shows("flow:surge:1.0 cores"));
     board.point_at("board-cpu-plot", MORNING + 2);
     assert_eq!(board.programs(), surge);
 

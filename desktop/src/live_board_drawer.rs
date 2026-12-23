@@ -24,7 +24,7 @@ const HEADING_BELOW: f32 = 6.0;
 const RESET_HEIGHT: f32 = 30.0;
 /// How far past the drawer's edge a tile draws its chart, so one scrolled in is never blank.
 const VIEW_MARGIN: f32 = 80.0;
-/// The heading of the table of Apps, which is no graph.
+/// The heading of the table of Apps and of where what they used went, which are no graphs.
 const TABLE_GROUP: &str = "Apps";
 /// The heading of the graphs whose description gives them none.
 const OTHER_GROUP: &str = "Other";
@@ -128,6 +128,7 @@ impl LiveDashboard {
                 self.mini_chart(panel, Bounds::new(corner, plot), cx)
                     .into_any_element()
             }
+            None if *module == Module::Flow => flow_sketch().into_any_element(),
             None => table_sketch().into_any_element(),
         });
         let added = module.clone();
@@ -193,8 +194,8 @@ impl LiveDashboard {
     }
 }
 
-/// The table of Apps first, then the graphs under their groups. Those split among Apps or programs
-/// lead both, since they say who as well as how much.
+/// The table of Apps and where what they used went first, then the graphs under their groups.
+/// Those split among Apps or programs lead both, since they say who as well as how much.
 fn laid<'a>(graphs: &Graphs, modules: impl Iterator<Item = &'a Module>) -> Laid {
     let graph = |module: &Module| graphs.graph(module_id(module));
     let mut modules: Vec<&Module> = modules.collect();
@@ -251,6 +252,30 @@ fn tile_notice(text: &str) -> Div {
         .text_size(px(11.0))
         .text_color(rgb(ink::LABEL))
         .child(text.to_owned())
+}
+
+/// Bands from one bar to three, as Where it went draws them.
+fn flow_sketch() -> Div {
+    let bar = |share: f32| div().w_full().h(relative(share)).bg(rgb(ink::OTHER_APPS));
+    let ends = SKETCH.map(|share| bar(share / SKETCH.iter().sum::<f32>() * 0.8));
+    div()
+        .absolute()
+        .left(px(TILE_PADDING))
+        .right(px(TILE_PADDING))
+        .bottom(px(TILE_PADDING))
+        .h(px(TILE_CHART_HEIGHT - TILE_PADDING))
+        .flex()
+        .gap(px(2.0))
+        .child(div().w(relative(0.4)).h_full().bg(rgb(ink::VALUE)))
+        .child(
+            div()
+                .flex_1()
+                .h_full()
+                .flex()
+                .flex_col()
+                .justify_between()
+                .children(ends),
+        )
 }
 
 /// Rows of names and meters, as the table of Apps draws them.

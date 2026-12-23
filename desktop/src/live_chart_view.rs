@@ -105,7 +105,7 @@ pub(crate) mod inspector;
 #[path = "live_chart_interval.rs"]
 mod interval;
 #[path = "live_simple_view.rs"]
-mod simple_view;
+pub(crate) mod simple_view;
 #[path = "live_timeline_view.rs"]
 pub(crate) mod timeline;
 

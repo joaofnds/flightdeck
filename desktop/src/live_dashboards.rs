@@ -8,7 +8,7 @@ use crate::live_board::{Column, Module, Place, Placed, Sort};
 use crate::live_board_table::BoardState;
 use crate::live_graphs::shipped;
 use crate::live_projection::EVERYTHING_ROUTE;
-use crate::live_simple::SIMPLE_ROUTE;
+use crate::live_simple::{Part, SIMPLE_ROUTE};
 
 /// A dashboard as Flightdeck ships it. All of them place the graphs of one set, so an App keeps
 /// one color on every page and turning to another reads again only what the last left out.
@@ -21,13 +21,22 @@ pub(crate) struct Shipped {
     modules: Option<&'static str>,
 }
 
+/// The page of the dashboard about Apps.
+pub(crate) const APPS_ROUTE: &str = "apps-dashboard";
+
 /// The dashboards in the order of their tabs.
-pub(crate) const DASHBOARDS: [Shipped; 4] = [
+pub(crate) const DASHBOARDS: [Shipped; 5] = [
     Shipped {
         route: EVERYTHING_ROUTE,
         title: "Everything",
         sort: Column::Processor,
         modules: None,
+    },
+    Shipped {
+        route: APPS_ROUTE,
+        title: "Apps",
+        sort: Column::Processor,
+        modules: Some(include_str!("live_board_apps.json")),
     },
     Shipped {
         route: "memory-dashboard",
@@ -98,6 +107,7 @@ pub(crate) struct Left {
     modules: Vec<Placed>,
     kept: Option<Value>,
     sort: Sort,
+    flow: Part,
 }
 
 impl Left {
@@ -109,6 +119,7 @@ impl Left {
                 column: dashboard.sort,
                 reversed: false,
             },
+            flow: Part::of(dashboard.sort).unwrap_or_default(),
         }
     }
 }
@@ -133,6 +144,7 @@ impl BoardState {
             modules: std::mem::replace(&mut self.dashboard.modules, left.modules),
             kept: std::mem::replace(&mut self.kept, left.kept),
             sort: std::mem::replace(&mut self.sort, left.sort),
+            flow: std::mem::replace(&mut self.flow, left.flow),
         };
         self.left.insert(self.shipped.route, shown);
         self.shipped = next;

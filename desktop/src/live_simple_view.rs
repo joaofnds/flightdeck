@@ -1,4 +1,6 @@
 //! The Simple page as it draws: the list of the Mac's parts, and the sentence over the chart.
+use std::collections::BTreeSet;
+
 use gpui::{
     AnyElement, Context, Div, IntoElement, Pixels, Size, div, point, prelude::*, px, rgb, size,
 };
@@ -19,7 +21,7 @@ use crate::live_simple::{self, Heard, Part, Readings, SIMPLE_ROUTE, Spoken, When
 use crate::live_views::chrome::board_bar::HEIGHT as BAR_HEIGHT;
 
 #[path = "live_simple_flow_view.rs"]
-mod flow_view;
+pub(crate) mod flow_view;
 
 /// The tallest a part stands in the list, past which its small chart gains nothing.
 const PART_HEIGHT_MAX: f32 = 168.0;
@@ -61,9 +63,22 @@ impl LiveDashboard {
         cx.notify();
     }
 
-    /// The charts the page's words read and it does not draw.
-    pub(crate) fn simple_charts_behind(&self) -> Option<String> {
-        (self.simple_shown() && self.board.part == Part::Temperature).then(|| id::FANS.to_owned())
+    /// The chart whose readings the page gives apart from drawing it: the fans the Simple page
+    /// speaks of, or what Where it went splits.
+    pub(crate) fn board_charts_behind(&self) -> Option<String> {
+        let behind = if self.simple_shown() {
+            (self.board.part == Part::Temperature).then_some(id::FANS)
+        } else {
+            self.flow_part().map(Part::chart)
+        };
+        behind.map(str::to_owned)
+    }
+
+    /// The charts that stand on the dashboard, with the one its Where it went splits.
+    pub(crate) fn board_placed(&self) -> BTreeSet<String> {
+        let mut placed = self.board.dashboard.placed();
+        placed.extend(self.flow_part().map(|part| part.chart().to_owned()));
+        placed
     }
 
     /// The list of the Mac's parts, one of which the chart shows. It is one stop for the keyboard,
@@ -270,15 +285,6 @@ impl LiveDashboard {
         Some(live_simple::spoken(part, &self.simple_readings(part)?))
     }
 
-    /// The lines of the picked part's chart over the time the page speaks of, none before the files
-    /// gave a reading of it.
-    fn simple_flow_lines(&self) -> Option<(Vec<Heard>, When)> {
-        self.files_summary()?;
-        let when = self.simple_when()?;
-        let panel = self.board_panel(self.board.part.chart())?;
-        Some((self.simple_heard(panel, &when), when))
-    }
-
     fn simple_readings(&self, part: Part) -> Option<Readings> {
         let when = self.simple_when()?;
         let panel = self.board_panel(part.chart())?;
@@ -428,7 +434,6 @@ impl LiveDashboard {
         serde_json::json!({
             "headline": spoken.map(|spoken| spoken.headline),
             "lines": lines,
-            "split": self.simple_flow_report(),
             "parts": parts,
         })
     }

@@ -51,6 +51,8 @@ pub(crate) struct BoardState {
     pub(crate) sort: Sort,
     /// The part of the Mac the Simple page shows.
     pub(crate) part: crate::live_simple::Part,
+    /// The part whose use the dashboard shown splits, where it has that module.
+    pub(crate) flow: crate::live_simple::Part,
     /// How far the board is scrolled, as the frame being drawn began.
     pub(crate) scrolled: Pixels,
     /// How tall the part of the board in view is, as the frame before drew it.
@@ -71,6 +73,7 @@ impl Default for BoardState {
             edit: None,
             sort: Sort::default(),
             part: crate::live_simple::Part::default(),
+            flow: crate::live_simple::Part::default(),
             scrolled: Pixels::default(),
             view: Pixels::default(),
             table: gpui::UniformListScrollHandle::default(),

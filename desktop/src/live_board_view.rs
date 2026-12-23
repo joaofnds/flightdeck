@@ -173,7 +173,7 @@ impl LiveDashboard {
             Module::Apps => "board-apps".into(),
             Module::Parts => "simple-parts-module".into(),
             Module::Answer => "simple-answer".into(),
-            Module::Flow => "simple-flow".into(),
+            Module::Flow => "board-flow".into(),
         };
         let shell = div()
             .id(name.clone())
@@ -205,7 +205,7 @@ impl LiveDashboard {
         match module {
             Module::Parts | Module::Answer => unreachable!("neither has a panel of its own"),
             Module::Apps => shell.child(self.board_table(bounds.size.width, cx)),
-            Module::Flow => shell.child(self.simple_flow(bounds.size, cx)),
+            Module::Flow => shell.child(self.flow(bounds.size, cx)),
             Module::Chart(id) => match self.board_panel(&id) {
                 Some(panel) => shell.children(self.board_chart(panel, bounds.size, cx)),
                 None => shell,
@@ -558,6 +558,7 @@ impl LiveDashboard {
             "modules": crate::live_graphs::arrangement(&self.board.dashboard.modules)["modules"],
             "charts": charts,
             "apps": self.board_table_report(),
+            "flow": self.flow_report(),
             "simple": self.simple_report(),
         })
     }

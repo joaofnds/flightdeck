@@ -1,0 +1,10 @@
+{
+  "modules": [
+    {"show": "flow", "column": 0, "row": 0, "columns": 7, "rows": 13},
+    {"show": "apps", "column": 7, "row": 0, "columns": 5, "rows": 24},
+    {"show": "board-memory", "column": 0, "row": 13, "columns": 4, "rows": 6},
+    {"show": "board-power", "column": 4, "row": 13, "columns": 3, "rows": 6},
+    {"show": "board-disk", "column": 0, "row": 19, "columns": 4, "rows": 5},
+    {"show": "board-graphics", "column": 4, "row": 19, "columns": 3, "rows": 5}
+  ]
+}

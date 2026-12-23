@@ -1,5 +1,5 @@
-//! The programs of the App that leads one of a board's charts, which the Simple page splits that
-//! App into. The charts' own read takes them, since the reader keeps each file it decoded for one
+//! The programs of the App that leads one of a board's charts, which Where it went splits that App
+//! into. The charts' own read takes them, since the reader keeps each file it decoded for one
 //! selection, so a read of them alone would decode every file twice.
 use std::ops::Range;
 
@@ -101,14 +101,9 @@ fn program_name(app: &str, program: String) -> String {
 }
 
 impl LiveDashboard {
-    /// What the Simple page splits further than into Apps, none for a part the recording has for
-    /// the whole Mac alone.
+    /// What the page splits further than into Apps, none where it splits nothing.
     pub(super) fn programs_asked(&self) -> Option<ProgramsAsked> {
-        if !self.simple_shown() {
-            return None;
-        }
-        let chart = self.board.part.chart();
-        shipped().graphs.split(chart)?;
+        let chart = self.flow_part()?.chart();
         let hold = self.hold.as_ref();
         let second = self.pinned_second().map(|second| {
             let name = hold.and_then(|hold| hold.reading.target.name());

@@ -41,7 +41,9 @@ pub(crate) fn least(module: &Module, graphs: &Graphs) -> Size {
                 .is_some_and(|graph| !graph.facts.is_empty());
             if facts { (4, 6) } else { (3, 5) }
         }
-        Module::Parts | Module::Answer | Module::Flow => {
+        // Its bands curve between names on both sides.
+        Module::Flow => (6, 9),
+        Module::Parts | Module::Answer => {
             unreachable!("the Simple page is not arranged")
         }
     };

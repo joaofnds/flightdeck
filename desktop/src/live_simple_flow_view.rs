@@ -3,21 +3,27 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, Bounds, Context, Div, IntoElement, Path, PathBuilder, Pixels, Size, Window, canvas,
-    div, fill, point, prelude::*, px, rgb, rgba, size,
+    AnyElement, Bounds, Context, Div, IntoElement, Path, PathBuilder, Pixels, SharedString, Size,
+    Stateful, Window, canvas, div, fill, point, prelude::*, px, rgb, rgba, size,
 };
 
 use super::super::board_view::{board_notice, module_heading};
 use crate::charts;
-use crate::live_board::{MODULE_PADDING, Sort, ink};
 #[cfg(feature = "automation")]
-use crate::live_board::{Module, module_bounds};
+use crate::live_board::module_bounds;
+use crate::live_board::{MODULE_PADDING, Module, Sort, ink};
 use crate::live_board_format::Format;
+use crate::live_chart_view::edit_view::REMOVE_ROOM;
 use crate::live_dashboard::LiveDashboard;
+use crate::live_dashboards::APPS_ROUTE;
 use crate::live_simple::flow::{self, Band, Inner, Share};
-use crate::live_simple::{Heard, flow_note, format_of};
+use crate::live_simple::{Heard, Part, When, flow_note, format_of};
 
+/// What the module is called.
+pub(crate) const FLOW_TITLE: &str = "Where it went";
 const TOP: f32 = 42.0;
+/// The room at each side of the words of a button in the heading.
+const BUTTON_PADDING: f32 = 6.0;
 /// The bar each end of a band closes with, in the band's full color.
 const END_WIDTH: f32 = 5.0;
 const NAME_GAP: f32 = 7.0;
@@ -78,19 +84,54 @@ impl Reaches {
 }
 
 impl LiveDashboard {
-    /// Where what the picked part used went, over the time the page speaks of.
-    pub(in super::super) fn simple_flow(
+    /// The part Where it went splits on the page shown: the one the Simple page is about, where the
+    /// recording has it by App, or the one picked on a dashboard that has the module.
+    pub(crate) fn flow_part(&self) -> Option<Part> {
+        if !self.board_shown() {
+            return None;
+        }
+        if self.simple_shown() {
+            return Some(self.board.part).filter(|part| part.column().is_some());
+        }
+        let mut modules = self.board.dashboard.modules.iter();
+        modules
+            .any(|(module, _)| *module == Module::Flow)
+            .then_some(self.board.flow)
+    }
+
+    /// Has the dashboard's Where it went split `part`.
+    pub(crate) fn flow_pick(&mut self, part: Part, cx: &mut Context<Self>) {
+        assert!(part.column().is_some());
+        self.board.flow = part;
+        self.submit();
+        cx.notify();
+    }
+
+    /// The lines of the chart of `part` over the time the page speaks of, none before the files
+    /// gave a reading of it. The pointer never changes that time, since each second it passes
+    /// would have its programs read.
+    fn flow_lines(&self, part: Part) -> Option<(Vec<Heard>, When)> {
+        self.files_summary()?;
+        let when = self.simple_when()?;
+        let panel = self.board_panel(part.chart())?;
+        Some((self.simple_heard(panel, &when), when))
+    }
+
+    /// Where what the Mac used of a part went, over the time the page speaks of.
+    pub(in super::super) fn flow(
         &self,
         module: Size<Pixels>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let part = self.board.part;
-        let Some((lines, when)) = self.simple_flow_lines() else {
-            return module_heading("Where it went").into_any_element();
+        let Some(part) = self.flow_part() else {
+            unreachable!("only a page that splits a part has the module");
+        };
+        let Some((lines, when)) = self.flow_lines(part) else {
+            return module_heading(FLOW_TITLE).into_any_element();
         };
         let room = module.height - px(TOP + MODULE_PADDING);
         let whole = lines.last().and_then(|line| line.value);
-        let (shares, inner) = self.simple_flow_shares(&lines, f32::from(room));
+        let (shares, inner) = self.flow_shares(part, &lines, f32::from(room));
         let bands = flow::bands(shares, &inner, (f32::from(room), part.calm()));
         let splits = bands.iter().any(|band| !band.inner.is_empty());
         let reaches = Reaches::of(module.width, splits);
@@ -105,7 +146,8 @@ impl LiveDashboard {
                 programs.map(|band| flow_name(band, format, (reaches.programs.to, reaches.names))),
             )
             .collect();
-        let notice = whole.is_none().then(|| {
+        let unread = whole.is_none() && !self.board_awaits(part.chart());
+        let notice = unread.then(|| {
             let area = Bounds::new(point(px(0.0), px(TOP)), size(module.width, room));
             board_notice("No readings", area)
         });
@@ -113,7 +155,10 @@ impl LiveDashboard {
         div()
             .size_full()
             .child(
-                module_heading("Where it went")
+                module_heading(FLOW_TITLE)
+                    .when(self.edit().is_some(), |heading| {
+                        heading.right(px(REMOVE_ROOM))
+                    })
                     .child(
                         div()
                             .min_w_0()
@@ -121,7 +166,11 @@ impl LiveDashboard {
                             .text_color(rgb(ink::VALUE))
                             .child(flow_note(part, whole, &when)),
                     )
-                    .child(see_all(cx)),
+                    .child(if self.simple_shown() {
+                        see_all(cx).into_any_element()
+                    } else {
+                        self.flow_parts(part, cx).into_any_element()
+                    }),
             )
             .child(flow_canvas(bands, reaches))
             .children(labels)
@@ -129,31 +178,58 @@ impl LiveDashboard {
             .into_any_element()
     }
 
-    /// The Apps of the picked part's chart, `lines`, that a module `room` tall names, and the
+    /// The parts the module can split, the one it does chosen.
+    fn flow_parts(&self, picked: Part, cx: &mut Context<Self>) -> Div {
+        let parts = Part::ALL.into_iter().filter(|part| part.column().is_some());
+        let editing = self.edit().is_some();
+        let parts = parts.map(|part| {
+            let name = part.name();
+            flow_button(format!("flow-part:{name}"), name)
+                .role(gpui::Role::Tab)
+                .aria_selected(part == picked)
+                .tab_stop(!editing)
+                .when(part == picked, |tab| {
+                    tab.bg(rgb(ink::SELECTED)).text_color(rgb(ink::TEXT))
+                })
+                .on_click(cx.listener(move |page, _, _, cx| page.flow_pick(part, cx)))
+        });
+        div()
+            .ml_auto()
+            .flex_shrink_0()
+            .flex()
+            .gap(px(2.0))
+            // Its last name ends where the notes of the other modules do.
+            .mr(px(-BUTTON_PADDING))
+            .children(parts)
+    }
+
+    /// The Apps of the chart of `part`, `lines`, that a module `room` tall names, and the
     /// programs of the one that used most.
-    fn simple_flow_shares(&self, lines: &[Heard], room: f32) -> (Vec<Share>, Inner) {
+    fn flow_shares(&self, part: Part, lines: &[Heard], room: f32) -> (Vec<Share>, Inner) {
         let shares = flow::shares(lines, room);
         let inner = flow::busiest(&shares, lines).and_then(|(index, app)| {
             let programs = self.board_programs()?;
             let parts = &programs.parts;
             (programs.app_name().as_ref() == Some(&app.name))
-                .then(|| flow::inner(&shares, index, parts, (room, self.board.part.calm())))
+                .then(|| flow::inner(&shares, index, parts, (room, part.calm())))
         });
         (shares, inner.unwrap_or_default())
     }
 
     /// The split the page shows, for a command that reads it, none where it shows none.
     #[cfg(feature = "automation")]
-    pub(super) fn simple_flow_report(&self) -> serde_json::Value {
+    pub(in super::super) fn flow_report(&self) -> serde_json::Value {
         let modules = self.board_modules();
         let flow = modules.iter().find(|(module, _)| *module == Module::Flow);
-        let (Some((_, place)), Some((lines, when))) = (flow, self.simple_flow_lines()) else {
+        let (Some((_, place)), Some(part)) = (flow, self.flow_part()) else {
             return serde_json::Value::Null;
         };
-        let part = self.board.part;
+        let Some((lines, when)) = self.flow_lines(part) else {
+            return serde_json::Value::Null;
+        };
         let height = module_bounds(*place, self.viewport_size.width).size.height;
         let room = f32::from(height) - TOP - MODULE_PADDING;
-        let (shares, inner) = self.simple_flow_shares(&lines, room);
+        let (shares, inner) = self.flow_shares(part, &lines, room);
         let format = format_of(part);
         let said = |share: &Share| {
             serde_json::json!({
@@ -170,48 +246,56 @@ impl LiveDashboard {
             said_share
         });
         serde_json::json!({
+            "part": part.name(),
             "note": flow_note(part, lines.last().and_then(|line| line.value), &when),
             "shares": shares.collect::<Vec<_>>(),
         })
     }
 
-    /// Opens the table of every App, sorted by what the page shows.
+    /// Opens the page of every App, about what this one shows.
     pub(crate) fn simple_see_all(&mut self, cx: &mut Context<Self>) {
-        if let Some(column) = self.board.part.column() {
+        let part = self.board.part;
+        self.navigate(APPS_ROUTE, cx);
+        if let Some(column) = part.column() {
             self.board.sort = Sort {
                 column,
                 reversed: false,
             };
+            self.flow_pick(part, cx);
         }
-        self.navigate(crate::live_projection::EVERYTHING_ROUTE, cx);
     }
 }
 
 fn see_all(cx: &mut Context<LiveDashboard>) -> impl IntoElement {
-    div()
-        .id("simple-see-all")
-        .debug_selector(|| "simple-see-all".into())
+    flow_button("simple-see-all".into(), "See all apps")
         .role(gpui::Role::Button)
-        .aria_label("See all apps")
+        .tab_stop(true)
         .ml_auto()
-        .flex_shrink_0()
-        .px(px(6.0))
         // Its text ends where the notes of the other modules do.
-        .mr(px(-6.0))
+        .mr(px(-BUTTON_PADDING))
+        .on_click(cx.listener(|page, _, _, cx| page.simple_see_all(cx)))
+}
+
+/// A button of the module's heading that says `label`.
+fn flow_button(id: String, label: &'static str) -> Stateful<Div> {
+    div()
+        .id(SharedString::from(id.clone()))
+        .debug_selector(move || id)
+        .aria_label(label)
+        .flex_shrink_0()
+        .px(px(BUTTON_PADDING))
         .rounded(px(5.0))
         .focusable()
-        .tab_stop(true)
         .focus(charts::focus_ring)
         .text_color(rgb(ink::LABEL))
         .hover(|style| style.bg(rgb(ink::RAISED)).text_color(rgb(ink::TEXT)))
-        .on_click(cx.listener(|page, _, _, cx| page.simple_see_all(cx)))
-        .child("See all apps")
+        .child(label)
 }
 
 /// An App's name and reading beside the end of its band.
 fn flow_name(band: &Band, format: Format, (left, width): (Pixels, Pixels)) -> Div {
     let reading = format.reading(Some(band.share.value));
-    let selector = format!("simple-flow:{}:{reading}", band.share.name);
+    let selector = format!("flow:{}:{reading}", band.share.name);
     let middle = f32::midpoint(band.arrives.start, band.arrives.end);
     let (name_ink, reading_ink) = if within(band) {
         (ink::WINDOW, ink::WINDOW)

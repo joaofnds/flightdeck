@@ -4421,7 +4421,7 @@ fn part_picks_what_the_simple_page_speaks_of(cx: &mut TestAppContext) {
     driver.result("navigate everything");
     assert_eq!(
         driver.send("part memory").as_deref(),
-        Some(r#"{"ok":false,"error":"only the Simple page lists the Mac's parts"}"#)
+        Some(r#"{"ok":false,"error":"the page shown lists no parts of the Mac"}"#)
     );
     driver.result("navigate simple");
 

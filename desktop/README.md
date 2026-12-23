@@ -245,22 +245,26 @@ another part is refused. `page` answers under `strip` the seconds the strip cove
 read again and where it stands in the window.
 
 `edit begin` edits the dashboard shown as its Edit button does, in a window at least 1000 points
-wide, and `edit done` or `edit cancel` ends it. `edit add ID` adds a graph or `apps`,
-the table, and `edit remove ID` takes one off. `edit drag ID COLUMN ROW` drags a module to a
-place and `edit size ID COLUMNS ROWS` drags its corner, each with the presses a pointer would
-make, and answers where the module came to stand, which the others can keep from where it was
-dragged. `edit hold ID COLUMN ROW` drags as far and lets go only at `key escape`, which puts it
-back, so a picture can show a module on its way. `edit focus ID` gives one the keyboard, whose
+wide, and `edit done` or `edit cancel` ends it. `edit add ID` adds a graph, `apps`, the table, or
+`flow`, where what they used went, and `edit remove ID` takes one off. `edit drag ID COLUMN ROW`
+drags a module to a place and `edit size ID COLUMNS ROWS` drags its corner, each with the presses a
+pointer would make, and answers where the module came to stand, which the others can keep from where
+it was dragged. `edit hold ID COLUMN ROW` drags as far and lets go only at `key escape`, which puts
+it back, so a picture can show a module on its way. `edit focus ID` gives one the keyboard, whose
 arrow keys then move it, with Shift size it, and Delete removes it, as `key right` and `key
 shift-right` press them. `edit undo` takes the last change back and `edit reset` puts back the
-arrangement Flightdeck ships. `page` answers under `modules` where each module stands, and
-under `edit` which one has the keyboard and how many changes undo can take back, or null while
-no edit is under way.
+arrangement Flightdeck ships. `page` answers under `modules` where each module stands, and under
+`edit` which one has the keyboard and how many changes undo can take back, or null while no edit is
+under way.
 
 The Simple page shows one part of the Mac at a time, and `part NAME` picks one from its list, as
-a press on it does. `page` answers under `simple` the sentence over the chart, the lines under it,
-each part with its reading, and under `split` what Where it went shows, each App with its reading
-and the busiest with its programs, or null for a part the recording does not have by App.
+a press on it does. `page` answers under `simple` the sentence over the chart, the lines under it
+and each part with its reading.
+
+Where it went stands on the Simple page and on any dashboard given it, where `part NAME` picks what
+it splits. `page` answers under `flow` that part and each App with its reading, the busiest with
+its programs, or null where the page has no such module or the recording does not have the part by
+App. It speaks of the range or of the second held, never of the one under the pointer.
 
 Use the long chart to locate an interval. Zoom to an hour or less for exact App
 and process group peaks or coverage of a whole group over the interval. Pinning
@@ -353,8 +357,9 @@ A build without the feature, as the bundle's is, refuses `--read`.
 The Everything page draws what [src/live_board.json](src/live_board.json) describes.
 [src/live_board_more.json](src/live_board_more.json) describes the graphs Flightdeck ships that the
 page leaves out, which a description can place by their ids. One no module shows asks the recording
-for nothing. The pages Memory, Disk and network, and Heat and power, whose routes are
-`memory-dashboard`, `disk-dashboard` and `power-dashboard`, place those same graphs as
+for nothing. The pages Apps, Memory, Disk and network, and Heat and power, whose routes are
+`apps-dashboard`, `memory-dashboard`, `disk-dashboard` and `power-dashboard`, place those same
+graphs as [src/live_board_apps.json](src/live_board_apps.json),
 [src/live_board_memory.json](src/live_board_memory.json),
 [src/live_board_disk.json](src/live_board_disk.json) and
 [src/live_board_power.json](src/live_board_power.json) describe.
@@ -385,9 +390,9 @@ target/debug/flightctl --recording /tmp/stated-recording \
   --command 'navigate everything' --command 'dashboard /tmp/mine.json' --command page
 ```
 
-A module names what it shows, a graph's id or `apps` for the table, and where it stands on a grid of
-12 columns. A description may place the graphs Flightdeck ships by their ids, and gives its own ones
-other ids. A graph draws one of these:
+A module names what it shows, a graph's id, `apps` for the table or `flow` for where what the Apps
+used went, and where it stands on a grid of 12 columns. A description may place the graphs
+Flightdeck ships by their ids, and gives its own ones other ids. A graph draws one of these:
 
 - One `reading` of the whole Mac, or up to three `lines` of one unit. `"mirrored": true` draws the
   second of two below zero. `"stacked": true` stands up to four on each other, the first lowest, for
@@ -559,15 +564,15 @@ toolchain or hooks are installed.
 
 Live mode opens on Simple, which shows one part of the Mac at a time and says first which App was
 behind most of it. Everything, beside it, is a board of charts and a table of Apps that all answer
-for one moment. Memory, Disk and network, and Heat and power are boards of their own, and each keeps
-its own arrangement. Point at any chart and every module reads that second. Drag across one and all
-of them show that range, each reading beside a chart and each App in the table its average over it.
-While a recording is younger than 15 minutes, the default range is as many whole minutes as it needs
-to hold all of it. The strip under the bar holds the whole recording: drag across it to pick a
-range, drag the marked range or its ends to move or resize it, and press beside it to bring it
-there. An App keeps one color in every chart, legend and row, and pressing its row opens it on Apps.
-Other pages leads to Overview, CPU, Apps, Memory, GPU, Storage, Energy, Network, Battery, Computer
-and Self-monitoring.
+for one moment. Apps, Memory, Disk and network, and Heat and power are boards of their own, and each
+keeps its own arrangement. Point at any chart and every module reads that second. Drag across one
+and all of them show that range, each reading beside a chart and each App in the table its average
+over it. While a recording is younger than 15 minutes, the default range is as many whole minutes as
+it needs to hold all of it. The strip under the bar holds the whole recording: drag across it to
+pick a range, drag the marked range or its ends to move or resize it, and press beside it to bring
+it there. An App keeps one color in every chart, legend and row, and pressing its row opens it on
+Apps. Other pages leads to Overview, CPU, Apps, Memory, GPU, Storage, Energy, Network, Battery,
+Computer and Self-monitoring.
 
 Click a chart to pause at a second; use the arrow keys to step between seconds,
 and Go to latest reading to follow the live Mac again. Page

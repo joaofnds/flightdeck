@@ -670,7 +670,7 @@ impl LiveDashboard {
         }
         let route = self.files_page_route();
         let mut drawn = self.plots.drawn_ids();
-        drawn.extend(self.simple_charts_behind());
+        drawn.extend(self.board_charts_behind());
         drawn.extend(self.chart_inspector_panel_id().map(str::to_owned));
         let inspected = self.inspected_chart().map(str::to_owned);
         let Some(chart) = &mut self.files_chart else {
