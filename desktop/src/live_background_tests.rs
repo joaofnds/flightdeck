@@ -421,6 +421,24 @@ fn closing_the_window_saves_what_the_user_set_in_it(cx: &mut TestAppContext) {
     harness.teardown();
 }
 
+#[gpui::test]
+fn closing_the_window_saves_how_the_user_arranged_a_dashboard(cx: &mut TestAppContext) {
+    // Goal: an arrangement outlives the app, which can quit with its window closed.
+    // Method: take a module off Everything, close the window, and read the file.
+    let mut harness = BackgroundHarness::setup(cx);
+    harness.keep_preferences();
+    harness.show();
+    harness.arrange_everything();
+    let arranged = harness.dashboard(|dashboard| dashboard.board.kept.clone());
+    assert!(arranged.is_some());
+
+    harness.close_windows();
+
+    let saved = harness.saved_preferences();
+    assert_eq!(arranged.as_ref(), saved["dashboards"].get("everything"));
+    harness.teardown();
+}
+
 struct BackgroundHarness {
     cx: TestAppContext,
     root: PathBuf,
@@ -598,6 +616,24 @@ impl BackgroundHarness {
                     dashboard.navigate("memory", cx);
                     dashboard.set_range(Range::Last(300), cx);
                     dashboard.hidden.push("cpu\tSafari".into());
+                });
+            })
+            .unwrap();
+        self.cx.run_until_parked();
+    }
+
+    /// Takes the table of Apps off the Everything page.
+    fn arrange_everything(&mut self) {
+        let window = self.cx.read(|cx| cx.windows()[0]);
+        self.cx
+            .simulate_window_resize(window, size(px(1320.0), px(900.0)));
+        self.cx
+            .update_window(window, |view, window, cx| {
+                let dashboard = view.downcast::<LiveDashboard>().unwrap();
+                dashboard.update(cx, |dashboard, cx| {
+                    dashboard.navigate("everything", cx);
+                    dashboard.edit_begin(cx);
+                    dashboard.edit_remove(&crate::live_board::Module::Apps, window, cx);
                 });
             })
             .unwrap();

@@ -423,7 +423,8 @@ impl LiveDashboard {
         WindowState {
             request: self.request.clone(),
             dashboard: self.board.dashboard.clone(),
-            kept: self.board.kept.take(),
+            // A copy, since what this page keeps is saved after it hands over its state.
+            kept: self.board.kept.clone(),
             views: std::mem::take(&mut self.views),
             range: self.range,
             pinning: self.pinning,
