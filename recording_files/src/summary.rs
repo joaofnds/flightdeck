@@ -1,10 +1,12 @@
 //! The summaries a seal writes once (docs/recording-format.md, Summaries): for each whole-Mac
-//! line, its first and its highest reading and the name of the highest; for each App and
-//! process group, its sums and its highest. They keep integers in each counter's own unit, so two
-//! files' summaries merge to the same value in any order, and a reader makes the f64 it draws.
+//! line, how many readings it has, what they add up to and the highest with its name; for each App
+//! and process group, its sums and its highest. An App's keep integers in each counter's own unit,
+//! so two files' summaries merge to the same value in any order, and a reader makes the f64 it
+//! draws.
 use std::cmp::Ordering;
 
 use crate::Refusal;
+use crate::convert::f64_from_u64;
 use crate::machine::Kind;
 use crate::second::{
     COALITION_CPU_NS, COALITION_DISK_READ_BYTES, COALITION_DISK_WRITTEN_BYTES, COALITION_ENERGY_NJ,
@@ -27,21 +29,6 @@ pub struct Reading {
 }
 
 impl Reading {
-    /// A line's value as a summary keeps it: the float's bits, over one second.
-    #[must_use]
-    pub fn line(value: f64) -> Self {
-        Self {
-            value: value.to_bits().cast_signed(),
-            elapsed: 1,
-        }
-    }
-
-    /// The value of the line reading [`Reading::line`] made.
-    #[must_use]
-    pub fn line_value(self) -> f64 {
-        float(self.value)
-    }
-
     /// Orders two readings of a series of `kind`: rates by multiplying across in 128 bits, so
     /// no rounding decides it, and floats by their value.
     #[must_use]
@@ -66,24 +53,6 @@ fn float(bits: i64) -> f64 {
     f64::from_bits(bits.cast_unsigned())
 }
 
-/// Whether a reading of `kind` is one a summary may keep: any integer, and a float that is
-/// neither a NaN nor infinite (docs/recording-format.md, Every read checks its bytes and
-/// bounds).
-#[must_use]
-pub fn reading_finite(kind: Kind, reading: Reading) -> bool {
-    kind != Kind::Float || float(reading.value).is_finite()
-}
-
-/// Checks that each reading `summary` keeps is one a summary may keep.
-pub fn series_summary_check(kind: Kind, summary: &SeriesSummary) -> Result<(), Refusal> {
-    for named in [summary.first, summary.high].into_iter().flatten() {
-        if !reading_finite(kind, named.reading) {
-            return Err(Refusal);
-        }
-    }
-    Ok(())
-}
-
 /// What names a reading: its wall second's offset in the file's minute or hour, its run's index
 /// in the file's run table, its part and its tick number. Ties anywhere in the format break in
 /// that order.
@@ -95,116 +64,194 @@ pub struct Name {
     pub tick: u64,
 }
 
-/// A reading and its name: within a file, the file's `Name`, and across files, a name that
-/// orders as that one does, which a reader gives it.
+/// A reading and its name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Named<N = Name> {
+pub struct Named {
     pub reading: Reading,
+    pub name: Name,
+}
+
+/// The highest reading of a line and its name: within a file, the file's `Name`, and across files,
+/// a name that orders as that one does, which a reader gives it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct High<N = Name> {
+    pub value: f64,
     pub name: N,
 }
 
-/// The summary of one whole-Mac line over one span.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SeriesSummary<N = Name> {
-    pub first: Option<Named<N>>,
-    pub high: Option<Named<N>>,
+/// The summary of one whole-Mac line over one span: how many of its seconds read the line, what
+/// those readings add up to, and the highest. The sum's last bits depend on the order files merge
+/// in, so a build merges its inputs in one order.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LineSummary<N = Name> {
+    pub count: u64,
+    pub sum: f64,
+    pub high: Option<High<N>>,
 }
 
-impl<N> Default for SeriesSummary<N> {
+impl<N> Default for LineSummary<N> {
     fn default() -> Self {
         Self {
-            first: None,
+            count: 0,
+            sum: 0.0,
             high: None,
         }
     }
 }
 
-impl<N: Copy + Ord> SeriesSummary<N> {
-    /// Takes in one reading. A counter's reading of a second with no elapsed time has no rate,
-    /// and a float that is not a number or is infinite is no reading every reader takes, so
-    /// neither is first or highest.
-    pub fn add(&mut self, kind: Kind, reading: Named<N>) {
-        if kind == Kind::Counter && reading.reading.elapsed == 0 {
+impl<N: Copy + Ord> LineSummary<N> {
+    /// Takes in one reading. One that is not a number or is infinite is no reading a mean can
+    /// take.
+    pub fn add(&mut self, value: f64, name: N) {
+        if !value.is_finite() {
             return;
         }
-        if !reading_finite(kind, reading.reading) {
-            return;
-        }
-        self.merge(
-            kind,
-            &Self {
-                first: Some(reading),
-                high: Some(reading),
-            },
-        );
+        self.merge(&Self {
+            count: 1,
+            sum: value,
+            high: Some(High { value, name }),
+        });
     }
 
-    /// Takes in another file's summary of the same series and span.
-    pub fn merge(&mut self, kind: Kind, other: &Self) {
-        if let Some(first) = other.first {
-            if self.first.is_none_or(|mine| first.name < mine.name) {
-                self.first = Some(first);
-            }
-        }
-        if let Some(high) = other.high {
-            let replaces = self.high.is_none_or(|mine| {
-                match Reading::compare(kind, high.reading, mine.reading) {
-                    Ordering::Greater => true,
-                    Ordering::Equal => high.name < mine.name,
-                    Ordering::Less => false,
-                }
+    /// Takes in another file's summary of the same line and span.
+    pub fn merge(&mut self, other: &Self) {
+        self.count = self.count.strict_add(other.count);
+        // Only a file a hand or a fault made adds up past the largest float, and a sum held
+        // there is still one every reader takes.
+        self.sum = (self.sum + other.sum).clamp(f64::MIN, f64::MAX);
+        let Some(high) = other.high else {
+            return;
+        };
+        let replaces = self
+            .high
+            .is_none_or(|mine| match high.value.total_cmp(&mine.value) {
+                Ordering::Greater => true,
+                Ordering::Equal => high.name < mine.name,
+                Ordering::Less => false,
             });
-            if replaces {
-                self.high = Some(high);
-            }
+        if replaces {
+            self.high = Some(high);
         }
     }
 }
 
-/// The values a span's summary of one series takes in a column: a flag, then, where it holds a
-/// reading, the first and the highest, each a value, an elapsed time and a name.
-pub const SERIES_SUMMARY_VALUES_MAX: usize = 1 + 2 * NAMED_VALUES;
+impl<N> LineSummary<N> {
+    /// The mean of the span's readings, none where no second read the line.
+    #[must_use]
+    pub fn mean(&self) -> Option<f64> {
+        (self.count > 0).then(|| self.sum / f64_from_u64(self.count))
+    }
 
-pub fn series_summary_encode(
-    summary: &SeriesSummary,
+    /// The summary with its highest named as `name_of` names it.
+    pub fn named<M>(self, name_of: impl FnOnce(N) -> M) -> LineSummary<M> {
+        LineSummary {
+            count: self.count,
+            sum: self.sum,
+            high: self.high.map(|High { value, name }| High {
+                value,
+                name: name_of(name),
+            }),
+        }
+    }
+}
+
+/// What a column keeps of each span of a line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineForm {
+    /// The count and the sum of its readings and the highest.
+    Sum,
+    /// The first and the highest, as every file sealed by Flightdeck 0.7.3 or before it keeps.
+    First,
+}
+
+impl LineForm {
+    /// The form a seal writes, then the one only older files hold.
+    pub const ALL: [Self; 2] = [Self::Sum, Self::First];
+
+    /// Decodes a line's summary over a span of `seconds` seconds, and how many values it takes.
+    pub fn decode(
+        self,
+        cursor: &mut Cursor<'_>,
+        seconds: u64,
+    ) -> Result<(LineSummary, usize), Refusal> {
+        let (summary, values) = match self {
+            Self::Sum => line_summary_decode(cursor)?,
+            Self::First => line_summary_decode_first(cursor, seconds)?,
+        };
+        if summary.count > seconds || (summary.count > 0) != summary.high.is_some() {
+            return Err(Refusal);
+        }
+        let finite = summary.sum.is_finite() && summary.high.is_none_or(|h| h.value.is_finite());
+        if finite {
+            Ok((summary, values))
+        } else {
+            Err(Refusal)
+        }
+    }
+}
+
+/// The most values a line's summary over one span takes in a column: the count and, where it is
+/// not zero, the sum, the highest and its name.
+pub const LINE_SUMMARY_VALUES_MAX: usize = 7;
+/// The most an older file's takes: a flag, then the first and the highest.
+const LINE_SUMMARY_FIRST_VALUES_MAX: usize = 1 + 2 * NAMED_VALUES;
+
+pub fn line_summary_encode(
+    summary: &LineSummary,
     writer: &mut Writer<'_>,
 ) -> Result<usize, Refusal> {
-    if let (Some(first), Some(high)) = (summary.first, summary.high) {
-        writer.unsigned(1)?;
-        named_encode(first, writer)?;
-        named_encode(high, writer)?;
-        Ok(SERIES_SUMMARY_VALUES_MAX)
-    } else {
-        writer.unsigned(0)?;
-        Ok(1)
-    }
+    writer.unsigned(summary.count)?;
+    let Some(high) = summary.high else {
+        assert_eq!(summary.count, 0);
+        return Ok(1);
+    };
+    assert!(summary.count > 0);
+    writer.fixed_u64(summary.sum.to_bits())?;
+    writer.fixed_u64(high.value.to_bits())?;
+    name_encode(high.name, writer)?;
+    Ok(LINE_SUMMARY_VALUES_MAX)
 }
 
-pub fn series_summary_decode(cursor: &mut Cursor<'_>) -> Result<(SeriesSummary, usize), Refusal> {
-    match cursor.unsigned()? {
-        0 => Ok((SeriesSummary::default(), 1)),
-        1 => {
-            let first = named_decode(cursor)?;
-            let high = named_decode(cursor)?;
-            Ok((
-                SeriesSummary {
-                    first: Some(first),
-                    high: Some(high),
-                },
-                SERIES_SUMMARY_VALUES_MAX,
-            ))
-        }
-        _ => Err(Refusal),
+fn line_summary_decode(cursor: &mut Cursor<'_>) -> Result<(LineSummary, usize), Refusal> {
+    let count = cursor.unsigned()?;
+    if count == 0 {
+        return Ok((LineSummary::default(), 1));
     }
+    let sum = f64::from_bits(cursor.fixed_u64()?);
+    let value = f64::from_bits(cursor.fixed_u64()?);
+    let name = name_decode(cursor)?;
+    let high = Some(High { value, name });
+    Ok((LineSummary { count, sum, high }, LINE_SUMMARY_VALUES_MAX))
+}
+
+/// Decodes the first and the highest of a line over a span of `seconds` seconds. The file kept no
+/// sum, so each of the span's seconds counts as its first reading.
+fn line_summary_decode_first(
+    cursor: &mut Cursor<'_>,
+    seconds: u64,
+) -> Result<(LineSummary, usize), Refusal> {
+    match cursor.unsigned()? {
+        0 => return Ok((LineSummary::default(), 1)),
+        1 => {}
+        _ => return Err(Refusal),
+    }
+    let first = named_decode(cursor)?;
+    let high = named_decode(cursor)?;
+    let summary = LineSummary {
+        count: seconds,
+        sum: float(first.reading.value) * f64_from_u64(seconds),
+        high: Some(High {
+            value: float(high.reading.value),
+            name: high.name,
+        }),
+    };
+    Ok((summary, LINE_SUMMARY_FIRST_VALUES_MAX))
 }
 
 pub(crate) fn named_encode(named: Named, writer: &mut Writer<'_>) -> Result<(), Refusal> {
     writer.signed(named.reading.value)?;
     writer.unsigned(named.reading.elapsed)?;
-    writer.unsigned(u64::from(named.name.offset))?;
-    writer.unsigned(u64::from(named.name.run))?;
-    writer.unsigned(u64::from(named.name.part))?;
-    writer.unsigned(named.name.tick)
+    name_encode(named.name, writer)
 }
 
 pub(crate) fn named_decode(cursor: &mut Cursor<'_>) -> Result<Named, Refusal> {
@@ -213,12 +260,23 @@ pub(crate) fn named_decode(cursor: &mut Cursor<'_>) -> Result<Named, Refusal> {
             value: cursor.signed()?,
             elapsed: cursor.unsigned()?,
         },
-        name: Name {
-            offset: cursor.unsigned_u32()?,
-            run: cursor.unsigned_u32()?,
-            part: cursor.unsigned_u32()?,
-            tick: cursor.unsigned()?,
-        },
+        name: name_decode(cursor)?,
+    })
+}
+
+fn name_encode(name: Name, writer: &mut Writer<'_>) -> Result<(), Refusal> {
+    writer.unsigned(u64::from(name.offset))?;
+    writer.unsigned(u64::from(name.run))?;
+    writer.unsigned(u64::from(name.part))?;
+    writer.unsigned(name.tick)
+}
+
+fn name_decode(cursor: &mut Cursor<'_>) -> Result<Name, Refusal> {
+    Ok(Name {
+        offset: cursor.unsigned_u32()?,
+        run: cursor.unsigned_u32()?,
+        part: cursor.unsigned_u32()?,
+        tick: cursor.unsigned()?,
     })
 }
 
@@ -430,18 +488,7 @@ impl AppSummary {
                 value: second.known_sum,
                 elapsed,
             };
-            let mut high = SeriesSummary {
-                first: None,
-                high: self.high,
-            };
-            high.merge(
-                kind,
-                &SeriesSummary {
-                    first: None,
-                    high: Some(Named { reading, name }),
-                },
-            );
-            self.high = high.high;
+            self.high = highest(kind, self.high, Some(Named { reading, name }));
         } else if second.unknown > 0 {
             self.withheld = self.withheld.checked_add(elapsed).ok_or(Refusal)?;
         }
@@ -482,19 +529,21 @@ impl AppSummary {
         self.withheld = self.withheld.checked_add(other.withheld).ok_or(Refusal)?;
         self.partial = self.partial.checked_add(other.partial).ok_or(Refusal)?;
         self.evidence.merge(&other.evidence)?;
-        let mut high = SeriesSummary {
-            first: None,
-            high: self.high,
-        };
-        high.merge(
-            kind,
-            &SeriesSummary {
-                first: None,
-                high: other.high,
-            },
-        );
-        self.high = high.high;
+        self.high = highest(kind, self.high, other.high);
         Ok(())
+    }
+}
+
+/// The higher of `mine` and `other`, readings of one measure of `kind`, the earliest named of
+/// equals.
+fn highest(kind: Kind, mine: Option<Named>, other: Option<Named>) -> Option<Named> {
+    let (Some(kept), Some(high)) = (mine, other) else {
+        return mine.or(other);
+    };
+    match Reading::compare(kind, high.reading, kept.reading) {
+        Ordering::Greater => other,
+        Ordering::Equal if high.name < kept.name => other,
+        Ordering::Equal | Ordering::Less => mine,
     }
 }
 

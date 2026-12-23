@@ -12,6 +12,7 @@ use crate::second::{
     Attribution, MachineValue, PROCESS_READINGS, ProcessIdentity, SYSTEM_NS, Second, SecondProcess,
     Series, Tick, USER_NS, Usage,
 };
+use crate::summary::LineForm;
 use crate::test_files::{columns_of, columns_written, minute_with_header, period_with_header};
 use crate::varint::Writer;
 
@@ -300,7 +301,7 @@ fn a_line_with_more_instances_than_a_file_holds_is_refused() {
     // LINE_INSTANCES_MAX, CRCs made to match, and read the line's summaries.
     let valid = minute_file(1, 4);
     let (mut columns, fields) = columns_of(&valid, crate::minute::MINUTE_MAGIC);
-    let id = ids::line_summary(Line::FanSpeed(0).code());
+    let id = ids::line_summary(LineForm::Sum, Line::FanSpeed(0).code());
     let column = columns.iter_mut().find(|column| column.id == id).unwrap();
     assert_eq!(column.bytes[0], 0, "instance 0 is one byte");
     let spans = column.bytes[1..].to_vec();

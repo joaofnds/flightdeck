@@ -36,8 +36,8 @@ use crate::second::{
     PROCESS_GAUGE_FIRST, PROCESS_READINGS, Series, Tick,
 };
 use crate::summary::{
-    APP_SUMMARY_VALUES_MAX, AppSecond, AppSummary, MEASURES, Name, SERIES_SUMMARY_VALUES_MAX,
-    SeriesSummary, app_summary_encode, series_summary_encode,
+    APP_SUMMARY_VALUES_MAX, AppSecond, AppSummary, LINE_SUMMARY_VALUES_MAX, LineForm, LineSummary,
+    MEASURES, Name, app_summary_encode, line_summary_encode,
 };
 use crate::varint::{VARINT_BYTES_MAX, Writer};
 use group_seconds::{GroupSecondsStaging, group_seconds_segments};
@@ -1222,7 +1222,7 @@ impl MinuteEncoder {
     fn encode_passes_columns_line_summaries(&mut self, out: &mut impl WriteAt) -> io::Result<()> {
         let (writer, lines) = (&mut self.writer, &self.lines.lines);
         for code_lines in line_columns(lines) {
-            let id = ids::line_summary(code_lines[0].line.code());
+            let id = ids::line_summary(LineForm::Sum, code_lines[0].line.code());
             column_streamed!(writer, out, id, FORM_SIGNED, |segments| {
                 line_summaries_segments(code_lines, segments)
             });
@@ -1893,16 +1893,16 @@ fn app_summaries_segments(spans: &[AppSpans], segments: &mut impl Segments) -> i
 /// One instance's summaries as a segment of its column: the instance, then its six spans.
 fn instance_spans_segment(
     instance: u32,
-    spans: &[SeriesSummary; SPANS],
+    spans: &[LineSummary; SPANS],
     segments: &mut impl Segments,
 ) -> io::Result<()> {
     segments.segment(
-        (1 + SPANS * SERIES_SUMMARY_VALUES_MAX) * VARINT_BYTES_MAX,
+        (1 + SPANS * LINE_SUMMARY_VALUES_MAX) * VARINT_BYTES_MAX,
         |writer| {
             let mut written = 1_usize;
             writer.unsigned(u64::from(instance))?;
             for span in spans {
-                written = written.strict_add(series_summary_encode(span, writer)?);
+                written = written.strict_add(line_summary_encode(span, writer)?);
             }
             Ok(written)
         },

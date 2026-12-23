@@ -224,7 +224,8 @@ fn a_day_draws_a_point_for_each_minute_the_files_hold() {
     // Method: append a run whose first tick, which has no busy share, is the second before a
     // minute, and another whose first tick is that minute's last second, read the day up to the
     // end of the minute after at the Overview's plot width, which reads minutes, and draw the
-    // chart. Check that the first minute keeps its one tick and has no busy share to draw.
+    // chart. Each later minute draws the mean of its two shares. Check that the first minute keeps
+    // its one tick and has no busy share to draw.
     let path = recording_path("files-day");
     let recording = Recording::open(&path).unwrap();
     append_run(&recording, [1; 16], MORNING - 1);
@@ -248,9 +249,9 @@ fn a_day_draws_a_point_for_each_minute_the_files_hold() {
     assert_eq!(
         lines,
         [
-            ("All cores", minute(15.0)),
-            ("Performance", minute(10.0)),
-            ("Super", minute(20.0)),
+            ("All cores", minute(22.5)),
+            ("Performance", minute(15.0)),
+            ("Super", minute(30.0)),
         ]
     );
     assert_eq!(

@@ -917,7 +917,7 @@ fn extended_ranges_keep_sleep_empty_and_follow_the_latest_tick_after_wake(cx: &m
         page.set_range(Range::minutes(360), cx);
     });
     context.run_until_parked();
-    assert_eq!(temperatures_drawn(&page, &context), [50.0, 70.0]);
+    assert_eq!(temperatures_drawn(&page, &context), [50.5, 70.5]);
     page.read_with(&context, |page, _| {
         assert_eq!(page.files_point_span(0).unwrap().end, MORNING);
         assert_eq!(page.files_point_span(1).unwrap().end, latest + 1);

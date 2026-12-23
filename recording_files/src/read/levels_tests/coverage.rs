@@ -61,7 +61,7 @@ fn a_sealed_minute_with_thirty_lines_and_app_rankings_fits_its_share_of_a_day() 
     eprintln!("One minute charged {charged} bytes.");
     assert!(charged <= POINT_BYTES_MAX / 1_440);
     assert_eq!((points.count(), points.ticks(0)), (1, 60));
-    assert_eq!(points.value(0, LINE), Some(1.0));
+    assert_eq!(points.value(0, LINE), Some(30.5));
     assert_eq!(points.high(0, LINE).unwrap().name.tick, 60);
     assert_eq!(points.evidence(0, LINE).measured, 60);
     assert_eq!(points.evidence(0, Line::LogicalCpuBusy(28)).missing, 60);
@@ -239,36 +239,55 @@ fn a_reader_lets_go_of_a_long_range_once_it_reads_a_short_one() {
 }
 
 #[test]
-fn a_span_past_a_minute_draws_the_mean_of_its_minutes() {
-    // Goal: ten minutes of the whole Mac draw as they do by the minute, and not as the one second
-    // that begins them. Method: record a reading a minute for five minutes, and read them by ten
-    // minutes and by the hour while the newest is open, once sealed and from their hour file.
-    let scratch = Scratch::new("minute-means");
+fn a_span_draws_the_mean_of_every_reading_it_holds() {
+    // Goal: a span of the whole Mac draws at the level it held, so a spike in a second that begins
+    // it does not stand for all of it, and a minute with fewer readings counts for less. Method:
+    // record four minutes of a reading and a spike and one of a reading alone, and read them at
+    // every level of spans while the newest is open, once sealed and from their hour file.
+    let scratch = Scratch::new("span-means");
     let path = recording_path(&scratch.0);
     let mut mac = mac_at(START);
     let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
     let mut second = Second::new();
-    for (tick, value) in [90, 10, 20, 30, 40].into_iter().enumerate() {
-        for (second_of_minute, value) in [(0, value), (1, 1_000)] {
-            let tick = u64::try_from(tick * 2 + second_of_minute).unwrap();
+    let mut tick = 0;
+    for minute in [
+        &[1_000, 90][..],
+        &[1_000, 10],
+        &[1_000, 20],
+        &[1_000, 30],
+        &[35],
+    ] {
+        for &value in minute {
             second_at(&mut second, &mac, tick, 1);
             second.machine[0].series.reading = code("memory_wired_bytes");
             second.machine[0].value = value;
             assert_eq!(process.append(&second), Outcome::Written);
             mac.wait(1);
+            tick += 1;
         }
-        mac.wait(58);
+        mac.wait(60 - u64::try_from(minute.len()).unwrap());
     }
     let check = |what: &str| {
-        for level in [Level::TenMinutes, Level::Hour] {
+        for level in [
+            Level::TenSeconds,
+            Level::Minute,
+            Level::TenMinutes,
+            Level::Hour,
+        ] {
             let mut points = Points::new(&[LINE]);
             let mut reader = Reader::new();
             reader
                 .read_at(&path, MORNING..MORNING + HOUR, level, &mut points)
                 .unwrap();
-            assert_eq!(points.count(), 1, "{what} by {level:?}");
-            assert_eq!(points.value(0, LINE), Some(90.0), "{what} by {level:?}");
-            assert_eq!(points.drawn(0, LINE), Some(38.0), "{what} by {level:?}");
+            let means: Vec<_> = (0..points.count())
+                .filter_map(|index| points.value(index, LINE))
+                .collect();
+            let expected: &[f64] = if level <= Level::Minute {
+                &[545.0, 505.0, 510.0, 515.0, 35.0]
+            } else {
+                &[465.0]
+            };
+            assert_eq!(means, expected, "{what} by {level:?}");
         }
     };
 
@@ -571,7 +590,7 @@ fn several_threads_read_a_range_as_one_does_where_an_hour_file_is_damaged() {
             let start = MORNING + hour * HOUR;
             let index = usize::try_from(hour).unwrap();
             let apps = app_totals(&points, start..start + HOUR);
-            (points.drawn(index, LINE), apps)
+            (points.value(index, LINE), apps)
         });
         (hours, reader.files_read())
     };

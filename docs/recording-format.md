@@ -534,11 +534,10 @@ readings, the per-process and per-coalition columns and the events. A page of an
 more reads the current hour's minute files for their tables and summaries. It also checks
 the tick column against the source ranges and uses exact readings when a summary fails.
 
-*Measured* on 2026-12-07 on minute files the collector wrote on this Mac, of 18 CPUs and 36
-interfaces: 816 columns, 702 of them whole-Mac readings and 70 summaries, 50 of the lines and 20
-of the App and process group measures. The files measured also summarized each of 75 readings,
-which made their header 28.7 KB (recording-research.md, The lines' summaries, read with
-`recording_sizes`).
+*Measured* on 2026-12-23 with `recording_sizes` on 61 minute files of two days on this Mac, of 18
+CPUs and, that day, 39 interfaces: 1,199 to 1,214 columns, up to 1,072 of them whole-Mac readings,
+69 the summaries of the lines and 20 those of the App and process group measures, under a header of
+38.6 to 39.1 KB.
 
 **Reading one series** is one read of the first 64 KiB, which holds the prefix and a directory of
 this size, a second read only where the header is longer, then one read of the columns a page
@@ -588,9 +587,10 @@ points, up to the hour level, past which nothing coarser is kept. A read takes t
 rather than a level and picks the level itself (`recording_files::read::Reader::read`), and a plot
 wider than 8,192 device pixels reads as one that wide (`PLOT_PIXELS_MAX`), so a read at the second
 level covers fewer than 81,920 seconds, about 23 hours of minute files, whatever chart asks. A span
-keeps its first and its highest reading, so a peak stays exact at every level, and an App's span
-keeps integer sums with the counts beneath them, so a coarser span is the exact merge of the finer
-spans within it.
+of a whole-Mac line keeps how many readings it has, their sum and the highest, so its mean counts
+every second and a peak stays exact at every level. An App's span keeps integer sums with the
+counts beneath them, so a coarser span is the exact merge of the finer spans within it. A line's
+is too, but for the last bits of its sum, which is a float.
 
 *Measured* on 2026-12-01 with a test of the app's input harness, run once and not kept: at the
 default window of 1,320 by 900 points the Overview's plots are 254.5 to 284 points wide, 509 to 568
@@ -848,18 +848,25 @@ such a reading needs a line of its own, whose summaries start with the files wri
 in each counter's own unit, a change and an elapsed time in nanoseconds. Two rates compare exactly
 by cross-multiplying in 128 bits. Sums of integers merge to the same value in any order, across
 runs and up into an hour. A line
-keeps the f64 its function computes, as its IEEE bits, and two of them compare by total order. A
-whole-Mac summary keeps only a first and a highest, never a sum, so a line's summaries merge to the
-same value in any order too. A reader makes the f64 it draws from the kept bits, so a summary's
-highest and a hold of the reading it kept give the same value.
+keeps the f64 its function computes, as its IEEE bits, and two of them compare by total order, so a
+summary's highest and a hold of the reading it kept give the same value. A line's sum is an f64
+too, whose last bits depend on the order it was added in. A build merges its inputs in one order,
+so the same inputs give the same file, and a mean over a real two hours came within 1 part in 10^15
+of the one its seconds give (*measured* on 2026-12-23).
 
 **For each whole-Mac line, including each CPU's:**
-- the first reading: the earliest second of the span its function gives a value for, by the
-  tie-break order above, so a line of a counter, which has no rate without an elapsed time, starts
-  at a run's second tick. A span with no such second has no first reading;
-- the highest reading, the earliest by that order where two are equal;
+- the count of its readings, the seconds its function gives a value for. A line of a counter has no
+  rate without an elapsed time, so it has no reading at a run's first tick;
+- the sum of those readings, so the mean is the sum over the count;
+- the highest reading, the earliest by the tie-break order above where two are equal;
 - the name of the highest reading: its wall second's offset in the file's minute or hour, its
   run, part and tick number.
+
+A line's column holds, for each instance, the instance and then each span: the count, and where it
+is not zero the sum and the highest as eight bytes each and the four parts of the name. A minute
+file's has the id `(4 << 56) | (1 << 32) | (2 << 16)` with the line's code. Files written by 0.7.3
+and before keep a first reading in place of the count and the sum, under ids with 1 where these have
+2. A reader and a build take that first reading for each of the span's seconds.
 
 **Each span's denominators belong to the file.** Each file keeps, for each ten-second span and
 each minute, the count of seconds it holds and the sum of their elapsed times, for the seconds that
@@ -970,7 +977,7 @@ remain gaps, and an existing ID never names a different measurement.
   newest hour for each uncovered hour, then individual minutes. A period can replace its
   children only when it reports no omissions, its listed minute generations match its
   source ranges, and the requested columns pass their checks. Verify the tick counts and
-  the identities of first readings and peaks before accepting the result. A failed
+  the identity of each peak before accepting the result. A failed
   attempt contributes no values or App totals. Its children can still supply them.
 - **Range edges.** Include a span exactly when its start is in the requested half-open
   interval. Use that whole span for machine readings, App totals and elapsed time, even
@@ -1153,7 +1160,8 @@ It checks, before any value is used:
   group and run;
 - second offsets never decreasing and under 60, and tick numbers increasing within a run;
 - every kept reading's name against its span (0 to 59 in a minute, 0 to 3,599 in an hour, 0 to
-  86,399 in a day), the file's seconds and its run table;
+  86,399 in a day), the file's seconds and its run table. A line's first reading, which files
+  written by 0.7.3 and before keep, is drawn without its name, so its name goes unchecked;
 - for a page's read, the machine facts: they decode, and each text among them, the model, the chip,
   the architecture and each performance level's name, is UTF-8, as the collector writes them, so a
   page never shows a name no Mac gave;

@@ -16,7 +16,7 @@ Pages, reader and results share one contract, so a fix inside the reader alone l
 
 Starting over isn't justified. The recorder's cost is mostly macOS calls any rewrite would repeat. The files answer quickly, readings reach the screen in about 16 ms, and the app launches in a quarter of a second.
 
-**Long-range charts mislead.** On ranges over about 1.6 hours at the default window size, whole-Mac lines are built from one sampled second per span. By my calculation over 20 real minutes, a day chart's samples put disk reads at 102 MB/s when the true mean was 28 MB/s.
+**Long-range charts misled until 23 December.** On ranges over about 1.6 hours at the default window size, whole-Mac lines were built from one sampled second per span. By my calculation over 20 real minutes, a day chart's samples put disk reads at 102 MB/s when the true mean was 28 MB/s. The files now keep each line's sum, so its chart draws the true mean. Spans recorded before then keep their sample until they expire.
 
 **What would change my mind**
 
@@ -42,7 +42,7 @@ I wrote my limits before opening the two earlier reviews. "Project" is the limit
 | Cold launch | 1 s | none | 197 to 242 ms | Pass |
 | Any reading, any grouping | 1 h in 100 ms, 24 h in 300 ms, 7 days in 1 s | none | The app can't ask. Prototype 23, 274 and 1,473 ms at worst | Fail |
 | New chart without new reader code | yes | none | 25 to 29 files | Fail |
-| Long ranges are exact, or say what they lose | yes | Peaks survive | Peaks survive, lines don't show the mean | Fail |
+| Long ranges are exact, or say what they lose | yes | Peaks survive | Peaks survive, and lines show the mean of what was recorded since 23 December | Pass |
 | Files and network by process | recorded | after trials | Trials only | Fail, with room to add them |
 | Smooth scrolling | one frame | none | Not measured | Unknown |
 
@@ -80,7 +80,7 @@ The prototype's top result matched the generator's known total. DuckDB took 10 m
 
 The prototype read only process readings in sealed minutes, from a warm cache. It didn't handle missing-data counts or the minute still being written.
 
-The [reader's lines](../recording_files/src/lines.rs#L33), the [App results](../recording_files/src/read/apps.rs#L77) and the [chart definitions](../desktop/src/live_projection.rs#L225) are the parts to replace. The wrong long-range means come from [summaries that keep only a first and a highest reading](recording-format.md). That fix is local: add the sum and the time it covers, then rebuild from the minute files.
+The [reader's lines](../recording_files/src/lines.rs#L33), the [App results](../recording_files/src/read/apps.rs#L77) and the [chart definitions](../desktop/src/live_projection.rs#L225) are the parts to replace. The wrong long-range means came from summaries that kept only a first and a highest reading. That fix was local: [they now keep a count and a sum](recording-format.md).
 
 ## The charts read well, but they are a fixed set
 
@@ -113,7 +113,7 @@ Costs are my estimates. One session is one agent thread, reviewers included. Fro
 | # | Change | Why | Cost | Risk | If skipped |
 | --- | --- | --- | --- | --- | --- |
 | 1 | One streaming query over process readings (reading, filter, group, range) with charts defined as data. Build the redesigned pages on it, then delete the old App ranking | Unplanned charts, peak memory | 40 to 80 sessions | Two read paths survive | The core goal stays out of reach. Ranking Apps before keeping them would fix the memory alone in 5 to 10 sessions |
-| 2 | Save true sums in whole-Mac summaries | Long ranges mislead | 10 to 20 sessions, 1 to 2 days | Hour and day files need rebuilding | Day and week charts stay wrong |
+| 2 | Save true sums in whole-Mac summaries | Long ranges mislead | Built on 23 December | Spans recorded before then keep their sample | Day and week charts stay wrong |
 | 3 | Cut the recorder: find the cause of the 13% minute. Reading the other temperature sensors once a minute rather than every ten seconds would have saved under 1% of it | Closed cost, and room for files | Up to 20 sessions, 3 days | The cause may be in process tracking | No room for open files |
 | 4 | Ship network bytes by process | Largest missing data, almost free | 10 to 20 sessions, 2 to 3 days | QUIC may be counted twice | "Who used the network?" has no answer |
 | 5 | Record open files as changes | Missing data | 30 to 60 sessions, about a week | Privacy, reused descriptors | "Who had this file open?" has no answer |
@@ -158,7 +158,7 @@ The reviewer got the evidence and the question without my verdict. It also kept 
 ## The owner chose the query, built with the redesigned pages
 
 1. **Add the query for process readings**, with the redesigned pages. It went into today's reader rather than replacing it. The [experiment](read-path-experiment.md) has the numbers.
-2. **Fix the long-range means** in the separate work on how charts are drawn.
+2. **Fix the long-range means.** The owner first left them to the separate work on how charts are drawn, then said yes to building them on 23 December.
 3. **Keep 5% as the only CPU limit, and record cycles beside it**, because cycles stay comparable whichever cores macOS picks. Storage stays at 1.5 GB a day, and reading speed comes before it. On 23 December the owner said, "if you're going to compromise in performance to get the size of the storage below the threshold, I would rather have performance back."
 4. **Turn on network bytes by process before open files.**
 5. **Read every temperature sensor once a second**, the rate of the whole app.

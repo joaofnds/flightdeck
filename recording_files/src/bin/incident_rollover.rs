@@ -98,7 +98,7 @@ fn compare(reader: &mut Reader, path: &Path, end: u64, probe: Probe) -> io::Resu
     for index in 0..points.count() {
         let span = Span {
             ticks: points.ticks(index),
-            first: points.value(index, probe.line),
+            mean: points.value(index, probe.line),
             peak: points.high(index, probe.line),
         };
         let previous = observed.insert(points.wall_second(index), span);
@@ -119,6 +119,7 @@ fn compare(reader: &mut Reader, path: &Path, end: u64, probe: Probe) -> io::Resu
 // Derive the reference directly from tick timestamps and values, without the summary builder.
 fn compare_exact(points: &Points, line: Line) -> (BTreeMap<u64, Span>, usize) {
     let mut spans = BTreeMap::<u64, Span>::new();
+    let mut values = BTreeMap::<u64, Vec<f64>>::new();
     let mut readings = 0_usize;
     for index in 0..points.count() {
         let name = points.place(index).name();
@@ -129,10 +130,14 @@ fn compare_exact(points: &Points, line: Line) -> (BTreeMap<u64, Span>, usize) {
             continue;
         };
         readings = readings.strict_add(1);
-        span.first.get_or_insert(value);
+        values.entry(start).or_default().push(value);
         if span.peak.is_none_or(|peak| value > peak.value) {
             span.peak = Some(High { value, name });
         }
+    }
+    for (start, values) in values {
+        let count = values.iter().fold(0.0, |count, _| count + 1.0);
+        spans.entry(start).or_default().mean = Some(values.iter().sum::<f64>() / count);
     }
     (spans, readings)
 }
@@ -151,7 +156,7 @@ struct Comparison {
 #[derive(Debug, Default, PartialEq)]
 struct Span {
     ticks: u64,
-    first: Option<f64>,
+    mean: Option<f64>,
     peak: Option<High>,
 }
 
@@ -161,7 +166,7 @@ impl Comparison {
             output,
             "{stage} line={:?} window={}..{} pixels={}/{} \
              ticks={} readings={} expected={} observed={} exact_gaps={:?} summary_gaps={:?} \
-             values=first/peak@second/ticks",
+             values=mean/peak@second/ticks",
             self.probe.line,
             self.end - HOUR_SECONDS,
             self.end,
@@ -211,10 +216,10 @@ fn report_value(span: Option<&Span>) -> String {
     let Some(span) = span else {
         return "missing".to_owned();
     };
-    match (span.first, &span.peak) {
-        (Some(first), Some(peak)) => {
+    match (span.mean, &span.peak) {
+        (Some(mean), Some(peak)) => {
             format!(
-                "{first}/{}@{}/{}",
+                "{mean}/{}@{}/{}",
                 peak.value, peak.name.wall_second, span.ticks
             )
         }
@@ -232,7 +237,7 @@ mod tests {
         // of which spans the reader currently returns while the files are open.
         let span = super::Span {
             ticks: 10,
-            first: Some(4.0),
+            mean: Some(4.0),
             peak: Some(High {
                 value: 7.0,
                 name: ReadingName {
@@ -283,7 +288,7 @@ mod tests {
                     (
                         *start,
                         span.ticks,
-                        span.first.unwrap(),
+                        span.mean.unwrap(),
                         peak.value,
                         peak.name.tick,
                     )
@@ -292,11 +297,11 @@ mod tests {
             assert_eq!(
                 spans,
                 [
-                    (1_800_000_020, 10, 1.0, 110.0, 9),
-                    (1_800_000_030, 10, 11.0, 120.0, 19),
-                    (1_800_000_040, 10, 21.0, 130.0, 29),
-                    (1_800_000_050, 10, 31.0, 140.0, 39),
-                    (1_800_000_060, 4, 41.0, 144.0, 43),
+                    (1_800_000_020, 10, 55.5, 110.0, 9),
+                    (1_800_000_030, 10, 65.5, 120.0, 19),
+                    (1_800_000_040, 10, 75.5, 130.0, 29),
+                    (1_800_000_050, 10, 85.5, 140.0, 39),
+                    (1_800_000_060, 4, 92.5, 144.0, 43),
                 ]
             );
         }
@@ -319,7 +324,14 @@ mod tests {
                 let start = span * 10;
                 let values = &comparison.expected[&(1_800_000_000 + u64::from(start))];
                 assert_eq!(values.ticks, 10);
-                assert_eq!(values.first, Some(f64::from((start + 1).max(2))));
+                // Each tick reads one more than its number, but for the peak of 100, and the first
+                // tick reads nothing.
+                let (sum, readings) = if span == 0 {
+                    (150, 9)
+                } else {
+                    (9 * start + 151, 10)
+                };
+                assert_eq!(values.mean, Some(f64::from(sum) / f64::from(readings)));
                 let tick = u64::from(start + 3);
                 assert_eq!(
                     values.peak,

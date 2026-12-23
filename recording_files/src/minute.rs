@@ -57,7 +57,7 @@ const SECOND_NS: u64 = 1_000_000_000;
 pub mod ids {
     use crate::convert::u64_from_usize;
     use crate::second::{COALITION_READINGS, PROCESS_READINGS, Series};
-    use crate::summary::MEASURES;
+    use crate::summary::{LineForm, MEASURES};
 
     pub const APPS: u64 = 1 << 56;
     pub const GROUPS: u64 = (1 << 56) | 1;
@@ -101,10 +101,14 @@ pub mod ids {
         (3 << 56) | TEN_SECONDS | u64_from_usize(measure)
     }
 
-    /// The summary column of line `code` of `crate::lines`.
+    /// The column of the summaries of line `code` of `crate::lines` in the form `form`.
     #[must_use]
-    pub fn line_summary(code: u16) -> u64 {
-        (4 << 56) | TEN_SECONDS | (1 << 16) | u64::from(code)
+    pub fn line_summary(form: LineForm, code: u16) -> u64 {
+        let section = match form {
+            LineForm::First => 1,
+            LineForm::Sum => 2,
+        };
+        (4 << 56) | TEN_SECONDS | (section << 16) | u64::from(code)
     }
 
     #[must_use]
@@ -133,7 +137,7 @@ pub mod ids {
         LineCounts,
         AppSummary { measure: usize },
         GroupSummary { measure: usize },
-        LineSummary { code: u16 },
+        LineSummary { form: LineForm, code: u16 },
         Seconds,
         GroupSeconds(usize),
         Programs,
@@ -203,7 +207,10 @@ pub mod ids {
         }
 
         let code = u16::try_from(id & 0xFFFF).ok()?;
-        (line_summary(code) == id).then_some(Column::LineSummary { code })
+        LineForm::ALL
+            .into_iter()
+            .find(|&form| line_summary(form, code) == id)
+            .map(|form| Column::LineSummary { form, code })
     }
 
     /// The whole-Mac series column `id` names.

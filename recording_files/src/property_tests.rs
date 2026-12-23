@@ -15,10 +15,13 @@ use crate::compression::{Compressor, Decompressor};
 use crate::crc::crc32c;
 use crate::frames::FramesWriter;
 use crate::lines::{CpuLevel, Line, LineCode};
+use crate::minute::ids::{self as minute_ids, Column};
 use crate::minute::{MINUTE_MAGIC, MinuteEncoder, MinuteFile};
 use crate::names::{day_of_date, minute_temp_name, period_temp_name, temporary_parse};
 use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader, OpenTables};
-use crate::period::{DayBuilder, HourBuilder, Period, PeriodFile, PeriodName, Rank};
+use crate::period::{
+    DayBuilder, HourBuilder, Period, PeriodFile, PeriodName, Rank, ids as period_ids,
+};
 use crate::second::{
     Absence, Attribution, EventKind, MachineValue, PROCESS_READINGS, PROGRAM_UNREAD,
     ProcessIdentity, RESIDENT_BYTES, Second, SecondCoalition, SecondEvent, SecondProcess, Tick,
@@ -27,6 +30,7 @@ use crate::second::{
 use crate::summary::MEASURES;
 use crate::test_files::{
     FACTS_TWO_LEVELS, columns_of, columns_written, minute_with_header, period_with_header,
+    sealed_with_firsts,
 };
 use crate::varint::{Cursor, Writer};
 
@@ -403,10 +407,23 @@ pub(crate) fn column_file_mutated(valid: &[u8], magic: [u8; 8], random: &mut Ran
 /// field's edge, or its value count one off, for a sweep that reaches every column's decoder,
 /// each with the id of the column it changed.
 pub(crate) fn column_files_swept(valid: &[u8], magic: [u8; 8]) -> Vec<(u64, Vec<u8>)> {
+    column_files_swept_of(valid, magic, |_| true)
+}
+
+/// The files `column_files_swept` makes from `valid` by changing a column whose id `wanted` takes.
+fn column_files_swept_of(
+    valid: &[u8],
+    magic: [u8; 8],
+    wanted: impl Fn(u64) -> bool,
+) -> Vec<(u64, Vec<u8>)> {
     let columns = columns_of(valid, magic);
     let mut files = Vec::new();
     for column in 0..columns.0.len() {
         let id = columns.0[column].id;
+        if !wanted(id) {
+            continue;
+        }
+
         for place in 0..columns.0[column].bytes.len().min(12) {
             for value in [0x00, 0x01, 0x7F, 0x80, 0xFF] {
                 let mut changed = columns.clone();
@@ -627,13 +644,13 @@ fn group_seconds_handed(
 }
 
 /// Checks that summaries a reader hands back of `line` are of an instance it has, and that each
-/// reading they keep is a finite float, which every reader takes.
-fn summaries_valid(line: LineCode, instance: u32, summaries: &[crate::summary::SeriesSummary]) {
+/// one's mean and highest are finite and none lacks one of the two.
+fn summaries_valid(line: LineCode, instance: u32, summaries: &[crate::summary::LineSummary]) {
     assert!(line.has(instance));
     for summary in summaries {
-        for named in [summary.first, summary.high].into_iter().flatten() {
-            assert!(named.reading.line_value().is_finite());
-        }
+        assert_eq!(summary.mean().is_some(), summary.high.is_some());
+        assert!(summary.mean().is_none_or(f64::is_finite));
+        assert!(summary.high.is_none_or(|high| high.value.is_finite()));
     }
 }
 
@@ -719,8 +736,8 @@ fn period_summaries_each_valid(
     if each.is_ok() {
         for (_, span, summary) in &handed {
             assert!(*span < period.spans(level));
-            for named in [summary.first, summary.high].into_iter().flatten() {
-                name_in_period(period, named.name, runs);
+            if let Some(high) = summary.high {
+                name_in_period(period, high.name, runs);
             }
         }
     }
@@ -771,8 +788,8 @@ fn period_readers(period: Period, bytes: &[u8]) {
                     assert_eq!(summaries.len(), spans);
                     summaries_valid(line, *instance, summaries);
                     for summary in summaries {
-                        for named in [summary.first, summary.high].into_iter().flatten() {
-                            name_in_period(period, named.name, runs);
+                        if let Some(high) = summary.high {
+                            name_in_period(period, high.name, runs);
                         }
                     }
                 }
@@ -937,8 +954,8 @@ fn period_column_reader(period: Period, bytes: &[u8], id: u64) {
                 let (line, _) = ids::line_of(level, id).unwrap();
                 if let Ok(summaries) = file.summaries(bytes, level, line) {
                     for summary in summaries.iter().flat_map(|(_, spans)| spans) {
-                        for named in [summary.first, summary.high].into_iter().flatten() {
-                            name_in_period(period, named.name, runs);
+                        if let Some(high) = summary.high {
+                            name_in_period(period, high.name, runs);
                         }
                     }
                 }
@@ -1080,6 +1097,39 @@ fn the_day_file_readers_survive_any_bytes() {
 }
 
 #[test]
+fn the_readers_survive_every_edge_value_of_a_line_of_first_readings() {
+    // Goal: the decoder of the lines Flightdeck 0.7.3 and before sealed, which kept a first
+    // reading in place of a sum, refuses or reads values at a field's edge.
+    // Method: write a minute, an hour and a day in that form, sweep the first bytes of each of
+    // their line columns through edge values, and every value count one off, and read each file.
+    let minute = sealed_with_firsts(&minute_file(), None, 7.0);
+    let minutes = column_files_swept_of(&minute, MINUTE_MAGIC, |id| {
+        matches!(minute_ids::column_of(id), Some(Column::LineSummary { .. }))
+    });
+    let mut reader = MinuteFile::with_room();
+
+    assert!(!minutes.is_empty());
+    for (case, (_, bytes)) in minutes.iter().enumerate() {
+        survives(u64::try_from(case).unwrap(), bytes, |bytes| {
+            minute_read_path(&mut reader, bytes);
+        });
+    }
+    for (period, valid) in [(Period::Hour, hour_file()), (Period::Day, day_file())] {
+        let older = sealed_with_firsts(&valid, Some(period), 7.0);
+        let files = column_files_swept_of(&older, period.magic(), |id| {
+            let mut levels = period.levels().iter();
+            levels.any(|&level| period_ids::line_of(level, id).is_some())
+        });
+        assert!(!files.is_empty());
+        for (case, (id, bytes)) in files.iter().enumerate() {
+            survives(u64::try_from(case).unwrap(), bytes, |bytes| {
+                period_column_reader(period, bytes, *id);
+            });
+        }
+    }
+}
+
+#[test]
 fn the_readers_survive_files_past_their_first_read() {
     // Goal: the loads that read the columns past a reader's first 64 KiB, at offsets a file
     // gives, refuse a crafted file as the first read does.
@@ -1162,21 +1212,37 @@ fn the_hour_build_survives_any_minute_files() {
     // another minute, and read the hour back.
     let valid = minute_file();
     let other = minute_with_header(&valid, |header| header.wall_minute += 1);
-    let mut random = Random(0x4B1D);
+    hour_build_survives(&valid, &other, 0x4B1D);
+}
+
+#[test]
+fn the_hour_build_survives_any_minute_files_of_first_readings() {
+    // Goal: as for any minute files, an hour's build over those Flightdeck 0.7.3 sealed, which
+    // kept a line's first reading in place of its sum.
+    // Method: as for any minute files, with the damage done to a minute in that form.
+    let valid = minute_file();
+    let other = minute_with_header(&valid, |header| header.wall_minute += 1);
+    hour_build_survives(&valid, &sealed_with_firsts(&other, None, 7.0), 0x4F73);
+}
+
+/// Builds an hour of `valid` and damaged copies of `other`, minute files of one hour, and reads
+/// each hour back.
+fn hour_build_survives(valid: &[u8], other: &[u8], seed: u64) {
+    let mut random = Random(seed);
     let mut builder = HourBuilder::hour();
     let mut hour = Vec::new();
 
     for case in 0..CASES {
         let bytes = match random.below(3) {
-            0 => damaged(&other, &mut random),
-            1 => column_file_mutated(&other, MINUTE_MAGIC, &mut random),
-            _ => minute_header_mutated(&other, &mut random),
+            0 => damaged(other, &mut random),
+            1 => column_file_mutated(other, MINUTE_MAGIC, &mut random),
+            _ => minute_header_mutated(other, &mut random),
         };
 
         survives(case, &bytes, |bytes| {
             hour.clear();
             let built = builder.build(
-                &[valid.as_slice(), bytes],
+                &[valid, bytes],
                 PeriodName {
                     start: MINUTE / 60,
                     stamp: 5,
@@ -1197,23 +1263,40 @@ fn the_day_build_survives_any_hour_files() {
     // header-mutated copy of another hour, and read the day back.
     let valid = hour_file();
     let other = period_with_header(&valid, Period::Hour, |header| header.start += 1);
+    day_build_survives(&valid, &other, 0xDA75);
+}
+
+#[test]
+fn the_day_build_survives_any_hour_files_of_first_readings() {
+    // Goal: as for any hour files, a day's build over those Flightdeck 0.7.3 built, which kept a
+    // line's first reading in place of its sum.
+    // Method: as for any hour files, with the damage done to an hour in that form.
+    let valid = hour_file();
+    let other = period_with_header(&valid, Period::Hour, |header| header.start += 1);
+    let other = sealed_with_firsts(&other, Some(Period::Hour), 7.0);
+    day_build_survives(&valid, &other, 0xD073);
+}
+
+/// Builds a day of `valid` and damaged copies of `other`, hour files of one day, and reads each
+/// day back.
+fn day_build_survives(valid: &[u8], other: &[u8], seed: u64) {
     let magic = Period::Hour.magic();
-    let mut random = Random(0xDA75);
+    let mut random = Random(seed);
     let mut builder = DayBuilder::day();
     let mut day = Vec::new();
 
     for case in 0..CASES {
         let bytes = match random.below(4) {
-            0 => damaged(&other, &mut random),
-            1 => column_file_mutated(&other, magic, &mut random),
-            2 => frames_row_mutated(&other, magic, &mut random),
-            _ => hour_header_mutated(&other, &mut random),
+            0 => damaged(other, &mut random),
+            1 => column_file_mutated(other, magic, &mut random),
+            2 => frames_row_mutated(other, magic, &mut random),
+            _ => hour_header_mutated(other, &mut random),
         };
 
         survives(case, &bytes, |bytes| {
             day.clear();
             let built = builder.build(
-                &[valid.as_slice(), bytes],
+                &[valid, bytes],
                 PeriodName {
                     start: MINUTE / 60 / 24,
                     stamp: 6,

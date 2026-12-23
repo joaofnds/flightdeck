@@ -64,7 +64,7 @@ impl Strip {
         Reader::new().read_at(recording, first..end, level, &mut points)?;
 
         let read = (0..points.count()).map(|index| {
-            let busy = points.drawn(index, Line::CpuBusy);
+            let busy = points.value(index, Line::CpuBusy);
             (
                 points.wall_second(index),
                 busy.and_then(|busy| busy.to_f32()),

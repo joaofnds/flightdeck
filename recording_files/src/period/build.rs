@@ -32,7 +32,9 @@ use crate::lines::{LINE_CODES_COUNT, LINES_MAX, LineCode};
 use crate::machine::Kind;
 use crate::minute::{MinuteFile, SPANS, SpanTotals};
 use crate::read_at::ReadAt;
-use crate::summary::{AppSummary, MEASURES, Name, Named, SeriesSummary, series_summary_encode};
+use crate::summary::{
+    AppSummary, LineForm, LineSummary, MEASURES, Name, Named, line_summary_encode,
+};
 use crate::varint::Writer;
 use crate::{ReadError, Refusal};
 
@@ -125,7 +127,7 @@ pub trait Input {
         &mut self,
         source: &S,
         line: LineCode,
-        each: impl FnMut(u32, usize, &SeriesSummary),
+        each: impl FnMut(u32, usize, &LineSummary),
     ) -> Result<(), ReadError>;
 }
 
@@ -238,7 +240,7 @@ impl Input for MinuteFile {
         &mut self,
         source: &S,
         line: LineCode,
-        each: impl FnMut(u32, usize, &SeriesSummary),
+        each: impl FnMut(u32, usize, &LineSummary),
     ) -> Result<(), ReadError> {
         self.summaries_each(source, line, each)
     }
@@ -357,7 +359,7 @@ impl Input for PeriodFile {
         &mut self,
         source: &S,
         line: LineCode,
-        each: impl FnMut(u32, usize, &SeriesSummary),
+        each: impl FnMut(u32, usize, &LineSummary),
     ) -> Result<(), ReadError> {
         self.summaries_each(source, Period::Day.input_level(), line, each)
     }
@@ -507,7 +509,7 @@ impl<I: Input> Inputs<I> {
         &mut self,
         source: &S,
         line: LineCode,
-        each: impl FnMut(u32, usize, &SeriesSummary),
+        each: impl FnMut(u32, usize, &LineSummary),
     ) -> Result<(), Refusal> {
         let read = self.reader.lines_each(source, line, each);
         self.noted(read)
@@ -563,7 +565,7 @@ pub struct PeriodBuilder<I: Input> {
     instances: Vec<u32>,
     line_instances: Vec<Range<usize>>,
     instances_read: Vec<bool>,
-    series: Vec<SeriesSummary>,
+    series: Vec<LineSummary>,
     /// For each kept input, the check of each of its owner columns, a measure of
     /// its Apps and then of its process groups each, in the order `owner_column` gives.
     owners_read: Vec<OwnerColumn>,
@@ -1136,7 +1138,7 @@ impl<I: Input> PeriodBuilder<I> {
         let mut failed = 0_u64;
         for (chunk_number, chunk) in line_instances.chunks(LINE_CHUNK_INSTANCES).enumerate() {
             series.clear();
-            series.resize(chunk.len().strict_mul(spans), SeriesSummary::default());
+            series.resize(chunk.len().strict_mul(spans), LineSummary::default());
             let gathered = kept.iter().zip(read.iter());
             for kept in gathered.filter(|&(_, &read)| read).map(|(kept, _)| kept) {
                 let runs = &run_map[kept.runs.clone()];
@@ -1153,7 +1155,7 @@ impl<I: Input> PeriodBuilder<I> {
                 Ok(number) => number,
                 Err(error) => unreachable!("a line's chunks number at most four: {error}"),
             };
-            let id = ids::line(level, line, chunk_number);
+            let id = ids::line(level, (LineForm::Sum, line), chunk_number);
             writer.column(out, id, FORM_SIGNED, |values| {
                 line_write_encode(chunk, (series, spans), values)
             })?;
@@ -1542,7 +1544,7 @@ impl PeriodKeys {
 /// instance and then its spans.
 fn line_write_encode(
     chunk: &[u32],
-    (series, spans): (&[SeriesSummary], usize),
+    (series, spans): (&[LineSummary], usize),
     values: &mut Writer<'_>,
 ) -> Result<usize, Refusal> {
     let mut written = 0_usize;
@@ -1551,7 +1553,7 @@ fn line_write_encode(
         written = written.strict_add(1);
         let row_spans = row.strict_mul(spans)..row.strict_add(1).strict_mul(spans);
         for summary in &series[row_spans] {
-            written = written.strict_add(series_summary_encode(summary, values)?);
+            written = written.strict_add(line_summary_encode(summary, values)?);
         }
     }
     Ok(written)
@@ -1565,7 +1567,7 @@ fn line_write_merge<I: Input, S: ReadAt + ?Sized>(
     source: &S,
     (kept, runs): (&Kept, &[u32]),
     (level, line): (Level, LineCode),
-    (chunk, series): (&[u32], &mut [SeriesSummary]),
+    (chunk, series): (&[u32], &mut [LineSummary]),
 ) -> Result<(), Refusal> {
     let period = I::OUTPUT;
     let spans = period.spans(level);
@@ -1574,18 +1576,11 @@ fn line_write_merge<I: Input, S: ReadAt + ?Sized>(
         let Ok(row) = chunk.binary_search(&instance) else {
             return;
         };
-        let renamed = SeriesSummary {
-            first: summary
-                .first
-                .map(|named| renamed(period, named, kept.place, runs)),
-            high: summary
-                .high
-                .map(|named| renamed(period, named, kept.place, runs)),
-        };
+        let renamed = summary.named(|name| renamed(period, name, kept.place, runs));
         let at = row
             .strict_mul(spans)
             .strict_add(period.span_of(level, kept.place, span));
-        series[at].merge(Kind::Float, &renamed);
+        series[at].merge(&renamed);
     })
 }
 
@@ -1631,9 +1626,10 @@ fn owners_write_merge<I: Input, S: ReadAt + ?Sized>(
             return;
         }
         let mut renamed_summary = *summary;
-        renamed_summary.high = summary
-            .high
-            .map(|named| renamed(period, named, kept.place, runs));
+        renamed_summary.high = summary.high.map(|high| Named {
+            reading: high.reading,
+            name: renamed(period, high.name, kept.place, runs),
+        });
         let at = row
             .strict_sub(chunk.start)
             .strict_mul(spans)
@@ -1689,18 +1685,17 @@ fn owners_emit(
 
 /// An input's name of a reading as the period names it: its offset in the period and its run's
 /// row in the period's run table.
-fn renamed(period: Period, mut named: Named, place: usize, runs: &[u32]) -> Named {
+fn renamed(period: Period, name: Name, place: usize, runs: &[u32]) -> Name {
     let input_seconds = u32_from_u64(period.input_seconds());
-    named.name = Name {
+    Name {
         offset: u32_from_usize(place)
             .strict_mul(input_seconds)
-            .strict_add(named.name.offset),
+            .strict_add(name.offset),
         // An input's decoder checks each name's run against its run table, which `runs` maps.
-        run: runs[usize_from_u32(named.name.run)],
-        part: named.name.part,
-        tick: named.name.tick,
-    };
-    named
+        run: runs[usize_from_u32(name.run)],
+        part: name.part,
+        tick: name.tick,
+    }
 }
 
 fn runs_insert(runs: &mut Vec<[u8; 16]>, run: &[u8; 16]) {

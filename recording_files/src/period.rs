@@ -20,13 +20,9 @@ use crate::convert::{u64_from_usize, usize_from_u64};
 use crate::frames::{Buffers, FrameIndex};
 use crate::level::Level;
 use crate::lines::{LINE_INSTANCES_MAX, LineCode};
-use crate::machine::Kind;
 use crate::minute::SpanTotals;
 use crate::read_at::ReadAt;
-use crate::summary::{
-    AppSummary, Name, Named, SERIES_SUMMARY_VALUES_MAX, SeriesSummary, series_summary_check,
-    series_summary_decode,
-};
+use crate::summary::{AppSummary, LINE_SUMMARY_VALUES_MAX, LineForm, LineSummary, Name, Named};
 use crate::varint::{Cursor, VARINT_BYTES_MAX, Writer};
 use crate::{ReadError, Refusal};
 
@@ -238,6 +234,7 @@ pub mod ids {
     use super::Part;
     use crate::level::Level;
     use crate::lines::LineCode;
+    use crate::summary::LineForm;
 
     pub const RUNS: u64 = 1 << 56;
     pub const APPS: u64 = 2 << 56;
@@ -267,25 +264,29 @@ pub mod ids {
             .find(|&level| id & (0xFF << 56) == block(level))
     }
 
-    /// The column of chunk `chunk` of the instances of whole-Mac line `line` at `level`, the
-    /// chunks of one next to each other.
+    /// The column of chunk `chunk` of the instances of whole-Mac line `line` at `level`, in the
+    /// form `form`, the chunks of one next to each other.
     #[must_use]
-    pub fn line(level: Level, line: LineCode, chunk: u16) -> u64 {
-        line_prefix(level) | (u64::from(line.code()) << 16) | u64::from(chunk)
+    pub fn line(level: Level, (form, line): (LineForm, LineCode), chunk: u16) -> u64 {
+        line_prefix(level, form) | (u64::from(line.code()) << 16) | u64::from(chunk)
     }
 
-    /// The bits every whole-Mac column at `level` shares.
-    fn line_prefix(level: Level) -> u64 {
-        block(level) | (1 << 48) | (1 << 32)
+    /// The bits every whole-Mac column at `level` in the form `form` shares.
+    fn line_prefix(level: Level, form: LineForm) -> u64 {
+        let section = match form {
+            LineForm::First => 1,
+            LineForm::Sum => 2,
+        };
+        block(level) | (1 << 48) | (section << 32)
     }
 
     /// The line and the chunk of a whole-Mac column at `level`, none for another column or for a
     /// line this build does not know.
     #[must_use]
     pub fn line_of(level: Level, id: u64) -> Option<(LineCode, u16)> {
-        if id & !0xFFFF_FFFF != line_prefix(level) {
-            return None;
-        }
+        LineForm::ALL
+            .into_iter()
+            .find(|&form| id & !0xFFFF_FFFF == line_prefix(level, form))?;
         let code = u16::try_from((id >> 16) & 0xFFFF).ok()?;
         let chunk = u16::try_from(id & 0xFFFF).ok()?;
         Some((LineCode::of(code)?, chunk))
@@ -505,10 +506,10 @@ const _: () = assert!(LINE_INSTANCES_MAX == 1_024);
 const _: () = assert!(LINE_CHUNKS_MAX == 4);
 const _: () = assert!(LINE_CHUNK_INSTANCES * 4 == 1_024);
 const _: () = assert!(
-    LINE_CHUNK_INSTANCES * (1 + ROW_SPANS_MAX * SERIES_SUMMARY_VALUES_MAX) <= COLUMN_VALUES_MAX
+    LINE_CHUNK_INSTANCES * (1 + ROW_SPANS_MAX * LINE_SUMMARY_VALUES_MAX) <= COLUMN_VALUES_MAX
 );
 const _: () = assert!(
-    LINE_CHUNK_INSTANCES * (1 + ROW_SPANS_MAX * SERIES_SUMMARY_VALUES_MAX) * VARINT_BYTES_MAX
+    LINE_CHUNK_INSTANCES * (1 + ROW_SPANS_MAX * LINE_SUMMARY_VALUES_MAX) * VARINT_BYTES_MAX
         <= COLUMN_BYTES_MAX
 );
 
@@ -865,9 +866,9 @@ impl PeriodFile {
         source: &(impl ReadAt + ?Sized),
         level: Level,
         line: LineCode,
-    ) -> Result<Vec<(u32, Vec<SeriesSummary>)>, ReadError> {
+    ) -> Result<Vec<(u32, Vec<LineSummary>)>, ReadError> {
         let spans = self.period.spans(level);
-        let mut summaries: Vec<(u32, Vec<SeriesSummary>)> = Vec::new();
+        let mut summaries: Vec<(u32, Vec<LineSummary>)> = Vec::new();
         self.line_chunks_decode(source, (level, line), &mut |instance, span, summary| {
             if span == 0 {
                 summaries.push((instance, Vec::with_capacity(spans)));
@@ -886,7 +887,7 @@ impl PeriodFile {
         source: &(impl ReadAt + ?Sized),
         level: Level,
         line: LineCode,
-        mut each: impl FnMut(u32, usize, &SeriesSummary),
+        mut each: impl FnMut(u32, usize, &LineSummary),
     ) -> Result<(), ReadError> {
         self.line_chunks_decode(source, (level, line), &mut |_, _, _| {})?;
         self.line_chunks_decode(source, (level, line), &mut each)
@@ -900,21 +901,41 @@ impl PeriodFile {
         &mut self,
         source: &(impl ReadAt + ?Sized),
         (level, line): (Level, LineCode),
-        each: &mut impl FnMut(u32, usize, &SeriesSummary),
+        each: &mut impl FnMut(u32, usize, &LineSummary),
     ) -> Result<(), ReadError> {
         let shape = Shape {
             period: self.period,
             level,
             runs: self.header.runs,
         };
+        let held = LineForm::ALL.into_iter().find(|&form| {
+            self.columns
+                .entry(ids::line(level, (form, line), 0))
+                .is_some()
+        });
+        let Some(form) = held else {
+            return Ok(());
+        };
         let mut last = None;
         for chunk in 0..LINE_CHUNKS_MAX {
-            let id = ids::line(level, line, chunk);
-            if self.columns.entry(id).is_none() {
+            let id = ids::line(level, (form, line), chunk);
+            let Some(&entry) = self.columns.entry(id) else {
                 return Ok(());
-            }
-            let (entry, bytes) = self.column(source, id)?;
-            line_decode(bytes, &entry, (line, shape), &mut last, each)?;
+            };
+            self.columns.column_read(
+                source,
+                &entry,
+                &mut self.decompressor,
+                &mut self.stored,
+                &mut self.output,
+            )?;
+            let column = LineColumn {
+                form,
+                line,
+                shape,
+                totals: self.header.totals(self.period, level),
+            };
+            line_decode(&self.output, &entry, column, &mut last, each)?;
         }
         Ok(())
     }
@@ -1298,16 +1319,31 @@ fn name_check(name: Name, span: usize, shape: Shape) -> Result<(), Refusal> {
     }
 }
 
-/// Decodes one chunk column of the summaries of `line`: each instance, increasing from `last`, the
-/// last of the chunks before it, and its spans.
+/// A chunk column of the summaries of `line` in the form `form`, whose spans total `totals`.
+#[derive(Clone, Copy)]
+struct LineColumn<'header> {
+    form: LineForm,
+    line: LineCode,
+    shape: Shape,
+    totals: &'header [SpanTotals],
+}
+
+/// Decodes one chunk column of a line: each instance, increasing from `last`, the last of the
+/// chunks before it, and its spans.
 fn line_decode(
     bytes: &[u8],
     entry: &Entry,
-    (line, shape): (LineCode, Shape),
+    column: LineColumn<'_>,
     last: &mut Option<u32>,
-    each: &mut impl FnMut(u32, usize, &SeriesSummary),
+    each: &mut impl FnMut(u32, usize, &LineSummary),
 ) -> Result<(), Refusal> {
-    let spans = shape.spans();
+    let LineColumn {
+        form,
+        line,
+        shape,
+        totals,
+    } = column;
+    assert_eq!(totals.len(), shape.spans());
     let mut cursor = Cursor::new(bytes);
     let mut read = 0_usize;
     for _instance in 0..LINE_CHUNK_INSTANCES {
@@ -1320,12 +1356,11 @@ fn line_decode(
         }
         *last = Some(instance);
         read = read.strict_add(1);
-        for span in 0..spans {
-            let (summary, values) = series_summary_decode(&mut cursor)?;
-            for named in [summary.first, summary.high].into_iter().flatten() {
-                name_check(named.name, span, shape)?;
+        for (span, totals) in totals.iter().enumerate() {
+            let (summary, values) = form.decode(&mut cursor, totals.seconds)?;
+            if let Some(high) = summary.high {
+                name_check(high.name, span, shape)?;
             }
-            series_summary_check(Kind::Float, &summary)?;
             each(instance, span, &summary);
             read = read.strict_add(values);
         }

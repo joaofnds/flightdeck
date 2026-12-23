@@ -146,8 +146,7 @@ left edge the line keeps its completed points until the curve through them scrol
 A chart breaks its line where a reading is missing,
 such as at a missed tick, and no mean reaches across the break, so each side of it draws the mean
 of its own readings in the span. The older readings of a chart that reaches back more than sixteen
-minutes stand ten seconds apart, and each covers its ten seconds. Each older reading of a chart by
-App is the App's mean over the seconds of its ten that the recording holds, while a chart of the
-whole Mac keeps the first reading of those ten seconds and the highest reading of the ten, so a
-peak stays findable as it ages. A chart of states fills each second a reading covers, and the cell
-of an older reading shows the highest state of its ten seconds.
+minutes stand ten seconds apart, and each covers its ten seconds. Each is the mean over the seconds
+of its ten that the recording holds, and a chart of the whole Mac also keeps the highest reading of
+the ten, so a peak stays findable as it ages. A chart of states fills each second a reading covers,
+and the cell of an older reading shows the highest state of its ten seconds.

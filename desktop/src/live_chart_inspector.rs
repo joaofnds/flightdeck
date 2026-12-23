@@ -1034,8 +1034,8 @@ fn chart_stack_total(panel: &Panel, view: Option<TimeWindow>) -> Option<SampleMa
         .collect();
     let extremes = lines.iter().find_map(|line| line.extremes.as_ref())?;
     let count = lines.iter().map(|line| line.values.len()).max()?;
-    // A summary keeps the first reading of each layer. Those can come from
-    // different ticks, so only its named stack reach measures a total.
+    // A summary keeps the mean of each layer. What the means add up to is not
+    // how far the stack reached, so only its named stack reach measures a total.
     let summaries = lines.iter().any(|line| line.layer.is_some());
 
     let mut maximum = None;

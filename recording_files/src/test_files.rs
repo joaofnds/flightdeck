@@ -7,8 +7,14 @@ use crate::bounds::FACTS_BYTES_MAX;
 use crate::column::{ColumnFile, ColumnFileWriter, FramesCounts, STORED_FRAMES};
 use crate::compression::Decompressor;
 use crate::facts::{Facts, Level, facts_encode};
-use crate::summary::{Named, SeriesSummary};
-use crate::varint::Writer;
+use crate::level;
+use crate::lines::LineCode;
+use crate::minute::MINUTE_MAGIC;
+use crate::period::Period;
+use crate::summary::{
+    High, LineForm, LineSummary, NAMED_VALUES, Name, Named, Reading, named_encode,
+};
+use crate::varint::{Cursor, Writer};
 
 /// Facts that pass their checks and name no fact, for a test that needs a file's facts but none
 /// of what they hold.
@@ -37,18 +43,18 @@ pub(crate) static FACTS_TWO_LEVELS: LazyLock<Vec<u8>> = LazyLock::new(|| {
     bytes
 });
 
-/// The summary of a span of a line that read `named`, computed apart from `SeriesSummary`'s own
-/// merge: its first is the reading of the earliest name, and its highest the highest value, of
-/// the earliest name among equals.
-pub(crate) fn span_summary(named: &[Named]) -> SeriesSummary {
-    let value = |one: &Named| f64::from_bits(one.reading.value.cast_unsigned());
-    SeriesSummary {
-        first: named.iter().copied().min_by_key(|one| one.name),
-        high: named.iter().copied().max_by(|left, right| {
-            value(left)
-                .total_cmp(&value(right))
-                .then(right.name.cmp(&left.name))
-        }),
+/// The summary of a span of a line that read `readings`, computed apart from `LineSummary`'s own
+/// merge: their count and sum, and the highest value, of the earliest name among equals.
+pub(crate) fn span_summary(readings: &[(Name, f64)]) -> LineSummary {
+    let highest = readings
+        .iter()
+        .max_by(|(left_name, left), (right_name, right)| {
+            left.total_cmp(right).then(right_name.cmp(left_name))
+        });
+    LineSummary {
+        count: u64::try_from(readings.len()).unwrap(),
+        sum: readings.iter().map(|(_, value)| value).sum(),
+        high: highest.map(|&(name, value)| High { value, name }),
     }
 }
 
@@ -128,6 +134,76 @@ pub(crate) fn columns_written((columns, fields): &Columns, magic: [u8; 8]) -> Op
     Some(bytes)
 }
 
+/// `sealed`, an hour or a day file of `period` or a minute file where it is none, as Flightdeck
+/// 0.7.3 sealed it: each span of a line kept the first of its readings, here `first`, in place of
+/// their count and sum.
+pub(crate) fn sealed_with_firsts(sealed: &[u8], period: Option<Period>, first: f64) -> Vec<u8> {
+    let magic = period.map_or(MINUTE_MAGIC, Period::magic);
+    let (mut columns, fields) = columns_of(sealed, magic);
+    let mut lines = 0;
+    for column in &mut columns {
+        let Some((id, spans)) = first_form_of(column.id, period) else {
+            continue;
+        };
+        lines += 1;
+        column.id = id;
+        (column.bytes, column.count) = firsts_written(&column.bytes, spans, first);
+    }
+    assert!(lines > 0, "the file keeps a line");
+    columns_written(&(columns, fields), magic).unwrap()
+}
+
+/// The id that column `id` of a line had before files kept a sum, and the spans of each of its
+/// rows, none for another column.
+fn first_form_of(id: u64, period: Option<Period>) -> Option<(u64, usize)> {
+    use crate::minute::{SPANS, ids as minute_ids};
+    use crate::period::ids;
+    let Some(period) = period else {
+        let minute_ids::Column::LineSummary { code, .. } = minute_ids::column_of(id)? else {
+            return None;
+        };
+        return Some((minute_ids::line_summary(LineForm::First, code), SPANS));
+    };
+    level::Level::ALL.into_iter().find_map(|level| {
+        let (line, chunk): (LineCode, u16) = ids::line_of(level, id)?;
+        let first = ids::line(level, (LineForm::First, line), chunk);
+        Some((first, period.spans(level)))
+    })
+}
+
+/// The rows of a line column `bytes` with `first` in place of each count and sum, and how many
+/// values they hold.
+fn firsts_written(bytes: &[u8], spans: usize, first: f64) -> (Vec<u8>, u32) {
+    let mut raw = vec![0; 1 << 20];
+    let mut writer = Writer::new(&mut raw);
+    let mut cursor = Cursor::new(bytes);
+    let mut count = 0;
+    while !cursor.is_empty() {
+        writer.unsigned(cursor.unsigned().unwrap()).unwrap();
+        count += 1;
+        for _ in 0..spans {
+            let (summary, _) = LineForm::Sum.decode(&mut cursor, u64::MAX).unwrap();
+            writer.unsigned(u64::from(summary.high.is_some())).unwrap();
+            count += 1;
+            let Some(high) = summary.high else {
+                continue;
+            };
+            for value in [first, high.value] {
+                let reading = Reading {
+                    value: value.to_bits().cast_signed(),
+                    elapsed: 1,
+                };
+                let name = high.name;
+                named_encode(Named { reading, name }, &mut writer).unwrap();
+                count += u32::try_from(NAMED_VALUES).unwrap();
+            }
+        }
+    }
+    let length = writer.length();
+    raw.truncate(length);
+    (raw, count)
+}
+
 /// `valid`, a minute file, with its header changed by `change`, every CRC made to match.
 pub(crate) fn minute_with_header(
     valid: &[u8],
@@ -164,7 +240,7 @@ pub(crate) fn minute_with_header(
 /// `valid`, a file of `period`, with its header changed by `change`, every CRC made to match.
 pub(crate) fn period_with_header(
     valid: &[u8],
-    period: crate::period::Period,
+    period: Period,
     change: impl FnOnce(&mut crate::period::PeriodHeader),
 ) -> Vec<u8> {
     use crate::period::{HeaderParts, PeriodFile, header_encode};

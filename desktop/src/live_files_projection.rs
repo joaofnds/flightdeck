@@ -970,7 +970,7 @@ impl Observations for FilesPoints<'_> {
 
         // A line's value is finite, and no line a page reads comes near an f32's largest, so
         // narrowing it only rounds.
-        let value = self.points.drawn(self.first + index, line);
+        let value = self.points.value(self.first + index, line);
         let evidence = self.points.evidence(self.first + index, line);
         Ok((value.and_then(|value| value.to_f32()), evidence))
     }

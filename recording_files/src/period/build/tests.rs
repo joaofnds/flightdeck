@@ -18,9 +18,10 @@ use crate::second::{
     Absence, Attribution, MachineValue, PROCESS_READINGS, ProcessIdentity, RESIDENT_BYTES, Second,
     SecondProcess, Series, Tick, USER_NS, Usage,
 };
-use crate::summary::{Name, Named, Reading, SeriesSummary};
+use crate::summary::{High, LineSummary, Name};
 use crate::test_files::{
-    CountingSource, FACTS_NONE, FACTS_TWO_LEVELS, columns_of, columns_written, span_summary,
+    CountingSource, FACTS_NONE, FACTS_TWO_LEVELS, columns_of, columns_written, period_with_header,
+    sealed_with_firsts, span_summary,
 };
 
 /// Wall hour 483,000, the first hour of wall day 20,125.
@@ -472,14 +473,8 @@ fn minutes_splitting_a_span() -> [Vec<u8>; 2] {
 /// second 47, which the later run reads.
 fn minutes_splitting_a_span_of_a_fan() -> [Vec<u8>; 2] {
     let fan = |offset: u64, second: &mut Second| {
-        let rpm: f64 = if offset == 47 { 2_500.0 } else { 1_000.0 };
-        second.machine.push(MachineValue {
-            series: Series {
-                reading: code("fan_rpm"),
-                instance: 0,
-            },
-            value: rpm.to_bits().cast_signed(),
-        });
+        let rpm = if offset == 47 { 2_500.0 } else { 1_000.0 };
+        second.machine.push(fan_speed(rpm));
     };
     [
         minute_file_reading((1, 0, HOUR * 60 + 4, &FACTS_NONE), 0..44, |_| vec![], fan),
@@ -488,10 +483,10 @@ fn minutes_splitting_a_span_of_a_fan() -> [Vec<u8>; 2] {
 }
 
 #[test]
-fn a_line_s_ten_seconds_keep_the_earlier_run_s_first_and_the_later_run_s_highest() {
-    // Goal: an hour keeps each drawn line's summary over every run that read the span, its
-    // first from the earlier run and its highest from the later, each with its second, so a
-    // chart of an hour draws the line and finds its peak (TASK-224 AC #1).
+fn a_line_s_ten_seconds_average_both_runs_and_keep_the_later_run_s_highest() {
+    // Goal: an hour keeps each drawn line's summary over every run that read the span, its mean
+    // over both and its highest from the later with its second, so a chart of an hour draws the
+    // line and finds its peak (TASK-224 AC #1).
     // Method: build the hour from two runs that split the span 4:40 to 4:50, the later one
     // reading fan 0's highest at 4:47, and read the fan's line of the span.
     let (bytes, _) = hour_built(HOUR, &minutes_splitting_a_span_of_a_fan());
@@ -506,30 +501,18 @@ fn a_line_s_ten_seconds_keep_the_earlier_run_s_first_and_the_later_run_s_highest
         .unwrap();
 
     let span = summaries[0].1[SPLIT_SPAN];
-    let (first, high) = (span.first.unwrap(), span.high.unwrap());
+    assert_eq!((span.count, span.sum), (10, 11_500.0));
     assert_eq!(
-        (first.reading.value, first.name),
-        (
-            1_000_f64.to_bits().cast_signed(),
-            Name {
-                offset: 4 * 60 + 40,
-                run: 0,
-                part: 0,
-                tick: 1_040
-            }
-        )
-    );
-    assert_eq!(
-        (high.reading.value, high.name),
-        (
-            2_500_f64.to_bits().cast_signed(),
-            Name {
+        span.high.unwrap(),
+        High {
+            value: 2_500.0,
+            name: Name {
                 offset: 4 * 60 + 47,
                 run: 1,
                 part: 0,
-                tick: 1_047
-            }
-        )
+                tick: 1_047,
+            },
+        }
     );
 }
 
@@ -652,7 +635,7 @@ fn a_day_merges_its_hours_into_hour_spans() {
 }
 
 #[test]
-fn a_day_keeps_a_line_s_first_and_highest_of_each_hour() {
+fn a_day_keeps_a_line_s_mean_and_highest_of_each_hour() {
     // Goal: a day keeps each drawn line's hour summary from its hour files, so a chart of a
     // month draws the line and still finds the second of its peak (TASK-224 AC #1).
     // Method: build hour 0 of the day from two runs of fan 0, the later one reading its highest
@@ -670,42 +653,107 @@ fn a_day_keeps_a_line_s_first_and_highest_of_each_hour() {
         )
         .unwrap();
     let span = summaries[0].1[0];
-    let (first, high) = (span.first.unwrap(), span.high.unwrap());
+    assert_eq!((span.count, span.sum), (60, 61_500.0));
     assert_eq!(
-        (first.reading.value, first.name),
-        (
-            1_000_f64.to_bits().cast_signed(),
-            Name {
-                offset: 4 * 60,
-                run: 0,
-                part: 0,
-                tick: 1_000
-            }
-        )
-    );
-    assert_eq!(
-        (high.reading.value, high.name),
-        (
-            2_500_f64.to_bits().cast_signed(),
-            Name {
+        span.high.unwrap(),
+        High {
+            value: 2_500.0,
+            name: Name {
                 offset: 4 * 60 + 47,
                 run: 1,
                 part: 0,
-                tick: 1_047
-            }
-        )
+                tick: 1_047,
+            },
+        }
     );
 }
 
 #[test]
-fn a_line_s_kept_spans_hold_the_first_and_the_highest_of_every_run_that_read_them() {
-    // Goal: each span an hour or a day keeps of a drawn line holds the first and the highest
-    // value `line_value` computes over every run that read the span, the highest named by its
-    // offset, run, part and tick, whatever seconds the runs read, missed or read twice
+fn an_hour_and_a_day_average_files_sealed_before_and_after_they_kept_a_sum() {
+    // Goal: the hour and the day of an update build from what both versions sealed, each file
+    // counting for the seconds it holds.
+    // Method: seal run 1's 44 seconds of fan 0 as Flightdeck 0.7.3 did, with 100 its first
+    // reading, and run 2's 16 seconds as today, build their hour, and a day of that hour and one
+    // 0.7.3 built, with 400 its first reading.
+    let [older, newer] = minutes_splitting_a_span_of_a_fan();
+    let older = sealed_with_firsts(&older, None, 100.0);
+    let hour_before = hour_built(HOUR + 1, &[minute_of_a_fan(HOUR + 1)]).0;
+    let hour_before = sealed_with_firsts(&hour_before, Some(Period::Hour), 400.0);
+
+    let (hour, hour_left_out) = hour_built(HOUR, &[older, newer]);
+    let (day, day_left_out) = day_built(&[hour.clone(), hour_before]);
+
+    let sums = |bytes: &[u8], period: Period, level: Level| {
+        let mut file = PeriodFile::read(bytes, period).unwrap();
+        let fan = LineCode::of(Line::FanSpeed(0).code()).unwrap();
+        let summaries = file.summaries(bytes, level, fan).unwrap();
+        let spans = summaries[0].1.iter();
+        spans
+            .filter(|span| span.count > 0)
+            .map(|span| (span.count, span.sum))
+            .collect::<Vec<_>>()
+    };
+    let both = (60, 44.0 * 100.0 + 15.0 * 1_000.0 + 2_500.0);
+    assert_eq!(hour_left_out, LeftOut::default());
+    assert_eq!(day_left_out, LeftOut::default());
+    assert_eq!(sums(&hour, Period::Hour, Level::Minute), [both]);
+    assert_eq!(
+        sums(&day, Period::Day, Level::Hour),
+        [both, (60, 60.0 * 400.0)]
+    );
+}
+
+#[test]
+fn a_day_leaves_out_a_first_reading_of_a_minute_without_seconds() {
+    // Goal: a damaged hour whose line keeps a reading no second took loses that line, and the
+    // recorder's build of the day goes on.
+    // Method: write an hour of one minute of fan 0 as Flightdeck 0.7.3 built it, move the
+    // minute's totals to the next minute, CRCs made to match, and build its day.
+    let hour = hour_built(HOUR, &[minute_of_a_fan(HOUR)]).0;
+    let hour = sealed_with_firsts(&hour, Some(Period::Hour), 400.0);
+    let hour = period_with_header(&hour, Period::Hour, |header| {
+        for totals in &mut header.totals {
+            let spans = totals.len() / 60;
+            totals[4 * spans..6 * spans].rotate_left(spans);
+        }
+    });
+
+    let (day, left_out) = day_built(&[hour]);
+
+    let day = PeriodFile::read(day.as_slice(), Period::Day).unwrap();
+    let fan = LineCode::of(Line::FanSpeed(0).code()).unwrap();
+    assert_eq!(day.line_codes(Level::Hour).find(|&line| line == fan), None);
+    // The fan's own line and the mean of the fans.
+    assert_eq!((left_out.inputs, left_out.columns), (0, 2));
+}
+
+/// Minute 4 of hour `hour`, read by run 1 with fan 0 at 1,000 rpm.
+fn minute_of_a_fan(hour: u64) -> Vec<u8> {
+    let fan = |_offset, second: &mut Second| second.machine.push(fan_speed(1_000.0));
+    minute_file_reading((1, 0, hour * 60 + 4, &FACTS_NONE), 0..60, |_| vec![], fan)
+}
+
+/// Fan 0 at `rpm`.
+fn fan_speed(rpm: f64) -> MachineValue {
+    MachineValue {
+        series: Series {
+            reading: code("fan_rpm"),
+            instance: 0,
+        },
+        value: rpm.to_bits().cast_signed(),
+    }
+}
+
+#[test]
+fn a_line_s_kept_spans_hold_the_mean_and_the_highest_of_every_run_that_read_them() {
+    // Goal: each span an hour or a day keeps of a drawn line counts, adds up and holds the highest
+    // of the values `line_value` computes over every run that read the span, the highest named by
+    // its offset, run, part and tick, whatever seconds the runs read, missed or read twice
     // (TASK-224 AC #1).
     // Method: random runs of the first ten minutes of an hour, each second reading two CPUs'
-    // ticks and a fan's speed from a few values, so values tie, sealed into minute files and
-    // built into the hour and its day, against each second's lines computed by `line_value`.
+    // ticks and a fan's speed from a few values, so values tie and add up exactly, sealed into
+    // minute files and built into the hour and its day, against each second's lines computed by
+    // `line_value`.
     let mut random = Random(0x11E5);
 
     for case in 0..64 {
@@ -842,7 +890,7 @@ fn line_spans_read(
     period: Period,
     level: Level,
     bytes: &[u8],
-) -> BTreeMap<(u16, u32), Vec<SeriesSummary>> {
+) -> BTreeMap<(u16, u32), Vec<LineSummary>> {
     let mut file = PeriodFile::read(bytes, period).unwrap();
     let lines: Vec<LineCode> = file.line_codes(level).collect();
     let mut spans = BTreeMap::new();
@@ -850,7 +898,7 @@ fn line_spans_read(
         let code = line.code();
         let summaries = file.summaries(bytes, level, line).unwrap();
         for (instance, summaries) in summaries {
-            if summaries.iter().any(|summary| summary.first.is_some()) {
+            if summaries.iter().any(|summary| summary.count > 0) {
                 spans.insert((code, instance), summaries);
             }
         }
@@ -858,16 +906,18 @@ fn line_spans_read(
     spans
 }
 
+/// What a line read in one span, each reading by its name.
+type SpanReadings = Vec<(Name, f64)>;
+
 /// The summaries of each line at `level` of `period` that `line_value` computes from the seconds
-/// of `runs`, whose run table lists them in order, by line code and instance: each span's first
-/// is its reading of the earliest name, and its highest its highest value, of the earliest name
-/// among equals.
+/// of `runs`, whose run table lists them in order, by line code and instance: how many readings
+/// each span has, their sum, and the highest value, of the earliest name among equals.
 fn line_spans_computed(
     period: Period,
     level: Level,
     runs: &[Vec<RunSecond>],
-) -> BTreeMap<(u16, u32), Vec<SeriesSummary>> {
-    let mut read: BTreeMap<(u16, u32), Vec<Vec<Named>>> = BTreeMap::new();
+) -> BTreeMap<(u16, u32), Vec<LineSummary>> {
+    let mut read: BTreeMap<(u16, u32), Vec<SpanReadings>> = BTreeMap::new();
     for (run, seconds) in (0..).zip(runs) {
         for second in seconds {
             let readings = SecondReadings::new(&second.tick, &second.machine, None, &[]);
@@ -882,13 +932,9 @@ fn line_spans_computed(
                 let Some(value) = line_value(line, &readings) else {
                     return;
                 };
-                let reading = Reading {
-                    value: value.to_bits().cast_signed(),
-                    elapsed: 1,
-                };
                 read.entry((line.code(), line.instance()))
                     .or_insert_with(|| vec![Vec::new(); period.spans(level)])[span]
-                    .push(Named { reading, name });
+                    .push((name, value));
             });
         }
     }
@@ -896,7 +942,10 @@ fn line_spans_computed(
         .map(|(line, spans)| {
             (
                 line,
-                spans.iter().map(|named| span_summary(named)).collect(),
+                spans
+                    .iter()
+                    .map(|readings| span_summary(readings))
+                    .collect(),
             )
         })
         .collect()
@@ -947,8 +996,8 @@ fn an_hour_of_a_minute_that_never_drew_a_line_counts_no_column_left_out() {
         .unwrap();
     assert_eq!(left_out, LeftOut::default());
     assert_eq!(watts.len(), 1);
-    assert_eq!(watts[0].1[4].first.unwrap().reading, Reading::line(80.0));
-    assert!(watts[0].1[5].first.is_none());
+    assert_eq!(watts[0].1[4].mean(), Some(80.0));
+    assert_eq!(watts[0].1[5].mean(), None);
 }
 
 #[test]
@@ -974,8 +1023,8 @@ fn a_day_of_an_hour_that_never_drew_a_line_counts_no_column_left_out() {
         .unwrap();
     assert_eq!(left_out, LeftOut::default());
     assert_eq!(watts.len(), 1);
-    assert_eq!(watts[0].1[0].first.unwrap().reading, Reading::line(80.0));
-    assert!(watts[0].1[1].first.is_none());
+    assert_eq!(watts[0].1[0].mean(), Some(80.0));
+    assert_eq!(watts[0].1[1].mean(), None);
 }
 
 #[test]

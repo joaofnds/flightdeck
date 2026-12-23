@@ -19,16 +19,12 @@ use crate::bounds::{
 };
 use crate::column::{CheckedColumns, ColumnFile, Entry};
 use crate::compression::Decompressor;
-use crate::convert::u64_from_usize;
+use crate::convert::{u64_from_usize, usize_from_u64};
 use crate::lines::{LINE_INSTANCES_MAX, LineCode};
-use crate::machine::Kind;
 use crate::read::Evidence;
 use crate::read_at::ReadAt;
 use crate::second::{MachineValue, Series};
-use crate::summary::{
-    AppSecond, AppSummary, Name, SeriesSummary, app_summary_decode, series_summary_check,
-    series_summary_decode,
-};
+use crate::summary::{AppSecond, AppSummary, LineForm, LineSummary, Name, app_summary_decode};
 use crate::varint::Cursor;
 use crate::{ReadError, Refusal};
 
@@ -249,7 +245,7 @@ impl MinuteFile {
             .entries()
             .iter()
             .filter_map(|entry| match ids::column_of(entry.id)? {
-                Column::LineSummary { code } => LineCode::of(code),
+                Column::LineSummary { code, .. } => LineCode::of(code),
                 _ => None,
             })
     }
@@ -261,12 +257,13 @@ impl MinuteFile {
         &mut self,
         source: &(impl ReadAt + ?Sized),
         line: LineCode,
-    ) -> Result<Vec<(u32, [SeriesSummary; SPANS])>, ReadError> {
-        let seconds = self.header.seconds;
-        let Some((entry, bytes)) = self.summary_column(source, line)? else {
+    ) -> Result<Vec<(u32, [LineSummary; SPANS])>, ReadError> {
+        let totals = self.header.spans;
+        let Some(form) = self.line_form(line) else {
             return Ok(Vec::new());
         };
-        Ok(summaries_gathered(bytes, &entry, seconds, line)?)
+        let (entry, bytes) = self.column(source, ids::line_summary(form, line.code()))?;
+        Ok(summaries_gathered(bytes, &entry, (form, line), &totals)?)
     }
 
     /// Hands `each` the summary of each instance of the line `line` over each span, once the whole
@@ -275,28 +272,23 @@ impl MinuteFile {
         &mut self,
         source: &(impl ReadAt + ?Sized),
         line: LineCode,
-        mut each: impl FnMut(u32, usize, &SeriesSummary),
+        mut each: impl FnMut(u32, usize, &LineSummary),
     ) -> Result<(), ReadError> {
-        let seconds = self.header.seconds;
-        let Some((entry, bytes)) = self.summary_column(source, line)? else {
+        let totals = self.header.spans;
+        let Some(form) = self.line_form(line) else {
             return Ok(());
         };
-        summaries_decode(bytes, &entry, seconds, line, &mut |_, _, _| {})?;
-        summaries_decode(bytes, &entry, seconds, line, &mut each).map_err(ReadError::from)
+        let (entry, bytes) = self.column(source, ids::line_summary(form, line.code()))?;
+        summaries_decode(bytes, &entry, (form, line), &totals, &mut |_, _, _| {})?;
+        summaries_decode(bytes, &entry, (form, line), &totals, &mut each).map_err(ReadError::from)
     }
 
-    /// The decompressed summary column of `line` and its entry, or none where the file holds no
-    /// column of it.
-    fn summary_column(
-        &mut self,
-        source: &(impl ReadAt + ?Sized),
-        line: LineCode,
-    ) -> Result<Option<(Entry, &[u8])>, ReadError> {
-        let id = ids::line_summary(line.code());
-        if self.columns.entry(id).is_none() {
-            return Ok(None);
-        }
-        self.column(source, id).map(Some)
+    /// The form the file keeps `line` in, none where it holds no column of it.
+    fn line_form(&self, line: LineCode) -> Option<LineForm> {
+        LineForm::ALL.into_iter().find(|&form| {
+            let id = ids::line_summary(form, line.code());
+            self.columns.entry(id).is_some()
+        })
     }
 
     /// The summaries of measure `measure` for each App of the file, or each process group, in
@@ -517,24 +509,24 @@ fn app_summary_id(measure: usize, groups: bool) -> u64 {
     }
 }
 
-/// Each instance of the summary column of `line` in a file of `seconds` seconds, with its six
-/// spans.
+/// Each instance of the summary column of `line` in a file whose spans total `totals`, with its
+/// six spans.
 fn summaries_gathered(
     bytes: &[u8],
     entry: &Entry,
-    seconds: usize,
-    line: LineCode,
-) -> Result<Vec<(u32, [SeriesSummary; SPANS])>, Refusal> {
-    let mut summaries: Vec<(u32, [SeriesSummary; SPANS])> = Vec::new();
+    line: (LineForm, LineCode),
+    totals: &[SpanTotals; SPANS + 1],
+) -> Result<Vec<(u32, [LineSummary; SPANS])>, Refusal> {
+    let mut summaries: Vec<(u32, [LineSummary; SPANS])> = Vec::new();
     summaries_decode(
         bytes,
         entry,
-        seconds,
         line,
+        totals,
         &mut |instance, span, summary| match summaries.last_mut() {
             Some(last) if last.0 == instance => last.1[span] = *summary,
             Some(_) | None => {
-                let mut spans = [SeriesSummary::default(); SPANS];
+                let mut spans = [LineSummary::default(); SPANS];
                 spans[span] = *summary;
                 summaries.push((instance, spans));
             }
@@ -543,14 +535,14 @@ fn summaries_gathered(
     Ok(summaries)
 }
 
-/// Decodes the summary column of `line` in a file of `seconds` seconds: each instance, in
-/// rising order, then its six spans.
+/// Decodes the summary column of `line`, in the form `form`, of a file whose spans total `totals`:
+/// each instance, in rising order, then its six spans.
 fn summaries_decode(
     bytes: &[u8],
     entry: &Entry,
-    seconds: usize,
-    line: LineCode,
-    each: &mut impl FnMut(u32, usize, &SeriesSummary),
+    (form, line): (LineForm, LineCode),
+    totals: &[SpanTotals; SPANS + 1],
+    each: &mut impl FnMut(u32, usize, &LineSummary),
 ) -> Result<(), Refusal> {
     let mut cursor = Cursor::new(bytes);
     let mut read = 0_usize;
@@ -565,12 +557,13 @@ fn summaries_decode(
         }
         last = Some(instance);
         read = read.strict_add(1);
-        for span in 0..SPANS {
-            let (summary, count) = series_summary_decode(&mut cursor)?;
-            summary_check(&summary, span, seconds)?;
-            series_summary_check(Kind::Float, &summary)?;
+        for (span, totals) in totals[..SPANS].iter().enumerate() {
+            let (summary, values) = form.decode(&mut cursor, totals.seconds)?;
+            if let Some(high) = summary.high {
+                name_check(high.name, span, usize_from_u64(totals.seconds))?;
+            }
             each(instance, span, &summary);
-            read = read.strict_add(count);
+            read = read.strict_add(values);
         }
     }
     if !cursor.is_empty() {
@@ -785,13 +778,6 @@ fn values_counted(read: usize, entry: &Entry) -> Result<(), Refusal> {
     } else {
         Err(Refusal)
     }
-}
-
-fn summary_check(summary: &SeriesSummary, span: usize, seconds: usize) -> Result<(), Refusal> {
-    for named in [summary.first, summary.high].into_iter().flatten() {
-        name_check(named.name, span, seconds)?;
-    }
-    Ok(())
 }
 
 /// Checks a kept reading's name against a ten-second span of a minute: its offset within the

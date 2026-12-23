@@ -1,6 +1,6 @@
 //! The summary of each line a page reads of the whole Mac (docs/recording-format.md,
 //! Summaries): each second's line values read by `crate::lines` from the whole-Mac values the
-//! first staging pass staged, kept as floats, the first and the highest of each span.
+//! first staging pass staged, kept as the count, the sum and the highest of each span.
 use std::io;
 use std::ops::Range;
 
@@ -11,17 +11,16 @@ use crate::column::Segments;
 use crate::convert::usize_from_u32;
 use crate::lines::counts::{Count, Counts};
 use crate::lines::{LINES_MAX, Line, SecondReadings, line_each, line_value};
-use crate::machine::Kind;
 use crate::minute::{SPANS, minute_offset};
 use crate::open_file::OpenTables;
 use crate::second::{Label, MachineValue, Series};
-use crate::summary::{Name, Named, Reading, SeriesSummary};
+use crate::summary::{LineSummary, Name};
 
-/// A line and the first and the highest of each of its six spans.
+/// A line and the summary of each of its six spans.
 #[derive(Clone, Copy)]
 pub(super) struct LineSpans {
     pub(super) line: Line,
-    pub(super) spans: [SeriesSummary; SPANS],
+    pub(super) spans: [LineSummary; SPANS],
 }
 
 /// The room a seal summarizes the lines in, taken at startup: where each staged series' values
@@ -191,14 +190,13 @@ fn summarize_add(
                 lines.len() < LINES_MAX,
                 "each line a file holds is one of LINES_MAX"
             );
-            let spans = [SeriesSummary::default(); SPANS];
+            let spans = [LineSummary::default(); SPANS];
             lines.insert(place, LineSpans { line, spans });
             place
         }
     };
-    let reading = Reading::line(value);
     let span = usize_from_u32(name.offset / 10);
-    lines[place].spans[span].add(Kind::Float, Named { reading, name });
+    lines[place].spans[span].add(value, name);
     Ok(())
 }
 

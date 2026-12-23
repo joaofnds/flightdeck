@@ -71,12 +71,10 @@ Each principle says how strong its support is. The sections after it give the de
    documentation says its default average "tends to smooth out graphs as you zoom out", and offers
    `.rollup(max)`. A span's mean is below its highest reading whenever the span holds a lower one,
    so a burst shorter than a span draws lower than it reached. For a whole-Mac chart's readings
-   older than sixteen minutes, Flightdeck keeps each ten seconds' highest reading for the Data
-   table and the chart of states, but the line draws only the first reading of the ten
-   (`charts.rs` never reads the highest), so a short burst can leave the line as it ages
-   (measured below). An averaged line keeps each line's highest reading findable in its Data
-   table (GLOSSARY.md, Peak), since a band beside the mean confused the owner (Options ruled
-   out).
+   older than sixteen minutes, Flightdeck keeps the mean of each ten seconds for the line and
+   their highest reading for the Data table and the chart of states. An averaged line keeps each
+   line's highest reading findable in its Data table (GLOSSARY.md, Peak), since a band beside the
+   mean confused the owner (Options ruled out).
 4. **A drawn point changes only when its own data changes.** This is inference from three
    findings, and no study tested it on a live chart. Motion and flicker are seen in under a
    quarter of a second and in peripheral vision (Healey; Heer and Robertson 2007: motion "is easily
@@ -85,12 +83,10 @@ Each principle says how strong its support is. The sections after it give the de
    25-11B, 5.9.1). A gradual change is the kind people miss (Simons and Rensink 2005), so a point
    that creeps up as its span fills hides the burst it stands for. The every-reading drawing,
    which the charts used until 2026-12-06, kept this promise only within its newest sixteen
-   minutes. At the 30 and 60 minute ranges, ten seconds leave the line together once the first of
-   them ages past sixteen minutes, and become one point, their first reading
-   (`EARLIER_STRIDE_SECONDS` in
-   [viewer/src/session/earlier.rs](../viewer/src/session/earlier.rs)), so points change at that
-   seam every ten seconds. The drawing of Decision 1 keeps a point's value from the frame it
-   appears in to the frame it leaves, away from that seam.
+   minutes. At the 30 and 60 minute ranges, it drew ten seconds as one point, their first reading,
+   once the first of them aged past sixteen minutes, so points changed at that seam every ten
+   seconds. The drawing of Decision 1 keeps a point's value from the frame it appears in to the
+   frame it leaves.
 5. **A scrolling chart moves smoothly.** The FAA says "Graphic objects that translate or rotate
    should do so smoothly without distracting or objectionable jitter, jerkiness, or ratcheting
    effects" (AC 25-11B, 5.9). A jump of one reading each second depends on the range. At 15
@@ -300,9 +296,11 @@ since the seam of the 30 and 60 minute ranges is sixteen minutes back (principle
 
 Short bursts older than the seam, measured over a 1-hour range at 270 points: a 5-second burst
 at 100% over a steady 20%, older than sixteen minutes, at each of the ten offsets within a
-ten-second stride. Drawn as Flightdeck draws it today, the first reading of each ten seconds,
-the line reaches 70% at 5 of the 10 offsets. Drawn through the first and the highest reading of
-each ten seconds, it reaches 70% at all 10.
+ten-second stride. Drawn as Flightdeck drew it until 2026-12-23, the first reading of each ten
+seconds, the line reaches 70% at 5 of the 10 offsets. Drawn through the first and the highest
+reading of each ten seconds, it reaches 70% at all 10. Drawn as it is now, the mean of each ten
+seconds, it rises at all 10, to 60% at 6 of them and to 44% or 52% at the rest (by arithmetic), and
+the Data table keeps the exact reading.
 
 Two timed checks with the owner, on 2026-12-06, compared drawings by the owner's answers to
 questions on recorded windows with a known event added. The first, on 15-minute windows, told none
@@ -464,8 +462,6 @@ things follow, the last two by inference:
      Data table and held readings use the recording's exact values throughout.
    - A span a missed tick splits draws each side's mean, so a reading alone between two missed
      ticks in one span draws as a curve of one point.
-   - At the 30 and 60 minute ranges, a span that crosses the sixteen-minute seam changes value
-     as its readings thin to each ten seconds' first (principle 4).
 
    Still open: the owner judges the line on the release build before the work is called done.
 

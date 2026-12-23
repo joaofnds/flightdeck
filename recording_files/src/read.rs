@@ -104,12 +104,9 @@ pub struct Points {
     spans: Vec<u64>,
     /// Contributing ticks, independent of which lines were measured on each tick.
     span_ticks: Vec<u64>,
-    /// Each point's value of each line, point by point, in the order of `lines`: a reading, or a
-    /// span's first reading.
+    /// Each point's value of each line, point by point, in the order of `lines`: a reading, or the
+    /// mean of a span's readings.
     values: Vec<Option<Sample>>,
-    /// The mean of the first readings of each span's minutes, in the order of `values`, empty
-    /// where no span is longer than a minute.
-    means: Vec<Option<f64>>,
     evidence: Vec<Evidence>,
     /// Each span's highest reading of each line, in the order of `values`, at a level of
     /// summaries.
@@ -200,11 +197,7 @@ pub struct ReadingName {
 }
 
 /// A span's highest reading of a line and the name of the reading that read it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct High {
-    pub value: f64,
-    pub name: ReadingName,
-}
+pub type High = crate::summary::High<ReadingName>;
 
 impl Points {
     /// Read thermal state and state changes alongside exact seconds.
@@ -234,7 +227,6 @@ impl Points {
             spans: Vec::new(),
             span_ticks: Vec::new(),
             values: Vec::new(),
-            means: Vec::new(),
             evidence: Vec::new(),
             highs: Vec::new(),
             facts: None,
@@ -699,22 +691,11 @@ impl Points {
             .any(|row| row[column].and_then(Sample::value).is_some())
     }
 
-    /// What `line`, which the points hold, reads at point `index`.
+    /// What `line`, which the points hold, reads at point `index`: its reading, or over a span the
+    /// mean of its readings.
     #[must_use]
     pub fn value(&self, index: usize, line: Line) -> Option<f64> {
         self.values[self.position(index, line)]?.value()
-    }
-
-    /// What a chart draws for `line`, which the points hold, at point `index`: its value, or over
-    /// a span longer than a minute the mean of its minutes' first readings. The files keep no mean
-    /// of a line, and one second stands badly for ten minutes. A sealed day keeps one reading for
-    /// each ten minutes, so its spans draw that one.
-    #[must_use]
-    pub fn drawn(&self, index: usize, line: Line) -> Option<f64> {
-        if self.level <= Level::Minute {
-            return self.value(index, line);
-        }
-        self.means[self.position(index, line)]
     }
 
     /// The original integer where a line keeps it. Summary points carry only floats.
@@ -830,7 +811,6 @@ impl Points {
         self.spans.clear();
         self.span_ticks.clear();
         self.values.clear();
-        self.means.clear();
         self.evidence.clear();
         self.highs.clear();
         self.facts = None;

@@ -1,5 +1,5 @@
 //! A read at a level of summaries (docs/recording-format.md, Which level a chart reads): each
-//! span's first and highest reading of each line, merged from the coarsest files that keep the
+//! span's mean and highest reading of each line, merged from the coarsest files that keep the
 //! span and, for the spans the files have not summarized yet, from the open files' seconds.
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -12,8 +12,8 @@ use super::open_cache::{POINT_BYTES_MAX, SharedBudget, allocated, charge, select
 use super::plan::Plan;
 use super::question::{Asked, Owners, Question};
 use super::{
-    DayListing, FileDecoder, FileFacts, Gap, High, Losses, Minute, Points, Reader, ReadingName,
-    Untaken, facts_newer, minute_seconds, of_file_facts,
+    DayListing, FileDecoder, FileFacts, Gap, Losses, Minute, Points, Reader, ReadingName, Untaken,
+    facts_newer, minute_seconds, of_file_facts,
 };
 use crate::Refusal;
 use crate::convert::{u64_from_usize, usize_from_u32};
@@ -22,63 +22,19 @@ use crate::level::Level;
 use crate::lines::counts::{self, Count};
 use crate::lines::{Line, LineCode};
 
-use crate::machine::Kind;
 use crate::minute::ids;
 use crate::minute::members::SelectedStatuses;
 use crate::names::FileName;
 use crate::period::{Period, PeriodFile, Source};
-use crate::summary::{Name, Named, Reading, SeriesSummary};
+use crate::summary::{LineForm, LineSummary, Name};
 use crate::{ReadAt, ReadError};
 
 mod rows;
 
 #[derive(Clone, Copy, Default)]
 struct LineSpan {
-    values: SeriesSummary<ReadingName>,
+    values: LineSummary<ReadingName>,
     count: Count,
-    minutes: MinuteReadings,
-}
-
-/// The first readings of the minutes of a span longer than one, whose mean a chart draws. A day
-/// file kept only its span's first reading, which counts once.
-#[derive(Clone, Copy, Default)]
-struct MinuteReadings {
-    sum: f64,
-    count: u32,
-}
-
-impl MinuteReadings {
-    fn of(value: f64) -> Self {
-        Self {
-            sum: value,
-            count: 1,
-        }
-    }
-
-    fn add(&mut self, other: Self) {
-        self.sum += other.sum;
-        self.count = self.count.strict_add(other.count);
-    }
-}
-
-impl LineSpan {
-    /// What this span adds to a longer one's mean.
-    fn minute_readings(&self) -> MinuteReadings {
-        if self.minutes.count > 0 {
-            return self.minutes;
-        }
-        self.values
-            .first
-            .map_or_else(MinuteReadings::default, |first| {
-                MinuteReadings::of(first.reading.line_value())
-            })
-    }
-
-    /// The mean of the first readings of the minutes the span holds.
-    fn mean(&self) -> Option<f64> {
-        let readings = self.minute_readings();
-        (readings.count > 0).then(|| readings.sum / f64::from(readings.count))
-    }
 }
 
 /// The spans of a read and, for each, the summary of each line of its points as far as the
@@ -215,14 +171,10 @@ impl Spans {
             self.add_ticks(start, ticks);
         }
 
-        let averages = self.level > Level::Minute;
         for (&start, summaries) in summaries {
             for (position, summary) in summaries.iter().enumerate() {
                 if let Some(target) = self.line(start, position) {
-                    if averages {
-                        target.minutes.add(summary.minute_readings());
-                    }
-                    target.values.merge(Kind::Float, &summary.values);
+                    target.values.merge(&summary.values);
                     target.count.merge(&summary.count)?;
                 }
             }
@@ -331,12 +283,10 @@ impl Spans {
         if let Some(facts) = &seconds.facts {
             facts_newer(&mut self.facts, facts);
         }
-        // An open file holds one minute, whose first reading alone counts, as once it is sealed.
-        let mut averaged = vec![self.level <= Level::Minute; self.lines.len()];
         for index in 0..seconds.count() {
             let name = seconds.place(index).name();
             self.add_ticks(name.wall_second, 1);
-            for (position, averaged) in averaged.iter_mut().enumerate() {
+            for position in 0..self.lines.len() {
                 let line = self.lines[position];
                 let Some(target) = self.line(name.wall_second, position) else {
                     continue;
@@ -346,17 +296,7 @@ impl Spans {
                     evidence: seconds.evidence(index, line),
                 })?;
                 if let Some(value) = seconds.value(index, line) {
-                    if !*averaged && value.is_finite() {
-                        target.minutes.add(MinuteReadings::of(value));
-                        *averaged = true;
-                    }
-                    target.values.add(
-                        Kind::Float,
-                        Named {
-                            reading: Reading::line(value),
-                            name,
-                        },
-                    );
+                    target.values.add(value, name);
                 }
             }
         }
@@ -381,18 +321,8 @@ impl Spans {
                     .strict_add(ticks.strict_sub(line.count.ticks));
                 points.evidence.push(evidence);
                 let summary = &line.values;
-                points.values.push(
-                    summary
-                        .first
-                        .map(|first| super::Sample::Value(first.reading.line_value())),
-                );
-                if points.level > Level::Minute {
-                    points.means.push(line.mean());
-                }
-                points.highs.push(summary.high.map(|high| High {
-                    value: high.reading.line_value(),
-                    name: high.name,
-                }));
+                points.values.push(summary.mean().map(super::Sample::Value));
+                points.highs.push(summary.high);
             }
         }
         points.facts = self.facts;
@@ -488,14 +418,10 @@ impl Spans {
         let valid = |name| sources_hold(sources, name);
         for line in self.summaries.values().flatten() {
             let summary = &line.values;
-            if summary.first.is_some() != (line.count.evidence.measured > 0) {
+            if (summary.count > 0) != (line.count.evidence.measured > 0) {
                 return Err(ReadError::Refused);
             }
-            if [summary.first, summary.high]
-                .into_iter()
-                .flatten()
-                .any(|entry| !valid(entry.name))
-            {
+            if summary.high.is_some_and(|high| !valid(high.name)) {
                 return Err(ReadError::Refused);
             }
         }
@@ -1164,10 +1090,12 @@ impl FileDecoder {
 /// summaries of its lines, and the owners and their summaries under each measure it ranks owners
 /// under. Include the tick column so a peak must name one of the recorded seconds.
 fn summaries_minute_columns(asked: Asked<'_>) -> Vec<u64> {
-    let mut columns: Vec<u64> = asked
-        .lines
-        .iter()
-        .map(|line| ids::line_summary(line.code()))
+    let mut columns: Vec<u64> = LineForm::ALL
+        .into_iter()
+        .flat_map(|form| {
+            let lines = asked.lines.iter();
+            lines.map(move |line| ids::line_summary(form, line.code()))
+        })
         .collect();
     columns.extend([ids::SECONDS, counts::MINUTE_COUNTS]);
     for (question, owners) in asked.saved() {
@@ -1242,7 +1170,7 @@ fn summaries_take(
     run_of: impl Fn(u32) -> [u8; 16],
     mut summaries_each: impl FnMut(
         LineCode,
-        &mut dyn FnMut(u32, usize, &SeriesSummary),
+        &mut dyn FnMut(u32, usize, &LineSummary),
     ) -> Result<(), ReadError>,
 ) -> Result<(), ReadError> {
     for (code, positions) in summaries_take_lines_by_code(&spans.lines) {
@@ -1254,7 +1182,7 @@ fn summaries_take(
                 .start
                 .strict_add(span_seconds.strict_mul(u64_from_usize(span)));
             assert!(seconds.contains(&span_start));
-            let named = summaries_take_named(summary, |name| ReadingName {
+            let named = summary.named(|name| ReadingName {
                 wall_second: seconds.start.strict_add(u64::from(name.offset)),
                 run: run_of(name.run),
                 part: name.part,
@@ -1263,7 +1191,7 @@ fn summaries_take(
             for &position in &positions {
                 if spans.lines[position].instance() == instance {
                     if let Some(target) = spans.line(span_start, position) {
-                        target.values.merge(Kind::Float, &named);
+                        target.values.merge(&named);
                     }
                 }
             }
@@ -1305,21 +1233,4 @@ fn summaries_take_lines_by_code(lines: &[Line]) -> BTreeMap<u16, Vec<usize>> {
         by_code.entry(line.code()).or_default().push(position);
     }
     by_code
-}
-
-/// `summary` with each name the one `name_of` gives.
-fn summaries_take_named(
-    summary: &SeriesSummary,
-    name_of: impl Fn(Name) -> ReadingName,
-) -> SeriesSummary<ReadingName> {
-    let named = |named: Option<Named>| {
-        named.map(|Named { reading, name }| Named {
-            reading,
-            name: name_of(name),
-        })
-    };
-    SeriesSummary {
-        first: named(summary.first),
-        high: named(summary.high),
-    }
 }

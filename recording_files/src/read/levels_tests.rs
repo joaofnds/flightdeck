@@ -10,7 +10,9 @@ use crate::lifecycle::harness::{Mac, Process, SECOND_NS, files, names, recording
 use crate::lifecycle::{Outcome, no_steps};
 use crate::lines::{CpuLevel, Line, SecondReadings, line_value};
 use crate::names::{FileName, name_parse};
+use crate::period::Period;
 use crate::second::Second;
+use crate::test_files::sealed_with_firsts;
 
 mod coverage;
 
@@ -22,14 +24,14 @@ const MORNING: u64 = 1_796_119_200;
 /// 2026-12-02 at 00:00 UTC.
 const MIDNIGHT: u64 = (MORNING / DAY + 1) * DAY;
 
-/// A span's first wall second, its first reading and its highest reading with that reading's
-/// name.
+/// A span's first wall second, the mean of its readings and its highest reading with that
+/// reading's name.
 type Span = (u64, Option<f64>, Option<(f64, ReadingName)>);
 
 #[test]
-fn ten_second_spans_of_sealed_minutes_keep_their_first_and_highest_reading() {
-    // Goal: a chart at the ten-second level draws each span's first reading and reaches its
-    // highest, named by the second, run, part and tick that read it, so a hold reaches it
+fn ten_second_spans_of_sealed_minutes_keep_their_mean_and_highest_reading() {
+    // Goal: a chart at the ten-second level draws the mean of each span's readings and reaches
+    // its highest, named by the second, run, part and tick that read it, so a hold reaches it
     // (TASK-224 AC #3; GLOSSARY.md Peak). Method: record two minutes and seal them, then read
     // the CPU busy share of those minutes at the ten-second level and compare it with the spans
     // of the seconds written.
@@ -163,6 +165,46 @@ fn ten_minute_and_hour_spans_of_an_ended_day_come_from_its_day_file() {
 
     let expected = reads.map(|(level, range)| (spans_of(&written, level, range), 4));
     assert_eq!(drawn, expected);
+}
+
+#[test]
+fn files_sealed_before_they_kept_a_sum_draw_their_first_reading_and_highest() {
+    // Goal: an update keeps the charts of the days before it, from each file and without reading
+    // every second again. Method: seal through midnight, write each file as Flightdeck 0.7.3
+    // sealed it, with 7 its first reading, and read each level across the day's two hours.
+    let scratch = Scratch::new("firsts-kept");
+    let path = recording_path(&scratch.0);
+    let written = recorded_across_midnight(&path);
+    for (directory, name) in files(&path) {
+        let period = match name_parse(&directory, &name) {
+            Ok(FileName::Minute { .. }) => None,
+            Ok(FileName::Hour { .. }) => Some(Period::Hour),
+            Ok(FileName::Day { .. }) => Some(Period::Day),
+            _ => continue,
+        };
+        let file = path.join(directory).join(name);
+        let sealed = std::fs::read(&file).unwrap();
+        std::fs::write(&file, sealed_with_firsts(&sealed, period, 7.0)).unwrap();
+    }
+    let range = MIDNIGHT - 2 * HOUR..MIDNIGHT;
+
+    for level in [
+        Level::TenSeconds,
+        Level::Minute,
+        Level::TenMinutes,
+        Level::Hour,
+    ] {
+        let mut points = Points::new(&[Line::CpuBusy]);
+        Reader::new()
+            .read_at(&path, range.clone(), level, &mut points)
+            .unwrap();
+
+        let mut expected = spans_of(&written, level, range.clone());
+        for (_, mean, _) in &mut expected {
+            *mean = Some(7.0);
+        }
+        assert_eq!(spans_drawn(&points, Line::CpuBusy), expected, "{level:?}");
+    }
 }
 
 #[test]
@@ -535,28 +577,36 @@ fn parts_named(path: &Path, written: &mut [(ReadingName, f64)]) {
     }
 }
 
-/// The spans of `level` that start within `range`, each with the first and the highest of the
+/// The spans of `level` that start within `range`, each with the mean and the highest of the
 /// readings `written` within it, the highest the earliest named of equal readings.
 fn spans_of(written: &[(ReadingName, f64)], level: Level, range: Range<u64>) -> Vec<Span> {
     let span = level.span_seconds();
-    let mut spans: Vec<Span> = Vec::new();
-    let mut sorted = written.to_vec();
-    sorted.sort_by_key(|(name, _)| *name);
-    for (name, value) in sorted {
-        let start = name.wall_second / span * span;
-        if !range.contains(&start) {
-            continue;
-        }
-        match spans.last_mut() {
-            Some((last, _, Some(high))) if *last == start => {
-                if value > high.0 {
-                    *high = (value, name);
-                }
-            }
-            _ => spans.push((start, Some(value), Some((value, name)))),
+    let mut readings: BTreeMap<u64, Vec<(ReadingName, f64)>> = BTreeMap::new();
+    for &(name, value) in written {
+        let start = name.wall_second / span * span; // floors to its span's start
+        if range.contains(&start) {
+            readings.entry(start).or_default().push((name, value));
         }
     }
-    spans
+    let span_of = |(start, readings): (u64, Vec<(ReadingName, f64)>)| {
+        let sum: f64 = readings.iter().map(|(_, value)| value).sum();
+        let count = u32::try_from(readings.len()).unwrap();
+        let (name, high) = (readings.into_iter())
+            .max_by(|left, right| left.1.total_cmp(&right.1).then(right.0.cmp(&left.0)))
+            .unwrap();
+        (
+            start,
+            Some(mean_rounded(sum / f64::from(count))),
+            Some((high, name)),
+        )
+    };
+    readings.into_iter().map(span_of).collect()
+}
+
+/// `mean` to a millionth, since a mean of floats rounds by the order they were added in, which
+/// differs between files of seconds, of minutes and of hours.
+fn mean_rounded(mean: f64) -> f64 {
+    (mean * 1e6).round() / 1e6
 }
 
 /// Each point's first wall second, what `line` reads there and the highest it reached.
@@ -565,7 +615,7 @@ fn spans_drawn(points: &Points, line: Line) -> Vec<Span> {
         .map(|index| {
             (
                 points.wall_second(index),
-                points.value(index, line),
+                points.value(index, line).map(mean_rounded),
                 points.high(index, line).map(|high| (high.value, high.name)),
             )
         })
