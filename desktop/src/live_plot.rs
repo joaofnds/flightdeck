@@ -12,11 +12,15 @@ use gpui::{
 use crate::chart_axes::TimeWindow;
 use crate::charts::{self, HeldCurves, Inspection, Scale};
 use crate::data::Panel;
-use crate::live_plot_glide::{Glide, Layers, Step, Travel, Turn};
+use crate::live_plot_glide::{Glide, Layers, Overlay, Step, Travel, Turn};
 
 #[cfg(test)]
 #[path = "live_plot_motion_tests.rs"]
 mod motion_tests;
+
+#[path = "live_plot_measured.rs"]
+mod measured;
+pub(crate) use measured::Measured;
 
 /// The most charts whose plots a page holds, well above the charts of every page together.
 const PLOTS_MAX: usize = 4096;
@@ -346,7 +350,7 @@ pub(crate) struct Plot {
     clock: Weak<PlotClock>,
     #[cfg(feature = "automation")]
     motion_frames: Rc<Cell<u64>>,
-    measured: Rc<Cell<Bounds<Pixels>>>,
+    measured: Rc<Measured>,
     curves: Rc<HeldCurves>,
     glide: Option<Rc<Glide>>,
     /// Whether nothing the window draws lies over the charts, so a layer may.
@@ -401,7 +405,7 @@ impl Plot {
     /// A plot entering mid-slide has no layout yet. Use the viewport for
     /// its first timer so a wide line cannot wait half a second to move.
     fn width(&self, window: &Window) -> Pixels {
-        let bounds = self.measured.get();
+        let bounds = self.measured.rest();
         if bounds.size.width == Pixels::ZERO {
             window.viewport_size().width
         } else {
@@ -438,6 +442,8 @@ impl Render for Plot {
             self.scale()
         };
         self.rendered_scale = scale;
+        self.measured
+            .slide(self.motion.filter(|_| matches!(frame, Frame::Slide { .. })));
         let turn = self.turn(frame);
         if turn.is_none()
             && let Some(glide) = &self.glide
@@ -486,6 +492,8 @@ pub(crate) struct Plots {
     /// Makes the layers that carry the charts, none where the window draws every step.
     layers: Option<Layers>,
     clear: bool,
+    /// Where the frame under way draws the tooltip of a chart, none while it draws none.
+    tooltip: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
 /// One timer per dashboard. All visible plots draw the same instant, at the cadence
@@ -572,6 +580,7 @@ impl Plots {
             curve_builds: Rc::new(Cell::new(0)),
             layers: None,
             clear: false,
+            tooltip: Rc::default(),
         }
     }
 
@@ -580,17 +589,35 @@ impl Plots {
         self.layers = Some(layers);
     }
 
+    /// Where a frame says it draws a chart's tooltip, which the layers leave room for.
+    pub(crate) fn tooltip_place(&self) -> Rc<Cell<Option<Bounds<Pixels>>>> {
+        Rc::clone(&self.tooltip)
+    }
+
     /// What ends a frame: it takes the layers of the charts the frame did not draw off the
-    /// window.
-    pub(crate) fn finish_frame(&self) -> impl Fn(&mut App) + 'static {
+    /// window, and has the others show the line at the pointer, `pointed` across every plot, and
+    /// leave room for the tooltip.
+    pub(crate) fn finish_frame(
+        &self,
+        pointed: impl Fn() -> Option<f32> + 'static,
+    ) -> impl Fn(&mut App) + 'static {
         let clock = Rc::clone(&self.clock);
+        let tooltip = Rc::clone(&self.tooltip);
         move |cx| {
             for held in clock.views.borrow().values() {
-                if !held.drawn
-                    && let Some(glide) = &held.glide
-                {
+                let Some(glide) = &held.glide else {
+                    continue;
+                };
+                if !held.drawn {
                     glide.hide(cx);
+                    continue;
                 }
+
+                let plot = charts::plot_bounds(held.view.read(cx).measured.rest());
+                glide.overlay(Overlay {
+                    cursor: pointed().map(|fraction| plot.left() + plot.size.width * fraction),
+                    tooltip: tooltip.get(),
+                });
             }
         }
     }
@@ -641,21 +668,19 @@ impl Plots {
             .filter(|(_, held)| held.drawn)
         {
             let plot = held.view.read(cx);
-            let measured = plot.measured.get();
+            let measured = plot.measured.rest();
             if measured.size.width == Pixels::ZERO {
                 continue;
             }
             let bounds = charts::plot_bounds(measured);
-            let offset = plot.rendered.offset(bounds.size.width);
-            let left = bounds.left() - offset;
             let limits = plot
                 .rendered_scale
                 .map(|scale| [scale.minimum, scale.maximum]);
             axes.insert(
                 id.clone(),
                 serde_json::json!({
-                    "left": f32::from(left),
-                    "right": f32::from(left + bounds.size.width),
+                    "left": f32::from(bounds.left()),
+                    "right": f32::from(bounds.right()),
                     "limits": limits,
                 }),
             );
@@ -670,6 +695,7 @@ impl Plots {
             held.follows = false;
             held.view.update(cx, |plot, _| {
                 plot.motion = None;
+                plot.measured.slide(None);
                 #[cfg(any(test, feature = "automation"))]
                 {
                     plot.rendered = Frame::Still;
@@ -694,7 +720,7 @@ impl Plots {
         let views = self.clock.views.borrow();
         let drawn = views.values().filter(|held| held.drawn);
         drawn
-            .map(|held| held.view.read(cx).measured.get().size.width)
+            .map(|held| held.view.read(cx).measured.rest().size.width)
             .filter(|&width| width > Pixels::ZERO)
             .reduce(Pixels::max)
     }
@@ -703,11 +729,11 @@ impl Plots {
     /// has kept precisely the last frame's plots and cleared their drawn flags.
     pub(crate) fn last_width(&self, id: &str, cx: &App) -> Option<Pixels> {
         let views = self.clock.views.borrow();
-        let bounds = views.get(id)?.view.read(cx).measured.get();
+        let bounds = views.get(id)?.view.read(cx).measured.rest();
         (bounds.size.width > Pixels::ZERO).then(|| charts::plot_bounds(bounds).size.width)
     }
 
-    /// Bounds and time axis from the same frame the pointer will hit.
+    /// The bounds and time axis of what the pointer will hit now.
     #[cfg(feature = "automation")]
     pub(crate) fn measured(
         &self,
@@ -717,8 +743,13 @@ impl Plots {
         let views = self.clock.views.borrow();
         let held = views.get(id).filter(|held| held.drawn)?;
         let plot = held.view.read(cx);
+        let now = cx.background_executor().now();
 
-        Some((plot.measured.get(), plot.shown.time?, plot.rendered))
+        Some((
+            plot.measured.at(now),
+            plot.shown.time?,
+            plot.measured.frame(now),
+        ))
     }
 
     /// The ids of the charts whose plots the last frame drew, those in view. Only the charts
@@ -736,6 +767,7 @@ impl Plots {
     pub(crate) fn begin_frame(&mut self, following: Option<Instant>, clear: bool) {
         self.following = following;
         self.clear = clear;
+        self.tooltip.set(None);
         if let Some(now) = following {
             // After all moving lines leave the viewport the clock stops ticking.
             if self.clock.timer.borrow().is_none() {
@@ -788,11 +820,7 @@ impl Plots {
     /// The plot that shows `shown`, and where it was laid out. The plot is the last frame's
     /// when it showed the same, and a new view otherwise, since a view notified while the
     /// window draws is drawn again only in the next frame.
-    pub(crate) fn plot(
-        &self,
-        shown: Shown,
-        cx: &mut App,
-    ) -> (AnyElement, Rc<Cell<Bounds<Pixels>>>) {
+    pub(crate) fn plot(&self, shown: Shown, cx: &mut App) -> (AnyElement, Rc<Measured>) {
         let mut views = self.clock.views.borrow_mut();
         let follows = self.following.is_some() && charts::slides(&shown.panel);
         let key = shown.key();
@@ -825,6 +853,8 @@ impl Plots {
             (Rc::default(), Rc::new(curves), None, self.glide(follows))
         };
 
+        // The page places the pointer on the new readings before the plot draws them.
+        measured.slide(motion);
         let previous = views
             .get(&key)
             .filter(|_| matches!(motion, Some(Motion::Advance { .. })))

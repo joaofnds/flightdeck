@@ -7,7 +7,7 @@ use gpui::{
 use num_traits::ToPrimitive;
 
 use super::board_view::plot_area;
-use super::{ChartLook, chart_line_value};
+use super::{ChartLook, chart_cursor, chart_line_value};
 use crate::chart_axes::clock;
 use crate::charts;
 use crate::charts::facts::{LineFacts, line_facts};
@@ -204,31 +204,19 @@ impl LiveDashboard {
         let mut shown = Shown::new(std::rc::Rc::clone(panel), inspection, width, time);
         shown.look = Look::Mini;
         shown.edge = self.plots.left_edge(&shown, cx);
-        let (plot, _) = self.plots.plot(shown, cx);
+        let (plot, measured) = self.plots.plot(shown, cx);
         let area = plot_area(bounds);
-        let cursor = cursor.map(|fraction| {
+
+        div().absolute().inset_0().child(
             div()
                 .absolute()
-                .left(bounds.left() + bounds.size.width * fraction)
-                .top(bounds.top())
-                .w(px(1.0))
-                .h(bounds.size.height)
-                .bg(charts::cursor_color())
-        });
-
-        div()
-            .absolute()
-            .inset_0()
-            .child(
-                div()
-                    .absolute()
-                    .left(area.left())
-                    .top(area.top())
-                    .w(area.size.width)
-                    .h(area.size.height)
-                    .child(plot),
-            )
-            .children(cursor)
+                .left(area.left())
+                .top(area.top())
+                .w(area.size.width)
+                .h(area.size.height)
+                .child(plot)
+                .child(chart_cursor(measured, cursor, self.chart_hover.clone())),
+        )
     }
 
     /// The sentence over the chart, and the lines that explain it.

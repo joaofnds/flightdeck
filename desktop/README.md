@@ -118,8 +118,8 @@ animation frame. Several plots can render in one window frame. `sliding_seconds`
 distance each moving line chart has left to travel in its last render, in seconds of chart
 time. An early reading can carry up to one unfinished second into the next slide. A stopped
 chart leaves the list. `gliding` gives the points left to travel now for each line chart a
-macOS layer carries, which requests no animation frame. The window draws every step itself
-while the pointer is over a chart or something lies over the page.
+macOS layer carries, which requests no animation frame. The window draws the charts itself
+while something other than the pointer's line and card lies over the page.
 A named action does what a press on its control does and takes no coordinates. While Settings
 or the process search stands in the page's place the window draws none of the page, so `chart`
 refuses, and an action on the page refuses and names the command that leaves. The table of Apps

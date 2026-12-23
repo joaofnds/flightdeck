@@ -12,6 +12,7 @@ use crate::live_plot::{Plots, Shown};
 enum Told {
     Moving(Travel),
     Hidden,
+    Overlaid(Overlay),
 }
 
 type Record = Rc<RefCell<Vec<Told>>>;
@@ -29,6 +30,10 @@ impl Layer for FakeLayer {
 
     fn hide(&self) {
         self.0.borrow_mut().push(Told::Hidden);
+    }
+
+    fn overlay(&self, overlay: Overlay, _: Place) {
+        self.0.borrow_mut().push(Told::Overlaid(overlay));
     }
 
     #[cfg(feature = "automation")]
@@ -50,6 +55,9 @@ struct Page {
     now: Instant,
     clear: bool,
     drawn: bool,
+    /// How far across the chart the pointer is.
+    pointed: Option<f32>,
+    tooltip: Option<Bounds<Pixels>>,
     /// Whether the page follows the newest second, which it does not until one arrives.
     following: bool,
 }
@@ -65,7 +73,9 @@ impl Render for Page {
                 .plot(shown((self.first, self.span), self.newest), cx);
             page = page.child(gpui::div().w(px(self.width + 8.0)).h(px(112.0)).child(plot));
         }
-        let finish = self.plots.finish_frame();
+        self.plots.tooltip_place().set(self.tooltip);
+        let pointed = self.pointed;
+        let finish = self.plots.finish_frame(move || pointed);
         page.child(gpui::canvas(|_, _, _| (), move |_, (), _, cx| finish(cx)).size(px(0.0)))
     }
 }
@@ -113,6 +123,8 @@ fn slide(clear: bool, cx: &mut gpui::TestAppContext) -> (gpui::Entity<Page>, Rec
             now: start,
             clear,
             drawn: true,
+            pointed: None,
+            tooltip: None,
             following: true,
         }
     });
@@ -146,6 +158,7 @@ fn events(record: &Record) -> Vec<&'static str> {
     let names = record.iter().map(|told| match told {
         Told::Moving(_) => "moving",
         Told::Hidden => "hidden",
+        Told::Overlaid(_) => "overlaid",
     });
     names.collect()
 }
@@ -195,6 +208,8 @@ fn a_chart_first_drawn_at_rest_glides_once_the_page_follows(cx: &mut gpui::TestA
             now: start,
             clear: true,
             drawn: true,
+            pointed: None,
+            tooltip: None,
             following: false,
         }
     });
@@ -379,4 +394,46 @@ fn a_slow_chart_draws_again_when_its_plot_is_resized(cx: &mut gpui::TestAppConte
     });
 
     assert_eq!(events(&record), ["moving"]);
+}
+
+#[gpui::test]
+fn a_layer_shows_the_line_at_the_pointer_and_leaves_room_for_the_tooltip(
+    cx: &mut gpui::TestAppContext,
+) {
+    // Goal: a chart glides on under the pointer with the pointer's line and tooltip in sight.
+    // Method: point halfway across a plot 600 points wide, with a tooltip over it, once a layer
+    // carries the chart.
+    let (page, record, _) = slide(true, cx);
+    let tooltip = Bounds::new(
+        gpui::point(px(312.0), px(20.0)),
+        gpui::size(px(216.0), px(80.0)),
+    );
+
+    change(&page, &mut visual(cx), |page| {
+        page.pointed = Some(0.5);
+        page.tooltip = Some(tooltip);
+    });
+
+    let left = crate::charts::PLOT_INSETS.left;
+    assert_eq!(
+        record.borrow()[1..],
+        [Told::Overlaid(Overlay {
+            cursor: Some(left + px(300.0)),
+            tooltip: Some(tooltip),
+        })]
+    );
+}
+
+#[gpui::test]
+fn a_layer_drops_the_line_and_the_gap_once_the_pointer_leaves(cx: &mut gpui::TestAppContext) {
+    // Goal: nothing of a hover stays on a chart after it ends. Method: point at the chart, then
+    // draw two frames without the pointer, the second of which has nothing to tell the layer.
+    let (page, record, _) = slide(true, cx);
+    change(&page, &mut visual(cx), |page| page.pointed = Some(0.5));
+    record.borrow_mut().clear();
+
+    change(&page, &mut visual(cx), |page| page.pointed = None);
+    change(&page, &mut visual(cx), |_| {});
+
+    assert_eq!(*record.borrow(), [Told::Overlaid(Overlay::default())]);
 }

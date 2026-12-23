@@ -296,8 +296,12 @@ impl LiveDashboard {
             .w(area.size.width)
             .h(area.size.height)
             .child(plot)
-            .child(chart_cursor(cursor, self.chart_hover.clone()))
-            .children(self.board_tooltip((panel, measured.get()), (index, cursor), cx));
+            .child(chart_cursor(
+                Rc::clone(&measured),
+                cursor,
+                self.chart_hover.clone(),
+            ))
+            .children(self.board_tooltip((panel, measured.rest()), (index, cursor), cx));
         // A chart being arranged is not read, so neither the pointer nor the keyboard stops at it.
         let chart = if self.edit().is_some() {
             chart.into_any_element()
@@ -688,7 +692,6 @@ impl LiveDashboard {
             .debug_selector(|| format!("chart-tooltip:{}", panel.id))
             .w(px(TOOLTIP_WIDTH))
             .p(px(10.0))
-            .rounded(px(8.0))
             .shadow_md()
             .bg(rgb(ink::RAISED))
             .border_1()

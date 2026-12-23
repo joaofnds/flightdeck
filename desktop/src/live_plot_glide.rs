@@ -1,7 +1,8 @@
 //! Carries a line chart between two readings without the window drawing. A plot draws its curves
 //! into a picture once a reading and hands it to a layer macOS moves, so the cost no longer
-//! follows how many steps a second takes. The window draws the curves itself whenever something
-//! it draws may lie over a chart, since a layer covers everything the window draws.
+//! follows how many steps a second takes. A layer covers everything the window draws, so it shows
+//! the pointer's line itself and leaves a gap where the tooltip lies, and the window draws the
+//! curves whenever something else may lie over a chart.
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -34,6 +35,15 @@ pub(crate) struct Place {
     /// The part of the window a scrolled page leaves in view.
     pub mask: Bounds<Pixels>,
     pub viewport: Size<Pixels>,
+}
+
+/// What the pointer shows over the charts, which a layer would cover were it not told.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Overlay {
+    /// Where the line at the pointer stands in the window.
+    pub cursor: Option<Pixels>,
+    /// The tooltip, which the window draws and the layer leaves room for.
+    pub tooltip: Option<Bounds<Pixels>>,
 }
 
 /// Where a picture stands for one step of its way.
@@ -93,6 +103,8 @@ pub(crate) trait Layer {
     /// Shows `scene` and sets it moving. False where macOS gave no picture.
     fn start(&self, scene: &Scene<'_>, travel: &Travel) -> bool;
     fn hide(&self);
+    /// Shows what `overlay` holds over a chart that lies at `place`.
+    fn overlay(&self, overlay: Overlay, place: Place);
     /// How far the picture on screen has left to travel now.
     #[cfg(feature = "automation")]
     fn remaining(&self) -> Option<f32>;
@@ -109,6 +121,9 @@ pub(crate) struct Glide {
     refused: Cell<bool>,
     lead: Cell<Pixels>,
     showing: Cell<bool>,
+    place: Cell<Option<Place>>,
+    /// The overlay the layer shows, and where its chart lay then.
+    overlaid: Cell<Option<(Overlay, Place)>>,
     /// None where the picture's points name no second.
     drawn: RefCell<Option<Drawn>>,
 }
@@ -121,6 +136,8 @@ impl Glide {
             refused: Cell::new(false),
             lead: Cell::new(Pixels::ZERO),
             showing: Cell::new(false),
+            place: Cell::new(None),
+            overlaid: Cell::new(None),
             drawn: RefCell::default(),
         }
     }
@@ -144,6 +161,7 @@ impl Glide {
 
     /// Moves the layer with its chart, where the page scrolled or was laid out again.
     fn place(&self, place: Place) {
+        self.place.set(Some(place));
         if let Some(layer) = &*self.layer.borrow() {
             layer.place(place, self.lead.get());
         }
@@ -166,6 +184,7 @@ impl Glide {
             unreachable!("a chart without a layer has just made one");
         };
 
+        self.place.set(Some(place));
         layer.place(place, scene.canvas.lead);
         self.lead.set(scene.canvas.lead);
         let started = layer.start(scene, travel);
@@ -176,6 +195,25 @@ impl Glide {
         }
         self.showing.set(started);
         started
+    }
+
+    /// Shows what `overlay` holds over the chart, once the frame has placed everything it draws.
+    pub(crate) fn overlay(&self, overlay: Overlay) {
+        if !self.showing.get() {
+            return;
+        }
+        let Some(place) = self.place.get() else {
+            unreachable!("a layer that shows a chart has a place");
+        };
+        let last = self.overlaid.replace(Some((overlay, place)));
+        let bare = last.is_none_or(|(last, _)| last == Overlay::default());
+        if last == Some((overlay, place)) || (bare && overlay == Overlay::default()) {
+            return;
+        }
+
+        if let Some(layer) = &*self.layer.borrow() {
+            layer.overlay(overlay, place);
+        }
     }
 
     /// Takes the chart off its layer once the window has drawn the frame under way, which shows

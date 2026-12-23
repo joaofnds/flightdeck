@@ -1,5 +1,5 @@
-//! The macOS layers that carry a chart: one that clips the curves to the plot, and one for the
-//! time labels beneath it. Call only on the window's main thread.
+//! The macOS layers that carry a chart: one that clips the curves to the plot, one for the time
+//! labels beneath it, and one for the line at the pointer. Call only on the window's main thread.
 use gpui::{Bounds, Pixels, Window, point, px};
 use num_traits::ToPrimitive;
 use objc2::MainThreadMarker;
@@ -7,17 +7,20 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_app_kit::NSView;
 use objc2_core_foundation::{CGFloat, CGPoint, CGRect, CGSize};
-use objc2_core_graphics::{CGColorSpace, CGImage, kCGColorSpaceSRGB};
+use objc2_core_graphics::{
+    CGColor, CGColorSpace, CGImage, CGMutablePath, CGPath, kCGColorSpaceSRGB,
+};
 use objc2_foundation::{NSArray, NSNumber, NSString};
 use objc2_quartz_core::{
-    CAAnimation, CAKeyframeAnimation, CALayer, CAMediaTiming, CATransaction, kCAAnimationDiscrete,
-    kCAFillModeBackwards,
+    CAAnimation, CAKeyframeAnimation, CALayer, CAMediaTiming, CAShapeLayer, CATransaction,
+    kCAAnimationDiscrete, kCAFillModeBackwards, kCAFillRuleEvenOdd,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use super::{Layer, Place, Scene, Travel};
+use super::{Layer, Overlay, Place, Scene, Travel};
 use crate::chart_axes::{LABEL_LINE, TIME_LABEL_TOP};
 use crate::charts::picture::{self, LABELS_MARGIN, Spaces};
+use crate::live_chart_view::inspector::TOOLTIP_RADIUS;
 
 const TRANSLATION: &str = "transform.translation.x";
 
@@ -28,6 +31,8 @@ const LEAVE_SECONDS: f64 = 0.05;
 pub(crate) struct NativeLayer {
     curves: Strip,
     labels: Strip,
+    /// The line at the pointer, over the curves.
+    cursor: Retained<CALayer>,
     spaces: Spaces,
     _main_thread: MainThreadMarker,
 }
@@ -54,11 +59,15 @@ impl NativeLayer {
             colors,
         };
 
-        let (curves, labels) = transaction(|| (Strip::new(&host), Strip::new(&host)));
+        let (curves, labels, cursor) = transaction(|| {
+            let strips = (Strip::new(&host), Strip::new(&host));
+            (strips.0, strips.1, cursor(&host))
+        });
 
         Ok(Box::new(Self {
             curves,
             labels,
+            cursor,
             spaces,
             _main_thread: main_thread,
         }))
@@ -68,12 +77,11 @@ impl NativeLayer {
 impl Layer for NativeLayer {
     fn place(&self, place: Place, lead: Pixels) {
         let plot = place.plot;
-        let top = plot.bottom() + px(TIME_LABEL_TOP);
-        let labelled = Bounds::from_corners(
-            point(plot.left() - LABELS_MARGIN, top),
-            point(plot.right() + LABELS_MARGIN, top + px(LABEL_LINE)),
+        let labelled = labelled(plot);
+        let row = Bounds::from_corners(
+            point(labelled.left() - lead, labelled.top()),
+            labelled.bottom_right(),
         );
-        let row = Bounds::from_corners(point(labelled.left() - lead, top), labelled.bottom_right());
         let drawn =
             Bounds::from_corners(point(plot.left() - lead, plot.top()), plot.bottom_right());
 
@@ -106,7 +114,27 @@ impl Layer for NativeLayer {
     fn hide(&self) {
         transaction(|| {
             for strip in [&self.curves, &self.labels] {
-                strip.leave();
+                leave(&strip.clip);
+            }
+            leave(&self.cursor);
+        });
+    }
+
+    fn overlay(&self, overlay: Overlay, place: Place) {
+        let plot = place.plot;
+        let line = overlay.cursor.map(|x| {
+            Bounds::from_corners(point(x, plot.top()), point(x + px(1.0), plot.bottom()))
+                .intersect(&place.mask)
+        });
+
+        transaction(|| {
+            self.cursor.setHidden(line.is_none());
+            if let Some(line) = line {
+                self.cursor.setFrame(framed(line, place));
+                part(&self.cursor, line, overlay.tooltip);
+            }
+            for (strip, clip) in [(&self.curves, plot), (&self.labels, labelled(plot))] {
+                part(&strip.clip, clip.intersect(&place.mask), overlay.tooltip);
             }
         });
     }
@@ -125,6 +153,7 @@ impl Drop for NativeLayer {
             for strip in [&self.curves, &self.labels] {
                 strip.clip.removeFromSuperlayer();
             }
+            self.cursor.removeFromSuperlayer();
         });
     }
 }
@@ -151,39 +180,15 @@ impl Strip {
     /// Clips to the part of `clip` in view, and lays the body where `body` is in the window.
     fn place(&self, clip: Bounds<Pixels>, body: Bounds<Pixels>, place: Place) {
         let clip = clip.intersect(&place.mask);
-        let up = |bounds: Bounds<Pixels>| place.viewport.height - bounds.bottom();
-        self.clip.setFrame(CGRect::new(
-            CGPoint::new(length(clip.left()), length(up(clip))),
-            CGSize::new(
-                length(clip.size.width.max(px(0.0))),
-                length(clip.size.height.max(px(0.0))),
-            ),
-        ));
+        self.clip.setFrame(framed(clip, place));
         self.body.setBounds(CGRect::new(
             CGPoint::new(0.0, 0.0),
             CGSize::new(length(body.size.width), length(body.size.height)),
         ));
         self.body.setPosition(CGPoint::new(
             length(body.left() - clip.left()),
-            length(up(body) - up(clip)),
+            length(clip.bottom() - body.bottom()),
         ));
-    }
-
-    /// Hides the strip after `LEAVE_SECONDS`.
-    fn leave(&self) {
-        let shown = CAKeyframeAnimation::animationWithKeyPath(Some(&NSString::from_str("hidden")));
-        let never: Retained<AnyObject> = Retained::into_super(Retained::into_super(
-            Retained::into_super(NSNumber::new_bool(false)),
-        ));
-        // SAFETY: The key path names a boolean, and so does the value.
-        unsafe {
-            shown.setValues(Some(
-                NSArray::from_retained_slice(&[never.clone(), never]).cast_unchecked(),
-            ));
-        }
-        shown.setDuration(LEAVE_SECONDS);
-        self.clip.setHidden(true);
-        animate(&self.clip, &shown, "leave");
     }
 
     /// Steps the body from where the slide stands to rest, which is where it lies without the
@@ -210,6 +215,102 @@ impl Strip {
         let motion = stepped("bounds.size.width", widths, travel.seconds);
         animate(&self.clip, &motion, "uncover");
     }
+}
+
+/// The row of time labels under a chart at `plot`.
+fn labelled(plot: Bounds<Pixels>) -> Bounds<Pixels> {
+    let top = plot.bottom() + px(TIME_LABEL_TOP);
+    Bounds::from_corners(
+        point(plot.left() - LABELS_MARGIN, top),
+        point(plot.right() + LABELS_MARGIN, top + px(LABEL_LINE)),
+    )
+}
+
+/// The hidden layer of the line at the pointer, in front of the ones `host` has.
+fn cursor(host: &CALayer) -> Retained<CALayer> {
+    let cursor = CALayer::new();
+    let ink = crate::charts::cursor_color();
+    let [red, green, blue, opacity] = [ink.r, ink.g, ink.b, ink.a].map(CGFloat::from);
+    cursor.setBackgroundColor(Some(&CGColor::new_srgb(red, green, blue, opacity)));
+    cursor.setMasksToBounds(true);
+    cursor.setHidden(true);
+    host.addSublayer(&cursor);
+    cursor
+}
+
+/// Leaves out of `layer`, which fills `bounds`, the part under `tooltip`.
+fn part(layer: &CALayer, bounds: Bounds<Pixels>, tooltip: Option<Bounds<Pixels>>) {
+    let Some(tooltip) = tooltip.filter(|tooltip| tooltip.intersects(&bounds)) else {
+        // SAFETY: A layer always works without a mask.
+        unsafe { layer.setMask(None) };
+        return;
+    };
+
+    let whole = Bounds::new(point(px(0.0), px(0.0)), bounds.size);
+    let gap = CGRect::new(
+        CGPoint::new(
+            length(tooltip.left() - bounds.left()),
+            length(bounds.bottom() - tooltip.bottom()),
+        ),
+        CGSize::new(length(tooltip.size.width), length(tooltip.size.height)),
+    );
+    let outline = CGMutablePath::new();
+    let radius = CGFloat::from(TOOLTIP_RADIUS);
+    // SAFETY: A null transform leaves the shapes as they are, and the tooltip is wider and taller
+    // than two of its corners.
+    unsafe {
+        CGMutablePath::add_rect(Some(&outline), std::ptr::null(), rect(whole));
+        CGMutablePath::add_rounded_rect(Some(&outline), std::ptr::null(), gap, radius, radius);
+    }
+
+    let mask = CAShapeLayer::new();
+    mask.setFrame(rect(whole));
+    mask.setContentsScale(layer.superlayer().map_or(1.0, |host| host.contentsScale()));
+    // SAFETY: QuartzCore exports the rule's name for the life of the process.
+    mask.setFillRule(unsafe { kCAFillRuleEvenOdd });
+    let outline: &CGPath = &outline;
+    mask.setPath(Some(outline));
+    // SAFETY: The mask is new, so no other layer has it.
+    unsafe { layer.setMask(Some(&mask)) };
+}
+
+/// Hides `layer` after `LEAVE_SECONDS`, where it shows.
+fn leave(layer: &CALayer) {
+    if layer.isHidden() {
+        return;
+    }
+
+    let shown = CAKeyframeAnimation::animationWithKeyPath(Some(&NSString::from_str("hidden")));
+    let never: Retained<AnyObject> = Retained::into_super(Retained::into_super(
+        Retained::into_super(NSNumber::new_bool(false)),
+    ));
+    // SAFETY: The key path names a boolean, and so does the value.
+    unsafe {
+        shown.setValues(Some(
+            NSArray::from_retained_slice(&[never.clone(), never]).cast_unchecked(),
+        ));
+    }
+    shown.setDuration(LEAVE_SECONDS);
+    layer.setHidden(true);
+    animate(layer, &shown, "leave");
+}
+
+/// Where `bounds` of the window lie in its view, whose origin is its lower left corner.
+fn framed(bounds: Bounds<Pixels>, place: Place) -> CGRect {
+    rect(Bounds::new(
+        point(bounds.left(), place.viewport.height - bounds.bottom()),
+        bounds.size,
+    ))
+}
+
+fn rect(bounds: Bounds<Pixels>) -> CGRect {
+    CGRect::new(
+        CGPoint::new(length(bounds.left()), length(bounds.top())),
+        CGSize::new(
+            length(bounds.size.width.max(px(0.0))),
+            length(bounds.size.height.max(px(0.0))),
+        ),
+    )
 }
 
 /// An animation that holds the number at `path` on each of `values` for its share of `seconds`.

@@ -93,31 +93,31 @@ fn the_live_crosshair_stays_at_the_pointer_during_a_slide(cx: &mut TestAppContex
 
 #[cfg(feature = "automation")]
 #[gpui::test]
-fn a_board_holds_still_under_the_pointer(cx: &mut TestAppContext) {
-    // Goal: a pointer left on a board costs one drawing a second. No layer can carry a chart
-    // under the pointer's line, so the window would draw every step of fifteen charts itself.
-    // Method: bring a second, which slides the charts in, then rest the pointer on one of them
-    // and bring another.
+fn a_board_glides_on_under_the_pointer(cx: &mut TestAppContext) {
+    // Goal: a board moves the same whether or not the user points at it. Method: rest the pointer
+    // on a chart in the middle of a second, bring the next one, and read what slides and which
+    // second is under the pointer as the slide brings the next one there.
     let mut harness = InputHarness::setup_route(cx, "everything");
     let driver = &mut harness.driver;
     driver.show_range(crate::time_range::Range::minutes(1));
-    let sliding = |driver: &InputDriver| {
-        driver.view.read_with(&driver.context, |page, cx| {
-            page.plots.sliding_seconds(cx).len()
-        })
-    };
-    driver.collect_later_readings(&[&[("soc_celsius", 0, 70.0)]]);
-    assert!(sliding(driver) > 0);
-
-    let position = driver.second_position("board-cpu-plot", 0.5);
+    let position = driver.second_position("board-cpu-plot", 57.5 / 60.0);
     driver.hover_position(position);
-    assert_eq!(sliding(driver), 0);
-    let recording = Recording::open(&driver.shown_recording()).unwrap();
-    let next = driver.clock_second.get();
-    append_readings(&recording, [3; 16], next, &[&[("soc_celsius", 0, 71.0)]]);
-    driver.pass_seconds(1);
+    let hovered = driver.page_shown_second().unwrap();
 
-    assert_eq!(sliding(driver), 0);
+    driver.collect_later_readings(&[&[("soc_celsius", 0, 70.0)]]);
+
+    let sliding = driver.view.read_with(&driver.context, |page, cx| {
+        page.plots.sliding_seconds(cx).len()
+    });
+    assert!(sliding > 1, "{sliding}");
+    assert_eq!(driver.page_shown_second(), Some(hovered));
+    let executor = driver.context.executor();
+    executor.advance_clock(std::time::Duration::from_millis(490));
+    driver.context.run_until_parked();
+    assert_eq!(driver.page_shown_second(), Some(hovered));
+    executor.advance_clock(std::time::Duration::from_millis(20));
+    driver.context.run_until_parked();
+    assert_eq!(driver.page_shown_second(), Some(hovered + 1));
     assert!(driver.reading_is_visible("chart-tooltip:board-cpu"));
     harness.teardown();
 }

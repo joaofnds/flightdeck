@@ -54,17 +54,19 @@ fn scrubbing_watched_seconds_checks_the_last_reading_after_the_pointer_stops(
     });
     assert!(reads(&context) > before);
 
-    // A board holds still under the pointer, so an append brings the next second under it, which
-    // is a preview of its own.
+    // An append slides the next second under the pointer, which is a preview of its own once it
+    // gets there.
     hover(&page, &mut context, MORNING + 1);
     append_run_readouts(&recording, [2; 16], MORNING + 3, [(70.0, 0)]);
     page.update(&mut context, LiveDashboard::files_chart_wake);
     context.run_until_parked();
     assert_eq!(newest_second(&page, &context), MORNING + 3);
-    assert_eq!(
-        page.read_with(&context, |page, _| page.shown_second()),
-        Some(MORNING + 2)
-    );
+    let shown =
+        |context: &VisualTestContext| page.read_with(context, |page, _| page.shown_second());
+    assert_eq!(shown(&context), Some(MORNING + 1));
+    context.executor().advance_clock(Duration::from_millis(510));
+    context.run_until_parked();
+    assert_eq!(shown(&context), Some(MORNING + 2));
     assert!(page.read_with(&context, |page, _| page.preview_awaiting_reply()));
     close_dashboard_window(&mut context, &page);
 }

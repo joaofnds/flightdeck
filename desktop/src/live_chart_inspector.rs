@@ -460,7 +460,16 @@ impl LiveDashboard {
     /// its plot where a key moved it.
     pub(super) fn tooltip_overlay(&self, fraction: f32, tooltip: gpui::Div) -> gpui::Div {
         // The padding keeps the pointer clear of the tooltip on whichever side it flips to.
-        let mut overlay = anchored().child(div().p(px(TOOLTIP_POINTER_GAP)).child(tooltip));
+        let place = self.plots.tooltip_place();
+        let measured = gpui::canvas(
+            move |bounds, _, _| place.set(Some(bounds)),
+            |_, (), _, _| {},
+        );
+        let tooltip = div()
+            .p(px(TOOLTIP_POINTER_GAP))
+            .child(tooltip.rounded(px(TOOLTIP_RADIUS)))
+            .child(measured.absolute().inset(px(TOOLTIP_POINTER_GAP)));
+        let mut overlay = anchored().child(tooltip);
         if let Some(pointer) = self.chart_pointer {
             overlay = overlay.position(pointer);
         }
@@ -474,6 +483,7 @@ impl LiveDashboard {
 }
 
 const TOOLTIP_POINTER_GAP: f32 = 12.0;
+pub(crate) const TOOLTIP_RADIUS: f32 = 8.0;
 /// What the Data table's row of `line` of `panel` says, beside what its selected second reads.
 /// The mean of a state's number is no state, so a chart of states gives none.
 fn chart_data_cells(

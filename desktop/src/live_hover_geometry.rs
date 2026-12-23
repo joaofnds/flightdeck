@@ -27,12 +27,7 @@ impl LiveDashboard {
         &self,
         source: SharedString,
         cx: &mut gpui::Context<Self>,
-        retarget: impl FnOnce(
-            &mut Self,
-            gpui::Bounds<Pixels>,
-            gpui::Point<Pixels>,
-            &mut gpui::Context<Self>,
-        ) + 'static,
+        retarget: impl FnOnce(&mut Self, gpui::Point<Pixels>, &mut gpui::Context<Self>) + 'static,
     ) -> Option<impl gpui::IntoElement> {
         use gpui::prelude::*;
         let preview = self.preview.as_ref()?;
@@ -76,7 +71,7 @@ impl LiveDashboard {
                             if resized
                                 || (this.pointer_inside_window() && this.charts_follow_newest())
                             {
-                                retarget(this, bounds, position, cx);
+                                retarget(this, position, cx);
                             }
                         }) {
                             Ok(()) => {}

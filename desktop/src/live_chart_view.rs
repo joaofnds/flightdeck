@@ -1,5 +1,4 @@
 use num_traits::ToPrimitive;
-use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -13,6 +12,7 @@ use crate::charts::{self, Inspection};
 use crate::data::Panel;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_hover::Origin;
+use crate::live_plot::Measured;
 use crate::live_projection::BOARD_PANELS_MAX;
 
 /// What a chart shows: the reading it inspects and that reading's index, and the window of the
@@ -213,7 +213,7 @@ impl LiveDashboard {
     fn chart_events(
         &self,
         chart: gpui::Div,
-        measured: Rc<Cell<Bounds<gpui::Pixels>>>,
+        measured: Rc<Measured>,
         panel: &Rc<Panel>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -232,7 +232,7 @@ impl LiveDashboard {
         &self,
         source: &SharedString,
         plot: Rc<PaintedPlot>,
-        measured: Rc<Cell<Bounds<gpui::Pixels>>>,
+        measured: Rc<Measured>,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let id = source.clone();
@@ -246,12 +246,8 @@ impl LiveDashboard {
             .children(self.reading_membership_observer(
                 source.clone(),
                 cx,
-                move |page, _, position, cx| {
-                    if plot.same_page(page)
-                        && let Some(target) = plot.target(page, measured.get(), position)
-                    {
-                        page.hover_reading_target(id, target, Instant::now(), cx);
-                    }
+                move |page, position, cx| {
+                    page.chart_hover_follow(id, (plot, measured), position, cx);
                 },
             ))
             .children(self.drag_band(source))
@@ -260,7 +256,7 @@ impl LiveDashboard {
     fn chart_hover_target(
         &self,
         panel: &Rc<Panel>,
-        measured: Rc<Cell<Bounds<gpui::Pixels>>>,
+        measured: Rc<Measured>,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let source = SharedString::from(panel.id.clone());
@@ -303,7 +299,7 @@ impl LiveDashboard {
                 } else {
                     this.chart_pointer = None;
                     if this.reading_keyboard_hover_retained(
-                        charts::plot_bounds(measured.get()),
+                        charts::plot_bounds(measured.rest()),
                         window,
                     ) {
                         return;
@@ -312,7 +308,8 @@ impl LiveDashboard {
 
                 let second = if *hovered {
                     this.chart_pointer = Some(window.mouse_position());
-                    chart_hover_second(this.view_window(), measured.get(), window.mouse_position())
+                    let bounds = measured.at(cx.background_executor().now());
+                    chart_hover_second(this.view_window(), bounds, window.mouse_position())
                 } else {
                     None
                 };
@@ -326,7 +323,7 @@ impl LiveDashboard {
         &mut self,
         source: &SharedString,
         plot: &PaintedPlot,
-        measured: &Cell<Bounds<gpui::Pixels>>,
+        measured: &Measured,
         position: gpui::Point<gpui::Pixels>,
         cx: &mut Context<Self>,
     ) {
@@ -335,15 +332,63 @@ impl LiveDashboard {
             return;
         }
 
-        self.drag_move(source, measured.get(), position.x, cx);
+        let bounds = measured.at(cx.background_executor().now());
+        self.drag_move(source, bounds, position.x, cx);
         if self.chart_pointer != Some(position) {
             self.chart_pointer = Some(position);
             cx.notify();
         }
-        if let Some(target) = plot.target(self, measured.get(), position) {
+        if let Some(target) = plot.target(self, bounds, position) {
             self.hover_reading_target(source.clone(), target, hovered_at, cx);
         } else {
             self.clear_reading_target(source, cx);
+        }
+    }
+
+    /// Shows the second the pointer at `position` is over, and the next one as the slide brings
+    /// it there, since no frame of the page comes between two readings to notice.
+    fn chart_hover_follow(
+        &mut self,
+        source: SharedString,
+        (plot, measured): (Rc<PaintedPlot>, Rc<Measured>),
+        position: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        if !plot.same_page(self) {
+            return;
+        }
+
+        let now = cx.background_executor().now();
+        if let Some(target) = plot.target(self, measured.at(now), position) {
+            self.hover_reading_target(source.clone(), target, Instant::now(), cx);
+        }
+        self.hover_crossing = measured.crossing(now, position.x).map(|delay| {
+            let timer = cx.background_executor().timer(delay);
+            cx.spawn(async move |page, cx| {
+                timer.await;
+                // The page has closed where it takes no update, and shows no hover then.
+                if let Some(page) = page.upgrade() {
+                    page.update(cx, |page, cx| {
+                        page.chart_hover_crossed(source, (plot, measured), cx);
+                    });
+                }
+            })
+        });
+    }
+
+    fn chart_hover_crossed(
+        &mut self,
+        source: SharedString,
+        plot: (Rc<PaintedPlot>, Rc<Measured>),
+        cx: &mut Context<Self>,
+    ) {
+        let hovered = self.reading_target_source() == Some(&source)
+            && self.reading_origin() == Some(Origin::Pointer);
+        if let Some(position) = self.chart_pointer
+            && hovered
+            && self.charts_follow_newest()
+        {
+            self.chart_hover_follow(source, plot, position, cx);
         }
     }
 
@@ -579,15 +624,17 @@ fn chart_hover_fraction(
     Some(f32::from(position.x - rect.origin.x) / f32::from(rect.size.width))
 }
 
-/// The cursor over a chart, while the pointer is over one or a second is pinned.
+/// The cursor over the chart `measured` lays out, while the pointer is over one or a second is
+/// pinned. A layer that carries the chart draws the cursor itself.
 fn chart_cursor(
+    measured: Rc<Measured>,
     fraction: Option<f32>,
     hover: Option<Rc<crate::live_dashboard::ChartHover>>,
 ) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, (), window, _| {
-            let Some(fraction) = fraction else {
+            let Some(fraction) = fraction.filter(|_| !measured.carried()) else {
                 return;
             };
             let rect = charts::plot_bounds(bounds);
@@ -611,7 +658,7 @@ fn chart_cursor(
 /// Lets a press on the plot start a drag, and its release anywhere end it.
 fn drag_input(
     plot: gpui::Stateful<gpui::Div>,
-    (source, measured): (SharedString, Rc<Cell<Bounds<gpui::Pixels>>>),
+    (source, measured): (SharedString, Rc<Measured>),
     cx: &mut Context<LiveDashboard>,
 ) -> gpui::Stateful<gpui::Div> {
     let (down_source, down_bounds) = (source.clone(), Rc::clone(&measured));
@@ -621,19 +668,22 @@ fn drag_input(
         gpui::MouseButton::Left,
         cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
             window.prevent_default();
-            this.drag_begin(&down_source, (down_bounds.get(), event), cx);
+            let bounds = down_bounds.at(cx.background_executor().now());
+            this.drag_begin(&down_source, (bounds, event), cx);
         }),
     )
     .on_mouse_up(
         gpui::MouseButton::Left,
         cx.listener(move |this, event: &gpui::MouseUpEvent, _, cx| {
-            this.drag_end(&up_source, (up_bounds.get(), event), cx);
+            let bounds = up_bounds.at(cx.background_executor().now());
+            this.drag_end(&up_source, (bounds, event), cx);
         }),
     )
     .on_mouse_up_out(
         gpui::MouseButton::Left,
         cx.listener(move |this, event: &gpui::MouseUpEvent, _, cx| {
-            this.drag_end(&source, (measured.get(), event), cx);
+            let bounds = measured.at(cx.background_executor().now());
+            this.drag_end(&source, (bounds, event), cx);
         }),
     )
 }

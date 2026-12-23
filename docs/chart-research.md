@@ -496,8 +496,9 @@ things follow, the last two by inference:
    - One picture serves the whole second. A new high moves the value axis at once rather than
      over a third of a second, and the bend before the new segment takes its final slope at
      once (Decision 2).
-   - A layer covers whatever the window draws. While a cursor, a menu, a help box or Settings
-     lies over the charts, the window draws every step itself, at its own cost.
+   - A layer covers whatever the window draws. The layer therefore draws the line at the pointer
+     itself and leaves a gap in the shape of the hover card, which the window draws. While a menu,
+     a help box or Settings lies over the charts, the window draws them.
    - The layer stays 50 ms after the window takes a chart back, since the chart would otherwise
      blink empty, so a moving line can look doubled for that long.
 
@@ -545,9 +546,13 @@ things follow, the last two by inference:
      is no longer hinted at by the empty room above the line, and pointing at it still reads it.
    - Pointing draws one line down every chart, with no second line across, which hid the layers
      of a chart this short.
-   - Under the pointer or a menu the charts step once a second instead of gliding. No layer can
-     carry a chart there (Decision 4), and with the window drawing each step of all fifteen, a
-     pointer left on a chart took 13% of a core. Stepping takes 2.3% to 2.6%.
+   - The charts glide on under the pointer. They stepped once a second there at first, since the
+     window drawing each step of all fifteen took 13% of a core, and the owner rejected the step on
+     2026-12-23 ("I want that also when the mouse is over the graph"). With the layers left in
+     place (Decision 4), a pointer resting on a chart took 4.9% to 5.4% of a core, against 4.4% to
+     5.1% for stepping and 3.2% to 3.7% with no pointer, all measured together on a busy Mac. The
+     page draws once more a second, when the slide brings the next second under the pointer.
+   - Under a menu the charts step once a second.
    - A chart that moves slowly keeps its picture until it would move by half a pixel or gains a
      point. Drawing all fifteen again each second, to move them a tenth of a pixel, took 3.1% of
      a core over one hour, and 2.1% this way.

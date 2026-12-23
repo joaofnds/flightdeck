@@ -53,7 +53,7 @@ pub struct Inspection {
 pub fn plot_without_cursor(
     panel: Rc<Panel>,
     inspection: Inspection,
-    measured: Rc<Cell<Bounds<Pixels>>>,
+    measured: Rc<crate::live_plot::Measured>,
     (time, look): (Option<TimeWindow>, crate::live_plot::Look),
     (edge, scale): (Rc<LeftEdge>, Option<Scale>),
     (held_curves, frame, turn): (
@@ -69,12 +69,13 @@ pub fn plot_without_cursor(
             let chart = plot_bounds(bounds);
             let mut axis = bounds;
             axis.origin.x += frame.offset(chart.size.width);
-            measured.set(axis);
+            measured.lay(bounds);
             let moving = plot_bounds(axis);
             crate::render_evidence::chart(&panel, inspection, chart, window);
             if let Some(scale) = scale.filter(|_| framed) {
                 paint_grid(chart, scale, window);
             }
+            measured.carry(false);
             if let (Some(turn), Some(scale)) = (&turn, scale) {
                 let subject = picture::Subject {
                     panel: &panel,
@@ -84,6 +85,7 @@ pub fn plot_without_cursor(
                     grid: &[],
                 };
                 if turn.paint(chart, &subject, window) {
+                    measured.carry(true);
                     return;
                 }
             }

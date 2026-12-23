@@ -112,6 +112,8 @@ pub struct LiveDashboard {
     /// Where the pointer stands over a plot, in window coordinates, which anchors the chart
     /// tooltip beside it. None while no plot is under the pointer.
     pub(crate) chart_pointer: Option<gpui::Point<gpui::Pixels>>,
+    /// Waits for the slide to bring the next second under the pointer.
+    pub(crate) hover_crossing: Option<gpui::Task<()>>,
     pub(crate) pointer: crate::live_hover::controller::PointerPlace,
     pub(crate) chart_inspector: Option<crate::live_chart_view::inspector::ChartInspector>,
     pub preview: Option<crate::live_hover::Preview>,
@@ -250,6 +252,7 @@ impl LiveDashboard {
             plots: crate::live_plot::Plots::new(),
             chart_hover: None,
             chart_pointer: None,
+            hover_crossing: None,
             pointer: crate::live_hover::controller::PointerPlace::InsideWindow,
             chart_inspector: None,
             preview: None,
@@ -860,7 +863,10 @@ impl LiveDashboard {
 
     /// Drawn last, so what it ends knows everything the frame drew.
     fn frame_end(&self) -> impl gpui::IntoElement + use<> {
-        let finish_plots = self.plots.finish_frame();
+        let hover = self.chart_hover.clone();
+        let finish_plots = self
+            .plots
+            .finish_frame(move || hover.as_ref()?.fraction.get());
 
         gpui::canvas(|_, _, _| (), move |_, (), _, cx| finish_plots(cx))
             .absolute()
@@ -898,19 +904,19 @@ impl LiveDashboard {
         }
     }
 
-    /// Whether the window draws nothing over the charts, neither a menu nor a cursor.
+    /// Whether the window draws nothing over the charts but the pointer's line and tooltip, which
+    /// a layer leaves room for.
     fn charts_clear(&self, cx: &gpui::App) -> bool {
         !self.settings.open
             && !self.native.time_menu_open
             && self.chart_inspector.is_none()
-            && self.chart_hover.is_none()
             && self.board.edit.is_none()
             && !crate::live_plot_glide::Cover::raised(cx)
     }
 
     /// Whether a new second slides the charts in rather than draw them where they come to rest.
-    /// Under the pointer or a menu no layer can carry a chart, and a window that drew every step
-    /// of a board's fifteen would cost several times the app's limit for as long as it lies there.
+    /// Under a menu no layer can carry a chart, and a window that drew every step of a board's
+    /// fifteen would cost several times the app's limit for as long as the menu lies there.
     fn charts_slide(&self, clear: bool) -> bool {
         clear && self.following_live_charts()
     }

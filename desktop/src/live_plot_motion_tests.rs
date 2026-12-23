@@ -182,7 +182,7 @@ fn a_line_entering_mid_slide_stays_with_its_neighbor_at_an_early_tick(
         let peak = |cx: &App| {
             ids.map(|id| {
                 let plot = clock.views.borrow()[id].view.read(cx);
-                let axis = charts::plot_bounds(plot.measured.get());
+                let axis = charts::plot_bounds(plot.measured.at(clock.now.get()));
                 axis.origin.x + axis.size.width * plot.shown.panel.positions.as_ref().unwrap()[1]
             })
         };
