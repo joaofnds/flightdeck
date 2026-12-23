@@ -167,10 +167,12 @@ Data table before opening the process search.
 `table PANEL_ID` opens a graph's Data table, as a press on the graph's title does, and `table none`
 closes it. Over the open table `hold-highest ROW_NAME` holds the second the row's highest reading
 was read at.
-`hover PANEL_ID SECOND` moves the pointer over that second of the chart. As Live advances,
-the next reading to pass under the pointer becomes the hovered one. Use `hold SECOND` to
-keep a particular reading. `hover none` takes the pointer out of the window. The window draws
-only the charts in view, so it refuses a chart below them, which `scroll X Y DELTA_Y` brings up.
+`hover PANEL_ID SECOND [HEIGHT_PERCENT]` moves the pointer over that second of the chart, that far
+up its plot or halfway. `page` answers the rows of the hover card under `hover_card`, from the top
+down, and the first is what the pointer lies on. As Live advances, the next reading to pass under
+the pointer becomes the hovered one. Use `hold SECOND` to keep a particular reading. `hover none`
+takes the pointer out of the window. The window draws only the charts in view, so it refuses a
+chart below them, which `scroll X Y DELTA_Y` brings up.
 `hold SECOND` holds a second as a click on a chart does, and
 `drag-range PANEL_ID FROM_SECOND TO_SECOND` shows the stretch between two seconds as Shift-dragging
 over the chart does. Each refuses a second outside the range the charts show.
@@ -581,7 +583,8 @@ interval again. **Back to** the page behind, or Escape, returns to the charts. S
 inspection share one background worker.
 
 Live charts keep scrolling under the pointer. The cursor stays with the pointer and every module
-shows the reading passing beneath it. Leaving the plot restores the live or paused selection. A
+shows the reading passing beneath it. The card beside the pointer starts with the layer or line
+the pointer lies on. Leaving the plot restores the live or paused selection. A
 click on a plot, or Return on a second the arrow keys reached, holds that reading instead: every
 page then shows it and marks it on each chart. A hover still shows the hovered second across the
 page, and leaving the plot returns to the held one, until Go to latest reading or another

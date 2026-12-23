@@ -733,6 +733,14 @@ impl Plots {
         (bounds.size.width > Pixels::ZERO).then(|| charts::plot_bounds(bounds).size.width)
     }
 
+    /// Where the plot of the chart `id` lies.
+    #[cfg(feature = "automation")]
+    pub(crate) fn rest(&self, id: &str, cx: &App) -> Option<Bounds<Pixels>> {
+        let views = self.clock.views.borrow();
+        let held = views.get(id).filter(|held| held.drawn)?;
+        Some(held.view.read(cx).measured.rest())
+    }
+
     /// The bounds and time axis of what the pointer will hit now.
     #[cfg(feature = "automation")]
     pub(crate) fn measured(
@@ -804,6 +812,30 @@ impl Plots {
         }
 
         Rc::default()
+    }
+
+    /// The line of the chart `id` that `pointer` lies on, as the chart stands at `now`.
+    pub(crate) fn pointed_line(
+        &self,
+        id: &str,
+        pointer: gpui::Point<Pixels>,
+        now: Instant,
+        cx: &App,
+    ) -> Option<usize> {
+        let views = self.clock.views.borrow();
+        let plot = views.get(id)?.view.read(cx);
+        let shown = &plot.shown;
+        let subject = charts::pointed::Subject {
+            panel: &shown.panel,
+            inspection: shown.inspection,
+            edge: &shown.edge,
+            scale: plot.scale(),
+        };
+        charts::pointed::pointed_line(
+            &subject,
+            charts::plot_bounds(plot.measured.at(now)),
+            pointer,
+        )
     }
 
     pub(crate) fn scale(&self, id: &str, cx: &App) -> Option<Scale> {

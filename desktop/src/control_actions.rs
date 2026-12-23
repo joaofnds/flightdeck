@@ -242,7 +242,8 @@ fn execute_hold_highest(
     Ok(Value::Null)
 }
 
-/// Moves the pointer over the requested second on the chart the window drew.
+/// Moves the pointer over the requested second on the chart the window drew, halfway up it or
+/// at the height asked for.
 fn execute_hover(
     words: &[&str],
     dashboard: &Entity<LiveDashboard>,
@@ -252,7 +253,15 @@ fn execute_hover(
     let id = word(words, 1)?;
     let shown = dashboard.read(cx);
     let second = second_shown(shown, word(words, 2)?)?;
-    let position = execute_hover_position(shown, id, second, window, cx)?;
+    let height = if words.len() > 3 {
+        super::number(words, 3)?
+    } else {
+        50.0
+    };
+    if !(0.0..100.0).contains(&height) {
+        return Err(format!("the height {height} is not from 0 up to 100"));
+    }
+    let position = execute_hover_position(shown, id, (second, height), window, cx)?;
 
     let (x, y) = (f32::from(position.x), f32::from(position.y));
     super::execute_move(
@@ -263,13 +272,13 @@ fn execute_hover(
     )
 }
 
-/// The point of the window inside the visible part of `second` on the chart `id`, and
-/// halfway down it. Refuses a chart whose plot the window does not draw there, as one the page
-/// has below what the window shows.
+/// The point of the window inside the visible part of `second` on the chart `id`, and `height`
+/// percent of the way up it. Refuses a chart whose plot the window does not draw there, as one
+/// the page has below what the window shows.
 fn execute_hover_position(
     dashboard: &LiveDashboard,
     id: &str,
-    second: u64,
+    (second, height): (u64, f32),
     window: &Window,
     cx: &App,
 ) -> Result<Point<Pixels>, String> {
@@ -280,7 +289,10 @@ fn execute_hover_position(
         .hover_fraction(axis, second)
         .ok_or_else(|| format!("the chart {id} has not drawn second {second} yet"))?;
     let plot = charts::plot_bounds(bounds);
-    let position = point(plot.origin.x + plot.size.width * fraction, plot.center().y);
+    let position = point(
+        plot.left() + plot.size.width * fraction,
+        plot.bottom() - plot.size.height * (height / 100.0),
+    );
     let viewport = Bounds::new(Point::default(), window.viewport_size());
     viewport
         .contains(&position)

@@ -47,6 +47,7 @@ impl LiveDashboard {
             "shown_second": self.shown_second(),
             "held_second": self.pinned_second(),
             "hover_second": self.chart_hover.as_ref().map(|hover| hover.second),
+            "hover_card": self.board_tooltip_shown(cx),
             "step_second": self.chart_stepped_second(),
             "board": board,
             "table": self.page_report_table(),

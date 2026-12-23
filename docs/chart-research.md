@@ -552,6 +552,10 @@ things follow, the last two by inference:
      place (Decision 4), a pointer resting on a chart took 4.9% to 5.4% of a core, against 4.4% to
      5.1% for stepping and 3.2% to 3.7% with no pointer, all measured together on a busy Mac. The
      page draws once more a second, when the slide brings the next second under the pointer.
+   - The hover card starts with what is under the pointer: the layer of a stack, the area of a
+     line, or else the nearest line. The owner asked for it on 2026-12-23 ("I want the top metric of
+     the table to be the thing that is under the mouse point"). The other lines keep their order, so
+     a row is found where it was. Above a stack the whole Mac stays first, since no App is there.
    - Under a menu the charts step once a second.
    - A chart that moves slowly keeps its picture until it would move by half a pixel or gains a
      point. Drawing all fifteen again each second, to move them a tenth of a pixel, took 3.1% of

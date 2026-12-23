@@ -648,15 +648,17 @@ impl LiveDashboard {
             .join("; ")
     }
 
-    /// The lines of `panel`, painted at `bounds`, a tooltip lists, the uppermost first. Of the
-    /// cores it names the one the pointer is on, or the busiest where a key moved the cursor.
+    /// The lines of `panel`, painted at `bounds`, a tooltip lists: the one the pointer is on, then
+    /// the others from the uppermost down. Of the cores it names only the one the pointer is on,
+    /// or the busiest where a key moved the cursor.
     fn board_tooltip_lines(
         &self,
         (panel, bounds): (&Panel, Bounds<Pixels>),
         index: Option<usize>,
+        cx: &gpui::App,
     ) -> Vec<usize> {
         let lines = 0..panel.lines.len().min(LINES_MAX);
-        match keyed(panel) {
+        let mut listed: Vec<usize> = match keyed(panel) {
             Keyed::Cores => {
                 let plot = charts::plot_bounds(bounds);
                 let levels = core_levels(panel);
@@ -670,7 +672,47 @@ impl LiveDashboard {
             Keyed::States => lines.collect(),
             // The rows stand as the layers do, the whole over the layers it is made of.
             _ => lines.rev().collect(),
+        };
+        let now = cx.background_executor().now();
+        let pointed = self
+            .chart_pointer
+            .and_then(|pointer| self.plots.pointed_line(&panel.id, pointer, now, cx));
+        if let Some(pointed) = pointed {
+            listed.sort_by_key(|line| *line != pointed);
         }
+        listed
+    }
+
+    /// The lines a tooltip of `panel`, painted at `bounds`, lists from the top down, each with
+    /// its value and what the tooltip says of it.
+    fn board_tooltip_rows(
+        &self,
+        (panel, bounds): (&Panel, Bounds<Pixels>),
+        index: Option<usize>,
+        cx: &gpui::App,
+    ) -> Vec<(usize, Option<f32>, String)> {
+        let format = self.board_format(&panel.id);
+        let lines = self.board_tooltip_lines((panel, bounds), index, cx);
+        let rows = lines.into_iter().map(|line| {
+            let value = self.chart_line_shown(panel, line, index).0;
+            let reading = line_state(panel, line, value).unwrap_or_else(|| format.reading(value));
+            (line, value, reading)
+        });
+        rows.collect()
+    }
+
+    /// The rows of the tooltip the page shows, from the top down, none while it shows none.
+    #[cfg(feature = "automation")]
+    pub(crate) fn board_tooltip_shown(&self, cx: &gpui::App) -> Option<Vec<String>> {
+        let id = self.reading_target_source()?;
+        let panel = self.panels.iter().find(|panel| panel.id == id.as_ref())?;
+        let bounds = self.plots.rest(id, cx)?;
+        let index = self.chart_inspection_index(panel);
+        let rows = self
+            .board_tooltip_rows((panel, bounds), index, cx)
+            .into_iter();
+        let rows = rows.map(|(line, _, reading)| format!("{} {reading}", panel.lines[line].name));
+        Some(rows.collect())
     }
 
     fn board_tooltip(
@@ -684,9 +726,9 @@ impl LiveDashboard {
         }
 
         let second = self.reading_target()?.second;
-        let format = self.board_format(&panel.id);
-        let rows = self.board_tooltip_lines((panel, bounds), index).into_iter();
-        let rows = rows.map(|line| (line, &panel.lines[line]));
+        let rows = self
+            .board_tooltip_rows((panel, bounds), index, cx)
+            .into_iter();
         let swatch = swatch_of(keyed(panel));
         let tooltip = div()
             .debug_selector(|| format!("chart-tooltip:{}", panel.id))
@@ -702,12 +744,8 @@ impl LiveDashboard {
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(clock(second, true)),
             )
-            .children(rows.map(|(line, series)| {
-                let value = self.chart_line_shown(panel, line, index).0;
-                let reading = match line_state(panel, line, value) {
-                    Some(state) => state,
-                    None => format.reading(value),
-                };
+            .children(rows.map(|(line, value, reading)| {
+                let series = &panel.lines[line];
                 let selector = format!("chart-tooltip-row:{}:{}:{reading}", panel.id, series.name);
                 named_reading(
                     (&series.name, line_color(panel, line, value), swatch),

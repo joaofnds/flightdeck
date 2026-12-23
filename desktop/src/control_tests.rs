@@ -1317,6 +1317,29 @@ fn hover_shows_the_readings_of_a_second_of_a_chart(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_hover_card_puts_first_the_app_under_the_pointer(cx: &mut TestAppContext) {
+    // Goal: the first line of the hover card says what the user points at.
+    // Method: record two Apps that use next to nothing under 7.2 cores no App used, hover the
+    // processor chart in the middle of that layer, then above the stack.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.draw_every_reading_to(10_000);
+    driver.result("range 1");
+    driver.draw_frame();
+
+    driver.result("hover board-cpu 10000 5");
+    let low = driver.page()["hover_card"].clone();
+    driver.result("hover board-cpu 10000 99");
+    let high = driver.page()["hover_card"].clone();
+
+    let others = ["Other apps 0 cores", "Every <0.1 cores", "Alpha <0.1 cores"];
+    let [unnamed, whole] = ["No app 7.2 cores", "Whole Mac 7.2 cores"];
+    assert_eq!(low, json!([&[unnamed, whole][..], &others].concat()));
+    assert_eq!(high, json!([&[whole, unnamed][..], &others].concat()));
+    harness.teardown();
+}
+
+#[gpui::test]
 fn hover_reaches_a_chart_of_states(cx: &mut TestAppContext) {
     // Goal: a chart of states takes a hover as a chart of lines does.
     // Method: record three seconds of every reading, open Heat and power, and hover its states.

@@ -90,6 +90,14 @@ pub(crate) fn row_bounds(plot: Bounds<Pixels>, row: usize, count: usize) -> Boun
     )
 }
 
+/// The row among `count` that holds `y`, with the gap under it, none outside `plot`.
+pub(crate) fn row_at(plot: Bounds<Pixels>, count: usize, y: Pixels) -> Option<usize> {
+    (0..count).find(|row| {
+        let row = row_bounds(plot, *row, count);
+        (row.top()..row.bottom() + px(ROW_GAP)).contains(&y)
+    })
+}
+
 pub(super) fn paint_states(
     panel: &Panel,
     rows: &[StateRow],

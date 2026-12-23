@@ -1042,7 +1042,7 @@ const HELP: &[&str] = &[
     "drag-range PANEL_ID FROM_SECOND TO_SECOND",
     "hold SECOND",
     "hold-highest ROW_NAME",
-    "hover PANEL_ID SECOND | hover none",
+    "hover PANEL_ID SECOND [HEIGHT_PERCENT] | hover none",
     "list apps|programs",
     "open-app APP_KEY",
     "open-program PROGRAM_KEY",
