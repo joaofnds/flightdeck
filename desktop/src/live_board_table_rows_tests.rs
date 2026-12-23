@@ -2,9 +2,9 @@ use std::collections::BTreeMap;
 
 use recording_files::apps::KeyKind;
 
-use super::{TableRow, table_rows};
+use super::{Shows, TableRow, table_rows};
 use crate::live_board::Sort;
-use crate::live_projection::{BoardApp, BoardTable};
+use crate::live_projection::{BoardApp, BoardTable, Opened};
 
 fn owner(kind: KeyKind, name: &str, cores: Option<f64>) -> BoardApp {
     BoardApp {
@@ -22,7 +22,7 @@ fn owner(kind: KeyKind, name: &str, cores: Option<f64>) -> BoardApp {
 /// A table of Mail, with those of `programs` that a read brought, and Notes.
 fn table(programs: Option<Vec<BoardApp>>) -> BoardTable {
     let mail = owner(KeyKind::Bundle, "Mail", Some(2.0));
-    let opened = programs.map(|programs| (mail.key.clone(), programs));
+    let opened = programs.map(|programs| (Opened::App(mail.key.clone()), programs));
     BoardTable {
         second: None,
         apps: vec![mail, owner(KeyKind::Bundle, "Notes", Some(1.0))],
@@ -37,7 +37,7 @@ fn program(name: &str, cores: Option<f64>) -> BoardApp {
 
 /// The names of the rows of `table` with Mail opened, under `find`.
 fn names(table: &BoardTable, find: &str) -> Vec<String> {
-    let opened = [table.apps[0].key.clone()];
+    let opened = [Opened::App(table.apps[0].key.clone())];
     let rows = table_rows(table, Sort::default(), find, &opened);
     let name = |row: &TableRow| {
         let owner = row.owner(table);
@@ -75,13 +75,17 @@ fn programs_past_the_ninth_add_up_in_one_row() {
     programs.push(program("unread", None));
     let table = table(Some(programs));
 
-    let rows = table_rows(&table, Sort::default(), "", &[table.apps[0].key.clone()]);
+    let rows = table_rows(
+        &table,
+        Sort::default(),
+        "",
+        &[Opened::App(table.apps[0].key.clone())],
+    );
 
-    let TableRow::Rest { count, sum, .. } = &rows[10] else {
+    let Shows::Rest(sum) = &rows[10].shows else {
         panic!("{:?}", rows[10]);
     };
-    assert_eq!(*count, 3);
-    assert_eq!(sum.name, "3 more programs");
+    assert_eq!(sum.name, "3 more");
     assert_eq!(sum.cores, Some(0.5));
     assert_eq!(sum.memory_bytes, None);
 }
@@ -139,4 +143,113 @@ fn programs_kept_together_end_the_list_whatever_they_add_up_to() {
     };
 
     assert_eq!(names(&table, ""), ["rustc", "git", "Other programs"]);
+}
+
+/// The table of Mail and Notes with Mail's Engine opened into the processes 7 and 65, and git as an
+/// App of its own opened into process 9.
+fn table_of_processes() -> (BoardTable, Vec<Opened>) {
+    let mut table = table(Some(vec![
+        program("Engine", Some(1.5)),
+        program("Helper", Some(0.5)),
+    ]));
+    table
+        .apps
+        .push(owner(KeyKind::Executable, "git", Some(0.1)));
+    let process = |pid: u8, cores| BoardApp {
+        key: (KeyKind::Process, process_key(pid)),
+        name: format!("PID {pid}"),
+        ..program("", Some(cores))
+    };
+    let engine = Opened::Program {
+        app: Some(table.apps[0].key.clone()),
+        executable: b"Engine".to_vec(),
+    };
+    let git = Opened::App(table.apps[2].key.clone());
+    let processes = vec![process(7, 0.5), process(65, 1.0)];
+    table.opened.insert(engine.clone(), processes);
+    table.opened.insert(git.clone(), vec![process(9, 0.1)]);
+    let mail = Opened::App(table.apps[0].key.clone());
+    (table, vec![mail, engine, git])
+}
+
+/// The key of the process of PID `pid` and the same kernel ID, in boot 3, while it ran Engine.
+fn process_key(pid: u8) -> Vec<u8> {
+    let mut key = 3_u128.to_be_bytes().to_vec();
+    key.extend(u64::from(pid).to_be_bytes());
+    key.extend(0_u64.to_be_bytes());
+    key.extend(i32::from(pid).to_be_bytes());
+    key.extend(b"Engine");
+    key
+}
+
+/// Each row's name after as many dashes as rows opened over it.
+fn outline(table: &BoardTable, find: &str, opened: &[Opened]) -> Vec<String> {
+    let rows = table_rows(table, Sort::default(), find, opened);
+    let named = |row: &TableRow| {
+        let name = &row.owner(table).unwrap().name;
+        format!("{}{name}", "-".repeat(row.depth))
+    };
+    rows.iter().map(named).collect()
+}
+
+#[test]
+fn an_opened_program_lists_its_processes_under_it() {
+    // Goal: the user reads which process of a program did the work, and reaches the processes of
+    // an App of one program without a row that repeats its name.
+    // Method: open Mail, its Engine, and git, which is one program.
+    let (table, opened) = table_of_processes();
+
+    assert_eq!(
+        outline(&table, "", &opened),
+        [
+            "Mail", "-Engine", "--PID 65", "--PID 7", "-Helper", "Notes", "git", "-PID 9"
+        ]
+    );
+}
+
+#[test]
+fn a_search_finds_a_process_by_its_pid_with_the_rows_over_it() {
+    // Goal: a PID another tool named leads to its process and what it ran in.
+    // Method: search for the PID of one of the two processes of Engine.
+    let (table, opened) = table_of_processes();
+
+    assert_eq!(
+        outline(&table, "65", &opened),
+        ["Mail", "-Engine", "--PID 65"]
+    );
+}
+
+#[test]
+fn a_row_of_a_process_leads_to_that_process_while_it_ran_that_program() {
+    // Goal: a shell that became another program opens the card of the program the row reads.
+    // Method: take the process of the first row under Engine, and that of Engine's own row.
+    let (table, opened) = table_of_processes();
+    let rows = table_rows(&table, Sort::default(), "", &opened);
+
+    let process = rows[2].process(&table).unwrap();
+
+    assert_eq!(process.boot, 3);
+    assert_eq!(process.unique_id, 65);
+    assert_eq!(process.pid, 65);
+    assert_eq!(process.executable, b"Engine");
+    assert_eq!(rows[1].process(&table), None);
+    assert_eq!(rows[2].opens(&table), None);
+}
+
+#[test]
+fn processes_a_read_kept_together_are_not_counted_as_one() {
+    // Goal: a row of many small processes never says it stands for a few.
+    // Method: open git into ten processes and the rest of them together.
+    let (mut table, opened) = table_of_processes();
+    let git = opened[2].clone();
+    let mut processes: Vec<_> = (0..10)
+        .map(|index| program(&format!("p{index}"), Some(0.1)))
+        .collect();
+    processes.push(owner(KeyKind::Ungrouped, "Other processes", Some(4.0)));
+    table.opened.insert(git.clone(), processes);
+
+    let rows = outline(&table, "git", &[git]);
+
+    assert_eq!(rows.len(), 11);
+    assert_eq!(rows[10], "-Other processes");
 }

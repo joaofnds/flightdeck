@@ -472,12 +472,14 @@ fn an_exit_without_any_final_cpu_stays_unavailable(cx: &mut TestAppContext) {
     harness.driver.expect_readings(&[
         "process-detail:worker:42:1:42",
         "process-rate:Exited · No sampled rate · 0 measured · 0 unavailable",
-        "process-total:Unavailable",
-        "process-counter:User:Unavailable:Unavailable:Unavailable",
-        "process-counter:System:Unavailable:Unavailable:Unavailable",
+        "process-time:–",
     ]);
     assert!(!harness.driver.reading_is_visible(MINIMUM_REASON));
-    assert!(!harness.driver.reading_is_visible("process-total:0 ns"));
+    assert!(
+        !harness
+            .driver
+            .reading_is_visible("process-total:Unavailable")
+    );
     harness.teardown();
 }
 

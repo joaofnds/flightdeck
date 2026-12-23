@@ -9,7 +9,7 @@ use super::{
     READING_COUNTERS, SEARCHING, counter_values_texts, duration, group_name, owner_name,
     placement_labels, placement_split, process_detail_identity, process_detail_title,
     process_summary_minimum, process_summary_rate, process_summary_status, process_summary_total,
-    time_exact,
+    results_caption, time_exact,
 };
 
 impl LiveDashboard {
@@ -24,6 +24,7 @@ impl LiveDashboard {
 
         let mut report = json!({
             "interval": panel.interval(),
+            "newest_hour_alone": panel.newest_alone,
             "search": panel.text,
             "searched": panel.searched(),
             "controls": panel.report_controls(),
@@ -37,8 +38,8 @@ impl LiveDashboard {
             Body::Failed(reason) => report["notice"] = json!(reason),
             Body::Process(member, detail) => report["detail"] = report_detail(member, detail),
             Body::Results(matches) => {
-                report["caption"] = json!(panel.results_caption(matches));
-                report["results"] = panel.report_results(matches);
+                report["caption"] = json!(results_caption(matches));
+                report["results"] = report_results(matches);
             }
             Body::Searching => report["notice"] = json!(SEARCHING),
         }
@@ -82,12 +83,6 @@ impl LiveDashboard {
         match press {
             "all-groups" => self.process_all_groups(window, cx),
             "apps" => self.process_back(window, cx),
-            "next" | "previous" => {
-                let Some(first) = self.process_press_turn(press) else {
-                    unreachable!("the search shows the control only with results to turn to");
-                };
-                self.process_results_from(first, window, cx);
-            }
             "results" => self.process_results_back(window, cx),
             "retry" => self.process_retry(cx),
             "whole-range" => self.process_whole_range(window, cx),
@@ -110,13 +105,8 @@ impl LiveDashboard {
         let Body::Results(matches) = panel.body() else {
             return None;
         };
-        let listed = panel.results_listed(matches);
-
-        listed
-            .clone()
-            .zip(&matches.members[listed])
-            .find(|(_, member)| report_key(member) == key)
-            .map(|(index, _)| index)
+        let mut members = matches.members.iter();
+        members.position(|member| report_key(member) == key)
     }
 
     /// Leaves the search field holding `text`, as typing it there does.
@@ -129,39 +119,18 @@ impl LiveDashboard {
             field.update(cx, |field, cx| field.replace(text, window, cx));
         }
     }
-
-    /// The index the pager control `press` names lists the results from.
-    fn process_press_turn(&self, press: &str) -> Option<usize> {
-        let reads = self.incident.borrow();
-        let panel = reads.inspection.as_ref()?;
-        let Body::Results(matches) = panel.body() else {
-            return None;
-        };
-
-        if press == "next" {
-            panel.results_next(matches)
-        } else {
-            panel.results_previous()
-        }
-    }
 }
 
 impl Inspection {
     /// The controls the search shows, by the word that presses each.
     fn report_controls(&self) -> Vec<&'static str> {
         let body = self.body();
-        let (previous, next) = match body {
-            Body::Results(matches) => (self.results_previous(), self.results_next(matches)),
-            _ => (None, None),
-        };
         let shown = [
             ("apps", true),
             ("results", self.results_back_shown()),
             ("whole-range", self.whole_range_available()),
             ("all-groups", self.group.is_some()),
             ("retry", matches!(body, Body::Failed(_))),
-            ("previous", previous.is_some()),
-            ("next", next.is_some()),
         ];
 
         shown
@@ -169,24 +138,22 @@ impl Inspection {
             .filter_map(|(control, shown)| shown.then_some(control))
             .collect()
     }
+}
 
-    /// The results the page lists of `matches`, each with the key that opens it.
-    fn report_results(&self, matches: &Matches) -> Value {
-        let listed = &matches.members[self.results_listed(matches)];
-
-        listed
-            .iter()
-            .map(|member| {
-                json!({
-                    "process": report_key(member),
-                    "name": group_name(&member.group),
-                    "context": Self::result_row_context(member),
-                    "pid": member.identity.pid,
-                    "id": member.identity.unique_id,
-                })
+/// The results the page lists, each with the key that opens it.
+fn report_results(matches: &Matches) -> Value {
+    let members = matches.members.iter();
+    members
+        .map(|member| {
+            json!({
+                "process": report_key(member),
+                "name": group_name(&member.group),
+                "context": Inspection::result_row_context(member),
+                "pid": member.identity.pid,
+                "id": member.identity.unique_id,
             })
-            .collect()
-    }
+        })
+        .collect()
 }
 
 /// The key that names a process among the results: its boot and the identity the kernel gave

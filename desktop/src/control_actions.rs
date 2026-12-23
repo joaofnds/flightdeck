@@ -18,7 +18,7 @@ use crate::live_board::Column as BoardColumn;
 use crate::live_chart_view::chart_legend_key;
 use crate::live_dashboard::{LiveDashboard, Picker, Row};
 use crate::live_hover::Target;
-use crate::live_projection::AppKeyed;
+use crate::live_projection::{AppKeyed, Opened};
 use crate::live_range::CLICK_TRAVEL_MAX;
 use crate::live_rankings::RANKS_MAX;
 use crate::live_request::AppKey;
@@ -55,8 +55,8 @@ pub(super) fn execute(
             Ok(Value::Null)
         }
         "drag-range" | "hold" | "hold-highest" | "hover" | "line" | "list" | "open-app"
-        | "open-ranked-app" | "pick-process-group" | "picker" | "search-apps" | "section"
-        | "single-out" | "sort-apps" | "step" | "table" => {
+        | "open-program" | "open-ranked-app" | "pick-process-group" | "picker" | "search-apps"
+        | "section" | "single-out" | "sort-apps" | "step" | "table" => {
             if let Some(refusal) = rows_covered(dashboard.read(cx)) {
                 return Err(refusal.into());
             }
@@ -149,6 +149,7 @@ fn execute_page(
             Ok(Value::Null)
         }
         "open-app" => execute_open_app(word(words, 1)?, dashboard, cx),
+        "open-program" => execute_open_program(word(words, 1)?, dashboard, cx),
         "single-out" => execute_single_out(word(words, 1)?, dashboard, cx),
         "open-ranked-app" => execute_open_ranked_app(word(words, 1)?, dashboard, cx),
         "pick-process-group" => execute_pick_process_group(words, dashboard, cx),
@@ -400,7 +401,8 @@ fn execute_line(
 }
 
 /// Presses a control of the process search. The second word names it: find opens the search
-/// from Apps, search leaves its field holding the words after it, open presses the row of the
+/// from Apps or a dashboard's table, of presses the table's row of the process whose key the next
+/// word gives, search leaves its field holding the words after it, open presses the row of the
 /// result whose key the next word gives, and any other word presses the control page answers
 /// under that word.
 fn execute_process(
@@ -412,14 +414,22 @@ fn execute_process(
     let press = word(words, 1)?;
     let text = words.get(2..).unwrap_or_default().join(" ");
     if press == "find" {
-        let shown = dashboard.read(cx);
-        let mut rows = shown.rows.iter().take(ROWS_MAX);
-        let drawn = rows_covered(shown).is_none();
-        if !drawn || !shown.find_process_shown() || !rows.any(|row| matches!(row, Row::AppSelector))
-        {
+        if !execute_process_offered(dashboard.read(cx)) {
             return Err("the page shows no Find process control".into());
         }
         dashboard.update(cx, |dashboard, cx| dashboard.find_processes(window, cx));
+        return Ok(Value::Null);
+    }
+    if press == "of" {
+        if let Some(refusal) = rows_covered(dashboard.read(cx)) {
+            return Err(refusal.into());
+        }
+        let Some(process) = dashboard.read(cx).board_process(&text) else {
+            return Err(format!("the page lists no process {text}"));
+        };
+        dashboard.update(cx, |dashboard, cx| {
+            dashboard.find_every_process(Some(process), window, cx);
+        });
         return Ok(Value::Null);
     }
 
@@ -427,6 +437,18 @@ fn execute_process(
         dashboard.process_press(press, &text, window, cx)
     })?;
     Ok(Value::Null)
+}
+
+/// Whether the page shows what opens the search of every process.
+fn execute_process_offered(dashboard: &LiveDashboard) -> bool {
+    if rows_covered(dashboard).is_some() || !dashboard.find_process_shown() {
+        return false;
+    }
+    if dashboard.board_shown() {
+        return dashboard.board_table_stands();
+    }
+    let mut rows = dashboard.rows.iter().take(ROWS_MAX);
+    rows.any(|row| matches!(row, Row::AppSelector))
 }
 
 /// Presses Retry recording, which the window shows beside the notice of a recording that
@@ -591,7 +613,9 @@ fn execute_open_app(
 ) -> Result<Value, String> {
     if dashboard.read(cx).board_shown() {
         let app = board_app_listed(dashboard.read(cx), key)?;
-        dashboard.update(cx, |dashboard, cx| dashboard.board_open_app(&app, cx));
+        dashboard.update(cx, |dashboard, cx| {
+            dashboard.board_open(&Opened::App(app), cx);
+        });
         return Ok(Value::Null);
     }
 
@@ -604,6 +628,21 @@ fn execute_open_app(
         dashboard.app_open(app);
         cx.notify();
     });
+    Ok(Value::Null)
+}
+
+/// Opens the table's row of the program whose key reads `key` into its processes, or closes it.
+fn execute_open_program(
+    key: &str,
+    dashboard: &Entity<LiveDashboard>,
+    cx: &mut App,
+) -> Result<Value, String> {
+    let shown = dashboard.read(cx);
+    let program = shown.board_shown().then(|| shown.board_program(key));
+    let Some(program) = program.flatten() else {
+        return Err(format!("the page lists no program {key}"));
+    };
+    dashboard.update(cx, |dashboard, cx| dashboard.board_open(&program, cx));
     Ok(Value::Null)
 }
 

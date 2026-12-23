@@ -15,11 +15,11 @@ use crate::charts;
 use crate::live_board::{COLUMNS_MEASURED, Column, MODULE_RADIUS, Module, Sort, ink};
 use crate::live_chart_view::board_view::{board_notice, module_heading};
 use crate::live_chart_view::edit_view::REMOVE_ROOM;
-use crate::live_dashboard::LiveDashboard;
+use crate::live_dashboard::{LiveDashboard, Wanted};
 use crate::live_dashboards::{DASHBOARDS, Left, Shipped};
 use crate::live_graphs::{Dashboard, shipped};
 use crate::live_presentation::clock;
-use crate::live_projection::{AppKeyed, BoardApp, BoardTable, TableListed};
+use crate::live_projection::{AppKeyed, BoardApp, BoardTable, Opened, TableListed};
 use crate::live_simple::flow::tint;
 use crate::live_views::chrome::{Icon, icon};
 use crate::native_input::{Field, TextInput};
@@ -27,7 +27,7 @@ use crate::native_input::{Field, TextInput};
 #[path = "live_board_table_rows.rs"]
 mod rows;
 
-use rows::{TableRow, table_rows};
+use rows::{Shows, TableRow, table_rows};
 
 const HEADINGS_TOP: f32 = 34.0;
 const ROW_HEIGHT: f32 = 24.0;
@@ -39,14 +39,14 @@ const NAME_GAP: f32 = 8.0;
 /// The narrowest an App's name stands while a reading can be left out to give it room.
 const NAME_WIDTH_MIN: f32 = 96.0;
 const FADE_HEIGHT: f32 = 36.0;
-/// What a chevron before an App's name takes, which every App's row leaves room for.
+/// What a chevron before a name takes, which every row leaves room for.
 const CHEVRON: f32 = 16.0;
 /// The room each side of the words of a button in the heading.
 const BUTTON_PADDING: f32 = 6.0;
-/// The most Apps opened into their programs, since a read of the charts takes the programs of each.
+/// The most rows opened, since a read of the charts takes what ran under each.
 const OPENED_MAX: usize = 6;
 /// The table's width from which its heading has room for the field that finds an App.
-const FIND_TABLE_WIDTH_MIN: f32 = 400.0;
+const FIND_TABLE_WIDTH_MIN: f32 = 480.0;
 
 /// The field that keeps only the rows whose name holds its text.
 const FIND_FIELD: Field = Field {
@@ -256,14 +256,11 @@ impl LiveDashboard {
     fn board_table_controls(&self, width: Pixels, cx: &mut Context<Self>) -> Div {
         let find = self.board.table.find.clone();
         let programs = self.board.table.listed.programs;
-        let choice = [("Apps", false), ("Programs", true)].map(|(name, wanted)| {
-            let picked = programs == wanted;
+        let button = |name: &'static str| {
             div()
                 .id(name)
                 .debug_selector(move || format!("board-lists:{name}"))
-                .role(gpui::Role::Tab)
                 .aria_label(name)
-                .aria_selected(picked)
                 .flex_shrink_0()
                 .px(px(BUTTON_PADDING))
                 .rounded(px(5.0))
@@ -272,12 +269,22 @@ impl LiveDashboard {
                 .focus(charts::focus_ring)
                 .text_color(rgb(ink::LABEL))
                 .hover(|style| style.bg(rgb(ink::RAISED)).text_color(rgb(ink::TEXT)))
+                .child(name)
+        };
+        let choice = [("Apps", false), ("Programs", true)].map(|(name, wanted)| {
+            let picked = programs == wanted;
+            button(name)
+                .role(gpui::Role::Tab)
+                .aria_selected(picked)
                 .when(picked, |tab| {
                     tab.bg(rgb(ink::SELECTED)).text_color(rgb(ink::TEXT))
                 })
                 .on_click(cx.listener(move |page, _, _, cx| page.board_list(wanted, cx)))
-                .child(name)
         });
+        // It leads to a page of its own, since a read of the charts cannot hold every process.
+        let processes = button("Processes")
+            .role(gpui::Role::Button)
+            .on_click(cx.listener(|page, _, window, cx| page.find_every_process(None, window, cx)));
         div()
             .ml_auto()
             .flex_shrink_0()
@@ -288,6 +295,7 @@ impl LiveDashboard {
             .children(find.filter(|_| width >= px(FIND_TABLE_WIDTH_MIN)))
             .child(div().w(px(4.0)))
             .children(choice)
+            .child(processes)
     }
 
     /// Has the table list every program, or the Apps.
@@ -298,14 +306,18 @@ impl LiveDashboard {
         cx.notify();
     }
 
+    /// Whether the page shows the table.
+    pub(crate) fn board_table_stands(&self) -> bool {
+        let mut modules = self.board.dashboard.modules.iter();
+        self.board_shown()
+            && !self.simple_shown()
+            && modules.any(|(module, _)| *module == Module::Apps)
+    }
+
     /// What the table on the page lists beside its Apps, for a read to take, nothing where the page
     /// has no table.
     pub(crate) fn table_listed(&self) -> TableListed {
-        let mut modules = self.board.dashboard.modules.iter();
-        let stands = self.board_shown()
-            && !self.simple_shown()
-            && modules.any(|(module, _)| *module == Module::Apps);
-        if stands {
+        if self.board_table_stands() {
             self.board.table.listed.clone()
         } else {
             TableListed::default()
@@ -463,58 +475,135 @@ impl LiveDashboard {
         shown
             .iter()
             .filter_map(|row| {
-                if let TableRow::Awaited { .. } = row {
-                    return Some(board_table_awaited().into_any_element());
+                if row.shows == Shows::Awaited {
+                    return Some(board_table_awaited(row.depth).into_any_element());
                 }
                 let look = RowLook::of(row, table)?;
-                let TableRow::App { opened, .. } = row else {
-                    let drawn = board_table_row(&look, None, (meter, biggest), widths);
-                    return Some(drawn.into_any_element());
-                };
-                let drawn =
-                    |chevron| board_table_row(&look, Some(chevron), (meter, biggest), widths);
-                Some(self.board_table_app((look.owner, *opened), drawn, cx))
+                let opens = row.opens(table);
+                let chevron = opens
+                    .as_ref()
+                    .map(|opens| self.board_table_chevron(opens, look.owner, cx));
+                let drawn = board_table_row(&look, chevron, (meter, biggest), widths);
+                Some(if row.shows == Shows::App {
+                    self.board_table_app(look.owner, drawn, cx)
+                } else if let Some(opens) = opens {
+                    self.board_table_program(look.owner, opens, drawn, cx)
+                } else if let Some(process) = row.process(table) {
+                    self.board_table_process(look.owner, process, drawn, cx)
+                } else {
+                    drawn.into_any_element()
+                })
             })
             .collect()
     }
 
-    /// The row of `app`, `drawn` around what opens it into its programs. The rest of it singles the
-    /// App out.
+    /// What opens the row of `owner`, or closes it, before its name.
+    fn board_table_chevron(
+        &self,
+        opens: &Opened,
+        owner: &BoardApp,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let selector = format!("board-open:{}", owner.name);
+        let opened = self.board.table.listed.opened.contains(opens);
+        let opens = opens.clone();
+        div()
+            .id("board-open")
+            .debug_selector(move || selector)
+            .role(gpui::Role::Button)
+            .aria_expanded(opened)
+            .aria_label(format!("What ran in {}", owner.name))
+            .rounded(px(4.0))
+            .focusable()
+            .tab_stop(self.edit().is_none())
+            .focus(charts::focus_ring)
+            .text_color(rgb(ink::LABEL))
+            .hover(|style| style.text_color(rgb(ink::TEXT)))
+            // The press is not one on the row, which singles an App out.
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |page, _, _, cx| {
+                cx.stop_propagation();
+                page.board_open(&opens, cx);
+            }))
+            .child(icon(if opened { Icon::Chevron } else { Icon::Later }))
+    }
+
+    /// The row `drawn` of `app`, whose press singles the App out.
     fn board_table_app(
         &self,
-        (app, opened): (&BoardApp, bool),
-        drawn: impl FnOnce(gpui::Stateful<Div>) -> gpui::Stateful<Div>,
+        app: &BoardApp,
+        drawn: gpui::Stateful<Div>,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let editing = self.edit().is_some();
         let singled = self.board_singled() == Some(&app.key);
         let key = app.key.clone();
-        drawn(board_table_chevron(app, opened, cx).tab_stop(!editing))
-            .role(gpui::Role::Button)
+        self.board_table_button(drawn, singled)
             .aria_selected(singled)
             .aria_label(format!("Only {} in color", app.name))
-            .focusable()
-            .tab_stop(!editing)
-            .focus(charts::focus_ring)
-            .when(singled, |row| row.bg(rgb(ink::SELECTED)))
-            .when(!singled, |row| {
-                row.hover(|style| style.bg(rgb(ink::RAISED)))
-            })
             .on_click(cx.listener(move |page, _, _, cx| page.board_single_out(&key, cx)))
             .into_any_element()
     }
 
-    /// Opens the App of key `app` into its programs, or closes it. The one opened first closes
-    /// where one more would be too many.
-    pub(crate) fn board_open_app(&mut self, app: &AppKeyed, cx: &mut Context<Self>) {
+    /// The row `drawn` of a program, whose press opens it into its processes. No graph colors a
+    /// program, so there is nothing to single out.
+    fn board_table_program(
+        &self,
+        program: &BoardApp,
+        opens: Opened,
+        drawn: gpui::Stateful<Div>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        self.board_table_button(drawn, false)
+            .aria_expanded(self.board.table.listed.opened.contains(&opens))
+            .aria_label(format!("Processes of {}", program.name))
+            .on_click(cx.listener(move |page, _, _, cx| page.board_open(&opens, cx)))
+            .into_any_element()
+    }
+
+    /// The row `drawn` of a process, whose press shows its card.
+    fn board_table_process(
+        &self,
+        owner: &BoardApp,
+        process: Wanted,
+        drawn: gpui::Stateful<Div>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        self.board_table_button(drawn, false)
+            .aria_label(owner.name.clone())
+            .on_click(cx.listener(move |page, _, window, cx| {
+                page.find_every_process(Some(process.clone()), window, cx);
+            }))
+            .into_any_element()
+    }
+
+    /// The row `drawn` as a button, marked where it is `selected`.
+    fn board_table_button(
+        &self,
+        drawn: gpui::Stateful<Div>,
+        selected: bool,
+    ) -> gpui::Stateful<Div> {
+        drawn
+            .role(gpui::Role::Button)
+            .focusable()
+            .tab_stop(self.edit().is_none())
+            .focus(charts::focus_ring)
+            .when(selected, |row| row.bg(rgb(ink::SELECTED)))
+            .when(!selected, |row| {
+                row.hover(|style| style.bg(rgb(ink::RAISED)))
+            })
+    }
+
+    /// Opens a row into what ran under it, or closes it. The one opened first closes where one more
+    /// would be too many.
+    pub(crate) fn board_open(&mut self, row: &Opened, cx: &mut Context<Self>) {
         let opened = &mut self.board.table.listed.opened;
-        if let Some(place) = opened.iter().position(|open| open == app) {
-            opened.remove(place);
+        if let Some(place) = opened.iter().position(|open| open == row) {
+            opened_close(opened, place);
         } else {
             if opened.len() == OPENED_MAX {
-                opened.remove(0);
+                opened_close(opened, 0);
             }
-            opened.push(app.clone());
+            opened.push(row.clone());
         }
         assert!(opened.len() <= OPENED_MAX);
         self.submit();
@@ -530,14 +619,27 @@ impl LiveDashboard {
         let listed = self.board_table_listed();
         let names = listed.iter().map(|row| {
             let name = row.owner(table).map_or("Loading", |owner| &owner.name);
-            match row {
-                TableRow::App { .. } | TableRow::Program(_) => name.to_owned(),
-                TableRow::Part { .. } | TableRow::Rest { .. } | TableRow::Awaited { .. } => {
-                    format!("- {name}")
-                }
-            }
+            format!("{}{name}", "- ".repeat(row.depth))
         });
         names.collect()
+    }
+
+    /// What the table's row of the program with `key` opens.
+    #[cfg(feature = "automation")]
+    pub(crate) fn board_program(&self, key: &str) -> Option<Opened> {
+        let table = self.files_board_table()?;
+        let rows = self.board_table_listed();
+        let mut opens = rows.iter().filter_map(|row| row.opens(table));
+        opens.find(|opens| program_word(opens).as_deref() == Some(key))
+    }
+
+    /// The process with `key` that the table lists.
+    #[cfg(feature = "automation")]
+    pub(crate) fn board_process(&self, key: &str) -> Option<Wanted> {
+        let table = self.files_board_table()?;
+        let rows = self.board_table_listed();
+        let mut processes = rows.iter().filter_map(|row| row.process(table));
+        processes.find(|process| process.word() == key)
     }
 
     #[cfg(feature = "automation")]
@@ -546,7 +648,10 @@ impl LiveDashboard {
         let table = self.files_board_table();
         let rows: Vec<Value> = table.map_or_else(Vec::new, |table| {
             let listed = self.board_table_listed();
-            let rows = listed.iter().map(|row| table_row_report(row, table));
+            let opened = &self.board.table.listed.opened;
+            let rows = listed
+                .iter()
+                .map(|row| table_row_report(row, table, opened));
             rows.collect()
         });
         json!({
@@ -622,16 +727,35 @@ fn biggest(table: &BoardTable, column: Column) -> f64 {
         .fold(0.0, f64::max)
 }
 
+/// The key `page` gives the row of a program: the bytes of its name, after its App's key where it
+/// stands under one. None for an App's.
 #[cfg(feature = "automation")]
-fn table_row_report(row: &TableRow, table: &BoardTable) -> Value {
+fn program_word(opens: &Opened) -> Option<String> {
+    let Opened::Program { app, executable } = opens else {
+        return None;
+    };
+    let executable = crate::live_request::app_key_bytes_hex(executable);
+    Some(match app {
+        Some((kind, key)) => {
+            let app = crate::live_dashboard::page_app_key(*kind, key);
+            format!("{}/{executable}", crate::control::page::app_key_word(&app))
+        }
+        None => executable,
+    })
+}
+
+#[cfg(feature = "automation")]
+fn table_row_report(row: &TableRow, table: &BoardTable, opened: &[Opened]) -> Value {
     let app = row.app(table).map(BoardApp::page_key);
-    let mut said = json!({ "app": app.map(|key| crate::control::page::app_key_word(&key)) });
-    match row {
-        TableRow::App { opened, .. } => said["opened"] = json!(opened),
-        TableRow::Part { .. } | TableRow::Rest { .. } => said["part"] = json!(true),
-        TableRow::Awaited { .. } => said["awaited"] = json!(true),
-        TableRow::Program(_) => {}
-    }
+    let opens = row.opens(table);
+    let mut said = json!({
+        "app": app.map(|key| crate::control::page::app_key_word(&key)),
+        "depth": row.depth,
+        "opened": opens.as_ref().map(|opens| opened.contains(opens)),
+        "program": opens.as_ref().and_then(program_word),
+        "process": row.process(table).as_ref().map(Wanted::word),
+        "awaited": row.shows == Shows::Awaited,
+    });
     let Some(owner) = row.owner(table) else {
         return said;
     };
@@ -643,12 +767,18 @@ fn table_row_report(row: &TableRow, table: &BoardTable) -> Value {
     said
 }
 
-/// How a row of an App or a program looks beside its readings.
+/// Closes the row at `place`, and those opened under it, which it no longer lists.
+fn opened_close(opened: &mut Vec<Opened>, place: usize) {
+    if let Opened::App(app) = opened.remove(place) {
+        opened.retain(|open| !open.under(&app));
+    }
+}
+
+/// How a row looks beside its readings.
 struct RowLook<'a> {
     owner: &'a BoardApp,
     color: u32,
-    /// Whether it stands under its App.
-    part: bool,
+    depth: usize,
 }
 
 impl<'a> RowLook<'a> {
@@ -656,55 +786,33 @@ impl<'a> RowLook<'a> {
     fn of(row: &'a TableRow, table: &'a BoardTable) -> Option<Self> {
         let owner = row.owner(table)?;
         let color = |owner: &BoardApp| owner.color.map_or(ink::OTHER_APPS, charts::color);
-        let part = matches!(row, TableRow::Part { .. } | TableRow::Rest { .. });
         Some(Self {
             owner,
-            color: if part {
-                // The darker half of the tints Where it went gives an App's programs.
-                tint(color(row.app(table)?), 1, 2)
-            } else {
-                color(owner)
+            // The darker half of the tints Where it went gives an App's programs.
+            color: match row.app(table) {
+                Some(app) if row.depth > 0 => tint(color(app), 1, 2),
+                _ => color(owner),
             },
-            part,
+            depth: row.depth,
         })
     }
 }
 
-/// The row under an App whose programs are still being read.
-fn board_table_awaited() -> Div {
+/// The row under one opened while what ran in it is still being read.
+fn board_table_awaited(depth: usize) -> Div {
     div()
         .w_full()
         .h(px(ROW_HEIGHT))
-        .pl(px(ROW_PADDING + 2.0 * CHEVRON))
+        .pl(px(ROW_PADDING) + indent(depth))
         .flex()
         .items_center()
         .text_color(rgb(ink::LABEL))
         .child("Loading")
 }
 
-/// What opens the App `app` into its programs, before its name.
-fn board_table_chevron(
-    app: &BoardApp,
-    opened: bool,
-    cx: &Context<LiveDashboard>,
-) -> gpui::Stateful<Div> {
-    let selector = format!("board-open:{}", app.name);
-    let key = app.key.clone();
-    div()
-        .id("board-open")
-        .debug_selector(move || selector)
-        .role(gpui::Role::Button)
-        .aria_expanded(opened)
-        .aria_label(format!("Programs of {}", app.name))
-        .rounded(px(4.0))
-        .focusable()
-        .focus(charts::focus_ring)
-        .text_color(rgb(ink::LABEL))
-        .hover(|style| style.text_color(rgb(ink::TEXT)))
-        // The press is not one on the row, which singles the App out.
-        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(cx.listener(move |page, _, _, cx| page.board_open_app(&key, cx)))
-        .child(icon(if opened { Icon::Chevron } else { Icon::Later }))
+/// The room before the name of a row, which grows with the rows opened over it.
+fn indent(depth: usize) -> Pixels {
+    px(CHEVRON) * depth.strict_add(1).to_f32().unwrap_or(1.0)
 }
 
 fn board_table_row(
@@ -718,9 +826,17 @@ fn board_table_row(
         Some(value) if biggest > 0.0 => (value / biggest).to_f32().unwrap_or(0.0).min(1.0),
         _ => 0.0,
     };
-    let kind = if look.part { "board-part" } else { "board-app" };
+    let kind = if look.depth > 0 {
+        "board-part"
+    } else {
+        "board-app"
+    };
     let selector = format!("{kind}:{}", owner.name);
-    let name_ink = if look.part { ink::VALUE } else { ink::TEXT };
+    let name_ink = if look.depth > 0 {
+        ink::VALUE
+    } else {
+        ink::TEXT
+    };
 
     div()
         .id(gpui::SharedString::from(selector.clone()))
@@ -733,7 +849,9 @@ fn board_table_row(
         .child(
             div()
                 .flex_shrink_0()
-                .w(px(if look.part { 2.0 * CHEVRON } else { CHEVRON }))
+                .flex()
+                .justify_end()
+                .w(indent(look.depth))
                 // The chevron stands closer to the edge than a name would.
                 .ml(px(-CHEVRON / 4.0))
                 .mr(px(CHEVRON / 4.0))
@@ -755,19 +873,22 @@ fn board_table_row(
                 .text_color(rgb(name_ink))
                 .child(owner.name.clone()),
         )
-        .child(
-            div().flex_shrink_0().w(px(widths.meter)).child(
-                div()
-                    .h(px(METER_HEIGHT))
-                    .w(gpui::relative(share))
-                    .bg(rgb(color)),
-            ),
-        )
+        .child(board_table_row_meter(share, color, widths))
         .children(
             widths
                 .columns()
                 .map(|column| board_table_row_reading(column, owner, widths)),
         )
+}
+
+/// The bar that sets the row's reading beside the biggest, `share` of its room long.
+fn board_table_row_meter(share: f32, color: u32, widths: Widths) -> Div {
+    div().flex_shrink_0().w(px(widths.meter)).child(
+        div()
+            .h(px(METER_HEIGHT))
+            .w(gpui::relative(share))
+            .bg(rgb(color)),
+    )
 }
 
 fn board_table_row_reading(column: Column, owner: &BoardApp, widths: Widths) -> Div {

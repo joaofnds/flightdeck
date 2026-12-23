@@ -934,6 +934,7 @@ fn status_at_newest(newest: u64, now: SystemTime) -> String {
 #[path = "live_files_chart.rs"]
 mod files_chart;
 pub(crate) use files_chart::Clock;
+pub(crate) use files_chart::Wanted;
 #[cfg(feature = "automation")]
 pub(crate) use files_chart::page_app_key;
 
@@ -1023,13 +1024,13 @@ impl LiveDashboard {
     }
 
     fn shell_look(&self, cx: &mut Context<Self>) -> ShellLook {
-        if self.board_shown() {
+        if crate::live_dashboards::Shipped::of(&self.request.route).is_some() {
             return ShellLook {
                 background: crate::live_board::ink::WINDOW,
                 bar: gpui::div()
                     .flex_shrink_0()
                     .child(self.board_bar(cx))
-                    .child(self.board_strip(cx))
+                    .children(self.board_shown().then(|| self.board_strip(cx)))
                     .into_any_element(),
                 sidebar: None,
             };

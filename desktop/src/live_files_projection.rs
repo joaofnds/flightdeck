@@ -29,7 +29,7 @@ pub(crate) mod tests;
 
 pub use apps::{
     APP_LIST_MEASURES, APP_LIST_ROUTE, AppColors, AppKeyed, AppsPower, BoardApp, BoardAsked,
-    BoardLeaders, BoardRanks, BoardTable, ChosenGroups, EVERYTHING_ROUTE, OwnersDrawn,
+    BoardLeaders, BoardRanks, BoardTable, ChosenGroups, EVERYTHING_ROUTE, Opened, OwnersDrawn,
     TABLE_MEASURES, TableListed, app_display_name, app_measures_join, app_name, board_leader,
     board_ranked, board_rankings, measure_index, page_app_groups, page_app_measures,
     page_app_totals, page_apps, page_group_measures, page_total_lines, readout_app_measures,

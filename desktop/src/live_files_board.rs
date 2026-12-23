@@ -22,7 +22,7 @@ mod table;
 
 pub use asked::{BoardAsked, board_rankings};
 pub(super) use stack::StackObservations;
-pub use table::{BoardApp, BoardTable, TABLE_MEASURES, TableListed};
+pub use table::{BoardApp, BoardTable, Opened, TABLE_MEASURES, TableListed};
 pub(super) use table::{TableRead, table_ranks_at};
 
 /// The page that draws every module of the Mac on one board.

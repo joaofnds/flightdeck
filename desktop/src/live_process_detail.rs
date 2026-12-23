@@ -2,6 +2,7 @@
 //! search term, never the key used to read its counters.
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{AnyElement, Context, Div, Focusable, IntoElement, Window, div, prelude::*, px, rgb};
 use recording_files::apps::KeyKind;
@@ -13,16 +14,27 @@ use recording_files::read::incident::search::{Group, Matches, Member};
 
 use super::{ConnectionPage, Detail, HeldSample, Inspection, LiveDashboard, Transfer};
 use crate::chart_axes::{clock, date_with_zone};
-use crate::charts::{BLUE, FOCUS_RING, MUTED, ORANGE, PANEL, TEXT};
-use crate::live_controls::control;
+use crate::charts::{BLUE, FOCUS_RING, ORANGE};
+use crate::live_board::{MODULE_RADIUS, PAGE_PADDING, ink};
+use crate::live_dashboards::Shipped;
+use crate::live_projection::app_name;
 use num_traits::ToPrimitive;
 
 #[cfg(feature = "automation")]
 #[path = "live_process_control.rs"]
 mod control;
 
+/// The most connections of a process its card lists at once.
 const PAGE: usize = 8;
-const NO_READING: &str = "No reading at this second. Go back to Apps to select another time.";
+const ROW_HEIGHT: f32 = 26.0;
+const ROW_PADDING: f32 = 12.0;
+const PID_WIDTH: f32 = 72.0;
+const KERNEL_ID_WIDTH: f32 = 110.0;
+const FACT_LABEL_WIDTH: f32 = 100.0;
+const NO_READING: &str = "No reading at this second. Go back to pick another.";
+/// What a search of a longer range than it reads says of the hour it covers.
+const NEWEST_HOUR: &str = "Only the newest hour of the range is searched. To search another \
+                           hour, go back and drag across it on a graph, or hold a second.";
 const SEARCHING: &str = "Searching the recording…";
 const READING_COUNTERS: &str = "Reading process counters…";
 
@@ -44,7 +56,7 @@ impl LiveDashboard {
             self.find_process_shown(),
             |bar| {
                 bar.child(
-                    control("Find process").on_click(cx.listener(|page, _, window, cx| {
+                    action("Find process").on_click(cx.listener(|page, _, window, cx| {
                         page.find_processes(window, cx);
                     })),
                 )
@@ -60,26 +72,39 @@ impl LiveDashboard {
     }
 
     pub(crate) fn find_process_shown(&self) -> bool {
-        self.process_search_source().is_some()
+        self.process_stretch().is_some()
     }
 
     pub(crate) fn process_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let reads = self.incident.borrow();
         let panel = reads.inspection.as_ref()?;
-        let interval = panel.interval();
+        let behind = Shipped::of(&self.request.route).map_or("Apps", |page| page.title);
         let header = div()
             .flex()
             .flex_wrap()
+            .flex_shrink_0()
             .gap(px(12.0))
             .items_center()
-            .child(
-                control("Back to Apps").on_click(cx.listener(|page, _, window, cx| {
+            .child(action(&format!("Back to {behind}")).on_click(cx.listener(
+                |page, _, window, cx| {
                     page.process_back(window, cx);
-                })),
+                },
+            )))
+            .child(
+                div()
+                    .text_size(px(15.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child("Processes"),
             )
-            .child(div().text_size(px(18.0)).child("Process history"))
-            .child(note(interval));
-        let filters = panel.filters(cx);
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(rgb(ink::VALUE))
+                    .child(panel.searched()),
+            )
+            .child(note(panel.interval()))
+            .child(panel.filters(cx).ml_auto());
         let mut body = div()
             .id("process-history")
             .flex()
@@ -87,12 +112,11 @@ impl LiveDashboard {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .overflow_y_scroll()
-            .p(px(20.0))
+            .p(px(PAGE_PADDING))
             .gap(px(12.0))
             .child(header)
             .child(self.native_notice(cx))
-            .child(filters);
+            .children(panel.newest_alone.then(|| note(NEWEST_HOUR)));
         body = match panel.body() {
             Body::NoReading => body.child(note(NO_READING)),
             Body::Failed(reason) => body.child(
@@ -100,13 +124,20 @@ impl LiveDashboard {
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .child(control("Retry").on_click(cx.listener(|page, _, _, cx| {
+                    .child(action("Retry").on_click(cx.listener(|page, _, _, cx| {
                         page.process_retry(cx);
                     })))
                     .child(reason),
             ),
-            Body::Process(member, detail) => body.child(process_detail(member, detail, cx)),
-            Body::Results(matches) => body.child(panel.results(matches, cx)),
+            Body::Process(member, detail) => body.child(
+                div()
+                    .id("process-card")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(process_detail(member, detail, cx)),
+            ),
+            Body::Results(matches) => body.child(Inspection::results(matches, cx)),
             Body::Searching => body.child(note(SEARCHING)),
         };
         Some(body.into_any_element())
@@ -144,24 +175,13 @@ impl LiveDashboard {
         });
     }
 
-    /// Searches every process group and no longer one alone, as Search all groups does.
+    /// Searches every process group and no longer one alone, as Every process does.
     pub(crate) fn process_all_groups(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.process_search_focus(window, cx);
         self.process_change(cx, |panel| {
             panel.group = None;
             panel.reset();
         });
-    }
-
-    /// Lists the results from the one at index `first`, as Previous and Next do.
-    pub(crate) fn process_results_from(
-        &mut self,
-        first: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.process_search_focus(window, cx);
-        self.process_change(cx, |panel| panel.first = first);
     }
 
     /// Shows the process of the result at `index`, as a press on its row does.
@@ -237,33 +257,29 @@ impl Inspection {
         };
         format!("{date}  {} to {until}", clock(first, true))
     }
+
+    /// The controls of the search, its field at the end, where the table of Apps has its own.
     fn filters(&self, cx: &mut Context<LiveDashboard>) -> Div {
-        let mut filters = div()
-            .flex()
-            .items_center()
-            .flex_wrap()
-            .gap(px(12.0))
-            .child(self.field.clone());
+        let mut filters = div().flex().items_center().flex_shrink_0().gap(px(8.0));
         if self.results_back_shown() {
-            filters = filters.child(control("Back to results").on_click(
+            filters = filters.child(action("Back to results").on_click(
                 cx.listener(|page, _, window, cx| page.process_results_back(window, cx)),
             ));
         }
         if self.whole_range_available() {
             filters =
-                filters.child(control("Whole range").on_click(
+                filters.child(action("Whole range").on_click(
                     cx.listener(|page, _, window, cx| page.process_whole_range(window, cx)),
                 ));
         }
         if self.group.is_some() {
             filters =
-                filters.child(control("Search all groups").on_click(
+                filters.child(action("Every process").on_click(
                     cx.listener(|page, _, window, cx| page.process_all_groups(window, cx)),
                 ));
         }
 
-        let searched = note(self.searched());
-        filters.child(searched.when(self.group.is_some(), |note| note.truncate().min_w_0()))
+        filters.child(self.field.clone())
     }
 
     /// Whether the page shows Back to results, which it does over a process it read.
@@ -271,11 +287,19 @@ impl Inspection {
         self.selected.is_some() && self.error.is_none()
     }
 
-    /// Whose processes the search covers, in the words beside its controls.
+    /// Whose processes the search covers, in the words beside its title.
     fn searched(&self) -> String {
         match &self.group {
-            Some(group) => format!("Group · {}", group_name(group)),
-            None => "All Apps · including recorded exits".into(),
+            Some(group) => {
+                let program = group_name(group);
+                match group.kind {
+                    KeyKind::Bundle => {
+                        format!("{program} in {}", app_name(group.kind, &group.app))
+                    }
+                    _ => program,
+                }
+            }
+            None => "All, with those that ended".into(),
         }
     }
 
@@ -316,127 +340,69 @@ impl Inspection {
             "{name} · {owner} · PID {pid} · ID {} · boot {:032x}",
             member.identity.unique_id, member.boot
         );
-        let context = Self::result_row_context(member);
-        div()
-            .id(("process", index))
-            .role(gpui::Role::Button)
-            .aria_label(label)
-            .debug_selector(move || selector.clone())
-            .focusable()
-            .tab_stop(true)
-            .focus(crate::charts::focus_ring)
-            .cursor_pointer()
-            .flex()
-            .items_center()
-            .gap(px(12.0))
-            .h(px(48.0))
-            .px(px(12.0))
-            .rounded(px(5.0))
-            .bg(rgb(0x22_25_2b))
-            .hover(|style| style.bg(rgb(0x2c_2f_35)))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .child(div().truncate().child(name))
-                    .child(note(context).truncate()),
-            )
-            .child(div().w(px(90.0)).child(format!("PID {pid}")))
-            .child(
-                note(format!("ID {}", member.identity.unique_id))
-                    .w(px(158.0))
-                    .truncate(),
-            )
+        result_cells([
+            name,
+            Self::result_row_context(member),
+            pid.to_string(),
+            member.identity.unique_id.to_string(),
+        ])
+        .id(("process", index))
+        .role(gpui::Role::Button)
+        .aria_label(label)
+        .debug_selector(move || selector.clone())
+        .focusable()
+        .tab_stop(true)
+        .focus(crate::charts::focus_ring)
+        .cursor_pointer()
+        .rounded(px(5.0))
+        .text_color(rgb(ink::TEXT))
+        .hover(|style| style.bg(rgb(ink::RAISED)))
     }
 
-    /// The line under a result's name: the App that owns the process, or its boot where the
-    /// App's name is the process's own.
+    /// The App that owns a result's process, nothing where the program is an App of its own.
     fn result_row_context(member: &Member) -> String {
-        let owner = owner_name(&member.group);
-        if owner == group_name(&member.group) {
-            format!("Boot {:032x}", member.boot)
-        } else {
-            owner
+        if member.group.kind == KeyKind::Executable {
+            return String::new();
         }
+        owner_name(&member.group)
     }
 
-    fn results(&self, matches: &Rc<Matches>, cx: &mut Context<LiveDashboard>) -> Div {
-        let listed = self.results_listed(matches);
-        let mut header = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(8.0))
-            .child(note(self.results_caption(matches)));
-        for (label, first) in [
-            ("Previous", self.results_previous()),
-            ("Next", self.results_next(matches)),
-        ] {
-            if let Some(first) = first {
-                header = header.child(Self::choice(
-                    matches,
-                    cx,
-                    move |page, window, cx| page.process_results_from(first, window, cx),
-                    control(label),
-                ));
-            }
-        }
-        let mut list = div()
-            .flex()
-            .flex_col()
-            .flex_shrink_0()
-            .gap(px(4.0))
-            .child(header);
+    fn results(matches: &Rc<Matches>, cx: &mut Context<LiveDashboard>) -> Div {
         let members = matches.members.iter().enumerate();
-        for (index, member) in members.take(listed.end).skip(listed.start) {
-            let row = Self::result_row(member, index);
-            list = list.child(Self::choice(
+        let rows = members.map(|(index, member)| {
+            Self::choice(
                 matches,
                 cx,
                 move |page, window, cx| page.process_open(index, window, cx),
-                row,
-            ));
-        }
-        list
-    }
-
-    /// The indexes of the results the page lists of `matches`, a page of them from the first
-    /// it shows.
-    fn results_listed(&self, matches: &Matches) -> std::ops::Range<usize> {
-        self.first..matches.members.len().min(self.first + PAGE)
-    }
-
-    /// The line over the results, which counts them and says what the search left out.
-    fn results_caption(&self, matches: &Matches) -> String {
-        let count = matches.members.len();
-        let mut caption = if count == 0 {
-            "No matching processes in this interval".into()
-        } else {
-            let last = self.results_listed(matches).end;
-            format!("Processes {}–{last} of {count}", self.first + 1)
-        };
-        if matches.truncated {
-            caption.push_str("+ · narrow by name or PID");
-        }
-        if matches.unidentified {
-            caption.push_str(" · rows without a stable identity excluded");
-        }
-
-        caption
-    }
-
-    /// The index Previous lists the results from, none on the first page.
-    fn results_previous(&self) -> Option<usize> {
-        self.first.checked_sub(PAGE)
-    }
-
-    /// The index Next lists the results of `matches` from, none on the last page.
-    fn results_next(&self, matches: &Matches) -> Option<usize> {
-        let end = self.results_listed(matches).end;
-
-        (end < matches.members.len()).then_some(end)
+                Self::result_row(member, index),
+            )
+        });
+        let list = div()
+            .id("process-results")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .children(rows);
+        module()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(
+                note(results_caption(matches))
+                    .flex_shrink_0()
+                    .px(px(ROW_PADDING))
+                    .pt(px(8.0)),
+            )
+            .children((!matches.members.is_empty()).then(|| {
+                let headings = ["Program", "App", "PID", "Kernel ID"].map(str::to_owned);
+                result_cells(headings)
+                    .flex_shrink_0()
+                    .text_size(px(11.0))
+                    .text_color(rgb(ink::LABEL))
+            }))
+            .child(list)
     }
 
     /// Gives `button` the press `change`, which acts only while the page still lists `matches`.
@@ -455,11 +421,95 @@ impl Inspection {
     }
 }
 
+/// The line over the results, which counts them and says what the search left out.
+fn results_caption(matches: &Matches) -> String {
+    let mut caption = match matches.members.len() {
+        0 => "No matching processes in this interval".into(),
+        1 => "1 process".into(),
+        count if matches.truncated => {
+            format!("The first {count} processes · narrow by name or PID")
+        }
+        count => format!("{count} processes"),
+    };
+    if matches.unidentified {
+        caption.push_str(" · without those macOS gave no ID");
+    }
+
+    caption
+}
+
+/// A row of the results, or the headings over them: the program, its App, its PID and the
+/// kernel's ID.
+fn result_cells([program, app, pid, kernel_id]: [String; 4]) -> Div {
+    div()
+        .w_full()
+        .h(px(ROW_HEIGHT))
+        .px(px(ROW_PADDING))
+        .flex()
+        .items_center()
+        .gap(px(12.0))
+        .child(div().flex_1().min_w_0().truncate().child(program))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(rgb(ink::LABEL))
+                .child(app),
+        )
+        .child(
+            div()
+                .w(px(PID_WIDTH))
+                .flex_shrink_0()
+                .text_right()
+                .child(pid),
+        )
+        .child(
+            div()
+                .w(px(KERNEL_ID_WIDTH))
+                .flex_shrink_0()
+                .text_right()
+                .text_color(rgb(ink::LABEL))
+                .child(kernel_id),
+        )
+}
+
+/// A surface as the modules of a dashboard have.
+fn module() -> Div {
+    div().rounded(px(MODULE_RADIUS)).bg(rgb(ink::MODULE))
+}
+
+/// A button on the page itself, named `label`.
+fn action(label: &str) -> gpui::Stateful<Div> {
+    div()
+        .id(gpui::SharedString::from(label.to_owned()))
+        .debug_selector(|| label.to_owned())
+        .role(gpui::Role::Button)
+        .aria_label(label.to_owned())
+        .h(px(28.0))
+        .px(px(10.0))
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .rounded(px(6.0))
+        .bg(rgb(ink::RAISED))
+        .cursor_pointer()
+        .focusable()
+        .tab_stop(true)
+        .focus(crate::charts::focus_ring)
+        .hover(|style| style.bg(rgb(ink::SELECTED)))
+        .child(label.to_owned())
+}
+
 fn group_name(group: &Group) -> String {
-    if group.executable.is_empty() {
+    executable_name(&group.executable)
+}
+
+fn executable_name(executable: &[u8]) -> String {
+    if executable.is_empty() {
         return "Unknown executable".into();
     }
-    crate::live_projection::app_display_name(KeyKind::Executable, &group.executable)
+    crate::live_projection::app_display_name(KeyKind::Executable, executable)
 }
 
 fn owner_name(group: &Group) -> String {
@@ -474,7 +524,7 @@ fn owner_name(group: &Group) -> String {
 pub(super) fn note(text: impl Into<gpui::SharedString>) -> Div {
     div()
         .text_size(px(12.0))
-        .text_color(rgb(MUTED))
+        .text_color(rgb(ink::LABEL))
         .child(text.into())
 }
 
@@ -494,27 +544,22 @@ fn process_detail(
         member.boot, member.identity.unique_id
     );
     let owner = owner_name(&member.group);
-    div()
+    module()
         .flex()
         .flex_col()
-        .flex_shrink_0()
         .p(px(16.0))
         .gap(px(8.0))
-        .bg(rgb(PANEL))
-        .rounded(px(8.0))
         .child(
             div()
                 .text_size(px(16.0))
                 .child(process_detail_title(member)),
         )
         .when(owner != name, |card| card.child(note(owner)))
-        .child(note(process_detail_identity(member)))
         .debug_selector(move || selector.clone())
         .child(process_summary(detail))
-        .child(counter_row("CPU time", "Lifetime", "Located", "Unplaced"))
-        .child(counter_values("User", &detail.cpu.user))
-        .child(counter_values("System", &detail.cpu.system))
+        .children(lifetime_known(detail).then(|| process_lifetime(detail)))
         .children(detail.held.as_ref().map(|held| held.view(cx)))
+        .child(note(process_detail_identity(member)))
 }
 
 impl HeldSample {
@@ -638,7 +683,7 @@ impl Transfer {
         cx: &mut Context<LiveDashboard>,
     ) -> impl IntoElement + use<> {
         let activate = self.choice_action(first, reveal);
-        control(label).on_click(cx.listener(move |page, _, _, cx| activate(page, cx)))
+        action(label).on_click(cx.listener(move |page, _, _, cx| activate(page, cx)))
     }
 
     fn choice_action(
@@ -842,48 +887,96 @@ fn process_detail_identity(member: &Member) -> String {
     )
 }
 
+/// What the recording read of the process in the stretch searched.
 fn process_summary(detail: &Detail) -> Div {
     let sampled = detail.sampled;
-    let exit_selector = format!("process-exit:{}", process_summary_exit(detail));
+    let exit = process_summary_exit(detail);
+    let rate = process_summary_rate(detail);
+    // The table beside it counts in cores too, over the whole range.
+    let average = match sampled.percent_one_core() {
+        Some(percent) if percent < 10.0 => format!("{percent:.1}% of a core while it ran"),
+        Some(percent) => format!("{:.1} cores while it ran", percent / 100.0),
+        None => "–".into(),
+    };
+    let located = [detail.cpu.user.located_ns, detail.cpu.system.located_ns];
+    let time = match located {
+        [Some(user), Some(system)] => format!(
+            "{}, {} of it in macOS",
+            seconds_text(user.saturating_add(system)),
+            seconds_text(system)
+        ),
+        _ => "–".into(),
+    };
     let coverage = format!(
         "process-coverage:{}:{}",
         sampled.measured, sampled.unavailable
     );
+    let readings = format!(
+        "{} taken, {} missing",
+        sampled.measured, sampled.unavailable
+    );
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .child(fact("Average CPU", average).debug_selector(move || format!("process-rate:{rate}")))
+        .child(
+            fact("CPU time", time.clone()).debug_selector(move || format!("process-time:{time}")),
+        )
+        .child(fact("Readings", readings).debug_selector(move || coverage.clone()))
+        .child(fact("End", exit.to_owned()).debug_selector(move || format!("process-exit:{exit}")))
+}
+
+/// Whether the recording holds what the process used over its whole life, which only a trial
+/// recording does.
+fn lifetime_known(detail: &Detail) -> bool {
+    [&detail.cpu.user, &detail.cpu.system]
+        .into_iter()
+        .any(|counter| LifetimeAmount::of(counter) != LifetimeAmount::Unavailable)
+}
+
+/// What the process used over its whole life, and how much of it the recording places in a second.
+fn process_lifetime(detail: &Detail) -> Div {
     let total = process_summary_total(detail);
     let total_selector = format!("process-total:{}", total.label(time_exact));
-    let rate = process_summary_rate(detail);
-    let rate_selector = format!("process-rate:{rate}");
     div()
         .flex()
         .flex_col()
         .gap(px(8.0))
         .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.0))
-                .flex_wrap()
-                .debug_selector(move || total_selector.clone())
-                .child(note("Lifetime CPU"))
-                .child(div().text_size(px(20.0)).child(total.label(duration)))
-                .when(total != LifetimeAmount::Unavailable, |row| {
-                    row.child(note(total.label(time_exact)))
-                }),
+            fact("Lifetime CPU", total.label(time_exact))
+                .debug_selector(move || total_selector.clone()),
         )
         .when(process_summary_minimum(detail), |summary| {
             summary.child(minimum_reason())
         })
         .children(placement_split(detail).and_then(placement))
-        .child(
-            div().debug_selector(move || coverage.clone()).child(
-                div().debug_selector(move || rate_selector.clone()).child(
-                    div()
-                        .debug_selector(move || exit_selector.clone())
-                        .child(rate),
-                ),
-            ),
-        )
         .child(note(process_summary_status(detail)))
+        .child(counter_row("CPU time", "Lifetime", "Located", "Unplaced"))
+        .child(counter_values("User", &detail.cpu.user))
+        .child(counter_values("System", &detail.cpu.system))
+}
+
+/// One line of the card, its `label` before what it reads.
+fn fact(label: &'static str, reading: String) -> Div {
+    div()
+        .flex()
+        .gap(px(12.0))
+        .child(note(label).w(px(FACT_LABEL_WIDTH)).flex_shrink_0())
+        .child(div().min_w_0().child(reading))
+}
+
+/// `ns` as a person says it, to three figures.
+fn seconds_text(ns: u64) -> String {
+    let seconds = Duration::from_nanos(ns).as_secs_f64();
+    match seconds {
+        seconds if seconds < 0.001 => format!("{:.0} µs", seconds * 1e6),
+        seconds if seconds < 1.0 => format!("{:.0} ms", seconds * 1e3),
+        seconds if seconds < 60.0 => format!("{seconds:.1} s"),
+        seconds if seconds < 3600.0 => format!("{:.1} min", seconds / 60.0),
+        seconds => format!("{:.1} h", seconds / 3600.0),
+    }
 }
 
 /// Whether the recording saw the process exit.
@@ -1101,7 +1194,7 @@ fn counter_row(
         .gap(px(8.0))
         .child(note(label).w(px(72.0)));
     for value in [lifetime.into(), located.into(), unplaced.into()] {
-        row = row.child(div().flex_1().text_color(rgb(TEXT)).child(value));
+        row = row.child(div().flex_1().text_color(rgb(ink::TEXT)).child(value));
     }
     row
 }

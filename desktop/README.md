@@ -137,27 +137,30 @@ that leaves. `picker app` and `picker process-group` open a picker of the Apps p
 on a page that shows no such picker, and `picker none` closes whichever is open. Over the open
 App picker, `search-apps TEXT` leaves the search field holding the text,
 `sort-apps COLUMN` presses a heading, so a second press on the column the Apps are sorted by
-turns the order around, and `open-app APP_KEY` presses the row of the App with that key. On a
-dashboard the three work the table of Apps the page shows, whose columns are `app`, `cpu`,
-`memory`, `disk`, `power` and `processes`. There `open-app` opens the App into its programs, or
-closes it, `search-apps` fills the table's Find field, and `list apps` and `list programs` press
-the table's two lists. `single-out APP_KEY` presses the App's name, so the graphs by App color it
-alone, a second one on the same App or `single-out none` shows them all again, and `page` gives
-its key under `singled`. On a dashboard `page` answers one row, with each chart's reading, lines and
-facts under `charts`, and the table's list, order, search and rows under `apps`, where a program
-of an opened App is marked `part`.
+turns the order around, and `open-app APP_KEY` presses the row of the App with that key. On
+a dashboard the three work the table of Apps the page shows, whose columns are `app`, `cpu`,
+`memory`, `disk`, `power` and `processes`. There `open-app` opens the App into its programs,
+or into its processes where it is one program, and closes it, `open-program PROGRAM_KEY`
+does so for the row of a program whose key `page` gives under `program`, `search-apps` fills
+the table's Find field, and `list apps` and `list programs` press the table's two lists.
+`single-out APP_KEY` presses the App's name, so the graphs by App color it alone, a second
+one on the same App or `single-out none` shows them all again, and `page` gives its key
+under `singled`. On a dashboard `page` answers one row, with each chart's reading, lines and
+facts under `charts`, and the table's list, order, search and rows under `apps`, where
+`depth` counts the rows opened over a row and `process` gives the key of a process.
 `pick-process-group GROUP_KEY` shows the histories of the group with the key its row answers
 under `group`, and `pick-process-group all` shows every group again.
 `open-ranked-app APP_KEY` presses the row of the App with that key in a ranking card the page
 shows, which opens that App on Apps at the second the ranking read.
-`process find` presses Find process on Apps, and while the process search is open `page` answers
-under `process` the stretch it searches, its text, the controls it shows, then its notice, the
-results it lists or the card of the process picked from them. `process search TEXT` leaves the
-search field holding the text, `process open PROCESS_KEY` presses the result with the key it
-answers under `process`, and `process` with a word of `controls` presses that control: `apps`
-goes back to Apps, `results` to the results, `whole-range` searches past the held second,
-`all-groups` past the picked group, `retry` reads again, and `previous` and `next` turn the
-pages of results.
+`process find` presses Find process on Apps, or Processes on a dashboard's table, and
+`process of PROCESS_KEY` presses the table's row of a process, which opens the search at its
+card. While the process search is open `page` answers under `process` the stretch it
+searches, its text, the controls it shows, then its notice, the results it lists or the card
+of the process picked from them. `process search TEXT` leaves the search field holding the
+text, `process open PROCESS_KEY` presses the result with the key it answers under `process`,
+and `process` with a word of `controls` presses that control: `apps` goes back to the page
+behind, `results` to the results, `whole-range` searches past the held second, `all-groups`
+past the picked group, and `retry` reads again.
 
 With a second held, `page` reports the process card's `process.detail.memory`.
 `resident` and `footprint` give the displayed readings. `resident_bytes` and
@@ -620,16 +623,18 @@ the filter and explain why named history is unavailable. Computer
 reads current host inventory on entry and Refresh. Self-monitoring charts the CPU and memory
 footprint the recording process spent. The schematic is below Overview.
 
-In the files view, choose **Apps → Find process** to search the displayed interval
-by executable name or exact PID. Selecting a named group first limits the search to
-that group. Use **Search all groups** if the job is missing from the current table.
-For charts longer than an hour, pin a time to search that reading or zoom to
-an hour or less to search an interval. **Whole range** restores the plotted
-interval when it fits within an hour.
-The interval stays fixed while you search. The list shows up to 128 matches, eight
-at a time. Narrow the search to find a job beyond the limit. The boot and kernel ID
-distinguish processes that reused a PID. A recorded start or executable change
-can identify a short job even if it ended before the next sample.
+In the files view, choose **Apps → Find process** to search the displayed interval by
+executable name or exact PID. Selecting a named group first limits the search to that group.
+Use **Every process** if the job is missing from the current table. For charts longer than
+an hour, pin a time to search that reading or zoom to an hour or less to search an interval.
+**Whole range** restores the plotted interval when it fits within an hour. On a dashboard,
+open an App in the table into its programs and a program into its processes, each with the
+readings of the table's columns, and press a process for its card. **Processes** there
+searches every process, those too short for a sample too. Over a range longer than an hour
+it covers the newest hour and says so. The interval stays fixed while you search. The list
+shows up to 128 matches. Narrow the search to find a job beyond the limit. The boot and
+kernel ID distinguish processes that reused a PID. A recorded start or executable change can
+identify a short job even if it ended before the next sample.
 
 To find which instance of a program grew, hold a second and select a result.
 **Resident** shows the process's resident memory and **Footprint** shows the
@@ -637,20 +642,21 @@ physical memory macOS charged to it. Both can be read on the first sample.
 Use **Back to results** to compare another instance at the same second.
 To compare across seconds, check that the boot and kernel ID still match.
 
-The card also shows CPU evidence. **Located** is time attributed by samples.
-**Unplaced** is the remaining verified CPU time that cannot be assigned to a second or
-App. The rate uses only measured changes. A job that started and exited between two ticks
-has the rate of the second that holds its exit. In a [trial recording](../CONTRIBUTING.md#collector),
-the final reading is the CPU that macOS reported for the matching process at
-exit. Its [system time can differ](../docs/process-discovery.md#exit-accounting)
-from the value the parent receives when it collects the exit status.
-**At least** gives the last observed cumulative CPU when the final reading could
-not be verified. The process may have run longer. This minimum can include work
-outside the selected range. It never contributes to **Unplaced**, rates or App
-totals. **Unavailable** means there is no trustworthy value to show. Ordinary
-recordings omit lifetime evidence. **Back to results** reads the interval again.
-**Back to Apps** or Escape returns to the charts. Search and inspection share the
-group reader's background worker.
+The card shows the CPU the process used while it ran in the interval, and in a trial
+recording the evidence of its whole life. **Located** is time attributed by samples.
+**Unplaced** is the remaining verified CPU time that cannot be assigned to a second or App.
+The rate uses only measured changes. A job that started and exited between two ticks has the
+rate of the second that holds its exit. In a [trial
+recording](../CONTRIBUTING.md#collector), the final reading is the CPU that macOS reported
+for the matching process at exit. Its [system time can
+differ](../docs/process-discovery.md#exit-accounting) from the value the parent receives
+when it collects the exit status. **At least** gives the last observed cumulative CPU when
+the final reading could not be verified. The process may have run longer. This minimum can
+include work outside the selected range. It never contributes to **Unplaced**, rates or App
+totals. **Unavailable** means there is no trustworthy value to show. Ordinary recordings
+hold no lifetime evidence, so their cards leave it out. **Back to results** reads the
+interval again. **Back to** the page behind, or Escape, returns to the charts. Search and
+inspection share the group reader's background worker.
 
 Live charts keep scrolling under the pointer. The cursor stays with the pointer and the
 page shows the observation passing beneath it, including

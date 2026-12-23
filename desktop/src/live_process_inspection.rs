@@ -54,12 +54,15 @@ pub(super) struct Inspection {
     #[cfg(all(test, feature = "automation"))]
     test_flows: Option<Arc<Vec<Flow>>>,
     window: Option<Range<u64>>,
+    /// Whether the range shown is longer than a search reads, so it covers the newest hour alone.
+    newest_alone: bool,
     field: Entity<TextInput>,
     _subscription: gpui::Subscription,
     group: Option<Group>,
     text: String,
+    /// The process the search was opened for, shown once the results list it.
+    wanted: Option<Wanted>,
     matches: Option<Rc<Matches>>,
-    first: usize,
     selected: Option<Member>,
     #[cfg(feature = "automation")]
     reveal: Option<descriptors::Reveal>,
@@ -165,6 +168,40 @@ struct Work {
     cancelled: Arc<AtomicBool>,
 }
 
+/// One process of the recording while it ran one program, whatever PID another boot or a later
+/// process gave again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Wanted {
+    pub(crate) boot: u128,
+    pub(crate) unique_id: u64,
+    pub(crate) pid: i32,
+    pub(crate) executable: Vec<u8>,
+}
+
+impl Wanted {
+    /// The key `page` gives it, among the results of a search too.
+    #[cfg(feature = "automation")]
+    pub(crate) fn word(&self) -> String {
+        format!("{:032x}:{}", self.boot, self.unique_id)
+    }
+
+    fn names(&self, member: &Member) -> bool {
+        self.boot == member.boot
+            && self.unique_id == member.identity.unique_id
+            && self.executable == member.group.executable
+    }
+}
+
+/// The part of the recording a search opened from a page covers.
+struct Stretch {
+    kept_from: Option<u64>,
+    seconds: Range<u64>,
+    held: Option<ReadingName>,
+    /// The range around a second held.
+    window: Option<Range<u64>>,
+    newest_alone: bool,
+}
+
 fn searchable(seconds: &Range<u64>) -> bool {
     seconds.end - seconds.start <= crate::time_range::LOADED_SECONDS
 }
@@ -178,36 +215,51 @@ impl LiveDashboard {
         self.incident.borrow_mut().cancel_inspection();
     }
 
-    /// Search only the selection already drawn on Apps. The incident reader
-    /// accepts an hour of history or one tick inside a longer interval.
-    fn process_search_source(&self) -> Option<(&super::FilesChart, Option<u64>)> {
+    /// Searches what the page already shows, none while it shows no reading. The incident reader
+    /// accepts an hour of history or one tick inside a longer range, so a dashboard of a longer
+    /// range searches its newest hour. Apps offers no search there.
+    fn process_stretch(&self) -> Option<Stretch> {
         let chart = self.files_chart_shown()?;
         let controls = chart
             .pending
             .as_ref()
             .map_or_else(|| GroupControls::of(self), |pending| pending.controls);
-        let second = controls.exact_second(chart);
-        let range = &chart.panels_seconds;
-        if range.is_empty() || (second.is_none() && !searchable(range)) {
+        let range = chart.panels_seconds.clone();
+        if range.is_empty() {
             return None;
         }
-        Some((chart, second))
+        if let Some(second) = controls.exact_second(chart) {
+            return Some(Stretch {
+                kept_from: chart.kept_from,
+                seconds: second..second.strict_add(1),
+                held: chart.displayed_reading(),
+                window: Some(range),
+                newest_alone: false,
+            });
+        }
+
+        let newest_alone = !searchable(&range);
+        if newest_alone && !self.board_shown() {
+            return None;
+        }
+        let first = if newest_alone {
+            range.end - crate::time_range::LOADED_SECONDS
+        } else {
+            range.start
+        };
+        Some(Stretch {
+            kept_from: chart.kept_from,
+            seconds: first..range.end,
+            held: None,
+            window: None,
+            newest_alone,
+        })
     }
 
+    /// Opens the search from Apps, within the process group picked there.
     pub(crate) fn find_processes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((chart, exact)) = self.process_search_source() else {
-            return;
-        };
-        let mut seconds = chart.panels_seconds.clone();
-        let kept_from = Ok(chart.kept_from);
-        let mut whole = None;
-        let mut held = None;
-        if let Some(second) = exact {
-            whole = Some(seconds);
-            seconds = second..second.strict_add(1);
-            held = chart.displayed_reading();
-        }
-        let group = self.displayed_group().and_then(|filter| {
+        let group = self.files_chart_shown().and_then(|chart| {
+            let filter = self.displayed_group()?;
             let (kind, app) = files_app_key(chart.read_app.as_ref()?).ok()?;
             let executable = crate::live_process_history::name_bytes(filter).ok()??;
             Some(Group {
@@ -216,11 +268,34 @@ impl LiveDashboard {
                 executable,
             })
         });
+        self.find_processes_of(group, None, window, cx);
+    }
+
+    /// Opens the search of every process, and the card of the one `wanted` once it lists it.
+    pub(crate) fn find_every_process(
+        &mut self,
+        wanted: Option<Wanted>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.find_processes_of(None, wanted, window, cx);
+    }
+
+    fn find_processes_of(
+        &mut self,
+        group: Option<Group>,
+        wanted: Option<Wanted>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(stretch) = self.process_stretch() else {
+            return;
+        };
         self.native.cancel_open();
         self.picker = None;
         self.chart_inspector = None;
         self.end_reading_preview(cx);
-        // Back to Apps needs a fresh read. The window stays visible, so
+        // The page behind needs a fresh read. The window stays visible, so
         // its first frame back can draw while that read runs.
         self.incident.borrow_mut().invalidate();
         if let Some(chart) = &mut self.files_chart {
@@ -229,23 +304,32 @@ impl LiveDashboard {
             chart.opening_wake = true;
         }
         let field = cx.new(|cx| TextInput::new(SEARCH, cx));
+        if let Some(wanted) = &wanted {
+            // The PID leads the results whatever else holds its digits.
+            field.update(cx, |field, cx| {
+                field.replace(&wanted.pid.to_string(), window, cx);
+            });
+        }
         let subscription = cx.observe(&field, |page, field, cx| {
             page.process_search_changed(&field, cx);
         });
         window.focus(&field.focus_handle(cx), cx);
         self.incident.borrow_mut().inspection = Some(Box::new(Inspection {
-            kept_from,
-            seconds,
-            held,
-            window: whole,
+            kept_from: Ok(stretch.kept_from),
+            seconds: stretch.seconds,
+            held: stretch.held,
+            window: stretch.window,
+            newest_alone: stretch.newest_alone,
             field,
             _subscription: subscription,
             group,
-            text: String::new(),
+            text: wanted
+                .as_ref()
+                .map_or_else(String::new, |wanted| wanted.pid.to_string()),
+            wanted,
             #[cfg(all(test, feature = "automation"))]
             test_flows: None,
             matches: None,
-            first: 0,
             selected: None,
             #[cfg(feature = "automation")]
             reveal: None,
@@ -286,7 +370,7 @@ impl LiveDashboard {
                 .as_ref()
                 .is_some_and(|list| !list.members.is_empty())
         {
-            panel.select(panel.first);
+            panel.select(0);
         } else {
             return;
         }
@@ -381,7 +465,7 @@ impl IncidentReads {
             && let Some(panel) = &mut self.inspection
         {
             match result {
-                Ok(Some(Answer::Found(matches))) => panel.matches = Some(Rc::new(matches)),
+                Ok(Some(Answer::Found(matches))) => panel.found(matches),
                 Ok(Some(Answer::Inspected(detail))) => panel.detail = Some(detail),
                 Ok(Some(Answer::Retained)) => return None,
                 Ok(Some(Answer::Changed(cutoff))) => {
@@ -400,13 +484,26 @@ impl IncidentReads {
 impl Inspection {
     fn reset(&mut self) {
         self.selected = None;
+        self.wanted = None;
         self.clear_results();
+    }
+
+    /// Lists `matches`, or shows the process the search was opened for.
+    fn found(&mut self, matches: Matches) {
+        let wanted = self.wanted.take();
+        let place = wanted.and_then(|wanted| {
+            let mut members = matches.members.iter();
+            members.position(|member| wanted.names(member))
+        });
+        self.matches = Some(Rc::new(matches));
+        if let Some(place) = place {
+            self.select(place);
+        }
     }
 
     /// A retention change keeps the selected identity for a fresh detail read.
     fn clear_results(&mut self) {
         self.matches = None;
-        self.first = 0;
         #[cfg(feature = "automation")]
         {
             self.reveal = None;

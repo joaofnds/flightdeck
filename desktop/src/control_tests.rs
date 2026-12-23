@@ -2579,7 +2579,7 @@ fn a_long_chart_offers_process_search_only_for_a_pinned_reading(cx: &mut TestApp
     driver.result("process find");
     let search = &driver.page()["process"];
     assert_eq!(search["controls"], json!(["apps"]));
-    assert_eq!(search["caption"], "Processes 1–2 of 2");
+    assert_eq!(search["caption"], "2 processes");
     harness.teardown();
 }
 
@@ -3150,9 +3150,9 @@ fn process_find_lists_the_processes_of_the_range(cx: &mut TestAppContext) {
     let search = harness.driver.page()["process"].clone();
     assert!(before["process"].is_null());
     assert_eq!(search["search"], "");
-    assert_eq!(search["searched"], "All Apps · including recorded exits");
+    assert_eq!(search["searched"], "All, with those that ended");
     assert_eq!(search["controls"], json!(["apps"]));
-    assert_eq!(search["caption"], "Processes 1–2 of 2");
+    assert_eq!(search["caption"], "2 processes");
     assert_eq!(
         search["results"],
         json!([
@@ -3229,7 +3229,7 @@ fn process_open_shows_the_counters_of_a_listed_process(cx: &mut TestAppContext) 
         })
     );
     assert!(listed["detail"].is_null());
-    assert_eq!(listed["caption"], "Processes 1–2 of 2");
+    assert_eq!(listed["caption"], "2 processes");
     harness.teardown();
 }
 
@@ -3887,7 +3887,7 @@ fn process_search_lists_the_processes_that_match_a_name(cx: &mut TestAppContext)
 
     let search = harness.driver.page()["process"].clone();
     assert_eq!(search["search"], "alpha");
-    assert_eq!(search["caption"], "Processes 1–1 of 1");
+    assert_eq!(search["caption"], "1 process");
     assert_eq!(search["results"][0]["name"], "alpha");
     harness.teardown();
 }
@@ -3981,7 +3981,7 @@ fn process_whole_range_searches_past_the_held_second(cx: &mut TestAppContext) {
 #[gpui::test]
 fn process_all_groups_searches_past_the_picked_group(cx: &mut TestAppContext) {
     // Goal: the search opened over a picked process group covers that group alone, and
-    // process all-groups has it cover every App, as Search all groups does.
+    // process all-groups has it cover every App, as Every process does.
     // Method: record three seconds of two Apps, open Apps, which shows Alpha, pick its one
     // group, open the process search, send process all-groups, and read what the search
     // covers and lists from page before and after.
@@ -3998,39 +3998,71 @@ fn process_all_groups_searches_past_the_picked_group(cx: &mut TestAppContext) {
     harness.driver.result("process all-groups");
 
     let every = harness.driver.page()["process"].clone();
-    assert_eq!(picked["searched"], "Group · alpha");
+    assert_eq!(picked["searched"], "alpha in Alpha");
     assert_eq!(picked["controls"], json!(["apps", "all-groups"]));
-    assert_eq!(picked["caption"], "Processes 1–1 of 1");
-    assert_eq!(every["searched"], "All Apps · including recorded exits");
+    assert_eq!(picked["caption"], "1 process");
+    assert_eq!(every["searched"], "All, with those that ended");
     assert_eq!(every["controls"], json!(["apps"]));
-    assert_eq!(every["caption"], "Processes 1–2 of 2");
+    assert_eq!(every["caption"], "2 processes");
     harness.teardown();
 }
 
 #[gpui::test]
-fn process_next_and_previous_turn_the_pages_of_results(cx: &mut TestAppContext) {
-    // Goal: process next lists the results after the eight the page shows, and process
-    // previous the eight before, as Next and Previous do.
-    // Method: record three seconds of nine Apps that run one process each, open the process
-    // search, send process next and then process previous, and read the caption and the
-    // controls from page after each.
+fn a_dashboard_leads_from_an_app_to_the_card_of_one_of_its_processes(cx: &mut TestAppContext) {
+    // Goal: the table on a dashboard opens an App into its programs and a program into its
+    // processes, and a process leads to its card and back to the dashboard.
+    // Method: record three seconds of two Apps, open Alpha, its program and its process by the
+    // keys page gives their rows, and leave the card.
     let mut harness = ControlHarness::setup(cx);
-    harness.driver.draw_every_reading_of_apps_to(10_000, 9);
-    harness.driver.result("navigate apps");
-    harness.driver.result("process find");
-    let first = harness.driver.page()["process"].clone();
+    let driver = &mut harness.driver;
+    driver.draw_every_reading_to(10_000);
+    driver.result("navigate everything");
+    let row = |driver: &mut ControlDriver, name: &str| {
+        let rows = driver.page()["rows"][0]["apps"]["rows"].clone();
+        let mut rows = rows.as_array().unwrap().iter();
+        rows.find(|row| row["name"] == name).unwrap().clone()
+    };
 
-    harness.driver.result("process next");
-    let last = harness.driver.page()["process"].clone();
-    harness.driver.result("process previous");
-    let back = harness.driver.page()["process"].clone();
+    let app = row(driver, "Alpha")["app"].clone();
+    driver.result(&format!("open-app {}", app.as_str().unwrap()));
+    let program = row(driver, "alpha")["program"].clone();
+    driver.result(&format!("open-program {}", program.as_str().unwrap()));
+    let process = row(driver, "PID 101");
+    driver.result(&format!(
+        "process of {}",
+        process["process"].as_str().unwrap()
+    ));
+    let card = driver.page()["process"].clone();
+    driver.result("process apps");
 
-    assert_eq!(first["caption"], "Processes 1–8 of 9");
-    assert_eq!(first["controls"], json!(["apps", "next"]));
-    assert_eq!(last["caption"], "Processes 9–9 of 9");
-    assert_eq!(last["controls"], json!(["apps", "previous"]));
-    assert_eq!(last["results"].as_array().unwrap().len(), 1);
-    assert_eq!(back["caption"], "Processes 1–8 of 9");
+    assert_eq!(process["depth"], 2);
+    assert_eq!(card["detail"]["title"], "alpha · PID 101");
+    assert_eq!(card["search"], "101");
+    assert!(driver.page()["process"].is_null());
+    assert_eq!(row(driver, "PID 101"), process);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_dashboard_of_a_long_range_searches_its_newest_hour(cx: &mut TestAppContext) {
+    // Goal: the search says which part of a long range it covers instead of refusing it.
+    // Method: show six hours of a dashboard, open the search of every process, and read the
+    // stretch it covers and whether it says so.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.draw_every_reading_to(172_799);
+    driver.result("navigate everything");
+    driver.result("range 360");
+
+    driver.result("process find");
+
+    let search = driver.page()["process"].clone();
+    assert_eq!(search["newest_hour_alone"], true);
+    let interval = search["interval"].as_str().unwrap();
+    assert!(
+        interval.contains("00:00") && interval.contains("59:59"),
+        "{interval}"
+    );
     harness.teardown();
 }
 

@@ -30,8 +30,8 @@ mod groups;
 mod peaks;
 
 pub use board::{
-    BoardApp, BoardAsked, BoardLeaders, BoardRanks, BoardTable, EVERYTHING_ROUTE, TABLE_MEASURES,
-    TableListed, board_leader, board_ranked, board_rankings,
+    BoardApp, BoardAsked, BoardLeaders, BoardRanks, BoardTable, EVERYTHING_ROUTE, Opened,
+    TABLE_MEASURES, TableListed, board_leader, board_ranked, board_rankings,
 };
 use board::{TableRead, table_ranks_at};
 pub use groups::{ChosenGroups, page_app_groups, page_group_measures};

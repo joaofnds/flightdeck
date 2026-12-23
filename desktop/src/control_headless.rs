@@ -52,6 +52,7 @@ const COMMANDS: &[&str] = &[
     "live",
     "navigate",
     "open-app",
+    "open-program",
     "open-ranked-app",
     "page",
     "part",

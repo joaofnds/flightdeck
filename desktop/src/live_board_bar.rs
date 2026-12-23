@@ -43,7 +43,8 @@ impl LiveDashboard {
             .child(window_handle().w(px(WINDOW_BUTTONS_WIDTH)))
             .child(self.board_tabs(cx))
             .child(window_handle().flex_1())
-            .child(self.board_time(cx))
+            .children(self.board_shown().then(|| self.board_time(cx)))
+            .child(self.board_settings(cx))
     }
 
     fn board_tabs(&self, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -65,12 +66,18 @@ impl LiveDashboard {
             .gap(px(2.0))
             .children(pages.map(|(label, route)| {
                 let tab = tab(route, label).px(px(padding));
-                if route == self.request.route {
+                // Settings and the processes stand over a dashboard, whose tab then leads back.
+                if route == self.request.route && !self.settings.open {
                     return tab
                         .aria_selected(true)
                         .bg(rgb(ink::MODULE))
                         .text_color(rgb(ink::TEXT))
-                        .font_weight(gpui::FontWeight::SEMIBOLD);
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .when(self.inspecting_processes(), |tab| {
+                            tab.on_click(
+                                cx.listener(|page, _, window, cx| page.process_back(window, cx)),
+                            )
+                        });
                 }
                 tab.text_color(rgb(ink::LABEL))
                     .on_click(cx.listener(move |page, _, _, cx| page.navigate(route, cx)))
@@ -117,16 +124,21 @@ impl LiveDashboard {
             .child(follow)
             .children(self.board_edit(cx))
             .child(div().w(px(1.0)).h(px(18.0)).mx(px(6.0)).bg(rgb(ink::EDGE)))
-            .child(
-                control("board-settings", "Settings")
-                    .px(px(if wide { 10.0 } else { 6.0 }))
-                    .on_click(cx.listener(|page, _, _, cx| page.open_settings(cx)))
-                    .child(if wide {
-                        "Settings".into_any_element()
-                    } else {
-                        icon(Icon::Settings)
-                    }),
-            )
+    }
+
+    fn board_settings(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let wide = self.viewport_size.width >= px(CLOSE_WIDTH);
+        control("board-settings", "Settings")
+            .px(px(if wide { 10.0 } else { 6.0 }))
+            .when(self.settings.open, |button| {
+                button.bg(rgb(ink::MODULE)).text_color(rgb(ink::TEXT))
+            })
+            .on_click(cx.listener(|page, _, _, cx| page.open_settings(cx)))
+            .child(if wide {
+                "Settings".into_any_element()
+            } else {
+                icon(Icon::Settings)
+            })
     }
 
     /// What begins an edit of the dashboard shown, or ends the one under way.

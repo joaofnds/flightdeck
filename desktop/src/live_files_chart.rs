@@ -145,6 +145,7 @@ mod cores;
 mod everything_tests;
 #[path = "live_incident.rs"]
 mod incident;
+pub(crate) use incident::Wanted;
 #[cfg(test)]
 #[path = "live_files_unread_apps_tests.rs"]
 mod unread_apps_tests;

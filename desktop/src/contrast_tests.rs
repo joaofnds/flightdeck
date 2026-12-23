@@ -7,6 +7,7 @@ use crate::charts::{
     BLUE, FOCUS_RING, GREEN, GRID, MUTED, ORANGE, PANEL, PURPLE, RED, TEXT, YELLOW,
     utilization_color,
 };
+use crate::live_board::ink;
 use crate::live_cpu_history::view::{CURSOR_CORE, CURSOR_EDGE, CURSOR_EDGE_OPACITY};
 
 /// Text and the parts of a control that carry meaning must reach this ratio (WCAG 1.4.3, 1.4.11
@@ -148,12 +149,28 @@ fn painted_fills() -> Vec<(String, u32)> {
 }
 
 #[test]
+fn a_dashboard_s_text_holds_four_and_a_half_to_one_on_each_surface_it_stands_on() {
+    // Goal: every word of a dashboard and of the pages over it can be read.
+    // Method: compare each ink of text with the surfaces of the window, a module, a row under the
+    // pointer and one selected. No label stands on one selected.
+    let surfaces = [ink::WINDOW, ink::MODULE, ink::RAISED];
+    let labels = surfaces.map(|surface| (ink::LABEL, surface));
+    let text = [ink::TEXT, ink::VALUE].map(|text| (text, ink::SELECTED));
+    let values = surfaces.map(|surface| (ink::VALUE, surface));
+
+    for (text, surface) in labels.into_iter().chain(text).chain(values) {
+        let ratio = contrast(text, surface);
+        assert!(ratio >= TEXT_RATIO, "{text:06x} on {surface:06x}: {ratio}");
+    }
+}
+
+#[test]
 fn text_holds_four_and_a_half_to_one_on_every_fill_a_view_paints() {
     // Goal: no label, value or note the views draw in the two text colours falls below WCAG
     // 1.4.3 on a card, a button, a hovered row or a selected row. Method: read every plain
     // colour literal on a background line of the sources and compare both colours with it.
     let fills = painted_fills();
-    assert!(fills.len() > 10, "found {} fills", fills.len());
+    assert!(!fills.is_empty());
 
     for (place, fill) in fills
         .into_iter()

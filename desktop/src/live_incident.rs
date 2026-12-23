@@ -20,6 +20,7 @@ use super::{
 
 #[path = "live_process_inspection.rs"]
 mod inspection;
+pub(crate) use inspection::Wanted;
 
 #[cfg(test)]
 #[path = "live_incident_tests.rs"]

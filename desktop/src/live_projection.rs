@@ -15,7 +15,7 @@ pub(crate) mod files_projection;
 pub use files_projection::{
     APP_LIST_MEASURES, APP_LIST_ROUTE, AppKeyed, AppsPower, BesideLines, BoardApp, BoardAsked,
     BoardLeaders, BoardRanks, BoardTable, COMPUTER_ROUTE, ChosenGroups, EVERYTHING_ROUTE,
-    FILES_ROUTES, OVERVIEW_PLOT_PIXELS, OwnersDrawn, Shown, TABLE_MEASURES, TableListed,
+    FILES_ROUTES, OVERVIEW_PLOT_PIXELS, Opened, OwnersDrawn, Shown, TABLE_MEASURES, TableListed,
     app_display_name, app_measures_join, app_name, board_leader, board_ranked, board_rankings,
     files_point_index, files_point_seconds, measure_index, newest_end, page_app_groups,
     page_app_measures, page_app_totals, page_apps, page_group_measures, page_lines, page_panels,
