@@ -22,6 +22,11 @@ const HEADINGS_TOP: f32 = 34.0;
 const ROW_HEIGHT: f32 = 24.0;
 const ROW_PADDING: f32 = 12.0;
 const METER_HEIGHT: f32 = 5.0;
+const SWATCH: f32 = 8.0;
+/// Between a name and what stands beside it.
+const NAME_GAP: f32 = 8.0;
+/// The narrowest an App's name stands while a reading can be left out to give it room.
+const NAME_WIDTH_MIN: f32 = 96.0;
 const FADE_HEIGHT: f32 = 36.0;
 /// The table's width from which its columns stand further apart.
 const WIDE: f32 = 780.0;
@@ -53,25 +58,48 @@ impl Default for BoardState {
     }
 }
 
-/// How wide the parts of a table's row are.
+/// How wide the parts of a table's row are, and the readings it has room for.
 #[derive(Clone, Copy)]
 struct Widths {
     meter: f32,
     extra: f32,
+    /// Whether each of `COLUMNS_MEASURED` is shown.
+    shown: [bool; COLUMNS_MEASURED.len()],
 }
 
 impl Widths {
-    fn of(table: Pixels) -> Self {
-        if table >= px(WIDE) {
-            return Self {
-                meter: 92.0,
-                extra: WIDE_COLUMN_EXTRA,
-            };
+    /// Leaves out the last readings of a table `table` wide where the names would stand narrower
+    /// than they can be read, but never the one the rows are `sorted` by.
+    fn of(table: Pixels, sorted: Column) -> Self {
+        let (meter, extra) = if table >= px(WIDE) {
+            (92.0, WIDE_COLUMN_EXTRA)
+        } else {
+            (48.0, 0.0)
+        };
+        let mut widths = Self {
+            meter,
+            extra,
+            shown: [true; COLUMNS_MEASURED.len()],
+        };
+        for (index, column) in COLUMNS_MEASURED.into_iter().enumerate().rev() {
+            if widths.name(table) >= px(NAME_WIDTH_MIN) {
+                break;
+            }
+            widths.shown[index] = column == sorted;
         }
-        Self {
-            meter: 48.0,
-            extra: 0.0,
-        }
+        widths
+    }
+
+    /// The room the readings of a table `table` wide leave a name.
+    fn name(self, table: Pixels) -> Pixels {
+        let readings = self.columns().map(|column| self.column(column));
+        let taken = readings.fold(px(0.0), |taken, width| taken + width);
+        table - px(2.0 * ROW_PADDING + SWATCH + 2.0 * NAME_GAP + self.meter) - taken
+    }
+
+    fn columns(self) -> impl Iterator<Item = Column> {
+        let columns = COLUMNS_MEASURED.into_iter().zip(self.shown);
+        columns.filter_map(|(column, shown)| shown.then_some(column))
     }
 
     fn column(self, column: Column) -> Pixels {
@@ -89,7 +117,7 @@ impl Widths {
 impl LiveDashboard {
     pub(crate) fn board_table(&self, width: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let table = self.files_board_table();
-        let widths = Widths::of(width);
+        let widths = Widths::of(width, self.board_meter());
         let order =
             Rc::new(table.map_or_else(Vec::new, |table| self.board.sort.order(&table.apps)));
         let biggest = table.map_or(0.0, |table| biggest(table, self.board_meter()));
@@ -223,7 +251,7 @@ impl LiveDashboard {
                 .child(column.title())
         };
         let name = heading(Column::Name, cx);
-        let measured = COLUMNS_MEASURED.map(|column| {
+        let measured = widths.columns().map(|column| {
             heading(column, cx)
                 .justify_end()
                 .w(widths.column(column))
@@ -351,7 +379,7 @@ fn board_table_row(
         Some(value) if biggest > 0.0 => (value / biggest).to_f32().unwrap_or(0.0),
         _ => 0.0,
     };
-    let measured = COLUMNS_MEASURED.map(|column| {
+    let measured = widths.columns().map(|column| {
         let reading = column.reading(app);
         let faint = matches!(reading.as_str(), "0" | "–") || reading.starts_with('<');
         div()
@@ -386,11 +414,18 @@ fn board_table_row(
         .child(
             div()
                 .flex_shrink_0()
-                .size(px(8.0))
+                .size(px(SWATCH))
                 .rounded(px(2.0))
                 .bg(rgb(color)),
         )
-        .child(div().flex_1().min_w_0().px(px(8.0)).truncate().child(name))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .px(px(NAME_GAP))
+                .truncate()
+                .child(name),
+        )
         .child(
             div().flex_shrink_0().w(px(widths.meter)).child(
                 div()
@@ -402,3 +437,7 @@ fn board_table_row(
         .children(measured)
         .into_any_element()
 }
+
+#[cfg(test)]
+#[path = "live_board_table_tests.rs"]
+mod tests;

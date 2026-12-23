@@ -32,9 +32,12 @@ const VIEW_MARGIN: f32 = 60.0;
 const LABEL_LINE: f32 = 16.0;
 const LABEL_GAP: f32 = 8.0;
 const TOOLTIP_WIDTH: f32 = 216.0;
+/// A module narrower than this has room for its title and reading alone.
+const AVERAGES_WIDTH_MIN: f32 = 200.0;
 const KEY_ROW_GAP: f32 = 8.0;
 const SWATCH_GAP: f32 = 5.0;
 const SWATCH_WIDTH: f32 = 8.0;
+const SWATCH_LINE_WIDTH: f32 = 10.0;
 /// The widest a character of a key's name stands on average.
 const KEY_GLYPH_WIDTH: f32 = 6.2;
 /// The most lines a board's chart draws.
@@ -246,7 +249,7 @@ impl LiveDashboard {
             panel,
             cx,
         );
-        let heading = board_heading(panel, &text, &frame);
+        let heading = board_heading(panel, &text, (&frame, module.width));
         let facts = text.facts.as_deref().filter(|facts| !facts.is_empty());
         let facts = facts.map(board_facts);
 
@@ -541,7 +544,7 @@ pub(super) fn plot_area(plot: Bounds<Pixels>) -> Bounds<Pixels> {
     )
 }
 
-fn board_heading(panel: &Panel, text: &ChartText, frame: &Frame) -> Div {
+fn board_heading(panel: &Panel, text: &ChartText, (frame, room): (&Frame, Pixels)) -> Div {
     let heading = module_heading(&panel.title).children(text.reading.clone().map(|reading| {
         let selector = format!("board-reading:{}:{reading}", panel.id);
         div()
@@ -561,6 +564,7 @@ fn board_heading(panel: &Panel, text: &ChartText, frame: &Frame) -> Div {
     }
 
     let averages = averages_text(panel, frame.plot.size.width);
+    let averages = averages.filter(|_| room >= px(AVERAGES_WIDTH_MIN));
     heading.child(
         trailing
             .text_color(rgb(ink::LABEL))
@@ -622,7 +626,7 @@ fn swatch(color: u32, shape: Swatch) -> Div {
     if shape == Swatch::Line {
         return div()
             .flex_shrink_0()
-            .w(px(10.0))
+            .w(px(SWATCH_LINE_WIDTH))
             .h(px(2.0))
             .rounded(px(1.0))
             .bg(rgb(color));
@@ -630,7 +634,7 @@ fn swatch(color: u32, shape: Swatch) -> Div {
 
     div()
         .flex_shrink_0()
-        .size(px(8.0))
+        .size(px(SWATCH_WIDTH))
         .rounded(px(2.0))
         .bg(rgb(color))
         // A dark layer needs an outline to be found on the module's own dark.
@@ -687,6 +691,11 @@ fn named_reading((name, color, shape): (&str, u32, Swatch), reading: String) -> 
 fn board_key_row((keys, keyed): (&[KeyText], Keyed), width: Pixels) -> Div {
     // A short chart by App has room for the names alone.
     let readings = !matches!(keyed, Keyed::Stacked(_));
+    let shape = swatch_of(keyed);
+    let swatch = match shape {
+        Swatch::Area => SWATCH_WIDTH,
+        Swatch::Line => SWATCH_LINE_WIDTH,
+    };
     let text = |text: &str| {
         let characters = text.chars().count().to_f32().unwrap_or(f32::MAX);
         characters * KEY_GLYPH_WIDTH
@@ -700,7 +709,7 @@ fn board_key_row((keys, keyed): (&[KeyText], Keyed), width: Pixels) -> Div {
             } else {
                 0.0
             };
-            SWATCH_WIDTH + SWATCH_GAP + reading + KEY_ROW_GAP
+            swatch + SWATCH_GAP + reading + KEY_ROW_GAP
         })
         .sum();
     let room = f32::from(width) - 2.0 * MODULE_PADDING + KEY_ROW_GAP - taken;
@@ -718,7 +727,6 @@ fn board_key_row((keys, keyed): (&[KeyText], Keyed), width: Pixels) -> Div {
         .whitespace_nowrap()
         .text_size(px(11.0))
         .children(keys.iter().map(|key| {
-            let shape = swatch_of(keyed);
             if readings {
                 key_with_reading(key, (shape, name_max))
             } else {

@@ -56,6 +56,19 @@ fn a_narrow_board_keeps_every_module_apart_and_inside_the_window() {
 }
 
 #[test]
+fn a_narrow_module_names_its_two_lines_under_the_title() {
+    // Goal: no name or reading is cut at the module's edge.
+    // Method: lay out one module of two lines a point under the width that fits them beside it.
+    let of_width = |width| {
+        let module = size(px(width), px(142.0));
+        frame(module, (Keyed::Crossing(2), Format::Degrees), false).key
+    };
+
+    assert_eq!(of_width(290.0), Key::Heading);
+    assert_eq!(of_width(289.0), Key::Row);
+}
+
+#[test]
 fn the_first_screen_shows_the_processor_the_apps_memory_and_power() {
     // Goal: at the window's first size nothing has to be scrolled to for the main readings.
     // Method: list the modules whose bottom lies within the 854 pixels under the bar.
