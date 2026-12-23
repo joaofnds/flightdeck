@@ -1,10 +1,19 @@
 use std::ops::Range;
+use std::path::PathBuf;
 
+use model::programs::Program;
+use recording_files::lifecycle::{Outcome, Recording};
+use recording_files::second::{
+    Absence, Attribution, MachineValue, PROCESS_READINGS, ProcessIdentity, SYSTEM_NS, Second,
+    SecondProcess, USER_NS, Usage,
+};
 use serde_json::{Value, json};
 
 use super::Pages;
 use super::tests::result;
-use crate::live_projection::files_projection::tests::recording_path;
+use crate::live_projection::files_projection::tests::{
+    appender_start, files_value, recording_path, tick_at,
+};
 
 /// The second in which the Mac itself was busiest, at 1.2 of its two cores.
 const MAC_BUSIEST: u64 = 6_100;
@@ -50,6 +59,92 @@ fn highest(page: &Value, name: &str) -> (Value, Value) {
     (row["cells"][3].clone(), row["highest_second"].clone())
 }
 
+/// Three minutes in which Alpha and Beta each kept a fifth of a core busy, but for the second
+/// `refused`, in which Alpha read half a core and macOS refused Beta's CPU time.
+fn recording_with_beta_refused(name: &str, refused: u64) -> PathBuf {
+    let path = recording_path(name);
+    let mut appender = appender_start(&Recording::open(&path).unwrap(), [1; 16]);
+    let mut second = Second::new();
+    for (tick, wall_second) in (0..).zip(6_000..6_180) {
+        tick_at(&mut second, wall_second, tick);
+        second
+            .machine
+            .extend([0, 1].into_iter().flat_map(cpu_half_busy));
+        let mut alpha = process_used(0, 200_000_000);
+        let mut beta = process_used(1, 200_000_000);
+        if wall_second == refused {
+            alpha = process_used(0, 500_000_000);
+            beta.usage.withhold(USER_NS, Absence::Refused);
+            beta.usage.withhold(SYSTEM_NS, Absence::Refused);
+        }
+        second.processes.extend([alpha, beta]);
+        assert_eq!(appender.append(&second, alpha_and_beta), Outcome::Written);
+    }
+    appender.close();
+
+    path
+}
+
+/// The readings of the CPU `cpu` busy for half of its second.
+fn cpu_half_busy(cpu: u32) -> [MachineValue; 4] {
+    [
+        files_value("cpu_user_ticks", cpu, 50.0),
+        files_value("cpu_system_ticks", cpu, 0.0),
+        files_value("cpu_nice_ticks", cpu, 0.0),
+        files_value("cpu_idle_ticks", cpu, 50.0),
+    ]
+}
+
+/// The one process of program `program`, which took `user_ns` of CPU time.
+fn process_used(program: u32, user_ns: i64) -> SecondProcess {
+    let mut values = [0; PROCESS_READINGS];
+    values[USER_NS] = user_ns;
+    SecondProcess {
+        identity: ProcessIdentity {
+            pid: 100 + i32::try_from(program).unwrap(),
+            unique_id: 100 + u64::from(program),
+            pid_version: 0,
+            start_awake_ns: 0,
+        },
+        program,
+        usage: Usage::read(values),
+        attribution: Attribution::App,
+    }
+}
+
+/// Program 0 runs from Alpha's bundle and program 1 from Beta's.
+fn alpha_and_beta(program: u32) -> Program<'static> {
+    let (executable_name, app_path) = match program {
+        0 => (b"alpha".as_slice(), b"/Applications/Alpha.app".as_slice()),
+        _ => (b"beta".as_slice(), b"/Applications/Beta.app".as_slice()),
+    };
+    Program {
+        executable_name,
+        app_path: Some(app_path),
+    }
+}
+
+/// The processor's graph over `range` while the page holds Alpha's highest reading in it.
+fn graph_at_alphas_highest(pages: &mut Pages, range: &str) -> Value {
+    result(pages, range);
+    result(pages, "table board-cpu");
+    result(pages, "hold-highest Alpha");
+    let page = result(pages, "page");
+    result(pages, "table none");
+    let charts = page["board"]["charts"].as_array().unwrap();
+    let graph = charts.iter().find(|chart| chart["id"] == "board-cpu");
+
+    graph.unwrap().clone()
+}
+
+/// What the line `name` of `graph` reads.
+fn line_reading(graph: &Value, name: &str) -> Value {
+    let lines = graph["lines"].as_array().unwrap();
+    let line = lines.iter().find(|line| line["name"] == name);
+
+    line.unwrap()["reading"].clone()
+}
+
 #[test]
 fn the_mac_s_highest_is_the_apps_sum_where_they_read_more() {
     // Goal: the Data table's highest is the highest the graph drew, which follows the Apps where
@@ -82,26 +177,41 @@ fn a_highest_held_over_minutes_reads_the_apps_sum_where_they_read_more() {
     // Method: hold Alpha's highest, read in the second it read more than the Mac, over seconds and
     // over an hour's minutes, and read the processor's graph.
     let mut pages = pages_with_alpha_over("over-held", &(6_030..6_031));
-    let mut held = |range: &str| {
-        result(&mut pages, range);
-        result(&mut pages, "table board-cpu");
-        result(&mut pages, "hold-highest Alpha");
-        let page = result(&mut pages, "page");
-        result(&mut pages, "table none");
-        let charts = page["board"]["charts"].as_array().unwrap();
-        let graph = charts.iter().find(|chart| chart["id"] == "board-cpu");
-        let graph = graph.unwrap();
-        let lines = graph["lines"].as_array().unwrap();
-        let no_app = lines.iter().find(|line| line["name"] == "No app");
-        (graph["reading"].clone(), no_app.unwrap()["reading"].clone())
-    };
+    let seconds = graph_at_alphas_highest(&mut pages, "range 15");
+    let minutes = graph_at_alphas_highest(&mut pages, "range 60");
 
-    let seconds = held("range 15");
-    let minutes = held("range 60");
+    assert_eq!(line_reading(&minutes, "No app"), "0");
+    let whole = minutes["reading"].as_str().unwrap();
+    assert!(whole.starts_with("1.5 of 2 cores"));
+    assert_eq!(minutes["reading"], seconds["reading"]);
+}
 
-    assert_eq!(minutes.1, "0");
-    assert!(minutes.0.as_str().unwrap().starts_with("1.5 of 2 cores"));
-    assert_eq!(minutes, seconds);
+#[test]
+fn a_layer_nobody_used_in_a_held_second_reads_zero_over_minutes() {
+    // Goal: a layer no App ran in at the held second reads zero, which it measured, and not the
+    // dash of a missing reading, however long the range is.
+    // Method: hold Alpha's highest, in a second no other App ran, over seconds and over an hour's
+    // minutes, and read the layer of the other Apps.
+    let mut pages = pages_with_alpha_over("over-idle", &(6_030..6_031));
+
+    let seconds = graph_at_alphas_highest(&mut pages, "range 15");
+    let minutes = graph_at_alphas_highest(&mut pages, "range 60");
+
+    assert_eq!(line_reading(&seconds, "Other apps"), "0");
+    assert_eq!(line_reading(&minutes, "Other apps"), "0");
+}
+
+#[test]
+fn an_app_that_ran_unread_in_a_held_second_reads_a_dash_over_minutes() {
+    // Goal: the zero of a layer nobody used is never given to an App whose reading is missing.
+    // Method: have macOS refuse Beta's CPU time in the second Alpha was highest in, hold that
+    // second over an hour's minutes, and read Beta's layer.
+    let recording = recording_with_beta_refused("over-unread", 6_030);
+    let mut pages = Pages::open(&recording).unwrap();
+
+    let minutes = graph_at_alphas_highest(&mut pages, "range 60");
+
+    assert_eq!(line_reading(&minutes, "Beta"), "–");
 }
 
 #[test]

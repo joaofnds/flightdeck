@@ -5,7 +5,7 @@ use std::ops::Range;
 use num_traits::ToPrimitive;
 use recording_files::level::Level;
 use recording_files::lines::Line;
-use recording_files::read::{High, OwnerReading, ReadingName};
+use recording_files::read::{High, OwnerReading, RankedOwner, RankedOwners, ReadingName};
 
 use super::board::{NO_OWNER_KEY, StackPoint};
 use super::{
@@ -82,7 +82,11 @@ impl OwnersDrawn {
         assert_eq!(exact.level(), Level::Second);
         for &(index, _) in &self.points {
             let mut readings = vec![Readings::default(); self.rows()];
-            let everyone = self.observe_tick(exact, index, name, &mut readings)?;
+            let ranked = self.owners.ranked_of(exact, index, *name)?;
+            let everyone = self.observe_tick(&ranked, name, &mut readings);
+            if everyone.is_some() {
+                self.observe_idle(&ranked, name, &mut readings);
+            }
             let read = (0..exact.count()).find(|&index| exact.place(index).name() == *name);
             if let Some(read) = read {
                 self.observe_stack((exact, read), everyone, &mut readings);
@@ -152,7 +156,8 @@ impl OwnersDrawn {
                 let everyone = match owners.index_at(name.wall_second) {
                     None => None,
                     Some(place) if repeated(place) => {
-                        self.observe_tick(exact, measure, &name, &mut readings)?
+                        let ranked = self.owners.ranked_of(exact, measure, name)?;
+                        self.observe_tick(&ranked, &name, &mut readings)
                     }
                     Some(place) => self.observe_point((owners, place), &name, &mut readings),
                 };
@@ -227,22 +232,16 @@ impl OwnersDrawn {
     /// everyone together read.
     fn observe_tick(
         &self,
-        exact: &Points,
-        measure: usize,
+        ranked: &RankedOwners,
         name: &ReadingName,
         readings: &mut [Readings],
-    ) -> Result<Option<f64>, ReadError> {
-        let ranked = self.owners.ranked_of(exact, measure, *name)?;
+    ) -> Option<f64> {
         let mut others = Together::default();
         let mut everyone = Together::default();
         for owner in ranked.ranked() {
-            let key = self
-                .keys
-                .iter()
-                .position(|(kind, key)| *kind == owner.kind && *key == owner.key);
             let reading = ranked.reading(owner);
             everyone.add(&reading);
-            match (key, reading.value) {
+            match (self.drawn_place(owner), reading.value) {
                 (Some(index), Some(value)) => {
                     readings[index].observe(name, value, reading.evidence.incomplete());
                 }
@@ -258,7 +257,32 @@ impl OwnersDrawn {
             }
         }
 
-        Ok(read)
+        read
+    }
+
+    /// Observes a zero for each line no owner of the tick `ranked` stands on, since what did not
+    /// run used nothing. An owner that ran without a value stands on its line and leaves it
+    /// missing.
+    fn observe_idle(&self, ranked: &RankedOwners, name: &ReadingName, readings: &mut [Readings]) {
+        let mut idle = vec![true; self.keys.len() + 1];
+        for owner in ranked.ranked() {
+            let line = self
+                .drawn_place(owner)
+                .map_or(OwnerLine::Other, OwnerLine::Drawn);
+            idle[self.row(line)] = false;
+        }
+
+        let partial = ranked.losses().incomplete();
+        for (row, _) in idle.iter().enumerate().filter(|(_, idle)| **idle) {
+            readings[row].observe(name, 0.0, partial);
+        }
+    }
+
+    /// The place of `owner` among the owners the chart draws, none where it is one of the others.
+    fn drawn_place(&self, owner: &RankedOwner) -> Option<usize> {
+        self.keys
+            .iter()
+            .position(|(kind, key)| *kind == owner.kind && *key == owner.key)
     }
 
     /// The rows of the chart: each owner it draws, then the others, everyone, the whole Mac and
