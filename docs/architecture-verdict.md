@@ -155,7 +155,7 @@ The reviewer got the evidence and the question without my verdict. It also kept 
 
 ## The owner chose the query, built with the redesigned pages
 
-1. **Replace the read path for process readings**, with the redesigned pages, and delete the old App ranking when its last page goes. The [experiment](read-path-experiment.md) has the numbers.
+1. **Add the query for process readings**, with the redesigned pages. It went into today's reader rather than replacing it. The [experiment](read-path-experiment.md) has the numbers.
 2. **Fix the long-range means** in the separate work on how charts are drawn.
 3. **Keep 5% as the only CPU limit, and record cycles beside it**, because cycles stay comparable whichever cores macOS picks. Storage stays at 1.5 GB a day.
 4. **Turn on network bytes by process before open files.**

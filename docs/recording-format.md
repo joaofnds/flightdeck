@@ -1020,6 +1020,14 @@ remain gaps, and an existing ID never names a different measurement.
   and its process groups read in 10.3 to 11.3 ms alone and in 16.4 to 18.9 ms with every App. A
   file whose App columns fail their checks adds no App to the page, and its lines read as they
   would.
+- **Questions the files keep no sums for.** A minute, hour or day file keeps sums of ten readings
+  for each App and process group. `Points::asking` also takes any other reading a process row
+  holds, a process or an executable of every App, or a filter by name or pid. A read answers those
+  from the process and coalition rows of the minute files, decoding only the columns of the
+  readings asked. Above the second level it finds those minutes through the sources the hour or
+  day file lists. The answers have a 32 MiB allowance, and passing it fails the read with a memory
+  error. Every process of a generated Mac with 1,000 passed it at the spans a chart of an hour, six
+  hours or a day draws, and answered over longer spans.
 - **An open file read again.** Each chart reader keeps up to two decoded open files. This
   covers both runs during a restart. The reader visits cached runs first and reuses the least
   recently used decoder for another file. Eviction costs a full read the next time that file

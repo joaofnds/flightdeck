@@ -7,13 +7,12 @@
 - **New questions work.** It charts any of the 18 readings saved for each process, by App, executable or single process, filtered by App, name or PID. Today's reader ranks ten fixed measures by App or process group.
 - **Peak memory fell by 27%**, from 616 to 448 MiB. That still misses the 416 MiB limit.
 - **A 67-line change to today's reader gave the same speed.**
-- **The code shrinks less than I predicted.** I estimate 1.5 lines removed for each line added, and I had predicted two.
 
-Build it with the redesigned pages. Moving today's pages onto it first would be work done twice.
+The query is now [built into today's reader](#the-library-answers-any-of-these-questions-and-no-page-asks-them-yet), and the redesigned pages will ask it. That added about 1,900 lines without tests, where I had predicted the code would shrink. The measurements before that section are the prototype's.
 
 ## Every value matched today's
 
-Reading each range both ways gave no differences, over up to 26 million values a run. That covered 15 minutes to 7 days on a generated week of 1,000 processes, and 45 minutes of this Mac. A second check moved the range one step at a time and compared reused answers with fresh ones. It had caught a real mistake in the prototype, so it can find one.
+Reading each range both ways gave no differences, over up to 26 million values a run. That covered 15 minutes to 7 days on a generated week of 1,000 processes, and 45 minutes of this Mac. A second check moved the range one step at a time and compared reused answers with fresh ones.
 
 ## The speed came from using every core
 
@@ -44,31 +43,30 @@ Ranking first could also be added to today's reader. I estimated 5 to 10 session
 
 ## The app can chart what nobody planned
 
-I drew four charts in the running app from a small data file, without rebuilding: page faults by App, system calls by App, the footprint of each `claude` process, and the busiest processes.
-
-| First read, in the library | 1 hour | 6 hours | 24 hours | 7 days |
-| --- | --- | --- | --- | --- |
-| Page faults by App | 8 ms | 25 ms | 95 ms | 1.0 s |
-| Processes matching a name | 33 ms | 126 ms | 460 ms | not run |
-| One process | 21 ms | 97 ms | 379 ms | 2.7 s |
-| Busiest processes | 60 ms | 170 ms | 617 ms | 3.5 s |
-
-Process questions over a day miss the verdict's 300 ms goal. Busiest processes over a week used 60 seconds of CPU and 505 MiB, so that range needs a limit or a saved summary.
+I drew four charts in the running app from a small data file, without rebuilding: page faults by App, system calls by App, the footprint of each `claude` process, and the busiest processes. The prototype answered each over a day in 95 to 617 ms.
 
 ## New whole-Mac readings cost the same as before
 
-The prototype query is about 1,720 lines. About 2,511 lines of today's reader could go once every App chart and the Apps page use it. I counted those in the source and deleted nothing.
+The verdict's three readings that touched 25, 26 and 29 files are readings of the whole Mac, which this query doesn't handle. Of the 2,488 lines they added, 1,057 are tests and 666 are the read path.
 
-The verdict's three readings that touched 25, 26 and 29 files are readings of the whole Mac, which this query doesn't handle. Of the 2,488 lines they added, 1,057 are tests and 666 are the read path. Even a perfect read path would save about a quarter of the next one's lines.
+## The library answers any of these questions, and no page asks them yet
 
-## What the prototype leaves out
+The query went into today's reader rather than beside it, so one copy of the rules for gaps, retention and restarts serves both, and none of today's reader goes. [`recording_query`](../recording_files/src/bin/recording_query.rs) prints its answers.
 
-- **Coalitions.** The files save nine totals for each, and the query can't read them. A measurement for the redesign found that processes explain 58% of one day's CPU time and coalitions 93%, so the new pages will probably need them.
-- **The Apps page and whole-Mac lines**, which still use today's reader.
-- **Names of peaks**, and today's marking of spans whose files can't be read.
-- **An uncached disk**, and a week of real data.
+For the ten readings release 0.6.21 ranks, it gave the same order, values and missing counts at every level. It also reads macOS's totals for a group of processes, which the prototype couldn't, so WindowServer has CPU. A reading macOS gives nobody is missing rather than zero.
 
-The prototype is a patch against `71c69d84`, kept outside this repository with its measuring scripts.
+| Whole command, files cached | 1 hour | 6 hours | 24 hours | 7 days | Peak memory |
+| --- | --- | --- | --- | --- | --- |
+| Page faults by App | 10 ms | 80 ms | 200 ms | 1.4 s | 60 MiB |
+| Processes matching a name | 10 ms | 60 ms | 210 ms | 1.4 s | 54 MiB |
+| One process | 10 ms | 50 ms | 190 ms | 1.2 s | 53 MiB |
+| Busiest processes, over longer spans | 30 ms | 150 ms | 520 ms | 3.7 s | 106 MiB |
+
+These run on [six threads](../recording_files/src/read.rs), where the prototype used all 18 cores. A first version took twice as long, because it unpacked each minute into about 10 MB of rows and the threads waited on memory. A minute now unpacks only the readings asked.
+
+**The busiest processes need a longer span than a chart draws.** At the chart's own spans the answer passes the reader's 32 MiB and is refused. A graph of them has to rank over longer spans first, then ask for the ones it draws.
+
+An uncached disk and a week of real data are still untested.
 
 ## A failed chart read used a whole core
 
@@ -78,6 +76,6 @@ I triggered it by opening six hours of App histories on a copied recording. Copy
 
 ## The owner chose to build the query with the new pages
 
-The old App ranking goes when its last page does. I estimate 40 to 80 sessions, down from 150 to 250, because whole-Mac lines stay where they are.
+I estimated 40 to 80 sessions, down from 150 to 250, because whole-Mac lines stay where they are.
 
-The parallel change isn't worth making on its own. It saves a tenth of a second or two on the first open of a long range, raises a peak that is already over its limit, and the query replaces it.
+The parallel change is still open, since the reader kept opening saved summaries one at a time. It saves a tenth of a second or two on the first open of a long range and raised the peak by 41 MiB. I haven't measured it on the reader as built.
