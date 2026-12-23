@@ -131,44 +131,29 @@ impl Options {
         assert!(position < arguments.len());
         let flag = &arguments[position];
         position += 1;
+        let mut value = |missing: &'static str| {
+            let value = arguments.get(position).ok_or(missing);
+            position += 1;
+            value
+        };
         match flag.as_str() {
             "--page" => {
-                self.named_page = Some(
-                    arguments
-                        .get(position)
-                        .ok_or("--page needs a route")?
-                        .clone(),
-                );
-                position += 1;
+                self.named_page = Some(value("--page needs a route")?.clone());
             }
             "--hardware" => self.hardware = true,
             "--control" => {
-                self.control = Some(
-                    arguments
-                        .get(position)
-                        .ok_or("--control needs a socket path")?
-                        .into(),
-                );
-                position += 1;
+                self.control = Some(value("--control needs a socket path")?.into());
             }
             "--minutes" => {
-                let minutes = arguments
-                    .get(position)
-                    .ok_or("--minutes needs a value")?
-                    .parse()?;
+                let minutes = value("--minutes needs a value")?.parse()?;
                 if ![15, 60].contains(&minutes) {
                     return Err("minutes must be 15 or 60".into());
                 }
                 self.named_minutes = Some(minutes);
-                position += 1;
             }
             "--seconds" => {
-                let seconds = arguments
-                    .get(position)
-                    .ok_or("--seconds needs a value")?
-                    .parse()?;
+                let seconds = value("--seconds needs a value")?.parse()?;
                 self.seconds = Some(seconds);
-                position += 1;
             }
             "--agent" => self.parse_agent(crate::agent::Request::Run)?,
             "--agent-register" => self.parse_agent(crate::agent::Request::Register)?,
@@ -177,13 +162,7 @@ impl Options {
                 if self.files.is_some() {
                     return Err("--files is given once".into());
                 }
-                self.files = Some(
-                    arguments
-                        .get(position)
-                        .ok_or("--files needs a path")?
-                        .into(),
-                );
-                position += 1;
+                self.files = Some(value("--files needs a path")?.into());
             }
             "--help" => parse_argument_help(),
             _ => return Err(format!("unknown flag {flag}").into()),
