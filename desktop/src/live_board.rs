@@ -209,6 +209,8 @@ const PLOT_LEFT_RATE: f32 = 66.0;
 const PLOT_LEFT_STATES: f32 = 120.0;
 /// The widest name of a performance level.
 const PLOT_LEFT_CORES: f32 = 88.0;
+/// How round the corners of a module are.
+pub(crate) const MODULE_RADIUS: f32 = 8.0;
 pub(crate) const MODULE_PADDING: f32 = 12.0;
 const KEY_HEADING_LINES_MAX: usize = 2;
 /// Two names and their readings have no room beside the title of a narrower module.
@@ -292,6 +294,15 @@ pub(crate) fn name_width_max(widths: &[f32], room: f32) -> f32 {
         left -= width;
     }
     room
+}
+
+/// The least of a name that still says what it names, five characters.
+const NAME_WIDTH_MIN: f32 = 31.0;
+
+/// Whether names `widths` wide still say what they name where none stands wider than `width_max`.
+pub(crate) fn names_readable(widths: &[f32], width_max: f32) -> bool {
+    let longest = widths.iter().copied().fold(0.0, f32::max);
+    width_max >= longest.min(NAME_WIDTH_MIN)
 }
 
 /// Bytes counted in powers of two, as memory is.

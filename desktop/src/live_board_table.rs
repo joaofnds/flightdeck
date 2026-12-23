@@ -12,7 +12,7 @@ use num_traits::ToPrimitive;
 use serde_json::{Value, json};
 
 use crate::charts;
-use crate::live_board::{COLUMNS_MEASURED, Column, Module, Sort, ink};
+use crate::live_board::{COLUMNS_MEASURED, Column, MODULE_RADIUS, Module, Sort, ink};
 use crate::live_chart_view::board_view::{board_notice, module_heading};
 use crate::live_chart_view::edit_view::REMOVE_ROOM;
 use crate::live_dashboard::LiveDashboard;
@@ -596,6 +596,8 @@ pub(crate) fn rows_fade() -> Div {
         .right_0()
         .bottom_0()
         .h(px(FADE_HEIGHT))
+        // A module does not clip what it holds to its round corners.
+        .rounded_b(px(MODULE_RADIUS))
         .bg(gpui::linear_gradient(
             180.0,
             gpui::linear_color_stop(module.opacity(0.0), 0.0),

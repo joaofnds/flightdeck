@@ -201,3 +201,15 @@ fn a_long_name_gives_way_before_a_short_one() {
     assert!((super::name_width_max(&names, 140.0) - 70.0).abs() < 0.01);
     assert!((super::name_width_max(&names, 80.0) - 30.0).abs() < 0.01);
 }
+
+#[test]
+fn a_name_cut_to_a_letter_is_told_from_one_that_says_what_it_names() {
+    // Goal: a narrow key drops its readings before it cuts "1 min" and "15 min" to the same
+    // letter. Method: give three short names less than they need, then the room of the longest,
+    // and a long name the room of five characters.
+    let minutes = [31.0, 31.0, 37.2];
+    assert!(!super::names_readable(&minutes, 16.0));
+    assert!(super::names_readable(&minutes, 37.2));
+    assert!(super::names_readable(&[120.0], 31.0));
+    assert!(super::names_readable(&[12.4], 12.4));
+}

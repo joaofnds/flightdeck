@@ -17,8 +17,8 @@ use crate::charts::board::BoardForm;
 use crate::charts::facts::line_mean;
 use crate::data::Panel;
 use crate::live_board::{
-    FACTS_HEIGHT, Frame, KEY_BESIDE_WIDTH, KEY_ROW, Key, Keyed, MODULE_PADDING, Module,
-    TIME_HEIGHT, frame, ink, module_bounds, name_width_max, tall,
+    FACTS_HEIGHT, Frame, KEY_BESIDE_WIDTH, KEY_ROW, Key, Keyed, MODULE_PADDING, MODULE_RADIUS,
+    Module, TIME_HEIGHT, frame, ink, module_bounds, name_width_max, names_readable, tall,
 };
 use crate::live_board_format::Format;
 use crate::live_dashboard::{LOADING, LiveDashboard, Row};
@@ -188,7 +188,7 @@ impl LiveDashboard {
             .top(bounds.top())
             .w(bounds.size.width)
             .h(bounds.size.height)
-            .rounded(px(8.0))
+            .rounded(px(MODULE_RADIUS))
             .overflow_hidden();
         // The list and the sentence stand on the window itself.
         if module == Module::Parts {
@@ -489,19 +489,18 @@ impl LiveDashboard {
         };
         let text = |text: &str| text_width(text, KEY_GLYPH_WIDTH);
         let names: Vec<f32> = keys.iter().map(|key| text(&key.name)).collect();
-        let taken: f32 = keys
-            .iter()
-            .map(|key| {
-                let reading = if readings {
-                    text(&key.reading) + SWATCH_GAP
-                } else {
-                    0.0
-                };
-                swatch + SWATCH_GAP + reading + KEY_ROW_GAP
-            })
-            .sum();
-        let room = f32::from(width) - 2.0 * MODULE_PADDING + KEY_ROW_GAP - taken;
-        let name_max = px(name_width_max(&names, room));
+        let name_max = |readings: bool| {
+            let reading = |key: &KeyText| text(&key.reading) + SWATCH_GAP;
+            let read: f32 = keys.iter().filter(|_| readings).map(reading).sum();
+            let beside = swatch + SWATCH_GAP + KEY_ROW_GAP;
+            let taken: f32 = read + names.iter().map(|_| beside).sum::<f32>();
+            let room = f32::from(width) - 2.0 * MODULE_PADDING + KEY_ROW_GAP - taken;
+            name_width_max(&names, room)
+        };
+        // The tooltip has the readings too, and a line whose name is cut to a letter has no other
+        // name.
+        let readings = readings && names_readable(&names, name_max(true));
+        let name_max = px(name_max(readings));
 
         div()
             .absolute()
