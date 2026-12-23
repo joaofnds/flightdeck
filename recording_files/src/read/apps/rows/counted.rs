@@ -129,6 +129,9 @@ fn new_counted(
 fn takes_group(question: &Question, app: (KeyKind, &[u8]), name: &[u8]) -> bool {
     let asked_app = question.app();
     asked_app.is_none_or(|(kind, key)| (*kind, key.as_slice()) == app)
+        && question
+            .executable()
+            .is_none_or(|executable| executable == name)
         && (question.name()).is_none_or(|text| shows(name, text) || shows(app_name(app), text))
 }
 

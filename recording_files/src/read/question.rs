@@ -63,6 +63,8 @@ pub struct Question {
     app: Option<(KeyKind, Vec<u8>)>,
     /// The text, in lowercase, that the name of a process's executable or App must hold.
     name: Option<String>,
+    /// The bytes of the executable's name a process must run.
+    executable: Option<Vec<u8>>,
     pid: Option<i32>,
     apart: Apart,
 }
@@ -116,6 +118,7 @@ impl Question {
             by,
             app: None,
             name: None,
+            executable: None,
             pid: None,
             apart: Apart::Everyone,
         }
@@ -141,6 +144,16 @@ impl Question {
         assert!(!text.is_empty());
         Self {
             name: Some(text.to_lowercase()),
+            ..self
+        }
+    }
+
+    /// The question about the processes alone that ran the executable of name `name`, in whichever
+    /// App.
+    #[must_use]
+    pub fn running(self, name: &[u8]) -> Self {
+        Self {
+            executable: Some(name.to_vec()),
             ..self
         }
     }
@@ -194,6 +207,10 @@ impl Question {
         self.name.as_deref()
     }
 
+    pub(super) fn executable(&self) -> Option<&[u8]> {
+        self.executable.as_deref()
+    }
+
     pub(super) fn pid(&self) -> Option<i32> {
         self.pid
     }
@@ -215,7 +232,7 @@ impl Question {
 
     /// Whether it counts every process of the Apps it asks about.
     pub(super) fn counts_every_process(&self) -> bool {
-        self.name.is_none() && self.pid.is_none()
+        self.name.is_none() && self.executable.is_none() && self.pid.is_none()
     }
 
     /// Whose saved sums answer it, none where a file keeps no sums of one of its measures or its

@@ -119,6 +119,30 @@ fn name_matches(path: &Path, level: Level, seconds: Range<u64>) {
     }
 }
 
+level_cases! {
+    an_executable_leaves_out_other_programs_at_seconds: executable_matches at Second over CUT;
+    an_executable_leaves_out_other_programs_at_minutes:
+        executable_matches at Minute over ACROSS_MIDNIGHT;
+}
+
+/// Goal: a question about one program counts every process that ran it, in whichever App, and none
+/// of a program whose name only holds its own.
+/// Method: ask by process for the executable both Apps run, whose name a helper's holds.
+fn executable_matches(path: &Path, level: Level, seconds: Range<u64>) {
+    let question = Question::new(By::Process, &every_measure()).running(b"steady");
+    let ran = |program: u32| name_of(program) == "steady";
+
+    let points = read(path, seconds.clone(), level, asking(&question));
+
+    let seconds = spans_of(level, seconds);
+    for index in every_measure() {
+        let mut expected = processes_written(index, &seconds, |_, program| ran(program));
+        expected.extend(coalitions_written(index, &seconds, ran));
+        assert!(!expected.is_empty());
+        assert_eq!(totals(&points, &question, index), expected);
+    }
+}
+
 #[test]
 fn a_name_finds_an_app_by_the_name_it_shows() {
     // Goal: an App is found by its name as the app shows it, with every process it runs, and not

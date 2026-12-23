@@ -6,6 +6,9 @@ use crate::second::ProcessIdentity;
 /// The process an owner is, while it ran one program.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OwnerProcess<'key> {
+    pub boot: u128,
+    /// The kernel's ID of the process in its boot, zero where macOS gave none.
+    pub unique_id: u64,
     pub pid: i32,
     /// Empty where macOS gave no program of the process.
     pub executable_name: &'key [u8],
@@ -47,10 +50,16 @@ impl<'key> OwnerProcess<'key> {
             return None;
         }
         let (identity, executable_name) = key.split_at(IDENTITY_BYTES);
-        let Some(pid) = identity.last_chunk() else {
-            unreachable!("the pid ends the identity");
+        let (Some((boot, rest)), Some(pid)) = (identity.split_first_chunk(), identity.last_chunk())
+        else {
+            unreachable!("the boot begins the identity and the pid ends it");
+        };
+        let Some(unique_id) = rest.first_chunk() else {
+            unreachable!("the unique ID follows the boot");
         };
         Some(Self {
+            boot: u128::from_be_bytes(*boot),
+            unique_id: u64::from_be_bytes(*unique_id),
             pid: i32::from_be_bytes(*pid),
             executable_name,
         })

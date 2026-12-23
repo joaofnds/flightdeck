@@ -1,4 +1,4 @@
-use super::process_key;
+use super::{OwnerProcess, process_key};
 use crate::second::ProcessIdentity;
 
 const BOOT: u128 = 7;
@@ -21,6 +21,20 @@ fn a_pid_given_to_another_process_is_another_owner() {
 
     assert_ne!(process_key(BOOT, &next, b"zsh"), key);
     assert_ne!(process_key(BOOT + 1, &ZSH, b"zsh"), key);
+}
+
+#[test]
+fn an_owner_s_key_names_the_process_it_was_made_for() {
+    // Goal: a row of a table leads to the process it reads and no other.
+    // Method: make the key of a process and read it back.
+    let (kind, key) = process_key(BOOT, &ZSH, b"zsh");
+
+    let process = OwnerProcess::of(kind, &key).unwrap();
+
+    assert_eq!(process.boot, BOOT);
+    assert_eq!(process.unique_id, ZSH.unique_id);
+    assert_eq!(process.pid, ZSH.pid);
+    assert_eq!(process.executable_name, b"zsh");
 }
 
 #[test]
