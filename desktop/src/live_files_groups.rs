@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use recording_files::ReadError;
 use recording_files::apps::KeyKind;
-use recording_files::read::{OwnerLine, Points};
+use recording_files::read::Points;
 
 use super::super::super::{GIBIBYTE, Reading, Specification, reading};
 use super::super::{Shown, files_whole_spans};
@@ -312,10 +312,10 @@ impl GroupChart {
                 let name = owner_line_name(name, lines.len() + 1, |name| {
                     lines.iter().any(|line| line.name == name) || (groups.other && name == other)
                 });
-                lines.push(group_measure.reading(OwnerLine::Drawn(index), name));
+                lines.push(group_measure.reading(Some(index), name));
             }
             if groups.other {
-                lines.push(group_measure.reading(OwnerLine::Other, other));
+                lines.push(group_measure.reading(None, other));
             }
             let measure = measure_index(group_measure.measure);
             if points.group_measures().contains(&measure) {
@@ -345,15 +345,12 @@ impl GroupChart {
 }
 
 impl GroupMeasure {
-    /// The line of `line`, a group of those drawn or Other, named `name`.
-    fn reading(&self, line: OwnerLine, name: String) -> Reading {
-        let (color, channel) = match line {
-            OwnerLine::Drawn(group) => (GROUP_COLORS[group], Some(group)),
-            OwnerLine::Other => (OTHER_COLOR, None),
-        };
+    /// The line named `name`, of the group drawn in place `group` or of the others where none is.
+    fn reading(&self, group: Option<usize>, name: String) -> Reading {
+        let color = group.map_or(OTHER_COLOR, |group| GROUP_COLORS[group]);
         Reading {
             name: Cow::Owned(name),
-            channel,
+            channel: group,
             negative: self.negative,
             ..reading(self.measure, "", color, self.divisor)
         }
