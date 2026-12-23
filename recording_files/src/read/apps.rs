@@ -193,6 +193,10 @@ struct Observed {
 }
 
 impl Observed {
+    fn has_member(&self) -> bool {
+        self.second.known > 0 || self.second.unknown > 0
+    }
+
     fn observe(&mut self, member: Member) {
         match member {
             Member::Refused => self.refused = self.refused.strict_add(1),

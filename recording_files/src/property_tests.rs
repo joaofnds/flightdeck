@@ -179,7 +179,7 @@ fn scaled(mut one: MachineValue, scale: i64) -> MachineValue {
     one
 }
 
-fn minute_file() -> Vec<u8> {
+pub(crate) fn minute_file() -> Vec<u8> {
     minute_file_of(6)
 }
 
@@ -230,7 +230,7 @@ fn day_file() -> Vec<u8> {
 }
 
 /// Random bytes, a cut of `valid`, or `valid` with a bit flipped.
-fn damaged(valid: &[u8], random: &mut Random) -> Vec<u8> {
+pub(crate) fn damaged(valid: &[u8], random: &mut Random) -> Vec<u8> {
     match random.below(3) {
         0 => (0..random.below(4_096))
             .map(|_| random.next().to_le_bytes()[0])
@@ -376,7 +376,7 @@ fn varint_mutated(raw: &[u8], random: &mut Random) -> Option<Vec<u8>> {
 /// `valid`, a minute or hour file, written again with one column's decompressed bytes, one of
 /// its varints, its value count or one byte of the header's fields changed, every CRC made to
 /// match.
-fn column_file_mutated(valid: &[u8], magic: [u8; 8], random: &mut Random) -> Vec<u8> {
+pub(crate) fn column_file_mutated(valid: &[u8], magic: [u8; 8], random: &mut Random) -> Vec<u8> {
     let (mut columns, mut fields) = columns_of(valid, magic);
     let chosen = random.below(columns.len());
     match random.below(4) {
@@ -402,7 +402,7 @@ fn column_file_mutated(valid: &[u8], magic: [u8; 8], random: &mut Random) -> Vec
 /// Every file made from `valid` by setting one of the first bytes of one column to a value at a
 /// field's edge, or its value count one off, for a sweep that reaches every column's decoder,
 /// each with the id of the column it changed.
-fn column_files_swept(valid: &[u8], magic: [u8; 8]) -> Vec<(u64, Vec<u8>)> {
+pub(crate) fn column_files_swept(valid: &[u8], magic: [u8; 8]) -> Vec<(u64, Vec<u8>)> {
     let columns = columns_of(valid, magic);
     let mut files = Vec::new();
     for column in 0..columns.0.len() {
@@ -454,7 +454,7 @@ fn hour_header_mutated(valid: &[u8], random: &mut Random) -> Vec<u8> {
 }
 
 /// Runs `decode` on `bytes` and fails the test where it panics or allocates past the bound.
-fn survives(case: u64, bytes: &[u8], decode: impl FnOnce(&[u8])) {
+pub(crate) fn survives(case: u64, bytes: &[u8], decode: impl FnOnce(&[u8])) {
     let mut panicked = None;
     let largest = largest_allocation_in(|| {
         panicked = catch_unwind(AssertUnwindSafe(|| decode(bytes))).err();

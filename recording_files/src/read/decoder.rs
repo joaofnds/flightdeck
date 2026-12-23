@@ -11,7 +11,7 @@ use crate::ReadError;
 use crate::apps::{AppGrouping, KeyKind};
 use crate::level::Level;
 use crate::minute::members::SelectedStatuses;
-use crate::minute::{MinuteFile, RowReadings, SpanTotals, ids};
+use crate::minute::{MinuteFile, OwnerRows, RowReadings, SpanTotals, ids};
 use crate::names::FileName;
 use crate::open_file::DecodedFile;
 use crate::summary::AppSummary;
@@ -23,6 +23,7 @@ pub(super) struct FileDecoder {
     pub(super) decoded: DecodedFile,
     /// The grouping of a minute file's processes, made at the first question its rows answer.
     grouping: Option<AppGrouping>,
+    rows: OwnerRows,
 }
 
 impl FileDecoder {
@@ -31,6 +32,7 @@ impl FileDecoder {
             minute: MinuteFile::with_room(),
             decoded: DecodedFile::for_readings(),
             grouping: None,
+            rows: OwnerRows::default(),
         }
     }
 
@@ -96,12 +98,13 @@ impl FileDecoder {
         if asked.unsaved().next().is_none() {
             return Ok(());
         }
-        let (held, owners) = self.rows_decode(file, asked)?;
-        let retention = (points.kept_from, self.decoded.tables.retention_offset_ns);
+        let owners = self.rows_decode(file, asked)?;
+        let (tables, rows) = (&self.decoded.tables, &self.rows);
+        let retention = (points.kept_from, tables.retention_offset_ns);
         for (question, owners) in asked.unsaved().zip(owners) {
             for ranking in Question::rankings(question) {
-                let mut read = if held.hold(ranking.measured()) {
-                    owners.seconds(&self.decoded, ranking, retention, None)
+                let mut read = if rows.hold(ranking.measured()) {
+                    owners.minute_seconds(tables, rows, ranking, retention)
                 } else {
                     Err(ReadError::Refused)
                 };
@@ -126,13 +129,14 @@ impl FileDecoder {
         self.minute.reread(file)?;
         name.minute_check(self.minute.header())?;
         self.minute.decode_machine(file, &mut self.decoded, &[])?;
-        let (held, owners) = self.rows_decode(file, asked)?;
+        let owners = self.rows_decode(file, asked)?;
+        let (tables, rows) = (&self.decoded.tables, &self.rows);
         let mut questions = Vec::new();
         for (question, owners) in asked.unsaved().zip(owners) {
             let mut rankings = Vec::new();
             for ranking in Question::rankings(question) {
-                rankings.push(if held.hold(ranking.measured()) {
-                    Some(owners.spans(&self.decoded, ranking, level)?)
+                rankings.push(if rows.hold(ranking.measured()) {
+                    Some(owners.minute_spans(tables, rows, ranking, level)?)
                 } else {
                     None
                 });
@@ -143,34 +147,33 @@ impl FileDecoder {
             });
         }
         Ok(MinuteRows {
-            totals: row_totals(&self.decoded.tables.ticks, level)?,
+            totals: row_totals(&tables.ticks, level)?,
             questions,
         })
     }
 
-    /// Decodes into `self.decoded`, whose seconds were read, the rows that answer the questions of
-    /// `asked` the files keep no sums for. Returns the readings the rows hold and each question's
-    /// owners. A table or a bitmap that failed its checks costs every row, so they hold none.
+    /// Reads into `self.rows` the rows that answer the questions of `asked` the files keep no sums
+    /// for, of the minute whose seconds `self.decoded` holds. Returns each question's owners. A
+    /// table or a bitmap that failed its checks costs every row, so the rows then hold no reading.
     fn rows_decode(
         &mut self,
         file: &(impl ReadAt + ?Sized),
         asked: Asked<'_>,
-    ) -> Result<(RowReadings, Vec<RowOwners>), ReadError> {
+    ) -> Result<Vec<RowOwners>, ReadError> {
         let measures = asked.unsaved().flat_map(Question::rankings);
         let wanted = RowReadings::of(measures.map(Ranking::measured));
-        let held = match (self.minute).decode_owner_rows(file, &mut self.decoded, wanted) {
-            Ok(held) => held,
-            Err(ReadError::Refused) => RowReadings::default(),
+        let rows = &mut self.rows;
+        match (self.minute).decode_owner_rows(file, &mut self.decoded, wanted, rows) {
+            Ok(()) | Err(ReadError::Refused) => {}
             Err(error) => return Err(error),
-        };
+        }
         let tables = &self.decoded.tables;
         let grouping = self.grouping.get_or_insert_with(AppGrouping::new);
         grouping.group(tables);
-        let owners = asked
+        Ok(asked
             .unsaved()
             .map(|question| RowOwners::new(question, grouping, tables))
-            .collect();
-        Ok((held, owners))
+            .collect())
     }
 }
 

@@ -17,14 +17,16 @@ use crate::open_file::{
 };
 use crate::read_at::ReadAt;
 use crate::second::{
-    Absence, Attribution, COALITION_READINGS, Label, MachineValue, NetworkBytes, NetworkRow,
+    Attribution, COALITION_READINGS, Label, MachineValue, NetworkBytes, NetworkRow,
     PROCESS_GAUGE_FIRST, PROCESS_READINGS, ProcessIdentity, Series, Tick, Usage,
 };
 use crate::varint::Cursor;
 use crate::{ReadError, Refusal};
 
 mod owner_rows;
-pub(crate) use owner_rows::RowReadings;
+mod row_columns;
+pub(crate) use owner_rows::{OwnerRows, RowReadings};
+use row_columns::{ReadingValues, absences_each, attributions_each};
 
 const MINUTE_NS: u64 = 60_000_000_000;
 /// Every coalition reading, a bit for each.
@@ -694,12 +696,7 @@ impl MinuteFile {
     ) -> Result<(), ReadError> {
         let mut in_file_order = std::mem::take(&mut self.placement.rows);
         let read = self
-            .owner_rows::<PROCESS_READINGS, DecodedProcess>(
-                source,
-                file,
-                &mut in_file_order,
-                PROCESS_READINGS_ALL,
-            )
+            .owner_rows::<PROCESS_READINGS, DecodedProcess>(source, file, &mut in_file_order)
             .and_then(|held| {
                 if held != PROCESS_READINGS_ALL {
                     return Err(ReadError::Refused);
@@ -722,7 +719,6 @@ impl MinuteFile {
             source,
             file,
             &mut in_file_order,
-            COALITION_READINGS_ALL,
         );
         self.placement.rows = in_file_order;
         if read? == COALITION_READINGS_ALL {
@@ -733,17 +729,16 @@ impl MinuteFile {
     }
 
     /// Reads one kind of owner's rows into `file`, in second order, then owner order: the bitmaps
-    /// that place them, and their absences and the values of each reading of `wanted`, a bit for
-    /// each, with every count checked against the others. Returns those of the readings whose
-    /// columns passed their checks, since a reading's column that fails costs only that reading,
-    /// and leaves in `in_file_order`, the reader's buffer, each row's place in `file` in the order
-    /// the file stores the rows, owner by owner.
+    /// that place them, and their absences and the values of each reading, with every count
+    /// checked against the others. Returns the readings whose columns passed their checks, a bit
+    /// for each, since a reading's column that fails costs only that reading, and leaves in
+    /// `in_file_order`, the reader's buffer, each row's place in `file` in the order the file
+    /// stores the rows, owner by owner.
     fn owner_rows<const READINGS: usize, Row: OwnerRow<READINGS>>(
         &mut self,
         source: &(impl ReadAt + ?Sized),
         file: &mut DecodedFile,
         in_file_order: &mut Vec<u32>,
-        wanted: u32,
     ) -> Result<u32, ReadError> {
         let (rows, seconds, owners) = Row::of(file);
         let (entry, bytes) = self.column(source, Row::PRESENCE)?;
@@ -784,7 +779,7 @@ impl MinuteFile {
         }
         self.absences_read::<READINGS, Row>(source, rows, in_file_order)?;
         let mut held = 0_u32;
-        for reading in (0..READINGS).filter(|&reading| wanted & (1 << reading) != 0) {
+        for reading in 0..READINGS {
             match self.reading_read::<READINGS, Row>(source, rows, in_file_order, reading) {
                 Ok(()) => held |= 1 << reading,
                 Err(ReadError::Refused) => {}
@@ -794,48 +789,18 @@ impl MinuteFile {
         Ok(held)
     }
 
-    /// Reads the absences of one kind of owner's rows: each row with an absent reading, its place
-    /// as its gap from the place after the row before, a bitmap of its absent readings and their
-    /// reasons, with every place inside the rows and every count checked.
+    /// Reads the absences of one kind of owner's rows into `rows`.
     fn absences_read<const READINGS: usize, Row: OwnerRow<READINGS>>(
         &mut self,
         source: &(impl ReadAt + ?Sized),
         rows: &mut [Row],
         in_file_order: &[u32],
     ) -> Result<(), ReadError> {
-        let (entry, bytes) = self.column(source, Row::ABSENCES)?;
-        let values = usize::try_from(entry.value_count).map_err(|_| Refusal)?;
-        if values > in_file_order.len().strict_mul(READINGS.strict_add(2)) {
-            return Err(ReadError::Refused);
-        }
-        let mut cursor = Cursor::new(bytes);
-        let mut next = 0_usize;
-        let mut read = 0_usize;
-        for _row in 0..in_file_order.len() {
-            if cursor.is_empty() {
-                break;
-            }
-            let place = next.strict_add(cursor.index(in_file_order.len().strict_sub(next))?);
-            let absent = cursor.unsigned()?;
-            if absent == 0 || absent >> READINGS != 0 {
-                return Err(ReadError::Refused);
-            }
+        let column = self.column(source, Row::ABSENCES)?;
+        absences_each::<READINGS>(column, in_file_order.len(), |place, reading, absence| {
             let row = &mut rows[usize_from_u32(in_file_order[place])];
-            for reading in (0..READINGS).filter(|&reading| absent & (1 << reading) != 0) {
-                let code = u8::try_from(cursor.unsigned()?).map_err(|_| Refusal)?;
-                let absence = Absence::from_code(code).ok_or(Refusal)?;
-                row.usage_mut().withhold(reading, absence);
-            }
-            read = read
-                .strict_add(2)
-                .strict_add(usize_from_u32(absent.count_ones()));
-            next = place.strict_add(1);
-        }
-        if cursor.is_empty() && read == values {
-            Ok(())
-        } else {
-            Err(ReadError::Refused)
-        }
+            row.usage_mut().withhold(reading, absence);
+        })
     }
 
     fn reading_read<const READINGS: usize, Row: OwnerRow<READINGS>>(
@@ -845,36 +810,19 @@ impl MinuteFile {
         in_file_order: &[u32],
         reading: usize,
     ) -> Result<(), ReadError> {
-        let gauge = Row::gauge(reading);
         let (entry, bytes) = self.column(source, Row::values(reading))?;
         let present = rows.iter().filter(|row| row.usage().has(reading)).count();
         if usize::try_from(entry.value_count) != Ok(present) {
             return Err(ReadError::Refused);
         }
-        let mut cursor = Cursor::new(bytes);
-        let mut before = (u32::MAX, 0_i64);
+        let mut values = ReadingValues::new(bytes, Row::gauge(reading));
         for &place in in_file_order {
             let row = &mut rows[usize_from_u32(place)];
-            if !row.usage().has(reading) {
-                continue;
+            if row.usage().has(reading) {
+                row.usage_mut().values[reading] = values.next(row.owner())?;
             }
-            let owner = row.owner();
-            row.usage_mut().values[reading] = if gauge {
-                if before.0 != owner {
-                    before = (owner, 0);
-                }
-                let value = before.1.checked_add(cursor.signed()?).ok_or(Refusal)?;
-                before.1 = value;
-                value
-            } else {
-                i64::try_from(cursor.unsigned()?).map_err(|_| Refusal)?
-            };
         }
-        if cursor.is_empty() {
-            Ok(())
-        } else {
-            Err(ReadError::Refused)
-        }
+        values.end()
     }
 
     /// Reads the attributions of the process rows `owner_rows` read into `rows`, with
@@ -885,28 +833,10 @@ impl MinuteFile {
         rows: &mut [DecodedProcess],
         in_file_order: &[u32],
     ) -> Result<(), ReadError> {
-        let (entry, bytes) = self.column(source, ids::PROCESS_ATTRIBUTION)?;
-        let pairs = usize::try_from(entry.value_count).map_err(|_| Refusal)?;
-        if pairs % 2 != 0 || pairs / 2 > in_file_order.len() {
-            return Err(ReadError::Refused);
-        }
-        let mut cursor = Cursor::new(bytes);
-        let mut next = 0_usize;
-        for _row in 0..pairs / 2 {
-            let place = next.strict_add(cursor.index(in_file_order.len().strict_sub(next))?);
-            next = place.strict_add(1);
-            let code = u8::try_from(cursor.unsigned()?).map_err(|_| Refusal)?;
-            let attribution = Attribution::from_code(code).ok_or(Refusal)?;
-            if attribution == Attribution::App {
-                return Err(ReadError::Refused);
-            }
+        let column = self.column(source, ids::PROCESS_ATTRIBUTION)?;
+        attributions_each(column, in_file_order.len(), |place, attribution| {
             rows[usize_from_u32(in_file_order[place])].attribution = attribution;
-        }
-        if cursor.is_empty() {
-            Ok(())
-        } else {
-            Err(ReadError::Refused)
-        }
+        })
     }
 
     fn network_read(

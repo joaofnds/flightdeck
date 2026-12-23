@@ -3,20 +3,21 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use super::{FileOwners, Observed, read_apps_name};
+use super::{FileOwners, Observed};
 use crate::apps::KeyKind;
-use crate::convert::{u32_from_usize, usize_from_u32};
+use crate::convert::usize_from_u32;
 use crate::level::Level;
 use crate::minute::members::Member;
 use crate::minute::{SpanTotals, coalition_add, member_add};
 use crate::open_file::{DecodedCoalition, DecodedFile, DecodedProcess, DecodedSecond};
+use crate::read::SECOND_NS;
 use crate::read::question::{By, Ranking};
-use crate::read::{SECOND_NS, minute_seconds};
-use crate::second::{Attribution, Tick};
-use crate::summary::{AppSummary, Measure};
+use crate::second::{Attribution, COALITION_READINGS, PROCESS_READINGS, Tick, Usage};
+use crate::summary::Measure;
 use crate::{ReadError, Refusal};
 
 mod counted;
+mod minute;
 
 #[cfg(test)]
 thread_local! {
@@ -35,8 +36,9 @@ pub(in super::super) struct RowOwners {
 }
 
 impl RowOwners {
-    /// These owners under `ranking`, each second of `decoded` a point. Where the ticks before were
-    /// read already, `previous` holds them, and only the later ticks' rows are read.
+    /// These owners under `ranking`, each second of the open file `decoded` a point. Where the
+    /// ticks before were read already, `previous` holds them, and only the later ticks' rows are
+    /// read.
     pub(in super::super) fn seconds(
         &self,
         decoded: &DecodedFile,
@@ -57,7 +59,7 @@ impl RowOwners {
         for (tick_index, second) in (0_u32..).zip(&decoded.seconds).skip(first) {
             self.second_read(decoded, second, measure, &mut owner_seconds)?;
             for (owner, one) in (0_u32..).zip(&owner_seconds) {
-                if one.second.known.strict_add(one.second.unknown) > 0 {
+                if one.has_member() {
                     readings.push((owner, tick_index, *one));
                 }
             }
@@ -65,44 +67,6 @@ impl RowOwners {
         let tables = &decoded.tables;
         assert_eq!(decoded.seconds.len(), tables.ticks.len());
         FileOwners::seconds(ranking, self.keys.clone(), tables, readings, retention)
-    }
-
-    /// These owners under `ranking` over the spans of `level` in the sealed minute `decoded`: each
-    /// span an owner had a member in, by the owner's index and the span's first wall second.
-    pub(in super::super) fn spans(
-        &self,
-        decoded: &DecodedFile,
-        ranking: Ranking<'_>,
-        level: Level,
-    ) -> Result<Vec<(u32, u64, AppSummary)>, Refusal> {
-        let (kind, measure) = (ranking.kind(), ranking.measured());
-        let tables = &decoded.tables;
-        assert_eq!(decoded.seconds.len(), tables.ticks.len());
-        let start = minute_seconds(tables.wall_minute).start;
-        let mut summaries: Vec<(u32, u64, AppSummary)> = Vec::new();
-        let mut owner_seconds = vec![Observed::default(); self.keys.len()];
-        // Where each owner's newest summary lies in the list, so a second finds its span's there.
-        let mut newest: Vec<Option<usize>> = vec![None; self.keys.len()];
-        for (tick, second) in tables.ticks.iter().zip(&decoded.seconds) {
-            let span = tick_span(tick, level);
-            self.second_read(decoded, second, measure, &mut owner_seconds)?;
-            let name = read_apps_name(start, tables.part, tick);
-            for (owner, one) in owner_seconds.iter().enumerate() {
-                if one.second.known.strict_add(one.second.unknown) == 0 {
-                    continue;
-                }
-                let summary = one.summary(kind, tick.elapsed_ns, name)?;
-                if let Some(at) = newest[owner]
-                    && summaries[at].1 == span
-                {
-                    summaries[at].2.merge(kind, &summary)?;
-                } else {
-                    newest[owner] = Some(summaries.len());
-                    summaries.push((u32_from_usize(owner), span, summary));
-                }
-            }
-        }
-        Ok(summaries)
     }
 
     pub(in super::super) fn into_keys(self) -> Vec<(KeyKind, Vec<u8>)> {
@@ -142,15 +106,27 @@ impl RowOwners {
             let Some(owner) = self.processes[usize_from_u32(row.process)] else {
                 continue;
             };
-            let attribution = match (self.by, row.attribution) {
-                // Its readings are its own, whatever App they count for.
-                (By::Process, Attribution::ProgramUnread(_)) => Attribution::App,
-                (_, attribution) => attribution,
-            };
             let one = &mut seconds[usize_from_u32(owner)];
-            member_add(&mut one.second, &row.usage, attribution, *measure)?;
-            one.observe(Member::of(measure, &row.usage.absences, attribution, false));
+            self.process_add(one, &row.usage, row.attribution, measure)?;
         }
+        Ok(())
+    }
+
+    /// Adds a process's row to its owner's second `one`.
+    fn process_add(
+        &self,
+        one: &mut Observed,
+        usage: &Usage<PROCESS_READINGS>,
+        attribution: Attribution,
+        measure: &Measure,
+    ) -> Result<(), Refusal> {
+        let attribution = match (self.by, attribution) {
+            // Its readings are its own, whatever App they count for.
+            (By::Process, Attribution::ProgramUnread(_)) => Attribution::App,
+            (_, attribution) => attribution,
+        };
+        member_add(&mut one.second, usage, attribution, *measure)?;
+        one.observe(Member::of(measure, &usage.absences, attribution, false));
         Ok(())
     }
 }
@@ -197,7 +173,7 @@ fn tick_span(tick: &Tick, level: Level) -> u64 {
 }
 
 /// Adds one second's coalition `rows` as `second_processes` adds its processes, leaving out a
-/// coalition with no owner or no reading of `measure`.
+/// coalition with no owner.
 fn second_coalitions(
     rows: &[DecodedCoalition],
     owner_of: &[Option<u32>],
@@ -205,12 +181,23 @@ fn second_coalitions(
     seconds: &mut [Observed],
 ) -> Result<(), Refusal> {
     for row in rows {
-        let member = Member::of_coalition(measure, &row.usage.absences, false);
-        if let (Some(owner), Some(member)) = (owner_of[usize_from_u32(row.coalition)], member) {
-            let one = &mut seconds[usize_from_u32(owner)];
-            coalition_add(&mut one.second, &row.usage, measure)?;
-            one.observe(member);
+        if let Some(owner) = owner_of[usize_from_u32(row.coalition)] {
+            coalition_row_add(&mut seconds[usize_from_u32(owner)], &row.usage, measure)?;
         }
+    }
+    Ok(())
+}
+
+/// Adds a coalition's row to its owner's second `one`, where the coalition has a reading of
+/// `measure`.
+fn coalition_row_add(
+    one: &mut Observed,
+    usage: &Usage<COALITION_READINGS>,
+    measure: &Measure,
+) -> Result<(), Refusal> {
+    if let Some(member) = Member::of_coalition(measure, &usage.absences, false) {
+        coalition_add(&mut one.second, usage, measure)?;
+        one.observe(member);
     }
     Ok(())
 }
