@@ -63,21 +63,27 @@ impl LiveDashboard {
         cx.notify();
     }
 
-    /// The chart whose readings the page gives apart from drawing it: the fans the Simple page
-    /// speaks of, or what Where it went splits.
-    pub(crate) fn board_charts_behind(&self) -> Option<String> {
-        let behind = if self.simple_shown() {
-            (self.board.part == Part::Temperature).then_some(id::FANS)
+    /// The charts whose readings the page gives apart from drawing them: the fans the Simple page
+    /// speaks of, or what Where it went splits and What happened looks through.
+    pub(crate) fn board_charts_behind(&self) -> BTreeSet<String> {
+        let mut behind = BTreeSet::new();
+        if self.simple_shown() {
+            behind.extend((self.board.part == Part::Temperature).then_some(id::FANS));
         } else {
-            self.flow_part().map(Part::chart)
-        };
-        behind.map(str::to_owned)
+            behind.extend(self.flow_part().map(Part::chart));
+            behind.extend(self.happened_charts());
+        }
+        behind.into_iter().map(str::to_owned).collect()
     }
 
-    /// The charts that stand on the dashboard, with the one its Where it went splits.
+    /// The charts that stand on the dashboard, with those its other modules read.
     pub(crate) fn board_placed(&self) -> BTreeSet<String> {
         let mut placed = self.board.dashboard.placed();
-        placed.extend(self.flow_part().map(|part| part.chart().to_owned()));
+        if self.simple_shown() {
+            placed.extend(self.flow_part().map(|part| part.chart().to_owned()));
+        } else {
+            placed.extend(self.board_charts_behind());
+        }
         placed
     }
 

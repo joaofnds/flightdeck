@@ -40,6 +40,7 @@ const COMMANDS: &[&str] = &[
     "chart",
     "dashboard",
     "drag-range",
+    "happened",
     "help",
     "hold",
     "hold-highest",

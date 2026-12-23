@@ -271,6 +271,13 @@ it splits. `page` answers under `flow` that part and each App with its reading, 
 its programs, or null where the page has no such module or the recording does not have the part by
 App. It speaks of the range or of the second held, never of the one under the pointer.
 
+What happened lists the stretches of the range in which something stood out, the newest first: an
+App that used four cores or more, a busy disk or network, memory that grew by 4 GB within five
+minutes, the fans, and forty minutes or more at rest. A minute that was mostly not read ends a
+stretch. `page` answers under `happened` when each began, how long it lasted and what it was, or
+null where the page has no such module. `happened N` shows the stretch in place N of that list, from
+0, in every graph, as a press on it does.
+
 Use the long chart to locate an interval. Zoom to an hour or less for exact App
 and process group peaks or coverage of a whole group over the interval. Pinning
 a reading still gives that tick's detail on a longer chart.
@@ -395,9 +402,10 @@ target/debug/flightctl --recording /tmp/stated-recording \
   --command 'navigate everything' --command 'dashboard /tmp/mine.json' --command page
 ```
 
-A module names what it shows, a graph's id, `apps` for the table or `flow` for where what the Apps
-used went, and where it stands on a grid of 12 columns. A description may place the graphs
-Flightdeck ships by their ids, and gives its own ones other ids. A graph draws one of these:
+A module names what it shows, a graph's id, `apps` for the table, `flow` for where what the Apps
+used went or `happened` for what stood out, and where it stands on a grid of 12 columns. A
+description may place the graphs Flightdeck ships by their ids, and gives its own ones other ids. A
+graph draws one of these:
 
 - One `reading` of the whole Mac, or up to three `lines` of one unit. `"mirrored": true` draws the
   second of two below zero. `"stacked": true` stands up to four on each other, the first lowest, for

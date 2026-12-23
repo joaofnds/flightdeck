@@ -1,0 +1,321 @@
+use std::ops::Range;
+
+use super::{Happening, Line, Lines, happened, length_text};
+use crate::charts::facts::LineStretch;
+
+/// A second that starts a minute.
+const FIRST: u64 = 1_796_126_400;
+const HOUR: Range<u64> = FIRST..FIRST + 3600;
+
+/// A line read every ten seconds of an hour, as `value` gives it for the minute it falls in, none
+/// for a minute nobody read.
+fn line(name: &str, value: impl Fn(u64) -> Option<f32>) -> Line {
+    let reads = (0..360).filter_map(|place| {
+        let start = FIRST + place * 10;
+        Some(LineStretch {
+            seconds: start..start + 10,
+            value: value(place / 6)?,
+        })
+    });
+    Line {
+        name: name.into(),
+        reads: reads.collect(),
+    }
+}
+
+/// `value` in the minutes `of` and `rest` in the others.
+fn during(of: Range<u64>, value: f32, rest: f32) -> impl Fn(u64) -> Option<f32> {
+    move |minute| Some(if of.contains(&minute) { value } else { rest })
+}
+
+fn minutes(of: Range<u64>) -> Range<u64> {
+    FIRST + of.start * 60..FIRST + of.end * 60
+}
+
+fn said(seconds: Range<u64>, title: &str, detail: &str) -> Happening {
+    Happening {
+        seconds,
+        title: title.into(),
+        detail: detail.into(),
+    }
+}
+
+#[test]
+fn an_app_that_worked_hard_is_told_from_when_it_began_to_when_it_stopped() {
+    // Goal: the list names who worked, when, and how hard on average and at most.
+    // Method: an App at 6 cores for nine minutes, one at 9 for one of them, beside an App at 3.
+    let builder = |minute| match minute {
+        20 => Some(9.0),
+        12..=22 => Some(6.0),
+        _ => Some(0.1),
+    };
+    let lines = Lines {
+        processor_apps: vec![line("Builder", builder), line("Reader", |_| Some(3.0))],
+        ..Lines::default()
+    };
+
+    assert_eq!(
+        happened(&lines, &HOUR),
+        [said(
+            minutes(12..23),
+            "Builder worked hard",
+            "6.3 cores on average, up to 9.0 cores"
+        )]
+    );
+}
+
+#[test]
+fn work_that_pauses_for_a_moment_is_told_once_and_work_after_a_long_rest_twice() {
+    // Goal: a build that waits between two of its steps is one thing that happened.
+    // Method: rest for three minutes between two bouts of work, then for four.
+    let worked = |rest: Range<u64>| {
+        let work = line("Builder", move |minute| {
+            Some(if (10..30).contains(&minute) && !rest.contains(&minute) {
+                5.0
+            } else {
+                0.0
+            })
+        });
+        let lines = Lines {
+            processor_apps: vec![work],
+            ..Lines::default()
+        };
+        let happenings = happened(&lines, &HOUR).into_iter();
+        happenings.map(|found| found.seconds).collect::<Vec<_>>()
+    };
+
+    assert_eq!(worked(15..18), [minutes(10..30)]);
+    assert_eq!(worked(15..19), [minutes(19..30), minutes(10..15)]);
+}
+
+#[test]
+fn a_time_nobody_read_ends_what_happened_and_is_no_rest() {
+    // Goal: the list never says what went on while the recording has no reading.
+    // Method: miss two minutes of an App's work, and twenty of an otherwise quiet hour.
+    let missed = |of: Range<u64>, value: f32| {
+        line("Builder", move |minute| {
+            (!of.contains(&minute)).then_some(value)
+        })
+    };
+    let lines = Lines {
+        processor_apps: vec![missed(20..22, 5.0)],
+        ..Lines::default()
+    };
+    let found: Vec<_> = happened(&lines, &HOUR)
+        .into_iter()
+        .map(|found| found.seconds)
+        .collect();
+    assert_eq!(found, [minutes(22..60), minutes(0..20)]);
+
+    let lines = Lines {
+        processor: missed(20..40, 0.2),
+        ..Lines::default()
+    };
+    assert_eq!(happened(&lines, &HOUR), []);
+}
+
+#[test]
+fn a_mac_at_rest_is_quiet_only_for_long() {
+    // Goal: an hour nobody used the Mac is told, and a pause between two pieces of work is not.
+    // Method: rest for forty minutes and for thirty nine, with the work of three cores around.
+    let rested = |minutes: u64| {
+        let lines = Lines {
+            processor: line("Whole Mac", during(10..10 + minutes, 0.3, 3.0)),
+            ..Lines::default()
+        };
+        happened(&lines, &HOUR)
+    };
+
+    assert_eq!(
+        rested(40),
+        [said(minutes(10..50), "Quiet", "0.3 cores on average")]
+    );
+    assert_eq!(rested(39), []);
+}
+
+#[test]
+fn the_disk_names_an_app_only_where_it_moved_half_of_the_data() {
+    // Goal: no App is blamed for what several did.
+    // Method: 200 MB/s of which the biggest App moved 150, then 90.
+    let busy = |app: f32| {
+        let lines = Lines {
+            disk: line("Whole Mac", during(5..7, 200.0, 1.0)),
+            disk_apps: vec![
+                line("Reader", during(5..7, 20.0, 0.0)),
+                line("Copier", during(5..7, app, 0.0)),
+            ],
+            ..Lines::default()
+        };
+        happened(&lines, &HOUR)
+    };
+    let rates = "200 MB/s on average, up to 200 MB/s";
+
+    assert_eq!(
+        busy(150.0),
+        [said(minutes(5..7), "Copier kept the disk busy", rates)]
+    );
+    assert_eq!(
+        busy(90.0),
+        [said(
+            minutes(5..7),
+            "The disk was busy",
+            &format!("{rates}, Copier the most at 90 MB/s")
+        )]
+    );
+}
+
+#[test]
+fn the_network_says_which_way_the_most_went() {
+    // Goal: a download is told from an upload, and nobody is named for it. Method: move 8 MB/s in
+    // and 1 out for three minutes, then the other way around.
+    let (many, few) = (during(5..8, 8.0, 0.0), during(5..8, 1.0, 0.0));
+    let received = line("In", many);
+    let sent = line("Out", few);
+    let title = |received: &Line, sent: &Line| {
+        let lines = Lines {
+            received: received.clone(),
+            sent: sent.clone(),
+            ..Lines::default()
+        };
+        let found = happened(&lines, &HOUR);
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            found[0].detail,
+            "9.0 MB/s on average, up to 9.0 MB/s, app not recorded"
+        );
+        found[0].title.clone()
+    };
+
+    assert_eq!(title(&received, &sent), "A large download");
+    assert_eq!(title(&sent, &received), "A large upload");
+}
+
+#[test]
+fn memory_that_grew_says_by_how_much_and_whose_most_of_it_was() {
+    // Goal: growth is told with what it came to and who grew, and memory that stays high is not.
+    // Method: go from 20 GB to 28 over two minutes and stay there, with one App taking 6 of it.
+    let climbs = |from: f32, by: f32| {
+        move |minute: u64| {
+            Some(match minute {
+                0..=29 => from,
+                30 => from + by / 2.0,
+                _ => from + by,
+            })
+        }
+    };
+    let lines = Lines {
+        memory: line("Whole Mac", climbs(20.0, 8.0)),
+        memory_apps: vec![
+            line("Reader", climbs(3.0, 1.0)),
+            line("Builder", climbs(1.0, 6.0)),
+        ],
+        memory_all: Some(48.0),
+        ..Lines::default()
+    };
+
+    let found = happened(&lines, &HOUR);
+
+    // From the last ten seconds at 20 GB to the first at 28.
+    let climb = FIRST + 30 * 60 - 10..FIRST + 31 * 60 + 10;
+    assert_eq!(
+        found,
+        [said(
+            climb,
+            "Memory grew by 8.0 GB",
+            "Reached 28 of 48 GB, Builder by 6.0 GB"
+        )]
+    );
+}
+
+#[test]
+fn the_fans_say_how_long_they_ran_and_how_hot_the_processor_got() {
+    // Goal: fans that stop and start while they cool are told once, with the minutes they ran.
+    // Method: run them for eight of ten minutes, and in another hour for all of ten.
+    let ran = |rest: Range<u64>| {
+        let speed = move |minute| {
+            let on = (20..30).contains(&minute) && !rest.contains(&minute);
+            Some(if on { 2000.0 } else { 0.0 })
+        };
+        let lines = Lines {
+            fans: line("Fans", speed),
+            heat: line("Processor", during(24..25, 101.0, 60.0)),
+            ..Lines::default()
+        };
+        happened(&lines, &HOUR)
+    };
+
+    assert_eq!(
+        ran(22..24),
+        [said(
+            minutes(20..30),
+            "The fans ran",
+            "On for 8 min of it, processor up to 101 °C"
+        )]
+    );
+    assert_eq!(
+        ran(0..0),
+        [said(
+            minutes(20..30),
+            "The fans ran",
+            "Processor up to 101 °C"
+        )]
+    );
+}
+
+#[test]
+fn a_stretch_keeps_its_words_while_the_range_follows_the_mac() {
+    // Goal: the list does not flicker as each second comes in. Method: look at the same work from
+    // ranges that end at each of twenty seconds.
+    let lines = Lines {
+        processor_apps: vec![line("Builder", during(20..30, 5.0, 0.0))],
+        ..Lines::default()
+    };
+    let first = happened(&lines, &(FIRST..FIRST + 2400));
+    assert_eq!(first.len(), 1);
+
+    for second in 1..20 {
+        let range = FIRST + second..FIRST + 2400 + second;
+        assert_eq!(happened(&lines, &range), first, "{second} seconds on");
+    }
+}
+
+#[test]
+fn a_range_read_in_spans_of_ten_minutes_still_says_what_happened() {
+    // Goal: a week, which is read in long spans, tells its long stretches, and calls no mean of
+    // minutes the highest. Method: read a day in spans of ten minutes, one App busy for three hours
+    // of it but for ten minutes after the first.
+    let reads = (0..144).map(|place| LineStretch {
+        seconds: FIRST + place * 600..FIRST + (place + 1) * 600,
+        value: if (60..78).contains(&place) && place != 66 {
+            7.0
+        } else {
+            0.0
+        },
+    });
+    let lines = Lines {
+        processor_apps: vec![Line {
+            name: "Builder".into(),
+            reads: reads.collect(),
+        }],
+        ..Lines::default()
+    };
+
+    let found = happened(&lines, &(FIRST..FIRST + 86_400));
+
+    let detail = "7.0 cores on average";
+    assert_eq!(
+        found,
+        [
+            said(minutes(670..780), "Builder worked hard", detail),
+            said(minutes(600..660), "Builder worked hard", detail),
+        ]
+    );
+}
+
+#[test]
+fn a_length_fits_a_narrow_column() {
+    assert_eq!(length_text(9), "9 s");
+    assert_eq!(length_text(60), "1 min");
+    assert_eq!(length_text(560), "9 min");
+    assert_eq!(length_text(5_400), "1.5 h");
+}

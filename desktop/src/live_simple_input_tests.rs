@@ -1,4 +1,5 @@
 //! What a press, a key and the pointer do on the Simple page.
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use gpui::{Modifiers, TestAppContext};
@@ -287,14 +288,17 @@ fn every_part_draws_small_beside_the_large_chart_of_one(cx: &mut TestAppContext)
     };
     let mut charts = Part::ALL.map(|part| part.chart().to_owned()).to_vec();
     charts.sort();
-    assert_eq!(drawn(&board), (charts.clone(), None));
+    assert_eq!(drawn(&board), (charts.clone(), BTreeSet::new()));
 
     board.page.update(&mut board.context, |page, cx| {
         page.simple_pick(Part::Temperature, cx);
     });
     board.context.run_until_parked();
 
-    assert_eq!(drawn(&board), (charts, Some(id::FANS.to_owned())));
+    assert_eq!(
+        drawn(&board),
+        (charts, BTreeSet::from([id::FANS.to_owned()]))
+    );
     board.close();
 }
 

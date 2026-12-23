@@ -32,6 +32,7 @@ mod live_dashboards;
 mod live_executables;
 mod live_graph_readings;
 mod live_graphs;
+mod live_happened;
 mod live_hardware;
 mod live_hover;
 mod live_inventory;

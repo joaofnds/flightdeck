@@ -144,7 +144,8 @@ impl LiveDashboard {
         self.interval = None;
         let graphs = self.board.dashboard.graphs.iter();
         let charts = graphs.map(|graph| Module::Chart(graph.id.clone().into()));
-        let modules = [Module::Apps, Module::Flow].into_iter().chain(charts);
+        let modules = [Module::Apps, Module::Flow, Module::Happened];
+        let modules = modules.into_iter().chain(charts);
         self.board.edit = Some(Box::new(Edit {
             before: (
                 self.board.dashboard.modules.clone(),

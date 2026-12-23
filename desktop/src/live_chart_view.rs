@@ -100,6 +100,8 @@ pub(crate) mod board_view;
 mod drawer_view;
 #[path = "live_board_edit_view.rs"]
 pub(crate) mod edit_view;
+#[path = "live_happened_view.rs"]
+pub(crate) mod happened_view;
 #[path = "live_chart_inspector.rs"]
 pub(crate) mod inspector;
 #[path = "live_chart_interval.rs"]

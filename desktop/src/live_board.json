@@ -141,6 +141,7 @@
     {"show": "board-operations", "column": 0, "row": 28, "columns": 3, "rows": 5},
     {"show": "board-battery", "column": 3, "row": 28, "columns": 3, "rows": 5},
     {"show": "board-swap", "column": 6, "row": 28, "columns": 3, "rows": 5},
-    {"show": "board-page-ins", "column": 9, "row": 28, "columns": 3, "rows": 5}
+    {"show": "board-page-ins", "column": 9, "row": 28, "columns": 3, "rows": 5},
+    {"show": "happened", "column": 0, "row": 33, "columns": 5, "rows": 8}
   ]
 }

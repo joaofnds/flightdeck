@@ -34,6 +34,8 @@ pub(crate) const CORE_READING: &str = "logical_cpu_percent";
 const TABLE: &str = "apps";
 /// The module a description places as it does a graph: where what the Mac used went.
 const FLOW: &str = "flow";
+/// The module a description places as it does a graph: what stood out in the range.
+const HAPPENED: &str = "happened";
 
 /// The graphs a dashboard has and where its modules stand.
 #[derive(Clone, Debug, PartialEq)]
@@ -172,7 +174,7 @@ impl Dashboard {
     pub(crate) fn placed(&self) -> BTreeSet<String> {
         let charts = self.modules.iter().filter_map(|(module, _)| match module {
             Module::Chart(id) => Some(id.to_string()),
-            Module::Apps | Module::Parts | Module::Answer | Module::Flow => None,
+            Module::Apps | Module::Parts | Module::Answer | Module::Flow | Module::Happened => None,
         });
         charts.collect()
     }
@@ -189,7 +191,7 @@ impl Dashboard {
         assert!(graphs.len() + described.graphs.len() <= DASHBOARD_GRAPHS_MAX);
         for graph in &described.graphs {
             let graph = Graph::described(graph)?;
-            if [TABLE, FLOW].contains(&graph.id.as_str())
+            if [TABLE, FLOW, HAPPENED].contains(&graph.id.as_str())
                 || graphs.iter().any(|other| other.id == graph.id)
             {
                 return Err(format!("Two things to show are called {}.", graph.id));
@@ -222,6 +224,7 @@ pub(crate) fn module_id(module: &Module) -> &str {
         Module::Chart(id) => id,
         Module::Apps => TABLE,
         Module::Flow => FLOW,
+        Module::Happened => HAPPENED,
         Module::Parts | Module::Answer => {
             unreachable!("no description places the Simple page's modules")
         }
@@ -243,14 +246,14 @@ impl Graphs {
 
     /// The module a description calls `id`.
     pub(crate) fn module(&self, id: &str) -> Option<Module> {
-        if id == TABLE {
-            return Some(Module::Apps);
+        match id {
+            TABLE => return Some(Module::Apps),
+            FLOW => return Some(Module::Flow),
+            HAPPENED => return Some(Module::Happened),
+            _ => {}
         }
-        if id == FLOW {
-            return Some(Module::Flow);
-        }
-        self.graph(id)
-            .map(|graph| Module::Chart(SharedString::from(graph.id.clone())))
+        let graph = self.graph(id)?;
+        Some(Module::Chart(SharedString::from(graph.id.clone())))
     }
 
     /// The modules `described` places, an arrangement of these graphs kept earlier.

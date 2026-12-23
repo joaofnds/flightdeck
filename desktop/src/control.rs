@@ -900,6 +900,7 @@ pub(crate) fn execute(
         "strip" => execute_strip(words, dashboard, window, cx),
         "edit" => edit::execute(words, dashboard, window, cx),
         "part" => execute_part(word(words, 1)?, dashboard, cx),
+        "happened" => execute_happened(word(words, 1)?, dashboard, cx),
         "accessibility" => accessibility(words),
         "capture" => capture::capture(window, word(words, 1)?),
         "move" => execute_move(words, dashboard, window, cx),
@@ -1085,6 +1086,7 @@ const HELP: &[&str] = &[
     "edit drag|hold GRAPH_ID|apps COLUMN ROW",
     "edit size GRAPH_ID|apps COLUMNS ROWS",
     "part processor|memory|power|disk|network|graphics|temperature",
+    "happened PLACE",
     "state",
     "page",
     "chart PANEL_ID",
@@ -1216,6 +1218,29 @@ fn execute_part(
         }
     });
 
+    Ok(Value::Null)
+}
+
+/// Shows the stretch in place `place` of What happened in every graph, as a press on it does.
+fn execute_happened(
+    place: &str,
+    dashboard: &Entity<LiveDashboard>,
+    cx: &mut App,
+) -> Result<Value, String> {
+    let place: usize = place
+        .parse()
+        .map_err(|_| format!("{place} is no place in a list"))?;
+    let page = dashboard.read(cx);
+    let list = if page.happened_charts().is_empty() {
+        None
+    } else {
+        page.happened_list()
+    };
+    let list = list.ok_or("the page shown does not list what happened, or still reads it")?;
+    let count = list.len();
+    let happening = list.into_iter().nth(place);
+    let happening = happening.ok_or_else(|| format!("the list has {count} entries, from 0"))?;
+    dashboard.update(cx, |page, cx| page.happened_show(&happening.seconds, cx));
     Ok(Value::Null)
 }
 

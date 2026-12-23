@@ -129,6 +129,7 @@ impl LiveDashboard {
                     .into_any_element()
             }
             None if *module == Module::Flow => flow_sketch().into_any_element(),
+            None if *module == Module::Happened => happened_sketch().into_any_element(),
             None => table_sketch().into_any_element(),
         });
         let added = module.clone();
@@ -276,6 +277,28 @@ fn flow_sketch() -> Div {
                 .justify_between()
                 .children(ends),
         )
+}
+
+/// Rows of times and words, as What happened draws them.
+fn happened_sketch() -> Div {
+    let row = |share: f32| {
+        let time = div().w(relative(0.15)).h(px(3.0)).bg(rgb(ink::OTHER_APPS));
+        let words = div().h(px(3.0)).w(relative(share)).bg(rgb(ink::VALUE));
+        div()
+            .flex()
+            .gap(px(8.0))
+            .child(time)
+            .child(div().flex_1().child(words))
+    };
+    div()
+        .absolute()
+        .left(px(TILE_PADDING))
+        .right(px(TILE_PADDING))
+        .bottom(px(TILE_PADDING + 2.0))
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .children([0.7, 0.9, 0.5].map(row))
 }
 
 /// Rows of names and meters, as the table of Apps draws them.

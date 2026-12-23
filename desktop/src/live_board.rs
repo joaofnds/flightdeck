@@ -47,6 +47,8 @@ pub(crate) enum Module {
     Answer,
     /// Where what the Mac used of one part went, by App and by the busiest App's programs.
     Flow,
+    /// The stretches of the range in which something stood out.
+    Happened,
 }
 
 /// A module's place in the board's grid, in columns and rows.
@@ -99,7 +101,9 @@ pub(crate) fn modules(wide: &[Placed], width: Pixels) -> Vec<Placed> {
         };
         let rows = match module {
             Module::Apps => FLOW_TABLE_ROWS,
-            Module::Chart(_) | Module::Parts | Module::Answer | Module::Flow => wide.rows,
+            Module::Chart(_) | Module::Parts | Module::Answer | Module::Flow | Module::Happened => {
+                wide.rows
+            }
         };
         if column + columns > COLUMNS {
             row += tallest;

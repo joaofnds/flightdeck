@@ -47,13 +47,13 @@ fn every_graph_flightdeck_ships_draws() {
 }
 
 #[test]
-fn the_graphs_flightdeck_places_and_the_table_fill_its_dashboard() {
+fn the_graphs_flightdeck_places_and_two_modules_more_fill_its_dashboard() {
     // Goal: the page opens as it was designed, with the graphs beyond it left for the user to add.
-    // Method: count its modules, one of which is the table of Apps.
+    // Method: count its modules, two of which are the table of Apps and What happened.
     let shipped = shipped();
 
     assert_eq!(shipped.placed().len(), 15);
-    assert_eq!(shipped.modules.len(), 16);
+    assert_eq!(shipped.modules.len(), 17);
 }
 
 #[test]

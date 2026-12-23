@@ -88,6 +88,8 @@ pub(crate) struct BoardState {
     /// How tall the part of the board in view is, as the frame before drew it.
     pub(crate) view: Pixels,
     pub(crate) table: TableState,
+    /// Where What happened is scrolled to.
+    pub(crate) happened: gpui::UniformListScrollHandle,
     /// Where the tabs of the pages are scrolled to in a window too narrow for them all.
     pub(crate) tabs: gpui::ScrollHandle,
     pub(crate) strip: crate::live_dashboard::StripState,
@@ -108,6 +110,7 @@ impl Default for BoardState {
             scrolled: Pixels::default(),
             view: Pixels::default(),
             table: TableState::default(),
+            happened: gpui::UniformListScrollHandle::default(),
             tabs: gpui::ScrollHandle::new(),
             strip: crate::live_dashboard::StripState::default(),
         }
@@ -231,7 +234,7 @@ impl LiveDashboard {
                     .on_scroll_wheel(cx.listener(Self::board_table_scrolled))
                     .child(rows),
             )
-            .children(self.board_table_goes_on().then(board_table_fade))
+            .children(rows_go_on(&self.board.table.scroll).then(rows_fade))
             .children(notice)
             .into_any_element()
     }
@@ -333,12 +336,6 @@ impl LiveDashboard {
         }
     }
 
-    /// Whether the table has rows under its last one in view.
-    fn board_table_goes_on(&self) -> bool {
-        let handle = self.board.table.scroll.0.borrow().base_handle.clone();
-        handle.offset().y > -handle.max_offset().y
-    }
-
     /// The column the meters show, which is the processor's while the names are sorted.
     fn board_meter(&self) -> Column {
         match self.board.sort.column {
@@ -382,26 +379,13 @@ impl LiveDashboard {
         ))
     }
 
-    /// Keeps the wheel from moving the page while the table still has rows to scroll to.
     fn board_table_scrolled(
         &mut self,
         event: &ScrollWheelEvent,
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
-        let handle = self.board.table.scroll.0.borrow().base_handle.clone();
-        let distance = event.delta.pixel_delta(window.line_height()).y;
-        let after = handle.offset().y;
-        let before = after - distance;
-        let end = -handle.max_offset().y;
-        let moved = if distance > px(0.0) {
-            before < px(0.0)
-        } else {
-            before > end
-        };
-        if moved {
-            cx.stop_propagation();
-        }
+        rows_keep_wheel(&self.board.table.scroll, event, window, cx);
     }
 
     fn board_table_headings(&self, widths: Widths, cx: &mut Context<Self>) -> Div {
@@ -572,8 +556,36 @@ impl LiveDashboard {
     }
 }
 
+/// Whether a module's list has rows under its last one in view.
+pub(crate) fn rows_go_on(scroll: &gpui::UniformListScrollHandle) -> bool {
+    let handle = scroll.0.borrow().base_handle.clone();
+    handle.offset().y > -handle.max_offset().y
+}
+
+/// Keeps the wheel from moving the page while a module's list still has rows to scroll to.
+pub(crate) fn rows_keep_wheel(
+    scroll: &gpui::UniformListScrollHandle,
+    event: &ScrollWheelEvent,
+    window: &gpui::Window,
+    cx: &mut gpui::App,
+) {
+    let handle = scroll.0.borrow().base_handle.clone();
+    let distance = event.delta.pixel_delta(window.line_height()).y;
+    let after = handle.offset().y;
+    let before = after - distance;
+    let end = -handle.max_offset().y;
+    let moved = if distance > px(0.0) {
+        before < px(0.0)
+    } else {
+        before > end
+    };
+    if moved {
+        cx.stop_propagation();
+    }
+}
+
 /// Fades the last row in view, so a row the module cuts reads as one more to scroll to.
-fn board_table_fade() -> Div {
+pub(crate) fn rows_fade() -> Div {
     let module: gpui::Hsla = rgb(ink::MODULE).into();
     div()
         .absolute()

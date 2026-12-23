@@ -9,7 +9,8 @@
     {"show": "board-battery", "column": 6, "row": 20, "columns": 3, "rows": 5},
     {"show": "board-flightdeck-cpu", "column": 9, "row": 20, "columns": 3, "rows": 5},
     {"show": "apps", "column": 0, "row": 25, "columns": 6, "rows": 10},
-    {"show": "board-graphics-power", "column": 6, "row": 25, "columns": 6, "rows": 5},
-    {"show": "board-battery-power", "column": 6, "row": 30, "columns": 6, "rows": 5}
+    {"show": "happened", "column": 6, "row": 25, "columns": 6, "rows": 10},
+    {"show": "board-graphics-power", "column": 0, "row": 35, "columns": 6, "rows": 5},
+    {"show": "board-battery-power", "column": 6, "row": 35, "columns": 6, "rows": 5}
   ]
 }

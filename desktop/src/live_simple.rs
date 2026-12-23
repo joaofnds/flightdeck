@@ -691,7 +691,8 @@ fn tenths(count: u64) -> String {
     }
 }
 
-fn capitalized(text: &str) -> String {
+/// `text` with its first letter large.
+pub(crate) fn capitalized(text: &str) -> String {
     let mut characters = text.chars();
     match characters.next() {
         Some(first) => first.to_uppercase().chain(characters).collect(),

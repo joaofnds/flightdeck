@@ -90,11 +90,23 @@ pub(crate) fn line_mean(panel: &Panel, line: usize) -> Option<f32> {
     mean.value()
 }
 
-/// A stretch of time a line draws as one value.
+/// A stretch of time over which a line has one value.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct LineStretch {
-    pub(super) seconds: std::ops::Range<u64>,
-    pub(super) value: f32,
+pub(crate) struct LineStretch {
+    pub(crate) seconds: std::ops::Range<u64>,
+    pub(crate) value: f32,
+}
+
+/// Every reading of line `line` of `panel` in the chart's window, each over the seconds of it that
+/// it alone covers, the oldest first.
+pub(crate) fn line_reads(panel: &Panel, line: usize) -> Vec<LineStretch> {
+    let reads = line_readings(panel, line).filter_map(|reading| {
+        Some(LineStretch {
+            seconds: reading.first..reading.first + reading.seconds,
+            value: reading.value?,
+        })
+    });
+    reads.collect()
 }
 
 /// What line `line` of `panel` read over each span a plot `width` wide has room for, as its mean.

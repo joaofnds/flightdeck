@@ -1,0 +1,271 @@
+//! The module that lists What happened: each stretch that stood out with when it began, how long
+//! it took and what it was. A press shows the stretch in every graph.
+use std::ops::Range;
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, Bounds, Context, Div, IntoElement, Pixels, ScrollWheelEvent, SharedString, Size,
+    div, point, prelude::*, px, rgb, size, uniform_list,
+};
+
+use super::board_view::{board_notice, module_heading};
+use super::edit_view::REMOVE_ROOM;
+use crate::chart_axes::other_day;
+use crate::charts;
+use crate::charts::facts::line_reads;
+use crate::data::Panel;
+use crate::live_board::{MODULE_PADDING, Module, ink};
+use crate::live_board_ids as id;
+use crate::live_board_table::{rows_fade, rows_go_on, rows_keep_wheel};
+use crate::live_dashboard::LiveDashboard;
+use crate::live_happened::{Happening, Line, Lines, happened, length_text};
+use crate::live_presentation::clock;
+
+pub(crate) const HAPPENED_TITLE: &str = "What happened";
+
+/// The charts it looks through.
+const CHARTS: [&str; 6] = [
+    id::CPU,
+    id::DISK,
+    id::FANS,
+    id::MEMORY,
+    id::NETWORK,
+    id::TEMPERATURE,
+];
+const TOP: f32 = 34.0;
+const ROW_HEIGHT: f32 = 40.0;
+const ROW_LINE: f32 = 17.0;
+/// The room of a time, and of one with its day.
+const TIME_WIDTH: f32 = 60.0;
+const TIME_WIDTH_DATED: f32 = 96.0;
+/// The longest range whose times read to the second.
+const SECONDS_READ_MAX: u64 = 300;
+/// The part of a stretch shown each side of it, and the least, so its start can be seen.
+const BESIDE_PERCENT: u64 = 40;
+const BESIDE_SECONDS_MIN: u64 = 10;
+
+impl LiveDashboard {
+    /// The charts What happened looks through, none where the page has no such module.
+    pub(crate) fn happened_charts(&self) -> &'static [&'static str] {
+        let mut modules = self.board.dashboard.modules.iter();
+        let stands = self.board_shown()
+            && !self.simple_shown()
+            && modules.any(|(module, _)| *module == Module::Happened);
+        if stands { &CHARTS } else { &[] }
+    }
+
+    /// What stood out in the range, the newest first, none before all it looks through was read.
+    pub(crate) fn happened_list(&self) -> Option<Vec<Happening>> {
+        self.files_summary()?;
+        if CHARTS.iter().any(|chart| self.board_awaits(chart)) {
+            return None;
+        }
+        let window = self.view_window()?;
+        let end = self
+            .files_newest_second()?
+            .min(window.first + window.span - 1)
+            + 1;
+        if end <= window.first {
+            return Some(Vec::new());
+        }
+
+        let [processor, disk, fans, memory, network, heat] = CHARTS.map(|id| self.board_panel(id));
+        let (processor_apps, processor) = stack_lines(processor?);
+        let (disk_apps, disk) = stack_lines(disk?);
+        let memory = memory?;
+        let memory_all = memory.board.as_ref().and_then(|board| board.all);
+        let (memory_apps, memory) = stack_lines(memory);
+        let network = network?;
+        let heat = heat?;
+        let lines = Lines {
+            processor_apps,
+            processor,
+            disk_apps,
+            disk,
+            received: line(network, 0),
+            sent: line(network, 1),
+            memory_apps,
+            memory,
+            memory_all,
+            fans: line(fans?, 0),
+            // The processor's line draws last, over the graphics'.
+            heat: line(heat, heat.lines.len().saturating_sub(1)),
+        };
+        Some(happened(&lines, &(window.first..end)))
+    }
+
+    /// The module of what stood out in the range.
+    pub(super) fn happened(&self, module: Size<Pixels>, cx: &mut Context<Self>) -> AnyElement {
+        let editing = self.edit().is_some();
+        let list = self.happened_list();
+        let notice = match &list {
+            None => self.board_waits_long().then_some("Loading"),
+            Some(list) => list.is_empty().then_some("Nothing stood out in this range"),
+        };
+        let notice = notice.map(|text| {
+            let room = module.height - px(TOP + MODULE_PADDING);
+            board_notice(
+                text,
+                Bounds::new(point(px(0.0), px(TOP)), size(module.width, room)),
+            )
+        });
+        let list = Rc::new(list.unwrap_or_default());
+        let rows = uniform_list(
+            "board-happened-rows",
+            list.len(),
+            cx.processor(move |page, range: Range<usize>, _, cx| {
+                page.happened_rows(&list, range, cx)
+            }),
+        )
+        .track_scroll(&self.board.happened)
+        .size_full();
+
+        div()
+            .size_full()
+            .child(
+                module_heading(HAPPENED_TITLE)
+                    .when(editing, |heading| heading.right(px(REMOVE_ROOM))),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(px(TOP))
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .on_scroll_wheel(cx.listener(
+                        |page: &mut Self, event: &ScrollWheelEvent, window, cx| {
+                            rows_keep_wheel(&page.board.happened, event, window, cx);
+                        },
+                    ))
+                    .child(rows),
+            )
+            .children(rows_go_on(&self.board.happened).then(rows_fade))
+            .children(notice)
+            .into_any_element()
+    }
+
+    fn happened_rows(
+        &self,
+        list: &[Happening],
+        range: Range<usize>,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
+        let Some(window) = self.view_window() else {
+            return Vec::new();
+        };
+        let newest = window.first + window.span - 1;
+        let dated = other_day(window.first, newest).is_some();
+        let editing = self.edit().is_some();
+        let shown = list.get(range.clone()).unwrap_or(&[]);
+        let rows = range.zip(shown).map(|(index, happening)| {
+            let seconds = happening.seconds.clone();
+            let time = clock(seconds.start, window.span <= SECONDS_READ_MAX);
+            let time = match other_day(seconds.start, newest) {
+                Some(day) => format!("{day} {time}"),
+                None => time,
+            };
+            happened_row(index, happening, (time, dated))
+                .tab_stop(!editing)
+                .on_click(cx.listener(move |page, _, _, cx| page.happened_show(&seconds, cx)))
+                .into_any_element()
+        });
+        rows.collect()
+    }
+
+    /// Shows `seconds` in every graph, with what came just before and after them.
+    pub(crate) fn happened_show(&mut self, seconds: &Range<u64>, cx: &mut Context<Self>) {
+        let length = seconds.end - seconds.start;
+        let beside = (length * BESIDE_PERCENT / 100).max(BESIDE_SECONDS_MIN);
+        let first = seconds.start.saturating_sub(beside);
+        self.show_seconds(first, seconds.end + beside - first, cx);
+    }
+
+    /// What the module lists, for a command that reads it, none on a page without it.
+    #[cfg(feature = "automation")]
+    pub(super) fn happened_report(&self) -> serde_json::Value {
+        if self.happened_charts().is_empty() {
+            return serde_json::Value::Null;
+        }
+        let list = self.happened_list().map(|list| {
+            let list = list.into_iter().map(|happening| {
+                let seconds = happening.seconds;
+                serde_json::json!({
+                    "first": seconds.start,
+                    "began": clock(seconds.start, true),
+                    "lasted": length_text(seconds.end - seconds.start),
+                    "title": happening.title,
+                    "detail": happening.detail,
+                })
+            });
+            list.collect::<Vec<_>>()
+        });
+        serde_json::json!(list)
+    }
+}
+
+/// The lines of the Apps `panel` stacks, and that of the whole Mac over them.
+fn stack_lines(panel: &Panel) -> (Vec<Line>, Line) {
+    let count = panel.lines.len();
+    // Under the Mac's own line stand what no App used, the other Apps, and then the Apps.
+    let apps = (0..count.saturating_sub(3)).map(|index| line(panel, index));
+    (apps.collect(), line(panel, count.saturating_sub(1)))
+}
+
+fn line(panel: &Panel, index: usize) -> Line {
+    Line {
+        name: panel
+            .lines
+            .get(index)
+            .map_or_else(String::new, |line| line.name.clone()),
+        reads: line_reads(panel, index),
+    }
+}
+
+/// When it began and for how long, beside what it was. `dated` rows leave room for a day.
+fn happened_row(
+    index: usize,
+    happening: &Happening,
+    (time, dated): (String, bool),
+) -> gpui::Stateful<Div> {
+    let lasted = length_text(happening.seconds.end - happening.seconds.start);
+    let label = format!(
+        "{}, {time}, {lasted}, {}",
+        happening.title, happening.detail
+    );
+    let words = |upper: String, lower: String| {
+        let line = |text: String, color: u32| {
+            div()
+                .h(px(ROW_LINE))
+                .line_height(px(ROW_LINE))
+                .truncate()
+                .text_color(rgb(color))
+                .child(text)
+        };
+        (line(upper, ink::TEXT), line(lower, ink::LABEL))
+    };
+    let (time, lasted) = words(time, lasted);
+    let (title, detail) = words(happening.title.clone(), happening.detail.clone());
+
+    div()
+        .id(("board-happening", index))
+        .debug_selector(move || format!("board-happening:{index}"))
+        .role(gpui::Role::Button)
+        .aria_label(SharedString::from(label))
+        .w_full()
+        .h(px(ROW_HEIGHT))
+        .px(px(MODULE_PADDING))
+        .flex()
+        .items_center()
+        .focusable()
+        .focus(charts::focus_ring)
+        .hover(|style| style.bg(rgb(ink::RAISED)))
+        .child(
+            div()
+                .flex_shrink_0()
+                .w(px(if dated { TIME_WIDTH_DATED } else { TIME_WIDTH }))
+                .child(time.text_color(rgb(ink::LABEL)))
+                .child(lasted),
+        )
+        .child(div().flex_1().min_w_0().child(title).child(detail))
+}

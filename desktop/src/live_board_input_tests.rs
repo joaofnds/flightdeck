@@ -9,6 +9,8 @@ use crate::live_projection::EVERYTHING_ROUTE;
 
 #[path = "live_board_edit_input_tests.rs"]
 mod edit;
+#[path = "live_happened_input_tests.rs"]
+mod happened;
 #[path = "live_simple_input_tests.rs"]
 mod simple;
 #[path = "live_board_single_tests.rs"]
