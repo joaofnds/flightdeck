@@ -28,17 +28,38 @@ pub enum OwnerLine {
     Drawn(usize),
     /// Every owner the chart does not draw, together.
     Other,
+    /// Every owner, drawn or not, together.
+    Everyone,
 }
 
 /// What one point holds: its seconds, each drawn owner's summary over them, none where the owner
-/// had no member in them, and the others' sum together, none where no other owner had one. The
-/// Other line takes only the others' sum, since their withheld seconds overlap.
+/// had no member in them, and what the others and everyone read together.
 struct OwnerPoint {
     totals: SpanTotals,
     drawn: Vec<Option<AppSummary>>,
-    other: Option<i64>,
-    evidence: Evidence,
+    others: Together,
+    everyone: Together,
     losses: Losses,
+}
+
+/// What several owners read in one point: their sum, none where none of them had a value. It holds
+/// no withheld time, since theirs overlaps.
+#[derive(Default)]
+struct Together {
+    sum: Option<i64>,
+    evidence: Evidence,
+}
+
+impl Together {
+    fn add(&mut self, total: &OwnersTotal) -> Result<(), Refusal> {
+        self.evidence.merge(&total.evidence)?;
+        if total.evidence.measured > 0 {
+            let added = i64::try_from(total.sum).map_err(|_| Refusal)?;
+            let sum = self.sum.get_or_insert(0);
+            *sum = sum.checked_add(added).ok_or(Refusal)?;
+        }
+        Ok(())
+    }
 }
 
 impl OwnerPoints {
@@ -81,9 +102,10 @@ impl OwnerPoints {
                 second.strict_sub(second.strict_rem(level.span_seconds()))
             };
             for point_index in taken.clone() {
-                of_point(&mut points, first(point_index), drawn.len())
-                    .totals
-                    .add(file.points[point_index].totals)?;
+                let point = of_point(&mut points, first(point_index), drawn.len());
+                let read = &file.points[point_index];
+                point.totals.add(read.totals)?;
+                point.everyone.add(&read.owners_total)?;
             }
             // The readings of the owners the chart does not draw, in each point taken.
             let mut others: Vec<OwnersTotal> = file.points[taken.clone()]
@@ -102,13 +124,9 @@ impl OwnerPoints {
                 })?;
             }
             for (point_index, point_others) in taken.zip(others) {
-                let point = of_point(&mut points, first(point_index), drawn.len());
-                point.evidence.merge(&point_others.evidence)?;
-                if point_others.evidence.measured > 0 {
-                    let sum = i64::try_from(point_others.sum).map_err(|_| Refusal)?;
-                    let other = point.other.get_or_insert(0);
-                    *other = other.checked_add(sum).ok_or(Refusal)?;
-                }
+                of_point(&mut points, first(point_index), drawn.len())
+                    .others
+                    .add(&point_others)?;
             }
         }
         of_losses(&mut points)?;
@@ -151,7 +169,8 @@ impl OwnerPoints {
             OwnerLine::Drawn(place) => point.drawn[place]
                 .as_ref()
                 .map_or(point.losses.anyone, |summary| summary.evidence),
-            OwnerLine::Other => point.evidence,
+            OwnerLine::Other => point.others.evidence,
+            OwnerLine::Everyone => point.everyone.evidence,
         }
     }
 
@@ -176,16 +195,19 @@ impl OwnerPoints {
                 summary.high?;
                 owner_mean(kind, point.totals, (summary.sum, summary.withheld))
             }
-            OwnerLine::Other => owner_mean(kind, point.totals, (point.other?, 0)),
+            OwnerLine::Other => owner_mean(kind, point.totals, (point.others.sum?, 0)),
+            OwnerLine::Everyone => owner_mean(kind, point.totals, (point.everyone.sum?, 0)),
         }
     }
 }
 
 /// A dropped process or unreadable column can affect any one of the drawn owners. A process macOS
-/// refused shortens only what the others add up to.
+/// refused shortens only what the others, and so everyone, add up to.
 fn of_losses(points: &mut BTreeMap<u64, OwnerPoint>) -> Result<(), Refusal> {
     for point in points.values_mut() {
-        point.evidence.merge(&point.losses.total()?)?;
+        let losses = point.losses.total()?;
+        point.others.evidence.merge(&losses)?;
+        point.everyone.evidence.merge(&losses)?;
         for summary in point.drawn.iter_mut().flatten() {
             summary.evidence.merge(&point.losses.anyone)?;
         }
@@ -199,8 +221,8 @@ fn of_point(points: &mut BTreeMap<u64, OwnerPoint>, first: u64, drawn: usize) ->
     points.entry(first).or_insert_with(|| OwnerPoint {
         totals: SpanTotals::default(),
         drawn: vec![None; drawn],
-        other: None,
-        evidence: Evidence::default(),
+        others: Together::default(),
+        everyone: Together::default(),
         losses: Losses::default(),
     })
 }

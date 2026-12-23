@@ -3,10 +3,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::super::{Asked, FileOwners, SummarizedFile};
+use super::biggest::{biggest, others};
 use crate::apps::KeyKind;
 use crate::convert::{u32_from_usize, usize_from_u32};
 use crate::minute::SpanTotals;
-use crate::read::decoder::MinuteRows;
+use crate::read::decoder::{MinuteRows, QuestionRows};
 use crate::read::open_cache::SharedBudget;
 use crate::read::question::Question;
 use crate::read::{Evidence, Losses, minute_seconds};
@@ -67,10 +68,8 @@ impl FileRows {
         minute: MinuteRows,
     ) -> Result<(), Refusal> {
         let questions = asked.unsaved().zip(&mut self.questions);
-        for ((question, spans), rows) in questions.zip(minute.questions) {
-            let owners: Vec<u32> = (rows.keys.into_iter())
-                .map(|key| spans.owner(key))
-                .collect();
+        for ((question, spans), mut rows) in questions.zip(minute.questions) {
+            let owners = spans.minute_owners(question, &mut rows);
             let rankings = Question::rankings(question).zip(&mut spans.rankings);
             for ((ranking, spans), rows) in rankings.zip(rows.rankings) {
                 let Some(rows) = rows else {
@@ -125,14 +124,8 @@ impl FileRows {
         asked: Asked<'_>,
         left: &SharedBudget,
     ) -> Result<(), ReadError> {
-        for (question, spans) in asked.unsaved().zip(std::mem::take(&mut self.questions)) {
-            let mut places = vec![0; spans.owners.len()];
-            let mut keys = Vec::with_capacity(spans.owners.len());
-            // The map gives its keys sorted, as every list of owners keeps them.
-            for (key, owner) in spans.owners {
-                places[usize_from_u32(owner)] = u32_from_usize(keys.len());
-                keys.push(key);
-            }
+        for (question, mut spans) in asked.unsaved().zip(std::mem::take(&mut self.questions)) {
+            let (keys, places) = spans.keys_kept(question);
             for (ranking, spans) in Question::rankings(question).zip(spans.rankings) {
                 for (span, refused) in spans.refused {
                     let evidence = Evidence {
@@ -182,6 +175,56 @@ impl QuestionSpans {
             owners_text_bytes: 0,
             rankings: vec![RankingSpans::default(); question.measures().len()],
         }
+    }
+
+    /// The number of the owner each of the keys a minute's `rows` give up counts for.
+    fn minute_owners(&mut self, question: &Question, rows: &mut QuestionRows) -> Vec<u32> {
+        let keys = std::mem::take(&mut rows.keys);
+        let mut apart = vec![true; keys.len()];
+        if question.ranks_biggest() {
+            let rankings = rows.rankings.iter().flatten();
+            let rankings = rankings.map(|rows| rows.iter().map(|(owner, _, read)| (*owner, read)));
+            apart = biggest(keys.len(), rankings);
+        }
+        (keys.into_iter().zip(apart))
+            .map(|(key, apart)| self.owner(if apart { key } else { others() }))
+            .collect()
+    }
+
+    /// The keys the file keeps, sorted, as every list of owners keeps them, and the place among
+    /// them of the one each owner's number counts for.
+    fn keys_kept(&mut self, question: &Question) -> (Vec<(KeyKind, Vec<u8>)>, Vec<u32>) {
+        let mut apart = vec![true; self.owners.len()];
+        if question.ranks_biggest() {
+            let rankings = self.rankings.iter().map(|spans| {
+                let summaries = spans.summaries.iter();
+                summaries.map(|(&(owner, _), read)| (owner, read))
+            });
+            apart = biggest(self.owners.len(), rankings);
+        }
+        let others = apart.contains(&false).then(|| {
+            let others = usize_from_u32(self.owner(others()));
+            apart.resize(self.owners.len(), true);
+            apart[others] = true;
+            others
+        });
+
+        let mut places = vec![0; self.owners.len()];
+        let mut keys = Vec::with_capacity(self.owners.len());
+        for (key, owner) in std::mem::take(&mut self.owners) {
+            let owner = usize_from_u32(owner);
+            if apart[owner] {
+                places[owner] = u32_from_usize(keys.len());
+                keys.push(key);
+            }
+        }
+        if let Some(others) = others {
+            let others = places[others];
+            for (place, _) in places.iter_mut().zip(apart).filter(|(_, apart)| !apart) {
+                *place = others;
+            }
+        }
+        (keys, places)
     }
 
     /// The number of the owner `key`.

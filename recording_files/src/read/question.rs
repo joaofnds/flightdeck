@@ -64,6 +64,18 @@ pub struct Question {
     /// The text, in lowercase, that the name of a process's executable or App must hold.
     name: Option<String>,
     pid: Option<i32>,
+    apart: Apart,
+}
+
+/// The owners a question keeps apart. The others count together as one owner whose key is of kind
+/// `KeyKind::Ungrouped`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Apart {
+    Everyone,
+    /// Those that read a share of what everyone did that a ranking could tell from none.
+    Biggest,
+    /// Those of these keys.
+    Named(Vec<(KeyKind, Vec<u8>)>),
 }
 
 /// What the owners a question ranks are.
@@ -105,6 +117,7 @@ impl Question {
             app: None,
             name: None,
             pid: None,
+            apart: Apart::Everyone,
         }
     }
 
@@ -142,6 +155,29 @@ impl Question {
         }
     }
 
+    /// The question that keeps `owners` apart, and every other owner as one whose key is of kind
+    /// `KeyKind::Ungrouped`, for a chart that draws no more. Over the spans of a long range an
+    /// answer of every process passes what a read may keep. Where the files keep the sums that
+    /// answer it, it keeps every owner all the same, since they are read together.
+    #[must_use]
+    pub fn apart(self, owners: &[(KeyKind, Vec<u8>)]) -> Self {
+        Self {
+            apart: Apart::Named(owners.to_vec()),
+            ..self
+        }
+    }
+
+    /// The question that says who read most, for one who then keeps those `apart`. In a range of
+    /// more than seconds, an owner's sum falls short by at most a 128th of what everyone read, and
+    /// an owner that read less than that may count with the others.
+    #[must_use]
+    pub fn biggest(self) -> Self {
+        Self {
+            apart: Apart::Biggest,
+            ..self
+        }
+    }
+
     pub(super) fn measures(&self) -> &[usize] {
         &self.measures
     }
@@ -160,6 +196,21 @@ impl Question {
 
     pub(super) fn pid(&self) -> Option<i32> {
         self.pid
+    }
+
+    /// Whether it adds the owner of key `key` to the others.
+    pub(super) fn leaves_out(&self, key: &(KeyKind, Vec<u8>)) -> bool {
+        matches!(&self.apart, Apart::Named(apart) if !apart.contains(key))
+    }
+
+    /// Whether it asks for the biggest owners alone.
+    pub(super) fn ranks_biggest(&self) -> bool {
+        self.apart == Apart::Biggest
+    }
+
+    /// Whether it ranks every owner of the processes it asks about, and asks about every process.
+    pub(super) fn ranks_everyone(&self) -> bool {
+        self.apart == Apart::Everyone && self.counts_every_process()
     }
 
     /// Whether it counts every process of the Apps it asks about.

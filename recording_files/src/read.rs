@@ -290,9 +290,15 @@ impl Points {
     /// Where the points ask `question` already.
     #[must_use]
     pub fn asking(mut self, question: Question) -> Self {
-        assert!(!self.questions.iter().any(|asked| **asked == question));
+        assert!(!self.asks(&question));
         self.questions.push(Arc::new(question));
         self
+    }
+
+    /// Whether the points were made to ask `question`.
+    #[must_use]
+    pub fn asks(&self, question: &Question) -> bool {
+        self.questions.iter().any(|asked| **asked == *question)
     }
 
     /// The owners `question` groups processes into, of the seconds the read took, ranked under
@@ -303,6 +309,58 @@ impl Points {
     /// Where the points were not made to ask `question` under `measure`.
     pub fn ranked(&self, question: &Question, measure: usize) -> Result<RankedOwners, ReadError> {
         RankedOwners::of(self.ranking(question, measure), &self.owners, &self.seconds)
+    }
+
+    /// The owners `question` groups processes into, of the reading `name` names, of those the read
+    /// took, ranked under `measure`. Only that tick counts, even when the clock repeats a second.
+    ///
+    /// # Panics
+    ///
+    /// Where the points were not made to ask `question` under `measure`.
+    pub fn ranked_of(
+        &self,
+        question: &Question,
+        measure: usize,
+        name: ReadingName,
+    ) -> Result<RankedOwners, ReadError> {
+        self.ranked_at(self.ranking(question, measure), name)
+    }
+
+    /// The owners of the reading `name` names under `ranking`.
+    fn ranked_at(
+        &self,
+        ranking: Ranking<'_>,
+        name: ReadingName,
+    ) -> Result<RankedOwners, ReadError> {
+        let files = self.owners.iter().filter(|file| file.read(&name));
+        let second = self.read_in(name.wall_second..name.wall_second.strict_add(1));
+        RankedOwners::at(ranking, files, &name, &second)
+    }
+
+    /// The points under `measure` of the owners `drawn` among those `question` groups processes
+    /// into, in the order of the chart's lines, and of the others together, over the seconds the
+    /// read took, at its level.
+    ///
+    /// # Panics
+    ///
+    /// Where the points were not made to ask `question` under `measure`, or `drawn` names an owner
+    /// twice.
+    pub fn owner_points(
+        &self,
+        question: &Question,
+        measure: usize,
+        drawn: &[(KeyKind, Vec<u8>)],
+    ) -> Result<OwnerPoints, ReadError> {
+        self.points_of(self.ranking(question, measure), drawn)
+    }
+
+    /// The points of the owners `drawn` and of the others together under `ranking`.
+    fn points_of(
+        &self,
+        ranking: Ranking<'_>,
+        drawn: &[(KeyKind, Vec<u8>)],
+    ) -> Result<OwnerPoints, ReadError> {
+        OwnerPoints::of((ranking, self.level), drawn, &self.owners, &self.seconds)
     }
 
     /// The ranking of `question` under `measure`.
@@ -368,13 +426,7 @@ impl Points {
         measure: usize,
         name: ReadingName,
     ) -> Result<RankedOwners, ReadError> {
-        let files = self.owners.iter().filter(|file| file.read(&name));
-        RankedOwners::at(
-            self.groups_ranking(measure),
-            files,
-            &name,
-            &self.read_in(name.wall_second..name.wall_second.strict_add(1)),
-        )
+        self.ranked_at(self.groups_ranking(measure), name)
     }
 
     /// The points under `measure` of the process groups `drawn`, of the App the points were made
@@ -390,12 +442,7 @@ impl Points {
         measure: usize,
         drawn: &[(KeyKind, Vec<u8>)],
     ) -> Result<OwnerPoints, ReadError> {
-        OwnerPoints::of(
-            (self.groups_ranking(measure), self.level),
-            drawn,
-            &self.owners,
-            &self.seconds,
-        )
+        self.points_of(self.groups_ranking(measure), drawn)
     }
 
     /// The ranking of an App's process groups under `measure`.
@@ -413,7 +460,7 @@ impl Points {
     fn question(&self, by: By) -> Option<&Arc<Question>> {
         self.questions
             .iter()
-            .find(|question| question.by() == by && question.counts_every_process())
+            .find(|question| question.by() == by && question.ranks_everyone())
     }
 
     /// The Apps of wall seconds `seconds`, of those the read took, ranked under `measure`, such
@@ -446,13 +493,7 @@ impl Points {
         measure: usize,
         name: ReadingName,
     ) -> Result<RankedOwners, ReadError> {
-        let files = self.owners.iter().filter(|file| file.read(&name));
-        RankedOwners::at(
-            self.apps_ranking(measure),
-            files,
-            &name,
-            &self.read_in(name.wall_second..name.wall_second.strict_add(1)),
-        )
+        self.ranked_at(self.apps_ranking(measure), name)
     }
 
     /// The points under `measure` of the Apps `drawn`, in the order of the chart's lines, and of
@@ -467,12 +508,7 @@ impl Points {
         measure: usize,
         drawn: &[(KeyKind, Vec<u8>)],
     ) -> Result<OwnerPoints, ReadError> {
-        OwnerPoints::of(
-            (self.apps_ranking(measure), self.level),
-            drawn,
-            &self.owners,
-            &self.seconds,
-        )
+        self.points_of(self.apps_ranking(measure), drawn)
     }
 
     /// The measures of `crate::summary::MEASURES` the points rank the Apps under, none where they

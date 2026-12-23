@@ -36,6 +36,8 @@ macro_rules! level_cases {
 }
 
 mod answer;
+mod apart;
+mod biggest;
 mod damaged;
 mod processes;
 mod recording;

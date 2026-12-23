@@ -38,22 +38,30 @@ pub(super) fn process_key(
     (KeyKind::Process, key)
 }
 
-impl RankedOwner {
-    /// The process this owner is, none where it is an App, an executable, or what macOS gives of
-    /// the processes it refuses.
+impl<'key> OwnerProcess<'key> {
+    /// The process an owner's key names, none where it names an App, an executable, or what macOS
+    /// gives of the processes it refuses.
     #[must_use]
-    pub fn process(&self) -> Option<OwnerProcess<'_>> {
-        if self.kind != KeyKind::Process {
+    pub fn of(kind: KeyKind, key: &'key [u8]) -> Option<Self> {
+        if kind != KeyKind::Process {
             return None;
         }
-        let (identity, executable_name) = self.key.split_at(IDENTITY_BYTES);
+        let (identity, executable_name) = key.split_at(IDENTITY_BYTES);
         let Some(pid) = identity.last_chunk() else {
             unreachable!("the pid ends the identity");
         };
-        Some(OwnerProcess {
+        Some(Self {
             pid: i32::from_be_bytes(*pid),
             executable_name,
         })
+    }
+}
+
+impl RankedOwner {
+    /// The process this owner is, as `OwnerProcess::of` reads its key.
+    #[must_use]
+    pub fn process(&self) -> Option<OwnerProcess<'_>> {
+        OwnerProcess::of(self.kind, &self.key)
     }
 }
 

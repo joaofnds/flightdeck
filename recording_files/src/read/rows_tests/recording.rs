@@ -14,12 +14,15 @@ use crate::lifecycle::{Outcome, no_steps};
 use crate::machine::code;
 use crate::names::FileName;
 use crate::second::{
-    Absence, Attribution, COALITION_READINGS, MachineValue, PROCESS_READINGS, PROGRAM_UNREAD,
-    ProcessIdentity, ProgramUnavailable, Second, SecondCoalition, SecondProcess, Series, Usage,
+    Absence, Attribution, COALITION_READINGS, FAULTS, MachineValue, PROCESS_READINGS,
+    PROGRAM_UNREAD, ProcessIdentity, ProgramUnavailable, Second, SecondCoalition, SecondProcess,
+    Series, Usage,
 };
 
 /// The seconds each of the recording's two runs reads.
 const RUN_SECONDS: u64 = 140;
+/// The processes `sealed_crowded` starts every second.
+pub(super) const CROWD: u32 = 20;
 /// The seconds of the recording, enough of them after midnight for a seal to end the day.
 pub(super) const RECORDED: Range<u64> = MIDNIGHT - 180..MIDNIGHT + 100;
 const _: () = assert!(RECORDED.end - RECORDED.start == 2 * RUN_SECONDS);
@@ -98,14 +101,26 @@ impl Chance {
 
 /// The recording at `scratch`, its files still open.
 pub(super) fn recorded(scratch: &Scratch) -> (PathBuf, (Process, Mac)) {
+    recorded_beside(scratch, |_, _| {})
+}
+
+/// That recording, whose seconds also hold what `add` adds at each tick of a run.
+fn recorded_beside(
+    scratch: &Scratch,
+    add: impl Fn(&mut Second, (u8, u64)),
+) -> (PathBuf, (Process, Mac)) {
     let path = recording_path(&scratch.0);
     let mut mac = mac_started();
     let mut chance = Chance::first();
     let first = Process::start(&path, &mac, [2; 16], &mut no_steps).unwrap();
-    run_record(first, &mut mac, &mut chance);
+    run_record(first, &mut mac, &mut chance, |second, tick| {
+        add(second, (0, tick));
+    });
     // The second run's identity sorts before the first's, as a restart's may.
     let second = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
-    let process = run_record(second, &mut mac, &mut chance);
+    let process = run_record(second, &mut mac, &mut chance, |second, tick| {
+        add(second, (1, tick));
+    });
     (path, (process, mac))
 }
 
@@ -129,7 +144,33 @@ fn mac_started() -> Mac {
 
 /// The recording `recorded` makes, sealed until midnight's day has its day file.
 pub(super) fn sealed(scratch: &Scratch) -> (PathBuf, (Process, Mac)) {
-    let (path, (mut process, mac)) = recorded(scratch);
+    seal(recorded(scratch))
+}
+
+/// The sealed recording of a Mac that also starts `CROWD` processes every second, each of which
+/// faults one page and exits before the next.
+pub(super) fn sealed_crowded(scratch: &Scratch) -> (PathBuf, (Process, Mac)) {
+    seal(recorded_beside(scratch, |second, (run, tick)| {
+        let before = (u64::from(run) * RUN_SECONDS + tick) * u64::from(CROWD);
+        for number in before..before + u64::from(CROWD) {
+            let mut readings = [0; PROCESS_READINGS];
+            readings[FAULTS] = 1;
+            second.processes.push(SecondProcess {
+                identity: ProcessIdentity {
+                    pid: 10_000 + i32::try_from(number).unwrap(),
+                    unique_id: 10_000 + number,
+                    pid_version: 0,
+                    start_awake_ns: 0,
+                },
+                program: TOOL,
+                usage: Usage::read(readings),
+                attribution: Attribution::App,
+            });
+        }
+    }))
+}
+
+fn seal((path, (mut process, mac)): (PathBuf, (Process, Mac))) -> (PathBuf, (Process, Mac)) {
     for _ in 0..3 {
         process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
     }
@@ -137,10 +178,16 @@ pub(super) fn sealed(scratch: &Scratch) -> (PathBuf, (Process, Mac)) {
     (path, (process, mac))
 }
 
-fn run_record(mut process: Process, mac: &mut Mac, chance: &mut Chance) -> Process {
+fn run_record(
+    mut process: Process,
+    mac: &mut Mac,
+    chance: &mut Chance,
+    add: impl Fn(&mut Second, u64),
+) -> Process {
     let mut second = Second::new();
     for tick in 1..=RUN_SECONDS {
         if second_fill(&mut second, mac, tick, chance) {
+            add(&mut second, tick);
             assert_eq!(process.appender.append(&second, programs), Outcome::Written);
         }
         mac.wait(1);

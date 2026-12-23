@@ -34,9 +34,13 @@ impl RowOwners {
         let (processes, coalitions) = &counted;
         let mut keys_of: BTreeMap<Counted, (KeyKind, Vec<u8>)> = BTreeMap::new();
         for &owner in processes.iter().chain(coalitions).flatten() {
-            keys_of
-                .entry(owner)
-                .or_insert_with(|| new_key(question, owner, grouping, tables));
+            keys_of.entry(owner).or_insert_with(|| {
+                let key = new_key(question, owner, grouping, tables);
+                if question.leaves_out(&key) {
+                    return (KeyKind::Ungrouped, Vec::new());
+                }
+                key
+            });
         }
         let mut keys: Vec<_> = keys_of.values().cloned().collect();
         keys.sort_unstable();

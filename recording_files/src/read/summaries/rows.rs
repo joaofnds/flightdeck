@@ -13,6 +13,7 @@ use crate::read::apps::row_owners_bytes;
 use crate::read::open_cache::{SharedBudget, charge};
 use crate::read::{MINUTE_SECONDS, minute_seconds};
 
+mod biggest;
 mod file_rows;
 use file_rows::FileRows;
 
