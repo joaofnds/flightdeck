@@ -1170,8 +1170,13 @@ impl LiveDashboard {
     }
 
     pub(crate) fn following_live_charts(&self) -> bool {
-        self.source() == crate::live_source_mode::SourceMode::Live
-            && self.request.second.is_none()
+        self.source() == crate::live_source_mode::SourceMode::Live && self.charts_follow_newest()
+    }
+
+    /// Whether each new second moves the charts, as one does in a recording opened while it is
+    /// still written.
+    pub(crate) fn charts_follow_newest(&self) -> bool {
+        self.request.second.is_none()
             && !self.displayed_pause()
             && self.reading_origin() != Some(crate::live_hover::Origin::Keyboard)
             && self.drag.is_none()

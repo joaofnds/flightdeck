@@ -222,7 +222,7 @@ impl LiveDashboard {
 
                             let resized = this.reading_geometry_ready(&source, cx);
                             if resized
-                                || (this.pointer_inside_window() && this.following_live_charts())
+                                || (this.pointer_inside_window() && this.charts_follow_newest())
                             {
                                 retarget(this, bounds, position, cx);
                             }

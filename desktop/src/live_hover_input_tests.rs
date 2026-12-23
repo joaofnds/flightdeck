@@ -179,6 +179,35 @@ fn a_board_holds_still_under_the_pointer(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn an_opened_recording_still_written_moves_under_a_still_pointer(cx: &mut TestAppContext) {
+    // Goal: the reading follows the line the pointer crosses in every recording whose charts
+    // move, and not in that of the live Mac alone. Method: open another recording, rest the
+    // pointer on a board's chart, and write seconds to that recording.
+    let mut harness = InputHarness::setup_route(cx, "everything");
+    let driver = &mut harness.driver;
+    driver.show_range(crate::time_range::Range::minutes(1));
+    let opened = InputHarness::recording();
+    append_every_reading(
+        &Recording::open(&opened).unwrap(),
+        [4; 16],
+        OPENED_SECOND - 3,
+    );
+    driver.view.update(&mut driver.context, |page, cx| {
+        page.begin_recording(opened, cx).detach();
+    });
+    driver.context.run_until_parked();
+    let position = driver.second_position("board-cpu-plot", 58.5 / 60.0);
+    driver.hover_position(position);
+    let before = driver.page_shown_second().unwrap();
+
+    driver.collect_later_readings(&[&[("soc_celsius", 0, 70.0)], &[("soc_celsius", 0, 70.0)]]);
+
+    assert_eq!(driver.page_shown_second(), Some(before + 2));
+    assert!(driver.reading_is_visible("chart-tooltip:board-cpu"));
+    harness.teardown();
+}
+
+#[gpui::test]
 fn a_move_before_repaint_updates_the_overview_tooltip(cx: &mut TestAppContext) {
     // The move hits the displayed axis. After repaint, the tooltip must follow
     // the same pointer on the axis that advanced three seconds.
