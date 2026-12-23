@@ -9,6 +9,8 @@ use std::os::unix::fs::MetadataExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
+const PERMISSION_BYTES: usize = 41;
+
 pub(super) struct Locked {
     pub(super) _lock: RecordingLock,
     pub(super) parent: Directory,
@@ -72,8 +74,8 @@ impl Storage {
     }
 
     // The identity includes source, layout and the parent's device and inode.
-    fn permission_bytes(&self, grant: u128) -> Result<[u8; 41], Error> {
-        let mut bytes = [0; 41];
+    fn permission_bytes(&self, grant: u128) -> Result<[u8; PERMISSION_BYTES], Error> {
+        let mut bytes = [0; PERMISSION_BYTES];
         bytes[..17].copy_from_slice(&self.identity);
         bytes[17..21].copy_from_slice(&self.lock.parent.file().metadata()?.uid().to_le_bytes());
         bytes[21..37].copy_from_slice(&grant.to_le_bytes());
@@ -97,31 +99,12 @@ impl Storage {
         &self,
     ) -> Result<Option<(File, u128)>, Error> {
         assert!(self.layout == Layout::Minutes);
-        if self.withdrawn() || !owned_private(self.lock.parent.file())? {
+        if self.withdrawn() {
             return Ok(None);
         }
-        let mut file = match self.lock.parent.open_regular(&self.lock.name()) {
-            Ok(file) => file,
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::InvalidData
-                ) =>
-            {
-                return Ok(None);
-            }
-            Err(error) => return Err(error.into()),
+        let Some((file, bytes)) = read(&self.lock.parent, &self.lock.name())? else {
+            return Ok(None);
         };
-        let mut bytes = [0; 41];
-        if file.metadata()?.len() != 41 {
-            return Ok(None);
-        }
-        match self.private(&file) {
-            Ok(()) => {}
-            Err(Error::Denied) => return Ok(None),
-            Err(error) => return Err(error),
-        }
-        file.read_exact(&mut bytes)?;
         let grant = super::wide(&bytes[21..37]);
         if grant == 0 || bytes != self.permission_bytes(grant)? {
             return Ok(None);
@@ -147,17 +130,41 @@ impl Storage {
 pub(in crate::lifecycle::sensitive) struct Permission {
     parent: Directory,
     name: Name,
-    expected: [u8; 41],
+    expected: [u8; PERMISSION_BYTES],
 }
 
 impl Permission {
     pub(in crate::lifecycle::sensitive) fn valid(&self) -> Result<bool, Error> {
-        let mut file = self.parent.open_regular(&self.name)?;
-        Storage::private_in(&self.parent, &file)?;
-        let mut bytes = [0; 41];
-        file.read_exact(&mut bytes)?;
-        Ok(bytes == self.expected
-            && file.metadata()?.len() == 41
-            && owned_private(self.parent.file())?)
+        Ok(read(&self.parent, &self.name)?.is_some_and(|(_, bytes)| bytes == self.expected))
     }
+}
+
+// A held card and a new reader must reject the same unsafe or incomplete file.
+fn read(parent: &Directory, name: &Name) -> Result<Option<(File, [u8; PERMISSION_BYTES])>, Error> {
+    if !owned_private(parent.file())? {
+        return Ok(None);
+    }
+    let mut file = match parent.open_regular(name) {
+        Ok(file) => file,
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::InvalidData
+            ) =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(error.into()),
+    };
+    if file.metadata()?.len() != crate::convert::u64_from_usize(PERMISSION_BYTES) {
+        return Ok(None);
+    }
+    match Storage::private_in(parent, &file) {
+        Ok(()) => {}
+        Err(Error::Denied) => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    let mut bytes = [0; PERMISSION_BYTES];
+    file.read_exact(&mut bytes)?;
+    Ok(Some((file, bytes)))
 }
