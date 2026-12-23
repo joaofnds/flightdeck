@@ -4,13 +4,20 @@
       "id": "board-network",
       "title": "Network",
       "group": "Disk and network",
+      "help": "What the Mac received and sent. Flightdeck does not record which App it was for.",
       "lines": [
         {"reading": "network_rx_bps", "name": "In"},
         {"reading": "network_tx_bps", "name": "Out"}
       ],
       "mirrored": true
     },
-    {"id": "board-graphics", "title": "Graphics", "group": "Graphics", "reading": "gpu_active_percent"},
+    {
+      "id": "board-graphics",
+      "title": "Graphics",
+      "group": "Graphics",
+      "help": "How busy the graphics cores were. macOS does not say reliably which App kept them busy, so Flightdeck does not record it.",
+      "reading": "gpu_active_percent"
+    },
     {
       "id": "board-temperature",
       "title": "Temperature",

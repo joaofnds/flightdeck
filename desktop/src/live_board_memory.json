@@ -8,6 +8,8 @@
     {"show": "board-graphics-memory", "column": 0, "row": 21, "columns": 6, "rows": 6},
     {"show": "board-threads", "column": 6, "row": 21, "columns": 6, "rows": 6},
     {"show": "board-compression", "column": 0, "row": 27, "columns": 6, "rows": 6},
-    {"show": "board-swapping", "column": 6, "row": 27, "columns": 6, "rows": 6}
+    {"show": "board-swapping", "column": 6, "row": 27, "columns": 6, "rows": 6},
+    {"show": "board-resident", "column": 0, "row": 33, "columns": 6, "rows": 6},
+    {"show": "board-page-ins-apps", "column": 6, "row": 33, "columns": 6, "rows": 6}
   ]
 }

@@ -149,6 +149,7 @@ impl LiveDashboard {
             Module::Flow,
             Module::Happened,
             Module::ThisMac,
+            Module::Sensors,
         ];
         let modules = modules.into_iter().chain(charts);
         self.board.edit = Some(Box::new(Edit {

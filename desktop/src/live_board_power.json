@@ -11,6 +11,9 @@
     {"show": "apps", "column": 0, "row": 25, "columns": 6, "rows": 10},
     {"show": "happened", "column": 6, "row": 25, "columns": 6, "rows": 10},
     {"show": "board-graphics-power", "column": 0, "row": 35, "columns": 6, "rows": 5},
-    {"show": "board-battery-power", "column": 6, "row": 35, "columns": 6, "rows": 5}
+    {"show": "board-battery-power", "column": 6, "row": 35, "columns": 6, "rows": 5},
+    {"show": "board-chip-temperature", "column": 0, "row": 40, "columns": 6, "rows": 5},
+    {"show": "board-power-rest", "column": 6, "row": 40, "columns": 6, "rows": 5},
+    {"show": "sensors", "column": 0, "row": 45, "columns": 12, "rows": 10}
   ]
 }

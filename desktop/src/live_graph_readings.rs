@@ -8,6 +8,7 @@ use crate::live_board_format::Format;
 use crate::live_projection::files_projection::line_of;
 
 const GIBIBYTE: f32 = 1_073_741_824.0;
+const MEBIBYTE: f32 = 1_048_576.0;
 /// A full battery, so that its charge is always read against one.
 const CHARGE_TOP_MIN: f32 = 100.0;
 /// A tenth of a megabyte a second, since most of what a Mac sends is less than a disk moves.
@@ -130,8 +131,8 @@ fn line_units(line: Line) -> Units {
         | Line::MemoryUsed
         | Line::MemoryFree
         | Line::MemoryFileBacked
-        | Line::MemoryPurgeable
-        | Line::RecordingFootprint => Units::of(Format::Gigabytes, GIBIBYTE),
+        | Line::MemoryPurgeable => Units::of(Format::Gigabytes, GIBIBYTE),
+        Line::RecordingFootprint => Units::of(Format::Megabytes, MEBIBYTE),
         Line::SwapUsed | Line::SwapTotal => Units::of(Format::Swap, GIBIBYTE),
         Line::SwapIn
         | Line::SwapOut

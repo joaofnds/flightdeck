@@ -136,10 +136,19 @@
       "id": "board-open-files",
       "title": "Open files",
       "group": "Disk and network",
-      "help": "The files, connections and other things all processes hold open.",
+      "help": "The files, connections and other things all processes hold open. Flightdeck does not record which App holds them.",
       "reading": "open_files"
     },
-    {"id": "board-graphics-memory", "title": "Graphics memory", "group": "Graphics", "reading": "gpu_memory_in_use_bytes"},
+    {
+      "id": "board-graphics-memory",
+      "title": "Graphics memory",
+      "group": "Graphics",
+      "help": "The memory graphics work holds, and what the graphics driver set aside for it.",
+      "lines": [
+        {"reading": "gpu_memory_in_use_bytes", "name": "In use"},
+        {"reading": "gpu_memory_allocated_bytes", "name": "Set aside"}
+      ]
+    },
     {"id": "board-graphics-power", "title": "Graphics power", "group": "Graphics", "reading": "gpu_watts"},
     {
       "id": "board-states",
@@ -167,6 +176,100 @@
       "group": "Processor",
       "help": "How much of one core Flightdeck's own recording used.",
       "reading": "recording_cpu_percent"
+    },
+    {
+      "id": "board-flightdeck-memory",
+      "title": "Flightdeck recorder's memory",
+      "group": "Memory",
+      "help": "The memory macOS charges Flightdeck's own recording for.",
+      "reading": "recording_footprint_bytes"
+    },
+    {
+      "id": "board-core-kinds",
+      "title": "Kinds of core",
+      "group": "Processor",
+      "help": "How busy the cores of each kind were, on average over them.",
+      "lines": [{"reading": "cpu_level_percent.0"}, {"reading": "cpu_level_percent.1"}]
+    },
+    {
+      "id": "board-resident",
+      "title": "Resident memory",
+      "group": "Memory",
+      "help": "The memory each App's processes have in RAM. What they share counts once for each, so it adds up to more than the Mac uses.",
+      "reading": "resident_bytes",
+      "by": "app",
+      "apart": 5
+    },
+    {
+      "id": "board-page-ins-apps",
+      "title": "Page-ins by App",
+      "group": "Memory",
+      "help": "How often each App's processes waited for memory to be read in from disk.",
+      "reading": "pageins",
+      "by": "app",
+      "apart": 5
+    },
+    {
+      "id": "board-chip-temperature",
+      "title": "Chip temperature",
+      "group": "Heat and power",
+      "help": "The highest reading of the sensors all over the chip.",
+      "reading": "soc_celsius"
+    },
+    {
+      "id": "board-each-fan",
+      "title": "Each fan",
+      "group": "Heat and power",
+      "lines": [{"reading": "fan_rpm.0", "name": "First"}, {"reading": "fan_rpm.1", "name": "Second"}]
+    },
+    {
+      "id": "board-power-rest",
+      "title": "Power without graphics",
+      "group": "Heat and power",
+      "help": "The power of the whole Mac less that of the graphics cores.",
+      "reading": "power_remainder_watts"
+    },
+    {
+      "id": "board-graphics-driver",
+      "title": "Graphics driver",
+      "group": "Graphics",
+      "help": "How busy the graphics driver says each part was. The tiler sorts shapes into tiles and the renderer colors them.",
+      "lines": [
+        {"reading": "gpu_device_percent", "name": "All"},
+        {"reading": "gpu_renderer_percent", "name": "Renderer"},
+        {"reading": "gpu_tiler_percent", "name": "Tiler"}
+      ]
+    },
+    {
+      "id": "board-graphics-driver-memory",
+      "title": "Graphics driver memory",
+      "group": "Graphics",
+      "help": "The memory the graphics driver itself holds, and what scenes split into tiles take.",
+      "lines": [
+        {"reading": "gpu_driver_in_use_bytes", "name": "Driver"},
+        {"reading": "gpu_tiled_scene_bytes", "name": "Scenes"}
+      ]
+    },
+    {
+      "id": "board-graphics-resets",
+      "title": "Graphics resets",
+      "group": "Graphics",
+      "help": "How many times macOS restarted the graphics cores after they stopped answering, counted from when it started.",
+      "reading": "gpu_recovery_count"
+    },
+    {
+      "id": "board-split-scenes",
+      "title": "Split scenes",
+      "group": "Graphics",
+      "help": "The scenes graphics drew in parts because one did not fit the memory for tiles, as the driver counts them.",
+      "reading": "gpu_split_scene_count"
+    },
+    {
+      "id": "board-tile-buffer",
+      "title": "Tile buffer",
+      "group": "Graphics",
+      "help": "The size of the buffer for tiles as the graphics driver gives it, which does not say its unit.",
+      "reading": "gpu_allocated_pb_size"
     }
   ],
   "modules": []

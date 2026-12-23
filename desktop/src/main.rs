@@ -53,6 +53,7 @@ mod live_resume_metrics;
 mod live_routes;
 mod live_row_splice;
 mod live_sections;
+mod live_sensors;
 mod live_settings;
 mod live_settings_retention;
 mod live_simple;

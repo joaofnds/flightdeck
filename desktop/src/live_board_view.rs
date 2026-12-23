@@ -179,6 +179,7 @@ impl LiveDashboard {
             Module::Flow => "board-flow".into(),
             Module::Happened => "board-happened".into(),
             Module::ThisMac => "board-this-mac".into(),
+            Module::Sensors => "board-sensors".into(),
         };
         let shell = div()
             .id(name.clone())
@@ -213,6 +214,7 @@ impl LiveDashboard {
             Module::Flow => shell.child(self.flow(bounds.size, cx)),
             Module::Happened => shell.child(self.happened(bounds.size, cx)),
             Module::ThisMac => shell.child(self.this_mac(bounds.size.width, cx)),
+            Module::Sensors => shell.child(self.sensors(bounds.size.width, cx)),
             Module::Chart(id) => match self.board_panel(&id) {
                 Some(panel) => shell.children(self.board_chart(panel, bounds.size, cx)),
                 None => shell,
@@ -727,6 +729,7 @@ impl LiveDashboard {
             "flow": self.flow_report(),
             "happened": self.happened_report(),
             "this_mac": self.this_mac_report(),
+            "sensors": self.sensors_report(),
             "simple": self.simple_report(),
         })
     }

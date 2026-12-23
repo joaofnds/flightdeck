@@ -11,6 +11,7 @@ use crate::live_views::pressure_level_text;
 pub(crate) enum Format {
     Cores,
     Gigabytes,
+    Megabytes,
     Swap,
     /// Bytes a second, given in megabytes.
     Rate,
@@ -35,6 +36,7 @@ impl Format {
         match self {
             Self::Cores => "cores",
             Self::Gigabytes | Self::Swap => "GB",
+            Self::Megabytes => "MB",
             Self::Rate => "MB/s",
             Self::Watts => "W",
             Self::Percent => "%",
@@ -77,7 +79,7 @@ impl Format {
         match self {
             Self::Cores | Self::Gigabytes | Self::Swap | Self::Milliseconds => 1.0,
             Self::Rate | Self::Watts | Self::Load | Self::Count => 10.0,
-            Self::Events => 100.0,
+            Self::Megabytes | Self::Events => 100.0,
             _ => 0.0,
         }
     }
@@ -99,6 +101,7 @@ impl Format {
             Self::Cores => with_cores(&cores(value)),
             Self::Swap if value == 0.0 => "None used".into(),
             Self::Gigabytes | Self::Swap => format!("{} GB", number(value)),
+            Self::Megabytes => format!("{} MB", number(value)),
             Self::Rate => rate(value),
             Self::Watts => format!("{} W", number(value)),
             Self::Percent => format!("{}%", number(value)),
@@ -149,6 +152,7 @@ impl Format {
         match self {
             Self::Cores => with_cores(&trimmed(value)),
             Self::Gigabytes | Self::Swap => format!("{} GB", trimmed(value)),
+            Self::Megabytes => format!("{} MB", trimmed(value)),
             Self::Rate => rate(value),
             Self::Watts => format!("{} W", trimmed(value)),
             Self::Percent => format!("{}%", trimmed(value)),

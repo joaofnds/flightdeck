@@ -42,6 +42,7 @@ use crate::live_projection::{
 };
 use crate::live_rankings::TopApps;
 use crate::live_request::{AppKey, Request};
+use crate::live_sensors::SensorsListed;
 use crate::live_source_mode::SourceMode;
 use crate::time_range::{Anchor, Range};
 use app_list::{AppList, second_app_list};
@@ -641,6 +642,7 @@ impl LiveDashboard {
                     && chart.read_for_selection(&chosen)
                     && chart.programs_asked == self.programs_asked()
                     && chart.table_listed == self.table_listed()
+                    && chart.sensors_listed == self.sensors_listed()
                     && chart.app_colors.board_singled() == self.board_singled()
                     && (route != APP_LIST_ROUTE
                         || chart.controls == Some(incident::GroupControls::of(self)))
@@ -785,6 +787,12 @@ impl LiveDashboard {
         self.files_chart_shown()
             .and_then(|chart| chart.temperatures())
             .map_or(0, |sample| sample.readings.len())
+    }
+
+    /// What each temperature sensor read at the second a board shows. While another second is
+    /// read it stays, as every other reading of the board does.
+    pub(crate) fn files_board_temperatures(&self) -> Option<&Temperatures> {
+        self.files_chart_shown()?.temperatures()
     }
 
     pub(crate) fn files_temperatures(&self) -> Option<&Temperatures> {
@@ -1361,6 +1369,8 @@ pub(super) struct Page {
     programs_asked: Option<ProgramsAsked>,
     /// What the board's table lists.
     table_listed: TableListed,
+    /// Which temperature sensors the board lists.
+    sensors_listed: SensorsListed,
     /// What the board's keys read as now where its charts draw means of many seconds, none where
     /// a point is one second.
     board_newest: BoardNewest,
@@ -1603,6 +1613,7 @@ impl Page {
             board: BoardTables::default(),
             programs_asked: None,
             table_listed: TableListed::default(),
+            sensors_listed: SensorsListed::None,
             board_newest: None,
             app_list: None,
             executables: Vec::new(),
@@ -2175,7 +2186,7 @@ impl FilesChart {
         let asked = PointsAsked {
             lines: &lines,
             states: STATES_ROUTES.contains(&self.route) && level == Level::Second,
-            temperatures: self.route == "energy" && level == Level::Second,
+            temperatures: self.temperatures_asked() && level == Level::Second,
             app_measures: &app_measures,
             app_alone,
             groups: groups_asked(groups.app, &group_measures),
@@ -2518,7 +2529,7 @@ impl FilesChart {
         points_of(PointsAsked {
             lines: &lines,
             states: STATES_ROUTES.contains(&self.route),
-            temperatures: self.route == "energy",
+            temperatures: self.temperatures_asked(),
             app_measures: &app_measures,
             app_alone: None,
             groups: groups_asked(groups_of, &group_measures),
@@ -2587,8 +2598,14 @@ impl Page {
         seconds_of(&self.points, &self.seconds, self.read_second)
     }
 
+    /// Whether the page shows what each temperature sensor read.
+    fn temperatures_asked(&self) -> bool {
+        self.route == "energy"
+            || (self.route == EVERYTHING_ROUTE && self.sensors_listed == SensorsListed::Every)
+    }
+
     fn temperatures(&self) -> Option<&Temperatures> {
-        if self.route != "energy" || self.last_read != LastRead::Succeeded {
+        if !self.temperatures_asked() || self.last_read != LastRead::Succeeded {
             return None;
         }
 

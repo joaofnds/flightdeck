@@ -43,7 +43,7 @@ fn every_graph_flightdeck_ships_draws() {
             graph.drawing
         );
     }
-    assert_eq!(shipped().graphs.len(), 35);
+    assert_eq!(shipped().graphs.len(), 47);
 }
 
 #[test]

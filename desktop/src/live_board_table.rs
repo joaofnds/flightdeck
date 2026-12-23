@@ -92,6 +92,7 @@ pub(crate) struct BoardState {
     pub(crate) happened: gpui::UniformListScrollHandle,
     /// Where the facts of the Mac are.
     pub(crate) this_mac: gpui::UniformListScrollHandle,
+    pub(crate) sensors: gpui::UniformListScrollHandle,
     /// Where the tabs of the pages are scrolled to in a window too narrow for them all.
     pub(crate) tabs: gpui::ScrollHandle,
     pub(crate) strip: crate::live_dashboard::StripState,
@@ -114,6 +115,7 @@ impl Default for BoardState {
             table: TableState::default(),
             happened: gpui::UniformListScrollHandle::default(),
             this_mac: gpui::UniformListScrollHandle::default(),
+            sensors: gpui::UniformListScrollHandle::default(),
             tabs: gpui::ScrollHandle::new(),
             strip: crate::live_dashboard::StripState::default(),
         }

@@ -800,6 +800,49 @@ fn energy_marks_smc_temperatures_unavailable_without_a_sample(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn a_dashboard_lists_the_sensors_at_the_second_it_shows(cx: &mut TestAppContext) {
+    // Goal: the module lists every sensor, says which it could not read, and never shows one
+    // second's sensors for another. Method: write a full survey after a partial one and a second
+    // without any, then hold each of the three.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    driver.draw_smc_temperatures();
+    driver.result("navigate power-dashboard");
+    let sensors = |driver: &mut ControlDriver| driver.page()["rows"][0]["sensors"].clone();
+
+    let full = sensors(driver);
+    assert_eq!(full["sensors"].as_array().unwrap().len(), 257);
+    assert_eq!(
+        full["sensors"][0],
+        json!({"name": "T256", "reading": "84.0 °C"})
+    );
+
+    driver.result("hold 172797");
+    let partial = sensors(driver);
+    assert_eq!(
+        partial["sensors"],
+        json!([
+            {"name": "TA01", "reading": "54.5 °C"},
+            {"name": "0x544200FF", "reading": "–"},
+        ])
+    );
+    let detail = partial["detail"].as_str().unwrap();
+    assert!(
+        detail.ends_with("1 without a reading, some left out"),
+        "{detail}"
+    );
+
+    driver.result("hold 172798");
+    assert_eq!(
+        sensors(driver),
+        json!({"detail": "No reading", "sensors": []})
+    );
+    driver.result("navigate everything");
+    assert_eq!(sensors(driver), json!(null));
+    harness.teardown();
+}
+
+#[gpui::test]
 fn page_answers_the_charts_a_card_row_draws(cx: &mut TestAppContext) {
     // Goal: a row that sets charts beside a card answers those charts too, so the state a
     // timeline shows is read with the card's readings.

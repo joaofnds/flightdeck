@@ -14,6 +14,7 @@ use super::{
 };
 use crate::live_graphs::Graphs;
 use crate::live_projection::{AppKeyed, TableListed};
+use crate::live_sensors::SensorsListed;
 
 /// A failed read rests this many times as long as it took, up to a minute, so an error that lasts
 /// keeps the worker busy about a fiftieth of the time, however often the files change. A read
@@ -104,6 +105,7 @@ pub(super) struct Selection {
     controls: Option<GroupControls>,
     pub(super) programs: Option<ProgramsAsked>,
     pub(super) table: TableListed,
+    pub(super) sensors: SensorsListed,
     /// The App a board's graphs draw apart from every other.
     pub(super) singled: Option<AppKeyed>,
 }
@@ -261,6 +263,7 @@ impl LiveDashboard {
             controls: Some(GroupControls::of(self)),
             programs: self.programs_asked(),
             table: self.table_listed(),
+            sensors: self.sensors_listed(),
             singled: self.board_singled().cloned(),
         }
     }
@@ -527,6 +530,7 @@ pub(super) fn open_job(
             controls: None,
             programs: None,
             table: TableListed::default(),
+            sensors: SensorsListed::None,
             singled: None,
         }),
     );
@@ -577,6 +581,7 @@ impl Job {
             next.laid = Some(selection.laid);
         }
         next.table_listed.clone_from(&selection.table);
+        next.sensors_listed = selection.sensors;
         if rests {
             chart.board_rest_begin(&mut next);
         }

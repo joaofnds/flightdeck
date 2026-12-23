@@ -132,6 +132,7 @@ impl FilesChart {
             && selection.reach_limit == rest.reach_limit
             && self.programs_serve(selection.programs.as_ref())
             && self.table_listed == selection.table
+            && self.sensors_listed == selection.sensors
             && self.app_colors.board_singled() == selection.singled.as_ref()
             && selection.name.is_none()
             && selection.inspected.is_none()

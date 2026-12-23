@@ -130,7 +130,9 @@ impl LiveDashboard {
             }
             None if *module == Module::Flow => flow_sketch().into_any_element(),
             None if *module == Module::Happened => happened_sketch().into_any_element(),
-            None if *module == Module::ThisMac => facts_sketch().into_any_element(),
+            None if [Module::ThisMac, Module::Sensors].contains(module) => {
+                facts_sketch().into_any_element()
+            }
             None => table_sketch().into_any_element(),
         });
         let added = module.clone();

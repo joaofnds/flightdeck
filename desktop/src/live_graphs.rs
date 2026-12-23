@@ -15,7 +15,7 @@ use crate::live_graph_readings::{MacReading, Units, measure_units};
 use crate::live_projection::TABLE_MEASURES;
 
 /// The most graphs one description gives.
-const GRAPHS_MAX: usize = 24;
+const GRAPHS_MAX: usize = 32;
 /// The most graphs a dashboard has, those of the two descriptions Flightdeck ships and its own.
 pub(crate) const DASHBOARD_GRAPHS_MAX: usize = 3 * GRAPHS_MAX;
 /// The most lines a graph draws, since a person can't follow more that cross.
@@ -38,6 +38,7 @@ const FLOW: &str = "flow";
 const HAPPENED: &str = "happened";
 /// The module a description places as it does a graph: the facts of the Mac.
 const THIS_MAC: &str = "this-mac";
+const SENSORS: &str = "sensors";
 
 /// The graphs a dashboard has and where its modules stand.
 #[derive(Clone, Debug, PartialEq)]
@@ -181,7 +182,8 @@ impl Dashboard {
             | Module::Answer
             | Module::Flow
             | Module::Happened
-            | Module::ThisMac => None,
+            | Module::ThisMac
+            | Module::Sensors => None,
         });
         charts.collect()
     }
@@ -198,7 +200,7 @@ impl Dashboard {
         assert!(graphs.len() + described.graphs.len() <= DASHBOARD_GRAPHS_MAX);
         for graph in &described.graphs {
             let graph = Graph::described(graph)?;
-            if [TABLE, FLOW, HAPPENED, THIS_MAC].contains(&graph.id.as_str())
+            if [TABLE, FLOW, HAPPENED, THIS_MAC, SENSORS].contains(&graph.id.as_str())
                 || graphs.iter().any(|other| other.id == graph.id)
             {
                 return Err(format!("Two things to show are called {}.", graph.id));
@@ -233,6 +235,7 @@ pub(crate) fn module_id(module: &Module) -> &str {
         Module::Flow => FLOW,
         Module::Happened => HAPPENED,
         Module::ThisMac => THIS_MAC,
+        Module::Sensors => SENSORS,
         Module::Parts | Module::Answer => {
             unreachable!("no description places the Simple page's modules")
         }
@@ -259,6 +262,7 @@ impl Graphs {
             FLOW => return Some(Module::Flow),
             HAPPENED => return Some(Module::Happened),
             THIS_MAC => return Some(Module::ThisMac),
+            SENSORS => return Some(Module::Sensors),
             _ => {}
         }
         let graph = self.graph(id)?;

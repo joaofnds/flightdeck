@@ -94,6 +94,8 @@ const CHART_STEP_SOURCE: &str = "chart-step";
 /// The source of the readings a selection shows of its second while the reader reads it.
 pub(crate) const SELECTION_SOURCE: &str = "selection";
 
+#[path = "live_board_cells.rs"]
+mod board_cells;
 #[path = "live_board_view.rs"]
 pub(crate) mod board_view;
 #[path = "live_board_drawer.rs"]
@@ -106,6 +108,8 @@ pub(crate) mod happened_view;
 pub(crate) mod inspector;
 #[path = "live_chart_interval.rs"]
 mod interval;
+#[path = "live_sensors_view.rs"]
+pub(crate) mod sensors_view;
 #[path = "live_simple_view.rs"]
 pub(crate) mod simple_view;
 #[path = "live_this_mac_view.rs"]
