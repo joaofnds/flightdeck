@@ -14,9 +14,6 @@ use crate::u64_from_usize;
 #[cfg(test)]
 mod tests;
 
-/// The share of a core the recording may take, which a report weighs its cost against.
-const BUDGET_SHARE_OF_A_CORE: f64 = 0.05;
-
 // <spawn.h> and <sys/wait.h> of the macOS 27.2 SDK.
 unsafe extern "C" {
     fn posix_spawn(
@@ -291,12 +288,10 @@ fn report_cost(
     assert!(late_average <= tally.late_max);
     assert!(tally.late_max <= tally.late_total);
 
-    let share = cost.share_of_a_core();
     write!(
         out,
-        "collector CPU {:.2}% of a core, {:.0}% of the combined budget, {:.2} mW, ",
-        share * 100.0,
-        share / BUDGET_SHARE_OF_A_CORE * 100.0,
+        "collector CPU {:.2}% of a core, {:.2} mW, ",
+        cost.share_of_a_core() * 100.0,
         cost.milliwatts(),
     )?;
     match cost.share_on_super_cores() {

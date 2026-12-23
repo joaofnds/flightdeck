@@ -80,6 +80,8 @@ mod tests {
             .collect();
         assert_eq!(report.len(), 6, "{errors}");
         assert!(report[0].contains(": collector CPU "), "{}", report[0]);
+        // A three-second run cannot establish the budget for a minute of process events.
+        assert!(!report[0].contains("budget"), "{}", report[0]);
         assert!(
             report[1].starts_with("  ms of CPU a second: processes "),
             "{}",
