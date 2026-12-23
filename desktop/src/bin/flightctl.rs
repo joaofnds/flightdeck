@@ -114,10 +114,11 @@ fn run_start(folder: &str, commands: &[String]) -> Result<bool, String> {
     run_start_with(&beside("flightdeck")?, folder, commands)
 }
 
-/// Starts `flightdeck` with a hidden window that records into `folder/recording`, takes
-/// commands on `folder/control.sock` and writes its output to `folder/flightdeck.log`, waits
-/// until it takes commands, prints the socket, then asks it the commands. The app runs in a
-/// process group of its own, so it outlives this run and the shell that started it.
+/// Starts `flightdeck` with a hidden window that records into `folder/recording`, keeps what is
+/// set in it in `folder/preferences.json`, takes commands on `folder/control.sock` and writes its
+/// output to `folder/flightdeck.log`, waits until it takes commands, prints the socket, then asks
+/// it the commands. The app runs in a process group of its own, so it outlives this run and the
+/// shell that started it.
 fn run_start_with(flightdeck: &Path, folder: &str, commands: &[String]) -> Result<bool, String> {
     let folder = Path::new(folder);
     let socket = folder.join("control.sock");
@@ -140,6 +141,8 @@ fn run_start_with(flightdeck: &Path, folder: &str, commands: &[String]) -> Resul
     let mut app = Command::new(flightdeck)
         .arg("--files")
         .arg(folder.join("recording"))
+        .arg("--preferences")
+        .arg(folder)
         .arg("--control")
         .arg(&socket)
         .stdin(Stdio::null())
@@ -332,7 +335,7 @@ mod tests {
     #[test]
     fn run_start_reports_an_app_that_ends_before_taking_commands() {
         // Goal: a start that fails says so at once and points at the app's own words, and the
-        // app records into the folder's own files, never the user's recording.
+        // app keeps everything in the folder's own files, never the user's.
         // Method: start a stand-in that logs its arguments and ends, and read the error, how
         // long the start took, and the log.
         let scratch = scratch::directory().join("e");
@@ -349,8 +352,9 @@ mod tests {
         assert_eq!(
             log,
             format!(
-                "started with --files {} --control {}\n",
+                "started with --files {} --preferences {} --control {}\n",
                 folder.join("recording").display(),
+                folder.display(),
                 folder.join("control.sock").display()
             )
         );

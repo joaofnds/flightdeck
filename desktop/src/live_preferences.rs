@@ -3,6 +3,7 @@
 //! series hidden from their legends. One file holds them, so they outlast closing the window
 //! and quitting the app.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::os::unix::fs::DirBuilderExt;
@@ -14,6 +15,7 @@ use gpui::{
 use serde::{Deserialize, Serialize};
 
 use crate::live_dashboard::LiveDashboard;
+use crate::live_projection::EVERYTHING_ROUTE;
 use crate::live_routes::ROUTES;
 use crate::performance::DEFAULT_PAGE;
 use crate::time_range::Range;
@@ -35,20 +37,35 @@ pub(super) const WINDOW_SIDE_MIN: f32 = 200.0;
 /// The longest side of a frame in points. Past it the frame is damaged.
 const WINDOW_SIDE_MAX: f32 = 32_768.0;
 
-const _: () = assert!(HIDDEN_SERIES_MAX * (SERIES_KEY_BYTES_MAX * 6 + 8) + 4096 < FILE_BYTES_MAX);
+/// The most kept of how the user arranged the dashboards, as the file holds it.
+const DASHBOARDS_BYTES_MAX: usize = 128 * 1024;
+
+const _: () = assert!(
+    HIDDEN_SERIES_MAX * (SERIES_KEY_BYTES_MAX * 6 + 8) + DASHBOARDS_BYTES_MAX + 4096
+        < FILE_BYTES_MAX
+);
 const _: () = assert!(WINDOW_SIDE_MIN < WINDOW_SIDE_MAX);
 
 /// Reads the preferences at `path` and keeps them for every live window this run opens.
 /// Preferences that cannot be read are reported, and none are kept, so the file that holds
 /// them is never written over.
 pub(super) fn install(path: PathBuf, cx: &mut App) {
-    let preferences = match load(&path) {
-        Ok(preferences) => preferences,
+    let Loaded {
+        preferences,
+        damage,
+    } = match load(&path) {
+        Ok(loaded) => loaded,
         Err(error) => {
-            eprintln!("Flightdeck keeps no preferences this run: {error}");
+            let unread = format!("Flightdeck keeps no preferences this run: {error}");
+            eprintln!("{unread}");
+            cx.set_global(Unread(unread));
             return;
         }
     };
+    if let Some(damage) = damage {
+        eprintln!("{damage}");
+        cx.set_global(Unread(damage));
+    }
 
     cx.set_global(Store {
         path,
@@ -57,6 +74,23 @@ pub(super) fn install(path: PathBuf, cx: &mut App) {
         failed: None,
     });
     cx.on_app_quit(install_quit_callback).detach();
+}
+
+/// Why the preferences the user set before are not those of this run.
+struct Unread(String);
+
+impl Global for Unread {}
+
+/// What the first window says where the preferences could not be read.
+pub(super) fn unread(cx: &App) -> Option<String> {
+    cx.try_global::<Unread>().map(|unread| unread.0.clone())
+}
+
+/// How the user arranged the dashboard of the page `route`, as it was kept, none where they left
+/// it as Flightdeck ships it.
+pub(super) fn dashboard(route: &str, cx: &App) -> Option<serde_json::Value> {
+    let store = cx.try_global::<Store>()?;
+    store.current.dashboards.get(route).cloned()
 }
 
 fn install_quit_callback(cx: &mut App) -> std::future::Ready<()> {
@@ -223,6 +257,9 @@ pub(super) fn remember(dashboard: &LiveDashboard, cx: &mut App) {
     store
         .current
         .remember_view(&dashboard.request.route, dashboard.range, &dashboard.hidden);
+    store
+        .current
+        .remember_dashboard(EVERYTHING_ROUTE, dashboard.board.kept.as_ref());
     store.save();
 }
 
@@ -273,6 +310,10 @@ struct Preferences {
     range_remainder_seconds: u64,
     hidden_series: Vec<String>,
     animate_fans: bool,
+    /// How the user arranged each dashboard, by its page's route. Each stays as it was found until
+    /// the page that shows it reads it, since a later Flightdeck may have written it.
+    #[serde(default)]
+    dashboards: BTreeMap<String, serde_json::Value>,
 }
 
 impl Default for Preferences {
@@ -284,6 +325,7 @@ impl Default for Preferences {
             range_remainder_seconds: 0,
             hidden_series: Vec::new(),
             animate_fans: crate::live_settings::ANIMATE_FANS_DEFAULT,
+            dashboards: BTreeMap::new(),
         }
     }
 }
@@ -308,6 +350,23 @@ impl Preferences {
         }
         if !kept_series(hidden).eq(self.hidden_series.iter()) {
             self.hidden_series = kept_series(hidden).cloned().collect();
+        }
+    }
+
+    /// Keeps `arrangement` for the page `route`, or nothing where the page shows what Flightdeck
+    /// ships.
+    fn remember_dashboard(&mut self, route: &str, arrangement: Option<&serde_json::Value>) {
+        if self.dashboards.get(route) == arrangement {
+            return;
+        }
+        match arrangement {
+            Some(arrangement) => {
+                self.dashboards
+                    .insert(route.to_owned(), arrangement.clone());
+            }
+            None => {
+                self.dashboards.remove(route);
+            }
         }
     }
 
@@ -405,13 +464,30 @@ fn display_uuid(display: &dyn gpui::PlatformDisplay) -> Option<String> {
     }
 }
 
+/// The preferences a run starts with.
+#[derive(Debug)]
+struct Loaded {
+    preferences: Preferences,
+    /// What was wrong with the file, where the run starts with the defaults in its place.
+    damage: Option<String>,
+}
+
+impl From<Preferences> for Loaded {
+    fn from(preferences: Preferences) -> Self {
+        Self {
+            preferences,
+            damage: None,
+        }
+    }
+}
+
 /// The preferences at `path`, the defaults when none were saved, and the defaults too when
 /// the file is damaged, which is moved aside so the next save cannot overwrite it.
-fn load(path: &Path) -> Result<Preferences, String> {
+fn load(path: &Path) -> Result<Loaded, String> {
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(Preferences::default());
+            return Ok(Preferences::default().into());
         }
         Err(error) => return Err(format!("{}: {error}", path.display())),
     };
@@ -424,18 +500,34 @@ fn load(path: &Path) -> Result<Preferences, String> {
     let parsed = if FILE_BYTES_MAX < text.len() {
         Err(format!("larger than {FILE_BYTES_MAX} bytes"))
     } else {
-        serde_json::from_slice::<Preferences>(&text).map_err(|error| error.to_string())
+        serde_json::from_slice::<Preferences>(&text)
+            .and_then(|preferences| {
+                let bytes = serde_json::to_vec_pretty(&preferences.dashboards)?.len();
+                Ok((preferences, bytes))
+            })
+            .map_err(|error| error.to_string())
+            .and_then(|(preferences, bytes)| {
+                if bytes > DASHBOARDS_BYTES_MAX {
+                    return Err(format!(
+                        "dashboards larger than {DASHBOARDS_BYTES_MAX} bytes"
+                    ));
+                }
+                Ok(preferences)
+            })
     };
     match parsed {
-        Ok(preferences) => Ok(load_parsed(path, preferences)),
+        Ok(preferences) => Ok(load_parsed(path, preferences).into()),
         Err(error) => {
             let aside =
                 set_aside(path).map_err(|rename| format!("{}: {rename}", path.display()))?;
-            eprintln!(
-                "Flightdeck preferences damaged, moved to {}: {error}",
-                aside.display()
-            );
-            Ok(Preferences::default())
+            Ok(Loaded {
+                preferences: Preferences::default(),
+                damage: Some(format!(
+                    "Flightdeck could not read its preferences, so it starts without them. They \
+                     are kept in {}. {error}",
+                    aside.display()
+                )),
+            })
         }
     }
 }

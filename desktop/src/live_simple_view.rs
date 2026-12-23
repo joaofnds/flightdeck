@@ -44,6 +44,9 @@ impl LiveDashboard {
     /// The modules of the page shown, where the board places them.
     pub(super) fn board_modules(&self) -> Vec<Placed> {
         let viewport = self.viewport_size;
+        if self.edit().is_some() {
+            return self.board.dashboard.modules.clone();
+        }
         if !self.simple_shown() {
             return modules(&self.board.dashboard.modules, viewport.width);
         }

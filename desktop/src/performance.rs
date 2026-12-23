@@ -4,6 +4,9 @@ pub const DEFAULT_PAGE: &str = "simple";
 pub struct Options {
     /// The recording `--files` names, which the launch records into in place of the user's own.
     pub files: Option<std::path::PathBuf>,
+    /// The folder `--preferences` names, which the launch keeps what the user sets in. None keeps
+    /// it nowhere where the launch names files.
+    pub preferences: Option<std::path::PathBuf>,
     /// The page `--page` named, which opens over the page the user left open.
     pub named_page: Option<String>,
     pub hardware: bool,
@@ -35,6 +38,7 @@ impl Options {
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let mut options = Self {
             files: None,
+            preferences: None,
             named_page: None,
             hardware: false,
             named_minutes: None,
@@ -86,17 +90,26 @@ impl Options {
     /// kept as it resolves, every link followed, so the path used is the path checked.
     fn validate_files(&mut self) -> Result<(), String> {
         let Some(files) = &self.files else {
+            if self.preferences.is_some() {
+                return Err("--preferences goes with --files".into());
+            }
             return Ok(());
         };
         let own = path_resolved(&users_own_folder(std::env::var_os("HOME").as_deref())?)?;
-        let files = path_resolved(files)?;
-        if files.starts_with(&own) {
-            return Err(format!(
-                "--files stays out of {}, the user's own",
-                own.display()
-            ));
-        }
-        self.files = Some(files);
+        let outside = |flag: &str, path: &std::path::Path| {
+            let path = path_resolved(path)?;
+            if path.starts_with(&own) {
+                return Err(format!(
+                    "{flag} stays out of {}, the user's own",
+                    own.display()
+                ));
+            }
+            Ok(path)
+        };
+        let preferences = self.preferences.as_deref();
+        let preferences = preferences.map(|path| outside("--preferences", path));
+        self.files = Some(outside("--files", files)?);
+        self.preferences = preferences.transpose()?;
         Ok(())
     }
 
@@ -164,6 +177,9 @@ impl Options {
                 }
                 self.files = Some(value("--files needs a path")?.into());
             }
+            "--preferences" => {
+                self.preferences = Some(value("--preferences needs a folder")?.into());
+            }
             "--help" => parse_argument_help(),
             _ => return Err(format!("unknown flag {flag}").into()),
         }
@@ -225,6 +241,7 @@ fn path_resolved(path: &std::path::Path) -> Result<std::path::PathBuf, String> {
 fn parse_argument_help() -> ! {
     println!(
         "flightdeck [--files PATH] [--page ROUTE] [--minutes 15|60] [--hardware]\n\
+         [--preferences FOLDER] (with --files)\n\
          [--seconds 1..1800] (with --files)\n\
          [--control SOCKET] (with --files; automation builds: hidden window, socket commands)"
     );
@@ -323,6 +340,54 @@ mod tests {
         assert_eq!(
             options.files,
             Some(std::path::PathBuf::from("/scratch/files"))
+        );
+    }
+
+    #[test]
+    fn a_launch_takes_the_folder_preferences_names() {
+        // Goal: a launch on files of its own can keep what is set in it, so a check of what
+        // outlasts a restart needs none of the user's own.
+        // Method: parse a launch with both.
+        let arguments = [
+            "--files",
+            "/scratch/files",
+            "--preferences",
+            "/scratch/kept",
+        ];
+
+        let options = Options::parse_arguments(&arguments.map(str::to_owned)).unwrap();
+
+        assert_eq!(
+            options.preferences,
+            Some(std::path::PathBuf::from("/scratch/kept"))
+        );
+    }
+
+    #[test]
+    fn preferences_without_files_are_refused() {
+        let arguments = ["--preferences", "/scratch/kept"].map(str::to_owned);
+
+        let parsed = Options::parse_arguments(&arguments);
+
+        assert_eq!(
+            parsed.err().map(|error| error.to_string()),
+            Some("--preferences goes with --files".to_owned())
+        );
+    }
+
+    #[test]
+    fn preferences_in_the_users_folder_are_refused() {
+        // Goal: a launch on files of its own never writes the user's preferences.
+        // Method: parse one that names their folder.
+        let home = std::env::var("HOME").unwrap();
+        let own = format!("{home}/Library/Application Support/Flightdeck");
+        let arguments = ["--files", "/scratch/files", "--preferences", &own].map(str::to_owned);
+
+        let parsed = Options::parse_arguments(&arguments);
+
+        assert_eq!(
+            parsed.err().map(|error| error.to_string()),
+            Some(format!("--preferences stays out of {own}, the user's own"))
         );
     }
 

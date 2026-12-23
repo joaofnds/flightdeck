@@ -7,10 +7,10 @@ use gpui::SharedString;
 use recording_files::lines::Line;
 use recording_files::read::{By, Question};
 use recording_files::summary::{measure, measure_named};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::live_board::{COLUMNS, Module, Place, Placed};
+use crate::live_board::{COLUMNS, Module, Place, Placed, ROW_LAST, ROWS_MAX};
 use crate::live_graph_readings::{MacReading, Units, measure_units};
 use crate::live_projection::TABLE_MEASURES;
 
@@ -24,9 +24,6 @@ const LINES_MAX: usize = 3;
 const FACTS_MAX: usize = 4;
 /// The most owners a graph draws apart.
 const APART_MAX: usize = 8;
-const ROWS_MAX: u16 = 24;
-/// The last row a module may end on, so a page has an end.
-const ROW_LAST: u16 = 240;
 /// The module a description places as it does a graph: the table of Apps.
 const TABLE: &str = "apps";
 
@@ -47,6 +44,8 @@ pub(crate) struct Graph {
     pub(crate) id: String,
     pub(crate) title: String,
     pub(crate) help: Option<String>,
+    /// The heading the list of graphs to add gives it, none under the last heading.
+    pub(crate) group: Option<String>,
     /// The readings of the row under the graph.
     pub(crate) facts: Vec<NamedReading>,
     pub(crate) drawing: Drawing,
@@ -167,22 +166,34 @@ impl Dashboard {
             }
             graphs.push(graph);
         }
-        let mut modules: Vec<Placed> = Vec::with_capacity(described.modules.len());
-        for module in described.modules {
-            let place = module.place()?;
-            let shows = module.shows(&graphs)?;
-            if modules.iter().any(|(other, _)| *other == shows) {
-                return Err(format!("{} has two places.", module.show));
-            }
-            if modules.iter().any(|(_, other)| other.overlaps(place)) {
-                return Err(format!("{} covers another module.", module.show));
-            }
-            modules.push((shows, place));
-        }
+        let graphs = Graphs(graphs);
         Ok(Self {
-            graphs: Arc::new(Graphs(graphs)),
-            modules,
+            modules: graphs.arranged_modules(&described.modules)?,
+            graphs: Arc::new(graphs),
         })
+    }
+}
+
+/// Where `modules` stand, as a description gives it and `Graphs::arranged` reads it back.
+pub(crate) fn arrangement(modules: &[Placed]) -> Value {
+    let modules = modules.iter().map(|(module, place)| ModuleDescribed {
+        show: module_id(module).to_owned(),
+        column: place.column,
+        row: place.row,
+        columns: place.columns,
+        rows: place.rows,
+    });
+    serde_json::json!({"modules": modules.collect::<Vec<_>>()})
+}
+
+/// What a description calls `module`.
+pub(crate) fn module_id(module: &Module) -> &str {
+    match module {
+        Module::Chart(id) => id,
+        Module::Apps => TABLE,
+        Module::Parts | Module::Answer | Module::Flow => {
+            unreachable!("no description places the Simple page's modules")
+        }
     }
 }
 
@@ -197,6 +208,41 @@ impl std::ops::Deref for Graphs {
 impl Graphs {
     pub(crate) fn graph(&self, id: &str) -> Option<&Graph> {
         self.iter().find(|graph| graph.id == id)
+    }
+
+    /// The module a description calls `id`.
+    pub(crate) fn module(&self, id: &str) -> Option<Module> {
+        if id == TABLE {
+            return Some(Module::Apps);
+        }
+        self.graph(id)
+            .map(|graph| Module::Chart(SharedString::from(graph.id.clone())))
+    }
+
+    /// The modules `described` places, an arrangement of these graphs kept earlier.
+    pub(crate) fn arranged(&self, described: &Value) -> Result<Vec<Placed>, String> {
+        let described =
+            ArrangementDescribed::deserialize(described).map_err(|error| error.to_string())?;
+        self.arranged_modules(&described.modules)
+    }
+
+    fn arranged_modules(&self, described: &[ModuleDescribed]) -> Result<Vec<Placed>, String> {
+        let mut modules: Vec<Placed> = Vec::with_capacity(self.len() + 1);
+        for module in described {
+            let place = module.place()?;
+            let Some(shows) = self.module(&module.show) else {
+                return Err(format!("No graph is called {}.", module.show));
+            };
+            // Each module has one place, which also bounds how many there are.
+            if modules.iter().any(|(other, _)| *other == shows) {
+                return Err(format!("{} has two places.", module.show));
+            }
+            if modules.iter().any(|(_, other)| other.overlaps(place)) {
+                return Err(format!("{} covers another module.", module.show));
+            }
+            modules.push((shows, place));
+        }
+        Ok(modules)
     }
 
     /// The graphs split among Apps, programs or processes, in the order that gives Apps colors.
@@ -230,6 +276,7 @@ impl Graph {
             id: id.to_owned(),
             title: value["title"].as_str().unwrap_or(id).to_owned(),
             help: None,
+            group: value["group"].as_str().map(str::to_owned),
             facts: Vec::new(),
             drawing: Drawing::Refused(reason),
         };
@@ -247,6 +294,7 @@ impl Graph {
                 id: described.id,
                 title: described.title,
                 help: described.help,
+                group: described.group,
                 facts,
                 drawing,
             },
@@ -272,6 +320,12 @@ struct DashboardDescribed {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ArrangementDescribed {
+    modules: Vec<ModuleDescribed>,
+}
+
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct ModuleDescribed {
     /// The id of a graph, or `apps` for the table of Apps.
@@ -303,16 +357,6 @@ impl ModuleDescribed {
         }
         Ok(place)
     }
-
-    fn shows(&self, graphs: &[Graph]) -> Result<Module, String> {
-        if self.show == TABLE {
-            return Ok(Module::Apps);
-        }
-        if graphs.iter().any(|graph| graph.id == self.show) {
-            return Ok(Module::Chart(SharedString::from(self.show.clone())));
-        }
-        Err(format!("No graph is called {}.", self.show))
-    }
 }
 
 #[derive(Deserialize)]
@@ -321,6 +365,7 @@ struct GraphDescribed {
     id: String,
     title: String,
     help: Option<String>,
+    group: Option<String>,
     /// The one reading the graph draws, of the whole Mac or, where `by` splits it, of processes.
     reading: Option<String>,
     by: Option<ByDescribed>,

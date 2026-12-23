@@ -138,6 +138,11 @@ impl LiveDashboard {
         if modifiers.control || modifiers.alt || modifiers.function {
             return;
         }
+        if self.edit_keyboard(event, window, cx) {
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
         let step = match (event.keystroke.key.as_str(), modifiers.platform) {
             ("z", true) if modifiers.shift => Some(Move::Forward),
             ("z", true) => Some(Move::Back),

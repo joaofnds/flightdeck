@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use crate::charts;
 use crate::live_board::{COLUMNS_MEASURED, Column, Sort, ink};
 use crate::live_chart_view::board_view::{board_notice, module_heading};
+use crate::live_chart_view::edit_view::REMOVE_ROOM;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_graphs::{Dashboard, shipped};
 use crate::live_presentation::clock;
@@ -36,11 +37,18 @@ const WIDE_COLUMN_EXTRA: f32 = 24.0;
 pub(crate) struct BoardState {
     /// The graphs the board has and where they stand.
     pub(crate) dashboard: Dashboard,
+    /// What the app keeps of where the modules stand, none for the arrangement Flightdeck ships.
+    /// It holds an arrangement that could not be read as it was found, until the user edits.
+    pub(crate) kept: Option<serde_json::Value>,
+    /// The edit the user makes of the dashboard, while they make one.
+    pub(crate) edit: Option<Box<crate::live_dashboard::Edit>>,
     pub(crate) sort: Sort,
     /// The part of the Mac the Simple page shows.
     pub(crate) part: crate::live_simple::Part,
     /// How far the board is scrolled, as the frame being drawn began.
     pub(crate) scrolled: Pixels,
+    /// How tall the part of the board in view is, as the frame before drew it.
+    pub(crate) view: Pixels,
     table: gpui::UniformListScrollHandle,
     pub(crate) strip: crate::live_dashboard::StripState,
 }
@@ -49,9 +57,12 @@ impl Default for BoardState {
     fn default() -> Self {
         Self {
             dashboard: shipped().clone(),
+            kept: None,
+            edit: None,
             sort: Sort::default(),
             part: crate::live_simple::Part::default(),
             scrolled: Pixels::default(),
+            view: Pixels::default(),
             table: gpui::UniformListScrollHandle::default(),
             strip: crate::live_dashboard::StripState::default(),
         }
@@ -128,6 +139,7 @@ impl LiveDashboard {
             );
             board_notice(&text, area)
         });
+        let editing = self.edit().is_some();
         let rows = uniform_list(
             "board-apps-rows",
             order.len(),
@@ -141,13 +153,15 @@ impl LiveDashboard {
         div()
             .size_full()
             .child(
-                module_heading("Apps").child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(rgb(ink::VALUE))
-                        .child(self.board_table_note()),
-                ),
+                module_heading("Apps")
+                    .when(editing, |heading| heading.right(px(REMOVE_ROOM)))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(rgb(ink::VALUE))
+                            .child(self.board_table_note()),
+                    ),
             )
             .child(self.board_table_headings(widths, cx))
             .child(
@@ -226,6 +240,7 @@ impl LiveDashboard {
     }
 
     fn board_table_headings(&self, widths: Widths, cx: &mut Context<Self>) -> Div {
+        let editing = self.edit().is_some();
         let heading = |column: Column, cx: &mut Context<Self>| {
             let sort = self.board.sort;
             let sorted = sort.column == column;
@@ -242,7 +257,7 @@ impl LiveDashboard {
                 .h_full()
                 .rounded(px(4.0))
                 .focusable()
-                .tab_stop(true)
+                .tab_stop(!editing)
                 .focus(charts::focus_ring)
                 .text_color(rgb(if sorted { ink::TEXT } else { ink::LABEL }))
                 .hover(|style| style.text_color(rgb(ink::TEXT)))
@@ -290,10 +305,14 @@ impl LiveDashboard {
         };
         let meter = self.board_meter();
         let shown = order.get(range).unwrap_or(&[]);
+        let editing = self.edit().is_some();
         shown
             .iter()
             .filter_map(|&index| table.apps.get(index))
-            .map(|app| board_table_row(app, (meter, biggest), widths, cx))
+            .map(|app| {
+                let row = board_table_row(app, (meter, biggest), widths, cx);
+                row.tab_stop(!editing).into_any_element()
+            })
             .collect()
     }
 
@@ -373,7 +392,7 @@ fn board_table_row(
     (meter, biggest): (Column, f64),
     widths: Widths,
     cx: &mut Context<LiveDashboard>,
-) -> AnyElement {
+) -> gpui::Stateful<Div> {
     let color = app.color.map_or(ink::OTHER_APPS, charts::color);
     let share = match meter.value(app) {
         Some(value) if biggest > 0.0 => (value / biggest).to_f32().unwrap_or(0.0),
@@ -407,7 +426,6 @@ fn board_table_row(
         .flex()
         .items_center()
         .focusable()
-        .tab_stop(true)
         .focus(charts::focus_ring)
         .hover(|style| style.bg(rgb(ink::RAISED)))
         .on_click(cx.listener(move |page, _, _, cx| page.board_open_app(&opened, cx)))
@@ -435,7 +453,6 @@ fn board_table_row(
             ),
         )
         .children(measured)
-        .into_any_element()
 }
 
 #[cfg(test)]

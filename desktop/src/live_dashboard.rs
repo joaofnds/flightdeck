@@ -184,6 +184,9 @@ pub struct LiveDashboard {
 
 pub(crate) struct WindowState {
     request: Request,
+    dashboard: crate::live_graphs::Dashboard,
+    /// What the app keeps of where the dashboard's modules stand.
+    kept: Option<serde_json::Value>,
     views: board_time::ViewHistory,
     range: crate::time_range::Range,
     pinning: Pinning,
@@ -416,8 +419,11 @@ impl LiveDashboard {
 
     pub(crate) fn window_state(&mut self) -> WindowState {
         self.files_live_again();
+        self.edit_finish(Ending::Done);
         WindowState {
             request: self.request.clone(),
+            dashboard: self.board.dashboard.clone(),
+            kept: self.board.kept.take(),
             views: std::mem::take(&mut self.views),
             range: self.range,
             pinning: self.pinning,
@@ -433,6 +439,8 @@ impl LiveDashboard {
         // GPUI can report a plot under a stationary pointer as hovered on the first
         // layout. Keep the restored second until the pointer moves in the new window.
         dashboard.pointer = crate::live_hover::controller::PointerPlace::OutsideWindow;
+        dashboard.board.dashboard = state.dashboard;
+        dashboard.board.kept = state.kept;
         dashboard.files_restore(state.files);
         dashboard.incident = state.incident;
         dashboard.range = state.range;
@@ -617,6 +625,7 @@ impl LiveDashboard {
         }
         self.discard_preview();
         self.chart_inspector = None;
+        self.edit_finish(Ending::Done);
         self.request.route = route.into();
         self.expanded = None;
         self.panels.clear();
@@ -923,6 +932,10 @@ pub(crate) use files_chart::{Clock, page_app_key};
 mod board_time;
 pub(crate) use board_time::Move;
 
+#[path = "live_board_edit.rs"]
+mod board_edit;
+pub(crate) use board_edit::{DRAWER_MARGIN, DRAWER_WIDTH, Edit, Ending};
+
 #[path = "live_board_strip.rs"]
 mod board_strip;
 #[cfg(feature = "automation")]
@@ -965,6 +978,7 @@ impl LiveDashboard {
         self.install_cpu_focus(window, cx);
         let inspection_focus = self.install_inspection_focus(window, cx);
         self.board_measure_scroll();
+        self.edit_frame(window, cx);
         let body = self.inspection_body(&inspection_focus, cx);
         let header = (!self.board_shown()).then(|| self.header(cx).into_any_element());
 
@@ -980,7 +994,7 @@ impl LiveDashboard {
             .child(body)
     }
 
-    fn close_overlay(&mut self, cx: &mut Context<Self>) -> bool {
+    fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.native.time_menu_open {
             self.native.close_time_menu();
             return true;
@@ -990,7 +1004,7 @@ impl LiveDashboard {
         }
 
         let dragging = self.drag.take().is_some() || self.strip_let_go();
-        self.clear_interval(cx) || dragging
+        self.clear_interval(cx) || dragging || self.edit_escape(window, cx)
     }
 
     fn shell_look(&self, cx: &mut Context<Self>) -> ShellLook {
@@ -1044,8 +1058,8 @@ impl LiveDashboard {
             .text_size(px(13.0))
             .line_height(gpui::relative(1.5))
             .on_key_down(crate::live_controls::keyboard_navigation)
-            .capture_key_down(cx.listener(|page, event: &gpui::KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && page.close_overlay(cx) {
+            .capture_key_down(cx.listener(|page, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && page.close_overlay(window, cx) {
                     cx.stop_propagation();
                     cx.notify();
                 }
@@ -1070,7 +1084,8 @@ impl LiveDashboard {
                     .flex_1()
                     .min_h_0()
                     .children(sidebar)
-                    .child(body),
+                    .child(body)
+                    .children(self.edit_drawer(cx)),
             )
             .children(self.chart_inspector_overlay(cx))
             .child(self.frame_end())
@@ -1101,9 +1116,9 @@ impl LiveDashboard {
         cx: &mut Context<Self>,
     ) -> gpui::FocusHandle {
         if let Some(focus) = &self.root_focus {
-            // A submitted date removes the focused field. Escape must still
-            // reach the next picker opened from the keyboard.
-            if self.native.time_menu_open && window.focused(cx).is_none() {
+            // A submitted date removes the focused field, and the end of an edit the focused
+            // module. The keys must still reach the page.
+            if (self.native.time_menu_open || self.board_shown()) && window.focused(cx).is_none() {
                 window.focus(focus, cx);
             }
             return focus.clone();
@@ -1115,12 +1130,20 @@ impl LiveDashboard {
         focus
     }
 
+    /// Takes the focus from the control that has it.
+    pub(crate) fn focus_root(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(focus) = &self.root_focus {
+            window.focus(focus, cx);
+        }
+    }
+
     /// Whether the window draws nothing over the charts, neither a menu nor a cursor.
     fn charts_clear(&self, cx: &gpui::App) -> bool {
         !self.settings.open
             && !self.native.time_menu_open
             && self.chart_inspector.is_none()
             && self.chart_hover.is_none()
+            && self.board.edit.is_none()
             && !crate::live_plot_glide::Cover::raised(cx)
     }
 

@@ -3,16 +3,18 @@
     {
       "id": "board-network",
       "title": "Network",
+      "group": "Disk and network",
       "lines": [
         {"reading": "network_rx_bps", "name": "In"},
         {"reading": "network_tx_bps", "name": "Out"}
       ],
       "mirrored": true
     },
-    {"id": "board-graphics", "title": "Graphics", "reading": "gpu_active_percent"},
+    {"id": "board-graphics", "title": "Graphics", "group": "Graphics", "reading": "gpu_active_percent"},
     {
       "id": "board-temperature",
       "title": "Temperature",
+      "group": "Heat and power",
       "lines": [
         {"reading": "cpu_celsius", "name": "Processor"},
         {"reading": "gpu_celsius", "name": "Graphics"}
@@ -21,12 +23,14 @@
     {
       "id": "board-clock",
       "title": "Clock",
+      "group": "Processor",
       "lines": [{"reading": "cpu_level_ghz.0"}, {"reading": "cpu_level_ghz.1"}]
     },
-    {"id": "board-fans", "title": "Fans", "reading": "fan_mean_rpm"},
+    {"id": "board-fans", "title": "Fans", "group": "Heat and power", "reading": "fan_mean_rpm"},
     {
       "id": "board-load",
       "title": "Load average",
+      "group": "Processor",
       "lines": [
         {"reading": "load_average.0", "name": "1 min"},
         {"reading": "load_average.1", "name": "5 min"},
@@ -36,6 +40,7 @@
     {
       "id": "board-operations",
       "title": "Disk operations",
+      "group": "Disk and network",
       "lines": [
         {"reading": "storage.read_ops_per_second", "name": "Read"},
         {"reading": "storage.write_ops_per_second", "name": "Written"}
@@ -45,13 +50,15 @@
     {
       "id": "board-battery",
       "title": "Battery",
+      "group": "Heat and power",
       "lines": [{"reading": "battery.charge_percent", "name": "Charge"}]
     },
-    {"id": "board-swap", "title": "Swap", "reading": "swap_used_bytes"},
-    {"id": "board-page-ins", "title": "Page-ins", "reading": "memory_pageins_per_second"},
+    {"id": "board-swap", "title": "Swap", "group": "Memory", "reading": "swap_used_bytes"},
+    {"id": "board-page-ins", "title": "Page-ins", "group": "Memory", "reading": "memory_pageins_per_second"},
     {
       "id": "board-packets",
       "title": "Packets",
+      "group": "Disk and network",
       "lines": [
         {"reading": "network_rx_packets_per_second", "name": "In"},
         {"reading": "network_tx_packets_per_second", "name": "Out"}
@@ -61,6 +68,7 @@
     {
       "id": "board-cpu",
       "title": "Processor",
+      "group": "Processor",
       "help": "How many cores' worth of CPU time each App's processes used.",
       "reading": "cpu_ns",
       "by": "app",
@@ -75,6 +83,7 @@
     {
       "id": "board-memory",
       "title": "Memory",
+      "group": "Memory",
       "help": "The memory macOS charges each App for, as Activity Monitor shows it.",
       "reading": "footprint_bytes",
       "by": "app",
@@ -90,6 +99,7 @@
     {
       "id": "board-disk",
       "title": "Disk",
+      "group": "Disk and network",
       "help": "The bytes each App's processes read from and wrote to disk.",
       "reading": "disk_bytes",
       "by": "app",
@@ -99,6 +109,7 @@
     {
       "id": "board-power",
       "title": "Power",
+      "group": "Heat and power",
       "help": "The power each App's processes drew. No app is what the display, the memory and the rest of the Mac drew.",
       "reading": "energy_nj",
       "by": "app",

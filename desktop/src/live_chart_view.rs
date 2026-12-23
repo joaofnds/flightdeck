@@ -96,6 +96,10 @@ pub(crate) const SELECTION_SOURCE: &str = "selection";
 
 #[path = "live_board_view.rs"]
 pub(crate) mod board_view;
+#[path = "live_board_drawer.rs"]
+mod drawer_view;
+#[path = "live_board_edit_view.rs"]
+pub(crate) mod edit_view;
 #[path = "live_chart_inspector.rs"]
 pub(crate) mod inspector;
 #[path = "live_chart_interval.rs"]

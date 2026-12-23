@@ -42,6 +42,19 @@ fn an_agent_reopens_over_its_named_files_without_the_users_preferences() {
     assert_eq!(installed.preferences_path, None);
 }
 
+#[test]
+fn a_launch_on_named_files_keeps_preferences_in_the_folder_it_names() {
+    // Prepare such a launch and check where it keeps them.
+    let options = options_of(&["--files", "/tmp/files", "--preferences", "/tmp/kept"]);
+
+    let (installed, _) = prepare(&options, None).unwrap();
+
+    assert_eq!(
+        installed.preferences_path,
+        Some("/private/tmp/kept/preferences.json".into())
+    );
+}
+
 fn options_of(arguments: &[&str]) -> Options {
     let arguments: Vec<_> = arguments
         .iter()

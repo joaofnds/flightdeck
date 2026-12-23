@@ -13,7 +13,7 @@ fn reads_the_defaults_when_nothing_was_saved() {
     // Method: read a path where no file was ever written.
     let directory = Directory::new("missing");
 
-    let preferences = load(&directory.file()).unwrap();
+    let preferences = load(&directory.file()).unwrap().preferences;
 
     assert_eq!(Preferences::default(), preferences);
 }
@@ -31,7 +31,81 @@ fn reads_back_what_it_saved() {
 
     write(&directory.file(), &preferences).unwrap();
 
-    assert_eq!(preferences, load(&directory.file()).unwrap());
+    assert_eq!(preferences, load(&directory.file()).unwrap().preferences);
+}
+
+#[test]
+fn keeps_how_the_user_arranged_a_dashboard() {
+    // Goal: an arrangement outlasts the app that made it.
+    // Method: save one and read the file again.
+    let directory = Directory::new("arranged");
+    let arranged = serde_json::json!({"modules": []});
+    let mut preferences = Preferences::default();
+    preferences.remember_dashboard("everything", Some(&arranged));
+
+    write(&directory.file(), &preferences).unwrap();
+
+    let read = load(&directory.file()).unwrap().preferences;
+    assert_eq!(read.dashboards.get("everything"), Some(&arranged));
+}
+
+#[test]
+fn keeps_nothing_of_a_dashboard_put_back_as_it_shipped() {
+    // Goal: a user who never arranged a dashboard, or put it back, gets what a later Flightdeck
+    // ships.
+    // Method: keep an arrangement, then none.
+    let mut preferences = Preferences::default();
+    preferences.remember_dashboard("everything", Some(&serde_json::json!({"modules": []})));
+
+    preferences.remember_dashboard("everything", None);
+
+    assert_eq!(preferences, Preferences::default());
+}
+
+#[test]
+fn reads_what_a_flightdeck_without_arranged_dashboards_saved() {
+    // Goal: an update keeps the user's window, page and range.
+    // Method: read a file as the releases before this wrote it.
+    let directory = Directory::new("before-dashboards");
+    let text = r#"{"window":null,"page":"memory","range_minutes":5,"range_remainder_seconds":0,
+        "hidden_series":[],"animate_fans":true}"#;
+    std::fs::write(directory.file(), text).unwrap();
+
+    let loaded = load(&directory.file()).unwrap();
+
+    assert_eq!(loaded.damage, None);
+    assert_eq!(loaded.preferences.page.as_deref(), Some("memory"));
+}
+
+#[test]
+fn sets_aside_arrangements_too_large_to_keep() {
+    // Goal: a file grown by hand never grows what each save writes past its bound.
+    // Method: read a file whose arrangement is a byte over the most kept.
+    let directory = Directory::new("large-dashboard");
+    let mut preferences = Preferences::default();
+    let long = serde_json::json!("x".repeat(DASHBOARDS_BYTES_MAX));
+    preferences.remember_dashboard("everything", Some(&long));
+    write(&directory.file(), &preferences).unwrap();
+
+    let loaded = load(&directory.file()).unwrap();
+
+    assert_eq!(loaded.preferences, Preferences::default());
+    assert!(loaded.damage.unwrap().contains("preferences.json.corrupt"));
+}
+
+#[gpui::test]
+fn says_where_damaged_preferences_went(cx: &mut TestAppContext) {
+    // Goal: a user whose arrangement is gone learns why and where to find it.
+    // Method: install from a damaged file and read what the first window says.
+    let directory = Directory::new("damage-said");
+    std::fs::write(directory.file(), "{").unwrap();
+
+    let said = cx.update(|cx| {
+        install(directory.file(), cx);
+        unread(cx)
+    });
+
+    assert!(said.unwrap().contains("preferences.json.corrupt"));
 }
 
 #[test]
@@ -56,7 +130,7 @@ fn setting_aside_incomplete_preferences_preserves_an_existing_backup() {
     std::fs::write(&backup, "first").unwrap();
     std::fs::write(directory.file(), "{}").unwrap();
 
-    let preferences = load(&directory.file()).unwrap();
+    let preferences = load(&directory.file()).unwrap().preferences;
 
     assert_eq!(preferences, Preferences::default());
     assert_eq!(std::fs::read_to_string(backup).unwrap(), "first");
@@ -77,7 +151,7 @@ fn a_preference_file_missing_a_required_setting_is_set_aside() {
     let text = r#"{"window":null,"page":"memory","range_minutes":5,"hidden_series":[]}"#;
     std::fs::write(directory.file(), text).unwrap();
 
-    let preferences = load(&directory.file()).unwrap();
+    let preferences = load(&directory.file()).unwrap().preferences;
 
     assert_eq!(preferences, Preferences::default());
     assert_eq!(
@@ -94,10 +168,10 @@ fn changing_fan_animation_saves_it_before_the_next_tick(cx: &mut TestAppContext)
 
     cx.update(|cx| set_animate_fans(true, cx)).unwrap();
 
-    assert!(load(&directory.file()).unwrap().animate_fans);
+    assert!(load(&directory.file()).unwrap().preferences.animate_fans);
     assert!(cx.update(|cx| animate_fans(cx)));
     cx.update(|cx| set_animate_fans(false, cx)).unwrap();
-    assert!(!load(&directory.file()).unwrap().animate_fans);
+    assert!(!load(&directory.file()).unwrap().preferences.animate_fans);
 }
 
 #[gpui::test]
@@ -117,6 +191,7 @@ fn a_failed_animation_save_reports_failure_and_keeps_the_session_choice(cx: &mut
     assert!(
         load(&blocked.join("preferences.json"))
             .unwrap()
+            .preferences
             .animate_fans
     );
 }
@@ -143,6 +218,7 @@ fn settings_clears_a_save_warning_after_retry_without_another_toggle(cx: &mut Te
     assert!(
         load(&blocked.join("preferences.json"))
             .unwrap()
+            .preferences
             .animate_fans
     );
 }
@@ -155,7 +231,7 @@ fn sets_an_unparseable_file_aside_and_reads_the_defaults() {
     let directory = Directory::new("unparseable");
     std::fs::write(directory.file(), "{\"window\": ").unwrap();
 
-    let preferences = load(&directory.file()).unwrap();
+    let preferences = load(&directory.file()).unwrap().preferences;
 
     assert_eq!(Preferences::default(), preferences);
     assert!(!directory.file().exists());
@@ -174,7 +250,7 @@ fn sets_a_file_too_large_to_read_aside() {
     text.resize(FILE_BYTES_MAX + 1, b' ');
     std::fs::write(directory.file(), &text).unwrap();
 
-    let preferences = load(&directory.file()).unwrap();
+    let preferences = load(&directory.file()).unwrap().preferences;
 
     assert_eq!(Preferences::default(), preferences);
     assert!(directory.path("preferences.json.corrupt").exists());
@@ -194,7 +270,7 @@ fn drops_a_window_frame_no_window_could_have() {
         };
         write(&directory.file(), &preferences).unwrap();
 
-        let read = load(&directory.file()).unwrap();
+        let read = load(&directory.file()).unwrap().preferences;
 
         assert_eq!(None, read.window, "{width} by {height}");
         assert_eq!(Some(5), read.range_minutes, "{width} by {height}");
@@ -220,7 +296,7 @@ fn a_resumed_zoom_keeps_every_second_across_launches() {
     for range in [Range::Last(450), Range::Last(30), Range::History] {
         preferences.remember_view("overview", range, &[]);
         write(&directory.file(), &preferences).unwrap();
-        assert_eq!(load(&directory.file()).unwrap().range(), range);
+        assert_eq!(load(&directory.file()).unwrap().preferences.range(), range);
     }
 }
 
@@ -317,7 +393,7 @@ fn bounds_the_hidden_series_it_reads() {
     };
     std::fs::write(directory.file(), serde_json::to_vec(&preferences).unwrap()).unwrap();
 
-    let read = load(&directory.file()).unwrap();
+    let read = load(&directory.file()).unwrap().preferences;
 
     assert_eq!(HIDDEN_SERIES_MAX, read.hidden_series.len());
 }
@@ -480,7 +556,7 @@ fn drops_an_unknown_page() {
     };
     std::fs::write(directory.file(), serde_json::to_vec(&preferences).unwrap()).unwrap();
 
-    let read = load(&directory.file()).unwrap();
+    let read = load(&directory.file()).unwrap().preferences;
 
     assert_eq!(None, read.page);
     assert_eq!(Some(5), read.range_minutes);
@@ -494,13 +570,14 @@ fn keeps_no_preferences_from_a_file_it_cannot_read(cx: &mut TestAppContext) {
     std::fs::write(directory.file(), "{}").unwrap();
     std::fs::set_permissions(directory.file(), std::fs::Permissions::from_mode(0o000)).unwrap();
 
-    let kept = cx.update(|cx| {
+    let (kept, said) = cx.update(|cx| {
         install(directory.file(), cx);
-        cx.has_global::<Store>()
+        (cx.has_global::<Store>(), unread(cx))
     });
 
     std::fs::set_permissions(directory.file(), std::fs::Permissions::from_mode(0o600)).unwrap();
     assert!(!kept);
+    assert!(said.is_some());
 }
 
 #[test]
@@ -522,7 +599,7 @@ fn saves_again_after_a_write_failed() {
 
     assert_eq!(
         preferences,
-        load(&blocked.join("preferences.json")).unwrap()
+        load(&blocked.join("preferences.json")).unwrap().preferences
     );
 }
 

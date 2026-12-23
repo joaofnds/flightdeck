@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use gpui::{App, WindowOptions, px, size};
 
 use crate::live_dashboard::LiveDashboard;
+use crate::live_projection::EVERYTHING_ROUTE;
 use crate::live_routes::ROUTES;
 use crate::performance::Options;
 use crate::time_range::Range;
@@ -263,8 +264,13 @@ fn create_dashboard(
     };
     entity.update(cx, |dashboard, cx| {
         dashboard.reveal_hardware = start.hardware;
-        if !restored {
-            dashboard.range_apply(range, cx);
+        if restored {
+            return;
+        }
+        dashboard.range_apply(range, cx);
+        dashboard.native.notice = preferences::unread(cx);
+        if let Some(kept) = preferences::dashboard(EVERYTHING_ROUTE, cx) {
+            dashboard.edit_restore(kept);
         }
     });
     if let Err(error) = collection::start_timer(&entity, cx) {
@@ -285,13 +291,18 @@ fn create_dashboard_new(page: String, start: &Start, cx: &mut App) -> gpui::Enti
 }
 
 /// Prepare the same recording for a plain launch and the launch agent. A launch naming
-/// files keeps its data separate from the user's preferences and recording.
+/// files keeps its data separate from the user's preferences and recording, and preferences only
+/// where it names a folder for them.
 fn prepare(
     options: &Options,
     home: Option<&std::ffi::OsStr>,
 ) -> Result<(Installed, PathBuf), Box<dyn std::error::Error>> {
     let (files, preferences_path) = if let Some(files) = &options.files {
-        (files.clone(), None)
+        let kept = options.preferences.as_ref();
+        (
+            files.clone(),
+            kept.map(|folder| folder.join(preferences::FILE_NAME)),
+        )
     } else {
         let support = crate::performance::users_own_folder(home)?;
         // The recorder creates the recording itself and can start before preferences save.

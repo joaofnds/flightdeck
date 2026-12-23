@@ -19,6 +19,7 @@ mod large_blocks;
 mod live_app_charts;
 mod live_app_views;
 mod live_board;
+mod live_board_arrange;
 mod live_board_format;
 mod live_board_ids;
 mod live_board_table;

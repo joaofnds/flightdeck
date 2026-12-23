@@ -23,12 +23,16 @@ pub(crate) mod ink {
 }
 
 pub(crate) const COLUMNS: u16 = 12;
+/// The most rows a module takes.
+pub(crate) const ROWS_MAX: u16 = 24;
+/// The last row a module may end on, so a page has an end.
+pub(crate) const ROW_LAST: u16 = 240;
 pub(crate) const ROW_PITCH: f32 = 30.0;
 const GAP: f32 = 8.0;
 pub(crate) const PAGE_PADDING: f32 = 12.0;
 /// The window's width under which the modules flow in two columns, since a quarter of a narrower
 /// one leaves a chart no room.
-const FLOW_WIDTH: f32 = 1000.0;
+pub(crate) const FLOW_WIDTH: f32 = 1000.0;
 const FLOW_TABLE_ROWS: u16 = 12;
 
 /// What one module shows.
@@ -108,13 +112,18 @@ pub(crate) fn modules(wide: &[Placed], width: Pixels) -> Vec<Placed> {
     placed
 }
 
-/// Where the module at `place` stands on a board as wide as a window `width` wide.
+/// How far apart the columns and the rows of a board `width` wide stand.
+pub(crate) fn cell(width: Pixels) -> gpui::Size<Pixels> {
+    let gaps = f32::from(COLUMNS - 1) * GAP;
+    let column = (f32::from(width) - 2.0 * PAGE_PADDING - gaps) / f32::from(COLUMNS);
+    size(px(column + GAP), px(ROW_PITCH))
+}
+
+/// Where the module at `place` stands on a board `width` wide.
 pub(crate) fn module_bounds(place: Place, width: Pixels) -> Bounds<Pixels> {
     assert!(place.columns > 0);
     assert!(place.column + place.columns <= COLUMNS);
-    let gaps = f32::from(COLUMNS - 1) * GAP;
-    let column = (f32::from(width) - 2.0 * PAGE_PADDING - gaps) / f32::from(COLUMNS);
-    let pitch = column + GAP;
+    let pitch = f32::from(cell(width).width);
 
     Bounds::new(
         point(

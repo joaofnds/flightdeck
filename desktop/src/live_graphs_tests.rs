@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use super::{Dashboard, Drawing, Graph, shipped};
+use super::{Dashboard, Drawing, Graph, arrangement, shipped};
 use crate::live_board::{Module, place, tall};
 use crate::live_board_ids as id;
 
@@ -54,6 +54,42 @@ fn the_graphs_flightdeck_places_and_the_table_fill_its_dashboard() {
 
     assert_eq!(shipped.placed().len(), 15);
     assert_eq!(shipped.modules.len(), 16);
+}
+
+#[test]
+fn every_graph_flightdeck_ships_has_a_group() {
+    // Goal: the user finds each graph to add under a heading that says what it is about.
+    // Method: look for a graph without one.
+    let mut graphs = shipped().graphs.iter();
+
+    assert_eq!(graphs.find(|graph| graph.group.is_none()), None);
+}
+
+#[test]
+fn an_arrangement_reads_back_as_it_was_kept() {
+    // Goal: a dashboard opens as the user left it.
+    // Method: keep the shipped arrangement and read it back.
+    let shipped = shipped();
+
+    let kept = arrangement(&shipped.modules);
+
+    assert_eq!(
+        shipped.graphs.arranged(&kept).as_ref(),
+        Ok(&shipped.modules)
+    );
+}
+
+#[test]
+fn an_arrangement_of_a_graph_that_is_gone_is_refused() {
+    // Goal: an arrangement the app can't show as kept is never shown in part.
+    // Method: read one that places a graph no Flightdeck has.
+    let kept = json!({"modules": [
+        {"show": "board-gone", "column": 0, "row": 0, "columns": 3, "rows": 5},
+    ]});
+
+    let arranged = shipped().graphs.arranged(&kept);
+
+    assert_eq!(arranged, Err("No graph is called board-gone.".into()));
 }
 
 #[test]

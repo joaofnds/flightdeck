@@ -10,13 +10,14 @@ use gpui::{
 use num_traits::ToPrimitive;
 use serde_json::Value;
 
+use super::edit_view::REMOVE_ROOM;
 use super::{ChartLook, chart_cursor, chart_line_value};
 use crate::charts;
 use crate::charts::facts::line_mean;
 use crate::data::Panel;
 use crate::live_board::{
     FACTS_HEIGHT, Frame, KEY_BESIDE_WIDTH, KEY_ROW, Key, Keyed, MODULE_PADDING, Module,
-    TIME_HEIGHT, board_height, frame, ink, module_bounds, name_width_max, tall,
+    TIME_HEIGHT, frame, ink, module_bounds, name_width_max, tall,
 };
 use crate::live_board_format::Format;
 use crate::live_dashboard::{LOADING, LiveDashboard, Row};
@@ -29,10 +30,13 @@ use crate::time_range::Range;
 
 /// How far past the window's edge a module is drawn, so one scrolled in is never blank.
 const VIEW_MARGIN: f32 = 60.0;
+/// How tall the word in place of a dashboard's modules stands.
+const EMPTY_HEIGHT: f32 = 320.0;
 const LABEL_LINE: f32 = 16.0;
 const LABEL_GAP: f32 = 8.0;
 const TOOLTIP_WIDTH: f32 = 216.0;
-/// A module narrower than this has room for its title and reading alone.
+/// A module narrower than this, less the button that removes it, has room for its title and
+/// reading alone.
 const AVERAGES_WIDTH_MIN: f32 = 200.0;
 const KEY_ROW_GAP: f32 = 8.0;
 const SWATCH_GAP: f32 = 5.0;
@@ -76,48 +80,92 @@ impl LiveDashboard {
         dashboard: crate::live_graphs::Dashboard,
         cx: &mut Context<Self>,
     ) {
+        self.edit_finish(crate::live_dashboard::Ending::Done);
         self.board.dashboard = dashboard;
         self.files_chart_unread();
         self.submit();
         cx.notify();
     }
 
-    /// Notes how far the page is scrolled before its list draws the board, since the list cannot
-    /// be asked while it draws.
+    /// Notes how far the page is scrolled and how much of it shows before its list draws the
+    /// board, since the list cannot be asked while it draws.
     pub(crate) fn board_measure_scroll(&mut self) {
         let top = self.list.logical_scroll_top();
         let board = matches!(self.rows.get(top.item_ix), Some(Row::Board));
         self.board.scrolled = if board { top.offset_in_item } else { px(0.0) };
+        self.board.view = self.list.viewport_bounds().size.height;
     }
 
     pub(crate) fn board(&self, cx: &mut Context<Self>) -> AnyElement {
-        let width = self.viewport_size.width;
-        let modules = self.board_modules();
         let top = self.board.scrolled - px(VIEW_MARGIN);
         let bottom = self.board.scrolled + self.viewport_size.height + px(VIEW_MARGIN);
-        let visible = modules
-            .iter()
-            .map(|(module, place)| (module.clone(), module_bounds(*place, width)))
-            .filter(|(_, bounds)| bounds.bottom() > top && bounds.top() < bottom);
+        let visible = |bounds: Bounds<Pixels>| bounds.bottom() > top && bounds.top() < bottom;
+        // While the user arranges the modules, one out of view stays in the keyboard's way.
+        let mut modules = self.board_bounds(cx);
+        modules.retain(|(_, bounds)| self.edit().is_some() || visible(*bounds));
+        let empty = self.board_empty_notice();
 
         div()
             .id("board")
             .debug_selector(|| "row:board".into())
             .relative()
             .w_full()
-            .h(board_height(&modules))
+            .h(self.edit_height())
             .font_features(gpui::FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
             .text_size(px(12.0))
             .line_height(px(LABEL_LINE))
             .text_color(rgb(ink::TEXT))
-            .children(visible.map(|(module, bounds)| self.board_module(module, bounds, cx)))
+            .children(self.edit_behind(cx))
+            .children(empty)
+            .children(
+                modules.into_iter().map(|(module, bounds)| {
+                    self.board_module(module, (bounds, visible(bounds)), cx)
+                }),
+            )
             .into_any_element()
+    }
+
+    /// Where each module is drawn, the one the pointer holds last, over the others.
+    fn board_bounds(&self, cx: &Context<Self>) -> Vec<(Module, Bounds<Pixels>)> {
+        let modules = self.board_modules().into_iter();
+        let Some(edit) = self.edit() else {
+            let width = self.board_width();
+            return modules
+                .map(|(module, place)| (module, module_bounds(place, width)))
+                .collect();
+        };
+        let now = cx.background_executor().now();
+        let mut bounds: Vec<_> = modules
+            .map(|(module, _)| {
+                let bounds = self.edit_bounds(&module, now);
+                (module, bounds)
+            })
+            .collect();
+        bounds.sort_by_key(|(module, _)| edit.holds(module).is_some());
+        bounds
+    }
+
+    /// What a dashboard without modules says in their place.
+    fn board_empty_notice(&self) -> Option<Div> {
+        if !self.board.dashboard.modules.is_empty() || self.simple_shown() {
+            return None;
+        }
+        let text = if self.edit().is_some() {
+            "Add a graph from the list at the right"
+        } else {
+            "This dashboard is empty. Edit it to add graphs."
+        };
+        let area = Bounds::new(
+            point(px(0.0), px(0.0)),
+            size(self.board_width(), px(EMPTY_HEIGHT)),
+        );
+        Some(board_notice(text, area))
     }
 
     fn board_module(
         &self,
         module: Module,
-        bounds: Bounds<Pixels>,
+        (bounds, visible): (Bounds<Pixels>, bool),
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let name = match &module {
@@ -149,7 +197,11 @@ impl LiveDashboard {
                 .into_any_element();
         }
 
-        let shell = shell.bg(rgb(ink::MODULE));
+        let shell = self.edit_lifted(shell.bg(rgb(ink::MODULE)), &module);
+        let over = self.edit_over(&module, cx);
+        if !visible {
+            return shell.children(over).into_any_element();
+        }
         match module {
             Module::Parts | Module::Answer => unreachable!("neither has a panel of its own"),
             Module::Apps => shell.child(self.board_table(bounds.size.width, cx)),
@@ -159,6 +211,7 @@ impl LiveDashboard {
                 None => shell,
             },
         }
+        .children(over)
         .into_any_element()
     }
 
@@ -191,7 +244,7 @@ impl LiveDashboard {
     }
 
     /// What stands in the plot of `panel` in place of lines, none where they need no word.
-    fn board_chart_notice(&self, panel: &Panel) -> Option<&str> {
+    pub(super) fn board_chart_notice(&self, panel: &Panel) -> Option<&str> {
         if let Drawing::Refused(reason) = &self.board_graph(&panel.id).drawing {
             return Some(reason);
         }
@@ -229,31 +282,33 @@ impl LiveDashboard {
         let (plot, measured) = self.plots.plot(shown, cx);
         let scale = self.plots.scales(&panel.id, cx)["left"];
         let area = plot_area(frame.plot);
-        let chart = self.chart_events(
-            div()
-                .absolute()
-                .left(area.left())
-                .top(area.top())
-                .w(area.size.width)
-                .h(area.size.height)
-                .child(plot)
-                .child(chart_cursor(
-                    cursor,
-                    self.chart_hover.clone(),
-                    false,
-                    // A second line across a chart this short would hide its layers.
-                    None,
-                ))
-                .children(self.board_tooltip(panel, index, cursor)),
-            measured,
-            panel,
-            cx,
-        );
-        let heading = board_heading(panel, &text, (&frame, module.width));
+        let chart = div()
+            .absolute()
+            .left(area.left())
+            .top(area.top())
+            .w(area.size.width)
+            .h(area.size.height)
+            .child(plot)
+            .child(chart_cursor(
+                cursor,
+                self.chart_hover.clone(),
+                false,
+                // A second line across a chart this short would hide its layers.
+                None,
+            ))
+            .children(self.board_tooltip(panel, index, cursor));
+        // A chart being arranged is not read, so neither the pointer nor the keyboard stops at it.
+        let chart = if self.edit().is_some() {
+            chart.into_any_element()
+        } else {
+            self.chart_events(chart, measured, panel, cx)
+                .into_any_element()
+        };
+        let heading = self.board_chart_heading(panel, &text, (&frame, module.width));
         let facts = text.facts.as_deref().filter(|facts| !facts.is_empty());
         let facts = facts.map(board_facts);
 
-        let mut parts = vec![heading.into_any_element(), chart.into_any_element()];
+        let mut parts = vec![heading.into_any_element(), chart];
         if !panel.lines.is_empty() {
             let limits = board_limits((panel, format), scale, (frame.plot, module.width));
             parts.push(limits.into_any_element());
@@ -267,6 +322,21 @@ impl LiveDashboard {
             parts.push(board_notice(notice, frame.plot).into_any_element());
         }
         parts
+    }
+
+    /// The heading of a chart's module `width` wide, clear of the button that removes the module.
+    fn board_chart_heading(
+        &self,
+        panel: &Panel,
+        text: &ChartText,
+        (frame, width): (&Frame, Pixels),
+    ) -> Div {
+        if self.edit().is_none() {
+            return board_heading(panel, text, (frame, width));
+        }
+        board_heading(panel, text, (frame, width - px(REMOVE_ROOM)))
+            .right(px(REMOVE_ROOM))
+            .overflow_hidden()
     }
 
     /// Whether the recording holds nothing of what `panel` draws, once the files were read. A Mac
@@ -485,6 +555,7 @@ impl LiveDashboard {
             })
             .collect::<Vec<_>>();
         serde_json::json!({
+            "modules": crate::live_graphs::arrangement(&self.board.dashboard.modules)["modules"],
             "charts": charts,
             "apps": self.board_table_report(),
             "simple": self.simple_report(),

@@ -5,7 +5,7 @@ use gpui::{Context, Div, IntoElement, MouseButton, Stateful, div, prelude::*, px
 use super::{Icon, icon, move_window};
 use crate::charts;
 use crate::live_board::ink;
-use crate::live_dashboard::{LiveDashboard, Move};
+use crate::live_dashboard::{Ending, LiveDashboard, Move};
 use crate::live_presentation::clock;
 use crate::live_projection::EVERYTHING_ROUTE;
 use crate::live_simple::SIMPLE_ROUTE;
@@ -74,6 +74,7 @@ impl LiveDashboard {
             .child(self.board_move(Move::Later, cx))
             .child(self.board_move(Move::Wider, cx))
             .child(follow)
+            .children(self.board_edit(cx))
             .child(div().w(px(1.0)).h(px(18.0)).mx(px(6.0)).bg(rgb(ink::EDGE)))
             .child(
                 control("board-settings", "Settings")
@@ -81,6 +82,40 @@ impl LiveDashboard {
                     .on_click(cx.listener(|page, _, _, cx| page.open_settings(cx)))
                     .child("Settings"),
             )
+    }
+
+    /// What begins an edit of the dashboard shown, or ends the one under way.
+    fn board_edit(&self, cx: &Context<Self>) -> Vec<Stateful<Div>> {
+        if !self.edit_offered() {
+            return Vec::new();
+        }
+        if self.edit().is_none() {
+            let button = control("board-edit", "Edit").px(px(10.0)).child("Edit");
+            if !self.edit_allowed() {
+                return vec![button.tab_stop(false).opacity(0.35)];
+            }
+            return vec![button.on_click(cx.listener(|page, _, _, cx| page.edit_begin(cx)))];
+        }
+        let end = |ending| {
+            cx.listener(move |page: &mut Self, _: &gpui::ClickEvent, _, cx| {
+                page.edit_finish(ending);
+                cx.notify();
+            })
+        };
+        vec![
+            control("board-edit-cancel", "Cancel")
+                .px(px(10.0))
+                .on_click(end(Ending::Cancel))
+                .child("Cancel"),
+            control_still("board-edit-done", "Done")
+                .px(px(12.0))
+                .bg(rgb(ink::TEXT))
+                .hover(|style| style.bg(rgb(ink::VALUE)))
+                .text_color(rgb(ink::WINDOW))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .on_click(end(Ending::Done))
+                .child("Done"),
+        ]
     }
 
     /// The square button of one move, faint and out of the keyboard's way where it leads nowhere.
@@ -204,6 +239,11 @@ fn tab(id: &'static str, label: &'static str) -> Stateful<Div> {
 }
 
 fn control(id: &'static str, label: &'static str) -> Stateful<Div> {
+    control_still(id, label).hover(|style| style.bg(rgb(ink::RAISED)))
+}
+
+/// A control whose look under the pointer is its caller's to give.
+fn control_still(id: &'static str, label: &'static str) -> Stateful<Div> {
     div()
         .id(id)
         .debug_selector(move || id.into())
@@ -216,5 +256,4 @@ fn control(id: &'static str, label: &'static str) -> Stateful<Div> {
         .focusable()
         .tab_stop(true)
         .focus(charts::focus_ring)
-        .hover(|style| style.bg(rgb(ink::RAISED)))
 }

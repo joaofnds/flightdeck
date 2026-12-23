@@ -55,7 +55,9 @@ screen for whoever wants to watch the commands at work.
 `just desktop-automation` builds the app, `flightctl` and the helpers the app starts beside it.
 `flightctl --start FOLDER` starts the app with a hidden window, recording into
 `FOLDER/recording`, taking commands on `FOLDER/control.sock` and writing its output to
-`FOLDER/flightdeck.log`. It answers the socket and the app's pid, then the replies to any
+`FOLDER/flightdeck.log`. It keeps the page, the range, the window's place and the arranged dashboard
+in `FOLDER/preferences.json`, so a second start in the same folder opens as the first was left. It
+answers the socket and the app's pid, then the replies to any
 commands given with it, and leaves the app running, so later runs drive it through
 `--socket` until `quit`. It refuses a folder whose app still takes commands, and a folder
 whose socket path is longer than macOS allows. Remove the folder once the app has quit:
@@ -68,7 +70,8 @@ target/debug/flightctl --socket /tmp/fd/control.sock \
   --command 'screenshot /tmp/fd/battery.png' --command quit
 ```
 
-Starting the binary by hand, `flightdeck --files FILES --control SOCKET`, does the same.
+Starting the binary by hand, `flightdeck --files FILES --preferences FOLDER --control SOCKET`, does
+the same.
 
 `state` reports the route, the selected and hovered seconds, the live status, recording
 health and retry availability as shown in the window, the
@@ -242,6 +245,19 @@ presses beside it, each with the presses a pointer would make. One that would ta
 another part is refused. `page` answers under `strip` the seconds the strip covers, how often it is
 read again and where it stands in the window.
 
+`edit begin` edits the Everything dashboard as its Edit button does, in a window at least 1000
+points wide, and `edit done` or `edit cancel` ends it. `edit add ID` adds a graph or `apps`,
+the table, and `edit remove ID` takes one off. `edit drag ID COLUMN ROW` drags a module to a
+place and `edit size ID COLUMNS ROWS` drags its corner, each with the presses a pointer would
+make, and answers where the module came to stand, which the others can keep from where it was
+dragged. `edit hold ID COLUMN ROW` drags as far and lets go only at `key escape`, which puts it
+back, so a picture can show a module on its way. `edit focus ID` gives one the keyboard, whose
+arrow keys then move it, with Shift size it, and Delete removes it, as `key right` and `key
+shift-right` press them. `edit undo` takes the last change back and `edit reset` puts back the
+arrangement Flightdeck ships. `page` answers under `modules` where each module stands, and
+under `edit` which one has the keyboard and how many changes undo can take back, or null while
+no edit is under way.
+
 The Simple page shows one part of the Mac at a time, and `part NAME` picks one from its list, as
 a press on it does. `page` answers under `simple` the sentence over the chart, the lines under it,
 each part with its reading, and under `split` what Where it went shows, each App with its reading
@@ -258,8 +274,8 @@ under `cleanup` and the two it draws of the live recording of this run under `pr
 `animate-fans on|off` leaves the switch on or off
 and `animate-fans reset` presses the control that resets it. `retention less|more` presses the
 control before or after the period's amount, and `retention minutes|hours|days` states the period
-in that unit. A window opened with `--files` keeps no preferences, so Animate fans changes for
-that window only, while a period is saved to the recording the window shows.
+in that unit. A window opened with `--files` keeps what is set in it only where `--preferences
+FOLDER` names a folder for it, while a period is saved to the recording the window shows.
 `retry-recording` presses Retry recording, which the window shows beside the notice of a
 recording that stopped. `page` answers that notice under `recording`, with whether the window
 draws the retry beside it, and under `notice` the window's own notice, such as why a folder did

@@ -19,6 +19,9 @@ use crate::live_projection::files_projection::tests::{
     append_every_reading_of_apps, appender_start, cpu_second_at, recording_path,
 };
 
+#[path = "control_edit_tests.rs"]
+mod edit;
+
 macro_rules! measured_command_case {
     ($name:ident, $line:expr) => {
         #[gpui::test]

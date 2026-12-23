@@ -850,14 +850,7 @@ pub(crate) fn execute(
 ) -> Result<Value, String> {
     match words.first().copied().unwrap_or("") {
         "state" => Ok(state(dashboard.read(cx), window, cx)),
-        "reduce-motion" => {
-            match word(words, 1)? {
-                "on" => cx.set_reduce_motion(true),
-                "off" => cx.set_reduce_motion(false),
-                _ => return Err("reduce-motion takes on or off".into()),
-            }
-            Ok(Value::Null)
-        }
+        "reduce-motion" => execute_reduce_motion(word(words, 1)?, cx),
         "profile-resume" => {
             let enabled = dashboard.update(cx, |dashboard, _| dashboard.resume_metrics.enable());
             if enabled {
@@ -905,12 +898,22 @@ pub(crate) fn execute(
         "help" => Ok(json!(HELP)),
         "drag" => drag(words, window, cx),
         "strip" => execute_strip(words, dashboard, window, cx),
+        "edit" => edit::execute(words, dashboard, window, cx),
         "part" => execute_part(word(words, 1)?, dashboard, cx),
         "accessibility" => accessibility(words),
         "capture" => capture::capture(window, word(words, 1)?),
         "move" => execute_move(words, dashboard, window, cx),
         _ => actions::execute(words, dashboard, window, cx),
     }
+}
+
+fn execute_reduce_motion(state: &str, cx: &mut App) -> Result<Value, String> {
+    match state {
+        "on" => cx.set_reduce_motion(true),
+        "off" => cx.set_reduce_motion(false),
+        _ => return Err("reduce-motion takes on or off".into()),
+    }
+    Ok(Value::Null)
 }
 
 /// Moves the pointer to the point of words `move X Y`, and answers the id of the hover the move
@@ -1077,6 +1080,10 @@ const HELP: &[&str] = &[
     "range previous|zoom-in|zoom-out",
     "range back|forward|earlier|later|narrower|wider",
     "strip start SECOND|end SECOND|move SIGNED_SECONDS|pick FIRST_SECOND LAST_SECOND|center SECOND",
+    "edit begin|done|cancel|undo|reset",
+    "edit add|remove|focus GRAPH_ID|apps",
+    "edit drag|hold GRAPH_ID|apps COLUMN ROW",
+    "edit size GRAPH_ID|apps COLUMNS ROWS",
     "part processor|memory|power|disk|network|graphics|temperature",
     "state",
     "page",
@@ -1231,7 +1238,7 @@ fn execute_strip(
     Ok(drag_between(from, to, window, cx))
 }
 
-/// Presses at one point, moves to another with the button down, and releases there.
+/// Drags from one point of the words `drag X Y TO_X TO_Y` to the other.
 fn drag(words: &[&str], window: &mut Window, cx: &mut App) -> Result<Value, String> {
     let from = point(px(number(words, 1)?), px(number(words, 2)?));
     let to = point(px(number(words, 3)?), px(number(words, 4)?));
@@ -1239,12 +1246,31 @@ fn drag(words: &[&str], window: &mut Window, cx: &mut App) -> Result<Value, Stri
     Ok(drag_between(from, to, window, cx))
 }
 
+/// Presses at one point, moves to another with the button down, and releases there.
 fn drag_between(
     from: gpui::Point<gpui::Pixels>,
     to: gpui::Point<gpui::Pixels>,
     window: &mut Window,
     cx: &mut App,
 ) -> Value {
+    let held = drag_hold(from, to, window, cx);
+    let release = PlatformInput::MouseUp(gpui::MouseUpEvent {
+        button: MouseButton::Left,
+        position: to,
+        modifiers: Modifiers::default(),
+        click_count: 1,
+    });
+    json!({"handled": drag_events([release], window, cx) || held})
+}
+
+/// Presses at one point and moves to another with the button down, which stays down. Whether the
+/// window took any of it.
+fn drag_hold(
+    from: gpui::Point<gpui::Pixels>,
+    to: gpui::Point<gpui::Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
     let modifiers = Modifiers::default();
     let events = [
         PlatformInput::MouseDown(gpui::MouseDownEvent {
@@ -1259,21 +1285,22 @@ fn drag_between(
             pressed_button: Some(MouseButton::Left),
             modifiers,
         }),
-        PlatformInput::MouseUp(gpui::MouseUpEvent {
-            button: MouseButton::Left,
-            position: to,
-            modifiers,
-            click_count: 1,
-        }),
     ];
+    drag_events(events, window, cx)
+}
 
+fn drag_events<const COUNT: usize>(
+    events: [PlatformInput; COUNT],
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
     let mut handled = false;
     for event in events {
         // A press can add what hears the pointer from then on, which a frame puts in place.
         handled |= !window.dispatch_event(event, cx).propagate;
         window.draw(cx).clear(cx);
     }
-    json!({"handled": handled})
+    handled
 }
 
 fn click(position: gpui::Point<gpui::Pixels>, modifiers: Modifiers) -> [PlatformInput; 2] {
@@ -1496,6 +1523,8 @@ mod actions;
 #[path = "control_capture.rs"]
 mod capture;
 
+#[path = "control_edit.rs"]
+mod edit;
 #[path = "control_headless.rs"]
 pub mod headless;
 

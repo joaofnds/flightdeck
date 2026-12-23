@@ -7,6 +7,8 @@ use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::close_dashboard_window;
 use crate::live_projection::EVERYTHING_ROUTE;
 
+#[path = "live_board_edit_input_tests.rs"]
+mod edit;
 #[path = "live_simple_input_tests.rs"]
 mod simple;
 #[path = "live_board_strip_tests.rs"]
