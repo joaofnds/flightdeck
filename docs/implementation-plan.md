@@ -107,7 +107,7 @@ For each Flightdeck process, including the builder, and their simultaneous total
 
 | Measure | Workload and existing target |
 | --- | --- |
-| Recording | At rest and at 1,000 forks/s, at most 5% of one core over any five awake minutes and 6% over any awake minute. Apply [both CPU limits](#recording-cpu). Report 100 and 1,744 forks/s separately. Under 0.1% missed awake ticks over a day. Under 5% missed starts during a build with zero drops from a full event list. |
+| Recording | Under 5% of one core in every rolling awake minute at any load. Check [bursts separately](#recording-cpu). Report 100 and 1,744 forks/s separately. Under 0.1% missed awake ticks over a day. Under 5% missed starts during a build with zero drops from a full event list. |
 | Memory | [All Flightdeck processes together](#combined-memory) at most 512 MiB. [Desktop](#desktop-memory) at most 416 MiB. [Recorder and builder](#recorder-and-builder-memory) each at most 64 MiB in normal use, with separate limits for capacity and repair. |
 | Desktop CPU | [Hidden desktop](#hidden-desktop-cpu) below 0.1% of one core over any five consecutive awake minutes, even on recorder failure. Visible Overview below 3%. |
 | Storage | At 1,000 processes, under 1.5 GB kept for a day and under 4 GiB written per day. Measure a real 24 hours including open files, sealing, summaries, retries and filesystem costs. Separate physical writes from logical bytes. |
@@ -132,22 +132,24 @@ Exercise both a completed write before the request and a final write between the
 
 Count user and system CPU time for the recorder and all its helpers together, once each, from launch through exit. Include startup, recovery, work left by a previous run, sealing and shutdown. Charge work when it runs, even if a parent collects the child's counters later. Sleep pauses the clock.
 
-**Everyday recording and the C4 file and socket check.** Check every rolling 60 awake seconds, including windows across minute boundaries. Count process starts, execs and exits, including reported drops. Use independent event counts when the workload supplies them. A single process can contribute several events.
+**Every rolling minute.** Use less than 3 CPU seconds in every 60 consecutive awake seconds (under 5% of one core), regardless of event count. Include windows that cross minute boundaries or overlap any part of a burst. Continue through at least one full normal minute after the last burst and report that minute separately. Run C4 for at least five awake minutes with both file and socket recording enabled.
 
-| Events in the window | CPU share of one core | CPU time in the window |
-| --- | --- | --- |
-| 0 to 80,000 | Under 5% | Under 3 s |
-| 80,001 to 200,000 | Under 7.5% | Under 4.5 s |
-| 200,001 to 300,000 | Under 10% | Under 6 s |
-| More than 300,000 | Report separately | No ceiling |
+**Bursts.** Define the burst interval from the workload before measuring CPU. Count starts, execs and exits during that interval, including reported drops. Use independent counts when available. Divide CPU time during the burst by its awake duration. Report the duration and event count alongside the result. The rolling limit still applies at every load.
 
-Apply the lower tier as soon as the count falls into it. Include a full normal minute after a burst and require less than 5% in that first normal minute. Run C4 for at least five awake minutes with both streams enabled. Missing measurements leave the check open. A full event list dropping even one event fails capture at any load. Never thin the sample to meet a CPU limit. Check starts missed before discovery separately.
+| Events in the burst | CPU share of one core during the burst |
+| --- | --- |
+| 0 to 80,000 | Under 5% |
+| 80,001 to 200,000 | Under 7.5% |
+| 200,001 to 300,000 | Under 10% |
+| More than 300,000 | Report separately |
 
-**Controlled R7 switch preflight.** For the separate rest and 1,000 forks/s trials, allow at most 15 CPU seconds in 300 awake seconds and 3.6 CPU seconds in 60 awake seconds. Check every rolling window. The shorter limit gives a restart some room to catch up. The longer limit keeps the sustained cost at 5%.
+A full event list dropping even one event fails capture at any load. Never thin the sample to meet a CPU limit. Check starts missed before discovery separately.
+
+**Controlled R7 switch preflight.** At rest and at 1,000 forks/s, also check the five-minute total. Allow at most 15 CPU seconds in every 300 consecutive awake seconds.
 
 Record the CPU cycles of the same windows beside their percentages, from `ri_cycles` of `proc_pid_rusage`. Percent of a core depends on which cores macOS picks, so the [same work read 3.76% from launchd and 2.69% from a shell](architecture-verdict.md#the-43-and-the-216-are-nearly-the-same-work) for about the same cycles. Compare two builds by cycles. Cycles have no limit of their own.
 
-Run each required workload for at least 300 awake seconds. Report the worst window at each length and bound the uncertainty at both edges, including helper lifetimes. A lower bound above either limit is a miss, even in a short run. A pass requires both upper bounds within their limits. An incomplete run or an interval that straddles a limit leaves the check open.
+Run each required workload for at least 300 awake seconds. Report each burst and the worst window at each required length. Bound the uncertainty at both edges, including helper lifetimes. If the lower bound violates a limit, the check fails even in a short run. A pass requires every applicable upper bound to meet its limit. Missing measurements, an incomplete run or an interval that straddles a limit leave the check open.
 
 #### Hidden desktop CPU
 

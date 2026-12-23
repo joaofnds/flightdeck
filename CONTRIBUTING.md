@@ -88,8 +88,8 @@ that needs a summary (`collector/src/files_run.rs`).
 
 [How the collector works](docs/collector.md) describes its
 parts. The [recording budget](docs/implementation-plan.md#recording-cpu) covers both processes
-together. At rest and at 1,000 forks a second, they may use at most 5% of one core over any
-five awake minutes and 6% over any awake minute.
+together. They must use under 5% of one core in every rolling minute of awake time,
+including minutes that contain bursts. Measure each burst separately as well.
 
 The collector refuses to start without `recording_build` beside it, so build both.
 
