@@ -1238,18 +1238,30 @@ fn timeline_cells<O: Observations + ?Sized>(
     coordinates: &Coordinates,
     state: impl Fn(Option<f32>) -> Option<f32>,
 ) -> Result<(), String> {
+    let cells = timeline_cells_laid_out(domain, points, coordinates)?;
+    timeline_cells_fill(&mut panel.lines[0], &cells, |line, index| {
+        timeline_cells_state(line, index, &state)
+    });
+    timeline_cells_place(panel, &cells, coordinates)
+}
+
+/// Which reading each cell of a chart of states shows, the same for every line of it.
+struct TimelineCells {
+    count: usize,
+    /// The index of each reading shown and the cells it covers, a later one over those before it.
+    readings: Vec<(usize, std::ops::Range<usize>)>,
+    selected: Option<usize>,
+}
+
+fn timeline_cells_laid_out<O: Observations + ?Sized>(
+    domain: &Domain,
+    points: &O,
+    coordinates: &Coordinates,
+) -> Result<TimelineCells, String> {
     let cell_seconds = domain.cell_seconds();
     assert!(domain.span.is_multiple_of(cell_seconds));
-    let cell_count = domain.span / cell_seconds;
-    let count = usize::try_from(cell_count).map_err(|error| error.to_string())?;
-    let mut cells = vec![None; count];
-    let mut reaches = vec![None; count];
-    let line = &panel.lines[0];
-    let mut losses = (!line.losses.is_empty()).then(|| vec![None; count]);
-    let mut places = coordinates
-        .places
-        .as_ref()
-        .map(|_| vec![PLACE_UNREAD; count]);
+    let count = usize::try_from(domain.span / cell_seconds).map_err(|error| error.to_string())?;
+    let mut readings = Vec::with_capacity(points.count());
     let mut selected = None;
 
     for index in 0..points.count() {
@@ -1259,7 +1271,6 @@ fn timeline_cells<O: Observations + ?Sized>(
         let cell = usize::try_from(offset / cell_seconds).map_err(|error| error.to_string())?;
         assert!(cell < count);
         if Some(cell) != selected {
-            let (value, named) = timeline_cells_state(line, index, &state);
             let stretch = if second < domain.recent_first {
                 domain.stride.min(domain.recent_first - second)
             } else {
@@ -1268,36 +1279,65 @@ fn timeline_cells<O: Observations + ?Sized>(
             assert!(stretch.is_multiple_of(cell_seconds));
             let stretch =
                 usize::try_from(stretch / cell_seconds).map_err(|error| error.to_string())?;
-            let covered = cell..cell + stretch;
-            cells[covered.clone()].fill(value);
-            reaches[covered.clone()].fill(named);
-            if let Some(losses) = &mut losses {
-                losses[covered.clone()].fill(line.loss(index));
-            }
-            if let (Some(places), Some(read)) = (&mut places, &coordinates.places) {
-                places[covered].fill(read[index]);
-            }
+            readings.push((index, cell..cell + stretch));
         }
         if Some(index) == coordinates.selected_index {
             selected = Some(cell);
         }
     }
 
-    "timeline".clone_into(&mut panel.kind);
+    Ok(TimelineCells {
+        count,
+        readings,
+        selected,
+    })
+}
+
+/// Lays the readings of `line` out in `cells`, each as `state` gives it.
+fn timeline_cells_fill(
+    line: &mut Line,
+    cells: &TimelineCells,
+    state: impl Fn(&Line, usize) -> (Option<f32>, Option<LineReach>),
+) {
+    let mut values = vec![None; cells.count];
+    let mut reaches = vec![None; cells.count];
+    let mut losses = (!line.losses.is_empty()).then(|| vec![None; cells.count]);
+    for (index, covered) in &cells.readings {
+        let (value, named) = state(line, *index);
+        values[covered.clone()].fill(value);
+        reaches[covered.clone()].fill(named);
+        if let Some(losses) = &mut losses {
+            losses[covered.clone()].fill(line.loss(*index).copied());
+        }
+    }
+
     if let Some(losses) = losses {
-        panel.lines[0].losses = losses
-            .into_iter()
-            .enumerate()
-            .filter_map(|(cell, loss)| loss.map(|evidence| (cell, *evidence)))
+        let losses = losses.into_iter().enumerate();
+        line.losses = losses
+            .filter_map(|(cell, loss)| Some((cell, loss?)))
             .collect();
     }
-    panel.lines[0].values = cells;
-    panel.lines[0].extremes = Some(reaches);
-    panel.places = places.map(Into::into);
-    let positions = timeline_cells_positions(cell_count)?;
-    panel.positions = Some(positions);
+    line.values = values;
+    line.extremes = Some(reaches);
+}
+
+/// Stands the positions of `panel` in the middle of its cells, once its lines are laid out.
+fn timeline_cells_place(
+    panel: &mut Panel,
+    cells: &TimelineCells,
+    coordinates: &Coordinates,
+) -> Result<(), String> {
+    "timeline".clone_into(&mut panel.kind);
+    panel.places = coordinates.places.as_ref().map(|read| {
+        let mut places = vec![PLACE_UNREAD; cells.count];
+        for (index, covered) in &cells.readings {
+            places[covered.clone()].fill(read[*index]);
+        }
+        places.into()
+    });
+    panel.positions = Some(timeline_cells_positions(cells.count)?);
     panel.segments = None;
-    panel.selected_index = selected;
+    panel.selected_index = cells.selected;
     Ok(())
 }
 
@@ -1316,7 +1356,7 @@ fn timeline_cells_state(
 }
 
 /// Where each of `cell_count` equal cells across a chart's range stands, at its middle.
-fn timeline_cells_positions(cell_count: u64) -> Result<Vec<f32>, String> {
+fn timeline_cells_positions(cell_count: usize) -> Result<Vec<f32>, String> {
     let cell_count_f32 = cell_count.to_f32().ok_or("Live chart cells exceed f32")?;
 
     (0..cell_count)
