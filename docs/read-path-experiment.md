@@ -62,7 +62,7 @@ For the ten readings release 0.6.21 ranks, it gave the same order, values and mi
 | One process | 10 ms | 50 ms | 190 ms | 1.2 s | 53 MiB |
 | Busiest processes, over longer spans | 30 ms | 150 ms | 520 ms | 3.7 s | 106 MiB |
 
-These run on [six threads](../recording_files/src/read.rs), where the prototype used all 18 cores. A first version took twice as long, because it unpacked each minute into about 10 MB of rows and the threads waited on memory. A minute now unpacks only the readings asked.
+These ran on six threads, where the prototype used all 18 cores. A first version took twice as long, because it unpacked each minute into about 10 MB of rows and the threads waited on memory. A minute now unpacks only the readings asked.
 
 **The busiest processes need a longer span than a chart draws.** At the chart's own spans the answer passes the reader's 32 MiB and is refused. A graph of them has to rank over longer spans first, then ask for the ones it draws.
 

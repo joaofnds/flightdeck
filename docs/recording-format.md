@@ -1739,16 +1739,21 @@ collector wrote).
 wrote, 90 hour, minute and open files, all in the page cache and none kept by the reader, at 568
 pixels and a one-minute load of about 4. Each figure is the p50 of nine reads in each of two runs,
 of the reader at `b1e70859`, which decoded a file at a time and held an hour's rows unpacked, and
-of the one after it, which packs the rows as it decodes them on six threads:
+of the one at `7df9b4c6`, which packs the rows as it decodes them on six threads. The last column
+is that reader on twelve threads, at a load of 8 to 13, where six took what they did before. An
+hour decoded on six threads at `b1e70859` too:
 
-| Range | What | Level | `b1e70859` | Six threads |
-|---|---|---|---|---|
-| 6 hours | 18 lines | Ten seconds | 14 ms | 5 to 6 ms |
-| | and each App's CPU | Minute | 70 ms | 16 to 18 ms |
-| | and each App under four measures | Minute | 237 to 243 ms | 46 to 48 ms |
-| A day | 18 lines | Minute | 30 to 32 ms | 15 to 16 ms |
-| | and each App's CPU | Minute | 222 ms | 59 ms |
-| | and each App under four measures | Ten minutes | 804 to 843 ms | 118 ms |
+| Range | What | Level | `b1e70859` | Six threads | Twelve |
+|---|---|---|---|---|---|
+| An hour | 18 lines | Second | | 5 ms | 4 ms |
+| | and each App's CPU | Second | | 31 ms | 19 ms |
+| | and each App under four measures | Second | | 101 to 103 ms | 56 to 57 ms |
+| 6 hours | 18 lines | Ten seconds | 14 ms | 5 to 6 ms | 6 ms |
+| | and each App's CPU | Minute | 70 ms | 16 to 18 ms | 15 ms |
+| | and each App under four measures | Minute | 237 to 243 ms | 46 to 48 ms | 33 to 34 ms |
+| A day | 18 lines | Minute | 30 to 32 ms | 15 to 16 ms | 15 ms |
+| | and each App's CPU | Minute | 222 ms | 59 ms | 48 ms |
+| | and each App under four measures | Ten minutes | 804 to 843 ms | 118 ms | 86 to 91 ms |
 
 The Apps decide the cost, and a generated recording holds far fewer of them than a Mac in use, so
 time a read that ranks Apps on a copy of a real day. The four measures read past the memory of one
@@ -1951,30 +1956,34 @@ The name avoids `recording`, which names a module of the collector, `collector/s
    App's seconds with `purge` before each read took 22.8 ms at p95 on eight threads (question 5). A
    recording the collector wrote reads the same way, under Reading costs. Settled for threads, by
    those measurements (`backlog/docs/doc-154 - Shape-draw-every-page-from-the-files.md`, unknown 6):
-   the app's reader decodes the minute files of each day's listing in a range at the second level
-   on one thread for each core macOS reports, each taking the next file none has taken rather than
-   an equal share, since a minute of a heavy build takes longer to decode than a quiet one. A file
-   decodes on one thread, so the slowest minute of a range bounds the read. The other threads'
-   decoders end with the read, since a read of many files comes only after a long hide or a range
-   switch, and only the reader's own decoder keeps the rows of the last minute it decoded, which
-   the app's footprint counts. Eight threads, the bound before 2026-12-12, were measured against
-   one alone. *Measured* on 2026-12-12 on this Mac's 18 cores, on an hour of minute files the
-   collector wrote, all in the page cache and none kept by the reader, five runs a side: the Apps
-   page's App columns and one App's process groups read in 37.8 to 38.5 ms on eight threads and
+   the app's reader decodes the minute files of each day's listing in a range at the second level on
+   one thread for each core macOS reports, twelve at most, each taking the next file none has taken
+   rather than an equal share, since a minute of a heavy build takes longer to decode than a quiet
+   one. A file decodes on one thread, so the slowest minute of a range bounds the read. The other
+   threads' decoders end with the read, since a read of many files comes only after a long hide or a
+   range switch, and only the reader's own decoder keeps the rows of the last minute it decoded,
+   which the app's footprint counts. Eight threads, the bound before 2026-12-12, were measured
+   against one alone. *Measured* on 2026-12-12 on this Mac's 18 cores, on an hour of minute files
+   the collector wrote, all in the page cache and none kept by the reader, five runs a side: the
+   Apps page's App columns and one App's process groups read in 37.8 to 38.5 ms on eight threads and
    20.8 to 21.8 on eighteen, and the App columns alone in 32.2 to 32.7 and 17.4 to 18.1 ms. Sixteen
    threads read them in 21.4 to 21.6 ms, so the efficiency cores add little past the super cores.
-   *Measured* on 2026-12-10 at commit `05ed198b`, before each file's open moved onto the
-   decoding threads, on an hour of 25 minute files the collector wrote on this Mac, three of them
-   of heavy builds, none kept by the reader and all in the page cache: the Apps page's App columns,
-   footprint and process groups read in 143 ms on one thread, 51 ms on eight threads taking equal
-   runs of files and 40 ms on eight taking the next file, and the App columns alone in 29 ms on one
-   thread and 5 ms on eight taking the next file. The runs and percentiles behind these were not
-   recorded, so they rank the three ways and settle no target, which waits for the window measurement
-   of a 60-minute range. A read at a level of summaries decodes up to six of a day's files at once,
-   one thread a file, and packs each file's rows as it decodes them. Threads gain a range of
-   whole-Mac lines little, 2 ms of 12 over 84 minutes, and a range that ranks Apps most of its time
-   (Reading costs). Open: whether a day and 30 days on a recording the collector wrote read cold
-   within 100 and 500 ms.
+   *Measured* on 2026-12-10 at commit `05ed198b`, before each file's open moved onto the decoding
+   threads, on an hour of 25 minute files the collector wrote on this Mac, three of them of heavy
+   builds, none kept by the reader and all in the page cache: the Apps page's App columns, footprint
+   and process groups read in 143 ms on one thread, 51 ms on eight threads taking equal runs of
+   files and 40 ms on eight taking the next file, and the App columns alone in 29 ms on one thread
+   and 5 ms on eight taking the next file. The runs and percentiles behind these were not recorded,
+   so they rank the three ways and settle no target, which waits for the window measurement of a
+   60-minute range. A read at a level of summaries takes a day's files the same way, and packs each
+   file's rows as it decodes them. Threads gain a range of whole-Mac lines little, 2 ms of 12 over
+   84 minutes, and a range that ranks Apps most of its time (Reading costs). Twelve is the bound
+   because eighteen save an hour of four measures 9 ms of 57 and a day 4 of 85, take 24 MB more over
+   the hour, and leave the recorder no core. *Measured* on 2026-12-23 on the same copy of a real
+   day, with no window drawn, the app's peak footprint over an hour, six hours and a day of the
+   Overview and of Everything was 192 MiB at most at `b1e70859` and 207 MiB on twelve threads, of
+   the 416 MiB it may take. Open: whether a day and 30 days on a recording the collector wrote read
+   cold within 100 and 500 ms.
 5. **A per-second App summary.** Settled (owner, 2026-12-05): the seal writes each App's seconds
    under the four measures the Overview draws (The minute file). Replaced on 2026-12-11: the seal
    writes each process group's seconds under every measure in their place, and a reader sums an

@@ -1294,9 +1294,10 @@ fn facts_newer(held: &mut Option<(Minute, FileFacts)>, taken: &(Minute, FileFact
     }
 }
 
-/// Each thread fills a room of its own with a minute, so a read of half an hour on every core of
-/// an 18-core Mac took 40 MB more than on six, to finish 30 ms sooner.
-const READ_THREADS_MAX: usize = 6;
+/// Each thread fills a room of its own with a file. On an 18-core Mac, twelve open an hour of Apps
+/// in little over half the time six take, for some 30 MB more while the read lasts. All eighteen
+/// save another 9 ms and leave the recorder no core (docs/recording-format.md, open question 4).
+const READ_THREADS_MAX: usize = 12;
 
 /// The threads a read decodes a range's sealed files on at most: one for each core macOS reports
 /// up to the maximum, since the files decode apart and a window waits on the read
