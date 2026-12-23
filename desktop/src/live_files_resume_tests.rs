@@ -305,14 +305,21 @@ fn a_scroll_whose_read_for_its_frame_changes_nothing_is_measured_to_that_frame(
 }
 
 #[gpui::test]
-fn a_range_switch_on_a_page_the_files_draw_is_measured_to_its_next_frame(cx: &mut TestAppContext) {
-    // Goal: profile-range measures a switch on every page, which redraws the readings the page
-    // holds, so its sample ends at the frame after the switch.
+fn a_range_switch_is_measured_to_the_frame_of_the_range_picked(cx: &mut TestAppContext) {
+    // Goal: profile-range times what the user waits for after a pick on the range picker, the
+    // charts of the range picked, not the frames that draw the range before it meanwhile.
     // Method: draw the CPU page of a run of three seconds, begin the measurement a range switch
-    // begins, pick five minutes, draw a frame, then read the sample.
+    // begins and pick five minutes, which draws a frame while the files are read, then let the
+    // read end and its frame draw, and read the sample at each.
     let (recording, newest) = recording_of_a_morning_run("files-resume-switch");
     let (page, mut context) =
         window_from_files_on(cx, "cpu", recording, newest + NEWEST_TRAIL_SECONDS);
+    let sample_of = |context: &gpui::VisualTestContext, before| {
+        page.read_with(context, |page, _| {
+            let sample = page.resume_metrics.after(before).unwrap();
+            sample.map(|sample| sample["sample"]["route"].clone())
+        })
+    };
 
     let before = page.update(&mut context, |page, cx| {
         assert!(page.resume_metrics.enable());
@@ -320,14 +327,14 @@ fn a_range_switch_on_a_page_the_files_draw_is_measured_to_its_next_frame(cx: &mu
         page.set_range(crate::time_range::Range::minutes(5), cx);
         before
     });
+    context.update(gpui::Window::simulate_next_frame);
+    assert!(page.read_with(&context, |page, _| page.files_loading()));
+    assert_eq!(sample_of(&context, before), None);
+
     context.run_until_parked();
     context.update(gpui::Window::simulate_next_frame);
 
-    let sample = page.read_with(&context, |page, _| {
-        page.resume_metrics.after(before).unwrap()
-    });
-    let sample = sample.map(|sample| sample["sample"]["route"].clone());
-    assert_eq!(sample, Some("cpu".into()));
+    assert_eq!(sample_of(&context, before), Some("cpu".into()));
     close_dashboard_window(&mut context, &page);
 }
 

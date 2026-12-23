@@ -365,12 +365,13 @@ frames to time.
 
 `profile-navigate ROUTE` opens the route as a sidebar click does and returns the measured
 frame of the page moved to. `profile-range MINUTES` picks the range as the range picker does
-and returns the first frame after it, on every page and with a second held. `profile-hold
-SECOND` holds the second as a click on a chart of the live Mac does and returns the first
-frame after the hold has that second's complete reading, or after its read failed, which the
-sample's `hold_failure` then names. It refuses a second past the last second the charts draw,
-which no click picks, and any hold while the app follows no live Mac or has read none of its
-seconds yet, on whichever page is open.
+and returns the first frame that draws every chart in view over that range, or the first after
+its read failed, on every page and with a second held. `profile-hold SECOND` holds the second as
+a click on a chart of the live Mac does and returns the first frame after the hold has that
+second's complete reading, or after its read failed, which the sample's `hold_failure` then
+names. It refuses a second past the last second the charts draw, which no click picks, and any
+hold while the app follows no live Mac or has read none of its seconds yet, on whichever page is
+open.
 
 For stack profiling, attach `/usr/bin/sample PID 3 1 -mayDie -file OUTPUT` while a
 separate control client runs repeated cycles. Use those samples for attribution, not

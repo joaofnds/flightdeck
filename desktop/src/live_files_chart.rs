@@ -1337,6 +1337,9 @@ pub(super) struct Page {
     owners_reader: work::Cache,
     /// The wall seconds the charts of the last read show, empty before it.
     panels_seconds: std::ops::Range<u64>,
+    /// The range the last read was asked for, which a measured switch waits for, none before it.
+    #[cfg(feature = "automation")]
+    laid: Option<Laid>,
     /// What the readouts read of the second the page chose or else the newest second the last read
     /// drew, keyed as the summary of a second keys them, none before the first read of the page and
     /// on the Apps page, which shows no reading of the whole Mac.
@@ -1581,6 +1584,8 @@ impl Page {
             owners: BoardOwners::default(),
             owners_reader: work::Cache::default(),
             panels_seconds: 0..0,
+            #[cfg(feature = "automation")]
+            laid: None,
             seconds_reader: work::Cache::default(),
             seconds: Points::new(&readout_lines()),
             summary: None,

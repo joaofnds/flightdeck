@@ -223,6 +223,19 @@ impl LiveDashboard {
         })
     }
 
+    /// Whether the charts are of the range the page shows, rather than of the one before it while
+    /// the files are read. A read that failed counts too, since no chart follows it.
+    #[cfg(feature = "automation")]
+    pub(crate) fn files_range_read(&self) -> bool {
+        self.files_chart_shown()
+            .is_some_and(|chart| chart.laid == Some(self.page_laid()))
+    }
+
+    fn page_laid(&self) -> Laid {
+        self.held_window()
+            .map_or(Laid::Newest(self.laid_range()), Laid::Held)
+    }
+
     fn page_selection(&self, route: &'static str) -> Selection {
         let chosen = Chosen::of(&self.request, self.preview.as_ref(), self.hold.as_ref());
         Selection {
@@ -236,9 +249,7 @@ impl LiveDashboard {
             graphs: Arc::clone(&self.board.dashboard.graphs),
             placed: self.board.dashboard.placed(),
             inspected: self.inspected_chart().map(str::to_owned),
-            laid: self
-                .held_window()
-                .map_or(Laid::Newest(self.laid_range()), Laid::Held),
+            laid: self.page_laid(),
             app: chosen.app.cloned(),
             executable: chosen.executable.map(str::to_owned),
             second: chosen.second,
@@ -552,6 +563,10 @@ impl Job {
         next.owners.clone_from(&chart.owners);
         next.board.programs.clone_from(&chart.board.programs);
         next.programs_asked.clone_from(&selection.programs);
+        #[cfg(feature = "automation")]
+        {
+            next.laid = Some(selection.laid);
+        }
         if rests {
             chart.board_rest_begin(&mut next);
         }

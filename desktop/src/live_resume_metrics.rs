@@ -48,7 +48,7 @@ enum FreshCause {
     Reading,
     /// The charts in view on the page opened, drawn from the files.
     Navigation,
-    /// The switch itself, which redraws the readings the page holds, as a picked range does.
+    /// The charts in view, drawn from the files over the range picked.
     Switch,
     /// The held second's reading the files read, as after a pick on a chart.
     Hold,
@@ -63,11 +63,14 @@ enum FreshCause {
 impl FreshCause {
     /// Whether a page the files draw is fresh only once a frame drew every chart in view from
     /// the files, since which charts are in view is known only once a frame drew them, as after
-    /// a scroll and on a page moved to.
+    /// a scroll, on a page moved to and over a range picked.
     fn fresh_at_files_frame(self) -> bool {
         matches!(
             self,
-            FreshCause::Scroll | FreshCause::WheelReleased(_) | FreshCause::Navigation
+            FreshCause::Scroll
+                | FreshCause::WheelReleased(_)
+                | FreshCause::Navigation
+                | FreshCause::Switch
         )
     }
 }
@@ -227,8 +230,9 @@ impl LiveDashboard {
         self.resume_begin(FreshCause::Navigation)
     }
 
-    /// Starts a measurement epoch for a picked range, whose next frame is fresh since it redraws
-    /// the readings the page already holds, and answers the epoch count before it.
+    /// Starts a measurement epoch for a range about to be picked, whose frame is fresh once a
+    /// frame drew every chart in view over that range from the files, since the frames before it
+    /// draw the range the page showed, and answers the epoch count before it.
     pub(crate) fn resume_begin_switch(&mut self) -> u64 {
         self.resume_begin(FreshCause::Switch)
     }
@@ -306,8 +310,8 @@ impl LiveDashboard {
         });
     }
 
-    /// Ends the epoch pending of a scroll or of a page moved to on a page the files draw as the
-    /// frame that just ended ends, which drew every chart in view from the files.
+    /// Ends the epoch pending of a scroll, a page moved to or a range picked, on a page the files
+    /// draw, as the frame that just ended ends, which drew every chart in view from the files.
     pub(crate) fn measure_files_frame_drawn(&mut self) {
         let Some(started) = &self.resume_metrics.started else {
             return;
@@ -324,6 +328,9 @@ impl LiveDashboard {
             }
         }
         if self.incident_loading() || !started.fresh_cause.fresh_at_files_frame() {
+            return;
+        }
+        if matches!(started.fresh_cause, FreshCause::Switch) && !self.files_range_read() {
             return;
         }
         if self.resume_metrics.frame_pending {
@@ -358,9 +365,9 @@ impl LiveDashboard {
             return false;
         };
         match started.fresh_cause {
-            FreshCause::Switch => true,
             // These epochs end as a frame ends, in `measure_files_frame_drawn`.
             FreshCause::Navigation
+            | FreshCause::Switch
             | FreshCause::Scroll
             | FreshCause::WheelHeld
             | FreshCause::WheelReleased(_) => false,
