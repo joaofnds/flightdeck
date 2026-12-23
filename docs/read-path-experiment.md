@@ -57,7 +57,7 @@ For the ten readings release 0.6.21 ranks, it gave the same order, values and mi
 
 | Whole command, files cached | 1 hour | 6 hours | 24 hours | 7 days | Peak memory |
 | --- | --- | --- | --- | --- | --- |
-| Page faults by App | 10 ms | 80 ms | 200 ms | 1.4 s | 60 MiB |
+| CPU by executable | 20 ms | 140 ms | 370 ms | 2.4 s | 83 MiB |
 | Processes matching a name | 10 ms | 60 ms | 210 ms | 1.4 s | 54 MiB |
 | One process | 10 ms | 50 ms | 190 ms | 1.2 s | 53 MiB |
 | Busiest processes, over longer spans | 30 ms | 150 ms | 520 ms | 3.7 s | 106 MiB |
@@ -66,7 +66,7 @@ These run on [six threads](../recording_files/src/read.rs), where the prototype 
 
 **The busiest processes need a longer span than a chart draws.** At the chart's own spans the answer passes the reader's 32 MiB and is refused. A graph of them has to rank over longer spans first, then ask for the ones it draws.
 
-An uncached disk and a week of real data are still untested.
+The generated week's page faults are all zero, which halves the time a read of them takes, so the prototype's page fault chart was a light case. An uncached disk and a week of real data are still untested.
 
 ## A failed chart read used a whole core
 
