@@ -5,9 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::ops::Range;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::apps::{FileOwners, read_apps_spans_period};
-use super::open_cache::{POINT_BYTES_MAX, allocated, charge, selection_bytes};
+use super::open_cache::{POINT_BYTES_MAX, SharedBudget, allocated, charge, selection_bytes};
 use super::plan::Plan;
 use super::question::{Asked, Owners, Question};
 use super::{
@@ -484,17 +485,7 @@ impl Spans {
 
     /// A hold must be able to find each named peak in an actual source tick.
     fn verify(&self, sources: &[Source], runs: &[[u8; 16]]) -> Result<(), ReadError> {
-        let valid = |name: ReadingName| {
-            let minute = name.wall_second / 60; // floors
-            let key = (minute, name.run, name.part, name.tick);
-            let end = sources.partition_point(|s| (s.minute, s.run, s.part, s.tick) <= key);
-            sources[..end].last().is_some_and(|s| {
-                let elapsed = name.tick.saturating_sub(s.tick);
-                (s.minute, s.run, s.part) == (minute, name.run, name.part)
-                    && elapsed < s.count
-                    && s.offset.strict_add(elapsed) == name.wall_second % 60
-            })
-        };
+        let valid = |name| sources_hold(sources, name);
         for line in self.summaries.values().flatten() {
             let summary = &line.values;
             if summary.first.is_some() != (line.count.evidence.measured > 0) {
@@ -510,20 +501,38 @@ impl Spans {
         }
         for owner in &self.owners {
             if !owner.highs_match(|name| {
-                runs.get(usize_from_u32(name.run)).is_some_and(|&run| {
-                    valid(ReadingName {
-                        wall_second: self.seconds.start.strict_add(u64::from(name.offset)),
-                        run,
-                        part: name.part,
-                        tick: name.tick,
-                    })
-                })
+                reading_name_of(name, self.seconds.start, runs).is_some_and(valid)
             }) {
                 return Err(ReadError::Refused);
             }
         }
         Ok(())
     }
+}
+
+/// Whether `name` names one of the ticks that `sources`, which are in order, count.
+fn sources_hold(sources: &[Source], name: ReadingName) -> bool {
+    let minute = name.wall_second / 60; // floors
+    let key = (minute, name.run, name.part, name.tick);
+    let end = sources.partition_point(|s| (s.minute, s.run, s.part, s.tick) <= key);
+    sources[..end].last().is_some_and(|s| {
+        let elapsed = name.tick.saturating_sub(s.tick);
+        (s.minute, s.run, s.part) == (minute, name.run, name.part)
+            && elapsed < s.count
+            && s.offset.strict_add(elapsed) == name.wall_second % 60
+    })
+}
+
+/// The reading `name` names in a file that starts at wall second `start` and whose runs are
+/// `runs`, none where it names a run the file does not hold.
+fn reading_name_of(name: Name, start: u64, runs: &[[u8; 16]]) -> Option<ReadingName> {
+    let &run = runs.get(usize_from_u32(name.run))?;
+    Some(ReadingName {
+        wall_second: start.strict_add(u64::from(name.offset)),
+        run,
+        part: name.part,
+        tick: name.tick,
+    })
 }
 
 /// Stage a listing before merging it. A relist can replace several minutes
@@ -661,14 +670,8 @@ impl SummarizedFile {
         self.spans.owners.iter().all(|owner| owner.is_packed())
     }
 
-    /// Charge retained child data across the whole query. Share and charge
-    /// against the same preceding keys, even when losses intervene.
-    fn retain_for(
-        &mut self,
-        level: Level,
-        left: &mut usize,
-        previous: Option<&Self>,
-    ) -> Result<(), ReadError> {
+    /// Folds these into the spans a read at `level` draws, and packs their owners.
+    fn fold(&mut self, level: Level) -> Result<(), ReadError> {
         let minute = matches!(self.name, FileName::Minute { .. });
         let fold = minute && self.spans.level == Level::TenSeconds && level >= Level::Minute;
         let start = fold.then_some(self.spans.seconds.start);
@@ -677,7 +680,19 @@ impl SummarizedFile {
         } else if !minute && self.spans.level < level {
             self.spans.reduce_hour(level)?;
         }
+        for index in 0..self.spans.owners.len() {
+            let (before, rest) = self.spans.owners.split_at_mut(index);
+            let preceding = before.iter().rfind(|owner| owner.has_shared_keys());
+            if let Some(packed) = rest[0].packed(start, preceding.map(Arc::as_ref))? {
+                rest[0] = Arc::new(packed);
+            }
+        }
+        Ok(())
+    }
 
+    /// Charge retained child data across the whole query. Share and charge
+    /// against the same preceding keys, even when losses intervene.
+    fn retain(&mut self, left: &mut usize, previous: Option<&Self>) -> Result<(), ReadError> {
         charge(left, allocated(&self.coverage.sources))?;
         self.spans.charge_spans(left)?;
         let mut preceding = previous
@@ -689,9 +704,7 @@ impl SummarizedFile {
             })
             .map(Arc::as_ref);
         for owner in &mut self.spans.owners {
-            if let Some(packed) = owner.packed(start, preceding)? {
-                *owner = Arc::new(packed);
-            } else if let Some(last) = preceding {
+            if let Some(last) = preceding {
                 FileOwners::share_cached(owner, last);
             }
             charge(left, owner.kept_after(preceding))?;
@@ -748,12 +761,7 @@ impl Reader {
                 };
                 let read = self.file_opened(listing.day, &name).and_then(|file| {
                     listing.verify(&file, &name)?;
-                    let reader = if matches!(name, FileName::Day { .. }) {
-                        self.day.taken()
-                    } else {
-                        self.hour.taken()
-                    };
-                    proof.read(reader, name, &file)
+                    proof.read(self.decoder.taken().period(&name), name, &file)
                 });
                 match read {
                     Ok(_) => proof,
@@ -844,9 +852,71 @@ impl Reader {
         left: &mut usize,
     ) -> Result<Option<DayRead>, ReadError> {
         let mut day = DayRead::default();
+        let Some(days) = self.read_summaries_listed_days(listing, plan, asked, &mut day)? else {
+            return Ok(None);
+        };
+        let mut files = plan.files(listing.listed, &days);
+        files.retain(|name| !matches!(name, FileName::Day { .. }));
+        // The minutes of the hours refused follow the files the plan names, and no file follows
+        // a minute's.
+        for _pass in 0..2 {
+            let mut minutes = Vec::new();
+            let read = self.summary_files(listing, plan, asked, &files, *left)?;
+            for (&name, SummaryRead { file, missing }) in files.iter().zip(read) {
+                day.missing.extend(missing);
+                match file {
+                    Ok(mut file) => {
+                        file.retain(left, day.files.last())?;
+                        day.files.push(file);
+                    }
+                    Err(error) => {
+                        if matches!(self.untaken(error, name, listing.last)?, Untaken::Gone) {
+                            return Ok(None);
+                        }
+                        if let FileName::Hour { wall_hour, .. } = name {
+                            minutes.extend(plan.minutes(listing.listed, |hour| hour == wall_hour));
+                            if day.missing.iter().any(|minute| minute.0 / 60 == wall_hour)
+                                || listing.listed.iter().any(|file| {
+                                    read_summaries_minute(file).is_some_and(|(minute, ..)| {
+                                        minute / 60 == wall_hour // floors to the hour
+                                    })
+                                })
+                            {
+                                continue;
+                            }
+                        }
+                        if let Some(minute) = read_summaries_minute(&name) {
+                            day.missing.insert(minute);
+                        } else {
+                            day.gaps.push(read_summaries_listed_seconds(&name));
+                        }
+                    }
+                }
+            }
+            files = minutes;
+        }
+        assert!(files.is_empty());
+        if !self.read_summaries_rows(listing, plan, asked, &mut day.files, left)? {
+            return Ok(None);
+        }
+        Ok(Some(day))
+    }
+
+    /// Reads the day files of `plan` into `day`: each one it took and the hours that file holds,
+    /// none where a file is gone since the listing.
+    fn read_summaries_listed_days(
+        &mut self,
+        listing: &DayListing<'_>,
+        plan: &Plan,
+        asked: Asked<'_>,
+        day: &mut DayRead,
+    ) -> Result<Option<Vec<(FileName, u64)>>, ReadError> {
         let mut days = Vec::new();
-        for name in plan.day_files(listing.listed) {
-            match self.summary_file(listing, plan, asked, name, &mut day.missing) {
+        let day_files = plan.day_files(listing.listed);
+        let read = self.summary_files(listing, plan, asked, &day_files, usize::MAX)?;
+        for (&name, SummaryRead { file, missing }) in day_files.iter().zip(read) {
+            day.missing.extend(missing);
+            match file {
                 Ok(file) => {
                     days.push((name, file.coverage.places));
                     day.files.push(file);
@@ -865,56 +935,74 @@ impl Reader {
                 }
             }
         }
-        let mut files = plan.files(listing.listed, &days);
-        for index in 0..listing.listed.len() {
-            let Some(&name) = files.get(index) else { break };
-            if matches!(name, FileName::Day { .. }) {
-                continue;
-            }
-            match self.summary_file(listing, plan, asked, name, &mut day.missing) {
-                Ok(mut file) => {
-                    file.retain_for(plan.level(), left, day.files.last())?;
-                    day.files.push(file);
-                }
-                Err(error) => {
-                    if matches!(self.untaken(error, name, listing.last)?, Untaken::Gone) {
-                        return Ok(None);
-                    }
-                    if let FileName::Hour { wall_hour, .. } = name {
-                        files.extend(plan.minutes(listing.listed, |hour| hour == wall_hour));
-                        if day.missing.iter().any(|minute| minute.0 / 60 == wall_hour)
-                            || listing.listed.iter().any(|file| {
-                                read_summaries_minute(file).is_some_and(|(minute, ..)| {
-                                    minute / 60 == wall_hour // floors to the hour
-                                })
-                            })
-                        {
-                            continue;
-                        }
-                    }
-                    if let Some(minute) = read_summaries_minute(&name) {
-                        day.missing.insert(minute);
-                    } else {
-                        day.gaps.push(read_summaries_listed_seconds(&name));
-                    }
-                }
-            }
-        }
-        if !self.read_summaries_rows(listing, plan, asked, &mut day.files, left)? {
-            return Ok(None);
-        }
-        Ok(Some(day))
+
+        Ok(Some(days))
     }
 
-    fn summary_file(
+    /// Each of the sealed files `names` of `listing`, folded into the spans of `plan`: the one the
+    /// last read kept where it still stands, and otherwise decoded, on several threads. The rows
+    /// they add are refused past `left` bytes, which `retain` charges with all else a file keeps,
+    /// so a read too large for its memory ends before it decodes every file.
+    fn summary_files(
+        &mut self,
+        listing: &DayListing<'_>,
+        plan: &Plan,
+        asked: Asked<'_>,
+        names: &[FileName],
+        left: usize,
+    ) -> Result<Vec<SummaryRead>, ReadError> {
+        let mut kept: Vec<Option<SummarizedFile>> = Vec::new();
+        for &name in names {
+            self.owner.check()?;
+            kept.push(self.summary_file_kept(listing, plan, asked, name));
+        }
+        let unread: Vec<FileName> = (names.iter().zip(&kept))
+            .filter(|(_, kept)| kept.is_none())
+            .map(|(&name, _)| name)
+            .collect();
+
+        let rows = SharedBudget::new(left);
+        let opened = AtomicU64::new(0);
+        let decoded = self.files_decoded(unread.len(), |decoder, index| {
+            let name = unread[index];
+            let mut missing = BTreeSet::new();
+            let file = rows.check().and_then(|()| listing.opened(&name));
+            let file = file.and_then(|file| {
+                opened.fetch_add(1, Ordering::Relaxed);
+                decoder.summary_file(&file, (listing, plan, asked), name, (&mut missing, &rows))
+            });
+            SummaryRead { file, missing }
+        });
+        self.files_read = self.files_read.strict_add(opened.into_inner());
+
+        let mut decoded = decoded?.into_iter();
+        let mut read = Vec::with_capacity(names.len());
+        for kept in kept {
+            read.push(if let Some(mut file) = kept {
+                file.fold(plan.level())?;
+                SummaryRead {
+                    file: Ok(file),
+                    missing: BTreeSet::new(),
+                }
+            } else {
+                match decoded.next() {
+                    Some(decoded) => decoded,
+                    None => unreachable!("each file unread is decoded once"),
+                }
+            });
+        }
+        Ok(read)
+    }
+
+    /// The file `name` as the last read left it, where it is still the one `listing` holds and
+    /// answers `asked` over the spans of `plan` or finer ones.
+    fn summary_file_kept(
         &mut self,
         listing: &DayListing<'_>,
         plan: &Plan,
         asked: Asked<'_>,
         name: FileName,
-        missing: &mut BTreeSet<Minute>,
-    ) -> Result<SummarizedFile, ReadError> {
-        self.owner.check()?;
+    ) -> Option<SummarizedFile> {
         let level = plan.spans_level(&name);
         let cutoff = plan.stamp_kept_min;
         let kept = self.summarized.iter().position(|file| {
@@ -925,12 +1013,31 @@ impl Reader {
                 && (file.spans.kept_from..=file.spans.first_stamp).contains(&cutoff)
                 && file.coverage.matches(name, listing, cutoff)
                 && (file.spans.rows.is_empty() || file.rows_reach(plan))
-        });
-        if let Some(index) = kept {
-            return Ok(self.summarized.swap_remove(index));
-        }
-        let file = self.file_opened(listing.day, &name)?;
-        listing.verify(&file, &name)?;
+        })?;
+        Some(self.summarized.swap_remove(kept))
+    }
+}
+
+/// What became of one sealed file of a read: the file or why it was not taken, and each minute file
+/// it was made from that is gone, which even a file refused tells.
+struct SummaryRead {
+    file: Result<SummarizedFile, ReadError>,
+    missing: BTreeSet<Minute>,
+}
+
+impl FileDecoder {
+    /// The sealed file `file`, named `name`, folded into the spans of the plan. Its owners' rows
+    /// are charged to `rows` as each measure's are packed, so a read too large for its memory
+    /// ends within an hour's first measures.
+    fn summary_file(
+        &mut self,
+        file: &File,
+        (listing, plan, asked): (&DayListing<'_>, &Plan, Asked<'_>),
+        name: FileName,
+        (missing, rows): (&mut BTreeSet<Minute>, &SharedBudget),
+    ) -> Result<SummarizedFile, ReadError> {
+        let level = plan.spans_level(&name);
+        let cutoff = plan.stamp_kept_min;
         let mut spans = Spans::of(level, read_summaries_listed_seconds(&name), asked);
         spans.kept_from = cutoff;
         let mut coverage = Coverage {
@@ -939,38 +1046,42 @@ impl Reader {
             places: 0,
         };
         match name {
-            FileName::Minute { .. } => self
-                .decoder
-                .taken()
-                .read_summaries_minute(&file, &name, &mut spans)?,
+            FileName::Minute { .. } => self.read_summaries_minute(file, &name, &mut spans)?,
             FileName::Hour { .. } | FileName::Day { .. } => {
-                let reader = if matches!(name, FileName::Day { .. }) {
-                    self.day.taken()
-                } else {
-                    self.hour.taken()
-                };
-                let sources = coverage.read(reader, name, &file)?;
+                let reader = self.period(&name);
+                let sources = coverage.read(reader, name, file)?;
                 coverage.missing(name, listing, plan, missing);
-                spans.first_stamp = reader.oldest_stamp(&file)?;
+                spans.first_stamp = reader.oldest_stamp(file)?;
                 if reader.header().left_out != crate::period::LeftOut::default()
                     || spans.first_stamp < cutoff
                     || !coverage.matches(name, listing, cutoff)
                 {
                     return Err(ReadError::Refused);
                 }
-                let runs = reader.runs(&file)?;
-                period_spans_take(reader, (&file, &runs), level, &mut spans)?;
+                let runs = reader.runs(file)?;
+                period_lines_take(reader, (file, &runs), level, &mut spans)?;
                 spans.verify_counts(&sources)?;
                 spans.verify(&sources, &runs)?;
+                if level < plan.level() {
+                    spans.reduce_hour(plan.level())?;
+                }
+                period_owners_take(reader, (file, &runs, &sources), level, (&mut spans, rows))?;
             }
             FileName::Open { .. } => unreachable!("a day directory holds only sealed files"),
         }
-        Ok(SummarizedFile {
+        let mut read = SummarizedFile {
             name,
             level,
             spans,
             coverage,
-        })
+        };
+        if matches!(name, FileName::Minute { .. }) {
+            read.fold(plan.level())?;
+            for owner in &read.spans.owners {
+                rows.charge(owner.rows_bytes())?;
+            }
+        }
+        Ok(read)
     }
 }
 
@@ -1074,9 +1185,9 @@ fn summaries_minute_columns(asked: Asked<'_>) -> Vec<u64> {
     columns
 }
 
-/// Takes the spans of `level` of the hour or day file `reader` last read, `file`, whose runs are
-/// `runs`, into `spans`.
-fn period_spans_take(
+/// Takes the lines of the spans of `level` of the hour or day file `reader` last read, `file`,
+/// whose runs are `runs`, into `spans`, and how many ticks each counts.
+fn period_lines_take(
     reader: &mut PeriodFile,
     (file, runs): (&File, &[[u8; 16]]),
     level: Level,
@@ -1093,15 +1204,29 @@ fn period_spans_take(
         |summarized, each| reader.summaries_each(file, level, summarized, each),
     )?;
     let step = period.levels()[1].span_seconds();
-    spans.counts_take(reader.column(file, counts::PERIOD_COUNTS)?, step)?;
+    spans.counts_take(reader.column(file, counts::PERIOD_COUNTS)?, step)
+}
+
+/// Takes the owners `spans` asks of the hour or day file `reader` last read, `file`, whose runs are
+/// `runs` and whose ticks are those of `sources`, from its spans of `level` into those of `spans`,
+/// and charges their rows to `rows`.
+fn period_owners_take(
+    reader: &mut PeriodFile,
+    (file, runs, sources): (&File, &[[u8; 16]], &[Source]),
+    level: Level,
+    (spans, rows): (&mut Spans, &SharedBudget),
+) -> Result<(), ReadError> {
+    let start = spans.seconds.start;
+    let named =
+        |name| reading_name_of(name, start, runs).is_some_and(|name| sources_hold(sources, name));
     let mut read = Vec::<Arc<FileOwners>>::new();
     for (question, asked) in spans.asked().saved() {
         for ranking in Question::rankings(question) {
-            // An hour of one measure takes tens of megabytes decoded, so each is packed before the
-            // next is read.
-            let owners = read_apps_spans_period(reader, file, level, (ranking, asked))?;
-            let packed = owners.packed(None, read.last().map(Arc::as_ref))?;
-            read.push(Arc::new(packed.unwrap_or(owners)));
+            let levels = (level, spans.level);
+            let mut owners = read_apps_spans_period(reader, file, levels, (ranking, asked), named)?;
+            rows.charge(owners.rows_bytes())?;
+            owners.share_keys(read.last().map(Arc::as_ref));
+            read.push(Arc::new(owners));
         }
     }
     spans.owners.extend(read);

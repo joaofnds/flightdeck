@@ -1733,7 +1733,27 @@ level read the Overview's 18 lines cold, from a copy written through `F_NOCACHE`
 and 68.3 ms at p95 on one thread, and in 15.7 and 16.8 ms on eight. A range of 84 minutes at the
 minute level, from two hour files, four minute files and an open file, read in 11.9 ms at p50 on one
 thread and 10.0 ms split three ways (recording-research.md, A chart's lines on a recording the
-collector wrote). A day on such a recording is not yet measured, since none holds one.
+collector wrote).
+
+*Measured* on 2026-12-23 on this Mac's 18 cores, on a copy of a day the installed app's collector
+wrote, 90 hour, minute and open files, all in the page cache and none kept by the reader, at 568
+pixels and a one-minute load of about 4. Each figure is the p50 of nine reads in each of two runs,
+of the reader at `b1e70859`, which decoded a file at a time and held an hour's rows unpacked, and
+of the one after it, which packs the rows as it decodes them on six threads:
+
+| Range | What | Level | `b1e70859` | Six threads |
+|---|---|---|---|---|
+| 6 hours | 18 lines | Ten seconds | 14 ms | 5 to 6 ms |
+| | and each App's CPU | Minute | 70 ms | 16 to 18 ms |
+| | and each App under four measures | Minute | 237 to 243 ms | 46 to 48 ms |
+| A day | 18 lines | Minute | 30 to 32 ms | 15 to 16 ms |
+| | and each App's CPU | Minute | 222 ms | 59 ms |
+| | and each App under four measures | Ten minutes | 804 to 843 ms | 118 ms |
+
+The Apps decide the cost, and a generated recording holds far fewer of them than a Mac in use, so
+time a read that ranks Apps on a copy of a real day. The four measures read past the memory of one
+read at the level the plot's width gives, so these rows are of the coarser level the app then
+reads.
 
 ## What the recording process allocates
 
@@ -1950,12 +1970,11 @@ The name avoids `recording`, which names a module of the collector, `collector/s
    runs of files and 40 ms on eight taking the next file, and the App columns alone in 29 ms on one
    thread and 5 ms on eight taking the next file. The runs and percentiles behind these were not
    recorded, so they rank the three ways and settle no target, which waits for the window measurement
-   of a 60-minute range. A read at a level of summaries still reads on one thread: 84 minutes at
-   the minute level read in 11.9 ms on one thread and 10.0 ms split three ways (Reading costs), and
-   an hour at the ten-second level is not yet measured. Threads cut a day's cold read from 96 to
-   21 ms, which waits for the ranges past an hour. Open: whether a day and 30 days on a recording
-   the collector wrote read cold within 100 and 500 ms, which waits for a recording that holds
-   them.
+   of a 60-minute range. A read at a level of summaries decodes up to six of a day's files at once,
+   one thread a file, and packs each file's rows as it decodes them. Threads gain a range of
+   whole-Mac lines little, 2 ms of 12 over 84 minutes, and a range that ranks Apps most of its time
+   (Reading costs). Open: whether a day and 30 days on a recording the collector wrote read cold
+   within 100 and 500 ms.
 5. **A per-second App summary.** Settled (owner, 2026-12-05): the seal writes each App's seconds
    under the four measures the Overview draws (The minute file). Replaced on 2026-12-11: the seal
    writes each process group's seconds under every measure in their place, and a reader sums an

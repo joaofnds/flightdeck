@@ -24,7 +24,7 @@ use crate::lines::{Line, Sample, SecondReadings, line_readings, line_reads_label
 use crate::machine::DisksScan;
 use crate::names::{FileName, Name, WALL_DAY_END, date_name, day_of_date, name_parse};
 use crate::open_file::{DecodedFile, OpenFileReader, OpenRead, OpenTables};
-use crate::period::{Period, PeriodFile};
+use crate::period::Period;
 use crate::retention::{Clock, RetentionPeriod, stamp_of};
 
 mod apps;
@@ -1081,12 +1081,10 @@ pub struct Reader {
     /// The grouping of the open files' processes into Apps, made at the first read of Apps and
     /// kept, since each second's read groups them again.
     grouping: Option<AppGrouping>,
-    /// The threads a read decodes a range's minute files on at most.
+    /// The threads a read decodes a range's sealed files on at most.
     decode_threads: usize,
     /// The most bytes the answers one read takes from the rows of sealed minutes may keep.
     row_bytes_max: usize,
-    hour: Room<PeriodFile>,
-    day: Room<PeriodFile>,
     open: OpenFileReader,
     open_window: ReadWindow,
     /// Most recently used last. A read evicts old decoders before allocating another.
@@ -1300,7 +1298,7 @@ fn facts_newer(held: &mut Option<(Minute, FileFacts)>, taken: &(Minute, FileFact
 /// an 18-core Mac took 40 MB more than on six, to finish 30 ms sooner.
 const READ_THREADS_MAX: usize = 6;
 
-/// The threads a read decodes a range's minute files on at most: one for each core macOS reports
+/// The threads a read decodes a range's sealed files on at most: one for each core macOS reports
 /// up to the maximum, since the files decode apart and a window waits on the read
 /// (docs/recording-format.md, open question 4). Where macOS reports no count, the read decodes on
 /// its own thread, which reads the same points, only more slowly.
@@ -1321,8 +1319,6 @@ impl Reader {
             grouping: None,
             decode_threads: read_threads(),
             row_bytes_max: open_cache::POINT_BYTES_MAX,
-            hour: Room::new(|| PeriodFile::with_room(Period::Hour)),
-            day: Room::new(|| PeriodFile::with_room(Period::Day)),
             open: OpenFileReader::new(),
             open_window: ReadWindow::default(),
             opens: Vec::new(),
@@ -1432,7 +1428,7 @@ impl Reader {
         until: u64,
     ) -> Result<Option<u64>, ReadError> {
         let newest = self.newest_second_files(recording, until);
-        self.rooms_give_back();
+        self.decoder.give_back();
         newest
     }
 
@@ -1769,14 +1765,8 @@ impl Reader {
         mode: ReadMode,
     ) -> Result<(), ReadError> {
         let read = self.read_at_runs_files(recording, seconds, level, runs, points, mode);
-        self.rooms_give_back();
-        read
-    }
-
-    fn rooms_give_back(&mut self) {
         self.decoder.give_back();
-        self.hour.give_back();
-        self.day.give_back();
+        read
     }
 
     fn read_at_runs_files(

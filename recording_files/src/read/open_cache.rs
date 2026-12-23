@@ -1,6 +1,6 @@
 //! Open parts can outlive a restart. Bound both the decoded rows and the chart data
 //! kept across all of them, including the keys and readings in each App ranking.
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use super::{FileName, Minute, OpenRead, Points, Reader, SECOND_NS};
 use crate::ReadError;
@@ -18,28 +18,47 @@ pub(super) fn charge(left: &mut usize, bytes: usize) -> Result<(), ReadError> {
 }
 
 /// Bytes that a read's threads take from one bound together.
-pub(super) struct SharedBudget(AtomicUsize);
+pub(super) struct SharedBudget {
+    left: AtomicUsize,
+    /// Whether it refused a charge, which ends the read.
+    refused: AtomicBool,
+}
 
 impl SharedBudget {
     pub(super) fn new(bytes: usize) -> Self {
-        Self(AtomicUsize::new(bytes))
+        Self {
+            left: AtomicUsize::new(bytes),
+            refused: AtomicBool::new(false),
+        }
     }
 
     pub(super) fn charge(&self, bytes: usize) -> Result<(), ReadError> {
-        (self.0)
+        (self.left)
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
                 left.checked_sub(bytes)
             })
             .map(|_| ())
-            .map_err(|_| LIMIT)
+            .map_err(|_| {
+                self.refused.store(true, Ordering::Relaxed);
+                LIMIT
+            })
+    }
+
+    /// Refuses once a charge was refused, so no thread starts work the read has no room for.
+    pub(super) fn check(&self) -> Result<(), ReadError> {
+        if self.refused.load(Ordering::Relaxed) {
+            return Err(LIMIT);
+        }
+
+        Ok(())
     }
 
     pub(super) fn give_back(&self, bytes: usize) {
-        self.0.fetch_add(bytes, Ordering::Relaxed);
+        self.left.fetch_add(bytes, Ordering::Relaxed);
     }
 
     pub(super) fn left(&self) -> usize {
-        self.0.load(Ordering::Relaxed)
+        self.left.load(Ordering::Relaxed)
     }
 }
 

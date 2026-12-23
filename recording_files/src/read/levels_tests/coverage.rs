@@ -6,6 +6,7 @@ use super::{
     ReadingName, SECOND_NS, Scratch, Second, files, mac_at, name_parse, no_steps, recording_path,
     spans_drawn, spans_of,
 };
+use crate::ReadError;
 use crate::lifecycle::harness::second_at;
 use crate::machine::code;
 use crate::period::{LeftOut, Period, PeriodFile};
@@ -15,6 +16,9 @@ use crate::second::USER_NS;
 const LINE: Line = Line::MemoryWired;
 const START: u64 = MORNING + 5;
 const RANGE: Range<u64> = MORNING..MORNING + HOUR;
+const THREE_HOURS: Range<u64> = MORNING..MORNING + 3 * HOUR;
+/// How a read past its memory is refused.
+const PAST_MEMORY: ReadError = ReadError::Unreadable(std::io::ErrorKind::OutOfMemory);
 /// What a reader at rest may hold, most of it the buffers each second's read of the open file
 /// goes through.
 const KEPT_BYTES_MAX: i64 = 8 * 1_024 * 1_024;
@@ -281,7 +285,6 @@ fn an_hour_of_apps_counts_toward_one_read_at_every_level() {
     // Goal: an hour file of Apps fills the memory one read may hold as minute files do, since a
     // day of its minutes once took five times that. Method: read an hour with room for exactly
     // what it charges, more for each list of owners, and then with a byte less.
-    use crate::ReadError;
     use crate::directory::Directory;
     use crate::read::{open_cache::POINT_BYTES_MAX, plan::Plan};
     let scratch = Scratch::new("hour-charged");
@@ -319,6 +322,67 @@ fn an_hour_of_apps_counts_toward_one_read_at_every_level() {
 
         assert!(charged(&[CPU, 1, 2, 3]) > charged(&[CPU]));
     }
+}
+
+#[test]
+fn a_read_past_its_memory_opens_no_minute_file_after_the_one_that_passed_it() {
+    // Goal: a range too long for the memory of one read is refused soon, since the app then reads
+    // it again over wider spans while its user waits. Method: read two minute files with room for
+    // all their rows, and then for a byte.
+    let scratch = Scratch::new("minutes-refused-soon");
+    let path = recording_path(&scratch.0);
+    two_minutes_of_apps(&path);
+    let range = MORNING..MORNING + 120;
+
+    assert_eq!(read_within(&path, &range, usize::MAX), (Ok(()), 2));
+    assert_eq!(read_within(&path, &range, 1), (Err(PAST_MEMORY), 1));
+}
+
+#[test]
+fn a_read_past_its_memory_opens_no_hour_file_after_the_one_that_passed_it() {
+    // Goal: the same of hour files, which hold most of a range past an hour. Method: read three
+    // with room for all their rows, and then for a byte.
+    let scratch = Scratch::new("hours-refused-soon");
+    let path = recording_path(&scratch.0);
+    three_hour_files(&path);
+
+    assert_eq!(read_within(&path, &THREE_HOURS, usize::MAX), (Ok(()), 3));
+    assert_eq!(read_within(&path, &THREE_HOURS, 1), (Err(PAST_MEMORY), 1));
+}
+
+/// What a read by the minute of `range` with room for `left` bytes gives on one thread, and how
+/// many files it opened.
+fn read_within(path: &Path, range: &Range<u64>, mut left: usize) -> (Result<(), ReadError>, u64) {
+    use crate::directory::Directory;
+    use crate::read::plan::Plan;
+    let mut reader = Reader::on_one_thread();
+    let mut points = Points::with_apps(&[LINE], &[CPU]);
+    points.clear(Level::Minute, range);
+    let plan = Plan::new(range, Level::Minute, 0);
+    let root = Directory::open(path).unwrap();
+
+    let read = reader.read_summaries(&root, &plan, &mut points, &mut left);
+
+    (read, reader.files_read())
+}
+
+/// Records five minute files in each hour of `THREE_HOURS` and builds each hour's file, which it
+/// names, oldest first.
+fn three_hour_files(path: &Path) -> Vec<PathBuf> {
+    let mut mac = mac_at(START);
+    for run in 1..=3 {
+        let mut process = Process::start(path, &mac, [run; 16], &mut no_steps).unwrap();
+        let values = (1..=5).map(|part| part * i64::from(run));
+        record_parts(&mut process, &mut mac, values);
+        mac.wait(HOUR - 5);
+        process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    }
+    let hours: Vec<_> = (files(path).into_iter())
+        .filter(|(date, name)| matches!(name_parse(date, name), Ok(FileName::Hour { .. })))
+        .map(|(date, name)| path.join(date).join(name))
+        .collect();
+    assert_eq!(hours.len(), 3);
+    hours
 }
 
 fn two_minutes_of_apps(path: &Path) {
@@ -487,9 +551,40 @@ fn the_peak_in_part_121_survives_partial_hour_and_day_builds() {
     }
 }
 
+#[test]
+fn several_threads_read_a_range_as_one_does_where_an_hour_file_is_damaged() {
+    // Goal: which thread decodes a file first never changes a chart. Method: cut the first of
+    // three hours' files in half, and read them on one thread and on six.
+    let scratch = Scratch::new("threads-agree");
+    let path = recording_path(&scratch.0);
+    let hours = three_hour_files(&path);
+    let bytes = std::fs::read(&hours[0]).unwrap();
+    std::fs::write(&hours[0], &bytes[..bytes.len() / 2]).unwrap();
+    let read = |decode_threads: usize| {
+        let mut reader = Reader {
+            decode_threads,
+            ..Reader::new()
+        };
+        let mut points = Points::with_apps(&[LINE], &[CPU]);
+        (reader.read_at(&path, THREE_HOURS, Level::Hour, &mut points)).unwrap();
+        let hours = [0, 1, 2].map(|hour| {
+            let start = MORNING + hour * HOUR;
+            let index = usize::try_from(hour).unwrap();
+            let apps = app_totals(&points, start..start + HOUR);
+            (points.drawn(index, LINE), apps)
+        });
+        (hours, reader.files_read())
+    };
+
+    let one = read(1);
+
+    // Three hour files, and the five minute files of the hour whose file is damaged.
+    assert_eq!(one.1, 8);
+    assert_eq!(read(6), one);
+}
+
 // Check the actual retained payload boundary, without allocating a large recording.
 fn check_fallback_bound(path: &Path) {
-    use crate::ReadError;
     use crate::directory::Directory;
     use crate::read::{open_cache::POINT_BYTES_MAX, plan::Plan};
     let root = Directory::open(path).unwrap();

@@ -6,6 +6,7 @@ use std::sync::Arc;
 use super::Points;
 use super::apps::{FileOwners, RowOwners, owners_kept, row_totals};
 use super::question::{Asked, Question, Ranking};
+use super::room::Room;
 use crate::ReadAt;
 use crate::ReadError;
 use crate::apps::{AppGrouping, KeyKind};
@@ -14,16 +15,19 @@ use crate::minute::members::SelectedStatuses;
 use crate::minute::{MinuteFile, OwnerRows, RowReadings, SpanTotals, ids};
 use crate::names::FileName;
 use crate::open_file::DecodedFile;
+use crate::period::{Period, PeriodFile};
 use crate::summary::AppSummary;
 
 /// The buffers one file decodes through: a minute file's prefix, header and columns, the seconds
-/// and rows of a minute file, and the header of an open file.
+/// and rows of a minute file, the header of an open file, and an hour and a day file's columns.
 pub(super) struct FileDecoder {
     pub(super) minute: MinuteFile,
     pub(super) decoded: DecodedFile,
     /// The grouping of a minute file's processes, made at the first question its rows answer.
     grouping: Option<AppGrouping>,
     rows: OwnerRows,
+    hour: Room<PeriodFile>,
+    day: Room<PeriodFile>,
 }
 
 impl FileDecoder {
@@ -33,6 +37,19 @@ impl FileDecoder {
             decoded: DecodedFile::for_readings(),
             grouping: None,
             rows: OwnerRows::default(),
+            hour: Room::new(|| PeriodFile::with_room(Period::Hour)),
+            day: Room::new(|| PeriodFile::with_room(Period::Day)),
+        }
+    }
+
+    /// What reads the hour or day file `name`.
+    pub(super) fn period(&mut self, name: &FileName) -> &mut PeriodFile {
+        match name {
+            FileName::Hour { .. } => self.hour.taken(),
+            FileName::Day { .. } => self.day.taken(),
+            FileName::Minute { .. } | FileName::Open { .. } => {
+                unreachable!("only an hour or a day file holds a period")
+            }
         }
     }
 

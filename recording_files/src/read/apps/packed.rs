@@ -11,13 +11,11 @@ use crate::apps::KeyKind;
 use crate::convert::{u32_from_usize, u64_from_usize, usize_from_u64};
 use crate::minute::SpanTotals;
 use crate::read::open_cache::allocated;
-use crate::summary::{
-    APP_SUMMARY_VALUES_MAX, AppSummary, Name, app_summary_decode, app_summary_encode,
-};
+use crate::summary::{APP_SUMMARY_VALUES_MAX, AppSummary, app_summary_decode, app_summary_encode};
 use crate::varint::{Cursor, VARINT_BYTES_MAX, Writer};
 use crate::{ReadError, Refusal};
 
-type Key = (KeyKind, Vec<u8>);
+pub(super) type Key = (KeyKind, Vec<u8>);
 
 #[cfg(test)]
 mod tests;
@@ -181,10 +179,7 @@ impl FileOwners {
         start: Option<u64>,
         previous: Option<&Self>,
     ) -> Result<Option<Self>, ReadError> {
-        let fine = matches!(
-            self.readings,
-            FileReadings::Spans { .. } | FileReadings::Minutes(_)
-        );
+        let fine = matches!(self.readings, FileReadings::Spans { .. });
         let cached = matches!(self.readings, FileReadings::Packed(_));
         if self.points.is_empty() || !(fine || cached && start.is_some()) {
             return Ok(None);
@@ -250,7 +245,11 @@ impl FileOwners {
     }
 }
 
-fn write(bytes: &mut Vec<u8>, point: usize, summary: &AppSummary) -> Result<(), Refusal> {
+pub(super) fn write(
+    bytes: &mut Vec<u8>,
+    point: usize,
+    summary: &AppSummary,
+) -> Result<(), Refusal> {
     // The low bit of the point index says whether the three loss counts
     // follow the measured count. Most rows need only that first count.
     let mut buffer = [0; (1 + APP_SUMMARY_VALUES_MAX + 4) * VARINT_BYTES_MAX];
@@ -276,18 +275,12 @@ fn write(bytes: &mut Vec<u8>, point: usize, summary: &AppSummary) -> Result<(), 
 pub(super) struct Rows(Box<[u8]>);
 
 impl Rows {
-    pub(super) fn kept_bytes(&self) -> usize {
-        self.0.len()
+    pub(super) fn new(bytes: Vec<u8>) -> Self {
+        Self(bytes.into_boxed_slice())
     }
 
-    pub(super) fn highs_match(&self, valid: impl Fn(Name) -> bool) -> bool {
-        self.read(0..self.0.len(), 0..usize::MAX, |_, summary| {
-            if summary.high.is_some_and(|high| !valid(high.name)) {
-                return Err(Refusal);
-            }
-            Ok(())
-        })
-        .is_ok()
+    pub(super) fn kept_bytes(&self) -> usize {
+        self.0.len()
     }
 
     pub(super) fn read(

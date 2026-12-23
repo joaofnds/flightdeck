@@ -5,7 +5,6 @@
 //! owners in memory.
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
-use std::fs::File;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -20,13 +19,12 @@ use crate::machine::Kind;
 use crate::minute::members::{Member, MemberStatus, SelectedStatuses};
 use crate::minute::{SPANS, SpanTotals};
 use crate::open_file::OpenTables;
-use crate::period::PeriodFile;
 use crate::second::Tick;
 use crate::summary::{AppSecond, AppSummary, Name, Reading};
 use crate::{ReadAt, ReadError, Refusal};
 
-mod minutes;
 mod packed;
+mod periods;
 mod points;
 mod processes;
 mod rows;
@@ -34,6 +32,7 @@ mod seconds;
 #[cfg(test)]
 mod tests;
 
+pub(super) use periods::read_apps_spans_period;
 pub use points::{OwnerLine, OwnerPoints};
 pub use processes::OwnerProcess;
 #[cfg(test)]
@@ -144,10 +143,8 @@ impl OwnersTotal {
 
 /// The readings of a file's owners, each owner's oldest first.
 enum FileReadings {
-    /// Checked owner rows from a sealed minute, indexed by byte range.
+    /// Checked owner rows from a sealed file, indexed by byte range.
     Packed(packed::Rows),
-    /// Ordered App summaries from an hour file, one per App and minute at most.
-    Minutes(minutes::Minutes),
     /// One source loss whose members cannot be assigned to any particular owner.
     Loss {
         second: u64,
@@ -288,13 +285,23 @@ impl FileOwners {
         self.kept_after(None)
     }
 
+    /// The bytes of the rows alone in their compact form, the part of what these keep that no
+    /// other file shares.
+    pub(super) fn rows_bytes(&self) -> usize {
+        match &self.readings {
+            FileReadings::Packed(rows) => rows.kept_bytes(),
+            FileReadings::Loss { .. }
+            | FileReadings::Seconds { .. }
+            | FileReadings::Spans { .. } => 0,
+        }
+    }
+
     /// The caller charges consecutive entries in order. Only keys the previous
     /// entry paid for can be omitted from this one's cost.
     pub(super) fn kept_after(&self, previous: Option<&Self>) -> usize {
         use super::open_cache::allocated;
         let readings = match &self.readings {
             FileReadings::Packed(rows) => rows.kept_bytes(),
-            FileReadings::Minutes(minutes) => minutes.kept_bytes(),
             FileReadings::Loss { .. } => 0,
             FileReadings::Seconds {
                 ticks,
@@ -395,9 +402,7 @@ impl FileOwners {
         match self.readings {
             FileReadings::Loss { .. } => Ok(None),
             FileReadings::Seconds { .. } => unreachable!("an hour file keeps no ticks"),
-            FileReadings::Packed(_) | FileReadings::Minutes(_) | FileReadings::Spans { .. } => {
-                self.reduced(level).map(Some)
-            }
+            FileReadings::Packed(_) | FileReadings::Spans { .. } => self.reduced(level).map(Some),
         }
     }
 
@@ -589,12 +594,13 @@ impl FileOwners {
 
     pub(super) fn highs_match(&self, valid: impl Fn(Name) -> bool) -> bool {
         match &self.readings {
-            FileReadings::Packed(rows) => rows.highs_match(valid),
-            FileReadings::Minutes(minutes) => minutes.highs_match(valid),
             FileReadings::Spans { summaries, .. } => summaries
                 .iter()
                 .all(|summary| summary.high.is_none_or(|high| valid(high.name))),
-            FileReadings::Seconds { .. } | FileReadings::Loss { .. } => true,
+            // Owners come packed from an hour or a day file alone, whose pass checks each peak.
+            FileReadings::Packed(_) | FileReadings::Seconds { .. } | FileReadings::Loss { .. } => {
+                true
+            }
         }
     }
 
@@ -641,7 +647,6 @@ impl FileOwners {
             usize_from_u32(self.starts[owner])..usize_from_u32(self.starts[owner.strict_add(1)]);
         match &self.readings {
             FileReadings::Packed(rows) => rows.read(readings, taken, each)?,
-            FileReadings::Minutes(minutes) => minutes.read(readings, taken, each)?,
             FileReadings::Loss { .. } => unreachable!("a lost source names no owner"),
             FileReadings::Seconds {
                 ticks,
@@ -1277,30 +1282,6 @@ impl FileDecoder {
             },
         )
     }
-}
-
-/// The owners `asked`, which `ranking` ranks, of the hour or day file `file`, which `reader` last
-/// read, each of its spans of `level` that holds a second a point.
-pub(super) fn read_apps_spans_period(
-    reader: &mut PeriodFile,
-    file: &File,
-    level: Level,
-    (ranking, asked): (Ranking<'_>, Owners<'_>),
-) -> Result<FileOwners, ReadError> {
-    let apps = reader.apps(file)?;
-    let AskedRows { keys, rows, .. } = owners_asked(apps, asked, |_| reader.groups(file))?;
-    let period = reader.period();
-    let start = reader.header().start.strict_mul(period.seconds());
-    let totals = reader.header().totals(period, level).to_vec();
-    if period == crate::period::Period::Hour && level == Level::Minute && asked == Owners::Apps {
-        return minutes::read((reader, file), ranking, keys, start, &totals);
-    }
-
-    read_apps_spans((ranking, keys), &rows, (start, level, &totals), |each| {
-        let groups = matches!(asked, Owners::GroupsOf(_));
-        let measure = ranking.measure;
-        reader.owner_summaries_rows(file, level, (measure, groups), rows.clone(), each)
-    })
 }
 
 /// The owners `ranking` asks, whose keys are `keys`, of rows `rows` of a file, a point for each of
