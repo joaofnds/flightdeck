@@ -3533,6 +3533,38 @@ fn the_window_can_change_routes_before_the_first_read_finishes(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn a_tick_before_a_read_ends_asks_for_no_other(cx: &mut TestAppContext) {
+    // Goal: a read slower than the window's tick is not followed by another of the same files,
+    // which over a long range never ended.
+    // Method: wake a watched page once, and once more with a tick while it reads, and compare how
+    // many files each read opened.
+    let (recording, newest) = recording_ending_now_at("files-tick-during-read");
+    let (page, mut context) = window_from_files_after(cx, "cpu", recording, newest + 1, |page| {
+        page.files_chart_wake_with(std::sync::Arc::new(|| {}));
+    });
+    let opened = |context: &VisualTestContext| {
+        page.read_with(context, |page, _| {
+            page_files_read(page.files_chart.as_ref().unwrap())
+        })
+    };
+    let before = opened(&context);
+    page.update(&mut context, LiveDashboard::files_chart_wake);
+    context.run_until_parked();
+    let once = opened(&context) - before;
+    assert!(once > 0);
+
+    page.update(&mut context, |page, cx| {
+        page.files_chart_wake(cx);
+        assert!(page.files_loading());
+        page.files_chart_tick(cx);
+    });
+    context.run_until_parked();
+
+    assert_eq!(opened(&context) - before, 2 * once);
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn closing_before_dispatch_cancels_the_page_without_reading_or_starting_a_watch(
     cx: &mut TestAppContext,
 ) {

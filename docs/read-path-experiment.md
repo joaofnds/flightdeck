@@ -68,6 +68,10 @@ These run on [six threads](../recording_files/src/read.rs), where the prototype 
 
 The generated week's page faults are all zero, which halves the time a read of them takes, so the prototype's page fault chart was a light case. An uncached disk and a week of real data are still untested.
 
+## A slow chart read was asked for again before it ended
+
+At `73801af3` a read slower than a quarter second was asked for again as soon as it ended. The page checks four times a second whether the recording changed, and it took a read still running for a change it had missed. The busiest processes over a day never stopped reading, at about five cores. The check now waits for the read to end.
+
 ## A failed chart read used a whole core
 
 The app had this defect at `971050fe`. When a chart read failed, the page tried again every quarter second for as long as it stayed open. That held 101% of a core.

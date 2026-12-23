@@ -362,20 +362,19 @@ impl LiveDashboard {
             return;
         }
         let chosen = Chosen::of(&self.request, self.preview.as_ref(), self.hold.as_ref());
-        let current = self
-            .files_chart_shown()
-            .is_some_and(|chart| chart.watch_follows() && chart.read_for_frame(&chosen));
+        // The worker borrows the watch until it replies, so a read slower than this tick would
+        // otherwise be asked for again by each, without end. The preview already requested a
+        // frame, and a poll before that frame must not put its selection behind a file read.
+        let current = self.files_loading()
+            || self.files_chart_shown().is_some_and(|chart| {
+                chart.watch_follows()
+                    && (chart.read_for_frame(&chosen) || self.preview_read_pending(chart.route))
+            });
         let retry = self
             .incident
             .borrow_mut()
             .retry_failed(std::time::Instant::now());
-        // The preview already requested a frame. A poll before that frame
-        // must not put its selection behind a file read. The worker borrows
-        // the watch until it replies, so polling then adds a redundant read.
-        let moving = self.files_chart_shown().is_some_and(|chart| {
-            self.preview_read_pending(chart.route) && (chart.watch_follows() || chart.work.active())
-        });
-        if current || moving {
+        if current {
             if retry {
                 self.incident_request(cx);
             }
