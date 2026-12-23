@@ -11,8 +11,14 @@ fn plot(limits: &[Limit], top_min: f32) -> BoardPlot {
         top_min,
         all: None,
         mirrored: false,
-        ends_only: false,
     }
+}
+
+/// The scale of a tall `plot`, which labels each step.
+fn stepped(plot: &BoardPlot, low: f32, high: f32) -> Scale {
+    let mut scale = plot.scale(low, high);
+    plot.label_steps(&mut scale);
+    scale
 }
 
 fn scale(minimum: f32, maximum: f32, step: f32) -> Scale {
@@ -30,10 +36,10 @@ fn a_chart_ends_at_the_first_of_its_own_limits_that_holds_its_readings() {
     // over.
     let cores = plot(&[Limit::of(3.0, 1.0), Limit::of(6.0, 2.0)], 0.0);
 
-    assert_eq!(cores.scale(0.0, 0.2), scale(0.0, 3.0, 1.0));
-    assert_eq!(cores.scale(0.0, 3.05), scale(0.0, 3.0, 1.0));
-    assert_eq!(cores.scale(0.0, 3.1), scale(0.0, 6.0, 2.0));
-    assert_eq!(cores.scale(0.0, 7.0), scale(0.0, 8.0, 4.0));
+    assert_eq!(stepped(&cores, 0.0, 0.2), scale(0.0, 3.0, 1.0));
+    assert_eq!(stepped(&cores, 0.0, 3.05), scale(0.0, 3.0, 1.0));
+    assert_eq!(stepped(&cores, 0.0, 3.1), scale(0.0, 6.0, 2.0));
+    assert_eq!(stepped(&cores, 0.0, 7.0), scale(0.0, 8.0, 4.0));
 }
 
 #[test]
@@ -42,11 +48,11 @@ fn a_chart_without_limits_ends_at_a_round_one_and_never_below_its_lowest() {
     // Method: read zero, a value under the lowest top, and values at two powers of ten.
     let power = plot(&[], 10.0);
 
-    assert_eq!(power.scale(0.0, 0.0), scale(0.0, 10.0, 5.0));
-    assert_eq!(power.scale(0.0, 3.0), scale(0.0, 10.0, 5.0));
-    assert_eq!(power.scale(0.0, 14.0), scale(0.0, 15.0, 5.0));
-    assert_eq!(power.scale(0.0, 350.0), scale(0.0, 400.0, 200.0));
-    assert_eq!(plot(&[], 0.0).scale(0.0, 0.0), scale(0.0, 1.0, 0.5));
+    assert_eq!(stepped(&power, 0.0, 0.0), scale(0.0, 10.0, 5.0));
+    assert_eq!(stepped(&power, 0.0, 3.0), scale(0.0, 10.0, 5.0));
+    assert_eq!(stepped(&power, 0.0, 14.0), scale(0.0, 15.0, 5.0));
+    assert_eq!(stepped(&power, 0.0, 350.0), scale(0.0, 400.0, 200.0));
+    assert_eq!(stepped(&plot(&[], 0.0), 0.0, 0.0), scale(0.0, 1.0, 0.5));
 }
 
 #[test]
@@ -71,18 +77,15 @@ fn a_chart_ends_at_all_the_mac_has_when_a_late_second_reads_past_it() {
         ..plot(&[Limit::of(12.0, 4.0), Limit::of(18.0, 6.0)], 0.0)
     };
 
-    assert_eq!(cores.scale(0.0, 19.5), scale(0.0, 18.0, 6.0));
-    assert_eq!(cores.scale(0.0, 25.0), scale(0.0, 30.0, 10.0));
+    assert_eq!(stepped(&cores, 0.0, 19.5), scale(0.0, 18.0, 6.0));
+    assert_eq!(stepped(&cores, 0.0, 25.0), scale(0.0, 30.0, 10.0));
 }
 
 #[test]
 fn a_tall_plot_labels_each_step_and_a_mirrored_one_its_ends() {
     // Goal: the one large chart of a page has the labels a short one leaves out.
     // Method: take the scale of a short plot, and label its steps.
-    let short = BoardPlot {
-        ends_only: true,
-        ..plot(&[], 10.0)
-    };
+    let short = plot(&[], 10.0);
     let network = BoardPlot {
         mirrored: true,
         ..plot(&[], 0.1)
@@ -100,10 +103,7 @@ fn a_tall_plot_labels_each_step_and_a_mirrored_one_its_ends() {
 fn a_short_plot_labels_only_its_ends() {
     // Goal: labels don't touch on a plot too short for more than two.
     // Method: the same readings on a tall and on a short plot.
-    let short = BoardPlot {
-        ends_only: true,
-        ..plot(&[], 10.0)
-    };
+    let short = plot(&[], 10.0);
 
     let labels: Vec<f32> = short.scale(0.0, 14.0).ticks().collect();
     assert_eq!(labels, [0.0, 15.0]);

@@ -42,7 +42,7 @@ pub(super) struct BoardPrograms {
 
 impl ProgramsAsked {
     fn measure(&self) -> usize {
-        let Some(split) = shipped().split(self.chart) else {
+        let Some(split) = shipped().graphs.split(self.chart) else {
             unreachable!("only a chart by App is split");
         };
         split.measure
@@ -108,7 +108,7 @@ impl LiveDashboard {
             return None;
         }
         let chart = self.board.part.chart();
-        shipped().split(chart)?;
+        shipped().graphs.split(chart)?;
         let hold = self.hold.as_ref();
         let second = self.pinned_second().map(|second| {
             let name = hold.and_then(|hold| hold.reading.target.name());

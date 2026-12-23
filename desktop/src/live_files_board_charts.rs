@@ -6,7 +6,7 @@ use super::super::{
 };
 use crate::charts::board::BoardPlot;
 use crate::live_graph_readings::{MacReading, Units};
-use crate::live_graphs::{Dashboard, Drawing, Graph, NamedReading};
+use crate::live_graphs::{Drawing, Graph, Graphs, NamedReading};
 
 /// The colors of a graph's lines, the first the one to read first. Color on a board names an App,
 /// so a graph of the Mac's parts takes none.
@@ -18,17 +18,17 @@ const PROCESSOR_HEAT: &str = "#ff9d5c";
 const FILL_ALONE: f32 = 0.13;
 const FILL_MIRRORED: f32 = 0.55;
 
-/// The graphs of `dashboard` that draw lines of the whole Mac, and those that draw nothing for
+/// Those of `graphs` that draw lines of the whole Mac, and those that draw nothing for
 /// what their descriptions say.
 pub(super) fn board_specifications(
-    dashboard: &Dashboard,
+    graphs: &Graphs,
     levels: Option<&[PerformanceLevel; 2]>,
 ) -> Vec<Specification> {
-    let graphs = dashboard.graphs.iter();
+    let graphs = graphs.iter();
     let drawn = graphs.filter_map(|graph| match &graph.drawing {
         Drawing::Lines { lines, mirrored } => Some(lines_drawn(graph, (lines, *mirrored), levels)),
         Drawing::Refused(_) => Some(Specification {
-            board: Some(plot(graph.units(), graph)),
+            board: Some(plot(graph.units())),
             ..graph_specification(graph, Vec::new())
         }),
         Drawing::Split(_) => None,
@@ -71,7 +71,7 @@ fn lines_drawn(
         },
         board: Some(BoardPlot {
             mirrored: mirrored || lines.iter().any(|line| line.reading.signed()),
-            ..plot(units, graph)
+            ..plot(units)
         }),
         ..graph_specification(graph, drawn)
     }
@@ -112,12 +112,11 @@ pub(super) fn graph_specification(graph: &Graph, lines: Vec<Reading>) -> Specifi
 }
 
 /// Where the axis of a graph of readings in `units` may end.
-pub(super) fn plot(units: Units, graph: &Graph) -> BoardPlot {
+pub(super) fn plot(units: Units) -> BoardPlot {
     BoardPlot {
         limits: units.format.limits().to_vec(),
         top_min: units.top_min,
         all: None,
         mirrored: false,
-        ends_only: !graph.tall,
     }
 }

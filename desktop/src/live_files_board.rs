@@ -11,7 +11,7 @@ use recording_files::read::{By, OwnerReading, Points, RankedOwners, ReadingName}
 
 use super::super::files_whole_spans;
 use super::{AppKeyed, OwnersDrawn, Shown, app_name, measure_index};
-use crate::live_graphs::{Dashboard, Graph, Split};
+use crate::live_graphs::{Graph, Graphs, Split};
 
 #[path = "live_files_board_asked.rs"]
 mod asked;
@@ -43,21 +43,18 @@ const LEAD_MIN: f64 = 1.25;
 /// The measures the table of Apps lists, in the order of its columns.
 const TABLE_MEASURES: [&str; 4] = ["cpu_ns", "footprint_bytes", "disk_bytes", "energy_nj"];
 
-/// The whole-Mac lines the graphs of `dashboard` that split what the Mac read end at.
-pub(super) fn board_total_lines(
-    dashboard: &Dashboard,
-    shown: Shown<'_>,
-) -> impl Iterator<Item = Line> {
-    let splits = dashboard.splits();
+/// The whole-Mac lines those of `graphs` that split what the Mac read end at.
+pub(super) fn board_total_lines(graphs: &Graphs, shown: Shown<'_>) -> impl Iterator<Item = Line> {
+    let splits = graphs.splits();
     let drawn = splits.filter(move |(graph, _)| shown.shows(&graph.id));
     drawn.filter_map(|(_, split)| Some(split.whole.as_ref()?.line))
 }
 
 /// The measures the board ranks its Apps under, whichever graphs are in view, since its table
 /// shows them all.
-pub(super) fn board_app_measures(dashboard: &Dashboard) -> Vec<usize> {
+pub(super) fn board_app_measures(graphs: &Graphs) -> Vec<usize> {
     let mut measures: Vec<usize> = TABLE_MEASURES.map(measure_index).into();
-    for (_, split) in dashboard.splits() {
+    for (_, split) in graphs.splits() {
         if split.question().is_none() && !measures.contains(&split.measure) {
             measures.push(split.measure);
         }
@@ -161,10 +158,9 @@ pub struct BoardLeaders<'a> {
     pub asked: &'a BoardAsked,
 }
 
-/// The graphs of `dashboard` that split what processes read, of `points`, whose biggest are
-/// `leaders`.
+/// Those of `graphs` that split what processes read, of `points`, whose biggest are `leaders`.
 pub(super) fn board_apps(
-    dashboard: &Dashboard,
+    graphs: &Graphs,
     points: &Points,
     by: BoardLeaders<'_>,
     visible: Shown<'_>,
@@ -173,7 +169,7 @@ pub(super) fn board_apps(
     let mut wanted: Vec<AppKeyed> = Vec::with_capacity(COLORS.len());
     let mut orders = BTreeMap::new();
     let mut parts = BTreeMap::new();
-    for (graph, split) in dashboard.splits() {
+    for (graph, split) in graphs.splits() {
         let before = colors.orders.get(&graph.id);
         let before = before.map_or(&[][..], Vec::as_slice);
         let mut order = by.order((graph, split), before);
@@ -189,7 +185,7 @@ pub(super) fn board_apps(
     colors.orders = orders;
     colors.parts = parts;
     colors_assign(&mut colors.apps, &wanted, COLORS.len());
-    board_apps_beside(dashboard, points, (visible, by.asked), colors)
+    board_apps_beside(graphs, points, (visible, by.asked), colors)
 }
 
 /// Whether `app` may draw a layer of its own beside the Apps `wanted` hold, which then holds it.
@@ -218,16 +214,16 @@ impl BoardLeaders<'_> {
     }
 }
 
-/// The graphs of `dashboard` that split what processes read, of `points`, seconds apart from those
+/// Those of `graphs` that split what processes read, of `points`, seconds apart from those
 /// the graphs drew, with the owners and the colors `colors` last gave them. `asked` holds what the
 /// graphs asked for themselves.
 pub(super) fn board_apps_beside(
-    dashboard: &Dashboard,
+    graphs: &Graphs,
     points: &Points,
     (visible, asked): (Shown<'_>, &BoardAsked),
     colors: &BoardColors,
 ) -> Result<Vec<OwnersDrawn>, ReadError> {
-    let charts = dashboard.splits().map(|split| {
+    let charts = graphs.splits().map(|split| {
         let visible = visible.shows(&split.0.id);
         stack::board_stack(split, (points, visible), asked, colors)
     });
@@ -238,11 +234,11 @@ pub(super) fn board_apps_beside(
 /// before its first reading. The charts and the table share one ranking, which costs more than
 /// either of them.
 pub fn board_ranked(
-    dashboard: &Dashboard,
+    graphs: &Graphs,
     points: &Points,
     shown: &Range<u64>,
 ) -> Result<Option<BoardRanks>, ReadError> {
-    let measures = board_app_measures(dashboard);
+    let measures = board_app_measures(graphs);
     let read = points.app_measures();
     if !measures.iter().all(|measure| read.contains(measure)) {
         return Ok(None);

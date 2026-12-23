@@ -9,7 +9,7 @@ use recording_files::summary::{MEASURES, measure_named};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::live_board::{COLUMNS, Module, Place, Placed, tall};
+use crate::live_board::{COLUMNS, Module, Place, Placed};
 use crate::live_graph_readings::{MacReading, Units, measure_units};
 
 /// The most graphs one description gives.
@@ -31,9 +31,14 @@ const TABLE: &str = "apps";
 /// The graphs a dashboard has and where its modules stand.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Dashboard {
-    pub(crate) graphs: Vec<Graph>,
+    /// Apart from their places, so that moving a module reads nothing again.
+    pub(crate) graphs: Arc<Graphs>,
     pub(crate) modules: Vec<Placed>,
 }
+
+/// The graphs a dashboard has, in the order that gives Apps their colors.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Graphs(Vec<Graph>);
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Graph {
@@ -42,8 +47,6 @@ pub(crate) struct Graph {
     pub(crate) help: Option<String>,
     /// The readings of the row under the graph.
     pub(crate) facts: Vec<NamedReading>,
-    /// Whether its plot is tall enough to label more of its axis than the ends.
-    pub(crate) tall: bool,
     pub(crate) drawing: Drawing,
 }
 
@@ -100,11 +103,11 @@ impl Split {
 }
 
 /// The dashboard Flightdeck ships.
-pub(crate) fn shipped() -> &'static Arc<Dashboard> {
-    static SHIPPED: LazyLock<Arc<Dashboard>> =
+pub(crate) fn shipped() -> &'static Dashboard {
+    static SHIPPED: LazyLock<Dashboard> =
         LazyLock::new(
             || match Dashboard::described(include_str!("live_board.json")) {
-                Ok(dashboard) => Arc::new(dashboard),
+                Ok(dashboard) => dashboard,
                 Err(error) => unreachable!("the shipped dashboard is described wrong: {error}"),
             },
         );
@@ -116,7 +119,7 @@ impl Dashboard {
     /// alone. It keeps those it doesn't place, since the Simple page shows them.
     #[cfg(feature = "automation")]
     pub(crate) fn beside_shipped(text: &str) -> Result<Self, String> {
-        Self::beside(shipped().graphs.clone(), text)
+        Self::beside(shipped().graphs.0.clone(), text)
     }
 
     /// The dashboard `text` describes. A graph whose description is wrong says so in its place,
@@ -152,21 +155,31 @@ impl Dashboard {
             if modules.iter().any(|(_, other)| other.overlaps(place)) {
                 return Err(format!("{} covers another module.", module.show));
             }
-            if let Some(graph) = graphs.iter_mut().find(|graph| graph.id == module.show) {
-                graph.tall = tall(place);
-            }
             modules.push((shows, place));
         }
-        Ok(Self { graphs, modules })
+        Ok(Self {
+            graphs: Arc::new(Graphs(graphs)),
+            modules,
+        })
     }
+}
 
+impl std::ops::Deref for Graphs {
+    type Target = [Graph];
+
+    fn deref(&self) -> &[Graph] {
+        &self.0
+    }
+}
+
+impl Graphs {
     pub(crate) fn graph(&self, id: &str) -> Option<&Graph> {
-        self.graphs.iter().find(|graph| graph.id == id)
+        self.iter().find(|graph| graph.id == id)
     }
 
     /// The graphs split among Apps, programs or processes, in the order that gives Apps colors.
     pub(crate) fn splits(&self) -> impl Iterator<Item = (&Graph, &Split)> {
-        self.graphs.iter().filter_map(|graph| match &graph.drawing {
+        self.iter().filter_map(|graph| match &graph.drawing {
             Drawing::Split(split) => Some((graph, split)),
             Drawing::Lines { .. } | Drawing::Refused(_) => None,
         })
@@ -181,7 +194,7 @@ impl Dashboard {
 
     /// The lines the rows of facts read.
     pub(crate) fn fact_lines(&self) -> impl Iterator<Item = Line> {
-        let facts = self.graphs.iter().flat_map(|graph| &graph.facts);
+        let facts = self.iter().flat_map(|graph| &graph.facts);
         facts.map(|fact| fact.reading.line)
     }
 }
@@ -196,7 +209,6 @@ impl Graph {
             title: value["title"].as_str().unwrap_or(id).to_owned(),
             help: None,
             facts: Vec::new(),
-            tall: false,
             drawing: Drawing::Refused(reason),
         };
         let described = match GraphDescribed::deserialize(value) {
@@ -214,7 +226,6 @@ impl Graph {
                 title: described.title,
                 help: described.help,
                 facts,
-                tall: false,
                 drawing,
             },
             Err(reason) => refused(reason),

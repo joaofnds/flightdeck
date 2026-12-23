@@ -9,7 +9,7 @@ use recording_files::read::{Points, Question};
 
 use super::super::{AppKeyed, Shown};
 use super::leaders;
-use crate::live_graphs::{Dashboard, Graph, Split};
+use crate::live_graphs::{Graph, Graphs, Split};
 
 /// Whom each graph that asks for itself draws apart, by the graph's id.
 #[derive(Clone, Default)]
@@ -27,10 +27,10 @@ struct GraphAsked {
     question: Question,
 }
 
-/// The questions that rank those the `shown` graphs of `dashboard` split, each once.
-pub fn board_rankings(dashboard: &Dashboard, shown: Shown<'_>) -> Vec<Question> {
+/// The questions that rank those the `shown` ones of `graphs` split, each once.
+pub fn board_rankings(graphs: &Graphs, shown: Shown<'_>) -> Vec<Question> {
     let mut questions = Vec::new();
-    for (_, question) in asking(dashboard, shown) {
+    for (_, question) in asking(graphs, shown) {
         let ranking = question.biggest();
         if !questions.contains(&ranking) {
             questions.push(ranking);
@@ -39,28 +39,28 @@ pub fn board_rankings(dashboard: &Dashboard, shown: Shown<'_>) -> Vec<Question> 
     questions
 }
 
-/// The `shown` graphs of `dashboard` that ask for themselves, each with what it asks of everyone
+/// The `shown` ones of `graphs` that ask for themselves, each with what it asks of everyone
 /// it splits.
 fn asking<'a>(
-    dashboard: &'a Dashboard,
+    graphs: &'a Graphs,
     shown: Shown<'a>,
 ) -> impl Iterator<Item = ((&'a Graph, &'a Split), Question)> {
-    dashboard
+    graphs
         .splits()
         .filter(move |(graph, _)| shown.shows(&graph.id))
         .filter_map(|split| Some((split, split.1.question()?)))
 }
 
 impl BoardAsked {
-    /// Whom the `shown` graphs of `dashboard` draw apart, as `points` answer `board_rankings`.
+    /// Whom the `shown` ones of `graphs` draw apart, as `points` answer `board_rankings`.
     pub fn ranked(
         &self,
-        dashboard: &Dashboard,
+        graphs: &Graphs,
         shown: Shown<'_>,
         points: &Points,
     ) -> Result<Self, ReadError> {
-        let mut graphs = BTreeMap::new();
-        for ((graph, split), everyone) in asking(dashboard, shown) {
+        let mut asked_by_graph = BTreeMap::new();
+        for ((graph, split), everyone) in asking(graphs, shown) {
             let ranked = points.ranked(&everyone.clone().biggest(), split.measure)?;
             let before = self.graph((graph, split));
             let before = before.map_or(&[][..], |asked| asked.leaders.as_slice());
@@ -73,9 +73,11 @@ impl BoardAsked {
                 leaders,
                 question: everyone.apart(&apart),
             };
-            graphs.insert(graph.id.clone(), asked);
+            asked_by_graph.insert(graph.id.clone(), asked);
         }
-        Ok(Self { graphs })
+        Ok(Self {
+            graphs: asked_by_graph,
+        })
     }
 
     fn graph(&self, (graph, split): (&Graph, &Split)) -> Option<&GraphAsked> {
@@ -90,15 +92,15 @@ impl BoardAsked {
         Some((&asked.leaders, &asked.question))
     }
 
-    /// Whether every one of the `shown` graphs of `dashboard` that asks for itself was ranked.
-    pub fn answers(&self, dashboard: &Dashboard, shown: Shown<'_>) -> bool {
-        asking(dashboard, shown).all(|(split, _)| self.graph(split).is_some())
+    /// Whether every one of the `shown` ones of `graphs` that asks for itself was ranked.
+    pub fn answers(&self, graphs: &Graphs, shown: Shown<'_>) -> bool {
+        asking(graphs, shown).all(|(split, _)| self.graph(split).is_some())
     }
 
-    /// What the `shown` graphs of `dashboard` ask to draw those they draw apart, each once.
-    pub fn questions(&self, dashboard: &Dashboard, shown: Shown<'_>) -> Vec<Question> {
+    /// What the `shown` ones of `graphs` ask to draw those they draw apart, each once.
+    pub fn questions(&self, graphs: &Graphs, shown: Shown<'_>) -> Vec<Question> {
         let mut questions: Vec<Question> = Vec::new();
-        for (split, _) in asking(dashboard, shown) {
+        for (split, _) in asking(graphs, shown) {
             if let Some((_, question)) = self.of(split)
                 && !questions.contains(question)
             {

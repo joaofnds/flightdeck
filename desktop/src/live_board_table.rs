@@ -1,7 +1,6 @@
 //! The board's table of Apps, each with the color the charts give it.
 use std::ops::Range;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use gpui::{
     AnyElement, Bounds, Context, Div, IntoElement, Pixels, ScrollWheelEvent, div, point,
@@ -31,7 +30,7 @@ const WIDE_COLUMN_EXTRA: f32 = 24.0;
 /// What the user chose of the board, and where its parts are scrolled to.
 pub(crate) struct BoardState {
     /// The graphs the board has and where they stand.
-    pub(crate) dashboard: Arc<Dashboard>,
+    pub(crate) dashboard: Dashboard,
     pub(crate) sort: Sort,
     /// The part of the Mac the Simple page shows.
     pub(crate) part: crate::live_simple::Part,
@@ -44,7 +43,7 @@ pub(crate) struct BoardState {
 impl Default for BoardState {
     fn default() -> Self {
         Self {
-            dashboard: Arc::clone(shipped()),
+            dashboard: shipped().clone(),
             sort: Sort::default(),
             part: crate::live_simple::Part::default(),
             scrolled: Pixels::default(),

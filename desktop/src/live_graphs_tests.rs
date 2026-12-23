@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 
 use super::{Dashboard, Drawing, Graph, shipped};
-use crate::live_board::{Module, place};
+use crate::live_board::{Module, place, tall};
 use crate::live_board_ids as id;
 
 /// A dashboard of `graphs`, the first at its top left.
@@ -14,9 +14,8 @@ fn described(graphs: &[Value]) -> Dashboard {
 }
 
 fn drawing(graph: &Value) -> Drawing {
-    described(std::slice::from_ref(graph))
-        .graphs
-        .remove(0)
+    described(std::slice::from_ref(graph)).graphs[0]
+        .clone()
         .drawing
 }
 
@@ -36,7 +35,7 @@ fn names(graph: &Graph) -> Vec<Option<&str>> {
 fn every_graph_flightdeck_ships_draws() {
     // Goal: a slip in the shipped description never reaches the user as an empty graph.
     // Method: read what each of its graphs draws.
-    for graph in &shipped().graphs {
+    for graph in shipped().graphs.iter() {
         assert!(
             !matches!(graph.drawing, Drawing::Refused(_)),
             "{}: {:?}",
@@ -54,7 +53,7 @@ fn every_graph_flightdeck_ships_has_a_place() {
     let shipped = shipped();
     let placed: Vec<_> = shipped.modules.iter().map(|(module, _)| module).collect();
 
-    for graph in &shipped.graphs {
+    for graph in shipped.graphs.iter() {
         assert!(placed.contains(&&Module::Chart(graph.id.clone().into())));
     }
     assert!(placed.contains(&&Module::Apps));
@@ -65,9 +64,10 @@ fn every_graph_flightdeck_ships_has_a_place() {
 fn only_the_processor_graph_is_tall_enough_to_label_its_steps() {
     // Goal: a graph's place alone says how much of its axis it labels.
     // Method: list the shipped graphs whose modules are tall.
-    let tall = shipped().graphs.iter().filter(|graph| graph.tall);
+    let tall = shipped().modules.iter().filter(|(_, place)| tall(*place));
+    let modules: Vec<_> = tall.map(|(module, _)| module.clone()).collect();
 
-    assert_eq!(tall.map(|graph| &graph.id).collect::<Vec<_>>(), [id::CPU]);
+    assert_eq!(modules, [Module::Chart(id::CPU.into()), Module::Apps]);
 }
 
 #[test]
@@ -173,6 +173,7 @@ fn a_graph_of_what_the_table_ranks_asks_nothing_of_its_own() {
     // Goal: the graphs Flightdeck ships cost no read beside the one the table of Apps takes.
     // Method: list the shipped graphs that ask for themselves.
     let asking = shipped()
+        .graphs
         .splits()
         .filter(|(_, split)| split.question().is_some());
 
@@ -187,7 +188,7 @@ fn a_reading_the_table_never_ranks_asks_for_itself() {
 
     let dashboard = described(&[graph]);
 
-    let (_, split) = dashboard.splits().next().unwrap();
+    let (_, split) = dashboard.graphs.splits().next().unwrap();
     assert!(split.question().is_some());
 }
 

@@ -44,8 +44,6 @@ pub struct BoardPlot {
     pub all: Option<f32>,
     /// Whether the chart draws one direction below zero, at the same scale as the one above.
     pub mirrored: bool,
-    /// Whether the plot is too short to label more than its ends.
-    pub ends_only: bool,
 }
 
 /// Where a chart ends, and the step between its labels.
@@ -62,22 +60,17 @@ impl Limit {
 }
 
 impl BoardPlot {
-    /// The scale that holds readings from `low` to `high`.
+    /// The scale that holds readings from `low` to `high`, whose ends alone it labels.
     pub(super) fn scale(&self, low: f32, high: f32) -> Scale {
         assert!(low <= 0.0);
         assert!(high >= 0.0);
         let reach = if self.mirrored { high.max(-low) } else { high };
         let limit = self.limit(reach);
-        let step = if self.mirrored || self.ends_only {
-            limit.top
-        } else {
-            limit.step
-        };
 
         Scale {
             minimum: if self.mirrored { -limit.top } else { 0.0 },
             maximum: limit.top,
-            step,
+            step: limit.top,
         }
     }
 

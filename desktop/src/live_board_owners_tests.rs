@@ -49,7 +49,7 @@ impl Board {
 
         let text = json!({"graphs": graphs, "modules": []}).to_string();
         let mut chart = FilesChart::new(path);
-        chart.dashboard = Arc::new(Dashboard::described(&text).unwrap());
+        chart.graphs = Dashboard::described(&text).unwrap().graphs;
         Self {
             chart,
             end: MORNING + length,

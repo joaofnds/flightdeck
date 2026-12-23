@@ -20,7 +20,7 @@ use super::super::{
 };
 use super::{FilesPoints, PageOf, Shown, files_whole_spans, line_of};
 use crate::live_app_charts::{RESIDENT_PANEL_ID, RESIDENT_TITLE};
-use crate::live_graphs::Dashboard;
+use crate::live_graphs::Graphs;
 
 #[path = "live_files_board.rs"]
 mod board;
@@ -334,10 +334,10 @@ impl AppChart {
 /// The whole-Mac lines the charts by App of page `route` draw dashed where the `shown` charts
 /// hold them, which the page's read of the files reads.
 pub fn page_total_lines(
-    (route, dashboard): PageOf<'_>,
+    (route, graphs): PageOf<'_>,
     shown: Shown<'_>,
 ) -> impl Iterator<Item = Line> {
-    let board = (route == EVERYTHING_ROUTE).then(|| board::board_total_lines(dashboard, shown));
+    let board = (route == EVERYTHING_ROUTE).then(|| board::board_total_lines(graphs, shown));
     let charts = AppChart::of(route).filter(move |chart| shown.shows(chart.id));
     let totals = charts.filter_map(|chart| {
         let total = chart.total.as_ref()?;
@@ -352,13 +352,13 @@ pub fn page_total_lines(
 /// The measures of `MEASURES` whose Apps the page `route` ranks for the `shown` charts, none
 /// where it shows no chart by App. On the Apps page they are those of its totals charts.
 #[must_use]
-pub fn page_app_measures((route, dashboard): PageOf<'_>, shown: Shown<'_>) -> Vec<usize> {
+pub fn page_app_measures((route, graphs): PageOf<'_>, shown: Shown<'_>) -> Vec<usize> {
     if route == APP_LIST_ROUTE {
         let totals = APP_TOTALS.iter().filter(|total| shown.shows(total.id));
         return totals.map(|total| measure_index(total.measure)).collect();
     }
     if route == EVERYTHING_ROUTE {
-        return board::board_app_measures(dashboard);
+        return board::board_app_measures(graphs);
     }
     AppChart::of(route)
         .filter(|chart| shown.shows(chart.id))
@@ -384,12 +384,12 @@ pub const APP_LIST_MEASURES: [&str; 5] = [
 /// rank, and on the Energy page the energy its Process power card adds up, which is its chart's.
 /// On the Apps page they are those its App list lists.
 #[must_use]
-pub fn readout_app_measures((route, dashboard): PageOf<'_>) -> Vec<usize> {
+pub fn readout_app_measures((route, graphs): PageOf<'_>) -> Vec<usize> {
     if route == APP_LIST_ROUTE {
         return APP_LIST_MEASURES.map(measure_index).into();
     }
     if route == EVERYTHING_ROUTE {
-        return board::board_app_measures(dashboard);
+        return board::board_app_measures(graphs);
     }
     AppChart::of(route).map(AppChart::measure_index).collect()
 }
@@ -510,22 +510,22 @@ impl AppColors {
     /// The board's stacked charts of `points`, whose biggest are `leaders`.
     pub fn board_apps(
         &mut self,
-        dashboard: &Dashboard,
+        graphs: &Graphs,
         points: &Points,
         leaders: BoardLeaders<'_>,
         visible: Shown<'_>,
     ) -> Result<Vec<OwnersDrawn>, ReadError> {
-        board::board_apps(dashboard, points, leaders, visible, &mut self.board)
+        board::board_apps(graphs, points, leaders, visible, &mut self.board)
     }
 
     /// Those the board's stacked charts drew last, at the seconds of `points`.
     pub fn board_apps_beside(
         &self,
-        dashboard: &Dashboard,
+        graphs: &Graphs,
         points: &Points,
         shown: (Shown<'_>, &BoardAsked),
     ) -> Result<Vec<OwnersDrawn>, ReadError> {
-        board::board_apps_beside(dashboard, points, shown, &self.board)
+        board::board_apps_beside(graphs, points, shown, &self.board)
     }
 
     /// The Apps' means as `ranks` holds them, in the colors the board's charts give them.
@@ -941,7 +941,7 @@ fn readout_measures_prepare_series_only_for_visible_charts() {
     // Method: request all four Overview readouts, with only the CPU chart on screen.
     let points = Points::with_apps(
         &[],
-        &readout_app_measures(("overview", crate::live_graphs::shipped())),
+        &readout_app_measures(("overview", &crate::live_graphs::shipped().graphs)),
     );
     let visible = ["live-cpu-apps".to_owned()].into_iter().collect();
 

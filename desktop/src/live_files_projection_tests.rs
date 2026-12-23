@@ -774,7 +774,7 @@ fn ran(values: [f32; 2]) -> Vec<Option<f32>> {
 
 /// Page `route`, whose board draws what Flightdeck ships.
 fn page(route: &str) -> PageOf<'_> {
-    (route, shipped())
+    (route, &shipped().graphs)
 }
 
 /// The route whose charts are an App's, which draw the measures the files keep for each App.

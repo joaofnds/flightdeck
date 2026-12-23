@@ -17,7 +17,7 @@ use super::{
     PerformanceLevel, Reading,
 };
 use crate::data::NamedReading;
-use crate::live_graphs::Dashboard;
+use crate::live_graphs::Graphs;
 
 #[path = "live_files_apps.rs"]
 mod apps;
@@ -77,8 +77,8 @@ pub const COMPUTER_ROUTE: &str = "computer";
 /// The page of what the recording process spent, the cost of recording.
 pub const SELF_ROUTE: &str = "self";
 
-/// A page by its route, and the dashboard its board draws where it has one.
-pub type PageOf<'a> = (&'a str, &'a Dashboard);
+/// A page by its route, and the graphs its board draws where it has one.
+pub type PageOf<'a> = (&'a str, &'a Graphs);
 
 /// Which charts of a page read the files.
 #[derive(Clone, Copy, Debug)]
@@ -111,7 +111,7 @@ impl Reading {
 /// line such a chart draws and each its peaks stand for, and the whole Mac's total each of its
 /// charts by App draws, once.
 #[must_use]
-pub fn page_lines((route, dashboard): PageOf<'_>, shown: Shown<'_>) -> Vec<Line> {
+pub fn page_lines((route, graphs): PageOf<'_>, shown: Shown<'_>) -> Vec<Line> {
     assert!(FILES_ROUTES.contains(&route));
     let mut lines = Vec::new();
     if route == EVERYTHING_ROUTE {
@@ -120,7 +120,7 @@ pub fn page_lines((route, dashboard): PageOf<'_>, shown: Shown<'_>) -> Vec<Line>
     }
     // The Energy page reads every fan the files can hold, since its fan chart draws those they
     // read.
-    let page = (route, dashboard);
+    let page = (route, graphs);
     let specifications = page_specifications(page, None, FILES_FANS_MAX);
     for specification in specifications.iter().filter(|chart| shown.shows(&chart.id)) {
         for reading in &specification.lines {
@@ -417,7 +417,7 @@ fn readout_summary_put(summary: &mut Value, readout: &Readout, number: Value) {
 /// range gave them, then its charts by owner `owners`, and the others with no reading, since they
 /// read none. Include the ticks in cut spans when finding the inspected chart's peaks.
 pub fn page_panels(
-    (route, dashboard): PageOf<'_>,
+    (route, graphs): PageOf<'_>,
     points: &Points,
     owners: &[OwnersDrawn],
     seconds: Range<u64>,
@@ -437,7 +437,7 @@ pub fn page_panels(
             fan_count = fan_count.max(files_fan_count(edge));
         }
     }
-    let specifications = page_specifications((route, dashboard), levels.as_ref(), fan_count);
+    let specifications = page_specifications((route, graphs), levels.as_ref(), fan_count);
 
     let mut panels = files_panels(&specifications, owners, points, &seconds, shown)?;
     if let Some((id, edges)) = inspected
@@ -492,7 +492,7 @@ fn page_panels_edge_peak(
 
 /// The charts of page `route`, the Energy page's fan chart drawing `fan_count` fans.
 fn page_specifications(
-    (route, dashboard): PageOf<'_>,
+    (route, graphs): PageOf<'_>,
     levels: Option<&[PerformanceLevel; 2]>,
     fan_count: usize,
 ) -> Vec<super::Specification> {
@@ -500,7 +500,7 @@ fn page_specifications(
         // The Apps page draws no chart of the whole Mac.
         APP_LIST_ROUTE => Vec::new(),
         SELF_ROUTE => self_specifications(),
-        EVERYTHING_ROUTE => board_charts::board_specifications(dashboard, levels),
+        EVERYTHING_ROUTE => board_charts::board_specifications(graphs, levels),
         "energy" => match super::energy_specifications(fan_count) {
             Ok(specifications) => specifications,
             Err(error) => {

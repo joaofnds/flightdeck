@@ -27,7 +27,7 @@ use crate::live_cpu::CPUActivity;
 use crate::live_cpu_history::files::CoreRead;
 use crate::live_cpu_history::{CONTEXT_SECONDS, CPUHistory};
 use crate::live_executables::Executable;
-use crate::live_graphs::{Dashboard, shipped};
+use crate::live_graphs::{Graphs, shipped};
 use crate::live_hover::{Preview, Target};
 use crate::live_projection::files_projection::{
     AppColors, GPU_DRIVER_DETAILS, PageOf, files_whole_spans,
@@ -1073,7 +1073,7 @@ impl LiveDashboard {
         let route = self.files_page_route()?;
         self.files_chart.as_ref().filter(|chart| {
             chart.route == route
-                && Arc::ptr_eq(&chart.dashboard, &self.board.dashboard)
+                && Arc::ptr_eq(&chart.graphs, &self.board.dashboard.graphs)
                 && chart.last_read == LastRead::Succeeded
         })
     }
@@ -1268,7 +1268,7 @@ pub(super) struct Page {
     /// The page whose lines `points` holds and whose charts `panels` are.
     route: &'static str,
     /// What the page's board draws.
-    dashboard: Arc<Dashboard>,
+    graphs: Arc<Graphs>,
     /// How far back the files keep readings, as their retention period read before `points`,
     /// none before the first read and where the recording had no directory.
     retention_seconds: Option<u64>,
@@ -1550,11 +1550,11 @@ impl Page {
             spare: None,
             reader: work::Cache::default(),
             route: "overview",
-            dashboard: Arc::clone(shipped()),
+            graphs: Arc::clone(&shipped().graphs),
             retention_seconds: None,
             kept_from: None,
             points: Arc::new(Points::new(&page_lines(
-                ("overview", shipped()),
+                ("overview", &shipped().graphs),
                 Shown::Every,
             ))),
             fan_count: 0,
@@ -1809,7 +1809,7 @@ impl FilesChart {
     ) -> Result<bool, FilesError> {
         let edges = self.draw_panels_edges(laid, &seconds)?;
         let mut panels = page_panels(
-            (route, &self.dashboard),
+            (route, &self.graphs),
             &self.points,
             apps,
             seconds.clone(),
@@ -2085,14 +2085,14 @@ impl FilesChart {
     fn read_board(&mut self, shown: &std::ops::Range<u64>) -> Result<AppsRead, ReadError> {
         let page = &mut self.page;
         let visible = page.read_shown.as_ref().map_or(Shown::Every, Shown::Drawn);
-        let ranks = board_ranked(&page.dashboard, &page.points, shown)?;
+        let ranks = board_ranked(&page.graphs, &page.points, shown)?;
         let leaders = BoardLeaders {
             ranks: ranks.as_ref(),
             asked: &page.owners.asked,
         };
         let drawn = page
             .app_colors
-            .board_apps(&page.dashboard, &page.points, leaders, visible)?;
+            .board_apps(&page.graphs, &page.points, leaders, visible)?;
         let programs = match &ranks {
             Some(ranks) => page.programs_over(ranks, shown)?,
             None => None,
@@ -2351,7 +2351,7 @@ impl FilesChart {
             lines: &[],
             states: false,
             temperatures: false,
-            app_measures: &readout_app_measures((APP_LIST_ROUTE, &self.dashboard)),
+            app_measures: &readout_app_measures((APP_LIST_ROUTE, &self.graphs)),
             app_alone: None,
             groups: None,
             questions: Vec::new(),
@@ -2506,7 +2506,7 @@ impl FilesChart {
         }
         let mut lines = readout_lines();
         if self.route == EVERYTHING_ROUTE {
-            lines_join(&mut lines, self.dashboard.fact_lines().collect());
+            lines_join(&mut lines, self.graphs.fact_lines().collect());
         }
         if self.route == "gpu" {
             lines.extend(GPU_DRIVER_DETAILS.map(|(_, _, line)| line));
@@ -2534,7 +2534,7 @@ impl FilesChart {
 
 impl Page {
     fn page_of(&self) -> PageOf<'_> {
-        (self.route, &self.dashboard)
+        (self.route, &self.graphs)
     }
 
     /// Whether a watch follows the files, so its wake reads them as they change.
@@ -2786,7 +2786,7 @@ impl Page {
         if self.route != EVERYTHING_ROUTE {
             return;
         }
-        for graph in &self.dashboard.graphs {
+        for graph in self.graphs.iter() {
             let facts = graph.facts.iter().map(|fact| value(fact.reading.line));
             summary["facts"][&graph.id] = facts.collect();
         }

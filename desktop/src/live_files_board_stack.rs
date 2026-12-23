@@ -95,7 +95,7 @@ pub(super) fn board_stack(
         unit: split.units.format.unit(),
         stack: true,
         fill: 1.0,
-        board: Some(stack_plot((graph, split), points)),
+        board: Some(stack_plot(split, points)),
         ..graph_specification(graph, stack_lines((graph, split), keys, colors))
     };
     Ok(OwnersDrawn {
@@ -152,7 +152,7 @@ fn stack_lines(
 
 /// The Mac that recorded `points` sets where a graph of all its processor work or its memory
 /// ends.
-fn stack_plot((graph, split): (&Graph, &Split), points: &Points) -> BoardPlot {
+fn stack_plot(split: &Split, points: &Points) -> BoardPlot {
     let limits = match split.whole.as_ref().map(|whole| whole.line) {
         Some(Line::CpuBusySum) => {
             let newest = points.count().checked_sub(1);
@@ -163,12 +163,12 @@ fn stack_plot((graph, split): (&Graph, &Split), points: &Points) -> BoardPlot {
             let installed = points.facts().and_then(|facts| facts.memory_bytes);
             installed.map_or_else(Vec::new, memory_limits)
         }
-        _ => return plot(split.units, graph),
+        _ => return plot(split.units),
     };
     BoardPlot {
         all: limits.last().map(|limit| limit.top),
         limits,
-        ..plot(split.units, graph)
+        ..plot(split.units)
     }
 }
 

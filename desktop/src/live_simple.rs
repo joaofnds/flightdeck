@@ -633,7 +633,7 @@ fn unread(readings: &Readings) -> Spoken {
 }
 
 pub(crate) fn format_of(part: Part) -> Format {
-    let Some(graph) = shipped().graph(part.chart()) else {
+    let Some(graph) = shipped().graphs.graph(part.chart()) else {
         unreachable!("each part has a graph");
     };
     graph.units().format

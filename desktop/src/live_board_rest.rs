@@ -53,7 +53,7 @@ impl FilesChart {
         let apps = self
             .app_colors
             .board_apps_beside(
-                &self.dashboard,
+                &self.graphs,
                 &self.seconds,
                 (self.read_charts(), &self.owners.asked),
             )

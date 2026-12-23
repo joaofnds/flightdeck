@@ -64,7 +64,7 @@ impl LiveDashboard {
     /// or for the one that tells whom it draws.
     pub(crate) fn board_awaits(&self, id: &str) -> bool {
         self.files_chart_shown().is_some_and(|chart| {
-            let split = chart.dashboard.split(id);
+            let split = chart.graphs.split(id);
             let ranks = split.is_some_and(|split| split.question().is_some());
             !chart.read_charts().shows(id) || (ranks && chart.owners.awaited)
         })
@@ -83,7 +83,7 @@ impl FilesChart {
     /// and scrolling among them reads no second again. Of a long range it takes those in view.
     fn board_owners_shown(&self, level: Level) -> Shown<'_> {
         let shown = self.read_charts();
-        if level == Level::Second && !board_rankings(&self.dashboard, shown).is_empty() {
+        if level == Level::Second && !board_rankings(&self.graphs, shown).is_empty() {
             return Shown::Every;
         }
         shown
@@ -95,7 +95,7 @@ impl FilesChart {
             return Vec::new();
         }
         let shown = self.board_owners_shown(level);
-        self.owners.asked.questions(&self.dashboard, shown)
+        self.owners.asked.questions(&self.graphs, shown)
     }
 
     /// Forgets the owners ranked over a range of another length than the one to be read, `laid` as
@@ -119,7 +119,7 @@ impl FilesChart {
         let next = Ranked::of(seconds);
         let level = self.points.level();
         let shown = self.board_owners_shown(level);
-        let answered = self.owners.asked.answers(&self.dashboard, shown);
+        let answered = self.owners.asked.answers(&self.graphs, shown);
         if answered && self.owners.ranked.as_ref() == Some(&next) {
             self.owners.awaited = false;
             return Ok(false);
@@ -145,7 +145,7 @@ impl FilesChart {
     fn board_owners_rank(&mut self, seconds: &Range<u64>) -> Result<BoardAsked, FilesError> {
         let questions = {
             let shown = self.board_owners_shown(self.points.level());
-            board_rankings(&self.dashboard, shown)
+            board_rankings(&self.graphs, shown)
         };
         if questions.is_empty() {
             return Ok(BoardAsked::default());
@@ -168,7 +168,7 @@ impl FilesChart {
                 Ok(()) => {
                     let shown = self.board_owners_shown(self.points.level());
                     let asked = &self.owners.asked;
-                    let asked = asked.ranked(&self.dashboard, shown, &points);
+                    let asked = asked.ranked(&self.graphs, shown, &points);
                     return asked.map_err(FilesError::Read);
                 }
                 Err(error) => error,

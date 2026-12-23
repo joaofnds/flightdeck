@@ -16,7 +16,7 @@ use crate::charts::facts::line_mean;
 use crate::data::Panel;
 use crate::live_board::{
     FACTS_HEIGHT, Frame, KEY_BESIDE_WIDTH, KEY_ROW, Key, Keyed, MODULE_PADDING, Module,
-    TIME_HEIGHT, board_height, frame, ink, module_bounds, name_width_max,
+    TIME_HEIGHT, board_height, frame, ink, module_bounds, name_width_max, tall,
 };
 use crate::live_board_format::Format;
 use crate::live_dashboard::{LOADING, LiveDashboard, Row};
@@ -73,7 +73,7 @@ impl LiveDashboard {
         dashboard: crate::live_graphs::Dashboard,
         cx: &mut Context<Self>,
     ) {
-        self.board.dashboard = Arc::new(dashboard);
+        self.board.dashboard = dashboard;
         self.files_chart_unread();
         self.submit();
         cx.notify();
@@ -172,10 +172,19 @@ impl LiveDashboard {
     }
 
     fn board_graph(&self, id: &str) -> &Graph {
-        let Some(graph) = self.board.dashboard.graph(id) else {
+        let Some(graph) = self.board.dashboard.graphs.graph(id) else {
             unreachable!("a board draws no graph {id}");
         };
         graph
+    }
+
+    /// Whether the module of the graph `id` is tall enough to label more of its axis than the ends.
+    fn board_tall(&self, id: &str) -> bool {
+        let modules = self.board_modules();
+        let mut places = modules.iter();
+        places.any(|(module, place)| {
+            matches!(module, Module::Chart(chart) if chart == id) && tall(*place)
+        })
     }
 
     /// What stands in the plot of `panel` in place of lines, none where they need no word.
@@ -210,7 +219,7 @@ impl LiveDashboard {
         let mut shown =
             crate::live_plot::Shown::new(Rc::clone(panel), inspection, Rc::clone(&hidden), time);
         shown.board_width = Some(frame.plot.size.width);
-        if self.simple_shown() {
+        if self.simple_shown() || self.board_tall(&panel.id) {
             shown.look = Look::Tall;
         }
         shown.edge = self.plots.left_edge(&shown, cx);
@@ -347,7 +356,7 @@ impl LiveDashboard {
             None => format.reading(value),
         };
         // Only the largest graph has room to say when.
-        if board.is_some_and(|board| !board.ends_only) {
+        if self.board_tall(&panel.id) {
             return format!("{reading} {}", self.board_when());
         }
         reading
