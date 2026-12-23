@@ -59,6 +59,7 @@ mod live_simple;
 mod live_source_mode;
 mod live_tables;
 mod live_thermal_pressure;
+mod live_this_mac;
 mod live_time_navigation;
 mod live_timer;
 mod live_unrecorded;

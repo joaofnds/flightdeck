@@ -108,6 +108,8 @@ pub(crate) mod inspector;
 mod interval;
 #[path = "live_simple_view.rs"]
 pub(crate) mod simple_view;
+#[path = "live_this_mac_view.rs"]
+pub(crate) mod this_mac_view;
 #[path = "live_timeline_view.rs"]
 pub(crate) mod timeline;
 

@@ -206,12 +206,16 @@ impl Readout {
 /// Overview's cooling card, hardware figure and utilization panel, the CPU temperature, the
 /// Memory page's quantities, the Energy page's fan readings, the Battery page's details and what
 /// the Self page's cards say the recording process spent. A key's channels come in order.
-const READOUTS: [Readout; 48] = [
+const READOUTS: [Readout; 52] = [
     Readout::machine("cpu_celsius"),
     Readout::machine("cpu_percent"),
     Readout::channel("cpu_level_percent", 0),
     Readout::channel("cpu_level_percent", 1),
     Readout::channel("load_average", 0),
+    Readout::channel("load_average", 1),
+    Readout::channel("load_average", 2),
+    Readout::machine("open_files").kept_as(Form::Whole),
+    Readout::machine("open_files_percent"),
     Readout::machine("gpu_celsius"),
     Readout::machine("gpu_active_percent"),
     Readout::machine("gpu_watts"),

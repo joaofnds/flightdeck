@@ -130,6 +130,7 @@ impl LiveDashboard {
             }
             None if *module == Module::Flow => flow_sketch().into_any_element(),
             None if *module == Module::Happened => happened_sketch().into_any_element(),
+            None if *module == Module::ThisMac => facts_sketch().into_any_element(),
             None => table_sketch().into_any_element(),
         });
         let added = module.clone();
@@ -299,6 +300,33 @@ fn happened_sketch() -> Div {
         .flex_col()
         .gap(px(8.0))
         .children([0.7, 0.9, 0.5].map(row))
+}
+
+/// Two columns of names and readings, as This Mac draws them.
+fn facts_sketch() -> Div {
+    let fact = |share: f32| {
+        let name = div().w(relative(share)).h(px(3.0)).bg(rgb(ink::OTHER_APPS));
+        let reading = div().w(relative(0.25)).h(px(3.0)).bg(rgb(ink::VALUE));
+        div().flex().justify_between().child(name).child(reading)
+    };
+    let column = || {
+        let facts = [0.5, 0.35, 0.45, 0.3].map(fact);
+        div()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .gap(px(5.0))
+            .children(facts)
+    };
+    div()
+        .absolute()
+        .left(px(TILE_PADDING))
+        .right(px(TILE_PADDING))
+        .bottom(px(TILE_PADDING + 2.0))
+        .flex()
+        .gap(px(12.0))
+        .child(column())
+        .child(column())
 }
 
 /// Rows of names and meters, as the table of Apps draws them.

@@ -2174,7 +2174,7 @@ impl FilesChart {
         };
         let asked = PointsAsked {
             lines: &lines,
-            states: matches!(self.route, "overview" | "energy") && level == Level::Second,
+            states: STATES_ROUTES.contains(&self.route) && level == Level::Second,
             temperatures: self.route == "energy" && level == Level::Second,
             app_measures: &app_measures,
             app_alone,
@@ -2517,7 +2517,7 @@ impl FilesChart {
         let level = self.points.level();
         points_of(PointsAsked {
             lines: &lines,
-            states: matches!(self.route, "overview" | "energy"),
+            states: STATES_ROUTES.contains(&self.route),
             temperatures: self.route == "energy",
             app_measures: &app_measures,
             app_alone: None,
@@ -3003,6 +3003,9 @@ fn lines_join(lines: &mut Vec<Line>, more: Vec<Line>) {
         }
     }
 }
+
+/// The pages whose readouts say macOS's thermal state, which no line holds.
+const STATES_ROUTES: [&str; 3] = [EVERYTHING_ROUTE, "overview", "energy"];
 
 /// The process groups a read asks for: the key of the App whose groups they are, and the measures
 /// of `MEASURES` it ranks them under.

@@ -250,8 +250,9 @@ another part is refused. `page` answers under `strip` the seconds the strip cove
 read again and where it stands in the window.
 
 `edit begin` edits the dashboard shown as its Edit button does, in a window at least 1000 points
-wide, and `edit done` or `edit cancel` ends it. `edit add ID` adds a graph, `apps`, the table, or
-`flow`, where what they used went, and `edit remove ID` takes one off. `edit drag ID COLUMN ROW`
+wide, and `edit done` or `edit cancel` ends it. `edit add ID` adds a graph, `apps`, the table,
+`flow`, where what they used went, `happened`, what stood out, or `this-mac`, the Mac's facts, and
+`edit remove ID` takes one off. `edit drag ID COLUMN ROW`
 drags a module to a place and `edit size ID COLUMNS ROWS` drags its corner, each with the presses a
 pointer would make, and answers where the module came to stand, which the others can keep from where
 it was dragged. `edit hold ID COLUMN ROW` drags as far and lets go only at `key escape`, which puts
@@ -277,6 +278,10 @@ minutes, the fans, and forty minutes or more at rest. A minute that was mostly n
 stretch. `page` answers under `happened` when each began, how long it lasted and what it was, or
 null where the page has no such module. `happened N` shows the stretch in place N of that list, from
 0, in every graph, as a press on it does.
+
+This Mac names what the Mac is and gives each reading that is one number, such as the time since it
+started, its swap or the battery's charge cycles, at the second the page shows. `page` answers them
+under `this_mac`, or null before the first reading.
 
 Use the long chart to locate an interval. Zoom to an hour or less for exact App
 and process group peaks or coverage of a whole group over the interval. Pinning
@@ -403,9 +408,9 @@ target/debug/flightctl --recording /tmp/stated-recording \
 ```
 
 A module names what it shows, a graph's id, `apps` for the table, `flow` for where what the Apps
-used went or `happened` for what stood out, and where it stands on a grid of 12 columns. A
-description may place the graphs Flightdeck ships by their ids, and gives its own ones other ids. A
-graph draws one of these:
+used went, `happened` for what stood out or `this-mac` for the Mac's facts, and where it stands on a
+grid of 12 columns. A description may place the graphs Flightdeck ships by their ids, and gives its
+own ones other ids. A graph draws one of these:
 
 - One `reading` of the whole Mac, or up to three `lines` of one unit. `"mirrored": true` draws the
   second of two below zero. `"stacked": true` stands up to four on each other, the first lowest, for

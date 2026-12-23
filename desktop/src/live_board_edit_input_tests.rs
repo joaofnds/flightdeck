@@ -211,8 +211,8 @@ mod with_the_keyboard {
             .collect();
 
         assert_eq!(reached.first(), Some(&Some("apps".to_owned())));
-        assert_eq!(reached.last(), Some(&Some("happened".to_owned())));
-        assert!(board.shows("edit-module:happened"));
+        assert_eq!(reached.last(), Some(&Some("this-mac".to_owned())));
+        assert!(board.shows("edit-module:this-mac"));
         board.close();
     }
 

@@ -178,6 +178,7 @@ impl LiveDashboard {
             Module::Answer => "simple-answer".into(),
             Module::Flow => "board-flow".into(),
             Module::Happened => "board-happened".into(),
+            Module::ThisMac => "board-this-mac".into(),
         };
         let shell = div()
             .id(name.clone())
@@ -211,6 +212,7 @@ impl LiveDashboard {
             Module::Apps => shell.child(self.board_table(bounds.size.width, cx)),
             Module::Flow => shell.child(self.flow(bounds.size, cx)),
             Module::Happened => shell.child(self.happened(bounds.size, cx)),
+            Module::ThisMac => shell.child(self.this_mac(bounds.size.width, cx)),
             Module::Chart(id) => match self.board_panel(&id) {
                 Some(panel) => shell.children(self.board_chart(panel, bounds.size, cx)),
                 None => shell,
@@ -585,7 +587,7 @@ impl LiveDashboard {
     }
 
     /// When the readings beside the charts were taken.
-    fn board_when(&self) -> String {
+    pub(super) fn board_when(&self) -> String {
         if self.board_averages() {
             return "on average".into();
         }
@@ -725,6 +727,7 @@ impl LiveDashboard {
             "singled": self.board_singled_report(),
             "flow": self.flow_report(),
             "happened": self.happened_report(),
+            "this_mac": self.this_mac_report(),
             "simple": self.simple_report(),
         })
     }
