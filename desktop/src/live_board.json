@@ -81,6 +81,14 @@
       ]
     },
     {
+      "id": "board-cores",
+      "title": "Cores",
+      "group": "Processor",
+      "help": "How busy each core was, brighter as it worked more. A stretch without a reading stays empty.",
+      "reading": "logical_cpu_percent",
+      "by": "core"
+    },
+    {
       "id": "board-memory",
       "title": "Memory",
       "group": "Memory",
@@ -121,18 +129,18 @@
     {"show": "board-cpu", "column": 0, "row": 0, "columns": 7, "rows": 12},
     {"show": "apps", "column": 7, "row": 0, "columns": 5, "rows": 18},
     {"show": "board-memory", "column": 0, "row": 12, "columns": 4, "rows": 6},
-    {"show": "board-power", "column": 4, "row": 12, "columns": 3, "rows": 6},
+    {"show": "board-cores", "column": 4, "row": 12, "columns": 3, "rows": 6},
     {"show": "board-disk", "column": 0, "row": 18, "columns": 3, "rows": 5},
     {"show": "board-network", "column": 3, "row": 18, "columns": 3, "rows": 5},
     {"show": "board-graphics", "column": 6, "row": 18, "columns": 3, "rows": 5},
-    {"show": "board-temperature", "column": 9, "row": 18, "columns": 3, "rows": 5},
-    {"show": "board-clock", "column": 0, "row": 23, "columns": 3, "rows": 5},
-    {"show": "board-fans", "column": 3, "row": 23, "columns": 3, "rows": 5},
-    {"show": "board-load", "column": 6, "row": 23, "columns": 3, "rows": 5},
-    {"show": "board-operations", "column": 9, "row": 23, "columns": 3, "rows": 5},
-    {"show": "board-battery", "column": 0, "row": 28, "columns": 3, "rows": 5},
-    {"show": "board-swap", "column": 3, "row": 28, "columns": 3, "rows": 5},
-    {"show": "board-page-ins", "column": 6, "row": 28, "columns": 3, "rows": 5},
-    {"show": "board-packets", "column": 9, "row": 28, "columns": 3, "rows": 5}
+    {"show": "board-power", "column": 9, "row": 18, "columns": 3, "rows": 5},
+    {"show": "board-temperature", "column": 0, "row": 23, "columns": 3, "rows": 5},
+    {"show": "board-clock", "column": 3, "row": 23, "columns": 3, "rows": 5},
+    {"show": "board-fans", "column": 6, "row": 23, "columns": 3, "rows": 5},
+    {"show": "board-load", "column": 9, "row": 23, "columns": 3, "rows": 5},
+    {"show": "board-operations", "column": 0, "row": 28, "columns": 3, "rows": 5},
+    {"show": "board-battery", "column": 3, "row": 28, "columns": 3, "rows": 5},
+    {"show": "board-swap", "column": 6, "row": 28, "columns": 3, "rows": 5},
+    {"show": "board-page-ins", "column": 9, "row": 28, "columns": 3, "rows": 5}
   ]
 }

@@ -174,6 +174,8 @@ pub(crate) enum Keyed {
     Crossing(usize),
     /// A row for each, named at its left.
     States,
+    /// A row for each core, by its performance level, whose name stands at its left.
+    Cores,
 }
 
 /// How a chart's module divides its room.
@@ -196,6 +198,8 @@ const PLOT_LEFT: f32 = 56.0;
 const PLOT_LEFT_RATE: f32 = 66.0;
 /// The widest name of a row of states.
 const PLOT_LEFT_STATES: f32 = 120.0;
+/// The widest name of a performance level.
+const PLOT_LEFT_CORES: f32 = 88.0;
 pub(crate) const MODULE_PADDING: f32 = 12.0;
 const KEY_HEADING_LINES_MAX: usize = 2;
 /// Two names and their readings have no room beside the title of a narrower module.
@@ -210,7 +214,7 @@ pub(crate) fn frame(
 ) -> Frame {
     let tall = module.height >= px(KEY_HEIGHT_MIN);
     let key = match keyed {
-        Keyed::Alone | Keyed::States => Key::None,
+        Keyed::Alone | Keyed::States | Keyed::Cores => Key::None,
         Keyed::Crossing(lines)
             if lines <= KEY_HEADING_LINES_MAX
                 && module.width >= px(KEY_HEADING_MODULE_WIDTH_MIN) =>
@@ -233,6 +237,7 @@ pub(crate) fn frame(
     };
     let left = match format {
         _ if keyed == Keyed::States => PLOT_LEFT_STATES,
+        _ if keyed == Keyed::Cores => PLOT_LEFT_CORES,
         Format::Rate => PLOT_LEFT_RATE,
         _ => PLOT_LEFT,
     };

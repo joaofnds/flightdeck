@@ -31,11 +31,11 @@ fn edit_sizes_a_module_as_named(cx: &mut TestAppContext) {
     let driver = &mut harness.driver;
     driver.result("edit begin");
 
-    let reply = driver.result("edit size board-power 3 9");
+    let reply = driver.result("edit size board-cores 3 9");
 
     let landed = json!({"column": 4, "row": 12, "columns": 3, "rows": 9});
     assert_eq!(reply, json!({"place": landed, "notice": null}));
-    assert_eq!(place(driver, "board-power")["rows"], 9);
+    assert_eq!(place(driver, "board-cores")["rows"], 9);
     harness.teardown();
 }
 
@@ -48,7 +48,7 @@ fn edit_presses_a_module_the_change_before_left_gliding(cx: &mut TestAppContext)
     driver.result("edit begin");
     driver.result("edit drag board-memory 3 12");
 
-    let reply = driver.result("edit size board-power 4 8");
+    let reply = driver.result("edit size board-cores 4 8");
 
     assert_eq!(reply["place"]["columns"], 4);
     assert_eq!(reply["place"]["rows"], 8);
@@ -63,11 +63,11 @@ fn page_answers_the_edit_under_way(cx: &mut TestAppContext) {
     let driver = &mut harness.driver;
     driver.result("edit begin");
     driver.result("edit remove apps");
-    driver.result("edit focus board-power");
+    driver.result("edit focus board-cores");
 
     let edit = driver.page()["edit"].clone();
 
-    assert_eq!(edit["selected"], "board-power");
+    assert_eq!(edit["selected"], "board-cores");
     assert_eq!(edit["undoes"], 1);
     driver.result("edit cancel");
     assert_eq!(driver.page()["edit"], Value::Null);

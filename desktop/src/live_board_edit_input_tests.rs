@@ -14,25 +14,25 @@ mod with_the_pointer {
     #[gpui::test]
     fn dragging_a_module_puts_it_where_it_is_let_go(cx: &mut TestAppContext) {
         // Goal: a module goes where the user drops it, and what stood there makes room.
-        // Method: carry the memory module three columns to the right, onto the power module.
+        // Method: carry the memory module three columns to the right, onto the cores module.
         let mut board = Board::editing(cx, "edit-drag");
 
         board.carry("edit-module:board-memory", 3.0, 0.0);
 
         assert_eq!(board.place("board-memory"), Some(place(3, 12, 4, 6)));
-        assert!(board.place("board-power").unwrap().row >= 18);
+        assert!(board.place("board-cores").unwrap().row >= 18);
         board.close();
     }
 
     #[gpui::test]
     fn dragging_a_corner_sizes_the_module(cx: &mut TestAppContext) {
         // Goal: a module takes as much of the page as the user gives it.
-        // Method: drag the corner of the power module two rows down and a little left.
+        // Method: drag the corner of the cores module two rows down and a little left.
         let mut board = Board::editing(cx, "edit-size");
 
-        board.carry("edit-size:board-power", -0.4, 2.0);
+        board.carry("edit-size:board-cores", -0.4, 2.0);
 
-        assert_eq!(board.place("board-power"), Some(place(4, 12, 3, 8)));
+        assert_eq!(board.place("board-cores"), Some(place(4, 12, 3, 8)));
         board.close();
     }
 
@@ -156,13 +156,13 @@ mod with_the_keyboard {
     #[gpui::test]
     fn shift_and_an_arrow_key_size_it(cx: &mut TestAppContext) {
         // Goal: everything the corner does has a key.
-        // Method: make the packets module, which nothing stands beside or under, taller.
+        // Method: make the page-ins module, which nothing stands beside or under, taller.
         let mut board = Board::editing(cx, "edit-key-size");
-        board.focus("board-packets");
+        board.focus("board-page-ins");
 
         board.keys("shift-down shift-down");
 
-        assert_eq!(board.place("board-packets"), Some(place(9, 28, 3, 7)));
+        assert_eq!(board.place("board-page-ins"), Some(place(9, 28, 3, 7)));
         board.close();
     }
 
@@ -176,7 +176,7 @@ mod with_the_keyboard {
         board.keys("backspace");
 
         assert_eq!(board.place("board-memory"), None);
-        assert_eq!(board.focused().as_deref(), Some("board-power"));
+        assert_eq!(board.focused().as_deref(), Some("board-cores"));
         board.close();
     }
 
@@ -211,8 +211,8 @@ mod with_the_keyboard {
             .collect();
 
         assert_eq!(reached.first(), Some(&Some("apps".to_owned())));
-        assert_eq!(reached.last(), Some(&Some("board-packets".to_owned())));
-        assert!(board.shows("edit-module:board-packets"));
+        assert_eq!(reached.last(), Some(&Some("board-page-ins".to_owned())));
+        assert!(board.shows("edit-module:board-page-ins"));
         board.close();
     }
 

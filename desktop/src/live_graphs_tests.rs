@@ -43,7 +43,7 @@ fn every_graph_flightdeck_ships_draws() {
             graph.drawing
         );
     }
-    assert_eq!(shipped().graphs.len(), 34);
+    assert_eq!(shipped().graphs.len(), 35);
 }
 
 #[test]
@@ -322,6 +322,25 @@ fn a_graph_of_states_takes_only_readings_that_name_them() {
     assert_refused(
         &graph(&["pressure", "pressure"]),
         "pressure repeats a line.",
+    );
+}
+
+#[test]
+fn only_the_busy_share_of_a_core_splits_by_core() {
+    // Goal: no other reading has one value for each core.
+    // Method: describe the busy share by core, then the load, then the busy share stacked.
+    let graph = |reading: &str| json!({"id": "a", "title": "A", "reading": reading, "by": "core"});
+    let mut stacked = graph("logical_cpu_percent");
+    stacked["stacked"] = true.into();
+
+    assert_eq!(drawing(&graph("logical_cpu_percent")), Drawing::Cores);
+    assert_refused(
+        &graph("load_average.0"),
+        "Only logical_cpu_percent has a reading of each core.",
+    );
+    assert_refused(
+        &stacked,
+        "A graph by core has a row for each core and no other form.",
     );
 }
 

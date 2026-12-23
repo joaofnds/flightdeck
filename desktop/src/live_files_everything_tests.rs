@@ -139,6 +139,22 @@ fn a_graph_of_states_leaves_a_missed_tick_and_a_missing_reading_empty() {
 }
 
 #[test]
+fn a_graph_of_cores_has_a_row_for_each_core_the_mac_has() {
+    // Goal: every core is accounted for and none is made up, and a missed tick has no reading.
+    // Method: read a Mac with a core of each performance level, whose slower one macOS numbers
+    // first and is the busier.
+    let chart = board("board-cores", None);
+
+    let cores = panel(&chart, "board-cores");
+
+    assert_eq!(cores.kind, "cores");
+    let names: Vec<_> = cores.lines.iter().map(|line| line.name.as_str()).collect();
+    assert_eq!(names, ["Super 1", "Performance 0"]);
+    assert_eq!(values(cores, "Super 1"), [Some(25.0); 4]);
+    assert_eq!(values(cores, "Performance 0"), [Some(50.0); 4]);
+}
+
+#[test]
 fn the_first_second_of_a_run_has_no_rate_and_not_a_zero() {
     // Goal: a rate takes two ticks, so the second a collector starts in never looks idle, while
     // the memory held then is read. Method: chart the recording from its first tick.

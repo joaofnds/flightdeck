@@ -13,6 +13,7 @@ use serde_json::Value;
 use super::edit_view::REMOVE_ROOM;
 use super::{ChartLook, chart_cursor, chart_line_value};
 use crate::charts;
+use crate::charts::board::BoardForm;
 use crate::charts::facts::line_mean;
 use crate::data::Panel;
 use crate::live_board::{
@@ -298,7 +299,7 @@ impl LiveDashboard {
                 // A second line across a chart this short would hide its layers.
                 None,
             ))
-            .children(self.board_tooltip(panel, index, cursor));
+            .children(self.board_tooltip((panel, measured.get()), index, cursor));
         // A chart being arranged is not read, so neither the pointer nor the keyboard stops at it.
         let chart = if self.edit().is_some() {
             chart.into_any_element()
@@ -311,7 +312,7 @@ impl LiveDashboard {
         let facts = facts.map(board_facts);
 
         let mut parts = vec![heading.into_any_element(), chart];
-        if keyed(panel) == Keyed::States {
+        if matches!(keyed(panel), Keyed::States | Keyed::Cores) {
             parts.push(board_rows(panel, frame.plot).into_any_element());
         } else if let Some(scale) = scale.filter(|_| !panel.lines.is_empty()) {
             let limits = board_limits((panel, format), scale, (frame.plot, module.width));
@@ -385,10 +386,11 @@ impl LiveDashboard {
                 Some(self.board_whole(panel, value(0)))
             }
             Keyed::Stacked(layers) => Some(self.board_whole(panel, value(layers))),
+            Keyed::Cores => Some(self.board_levels_reading(panel, index)),
             Keyed::Layered | Keyed::Mirrored | Keyed::Crossing(_) | Keyed::States => None,
         };
         let named = match keyed {
-            Keyed::Alone => 0,
+            Keyed::Alone | Keyed::Cores => 0,
             Keyed::Stacked(layers) => layers,
             // A state has no mean over a range that names no second.
             Keyed::States if self.board_averages() => 0,
@@ -426,6 +428,23 @@ impl LiveDashboard {
                     }
                 }),
         }
+    }
+
+    /// How busy the cores of each performance level were, as `Super 40%, Performance 13%`.
+    fn board_levels_reading(&self, panel: &Panel, index: Option<usize>) -> String {
+        let levels = core_levels(panel);
+        let mut first = 0;
+        let means = levels.iter().map(|level| {
+            let cores = first..first + level.cores;
+            first = cores.end;
+            let read: Vec<f32> = cores
+                .filter_map(|core| self.board_value(panel, core, index))
+                .collect();
+            let count = read.len().to_f32().filter(|count| *count > 0.0);
+            let mean = count.map(|count| read.iter().sum::<f32>() / count);
+            format!("{} {}", level.name, Format::Percent.short(mean))
+        });
+        means.collect::<Vec<_>>().join(", ")
     }
 
     /// The whole Mac's reading, against all the Mac has where that has an end.
@@ -591,9 +610,34 @@ impl LiveDashboard {
             .join("; ")
     }
 
+    /// The lines of `panel`, painted at `bounds`, a tooltip lists, the uppermost first. Of the
+    /// cores it names the one the pointer is on, or the busiest where a key moved the cursor.
+    fn board_tooltip_lines(
+        &self,
+        (panel, bounds): (&Panel, Bounds<Pixels>),
+        index: Option<usize>,
+    ) -> Vec<usize> {
+        let lines = 0..panel.lines.len().min(LINES_MAX);
+        match keyed(panel) {
+            Keyed::Cores => {
+                let plot = charts::plot_bounds(bounds);
+                let levels = core_levels(panel);
+                let pointed = self
+                    .chart_pointer
+                    .and_then(|pointer| charts::cores::core_at(plot, levels, pointer.y));
+                let busy = |core: &usize| chart_line_value(panel, *core, index).unwrap_or(0.0);
+                let busiest = (0..panel.lines.len()).max_by(|a, b| busy(a).total_cmp(&busy(b)));
+                pointed.or(busiest).into_iter().collect()
+            }
+            Keyed::States => lines.collect(),
+            // The rows stand as the layers do, the whole over the layers it is made of.
+            _ => lines.rev().collect(),
+        }
+    }
+
     fn board_tooltip(
         &self,
-        panel: &Panel,
+        (panel, bounds): (&Panel, Bounds<Pixels>),
         index: Option<usize>,
         fraction: Option<f32>,
     ) -> Option<Div> {
@@ -603,8 +647,8 @@ impl LiveDashboard {
 
         let second = self.reading_target()?.second;
         let format = self.board_format(&panel.id);
-        // The rows stand as the layers do, the whole over the layers it is made of.
-        let rows = panel.lines.iter().take(LINES_MAX).enumerate().rev();
+        let rows = self.board_tooltip_lines((panel, bounds), index).into_iter();
+        let rows = rows.map(|line| (line, &panel.lines[line]));
         let swatch = swatch_of(keyed(panel));
         let tooltip = div()
             .debug_selector(|| format!("chart-tooltip:{}", panel.id))
@@ -685,7 +729,7 @@ impl LiveDashboard {
 
 /// The state line `line` of `panel` is in, in macOS's own word, none on a chart of lines.
 fn line_state(panel: &Panel, line: usize, state: Option<f32>) -> Option<String> {
-    let row = panel.board.as_ref()?.states.get(line)?;
+    let row = panel.board.as_ref()?.form.states().get(line)?;
     let shown = row.shown(state);
     Some(shown.map_or("No reading", |(word, _)| word).into())
 }
@@ -695,9 +739,12 @@ fn line_color(panel: &Panel, line: usize, state: Option<f32>) -> u32 {
     let row = panel
         .board
         .as_ref()
-        .and_then(|board| board.states.get(line));
+        .and_then(|board| board.form.states().get(line));
     match row {
         Some(row) => row.shown(state).map_or(ink::NO_APP, |(_, color)| color),
+        None if keyed(panel) == Keyed::Cores => {
+            state.map_or(ink::NO_APP, charts::cores::core_color)
+        }
         None => charts::color(&panel.lines[line].color),
     }
 }
@@ -706,12 +753,12 @@ fn line_color(panel: &Panel, line: usize, state: Option<f32>) -> u32 {
 /// layers add up to, which the heading reads.
 pub(super) fn keyed(panel: &Panel) -> Keyed {
     let mirrored = panel.board.as_ref().is_some_and(|board| board.mirrored);
-    let states = panel
-        .board
-        .as_ref()
-        .is_some_and(|board| !board.states.is_empty());
+    match panel.board.as_ref().map(|board| &board.form) {
+        Some(BoardForm::States(_)) => return Keyed::States,
+        Some(BoardForm::Cores(_)) => return Keyed::Cores,
+        Some(BoardForm::Lines) | None => {}
+    }
     match panel.lines.len() {
-        _ if states => Keyed::States,
         0 | 1 => Keyed::Alone,
         _ if mirrored => Keyed::Mirrored,
         lines if panel.lines[lines - 1].stack == Some(false) => Keyed::Stacked(lines - 1),
@@ -829,7 +876,7 @@ pub(crate) fn module_heading(title: &str) -> Div {
 /// How long each point of `panel` on a plot `width` wide stands for, so a reading averaged over
 /// half a minute is not taken for the second it is drawn at.
 fn averages_text(panel: &Panel, width: Pixels) -> Option<String> {
-    if panel.lines.is_empty() || keyed(panel) == Keyed::States {
+    if panel.lines.is_empty() || matches!(keyed(panel), Keyed::States | Keyed::Cores) {
         return None;
     }
 
@@ -851,7 +898,9 @@ enum Swatch {
 fn swatch_of(keyed: Keyed) -> Swatch {
     match keyed {
         Keyed::Crossing(_) | Keyed::Alone => Swatch::Line,
-        Keyed::Stacked(_) | Keyed::Layered | Keyed::Mirrored | Keyed::States => Swatch::Area,
+        Keyed::Stacked(_) | Keyed::Layered | Keyed::Mirrored | Keyed::States | Keyed::Cores => {
+            Swatch::Area
+        }
     }
 }
 
@@ -951,9 +1000,41 @@ fn board_facts(facts: &[(String, String)]) -> Div {
         }))
 }
 
-/// The names of a chart of states' rows, at the left of each.
+/// The performance levels the rows of `panel` stand in, none where they are not of cores.
+fn core_levels(panel: &Panel) -> &[charts::cores::CoreLevel] {
+    let board = panel.board.as_ref();
+    board.map_or(&[], |board| board.form.core_levels())
+}
+
+/// The names of the rows of `panel`, at the left of each, and what each names.
+fn board_rows_named(panel: &Panel, plot: Bounds<Pixels>) -> Vec<(&str, Bounds<Pixels>)> {
+    let levels = core_levels(panel);
+    if levels.is_empty() {
+        let count = panel.lines.len();
+        let rows = panel.lines.iter().enumerate();
+        return rows
+            .map(|(row, line)| {
+                (
+                    line.name.as_str(),
+                    charts::states::row_bounds(plot, row, count),
+                )
+            })
+            .collect();
+    }
+
+    let mut first = 0;
+    let named = levels.iter().map(|level| {
+        let last = first + level.cores - 1;
+        let top = charts::cores::core_bounds(plot, levels, first);
+        let bottom = charts::cores::core_bounds(plot, levels, last);
+        first = last + 1;
+        (level.name.as_str(), top.union(&bottom))
+    });
+    named.collect()
+}
+
+/// The names of the rows of a chart that has them, at the left of each.
 fn board_rows(panel: &Panel, plot: Bounds<Pixels>) -> Div {
-    let count = panel.lines.len();
     div()
         .absolute()
         .top_0()
@@ -961,14 +1042,17 @@ fn board_rows(panel: &Panel, plot: Bounds<Pixels>) -> Div {
         .size_full()
         .text_size(px(11.0))
         .text_color(rgb(ink::LABEL))
-        .children(panel.lines.iter().enumerate().map(|(row, line)| {
-            let bounds = charts::states::row_bounds(plot, row, count);
-            div()
-                .absolute()
-                .left(px(MODULE_PADDING))
-                .top(bounds.center().y - px(LABEL_LINE / 2.0))
-                .child(line.name.clone())
-        }))
+        .children(
+            board_rows_named(panel, plot)
+                .into_iter()
+                .map(|(name, bounds)| {
+                    div()
+                        .absolute()
+                        .left(px(MODULE_PADDING))
+                        .top(bounds.center().y - px(LABEL_LINE / 2.0))
+                        .child(name.to_owned())
+                }),
+        )
 }
 
 /// The limits of the value axis, against the plot's left edge.

@@ -27,6 +27,9 @@ impl Units {
     /// Those of a graph that draws nothing.
     pub(crate) const NONE: Self = Self::of(Format::Count, 1.0);
 
+    /// Those of a graph of shares.
+    pub(crate) const PERCENT: Self = Self::of(Format::Percent, 1.0);
+
     const fn of(format: Format, divisor: f32) -> Self {
         Self {
             format,

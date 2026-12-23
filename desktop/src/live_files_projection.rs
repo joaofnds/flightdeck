@@ -443,6 +443,10 @@ pub fn page_panels(
     let mac = board_charts::Mac {
         levels: levels.as_ref(),
         memory_bytes: points.facts().and_then(|facts| facts.memory_bytes),
+        cores: points
+            .count()
+            .checked_sub(1)
+            .and_then(|newest| cpu_count(points, newest)),
     };
     let specifications = page_specifications((route, graphs), mac, fan_count);
 
@@ -891,6 +895,9 @@ fn line_of_channel(key: &str, channel: usize) -> Option<Line> {
             2 => Some(Line::LoadAverage(LoadWindow::Fifteen)),
             _ => None,
         },
+        "logical_cpu_percent" => {
+            Line::of(Line::LogicalCpuBusy(0).code(), u32::try_from(channel).ok()?)
+        }
         // A channel past the fans a file holds names no line.
         "fan_rpm" => Line::of(Line::FanSpeed(0).code(), u32::try_from(channel).ok()?),
         _ => None,

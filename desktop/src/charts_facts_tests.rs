@@ -1,6 +1,6 @@
 use gpui::px;
 
-use super::{Highest, LineFacts, line_facts, share};
+use super::{Highest, LineFacts, line_facts, line_stretches, share};
 use crate::charts::TimeWindow;
 use crate::data::Panel;
 
@@ -107,6 +107,42 @@ fn a_point_the_chart_cuts_is_never_the_highest() {
     let facts = line_facts(&panel, 0, px(NARROW));
 
     assert_eq!(facts.highest.map(|highest| highest.value), Some(3.0));
+}
+
+#[test]
+fn a_stretch_ends_at_a_missed_second_and_at_the_end_of_its_span() {
+    // Goal: no stretch covers a second nobody read, and each is the mean of its own readings.
+    // Method: on a plot with a point every five seconds, miss the third of ten seconds.
+    let readings: Vec<_> = (0..10)
+        .map(|second| (second, (second != 2).then(|| f32::from(second))))
+        .collect();
+
+    let stretches = line_stretches(&chart(&readings), 0, px(NARROW));
+
+    let stretches: Vec<_> = stretches
+        .into_iter()
+        .map(|stretch| {
+            let seconds = stretch.seconds;
+            (seconds.start - FIRST..seconds.end - FIRST, stretch.value)
+        })
+        .collect();
+    assert_eq!(stretches, [(0..2, 0.5), (3..5, 3.5), (5..10, 7.0)]);
+}
+
+#[test]
+fn a_span_the_range_cuts_gives_no_stretch() {
+    // Goal: a stretch at the edge never takes the color of a part of its span.
+    // Method: start the range two seconds into a span.
+    let readings: Vec<_> = (0..10).map(|second| (second, Some(1.0))).collect();
+    let mut panel = chart(&readings);
+    panel.window = Some(TimeWindow {
+        first: FIRST + 2,
+        span: 20,
+    });
+
+    let stretches = line_stretches(&panel, 0, px(NARROW));
+
+    assert_eq!(stretches[0].seconds, FIRST + 5..FIRST + 10);
 }
 
 #[test]

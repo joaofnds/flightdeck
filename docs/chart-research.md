@@ -523,6 +523,11 @@ things follow, the last two by inference:
      The state each row spends most of its time in is dark, so the others stand out. A missed second
      stays empty. Of a span of seconds a row shows the highest state reached, as in the glossary's
      Point, but the battery's states don't rank, so its row shows the span's own reading.
+   - Every core has a row of cells, one for each span the chart's plot has room for, as bright as the
+     core was busy in it. Eighteen crossing lines could not be told apart, and their mean hides the
+     one core a program keeps full, which is why Gregg draws such readings as a heat map. A core at
+     rest is still lighter than the module, so that it never looks like a missing reading, whose
+     cell stays empty. A core's exact reading is under the pointer.
    - A graph a description adds may split programs or single processes. They take pale tints of
      the Apps' colors, since a full color on a board names an App. Grays were tried first and
      could not be told apart in the legend. The owner has not judged the tints yet.
@@ -558,8 +563,8 @@ things follow, the last two by inference:
    space, so macOS converts none of them. And the page draws once a second, where it also drew
    when a read started and when an age no board shows had changed.
 
-Ideas from the sources not yet tried: a rate cue beside the current value, a normal range drawn
-behind the trend, and a per-core utilization heat map.
+Ideas from the sources not yet tried: a rate cue beside the current value, and a normal range drawn
+behind the trend.
 
 ## Sources
 

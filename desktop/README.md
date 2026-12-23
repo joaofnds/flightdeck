@@ -409,6 +409,8 @@ Flightdeck ships by their ids, and gives its own ones other ids. A graph draws o
   processes whose App or program shows a name that holds its text, in any case, and takes no
   `whole`.
 
+- `logical_cpu_percent` `by` `core`, as a row for each core that is brighter as the core was busier.
+
 `facts` lists up to four readings of the whole Mac for the row under a graph, and `help` says what the
 graph shows. The names of the whole Mac's readings are those `line_of` takes in
 [src/live_files_projection.rs](src/live_files_projection.rs), where `storage.` and `battery.` start

@@ -2,6 +2,7 @@
 //! lines between the layers of a stack. A board shows many charts at once, so each draws less
 //! than a chart that has a page to itself.
 use super::Scale;
+use super::cores::CoreLevel;
 use super::states::StateRow;
 
 pub(crate) const GRID: u32 = 0x002b_2e34;
@@ -45,8 +46,35 @@ pub struct BoardPlot {
     pub all: Option<f32>,
     /// Whether the chart draws one direction below zero, at the same scale as the one above.
     pub mirrored: bool,
-    /// What each line's row shows on a chart of states, none on one that draws lines.
-    pub states: Vec<StateRow>,
+    pub form: BoardForm,
+}
+
+/// What a board's chart makes of its lines.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BoardForm {
+    Lines,
+    /// A row for each line, filled by the state it was in.
+    States(Vec<StateRow>),
+    /// A row for each line, the busy share of a core, by the performance levels they share.
+    Cores(Vec<CoreLevel>),
+}
+
+impl BoardForm {
+    /// What each line's row shows of its states, none on a chart that has none.
+    pub(crate) fn states(&self) -> &[StateRow] {
+        match self {
+            Self::States(rows) => rows,
+            Self::Lines | Self::Cores(_) => &[],
+        }
+    }
+
+    /// The levels the rows of cores stand in, none on another chart.
+    pub(crate) fn core_levels(&self) -> &[CoreLevel] {
+        match self {
+            Self::Cores(levels) => levels,
+            Self::Lines | Self::States(_) => &[],
+        }
+    }
 }
 
 /// Where a chart ends, and the step between its labels.

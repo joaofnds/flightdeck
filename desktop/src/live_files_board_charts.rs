@@ -6,9 +6,10 @@ use num_traits::ToPrimitive;
 use super::super::{
     GIBIBYTE, PerformanceLevel, Reading, Specification, level_line_name, reading, specification,
 };
-use crate::charts::board::{BoardPlot, Limit};
+use crate::charts::board::{BoardForm, BoardPlot, Limit};
+use crate::charts::cores::CoreLevel;
 use crate::live_graph_readings::{MacReading, Units};
-use crate::live_graphs::{Drawing, Graph, Graphs, NamedReading, Stand};
+use crate::live_graphs::{CORE_READING, Drawing, Graph, Graphs, NamedReading, Stand};
 
 /// The colors of a graph's lines, the first the one to read first. Color on a board names an App,
 /// so a graph of the Mac's parts takes none.
@@ -28,6 +29,8 @@ const FILL_MIRRORED: f32 = 0.55;
 pub(super) struct Mac<'facts> {
     pub(super) levels: Option<&'facts [PerformanceLevel; 2]>,
     pub(super) memory_bytes: Option<u64>,
+    /// How many logical CPUs it has.
+    pub(super) cores: Option<u64>,
 }
 
 impl Mac<'_> {
@@ -35,6 +38,7 @@ impl Mac<'_> {
     pub(super) const UNKNOWN: Self = Self {
         levels: None,
         memory_bytes: None,
+        cores: None,
     };
 }
 
@@ -45,6 +49,7 @@ pub(super) fn board_specifications(graphs: &Graphs, mac: Mac<'_>) -> Vec<Specifi
     let drawn = graphs.filter_map(|graph| match &graph.drawing {
         Drawing::Lines { lines, stand } => Some(lines_drawn(graph, (lines, *stand), mac)),
         Drawing::States(rows) => Some(states_drawn(graph, rows, mac)),
+        Drawing::Cores => Some(cores_drawn(graph, mac)),
         Drawing::Refused(_) => Some(Specification {
             board: Some(plot(graph.units())),
             ..graph_specification(graph, Vec::new())
@@ -108,10 +113,49 @@ fn states_drawn(graph: &Graph, rows: &[NamedReading], mac: Mac<'_>) -> Specifica
     });
     Specification {
         board: Some(BoardPlot {
-            states: states.collect(),
+            form: BoardForm::States(states.collect()),
             ..plot(Units::NONE)
         }),
         ..graph_specification(graph, lines.collect())
+    }
+}
+
+/// The most cores a graph draws, more than any Mac with an Apple chip has.
+const CORES_MAX: usize = 32;
+
+/// A row for each core of the Mac, those of the fastest level first. Before a file says how many
+/// it has, the graph reads as many as it can draw.
+fn cores_drawn(graph: &Graph, mac: Mac<'_>) -> Specification {
+    let cores = mac.cores.and_then(|cores| usize::try_from(cores).ok());
+    let cores = cores.unwrap_or(CORES_MAX).min(CORES_MAX);
+    // macOS numbers the cores of the slower level first.
+    let slower = mac.levels.map_or(0, |[_, slower]| slower.logical_cpus);
+    let slower = usize::try_from(slower).map_or(0, |slower| slower.min(cores));
+    let mut levels = Vec::with_capacity(2);
+    let mut lines = Vec::with_capacity(cores);
+    for (level, of_level) in [slower..cores, 0..slower].into_iter().enumerate() {
+        if of_level.is_empty() {
+            continue;
+        }
+        let name = mac
+            .levels
+            .map_or("Cores", |levels| levels[level].name.as_str());
+        levels.push(CoreLevel {
+            name: name.to_owned(),
+            cores: of_level.len(),
+        });
+        lines.extend(of_level.map(|core| Reading {
+            channel: Some(core),
+            ..reading(CORE_READING, format!("{name} {core}"), PLAIN[0], 1.0)
+        }));
+    }
+    Specification {
+        unit: "%",
+        board: Some(BoardPlot {
+            form: BoardForm::Cores(levels),
+            ..plot(Units::NONE)
+        }),
+        ..graph_specification(graph, lines)
     }
 }
 
@@ -180,7 +224,7 @@ pub(super) fn plot(units: Units) -> BoardPlot {
         top_min: units.top_min,
         all: None,
         mirrored: false,
-        states: Vec::new(),
+        form: BoardForm::Lines,
     }
 }
 

@@ -13,6 +13,9 @@ pub(crate) mod board;
 #[path = "charts_facts.rs"]
 pub(crate) mod facts;
 
+#[path = "charts_cores.rs"]
+pub(crate) mod cores;
+
 #[path = "charts_states.rs"]
 pub(crate) mod states;
 
@@ -133,6 +136,10 @@ pub fn plot_without_cursor(
             let clip = plot_clip(&panel, chart, frame);
             clip_plot(clip, window, |window| match panel.kind.as_str() {
                 "timeline" => paint_timeline(&panel, chart, inspection, &hidden, (window, cx)),
+                "cores" => {
+                    let levels = panel.board.as_ref().map(|board| board.form.core_levels());
+                    cores::paint_cores(&panel, levels.unwrap_or_default(), chart, window);
+                }
                 "heatmap" => paint_heatmap(&panel, chart, inspection, &hidden, window),
                 "core-bars" | "pressure" => paint_bars(&panel, chart, inspection, &hidden, window),
                 _ => {
@@ -1553,7 +1560,7 @@ pub(crate) fn scales(
     board_width: Option<Pixels>,
 ) -> Scales {
     let mut scales = Scales::new();
-    if panel.kind == "timeline" {
+    if matches!(panel.kind.as_str(), "timeline" | "cores") {
         return scales;
     }
     if let (Some(board), Some(width)) = (&panel.board, board_width) {
@@ -1809,7 +1816,7 @@ fn paint_timeline(
     (window, cx): (&mut Window, &mut gpui::App),
 ) {
     if let Some(board) = &panel.board {
-        states::paint_states(panel, &board.states, (bounds, view), (window, cx));
+        states::paint_states(panel, board.form.states(), (bounds, view), (window, cx));
         return;
     }
     let Some(line) = panel.lines.first() else {

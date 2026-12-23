@@ -28,6 +28,8 @@ const STATES_MAX: usize = 5;
 const FACTS_MAX: usize = 4;
 /// The most owners a graph draws apart.
 const APART_MAX: usize = 8;
+/// The reading a graph splits by core.
+pub(crate) const CORE_READING: &str = "logical_cpu_percent";
 /// The module a description places as it does a graph: the table of Apps.
 const TABLE: &str = "apps";
 /// The module a description places as it does a graph: where what the Mac used went.
@@ -66,6 +68,8 @@ pub(crate) enum Drawing {
     Split(Split),
     /// A row for each reading, filled by the state it is in.
     States(Vec<NamedReading>),
+    /// A row for each core, as bright as the core was busy.
+    Cores,
     /// Why the graph draws nothing, as it says in its place.
     Refused(String),
 }
@@ -279,7 +283,9 @@ impl Graphs {
     pub(crate) fn splits(&self) -> impl Iterator<Item = (&Graph, &Split)> {
         self.iter().filter_map(|graph| match &graph.drawing {
             Drawing::Split(split) => Some((graph, split)),
-            Drawing::Lines { .. } | Drawing::States(_) | Drawing::Refused(_) => None,
+            Drawing::Lines { .. } | Drawing::States(_) | Drawing::Cores | Drawing::Refused(_) => {
+                None
+            }
         })
     }
 
@@ -336,6 +342,7 @@ impl Graph {
         match &self.drawing {
             Drawing::Lines { lines, .. } => lines[0].reading.units,
             Drawing::Split(split) => split.units,
+            Drawing::Cores => Units::PERCENT,
             Drawing::States(_) | Drawing::Refused(_) => Units::NONE,
         }
     }
@@ -421,6 +428,7 @@ enum ByDescribed {
     App,
     Program,
     Process,
+    Core,
 }
 
 #[derive(Deserialize)]
@@ -433,7 +441,10 @@ struct LineDescribed {
 impl GraphDescribed {
     fn drawing(&self) -> Result<Drawing, String> {
         match (&self.reading, self.by, self.lines.as_slice()) {
-            (Some(reading), Some(by), []) => self.split(reading, by).map(Drawing::Split),
+            (Some(reading), Some(ByDescribed::Core), []) => self.cores_drawn(reading),
+            (Some(reading), Some(ByDescribed::App), []) => self.split(reading, By::App),
+            (Some(reading), Some(ByDescribed::Program), []) => self.split(reading, By::Executable),
+            (Some(reading), Some(ByDescribed::Process), []) => self.split(reading, By::Process),
             (Some(reading), None, []) => {
                 let lines = vec![NamedReading {
                     name: Some(self.title.clone()),
@@ -520,7 +531,20 @@ impl GraphDescribed {
         }
     }
 
-    fn split(&self, reading: &str, by: ByDescribed) -> Result<Split, String> {
+    fn cores_drawn(&self, reading: &str) -> Result<Drawing, String> {
+        if reading != CORE_READING {
+            return Err(format!("Only {CORE_READING} has a reading of each core."));
+        }
+        if self.apart.is_some() || self.whole.is_some() || self.named.is_some() {
+            return Err("A graph by core has no whole, named or apart.".into());
+        }
+        if self.mirrored || self.stacked || self.states {
+            return Err("A graph by core has a row for each core and no other form.".into());
+        }
+        Ok(Drawing::Cores)
+    }
+
+    fn split(&self, reading: &str, by: By) -> Result<Drawing, String> {
         let Some(measure) = measure_named(reading) else {
             return Err(format!("No reading of processes is called {reading}."));
         };
@@ -553,18 +577,14 @@ impl GraphDescribed {
         if self.states {
             return Err("A graph with a by draws no states.".into());
         }
-        Ok(Split {
+        Ok(Drawing::Split(Split {
             measure,
             units,
-            by: match by {
-                ByDescribed::App => By::App,
-                ByDescribed::Program => By::Executable,
-                ByDescribed::Process => By::Process,
-            },
+            by,
             named: self.named.clone(),
             apart,
             whole,
-        })
+        }))
     }
 
     fn facts(&self) -> Result<Vec<NamedReading>, String> {

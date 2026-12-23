@@ -6,6 +6,7 @@ use num_traits::ToPrimitive;
 use recording_files::read::Evidence;
 use serde_json::Value;
 
+use crate::charts::board::BoardForm;
 use crate::data::{Line, LineExtremes, LineReach, Panel, Peak};
 use crate::live_inventory::PerformanceLevel;
 
@@ -170,12 +171,12 @@ fn panels_panel<O: Observations + ?Sized>(
     if specification.id == "live-battery-charging" {
         resource_projection::charging_cells(&mut panel, domain, points, coordinates)?;
     }
-    if let Some(board) = specification
-        .board
-        .as_ref()
-        .filter(|board| !board.states.is_empty())
-    {
-        states_cells(&mut panel, &board.states, (domain, points, coordinates))?;
+    match specification.board.as_ref().map(|board| &board.form) {
+        Some(BoardForm::States(rows)) => {
+            states_cells(&mut panel, rows, (domain, points, coordinates))?;
+        }
+        Some(BoardForm::Cores(_)) => "cores".clone_into(&mut panel.kind),
+        Some(BoardForm::Lines) | None => {}
     }
 
     Ok(panel)

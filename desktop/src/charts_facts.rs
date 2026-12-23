@@ -90,10 +90,68 @@ pub(crate) fn line_mean(panel: &Panel, line: usize) -> Option<f32> {
     mean.value()
 }
 
+/// A stretch of time a line draws as one value.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct LineStretch {
+    pub(super) seconds: std::ops::Range<u64>,
+    pub(super) value: f32,
+}
+
+/// What line `line` of `panel` read over each span a plot `width` wide has room for, as its mean.
+/// A span with a missed second gives a stretch each side of it, and one the window cuts gives
+/// none.
+pub(super) fn line_stretches(panel: &Panel, line: usize, width: Pixels) -> Vec<LineStretch> {
+    let Some(clock) = panel_clock(panel) else {
+        return Vec::new();
+    };
+
+    let window = clock.window.first..clock.window.first + clock.window.span;
+    let span_seconds = clock.span_seconds(width);
+    let mut stretches: Vec<(Option<u64>, std::ops::Range<u64>, Mean)> = Vec::new();
+    for reading in line_readings(panel, line) {
+        let Some(value) = reading.value else {
+            continue;
+        };
+        let span = clock.span_index(reading.second, span_seconds);
+        if span.is_some_and(|span| {
+            let first = span * span_seconds;
+            first < window.start || first + span_seconds > window.end
+        }) {
+            continue;
+        }
+
+        let seconds = reading.first..reading.first + reading.seconds;
+        match stretches.last_mut() {
+            Some((last, covered, mean))
+                if span.is_some() && *last == span && covered.end == seconds.start =>
+            {
+                covered.end = seconds.end;
+                mean.add(value, reading.seconds);
+            }
+            _ => {
+                let mut mean = Mean::default();
+                mean.add(value, reading.seconds);
+                stretches.push((span, seconds, mean));
+            }
+        }
+    }
+
+    let stretches = stretches.into_iter();
+    let stretches = stretches.filter_map(|(_, seconds, mean)| {
+        Some(LineStretch {
+            seconds,
+            value: mean.value()?,
+        })
+    });
+    stretches.collect()
+}
+
 /// One reading of a line, over the seconds of the window that it alone covers.
 struct LineReading {
     /// The second it was taken in.
     second: u64,
+    /// The first of the seconds it covers.
+    first: u64,
     seconds: u64,
     /// None where the line was read idle, which has no value.
     value: Option<f32>,
@@ -127,6 +185,7 @@ fn line_readings(panel: &Panel, line: usize) -> impl Iterator<Item = LineReading
             read_to = end;
             Some(LineReading {
                 second,
+                first: start,
                 seconds: end - start,
                 value: value.map(f32::abs),
             })
