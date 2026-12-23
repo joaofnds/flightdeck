@@ -255,6 +255,6 @@ M.gpu_driver_memory_in_use,B,boot + accelerator registry ID,System,1 s,driver ga
 M.gpu_allocated_pb_size,raw,boot + accelerator registry ID,System,1 s,unknown unit,120,120 installed ticks on 0.6.15,unmeasured
 M.gpu_split_scenes,count,boot + accelerator registry ID,System,1 s,driver total,120,120 installed ticks on 0.6.15,unmeasured
 M.gpu_tiled_scene_bytes,B,boot + accelerator registry ID,System,1 s,driver gauge,120,120 installed ticks on 0.6.15,unmeasured
-D.sensor_celsius,°C,Mac + four-byte SMC key,SMC,10 s held,measured,514,536 keys over two fresh sweeps on 0.6.17,3.82
-D.sensor_age_ns,ns,Mac + sweep,SMC,1 s,age,14,14 private ticks on 0.6.17,3.82
-D.sensor_count,count,Mac + sweep,SMC,10 s held,candidates,14,14 private ticks on 0.6.17,3.82
+D.sensor_celsius,°C,Mac + four-byte SMC key,SMC,1 s,measured,514,536 keys over two fresh sweeps on 0.6.17,5.47
+D.sensor_age_ns,ns,Mac + sweep,SMC,1 s,age,14,14 private ticks on 0.6.17,5.47
+D.sensor_count,count,Mac + sweep,SMC,1 s,candidates,14,14 private ticks on 0.6.17,5.47

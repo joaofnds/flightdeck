@@ -678,8 +678,9 @@ pressure and swap traffic. Page-ins, page-outs, compression and decompression us
 captured page rates. Energy includes available SoC temperature and indexed
 fan histories, preserving stopped zero readings and missing channels.
 On Energy, expand **SMC temperatures at the selected time** to compare individual
-keys, hottest first. Check the sample age before comparing a key with a fan speed.
-The list refreshes every ten seconds while the chip peaks update each second.
+keys, hottest first. The list is read each second, as the chip peaks are. A recording
+made by Flightdeck 0.6.23 or earlier refreshed it every ten seconds and shows its
+sample age.
 In `flightctl`, use `navigate energy`, `hold SECOND` and `page`. The
 `smc-temperature-summary` row reports the age in nanoseconds and whether the list
 is complete. The `smc-temperatures` rows include keys that could not be measured.

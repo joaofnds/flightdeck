@@ -385,7 +385,7 @@ fn capture_ticks_read(
     collector.read_battery(times.continuous_ns, meter)?;
     collector.read_disks(times.continuous_ns, meter)?;
     collector.read_system(meter)?;
-    collector.read_at(times.continuous_ns, meter, false)?;
+    collector.read(meter)?;
     collector.prepare_process_gpu();
 
     Ok(times)

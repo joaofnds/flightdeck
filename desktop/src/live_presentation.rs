@@ -257,16 +257,15 @@ impl LiveDashboard {
         } else {
             "Partial sensor list · "
         };
+        // Flightdeck 0.6.23 and earlier repeat a list for up to ten seconds.
         let age = std::time::Duration::from_nanos(sample.age_ns);
         let age = if age.is_zero() {
-            "0 s".into()
-        } else if age.as_millis() < 100 {
-            "<0.1 s".into()
+            String::new()
         } else {
-            format!("{:.1} s", age.as_secs_f64())
+            format!(" · Sample age {:.1} s", age.as_secs_f64())
         };
 
-        format!("{partial}{measured} of {total} measured · Hottest first · Sample age {age}")
+        format!("{partial}{measured} of {total} measured · Hottest first{age}")
     }
 
     pub(crate) fn smc_temperature_columns(&self) -> u16 {

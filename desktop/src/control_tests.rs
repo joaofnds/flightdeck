@@ -735,7 +735,7 @@ fn held_smc_temperatures_report_partial_coverage_inside_a_long_range(cx: &mut Te
     assert_eq!(summary["complete"], false);
     assert_eq!(
         summary["note"],
-        "Partial sensor list · 1 of 2 measured · Hottest first · Sample age 0 s"
+        "Partial sensor list · 1 of 2 measured · Hottest first"
     );
     assert_eq!(
         rows[0]["readings"],

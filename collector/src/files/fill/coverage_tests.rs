@@ -386,7 +386,6 @@ fn a_failed_fan_and_missing_temperature_do_not_renumber_the_remaining_channels()
         fill_machine_smc(
             &mut machine,
             &crate::smc::SmcReadings {
-                read_this_tick: true,
                 enumeration_complete: true,
                 power_watts: None,
                 fan_count: Some(2),
@@ -403,6 +402,7 @@ fn a_failed_fan_and_missing_temperature_do_not_renumber_the_remaining_channels()
                 gpu_key: None,
                 gpu_measured: 0,
                 gpu_expected: 1,
+                temperatures: &[],
             },
         );
         assert_eq!(detail_value(&second, code("fan_rpm"), 0), None);
@@ -426,22 +426,18 @@ fn a_failed_fan_and_missing_temperature_do_not_renumber_the_remaining_channels()
 }
 
 #[test]
-fn the_sensor_sweep_keeps_original_keys_bits_missing_values_and_age() {
-    // Goal: a held sensor remains distinguishable from a current peak or a measured zero.
-    // Method: capture the M5 Pro once, then fill a second nine seconds later. TfCB reports
-    // zero in the fixture, and Tp0C reports 54.203125 degrees.
+fn each_second_keeps_its_temperatures_by_key_with_exact_bits_and_missing_values() {
+    // Goal: a sensor's exact reading stays apart from a measured zero and from a key the
+    // controller does not list, and a reader sees the list belongs to its own second.
+    // Method: fill a second from one read of the M5 Pro. TfCB reports zero in the fixture, and
+    // Tp0C reports 54.203125 degrees.
     let mut smc = crate::smc::tests::m5_pro();
-    let mut status = Ok(());
-    for batch in 0..smc.begin_read(100, &mut status) {
-        smc.read_batch(batch, &mut status);
-    }
-    status.unwrap();
+    smc.read().unwrap();
     let mut second = Second::new();
-    second.tick.continuous_ns = 9_000_000_100;
     let mut machine = MachineValues::new(&mut second, 10);
 
     let calls = crate::allocator_count::allocator_calls_in(|| {
-        fill_machine_temperatures(&mut machine, &smc);
+        fill_machine_temperatures(&mut machine, smc.reading().unwrap().temperatures);
         assert_eq!(0, machine.finish());
     });
 
@@ -452,7 +448,7 @@ fn the_sensor_sweep_keeps_original_keys_bits_missing_values_and_age() {
     );
     assert_eq!(
         detail_value(&second, detail::TEMPERATURE_AGE_NS, 0),
-        Some(9_000_000_000)
+        Some(0)
     );
     let temperature = |key| {
         detail_value(

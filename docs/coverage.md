@@ -11,7 +11,7 @@ in the same second can belong to different processes.
 | --- | --- | --- |
 | [What ran when the Mac froze?](incident-reconstruction.md) | Compare CPU busy time and memory pressure with each App's footprint and CPU. Open the executable group, separate lifetimes by boot and kernel ID, and check starts, image changes, exits and absences. | A short job can escape discovery or have no CPU baseline. An exit notice does not say who killed a process. Verified lifetime CPU, minimums and parent evidence require the [separate exit trial](recording-format.md#optional-exit-evidence). |
 | What filled the disk while the network was busy? | Compare physical reads and writes with non-loopback interface traffic, then inspect process read and write deltas. | The interface scan skips loopback. The ordinary recording lacks volume free space, process network bytes, open files, sockets and endpoints. Disk traffic alone cannot show retained file size or establish which file supplied an upload. |
-| Why did sustained work slow down? | Align load, active clocks, GPU activity, temperatures, fan speeds, thermal state, pressure and power with independently timed units of work. | The hottest sensor can change each second. Its key and the number of usable sensors survive sealing. For individual keys, check the age of the ten-second sweep. [C3](implementation-plan.md#c3-verification) measured progress separately. Correlation alone cannot prove throttling. |
+| Why did sustained work slow down? | Align load, active clocks, GPU activity, temperatures, fan speeds, thermal state, pressure and power with independently timed units of work. | The hottest sensor can change each second. Its key and the number of usable sensors survive sealing. Individual keys are read each second too. [C3](implementation-plan.md#c3-verification) measured progress separately. Correlation alone cannot prove throttling. |
 | Did energy use fall when a job ended? | Compare system watts, GPU watts and attributed energy with the exit notice, elapsed time and presence of each value. | A missing counter or a source failure is a gap. Check the battery reading's age. Only two of the 120 ticks on 0.6.14 refreshed it. |
 
 ## Look up a reading
@@ -87,7 +87,7 @@ inventory and fields seen only in a reference tool's model.
 | Which App uploaded data? | C5 process bytes by direction and interface class. Keep loopback separate. | The [QUIC trial](recording-research.md#quic-over-loopback) saw UDP counts only. Check for duplicate reporting on a flow with both providers. Linking a file to a destination needs [separate evidence](sensitive-detail.md#c7-six-hour-transfer-replay). |
 | Did disk space disappear or was the disk just busy? | C3 free space per APFS container and space in use per volume. For stalls, compare read and write retries with latency. | System and Data share free space. Count it once. Writes cannot identify which volume retained bytes. Retries alone cannot explain a stall. |
 | Which App caused a GPU spike? | A reliable link from a driver client to a process lifetime. | Renderer and tiler activity describe the device. Neither a reused PID nor coalition time establishes ownership. The [known Metal job](implementation-plan.md#gpu-and-power) also fell outside the top ten for CPU and process power. |
-| Which component heated up before the fan accelerated? | A verified map from key to physical sensor for that model. | Compare the same key across fresh sweeps. A peak between sweeps can still be missed. |
+| Which component heated up before the fan accelerated? | A verified map from key to physical sensor for that model. | Compare the same key from second to second. A peak within a second can still be missed. |
 | Did a short process spike in memory before it exited? | C2 peak footprint for the same process lifetime, parent identity, exit status or signal and final CPU evidence. | A lifetime peak can predate the selected interval. A sampled maximum can miss a spike. An exit signal alone cannot identify its sender. |
 | Why did the Mac stay awake? | Power mode and sleep assertions with their validity intervals and verified owners. | A system assertion observed once cannot identify a past owner or quantify its energy cost. |
 
@@ -151,8 +151,7 @@ On 21 December 2026 a private five-minute recording on the M5 Pro preserved
 268 [SMC keys](recording-format.md#device-and-sensor-evidence) per sweep.
 Energy showed the same 257 temperatures and 11 unavailable readings at a held
 second in the 15-minute and one-day views. Compare the same key before and
-after a fan change. Check its age because the individual readings refresh every
-ten seconds. The key alone cannot establish the sensor's physical location.
+after a fan change. The key alone cannot establish the sensor's physical location.
 
 ### Source checks on the M5 Pro
 

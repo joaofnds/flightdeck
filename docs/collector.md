@@ -305,16 +305,14 @@ its [recorded evidence](recording-format.md#device-and-sensor-evidence) before u
 An interface scan, disk scan or battery refresh can fail independently. The collector
 checks for the battery again after 60 seconds of continuous time, including sleep.
 
-The SMC reader checks chip temperatures every tick. On the first tick and every ten
-ticks it also reads the other four-byte float keys beginning with `T`. It reuses that
-tick's chip readings so each key is read once. The same reader polls for process events
-between batches of 16 keys. A failed key leaves other temperatures, fan slots and power
-readings intact. Every 60 ticks it retries a lost connection or incomplete discovery.
+The SMC reader reads every four-byte float key beginning with `T` once each tick. On an
+M5 Pro the reader takes about 5.5 ms of CPU a second for 268 keys, of which reading the
+103 outside the chip each second rather than every ten costs 1.4. The collector polls for process events between batches of 16 keys. A failed key
+leaves other temperatures, fan slots and power readings intact. Every 60 ticks the reader
+retries a lost connection or incomplete discovery.
 
-Each tick carries the last full sweep and its age. After ten seconds of continuous
-time, including sleep, the next tick takes a fresh sweep even if fewer than ten ticks
-have passed. Losing the controller discards the sweep. Detail goes into the tick last
-so a full tick can truncate the sensor list without displacing other measurements.
+Individual temperatures go into the tick last, so a full tick can truncate their list
+without displacing other measurements.
 
 The GPU statistics reader and thermal pressure listener also wait 60 ticks between attempts
 to reconnect. A native call that never returns can still block collection.

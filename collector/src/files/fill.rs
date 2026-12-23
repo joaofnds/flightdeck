@@ -288,8 +288,8 @@ impl SecondFill {
             self.coalition_rows_left_out,
         );
         // Detail comes last so a full tick loses individual sensors before machine totals.
-        if let Some(smc) = &collector.smc {
-            fill_machine_temperatures(&mut machine, smc);
+        if let Some(reading) = collector.smc.as_ref().and_then(crate::smc::Smc::reading) {
+            fill_machine_temperatures(&mut machine, reading.temperatures);
         }
         self.lost_values = machine.finish();
         self.previous = Some(second.tick);
@@ -322,9 +322,7 @@ impl SecondFill {
             self.fill_machine_ioreport(machine, &reading, clock);
         }
         if let Some(reading) = collector.smc.as_ref().and_then(crate::smc::Smc::reading) {
-            if reading.read_this_tick {
-                machine.second.tick.sources |= SOURCE_SMC;
-            }
+            machine.second.tick.sources |= SOURCE_SMC;
             fill_machine_smc(machine, &reading);
         }
         // The battery is read once a minute, so each tick holds the reading while it is fresh,
@@ -2216,11 +2214,10 @@ fn core_order<'a>([fast, slow]: [u32; 2], names: impl ExactSizeIterator<Item = &
         })
 }
 
-fn fill_machine_temperatures(machine: &mut MachineValues<'_>, smc: &crate::smc::Smc) {
-    let Some((age, readings)) = smc.temperatures(machine.second.tick.continuous_ns) else {
-        return;
-    };
-    machine.gauge(detail::TEMPERATURE_AGE_NS, 0, Some(age));
+fn fill_machine_temperatures(machine: &mut MachineValues<'_>, readings: &[(u32, Option<f32>)]) {
+    // A reader leaves out a list whose age is missing, since some recordings repeat a list for
+    // up to ten seconds.
+    machine.push(detail::TEMPERATURE_AGE_NS, 0, 0);
     machine.push(
         detail::TEMPERATURE_COUNT,
         0,
