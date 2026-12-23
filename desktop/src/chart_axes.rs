@@ -1,8 +1,5 @@
-use gpui::{App, Hsla, IntoElement, Pixels, TextRun, Window, canvas, div, font, point};
-use gpui::{prelude::*, px, rgb};
+use gpui::{App, Hsla, Pixels, TextRun, Window, font, point, px, rgb};
 use num_traits::ToPrimitive;
-
-use crate::charts::{MUTED, PLOT_INSETS, Scale};
 
 /// The wall-clock seconds a live chart spans, from `first` for `span` seconds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,25 +44,16 @@ impl TimeWindow {
     }
 }
 
-/// Labelled ticks of one value axis, with the gutter width their longest label needs.
-pub struct AxisLabels {
-    pub width: Pixels,
-    entries: Vec<(f32, String)>,
-}
-
-pub(crate) const LABEL_SIZE: f32 = 12.0;
-/// A label character's width as a share of the label size, as the prototype estimates it.
-const GLYPH_WIDTH: f32 = 0.62;
-/// The same of a time's characters, which are digits and colons.
+/// The size of a time label under a chart.
+pub(crate) const TIME_LABEL_SIZE: f32 = 11.0;
+pub(crate) const TIME_LABEL_COLOR: u32 = crate::live_board::ink::LABEL;
+/// The room right of a plot. A label that needs more is left out rather than cut in half by the
+/// edge of its module.
+const TIME_LABEL_ROOM: f32 = crate::live_board::MODULE_PADDING - 4.0;
+/// A time label character's width as a share of its size, since a time is digits and colons.
 const TIME_GLYPH_WIDTH: f32 = 0.52;
-const GUTTER_PADDING: f32 = 16.0;
-const GUTTER_MIN: f32 = 28.0;
-const GUTTER_MAX: f32 = 128.0;
-/// The gap between a value label and the plot it labels, and the margin beyond the labels.
-const LABEL_GAP: f32 = 7.0;
-/// Where a time label's line starts below the plot, in a row `TIME_ROW_HEIGHT` tall.
+/// Where a time label's line starts below the plot.
 pub(crate) const TIME_LABEL_TOP: f32 = 8.5;
-pub const TIME_ROW_HEIGHT: f32 = 28.0;
 pub(crate) const LABEL_LINE: f32 = 15.0;
 pub(crate) const TIME_LABEL_WIDTH: f32 = 60.0;
 const DAY: u64 = 86_400;
@@ -97,164 +85,39 @@ const TIME_INTERVALS: [u64; 25] = [
     90 * DAY,
 ];
 
-#[must_use]
-pub fn axis_labels(scale: Scale, unit: &str) -> AxisLabels {
-    labels(
-        scale
-            .ticks()
-            .map(|value| (scale.fraction(value), axis_label(value, unit)))
-            .collect(),
-    )
-}
-
-/// Value labels at the given fractions of the plot's height, the lowest first.
-#[must_use]
-pub fn labels(entries: Vec<(f32, String)>) -> AxisLabels {
-    let longest = entries
-        .iter()
-        .map(|(_, label)| label.chars().count())
-        .max()
-        .unwrap_or(0);
-    AxisLabels {
-        width: gutter_width(longest),
-        entries,
-    }
-}
-
-/// The prototype's gutter for a value axis: its longest label's characters at 0.62 of the label
-/// size, plus 16 pixels, kept between 28 and 128 pixels.
-fn gutter_width(characters: usize) -> Pixels {
-    let characters = u16::try_from(characters).map_or(f32::from(u16::MAX), f32::from);
-
-    px((characters * LABEL_SIZE * GLYPH_WIDTH + GUTTER_PADDING).clamp(GUTTER_MIN, GUTTER_MAX))
-}
-
-/// The side of the plot an axis column stands on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AxisSide {
-    Leading,
-    Trailing,
-}
-
-/// Value labels beside a plot of `height`, each centred on its gridline and aligned toward
-/// the plot.
-#[must_use]
-pub fn axis_column(labels: AxisLabels, height: Pixels, side: AxisSide) -> impl IntoElement {
-    let plot = height - PLOT_INSETS.top - PLOT_INSETS.bottom;
-    let mut column = div()
-        .relative()
-        .flex_shrink_0()
-        .w(labels.width)
-        .h(height)
-        .text_size(px(LABEL_SIZE))
-        .line_height(px(LABEL_LINE))
-        .text_color(rgb(MUTED));
-    for (fraction, label) in labels.entries {
-        let entry = div()
-            .absolute()
-            .whitespace_nowrap()
-            .top(PLOT_INSETS.top + plot * (1.0 - fraction) - px(LABEL_LINE / 2.0))
-            .child(label);
-        column = column.child(match side {
-            AxisSide::Leading => entry.right(px(LABEL_GAP)),
-            AxisSide::Trailing => entry.left(px(LABEL_GAP)),
-        });
-    }
-    column
-}
-
-/// How a chart writes the times beneath it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct TimeLook {
-    pub size: f32,
-    pub color: u32,
-    /// The room right of the plot. A label that needs more is left out rather than cut in half,
-    /// none where the chart's surroundings always have room.
-    room: Option<f32>,
-}
-
-impl TimeLook {
-    pub(crate) const PAGE: Self = Self {
-        size: LABEL_SIZE,
-        color: MUTED,
-        room: None,
-    };
-    /// A board's own labels, which stay clear of the edge of their module.
-    pub(crate) const BOARD: Self = Self {
-        size: 11.0,
-        color: crate::live_board::ink::LABEL,
-        room: Some(crate::live_board::MODULE_PADDING - 4.0),
-    };
-
-    pub(crate) fn of(panel: &crate::data::Panel) -> Self {
-        if panel.board.is_some() {
-            Self::BOARD
-        } else {
-            Self::PAGE
-        }
-    }
-
-    /// The labels of `ticks` under a plot `width` wide.
-    pub(crate) fn labels(self, ticks: &[(f32, u64)], width: f32) -> Vec<(f32, String)> {
-        let mut labels = tick_labels(ticks);
-        if let Some(room) = self.room {
-            labels.retain(|(share, label)| {
-                let characters = u16::try_from(label.len()).map_or(f32::MAX, f32::from);
-                let half = characters * self.size * TIME_GLYPH_WIDTH / 2.0;
-                width * *share + half <= width + room
-            });
-        }
-        labels
-    }
+/// The labels of `ticks` under a plot `width` wide.
+pub(crate) fn time_labels(ticks: &[(f32, u64)], width: f32) -> Vec<(f32, String)> {
+    let mut labels = tick_labels(ticks);
+    labels.retain(|(share, label)| {
+        let characters = u16::try_from(label.len()).map_or(f32::MAX, f32::from);
+        let half = characters * TIME_LABEL_SIZE * TIME_GLYPH_WIDTH / 2.0;
+        width * *share + half <= width + TIME_LABEL_ROOM
+    });
+    labels
 }
 
 pub(crate) fn paint_time_labels(
-    (ticks, look): (&[(f32, u64)], TimeLook),
+    ticks: &[(f32, u64)],
     origin: gpui::Point<Pixels>,
     width: Pixels,
     window: &mut Window,
     cx: &mut App,
 ) {
-    for (fraction, label) in look.labels(ticks, f32::from(width)) {
+    for (fraction, label) in time_labels(ticks, f32::from(width)) {
         let x = origin.x + width * fraction;
-        paint_label(&label, look, (point(x, origin.y), width), (window, cx));
+        paint_label(&label, (point(x, origin.y), width), (window, cx));
     }
-}
-
-/// Local wall-clock labels for a plot that starts `left` pixels in from the labels' left edge
-/// and ends `right` pixels before their right edge.
-#[must_use]
-pub fn time_labels_between(
-    time: Option<TimeWindow>,
-    left: Pixels,
-    right: Pixels,
-) -> impl IntoElement {
-    canvas(
-        |_, _, _| (),
-        move |bounds, (), window, cx| {
-            let Some(time) = time else {
-                return;
-            };
-
-            let plot_width = bounds.size.width - left - right;
-            let ticks = time_ticks(time, f32::from(plot_width));
-            let origin = point(bounds.origin.x + left, bounds.origin.y);
-            paint_time_labels((&ticks, TimeLook::PAGE), origin, plot_width, window, cx);
-        },
-    )
-    .size_full()
 }
 
 fn paint_label(
     label: &str,
-    look: TimeLook,
     (center, plot_width): (gpui::Point<Pixels>, Pixels),
     (window, cx): (&mut Window, &mut App),
 ) {
-    let color: Hsla = rgb(look.color).into();
+    let color: Hsla = rgb(TIME_LABEL_COLOR).into();
     let line = window.text_system().shape_line(
         label.to_owned().into(),
-        px(look.size),
+        px(TIME_LABEL_SIZE),
         &[TextRun {
             len: label.len(),
             font: font(".SystemUIFont"),
@@ -480,127 +343,6 @@ pub(crate) fn local_parts(second: u64) -> Option<libc::tm> {
     Some(unsafe { output.assume_init() })
 }
 
-/// Formats an axis value as the approved prototype does: unit-aware scaling and the fewest
-/// digits that separate neighbouring ticks.
-#[must_use]
-pub fn axis_label(value: f32, unit: &str) -> String {
-    let magnitude = value.abs();
-    let (scaled, suffix) = match unit {
-        "GiB" if magnitude < 1.0 => {
-            if magnitude == 0.0 {
-                (value, "B")
-            } else {
-                (value * 1024.0, "MiB")
-            }
-        }
-        "MB/s" if magnitude < 0.001 && magnitude > 0.0 => (value * 1_000_000.0, "B/s"),
-        "MB/s" if magnitude < 1.0 => {
-            if magnitude == 0.0 {
-                (value, "B/s")
-            } else {
-                (value * 1000.0, "kB/s")
-            }
-        }
-        "W" if magnitude > 0.0 && magnitude < 1.0 => (value * 1000.0, "mW"),
-        "GHz" if magnitude < 1.0 => (value * 1000.0, "MHz"),
-        _ => (value, unit),
-    };
-    let (scaled, prefix) = thousands(scaled, suffix);
-    let number = digits(scaled);
-    let suffix = format!("{prefix}{suffix}");
-    if suffix.is_empty() {
-        return number;
-    }
-    if suffix.starts_with('%') {
-        return format!("{number}{suffix}");
-    }
-    format!("{number} {suffix}")
-}
-
-fn thousands(value: f32, unit: &str) -> (f32, &'static str) {
-    let counted = [
-        "",
-        "rpm",
-        "ops/s",
-        "work items",
-        "pps",
-        "/s",
-        "files",
-        "threads",
-        "sockets",
-        "pages/s",
-        "errors/s",
-        "packets/s",
-    ];
-    if !counted.contains(&unit) {
-        return (value, "");
-    }
-    let magnitude = value.abs();
-    if magnitude >= 1_000_000.0 {
-        return (
-            value / 1_000_000.0,
-            if unit.is_empty() { "M" } else { "M " },
-        );
-    }
-    if magnitude >= 1000.0 {
-        return (value / 1000.0, if unit.is_empty() { "k" } else { "k " });
-    }
-    (value, "")
-}
-
-fn digits(value: f32) -> String {
-    let magnitude = value.abs();
-    let mut precision = 0_usize;
-    if magnitude > 0.0 && magnitude < 100.0 {
-        precision = 1;
-        if magnitude < 1.0 {
-            let mut scaled = magnitude;
-            precision = 1;
-            for _ in 0..6 {
-                if scaled >= 1.0 {
-                    break;
-                }
-                scaled *= 10.0;
-                precision += 1;
-            }
-            precision = precision.clamp(2, 6);
-        }
-    }
-    let text = format!("{value:.precision$}");
-    let trimmed = if text.contains('.') {
-        text.trim_end_matches('0').trim_end_matches('.')
-    } else {
-        &text
-    };
-    if trimmed == "-0" {
-        return "0".into();
-    }
-    group(trimmed)
-}
-
-fn group(text: &str) -> String {
-    let (sign, digits) = text
-        .strip_prefix('-')
-        .map_or(("", text), |rest| ("-", rest));
-    let (whole, fraction) = digits
-        .split_once('.')
-        .map_or((digits, None), |(a, b)| (a, Some(b)));
-    if whole.len() <= 3 {
-        return text.to_owned();
-    }
-    let mut grouped = String::with_capacity(whole.len() + whole.len() / 3);
-    for (index, character) in whole.chars().enumerate() {
-        if index > 0 && (whole.len() - index) % 3 == 0 {
-            grouped.push(',');
-        }
-        grouped.push(character);
-    }
-    match fraction {
-        Some(fraction) => format!("{sign}{grouped}.{fraction}"),
-        None => format!("{sign}{grouped}"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -630,29 +372,6 @@ mod tests {
         );
         assert_eq!(text(None, noon + HOUR), "12:00 – now");
         assert_eq!(text(None, noon + DAY), format!("{day} 12:00 – now"));
-    }
-
-    #[test]
-    fn axis_labels_read_like_the_prototype() {
-        // Goal: axis labels carry units and the prototype's scaling.
-        // Method: format representative ticks of each unit family.
-        assert_eq!(axis_label(100.0, "%"), "100%");
-        assert_eq!(axis_label(0.0, "%"), "0%");
-        assert_eq!(axis_label(48.0, "GiB"), "48 GiB");
-        assert_eq!(axis_label(0.0, "GiB"), "0 B");
-        assert_eq!(axis_label(0.5, "GiB"), "512 MiB");
-        assert_eq!(axis_label(20.0, "MB/s"), "20 MB/s");
-        assert_eq!(axis_label(-10.0, "MB/s"), "-10 MB/s");
-        assert_eq!(axis_label(0.0, "MB/s"), "0 B/s");
-        assert_eq!(axis_label(0.25, "MB/s"), "250 kB/s");
-        assert_eq!(axis_label(0.0, "W"), "0 W");
-        assert_eq!(axis_label(0.4, "W"), "400 mW");
-        assert_eq!(axis_label(2.5, "W"), "2.5 W");
-        assert_eq!(axis_label(1500.0, "rpm"), "1.5 k rpm");
-        assert_eq!(axis_label(0.6, "ms"), "0.6 ms");
-        assert_eq!(axis_label(1024.0, "MiB"), "1,024 MiB");
-        assert_eq!(axis_label(0.01, ""), "0.01");
-        assert_eq!(axis_label(-0.05, ""), "-0.05");
     }
 
     #[test]
@@ -731,31 +450,5 @@ mod tests {
 
         assert!(minutes.iter().all(|(_, label)| label.len() == 5));
         assert!(seconds.iter().all(|(_, label)| label.len() == 8));
-    }
-
-    #[test]
-    fn axis_gutters_take_the_prototypes_width_from_the_longest_label() {
-        // Goal: a value axis gutter is as wide as the prototype draws it, so plots and their
-        // time labels line up with it.
-        // Method: build axes from labels of known length and check the width the prototype's
-        // rule gives, which is 7.44 pixels per character plus 16, between 28 and 128.
-        let entries = |texts: &[&str]| -> Vec<(f32, String)> {
-            texts
-                .iter()
-                .map(|text| (0.0, (*text).to_string()))
-                .collect()
-        };
-
-        let files = labels(entries(&["0 files", "20 k files"]));
-        let share = labels(entries(&["0%", "5%"]));
-        let none = labels(Vec::new());
-        let long = labels(entries(&[
-            "a label far longer than any axis would carry, surely",
-        ]));
-
-        assert!((files.width - px(90.4)).abs() < px(0.01));
-        assert!((share.width - px(30.88)).abs() < px(0.01));
-        assert_eq!(none.width, px(28.0));
-        assert_eq!(long.width, px(128.0));
     }
 }

@@ -251,7 +251,7 @@ fn settings_opened_during_an_edit_lead_back_to_it(cx: &mut TestAppContext) {
     assert!(!board.shows("edit-drawer"));
 
     board.page.update(&mut board.context, |page, cx| {
-        page.navigate(crate::live_projection::EVERYTHING_ROUTE, cx);
+        page.navigate(crate::live_dashboards::EVERYTHING_ROUTE, cx);
     });
     board.context.run_until_parked();
     board.focus("apps");
@@ -541,7 +541,7 @@ mod when_it_ends {
         board.press("board-tab-simple");
         assert!(!board.shows("edit-drawer"));
         board.page.update(&mut board.context, |page, cx| {
-            page.navigate(crate::live_projection::EVERYTHING_ROUTE, cx);
+            page.navigate(crate::live_dashboards::EVERYTHING_ROUTE, cx);
         });
         board.context.run_until_parked();
 
@@ -580,10 +580,7 @@ fn the_others_glide_to_the_places_a_change_gives_them(cx: &mut TestAppContext) {
     // drawn at once, then after the glide.
     let mut board = Board::editing(cx, "edit-glide");
     // The Mac that runs this can have its motion reduced, as GitHub's do.
-    board.page.update(&mut board.context, |page, _| {
-        let moving = crate::hardware_motion::HardwareState::new(|| false);
-        page.hardware_state = std::rc::Rc::new(moving);
-    });
+    board.context.update(|_, cx| cx.set_reduce_motion(false));
     board.focus("board-cpu");
     let top = |board: &mut Board| {
         let bounds = board.context().debug_bounds("edit-module:board-memory");

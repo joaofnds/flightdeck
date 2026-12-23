@@ -22,7 +22,7 @@ Local builds use the bundle identifier `dev.flightdeck.desktop.build`. The relea
 workflow accepts only the bundle built by the check on `main` with the release identifier
 `dev.flightdeck.desktop`. The recipes also work without mise under Rust 1.98.0.
 
-The bundle includes the app, its helpers and schematic artwork. On launch the app
+The bundle includes the app and its helpers. On launch the app
 starts the collector and shows the last fifteen minutes of live readings. Quitting
 from the menu bar asks the collector to seal its last file and stop. The app kills
 the collector if it hasn't exited within five seconds. **File → Open Recording**
@@ -30,8 +30,8 @@ opens another recording read-only.
 
 The UI uses GPUI's Metal rendering without a browser runtime. Its separate Cargo
 workspace and lockfile keep UI dependencies apart from the recording core.
-[Desktop usage and architecture](desktop/README.md) describes the resource pages,
-source controls, bounded queries, development checks and performance tools.
+[Desktop usage and architecture](desktop/README.md) describes the dashboards,
+the commands that drive them, development checks and performance tools.
 [Architecture and contributor map](docs/architecture.md) explains the processes,
 data flow and window restoration, with diagrams and links to the implementation and behavioral
 tests.

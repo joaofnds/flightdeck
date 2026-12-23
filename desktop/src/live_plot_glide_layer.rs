@@ -85,9 +85,8 @@ impl Layer for NativeLayer {
 
     fn start(&self, scene: &Scene<'_>, travel: &Travel) -> bool {
         let canvas = scene.canvas;
-        let look = crate::chart_axes::TimeLook::of(scene.subject.panel);
         let curves = picture::picture(&scene.subject, canvas, &self.spaces);
-        let labels = picture::labels_picture((&scene.labels, look), canvas, &self.spaces);
+        let labels = picture::labels_picture(&scene.labels, canvas, &self.spaces);
         let (Some(curves), Some(labels)) = (curves, labels) else {
             return false;
         };

@@ -309,7 +309,10 @@ pub(crate) fn names_readable(widths: &[f32], width_max: f32) -> bool {
 }
 
 /// Bytes counted in powers of two, as memory is.
-fn binary_bytes(bytes: f64) -> String {
+pub(crate) fn binary_bytes(bytes: f64) -> String {
+    if bytes == 0.0 {
+        return "0 KB".into();
+    }
     let Some(megabytes) = (bytes / 1_048_576.0).to_f32() else {
         return "–".into();
     };

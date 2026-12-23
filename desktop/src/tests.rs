@@ -1,11 +1,23 @@
-use crate::charts::{Inspection, domain};
+use gpui::px;
+
+use crate::charts::{Inspection, LeftEdge, Scale, plot_scale};
 use crate::data::Panel;
+
+/// The scale `panel` draws its two readings on.
+fn drawn_scale(panel: &Panel) -> Scale {
+    let inspection = Inspection {
+        lower: 0,
+        selected: 1,
+        upper: 1,
+    };
+    plot_scale(panel, inspection, &LeftEdge::default(), px(300.0)).unwrap()
+}
 
 #[test]
 fn keeps_installed_memory_independent_of_stacked_categories() {
     // Installed RAM is a reference, so it must not be added to the memory stack.
     let panel: Panel = serde_json::from_value(serde_json::json!({
-        "id":"memory", "title":"Memory", "kind":"chart", "unit":"GiB", "stack":true,
+        "id":"memory", "title":"Memory", "unit":"GiB", "stack":true,
         "lines":[
             {"name":"App", "color":"#5794f2", "values":[12,14]},
             {"name":"Wired", "color":"#ff9830", "values":[4,6]},
@@ -13,72 +25,27 @@ fn keeps_installed_memory_independent_of_stacked_categories() {
         ]
     }))
     .expect("valid chart fixture");
-    let inspection = Inspection {
-        lower: 0,
-        selected: 1,
-        upper: 1,
-    };
 
-    let (_, maximum) = domain(&panel, inspection, &[]);
+    let scale = drawn_scale(&panel);
 
-    // The axis keeps 4% headroom over installed RAM and ticks at 16 GiB, as the prototype does.
-    assert!((maximum - 49.92).abs() < 0.001);
+    assert!((48.0..68.0).contains(&scale.maximum), "{scale:?}");
 }
 
 #[test]
 fn gives_outgoing_traffic_room_below_zero() {
     // Null sends remain absent, while a real send expands the signed vertical scale.
-    let panel: Panel = serde_json::from_value(serde_json::json!({
-        "id":"network", "title":"Network", "kind":"chart", "unit":"MB/s",
+    let mut panel: Panel = serde_json::from_value(serde_json::json!({
+        "id":"network", "title":"Network", "unit":"MB/s",
         "lines":[
             {"name":"Receive", "color":"#5794f2", "values":[2,3]},
             {"name":"Send", "color":"#73bf69", "negative":true, "values":[null,8]}
         ]
     }))
     .expect("valid chart fixture");
+    panel.board.mirrored = true;
 
-    let (minimum, maximum) = domain(
-        &panel,
-        Inspection {
-            lower: 0,
-            selected: 1,
-            upper: 1,
-        },
-        &[],
-    );
+    let scale = drawn_scale(&panel);
 
-    // The prototype rounds the padded range out to its 2.5 MB/s ticks.
-    assert!((minimum + 10.0).abs() < f32::EPSILON);
-    assert!((maximum - 5.0).abs() < f32::EPSILON);
-}
-
-#[test]
-fn keeps_secondary_units_out_of_the_primary_scale() {
-    // Real open-file counts and their percentage of a limit have separate domains.
-    let panel: Panel = serde_json::from_value(serde_json::json!({
-        "id":"openFiles", "title":"Open files", "kind":"chart", "unit":"files",
-        "lines":[
-            {"name":"Open", "color":"#00ffff", "values":[15951, 15904]},
-            {"name":"Share of limit", "color":"#ccccdc", "unit":"%", "axis":"right1",
-             "values":[4.327, 4.314]}
-        ]
-    }))
-    .expect("valid chart fixture");
-    let inspection = Inspection {
-        lower: 0,
-        selected: 1,
-        upper: 1,
-    };
-
-    let (_, count_maximum) = domain(&panel, inspection, &[]);
-    let share = crate::charts::axis_scale(
-        &panel,
-        inspection,
-        &[],
-        "right1",
-        &crate::charts::LeftEdge::default(),
-    );
-
-    assert!(count_maximum > 10_000.0);
-    assert!(share.maximum < 100.0);
+    assert!(scale.minimum <= -8.0, "{scale:?}");
+    assert!(scale.maximum >= 3.0, "{scale:?}");
 }

@@ -11,7 +11,6 @@ use crate::live_board_arrange::Grip;
 use crate::live_chart_view::happened_view::HAPPENED_TITLE;
 use crate::live_chart_view::sensors_view::SENSORS_TITLE;
 use crate::live_chart_view::simple_view::flow_view::FLOW_TITLE;
-use crate::live_chart_view::this_mac_view::THIS_MAC_TITLE;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_graphs::module_id;
 
@@ -101,7 +100,7 @@ impl LiveDashboard {
             (Some(graph), _) => graph.title.clone(),
             (None, Module::Flow) => FLOW_TITLE.into(),
             (None, Module::Happened) => HAPPENED_TITLE.into(),
-            (None, Module::ThisMac) => THIS_MAC_TITLE.into(),
+            (None, Module::ThisMac) => self.this_mac_title().into(),
             (None, Module::Sensors) => SENSORS_TITLE.into(),
             (None, _) => "Table of Apps".into(),
         }

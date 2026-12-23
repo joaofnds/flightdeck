@@ -4,7 +4,6 @@ use num_traits::ToPrimitive;
 
 use crate::charts::board::Limit;
 use crate::live_thermal_pressure::thermal_pressure_level_text;
-use crate::live_views::pressure_level_text;
 
 /// How a chart's readings read, each given in the chart's own unit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,6 +165,16 @@ impl Format {
                 unreachable!("no axis measures a state")
             }
         }
+    }
+}
+
+/// macOS's name for the memory pressure `level`, or "Unavailable" where the collector read none.
+fn pressure_level_text(level: Option<u64>) -> &'static str {
+    match level {
+        Some(0) => "Normal",
+        Some(1) => "Warning",
+        Some(2) => "Critical",
+        _ => "Unavailable",
     }
 }
 

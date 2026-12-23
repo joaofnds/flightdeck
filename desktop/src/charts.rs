@@ -23,60 +23,19 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
-    Background, Bounds, IntoElement, Path, PathBuilder, Pixels, Point, Window, canvas, fill,
-    linear_color_stop, linear_gradient, point, prelude::*, px, rgb, size,
+    Bounds, IntoElement, Path, Pixels, Point, Window, canvas, fill, point, prelude::*, px, rgb,
+    size,
 };
 
-pub use crate::chart_axes::{AxisSide, TimeWindow, axis_column, axis_labels};
+pub use crate::chart_axes::TimeWindow;
 use crate::data::{Panel, Thinning};
 
 pub const BLUE: u32 = 0x0057_94f2;
-pub const GREEN: u32 = 0x0073_bf69;
-pub const GRID: u32 = 0x0028_2a2e;
-/// Card and divider borders: the prototype's text colour at 12% over its panels.
-pub const LINE: u32 = 0x002a_2c33;
 pub const MUTED: u32 = 0x009a_9aa6;
 pub const ORANGE: u32 = 0x00ff_9830;
-pub const PANEL: u32 = 0x0018_1b1f;
 /// The ring drawn around a focused control, which holds 3:1 over every fill beneath it.
 pub const FOCUS_RING: u32 = 0x008a_b4ff;
-pub const PURPLE: u32 = 0x00b8_77d9;
-pub const RED: u32 = 0x00f2_495c;
 pub const TEXT: u32 = 0x00cc_ccdc;
-pub const YELLOW: u32 = 0x00f2_cc0c;
-/// Green at 0%, yellow at 50% and red at 100%, as the prototype blends them.
-const UTILIZATION_SCALE: [(f32, f32, f32); 3] = [
-    (115.0, 191.0, 105.0),
-    (250.0, 222.0, 42.0),
-    (242.0, 73.0, 92.0),
-];
-
-/// The colour of a utilization percentage, which every CPU chart takes from here so that a
-/// core's bar and the heatmap cell for the same reading are the same colour.
-#[must_use]
-pub fn utilization_color(percent: f64) -> gpui::Rgba {
-    let Some(position) = num_traits::ToPrimitive::to_f32(&(percent.clamp(0.0, 100.0) / 50.0))
-    else {
-        unreachable!("A clamped percentage fits f32");
-    };
-    let stop = position.floor().min(1.0);
-    let fraction = position - stop;
-    let (from, to) = if stop < 1.0 {
-        (UTILIZATION_SCALE[0], UTILIZATION_SCALE[1])
-    } else {
-        (UTILIZATION_SCALE[1], UTILIZATION_SCALE[2])
-    };
-    let channel = |from: f32, to: f32| {
-        let Some(value) = num_traits::ToPrimitive::to_u32(&(from + (to - from) * fraction).round())
-        else {
-            unreachable!("A blend of two channels stays within 0 to 255");
-        };
-        value
-    };
-
-    rgb(channel(from.0, to.0) << 16 | channel(from.1, to.1) << 8 | channel(from.2, to.2))
-}
-
 pub const PLOT_INSETS: gpui::Edges<Pixels> = gpui::Edges {
     top: px(12.0),
     right: px(8.0),
@@ -94,10 +53,9 @@ pub struct Inspection {
 pub fn plot_without_cursor(
     panel: Rc<Panel>,
     inspection: Inspection,
-    hidden: Rc<Vec<String>>,
     measured: Rc<Cell<Bounds<Pixels>>>,
     (time, look): (Option<TimeWindow>, crate::live_plot::Look),
-    (edge, scales): (Rc<LeftEdge>, Rc<Scales>),
+    (edge, scale): (Rc<LeftEdge>, Option<Scale>),
     (held_curves, frame, turn): (
         Rc<HeldCurves>,
         crate::live_plot::Frame,
@@ -114,44 +72,37 @@ pub fn plot_without_cursor(
             measured.set(axis);
             let moving = plot_bounds(axis);
             crate::render_evidence::chart(&panel, inspection, chart, window);
-            if framed && matches!(panel.kind.as_str(), "line" | "self-chart") {
-                paint_grid(chart, scales["left"], GridInk::of(&panel), window);
+            if let Some(scale) = scale.filter(|_| framed) {
+                paint_grid(chart, scale, window);
             }
-            if let Some(turn) = &turn {
+            if let (Some(turn), Some(scale)) = (&turn, scale) {
                 let subject = picture::Subject {
                     panel: &panel,
                     inspection,
-                    hidden: &hidden,
                     edge: &edge,
-                    scales: &scales,
+                    scale,
                     grid: &[],
                 };
                 if turn.paint(chart, &subject, window) {
                     return;
                 }
             }
-            if let Some(time) = time.filter(|_| framed && draws_time_axis(&panel)) {
-                paint_time_axis((&panel, time), (chart, moving), window, cx);
+            if let Some(time) = time.filter(|_| framed) {
+                paint_time_axis(time, (chart, moving), window, cx);
             }
             let clip = plot_clip(&panel, chart, frame);
-            clip_plot(clip, window, |window| match panel.kind.as_str() {
-                "timeline" => paint_timeline(&panel, chart, inspection, &hidden, (window, cx)),
-                "cores" => {
-                    let levels = panel.board.as_ref().map(|board| board.form.core_levels());
-                    cores::paint_cores(&panel, levels.unwrap_or_default(), chart, window);
+            clip_plot(clip, window, |window| match (&panel.board.form, scale) {
+                (board::BoardForm::States(rows), _) => {
+                    states::paint_states(&panel, rows, (chart, inspection), (window, cx));
                 }
-                "heatmap" => paint_heatmap(&panel, chart, inspection, &hidden, window),
-                "core-bars" | "pressure" => paint_bars(&panel, chart, inspection, &hidden, window),
-                _ => {
-                    paint_lines(
-                        &panel,
-                        moving,
-                        inspection,
-                        &hidden,
-                        (&held_curves, &edge, &scales),
-                        window,
-                    );
+                (board::BoardForm::Cores(levels), _) => {
+                    cores::paint_cores(&panel, levels, chart, window);
                 }
+                (board::BoardForm::Lines, Some(scale)) => {
+                    let held = (&*held_curves, &*edge, scale);
+                    paint_lines(&panel, moving, inspection, held, window);
+                }
+                (board::BoardForm::Lines, None) => unreachable!("a chart of lines has a scale"),
             });
         },
     )
@@ -159,25 +110,19 @@ pub fn plot_without_cursor(
     .h_full()
 }
 
-/// A chart of states on a page of its own shares the times under the chart above it.
-fn draws_time_axis(panel: &Panel) -> bool {
-    panel.kind != "timeline" || panel.board.is_some()
-}
-
 /// The times beneath `chart` and their lines across it, both carried with `moving`.
 fn paint_time_axis(
-    (panel, time): (&Panel, TimeWindow),
+    time: TimeWindow,
     (chart, moving): (Bounds<Pixels>, Bounds<Pixels>),
     window: &mut Window,
     cx: &mut gpui::App,
 ) {
     let width = moving.size.width;
     let ticks = crate::chart_axes::time_ticks(time, f32::from(width));
-    let look = crate::chart_axes::TimeLook::of(panel);
     let origin = point(moving.origin.x, chart.bottom());
-    crate::chart_axes::paint_time_labels((&ticks, look), origin, width, window, cx);
+    crate::chart_axes::paint_time_labels(&ticks, origin, width, window, cx);
     clip_plot(chart, window, |window| {
-        paint_time_grid(moving, &ticks, GridInk::of(panel), window);
+        paint_time_grid(moving, &ticks, window);
     });
 }
 
@@ -219,14 +164,10 @@ pub(crate) fn incoming_span(
     (span > 1 && remaining > 0.0).then_some((extra, remaining.min(1.0)))
 }
 
-/// The inspection a plot of `panel` draws. Bars draw the selected reading, and every other
-/// kind draws the readings in view whatever is selected, so a hover leaves its plot as it was.
+/// The inspection a plot draws: the readings in view, whatever is selected, so a hover leaves its
+/// plot as it was.
 #[must_use]
-pub fn plot_inspection(panel: &Panel, inspection: Inspection) -> Inspection {
-    if matches!(panel.kind.as_str(), "core-bars" | "pressure") {
-        return inspection;
-    }
-
+pub fn plot_inspection(inspection: Inspection) -> Inspection {
     Inspection {
         selected: inspection.upper,
         ..inspection
@@ -266,50 +207,23 @@ pub fn number(value: usize) -> f32 {
     }
 }
 
-/// The colors of a plot's grid.
-#[derive(Clone, Copy)]
-struct GridInk {
-    value: gpui::Rgba,
-    zero: gpui::Rgba,
-    time: gpui::Rgba,
-}
-
-impl GridInk {
-    fn of(panel: &Panel) -> Self {
-        if panel.board.is_some() {
-            return Self {
-                value: rgb(board::GRID),
-                zero: rgb(board::GRID_ZERO),
-                time: rgb(board::GRID_TIME),
-            };
-        }
-
-        Self {
-            value: rgb(GRID),
-            zero: alpha(TEXT, 0.12),
-            time: alpha(GRID, 0.55),
-        }
-    }
-}
-
-fn paint_grid(bounds: Bounds<Pixels>, scale: Scale, ink: GridInk, window: &mut Window) {
+fn paint_grid(bounds: Bounds<Pixels>, scale: Scale, window: &mut Window) {
     let hairline = px(1.0 / window.scale_factor());
     for value in scale.ticks() {
         let y = bounds.bottom() - bounds.size.height * scale.fraction(value);
-        let color = if value == 0.0 { ink.zero } else { ink.value };
+        let color = if value == 0.0 {
+            board::GRID_ZERO
+        } else {
+            board::GRID
+        };
         window.paint_quad(fill(
             Bounds::new(point(bounds.origin.x, y), size(bounds.size.width, hairline)),
-            color,
+            rgb(color),
         ));
     }
 }
 
-fn paint_time_grid(
-    bounds: Bounds<Pixels>,
-    ticks: &[(f32, u64)],
-    ink: GridInk,
-    window: &mut Window,
-) {
+fn paint_time_grid(bounds: Bounds<Pixels>, ticks: &[(f32, u64)], window: &mut Window) {
     let hairline = px(1.0 / window.scale_factor());
     for (fraction, _) in ticks.iter().take(64) {
         window.paint_quad(fill(
@@ -320,7 +234,7 @@ fn paint_time_grid(
                 ),
                 size(hairline, bounds.size.height),
             ),
-            ink.time,
+            rgb(board::GRID_TIME),
         ));
     }
 }
@@ -329,8 +243,7 @@ fn paint_lines(
     panel: &Panel,
     bounds: Bounds<Pixels>,
     inspection: Inspection,
-    hidden: &[String],
-    (held_curves, edge, scales): (&HeldCurves, &LeftEdge, &Scales),
+    (held_curves, edge, scale): (&HeldCurves, &LeftEdge, Scale),
     window: &mut Window,
 ) {
     let right = window.content_mask().bounds.right();
@@ -339,8 +252,7 @@ fn paint_lines(
             panel,
             bounds,
             inspection,
-            hidden,
-            scales,
+            scale,
             |line, values, geometry| {
                 edge.curves(line, panel, values, geometry, |curve| {
                     #[cfg(test)]
@@ -357,15 +269,13 @@ fn prepare_lines(
     panel: &Panel,
     bounds: Bounds<Pixels>,
     inspection: Inspection,
-    hidden: &[String],
     paint: impl FnMut(&crate::data::Line, &[Option<(f32, f32)>], &Geometry<'_>),
 ) {
     prepare_lines_on_axes(
         panel,
         bounds,
         inspection,
-        hidden,
-        &scales(panel, inspection, hidden, &LeftEdge::default(), None),
+        readings_scale(panel, inspection),
         paint,
     );
 }
@@ -374,16 +284,14 @@ fn prepare_lines_on_axes(
     panel: &Panel,
     bounds: Bounds<Pixels>,
     inspection: Inspection,
-    hidden: &[String],
-    scales: &Scales,
+    scale: Scale,
     mut paint: impl FnMut(&crate::data::Line, &[Option<(f32, f32)>], &Geometry<'_>),
 ) {
     let clock = panel_clock(panel);
     let partial_spans = clock.map_or_else(Vec::new, |clock| {
-        prepare_lines_partial_spans(panel, inspection, hidden, clock, bounds.size.width)
+        prepare_lines_partial_spans(panel, inspection, clock, bounds.size.width)
     });
-    stacked_lines(panel, inspection, hidden, |line, values| {
-        let scale = scales[line.axis.as_deref().unwrap_or("left")];
+    stacked_lines(panel, inspection, |line, values| {
         let geometry = Geometry {
             bounds,
             minimum: scale.minimum,
@@ -408,7 +316,6 @@ fn prepare_lines_on_axes(
 fn prepare_lines_partial_spans(
     panel: &Panel,
     inspection: Inspection,
-    hidden: &[String],
     clock: ReadingClock,
     width: Pixels,
 ) -> Vec<u64> {
@@ -419,7 +326,7 @@ fn prepare_lines_partial_spans(
     let stack: Vec<_> = panel
         .lines
         .iter()
-        .filter(|line| !hidden.contains(&line.name) && stacked(panel, line))
+        .filter(|line| stacked(panel, line))
         .collect();
     if stack.is_empty() {
         return Vec::new();
@@ -460,16 +367,12 @@ fn prepare_lines_partial_spans(
 fn stacked_lines(
     panel: &Panel,
     inspection: Inspection,
-    hidden: &[String],
     mut visit: impl FnMut(&crate::data::Line, &[Option<(f32, f32)>]),
 ) {
     assert!(inspection.upper < crate::data::LIVE_SAMPLE_LIMIT);
     let mut previous = [0.0; crate::data::LIVE_SAMPLE_LIMIT];
     let mut values = Vec::new();
     for line in &panel.lines {
-        if hidden.contains(&line.name) {
-            continue;
-        }
         let stacked = stacked(panel, line);
         let readings = (inspection.lower..=inspection.upper).map(|index| {
             let value = line.values.get(index).copied().flatten()?;
@@ -582,7 +485,6 @@ fn paint_line_runs_curves(
 /// span mean each point stands for.
 #[derive(Debug)]
 struct Curve {
-    dash_phase: Pixels,
     readings: Vec<CurveReading>,
     points: Vec<RunPoint>,
 }
@@ -610,7 +512,6 @@ fn run_curves(
             })
             .collect();
         return vec![Curve {
-            dash_phase: Pixels::ZERO,
             readings: Vec::new(),
             points,
         }];
@@ -727,7 +628,6 @@ fn finish_curve(
         .collect();
 
     curves.push(Curve {
-        dash_phase: Pixels::ZERO,
         readings: std::mem::take(readings),
         points,
     });
@@ -795,7 +695,7 @@ const _: () = {
 
 /// The least room a point of a line has on its plot, in pixels. Closer points draw each swing
 /// between seconds and pile into a block of colour. At four pixels a plot 240 to 359 pixels wide
-/// over fifteen minutes, as the Overview's CPU card was in the windows measured, draws a point
+/// over fifteen minutes, as the CPU card was in the windows measured, draws a point
 /// for every fifteen seconds, a line as calm as the dashboards that keep a reading every fifteen
 /// seconds (`docs/chart-research.md`).
 const POINT_SPACING_PIXELS_MIN: f64 = 4.0;
@@ -927,7 +827,7 @@ fn paint_curve(
 
 /// Only lines scroll continuously between ticks.
 pub(crate) fn slides(panel: &Panel) -> bool {
-    panel.kind == "line"
+    panel.board.form == board::BoardForm::Lines
 }
 
 /// The paths of `curve`, including isolated points: those `frame` holds for the curve
@@ -942,17 +842,13 @@ fn held_curve_paths(
 ) -> CurvePaths {
     assert!(!curve.points.is_empty());
     let look = CurveLook::of(line, panel);
-    let Curve {
-        readings,
-        points,
-        dash_phase,
-    } = curve;
+    let Curve { readings, points } = curve;
     let Some(frame) = frame else {
-        return curve_paths(look, &points, geometry.bounds, dash_phase);
+        return curve_paths(look, &points, geometry.bounds);
     };
     // The points of a chart with no clock stand at no second, so no move finds them again.
     let Some(clock) = geometry.clock() else {
-        return curve_paths(look, &points, geometry.bounds, dash_phase);
+        return curve_paths(look, &points, geometry.bounds);
     };
     assert_eq!(readings.len(), points.len());
 
@@ -962,7 +858,6 @@ fn held_curve_paths(
         visible.size.width = frame.right - visible.left();
     }
     let shape = CurveShape {
-        dash_phase,
         line: line.legend_id.as_ref().unwrap_or(&line.name).clone(),
         readings,
         look,
@@ -975,9 +870,7 @@ fn held_curve_paths(
         first: window.first,
         origin: geometry.bounds.origin,
     };
-    frame.paths(shape, place, || {
-        curve_paths(look, &points, visible, dash_phase)
-    })
+    frame.paths(shape, place, || curve_paths(look, &points, visible))
 }
 
 /// How a line's curve is drawn, whatever its points.
@@ -988,85 +881,43 @@ struct CurveLook {
     /// The color of the stroke.
     ink: u32,
     width: f32,
-    dashed: bool,
     /// Whether the curve bends as the layers of a stack do, so it lies exactly on one.
     layered: bool,
-    /// The opacity of the area beneath the curve at the plot's top.
+    /// The opacity of the area beneath the curve.
     opacity: f32,
-    shade: Shade,
-}
-
-/// How the opacity of a curve's area changes over the plot's height.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Shade {
-    /// The same from the curve to its base.
-    Flat,
-    /// Full at the plot's top and nothing at its bottom.
-    FadingDown,
-    /// Full at the plot's bottom, for an area that hangs from its axis.
-    FadingUp,
 }
 
 impl CurveLook {
+    /// A stack hides the grid behind it, so its layers are opaque and a thin line parts each from
+    /// the next. The line over it is the whole Mac's, which is its top.
     fn of(line: &crate::data::Line, panel: &Panel) -> Self {
-        let stacked = stacked(panel, line);
-        let default_opacity = if stacked { 0.45 } else { 0.12 };
         let tint = color(&line.color);
-        let dashed = line.dashed == Some(true);
-        let look = Self {
+        let alone = Self {
             tint,
             ink: tint,
-            width: if dashed {
-                1.5
-            } else if stacked {
-                1.1
-            } else {
-                1.8
-            },
-            dashed,
-            layered: stacked,
-            opacity: line.fill.or(panel.fill).unwrap_or(default_opacity),
-            shade: if line.negative == Some(true) {
-                Shade::FadingUp
-            } else {
-                Shade::FadingDown
-            },
+            width: 1.5,
+            layered: false,
+            opacity: line.fill.or(panel.fill).unwrap_or_default(),
         };
-        if panel.board.is_some() {
-            look.on_board(stacked, panel.stack == Some(true))
-        } else {
-            look
-        }
-    }
-
-    /// A stack on a board hides the grid behind it, so its layers are opaque and a thin line
-    /// parts each from the next. The line over it is the whole Mac's, which is its top.
-    fn on_board(self, stacked: bool, over_stack: bool) -> Self {
-        if stacked {
+        if stacked(panel, line) {
             return Self {
                 ink: board::SEPARATOR,
                 width: 0.5,
+                layered: true,
                 opacity: 1.0,
-                shade: Shade::Flat,
-                ..self
+                ..alone
             };
         }
-
-        if over_stack {
+        if panel.stack == Some(true) {
             return Self {
                 width: 1.25,
                 layered: true,
                 opacity: 0.0,
-                shade: Shade::Flat,
-                ..self
+                ..alone
             };
         }
 
-        Self {
-            width: 1.5,
-            shade: Shade::Flat,
-            ..self
-        }
+        alone
     }
 }
 
@@ -1077,48 +928,12 @@ use trace::curve_paths;
 #[path = "charts_picture.rs"]
 pub(crate) mod picture;
 
-/// The prototype fades every area from its full opacity at the plot's top to nothing at the
-/// plot's bottom, however tall the area is. A gradient spans the bounds of the path it fills,
-/// `area` here, so each end takes the opacity the plot-wide fade has at that height.
-fn curve_fill(look: CurveLook, plot: Bounds<Pixels>, area: Bounds<Pixels>) -> Background {
-    let fade = |y: Pixels| {
-        let depth = ((y - plot.origin.y) / plot.size.height).clamp(0.0, 1.0);
-        let level = match look.shade {
-            Shade::Flat => 1.0,
-            Shade::FadingDown => 1.0 - depth,
-            Shade::FadingUp => depth,
-        };
-        alpha(look.tint, look.opacity * level)
-    };
-
-    if look.shade == Shade::Flat {
-        return fade(area.top()).into();
-    }
-    linear_gradient(
-        180.0,
-        linear_color_stop(fade(area.top()), 0.0),
-        linear_color_stop(fade(area.bottom()), 1.0),
-    )
-}
-
-/// The tessellation of `builder`, or `None`, reported, where lyon refuses the path.
-fn built_path(builder: PathBuilder) -> Option<Path<Pixels>> {
-    match builder.build() {
-        Ok(path) => Some(path),
-        Err(error) => {
-            eprintln!("chart path: {error}");
-            None
-        }
-    }
-}
-
 /// The paths of one curve: its tessellated stroke, and the area beneath it with its fill.
 #[derive(Clone)]
 struct CurvePaths {
-    dash_phases: Rc<[Pixels]>,
     dot: Option<Point<Pixels>>,
     stroke: Option<Path<Pixels>>,
-    area: Option<(Path<Pixels>, Background)>,
+    area: Option<(Path<Pixels>, gpui::Rgba)>,
 }
 
 impl CurvePaths {
@@ -1134,7 +949,6 @@ impl CurvePaths {
         };
 
         Self {
-            dash_phases: Rc::clone(&self.dash_phases),
             dot: self.dot.map(|position| position + offset),
             stroke: self.stroke.as_ref().map(moved),
             area: self.area.as_ref().map(|(path, fill)| (moved(path), *fill)),
@@ -1233,7 +1047,6 @@ impl CurveFrame<'_> {
 /// seconds its window spans. Two curves of one shape differ only by a move.
 #[derive(PartialEq)]
 struct CurveShape {
-    dash_phase: Pixels,
     line: String,
     readings: Vec<CurveReading>,
     look: CurveLook,
@@ -1491,8 +1304,7 @@ struct RunPoint {
     bottom: gpui::Point<Pixels>,
 }
 
-/// One axis of a chart: its bounds and the spacing of its labelled ticks, chosen as the approved
-/// prototype chooses them.
+/// The value axis of a chart: its bounds and the spacing of its labelled ticks.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Scale {
     pub minimum: f32,
@@ -1501,7 +1313,7 @@ pub struct Scale {
 }
 
 impl Scale {
-    pub(crate) fn toward(self, target: Self, progress: f32, unit: &str) -> Self {
+    pub(crate) fn toward(self, target: Self, progress: f32) -> Self {
         if self == target || progress <= 0.0 {
             return self;
         }
@@ -1522,15 +1334,11 @@ impl Scale {
         };
         let minimum = limit(self.minimum, target.minimum);
         let maximum = limit(self.maximum, target.maximum);
-        let step = if unit == "GiB" {
-            binary_step((maximum - minimum) / 3.0)
-        } else {
-            decimal_step(maximum - minimum)
-        };
+        // Only a chart's ends are labelled, so a step between two scales' would flash by.
         Self {
             minimum,
             maximum,
-            step,
+            step: target.step,
         }
     }
 
@@ -1548,49 +1356,28 @@ impl Scale {
     }
 }
 
-pub(crate) type Scales = std::collections::BTreeMap<String, Scale>;
-
-/// The grid, labels, strokes and fills share the same projection for a frame. `board_width` is how
-/// wide a board draws the plot, none for a chart of a page.
-pub(crate) fn scales(
+/// The scale of a chart of lines drawn `width` wide, which its grid, labels, strokes and fills
+/// share for a frame. None for a chart of rows, which measures nothing up its side.
+pub(crate) fn plot_scale(
     panel: &Panel,
     inspection: Inspection,
-    hidden: &[String],
     edge: &LeftEdge,
-    board_width: Option<Pixels>,
-) -> Scales {
-    let mut scales = Scales::new();
-    if matches!(panel.kind.as_str(), "timeline" | "cores") {
-        return scales;
+    width: Pixels,
+) -> Option<Scale> {
+    if panel.board.form != board::BoardForm::Lines {
+        return None;
     }
-    if let (Some(board), Some(width)) = (&panel.board, board_width) {
-        let drawn = scales_drawn_extent(panel, inspection, hidden, width);
-        let (low, high) = edge.extent("left", drawn);
-        scales.insert("left".into(), board.scale(low, high));
-        return scales;
-    }
-    let axes = panel.lines.iter().filter_map(|line| line.axis.as_deref());
-    for axis in std::iter::once("left").chain(axes) {
-        if !scales.contains_key(axis) {
-            scales.insert(
-                axis.to_owned(),
-                axis_scale(panel, inspection, hidden, axis, edge),
-            );
-        }
-    }
-    scales
+
+    let drawn = plot_scale_extent(panel, inspection, width);
+    let (low, high) = edge.extent(drawn);
+    Some(panel.board.scale(low, high))
 }
 
-/// The range of the points the lines of a board's chart draw on a plot `width` wide. A second far
+/// The range of the points the lines of a chart draw on a plot `width` wide. A second far
 /// above the mean its span draws at would leave most of the plot empty.
-fn scales_drawn_extent(
-    panel: &Panel,
-    inspection: Inspection,
-    hidden: &[String],
-    width: Pixels,
-) -> (f32, f32) {
+fn plot_scale_extent(panel: &Panel, inspection: Inspection, width: Pixels) -> (f32, f32) {
     if panel_clock(panel).is_none() {
-        return axis_extent(panel, inspection, hidden, "left");
+        return readings_extent(panel, inspection);
     }
 
     // The points are read before they have heights, so any scale does.
@@ -1601,152 +1388,22 @@ fn scales_drawn_extent(
     };
     let bounds = Bounds::new(gpui::Point::default(), size(width, px(1.0)));
     let mut extent = (0.0_f32, 0.0_f32);
-    prepare_lines_on_axes(
-        panel,
-        bounds,
-        inspection,
-        hidden,
-        &Scales::from([("left".into(), any)]),
-        |_, values, geometry| {
-            paint_line_runs_curves(values, geometry, |curve| {
-                for reading in &curve.readings {
-                    extent.0 = extent.0.min(reading.top).min(reading.bottom);
-                    extent.1 = extent.1.max(reading.top).max(reading.bottom);
-                }
-            });
-        },
-    );
+    prepare_lines_on_axes(panel, bounds, inspection, any, |_, values, geometry| {
+        paint_line_runs_curves(values, geometry, |curve| {
+            for reading in &curve.readings {
+                extent.0 = extent.0.min(reading.top).min(reading.bottom);
+                extent.1 = extent.1.max(reading.top).max(reading.bottom);
+            }
+        });
+    });
     extent
 }
 
-/// The left axis range, which the tests read without building a whole scale.
-#[cfg(test)]
-#[must_use]
-pub fn domain(panel: &Panel, inspection: Inspection, hidden: &[String]) -> (f32, f32) {
-    let scale = axis_scale(panel, inspection, hidden, "left", &LeftEdge::default());
-    (scale.minimum, scale.maximum)
-}
-
-#[must_use]
-pub fn axis_scale(
-    panel: &Panel,
-    inspection: Inspection,
-    hidden: &[String],
-    axis: &str,
-    edge: &LeftEdge,
-) -> Scale {
-    followed_scale(panel, inspection, hidden, axis, edge)
-        .unwrap_or_else(|| own_scale(panel, inspection, hidden, axis, edge))
-}
-
-/// The scale of an axis whose line restates another line in another unit: the leading line's
-/// range times the ratio between the two, so both axes mark the same heights. It is the
-/// ratio at the newest second in view that both lines read.
-fn followed_scale(
-    panel: &Panel,
-    inspection: Inspection,
-    hidden: &[String],
-    axis: &str,
-    edge: &LeftEdge,
-) -> Option<Scale> {
-    let restating = panel
-        .lines
-        .iter()
-        .find(|line| line.axis.as_deref() == Some(axis) && !hidden.contains(&line.name))?;
-    let name = restating.follows.as_deref()?;
-    let leader = panel
-        .lines
-        .iter()
-        .find(|line| line.name == name && !hidden.contains(&line.name))?;
-    let ratio = (inspection.lower..=inspection.upper)
-        .rev()
-        .find_map(|index| {
-            let led = leader.values.get(index).copied().flatten()?;
-            let restated = restating.values.get(index).copied().flatten()?;
-            (led > 0.0 && restated > 0.0).then(|| restated / led)
-        })?;
-    let leading = own_scale(
-        panel,
-        inspection,
-        hidden,
-        leader.axis.as_deref().unwrap_or("left"),
-        edge,
-    );
-    let minimum = leading.minimum * ratio;
-    let maximum = leading.maximum * ratio;
-    Some(Scale {
-        minimum,
-        maximum,
-        step: decimal_step(maximum - minimum),
-    })
-}
-
-fn own_scale(
-    panel: &Panel,
-    inspection: Inspection,
-    hidden: &[String],
-    axis: &str,
-    edge: &LeftEdge,
-) -> Scale {
-    let (low, high) = edge.extent(axis, axis_extent(panel, inspection, hidden, axis));
-    if let Some(board) = &panel.board {
-        return board.scale(low, high);
-    }
-
-    let fixed = if axis == "left" {
-        panel.maximum.filter(|maximum| *maximum > 0.0)
-    } else {
-        None
-    };
-    let mut maximum = fixed.unwrap_or(high * 1.04);
-    let mut minimum = low * 1.04;
-    if maximum <= minimum {
-        maximum = minimum + 1.0;
-    }
-
-    let binary = axis_unit(panel, axis) == "GiB";
-    let step = if binary {
-        binary_step((maximum - minimum) / 3.0)
-    } else {
-        decimal_step(maximum - minimum)
-    };
-    minimum = (minimum / step).floor() * step;
-    if fixed.is_none() {
-        if !binary {
-            maximum = (maximum / step).ceil() * step;
-        }
-    }
-    Scale {
-        minimum,
-        maximum,
-        step,
-    }
-}
-
-#[must_use]
-pub fn axis_unit<'a>(panel: &'a Panel, axis: &str) -> &'a str {
-    panel
-        .lines
-        .iter()
-        .find(|line| line.axis.as_deref().unwrap_or("left") == axis)
-        .and_then(|line| line.unit.as_deref())
-        .unwrap_or(&panel.unit)
-}
-
-/// The range of the readings the lines on `axis` draw. It spans each reading, not the means a line
-/// draws its spans at, so the scale holds still as spans turn whole and every mean lies inside it.
-/// A board's chart takes `scales_drawn_extent` instead.
-fn axis_extent(panel: &Panel, inspection: Inspection, hidden: &[String], axis: &str) -> (f32, f32) {
-    let floor = if axis == "left" {
-        panel.minimum.unwrap_or(0.0).min(0.0)
-    } else {
-        0.0
-    };
-    let mut extent = (floor, 0.0_f32);
-    stacked_lines(panel, inspection, hidden, |line, values| {
-        if line.axis.as_deref().unwrap_or("left") != axis {
-            return;
-        }
+/// The range of the readings in view, which a chart with no clock draws each at a point of its
+/// own.
+fn readings_extent(panel: &Panel, inspection: Inspection) -> (f32, f32) {
+    let mut extent = (0.0_f32, 0.0_f32);
+    stacked_lines(panel, inspection, |_, values| {
         for (top, bottom) in values.iter().flatten() {
             extent = (
                 extent.0.min(*top).min(*bottom),
@@ -1757,48 +1414,11 @@ fn axis_extent(panel: &Panel, inspection: Inspection, hidden: &[String], axis: &
     extent
 }
 
-/// The prototype's tick spacing: about five ticks, each 1, 2, 2.5, 5 or 10 times a power of ten.
-fn decimal_step(span: f32) -> f32 {
-    assert!(span > 0.0);
-    let rough = span / 5.0;
-    let mut power = 1.0_f32;
-    for _ in 0..40 {
-        if power * 10.0 > rough {
-            break;
-        }
-        power *= 10.0;
-    }
-    for _ in 0..40 {
-        if power <= rough {
-            break;
-        }
-        power /= 10.0;
-    }
-    let normalized = rough / power;
-    let factor = [1.0, 2.0, 2.5, 5.0, 10.0]
-        .into_iter()
-        .find(|factor| *factor >= normalized)
-        .unwrap_or(10.0);
-    factor * power
-}
-
-/// Binary quantities tick at a power of two, as 16, 32 and 48 GiB do.
-fn binary_step(rough: f32) -> f32 {
-    assert!(rough > 0.0);
-    let mut power = 1.0_f32;
-    for _ in 0..64 {
-        if power * 2.0 > rough {
-            break;
-        }
-        power *= 2.0;
-    }
-    for _ in 0..64 {
-        if power <= rough {
-            break;
-        }
-        power /= 2.0;
-    }
-    power
+/// A scale that holds every reading in view, for the tests of what draws on one.
+#[cfg(test)]
+fn readings_scale(panel: &Panel, inspection: Inspection) -> Scale {
+    let (low, high) = readings_extent(panel, inspection);
+    panel.board.scale(low, high)
 }
 
 pub(crate) fn stacked(panel: &Panel, line: &crate::data::Line) -> bool {
@@ -1806,192 +1426,6 @@ pub(crate) fn stacked(panel: &Panel, line: &crate::data::Line) -> bool {
         return line.stack != Some(false);
     }
     false
-}
-
-fn paint_timeline(
-    panel: &Panel,
-    bounds: Bounds<Pixels>,
-    view: Inspection,
-    hidden: &[String],
-    (window, cx): (&mut Window, &mut gpui::App),
-) {
-    if let Some(board) = &panel.board {
-        states::paint_states(panel, board.form.states(), (bounds, view), (window, cx));
-        return;
-    }
-    let Some(line) = panel.lines.first() else {
-        return;
-    };
-    if hidden.contains(&line.name) {
-        return;
-    }
-    let count = view.upper - view.lower + 1;
-    let cell = bounds.size.width / number(count);
-    let mut index = view.lower;
-    while index <= view.upper {
-        let Some(value) = line.values.get(index).copied().flatten() else {
-            index += 1;
-            continue;
-        };
-        let mut end = index + 1;
-        while end <= view.upper && line.values.get(end).copied().flatten() == Some(value) {
-            end += 1;
-        }
-        let run = Bounds::new(
-            point(
-                bounds.origin.x + bounds.size.width * (number(index - view.lower) / number(count)),
-                bounds.origin.y,
-            ),
-            size(cell * number(end - index), bounds.size.height),
-        );
-        window.paint_quad(fill(run, alpha(timeline_color(panel, value), 0.85)));
-        paint_run_label(panel, value, run, window, cx);
-        index = end;
-    }
-}
-
-/// The charging state's name inside a run wider than 90 pixels, as the prototype draws it.
-fn paint_run_label(
-    panel: &Panel,
-    value: f32,
-    run: Bounds<Pixels>,
-    window: &mut Window,
-    cx: &mut gpui::App,
-) {
-    if panel.id != "live-battery-charging" || run.size.width <= px(90.0) {
-        return;
-    }
-    let Some(name) = panel
-        .states
-        .as_ref()
-        .and_then(|states| states.get(usize::from(value != 0.0)))
-    else {
-        return;
-    };
-    let shaped = window.text_system().shape_line(
-        name.clone().into(),
-        px(12.0),
-        &[gpui::TextRun {
-            len: name.len(),
-            font: gpui::font(".SystemUIFont"),
-            color: rgb(0x0011_1217).into(),
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        }],
-        None,
-    );
-    let origin = point(
-        run.origin.x + (run.size.width - shaped.width) / 2.0,
-        run.origin.y + (run.size.height - px(18.0)) / 2.0,
-    );
-    if let Err(error) = shaped.paint(origin, px(18.0), gpui::TextAlign::Left, None, window, cx) {
-        eprintln!("timeline label: {error}");
-    }
-}
-
-pub(crate) fn timeline_color(panel: &Panel, value: f32) -> u32 {
-    if panel.id == "live-battery-charging" {
-        return match value {
-            0.0 => BLUE,
-            1.0 => GREEN,
-            _ => MUTED,
-        };
-    }
-
-    if panel.id == crate::live_projection::THERMAL_PRESSURE_ID {
-        return match value {
-            0.0 => GREEN,
-            1.0 => YELLOW,
-            2.0 => ORANGE,
-            3.0 => RED,
-            4.0 => PURPLE,
-            _ => MUTED,
-        };
-    }
-
-    match value {
-        0.0 => GREEN,
-        1.0 => ORANGE,
-        2.0 => RED,
-        _ => MUTED,
-    }
-}
-
-fn paint_heatmap(
-    panel: &Panel,
-    bounds: Bounds<Pixels>,
-    view: Inspection,
-    hidden: &[String],
-    window: &mut Window,
-) {
-    let columns = view.upper - view.lower + 1;
-    for (row, line) in panel.lines.iter().enumerate() {
-        if hidden.contains(&line.name) {
-            continue;
-        }
-        for index in view.lower..=view.upper {
-            let value = line.values.get(index).copied().flatten();
-            let cell = Bounds::new(
-                point(
-                    bounds.origin.x
-                        + bounds.size.width * (number(index - view.lower) / number(columns)),
-                    bounds.origin.y
-                        + bounds.size.height * (number(row) / number(panel.lines.len())),
-                ),
-                size(
-                    bounds.size.width / number(columns) - px(1.0),
-                    bounds.size.height / number(panel.lines.len()) - px(1.0),
-                ),
-            );
-            let tint = value.map_or(MUTED, threshold);
-            window.paint_quad(fill(
-                cell,
-                alpha(tint, value.map_or(0.1, |v| (v / 100.0).clamp(0.12, 1.0))),
-            ));
-        }
-    }
-}
-
-fn paint_bars(
-    panel: &Panel,
-    bounds: Bounds<Pixels>,
-    view: Inspection,
-    hidden: &[String],
-    window: &mut Window,
-) {
-    let count = panel.lines.len();
-    for (index, line) in panel.lines.iter().enumerate() {
-        if hidden.contains(&line.name) {
-            continue;
-        }
-        if let Some(value) = line.values.get(view.selected).copied().flatten() {
-            let height = bounds.size.height * value.clamp(0.0, 100.0) / 100.0;
-            let width = bounds.size.width / number(count);
-            window.paint_quad(fill(
-                Bounds::new(
-                    point(
-                        bounds.origin.x + width * number(index),
-                        bounds.bottom() - height,
-                    ),
-                    size(width - px(3.0), height),
-                ),
-                rgb(threshold(value)),
-            ));
-        }
-    }
-}
-
-fn threshold(value: f32) -> u32 {
-    if value < 60.0 {
-        GREEN
-    } else {
-        if value < 80.0 {
-            BLUE
-        } else {
-            if value < 90.0 { ORANGE } else { RED }
-        }
-    }
 }
 
 pub fn clip_plot(bounds: Bounds<Pixels>, window: &mut Window, paint: impl FnOnce(&mut Window)) {
@@ -2039,6 +1473,8 @@ pub(crate) mod newest_drawn;
 
 #[cfg(test)]
 mod live_tests {
+    use gpui::PathBuilder;
+
     use super::*;
 
     #[test]
@@ -2057,7 +1493,7 @@ mod live_tests {
         let mut values = [Some(80.0); 25];
         values[10..15].fill(None);
         let mut panel = live_panel(3600, &values);
-        panel.maximum = Some(100.0);
+        panel.board.top_min = 100.0;
         panel.lines[0].idle = (10..15).collect();
         let inspection = Inspection {
             lower: 0,
@@ -2068,7 +1504,7 @@ mod live_tests {
         let mut plot = plot_at(0.0, 0.0);
         plot.size.width = px(3600.0 / scale);
         let mut paths = Vec::new();
-        prepare_lines(&panel, plot, inspection, &[], |line, values, geometry| {
+        prepare_lines(&panel, plot, inspection, |line, values, geometry| {
             paint_line_runs_curves(values, geometry, |curve| {
                 paths.push(held_curve_paths(line, &panel, curve, geometry, None));
             });
@@ -2120,7 +1556,7 @@ mod live_tests {
         plot.size.width = px(720.0);
         let mut runs = Vec::new();
 
-        prepare_lines(&panel, plot, inspection, &[], |_, values, geometry| {
+        prepare_lines(&panel, plot, inspection, |_, values, geometry| {
             paint_line_runs_curves(values, geometry, |curve| {
                 runs.push(
                     curve
@@ -2140,15 +1576,10 @@ mod live_tests {
             ]
         );
         assert_eq!(panel.lines[0].values[1], None);
-        let trends = trend::Trends::new(&panel, inspection, &[], plot.size.width, 3614).unwrap();
-        let line = &panel.lines[0];
-        assert!((trends.mean(line, Some(3602)).unwrap().value - 2.0).abs() < f32::EPSILON);
-        assert!((trends.mean(line, Some(3606)).unwrap().value - 3.5).abs() < f32::EPSILON);
-        assert_eq!(trends.mean(line, Some(3610)), None);
     }
 
     #[test]
-    fn a_tick_just_before_the_boundary_stays_in_its_recorded_second_on_screen_and_on_hover() {
+    fn a_tick_just_before_the_boundary_stays_in_its_recorded_second() {
         // The last half millisecond rounds forward when recovered from the plot position.
         // The five recorded seconds still make one complete mean, including the first peak.
         let mut panel = live_panel(
@@ -2178,7 +1609,7 @@ mod live_tests {
         let mut plot = plot_at(0.0, 0.0);
         plot.size.width = px(720.0);
         let mut drawn = Vec::new();
-        prepare_lines(&panel, plot, inspection, &[], |_, values, geometry| {
+        prepare_lines(&panel, plot, inspection, |_, values, geometry| {
             paint_line_runs_curves(values, geometry, |curve| {
                 drawn.extend(
                     curve
@@ -2189,10 +1620,6 @@ mod live_tests {
             });
         });
         assert_eq!(drawn, [(3604, 6.0)]);
-        let interval = trend::Interval::at(&panel, &[], plot.size.width, 3604, 3603).unwrap();
-        let stats = interval.statistics(&panel.lines[0]).unwrap();
-        assert_eq!(stats.mean.to_bits(), 6.0_f32.to_bits());
-        assert_eq!(stats.second, 3600);
     }
 
     #[test]
@@ -2212,7 +1639,7 @@ mod live_tests {
             let mut lengths = Vec::new();
             let mut plot = plot_at(0.0, 0.0);
             plot.size.width = px(360.0);
-            prepare_lines(panel, plot, inspection, &[], |_, values, geometry| {
+            prepare_lines(panel, plot, inspection, |_, values, geometry| {
                 paint_line_runs_curves(values, geometry, |curve| {
                     lengths.push(curve.points.len());
                 });
@@ -2233,33 +1660,9 @@ mod live_tests {
     }
 
     #[test]
-    fn one_measurement_among_idle_ticks_is_the_mean_but_idle_alone_has_none() {
-        // Repeat an idle second inside a five-second interval. Only its one
-        // active tick contributes. The next interval has no denominator.
-        let mut values = [None; 11];
-        values[2] = Some(3.0);
-        let mut panel = live_panel(3600, &values);
-        let positions = panel.positions.as_mut().unwrap();
-        positions.copy_within(3..10, 4);
-        positions.truncate(11);
-        panel.lines[0].idle = (0..11).filter(|index| *index != 2).collect();
-        let inspection = Inspection {
-            lower: 0,
-            selected: 2,
-            upper: 10,
-        };
-        let trends = trend::Trends::new(&panel, inspection, &[], px(720.0), 3609).unwrap();
-
-        let line = &panel.lines[0];
-        let peak = trends.mean(line, Some(3602)).unwrap();
-        assert_eq!(peak.value.to_bits(), 3.0_f32.to_bits());
-        assert_eq!(trends.mean(line, None), None);
-    }
-
-    #[test]
     fn a_long_idle_tail_completes_the_mean_without_linking_the_next_measurement() {
-        // The first second of each thirty-second span has work. The line and
-        // the Data table both place each mean at the end of its full span.
+        // The first second of each thirty-second span has work. The line places each mean at the
+        // end of its full span.
         let mut values = [None; 60];
         values[0] = Some(3.0);
         values[30] = Some(2.0);
@@ -2274,7 +1677,7 @@ mod live_tests {
         plot.size.width = px(140.0);
         let mut runs = Vec::new();
 
-        prepare_lines(&panel, plot, inspection, &[], |_, values, geometry| {
+        prepare_lines(&panel, plot, inspection, |_, values, geometry| {
             paint_line_runs_curves(values, geometry, |curve| {
                 runs.push(
                     curve
@@ -2287,10 +1690,6 @@ mod live_tests {
         });
 
         assert_eq!(runs, [vec![3629], vec![3659]]);
-        let trends = trend::Trends::new(&panel, inspection, &[], plot.size.width, 3659).unwrap();
-        let mean = trends.mean(&panel.lines[0], None).unwrap();
-        assert_eq!(mean.first + mean.seconds, 3660);
-        assert_eq!(mean.value.to_bits(), 2.0_f32.to_bits());
     }
 
     #[test]
@@ -2301,12 +1700,10 @@ mod live_tests {
             tint: BLUE,
             ink: BLUE,
             width: 1.8,
-            dashed: false,
             layered: false,
             opacity: 0.0,
-            shade: Shade::FadingDown,
         };
-        let path = curve_paths(look, &points, plot_at(0.0, 0.0), Pixels::ZERO)
+        let path = curve_paths(look, &points, plot_at(0.0, 0.0))
             .stroke
             .unwrap();
 
@@ -2332,8 +1729,8 @@ mod live_tests {
     #[test]
     fn lines_slide_while_state_cells_stay_on_the_axis() {
         // Compare how the two kinds of plot advance.
-        let line = kind_panel("line");
-        let states = kind_panel("timeline");
+        let line = form_panel(board::BoardForm::Lines);
+        let states = form_panel(board::BoardForm::States(Vec::new()));
 
         assert!(slides(&line));
         assert!(!slides(&states));
@@ -2355,15 +1752,14 @@ mod live_tests {
     #[test]
     fn a_line_plot_draws_the_readings_in_view_whatever_is_selected() {
         // Goal: a hover over a line chart leaves what its plot draws as it was. Method: take the
-        // plot's inspection of a line panel while an earlier reading is selected.
-        let panel = kind_panel("line");
+        // plot's inspection while an earlier reading is selected.
         let hovered = Inspection {
             lower: 3,
             selected: 5,
             upper: 9,
         };
 
-        let drawn = plot_inspection(&panel, hovered);
+        let drawn = plot_inspection(hovered);
 
         assert_eq!(
             drawn,
@@ -2374,39 +1770,23 @@ mod live_tests {
         );
     }
 
-    #[test]
-    fn a_bar_plot_draws_the_selected_reading() {
-        // Goal: the bars of a hovered second are the bars the plot draws. Method: take the
-        // plot's inspection of a core bar panel while an earlier reading is selected.
-        let panel = kind_panel("core-bars");
-        let hovered = Inspection {
-            lower: 3,
-            selected: 5,
-            upper: 9,
-        };
-
-        let drawn = plot_inspection(&panel, hovered);
-
-        assert_eq!(drawn, hovered);
-    }
-
-    fn kind_panel(kind: &str) -> Panel {
-        serde_json::from_value(
-            serde_json::json!({"id":"chart", "title":"Chart", "unit":"%",
-            "kind":kind, "lines":[]}),
+    fn form_panel(form: board::BoardForm) -> Panel {
+        let mut panel: Panel = serde_json::from_value(
+            serde_json::json!({"id":"chart", "title":"Chart", "unit":"%", "lines":[]}),
         )
-        .unwrap()
+        .unwrap();
+        panel.board.form = form;
+        panel
     }
 
     #[test]
-    fn prepared_lines_keep_stack_bases_through_hidden_negative_and_missing_readings() {
+    fn prepared_lines_keep_stack_bases_through_negative_and_missing_readings() {
         // Goal: storage reuse preserves independent gaps, stack bases and directional readings.
         // Method: prepare three visible lines and compare their exact values across two segments.
         let panel: Panel = serde_json::from_value(serde_json::json!({
-            "id":"memory", "title":"Memory", "unit":"GiB", "kind":"line", "stack":true,
+            "id":"memory", "title":"Memory", "unit":"GiB", "stack":true,
             "positions":[0.0,0.5,1.0], "segments":[0,0,1], "lines":[
                 {"name":"active", "color":"#5794f2", "values":[1.0,null,3.0]},
-                {"name":"hidden", "color":"#ffffff", "values":[100.0,100.0,100.0]},
                 {"name":"wired", "color":"#ff9830", "values":[2.0,4.0,null]},
                 {"name":"out", "color":"#b877d9", "values":[5.0,6.0,7.0],
                     "negative":true, "stack":false}]}))
@@ -2419,19 +1799,13 @@ mod live_tests {
         };
         let mut prepared = Vec::new();
 
-        prepare_lines(
-            &panel,
-            bounds,
-            inspection,
-            &["hidden".into()],
-            |line, values, geometry| {
-                prepared.push((
-                    line.name.clone(),
-                    values.to_vec(),
-                    geometry.segments.map(<[_]>::to_vec),
-                ));
-            },
-        );
+        prepare_lines(&panel, bounds, inspection, |line, values, geometry| {
+            prepared.push((
+                line.name.clone(),
+                values.to_vec(),
+                geometry.segments.map(<[_]>::to_vec),
+            ));
+        });
 
         assert_eq!(
             prepared,
@@ -2469,7 +1843,7 @@ mod live_tests {
             maximum: 900.0,
             step: 250.0,
         };
-        let middle = old.toward(new, 0.5, "MB/s");
+        let middle = old.toward(new, 0.5);
 
         assert!((middle.fraction(0.0) - 0.375).abs() < 0.000_001);
         assert!(middle.ticks().any(|tick| tick == 0.0));
@@ -2477,25 +1851,6 @@ mod live_tests {
             middle
                 .ticks()
                 .all(|tick| (middle.minimum..=middle.maximum).contains(&tick))
-        );
-    }
-
-    #[test]
-    fn scales_tick_like_the_prototype() {
-        // Goal: axes use the prototype's readable ticks rather than quarters of the range.
-        // Method: compute decimal and binary steps for spans taken from the captured reference.
-        assert!((decimal_step(104.0) - 25.0).abs() < f32::EPSILON);
-        assert!((decimal_step(8.32) - 2.0).abs() < f32::EPSILON);
-        assert!((decimal_step(0.6) - 0.2).abs() < 0.000_001);
-        assert!((binary_step(49.92 / 3.0) - 16.0).abs() < f32::EPSILON);
-        let scale = Scale {
-            minimum: 0.0,
-            maximum: 49.92,
-            step: 16.0,
-        };
-        assert_eq!(
-            scale.ticks().collect::<Vec<_>>(),
-            vec![0.0, 16.0, 32.0, 48.0]
         );
     }
 
@@ -2566,9 +1921,9 @@ mod live_tests {
     /// A one-line CPU chart of `values` across the 900 seconds from `first`.
     fn live_panel(first: u64, values: &[Option<f32>]) -> Panel {
         let mut panel: Panel = serde_json::from_value(serde_json::json!({
-            "id":"cpu", "title":"CPU", "unit":"%", "kind":"line",
+            "id":"cpu", "title":"CPU", "unit":"%",
             "positions": live_positions(), "lines":[
-                {"name":"All cores", "color":"#5794f2", "values": values}]}))
+                {"name":"All cores", "color":"#5794f2", "fill": 0.4, "values": values}]}))
         .unwrap();
         panel.window = Some(TimeWindow { first, span: 900 });
         panel
@@ -2698,12 +2053,12 @@ mod live_tests {
             .collect();
         let newest_index = values.len() - 1;
         let mut panel: Panel = serde_json::from_value(serde_json::json!({
-            "id":"cpu", "title":"CPU", "unit":"%", "kind":"line",
+            "id":"cpu", "title":"CPU", "unit":"%",
             "positions": positions, "lines":[
-                {"name":"All cores", "color":"#5794f2", "values": values}]}))
+                {"name":"All cores", "color":"#5794f2", "fill": 0.4, "values": values}]}))
         .unwrap();
         panel.window = Some(TimeWindow { first, span: 900 });
-        panel.maximum = Some(100.0);
+        panel.board.top_min = 100.0;
         let inspection = Inspection {
             lower: 0,
             selected: newest_index,
@@ -2733,20 +2088,14 @@ mod live_tests {
         held: &HeldCurves,
     ) -> CurvePaths {
         let mut paths = Vec::new();
-        let edge = held.left_edge(panel, &[]);
+        let scale = readings_scale(panel, inspection);
+        let edge = held.left_edge(panel);
         held.hold(plot.right(), |frame| {
-            prepare_lines_on_axes(
-                panel,
-                plot,
-                inspection,
-                &[],
-                &scales(panel, inspection, &[], &edge, None),
-                |line, values, geometry| {
-                    edge.curves(line, panel, values, geometry, |curve| {
-                        paths.push(held_curve_paths(line, panel, curve, geometry, Some(frame)));
-                    });
-                },
-            );
+            prepare_lines_on_axes(panel, plot, inspection, scale, |line, values, geometry| {
+                edge.curves(line, panel, values, geometry, |curve| {
+                    paths.push(held_curve_paths(line, panel, curve, geometry, Some(frame)));
+                });
+            });
         });
 
         assert_eq!(paths.len(), 1);
@@ -2818,7 +2167,7 @@ mod live_tests {
         );
     }
 
-    fn area_fill(paths: &CurvePaths) -> Background {
+    fn area_fill(paths: &CurvePaths) -> gpui::Rgba {
         let Some((_, fill)) = paths.area else {
             panic!("the curve has an area");
         };
@@ -2846,8 +2195,7 @@ mod live_tests {
     #[test]
     fn a_curve_on_a_plot_laid_out_elsewhere_is_moved_with_its_plot() {
         // Goal: a plot the page lays out at another place, as a scroll does, draws its curve
-        // there as a new build would, without building the curve again. The fill fades by
-        // the height within the plot, so a move leaves it as it was. Method: paint a chart on a
+        // there as a new build would, without building the curve again. Method: paint a chart on a
         // plot at the page's corner and then on one 20 pixels right and 30 down through one held
         // set of curves, and compare the second paint with a new build.
         let builds = Rc::new(Cell::new(0));
@@ -2874,32 +2222,6 @@ mod live_tests {
 
         assert_eq!(builds.get(), 2);
         assert_same_shapes(&painted, &built_paths(1002, 1901, plot_at(0.0, 0.0)));
-    }
-
-    #[test]
-    fn dashes_travel_with_the_line_when_the_oldest_point_leaves() {
-        // At five pixels per second, dropping one point restarts the dash
-        // halfway through its ten-pixel pattern unless its phase travels too.
-        let held = HeldCurves::new(Rc::new(Cell::new(0)));
-        let draw = |first| {
-            let mut panel = live_panel(first, &[Some(50.0); 900]);
-            panel.lines[0].dashed = Some(true);
-            panel.maximum = Some(100.0);
-            let mut plot = plot_at(0.0, 0.0);
-            plot.size.width = px(4500.0);
-            painted_paths(&panel, LIVE_INSPECTION, plot, &held)
-                .stroke
-                .unwrap()
-        };
-        let before = draw(1000);
-        for first in 1001..1005 {
-            draw(first);
-        }
-
-        let after = draw(1005);
-
-        assert!(covers(&before, 106.3, 50.1));
-        assert!(covers(&after, 81.3, 50.1));
     }
 
     #[test]
@@ -2996,52 +2318,12 @@ mod live_tests {
             tint: BLUE,
             ink: BLUE,
             width: 1.8,
-            dashed: false,
             layered: false,
             opacity: 0.5,
-            shade: Shade::FadingDown,
         };
-        curve_paths(look, points, plot_at(0.0, 0.0), Pixels::ZERO)
+        curve_paths(look, points, plot_at(0.0, 0.0))
             .area
             .map(|(area, _)| area)
-    }
-
-    #[test]
-    fn an_area_below_its_base_fades_between_the_ends_of_what_it_covers() {
-        // Goal: the area of a line drawn below its base, as sent traffic is, takes at each end
-        // the opacity the plot-wide fade has there, so it grows denser down to its deepest
-        // reading. Method: build a curve on a plot 100 pixels tall whose base stands a quarter of
-        // the way down and whose readings reach from the base to three quarters of the way down,
-        // and compare its fill with a gradient between the plot-wide fade at those two heights.
-        let look = CurveLook {
-            tint: 0x004f_8cff,
-            ink: 0x004f_8cff,
-            width: 1.8,
-            dashed: false,
-            layered: false,
-            opacity: 0.5,
-            shade: Shade::FadingUp,
-        };
-        let points: Vec<_> = [25.0, 75.0, 50.0]
-            .iter()
-            .enumerate()
-            .map(|(index, top)| {
-                let x = px(30.0 * number(index));
-                RunPoint {
-                    top: point(x, px(*top)),
-                    bottom: point(x, px(25.0)),
-                }
-            })
-            .collect();
-
-        let paths = curve_paths(look, &points, plot_at(0.0, 0.0), Pixels::ZERO);
-
-        let expected = linear_gradient(
-            180.0,
-            linear_color_stop(alpha(look.tint, 0.125), 0.0),
-            linear_color_stop(alpha(look.tint, 0.375), 1.0),
-        );
-        assert_eq!(area_fill(&paths), expected);
     }
 
     /// The points of a curve `width` pixels apart, each as the height of its top and of its
@@ -3124,7 +2406,7 @@ mod live_tests {
     /// fills between the curve's top and its bottom, but for a sliver of at most
     /// `sliver_thousandths` of it: at the same places of a half-pixel grid, over the same square
     /// pixels, which count twice where two triangles cover one place, and within the same
-    /// bounds, so its fill fades over the same heights.
+    /// bounds.
     fn assert_covers_what_the_tessellator_fills(points: &[RunPoint], sliver_thousandths: u16) {
         let area = curve_area(points).unwrap();
 
@@ -3222,38 +2504,6 @@ mod live_tests {
 
         assert_eq!(area.vertices.len(), 12);
         assert_same_bounds(&area, &swept_area(&points));
-    }
-
-    #[test]
-    fn an_area_that_starts_past_a_stretch_on_its_base_fades_over_what_it_covers() {
-        // Goal: a stacked line that stands on its base for a stretch, as an App with nothing to
-        // add to the Apps below it does, has an area only where it leaves the base, and that
-        // area takes at each end the opacity the plot-wide fade has there, however far up the
-        // plot the stretch on the base stood.
-        // Method: build a curve on a plot 100 pixels tall that stands on its base a quarter of
-        // the way down, then three quarters of the way down, and leaves it there to reach
-        // halfway down, and compare its fill with a gradient between the plot-wide fade at
-        // halfway and at three quarters.
-        let look = CurveLook {
-            tint: 0x004f_8cff,
-            ink: 0x004f_8cff,
-            width: 1.1,
-            dashed: false,
-            layered: true,
-            opacity: 1.0,
-            shade: Shade::FadingDown,
-        };
-        let heights = [(25.0, 25.0), (75.0, 75.0), (50.0, 75.0), (50.0, 75.0)];
-        let points = area_points(30.0, &heights);
-
-        let paths = curve_paths(look, &points, plot_at(0.0, 0.0), Pixels::ZERO);
-
-        let expected = linear_gradient(
-            180.0,
-            linear_color_stop(alpha(look.tint, 0.5), 0.0),
-            linear_color_stop(alpha(look.tint, 0.25), 1.0),
-        );
-        assert_eq!(area_fill(&paths), expected);
     }
 
     #[test]
@@ -3498,18 +2748,5 @@ mod live_tests {
         assert_eq!(xs.len(), 60);
         assert!((xs[0] - 60.0).abs() < 0.01, "{xs:?}");
         assert!((xs[59] - 3600.0).abs() < 0.01, "{xs:?}");
-    }
-
-    #[test]
-    fn the_value_axis_spans_every_reading_in_view() {
-        // Goal: the axis spans each reading, not a span's mean, so it reaches a one-second spike.
-        // Method: put one reading of 90 among readings of 10 and read the axis.
-        let values: Vec<_> = (0..900)
-            .map(|offset| Some(if offset == 500 { 90.0 } else { 10.0 }))
-            .collect();
-
-        let (_, maximum) = domain(&live_panel(1000, &values), LIVE_INSPECTION, &[]);
-
-        assert!(maximum >= 90.0, "{maximum}");
     }
 }

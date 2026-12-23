@@ -76,10 +76,6 @@ mod automation {
     use std::path::{Path, PathBuf};
     use std::process::{Command, Output};
 
-    use recording_files::bounds::FACTS_BYTES_MAX;
-    use recording_files::facts::{Facts, facts_encode};
-    use recording_files::lifecycle::{Appender, AppenderStart, Outcome, Recording, Run, Shared};
-    use recording_files::second::Second;
     use serde_json::Value;
 
     #[test]
@@ -307,36 +303,6 @@ mod automation {
         recording
     }
 
-    /// One tick from the model whose schematic the Overview can reveal.
-    fn macbook() -> PathBuf {
-        let path = scratch::directory().join("control-hardware-recording");
-        let recording = Recording::open(&path).unwrap();
-        let facts = Facts {
-            model: Some(b"Mac17,8"),
-            ..Facts::default()
-        };
-        let mut encoded = [0; FACTS_BYTES_MAX];
-        let length = facts_encode(&facts, &mut encoded).unwrap();
-        let start = AppenderStart {
-            retention_offset_ns: 0,
-            facts: &encoded[..length],
-        };
-        let run = Run {
-            identity: [1; 16],
-            boot: 1,
-            shared: Shared::new(),
-        };
-        let mut appender = Appender::new(&recording, run, &start).unwrap();
-        let mut second = Second::new();
-        second.tick.wall_ns = 6_000_000_000_000;
-        second.tick.continuous_ns = 1_000_000_000;
-        second.tick.awake_ns = 1_000_000_000;
-        let outcome = appender.append(&second, |_| unreachable!("the tick has no processes"));
-        assert_eq!(outcome, Outcome::Written);
-        appender.close();
-        path
-    }
-
     /// What `flightctl` printed and how it ended, asked `commands` of `recording`.
     fn control(recording: &Path, commands: &[&str]) -> Output {
         let mut control = Command::new(env!("CARGO_BIN_EXE_flightctl"));
@@ -363,10 +329,10 @@ mod automation {
         // Goal: a check reads what a page shows at a second of a recording through the CLI, with no
         // Flightdeck app running and nothing printed but the replies.
         // Method: write a recording whose second and third seconds state different CPU readings,
-        // ask the CLI for the CPU page held at the second, and read the page's CPU card.
+        // ask the CLI for Everything held at the second, and read the use of each kind of core.
         let recording = stated("control-held");
 
-        let output = control(&recording, &["navigate cpu", "hold 6001", "page"]);
+        let output = control(&recording, &["navigate everything", "hold 6001", "page"]);
 
         assert_eq!(std::str::from_utf8(&output.stderr), Ok(""));
         assert_eq!(output.status.code(), Some(0));
@@ -375,26 +341,9 @@ mod automation {
         let page = &replies[2]["result"];
         assert_eq!(page["held_second"], 6_001);
         assert_eq!(page["last_second"], 6_002);
-        let card = &page["rows"][0]["cards"][0];
-        assert_eq!(
-            (&card["label"], &card["reading"]),
-            (&"CPU".into(), &"45%".into())
-        );
-    }
-
-    #[test]
-    fn revealing_hardware_keeps_the_next_reply_in_step_with_its_command() {
-        // Painting the schematic used to print a visibility event among the replies.
-        // Reveal it, then check that the next command still answers with the page.
-        let recording = macbook();
-
-        let output = control(&recording, &["reveal hardware", "page"]);
-
-        let replies = replies(&output);
-        assert_eq!(replies.len(), 2);
-        assert!(replies[0]["result"]["index"].is_u64());
-        assert_eq!(replies[1]["result"]["route"], "overview");
-        assert!(output.status.success());
+        let charts = page["board"]["charts"].as_array().unwrap();
+        let cores = charts.iter().find(|chart| chart["id"] == "board-cores");
+        assert_eq!(cores.unwrap()["reading"], "Super 60%, Performance 30%");
     }
 
     #[test]
@@ -405,7 +354,7 @@ mod automation {
         // each reply.
         let recording = stated("control-refusal");
 
-        let output = control(&recording, &["navigate cpu", "quit", "state"]);
+        let output = control(&recording, &["navigate memory-dashboard", "quit", "state"]);
 
         assert_eq!(output.status.code(), Some(1));
         let replies = replies(&output);
@@ -415,7 +364,7 @@ mod automation {
             replies[1]["error"],
             "quit needs a running app; help lists what the pages take"
         );
-        assert_eq!(replies[2]["result"]["route"], "cpu");
+        assert_eq!(replies[2]["result"]["route"], "memory-dashboard");
     }
 
     #[test]

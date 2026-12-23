@@ -19,7 +19,7 @@ fn chart(readings: &[(u16, Option<f32>)]) -> Panel {
         .map(|(second, value)| ((f32::from(*second) + 0.3) / 20.0, *value))
         .unzip();
     let mut panel: Panel = serde_json::from_value(serde_json::json!({
-        "id": "power", "title": "Power", "unit": "W", "kind": "line", "positions": positions,
+        "id": "power", "title": "Power", "unit": "W", "positions": positions,
         "lines": [{"name": "Whole Mac", "color": "#ffffff", "values": values}]
     }))
     .unwrap();

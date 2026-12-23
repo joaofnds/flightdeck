@@ -35,8 +35,8 @@ const _: () = {
     }
 };
 
-/// The setting of a chart that draws on a board.
-#[derive(Clone, Debug, PartialEq)]
+/// How a chart draws, whatever its readings.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct BoardPlot {
     /// The limits the chart prefers, lowest first, such as shares of the Mac's cores.
     pub limits: Vec<Limit>,
@@ -50,8 +50,9 @@ pub struct BoardPlot {
 }
 
 /// What a board's chart makes of its lines.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub enum BoardForm {
+    #[default]
     Lines,
     /// A row for each line, filled by the state it was in.
     States(Vec<StateRow>),

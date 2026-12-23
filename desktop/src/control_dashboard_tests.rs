@@ -66,9 +66,7 @@ impl Described {
 
     fn report(&mut self, id: &str) -> Value {
         let page = result(&mut self.pages, "page");
-        let rows = page["rows"].as_array().unwrap();
-        let board = rows.iter().find(|row| row["kind"] == "board").unwrap();
-        let charts = board["charts"].as_array().unwrap();
+        let charts = page["board"]["charts"].as_array().unwrap();
         let graph = charts.iter().find(|chart| chart["id"] == id).unwrap();
         graph.clone()
     }

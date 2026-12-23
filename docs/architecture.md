@@ -137,8 +137,7 @@ the files as read at the show, so the charts hold no second older than those the
 
 Closing the user's own window leaves the app in the menu bar and the recording going
 ([`live_background.rs`](../desktop/src/live_background.rs)). The app keeps what the window
-showed: its page, range, pin, the lines a legend hid, held second and what the files drew the
-pages with.
+showed: its page, range, held second and what the files drew the pages with.
 The window opened again, from the menu bar item or by opening the app, draws the pages with that
 before its first frame, then reads the files as any shown window does. A window that showed a
 recording the user opened shows the live recording when it opens again.

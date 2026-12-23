@@ -61,7 +61,7 @@ impl gpui::Render for SlidingPlot {
             upper,
             selected: upper,
         };
-        let axes = scales(&self.panel, inspection, &[], &LeftEdge::default(), None);
+        let scale = readings_scale(&self.panel, inspection);
         gpui::div()
             .w(self.width + PLOT_INSETS.right)
             .h(px(120.0))
@@ -69,9 +69,8 @@ impl gpui::Render for SlidingPlot {
                 Rc::clone(&self.panel),
                 inspection,
                 Rc::default(),
-                Rc::default(),
                 (Some(clock), crate::live_plot::Look::Page),
-                (Rc::default(), Rc::new(axes)),
+                (Rc::default(), Some(scale)),
                 (Rc::clone(&self.held), frame, None),
             ))
     }
@@ -79,7 +78,7 @@ impl gpui::Render for SlidingPlot {
 
 fn visible_segment(cx: &mut gpui::TestAppContext, span: u16, width: f32, age: u16) -> [Pixels; 3] {
     let mut panel: Panel = serde_json::from_value(serde_json::json!({
-        "id":"cpu", "title":"CPU", "unit":"%", "kind":"line",
+        "id":"cpu", "title":"CPU", "unit":"%",
         "positions": tick_positions(span),
         "lines":[{"name":"Busy","color":"#5794f2","values":vec![50.0; usize::from(span)]}]
     }))

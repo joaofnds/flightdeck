@@ -4,23 +4,32 @@ use std::io;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+/// The generated process that reaches the peak, by its boot and its kernel ID.
+const PROCESS: &str = "00000000000000000000000000000001:1";
+
 pub(super) fn exercise(
     suite: &Suite<'_>,
     mode: &str,
     pid: u32,
     result: &mut Value,
 ) -> io::Result<()> {
-    for action in ["resize 1320 900", "show", "profile-resume", "hover none"] {
+    for action in [
+        "resize 1320 900",
+        "show",
+        "profile-resume",
+        "navigate everything",
+        "hover none",
+    ] {
         suite.ask(action)?;
     }
-    let state = suite.ready("overview")?;
+    let state = suite.ready("everything")?;
     require(
         state["viewport"]["width"].as_f64() == Some(1320.0)
             && state["viewport"]["height"].as_f64() == Some(900.0),
         "unexpected viewport",
     )?;
     *result = json!({"focused_at_start":state["window_active"],
-        "reduce_motion":state["reduce_motion"],"animate_fans":state["animate_fans"],
+        "reduce_motion":state["reduce_motion"],
         "viewport":state["viewport"],"scale":state["scale"],"failed":false});
     if mode == "--motion" {
         motion(suite, pid, result)?;
@@ -31,7 +40,7 @@ pub(super) fn exercise(
         } else {
             1
         };
-        for route in ["overview", "apps"] {
+        for route in ["everything", "apps-dashboard"] {
             interactions(suite, route, count, result)?;
         }
     }
@@ -69,23 +78,23 @@ fn incident(suite: &Suite<'_>) -> io::Result<Value> {
     let first = suite.wait("page", |p| {
         p["status"] == "Live" && p["shown_second"].as_u64().is_some_and(|s| s >= suite.end)
     })?;
-    suite.ask("navigate cpu")?;
-    suite.ready("cpu")?;
-    suite.ask("table live-cpu")?;
+    suite.ask("table board-cpu")?;
     let page = suite.ask("page")?;
     let tick = peak_tick(&page, peak)?;
-    suite.ask("hold-highest All cores")?;
-    suite.ready("cpu")?;
+    suite.ask("hold-highest Whole Mac")?;
+    suite.ask("table none")?;
+    suite.ready("everything")?;
     held(&suite.ask("page")?, peak)?;
-    suite.ask("navigate overview")?;
-    suite.ready("overview")?;
+    suite.ask("navigate apps-dashboard")?;
+    suite.ready("apps-dashboard")?;
     suite.ask("hover none")?;
-    let overview = suite.ask("page")?;
-    let app = leader(&overview, peak)?;
-    suite.ask(&format!("open-ranked-app {app}"))?;
-    suite.ready("apps")?;
-    suite.ask("hover none")?;
-    selected_app(&suite.ask("page")?, peak)?;
+    let apps = suite.ask("page")?;
+    let app = leader(&apps, peak)?;
+    suite.ask(&format!("open-app {app}"))?;
+    let opened = suite.wait("page", |p| {
+        p["board"]["apps"]["rows"][1]["process"].is_string()
+    })?;
+    opened_app(&opened, peak)?;
     suite.ask("process find")?;
     suite.ask("process search fd_probe_a")?;
     let results = suite.wait("page", |p| p["process"]["results"][0].is_object())?;
@@ -95,8 +104,8 @@ fn incident(suite: &Suite<'_>) -> io::Result<Value> {
     let memory = held_memory(&detail, peak)?;
     suite.ask("process apps")?;
     suite.ask("live")?;
-    suite.ask("navigate overview")?;
-    suite.ready("overview")?;
+    suite.ask("navigate everything")?;
+    suite.ready("everything")?;
     let live = suite.wait("page", |p| {
         p["status"] == "Live"
             && p["held_second"].is_null()
@@ -115,17 +124,19 @@ fn incident(suite: &Suite<'_>) -> io::Result<Value> {
 }
 
 fn peak_tick(page: &Value, peak: u64) -> io::Result<&Value> {
-    let row = &page["table"]["rows"][0];
+    let rows = page["table"]["rows"].as_array();
+    let row = rows
+        .and_then(|rows| rows.iter().find(|row| row["cells"][0] == "Whole Mac"))
+        .ok_or_else(|| io::Error::other("the Processor table has no Whole Mac"))?;
     let tick = &row["highest_tick"];
     require(
-        row["cells"][0] == "All cores"
-            && row["cells"][3] == "90%"
+        row["cells"][3] == "16.2 cores"
             && row["highest_second"] == peak
             && tick["second"] == peak
             && tick["part"] == 50
             && tick["tick"] == peak
             && tick["run"] == json!(([171_u8; 16])),
-        &format!("expected the generated 90% All cores peak at {peak}, found {row}"),
+        &format!("expected the generated 16.2 cores peak of the whole Mac at {peak}, found {row}"),
     )?;
     Ok(tick)
 }
@@ -142,35 +153,23 @@ fn held(page: &Value, peak: u64) -> io::Result<()> {
 
 fn leader(page: &Value, peak: u64) -> io::Result<&str> {
     held(page, peak)?;
-    let rows = page["rows"]
-        .as_array()
-        .ok_or_else(|| io::Error::other("missing rows"))?;
-    let ranking = rows
-        .iter()
-        .map(|row| &row["rankings"][0])
-        .find(|r| r["measure"] == "CPU")
-        .ok_or_else(|| io::Error::other("missing CPU ranking"))?;
-    let first = &ranking["entries"][0];
+    let first = &page["board"]["apps"]["rows"][0];
     require(
-        first["app"] == "fd_probe_a" && first["reading"] == "1200.0%",
+        first["name"] == "fd_probe_a" && first["CPU"] == "12",
         "wrong CPU leader",
     )?;
-    first["key"]
+    first["app"]
         .as_str()
         .ok_or_else(|| io::Error::other("no App key"))
 }
 
-fn selected_app(page: &Value, peak: u64) -> io::Result<()> {
-    held(page, peak)?;
-    let rows = page["rows"]
-        .as_array()
-        .ok_or_else(|| io::Error::other("no Apps rows"))?;
+/// The table lists the App's one process under it.
+fn opened_app(page: &Value, peak: u64) -> io::Result<()> {
+    let app = leader(page, peak)?;
+    let below = &page["board"]["apps"]["rows"][1];
     require(
-        page["route"] == "apps"
-            && rows
-                .iter()
-                .any(|row| row["key"] == "app-selector" && row["label"] == "fd_probe_a"),
-        "ranking opened the wrong App",
+        below["app"] == app && below["depth"] == 1 && below["process"] == PROCESS,
+        "opening the App listed another process",
     )
 }
 
@@ -181,7 +180,7 @@ fn worker(page: &Value, peak: u64) -> io::Result<&str> {
         jobs.as_array().is_some_and(|rows| rows.len() == 1)
             && jobs[0]["pid"] == 101
             && jobs[0]["id"] == 1
-            && jobs[0]["process"] == "00000000000000000000000000000001:1"
+            && jobs[0]["process"] == PROCESS
             && jobs[0]["name"] == "fd_probe_a",
         "wrong job at the peak",
     )?;
@@ -211,14 +210,14 @@ pub(super) fn replay(suite: &Suite<'_>, incident: &Value) -> io::Result<()> {
     for action in [
         "range 60",
         &format!("hold {peak}"),
-        "navigate overview",
+        "navigate apps-dashboard",
         "page",
-        "open-ranked-app executable:66645f70726f62655f61",
+        "open-app executable:66645f70726f62655f61",
         "page",
         "process find",
         "process search fd_probe_a",
         "page",
-        "process open 00000000000000000000000000000001:1",
+        &format!("process open {PROCESS}"),
         "page",
     ] {
         control.args(["--command", action]);
@@ -236,7 +235,7 @@ pub(super) fn replay(suite: &Suite<'_>, incident: &Value) -> io::Result<()> {
         incident["app"] == leader(&replies[3]["result"], peak)?,
         "changed App",
     )?;
-    selected_app(&replies[5]["result"], peak)?;
+    opened_app(&replies[5]["result"], peak)?;
     require(
         incident["process"] == worker(&replies[8]["result"], peak)?,
         "changed identity",
@@ -293,22 +292,23 @@ fn interactions(
             measure("hold", &format!("profile-hold {second}"));
             suite.ask("live")?;
             suite.ready(route)?;
-            measure("down", "profile-scroll 760 520 520");
-            measure("up", "profile-scroll 760 520 -520");
-            let panel = if route == "overview" {
-                "live-cpu"
+            // The Apps dashboard fits the window, so only Everything scrolls.
+            let panel = if route == "everything" {
+                measure("down", "profile-scroll 760 520 520");
+                measure("up", "profile-scroll 760 520 -520");
+                "board-cpu"
             } else {
-                "live-process-groups-cpu"
+                "board-memory"
             };
-            suite.ask(&format!("reveal charts-{panel}"))?;
-            suite.ready(route)?;
+            // A gliding chart draws itself where its glide ends once the pointer arrives, which
+            // can put the next second under it, so let the pointer arrive before the first.
+            suite.ask(&format!("hover {panel} {}", second - minutes * 3))?;
             measure("first_hover", &format!("hover {panel} {second}"));
             measure(
                 "second_hover",
                 &format!("hover {panel} {}", second + minutes * 3),
             );
             suite.ask("hover none")?;
-            suite.ask("reveal summary")?;
         }
     }
     Ok(())
@@ -372,7 +372,7 @@ fn hover_time(report: &Value, id: u64, route: &str, second: u64) -> io::Result<f
 
 fn motion(suite: &Suite<'_>, pid: u32, result: &mut Value) -> io::Result<()> {
     suite.ask("range 1")?;
-    suite.ready("overview")?;
+    suite.ready("everything")?;
     sleep(Duration::from_secs(4));
 
     let sequence = [false, true, true, false];
@@ -403,7 +403,9 @@ fn motion(suite: &Suite<'_>, pid: u32, result: &mut Value) -> io::Result<()> {
                 && after["reduce_motion"] == reduced
                 && before["window_visible"] == true
                 && after["window_visible"] == true
-                && (frames == 0) == reduced,
+                && glides(&before) != reduced
+                && glides(&after) != reduced
+                && (frames == 0 || !reduced),
             "motion setting or activity did not match",
         )?;
         let cpu =
@@ -416,7 +418,7 @@ fn motion(suite: &Suite<'_>, pid: u32, result: &mut Value) -> io::Result<()> {
             "seconds":seconds,"cpu_percent":cpu,"start":start,"end":end,
             "focused":[before["window_active"],after["window_active"]]});
     }
-    let chart = suite.ask("chart live-gpu-activity")?;
+    let chart = suite.ask("chart board-graphics")?;
     let points = chart["points"]
         .as_array()
         .ok_or_else(|| io::Error::other("no GPU points"))?;
@@ -425,6 +427,13 @@ fn motion(suite: &Suite<'_>, pid: u32, result: &mut Value) -> io::Result<()> {
         interval["whole_mac_gpu"] = json!(covered_points(interval, points));
     }
     Ok(())
+}
+
+/// Whether a chart moves. A macOS layer carries it, which asks for no frames of the window.
+fn glides(state: &Value) -> bool {
+    state["gliding"]
+        .as_object()
+        .is_some_and(|charts| !charts.is_empty())
 }
 
 fn delta(before: &Value, after: &Value, key: &str) -> io::Result<u64> {
@@ -459,47 +468,53 @@ mod tests {
     fn unrelated_hover_completion_cannot_cover_a_miss() {
         // A wheel movement can create an extra preview. Require the issued ID and target.
         let history = json!({"latest":[
-            {"hover_id":5, "route":"apps", "second":18, "complete_ms":1.0},
-            {"hover_id":4, "route":"overview", "second":19, "complete_ms":7.0},
-            {"hover_id":3, "route":"apps", "second":18, "complete_ms":null}
+            {"hover_id":5, "route":"apps-dashboard", "second":18, "complete_ms":1.0},
+            {"hover_id":4, "route":"everything", "second":19, "complete_ms":7.0},
+            {"hover_id":3, "route":"apps-dashboard", "second":18, "complete_ms":null}
         ]});
         assert_eq!(
-            hover_time(&history, 4, "overview", 19).unwrap().to_bits(),
+            hover_time(&history, 4, "everything", 19).unwrap().to_bits(),
             7_f64.to_bits()
         );
-        assert!(hover_time(&history, 4, "apps", 19).is_err());
-        assert!(hover_time(&history, 4, "overview", 18).is_err());
+        assert!(hover_time(&history, 4, "apps-dashboard", 19).is_err());
+        assert!(hover_time(&history, 4, "everything", 18).is_err());
         assert!(hover_reported(3)(&history));
         assert!(!hover_reported(2)(&history));
-        let ended = hover_time(&history, 3, "apps", 18).unwrap_err();
+        let ended = hover_time(&history, 3, "apps-dashboard", 18).unwrap_err();
         assert_eq!(ended.to_string(), "hover 3 ended early or its read failed");
-        assert!(hover_time(&history, 2, "apps", 18).is_err());
+        assert!(hover_time(&history, 2, "apps-dashboard", 18).is_err());
     }
 
     #[test]
     fn a_busier_second_of_this_mac_is_named_as_the_peak_found() {
-        // The Mac's own readings follow the generated ones. Let one of them pass the 90% peak.
+        // The Mac's own readings follow the generated ones. Let one of them pass the generated
+        // peak.
         let page = json!({"table":{"rows":[{
-            "cells":["All cores", "35%", "22%", "97%"], "highest_second":1700,
+            "cells":["Whole Mac", "6.3 cores", "4.0 cores", "17.5 cores"], "highest_second":1700,
             "highest_tick":{"second":1700, "part":0, "tick":41, "run":([7_u8; 16])}
         }]}});
 
         let error = peak_tick(&page, 1000).unwrap_err().to_string();
 
-        assert!(error.contains("90% All cores peak at 1000"), "{error}");
-        assert!(error.contains(r#""97%""#), "{error}");
+        assert!(
+            error.contains("16.2 cores peak of the whole Mac at 1000"),
+            "{error}"
+        );
+        assert!(error.contains(r#""17.5 cores""#), "{error}");
         assert!(error.contains(r#""highest_second":1700"#), "{error}");
     }
 
     #[test]
     fn finding_the_right_process_cannot_excuse_opening_another_app() {
-        // A global process search can succeed after clicking the wrong row.
-        let mut page = json!({"route":"apps","held_second":20,"shown_second":20,
-            "rows":[{"key":"app-selector","label":"other"}]});
-        assert!(selected_app(&page, 20).is_err());
-        page["rows"][0]["label"] = json!("fd_probe_a");
-        selected_app(&page, 20).unwrap();
-        assert!(selected_app(&page, 21).is_err());
+        // A process search over the whole Mac can succeed after opening the wrong row.
+        let mut page = json!({"held_second":20,"shown_second":20,"board":{"apps":{"rows":[
+            {"app":"executable:61", "name":"fd_probe_a", "CPU":"12", "depth":0},
+            {"app":"executable:62", "process":PROCESS, "depth":1}
+        ]}}});
+        assert!(opened_app(&page, 20).is_err());
+        page["board"]["apps"]["rows"][1]["app"] = json!("executable:61");
+        opened_app(&page, 20).unwrap();
+        assert!(opened_app(&page, 21).is_err());
     }
 
     #[test]

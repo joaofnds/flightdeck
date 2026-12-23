@@ -147,7 +147,7 @@ impl Page {
         self.programs_asked.as_ref().map(ProgramsAsked::range) == asked.map(ProgramsAsked::range)
     }
 
-    /// The measures the charts' read ranks the programs of the App `groups` reads under.
+    /// The measures the charts' read ranks the programs of the App that leads under.
     pub(super) fn programs_measures(&self) -> Vec<usize> {
         let asked = self.programs_asked.as_ref();
         asked.map(ProgramsAsked::measure).into_iter().collect()

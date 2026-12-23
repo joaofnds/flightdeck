@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use gpui::{Bounds, Context, Pixels, Point, Window, point, px};
 use num_traits::ToPrimitive;
 
-use super::super::{LiveDashboard, Row};
+use super::super::LiveDashboard;
 use super::{Edit, Ending};
 use crate::live_board::{FLOW_WIDTH, Module, Placed, cell, module_bounds};
 use crate::live_board_arrange::{Cells, Grip, least, pulled};
@@ -122,7 +122,7 @@ impl LiveDashboard {
     /// Has the modules glide from where they are drawn now to where the change about to be made
     /// puts them.
     pub(super) fn edit_glide(&mut self, cx: &mut Context<Self>) {
-        let still = cx.reduce_motion() || self.hardware_state.reduce_motion();
+        let still = crate::live_plot::motion_reduced(cx);
         let began = cx.background_executor().now();
         let width = self.board_width();
         let modules = self.board.dashboard.modules.iter();
@@ -281,14 +281,10 @@ impl LiveDashboard {
         } else {
             return;
         };
-        let board = self.rows.iter().position(|row| matches!(row, Row::Board));
-        let Some(board) = board else {
-            unreachable!("a page being edited has its board");
-        };
         // The list ends where the frame before did, so scrolling by a distance would stop short of
         // a module just added under it.
         self.list.scroll_to(gpui::ListOffset {
-            item_ix: board,
+            item_ix: 0,
             offset_in_item: shown,
         });
         self.board_measure_scroll();

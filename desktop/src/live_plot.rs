@@ -10,7 +10,7 @@ use gpui::{
 };
 
 use crate::chart_axes::TimeWindow;
-use crate::charts::{self, HeldCurves, Inspection};
+use crate::charts::{self, HeldCurves, Inspection, Scale};
 use crate::data::Panel;
 use crate::live_plot_glide::{Glide, Layers, Step, Travel, Turn};
 
@@ -25,6 +25,12 @@ const PLOTS_MAX: usize = 4096;
 enum Motion {
     Advance { end: Instant, span: u64, speed: f32 },
     Range { start: Instant },
+}
+
+/// Whether macOS or the app's own setting asks for no motion.
+pub(crate) fn motion_reduced(cx: &gpui::App) -> bool {
+    cx.reduce_motion()
+        || objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
 }
 
 impl Motion {
@@ -233,16 +239,14 @@ const MINI_KEY: &str = "mini:";
 
 /// What a chart's plot shows. A plot that shows the same as in the last frame keeps the
 /// primitives GPUI drew for it then, so a frame that changes nothing a chart shows, such as a
-/// frame of the fan animation, draws no chart again.
+/// frame that moves the pointer over another chart, draws no chart again.
 pub(crate) struct Shown {
     pub(crate) edge: Rc<charts::LeftEdge>,
     pub(crate) look: Look,
-    /// How wide a board draws the plot, whose scale fits the points drawn there. None for a chart
-    /// of a page, whose scale fits its readings.
-    pub(crate) board_width: Option<Pixels>,
+    /// How wide the board draws the plot, whose scale fits the points drawn there.
+    width: Pixels,
     panel: Rc<Panel>,
     inspection: Inspection,
-    hidden: Rc<Vec<String>>,
     time: Option<TimeWindow>,
 }
 
@@ -250,16 +254,15 @@ impl Shown {
     pub(crate) fn new(
         panel: Rc<Panel>,
         inspection: Inspection,
-        hidden: Rc<Vec<String>>,
+        width: Pixels,
         time: Option<TimeWindow>,
     ) -> Self {
         Self {
             edge: Rc::default(),
             look: Look::Page,
-            board_width: None,
-            inspection: charts::plot_inspection(&panel, inspection),
+            width,
+            inspection: charts::plot_inspection(inspection),
             panel,
-            hidden,
             time,
         }
     }
@@ -280,9 +283,8 @@ impl Shown {
             return false;
         }
 
-        self.board_width == other.board_width
-            && (self.inspection, &self.hidden, self.time, self.look)
-                == (other.inspection, &other.hidden, other.time, other.look)
+        (self.width, self.inspection, self.time, self.look)
+            == (other.width, other.inspection, other.time, other.look)
     }
 
     fn transition(&self, previous: &Plot, now: Instant, clock: &PlotClock) -> Option<Motion> {
@@ -296,62 +298,37 @@ impl Shown {
     }
 }
 
-/// The limits of the last paint and of the newly arrived data. A hover
+/// The limits of the last paint and of the newly arrived data, none for a chart of rows. A hover
 /// can replace the panel many times during one slide without restarting it.
-struct ValueAxes {
-    target: Rc<charts::Scales>,
-    start: Option<(Instant, Rc<charts::Scales>)>,
+struct ValueAxis {
+    target: Option<Scale>,
+    start: Option<(Instant, Scale)>,
 }
 
-impl ValueAxes {
+impl ValueAxis {
     fn new(shown: &Shown, previous: Option<&Plot>, now: Instant) -> Self {
-        let mut target = charts::scales(
-            &shown.panel,
-            shown.inspection,
-            &shown.hidden,
-            &shown.edge,
-            shown.board_width,
-        );
-        if let (Look::Tall, Some(board)) = (shown.look, &shown.panel.board) {
-            for scale in target.values_mut() {
-                board.label_steps(scale);
-            }
+        let mut target =
+            charts::plot_scale(&shown.panel, shown.inspection, &shown.edge, shown.width);
+        if let (Look::Tall, Some(scale)) = (shown.look, &mut target) {
+            shown.panel.board.label_steps(scale);
         }
-        let target = Rc::new(target);
         let start = previous.and_then(|plot| {
-            if plot.shown.hidden != shown.hidden {
-                return None;
+            if plot.axis.target == target {
+                return plot.axis.start;
             }
-            if plot.axes.target == target {
-                return plot.axes.start.clone();
-            }
-            Some((now, Rc::clone(&plot.rendered_scales)))
+            Some((now, plot.rendered_scale?))
         });
 
         Self { target, start }
     }
 
-    fn at(&self, panel: &Panel, now: Instant) -> Rc<charts::Scales> {
-        let Some((start, previous)) = &self.start else {
-            return Rc::clone(&self.target);
+    fn at(&self, now: Instant) -> Option<Scale> {
+        let target = self.target?;
+        let Some((start, previous)) = self.start else {
+            return Some(target);
         };
-        let progress = now.saturating_duration_since(*start).as_secs_f32() / 0.36;
-        if progress >= 1.0 {
-            return Rc::clone(&self.target);
-        }
-
-        let mut scales = (*self.target).clone();
-        for (axis, scale) in &mut scales {
-            if let Some(from) = previous.get(axis) {
-                let step = scale.step;
-                *scale = from.toward(*scale, progress, charts::axis_unit(panel, axis));
-                // A board labels a chart's ends alone, and the steps between would flash by.
-                if panel.board.is_some() {
-                    scale.step = step;
-                }
-            }
-        }
-        Rc::new(scales)
+        let progress = now.saturating_duration_since(start).as_secs_f32() / 0.36;
+        Some(previous.toward(target, progress))
     }
 }
 
@@ -360,8 +337,8 @@ impl ValueAxes {
 /// moves the curves it drew rather than building them again.
 pub(crate) struct Plot {
     shown: Shown,
-    axes: ValueAxes,
-    rendered_scales: Rc<charts::Scales>,
+    axis: ValueAxis,
+    rendered_scale: Option<Scale>,
     motion: Option<Motion>,
     entering: Option<Instant>,
     #[cfg(any(test, feature = "automation"))]
@@ -432,16 +409,16 @@ impl Plot {
         }
     }
 
-    /// The value axes the plot draws now. A layer shows one picture for the whole slide, so its
-    /// axes change at once rather than leave a new high cut off until the next reading.
-    fn scales(&self) -> Rc<charts::Scales> {
+    /// The value axis the plot draws now. A layer shows one picture for the whole slide, so its
+    /// axis changes at once rather than leave a new high cut off until the next reading.
+    fn scale(&self) -> Option<Scale> {
         if let Some(Motion::Advance { .. }) = self.motion
             && self.carrier().is_none()
             && let Some(clock) = self.clock.upgrade()
         {
-            return self.axes.at(&self.shown.panel, clock.now.get());
+            return self.axis.at(clock.now.get());
         }
-        Rc::clone(&self.axes.target)
+        self.axis.target
     }
 }
 
@@ -455,12 +432,12 @@ impl Render for Plot {
         {
             self.rendered = frame;
         }
-        let scales = if frame == Frame::Still {
-            Rc::clone(&self.axes.target)
+        let scale = if frame == Frame::Still {
+            self.axis.target
         } else {
-            self.scales()
+            self.scale()
         };
-        self.rendered_scales = Rc::clone(&scales);
+        self.rendered_scale = scale;
         let turn = self.turn(frame);
         if turn.is_none()
             && let Some(glide) = &self.glide
@@ -468,7 +445,7 @@ impl Render for Plot {
             glide.hide(cx);
         }
         let mut delay = frame.delay(&self.shown.panel, width, window.scale_factor());
-        if !Rc::ptr_eq(&scales, &self.axes.target) {
+        if scale != self.axis.target {
             delay = delay.map(|delay| delay.min(Duration::from_millis(16)));
         }
         if turn.is_some() {
@@ -484,10 +461,9 @@ impl Render for Plot {
         let plot = charts::plot_without_cursor(
             Rc::clone(&self.shown.panel),
             self.shown.inspection,
-            Rc::clone(&self.shown.hidden),
             Rc::clone(&self.measured),
             (self.shown.time, self.shown.look),
-            (Rc::clone(&self.shown.edge), scales),
+            (Rc::clone(&self.shown.edge), scale),
             (Rc::clone(&self.curves), frame, turn),
         );
         let opacity = match frame {
@@ -672,11 +648,9 @@ impl Plots {
             let bounds = charts::plot_bounds(measured);
             let offset = plot.rendered.offset(bounds.size.width);
             let left = bounds.left() - offset;
-            let limits: BTreeMap<_, _> = plot
-                .rendered_scales
-                .iter()
-                .map(|(axis, scale)| (axis, [scale.minimum, scale.maximum]))
-                .collect();
+            let limits = plot
+                .rendered_scale
+                .map(|scale| [scale.minimum, scale.maximum]);
             axes.insert(
                 id.clone(),
                 serde_json::json!({
@@ -793,16 +767,15 @@ impl Plots {
             && let (Some(before), Some(after)) = (plot.shown.time, shown.time)
             && before.span == after.span
             && matches!(after.first.checked_sub(before.first), Some(0 | 1))
-            && plot.shown.hidden == shown.hidden
         {
-            return Rc::new(plot.curves.left_edge(&shown.panel, &shown.hidden));
+            return Rc::new(plot.curves.left_edge(&shown.panel));
         }
 
         Rc::default()
     }
 
-    pub(crate) fn scales(&self, id: &str, cx: &App) -> Rc<charts::Scales> {
-        self.clock.views.borrow()[id].view.read(cx).scales()
+    pub(crate) fn scale(&self, id: &str, cx: &App) -> Option<Scale> {
+        self.clock.views.borrow()[id].view.read(cx).scale()
     }
 
     /// What carries a chart that `follows` the newest second. A chart first drawn at rest, as each
@@ -856,10 +829,10 @@ impl Plots {
             .get(&key)
             .filter(|_| matches!(motion, Some(Motion::Advance { .. })))
             .map(|held| held.view.read(cx));
-        let axes = ValueAxes::new(&shown, previous, self.clock.now.get());
+        let axis = ValueAxis::new(&shown, previous, self.clock.now.get());
         let plot = Plot {
-            rendered_scales: Rc::clone(&axes.target),
-            axes,
+            rendered_scale: axis.target,
+            axis,
             shown,
             motion,
             entering,

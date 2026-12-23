@@ -32,18 +32,6 @@ pub use collection::{
 #[cfg(feature = "automation")]
 pub(crate) use recording_process::exited_unreaped;
 
-pub(crate) fn animate_fans(cx: &App) -> bool {
-    preferences::animate_fans(cx)
-}
-
-pub(crate) fn animation_save_notice(cx: &App) -> Option<String> {
-    preferences::animation_save_notice(cx)
-}
-
-pub(crate) fn set_animate_fans(enabled: bool, cx: &mut App) -> Result<(), String> {
-    preferences::set_animate_fans(enabled, cx)
-}
-
 pub fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
     if !ROUTES.iter().any(|(route, _)| *route == options.page()) {
         return Err(format!("Unknown live route {}", options.page()).into());
@@ -122,7 +110,6 @@ struct Start {
     /// The range `--minutes` named, which opens over the range the user left.
     named_range: Option<Range>,
     seconds: Option<u32>,
-    hardware: bool,
     /// The recording whose files draw every page.
     files: PathBuf,
 }
@@ -139,7 +126,6 @@ fn start(options: &Options, files: PathBuf) -> Start {
             .named_minutes
             .map(|minutes| Range::minutes(u64::from(minutes))),
         seconds: options.seconds,
-        hardware: options.hardware,
         files,
     }
 }
@@ -192,7 +178,6 @@ fn open_window(opening: Opening, cx: &mut App) -> Result<(), String> {
         if restored && !hidden {
             dashboard.update(cx, |page, cx| page.prepare_show(cx));
         }
-        crate::hardware_motion::observe_window(&dashboard, window, cx);
         dashboard.update(cx, |page, _| {
             page.plots
                 .carry_with(std::rc::Rc::new(crate::live_plot_glide::NativeLayer::boxed));
@@ -263,7 +248,6 @@ fn create_dashboard(
         None => create_dashboard_new(page, &start, cx),
     };
     entity.update(cx, |dashboard, cx| {
-        dashboard.reveal_hardware = start.hardware;
         if restored {
             return;
         }
@@ -321,7 +305,6 @@ fn prepare(
     let agent = options.agent == Some(crate::agent::Request::Run);
     let reopening =
         (options.files.is_none() || controlled || agent).then(|| background::Reopening {
-            hardware: options.hardware,
             files: files.clone(),
             controlled,
         });

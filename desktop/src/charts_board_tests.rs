@@ -2,7 +2,7 @@ use gpui::px;
 use serde_json::json;
 
 use super::{BoardForm, BoardPlot, Limit, SEPARATOR};
-use crate::charts::{CurveLook, Inspection, LeftEdge, Scale, Shade, TimeWindow, scales};
+use crate::charts::{CurveLook, Inspection, LeftEdge, Scale, TimeWindow, plot_scale};
 use crate::data::Panel;
 
 fn plot(limits: &[Limit], top_min: f32) -> BoardPlot {
@@ -122,7 +122,7 @@ fn a_chart_ends_over_the_points_it_draws_and_not_over_a_second_it_averages_away(
         .map(|second| (f32::from(second) + 0.3) / 20.0)
         .collect();
     let mut panel: Panel = serde_json::from_value(json!({
-        "id": "board-disk", "title": "Disk", "unit": "MB/s", "kind": "line",
+        "id": "board-disk", "title": "Disk", "unit": "MB/s",
         "positions": positions,
         "lines": [{"name": "Whole Mac", "color": "#ffffff", "values": values}],
     }))
@@ -131,14 +131,15 @@ fn a_chart_ends_over_the_points_it_draws_and_not_over_a_second_it_averages_away(
         first: 3600,
         span: 20,
     });
-    panel.board = Some(plot(&[], 0.0));
+    panel.board = plot(&[], 0.0);
     let seen = Inspection {
         lower: 0,
         upper: 19,
         selected: 19,
     };
     let ends = |width: f32| {
-        scales(&panel, seen, &[], &LeftEdge::default(), Some(px(width)))["left"].maximum
+        let scale = plot_scale(&panel, seen, &LeftEdge::default(), px(width));
+        scale.unwrap().maximum
     };
 
     assert_eq!(ends(20.0).to_bits(), 30.0_f32.to_bits());
@@ -153,12 +154,12 @@ fn stack() -> Panel {
         })
     };
     let mut panel: Panel = serde_json::from_value(json!({
-        "id": "board-cpu", "title": "Processor", "unit": "cores", "kind": "line",
+        "id": "board-cpu", "title": "Processor", "unit": "cores",
         "lines": [line("Safari"), line("Whole Mac")], "stack": true,
     }))
     .unwrap();
     panel.lines[1].stack = Some(false);
-    panel.board = Some(plot(&[], 0.0));
+    panel.board = plot(&[], 0.0);
     panel
 }
 
@@ -172,26 +173,10 @@ fn a_board_s_layer_is_solid_and_its_total_bends_as_the_stack_does() {
     let layer = CurveLook::of(&panel.lines[0], &panel);
     let total = CurveLook::of(&panel.lines[1], &panel);
 
-    assert_eq!(layer.shade, Shade::Flat);
     assert_eq!(layer.opacity.to_bits(), 1.0_f32.to_bits());
     assert_eq!(layer.ink, SEPARATOR);
     assert!(layer.layered);
     assert!(total.layered);
     assert_eq!(total.opacity.to_bits(), 0.0_f32.to_bits());
     assert_eq!(total.ink, 0x005b_9bff);
-}
-
-#[test]
-fn a_page_s_chart_keeps_its_fading_look() {
-    // Goal: the older pages look as they did.
-    // Method: take the board's setting off the same stack.
-    let panel = Panel {
-        board: None,
-        ..stack()
-    };
-
-    let layer = CurveLook::of(&panel.lines[0], &panel);
-
-    assert_eq!(layer.shade, Shade::FadingDown);
-    assert_eq!(layer.ink, 0x005b_9bff);
 }

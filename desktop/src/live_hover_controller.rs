@@ -67,7 +67,7 @@ impl LiveDashboard {
             if let Some(replaced) = &self.preview {
                 hover_unfinished(&mut self.hover_timings, replaced);
             }
-            self.preview_retarget(&source, target);
+            self.preview = Some(Preview::of(&self.request, target));
         }
         if let Some(preview) = &mut self.preview {
             preview.source = source;
@@ -123,14 +123,6 @@ impl LiveDashboard {
         }
     }
 
-    /// A timeline or heatmap advances in whole cells. When a line slides
-    /// past the pointer these plots mark the reading in their own cells.
-    pub(crate) fn chart_hover_for(&self, source: &str) -> Option<std::rc::Rc<ChartHover>> {
-        self.chart_hover
-            .clone()
-            .filter(|_| self.reading_target_source().map(SharedString::as_ref) == Some(source))
-    }
-
     /// Whether a hover listener may trust its hit test.
     pub(crate) fn pointer_inside_window(&self) -> bool {
         self.pointer == PointerPlace::InsideWindow
@@ -152,7 +144,7 @@ impl LiveDashboard {
         };
 
         self.hover_ended(&preview);
-        self.rebuild_anchored(preview.layout);
+        self.rebuild();
         cx.notify();
     }
 
@@ -181,48 +173,6 @@ impl LiveDashboard {
         if changed {
             self.end_reading_preview(cx);
         }
-    }
-
-    pub(crate) fn install_cpu_focus(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
-        if self.cpu_history_focus.is_some() {
-            return;
-        }
-
-        let focus = cx.focus_handle();
-        self.list
-            .set_scroll_handler(cx.listener(|_, _, window, cx| {
-                cx.defer_in(window, |this, _, _| this.reading_layout_scrolled());
-            }));
-        cx.on_blur(&focus, window, |this, _, cx| {
-            if this.reading_origin() == Some(Origin::Keyboard) {
-                if this.reading_target_source().map(SharedString::as_ref)
-                    == Some("cpu-history-plot")
-                {
-                    this.cpu_inspection = None;
-                    this.end_reading_preview(cx);
-                }
-            }
-        })
-        .detach();
-        self.cpu_history_focus = Some(focus);
-    }
-
-    /// Shows the preview of `target`, holding the hovered plot where the hover before it held it.
-    fn preview_retarget(&mut self, source: &SharedString, target: Target) {
-        let layout = self
-            .preview
-            .as_ref()
-            .and_then(|preview| preview.layout.clone())
-            .or_else(|| self.reading_layout(source));
-        let header_height = self
-            .preview
-            .as_ref()
-            .and_then(|preview| preview.header_height)
-            .or_else(|| Some(self.header_height.get()));
-        let mut preview = Preview::of(&self.request, target);
-        preview.layout = layout;
-        preview.header_height = header_height;
-        self.preview = Some(preview);
     }
 }
 

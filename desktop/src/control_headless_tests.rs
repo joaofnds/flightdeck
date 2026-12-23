@@ -33,21 +33,25 @@ pub(super) fn result(pages: &mut Pages, line: &str) -> Value {
 fn answer_reads_the_chart_a_window_over_the_recording_shows() {
     // Goal: a check reads what a page shows of a recording with no app running, since the
     // pages answer the commands a window takes from its control socket.
-    // Method: write a recording that states two CPUs' ticks, open its pages on no screen and
-    // with no app, and read the CPU chart.
+    // Method: write a recording that states two CPUs' ticks and an App's use of them, open its
+    // pages on no screen and with no app, and read the processor chart.
     let stated = recording_path("headless-chart");
     assert_eq!(recording_files::stated::write(STATED, &stated), Ok(2));
     let mut pages = Pages::open(&stated).unwrap();
 
-    let chart = result(&mut pages, "chart live-cpu");
+    let chart = result(&mut pages, "chart board-cpu");
 
-    assert_eq!(chart["lines"], json!(["All cores", "Performance", "Super"]));
+    assert_eq!(
+        chart["lines"],
+        json!(["Alpha Two", "Other apps", "No app", "Whole Mac"])
+    );
     assert_eq!(
         chart["points"],
         json!([
             {"first_second": 6_000, "last_second": 6_000,
-             "readings": ["Unavailable", "Unavailable", "Unavailable"]},
-            {"first_second": 6_001, "last_second": 6_001, "readings": ["45%", "30%", "60%"]},
+             "readings": ["No reading", "No reading", "No reading", "No reading"]},
+            {"first_second": 6_001, "last_second": 6_001,
+             "readings": ["0.5 cores", "0 cores", "0.4 cores", "0.9 cores"]},
         ])
     );
 }
@@ -57,22 +61,20 @@ fn answer_reads_a_saved_recording_from_its_newest_second() {
     // Goal: the pages show the recording as a window that opened it does, as recorded and from
     // its newest second, since no live Mac stands behind them.
     // Method: open the pages of a stated recording and read where the page stands and the Apps
-    // Overview ranks by CPU.
+    // Everything lists.
     let stated = recording_path("headless-newest");
     assert_eq!(recording_files::stated::write(STATED, &stated), Ok(2));
     let mut pages = Pages::open(&stated).unwrap();
 
     let page = result(&mut pages, "page");
 
-    assert_eq!(page["route"], "overview");
+    assert_eq!(page["route"], "everything");
     assert_eq!(page["status"], "Recorded");
     assert_eq!(page["last_second"], 6_001);
-    let rows = page["rows"].as_array().unwrap();
-    let rankings = rows.iter().find(|row| row["kind"] == "overview-rankings");
-    let entry = &rankings.unwrap()["rankings"][0]["entries"][0];
+    let app = &page["board"]["apps"]["rows"][0];
     assert_eq!(
-        (&entry["app"], &entry["reading"]),
-        (&json!("Alpha Two"), &json!("50.0%"))
+        (&app["name"], &app["CPU"]),
+        (&json!("Alpha Two"), &json!("0.5"))
     );
 }
 
@@ -80,17 +82,17 @@ fn answer_reads_a_saved_recording_from_its_newest_second() {
 fn answer_holds_the_second_a_command_names() {
     // Goal: a check reads what a page shows at a second of the recording, since the pages take
     // the commands that change what a page shows.
-    // Method: open the pages of a stated recording, open the CPU page, hold the recording's
+    // Method: open the pages of a stated recording, open Heat and power, hold the recording's
     // first second and read where the page stands.
     let stated = recording_path("headless-hold");
     assert_eq!(recording_files::stated::write(STATED, &stated), Ok(2));
     let mut pages = Pages::open(&stated).unwrap();
-    result(&mut pages, "navigate cpu");
+    result(&mut pages, "navigate power-dashboard");
 
     result(&mut pages, "hold 6000");
 
     let page = result(&mut pages, "page");
-    assert_eq!(page["route"], "cpu");
+    assert_eq!(page["route"], "power-dashboard");
     assert_eq!(page["held_second"], 6_000);
 }
 
@@ -117,7 +119,7 @@ fn answer_leaves_the_recording_as_it_was() {
     let before = listing(&stated);
 
     let mut pages = Pages::open(&stated).unwrap();
-    result(&mut pages, "navigate apps");
+    result(&mut pages, "navigate apps-dashboard");
     result(&mut pages, "hold 6000");
     result(&mut pages, "page");
     drop(pages);
@@ -205,21 +207,18 @@ macro_rules! page_command_cases {
 
 page_command_cases! {
     answer_takes_state: [], "state";
-    answer_takes_rows: [], "rows";
     answer_takes_hovers: [], "hovers";
     answer_takes_live: [], "live";
     answer_takes_inspect: [], "inspect 6000";
     answer_takes_range: [], "range 5";
-    answer_takes_step: ["navigate cpu", "hold 6000"], "step forward";
-    answer_takes_hover: ["navigate cpu"], "hover live-cpu 6001";
-    answer_takes_table: ["navigate cpu"], "table live-cpu";
-    answer_takes_line: [], "line live-cpu hidden Super";
+    answer_takes_step: ["navigate power-dashboard", "hold 6000"], "step forward";
+    answer_takes_hover: ["navigate power-dashboard"], "hover board-cpu 6001";
+    answer_takes_table: ["navigate power-dashboard"], "table board-cpu";
     answer_takes_resize: [], "resize 1200 800";
     answer_takes_part: ["navigate simple"], "part memory";
-    answer_takes_picker: ["navigate apps"], "picker app";
-    answer_takes_sort_apps: ["navigate apps", "picker app"], "sort-apps cpu";
-    answer_takes_search_apps: ["navigate apps", "picker app"], "search-apps alpha";
-    answer_takes_process: ["navigate apps"], "process find";
+    answer_takes_sort_apps: ["navigate apps-dashboard"], "sort-apps cpu";
+    answer_takes_search_apps: ["navigate apps-dashboard"], "search-apps alpha";
+    answer_takes_process: ["navigate apps-dashboard"], "process find";
 }
 
 #[test]
@@ -247,7 +246,7 @@ fn converse_answers_each_line_with_one_reply() {
 
     let conversed = converse(
         &mut pages,
-        &b"navigate cpu\nchart nothing\n"[..],
+        &b"navigate power-dashboard\nchart nothing\n"[..],
         &mut output,
     );
 
@@ -279,4 +278,108 @@ fn converse_refuses_more_lines_than_its_bound() {
     );
     let answered = std::str::from_utf8(&output).unwrap().lines().count();
     assert_eq!(answered, LINES_MAX);
+}
+
+/// The pages of three minutes in which Alpha used half a core, the graphics read 61 degrees and
+/// macOS found memory pressure normal.
+fn pages_of_three_minutes(name: &str) -> Pages {
+    let seconds = (6_000..6_180).map(|second| {
+        format!(
+            "second {second}\nreading gpu_celsius 61\nreading memory_pressure 0\n\
+             process 100 alpha /Applications/Alpha.app\nusage user_ns 500000000\n"
+        )
+    });
+    let stated: String = seconds.collect();
+    let recording = recording_path(name);
+    assert_eq!(recording_files::stated::write(&stated, &recording), Ok(180));
+
+    Pages::open(&recording).unwrap()
+}
+
+/// What the line `name` of the graph `id` reads on the page.
+fn line_reading(page: &Value, id: &str, name: &str) -> Value {
+    let charts = page["board"]["charts"].as_array().unwrap();
+    let graph = charts.iter().find(|chart| chart["id"] == id).unwrap();
+    let lines = graph["lines"].as_array().unwrap();
+    let line = lines.iter().find(|line| line["name"] == name).unwrap();
+    line["reading"].clone()
+}
+
+#[test]
+fn the_newest_seconds_of_an_hour_read_under_the_pointer_and_held() {
+    // Goal: a second the hour's chart has drawn no point for yet still shows what was read in it.
+    // Method: point at the second before the newest of an hour, then hold it, and read a graph of
+    // the page each time.
+    let mut pages = pages_of_three_minutes("headless-hour-newest");
+    result(&mut pages, "navigate power-dashboard");
+    result(&mut pages, "range 60");
+
+    result(&mut pages, "hover board-temperature 6178");
+    let pointed = result(&mut pages, "page");
+    result(&mut pages, "hover none");
+    result(&mut pages, "hold 6178");
+    let held = result(&mut pages, "page");
+
+    for page in [pointed, held] {
+        let reading = line_reading(&page, "board-temperature", "Graphics");
+        assert_eq!(page["shown_second"], 6_178);
+        assert_eq!(reading, "61°");
+    }
+}
+
+#[test]
+fn a_dashboard_moved_to_over_an_hour_draws_its_own_graphs() {
+    // Goal: a page moved to over a long range shows its readings at once, even where its graphs
+    // are as wide as those of the page left.
+    // Method: read Disk and network over an hour, move to Heat and power, and read its graph.
+    let mut pages = pages_of_three_minutes("headless-moved");
+    result(&mut pages, "navigate disk-dashboard");
+    result(&mut pages, "range 60");
+    result(&mut pages, "page");
+
+    result(&mut pages, "navigate power-dashboard");
+
+    let page = result(&mut pages, "page");
+    let reading = line_reading(&page, "board-temperature", "Graphics");
+    assert_eq!(reading, "61°");
+}
+
+#[test]
+fn the_data_table_gives_a_state_no_mean() {
+    // Goal: the table never makes a state of the mean of several.
+    // Method: open the table of the states over a pressure that stayed normal.
+    let mut pages = pages_of_three_minutes("headless-states");
+    result(&mut pages, "navigate power-dashboard");
+
+    result(&mut pages, "table board-states");
+
+    let table = result(&mut pages, "page")["table"].clone();
+    let pressure = &table["rows"][0]["cells"];
+    assert_eq!(pressure[1], "Normal");
+    assert_eq!(pressure[2], "");
+    assert_eq!(pressure[3], "Normal");
+}
+
+#[test]
+fn the_data_table_of_a_long_range_says_how_to_find_an_app_s_highest() {
+    // Goal: an App's highest reading a long range does not look up is said to be left out, with
+    // the way to it, and never reads as a missing reading.
+    // Method: open the table of the processor over two hours and then over one.
+    let mut pages = pages_of_three_minutes("headless-highest");
+    result(&mut pages, "navigate everything");
+    result(&mut pages, "range 120");
+    result(&mut pages, "table board-cpu");
+    let long = result(&mut pages, "page")["table"].clone();
+
+    result(&mut pages, "table none");
+    result(&mut pages, "range 60");
+    result(&mut pages, "table board-cpu");
+
+    let hour = result(&mut pages, "page")["table"].clone();
+    let note = "Zoom to an hour or less to find the highest of each row.";
+    assert_eq!(long["note"], note);
+    assert_eq!(long["rows"][0]["cells"][0], "Alpha");
+    assert_eq!(long["rows"][0]["cells"][3], "Not looked up");
+    assert_eq!(hour["note"], Value::Null);
+    assert_eq!(hour["rows"][0]["cells"][3], "0.5 cores");
 }

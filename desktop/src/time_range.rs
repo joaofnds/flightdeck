@@ -215,94 +215,6 @@ impl Range {
     }
 }
 
-/// Navigation moves in wall seconds. Two readings with the same
-/// local clock time on either side of a clock change stay distinct.
-#[derive(Clone, Copy)]
-pub(crate) enum Navigation {
-    At(u64),
-    Pan(i64),
-    Previous,
-    ZoomIn,
-    ZoomOut,
-}
-
-impl Anchor {
-    /// Keep a full interval at either edge. A pan carries the selection the
-    /// same distance as the chart, while a zoom keeps the selected tick.
-    pub(crate) fn navigate(
-        &self,
-        window: TimeWindow,
-        pinned: Option<u64>,
-        action: Navigation,
-    ) -> Result<(Range, u64), String> {
-        let latest = self.context_last;
-        let width = self.reach_seconds.min(latest + 1);
-        let focus = pinned
-            .filter(|&second| window.contains(second))
-            .unwrap_or(window.first + window.span - 1);
-        let reach_first = self.reach_first();
-        let oldest = match action {
-            Navigation::At(second) => reach_first.min(second),
-            // At the wall limit, let the recording decide whether the next tick exists.
-            Navigation::Pan(_) | Navigation::Previous if focus <= reach_first => 0,
-            _ => reach_first.min(window.first),
-        };
-        let span = match action {
-            Navigation::ZoomIn => window.span.div_ceil(2).max(SHORTEST_SECONDS),
-            Navigation::ZoomOut => window.span * 2,
-            _ => window.span,
-        }
-        .min(width);
-        let end_start = latest + 1 - span;
-        let (first, second) = match action {
-            Navigation::Previous | Navigation::Pan(_) => {
-                let first = match action {
-                    Navigation::Pan(offset) => window.first.saturating_add_signed(offset),
-                    _ => window
-                        .first
-                        .checked_sub(span)
-                        .filter(|&first| first >= oldest)
-                        .ok_or("no complete previous interval")?,
-                }
-                .clamp(oldest, end_start);
-                (first, first + (focus - window.first).min(span - 1))
-            }
-            Navigation::At(_) | Navigation::ZoomIn | Navigation::ZoomOut => {
-                let second = if let Navigation::At(second) = action {
-                    second
-                } else {
-                    focus
-                };
-                if !(oldest..=latest).contains(&second) {
-                    return Err("second outside the retained range".into());
-                }
-                let first = second.saturating_sub(span / 2).clamp(oldest, end_start);
-                (first, second)
-            }
-        };
-        let last = first + span - 1;
-        assert!((first..=last).contains(&second));
-        Ok((Range::Between { first, last }, second))
-    }
-}
-
-/// Presets in minutes. The picker offers only those the page reaches.
-const QUICK_MINUTES: [u64; 10] = [1, 5, 10, 15, 30, 60, 360, 1440, 10_080, 43_200];
-
-/// The minutes of the ranges the picker offers on a page that reaches back `reach_seconds`, those
-/// it shows whole.
-pub fn quick_minutes(reach_seconds: u64) -> impl Iterator<Item = u64> {
-    QUICK_MINUTES
-        .into_iter()
-        .take_while(move |minutes| minutes * 60 <= reach_seconds)
-}
-
-/// The minutes `window` covers, counting a part minute as a whole one.
-#[must_use]
-pub fn whole_minutes(window: TimeWindow) -> u64 {
-    window.span.div_ceil(60)
-}
-
 /// The `seconds` around the selected second, which end at it while it is the newest the page
 /// holds, and hold it at their middle once the page holds half as many after it, so a step past
 /// the selected second stays in view.
@@ -362,53 +274,6 @@ pub fn visible(positions: &[f32]) -> (usize, usize) {
         (Some(lower), Some(upper)) if lower <= upper => (lower, upper),
         (_, Some(index)) | (Some(index), None) => (index, index),
         (None, None) => (0, 0),
-    }
-}
-
-/// Maps fractions of a window onto fractions of a view of it, and back.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Lens {
-    shift: f32,
-    full_span: f32,
-    view_span: f32,
-}
-
-impl Lens {
-    /// The lens that leaves every fraction where it is.
-    #[must_use]
-    pub fn identity() -> Self {
-        Self {
-            shift: 0.0,
-            full_span: 1.0,
-            view_span: 1.0,
-        }
-    }
-
-    /// The lens from `full` to `view`, when both are non-empty.
-    #[must_use]
-    pub fn new(full: TimeWindow, view: TimeWindow) -> Option<Self> {
-        if full.span == 0 || view.span == 0 {
-            return None;
-        }
-
-        Some(Self {
-            shift: seconds_between(full.first, view.first)?,
-            full_span: full.span.to_f32()?,
-            view_span: view.span.to_f32()?,
-        })
-    }
-
-    /// Where a point at `full` of the window sits across the view, outside 0 to 1 when the view
-    /// leaves it out.
-    #[must_use]
-    pub fn to_view(self, full: f32) -> f32 {
-        (full * self.full_span + self.shift) / self.view_span
-    }
-
-    /// Where a point at `view` across the view sits across the window.
-    #[must_use]
-    pub fn to_full(self, view: f32) -> f32 {
-        (view * self.view_span - self.shift) / self.full_span
     }
 }
 
@@ -543,37 +408,6 @@ mod tests {
                 first: 113_601,
                 span: 3600
             }
-        );
-    }
-
-    #[test]
-    fn a_lens_maps_between_a_window_and_a_view_of_it() {
-        // Goal: a chart that keeps its own clock can be zoomed and still answer the pointer.
-        // Method: view the middle third of a window and map fractions both ways.
-        let full = TimeWindow {
-            first: 100,
-            span: 900,
-        };
-        let view = TimeWindow {
-            first: 400,
-            span: 300,
-        };
-
-        let lens = Lens::new(full, view).unwrap();
-
-        assert!(lens.to_view(1.0 / 3.0).abs() < 1e-6);
-        assert!((lens.to_view(2.0 / 3.0) - 1.0).abs() < 1e-6);
-        assert!((lens.to_full(0.5) - 0.5).abs() < 1e-6);
-        assert!((lens.to_full(lens.to_view(0.4)) - 0.4).abs() < 1e-6);
-        assert_eq!(
-            Lens::new(
-                full,
-                TimeWindow {
-                    first: 400,
-                    span: 0
-                }
-            ),
-            None
         );
     }
 
@@ -934,25 +768,6 @@ mod tests {
     }
 
     #[test]
-    fn a_lens_maps_between_a_month_and_its_last_day() {
-        // Goal: a chart of a month zoomed to a day still answers the pointer.
-        // Method: view the last of 30 days and map the middle of that day both ways.
-        let month = TimeWindow {
-            first: 0,
-            span: MONTH_SECONDS,
-        };
-        let last_day = TimeWindow {
-            first: MONTH_SECONDS - 86_400,
-            span: 86_400,
-        };
-
-        let lens = Lens::new(month, last_day).unwrap();
-
-        assert!((lens.to_view(29.5 / 30.0) - 0.5).abs() < 1e-4);
-        assert!((lens.to_full(0.5) - 29.5 / 30.0).abs() < 1e-6);
-    }
-
-    #[test]
     fn zooming_a_month_to_its_last_day_spreads_the_day_across_the_width() {
         // Goal: a chart of a month zoomed to its last day draws that day edge to edge.
         // Method: zoom a panel whose readings stand at 0, 0.5 and 0.998 of a month to its last
@@ -978,7 +793,7 @@ mod tests {
         // Three readings at 0:00, 7:30 and 14:59 of a 900-second window starting at second 1101.
         let panel = serde_json::json!({
             "selectedIndex": 2, "positions": [0.0, 0.5, 0.998], "segments": [0, 0, 0],
-            "id": "p", "title": "P", "unit": "%", "kind": "line",
+            "id": "p", "title": "P", "unit": "%",
             "lines": [{"name": "a", "color": "#fff", "values": [1.0, 2.0, 3.0]}],
         });
         let mut panel: crate::data::Panel = serde_json::from_value(panel).unwrap();
@@ -1042,23 +857,6 @@ mod tests {
         // Nothing inside: one reading stays so the chart paints an empty plot.
         assert_eq!(visible(&[-2.0, -1.0]), (1, 1));
         assert_eq!(visible(&[1.5, 2.0]), (0, 0));
-    }
-
-    #[test]
-    fn the_picker_offers_each_range_the_page_reaches() {
-        // Goal: the picker offers 1, 5, 10, 15, 30 and 60 minutes, 6 hours, a day, a week and 30
-        // days, each only where the page reaches back that far.
-        // Method: list the choices of a page that reaches back an hour, a day less a second, a
-        // day, and 30 days.
-        let choices = |reach_seconds| quick_minutes(reach_seconds).collect::<Vec<_>>();
-
-        assert_eq!(choices(LOADED_SECONDS), [1, 5, 10, 15, 30, 60]);
-        assert_eq!(choices(DAY_SECONDS - 1), [1, 5, 10, 15, 30, 60, 360]);
-        assert_eq!(choices(DAY_SECONDS), [1, 5, 10, 15, 30, 60, 360, 1440]);
-        assert_eq!(
-            choices(30 * DAY_SECONDS),
-            [1, 5, 10, 15, 30, 60, 360, 1440, 10_080, 43_200]
-        );
     }
 
     #[test]
@@ -1161,20 +959,5 @@ mod tests {
             last: 1859,
         };
         assert!(stretch.label(&newest(2000)).contains(" to "));
-    }
-
-    #[test]
-    fn the_minutes_shown_round_up_to_a_whole_minute() {
-        // Goal: the custom stepper starts from the minutes the charts now show.
-        // Method: read the minutes of each kind of range.
-        assert_eq!(whole_minutes(Range::History.window(&newest(2000))), 15);
-        assert_eq!(whole_minutes(Range::Last(300).window(&newest(2000))), 5);
-        assert_eq!(whole_minutes(Range::Last(90).window(&newest(2000))), 2);
-        assert_eq!(whole_minutes(Range::Last(3600).window(&newest(5000))), 60);
-        let stretch = Range::Between {
-            first: 1800,
-            last: 1859,
-        };
-        assert_eq!(whole_minutes(stretch.window(&newest(2000))), 1);
     }
 }

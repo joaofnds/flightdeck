@@ -5,7 +5,7 @@ use super::everything_tests::recording;
 use super::tests::{MORNING, window_from_files_on};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::close_dashboard_window;
-use crate::live_projection::EVERYTHING_ROUTE;
+use crate::live_dashboards::EVERYTHING_ROUTE;
 
 #[path = "live_board_edit_input_tests.rs"]
 mod edit;
@@ -101,25 +101,6 @@ impl Board {
     fn close(mut self) {
         close_dashboard_window(&mut self.context, &self.page);
     }
-}
-
-#[gpui::test]
-fn a_board_redraws_for_no_age_it_does_not_show(cx: &mut TestAppContext) {
-    // Goal: the window draws again when what it shows of its source changes, and a board's bar
-    // shows no age, whose every second would draw the whole board again.
-    // Method: ask what the board shows of its source at a reading and two seconds after it.
-    let board = Board::open(cx, "board-age");
-    let at = |second| {
-        board.page.read_with(&board.context, |page, _| {
-            page.source_status_at(super::tests::wall_second(second))
-        })
-    };
-
-    let shown = at(MORNING + 6);
-
-    assert_eq!(shown, at(MORNING + 8));
-    assert_eq!(shown, ("Live".to_owned(), None));
-    board.close();
 }
 
 #[gpui::test]

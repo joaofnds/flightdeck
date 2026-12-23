@@ -1,5 +1,4 @@
 mod agent;
-mod bounded;
 mod bundle;
 mod chart_axes;
 mod charts;
@@ -11,62 +10,44 @@ mod descriptor_trial;
 mod diagnostics;
 #[cfg(any(test, feature = "automation"))]
 mod footprint;
-mod hardware;
-mod hardware_animation;
-mod hardware_layout;
-mod hardware_motion;
 mod large_blocks;
-mod live_app_charts;
-mod live_app_views;
 mod live_board;
 mod live_board_arrange;
+mod live_board_bar;
 mod live_board_format;
 mod live_board_ids;
+mod live_board_ranges;
 mod live_board_table;
 mod live_chart_view;
 mod live_controls;
-mod live_cpu;
-mod live_cpu_history;
 mod live_dashboard;
 mod live_dashboards;
-mod live_executables;
 mod live_graph_readings;
 mod live_graphs;
 mod live_happened;
-mod live_hardware;
 mod live_hover;
+mod live_icons;
 mod live_inventory;
 mod live_launch;
-mod live_memory;
-mod live_panel_table;
 mod live_plot;
 mod live_plot_glide;
-mod live_presentation;
-mod live_process_history;
 mod live_projection;
 mod live_range;
 mod live_range_menu;
-mod live_rankings;
 mod live_request;
 #[cfg(feature = "automation")]
 mod live_resume_metrics;
 mod live_routes;
-mod live_row_splice;
-mod live_sections;
 mod live_sensors;
 mod live_settings;
 mod live_settings_retention;
 mod live_simple;
 mod live_source_mode;
-mod live_tables;
 mod live_thermal_pressure;
 mod live_this_mac;
 mod live_time_navigation;
 mod live_timer;
-mod live_unrecorded;
-mod live_views;
 mod live_wake;
-mod live_wheel;
 mod menu_bar;
 mod native_input;
 mod native_text;
@@ -79,9 +60,6 @@ mod time_range;
 
 #[cfg(test)]
 mod contrast_tests;
-#[cfg(test)]
-#[path = "live_process_history_tests.rs"]
-pub(crate) mod process_history_tests;
 #[cfg(test)]
 mod tests;
 

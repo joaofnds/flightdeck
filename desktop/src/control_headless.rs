@@ -47,24 +47,17 @@ const COMMANDS: &[&str] = &[
     "hover",
     "hovers",
     "inspect",
-    "line",
     "list",
     "live",
     "navigate",
     "open-app",
     "open-program",
-    "open-ranked-app",
     "page",
     "part",
-    "pick-process-group",
-    "picker",
     "process",
     "range",
     "resize",
-    "reveal",
-    "rows",
     "search-apps",
-    "section",
     "single-out",
     "sort-apps",
     "state",
@@ -130,7 +123,7 @@ fn trial_pages(trial: &Arc<Trial>) -> Result<Pages, String> {
     pages
         .context
         .update(|cx| cx.set_global(DescriptorAccess(Arc::clone(trial))));
-    trial_command(&mut pages, "navigate apps")?;
+    trial_command(&mut pages, "navigate apps-dashboard")?;
 
     Ok(pages)
 }
@@ -311,7 +304,7 @@ pub struct Pages {
 }
 
 impl Pages {
-    /// Opens the Overview of the recording at `recording`, or says why it holds none to read.
+    /// Opens the first page of the recording at `recording`, or says why it holds none to read.
     pub fn open(recording: &Path) -> Result<Self, String> {
         match recording_check(recording) {
             Ok(()) => {}
@@ -328,7 +321,7 @@ impl Pages {
             .update(|cx| {
                 cx.open_window(WindowOptions::default(), |_, cx| {
                     crate::native_workflows::create_dashboard_from_saved(
-                        "overview".into(),
+                        crate::live_dashboards::EVERYTHING_ROUTE.into(),
                         saved,
                         cx,
                     )

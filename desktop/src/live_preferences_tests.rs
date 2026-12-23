@@ -21,13 +21,11 @@ fn reads_the_defaults_when_nothing_was_saved() {
 #[test]
 fn reads_back_what_it_saved() {
     // Goal: what the user set in one run is there in the next.
-    // Method: save a window frame, a page, a range and a hidden series, then read the file
-    // again.
+    // Method: save a window frame, a page and a range, then read the file again.
     let directory = Directory::new("round-trip");
     let mut preferences = Preferences::default();
-    preferences.remember_view("memory", Range::Last(300), &["cpu\tSafari".into()]);
+    preferences.remember_view("memory-dashboard", Range::Last(300));
     preferences.window = Some(frame(900.0, 700.0));
-    preferences.animate_fans = true;
 
     write(&directory.file(), &preferences).unwrap();
 
@@ -62,19 +60,24 @@ fn keeps_nothing_of_a_dashboard_put_back_as_it_shipped() {
     assert_eq!(preferences, Preferences::default());
 }
 
-#[test]
-fn reads_what_a_flightdeck_without_arranged_dashboards_saved() {
-    // Goal: an update keeps the user's window, page and range.
-    // Method: read a file as the releases before this wrote it.
+#[gpui::test]
+fn opens_everything_after_a_flightdeck_whose_page_is_gone(cx: &mut TestAppContext) {
+    // Goal: an update that takes a page away keeps the user's window and range.
+    // Method: read a file as a release with the older pages wrote it, and open the page.
     let directory = Directory::new("before-dashboards");
     let text = r#"{"window":null,"page":"memory","range_minutes":5,"range_remainder_seconds":0,
-        "hidden_series":[],"animate_fans":true}"#;
+        "hidden_series":["cpu\tSafari"],"animate_fans":true}"#;
     std::fs::write(directory.file(), text).unwrap();
 
     let loaded = load(&directory.file()).unwrap();
 
     assert_eq!(loaded.damage, None);
-    assert_eq!(loaded.preferences.page.as_deref(), Some("memory"));
+    assert_eq!(loaded.preferences.range(), Range::minutes(5));
+    let opened = cx.update(|cx| {
+        cx.set_global(store(directory.file(), loaded.preferences));
+        page(None, cx)
+    });
+    assert_eq!(opened, "everything");
 }
 
 #[test]
@@ -123,12 +126,12 @@ fn makes_a_missing_directory_for_its_user_alone() {
 }
 
 #[test]
-fn setting_aside_incomplete_preferences_preserves_an_existing_backup() {
+fn setting_aside_damaged_preferences_preserves_an_existing_backup() {
     // Keep an earlier damaged file when another launch has to set preferences aside.
     let directory = Directory::new("earlier-backup");
     let backup = directory.path("preferences.json.corrupt");
     std::fs::write(&backup, "first").unwrap();
-    std::fs::write(directory.file(), "{}").unwrap();
+    std::fs::write(directory.file(), "[").unwrap();
 
     let preferences = load(&directory.file()).unwrap().preferences;
 
@@ -136,91 +139,12 @@ fn setting_aside_incomplete_preferences_preserves_an_existing_backup() {
     assert_eq!(std::fs::read_to_string(backup).unwrap(), "first");
     assert_eq!(
         std::fs::read_to_string(directory.path("preferences.json.corrupt.1")).unwrap(),
-        "{}"
+        "["
     );
 
     std::fs::write(directory.file(), "third").unwrap();
     assert!(load(&directory.file()).is_err());
     assert_eq!(std::fs::read_to_string(directory.file()).unwrap(), "third");
-}
-
-#[test]
-fn a_preference_file_missing_a_required_setting_is_set_aside() {
-    // Load preferences missing the motion setting and check that recovery preserves the file.
-    let directory = Directory::new("incomplete");
-    let text = r#"{"window":null,"page":"memory","range_minutes":5,"hidden_series":[]}"#;
-    std::fs::write(directory.file(), text).unwrap();
-
-    let preferences = load(&directory.file()).unwrap().preferences;
-
-    assert_eq!(preferences, Preferences::default());
-    assert_eq!(
-        std::fs::read_to_string(directory.path("preferences.json.corrupt")).unwrap(),
-        text
-    );
-}
-
-#[gpui::test]
-fn changing_fan_animation_saves_it_before_the_next_tick(cx: &mut TestAppContext) {
-    // Goal: closing immediately keeps the choice. Method: change it and read the file at once.
-    let directory = Directory::new("animation-immediate");
-    cx.update(|cx| install(directory.file(), cx));
-
-    cx.update(|cx| set_animate_fans(true, cx)).unwrap();
-
-    assert!(load(&directory.file()).unwrap().preferences.animate_fans);
-    assert!(cx.update(|cx| animate_fans(cx)));
-    cx.update(|cx| set_animate_fans(false, cx)).unwrap();
-    assert!(!load(&directory.file()).unwrap().preferences.animate_fans);
-}
-
-#[gpui::test]
-fn a_failed_animation_save_reports_failure_and_keeps_the_session_choice(cx: &mut TestAppContext) {
-    // Goal: a refused save is explicit. Method: block the parent directory and change the choice.
-    let directory = Directory::new("animation-failed-save");
-    let blocked = directory.path("blocked");
-    cx.update(|cx| install(blocked.join("preferences.json"), cx));
-    std::fs::write(&blocked, "").unwrap();
-
-    let result = cx.update(|cx| set_animate_fans(true, cx));
-
-    assert!(result.is_err());
-    assert!(cx.update(|cx| animate_fans(cx)));
-    std::fs::remove_file(&blocked).unwrap();
-    cx.update(|cx| set_animate_fans(true, cx)).unwrap();
-    assert!(
-        load(&blocked.join("preferences.json"))
-            .unwrap()
-            .preferences
-            .animate_fans
-    );
-}
-
-#[gpui::test]
-fn settings_clears_a_save_warning_after_retry_without_another_toggle(cx: &mut TestAppContext) {
-    // Recover a blocked preference path, retry the ordinary save, then refresh Settings.
-    let directory = Directory::new("animation-recovery");
-    let blocked = directory.path("blocked");
-    cx.update(|cx| install(blocked.join("preferences.json"), cx));
-    std::fs::write(&blocked, "").unwrap();
-    let mut settings = crate::live_settings::Settings {
-        animate_fans: true,
-        notice: cx.update(|cx| set_animate_fans(true, cx)).err(),
-        ..crate::live_settings::Settings::default()
-    };
-    assert!(settings.notice.is_some());
-    std::fs::remove_file(&blocked).unwrap();
-
-    cx.update(|cx| cx.global_mut::<Store>().save());
-    assert!(cx.update(|cx| settings.refresh_notice(cx)));
-
-    assert!(settings.notice.is_none());
-    assert!(
-        load(&blocked.join("preferences.json"))
-            .unwrap()
-            .preferences
-            .animate_fans
-    );
 }
 
 #[test]
@@ -283,7 +207,7 @@ fn keeps_the_range_chosen_from_the_menu() {
     // Method: remember a range the menu picks and read it back.
     let mut preferences = Preferences::default();
 
-    preferences.remember_view("overview", Range::minutes(5), &[]);
+    preferences.remember_view("everything", Range::minutes(5));
 
     assert_eq!(Range::minutes(5), preferences.range());
 }
@@ -294,7 +218,7 @@ fn a_resumed_zoom_keeps_every_second_across_launches() {
     let directory = Directory::new("resumed-zoom");
     let mut preferences = Preferences::default();
     for range in [Range::Last(450), Range::Last(30), Range::History] {
-        preferences.remember_view("overview", range, &[]);
+        preferences.remember_view("everything", range);
         write(&directory.file(), &preferences).unwrap();
         assert_eq!(load(&directory.file()).unwrap().preferences.range(), range);
     }
@@ -305,9 +229,9 @@ fn keeps_the_default_history_chosen_from_the_menu() {
     // Goal: picking the default history again replaces a shorter range kept before.
     // Method: remember a range, then the default history, and read the range back.
     let mut preferences = Preferences::default();
-    preferences.remember_view("overview", Range::minutes(5), &[]);
+    preferences.remember_view("everything", Range::minutes(5));
 
-    preferences.remember_view("overview", Range::History, &[]);
+    preferences.remember_view("everything", Range::History);
 
     assert_eq!(Range::History, preferences.range());
 }
@@ -318,7 +242,7 @@ fn keeps_the_longest_range_the_menu_offers() {
     // Method: remember the range of that hour and read it back.
     let mut preferences = Preferences::default();
 
-    preferences.remember_view("overview", Range::Last(LOADED_SECONDS), &[]);
+    preferences.remember_view("everything", Range::Last(LOADED_SECONDS));
 
     assert_eq!(Range::Last(LOADED_SECONDS), preferences.range());
 }
@@ -329,15 +253,14 @@ fn keeps_the_menu_range_through_a_selection_on_a_chart() {
     // on the range the menu picked before it.
     // Method: remember a range from the menu, then a selection, and read the range back.
     let mut preferences = Preferences::default();
-    preferences.remember_view("overview", Range::minutes(10), &[]);
+    preferences.remember_view("everything", Range::minutes(10));
 
     preferences.remember_view(
-        "overview",
+        "everything",
         Range::Between {
             first: 10,
             last: 90,
         },
-        &[],
     );
 
     assert_eq!(Range::minutes(10), preferences.range());
@@ -361,41 +284,6 @@ fn reads_a_kept_range_as_the_menu_reads_its_minutes() {
 
         assert_eq!(range, preferences.range(), "{minutes} minutes");
     }
-}
-
-#[test]
-fn keeps_a_bounded_number_of_hidden_series() {
-    // Goal: the file stays small whatever the user hides.
-    // Method: hide more series than are kept, and one whose key is too long to keep.
-    let mut hidden: Vec<String> = (0..=HIDDEN_SERIES_MAX)
-        .map(|index| format!("cpu\tApp {index}"))
-        .collect();
-    hidden.insert(0, "x".repeat(SERIES_KEY_BYTES_MAX + 1));
-    let mut preferences = Preferences::default();
-
-    preferences.remember_view("overview", Range::History, &hidden);
-
-    assert_eq!(HIDDEN_SERIES_MAX, preferences.hidden_series.len());
-    assert_eq!("cpu\tApp 0", preferences.hidden_series[0]);
-}
-
-#[test]
-fn bounds_the_hidden_series_it_reads() {
-    // Goal: a file grown by hand cannot hand the window more hidden series than it keeps.
-    // Method: write more series than are kept, past the bound the save holds, and read them.
-    let directory = Directory::new("hidden");
-    let hidden: Vec<String> = (0..=HIDDEN_SERIES_MAX)
-        .map(|index| format!("cpu\tApp {index}"))
-        .collect();
-    let preferences = Preferences {
-        hidden_series: hidden,
-        ..Preferences::default()
-    };
-    std::fs::write(directory.file(), serde_json::to_vec(&preferences).unwrap()).unwrap();
-
-    let read = load(&directory.file()).unwrap().preferences;
-
-    assert_eq!(HIDDEN_SERIES_MAX, read.hidden_series.len());
 }
 
 #[test]
@@ -452,14 +340,14 @@ fn opens_on_the_page_the_user_left_open(cx: &mut TestAppContext) {
     // Goal: a launch that names no page opens the window on the page last shown.
     // Method: keep a page, then ask for the page of a launch that named none.
     let mut preferences = Preferences::default();
-    preferences.remember_view("memory", Range::History, &[]);
+    preferences.remember_view("memory-dashboard", Range::History);
 
     let opened = cx.update(|cx| {
         cx.set_global(store(PathBuf::from("/nonexistent"), preferences));
         page(None, cx)
     });
 
-    assert_eq!("memory", opened);
+    assert_eq!("memory-dashboard", opened);
 }
 
 #[gpui::test]
@@ -467,14 +355,14 @@ fn opens_on_the_page_the_launch_named(cx: &mut TestAppContext) {
     // Goal: a page named at launch opens over the page last shown.
     // Method: keep a page, then ask for the page of a launch that named another.
     let mut preferences = Preferences::default();
-    preferences.remember_view("memory", Range::History, &[]);
+    preferences.remember_view("memory-dashboard", Range::History);
 
     let opened = cx.update(|cx| {
         cx.set_global(store(PathBuf::from("/nonexistent"), preferences));
-        page(Some("cpu".into()), cx)
+        page(Some("apps-dashboard".into()), cx)
     });
 
-    assert_eq!("cpu", opened);
+    assert_eq!("apps-dashboard", opened);
 }
 
 #[gpui::test]
@@ -500,7 +388,7 @@ fn opens_at_the_range_the_user_left(cx: &mut TestAppContext) {
     // Goal: a launch that names no range opens the window at the range last shown.
     // Method: keep a range, then ask for the range of a launch that named none.
     let mut preferences = Preferences::default();
-    preferences.remember_view("memory", Range::Last(300), &[]);
+    preferences.remember_view("memory-dashboard", Range::Last(300));
 
     let opened = cx.update(|cx| {
         cx.set_global(store(PathBuf::from("/nonexistent"), preferences));
@@ -515,7 +403,7 @@ fn opens_at_the_range_the_launch_named(cx: &mut TestAppContext) {
     // Goal: a range named at launch opens over the range last shown.
     // Method: keep a range, then ask for the range of a launch that named another.
     let mut preferences = Preferences::default();
-    preferences.remember_view("memory", Range::Last(300), &[]);
+    preferences.remember_view("memory-dashboard", Range::Last(300));
 
     let opened = cx.update(|cx| {
         cx.set_global(store(PathBuf::from("/nonexistent"), preferences));
@@ -545,23 +433,6 @@ fn opens_a_window_that_keeps_no_preferences_and_names_no_range_at_the_history(
     assert_eq!(Range::History, opened);
 }
 
-#[test]
-fn drops_an_unknown_page() {
-    // Save an invalid route with a valid range and check that only the range survives.
-    let directory = Directory::new("unknown-page");
-    let preferences = Preferences {
-        page: Some("unknown".into()),
-        range_minutes: Some(5),
-        ..Preferences::default()
-    };
-    std::fs::write(directory.file(), serde_json::to_vec(&preferences).unwrap()).unwrap();
-
-    let read = load(&directory.file()).unwrap().preferences;
-
-    assert_eq!(None, read.page);
-    assert_eq!(Some(5), read.range_minutes);
-}
-
 #[gpui::test]
 fn keeps_no_preferences_from_a_file_it_cannot_read(cx: &mut TestAppContext) {
     // Goal: a file Flightdeck cannot read is never written over with preferences of this run.
@@ -589,7 +460,7 @@ fn saves_again_after_a_write_failed() {
     let blocked = directory.path("blocked");
     std::fs::write(&blocked, "").unwrap();
     let mut preferences = Preferences::default();
-    preferences.remember_view("overview", Range::minutes(5), &[]);
+    preferences.remember_view("everything", Range::minutes(5));
     let mut kept = store(blocked.join("preferences.json"), Preferences::default());
     kept.current = preferences.clone();
 

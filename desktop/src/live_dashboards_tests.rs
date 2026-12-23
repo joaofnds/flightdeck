@@ -6,8 +6,8 @@ use super::{BoardState, DASHBOARDS, Shipped, place_shipped};
 use crate::live_board::{Column, Module, Placed};
 use crate::live_board_arrange::{Cells, Grip, least, pulled, removed};
 use crate::live_board_ids as id;
+use crate::live_dashboards::EVERYTHING_ROUTE;
 use crate::live_graphs::{arrangement, shipped};
-use crate::live_projection::EVERYTHING_ROUTE;
 use crate::live_simple::SIMPLE_ROUTE;
 
 const MEMORY: &str = "memory-dashboard";

@@ -100,16 +100,7 @@ impl OwnersDrawn {
 
         let measures: Vec<_> = self.points.iter().map(|(measure, _)| *measure).collect();
         Some(match &self.owners {
-            Owners::Apps if self.owner.is_some() => {
-                Points::with_app_alone(&[], self.keys[0].clone(), &measures)
-            }
             Owners::Apps => Points::with_apps(&[], &measures),
-            Owners::Groups => {
-                let Some(app) = points.grouped_app() else {
-                    unreachable!("the points rank the groups the chart draws");
-                };
-                Points::new(&[]).with_groups(app.clone(), &measures)
-            }
             Owners::Asked(question) => Points::new(&[]).asking(question.clone()),
         })
     }

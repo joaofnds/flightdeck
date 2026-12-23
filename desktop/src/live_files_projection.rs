@@ -1,6 +1,5 @@
-//! The line of the recording's files each whole-Mac chart key draws, and the charts of a page
-//! drawn from those lines, which a window given `--files` shows in place of the charts its
-//! other readings draw.
+//! The line of the recording's files each whole-Mac chart key draws, and the charts of a dashboard
+//! drawn from those lines.
 use std::collections::BTreeSet;
 use std::ops::Range;
 use std::rc::Rc;
@@ -8,7 +7,7 @@ use std::rc::Rc;
 use num_traits::ToPrimitive;
 use recording_files::level::Level;
 use recording_files::lines::{CpuLevel, GpuStatistic, Line, LoadWindow};
-use recording_files::machine::{DisksScan, FANS_MAX};
+use recording_files::machine::FANS_MAX;
 use recording_files::read::{Evidence, FileFacts, High, Place, Points, ReadingName};
 use serde_json::{Value, json};
 
@@ -27,24 +26,20 @@ pub(crate) mod board_charts;
 #[path = "live_files_projection_tests.rs"]
 pub(crate) mod tests;
 
+use apps::board_total_lines;
 pub use apps::{
-    APP_LIST_MEASURES, APP_LIST_ROUTE, AppColors, AppKeyed, AppsPower, BoardApp, BoardAsked,
-    BoardLeaders, BoardRanks, BoardTable, ChosenGroups, EVERYTHING_ROUTE, Opened, OwnersDrawn,
-    TABLE_MEASURES, TableListed, app_display_name, app_measures_join, app_name, board_leader,
-    board_ranked, board_rankings, measure_index, page_app_groups, page_app_measures,
-    page_app_totals, page_apps, page_group_measures, page_total_lines, readout_app_measures,
+    AppColors, AppKeyed, BoardApp, BoardAsked, BoardLeaders, BoardRanks, BoardTable, Opened,
+    OwnersDrawn, TABLE_MEASURES, TableListed, app_display_name, app_measures, app_name,
+    board_leader, board_ranked, board_rankings,
 };
 
-/// The Overview's plots' width at the default window, in a Retina display's device pixels
-/// (docs/recording-format.md, Which level a chart reads), at which the minutes its charts draw
-/// read each second. The files' charts read for it until a frame measured the page's plots.
-pub const OVERVIEW_PLOT_PIXELS: u32 = 568;
+/// The width of a chart's plot at the default window, in a Retina display's device pixels
+/// (docs/recording-format.md, Which level a chart reads), at which the minutes it draws read each
+/// second. The charts read for it until a frame measured the page's plots.
+pub const PLOT_PIXELS: u32 = 568;
 
-/// The most fans the files hold, each of which the Energy page's fan chart has a channel for.
-const FILES_FANS_MAX: usize = 10;
+/// The most fans the readouts of a second read, every fan a Mac's files may hold.
 const _: () = assert!(FANS_MAX == 10);
-const _: () = assert!(FILES_FANS_MAX == 10);
-const _: () = assert!(FILES_FANS_MAX <= super::FAN_CHANNELS_MAX);
 
 /// The second after the newest point of `points`, its reading's second or its span's last, where
 /// a chart that follows the newest second ends, none where they hold no point.
@@ -53,32 +48,6 @@ pub fn newest_end(points: &Points) -> Option<u64> {
     let newest = points.count().checked_sub(1)?;
     Some(points.wall_second(newest) + points.level().span_seconds())
 }
-
-/// The pages the files draw.
-pub const FILES_ROUTES: [&str; 12] = [
-    EVERYTHING_ROUTE,
-    "overview",
-    "cpu",
-    "memory",
-    "gpu",
-    "storage",
-    "energy",
-    "network",
-    "battery",
-    APP_LIST_ROUTE,
-    COMPUTER_ROUTE,
-    SELF_ROUTE,
-];
-
-/// The page of the facts of the Mac that recorded the readings, which draws no chart and reads no
-/// line.
-pub const COMPUTER_ROUTE: &str = "computer";
-
-/// The page of what the recording process spent, the cost of recording.
-pub const SELF_ROUTE: &str = "self";
-
-/// A page by its route, and the graphs its board draws where it has one.
-pub type PageOf<'a> = (&'a str, &'a Graphs);
 
 /// Which charts of a page read the files.
 #[derive(Clone, Copy, Debug)]
@@ -110,35 +79,17 @@ impl Reading {
     }
 }
 
-/// The lines the `shown` charts of page `route`, one of `FILES_ROUTES`, read of the files: each
-/// line such a chart draws and each its peaks stand for, and the whole Mac's total each of its
-/// charts by App draws, once.
+/// The lines the `shown` ones of `graphs` read of the files: each line such a chart draws and each
+/// the whole Mac's reading a chart by App ends at, once, with the count of the Mac's cores, where
+/// the processor chart ends.
 #[must_use]
-pub fn page_lines((route, graphs): PageOf<'_>, shown: Shown<'_>) -> Vec<Line> {
-    assert!(FILES_ROUTES.contains(&route));
-    let mut lines = Vec::new();
-    if route == EVERYTHING_ROUTE {
-        // The processor chart ends at the Mac's own count of cores.
-        lines.push(Line::LogicalCpus);
-    }
-    // The Energy page reads every fan the files can hold, since its fan chart draws those they
-    // read.
-    let page = (route, graphs);
-    let specifications = page_specifications(page, board_charts::Mac::UNKNOWN, FILES_FANS_MAX);
-    for specification in specifications.iter().filter(|chart| shown.shows(&chart.id)) {
-        for reading in &specification.lines {
-            for key in [Some(reading.key.as_ref()), reading.reach]
-                .into_iter()
-                .flatten()
-            {
-                let line = reading.file_line(key);
-                if !lines.contains(&line) {
-                    lines.push(line);
-                }
-            }
-        }
-    }
-    for line in page_total_lines(page, shown) {
+pub fn page_lines(graphs: &Graphs, shown: Shown<'_>) -> Vec<Line> {
+    let mut lines = vec![Line::LogicalCpus];
+    let specifications = board_charts::board_specifications(graphs, board_charts::Mac::UNKNOWN);
+    let drawn = specifications.iter().filter(|chart| shown.shows(&chart.id));
+    let read = drawn.flat_map(|chart| &chart.lines);
+    let read = read.map(|reading| reading.file_line(&reading.key));
+    for line in read.chain(board_total_lines(graphs, shown)) {
         if !lines.contains(&line) {
             lines.push(line);
         }
@@ -146,7 +97,7 @@ pub fn page_lines((route, graphs): PageOf<'_>, shown: Shown<'_>) -> Vec<Line> {
     lines
 }
 
-/// A reading the readouts of a second read, such as the summary cards, where the summary of a
+/// A reading the readouts of a second read, such as the facts of This Mac, where the summary of a
 /// second keeps it: the object it sits in, its key, and its place in the key's list, as a chart's
 /// reading names them.
 struct Readout {
@@ -202,43 +153,22 @@ impl Readout {
     }
 }
 
-/// What the readouts of the pages the files draw read of a second: the summary cards, the
-/// Overview's cooling card, hardware figure and utilization panel, the CPU temperature, the
-/// Memory page's quantities, the Energy page's fan readings, the Battery page's details and what
-/// the Self page's cards say the recording process spent. A key's channels come in order.
-const READOUTS: [Readout; 52] = [
-    Readout::machine("cpu_celsius"),
-    Readout::machine("cpu_percent"),
-    Readout::channel("cpu_level_percent", 0),
-    Readout::channel("cpu_level_percent", 1),
+/// What the facts of This Mac read of a second. A key's channels come in order.
+const READOUTS: [Readout; 32] = [
     Readout::channel("load_average", 0),
     Readout::channel("load_average", 1),
     Readout::channel("load_average", 2),
     Readout::machine("open_files").kept_as(Form::Whole),
     Readout::machine("open_files_percent"),
-    Readout::machine("gpu_celsius"),
-    Readout::machine("gpu_active_percent"),
-    Readout::machine("gpu_watts"),
     Readout::machine("gpu_memory_in_use_bytes").kept_as(Form::Whole),
-    Readout::machine("memory_app_bytes").kept_as(Form::Whole),
     Readout::machine("memory_wired_bytes").kept_as(Form::Whole),
     Readout::machine("memory_compressed_bytes").kept_as(Form::Whole),
-    Readout::machine("memory_total_bytes").kept_as(Form::Whole),
     Readout::machine("memory_free_bytes").kept_as(Form::Whole),
     Readout::machine("memory_file_backed_bytes").kept_as(Form::Whole),
     Readout::machine("memory_purgeable_bytes").kept_as(Form::Whole),
     Readout::machine("swap_used_bytes").kept_as(Form::Whole),
     Readout::machine("swap_total_bytes").kept_as(Form::Whole),
     Readout::machine("pressure").kept_as(Form::Whole),
-    Readout::machine("power_watts"),
-    Readout::within("storage", "read_bps"),
-    Readout::within("storage", "write_bps"),
-    Readout::within("storage", "read_ops_per_second"),
-    Readout::within("storage", "write_ops_per_second"),
-    Readout::machine("network_rx_bps"),
-    Readout::machine("network_tx_bps"),
-    Readout::machine("network_rx_packets_per_second"),
-    Readout::machine("network_tx_packets_per_second"),
     Readout::machine("soc_celsius"),
     Readout::channel("fan_rpm", 0),
     Readout::channel("fan_rpm", 1),
@@ -250,50 +180,13 @@ const READOUTS: [Readout; 52] = [
     Readout::channel("fan_rpm", 7),
     Readout::channel("fan_rpm", 8),
     Readout::channel("fan_rpm", 9),
-    Readout::machine("thermal_pressure").kept_as(Form::Whole),
     Readout::within("battery", "charge_percent"),
-    Readout::within("battery", "power_watts"),
     Readout::within("battery", "charging").kept_as(Form::Flag),
     Readout::within("battery", "health_percent"),
     Readout::within("battery", "cycle_count").kept_as(Form::Whole),
     Readout::within("battery", "adapter_watts").kept_as(Form::Whole),
     Readout::machine("recording_cpu_percent"),
     Readout::machine("recording_footprint_bytes").kept_as(Form::Whole),
-];
-
-/// The GPU page alone reads these gauges. Keep the driver's raw readings at the
-/// selected second, since a span's average has no meaning for a recovery time.
-pub(crate) const GPU_DRIVER_DETAILS: [(&str, &str, Line); 6] = [
-    (
-        "gpu_driver_in_use_bytes",
-        "Driver memory in use",
-        Line::GpuDriver(GpuStatistic::DriverInUseBytes),
-    ),
-    (
-        "gpu_tiled_scene_bytes",
-        "Tiled scene memory",
-        Line::GpuDriver(GpuStatistic::TiledSceneBytes),
-    ),
-    (
-        "gpu_allocated_pb_size",
-        "Allocated PB size (raw)",
-        Line::GpuDriver(GpuStatistic::AllocatedPBSize),
-    ),
-    (
-        "gpu_split_scene_count",
-        "Split scenes",
-        Line::GpuDriver(GpuStatistic::SplitSceneCount),
-    ),
-    (
-        "gpu_recovery_count",
-        "Recoveries",
-        Line::GpuDriver(GpuStatistic::RecoveryCount),
-    ),
-    (
-        "gpu_last_recovery_time",
-        "Last recovery time (raw)",
-        Line::GpuDriver(GpuStatistic::LastRecoveryTime),
-    ),
 ];
 
 /// The lines the readouts of a second read of the files.
@@ -303,37 +196,14 @@ pub fn readout_lines() -> Vec<Line> {
 }
 
 /// What the readouts read of point `index` of `points`, which hold `readout_lines`, keyed as the
-/// summary of a second keys them, with the power every App spent at that point and the
-/// Mac's uptime there.
+/// summary of a second keys them, with the Mac's uptime there.
 #[must_use]
-pub fn readout_summary(points: &Points, index: usize, power: Option<&AppsPower>) -> Value {
+pub fn readout_summary(points: &Points, index: usize) -> Value {
     let beside = BesideLines {
         facts: points.facts(),
         states: points.states(index),
-        apps_watts: power.and_then(|power| power.watts),
     };
     let mut summary = readout_summary_of(&beside, |line| points.value(index, line));
-    summary["logical_cpu_count"] = Value::from(cpu_count(points, index));
-    let reason = match points.disk_scan(index) {
-        Some((DisksScan::Complete, true)) => None,
-        Some((DisksScan::Complete, false)) => Some("No physical disks reported"),
-        Some((DisksScan::Failed, _)) => Some("Disk scan failed"),
-        Some((DisksScan::Exhausted, _)) => Some("Disk scan limit reached"),
-        Some((DisksScan::Partial, _)) => Some("Disk or counters unreadable"),
-        None => Some("Disk scan unavailable"),
-    };
-    summary["storage"]["scan_note"] = Value::from(reason);
-    let counts = &mut summary["evidence"];
-    if let Some(states) = beside.states {
-        counts["thermal_state"] = evidence_counts(&states.thermal_state_evidence);
-    }
-    for readout in &READOUTS {
-        let evidence = points.evidence(index, readout.line());
-        readout_summary_put(counts, readout, evidence_counts(&evidence));
-    }
-    if let Some(power) = power {
-        summary["apps_power_evidence"] = evidence_counts(&power.evidence);
-    }
     // Whole seconds since boot, both clocks floored to the second, none where the boot is unknown
     // or later.
     let boot_second = points
@@ -344,20 +214,10 @@ pub fn readout_summary(points: &Points, index: usize, power: Option<&AppsPower>)
     summary
 }
 
-pub(crate) fn evidence_counts(evidence: &Evidence) -> Value {
-    json!({
-        "measured": evidence.measured,
-        "missing": evidence.missing,
-        "refused": evidence.refused,
-        "dropped": evidence.dropped,
-    })
-}
-
-/// What the readouts read beside the files' lines: the facts of the Mac that recorded them and
-/// the power every App spent, plus the state and changes at this tick.
+/// What the readouts read beside the files' lines: the facts of the Mac that recorded them and the
+/// states macOS gave at this tick.
 pub struct BesideLines<'a> {
     pub facts: Option<&'a FileFacts>,
-    pub apps_watts: Option<f64>,
     pub states: Option<recording_files::read::States>,
 }
 
@@ -375,18 +235,13 @@ pub fn readout_summary_of(beside: &BesideLines<'_>, value: impl Fn(Line) -> Opti
         "performance_levels": levels,
         "machine_model": facts.and_then(|facts| facts.model.as_deref()),
         "machine_chip": facts.and_then(|facts| facts.chip.as_deref()),
-        "machine_architecture": facts.and_then(|facts| facts.architecture.as_deref()),
         "machine_cpu_cores": facts.and_then(|facts| facts.cpu_cores),
         "machine_gpu_cores": facts.and_then(|facts| facts.gpu_cores),
         "machine_memory_bytes": facts.and_then(|facts| facts.memory_bytes),
     });
     if let Some(states) = beside.states {
         summary["thermal_state"] = Value::from(states.thermal_state);
-        summary["thermal_state_changed"] = Value::from(states.thermal_state_changed);
-        summary["thermal_pressure_changed"] = Value::from(states.thermal_pressure_changed);
-        summary["memory_pressure_changed"] = Value::from(states.memory_pressure_changed);
     }
-    summary[super::APPS_POWER_KEY] = Value::from(beside.apps_watts);
     for readout in &READOUTS {
         let number = value(readout.line());
         let number = match readout.form {
@@ -419,31 +274,19 @@ fn readout_summary_put(summary: &mut Value, readout: &Readout, number: Value) {
     }
 }
 
-/// The charts of page `route`, one of `FILES_ROUTES`, over wall seconds `seconds`, the charts'
-/// range: the `shown` charts of `points`, which hold their lines as a read that ends with the
-/// range gave them, then its charts by owner `owners`, and the others with no reading, since they
-/// read none. Include the ticks in cut spans when finding the inspected chart's peaks.
+/// The charts of `graphs` over wall seconds `seconds`, the charts' range: the `shown` charts of
+/// `points`, which hold their lines as a read that ends with the range gave them, then its charts
+/// by owner `owners`, and the others with no reading, since they read none. Include the ticks in
+/// cut spans when finding the inspected chart's peaks.
 pub fn page_panels(
-    (route, graphs): PageOf<'_>,
+    graphs: &Graphs,
     points: &Points,
     owners: &[OwnersDrawn],
     seconds: Range<u64>,
     shown: Shown<'_>,
-    selected: Option<&Points>,
     inspected: Option<(&str, &[Points])>,
 ) -> Result<Vec<Rc<Panel>>, String> {
-    assert!(FILES_ROUTES.contains(&route));
     let levels = files_levels(points);
-    let mut fan_count = files_fan_count(points);
-    // A fan measured only in a cut span still needs its row when its peak is held.
-    if let Some(selected) = selected {
-        fan_count = fan_count.max(files_fan_count(selected));
-    }
-    if let Some((super::FANS_ID, edges)) = inspected {
-        for edge in edges {
-            fan_count = fan_count.max(files_fan_count(edge));
-        }
-    }
     let mac = board_charts::Mac {
         levels: levels.as_ref(),
         memory_bytes: points.facts().and_then(|facts| facts.memory_bytes),
@@ -452,7 +295,7 @@ pub fn page_panels(
             .checked_sub(1)
             .and_then(|newest| cpu_count(points, newest)),
     };
-    let specifications = page_specifications((route, graphs), mac, fan_count);
+    let specifications = board_charts::board_specifications(graphs, mac);
 
     let mut panels = files_panels(&specifications, owners, points, &seconds, shown)?;
     if let Some((id, edges)) = inspected
@@ -464,10 +307,6 @@ pub fn page_panels(
             for (line, reading) in panel.lines.iter_mut().zip(&chart.lines) {
                 line.machine
                     .get_or_insert_with(|| (reading.file_line(&reading.key), reading.divisor));
-                if let Some(key) = reading.reach {
-                    let total = reading.file_line(key);
-                    panel.edge_total = page_panels_edge_peak(edges, total, reading.divisor);
-                }
             }
         }
         for line in &mut panel.lines {
@@ -505,79 +344,12 @@ fn page_panels_edge_peak(
     })
 }
 
-/// The charts of page `route`, the Energy page's fan chart drawing `fan_count` fans.
-fn page_specifications(
-    (route, graphs): PageOf<'_>,
-    mac: board_charts::Mac<'_>,
-    fan_count: usize,
-) -> Vec<super::Specification> {
-    match route {
-        // The Apps page draws no chart of the whole Mac.
-        APP_LIST_ROUTE => Vec::new(),
-        SELF_ROUTE => self_specifications(),
-        EVERYTHING_ROUTE => board_charts::board_specifications(graphs, mac),
-        "energy" => match super::energy_specifications(fan_count) {
-            Ok(specifications) => specifications,
-            Err(error) => {
-                unreachable!("the fan chart draws the {FILES_FANS_MAX} fans files hold: {error}")
-            }
-        },
-        _ => super::route_specifications(route, mac.levels),
-    }
-}
-
-/// The Self page's charts: what the recording process spent of the CPU and of memory, read from
-/// its own row in each second. Only the files hold these readings.
-fn self_specifications() -> Vec<super::Specification> {
-    let mut cpu = super::specification(
-        "live-recording-cpu",
-        "Recording CPU",
-        "%",
-        vec![super::reading(
-            "recording_cpu_percent",
-            "Recording process",
-            "#5794f2",
-            1.0,
-        )],
-    );
-    cpu.help = "The CPU time the recording process spent each second, user and system together. \
-        100% is one CPU core. The builders it starts are processes of their own and are not \
-        counted. A second without its reading leaves a gap."
-        .into();
-    let mut footprint = super::specification(
-        "live-recording-footprint",
-        "Recording memory footprint",
-        "MiB",
-        vec![super::reading(
-            "recording_footprint_bytes",
-            "Recording process",
-            "#ff9830",
-            MEBIBYTE,
-        )],
-    );
-    footprint.help = "The memory macOS charges the recording process for, as Activity Monitor \
-        shows it. A second without its reading leaves a gap."
-        .into();
-    vec![cpu, footprint]
-}
-
-const MEBIBYTE: f32 = 1_048_576.0;
-
-/// The fans `points` read: one past the last fan with a reading, since the files keep no count of
-/// fans.
-pub(crate) fn files_fan_count(points: &Points) -> usize {
-    (0..FILES_FANS_MAX)
-        .rev()
-        .find(|&fan| line_of(None, "fan_rpm", Some(fan)).is_some_and(|line| points.has_value(line)))
-        .map_or(0, |fan| fan + 1)
-}
-
 /// The performance levels as the facts of the file that holds the newest of `points` name them.
 fn files_levels(points: &Points) -> Option<[PerformanceLevel; 2]> {
-    let levels = points
-        .levels()?
-        .each_ref()
-        .map(|level| PerformanceLevel::named(&level.name, level.logical_cpus));
+    let levels = points.levels()?.each_ref().map(|level| PerformanceLevel {
+        name: level.name.clone(),
+        logical_cpus: level.logical_cpus,
+    });
     let newest = points.count().checked_sub(1)?;
     crate::live_inventory::checked_levels(levels, cpu_count(points, newest))
 }
@@ -602,13 +374,7 @@ fn files_panels(
 ) -> Result<Vec<Rc<Panel>>, String> {
     let mut panels = Vec::with_capacity(specifications.len() + 1);
     let Some((drawn, domain)) = files_drawn(points, seconds) else {
-        for specification in specifications {
-            panels.push(Rc::new(super::empty_panel(specification)?));
-        }
-        for owners in owners {
-            panels.push(Rc::new(owners.empty_panel()?));
-        }
-        return Ok(panels);
+        return files_panels_empty(specifications, owners, points.level());
     };
 
     let coordinates = files_panels_coordinates(&drawn, &domain)?;
@@ -655,6 +421,29 @@ fn files_panels(
             &coordinates,
             shown,
         )?));
+    }
+    Ok(panels)
+}
+
+/// The charts `files_panels` gives where no point stands in the range.
+fn files_panels_empty(
+    specifications: &[super::Specification],
+    owners: &[OwnersDrawn],
+    level: Level,
+) -> Result<Vec<Rc<Panel>>, String> {
+    let mut panels = Vec::with_capacity(specifications.len() + owners.len());
+    for specification in specifications {
+        let mut panel = super::empty_panel(specification)?;
+        if level != Level::Second {
+            // A peak picked in a span the range cuts reads its own tick with no point drawn.
+            for (line, reading) in panel.lines.iter_mut().zip(&specification.lines) {
+                line.machine = Some((reading.file_line(&reading.key), reading.divisor));
+            }
+        }
+        panels.push(Rc::new(panel));
+    }
+    for owners in owners {
+        panels.push(Rc::new(owners.empty_panel()?));
     }
     Ok(panels)
 }
@@ -765,7 +554,6 @@ impl Domain {
             first: seconds.start,
             end: seconds.end,
             span,
-            recent_first: seconds.end,
             stride,
         }
     }
@@ -994,8 +782,7 @@ impl Observations for FilesPoints<'_> {
     /// The highest reading of the span a point stands for, named as the files name it. A point of
     /// the second level stands for its own reading alone, which is then its highest.
     fn reach(&self, reading: &Reading, index: usize) -> Result<Option<LineReach>, String> {
-        let key = reading.reach.unwrap_or(&reading.key);
-        let line = reading.file_line(key);
+        let line = reading.file_line(&reading.key);
         let high = self.points.high(self.first + index, line);
 
         Ok(high.map(|high| LineReach {

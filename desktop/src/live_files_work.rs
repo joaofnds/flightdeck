@@ -8,9 +8,8 @@ use std::time::{Duration, Instant, SystemTime};
 use gpui::{BackgroundExecutor, Context};
 
 use super::{
-    APP_LIST_ROUTE, AppKey, Chosen, DrawnCharts, FilesChart, FilesError, FilesWatch, Laid, Level,
-    LiveDashboard, Page, Panel, Presence, ProgramsAsked, Reader, ReadingName, Signal,
-    incident::GroupControls,
+    Chosen, FilesChart, FilesError, FilesWatch, Laid, LiveDashboard, Page, Panel, Presence,
+    ProgramsAsked, Reader, ReadingName, Signal,
 };
 use crate::live_graphs::Graphs;
 use crate::live_projection::{AppKeyed, TableListed};
@@ -92,17 +91,12 @@ impl Failed {
 
 #[derive(PartialEq)]
 pub(super) struct Selection {
-    pub(super) reach_limit: u64,
-    pub(super) route: &'static str,
-    graphs: Arc<Graphs>,
-    placed: BTreeSet<String>,
+    pub(super) graphs: Arc<Graphs>,
+    pub(super) placed: BTreeSet<String>,
     pub(super) inspected: Option<String>,
     pub(super) laid: Laid,
-    app: Option<AppKey>,
-    executable: Option<String>,
     second: Option<u64>,
     pub(super) name: Option<ReadingName>,
-    controls: Option<GroupControls>,
     pub(super) programs: Option<ProgramsAsked>,
     pub(super) table: TableListed,
     pub(super) sensors: SensorsListed,
@@ -114,20 +108,15 @@ pub(super) struct Selection {
 #[derive(Default)]
 pub(super) struct Cache {
     reader: Option<Box<Reader>>,
-    // A superseded worker can return its reader without publishing its page.
-    seconds_route: Option<&'static str>,
     owner: Option<Weak<()>>,
     files: u64,
-    open: u64,
 }
 
 impl Cache {
     fn lend(&mut self) -> Self {
         self.files = self.files_revision();
-        self.open = self.open_revision();
         Self {
             reader: self.reader.take(),
-            seconds_route: self.seconds_route.take(),
             ..Self::default()
         }
     }
@@ -138,34 +127,9 @@ impl Cache {
             .map_or(self.files, Reader::files_revision)
     }
 
-    pub(super) fn open_revision(&self) -> u64 {
-        self.reader
-            .as_deref()
-            .map_or(self.open, Reader::open_revision)
-    }
-
     pub(super) fn discard_open_parts(&mut self) {
         if let Some(reader) = &mut self.reader {
-            reader.discard_saved_minutes();
             reader.discard_open_parts();
-        }
-    }
-
-    pub(super) fn select_range(&mut self, route: &'static str, level: Level) {
-        let next = (level == Level::Second).then_some(route);
-        let previous = std::mem::replace(&mut self.seconds_route, next);
-        if previous == next {
-            return;
-        }
-
-        let Some(reader) = &mut self.reader else {
-            return;
-        };
-
-        match (previous, next) {
-            (Some("overview"), Some(APP_LIST_ROUTE)) => reader.save_sealed_minutes(),
-            (Some(APP_LIST_ROUTE), Some("overview")) => reader.restore_sealed_minutes(),
-            _ => reader.discard_saved_minutes(),
         }
     }
 
@@ -190,8 +154,8 @@ pub(super) struct Job {
     now: SystemTime,
     page: Box<Page>,
     signal: Option<Signal>,
-    pixels: u32,
-    shown: Option<DrawnCharts>,
+    plot_points: u32,
+    shown: Option<BTreeSet<String>>,
     /// Whether the page's charts stay as they are, so only the readouts are read.
     rests: bool,
 }
@@ -209,13 +173,11 @@ pub(super) struct Finished {
 static READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 impl LiveDashboard {
-    /// The group worker returns before the chart checks its coverage.
-    /// A frame in between still shows the previous selection.
+    #[cfg(feature = "automation")]
     pub(crate) fn files_pending(&self) -> bool {
         self.files_chart
             .as_ref()
             .is_some_and(|chart| chart.work.pending())
-            || self.incident_loading()
             || self.native.opening()
     }
 
@@ -225,7 +187,7 @@ impl LiveDashboard {
             "pending": self.files_pending(),
             "worker_reads": READS.load(std::sync::atomic::Ordering::Relaxed),
             "watch_joins": super::watch::joins(),
-            "published": self.files_chart_shown().map(|chart|chart.route),
+            "published": self.files_chart_shown().map(|_| &self.request.route),
         })
     }
 
@@ -242,25 +204,15 @@ impl LiveDashboard {
             .map_or(Laid::Newest(self.laid_range()), Laid::Held)
     }
 
-    fn page_selection(&self, route: &'static str) -> Selection {
+    fn page_selection(&self) -> Selection {
         let chosen = Chosen::of(&self.request, self.preview.as_ref(), self.hold.as_ref());
         Selection {
-            reach_limit: self
-                .files_chart
-                .as_ref()
-                .map_or(super::history_limit(super::HISTORY_DAYS), |chart| {
-                    chart.window.reach_limit
-                }),
-            route,
             graphs: Arc::clone(&self.board.dashboard.graphs),
             placed: self.board_placed(),
             inspected: self.inspected_chart().map(str::to_owned),
             laid: self.page_laid(),
-            app: chosen.app.cloned(),
-            executable: chosen.executable.map(str::to_owned),
             second: chosen.second,
             name: chosen.name,
-            controls: Some(GroupControls::of(self)),
             programs: self.programs_asked(),
             table: self.table_listed(),
             sensors: self.sensors_listed(),
@@ -268,67 +220,9 @@ impl LiveDashboard {
         }
     }
 
-    /// A clock change can put a retained reading before the usual wall window.
-    /// Read just that second before moving the hold. A later request retires this one.
-    pub(crate) fn files_jump(
-        &mut self,
-        range: super::Range,
-        second: u64,
-        cx: &mut Context<Self>,
-    ) -> Result<impl Future<Output = Result<(), String>> + use<>, String> {
-        assert!(!self.files_pending());
-        let route = self.files_page_route().ok_or("no recording to navigate")?;
-        let selection = self.page_selection(route);
-        let chart = self
-            .files_chart
-            .as_mut()
-            .ok_or("no recording to navigate")?;
-        chart.work.owner = Arc::default();
-        let owner = Arc::downgrade(&chart.work.owner);
-        let recording = chart.recording.clone();
-        let serial = Arc::clone(&chart.window.serial);
-        let executor = cx.background_executor().clone();
-        let cancellation = owner.clone();
-        let worker = cx.background_executor().spawn(async move {
-            assert!(!executor.is_main_thread());
-            let Ok(_guard) = serial.lock() else {
-                unreachable!("the preceding read finished");
-            };
-            let mut reader = Reader::new();
-            reader.cancel_with(cancellation);
-            let mut points = super::Points::new(&[]);
-            reader.read_seconds(&recording, second..second + 1, &mut points)?;
-            Ok(points.count() > 0)
-        });
-
-        // The picker owns this future. Dismissing it cancels the update too.
-        let view = cx.weak_entity();
-        let mut application = cx.to_async();
-        Ok(async move {
-            let result = worker.await;
-            let view = view.upgrade().ok_or("window closed")?;
-            view.update(&mut application, |page, cx| {
-                if owner.upgrade().is_none()
-                    || page.files_pending()
-                    || page.files_page_route() != Some(route)
-                    || page.page_selection(route) != selection
-                {
-                    return Err("the page changed".into());
-                }
-
-                if !result.map_err(|error| FilesError::Read(error).to_string())? {
-                    return Err("second outside the retained range".into());
-                }
-
-                page.navigate_range_apply(range, second, cx);
-                Ok(())
-            })
-        })
-    }
-
     /// Replacing the waiting task cancels the previous preview's timer. A file
     /// wake replaces it with a worker immediately, as does leaving the plot.
-    pub(super) fn check_after_preview(&mut self, route: &'static str, cx: &mut Context<Self>) {
+    pub(super) fn check_after_preview(&mut self, cx: &mut Context<Self>) {
         let Some(chart) = &mut self.files_chart else {
             return;
         };
@@ -338,8 +232,8 @@ impl LiveDashboard {
             timer.await;
             if let Some(view) = view.upgrade() {
                 view.update(cx, |page, cx| {
-                    if !page.settings.open && page.files_chart_route() == Some(route) {
-                        page.schedule_page(route, false, cx);
+                    if !page.settings.open && page.files_chart_draws() {
+                        page.schedule_page(false, cx);
                     } else if let Some(chart) = &mut page.files_chart {
                         chart.work.waiting = None;
                         chart.opening_wake = true;
@@ -349,12 +243,7 @@ impl LiveDashboard {
         }));
     }
 
-    pub(super) fn schedule_page(
-        &mut self,
-        route: &'static str,
-        refresh: bool,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    pub(super) fn schedule_page(&mut self, refresh: bool, cx: &mut Context<Self>) -> bool {
         let Some(chart) = &mut self.files_chart else {
             return false;
         };
@@ -362,7 +251,7 @@ impl LiveDashboard {
             chart.work.refresh |= refresh;
             return true;
         }
-        let selection = Arc::new(self.page_selection(route));
+        let selection = Arc::new(self.page_selection());
         let started = cx.background_executor().now();
         let Some(chart) = &mut self.files_chart else {
             return false;
@@ -420,16 +309,14 @@ impl LiveDashboard {
         let visible = !matches!(self.presence, Presence::Hidden | Presence::Hiding)
             && !self.settings.open
             && !self.inspecting_processes();
-        let visible_route = self.files_page_route().filter(|_| visible);
-        let current = visible_route.is_some_and(|route| {
-            let wanted = self.page_selection(route);
-            wanted == **selection
-                || (self.preview_read_pending(route) && finished.retarget(selection, wanted))
-        });
+        let wanted = self.page_selection();
+        let current = visible
+            && (wanted == **selection
+                || (self.preview_awaiting_reply() && finished.retarget(selection, wanted)));
         let preview = finished.page.range_readout;
         if current {
             let first = finished.page.panels_seconds.start;
-            let changed = self.publish_page(selection.route, finished);
+            let changed = self.publish_page(finished);
             if let Some(preview) = &self.preview
                 && preview.origin == crate::live_hover::Origin::Pointer
                 && preview.target.second < first
@@ -444,7 +331,6 @@ impl LiveDashboard {
                     cx,
                 );
             }
-            self.incident_request(cx);
             if changed {
                 cx.notify();
             } else {
@@ -452,15 +338,23 @@ impl LiveDashboard {
                 self.measure_files_frame_drawn();
             }
         } else if let Some(chart) = &mut self.files_chart {
-            finished.discard(chart, visible_route);
+            finished.discard(chart);
         }
-        if let Some(route) = visible_route {
-            if again || !current {
-                self.schedule_page(route, false, cx);
+        if visible {
+            if again || !current || self.layout_unread() {
+                self.schedule_page(false, cx);
             } else if preview {
-                self.check_after_preview(route, cx);
+                self.check_after_preview(cx);
             }
         }
+    }
+
+    /// Whether the last frame drew charts the last read did not read. A frame can draw other charts
+    /// while a read goes on, as the first of a dashboard moved to does, and that read can change
+    /// nothing on the page, so no later frame would ask for them.
+    fn layout_unread(&self) -> bool {
+        let chart = self.files_chart.as_ref();
+        chart.is_some_and(|chart| chart.error.is_none() && !chart.read_for_layout())
     }
 
     pub(crate) fn files_loading(&self) -> bool {
@@ -482,15 +376,13 @@ impl LiveDashboard {
         if let Some(preview) = self.preview.take() {
             self.hover_ended(&preview);
         }
-        if let Some(route) = self.files_page_route() {
-            self.files_chart_read_page(cx, route);
-        }
+        self.files_chart_read_page(cx);
     }
 
     /// macOS can request presentation before it reports a show. Only this
     /// first frame waits for the worker so it cannot flash an expired hold.
-    pub(super) fn files_chart_read_page(&mut self, cx: &gpui::App, route: &'static str) -> bool {
-        let selection = Arc::new(self.page_selection(route));
+    pub(super) fn files_chart_read_page(&mut self, cx: &gpui::App) -> bool {
+        let selection = Arc::new(self.page_selection());
         let Some(chart) = &mut self.files_chart else {
             return false;
         };
@@ -499,7 +391,7 @@ impl LiveDashboard {
         let worker = cx
             .background_executor()
             .spawn(async move { job.run(executor) });
-        self.publish_page(route, cx.foreground_executor().block_on(worker))
+        self.publish_page(cx.foreground_executor().block_on(worker))
     }
 }
 
@@ -508,26 +400,16 @@ fn work_spare(points: Arc<super::Points>) -> Option<Box<super::Points>> {
     Arc::into_inner(points).map(|points| Box::new(points.emptied()))
 }
 
-pub(super) fn open_job(
-    previous: &FilesChart,
-    chart: &mut FilesChart,
-    route: &'static str,
-    range: super::Range,
-) -> Job {
+pub(super) fn open_job(previous: &FilesChart, chart: &mut FilesChart, range: super::Range) -> Job {
     let mut job = Job::take(
         chart,
         Arc::new(Selection {
-            reach_limit: chart.window.reach_limit,
-            route,
             graphs: Arc::clone(&previous.graphs),
             placed: previous.placed.clone(),
             inspected: None,
             laid: Laid::Newest(range),
-            app: None,
-            executable: None,
             second: None,
             name: None,
-            controls: None,
             programs: None,
             table: TableListed::default(),
             sensors: SensorsListed::None,
@@ -544,26 +426,12 @@ impl Job {
         let now = (chart.window.clock)();
         let rests = chart.board_rests(&selection, now);
         chart.opening_wake = false;
-        // A different App can fill the viewport with executables before the first plot.
-        // Its predecessor's visible charts say nothing about the new layout.
-        if selection.route == APP_LIST_ROUTE
-            && chart.app != selection.app
-            && matches!(selection.laid, Laid::Held(_))
-            && chart.window.drawn_of(APP_LIST_ROUTE).is_some()
-        {
-            chart.window.shown = None;
-        }
         let mut next = Page::new(chart.recording.clone());
         next.reader = chart.reader.lend();
         next.seconds_reader = chart.seconds_reader.lend();
         next.owners_reader = chart.owners_reader.lend();
         next.watch = chart.watch.take();
-        if selection.route == chart.route {
-            next.spare = chart.spare.take();
-            next.cores.reader = chart.cores.reader.lend();
-            next.cores.cpus = chart.cores.cpus;
-        }
-        next.route = selection.route;
+        next.spare = chart.spare.take();
         next.graphs = Arc::clone(&selection.graphs);
         next.placed.clone_from(&selection.placed);
         next.too_fine = chart.too_fine;
@@ -588,13 +456,13 @@ impl Job {
         Self {
             serial: Arc::clone(&chart.window.serial),
             owner: Arc::downgrade(&chart.work.owner),
-            shown: chart.window.charts_for(selection.route).cloned(),
+            shown: chart.window.shown.clone(),
             selection,
             now,
             rests,
             page: Box::new(next),
             signal: chart.window.signal.clone(),
-            pixels: chart.window.plot_pixels,
+            plot_points: chart.window.plot_points,
         }
     }
 
@@ -611,11 +479,9 @@ impl Job {
         let mut chart = FilesChart::with_page(*self.page);
         chart.reader.owner = Some(self.owner.clone());
         chart.seconds_reader.owner = Some(self.owner.clone());
-        chart.owners_reader.owner = Some(self.owner.clone());
-        chart.cores.reader.owner = Some(self.owner);
+        chart.owners_reader.owner = Some(self.owner);
         chart.window.signal = self.signal;
-        chart.window.reach_limit = self.selection.reach_limit;
-        chart.window.plot_pixels = self.pixels;
+        chart.window.plot_points = self.plot_points;
         chart.window.shown = self.shown;
         let watched = chart.watch_keep();
         if let Some(watch) = &mut chart.watch {
@@ -626,8 +492,6 @@ impl Job {
             .as_mut()
             .is_some_and(FilesWatch::take_directories_changed);
         let chosen = Chosen {
-            app: self.selection.app.as_ref(),
-            executable: self.selection.executable.as_deref(),
             second: self.selection.second,
             name: self.selection.name,
         };
@@ -638,7 +502,7 @@ impl Job {
         };
         let kept = rested == Ok(true);
         let read = if rested == Ok(false) {
-            chart.read(self.selection.route, self.selection.laid, self.now, &chosen)
+            chart.read(self.selection.laid, self.now, &chosen)
         } else {
             rested
         };
@@ -668,30 +532,13 @@ impl Finished {
         {
             return false;
         }
-        let chosen = Chosen {
-            app: wanted.app.as_ref(),
-            executable: wanted.executable.as_deref(),
-            second,
-            name,
-        };
-        self.page.select_in_range(wanted.route, &chosen, true)
+        self.page.select_in_range(&Chosen { second, name })
     }
 
-    fn discard(self, chart: &mut FilesChart, visible_route: Option<&str>) {
-        // A scroll can supersede the read that borrowed the spare.
-        // Return its room without publishing the obsolete selection.
-        if visible_route == Some("overview")
-            && self.page.route == "overview"
-            && self.read.is_ok()
-            && self.page.shares_points(chart)
-        {
-            chart.spare = work_spare(self.page.points);
-        }
-
+    fn discard(self, chart: &mut FilesChart) {
         chart.reader = self.page.reader;
         chart.seconds_reader = self.page.seconds_reader;
         chart.owners_reader = self.page.owners_reader;
-        chart.cores.reader = self.page.cores.reader;
         chart.watch = self.page.watch;
         chart.opening_wake = true;
     }
@@ -714,31 +561,9 @@ impl Finished {
         let changed = panels.is_some()
             || chart.summary != self.page.summary
             || chart.temperatures() != self.page.temperatures()
-            || chart.rankings != self.page.rankings
             || chart.board != self.page.board
             || chart.board_newest != self.page.board_newest
-            // A complete picker can contain just the previewed App.
-            || (self.page.route == APP_LIST_ROUTE && chart.range_readout != self.page.range_readout)
-            || chart.app_list != self.page.app_list
-            || chart.executables != self.page.executables
-            || chart
-                .cores
-                .heatmap
-                .as_ref()
-                .map(|map| map.selected_identity())
-                != self
-                    .page
-                    .cores
-                    .heatmap
-                    .as_ref()
-                    .map(|map| map.selected_identity())
-            || chart.cores.activity.as_ref().map(|bars| &bars.observation)
-                != self
-                    .page
-                    .cores
-                    .activity
-                    .as_ref()
-                    .map(|bars| &bars.observation);
+            || chart.board_apart != self.page.board_apart;
         if let Some(panels) = panels {
             chart.panels = panels;
         }

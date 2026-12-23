@@ -1,4 +1,5 @@
 use super::*;
+use crate::charts::board::BoardForm;
 use gpui::px;
 use std::time::{Duration, Instant};
 
@@ -16,7 +17,7 @@ impl Render for Pair {
             let shown = Shown::new(
                 Rc::clone(&line.panel),
                 line.inspection,
-                Rc::clone(&line.hidden),
+                line.width,
                 line.time,
             );
             let (plot, _) = self.plots.plot(shown, cx);
@@ -34,7 +35,7 @@ fn the_next_frame_includes_time_spent_drawing_the_dashboard(cx: &mut gpui::TestA
     let ids = ["live-memory", "live-energy"];
     let (page, context) = cx.add_window_view(|_, _| Pair {
         plots: Plots::new(),
-        lines: ids.map(|id| resource_plot(id, "line", 100)),
+        lines: ids.map(|id| resource_plot(id, BoardForm::Lines, 100)),
         now: start,
     });
     context.update(|window, cx| window.draw(cx).clear(cx));
@@ -42,7 +43,7 @@ fn the_next_frame_includes_time_spent_drawing_the_dashboard(cx: &mut gpui::TestA
 
     context.update(|window, cx| {
         page.update(cx, |page, cx| {
-            page.lines = ids.map(|id| resource_plot(id, "line", 101));
+            page.lines = ids.map(|id| resource_plot(id, BoardForm::Lines, 101));
             cx.notify();
         });
         window.draw(cx).clear(cx);
@@ -60,20 +61,20 @@ fn the_next_frame_includes_time_spent_drawing_the_dashboard(cx: &mut gpui::TestA
 }
 
 #[gpui::test]
-fn redraw_of_one_legend_stays_with_its_neighbor_between_timer_ticks(cx: &mut gpui::TestAppContext) {
-    // Render a slide, hide one line between frames and check both cached plots before
+fn redraw_of_one_plot_stays_with_its_neighbor_between_timer_ticks(cx: &mut gpui::TestAppContext) {
+    // Render a slide, recolor one line between frames and check both cached plots before
     // and after the shared timer tells them to draw the next step.
     let start = Instant::now();
     let ids = ["live-memory", "live-energy"];
     let (page, context) = cx.add_window_view(|_, _| Pair {
         plots: Plots::new(),
-        lines: ids.map(|id| resource_plot(id, "line", 100)),
+        lines: ids.map(|id| resource_plot(id, BoardForm::Lines, 100)),
         now: start,
     });
     context.update(|window, cx| {
         window.draw(cx).clear(cx);
         page.update(cx, |page, cx| {
-            page.lines = ids.map(|id| resource_plot(id, "line", 101));
+            page.lines = ids.map(|id| resource_plot(id, BoardForm::Lines, 101));
             cx.notify();
         });
     });
@@ -81,7 +82,7 @@ fn redraw_of_one_legend_stays_with_its_neighbor_between_timer_ticks(cx: &mut gpu
         window.draw(cx).clear(cx);
         page.update(cx, |page, cx| {
             page.now += Duration::from_millis(200);
-            page.lines[0].hidden = Rc::new(vec!["Busy".to_owned()]);
+            Rc::make_mut(&mut page.lines[0].panel).lines[0].color = "#ff9830".to_owned();
             cx.notify();
         });
     });
@@ -110,7 +111,8 @@ fn redraw_of_one_legend_stays_with_its_neighbor_between_timer_ticks(cx: &mut gpu
 fn a_slide_resumes_at_the_current_time_after_every_line_left(cx: &mut gpui::TestAppContext) {
     // Let the last timer fire over two timelines, then scroll back before the next tick.
     let start = Instant::now();
-    let lines = |first| ["live-memory", "live-energy"].map(|id| resource_plot(id, "line", first));
+    let lines =
+        |first| ["live-memory", "live-energy"].map(|id| resource_plot(id, BoardForm::Lines, first));
     let (page, context) = cx.add_window_view(|_, _| Pair {
         plots: Plots::new(),
         lines: lines(100),
@@ -128,8 +130,13 @@ fn a_slide_resumes_at_the_current_time_after_every_line_left(cx: &mut gpui::Test
             window.draw(cx).clear(cx);
         };
         draw(start, lines(101), window, cx);
-        let states =
-            ["live-memory-pressure", "live-thermal"].map(|id| resource_plot(id, "timeline", 101));
+        let states = ["live-memory-pressure", "live-thermal"].map(|id| {
+            resource_plot(
+                id,
+                BoardForm::States(vec![crate::charts::states::StateRow::MemoryPressure]),
+                101,
+            )
+        });
         draw(start, states, window, cx);
         clock.advance(start + Duration::from_millis(50), cx);
         let back = start + Duration::from_millis(750);
@@ -152,13 +159,13 @@ fn a_line_entering_mid_slide_stays_with_its_neighbor_at_an_early_tick(
     let ids = ["live-memory", "live-energy"];
     let (page, context) = cx.add_window_view(|_, _| Pair {
         plots: Plots::new(),
-        lines: ids.map(|id| resource_plot(id, "line", 100)),
+        lines: ids.map(|id| resource_plot(id, BoardForm::Lines, 100)),
         now: start,
     });
     context.update(|window, cx| {
         window.draw(cx).clear(cx);
         page.update(cx, |page, cx| {
-            page.lines = ids.map(|id| resource_plot(id, "line", 101));
+            page.lines = ids.map(|id| resource_plot(id, BoardForm::Lines, 101));
             cx.notify();
         });
         window.draw(cx).clear(cx);
@@ -168,7 +175,7 @@ fn a_line_entering_mid_slide_stays_with_its_neighbor_at_an_early_tick(
         clock.advance(early, cx);
         page.update(cx, |page, cx| {
             page.now = early;
-            page.lines[1] = resource_plot(ids[1], "line", 101);
+            page.lines[1] = resource_plot(ids[1], BoardForm::Lines, 101);
             cx.notify();
         });
         window.draw(cx).clear(cx);
@@ -184,7 +191,7 @@ fn a_line_entering_mid_slide_stays_with_its_neighbor_at_an_early_tick(
         let pending = clock.timer.borrow().as_ref().unwrap().0;
         page.update(cx, |page, cx| {
             page.now += Duration::from_millis(5);
-            page.lines = ids.map(|id| resource_plot(id, "line", 102));
+            page.lines = ids.map(|id| resource_plot(id, BoardForm::Lines, 102));
             cx.notify();
         });
         window.draw(cx).clear(cx);
@@ -219,10 +226,13 @@ fn live_resource_lines_move_the_same_fraction_of_a_second_together(cx: &mut gpui
         for first in [100, 101] {
             plots.begin_frame(Some(start), false);
             for id in lines {
-                let shown = resource_plot(id, "line", first);
+                let shown = resource_plot(id, BoardForm::Lines, first);
                 drop(plots.plot(shown, cx));
             }
-            drop(plots.plot(resource_plot("live-thermal", "timeline", first), cx));
+            drop(plots.plot(
+                resource_plot("live-thermal", BoardForm::States(Vec::new()), first),
+                cx,
+            ));
         }
 
         plots.clock.advance(start + Duration::from_millis(500), cx);
@@ -239,34 +249,38 @@ fn live_resource_lines_move_the_same_fraction_of_a_second_together(cx: &mut gpui
     });
 }
 
+/// A minute from second `first` of a line that reads 1 at second 129, beside one that reads 900 at
+/// second `peak` where the minute begins or ends there.
+fn peaking_plot(id: &str, peak: i32, first: i32) -> Shown {
+    let mut shown = resource_plot(id, BoardForm::Lines, first.to_u64().unwrap());
+    let panel = Rc::make_mut(&mut shown.panel);
+    let mut high = panel.lines[0].clone();
+    high.color = "#ff0000".into();
+    high.name = "Peak".into();
+    panel.lines[0].values = vec![None, Some(1.0), None];
+    panel.positions = Some(vec![
+        0.0,
+        (129 - first).to_f32().unwrap() / 60.0,
+        59.0 / 60.0,
+    ]);
+    high.values = vec![None, None, None];
+    if peak == first {
+        high.values[0] = Some(900.0);
+    } else if peak == first + 59 {
+        high.values[2] = Some(900.0);
+    }
+    panel.lines.push(high);
+    shown.inspection.upper = 2;
+    shown
+}
+
 #[gpui::test]
 fn history_moves_smoothly_when_a_peak_enters_or_leaves(cx: &mut gpui::TestAppContext) {
     // A peak arrives at second 160 on one plot and leaves at second 100
     // on the other. Track the painted height of second 129 through both.
     let start = cx.executor().now();
     let lines = |first| {
-        [("growing", 160), ("shrinking", 100)].map(|(id, second)| {
-            let mut shown = resource_plot(id, "line", first);
-            let panel = Rc::make_mut(&mut shown.panel);
-            let mut peak = panel.lines[0].clone();
-            peak.color = "#ff0000".into();
-            peak.name = "Peak".into();
-            panel.lines[0].values = vec![None, Some(0.9), None];
-            panel.positions = Some(vec![
-                0.0,
-                (129 - first).to_f32().unwrap() / 60.0,
-                59.0 / 60.0,
-            ]);
-            peak.values = vec![None, None, None];
-            if second == first {
-                peak.values[0] = Some(900.0);
-            } else if second == first + 59 {
-                peak.values[2] = Some(900.0);
-            }
-            panel.lines.push(peak);
-            shown.inspection.upper = 2;
-            shown
-        })
+        [("growing", 160), ("shrinking", 100)].map(|(id, peak)| peaking_plot(id, peak, first))
     };
     let (page, context) = cx.add_window_view(|_, _| Pair {
         plots: Plots::new(),
@@ -275,13 +289,15 @@ fn history_moves_smoothly_when_a_peak_enters_or_leaves(cx: &mut gpui::TestAppCon
     });
     let heights = |window: &mut Window, cx: &mut App| {
         window.draw(cx).clear(cx);
-        let dots: Vec<_> = window
+        let mut dots: Vec<_> = window
             .painted_quads()
             .into_iter()
             .filter(|quad| quad.background == gpui::Background::from(gpui::rgb(0x0057_94f2)))
             .map(|quad| quad.bounds.center().y.as_f32())
             .collect();
         assert_eq!(dots.len(), 2);
+        // The growing plot stands above the shrinking one, whichever was painted first.
+        dots.sort_by(f32::total_cmp);
         [dots[0], dots[1]]
     };
     context.update(|window, cx| {
@@ -300,7 +316,7 @@ fn history_moves_smoothly_when_a_peak_enters_or_leaves(cx: &mut gpui::TestAppCon
         let halfway = frame(180);
         let after = frame(500);
 
-        assert!(after[0] - before[0] > 80.0);
+        assert!(after[0] - before[0] > 80.0, "{before:?} {after:?}");
         assert!(before[1] - after[1] > 80.0);
         for i in 0..2 {
             assert!((arrival[i] - before[i]).abs() < 0.01);
@@ -310,12 +326,13 @@ fn history_moves_smoothly_when_a_peak_enters_or_leaves(cx: &mut gpui::TestAppCon
     });
 }
 
-fn resource_plot(id: &str, kind: &str, first: u64) -> Shown {
+fn resource_plot(id: &str, form: BoardForm, first: u64) -> Shown {
     let mut panel: Panel = serde_json::from_value(serde_json::json!({
-        "id": id, "kind": kind, "title": id, "unit": "%",
+        "id": id, "title": id, "unit": "%",
         "lines": [{"name": "Busy", "color": "#5794f2", "values": [20.0, 100.0]}]
     }))
     .unwrap();
+    panel.board.form = form;
     let time = TimeWindow { first, span: 60 };
     panel.window = Some(time);
     panel.positions = Some(
@@ -330,7 +347,7 @@ fn resource_plot(id: &str, kind: &str, first: u64) -> Shown {
             selected: 1,
             upper: 1,
         },
-        Rc::default(),
+        px(300.0),
         Some(time),
     )
 }
@@ -340,7 +357,7 @@ fn a_new_mean_gets_enough_frames_to_enter_the_plot() {
     // At 2x a ten-second span moves ten physical pixels on its first tick.
     // The following tick moves only one.
     let delay = |first| {
-        let mut line = resource_plot("live-cpu", "line", first);
+        let mut line = resource_plot("live-cpu", BoardForm::Lines, first);
         Rc::make_mut(&mut line.panel).window = Some(TimeWindow { first, span: 900 });
         Frame::Slide {
             span: 900,
@@ -357,7 +374,7 @@ fn a_new_mean_gets_enough_frames_to_enter_the_plot() {
 #[test]
 fn redraws_follow_the_distance_a_tick_moves_on_screen() {
     // At twice the scale a minute moves ten pixels, five minutes two and an hour a fraction.
-    let line = resource_plot("live-cpu", "line", 101);
+    let line = resource_plot("live-cpu", BoardForm::Lines, 101);
     let delays = [(1200.0, 60), (300.0, 60), (300.0, 300), (300.0, 3600)].map(|(width, span)| {
         Frame::Slide {
             span,
@@ -522,7 +539,11 @@ fn delayed_readings_arriving_together_carry_at_most_one_tick() {
     assert_eq!(slide.frame(start).offset(px(300.0)), px(2.0));
     let late = slide.frame(start + Duration::from_millis(875));
     assert_eq!(
-        late.delay(&resource_plot("live-cpu", "line", 101).panel, px(30.0), 2.0),
+        late.delay(
+            &resource_plot("live-cpu", BoardForm::Lines, 101).panel,
+            px(30.0),
+            2.0
+        ),
         Some(Duration::from_millis(125))
     );
     assert_eq!(slide.frame(start + Duration::from_secs(1)), Frame::Still);

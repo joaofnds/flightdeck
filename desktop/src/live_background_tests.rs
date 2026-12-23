@@ -40,60 +40,6 @@ fn command_w_closes_a_window_over_files_before_macos_makes_one_active(cx: &mut T
 }
 
 #[gpui::test]
-fn restoring_the_fan_default_survives_reopening_and_preserves_other_preferences(
-    cx: &mut TestAppContext,
-) {
-    // Save a changed resource view, enable animation, then reset only animation through Settings.
-    let mut harness = BackgroundHarness::setup(cx);
-    harness.keep_preferences();
-    harness.show();
-    harness.adjust_window();
-    harness.close_windows();
-    harness.show();
-    let saved = harness.saved_preferences();
-    harness.toggle_animation_setting();
-    assert_eq!(true, harness.saved_preferences()["animate_fans"]);
-
-    harness.restore_animation_setting();
-    assert_eq!(saved, harness.saved_preferences());
-    harness.close_windows();
-    harness.keep_preferences();
-    harness.show();
-
-    assert!(!harness.animation_setting());
-    assert_eq!(
-        "memory",
-        harness.dashboard(|dashboard| dashboard.request.route.clone())
-    );
-    assert_eq!(
-        Range::Last(300),
-        harness.dashboard(|dashboard| dashboard.range)
-    );
-    assert_eq!(
-        vec!["cpu\tSafari".to_owned()],
-        harness.dashboard(|dashboard| dashboard.hidden.clone())
-    );
-    harness.teardown();
-}
-
-#[gpui::test]
-fn reopening_restores_the_animation_choice_made_in_settings(cx: &mut TestAppContext) {
-    // Toggle through the page, close it, reload preferences, and read a new window's page.
-    let mut harness = BackgroundHarness::setup(cx);
-    harness.keep_preferences();
-    harness.show();
-    assert!(!harness.animation_setting());
-
-    harness.toggle_animation_setting();
-    harness.close_windows();
-    harness.keep_preferences();
-    harness.show();
-
-    assert!(harness.animation_setting());
-    harness.teardown();
-}
-
-#[gpui::test]
 fn command_w_closes_the_window_from_its_own_key_dispatch(cx: &mut TestAppContext) {
     // Dispatch the real shortcut inside a window update, then inspect the window registry.
     let mut harness = BackgroundHarness::setup(cx);
@@ -259,7 +205,7 @@ fn show_opens_a_closed_window_again_on_the_page_it_was_left_on(cx: &mut TestAppC
     // count the windows, and read the route from page.
     let mut harness = BackgroundHarness::setup(cx);
     let commands = harness.launch_controlled();
-    harness.command(&commands, "navigate cpu");
+    harness.command(&commands, "navigate apps-dashboard");
     harness.command(&commands, "close");
     let closed = harness.window_count();
 
@@ -267,15 +213,17 @@ fn show_opens_a_closed_window_again_on_the_page_it_was_left_on(cx: &mut TestAppC
 
     assert_eq!(shown, serde_json::json!({"ok": true, "result": null}));
     assert_eq!((closed, harness.window_count()), (0, 1));
-    assert_eq!(harness.command(&commands, "page")["result"]["route"], "cpu");
+    assert_eq!(
+        harness.command(&commands, "page")["result"]["route"],
+        "apps-dashboard"
+    );
     harness.teardown();
 }
 
 #[gpui::test]
 fn showing_after_the_window_closed_opens_it_as_the_user_left_it(cx: &mut TestAppContext) {
-    // Goal: closing the window keeps its size, its page, the range picked and the series
-    // hidden.
-    // Method: resize the window, open a page, pick a range and hide a series, close the
+    // Goal: closing the window keeps its size, its page and the range picked.
+    // Method: resize the window, open a page, pick a range, close the
     // window, show the app again, and read the window it opened.
     let mut harness = BackgroundHarness::setup(cx);
     harness.keep_preferences();
@@ -287,16 +235,12 @@ fn showing_after_the_window_closed_opens_it_as_the_user_left_it(cx: &mut TestApp
 
     assert_eq!(size(px(1000.0), px(700.0)), harness.window_size());
     assert_eq!(
-        "memory",
+        "memory-dashboard",
         harness.dashboard(|dashboard| dashboard.request.route.clone())
     );
     assert_eq!(
         Range::Last(300),
         harness.dashboard(|dashboard| dashboard.range)
-    );
-    assert_eq!(
-        vec!["cpu\tSafari".to_owned()],
-        harness.dashboard(|dashboard| dashboard.hidden.clone())
     );
     harness.teardown();
 }
@@ -346,8 +290,8 @@ fn reopening_preserves_the_pinned_observation_and_selected_range(cx: &mut TestAp
 
 #[gpui::test]
 fn a_launch_opens_the_window_as_the_last_run_left_it(cx: &mut TestAppContext) {
-    // Goal: the size, page, range and hidden series outlast quitting and launching again.
-    // Method: resize the window, open a page, pick a range and hide a series, close the
+    // Goal: the size, page and range outlast quitting and launching again.
+    // Method: resize the window, open a page, pick a range, close the
     // window, read the file again as a launch does, show the app, and read the window it
     // opened.
     let mut harness = BackgroundHarness::setup(cx);
@@ -361,16 +305,12 @@ fn a_launch_opens_the_window_as_the_last_run_left_it(cx: &mut TestAppContext) {
 
     assert_eq!(size(px(1000.0), px(700.0)), harness.window_size());
     assert_eq!(
-        "memory",
+        "memory-dashboard",
         harness.dashboard(|dashboard| dashboard.request.route.clone())
     );
     assert_eq!(
         Range::Last(300),
         harness.dashboard(|dashboard| dashboard.range)
-    );
-    assert_eq!(
-        vec!["cpu\tSafari".to_owned()],
-        harness.dashboard(|dashboard| dashboard.hidden.clone())
     );
     harness.teardown();
 }
@@ -399,7 +339,7 @@ fn a_launch_that_names_a_range_opens_the_window_at_it(cx: &mut TestAppContext) {
 #[gpui::test]
 fn closing_the_window_saves_what_the_user_set_in_it(cx: &mut TestAppContext) {
     // Goal: closing the window saves the user's view and window placement.
-    // Method: resize the window, open a page, pick a range and hide a series, close the
+    // Method: resize the window, open a page, pick a range, close the
     // window, and read the file.
     let mut harness = BackgroundHarness::setup(cx);
     harness.keep_preferences();
@@ -415,9 +355,8 @@ fn closing_the_window_saves_what_the_user_set_in_it(cx: &mut TestAppContext) {
     assert_eq!(serde_json::json!(1000.0), saved["window"]["width"]);
     assert_eq!(serde_json::json!(700.0), saved["window"]["height"]);
     assert_eq!("windowed", saved["window"]["state"]);
-    assert_eq!("memory", saved["page"]);
+    assert_eq!("memory-dashboard", saved["page"]);
     assert_eq!(5, saved["range_minutes"]);
-    assert_eq!("cpu\tSafari", saved["hidden_series"][0]);
     harness.teardown();
 }
 
@@ -445,35 +384,6 @@ struct BackgroundHarness {
 }
 
 impl BackgroundHarness {
-    fn settings_window(&mut self) -> gpui::VisualTestContext {
-        let window = self.cx.read(|cx| cx.windows()[0]);
-        let mut context = gpui::VisualTestContext::from_window(window, &self.cx);
-        context.dispatch_action(crate::native_workflows::OpenSettings);
-        context.run_until_parked();
-        context
-    }
-
-    fn toggle_animation_setting(&mut self) {
-        self.click_animation_control("animate-fans");
-    }
-
-    fn restore_animation_setting(&mut self) {
-        self.click_animation_control("restore-animate-fans");
-    }
-
-    fn click_animation_control(&mut self, selector: &'static str) {
-        let mut context = self.settings_window();
-        let bounds = context.debug_bounds(selector).unwrap();
-        context.simulate_click(bounds.center(), gpui::Modifiers::none());
-        context.run_until_parked();
-    }
-
-    fn animation_setting(&mut self) -> bool {
-        self.settings_window()
-            .debug_bounds("animate-fans:On")
-            .is_some()
-    }
-
     fn close_with_shortcut(&mut self) {
         let window = self.cx.read(|cx| cx.windows()[0]);
         self.cx
@@ -504,7 +414,6 @@ impl BackgroundHarness {
             recording: files.clone(),
         });
         let reopening = Reopening {
-            hardware: false,
             files,
             controlled: false,
         };
@@ -528,7 +437,6 @@ impl BackgroundHarness {
                 named_page: None,
                 named_range,
                 seconds: None,
-                hardware: false,
                 files: self.root.join("recording"),
             },
             control: None,
@@ -551,7 +459,6 @@ impl BackgroundHarness {
                 named_page: None,
                 named_range: None,
                 seconds: None,
-                hardware: false,
                 files: self.root.join("recording"),
             },
             control: Some(commands),
@@ -602,9 +509,8 @@ impl BackgroundHarness {
         serde_json::from_slice(&text).unwrap()
     }
 
-    /// Resizes the open window to 1000 by 700 points, opens the memory page as the sidebar
-    /// does, sets the range the menu's last five minutes set, and hides Safari's CPU series as
-    /// its legend does.
+    /// Resizes the open window to 1000 by 700 points, opens Memory as its tab
+    /// does, and sets the range the menu's last five minutes set.
     fn adjust_window(&mut self) {
         let window = self.cx.read(|cx| cx.windows()[0]);
         self.cx
@@ -613,9 +519,8 @@ impl BackgroundHarness {
             .update_window(window, |view, _, cx| {
                 let dashboard = view.downcast::<LiveDashboard>().unwrap();
                 dashboard.update(cx, |dashboard, cx| {
-                    dashboard.navigate("memory", cx);
+                    dashboard.navigate("memory-dashboard", cx);
                     dashboard.set_range(Range::Last(300), cx);
-                    dashboard.hidden.push("cpu\tSafari".into());
                 });
             })
             .unwrap();

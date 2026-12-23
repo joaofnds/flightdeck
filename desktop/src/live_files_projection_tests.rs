@@ -17,12 +17,10 @@ use recording_files::second::{
     Second, SecondProcess, Series, Tick, Usage,
 };
 
-use super::{OVERVIEW_PLOT_PIXELS, PageOf, Shown, line_of, newest_end, page_lines, page_panels};
+use super::{PLOT_PIXELS, Shown, line_of, newest_end, page_lines, page_panels};
 use crate::chart_axes::TimeWindow;
 use crate::data::{Panel, Peak, Thinning};
-use crate::live_graphs::shipped;
-use crate::live_projection::{FANS_ID, Specification, SummaryPoints, empty_panels, specifications};
-use crate::live_routes::ROUTES;
+use crate::live_graphs::{Drawing, shipped};
 use recording_files::lines::Line;
 
 const SECOND_NS: u64 = 1_000_000_000;
@@ -32,9 +30,9 @@ const MORNING: u64 = 1_796_119_200;
 pub(crate) const BOOT_WALL_SECOND: u64 = 1_796_000_000;
 
 #[test]
-fn the_overview_s_cpu_chart_draws_each_second_the_files_hold_and_breaks_at_a_restart() {
-    // Goal: the Overview's CPU chart draws from a recording whose readings exist only in its
-    // files, each level named as the files' facts name it (TASK-224 AC #2).
+fn a_graph_draws_each_second_the_files_hold_and_breaks_at_a_restart() {
+    // Goal: a graph of the kinds of core draws from a recording whose readings exist only in its
+    // files, each kind named as the files' facts name it.
     // Method: append three seconds of one run and, two seconds later, three of another, of two
     // CPUs on a chip whose facts name one Super and one Performance CPU, read the newest sixteen
     // minutes, and draw the chart.
@@ -44,23 +42,22 @@ fn the_overview_s_cpu_chart_draws_each_second_the_files_hold_and_breaks_at_a_res
     append_run(&recording, [2; 16], MORNING + 5);
     let newest = MORNING + 7;
     let minutes = newest + 1 - 960..newest + 1;
-    let mut points = Points::new(&page_lines(page("overview"), Shown::Every));
+    let mut points = Points::new(&page_lines(&shipped().graphs, Shown::Every));
     Reader::new()
-        .read(&path, minutes.clone(), OVERVIEW_PLOT_PIXELS, &mut points)
+        .read(&path, minutes.clone(), PLOT_PIXELS, &mut points)
         .unwrap();
 
-    let panel = cpu_panel(&points, minutes);
+    let panel = core_kinds(&points, minutes);
 
     let lines: Vec<_> = panel
         .lines
         .iter()
         .map(|line| (line.name.as_str(), line.values.clone()))
         .collect();
-    assert_eq!(panel.id, "live-cpu");
+    assert_eq!(panel.id, "board-core-kinds");
     assert_eq!(
         lines,
         [
-            ("All cores", ran([15.0, 30.0])),
             ("Performance", ran([10.0, 20.0])),
             ("Super", ran([20.0, 40.0])),
         ]
@@ -123,30 +120,12 @@ fn a_frequency_line_distinguishes_idle_cores_from_missing_clocks_in_the_visible_
         assert_eq!(outcome, Outcome::Written);
     }
     appender.close();
-    let mut points = Points::new(&page_lines(page("cpu"), Shown::Every));
+    let mut points = Points::new(&page_lines(&shipped().graphs, Shown::Every));
     Reader::new()
-        .read(
-            &path,
-            MORNING..MORNING + 5,
-            OVERVIEW_PLOT_PIXELS,
-            &mut points,
-        )
+        .read(&path, MORNING..MORNING + 5, PLOT_PIXELS, &mut points)
         .unwrap();
 
-    let panels = page_panels(
-        page("cpu"),
-        &points,
-        &[],
-        MORNING + 1..MORNING + 5,
-        Shown::Every,
-        None,
-        None,
-    )
-    .unwrap();
-    let panel = panels
-        .iter()
-        .find(|panel| panel.id == super::super::FREQUENCY_ID)
-        .unwrap();
+    let panel = chart(&points, MORNING + 1..MORNING + 5, "board-clock");
     let line = &panel.lines[1];
 
     assert_eq!(line.values, [Some(3.0), None, None, Some(3.0)]);
@@ -169,12 +148,12 @@ fn the_chart_draws_every_second_of_its_range() {
     append_run(&recording, [2; 16], MORNING);
     let newest = MORNING + 2;
     let hour = newest + 1 - 3600..newest + 1;
-    let mut points = Points::new(&page_lines(page("overview"), Shown::Every));
+    let mut points = Points::new(&page_lines(&shipped().graphs, Shown::Every));
     Reader::new()
-        .read(&path, hour.clone(), OVERVIEW_PLOT_PIXELS, &mut points)
+        .read(&path, hour.clone(), PLOT_PIXELS, &mut points)
         .unwrap();
 
-    let panel = cpu_panel(&points, hour);
+    let panel = core_kinds(&points, hour);
 
     assert_eq!(
         panel.window,
@@ -198,17 +177,17 @@ fn the_chart_leaves_out_the_points_before_its_first_second() {
     append_run(&recording, [1; 16], MORNING - 1200);
     append_run(&recording, [2; 16], MORNING);
     let newest = MORNING + 2;
-    let mut points = Points::new(&page_lines(page("overview"), Shown::Every));
+    let mut points = Points::new(&page_lines(&shipped().graphs, Shown::Every));
     Reader::new()
         .read(
             &path,
             newest + 1 - 3600..newest + 1,
-            OVERVIEW_PLOT_PIXELS,
+            PLOT_PIXELS,
             &mut points,
         )
         .unwrap();
 
-    let panel = cpu_panel(&points, newest + 1 - 960..newest + 1);
+    let panel = core_kinds(&points, newest + 1 - 960..newest + 1);
 
     assert_eq!(points.count(), 6);
     assert_eq!(
@@ -223,7 +202,7 @@ fn a_day_draws_a_point_for_each_minute_the_files_hold() {
     // it summarizes, since a day has more seconds than its plot has pixels.
     // Method: append a run whose first tick, which has no busy share, is the second before a
     // minute, and another whose first tick is that minute's last second, read the day up to the
-    // end of the minute after at the Overview's plot width, which reads minutes, and draw the
+    // end of the minute after at the width of a small plot, which reads minutes, and draw the
     // chart. Each later minute draws the mean of its two shares. Check that the first minute keeps
     // its one tick and has no busy share to draw.
     let path = recording_path("files-day");
@@ -232,12 +211,12 @@ fn a_day_draws_a_point_for_each_minute_the_files_hold() {
     append_run(&recording, [2; 16], MORNING + 59);
     let end = MORNING + 120;
     let day = end - 86_400..end;
-    let mut points = Points::new(&page_lines(page("overview"), Shown::Every));
+    let mut points = Points::new(&page_lines(&shipped().graphs, Shown::Every));
     Reader::new()
-        .read(&path, day.clone(), OVERVIEW_PLOT_PIXELS, &mut points)
+        .read(&path, day.clone(), PLOT_PIXELS, &mut points)
         .unwrap();
 
-    let panel = cpu_panel(&points, day);
+    let panel = core_kinds(&points, day);
 
     let lines: Vec<_> = panel
         .lines
@@ -248,11 +227,7 @@ fn a_day_draws_a_point_for_each_minute_the_files_hold() {
     let minute = |busy| [None, Some(busy), Some(busy)].to_vec();
     assert_eq!(
         lines,
-        [
-            ("All cores", minute(22.5)),
-            ("Performance", minute(15.0)),
-            ("Super", minute(30.0)),
-        ]
+        [("Performance", minute(15.0)), ("Super", minute(30.0)),]
     );
     assert_eq!(
         panel.window,
@@ -285,15 +260,15 @@ fn a_chart_of_minutes_that_follows_the_newest_second_ends_with_the_newest_minute
     // Goal: a chart that follows the newest second ends where the newest point it draws ends,
     // which at the minute level is its minute's end, since a minute's point stands for all of it.
     // Method: append a run whose ticks end two seconds into a minute, read the day up to the end
-    // of the minute after at the Overview's plot width, which reads minutes, and ask where the
+    // of the minute after at the width of a small plot, which reads minutes, and ask where the
     // chart ends.
     let path = recording_path("files-day-end");
     let recording = Recording::open(&path).unwrap();
     append_run(&recording, [1; 16], MORNING);
     let end = MORNING + 120;
-    let mut points = Points::new(&page_lines(page("overview"), Shown::Every));
+    let mut points = Points::new(&page_lines(&shipped().graphs, Shown::Every));
     Reader::new()
-        .read(&path, end - 86_400..end, OVERVIEW_PLOT_PIXELS, &mut points)
+        .read(&path, end - 86_400..end, PLOT_PIXELS, &mut points)
         .unwrap();
 
     let newest = newest_end(&points);
@@ -309,134 +284,57 @@ fn a_range_the_files_hold_no_second_of_draws_the_chart_with_no_readings() {
     let path = recording_path("files-empty");
     let _recording = Recording::open(&path).unwrap();
     let minutes = MORNING + 1 - 960..MORNING + 1;
-    let mut points = Points::new(&page_lines(page("overview"), Shown::Every));
+    let mut points = Points::new(&page_lines(&shipped().graphs, Shown::Every));
     Reader::new()
-        .read(&path, minutes.clone(), OVERVIEW_PLOT_PIXELS, &mut points)
+        .read(&path, minutes.clone(), PLOT_PIXELS, &mut points)
         .unwrap();
 
-    let panel = cpu_panel(&points, minutes);
+    let panel = core_kinds(&points, minutes);
 
     let lines: Vec<_> = panel
         .lines
         .iter()
         .map(|line| (line.name.as_str(), line.values.len()))
         .collect();
-    assert_eq!(panel.id, "live-cpu");
-    assert_eq!(
-        lines,
-        [("All cores", 0), ("Core level 1", 0), ("Core level 0", 0)]
-    );
+    assert_eq!(panel.id, "board-core-kinds");
+    assert_eq!(lines, [("Core level 1", 0), ("Core level 0", 0)]);
     assert_eq!(panel.window, None);
 }
 
-macro_rules! page_cases {
-    ($($name:ident, $route:literal;)*) => {$(
-        #[test]
-        fn $name() {
-            // Goal: every chart of a page the files draw draws the readings of a recording that
-            // exist only in its files, over the range it is given (TASK-224 AC #2).
-            // Method: append a run whose ticks each hold every reading a page draws, read the
-            // newest sixteen minutes of the lines the page draws, draw the page's charts, and
-            // name each chart that holds no reading.
-            let path = recording_path(concat!("files-page-", $route));
-            let recording = Recording::open(&path).unwrap();
-            append_every_reading(&recording, [1; 16], MORNING);
-            let minutes = MORNING + 3 - 960..MORNING + 3;
-            let mut points = Points::new(&page_lines(page($route), Shown::Every));
-            Reader::new()
-                .read(&path, minutes.clone(), OVERVIEW_PLOT_PIXELS, &mut points)
-                .unwrap();
-
-            let panels =
-                page_panels(page($route), &points, &[], minutes, Shown::Every, None, None).unwrap();
-
-            let drawn: Vec<_> = panels
-                .iter()
-                .map(|panel| (panel.id.clone(), panel.window))
-                .collect();
-            let window = Some(TimeWindow {
-                first: MORNING + 3 - 960,
-                span: 960,
-            });
-            let charts: Vec<_> = empty_panels($route)
-                .unwrap()
-                .iter()
-                .map(|panel| (panel.id.clone(), window))
-                .collect();
-            let unread: Vec<_> = panels
-                .iter()
-                .filter(|panel| {
-                    panel.lines.iter().all(|line| line.values.iter().all(Option::is_none))
-                })
-                .map(|panel| panel.id.as_str())
-                .collect();
-            assert_eq!(drawn, charts);
-            assert_eq!(unread, Vec::<&str>::new());
-        }
-    )*};
-}
-
-page_cases! {
-    the_overview_draws_each_of_its_charts_from_the_files, "overview";
-    the_cpu_page_draws_each_of_its_charts_from_the_files, "cpu";
-    the_memory_page_draws_each_of_its_charts_from_the_files, "memory";
-    the_gpu_page_draws_each_of_its_charts_from_the_files, "gpu";
-    the_storage_page_draws_each_of_its_charts_from_the_files, "storage";
-    the_energy_page_draws_each_of_its_charts_from_the_files, "energy";
-    the_network_page_draws_each_of_its_charts_from_the_files, "network";
-    the_battery_page_draws_each_of_its_charts_from_the_files, "battery";
-}
-
 #[test]
-fn the_energy_page_draws_a_line_for_each_fan_the_files_read() {
-    // Goal: the Energy page's fan chart draws a line for each fan the files read in its range,
-    // since the files keep no count of fans.
-    // Method: append a run whose ticks read two fans, but for its second tick, which read only
-    // fan 0, read the page's lines and draw it.
-    let path = recording_path("files-energy-fans");
+fn every_shipped_graph_of_the_whole_mac_draws_its_readings_from_the_files() {
+    // Goal: no graph a user can place shows the readings the files hold as missing, over the range
+    // it is given.
+    // Method: append a run whose ticks each hold every reading a graph draws, read the newest
+    // sixteen minutes of the lines the graphs draw, draw them, and name each that holds no
+    // reading. A graph by App draws none here, since it reads its owners apart.
+    let path = recording_path("files-every-graph");
     let recording = Recording::open(&path).unwrap();
-    append_fans(
-        &recording,
-        MORNING,
-        [&[1_000.5, 1_400.5], &[1_000.5], &[1_000.5, 1_400.5]],
-    );
+    append_every_reading(&recording, [1; 16], MORNING);
     let minutes = MORNING + 3 - 960..MORNING + 3;
-    let mut points = Points::new(&page_lines(page("energy"), Shown::Every));
+    let graphs = &shipped().graphs;
+    let mut points = Points::new(&page_lines(graphs, Shown::Every));
     Reader::new()
-        .read(&path, minutes.clone(), OVERVIEW_PLOT_PIXELS, &mut points)
+        .read(&path, minutes.clone(), PLOT_PIXELS, &mut points)
         .unwrap();
 
-    let panels = page_panels(
-        page("energy"),
-        &points,
-        &[],
-        minutes,
-        Shown::Every,
-        None,
-        None,
-    )
-    .unwrap();
+    let panels = page_panels(graphs, &points, &[], minutes, Shown::Every, None).unwrap();
 
-    let fans = panels.iter().find(|panel| panel.id == FANS_ID).unwrap();
-    let names: Vec<_> = fans.lines.iter().map(|line| line.name.as_str()).collect();
-    assert_eq!(names, ["Fan 0", "Fan 1"]);
-}
-
-/// Appends ticks 0 to 2 of run 1 at each wall second from `first`, each reading the CPUs of
-/// `cpu_second_at` and a fan of each speed its entry of `speeds` lists, fan 0 first.
-pub(crate) fn append_fans(recording: &Recording, first: u64, speeds: [&[f64]; 3]) {
-    let mut appender = appender_start(recording, [1; 16]);
-    let mut second = Second::new();
-
-    for (tick, speeds) in (0..).zip(speeds) {
-        cpu_second_at(&mut second, first + tick, tick);
-        for (fan, &speed) in (0..).zip(speeds) {
-            second.machine.push(files_value("fan_rpm", fan, speed));
-        }
-        let outcome = appender.append(&second, |_| unreachable!("no process is appended"));
-        assert_eq!(outcome, Outcome::Written);
-    }
-    appender.close();
+    let whole_mac = graphs
+        .iter()
+        .filter(|graph| !matches!(graph.drawing, Drawing::Split(_)));
+    let whole_mac: BTreeSet<_> = whole_mac.map(|graph| graph.id.as_str()).collect();
+    let unread: Vec<_> = panels
+        .iter()
+        .filter(|panel| whole_mac.contains(panel.id.as_str()))
+        .filter(|panel| {
+            let mut values = panel.lines.iter().flat_map(|line| &line.values);
+            values.all(Option::is_none)
+        })
+        .map(|panel| panel.id.as_str())
+        .collect();
+    assert!(!whole_mac.is_empty());
+    assert_eq!(unread, Vec::<&str>::new());
 }
 
 #[test]
@@ -458,12 +356,12 @@ fn a_pressure_loss_follows_its_minute_past_a_leading_gap() {
     }
     appender.close();
     let day = MORNING - 60..MORNING - 60 + 86_400;
-    let mut points = Points::new(&page_lines(page("overview"), Shown::Every));
+    let mut points = Points::new(&page_lines(&shipped().graphs, Shown::Every));
     Reader::new()
-        .read(&path, day.clone(), OVERVIEW_PLOT_PIXELS, &mut points)
+        .read(&path, day.clone(), PLOT_PIXELS, &mut points)
         .unwrap();
 
-    let panel = chart(&points, day, "live-memory-pressure");
+    let panel = chart(&points, day, "board-states");
 
     let line = &panel.lines[0];
     assert_eq!(line.values[..3], [None, Some(2.0), None]);
@@ -480,19 +378,19 @@ fn a_chart_of_states_over_a_day_draws_a_cell_for_each_minute() {
     // Goal: a chart of states over a day draws a cell for each minute of its range, since a day
     // has more seconds than its plot has pixels, and a cell for each second would hold 86,400.
     // Method: append a run whose three ticks read normal memory pressure, read the day up to the
-    // end of the minute after at the Overview's plot width, which reads minutes, and draw the
-    // Overview's chart of memory pressure.
+    // end of the minute after at the width of a small plot, which reads minutes, and draw the
+    // graph of states.
     let path = recording_path("files-day-states");
     let recording = Recording::open(&path).unwrap();
     append_states(&recording, MORNING, [0, 0, 0]);
     let end = MORNING + 120;
     let day = end - 86_400..end;
-    let mut points = Points::new(&page_lines(page("overview"), Shown::Every));
+    let mut points = Points::new(&page_lines(&shipped().graphs, Shown::Every));
     Reader::new()
-        .read(&path, day.clone(), OVERVIEW_PLOT_PIXELS, &mut points)
+        .read(&path, day.clone(), PLOT_PIXELS, &mut points)
         .unwrap();
 
-    let panel = chart(&points, day, "live-memory-pressure");
+    let panel = chart(&points, day, "board-states");
 
     let cells = &panel.lines[0].values;
     let positions = panel.positions.as_ref().unwrap();
@@ -501,24 +399,15 @@ fn a_chart_of_states_over_a_day_draws_a_cell_for_each_minute() {
     assert_eq!(positions.get(1_438).copied(), Some(1_438.5 / 1_440.0));
 }
 
-/// The Overview's CPU chart drawn from `points` over wall seconds `seconds`.
-fn cpu_panel(points: &Points, seconds: Range<u64>) -> Rc<Panel> {
-    chart(points, seconds, "live-cpu")
+/// The graph of how busy each kind of core was, drawn from `points` over wall seconds `seconds`.
+fn core_kinds(points: &Points, seconds: Range<u64>) -> Rc<Panel> {
+    chart(points, seconds, "board-core-kinds")
 }
 
-/// The Overview's chart `id` drawn from `points` over wall seconds `seconds`.
+/// The shipped graph `id` drawn from `points` over wall seconds `seconds`.
 fn chart(points: &Points, seconds: Range<u64>, id: &str) -> Rc<Panel> {
-    let panels = page_panels(
-        page("overview"),
-        points,
-        &[],
-        seconds,
-        Shown::Every,
-        None,
-        None,
-    )
-    .unwrap();
-    let chart = panels.into_iter().find(|panel| panel.id == id);
+    let panels = page_panels(&shipped().graphs, points, &[], seconds, Shown::Every, None);
+    let chart = panels.unwrap().into_iter().find(|panel| panel.id == id);
     chart.unwrap()
 }
 
@@ -668,7 +557,7 @@ pub(crate) fn appender_start(recording: &Recording, run: [u8; 16]) -> Appender {
     appender_start_of_levels(recording, run, [1, 1], None)
 }
 
-/// The `MacBook` the hardware drawing depicts, with six Super and twelve Performance CPUs.
+/// An appender of run `run` of a `MacBook` with six Super and twelve Performance CPUs.
 pub(crate) fn macbook_appender(recording: &Recording, run: [u8; 16]) -> Appender {
     appender_start_of_levels(recording, run, [6, 12], Some(b"Mac17,8"))
 }
@@ -773,35 +662,21 @@ fn ran(values: [f32; 2]) -> Vec<Option<f32>> {
     run.iter().chain(&run).copied().collect()
 }
 
-/// Page `route`, whose board draws what Flightdeck ships.
-fn page(route: &str) -> PageOf<'_> {
-    (route, &shipped().graphs)
-}
-
-/// The route whose charts are an App's, which draw the measures the files keep for each App.
-const APP_ROUTE: &str = "apps";
-
 #[test]
-fn every_key_a_page_draws_is_a_line_the_files_summarize() {
-    // Goal: a chart key that no whole-Mac line of the files draws fails, so no line a page draws
-    // goes without its summary series (TASK-224 AC #1).
-    // Method: the charts of every route but the App's, on a reading of both performance levels
-    // and two fans, each line's key and the key its peaks stand for mapped to a line of the
-    // files, which must be a line the files name by its code and instance.
-    let charts = whole_mac_charts();
+fn every_line_a_graph_draws_is_a_line_the_files_summarize() {
+    // Goal: a graph whose line the files do not summarize fails, so none goes without its series
+    // over a long range.
+    // Method: read back each line of the shipped graphs from the code and instance the files name
+    // it by.
+    let lines = page_lines(&shipped().graphs, Shown::Every);
 
-    let unmapped: Vec<_> = charts
+    let unmapped: Vec<_> = lines
         .iter()
-        .flat_map(|chart| &chart.lines)
-        .flat_map(|line| [Some(line.key.as_ref()), line.reach].map(|key| (line, key)))
-        .filter_map(|(line, key)| Some((line.resource, key?, line.channel)))
-        .filter(|&(resource, key, channel)| {
-            line_of(resource, key, channel)
-                .is_none_or(|line| Line::of(line.code(), line.instance()) != Some(line))
-        })
+        .filter(|line| Line::of(line.code(), line.instance()) != Some(**line))
         .collect();
 
-    assert_eq!(unmapped, []);
+    assert!(!lines.is_empty());
+    assert_eq!(unmapped, Vec::<&Line>::new());
 }
 
 /// The second of `store_record` as the collector writes it to the files, a second after the
@@ -858,7 +733,7 @@ const FILES_CORE_STATES: [(u32, f64, u64); 3] = [
 /// The readings of `files_second` past the CPUs, each named, with its instance and value. Two
 /// interfaces received, two GPU states were active and two fans turned, each line the sum or the
 /// mean of its instances. The recording process spent 12.5 ms of CPU time at a 96 MiB footprint.
-const FILES_READINGS: [(&str, u32, f64); 61] = [
+const FILES_READINGS: [(&str, u32, f64); 62] = [
     ("load_average_1", 0, 2.25),
     ("load_average_5", 0, 3.5),
     ("load_average_15", 0, 4.75),
@@ -880,6 +755,7 @@ const FILES_READINGS: [(&str, u32, f64); 61] = [
     ("gpu_tiled_scene_bytes", 0, 2_097_152.0),
     ("gpu_allocated_pb_size", 0, 4096.0),
     ("gpu_recovery_count", 0, 0.0),
+    ("gpu_split_scene_count", 0, 3.0),
     ("gpu_last_recovery_time", 0, 16_777_217.0),
     ("memory_total_bytes", 0, 34_359_738_368.0),
     ("memory_wired_bytes", 0, 3_000_000_000.0),
@@ -959,19 +835,19 @@ fn a_minute_of_states_shows_the_worst_state_its_seconds_reached() {
     // reached, and names the reading that reached it, since a state has no mean and a short spell
     // of critical memory pressure is what the chart is for.
     // Method: append a run whose second tick reads critical memory pressure between two normal
-    // ones, read the day at the Overview's plot width, which reads minutes, and draw the
-    // Overview's chart of memory pressure.
+    // ones, read the day at the width of a small plot, which reads minutes, and draw the
+    // graph of states.
     let path = recording_path("files-day-worst-state");
     let recording = Recording::open(&path).unwrap();
     append_states(&recording, MORNING, [0, 2, 0]);
     let end = MORNING + 120;
     let day = end - 86_400..end;
-    let mut points = Points::new(&page_lines(page("overview"), Shown::Every));
+    let mut points = Points::new(&page_lines(&shipped().graphs, Shown::Every));
     Reader::new()
-        .read(&path, day.clone(), OVERVIEW_PLOT_PIXELS, &mut points)
+        .read(&path, day.clone(), PLOT_PIXELS, &mut points)
         .unwrap();
 
-    let panel = chart(&points, day, "live-memory-pressure");
+    let panel = chart(&points, day, "board-states");
 
     let line = &panel.lines[0];
     let reach = line.extremes.as_ref().unwrap()[1_438].unwrap();
@@ -990,88 +866,11 @@ fn place(run: u8, tick: u64, second: u64) -> Peak {
     }
 }
 
-/// The charts of every route but the App's, on a reading of both performance levels, six Super
-/// and twelve Performance CPUs, and two fans.
-fn whole_mac_charts() -> Vec<Specification> {
-    let reading = serde_json::json!({
-        "performance_levels": [
-            {"name": "Super", "logical_cpus": 6},
-            {"name": "Performance", "logical_cpus": 12},
-        ],
-        "fan_rpm": [1_000.0, 2_000.0],
-    });
-    let points = SummaryPoints {
-        readings: std::slice::from_ref(&reading),
-    };
-    let mut charts = Vec::new();
-    for (route, _) in ROUTES.into_iter().filter(|&(route, _)| route != APP_ROUTE) {
-        charts.extend(specifications(route, &points).unwrap());
-    }
-    charts
-}
-
 #[test]
-fn disk_cards_explain_the_scan_of_the_selected_second() {
-    // Goal: a refused disk scan must explain why the rates are unavailable.
-    // Method: read five different scans from one file and inspect both pages at each tick.
-    let path = recording_path("disk-scan-readout");
-    let recording = Recording::open(&path).unwrap();
-    let mut appender = appender_start(&recording, [1; 16]);
-    let mut second = Second::new();
-    for tick in 0..5 {
-        tick_at(&mut second, MORNING + tick, tick);
-        if tick > 0 {
-            second.machine.push(files_value(
-                "disks_scan_state",
-                0,
-                (tick % 4).to_f64().unwrap(),
-            ));
-        }
-        let outcome = appender.append(&second, |_| unreachable!("no processes"));
-        assert_eq!(outcome, Outcome::Written);
-    }
-    appender.close();
-    let mut points = Points::new(&super::readout_lines());
-    Reader::new()
-        .read(
-            &path,
-            MORNING..MORNING + 5,
-            OVERVIEW_PLOT_PIXELS,
-            &mut points,
-        )
-        .unwrap();
-
-    for (index, note) in [
-        "Disk scan unavailable",
-        "Disk scan failed",
-        "Disk scan limit reached",
-        "Disk or counters unreadable",
-        "No physical disks reported",
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let summary = super::readout_summary(&points, index, None);
-        let cards = crate::live_views::summary::cards_of_summary("storage", &summary);
-        assert_eq!(cards.len(), 4);
-        for card in cards {
-            assert_eq!(card.reading, "Unavailable");
-            assert_eq!(card.note, note);
-        }
-        let overview = crate::live_views::summary::cards_of_summary("overview", &summary);
-        let read = overview
-            .iter()
-            .find(|card| card.label == "Disk read")
-            .unwrap();
-        assert_eq!(read.note, note);
-    }
-}
-
-#[test]
-fn the_network_card_explains_a_reset_and_a_partial_zero() {
-    // Goal: a user can tell a measured idle second from a reset or a subtotal.
-    // Method: read two interfaces that reset together, then recover one at a time
-    // without receiving any bytes. Compare the Receive card at each tick.
+fn a_network_graph_tells_an_idle_second_from_a_reset() {
+    // Goal: a user can tell a measured idle second from one whose counters were reset.
+    // Method: read two interfaces that reset together, then recover one at a time without
+    // receiving any bytes, and draw what the Mac received at each tick.
     let path = recording_path("network-readout");
     let recording = Recording::open(&path).unwrap();
     let mut appender = appender_start(&recording, [1; 16]);
@@ -1099,30 +898,14 @@ fn the_network_card_explains_a_reset_and_a_partial_zero() {
         assert_eq!(outcome, Outcome::Written);
     }
     appender.close();
-    let mut points = Points::new(&super::readout_lines());
+    let mut points = Points::new(&page_lines(&shipped().graphs, Shown::Every));
     Reader::new()
-        .read(
-            &path,
-            MORNING..MORNING + 4,
-            OVERVIEW_PLOT_PIXELS,
-            &mut points,
-        )
+        .read(&path, MORNING..MORNING + 4, PLOT_PIXELS, &mut points)
         .unwrap();
-    let receive = |index| {
-        let summary = super::readout_summary(&points, index, None);
-        let cards = crate::live_views::summary::cards_of_summary("network", &summary);
-        cards
-            .into_iter()
-            .find(|card| card.label == "Receive")
-            .unwrap()
-    };
 
-    let (reset, partial, idle) = (receive(0), receive(1), receive(2));
+    let network = chart(&points, MORNING + 1..MORNING + 4, "board-network");
 
-    assert_eq!(reset.reading, "Unavailable");
-    assert_eq!(reset.note, "2 missing");
-    assert_eq!(partial.note, "Subtotal · 1 missing");
-    assert_eq!(partial.reading, idle.reading);
-    assert_ne!(idle.reading, reset.reading);
-    assert_eq!(idle.note, "External interfaces");
+    let received = &network.lines[0];
+    assert_eq!(received.name, "In");
+    assert_eq!(received.values, [None, Some(0.0), Some(0.0)]);
 }

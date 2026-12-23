@@ -26,7 +26,7 @@ pub(crate) mod tests;
 const WATCHED_FILES_MAX: usize = 16;
 /// The range can start mid-day. The held reading and its predecessor
 /// can independently straddle a different midnight.
-const WATCHED_DAYS_MAX: usize = super::EXTENDED_DAYS + 3;
+const WATCHED_DAYS_MAX: usize = super::HISTORY_DAYS_MAX + 3;
 /// One event per watched file and day, plus the root, the open directory and the stop.
 const EVENTS_MAX: usize = WATCHED_FILES_MAX + WATCHED_DAYS_MAX + 3;
 /// The identity of the event that stops the watch's thread.
@@ -119,7 +119,7 @@ impl FilesWatch {
         });
         if ranges.clone().enumerate().any(|(index, days)| {
             let limit = if index == 0 {
-                super::EXTENDED_DAYS + 1
+                super::HISTORY_DAYS_MAX + 1
             } else {
                 2
             };

@@ -6,7 +6,6 @@ use super::{
     panel_clock,
 };
 use crate::data::Line;
-use gpui::Pixels;
 
 #[derive(Default)]
 pub(crate) struct LeftEdge {
@@ -14,16 +13,14 @@ pub(crate) struct LeftEdge {
 }
 
 struct Run {
-    dash_phase: Pixels,
     line: String,
-    axis: String,
     span: u64,
     readings: Vec<CurveReading>,
     next: Option<CurveReading>,
 }
 
 impl HeldCurves {
-    pub(crate) fn left_edge(&self, panel: &Panel, hidden: &[String]) -> LeftEdge {
+    pub(crate) fn left_edge(&self, panel: &Panel) -> LeftEdge {
         let mut edge = LeftEdge::default();
         let Some(clock) = panel_clock(panel) else {
             return edge;
@@ -54,23 +51,17 @@ impl HeldCurves {
                     continue;
                 }
             }
-            let Some(line) = panel.lines.iter().find(|line| {
+            let drawn = panel.lines.iter().any(|line| {
                 line.legend_id.as_ref().unwrap_or(&line.name) == &shape.line
-                    && !hidden.contains(&line.name)
                     && CurveLook::of(line, panel) == shape.look
-            }) else {
+            });
+            if !drawn {
                 continue;
-            };
+            }
 
             let first = outside.saturating_sub(2);
             edge.runs.push(Run {
-                dash_phase: if shape.look.dashed && shape.readings.len() > 1 {
-                    last.paths.dash_phases[first]
-                } else {
-                    Pixels::ZERO
-                },
                 line: shape.line.clone(),
-                axis: line.axis.as_deref().unwrap_or("left").to_owned(),
                 span,
                 readings: shape.readings[first..cut].to_vec(),
                 next,
@@ -82,13 +73,11 @@ impl HeldCurves {
 }
 
 impl LeftEdge {
-    pub(super) fn extent(&self, axis: &str, mut range: (f32, f32)) -> (f32, f32) {
+    pub(super) fn extent(&self, mut range: (f32, f32)) -> (f32, f32) {
         for run in &self.runs {
-            if run.axis == axis {
-                for reading in &run.readings {
-                    range.0 = range.0.min(reading.top).min(reading.bottom);
-                    range.1 = range.1.max(reading.top).max(reading.bottom);
-                }
+            for reading in &run.readings {
+                range.0 = range.0.min(reading.top).min(reading.bottom);
+                range.1 = range.1.max(reading.top).max(reading.bottom);
             }
         }
 
@@ -122,7 +111,6 @@ impl LeftEdge {
                 crossing = Some(run);
             } else {
                 draw(Curve {
-                    dash_phase: run.dash_phase,
                     points: run.readings.iter().map(point).collect(),
                     readings: run.readings.clone(),
                 });
@@ -133,7 +121,6 @@ impl LeftEdge {
             if let Some(run) = crossing.take()
                 && run.next.as_ref() == curve.readings.first()
             {
-                curve.dash_phase = run.dash_phase;
                 curve.readings.splice(..0, run.readings.iter().copied());
                 curve.points.splice(..0, run.readings.iter().map(point));
             }

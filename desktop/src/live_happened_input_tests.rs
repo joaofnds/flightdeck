@@ -5,12 +5,12 @@ use gpui::TestAppContext;
 use recording_files::lifecycle::{Outcome, Recording};
 use recording_files::second::Second;
 
-use super::super::apps_tests::two_apps;
 use super::super::everything_tests::process;
+use super::super::recordings::two_apps;
 use super::super::tests::{MORNING, SECOND_NS, window_from_files_on};
 use super::Board;
 use crate::live_board::{Module, place};
-use crate::live_projection::EVERYTHING_ROUTE;
+use crate::live_dashboards::EVERYTHING_ROUTE;
 use crate::live_projection::files_projection::tests::{appender_start, recording_path, tick_at};
 
 /// The minute from `MORNING` in which Steady used five cores from the twentieth second to the

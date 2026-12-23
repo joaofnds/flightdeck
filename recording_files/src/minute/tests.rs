@@ -1022,7 +1022,7 @@ fn group_seconds_of(
 
 #[test]
 fn a_process_group_s_second_sums_its_members_under_a_measure_the_overview_does_not_draw() {
-    // Goal: the Apps page charts a process group's seconds under any measure from the group's
+    // Goal: a page charts a process group's seconds under any measure from the group's
     // own seconds, so it reads one App's groups rather than every process row of the minute.
     // Method: seal a minute of 25 processes, of which processes 10 and 24 run Brave's tool-10,
     // each with 3 threads, and read that group's thread count over its App's groups alone.

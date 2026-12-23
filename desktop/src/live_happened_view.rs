@@ -10,7 +10,7 @@ use gpui::{
 
 use super::board_view::{board_notice, module_heading};
 use super::edit_view::REMOVE_ROOM;
-use crate::chart_axes::other_day;
+use crate::chart_axes::{clock, other_day};
 use crate::charts;
 use crate::charts::facts::line_reads;
 use crate::data::Panel;
@@ -19,7 +19,6 @@ use crate::live_board_ids as id;
 use crate::live_board_table::{rows_fade, rows_go_on, rows_keep_wheel};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_happened::{Happening, Line, Lines, happened, length_text};
-use crate::live_presentation::clock;
 
 pub(crate) const HAPPENED_TITLE: &str = "What happened";
 
@@ -73,7 +72,7 @@ impl LiveDashboard {
         let (processor_apps, processor) = stack_lines(processor?);
         let (disk_apps, disk) = stack_lines(disk?);
         let memory = memory?;
-        let memory_all = memory.board.as_ref().and_then(|board| board.all);
+        let memory_all = memory.board.all;
         let (memory_apps, memory) = stack_lines(memory);
         let network = network?;
         let heat = heat?;

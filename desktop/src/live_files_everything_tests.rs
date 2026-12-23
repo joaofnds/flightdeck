@@ -3,11 +3,11 @@ use std::path::PathBuf;
 use recording_files::lifecycle::{Appender, Outcome, Recording};
 use recording_files::second::{FOOTPRINT_BYTES, PROCESS_READINGS, Second, USER_NS};
 
-use super::apps_tests::{STEADY, app_process, two_apps};
-use super::tests::{MORNING, SECOND_NS, app_chosen, wall_second};
+use super::recordings::{STEADY, app_process, two_apps};
+use super::tests::{MORNING, SECOND_NS, newest_chosen, wall_second};
 use super::{Chosen, FilesChart, Laid};
+use crate::charts::board::BoardForm;
 use crate::data::Panel;
-use crate::live_projection::EVERYTHING_ROUTE;
 use crate::live_projection::files_projection::tests::{
     appender_start, files_value, recording_path, tick_at,
 };
@@ -63,11 +63,11 @@ fn board(label: &str, second: Option<u64>) -> FilesChart {
     let mut chart = FilesChart::new(recording(label));
     let chosen = Chosen {
         second,
-        ..app_chosen(None)
+        ..newest_chosen()
     };
     let laid = Laid::Newest(Range::Last(5));
     let now = wall_second(MORNING + 6);
-    chart.read(EVERYTHING_ROUTE, laid, now, &chosen).unwrap();
+    chart.read(laid, now, &chosen).unwrap();
     chart
 }
 
@@ -126,9 +126,7 @@ fn a_graph_of_states_leaves_a_missed_tick_and_a_missing_reading_empty() {
     let laid = Laid::Newest(Range::Last(5));
     let now = wall_second(MORNING + 6);
 
-    chart
-        .read(EVERYTHING_ROUTE, laid, now, &app_chosen(None))
-        .unwrap();
+    chart.read(laid, now, &newest_chosen()).unwrap();
 
     let states = panel(&chart, "board-states");
     assert_eq!(
@@ -147,7 +145,7 @@ fn a_graph_of_cores_has_a_row_for_each_core_the_mac_has() {
 
     let cores = panel(&chart, "board-cores");
 
-    assert_eq!(cores.kind, "cores");
+    assert!(matches!(cores.board.form, BoardForm::Cores(_)));
     let names: Vec<_> = cores.lines.iter().map(|line| line.name.as_str()).collect();
     assert_eq!(names, ["Super 1", "Performance 0"]);
     assert_eq!(values(cores, "Super 1"), [Some(25.0); 4]);
@@ -161,9 +159,7 @@ fn the_first_second_of_a_run_has_no_rate_and_not_a_zero() {
     let mut chart = FilesChart::new(recording("board-first-tick"));
     let laid = Laid::Newest(Range::Last(6));
     let now = wall_second(MORNING + 6);
-    chart
-        .read(EVERYTHING_ROUTE, laid, now, &app_chosen(None))
-        .unwrap();
+    chart.read(laid, now, &newest_chosen()).unwrap();
 
     let first = |id, name| values(panel(&chart, id), name)[0];
 

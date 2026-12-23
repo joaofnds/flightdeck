@@ -1,7 +1,7 @@
 //! What the user set in the live window and expects to find again: where the window stands
-//! and how large it is, the page it shows, the stretch of time the charts show, and the chart
-//! series hidden from their legends. One file holds them, so they outlast closing the window
-//! and quitting the app.
+//! and how large it is, the page it shows, the stretch of time the charts show, and how each
+//! dashboard is arranged. One file holds them, so they outlast closing the window and quitting
+//! the app.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -15,6 +15,7 @@ use gpui::{
 use serde::{Deserialize, Serialize};
 
 use crate::live_dashboard::LiveDashboard;
+use crate::live_dashboards::EVERYTHING_ROUTE;
 use crate::live_routes::ROUTES;
 use crate::performance::DEFAULT_PAGE;
 use crate::time_range::Range;
@@ -25,11 +26,7 @@ mod tests;
 
 pub(super) const FILE_NAME: &str = "preferences.json";
 pub(super) const DIRECTORY_MODE: u32 = 0o700;
-/// The most series kept hidden.
-const HIDDEN_SERIES_MAX: usize = 256;
-/// The longest key of a hidden series kept, in bytes.
-const SERIES_KEY_BYTES_MAX: usize = 256;
-/// The largest file read. JSON writes a byte of a key as at most six.
+/// The largest file read.
 const FILE_BYTES_MAX: usize = 1024 * 1024;
 /// The shortest side of a live window in points, which macOS holds the window to.
 pub(super) const WINDOW_SIDE_MIN: f32 = 200.0;
@@ -39,10 +36,7 @@ const WINDOW_SIDE_MAX: f32 = 32_768.0;
 /// The most kept of how the user arranged the dashboards, as the file holds it.
 const DASHBOARDS_BYTES_MAX: usize = 128 * 1024;
 
-const _: () = assert!(
-    HIDDEN_SERIES_MAX * (SERIES_KEY_BYTES_MAX * 6 + 8) + DASHBOARDS_BYTES_MAX + 4096
-        < FILE_BYTES_MAX
-);
+const _: () = assert!(DASHBOARDS_BYTES_MAX + 4096 < FILE_BYTES_MAX);
 const _: () = assert!(WINDOW_SIDE_MIN < WINDOW_SIDE_MAX);
 
 /// Reads the preferences at `path` and keeps them for every live window this run opens.
@@ -130,45 +124,6 @@ pub(super) fn range(named_range: Option<Range>, cx: &App) -> Range {
     store.current.range()
 }
 
-/// Whether the user opted in to moving fans and airflow on Overview.
-pub(super) fn animate_fans(cx: &App) -> bool {
-    cx.try_global::<Store>()
-        .is_some_and(|store| store.current.animate_fans)
-}
-
-/// Keeps the choice immediately and reports a failed save to the Settings page.
-pub(super) fn set_animate_fans(enabled: bool, cx: &mut App) -> Result<(), String> {
-    if !cx.has_global::<Store>() {
-        return Err(
-            "Preferences are unavailable. This change applies to this session only.".into(),
-        );
-    }
-
-    let store = cx.global_mut::<Store>();
-    store.current.animate_fans = enabled;
-    store.save();
-    match animation_save_notice(cx) {
-        Some(error) => Err(error),
-        None => Ok(()),
-    }
-}
-
-pub(super) fn animation_save_notice(cx: &App) -> Option<String> {
-    let Some(store) = cx.try_global::<Store>() else {
-        return Some(
-            "Preferences are unavailable. This change applies to this session only.".into(),
-        );
-    };
-
-    if store.current.animate_fans == store.saved.animate_fans {
-        return None;
-    }
-
-    store.failed.as_ref().map(|(_, error)| {
-        format!("Could not save Animate fans. This change applies to this session only. {error}")
-    })
-}
-
 /// Where a live window opens: where the last one stood, at its size there, or centered at
 /// `default` when no window was kept. A window whose display is gone, or no longer holds its
 /// corner, opens centered at the size it was kept at.
@@ -219,17 +174,13 @@ fn placement_on_display(frame: &Frame, display: Bounds<Pixels>) -> Option<Bounds
     }
 }
 
-/// Shows the series last hidden in the live window that just opened, and keeps its frame from
-/// now on.
+/// Keeps the frame of the live window that just opened, and what its page shows once it closes.
 pub(super) fn follow(dashboard: &Entity<LiveDashboard>, window: &mut Window, cx: &mut App) {
-    let Some(store) = cx.try_global::<Store>() else {
+    if !cx.has_global::<Store>() {
         return;
-    };
+    }
 
-    let hidden = store.current.hidden_series.clone();
-    assert!(hidden.len() <= HIDDEN_SERIES_MAX);
-    dashboard.update(cx, |dashboard, cx| {
-        dashboard.hidden = hidden;
+    dashboard.update(cx, |_, cx| {
         cx.observe_window_bounds(window, |_, window, cx| {
             // A frame no window could keep, such as one macOS reports mid-transition, leaves
             // the last one kept.
@@ -255,7 +206,7 @@ pub(super) fn remember(dashboard: &LiveDashboard, cx: &mut App) {
     let store = cx.global_mut::<Store>();
     store
         .current
-        .remember_view(&dashboard.request.route, dashboard.range, &dashboard.hidden);
+        .remember_view(&dashboard.request.route, dashboard.range);
     for (route, kept) in dashboard.board.kept_each() {
         store.current.remember_dashboard(route, kept);
     }
@@ -268,7 +219,7 @@ struct Store {
     path: PathBuf,
     current: Preferences,
     saved: Preferences,
-    failed: Option<(Preferences, String)>,
+    failed: Option<Preferences>,
 }
 
 impl Global for Store {}
@@ -288,50 +239,34 @@ impl Store {
             Err(error) => {
                 // The write is tried again on each tick until it succeeds, and reported once
                 // for each change rather than on every tick.
-                if self.failed.as_ref().map(|(preferences, _)| preferences) != Some(&self.current) {
+                if self.failed.as_ref() != Some(&self.current) {
                     eprintln!("Save Flightdeck preferences: {error}");
-                    self.failed = Some((self.current.clone(), error));
+                    self.failed = Some(self.current.clone());
                 }
             }
         }
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct Preferences {
     window: Option<Frame>,
-    /// The page the window showed last, one of the sidebar's routes.
+    /// The route of the page the window showed last.
     page: Option<String>,
     /// The minutes of the range the menu picked last, or none for the default history.
     range_minutes: Option<u64>,
     /// Resuming after zoom can leave a fraction of a minute.
     #[serde(default)]
     range_remainder_seconds: u64,
-    hidden_series: Vec<String>,
-    animate_fans: bool,
     /// How the user arranged each dashboard, by its page's route. Each stays as it was found until
     /// the page that shows it reads it, since a later Flightdeck may have written it.
     #[serde(default)]
     dashboards: BTreeMap<String, serde_json::Value>,
 }
 
-impl Default for Preferences {
-    fn default() -> Self {
-        Self {
-            window: None,
-            page: None,
-            range_minutes: None,
-            range_remainder_seconds: 0,
-            hidden_series: Vec::new(),
-            animate_fans: crate::live_settings::ANIMATE_FANS_DEFAULT,
-            dashboards: BTreeMap::new(),
-        }
-    }
-}
-
 impl Preferences {
-    /// Keeps `page`, `range` when the menu picked it, and `hidden`, as far as they are kept.
-    fn remember_view(&mut self, page: &str, range: Range, hidden: &[String]) {
+    /// Keeps `page`, and `range` when the menu picked it.
+    fn remember_view(&mut self, page: &str, range: Range) {
         if self.page.as_deref() != Some(page) {
             self.page = Some(page.to_owned());
         }
@@ -346,9 +281,6 @@ impl Preferences {
             }
             // A selection names seconds of this run, which mean nothing to the next.
             Range::Between { .. } => {}
-        }
-        if !kept_series(hidden).eq(self.hidden_series.iter()) {
-            self.hidden_series = kept_series(hidden).cloned().collect();
         }
     }
 
@@ -383,13 +315,6 @@ impl Preferences {
         }
         Range::seconds(seconds)
     }
-}
-
-fn kept_series(hidden: &[String]) -> impl Iterator<Item = &String> {
-    hidden
-        .iter()
-        .filter(|key| key.len() <= SERIES_KEY_BYTES_MAX)
-        .take(HIDDEN_SERIES_MAX)
 }
 
 /// A window's frame in points on the display it stood on, which macOS names by a UUID that
@@ -551,17 +476,17 @@ fn set_aside(path: &Path) -> std::io::Result<PathBuf> {
     Ok(parent.join(backup.as_str()))
 }
 
-/// The parsed preferences held to what is kept: a frame no window could have and a page this
-/// build does not have are dropped, and the hidden series are bounded.
+/// The parsed preferences held to what is kept. A frame no window could have is dropped, and a
+/// page this build does not have becomes Everything, which shows what the older pages did.
 fn load_parsed(path: &Path, mut preferences: Preferences) -> Preferences {
     if let Some(page) = &preferences.page {
         if !ROUTES.iter().any(|(route, _)| route == page) {
             eprintln!(
                 "Flightdeck preferences at {} name no page this build has, {page}, so the \
-                 window opens on its usual page",
+                 window opens on Everything",
                 path.display()
             );
-            preferences.page = None;
+            preferences.page = Some(EVERYTHING_ROUTE.to_owned());
         }
     }
     if let Some(frame) = &preferences.window {
@@ -574,7 +499,6 @@ fn load_parsed(path: &Path, mut preferences: Preferences) -> Preferences {
             preferences.window = None;
         }
     }
-    preferences.hidden_series = kept_series(&preferences.hidden_series).cloned().collect();
     preferences
 }
 
@@ -582,7 +506,6 @@ fn load_parsed(path: &Path, mut preferences: Preferences) -> Preferences {
 /// leaves the old file or the new one and never part of either. The file beside it carries
 /// the process id, so two Flightdeck processes saving at once never write into one file.
 fn write(path: &Path, preferences: &Preferences) -> Result<(), String> {
-    assert!(preferences.hidden_series.len() <= HIDDEN_SERIES_MAX);
     if let Some(page) = &preferences.page {
         assert!(ROUTES.iter().any(|(route, _)| route == page));
     }

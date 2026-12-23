@@ -339,7 +339,6 @@ fn a_young_recording_fills_the_default_range(cx: &mut TestAppContext) {
     assert_eq!(board.window(), (NEWEST - 59, NEWEST, true));
     board.page.read_with(&board.context, |page, _| {
         assert_eq!(page.range_label(), "Last 1 minute");
-        assert!(!page.range_resets());
     });
 
     board.press("board-follow");

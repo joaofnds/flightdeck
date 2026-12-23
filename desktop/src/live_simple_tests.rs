@@ -1,9 +1,9 @@
 use gpui::{px, size};
 
 use super::{Heard, Part, Readings, Spoken, When, busiest, lasted, modules, percent, spoken};
+use crate::chart_axes::clock;
 use crate::charts::facts::{Highest, LineFacts};
 use crate::live_board::{Module, Placed};
-use crate::live_presentation::clock;
 
 /// The last second of the half hour the page speaks of, at noon in UTC.
 const LAST: u64 = 1_796_126_400;

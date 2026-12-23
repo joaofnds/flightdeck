@@ -121,17 +121,6 @@ struct Inputs {
 /// The programs the packaged app starts, which the bundle carries in `Contents/Helpers`.
 const HELPERS: [&str; 2] = ["collector", "recording_build"];
 
-const RESOURCES: [(&str, &[u8]); 2] = [
-    (
-        "Resources/schematic_chassis.png",
-        include_bytes!("../resources/schematic_chassis.png"),
-    ),
-    (
-        "Resources/schematic_rotor.png",
-        include_bytes!("../resources/schematic_rotor.png"),
-    ),
-];
-
 fn create_from(inputs: &Inputs) -> io::Result<()> {
     validate_name(&inputs.executable)?;
     validate_executable(&inputs.executable)?;
@@ -163,7 +152,6 @@ fn write_bundle(inputs: &Inputs) -> io::Result<()> {
     inspect_output(&contents, true)?;
     let packaged = contents.join("MacOS/flightdeck");
     std::fs::create_dir_all(contents.join("MacOS"))?;
-    std::fs::create_dir_all(contents.join("Resources"))?;
     create_from_executable(&inputs.executable, &packaged)?;
     for name in HELPERS {
         let helper = helper_of(&packaged, name)?;
@@ -171,9 +159,6 @@ fn write_bundle(inputs: &Inputs) -> io::Result<()> {
         create_from_executable(&helper_of(&inputs.executable, name)?, &helper)?;
     }
     std::fs::write(contents.join("Info.plist"), inputs.identity.info_plist())?;
-    for (name, bytes) in RESOURCES {
-        std::fs::write(contents.join(name), bytes)?;
-    }
     validate_bundle(&packaged, Some(inputs.identity)).map(|_identity| ())
 }
 
@@ -193,7 +178,7 @@ fn inspect_output(contents: &Path, rebuilding: bool) -> io::Result<()> {
     let bundle = contents.parent().ok_or(io::ErrorKind::InvalidInput)?;
     inspect_path(bundle, true)?;
     inspect_path(contents, true)?;
-    for directory in ["MacOS", "Resources", BUNDLE_HELPERS] {
+    for directory in ["MacOS", BUNDLE_HELPERS] {
         inspect_path(&contents.join(directory), true)?;
     }
     let staged = contents.join("MacOS/flightdeck.staged");
@@ -203,9 +188,6 @@ fn inspect_output(contents: &Path, rebuilding: bool) -> io::Result<()> {
     }
     for file in ["MacOS/flightdeck", "Info.plist"] {
         inspect_path(&contents.join(file), false)?;
-    }
-    for (name, _) in RESOURCES {
-        inspect_path(&contents.join(name), false)?;
     }
 
     if !helpers.try_exists()? {
@@ -286,19 +268,6 @@ fn validate_bundle(executable: &Path, required: Option<Identity>) -> io::Result<
                 required.identifier()
             ),
         ));
-    }
-
-    for (name, expected) in RESOURCES {
-        let path = contents.join(name);
-        if std::fs::metadata(&path)?.len()
-            != u64::try_from(expected.len()).map_err(io::Error::other)?
-        {
-            return Err(resource_error(&path));
-        }
-
-        if std::fs::read(&path)? != expected {
-            return Err(resource_error(&path));
-        }
     }
 
     Ok(identity)

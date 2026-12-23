@@ -22,22 +22,27 @@ restart your Mac, open Flightdeck again to resume recording.
 
 ## Trace a CPU spike
 
-Click a spike on **Overview** to inspect the same second across all the charts.
-To jump straight to the highest reading in view, click **Data** on **CPU activity**
-and select the **Peak time** for **All cores**.
+Flightdeck opens on **Simple**, which shows one part of your Mac at a time and names the
+app behind most of it. **Everything**, beside it, puts every graph and a table of your apps
+on one page.
 
-In this sample recording with fictional apps, CPU usage peaked at **71.5%**
-at **18:09:43**. Power draw reached **42.9 W** at that second, while GPU
-activity had already started falling.
+On **Everything**, click a spike to read the same second in every graph and in the table. To
+jump straight to an app's highest reading, click the title **Processor** and pick the time
+beside that app under **Read at**. Drag across a graph to zoom to that stretch.
 
-![Overview with a shared cursor at the CPU peak across CPU, GPU, memory, power, disk and network charts](docs/screenshots/overview.png)
+In this sample recording with fictional apps, the Mac was using **8 of its 18 cores** at
+**18:09:40**, and Studio **6.4** of them. Power draw had reached **39 W**, while graphics
+had already started falling.
 
-Scroll down to **Top apps at the selected time** and click the app at the top
-of the CPU ranking. **Apps** opens at the same second. Here, Studio's Renderer
-was using about five and a half cores. Overview measures CPU across the whole
-Mac. On Apps, **100% means one core**, so Renderer reads **546.8%**.
+![Everything held at the processor's peak, with each app's share in color, a table of apps, and memory, cores, disk, network, graphics and power at the same second](docs/screenshots/overview.png)
 
-![Studio at 18:09:43 with Renderer using 546.8% CPU and the main Studio process using 70.1%](docs/screenshots/processes.png)
+**Apps** shows where it went at that second. Click Studio in the table to list its programs,
+and a program to list its processes. Here, Studio's Renderer was using **5.7 cores**.
+
+![Apps at 18:09:40, with Studio split into Renderer at 5.7 cores and its main program at 0.7](docs/screenshots/processes.png)
+
+**Memory**, **Disk and network** and **Heat and power** work the same way. **Edit** on any
+page but Simple moves, resizes, adds and removes what it shows.
 
 ## What stays on your Mac
 
@@ -59,9 +64,9 @@ you may still find readings from before a long shutdown. If you shorten the
 period, expired readings disappear from view before Flightdeck finishes
 freeing the disk space.
 
-The time picker changes what you see. You can show up to a week at once if
-you keep that much history. Pin a second to inspect it in **Apps**. To search
-for a process across an interval, zoom to an hour or less.
+The list of ranges changes what you see. You can show up to a week at once if
+you keep that much history. To search for a process across an interval, zoom to
+an hour or less and choose **Processes** in the table.
 
 ## Update or uninstall
 

@@ -3,20 +3,28 @@ use gpui::{AnyElement, Context, Pixels, SharedString};
 
 use super::board_cells::{Cells, Order};
 use crate::live_dashboard::LiveDashboard;
+use crate::live_source_mode::SourceMode;
 use crate::live_this_mac::facts;
-
-pub(crate) const THIS_MAC_TITLE: &str = "This Mac";
 
 /// The least room a fact takes.
 const COLUMN_WIDTH_MIN: f32 = 205.0;
 
 impl LiveDashboard {
+    /// What the module is called: the facts of a recording the user opened are those of the Mac
+    /// that recorded it, which may be another.
+    pub(crate) fn this_mac_title(&self) -> &'static str {
+        match self.source() {
+            SourceMode::Live => "This Mac",
+            SourceMode::Recorded => "The Mac that recorded",
+        }
+    }
+
     /// The module of the Mac's facts, in a module `width` wide.
     pub(super) fn this_mac(&self, width: Pixels, cx: &mut Context<Self>) -> AnyElement {
         // The facts wait for the first reading, as the graphs do.
         let facts = self.files_summary().into_iter().flat_map(facts);
         let cells = Cells {
-            title: THIS_MAC_TITLE,
+            title: self.this_mac_title(),
             detail: self.board_when(),
             listed: facts
                 .map(|(name, reading)| (SharedString::new_static(name), reading))
@@ -28,9 +36,16 @@ impl LiveDashboard {
         self.board_cells(cells, width, cx)
     }
 
-    /// What the module says, for a command that reads it.
+    /// What the module says, for a command that reads it, null where the page has none.
     #[cfg(feature = "automation")]
     pub(super) fn this_mac_report(&self) -> serde_json::Value {
+        let modules = self.board_modules();
+        if !modules
+            .iter()
+            .any(|(module, _)| *module == crate::live_board::Module::ThisMac)
+        {
+            return serde_json::Value::Null;
+        }
         let facts = self.files_summary().map(|summary| {
             let facts = facts(summary).into_iter();
             facts

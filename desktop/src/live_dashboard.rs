@@ -3,24 +3,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::charts::TEXT;
 use crate::data::Panel;
-use crate::hardware_motion::{HardwareState, reduce_motion};
 use crate::live_request::Request;
 use gpui::{
     App, Context, ListAlignment, ListState, Render, Window, div, list, prelude::*, px, rgb,
 };
-
-/// The sidebar's groups: the boards first, then the older pages in their prototype's order.
-pub const NAVIGATION: [&[&str]; 4] = [
-    &[
-        crate::live_simple::SIMPLE_ROUTE,
-        crate::live_projection::EVERYTHING_ROUTE,
-    ],
-    &["overview", "cpu"],
-    &[
-        "apps", "gpu", "memory", "energy", "storage", "network", "battery",
-    ],
-    &["computer", "self"],
-];
 
 /// Tells the dashboard whether macOS presents its window, which its next tick acts on.
 pub(crate) fn observe_visibility(
@@ -82,28 +68,16 @@ impl LiveDashboard {
     }
 }
 
-/// A picker on the Apps page whose choices show below it. One shows at a time.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Picker {
-    App,
-    ProcessGroup,
+impl LiveDashboard {
+    /// The readings of the second the page shows, as the files read them: null before they read
+    /// one.
+    pub(crate) fn shown_summary(&self) -> &serde_json::Value {
+        self.files_summary().unwrap_or(&serde_json::Value::Null)
+    }
 }
-
-/// The color behind the older pages.
-const WINDOW: u32 = 0x0011_1217;
 
 /// What a reading reads on a page whose first reading the files have not given yet.
 pub(crate) const LOADING: &str = "Loading";
-
-/// The open picker after its control is pressed: the picker's choices, or none if they
-/// showed already.
-pub fn toggle(open: Option<Picker>, pressed: Picker) -> Option<Picker> {
-    if open == Some(pressed) {
-        None
-    } else {
-        Some(pressed)
-    }
-}
 
 /// Spreads `view` across `panel` where it is drawn against the clock.
 fn zoom_panel(panel: &mut Rc<Panel>, view: crate::chart_axes::TimeWindow) {
@@ -120,26 +94,20 @@ pub struct LiveDashboard {
     #[cfg(feature = "automation")]
     pub(crate) resume_metrics: crate::live_resume_metrics::ResumeMetrics,
     pub request: Request,
-    /// The charts of each of `FILES_ROUTES` drawn from the recording's files.
+    /// The dashboards' charts, drawn from the recording's files.
     files_chart: Option<files_chart::FilesChart>,
-    incident: Rc<std::cell::RefCell<files_chart::IncidentReads>>,
+    process_reads: Rc<std::cell::RefCell<files_chart::ProcessReads>>,
     pub panels: Vec<Rc<Panel>>,
     presence: Presence,
     /// Why the window cannot follow the files, as when its timers failed to start, shown above
     /// the page.
     pub error: Option<String>,
-    pub rows: Vec<Row>,
-    pub expanded: Option<(String, usize)>,
-    pub hidden: Vec<String>,
-    pub(crate) sections: crate::live_sections::Sections,
-    pub hardware_state: Rc<crate::hardware_motion::HardwareState>,
-    /// Settings overlays the resource page without changing its query route.
+    /// Settings overlays the dashboard without changing its route.
     pub settings: crate::live_settings::Settings,
     pub started: Instant,
     pub seconds: Option<u32>,
     pub renders: u64,
     pub(crate) plots: crate::live_plot::Plots,
-    pub reveal_hardware: bool,
     pub chart_hover: Option<Rc<ChartHover>>,
     /// Where the pointer stands over a plot, in window coordinates, which anchors the chart
     /// tooltip beside it. None while no plot is under the pointer.
@@ -148,30 +116,18 @@ pub struct LiveDashboard {
     pub(crate) chart_inspector: Option<crate::live_chart_view::inspector::ChartInspector>,
     pub preview: Option<crate::live_hover::Preview>,
     pub(crate) hover_timings: crate::live_hover::timings::HoverTimings,
-    pub(crate) row_heights:
-        Rc<std::cell::RefCell<std::collections::BTreeMap<String, gpui::Pixels>>>,
-    pub(crate) header_height: Rc<std::cell::Cell<gpui::Pixels>>,
     pub(crate) viewport_size: gpui::Size<gpui::Pixels>,
-    /// The Apps page's picker whose choices are open, if any.
-    pub picker: Option<Picker>,
-    /// The order the App picker lists its Apps in and the search that narrows them.
-    pub(crate) app_list: crate::live_app_views::AppList,
-    pub(crate) app_table_scroll: gpui::ScrollHandle,
     pub(crate) board: crate::live_board_table::BoardState,
-    pub cpu_inspection: Option<crate::live_cpu_history::CPUInspection>,
-    pub cpu_history_focus: Option<gpui::FocusHandle>,
     pub(crate) root_focus: Option<gpui::FocusHandle>,
     pub native: crate::native_workflows::NativeControls,
     pub(crate) inspection_focus: Option<gpui::FocusHandle>,
     pub(crate) list: ListState,
-    pub(crate) wheel_hold: Rc<crate::live_wheel::WheelHold>,
-    last_status: (String, Option<String>),
+    last_status: String,
     rendered_source: Option<crate::live_source_mode::SourceMode>,
     /// The stretch of time the charts show.
     pub(crate) range: crate::time_range::Range,
     /// The selection a drag across a chart is making.
     pub(crate) drag: Option<Drag>,
-    pub(crate) interval: Option<Interval>,
     /// Whether the selected second is pinned, which the end of a hover then shows again.
     pub(crate) pinning: Pinning,
     /// The second of the live Mac the page holds over the readings and the charts it showed
@@ -192,14 +148,13 @@ pub(crate) struct WindowState {
     views: board_time::ViewHistory,
     range: crate::time_range::Range,
     pinning: Pinning,
-    hidden: Vec<String>,
     /// The second the page held, which the window opened again shows as the closed one did.
     hold: Option<hold::Hold>,
     /// What the files drew the pages with, which the window opened again draws them with
     /// before its first frame.
     files: Option<files_chart::FilesChart>,
     /// A cancelled read can still own the decoder when this window opens again.
-    incident: Rc<std::cell::RefCell<files_chart::IncidentReads>>,
+    process_reads: Rc<std::cell::RefCell<files_chart::ProcessReads>>,
 }
 
 /// Whether macOS presents the window, and whether the page's tick has caught up with that, since
@@ -249,28 +204,7 @@ pub(crate) struct Drag {
     pub(crate) from: u64,
     pub(crate) to: u64,
     pub(crate) pressed_at: gpui::Point<gpui::Pixels>,
-    pub(crate) compare: bool,
     pub(crate) moved: bool,
-}
-
-pub(crate) struct Interval {
-    pub(crate) chart: String,
-    pub(crate) from: u64,
-    pub(crate) to: u64,
-    resume: bool,
-}
-
-impl Interval {
-    pub(crate) fn ends(&self) -> [u64; 2] {
-        [self.from.min(self.to), self.from.max(self.to)]
-    }
-}
-
-/// What stands around a page. A board has every page of its own in its bar, and no sidebar.
-struct ShellLook {
-    background: u32,
-    bar: gpui::AnyElement,
-    sidebar: Option<gpui::AnyElement>,
 }
 
 /// Whether a click or Return holds the selected second, which every chart then marks.
@@ -290,75 +224,6 @@ pub struct ChartHover {
     pub(crate) fraction: std::cell::Cell<Option<f32>>,
 }
 
-pub enum Row {
-    /// Every module of the board, which places its own.
-    Board,
-    Summary,
-    OverviewStatus,
-    /// A component's temperature chart beside the card of its reading at the selected time.
-    Temperature {
-        /// The component, which names the row.
-        area: &'static str,
-        /// The summary key of the sensor the collector records for the component.
-        sensor_key: &'static str,
-        /// The card's label for the reading.
-        label: &'static str,
-        panel: Option<Rc<Panel>>,
-    },
-    /// The Battery page's charging timeline beside its details card.
-    BatteryState(Option<Rc<Panel>>),
-    /// GPU memory and the driver's readings at the selected second.
-    GpuDriverDetails(Option<Rc<Panel>>),
-    OverviewRankings(Vec<usize>),
-    OverviewAppHistories(Vec<usize>),
-    /// The Overview's utilization panel beside the load, power and heat chart.
-    OverviewAnalysis(Option<Rc<Panel>>),
-    MemoryAttribution(Option<Rc<Panel>>),
-    /// The Memory page's captured quantities, folded under the All memory quantities details.
-    MemoryQuantities,
-    AppAttribution(crate::live_app_charts::Metric, Option<Rc<Panel>>),
-    AppSelector,
-    /// The Apps page's process group control above the process histories.
-    ProcessGroupBar,
-    /// The Apps page's note on process grouping and coverage, under the group table.
-    ProcessGroupingAbout,
-    /// The App picker's search field over the headings of its table of Apps.
-    AppColumns,
-    /// The headings of the table of the process groups inside the App.
-    ExecutableColumns,
-    CPUTop(Option<Rc<Panel>>),
-    CPUActivity,
-    CPUHistory,
-    /// The CPU page's system context: how long this Mac has run since it booted, and the
-    /// system's open file entries.
-    SystemContext(Option<Rc<Panel>>),
-    Charts {
-        panels: Vec<Rc<Panel>>,
-        columns: usize,
-    },
-    /// Charts folded under a details panel, which draws one bordered panel around them.
-    ContextCharts {
-        panels: Vec<Rc<Panel>>,
-        columns: usize,
-    },
-    /// The Energy page's fan speed beside the thermal pressure, then the fans' readings at the
-    /// selected time.
-    EnergyCooling {
-        fans: Option<Rc<Panel>>,
-        thermal: Option<Rc<Panel>>,
-    },
-    SMCTemperatureSummary,
-    /// First index in a row of the hottest-first list, so only visible rows build cells.
-    SMCTemperatures(usize),
-    Heading(String),
-    Disclosure(crate::live_sections::Section),
-    Hardware,
-    App(usize),
-    Executable(usize),
-    Inventory,
-    Spacer(gpui::Pixels),
-}
-
 impl LiveDashboard {
     fn new_idle(request: Request, seconds: Option<u32>) -> Self {
         let mut dashboard = Self::new_idle_unbuilt(request, seconds);
@@ -374,46 +239,31 @@ impl LiveDashboard {
             resume_metrics: crate::live_resume_metrics::ResumeMetrics::default(),
             request,
             files_chart: None,
-            incident: Rc::default(),
+            process_reads: Rc::default(),
             panels: Vec::with_capacity(8),
             presence: Presence::Shown,
             error: None,
-            rows: Vec::with_capacity(4096),
-            expanded: None,
-            hidden: Vec::with_capacity(64),
-            sections: crate::live_sections::Sections::default(),
-            hardware_state: Rc::new(HardwareState::new(reduce_motion)),
             settings: crate::live_settings::Settings::default(),
             started: Instant::now(),
             seconds,
             renders: 0,
             plots: crate::live_plot::Plots::new(),
-            reveal_hardware: false,
             chart_hover: None,
             chart_pointer: None,
             pointer: crate::live_hover::controller::PointerPlace::InsideWindow,
             chart_inspector: None,
             preview: None,
             hover_timings: crate::live_hover::timings::HoverTimings::new(),
-            row_heights: Rc::new(std::cell::RefCell::new(std::collections::BTreeMap::new())),
-            header_height: Rc::new(std::cell::Cell::new(px(0.0))),
             viewport_size: gpui::size(px(0.0), px(0.0)),
-            picker: None,
-            app_list: crate::live_app_views::AppList::default(),
-            app_table_scroll: gpui::ScrollHandle::new(),
             board: crate::live_board_table::BoardState::default(),
-            cpu_inspection: None,
-            cpu_history_focus: None,
             root_focus: None,
             native: crate::native_workflows::NativeControls::default(),
             inspection_focus: None,
-            list: ListState::new(0, ListAlignment::Top, px(100.0)),
-            wheel_hold: Rc::default(),
-            last_status: (String::new(), None),
+            list: ListState::new(1, ListAlignment::Top, px(100.0)),
+            last_status: String::new(),
             rendered_source: None,
             range: crate::time_range::Range::default(),
             drag: None,
-            interval: None,
             pinning: Pinning::Unpinned,
             hold: None,
             views: board_time::ViewHistory::default(),
@@ -432,10 +282,9 @@ impl LiveDashboard {
             views: std::mem::take(&mut self.views),
             range: self.range,
             pinning: self.pinning,
-            hidden: self.hidden.clone(),
             hold: self.hold.take(),
             files: self.files_window_state(),
-            incident: std::mem::take(&mut self.incident),
+            process_reads: std::mem::take(&mut self.process_reads),
         }
     }
 
@@ -448,12 +297,14 @@ impl LiveDashboard {
         dashboard.board.kept = state.kept;
         dashboard.board.left = state.left;
         dashboard.files_restore(state.files);
-        dashboard.incident = state.incident;
+        dashboard.process_reads = state.process_reads;
         dashboard.range = state.range;
         dashboard.views = state.views;
         dashboard.pinning = state.pinning;
-        dashboard.hidden = state.hidden;
         dashboard.hold = state.hold;
+        // The first read of a held page finds nothing new, so nothing else would draw what the
+        // closed window drew.
+        dashboard.rebuild();
 
         dashboard
     }
@@ -466,15 +317,6 @@ impl LiveDashboard {
     }
 
     pub fn tick(&mut self, cx: &mut Context<Self>) {
-        if self.settings.refresh_notice(cx) {
-            cx.notify();
-        }
-        if self
-            .hardware_state
-            .poll_animation(self.settings.animate_fans)
-        {
-            cx.notify();
-        }
         self.native_tick(cx);
         self.tick_presence(cx);
         if self.presence != Presence::Hidden {
@@ -483,7 +325,7 @@ impl LiveDashboard {
         self.files_chart_tick(cx);
         self.strip_refresh(cx);
         if self.presence.visible() {
-            let status = self.source_status_at(SystemTime::now());
+            let status = self.status_at(SystemTime::now());
             if self.last_status != status {
                 self.last_status = status;
                 cx.notify();
@@ -500,7 +342,6 @@ impl LiveDashboard {
                 let report = serde_json::json!({"mode":"live", "route":self.request.route,
                     "elapsed_seconds":self.started.elapsed().as_secs_f64(),
                     "renders":self.renders,
-                    "hardware_animation":self.hardware_state.animation_statistics(),
                     "plot_renders":self.plots.renders(),"plots_held":self.plots.held(),
                     "curve_builds":self.plots.curve_builds(),
                     "hovers":self.hover_timings.report(),
@@ -532,19 +373,8 @@ impl LiveDashboard {
     pub fn submit(&mut self) {
         self.native.cancel_open();
         self.leave_processes();
-        self.native.alternative_page = 0;
         self.clear_readings();
-        self.install_loading_panels();
         self.rebuild();
-    }
-
-    /// Gives a page with no readings to show the charts its readings will fill, empty, so each
-    /// row takes its final size before the files draw it and that draw moves nothing.
-    fn install_loading_panels(&mut self) {
-        match crate::live_projection::empty_panels(self.charts_route()) {
-            Ok(panels) => self.panels = panels,
-            Err(error) => eprintln!("Empty charts of the page: {error}"),
-        }
     }
 
     /// Whether the page settles at its next tick, which the quick poll brings within a frame
@@ -571,20 +401,8 @@ impl LiveDashboard {
 
     fn clear_readings(&mut self) {
         self.panels.clear();
-        self.expanded = None;
         self.discard_preview();
         self.chart_inspector = None;
-        self.cpu_inspection = None;
-    }
-
-    /// The page whose charts this one shows. Every page of a dashboard shows those of Everything,
-    /// so they share what they read.
-    pub(crate) fn charts_route(&self) -> &str {
-        if crate::live_dashboards::Shipped::of(&self.request.route).is_some() {
-            crate::live_projection::EVERYTHING_ROUTE
-        } else {
-            &self.request.route
-        }
     }
 
     pub fn navigate(&mut self, route: &str, cx: &mut Context<Self>) {
@@ -605,39 +423,26 @@ impl LiveDashboard {
     /// it, a hold, and every page kept, since each names readings the opened recording lacks.
     pub(crate) fn accept_recording_reset(&mut self) {
         self.native.close_time_menu();
-        self.expanded = None;
-        self.request.executable = None;
         self.drag = None;
-        self.app_list.shown = None;
-        self.hidden.clear();
         self.discard_preview();
         self.hold_let_go();
         // The new recording's page follows its newest second, so nothing stays pinned.
         self.pinning = Pinning::Unpinned;
         self.views = board_time::ViewHistory::default();
         self.board.strip = board_strip::StripState::default();
-        self.picker = None;
-        self.cpu_inspection = None;
-        self.native.alternative_page = 0;
     }
 
     pub(crate) fn switch_route(&mut self, route: &str) {
-        self.interval = None;
         self.drag = None;
         self.native.close_time_menu();
         self.settings.open = false;
-        if self.request.route != route {
-            self.sections.reset();
-        }
         self.discard_preview();
         self.chart_inspector = None;
         self.edit_finish(Ending::Done);
         self.request.route = route.into();
         self.board.turn_to(route);
-        self.expanded = None;
         self.panels.clear();
-        self.rows.clear();
-        self.reset_section_rows();
+        self.list.reset(1);
         self.rebuild();
         self.submit();
     }
@@ -703,7 +508,6 @@ impl LiveDashboard {
     /// window they were drawn in, and asks the reader for no window around it. A saved
     /// recording's page selects it, which lays the window around it.
     pub(crate) fn pin_target(&mut self, target: crate::live_hover::Target, cx: &mut Context<Self>) {
-        self.interval = None;
         self.pinning = Pinning::Pinned;
         if let Some(last) = self.live_window_last() {
             self.hold_target(target, last, cx);
@@ -779,18 +583,12 @@ impl LiveDashboard {
         }
     }
 
-    /// Shows `range`, which a menu choice or a drag picked, without asking for another reading.
-    pub(crate) fn set_range(&mut self, range: crate::time_range::Range, cx: &mut Context<Self>) {
-        self.range_changed_by(cx, |page, cx| page.range_apply(range, cx));
-    }
-
     /// Lays the charts out over `range`, which its caller keeps the view before it for.
     pub(crate) fn range_apply(&mut self, range: crate::time_range::Range, cx: &mut Context<Self>) {
         self.native.cancel_open();
         self.leave_processes();
         self.views.range_picked();
         self.drag = None;
-        self.interval = None;
         if let Some(hold) = &mut self.hold {
             // A range picked while a second is held is laid against that second.
             hold.anchor_second = hold.reading.target.second;
@@ -835,16 +633,6 @@ impl LiveDashboard {
         }
     }
 
-    /// Goes back to the whole history, following the newest second.
-    pub(crate) fn reset_range(&mut self, cx: &mut Context<Self>) {
-        self.range_changed_by(cx, |page, cx| {
-            page.hold_let_go();
-            page.request.second = None;
-            page.pinning = Pinning::Unpinned;
-            page.range_apply(crate::time_range::Range::History, cx);
-        });
-    }
-
     /// Holds the second now shown, as Pause does, so the view stops following without
     /// blanking. It holds the second as a click does, over the charts as they were drawn.
     fn hold_second(&mut self, cx: &mut Context<Self>) {
@@ -865,21 +653,12 @@ impl LiveDashboard {
     }
 
     pub(crate) fn status_at(&self, now: SystemTime) -> String {
-        // Computer shows the machine facts of the latest reading, with no time selection.
-        if self.request.route == "computer" {
-            return "System snapshot".into();
-        }
-
         self.files_status_at(now)
     }
 
     pub fn rebuild(&mut self) {
         self.hold_assert_in_step();
-        let layout = self
-            .preview
-            .as_ref()
-            .and_then(|preview| preview.layout.clone());
-        self.rebuild_anchored(layout);
+        self.files_chart_splice();
     }
 
     fn inspection_body(
@@ -889,7 +668,7 @@ impl LiveDashboard {
     ) -> gpui::Stateful<gpui::Div> {
         let body = list(
             self.list.clone(),
-            cx.processor(|this, index: usize, _, cx| this.row(index, cx)),
+            cx.processor(|this, _: usize, _, cx| this.board(cx)),
         )
         .flex_1()
         .min_h_0();
@@ -909,7 +688,6 @@ impl LiveDashboard {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .child(self.wheel_hold(cx))
             .child(body)
     }
 }
@@ -935,8 +713,6 @@ fn status_at_newest(newest: u64, now: SystemTime) -> String {
 mod files_chart;
 pub(crate) use files_chart::Clock;
 pub(crate) use files_chart::Wanted;
-#[cfg(feature = "automation")]
-pub(crate) use files_chart::page_app_key;
 
 #[path = "live_board_time.rs"]
 mod board_time;
@@ -986,14 +762,11 @@ impl LiveDashboard {
 
 impl LiveDashboard {
     fn resource_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.install_section_focus(cx);
         self.reading_viewport(window.viewport_size());
-        self.install_cpu_focus(window, cx);
         let inspection_focus = self.install_inspection_focus(window, cx);
         self.board_measure_scroll();
         self.edit_frame(window, cx);
         let body = self.inspection_body(&inspection_focus, cx);
-        let header = (!self.board_shown()).then(|| self.header(cx).into_any_element());
 
         div()
             .flex()
@@ -1001,7 +774,6 @@ impl LiveDashboard {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .children(header)
             .child(self.native_notice(cx))
             .children(self.error_notice(cx))
             .child(body)
@@ -1012,34 +784,12 @@ impl LiveDashboard {
             self.native.close_time_menu();
             return true;
         }
-        if self.chart_inspector.is_some() || self.picker == Some(Picker::App) {
+        if self.chart_inspector.is_some() {
             return false;
         }
 
         let dragging = self.drag.take().is_some() || self.strip_let_go();
-        self.clear_interval(cx)
-            || dragging
-            || self.edit_escape(window, cx)
-            || self.board_single_end(cx)
-    }
-
-    fn shell_look(&self, cx: &mut Context<Self>) -> ShellLook {
-        if crate::live_dashboards::Shipped::of(&self.request.route).is_some() {
-            return ShellLook {
-                background: crate::live_board::ink::WINDOW,
-                bar: gpui::div()
-                    .flex_shrink_0()
-                    .child(self.board_bar(cx))
-                    .children(self.board_shown().then(|| self.board_strip(cx)))
-                    .into_any_element(),
-                sidebar: None,
-            };
-        }
-        ShellLook {
-            background: WINDOW,
-            bar: self.brandbar().into_any_element(),
-            sidebar: Some(self.navigation(cx).into_any_element()),
-        }
+        dragging || self.edit_escape(window, cx) || self.board_single_end(cx)
     }
 
     fn render_shell(
@@ -1048,11 +798,7 @@ impl LiveDashboard {
         body: gpui::AnyElement,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let ShellLook {
-            background,
-            bar,
-            sidebar,
-        } = self.shell_look(cx);
+        let strip = self.board_shown().then(|| self.board_strip(cx));
 
         div()
             .id("flightdeck-live")
@@ -1068,7 +814,7 @@ impl LiveDashboard {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(background))
+            .bg(rgb(crate::live_board::ink::WINDOW))
             .text_color(rgb(TEXT))
             .font_family(".AppleSystemUIFont")
             .text_size(px(13.0))
@@ -1093,13 +839,17 @@ impl LiveDashboard {
             .on_mouse_exit(cx.listener(|this, _: &gpui::MouseExitEvent, _, cx| {
                 this.pointer_left_window(cx);
             }))
-            .child(bar)
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .child(self.board_bar(cx))
+                    .children(strip),
+            )
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .children(sidebar)
                     .child(body)
                     .children(self.edit_drawer(cx)),
             )
@@ -1110,14 +860,9 @@ impl LiveDashboard {
 
     /// Drawn last, so what it ends knows everything the frame drew.
     fn frame_end(&self) -> impl gpui::IntoElement + use<> {
-        let hardware_state = Rc::clone(&self.hardware_state);
         let finish_plots = self.plots.finish_frame();
-        let end = move |cx: &mut gpui::App| {
-            hardware_state.finish_frame();
-            finish_plots(cx);
-        };
 
-        gpui::canvas(|_, _, _| (), move |_, (), _, cx| end(cx))
+        gpui::canvas(|_, _, _| (), move |_, (), _, cx| finish_plots(cx))
             .absolute()
             .top_0()
             .left_0()
@@ -1167,7 +912,7 @@ impl LiveDashboard {
     /// Under the pointer or a menu no layer can carry a chart, and a window that drew every step
     /// of a board's fifteen would cost several times the app's limit for as long as it lies there.
     fn charts_slide(&self, clear: bool) -> bool {
-        self.following_live_charts() && (clear || !self.board_shown())
+        clear && self.following_live_charts()
     }
 
     pub(crate) fn following_live_charts(&self) -> bool {
@@ -1194,18 +939,10 @@ impl Render for LiveDashboard {
         }
 
         let root_focus = self.install_root_focus(window, cx);
-        self.hardware_state.begin_frame(
-            self.settings.animate_fans
-                && !self.settings.open
-                && self.request.route == "overview"
-                && !self.native.time_menu_open
-                && self.chart_inspector.is_none()
-                && self.chart_hover.is_none(),
-        );
         if !self.inspecting_processes() {
             self.files_chart_measure(window, cx);
         }
-        self.incident_request(cx);
+        self.process_request(cx);
         // After the files are read, so a frame that reads them is timed as the one that draws
         // them.
         #[cfg(feature = "automation")]
@@ -1213,8 +950,7 @@ impl Render for LiveDashboard {
         let clear = self.charts_clear(cx);
         let following = window.is_visible()
             && self.charts_slide(clear)
-            && !cx.reduce_motion()
-            && !self.hardware_state.reduce_motion();
+            && !crate::live_plot::motion_reduced(cx);
         self.plots
             .begin_frame(following.then(|| cx.background_executor().now()), clear);
         self.renders += 1;

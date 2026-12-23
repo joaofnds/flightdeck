@@ -7,14 +7,14 @@ use num_traits::ToPrimitive;
 use recording_files::lifecycle::{Outcome, Recording};
 use recording_files::second::Second;
 
-use super::super::apps_tests::two_apps;
 use super::super::everything_tests::process;
-use super::super::groups_tests::steady_groups;
+use super::super::recordings::steady_groups;
+use super::super::recordings::two_apps;
 use super::super::tests::{SECOND_NS, window_from_files_on};
 use super::{Board, MORNING};
+use crate::chart_axes::clock;
 use crate::live_board::Column;
 use crate::live_board_ids as id;
-use crate::live_presentation::clock;
 use crate::live_projection::files_projection::tests::{
     appender_start, files_value, recording_path, tick_at,
 };
@@ -323,11 +323,6 @@ fn the_busiest_app_splits_into_its_programs(cx: &mut TestAppContext) {
     let lines = board.page.read_with(&board.context, |page, _| {
         page.simple_spoken().unwrap().lines
     });
-    // The Apps page would otherwise open on an App nobody chose.
-    let chosen = board
-        .page
-        .read_with(&board.context, |page, _| page.request.app.clone());
-    assert_eq!(chosen, None);
     let within = "Within Steady, steady helper used the most, 67% of it.";
     assert_eq!(lines[1].last().map(String::as_str), Some(within));
     board.close();

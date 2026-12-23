@@ -9,10 +9,10 @@ use recording_files::level::Level;
 
 use super::work::Selection;
 use super::{
-    BoardNewest, Chosen, FilesChart, FilesError, Laid, LastRead, NEWEST_TRAIL_SECONDS, Page,
+    BoardAlone, Chosen, FilesChart, FilesError, Laid, LastRead, NEWEST_TRAIL_SECONDS, Page,
     shown_name, since_epoch,
 };
-use crate::live_projection::{EVERYTHING_ROUTE, page_panels};
+use crate::live_projection::{files_point_index, page_panels};
 use crate::live_source_mode::SourceMode;
 
 /// The longest the charts go without a read, so an App that starts shows within a minute.
@@ -24,7 +24,6 @@ const NEWEST_REACH_SECONDS: u64 = 60;
 #[derive(Clone)]
 pub(super) struct BoardRest {
     laid: Laid,
-    reach_limit: u64,
     pub(super) seconds: std::ops::Range<u64>,
 }
 
@@ -33,7 +32,6 @@ impl Page {
     /// what a read of the newest second replaces.
     pub(super) fn board_rest_begin(&self, next: &mut Self) {
         next.points = Arc::clone(&self.points);
-        next.fan_count = self.fan_count;
         next.read_shown.clone_from(&self.read_shown);
         next.board.range.clone_from(&self.board.range);
         next.rest.clone_from(&self.rest);
@@ -42,11 +40,30 @@ impl Page {
 
 impl FilesChart {
     /// The charts at the newest second the readouts read, before a chosen second takes its place.
-    pub(super) fn read_board_newest(&self) -> Result<BoardNewest, FilesError> {
-        if self.route != EVERYTHING_ROUTE || self.points.level() == Level::Second {
+    pub(super) fn read_board_newest(&self) -> Result<BoardAlone, FilesError> {
+        self.read_board_alone(None)
+    }
+
+    /// The charts at the second the page chose where none of their points stands for it, as none
+    /// stands for a second of the span the newest is still filling, so a second that was read
+    /// never looks like one that was missed.
+    pub(super) fn read_board_apart(&self) -> Result<BoardAlone, FilesError> {
+        let Some(chosen) = self.read_second.filter(|_| self.read_name.is_none()) else {
+            return Ok(None);
+        };
+        if files_point_index(&self.points, &self.panels_seconds, chosen, None).is_some() {
             return Ok(None);
         }
-        let Some(newest) = shown_name(&self.seconds, None, None) else {
+        self.read_board_alone(Some(chosen))
+    }
+
+    /// The charts at `chosen` alone, or at the newest second the readouts read, none where each
+    /// second is a point or none was read.
+    fn read_board_alone(&self, chosen: Option<u64>) -> Result<BoardAlone, FilesError> {
+        if self.points.level() == Level::Second {
+            return Ok(None);
+        }
+        let Some(newest) = shown_name(&self.seconds, chosen, None) else {
             return Ok(None);
         };
 
@@ -60,16 +77,8 @@ impl FilesChart {
             .map_err(FilesError::Read)?;
         let second = newest.wall_second..newest.wall_second + 1;
         let charts = self.read_charts();
-        let panels = page_panels(
-            self.page_of(),
-            &self.seconds,
-            &apps,
-            second,
-            charts,
-            None,
-            None,
-        )
-        .map_err(FilesError::Chart)?;
+        let panels = page_panels(&self.graphs, &self.seconds, &apps, second, charts, None)
+            .map_err(FilesError::Chart)?;
         let panels = panels.into_iter().map(Rc::unwrap_or_clone).collect();
         Ok(Some(Arc::new(panels)))
     }
@@ -83,6 +92,7 @@ impl FilesChart {
         if self.read_second.is_none() {
             self.board_newest = self.read_board_newest()?;
         }
+        self.board_apart = self.read_board_apart()?;
         self.rest = self.board_rest_after(laid, now_second);
         Ok(())
     }
@@ -90,8 +100,7 @@ impl FilesChart {
     /// The rest that begins with a read of a board's charts at `now_second`, none where each
     /// second is a point or the charts show more than the range alone.
     pub(super) fn board_rest_after(&self, laid: Laid, now_second: u64) -> Option<BoardRest> {
-        if self.route != EVERYTHING_ROUTE
-            || self.points.level() == Level::Second
+        if self.points.level() == Level::Second
             || self.read_name.is_some()
             || self.inspected.is_some()
         {
@@ -99,14 +108,13 @@ impl FilesChart {
         }
 
         let length = self.panels_seconds.end - self.panels_seconds.start;
-        let point = crate::charts::board_span_seconds(length, self.read_pixels);
+        let point = crate::charts::board_span_seconds(length, self.read_width);
         let point = point.clamp(1, REST_SECONDS_MAX);
         // Points end at the multiples of their span, and the files hold a second one second later.
         let newest = now_second.saturating_sub(NEWEST_TRAIL_SECONDS);
         let next = (newest / point + 1) * point + NEWEST_TRAIL_SECONDS;
         Some(BoardRest {
             laid,
-            reach_limit: self.window.reach_limit,
             seconds: now_second..next,
         })
     }
@@ -127,9 +135,9 @@ impl FilesChart {
             && !self.opening_wake
             && !self.owners.awaited
             && self.read_for_layout()
-            && selection.route == self.route
+            && selection.graphs == self.graphs
+            && selection.placed == self.placed
             && selection.laid == rest.laid
-            && selection.reach_limit == rest.reach_limit
             && self.programs_serve(selection.programs.as_ref())
             && self.table_listed == selection.table
             && self.sensors_listed == selection.sensors
@@ -145,11 +153,11 @@ impl FilesChart {
     pub(super) fn board_rest_read(
         &mut self,
         now: SystemTime,
-        chosen: &Chosen<'_>,
+        chosen: &Chosen,
     ) -> Result<bool, FilesError> {
         self.last_read = LastRead::Failed;
         let shown = self.read_shown.take();
-        self.read_for(EVERYTHING_ROUTE, chosen)?;
+        self.read_for(chosen)?;
         self.read_shown = shown;
 
         let newest_wall_ns_before = self.newest_wall_ns;
@@ -162,7 +170,7 @@ impl FilesChart {
             watch.follow_days(&self.page.recording, charts, chosen);
         }
         let reach = last.saturating_sub(NEWEST_REACH_SECONDS)..last;
-        self.newest_wall_ns = self.read_newest_within(reach, None)?;
+        self.newest_wall_ns = self.read_newest_within(reach)?;
         if self.newest_wall_ns.is_none() {
             return Ok(false);
         }
@@ -170,9 +178,10 @@ impl FilesChart {
         self.keep_latest();
         self.board_newest = self.read_board_newest()?;
         if let Some(chosen) = self.read_second {
-            self.read_chosen_second(chosen, None)?;
+            self.read_chosen_second(chosen)?;
         }
-        (self.summary, self.rankings) = self.read_summary(EVERYTHING_ROUTE)?;
+        self.board_apart = self.read_board_apart()?;
+        self.summary = Some(self.readouts());
         self.board.second = self.read_board_second().map_err(FilesError::Read)?;
         self.board.programs.second = self.programs_second().map_err(FilesError::Read)?;
         self.drawn_time(newest_wall_ns_before);

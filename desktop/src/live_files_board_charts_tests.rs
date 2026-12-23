@@ -30,7 +30,7 @@ fn what_memory_holds_stacks_from_the_apps_up_to_the_files() {
 fn what_memory_holds_ends_at_the_memory_installed() {
     // Goal: the empty room over the stack is the memory still free.
     // Method: draw it for a Mac with 48 GiB, beside a graph of part of its memory.
-    let limits = |id| drawn(id).board.unwrap().limits;
+    let limits = |id| drawn(id).board.limits;
 
     assert_eq!(limits(KINDS), [Limit::of(48.0, 24.0)]);
     assert_ne!(limits("board-swap"), [Limit::of(48.0, 24.0)]);

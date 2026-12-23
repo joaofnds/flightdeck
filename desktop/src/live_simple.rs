@@ -3,12 +3,12 @@
 use gpui::Pixels;
 use num_traits::ToPrimitive;
 
+use crate::chart_axes::clock;
 use crate::charts::facts::{LineFacts, seconds_f32, share};
 use crate::live_board::{COLUMNS, Column, Module, Placed, ROW_PITCH, place};
 use crate::live_board_format::{Format, decimal_bytes};
 use crate::live_board_ids as id;
 use crate::live_graphs::shipped;
-use crate::live_presentation::clock;
 
 #[path = "live_simple_flow.rs"]
 pub(crate) mod flow;

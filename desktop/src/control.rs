@@ -37,8 +37,6 @@ const SETTLE: Duration = Duration::from_millis(250);
 /// a page that never answers still gets its screenshot after five seconds.
 const READING_POLL: Duration = Duration::from_millis(50);
 const READING_POLLS_MAX: u32 = 100;
-/// The rows the `rows` command lists, matching the dashboard's own row bound.
-const ROWS_MAX: usize = 4096;
 /// The accessibility nodes the `accessibility` command searches, which bounds its walk of a
 /// window's tree.
 const ACCESSIBILITY_NODES_MAX: usize = 65_536;
@@ -512,14 +510,6 @@ async fn respond_executed(
             cx.update(|_, cx| actions::open_recording(line, dashboard, cx))
                 .ok()?,
         ),
-        [
-            "range",
-            "at" | "previous" | "pan" | "zoom-in" | "zoom-out",
-            ..,
-        ] => Some(
-            cx.update(|_, cx| respond_navigation(words, dashboard, cx))
-                .ok()?,
-        ),
         _ => None,
     };
     let result = if let Some(pending) = pending {
@@ -548,32 +538,6 @@ async fn respond_executed(
     Some(match result {
         Ok(value) => success(&value),
         Err(error) => failure(&error),
-    })
-}
-
-fn respond_navigation(
-    words: &[&str],
-    dashboard: &Entity<LiveDashboard>,
-    cx: &mut App,
-) -> Result<gpui::Task<Result<(), String>>, String> {
-    use crate::time_range::Navigation;
-    let action = match words {
-        [_, "at", second] => Navigation::At(second.parse().map_err(|_| "expected a Unix second")?),
-        [_, "pan", offset] => Navigation::Pan(
-            offset
-                .parse()
-                .map_err(|_| "expected a signed offset in seconds")?,
-        ),
-        [_, "previous"] => Navigation::Previous,
-        [_, "zoom-in"] => Navigation::ZoomIn,
-        [_, "zoom-out"] => Navigation::ZoomOut,
-        _ => return Err("invalid range navigation arguments".into()),
-    };
-    let pending = dashboard.update(cx, |page, cx| page.navigate_range(action, cx))?;
-
-    Ok(match pending {
-        Some(jump) => cx.spawn(async move |_| jump.await),
-        None => gpui::Task::ready(Ok(())),
     })
 }
 
@@ -616,7 +580,7 @@ fn profile_cycle(
     Ok(())
 }
 
-/// Starts a measurement epoch and opens the route, as a click in the sidebar does, and
+/// Starts a measurement epoch and opens the route, as a press on its tab does, and
 /// answers the epoch count before it.
 fn profile_navigate(
     words: &[&str],
@@ -650,7 +614,7 @@ fn profile_range(
     Ok(dashboard.update(cx, |dashboard, cx| {
         let before = dashboard.resume_begin_switch();
 
-        dashboard.set_range(range, cx);
+        dashboard.follow_seconds(range, cx);
         before
     }))
 }
@@ -687,7 +651,7 @@ fn profile_hold(
     }))
 }
 
-/// Times a wheel from dispatch, including a frame the list needs before it takes the wheel.
+/// Times a wheel from its dispatch.
 fn profile_scroll(
     words: &[&str],
     dashboard: &Entity<LiveDashboard>,
@@ -701,15 +665,13 @@ fn profile_scroll(
         (top.item_ix, top.offset_in_item)
     };
     let scrolled_from = scroll_top(cx);
-    let held = dashboard.read(cx).wheel_hold.distance();
     let started = dashboard
         .read(cx)
         .resume_scroll_start()
         .map_err(|error| error.to_string())?;
 
     window.dispatch_event(event, cx);
-    let distance = dashboard.read(cx).wheel_hold.distance();
-    if scroll_top(cx) == scrolled_from && (distance == held || distance == px(0.0)) {
+    if scroll_top(cx) == scrolled_from {
         return Err(SCROLL_UNMOVED.to_owned());
     }
 
@@ -859,7 +821,6 @@ pub(crate) fn execute(
             Ok(Value::Null)
         }
         "range" => execute_range(words, dashboard, window, cx),
-        "rows" => Ok(rows(dashboard.read(cx))),
         "page" => Ok(dashboard.read(cx).page_report(cx)),
         "chart" => dashboard.read(cx).chart_report(word(words, 1)?),
         "hovers" => Ok(dashboard.read(cx).hover_timings.report()),
@@ -881,7 +842,6 @@ pub(crate) fn execute(
             });
             Ok(Value::Null)
         }
-        "reveal" => reveal(word(words, 1)?, dashboard, cx),
         "resize" => {
             window.resize(size(px(number(words, 1)?), px(number(words, 2)?)));
             Ok(Value::Null)
@@ -954,7 +914,7 @@ fn execute_time_menu(
 ) -> Result<Value, String> {
     let page = dashboard.read(cx);
     if matches!(word(words, 1)?, "menu" | "input")
-        && (page.settings.open || page.inspecting_processes() || page.request.route == "computer")
+        && (page.settings.open || page.inspecting_processes())
     {
         return Err("this page has no time picker".into());
     }
@@ -989,13 +949,6 @@ fn execute_time_menu(
                 field.replace(&text, window, cx);
             });
         }
-        "extended" if words.len() == 2 => dashboard.update(cx, |page, cx| {
-            page.extend_ranges(cx)?;
-            if page.native.time_menu_open {
-                page.prepare_time_navigation(cx);
-            }
-            Ok::<_, String>(())
-        })?,
         _ => return Err("invalid time menu arguments".into()),
     }
     Ok(Value::Null)
@@ -1013,18 +966,10 @@ fn execute_range(
         return execute_move_in_time(step, dashboard, cx);
     }
     match asked {
-        "menu" | "input" | "extended" => return execute_time_menu(words, dashboard, window, cx),
-        "less" => dashboard.update(cx, |dashboard, cx| dashboard.range_custom_step(-1, cx)),
-        "more" => dashboard.update(cx, |dashboard, cx| dashboard.range_custom_step(1, cx)),
-        "reset" => {
-            if !dashboard.read(cx).range_resets() {
-                return Err("the page shows the last 15 minutes, with no control to reset".into());
-            }
-            dashboard.update(cx, LiveDashboard::reset_range);
-        }
+        "menu" | "input" => return execute_time_menu(words, dashboard, window, cx),
         _ => {
-            let range = range_word(words)?;
-            dashboard.update(cx, |dashboard, cx| dashboard.set_range(range, cx));
+            let seconds = range_word(words)?;
+            dashboard.update(cx, |dashboard, cx| dashboard.follow_seconds(seconds, cx));
         }
     }
 
@@ -1050,9 +995,8 @@ fn execute_move_in_time(
     Ok(Value::Null)
 }
 
-/// The range of `words`, in minutes, up to the longest a recording keeps, as the picker's custom
-/// range reaches.
-fn range_word(words: &[&str]) -> Result<crate::time_range::Range, String> {
+/// The seconds of the range `words` give in minutes, up to the longest a recording keeps.
+fn range_word(words: &[&str]) -> Result<u64, String> {
     let longest = recording_files::retention::RetentionPeriod::SECONDS_MAX / 60;
     let minutes: u64 = word(words, 1)?
         .parse()
@@ -1061,7 +1005,7 @@ fn range_word(words: &[&str]) -> Result<crate::time_range::Range, String> {
         return Err(format!("range must be 1..{longest} minutes"));
     }
 
-    Ok(crate::time_range::Range::minutes(minutes))
+    Ok(minutes * 60)
 }
 
 const HELP: &[&str] = &[
@@ -1072,13 +1016,10 @@ const HELP: &[&str] = &[
     "profile-scroll X Y DELTA_Y",
     "profile-resume",
     "reduce-motion on|off",
-    "range MINUTES|less|more|reset|extended",
+    "range MINUTES",
     "range menu",
     "range input YYYY-MM-DD HH:MM:SS [±HHMM]",
     "range input WORDS",
-    "range at UNIX_SECOND",
-    "range pan SIGNED_SECONDS",
-    "range previous|zoom-in|zoom-out",
     "range back|forward|earlier|later|narrower|wider",
     "strip start SECOND|end SECOND|move SIGNED_SECONDS|pick FIRST_SECOND LAST_SECOND|center SECOND",
     "edit begin|done|cancel|undo|reset",
@@ -1090,7 +1031,6 @@ const HELP: &[&str] = &[
     "state",
     "page",
     "chart PANEL_ID",
-    "rows",
     "hovers",
     "show",
     "close",
@@ -1099,32 +1039,25 @@ const HELP: &[&str] = &[
     "navigate ROUTE",
     "inspect SECOND",
     "live",
-    "reveal ROW_KEY",
-    "picker app|process-group|none",
-    "animate-fans on|off|reset",
     "drag-range PANEL_ID FROM_SECOND TO_SECOND",
     "hold SECOND",
     "hold-highest ROW_NAME",
     "hover PANEL_ID SECOND | hover none",
-    "line PANEL_ID hidden|shown LINE_NAME",
     "list apps|programs",
     "open-app APP_KEY",
     "open-program PROGRAM_KEY",
-    "open-ranked-app APP_KEY",
     "open-recording PATH",
-    "pick-process-group GROUP_KEY|all",
-    "process find|apps|results|whole-range|all-groups|retry",
+    "process find|apps|results|whole-range|retry",
     "process of PROCESS_KEY",
     "process open PROCESS_KEY",
     "process search [TEXT]",
     "retention less|more|minutes|hours|days",
     "retry-recording",
     "search-apps [TEXT]",
-    "section SECTION open|closed",
     "settings",
     "single-out APP_KEY|none",
     "table PANEL_ID|none",
-    "sort-apps app|members|cpu|resident|footprint|power|energy|disk",
+    "sort-apps app|cpu|memory|disk|power|processes",
     "step back|forward|hold|end",
     "resize WIDTH HEIGHT",
     "move X Y",
@@ -1468,40 +1401,14 @@ fn accessibility_push(
     Ok(())
 }
 
-/// Scrolls the page so the row with this layout key starts at the top.
-fn reveal(key: &str, dashboard: &Entity<LiveDashboard>, cx: &mut App) -> Result<Value, String> {
-    let dashboard = dashboard.read(cx);
-    let index = dashboard
-        .rows
-        .iter()
-        .take(ROWS_MAX)
-        .position(|row| row.layout_key() == key)
-        .ok_or_else(|| format!("no row {key:?} on this page; try rows"))?;
-    dashboard.list.scroll_to(gpui::ListOffset {
-        item_ix: index,
-        offset_in_item: px(0.0),
-    });
-    Ok(json!({"index": index}))
-}
-
 fn state(dashboard: &LiveDashboard, window: &Window, cx: &App) -> Value {
-    let cards: Vec<Value> = dashboard
-        .summary_cards()
-        .iter()
-        .map(|card| json!({"label": card.label, "reading": card.reading, "note": card.note}))
-        .collect();
     let viewport = window.viewport_size();
-    let top = dashboard.list.logical_scroll_top();
 
     json!({
         "route": dashboard.request.route,
-        "incident": dashboard.incident_report(),
         "files_work": dashboard.files_work_report(),
         "resume": dashboard.resume_metrics.result(),
         "settings_open": dashboard.settings.open,
-        "animate_fans": dashboard.settings.animate_fans,
-        "animation_error": dashboard.hardware_state.animation_failure(),
-        "hardware_animation": dashboard.hardware_state.animation_statistics(),
         "window_visible": window.is_visible(),
         "window_active": window.is_window_active(),
         "requested_second": dashboard.request.second,
@@ -1513,34 +1420,16 @@ fn state(dashboard: &LiveDashboard, window: &Window, cx: &App) -> Value {
         "target_second": dashboard.reading_target().map(|target| target.second),
         "viewport": {"width": f32::from(viewport.width), "height": f32::from(viewport.height)},
         "scale": window.scale_factor(),
-        "scroll": {"row": top.item_ix, "offset": f32::from(top.offset_in_item)},
-        "rows": dashboard.rows.len(),
+        "scroll": f32::from(dashboard.list.logical_scroll_top().offset_in_item),
         "renders": dashboard.renders,
         "plot_renders": dashboard.plots.renders(),
         "motion_frames": dashboard.plots.motion_frames(),
         "sliding_seconds": dashboard.plots.sliding_seconds(cx),
         "gliding": dashboard.plots.gliding(),
         "plot_axes": dashboard.plots.plot_axes(cx),
-        "reduce_motion": cx.reduce_motion() || crate::hardware_motion::reduce_motion(),
+        "reduce_motion": crate::live_plot::motion_reduced(cx),
         "plots_held": dashboard.plots.held(),
-        "cards": cards,
     })
-}
-
-fn rows(dashboard: &LiveDashboard) -> Value {
-    let heights = dashboard.row_heights.borrow();
-    let rows: Vec<Value> = dashboard
-        .rows
-        .iter()
-        .take(ROWS_MAX)
-        .enumerate()
-        .map(|(index, row)| {
-            let key = row.layout_key();
-            let height = heights.get(&key).map(|height| f32::from(*height));
-            json!({"index": index, "key": key, "height": height})
-        })
-        .collect();
-    json!(rows)
 }
 
 fn word<'a>(words: &[&'a str], index: usize) -> Result<&'a str, String> {

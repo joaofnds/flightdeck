@@ -9,13 +9,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use gpui::{AppContext, Context, Entity, Focusable, Window};
 use recording_files::ReadError;
 use recording_files::read::incident::flow::{self, Flow};
-use recording_files::read::incident::search::{Group, Matches, Member, search};
+use recording_files::read::incident::search::{MATCHES_BYTES_MAX, Matches, Member, search};
 use recording_files::read::incident::{
-    Incident, LifetimeCPU, Observation, Record, SampledCPU, Selection,
+    INCIDENT_BYTES_MAX, Incident, LifetimeCPU, OPEN_CACHE_BYTES_MAX, Observation, Record,
+    SampledCPU, Selection,
 };
 use recording_files::second::{DISK_WRITTEN_BYTES, FOOTPRINT_BYTES, NetworkBytes, RESIDENT_BYTES};
 
-use super::{GroupControls, IncidentReads, LiveDashboard, ReadingName, files_app_key};
+use super::{LiveDashboard, PageControls, ReadingName};
 use crate::native_input::{FIELD_BACKGROUND, Field, TextInput};
 
 #[cfg(feature = "automation")]
@@ -24,17 +25,38 @@ mod descriptors;
 #[path = "live_process_detail.rs"]
 mod detail;
 
-// A retained group filter, one worker request, the field and the last
-// query string. A detail read borrows the same worker slot as search.
-pub(super) const INSPECTION_BYTES_MAX: usize =
-    recording_files::read::incident::search::MATCHES_BYTES_MAX
-        + size_of::<Inspection>()
-        + size_of::<Work>()
-        + size_of::<Answer>()
-        + size_of::<Detail>()
-        + 4 * crate::live_request::APP_KEY_BYTES_MAX
-        + super::PATH_BYTES_MAX
-        + 4 * crate::native_text::TEXT_BYTES_MAX;
+const PATH_BYTES_MAX: usize = 1_024;
+/// A search, one worker request, the field and the last query string. A detail read borrows the
+/// same worker slot as search.
+const INSPECTION_BYTES_MAX: usize = MATCHES_BYTES_MAX
+    + size_of::<Inspection>()
+    + size_of::<Work>()
+    + size_of::<Answer>()
+    + size_of::<Detail>()
+    + PATH_BYTES_MAX
+    + 4 * crate::native_text::TEXT_BYTES_MAX;
+const _: () = {
+    // One decoder without a cache of its own, beside the open-file caches of the charts and of
+    // their readouts. A search result is either in flight or shown, since changing the search
+    // releases the previous list before starting a replacement.
+    let payload = INCIDENT_BYTES_MAX + 2 * OPEN_CACHE_BYTES_MAX + INSPECTION_BYTES_MAX;
+    assert!(payload <= 851 * 1_024 * 1_024);
+};
+
+/// The search of the recording's processes, which one worker at a time reads for.
+#[derive(Default)]
+pub(in crate::live_dashboard) struct ProcessReads {
+    view: Option<gpui::WeakEntity<LiveDashboard>>,
+    inspection: Option<Box<Inspection>>,
+    /// What stops the worker, none while none runs.
+    active: Option<Arc<AtomicBool>>,
+}
+
+impl Drop for ProcessReads {
+    fn drop(&mut self) {
+        self.stop_work();
+    }
+}
 
 const SEARCH: Field = Field {
     id: "process-search",
@@ -47,7 +69,7 @@ const SEARCH: Field = Field {
     background: FIELD_BACKGROUND,
 };
 
-pub(super) struct Inspection {
+struct Inspection {
     kept_from: Result<Option<u64>, ReadError>,
     seconds: Range<u64>,
     held: Option<ReadingName>,
@@ -58,7 +80,6 @@ pub(super) struct Inspection {
     newest_alone: bool,
     field: Entity<TextInput>,
     _subscription: gpui::Subscription,
-    group: Option<Group>,
     text: String,
     /// The process the search was opened for, shown once the results list it.
     wanted: Option<Wanted>,
@@ -141,7 +162,7 @@ impl HeldSample {
 }
 
 enum Request {
-    Find(Option<Group>, String),
+    Find(String),
     Inspect(Member),
     CheckRetention,
 }
@@ -208,22 +229,22 @@ fn searchable(seconds: &Range<u64>) -> bool {
 
 impl LiveDashboard {
     pub(crate) fn inspecting_processes(&self) -> bool {
-        self.incident.borrow().inspection.is_some()
+        self.process_reads.borrow().inspection.is_some()
     }
 
     pub(crate) fn leave_processes(&mut self) {
-        self.incident.borrow_mut().cancel_inspection();
+        self.process_reads.borrow_mut().cancel();
     }
 
     /// Searches what the page already shows, none while it shows no reading. The incident reader
-    /// accepts an hour of history or one tick inside a longer range, so a dashboard of a longer
-    /// range searches its newest hour. Apps offers no search there.
+    /// accepts an hour of history or one tick inside a longer range, so of a longer range it
+    /// searches the newest hour.
     fn process_stretch(&self) -> Option<Stretch> {
         let chart = self.files_chart_shown()?;
         let controls = chart
             .pending
             .as_ref()
-            .map_or_else(|| GroupControls::of(self), |pending| pending.controls);
+            .map_or_else(|| PageControls::of(self), |pending| pending.controls);
         let range = chart.panels_seconds.clone();
         if range.is_empty() {
             return None;
@@ -239,9 +260,6 @@ impl LiveDashboard {
         }
 
         let newest_alone = !searchable(&range);
-        if newest_alone && !self.board_shown() {
-            return None;
-        }
         let first = if newest_alone {
             range.end - crate::time_range::LOADED_SECONDS
         } else {
@@ -256,34 +274,9 @@ impl LiveDashboard {
         })
     }
 
-    /// Opens the search from Apps, within the process group picked there.
-    pub(crate) fn find_processes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let group = self.files_chart_shown().and_then(|chart| {
-            let filter = self.displayed_group()?;
-            let (kind, app) = files_app_key(chart.read_app.as_ref()?).ok()?;
-            let executable = crate::live_process_history::name_bytes(filter).ok()??;
-            Some(Group {
-                kind,
-                app,
-                executable,
-            })
-        });
-        self.find_processes_of(group, None, window, cx);
-    }
-
     /// Opens the search of every process, and the card of the one `wanted` once it lists it.
     pub(crate) fn find_every_process(
         &mut self,
-        wanted: Option<Wanted>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.find_processes_of(None, wanted, window, cx);
-    }
-
-    fn find_processes_of(
-        &mut self,
-        group: Option<Group>,
         wanted: Option<Wanted>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -292,15 +285,14 @@ impl LiveDashboard {
             return;
         };
         self.native.cancel_open();
-        self.picker = None;
         self.chart_inspector = None;
         self.end_reading_preview(cx);
         // The page behind needs a fresh read. The window stays visible, so
         // its first frame back can draw while that read runs.
-        self.incident.borrow_mut().invalidate();
+        self.process_reads.borrow_mut().cancel();
         if let Some(chart) = &mut self.files_chart {
             chart.pending = None;
-            chart.work = super::super::work::Queue::default();
+            chart.work = super::work::Queue::default();
             chart.opening_wake = true;
         }
         let field = cx.new(|cx| TextInput::new(SEARCH, cx));
@@ -314,7 +306,7 @@ impl LiveDashboard {
             page.process_search_changed(&field, cx);
         });
         window.focus(&field.focus_handle(cx), cx);
-        self.incident.borrow_mut().inspection = Some(Box::new(Inspection {
+        self.process_reads.borrow_mut().inspection = Some(Box::new(Inspection {
             kept_from: Ok(stretch.kept_from),
             seconds: stretch.seconds,
             held: stretch.held,
@@ -322,7 +314,6 @@ impl LiveDashboard {
             newest_alone: stretch.newest_alone,
             field,
             _subscription: subscription,
-            group,
             text: wanted
                 .as_ref()
                 .map_or_else(String::new, |wanted| wanted.pid.to_string()),
@@ -341,10 +332,7 @@ impl LiveDashboard {
 
     /// The search freezes its window and releases the chart watch. An active
     /// search or detail read already checks retention before returning.
-    pub(in crate::live_dashboard::files_chart) fn check_inspection_retention(
-        &self,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn check_inspection_retention(&self, cx: &mut Context<Self>) {
         // A tick can run after a new selection but before its first draw.
         // Let that selection use the slot as it also checks the cutoff.
         self.process_read(cx, |panel| {
@@ -353,7 +341,7 @@ impl LiveDashboard {
     }
 
     fn process_search_changed(&mut self, field: &Entity<TextInput>, cx: &mut Context<Self>) {
-        let mut reads = self.incident.borrow_mut();
+        let mut reads = self.process_reads.borrow_mut();
         let Some(panel) = &mut reads.inspection else {
             return;
         };
@@ -374,13 +362,13 @@ impl LiveDashboard {
         } else {
             return;
         }
-        reads.stop_inspection_work();
+        reads.stop_work();
         cx.notify();
     }
 
-    /// The group reader and this page share one decoder slot, even across a
-    /// close and reopen. Only the most recent request waits for the slot.
-    pub(super) fn process_request(&mut self, cx: &mut Context<Self>) {
+    /// A search keeps the decoder's one slot even across a close and reopen. Only the most recent
+    /// request waits for the slot.
+    pub(in crate::live_dashboard) fn process_request(&mut self, cx: &mut Context<Self>) {
         self.process_read(cx, Inspection::request);
     }
 
@@ -389,7 +377,7 @@ impl LiveDashboard {
         cx: &mut Context<Self>,
         request: impl FnOnce(&Inspection) -> Option<Request>,
     ) {
-        let mut reads = self.incident.borrow_mut();
+        let mut reads = self.process_reads.borrow_mut();
         reads.view = Some(cx.weak_entity());
         if reads.active.is_some() {
             return;
@@ -403,7 +391,7 @@ impl LiveDashboard {
         let Some(path) = self.files_shown_recording() else {
             return;
         };
-        if path.as_os_str().len() > super::PATH_BYTES_MAX {
+        if path.as_os_str().len() > PATH_BYTES_MAX {
             panel.error = Some(ReadError::Refused);
             return;
         }
@@ -427,12 +415,12 @@ impl LiveDashboard {
             cancelled: Arc::clone(&cancelled),
         };
         reads.active = Some(cancelled);
-        let slot = Rc::downgrade(&self.incident);
+        let slot = Rc::downgrade(&self.process_reads);
         let worker = cx.background_executor().spawn(async move { work.run() });
         cx.spawn(async move |_, cx| {
             let result = worker.await;
             let Some(slot) = slot.upgrade() else { return };
-            let view = slot.borrow_mut().finish_inspection(result);
+            let view = slot.borrow_mut().finish(result);
             if let Some(view) = view {
                 view.update(cx, |_, cx| cx.notify());
             }
@@ -441,20 +429,21 @@ impl LiveDashboard {
     }
 }
 
-impl IncidentReads {
-    pub(super) fn cancel_inspection(&mut self) {
+impl ProcessReads {
+    /// Leaves the search and stops what it reads.
+    pub(super) fn cancel(&mut self) {
         if self.inspection.take().is_some() {
-            self.stop_inspection_work();
+            self.stop_work();
         }
     }
 
-    fn stop_inspection_work(&self) {
+    fn stop_work(&self) {
         if let Some(stop) = &self.active {
             stop.store(true, Ordering::Relaxed);
         }
     }
 
-    fn finish_inspection(
+    fn finish(
         &mut self,
         result: Result<Option<Answer>, ReadError>,
     ) -> Option<Entity<LiveDashboard>> {
@@ -539,7 +528,7 @@ impl Inspection {
         }
         self.matches
             .is_none()
-            .then(|| Request::Find(self.group.clone(), self.text.clone()))
+            .then(|| Request::Find(self.text.clone()))
     }
 }
 
@@ -565,12 +554,12 @@ impl Work {
         }
         let member = match &self.request {
             Request::CheckRetention => return Ok(Some(Answer::Retained)),
-            Request::Find(group, text) => {
+            Request::Find(text) => {
                 let found = search(
                     &self.path,
                     self.seconds.clone(),
                     self.held,
-                    group.as_ref(),
+                    None,
                     text,
                     cancelled,
                 )?;

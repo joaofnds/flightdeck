@@ -82,7 +82,9 @@ pub(super) fn board_stack(
     };
     let read = match &owners {
         Owners::Asked(question) => points.asks(question),
-        _ => split.question().is_none() && points.app_measures().contains(&split.measure),
+        Owners::Apps => {
+            split.question().is_none() && points.app_measures().contains(&split.measure)
+        }
     };
     let series = if read && visible {
         vec![(split.measure, owners.points(points, split.measure, keys)?)]
@@ -93,16 +95,14 @@ pub(super) fn board_stack(
         unit: split.units.format.unit(),
         stack: true,
         fill: 1.0,
-        board: Some(stack_plot(split, points)),
+        board: stack_plot(split, points),
         ..graph_specification(graph, stack_lines((graph, split), keys, colors))
     };
     Ok(OwnersDrawn {
         owners,
         keys: keys.to_vec(),
         points: series,
-        help: specification.help.clone().into_owned(),
         specification,
-        owner: None,
     })
 }
 

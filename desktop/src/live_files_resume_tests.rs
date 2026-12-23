@@ -7,13 +7,13 @@ use gpui::{Context, Entity, TestAppContext, WindowVisibility};
 use recording_files::ReadError;
 use recording_files::lifecycle::Recording;
 
-use super::super::Row;
 use super::tests::{
     MORNING, append_at, recording_of_a_morning_run, set_mode, wall_second, window_from_files_on,
 };
 use super::{FilesError, NEWEST_TRAIL_SECONDS};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::close_dashboard_window;
+use crate::live_dashboards::EVERYTHING_ROUTE;
 use crate::live_projection::files_projection::tests::{appender_start, recording_path};
 
 #[gpui::test]
@@ -23,7 +23,7 @@ fn a_show_of_a_page_the_files_draw_is_measured_to_the_frame_that_draws_the_newes
     // Goal: profile-cycle's sample of a window the files draw ends at the first frame that draws
     // the second the files hold newest at the show, so it times what the user waits for
     // (TASK-224 AC #13).
-    // Method: draw the Overview of a run of two seconds, report the window hidden, append a
+    // Method: draw Everything of a run of two seconds, report the window hidden, append a
     // third second and move the clock past it, begin the measurement a show begins, draw a frame
     // and have macOS present it, then read the sample.
     let path = recording_path("files-resume-measured");
@@ -31,8 +31,12 @@ fn a_show_of_a_page_the_files_draw_is_measured_to_the_frame_that_draws_the_newes
     let mut appender = appender_start(&recording, [1; 16]);
     append_at(&mut appender, MORNING, 0);
     append_at(&mut appender, MORNING + 1, 1);
-    let (page, mut context) =
-        window_from_files_on(cx, "overview", path, MORNING + 1 + NEWEST_TRAIL_SECONDS);
+    let (page, mut context) = window_from_files_on(
+        cx,
+        EVERYTHING_ROUTE,
+        path,
+        MORNING + 1 + NEWEST_TRAIL_SECONDS,
+    );
     page.update(&mut context, |page, cx| {
         assert!(page.resume_metrics.enable());
         page.observe_visibility_callback(false, cx);
@@ -69,7 +73,7 @@ fn a_show_of_a_window_hidden_as_it_began_following_macos_draws_the_newest_second
     // window's is at profile-resume, holds its read of the files as one before a hide, so its
     // show draws the second the files hold newest at the show, not one read while it was hidden
     // (TASK-224 AC #13).
-    // Method: draw the Overview of a run of two seconds, have macOS hide the window before the
+    // Method: draw Everything of a run of two seconds, have macOS hide the window before the
     // dashboard observes it, observe it and tick the page, append a third second and move the
     // clock past it, begin the measurement a show begins, draw a frame, then read the sample.
     let path = recording_path("files-resume-hidden-at-observe");
@@ -77,8 +81,12 @@ fn a_show_of_a_window_hidden_as_it_began_following_macos_draws_the_newest_second
     let mut appender = appender_start(&recording, [1; 16]);
     append_at(&mut appender, MORNING, 0);
     append_at(&mut appender, MORNING + 1, 1);
-    let (page, mut context) =
-        window_from_files_on(cx, "overview", path, MORNING + 1 + NEWEST_TRAIL_SECONDS);
+    let (page, mut context) = window_from_files_on(
+        cx,
+        EVERYTHING_ROUTE,
+        path,
+        MORNING + 1 + NEWEST_TRAIL_SECONDS,
+    );
     let window = context.update(|window, _| window.window_handle());
     context.simulate_window_visibility_change(window, WindowVisibility::Hidden);
     context.update(|window, cx| {
@@ -114,7 +122,7 @@ fn a_show_of_a_window_hidden_as_it_began_following_macos_draws_the_newest_second
 fn a_show_whose_read_of_the_files_failed_names_the_failure(cx: &mut TestAppContext) {
     // Goal: profile-cycle's sample of a show whose read of the files failed says why, so a run
     // counts it as a failed show and not as a frame that drew the newest second (TASK-224 AC #13).
-    // Method: draw the Overview of a run of two seconds, report the window hidden, let the page
+    // Method: draw Everything of a run of two seconds, report the window hidden, let the page
     // enter the recording's directory but not list it, begin the measurement a show begins, draw
     // a frame and have macOS present it, then read the sample.
     let path = recording_path("files-resume-failed");
@@ -124,7 +132,7 @@ fn a_show_whose_read_of_the_files_failed_names_the_failure(cx: &mut TestAppConte
     append_at(&mut appender, MORNING + 1, 1);
     let (page, mut context) = window_from_files_on(
         cx,
-        "overview",
+        EVERYTHING_ROUTE,
         path.clone(),
         MORNING + 1 + NEWEST_TRAIL_SECONDS,
     );
@@ -155,21 +163,22 @@ fn a_show_whose_read_of_the_files_failed_names_the_failure(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-fn a_scroll_on_a_page_the_files_draw_is_measured_to_the_frame_that_draws_the_chart_it_shows(
+fn a_scroll_on_a_page_the_files_draw_is_measured_to_the_frame_that_draws_the_charts_it_shows(
     cx: &mut TestAppContext,
 ) {
     // Goal: profile-scroll's sample of a scroll that brings a chart into view ends at the first
-    // frame that draws that chart from the files, the frame after the one that showed it, since
-    // the page learns which charts are in view only once a frame drew them (TASK-224 AC #13).
-    // Method: draw the Overview of the files in a window short enough to show only its first
-    // charts, begin the measurement a scroll begins and scroll the list to the thermal pressure in
-    // one update, let the window draw what that asks for, and read how many frames the sample
-    // counted.
-    let (page, mut context) = overview_short_from_files(cx, "files-resume-scrolled");
+    // frame that draws every chart in view from the files, since the page learns which charts are
+    // in view only once a frame drew them (TASK-224 AC #13).
+    // Method: draw Everything of the files in a window short enough to show only its first
+    // charts, begin the measurement a scroll begins and scroll the board down in one
+    // update, let the window draw what that asks for, and read how many frames the sample
+    // counted. Three pass here, since the frame after the scroll's shows one more row, whose
+    // charts the frame after that draws.
+    let (page, mut context) = everything_short_from_files(cx, "files-resume-scrolled");
 
     let before = page.update(&mut context, |page, cx| {
         let before = page.resume_begin_scroll(page.resume_scroll_start().unwrap());
-        scroll_to_status(page, cx);
+        scroll_down(page, cx);
         before
     });
     context.run_until_parked();
@@ -179,7 +188,7 @@ fn a_scroll_on_a_page_the_files_draw_is_measured_to_the_frame_that_draws_the_cha
     });
     assert_eq!(
         sample.map(|sample| sample["sample"]["frames"].clone()),
-        Some(2.into())
+        Some(3.into())
     );
     close_dashboard_window(&mut context, &page);
 }
@@ -188,15 +197,15 @@ fn a_scroll_on_a_page_the_files_draw_is_measured_to_the_frame_that_draws_the_cha
 fn a_scroll_that_shows_no_chart_unread_is_measured_to_its_first_frame(cx: &mut TestAppContext) {
     // Goal: profile-scroll's sample of a scroll whose charts in view all drew from the files
     // before it ends at the scroll's own frame, rather than wait for a frame nothing asks for.
-    // Method: draw the Overview of the files in a window short enough to show only its first
-    // charts, begin the measurement a scroll begins and scroll the list to its top, where it
-    // already is, in one update, let the window draw what that asks for, and read how many
-    // frames the sample counted.
-    let (page, mut context) = overview_short_from_files(cx, "files-resume-scrolled-in-place");
+    // Method: draw Everything of the files in a window short enough to show only its first
+    // charts, begin the measurement a scroll begins and scroll the board by a few points, which
+    // brings no chart into view, in one update, let the window draw what that asks for, and read
+    // how many frames the sample counted.
+    let (page, mut context) = everything_short_from_files(cx, "files-resume-scrolled-in-place");
 
     let before = page.update(&mut context, |page, cx| {
         let before = page.resume_begin_scroll(page.resume_scroll_start().unwrap());
-        page.list.scroll_to(gpui::ListOffset::default());
+        page.list.scroll_by(gpui::px(4.0));
         cx.notify();
         before
     });
@@ -218,14 +227,14 @@ fn a_page_moved_to_that_the_files_draw_is_measured_to_the_frame_that_draws_its_c
 ) {
     // Goal: profile-navigate's sample of a page the files draw ends at a frame that drew the charts
     // in view of the page moved to from the files at their plot width (TASK-224 AC #13).
-    // Method: draw the Overview of the files in a window, begin the measurement a move to a page
-    // begins and move to the CPU page in one update, let the window draw what that asks for, and
+    // Method: draw Everything of the files in a window, begin the measurement a move to a page
+    // begins and move to Memory in one update, let the window draw what that asks for, and
     // read which page the sample drew.
-    let (page, mut context) = overview_short_from_files(cx, "files-resume-moved");
+    let (page, mut context) = everything_short_from_files(cx, "files-resume-moved");
 
     let before = page.update(&mut context, |page, cx| {
         let before = page.resume_begin_navigation();
-        page.navigate("cpu", cx);
+        page.navigate("memory-dashboard", cx);
         before
     });
     context.run_until_parked();
@@ -234,19 +243,23 @@ fn a_page_moved_to_that_the_files_draw_is_measured_to_the_frame_that_draws_its_c
         page.resume_metrics.after(before).unwrap()
     });
     let route = sample.map(|sample| sample["sample"]["route"].clone());
-    assert_eq!(route, Some("cpu".into()));
+    assert_eq!(route, Some("memory-dashboard".into()));
     close_dashboard_window(&mut context, &page);
 }
 
-/// The Overview drawn from a morning run's files, with measurements on, in a window short
-/// enough to show only its first charts, so its thermal pressure is out of view.
-fn overview_short_from_files(
+/// Everything drawn from a morning run's files, with measurements on, in a window short
+/// enough to show only its first charts, so its later charts are out of view.
+fn everything_short_from_files(
     cx: &mut TestAppContext,
     label: &str,
 ) -> (Entity<LiveDashboard>, gpui::VisualTestContext) {
     let (recording, newest) = recording_of_a_morning_run(label);
-    let (page, mut context) =
-        window_from_files_on(cx, "overview", recording, newest + NEWEST_TRAIL_SECONDS);
+    let (page, mut context) = window_from_files_on(
+        cx,
+        EVERYTHING_ROUTE,
+        recording,
+        newest + NEWEST_TRAIL_SECONDS,
+    );
     context.simulate_resize(gpui::size(gpui::px(1320.0), gpui::px(500.0)));
     context.run_until_parked();
     page.update(&mut context, |page, cx| {
@@ -257,20 +270,10 @@ fn overview_short_from_files(
     (page, context)
 }
 
-/// Scrolls the Overview's list to its row of status cards, which draws the thermal pressure, as a
+/// Scrolls the board far enough to bring graphs into view that the first frame left out, as a
 /// scroll wheel does.
-fn scroll_to_status(page: &mut LiveDashboard, cx: &mut Context<LiveDashboard>) {
-    let Some(row) = page
-        .rows
-        .iter()
-        .position(|row| matches!(row, Row::OverviewStatus))
-    else {
-        unreachable!("the Overview draws a row of status cards");
-    };
-    page.list.scroll_to(gpui::ListOffset {
-        item_ix: row,
-        offset_in_item: gpui::px(0.0),
-    });
+fn scroll_down(page: &mut LiveDashboard, cx: &mut Context<LiveDashboard>) {
+    page.list.scroll_by(gpui::px(900.0));
     cx.notify();
 }
 
@@ -282,14 +285,16 @@ fn a_scroll_whose_read_for_its_frame_changes_nothing_is_measured_to_that_frame(
     // even where it drew them at a plot width they were not read for, once a read for that width
     // changes nothing on screen, since no later frame is asked for to draw them again
     // (TASK-224 AC #13).
-    // Method: draw the Overview of the files in a short window, begin the measurement a scroll
+    // Method: draw Everything of the files in a short window, begin the measurement a scroll
     // begins and widen the window by a few points, as the list's second layout after a scroll
     // widens a chart, which changes no span of a run of three seconds, let the window draw what
     // that asks for, and read how many frames the sample counted.
-    let (page, mut context) = overview_short_from_files(cx, "files-resume-scrolled-wider");
+    let (page, mut context) = everything_short_from_files(cx, "files-resume-scrolled-wider");
 
     let before = page.update(&mut context, |page, _| {
-        page.resume_begin_scroll(page.resume_scroll_start().unwrap())
+        let before = page.resume_begin_scroll(page.resume_scroll_start().unwrap());
+        page.list.scroll_by(gpui::px(1.0));
+        before
     });
     context.simulate_resize(gpui::size(gpui::px(1328.0), gpui::px(500.0)));
     context.run_until_parked();
@@ -308,12 +313,16 @@ fn a_scroll_whose_read_for_its_frame_changes_nothing_is_measured_to_that_frame(
 fn a_range_switch_is_measured_to_the_frame_of_the_range_picked(cx: &mut TestAppContext) {
     // Goal: profile-range times what the user waits for after a pick on the range picker, the
     // charts of the range picked, not the frames that draw the range before it meanwhile.
-    // Method: draw the CPU page of a run of three seconds, begin the measurement a range switch
+    // Method: draw Memory of a run of three seconds, begin the measurement a range switch
     // begins and pick five minutes, which draws a frame while the files are read, then let the
     // read end and its frame draw, and read the sample at each.
     let (recording, newest) = recording_of_a_morning_run("files-resume-switch");
-    let (page, mut context) =
-        window_from_files_on(cx, "cpu", recording, newest + NEWEST_TRAIL_SECONDS);
+    let (page, mut context) = window_from_files_on(
+        cx,
+        "memory-dashboard",
+        recording,
+        newest + NEWEST_TRAIL_SECONDS,
+    );
     let sample_of = |context: &gpui::VisualTestContext, before| {
         page.read_with(context, |page, _| {
             let sample = page.resume_metrics.after(before).unwrap();
@@ -334,7 +343,7 @@ fn a_range_switch_is_measured_to_the_frame_of_the_range_picked(cx: &mut TestAppC
     context.run_until_parked();
     context.update(gpui::Window::simulate_next_frame);
 
-    assert_eq!(sample_of(&context, before), Some("cpu".into()));
+    assert_eq!(sample_of(&context, before), Some("memory-dashboard".into()));
     close_dashboard_window(&mut context, &page);
 }
 
@@ -344,11 +353,15 @@ fn a_hold_on_a_page_the_files_draw_is_measured_to_the_frame_of_the_held_second(
 ) {
     // Goal: profile-hold's sample ends at the first frame that draws the held second's reading,
     // so it times what the user waits for after a click on a chart.
-    // Method: draw the CPU page of a run of three seconds, begin the measurement a hold begins,
+    // Method: draw Memory of a run of three seconds, begin the measurement a hold begins,
     // hold the oldest second, draw a frame, then read the second the sample names.
     let (recording, newest) = recording_of_a_morning_run("files-resume-hold");
-    let (page, mut context) =
-        window_from_files_on(cx, "cpu", recording, newest + NEWEST_TRAIL_SECONDS);
+    let (page, mut context) = window_from_files_on(
+        cx,
+        "memory-dashboard",
+        recording,
+        newest + NEWEST_TRAIL_SECONDS,
+    );
 
     let before = page.update(&mut context, |page, cx| {
         assert!(page.resume_metrics.enable());

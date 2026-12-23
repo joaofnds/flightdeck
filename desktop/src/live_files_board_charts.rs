@@ -3,9 +3,7 @@ use recording_files::lines::Line;
 
 use num_traits::ToPrimitive;
 
-use super::super::{
-    GIBIBYTE, PerformanceLevel, Reading, Specification, level_line_name, reading, specification,
-};
+use super::super::{GIBIBYTE, PerformanceLevel, Reading, Specification, level_line_name, reading};
 use crate::charts::board::{BoardForm, BoardPlot, Limit};
 use crate::charts::cores::CoreLevel;
 use crate::live_graph_readings::{MacReading, Units};
@@ -51,7 +49,7 @@ pub(super) fn board_specifications(graphs: &Graphs, mac: Mac<'_>) -> Vec<Specifi
         Drawing::States(rows) => Some(states_drawn(graph, rows, mac)),
         Drawing::Cores => Some(cores_drawn(graph, mac)),
         Drawing::Refused(_) => Some(Specification {
-            board: Some(plot(graph.units())),
+            board: plot(graph.units()),
             ..graph_specification(graph, Vec::new())
         }),
         Drawing::Split(_) => None,
@@ -94,11 +92,11 @@ fn lines_drawn(
             // A fill would hide one line behind another where they cross.
             (Stand::Apart, _) => 0.0,
         },
-        board: Some(BoardPlot {
+        board: BoardPlot {
             mirrored: stand == Stand::Mirrored || lines.iter().any(|line| line.reading.signed()),
             limits: lines_limits((lines, stand), mac),
             ..plot(units)
-        }),
+        },
         ..graph_specification(graph, drawn)
     }
 }
@@ -112,10 +110,10 @@ fn states_drawn(graph: &Graph, rows: &[NamedReading], mac: Mac<'_>) -> Specifica
         state
     });
     Specification {
-        board: Some(BoardPlot {
+        board: BoardPlot {
             form: BoardForm::States(states.collect()),
             ..plot(Units::NONE)
-        }),
+        },
         ..graph_specification(graph, lines.collect())
     }
 }
@@ -151,10 +149,10 @@ fn cores_drawn(graph: &Graph, mac: Mac<'_>) -> Specification {
     }
     Specification {
         unit: "%",
-        board: Some(BoardPlot {
+        board: BoardPlot {
             form: BoardForm::Cores(levels),
             ..plot(Units::NONE)
-        }),
+        },
         ..graph_specification(graph, lines)
     }
 }
@@ -210,11 +208,16 @@ pub(super) fn mac_line(source: &MacReading, name: &'static str, color: &'static 
 
 /// `graph` drawing `lines`, without a fill or a place to end.
 pub(super) fn graph_specification(graph: &Graph, lines: Vec<Reading>) -> Specification {
-    let mut drawn = specification(graph.id.clone(), graph.title.clone(), "", lines);
-    if let Some(help) = &graph.help {
-        drawn.help = help.clone().into();
+    Specification {
+        id: graph.id.clone().into(),
+        title: graph.title.clone().into(),
+        unit: "",
+        lines,
+        stack: false,
+        fill: 0.0,
+        help: graph.help.clone(),
+        board: plot(Units::NONE),
     }
-    drawn
 }
 
 /// Where the axis of a graph of readings in `units` may end.

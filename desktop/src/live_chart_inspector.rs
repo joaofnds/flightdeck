@@ -1,4 +1,5 @@
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
     Context, FocusHandle, ScrollAnchor, ScrollHandle, SharedString, Window, anchored, deferred,
@@ -6,23 +7,25 @@ use gpui::{
 };
 use num_traits::ToPrimitive;
 
-use crate::chart_axes::TimeWindow;
-use crate::charts::trend::{Interval, Mean, Trends};
-use crate::charts::{GRID, MUTED, PANEL};
+use crate::chart_axes::{TimeWindow, clock};
 use crate::data::{LineExtremes, NamedReading, Panel, Peak};
-use crate::live_controls::control;
+use crate::live_board::{MODULE_RADIUS, ink};
+use crate::live_board_format::Format;
+use crate::live_controls::action;
 use crate::live_dashboard::LiveDashboard;
-use crate::live_presentation::clock;
+use crate::live_projection::BOARD_PANELS_MAX;
+
+use super::board_view::{line_color, line_state, swatch_area};
+#[cfg(feature = "automation")]
+use super::{chart_line_incomplete, chart_line_value};
 
 pub(crate) struct ChartInspector {
     panel_id: String,
     summaries: Vec<SampleSummary>,
-    /// What the whole of the chart's stack reached, where one of its lines names that.
-    stack_total: Option<SampleMaximum>,
     /// What the keyboard scrolls, since GPUI brings no focused element into view itself.
     scroll: ScrollHandle,
     close_stop: ChartDataStop,
-    /// The control that holds each row's maximum, the stack's total last.
+    /// The control that holds each row's maximum.
     maximum_stops: Vec<ChartDataStop>,
 }
 
@@ -36,6 +39,8 @@ struct ChartDataStop {
 struct SampleSummary {
     mean: Option<f32>,
     maximum: Option<SampleMaximum>,
+    /// Whether the row has readings whose highest nobody has looked up.
+    maximum_awaited: bool,
     available: u32,
     /// Available samples with only some of their contributors measured.
     partial: u32,
@@ -50,42 +55,25 @@ struct SampleMaximum {
     partial: bool,
 }
 
-/// What the table of a chart says.
-pub(crate) struct ChartDataTable {
-    /// The row of each line the chart shows, in the legend's order.
-    pub(crate) lines: Vec<ChartDataRow>,
-    /// The row of the stack's whole, where the chart names what it reached.
-    pub(crate) total: Option<ChartDataRow>,
-}
-
-/// One row of the table.
+/// One row of the table, which a line of the chart has.
 pub(crate) struct ChartDataRow {
     /// The text of each cell, in the order of `CHART_DATA_HEADINGS`.
     pub(crate) cells: [String; 6],
-    /// Latest reading and the completed means drawn on this plot.
-    pub(crate) detail: String,
+    color: u32,
     /// The reading the row's maximum names, which its control holds.
     pub(crate) place: Option<Peak>,
-    /// Where the row's control stands among the table's keyboard stops.
-    stop_index: usize,
 }
 
-/// The heading of each column of the table.
-pub(crate) const CHART_DATA_HEADINGS: [&str; 6] = [
-    "Series",
-    "Selected",
-    "Sample mean",
-    "Peak",
-    "Peak time",
-    "Available samples",
-];
-/// What the table says in the place of its rows while every line of the chart is hidden.
-pub(crate) const CHART_DATA_NO_LINE: &str = "No visible series. Enable one in the chart legend.";
+/// The heading of each column of the table. The heading of the second says which second it reads.
+pub(crate) const CHART_DATA_HEADINGS: [&str; 6] =
+    ["Line", "Selected", "Mean", "Highest", "Read at", "Readings"];
+/// How wide each column past the first is.
+const CHART_DATA_COLUMN_WIDTH: f32 = 116.0;
+/// How wide the dialog is, where the window has the room.
+const CHART_DATA_WIDTH: f32 = 860.0;
 
 /// The most lines a chart's table gives a row.
 const CHART_LINES_MAX: usize = 16;
-/// The most rows the table can give: a line's for each of its lines, then the stack's total.
-const CHART_DATA_ROWS_MAX: usize = CHART_LINES_MAX + 1;
 /// The column of a row that says when its maximum was read, and holds that reading.
 const CHART_DATA_READ_AT_COLUMN: usize = 4;
 
@@ -106,8 +94,7 @@ impl LiveDashboard {
         self.chart_inspector = Some(ChartInspector {
             panel_id: panel.id.clone(),
             summaries: chart_summaries(panel, view),
-            stack_total: chart_stack_total(panel, view),
-            maximum_stops: (0..CHART_DATA_ROWS_MAX)
+            maximum_stops: (0..CHART_LINES_MAX)
                 .map(|_| ChartDataStop {
                     focus: cx.focus_handle(),
                     anchor: ScrollAnchor::for_handle(scroll.clone()),
@@ -134,7 +121,6 @@ impl LiveDashboard {
 
         if let Some(panel) = chart_inspector_panel(&self.panels, &inspector.panel_id) {
             inspector.summaries = chart_summaries(panel, view);
-            inspector.stack_total = chart_stack_total(panel, view);
         } else {
             self.chart_inspector = None;
         }
@@ -171,11 +157,10 @@ impl LiveDashboard {
         inspector: &ChartInspector,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let selected = self.chart_inspector_selected();
         div()
             .id("chart-data-dialog")
             .role(gpui::Role::Dialog)
-            .aria_label(format!("{} chart data", panel.title))
+            .aria_label(format!("{} data", panel.title))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
                     this.close_chart_inspector(window, cx);
@@ -188,44 +173,63 @@ impl LiveDashboard {
                 cx.stop_propagation();
             }))
             .w_full()
-            .max_w(px(880.0))
+            .max_w(px(CHART_DATA_WIDTH))
             .max_h(px((f32::from(self.viewport_size.height) - 48.0).max(120.0)))
             .overflow_scroll()
             .track_scroll(&inspector.scroll)
-            .p(px(20.0))
-            .rounded(px(5.0))
+            .p(px(16.0))
+            .rounded(px(MODULE_RADIUS))
+            .shadow_lg()
             .border_1()
-            .border_color(rgb(GRID))
-            .bg(rgb(PANEL))
+            .border_color(rgb(ink::EDGE))
+            .bg(rgb(ink::MODULE))
+            .font_features(gpui::FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
+            .text_size(px(12.0))
+            .line_height(px(16.0))
+            .text_color(rgb(ink::TEXT))
             .child(Self::chart_inspector_heading(
                 panel,
                 &inspector.close_stop,
                 cx,
             ))
-            .child(div().mt(px(12.0)).child(selected))
-            .children(panel.help.as_ref().map(|help| {
-                div()
-                    .mt(px(10.0))
-                    .text_color(rgb(MUTED))
-                    .child(help.clone())
-            }))
+            .children(
+                panel
+                    .help
+                    .clone()
+                    .map(|help| div().mt(px(4.0)).text_color(rgb(ink::LABEL)).child(help)),
+            )
+            .children(
+                self.chart_inspector_note()
+                    .map(|note| div().mt(px(4.0)).text_color(rgb(ink::LABEL)).child(note)),
+            )
             .child(self.chart_inspector_table(panel, inspector, cx))
-            .child(div().text_color(rgb(MUTED)).child(
-                "Sample mean counts each available sample once. The trend weights samples by \
-                the seconds they cover. Select a maximum’s time to hold its exact reading on \
-                every page.",
-            ))
     }
 
-    /// The line under the dialog's heading: the second its Selected column reads.
+    /// What the open table says of the highest readings it leaves out. Finding an owner's highest
+    /// takes every second of the range, which a range of more than an hour has too many of.
+    pub(crate) fn chart_inspector_note(&self) -> Option<&'static str> {
+        let inspector = self.chart_inspector.as_ref()?;
+        let long = self
+            .view_window()
+            .is_some_and(|view| view.span > crate::time_range::LOADED_SECONDS);
+        let left_out = inspector
+            .summaries
+            .iter()
+            .any(|summary| summary.maximum_awaited);
+
+        (long && left_out).then_some("Zoom to an hour or less to find the highest of each row.")
+    }
+
+    /// The second the table's second column reads, as its heading says it.
     pub(crate) fn chart_inspector_selected(&self) -> String {
         let second = self
             .reading_target()
             .map(|target| target.second)
             .or_else(|| self.shown_second());
-        let selected = second.map_or_else(|| "Unavailable".into(), |second| clock(second, true));
-
-        format!("Selected {selected}")
+        second.map_or_else(
+            || CHART_DATA_HEADINGS[1].into(),
+            |second| format!("At {}", clock(second, true)),
+        )
     }
 
     fn chart_inspector_heading(
@@ -239,12 +243,12 @@ impl LiveDashboard {
             .justify_between()
             .child(
                 div()
-                    .text_size(px(18.0))
+                    .text_size(px(15.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(panel.title.clone()),
             )
             .child(
-                control("Close")
+                action("Close")
                     .debug_selector(|| "chart-data-close".into())
                     .aria_label("Close chart data")
                     .track_focus(&close_stop.focus)
@@ -297,43 +301,18 @@ impl LiveDashboard {
         let Some(inspector) = &self.chart_inspector else {
             return Vec::new();
         };
-        let Some(panel) = chart_inspector_panel(&self.panels, &inspector.panel_id) else {
-            return Vec::new();
-        };
 
         let mut stops = vec![inspector.close_stop.clone()];
         for (line_index, summary) in inspector.summaries.iter().enumerate() {
             let held = summary
                 .maximum
                 .is_some_and(|maximum| maximum.place.is_some());
-            if held && self.chart_series_visible(panel, line_index) {
+            if held {
                 stops.push(inspector.maximum_stops[line_index].clone());
             }
         }
-        let total = self.chart_inspector_total(panel, inspector);
-        if total.is_some_and(|total| total.place.is_some()) {
-            stops.push(inspector.maximum_stops[inspector.summaries.len()].clone());
-        }
 
         stops
-    }
-
-    /// What the whole of `panel`'s stack reached, while every line of the stack is shown, since
-    /// with one hidden the chart no longer stacks what the total adds up.
-    fn chart_inspector_total(
-        &self,
-        panel: &Panel,
-        inspector: &ChartInspector,
-    ) -> Option<SampleMaximum> {
-        let every_line_shown = panel
-            .lines
-            .iter()
-            .take(CHART_LINES_MAX)
-            .enumerate()
-            .filter(|(_, line)| crate::charts::stacked(panel, line))
-            .all(|(line_index, _)| self.chart_series_visible(panel, line_index));
-
-        inspector.stack_total.filter(|_| every_line_shown)
     }
 
     /// Lets go of the dialog and holds the reading `place` names on every page. A hold stays in the
@@ -365,7 +344,7 @@ impl LiveDashboard {
         stop: &ChartDataStop,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let read_at = crate::chart_axes::clock(place.wall_second, true);
+        let read_at = clock(place.wall_second, true);
         let selector = format!("chart-maximum:{}:{name}", panel.id);
 
         div()
@@ -377,16 +356,17 @@ impl LiveDashboard {
             ))
             .flex()
             .items_center()
+            .justify_end()
             .min_h(px(24.0))
-            .w_full()
             .px(px(8.0))
+            .mr(px(-8.0))
             .rounded(px(5.0))
-            .bg(rgb(0x22_25_2b))
+            .bg(rgb(ink::RAISED))
             .cursor_pointer()
             .focusable()
             .tab_stop(true)
             .focus(crate::charts::focus_ring)
-            .hover(|style| style.bg(rgb(0x2c_2f_35)))
+            .hover(|style| style.bg(rgb(ink::SELECTED)))
             .track_focus(&stop.focus)
             .anchor_scroll(Some(stop.anchor.clone()))
             .on_key_down(
@@ -410,245 +390,70 @@ impl LiveDashboard {
         inspector: &ChartInspector,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let headings = CHART_DATA_HEADINGS.map(String::from);
-        let mut table = div().min_w(px(720.0)).child(
-            chart_data_row(headings, None)
-                .border_b_1()
-                .border_color(rgb(GRID))
-                .font_weight(gpui::FontWeight::SEMIBOLD),
-        );
-        let text = self.chart_inspector_table_text(panel, inspector, cx);
-        let no_line = text.lines.is_empty();
-        for row in text.lines {
-            table = table.child(Self::chart_inspector_table_row(panel, inspector, row, cx));
-        }
-        if no_line {
-            table = table.child(CHART_DATA_NO_LINE);
-        }
-        if let Some(total) = text.total {
-            table = table.child(Self::chart_inspector_table_row(panel, inspector, total, cx));
-        }
+        let mut headings = CHART_DATA_HEADINGS.map(String::from);
+        headings[1] = self.chart_inspector_selected();
+        let rows = self.chart_inspector_rows(panel, inspector).into_iter();
+        let rows = rows.zip(&inspector.maximum_stops);
+        let rows = rows.map(|(row, stop)| Self::chart_inspector_table_row(panel, row, stop, cx));
 
-        table.my(px(16.0))
+        div()
+            .min_w(px(CHART_DATA_COLUMN_WIDTH * 6.0))
+            .mt(px(8.0))
+            .child(chart_data_row(headings, None, None).text_color(rgb(ink::LABEL)))
+            .children(rows.collect::<Vec<_>>())
     }
 
     /// One row of the table, with the control that holds its maximum where it names a reading.
     fn chart_inspector_table_row(
         panel: &Panel,
-        inspector: &ChartInspector,
         row: ChartDataRow,
+        stop: &ChartDataStop,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let maximum = row.place.map(|place| {
-            let stop = &inspector.maximum_stops[row.stop_index];
-            Self::chart_inspector_maximum(panel, &row.cells[0], place, stop, cx)
-        });
+        let maximum = row
+            .place
+            .map(|place| Self::chart_inspector_maximum(panel, &row.cells[0], place, stop, cx));
 
-        div()
-            .border_b_1()
-            .border_color(rgb(GRID))
-            .child(chart_data_row(row.cells, maximum))
-            .when(!row.detail.is_empty(), |element| {
-                element.child(
-                    div()
-                        .px(px(8.0))
-                        .py(px(6.0))
-                        .text_size(px(12.0))
-                        .text_color(rgb(MUTED))
-                        .debug_selector(|| row.detail.clone())
-                        .child(row.detail),
-                )
-            })
+        chart_data_row(row.cells, Some(row.color), maximum)
+            .border_t_1()
+            .border_color(rgb(ink::HAIRLINE))
     }
 
-    /// What the table of `panel` says: a row for each line the chart shows, then the row of its
-    /// stack's whole where it has one.
-    fn chart_inspector_table_text(
-        &self,
-        panel: &Panel,
-        inspector: &ChartInspector,
-        cx: &gpui::App,
-    ) -> ChartDataTable {
-        let look = self.chart_look(panel);
-        let trends = self.plots.last_width(&panel.id, cx).and_then(|width| {
-            Trends::new(
-                panel,
-                look.inspection,
-                &look.hidden,
-                width,
-                self.files_newest_second()?,
-            )
-        });
-        let index = look.index;
-        let lines = panel.lines.iter().take(CHART_LINES_MAX).enumerate();
-        let lines = lines
-            .filter(|(line_index, _)| self.chart_series_visible(panel, *line_index))
-            .map(|(line_index, line)| {
-                let summary = &inspector.summaries[line_index];
-                let selected = self.chart_line_reading(panel, line_index, index);
+    /// What the table of `panel` says, a row for each line of the chart in the order it draws them.
+    fn chart_inspector_rows(&self, panel: &Panel, inspector: &ChartInspector) -> Vec<ChartDataRow> {
+        let format = self.board_format(&panel.id);
+        let index = self.chart_inspection_index(panel);
+        let lines = 0..panel.lines.len().min(CHART_LINES_MAX);
+        lines
+            .map(|line| {
+                let summary = &inspector.summaries[line];
+                let (value, partial) = self.chart_line_shown(panel, line, index);
+                let selected = chart_data_reading((panel, line, format), value, partial);
                 ChartDataRow {
-                    detail: self.chart_detail(panel, line_index, summary, trends.as_ref()),
-                    cells: chart_data_cells(panel, line, selected, summary),
+                    color: line_color(panel, line, value),
+                    cells: chart_data_cells((panel, line, format), selected, summary),
                     place: summary.maximum.and_then(|maximum| maximum.place),
-                    stop_index: line_index,
                 }
             })
-            .collect();
-        let total = self.chart_inspector_total(panel, inspector);
-        let total = total.map(|total| ChartDataRow {
-            detail: String::new(),
-            cells: chart_data_total_cells(panel, total),
-            place: total.place,
-            stop_index: inspector.summaries.len(),
-        });
-
-        ChartDataTable { lines, total }
-    }
-
-    /// Explain the line at its own scale, even where it stacks on another line.
-    fn chart_detail(
-        &self,
-        panel: &Panel,
-        index: usize,
-        summary: &SampleSummary,
-        trends: Option<&Trends<'_>>,
-    ) -> String {
-        if panel.kind == "timeline" {
-            return String::new();
-        }
-        let line = &panel.lines[index];
-        let unit = line.unit.as_deref().unwrap_or(&panel.unit);
-        let mut parts = Vec::new();
-        if let Some(latest) = self.chart_latest(panel, index) {
-            parts.push(latest);
-        }
-        if panel.places.is_none() && self.files_read_spans() {
-            parts.push(if line.owner.is_some() {
-                "Combined samples are span means".into()
-            } else {
-                "Representative samples (first available in each span)".into()
-            });
-        }
-        if panel.places.is_some() && line.combined.is_some() {
-            parts.push("Combined samples average repeated ticks".into());
-        }
-        if let Some(trends) = trends {
-            let last = trends.mean(line, None);
-            let peak = summary
-                .maximum
-                .and_then(|maximum| maximum.place)
-                .and_then(|place| trends.mean(line, Some(place.wall_second)));
-            if let Some(mean) = &last {
-                parts.push(chart_mean(panel, unit, mean, "Last"));
-            }
-            if peak != last
-                && let Some(mean) = peak
-            {
-                parts.push(chart_mean(panel, unit, &mean, "At peak"));
-            }
-        }
-        parts.join("   ·   ")
-    }
-
-    /// The latest tick can lie beyond the last point drawn. Never call a span that tick.
-    fn chart_latest(&self, panel: &Panel, index: usize) -> Option<String> {
-        let name = self.files_latest_name()?;
-        let newest = name.wall_second;
-        let line = &panel.lines[index];
-        let value = if let Some(owner) = line.owner {
-            let last = owner.latest?;
-            if last.place != name {
-                return Some(format!(
-                    "Last seen at {}",
-                    clock(last.place.wall_second, true)
-                ));
-            }
-            let unit = line.unit.as_deref().unwrap_or(&panel.unit);
-            chart_data_amount(panel, unit, Some(last.value), last.partial)
-        } else if let Some(places) = &panel.places {
-            let last = places.len().checked_sub(1)?;
-            if places[last] != name || super::chart_line_combined(panel, index, Some(last)) {
-                return None;
-            }
-            self.chart_line_reading(panel, index, Some(last))
-        } else {
-            let unit = line.unit.as_deref().unwrap_or(&panel.unit);
-            chart_data_amount(panel, unit, self.files_latest_value(line.machine?), false)
-        };
-        let latest = format!("Latest {value} at {}", clock(newest, true));
-        if self.source() == crate::live_source_mode::SourceMode::Live
-            && let Some(age) = self.files_latest_age()
-        {
-            let age = crate::live_views::chrome::reading_age(age);
-            return Some(format!("{latest} ({age})"));
-        }
-        Some(latest)
+            .collect()
     }
 
     /// The open Data table: its chart and what its table says, or none while none is open.
     #[cfg(feature = "automation")]
-    pub(crate) fn chart_inspector_shown(&self, cx: &gpui::App) -> Option<(&Panel, ChartDataTable)> {
+    pub(crate) fn chart_inspector_shown(&self) -> Option<(&Panel, Vec<ChartDataRow>)> {
         let inspector = self.chart_inspector.as_ref()?;
         let panel = chart_inspector_panel(&self.panels, &inspector.panel_id)?;
 
-        Some((panel, self.chart_inspector_table_text(panel, inspector, cx)))
+        Some((panel, self.chart_inspector_rows(panel, inspector)))
     }
 
-    pub(super) fn chart_series_visible(&self, panel: &Panel, line_index: usize) -> bool {
-        self.hidden.is_empty()
-            || !self
-                .hidden
-                .contains(&crate::live_chart_view::chart_legend_key(panel, line_index))
-    }
-
-    pub(crate) fn chart_tooltip(
-        &self,
-        panel: &Panel,
-        index: Option<usize>,
-        fraction: Option<f32>,
-        cx: &gpui::App,
-    ) -> Option<gpui::Div> {
-        if self.reading_target_source().map(SharedString::as_ref) != Some(panel.id.as_str()) {
-            return None;
-        }
-
-        let second = self.reading_target()?.second;
-        let fraction = fraction?;
-        let indices = (0..panel.lines.len().min(CHART_LINES_MAX))
-            .filter(|line| self.chart_series_visible(panel, *line));
-        let interval =
-            index.and_then(|_| self.tooltip_interval(panel, second, indices.clone().count(), cx));
-        let rows: Vec<_> = indices
-            .map(|line| {
-                let statistics = interval
-                    .as_ref()
-                    .and_then(|span| span.statistics(&panel.lines[line]));
-                (line, statistics)
-            })
-            .collect();
-        let interval = interval.filter(|_| rows.iter().any(|(_, statistics)| statistics.is_some()));
-        let mut tooltip = div()
-            .debug_selector(|| format!("chart-tooltip:{}", panel.id))
-            .w(px(if interval.is_some() {
-                INTERVAL_WIDTH
-            } else {
-                252.0
-            }))
-            .p(px(10.0))
-            .rounded(px(8.0))
-            .shadow_md()
-            .border_1()
-            .border_color(rgb(GRID))
-            .bg(rgb(0x11_12_17))
-            .text_size(px(12.0))
-            .line_height(px(18.0))
-            .child(tooltip_header(second, interval.as_ref()));
-        for (rank, (line_index, statistics)) in rows.into_iter().enumerate() {
-            tooltip =
-                tooltip.child(self.chart_tooltip_row(panel, line_index, index, rank, statistics));
-        }
-
-        Some(self.tooltip_overlay(fraction, tooltip))
+    /// What `line` of `panel` reads at its point `index`, in the words of the table.
+    #[cfg(feature = "automation")]
+    pub(crate) fn chart_point_reading(&self, panel: &Panel, line: usize, index: usize) -> String {
+        let of = (panel, line, self.board_format(&panel.id));
+        let index = Some(index);
+        let partial = chart_line_incomplete(panel, line, index);
+        chart_data_reading(of, chart_line_value(panel, line, index), partial)
     }
 
     /// Lays `tooltip` over the page beside the pointer, or beside the cursor at `fraction` of
@@ -666,288 +471,118 @@ impl LiveDashboard {
             .left(gpui::relative(fraction))
             .child(deferred(overlay))
     }
-
-    fn tooltip_interval<'panel>(
-        &self,
-        panel: &'panel Panel,
-        second: u64,
-        rows: usize,
-        cx: &gpui::App,
-    ) -> Option<Interval<'panel>> {
-        if self.files_read_spans()
-            || self
-                .preview
-                .as_ref()
-                .is_some_and(|preview| preview.retarget_geometry)
-            || !interval_fits(self.viewport_size, rows)
-        {
-            return None;
-        }
-        Interval::at(
-            panel,
-            &self.chart_hidden(panel),
-            self.plots.last_width(&panel.id, cx)?,
-            self.files_newest_second()?,
-            second,
-        )
-    }
-
-    fn chart_tooltip_row(
-        &self,
-        panel: &Panel,
-        line_index: usize,
-        index: Option<usize>,
-        rank: usize,
-        statistics: Option<crate::charts::trend::Statistics>,
-    ) -> gpui::Div {
-        let line = &panel.lines[line_index];
-        let reading = if index.is_some_and(|offset| line.idle_at(offset)) {
-            "Idle".to_owned()
-        } else {
-            self.chart_line_reading(panel, line_index, index)
-        };
-        let row = tooltip_row(crate::charts::color(&line.color), &line.name, &reading);
-        let detail = statistics.map(|stats| {
-            let unit = line.unit.as_deref().unwrap_or(&panel.unit);
-            let mean = super::line_reading(panel, Some(stats.mean), unit);
-            let peak = super::line_reading(panel, Some(stats.peak), unit);
-            let time = clock(stats.second, true);
-            let label = if stats.active_only {
-                "Active mean"
-            } else {
-                "Mean"
-            };
-            let text = format!("{label} {mean}   ·   Peak {peak} at {time}");
-            div()
-                .debug_selector(|| format!("chart-tooltip-stats:{}:{rank}:{text}", panel.id))
-                .pl(px(TOOLTIP_SWATCH + TOOLTIP_GAP))
-                .text_color(rgb(MUTED))
-                .text_size(px(11.0))
-                .line_height(px(15.0))
-                .child(text)
-        });
-        row.children(detail).debug_selector(|| {
-            format!(
-                "chart-tooltip-row:{}:{rank}:{}:{reading}",
-                panel.id, line.name
-            )
-        })
-    }
 }
 
-const INTERVAL_WIDTH: f32 = 316.0;
-
-/// Leave room beside even a centered pointer. In a short window keep all readings
-/// ahead of extra statistics. Allow a second line for long units in the detail.
-fn interval_fits(viewport: gpui::Size<gpui::Pixels>, rows: usize) -> bool {
-    let Some(rows) = rows.to_f32() else {
-        unreachable!("a tooltip has at most sixteen rows");
-    };
-    let padding = 2.0 * TOOLTIP_POINTER_GAP;
-    viewport.width >= px(2.0 * (INTERVAL_WIDTH + padding))
-        && viewport.height >= px(padding + 52.0 + rows * (22.0 + 30.0))
-}
-
-/// The pointer's own second stays distinct from the interval behind the drawn trend.
-fn tooltip_header(second: u64, interval: Option<&Interval<'_>>) -> gpui::Div {
-    div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .pb(px(6.0))
-        .mb(px(4.0))
-        .border_b_1()
-        .border_color(rgb(GRID))
-        .child(
-            div()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(clock(second, true)),
-        )
-        .children(interval.map(|interval| {
-            let first = clock(interval.first, true);
-            let last = clock(interval.first + interval.seconds - 1, true);
-            div()
-                .text_size(px(11.0))
-                .text_color(rgb(MUTED))
-                .child(format!("{} s  ·  {first}–{last}", interval.seconds))
-        }))
-}
-
-/// One series in a tooltip: its swatch, name and value on a line, and the coverage that
-/// qualifies the value, if any, muted on a line under the name.
-fn tooltip_row(color: u32, name: &str, reading: &str) -> gpui::Div {
-    let (value, detail) = split_reading(reading);
-    let headline = div()
-        .flex()
-        .items_center()
-        .gap(px(TOOLTIP_GAP))
-        .child(
-            div()
-                .w(px(TOOLTIP_SWATCH))
-                .h(px(3.0))
-                .flex_shrink_0()
-                .bg(rgb(color)),
-        )
-        .child(
-            div()
-                .debug_selector(|| "tooltip-row-name".into())
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child(name.to_owned()),
-        )
-        .child(
-            div()
-                .flex_shrink_0()
-                .whitespace_nowrap()
-                .child(value.to_owned()),
-        );
-
-    div()
-        .py(px(2.0))
-        .child(headline)
-        .children(detail.map(|detail| {
-            div()
-                .debug_selector(|| "tooltip-row-detail".into())
-                .pl(px(TOOLTIP_SWATCH + TOOLTIP_GAP))
-                .text_size(px(11.0))
-                .line_height(px(15.0))
-                .text_color(rgb(MUTED))
-                .child(detail.to_owned())
-        }))
-}
-
-const TOOLTIP_GAP: f32 = 8.0;
 const TOOLTIP_POINTER_GAP: f32 = 12.0;
-const TOOLTIP_SWATCH: f32 = 12.0;
-
-/// Splits a reading into its value and the coverage that qualifies it, so a long qualifier
-/// sits on a line of its own under the series name and never squeezes the name out.
-fn split_reading(reading: &str) -> (&str, Option<&str>) {
-    let separators = [" · ", " known subtotal"];
-    let Some(at) = separators
-        .iter()
-        .filter_map(|separator| reading.find(separator))
-        .min()
-    else {
-        return (reading, None);
-    };
-    let (value, rest) = reading.split_at(at);
-
-    (value, Some(rest.trim_start_matches(" · ").trim()))
-}
-
-fn chart_mean(panel: &Panel, unit: &str, mean: &Mean, label: &str) -> String {
-    let value = super::line_reading(panel, Some(mean.value), unit);
-    let at = clock(mean.first, true);
-    format!("{label} {} s weighted mean {value} from {at}", mean.seconds)
-}
-
-/// What the Data table's row of `line` says, beside what its selected second reads.
+/// What the Data table's row of `line` of `panel` says, beside what its selected second reads.
+/// The mean of a state's number is no state, so a chart of states gives none.
 fn chart_data_cells(
-    panel: &Panel,
-    line: &crate::data::Line,
+    (panel, line, format): (&Panel, usize, Format),
     selected: String,
     summary: &SampleSummary,
 ) -> [String; 6] {
-    let unit = line.unit.as_deref().unwrap_or(&panel.unit);
-    let available = format!("{} / {}", summary.available, summary.total);
+    let of = (panel, line, format);
+    let available = format!("{} of {}", summary.available, summary.total);
     let available = if summary.partial > 0 {
-        format!("{available} · {} partial", summary.partial)
+        format!("{available}, {} partial", summary.partial)
     } else {
         available
     };
+    let mean = if line_state(panel, line, None).is_some() {
+        String::new()
+    } else {
+        chart_data_reading(of, summary.mean, summary.partial > 0)
+    };
+    let highest = summary.maximum;
+    let value = highest.and_then(|highest| highest.value.to_f32());
+    let highest_reading = if summary.maximum_awaited {
+        "Not looked up".into()
+    } else {
+        chart_data_reading(of, value, highest.is_some_and(|highest| highest.partial))
+    };
 
     [
-        line.name.clone(),
+        panel.lines[line].name.clone(),
         selected,
-        chart_data_amount(panel, unit, summary.mean, summary.partial > 0),
-        chart_data_maximum(panel, unit, summary.maximum),
-        chart_data_read_at(summary.maximum),
+        mean,
+        highest_reading,
+        chart_data_read_at(highest),
         available,
     ]
 }
 
-fn chart_data_amount(panel: &Panel, unit: &str, value: Option<f32>, partial: bool) -> String {
-    let mut reading = super::line_reading(panel, value, unit);
-    if partial && value.is_some() {
-        reading.push_str(if panel.kind == "timeline" {
-            " partial"
-        } else {
-            " subtotal"
-        });
+/// What `line` of `panel` reads at `value`, a sum of only some of its parts where `partial`.
+fn chart_data_reading(
+    (panel, line, format): (&Panel, usize, Format),
+    value: Option<f32>,
+    partial: bool,
+) -> String {
+    let reading = line_state(panel, line, value).unwrap_or_else(|| format.reading(value));
+    chart_data_partial(reading, value.is_some() && partial)
+}
+
+fn chart_data_partial(reading: String, partial: bool) -> String {
+    if partial {
+        return format!("{reading} partial");
     }
     reading
-}
-
-fn chart_data_maximum(panel: &Panel, unit: &str, maximum: Option<SampleMaximum>) -> String {
-    let value = maximum.and_then(|maximum| maximum.value.to_f32());
-    chart_data_amount(
-        panel,
-        unit,
-        value,
-        maximum.is_some_and(|maximum| maximum.partial),
-    )
-}
-
-/// What the Data table's row of a stack's whole says: how far it reached and when, since the rows
-/// of its lines say what each read and a mean of the whole is nothing the chart draws.
-fn chart_data_total_cells(panel: &Panel, total: SampleMaximum) -> [String; 6] {
-    [
-        CHART_DATA_TOTAL.into(),
-        String::new(),
-        String::new(),
-        chart_data_maximum(panel, &panel.unit, Some(total)),
-        chart_data_read_at(Some(total)),
-        String::new(),
-    ]
 }
 
 fn chart_data_read_at(maximum: Option<SampleMaximum>) -> String {
     maximum
         .and_then(|maximum| maximum.place)
-        .map_or_else(String::new, |place| {
-            crate::chart_axes::clock(place.wall_second, true)
-        })
+        .map_or_else(String::new, |place| clock(place.wall_second, true))
 }
 
-/// A row of the table, whose column of when its maximum was read is `maximum` where it has one.
+/// A row of the table, whose name stands beside its line's `color` and whose column of when its
+/// maximum was read is `maximum` where it has one.
 fn chart_data_row(
-    values: [String; 6],
+    cells: [String; 6],
+    color: Option<u32>,
     mut maximum: Option<gpui::Stateful<gpui::Div>>,
 ) -> gpui::Div {
-    let mut row = div().flex().items_center().py(px(8.0));
-    for (column, value) in values.into_iter().enumerate() {
+    let [line, readings @ ..] = cells;
+    let name = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .children(color.map(swatch_area))
+        .child(div().min_w_0().truncate().child(line.clone()));
+    let readings = readings.into_iter().enumerate().map(|(place, reading)| {
         let cell = div()
-            .flex_1()
-            .min_w_0()
-            .px(px(8.0))
-            .debug_selector(|| value.clone());
-        let control = if column == CHART_DATA_READ_AT_COLUMN {
-            maximum.take()
-        } else {
-            None
-        };
-        row = row.child(match control {
-            Some(control) => cell.child(control),
-            None => cell.child(value),
-        });
-    }
+            .w(px(CHART_DATA_COLUMN_WIDTH))
+            .flex()
+            .flex_shrink_0()
+            .justify_end()
+            .debug_selector(|| {
+                let heading = CHART_DATA_HEADINGS[place + 1];
+                format!("chart-data:{line}:{heading}:{reading}")
+            });
+        let hold = maximum
+            .take_if(|_| place + 1 == CHART_DATA_READ_AT_COLUMN)
+            .map(IntoElement::into_any_element);
+        cell.child(hold.unwrap_or_else(|| reading.into_any_element()))
+    });
 
-    row
+    div()
+        .flex()
+        .items_center()
+        .min_h(px(32.0))
+        .child(name)
+        .children(readings.collect::<Vec<_>>())
 }
-
-/// What the table's row of a stack's whole names.
-const CHART_DATA_TOTAL: &str = "Total";
 
 /// The chart of `panels` a table with `panel_id` reads.
 fn chart_inspector_panel<'panels>(
     panels: &'panels [Rc<Panel>],
     panel_id: &str,
 ) -> Option<&'panels Rc<Panel>> {
-    panels.iter().take(16).find(|panel| panel.id == panel_id)
+    panels
+        .iter()
+        .take(BOARD_PANELS_MAX)
+        .find(|panel| panel.id == panel_id)
 }
 
 /// What each line of `panel` read on the chart. A chart keeps readings on either side of its
@@ -995,6 +630,14 @@ fn chart_summaries(panel: &Panel, view: Option<TimeWindow>) -> Vec<SampleSummary
                 Some(owner) => chart_data_named(None, owner.peak.as_ref(), view),
                 None => chart_data_named(maximum, line.edge_peak.as_ref(), view),
             };
+            // No App stands behind an empty Other apps to name a peak, and its zero is measured.
+            if maximum.is_none() && available > 0 && sum == 0.0 {
+                maximum = Some(SampleMaximum {
+                    value: 0.0,
+                    place: None,
+                    partial: partial > 0,
+                });
+            }
             let mean = if available == 0 {
                 None
             } else {
@@ -1003,6 +646,7 @@ fn chart_summaries(panel: &Panel, view: Option<TimeWindow>) -> Vec<SampleSummary
             SampleSummary {
                 mean,
                 maximum,
+                maximum_awaited: line.owner.is_some() && maximum.is_none() && available > 0,
                 available,
                 partial,
                 total,
@@ -1020,53 +664,6 @@ fn chart_summaries_on_plot(panel: &Panel, index: usize) -> bool {
             .is_some_and(|position| crate::time_range::on_plot(*position)),
         _ => true,
     }
-}
-
-/// How far the whole of `panel`'s stack reached in `view`, where a line of it names that: the
-/// highest of what that line names and of what its lines add up to at each reading. No row of a
-/// line can say it, since each keeps to its own readings.
-fn chart_stack_total(panel: &Panel, view: Option<TimeWindow>) -> Option<SampleMaximum> {
-    let lines: Vec<&crate::data::Line> = panel
-        .lines
-        .iter()
-        .take(CHART_LINES_MAX)
-        .filter(|line| crate::charts::stacked(panel, line))
-        .collect();
-    let extremes = lines.iter().find_map(|line| line.extremes.as_ref())?;
-    let count = lines.iter().map(|line| line.values.len()).max()?;
-    // A summary keeps the mean of each layer. What the means add up to is not
-    // how far the stack reached, so only its named stack reach measures a total.
-    let summaries = lines.iter().any(|line| line.layer.is_some());
-
-    let mut maximum = None;
-    for index in 0..count {
-        let added = if summaries {
-            None
-        } else {
-            chart_stack_total_reading(&lines, index)
-        };
-        let partial = lines.iter().any(|line| line.loss(index).is_some());
-        let reading = chart_data_highest(panel, Some(extremes), index, added, view, partial);
-        maximum = chart_data_higher(maximum, reading);
-    }
-
-    chart_data_named(maximum, panel.edge_total.as_ref(), view)
-}
-
-/// What `lines` add up to at `index`, or `None` where any of them read nothing there, since a sum
-/// that left one out would read less than the stack did.
-fn chart_stack_total_reading(lines: &[&crate::data::Line], index: usize) -> Option<f32> {
-    let mut added = 0.0_f32;
-    for line in lines {
-        added += line
-            .values
-            .get(index)
-            .copied()
-            .flatten()
-            .filter(|value| value.is_finite())?;
-    }
-
-    Some(added)
 }
 
 /// The higher of `value` and what `extremes` name at `index`, and the reading that read it, among
@@ -1149,47 +746,11 @@ fn chart_data_higher(
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Context, Render, TestAppContext, Window, div, prelude::*, px};
-
     use crate::chart_axes::TimeWindow;
     use crate::data::{LineReach, Peak};
+    use crate::live_board_format::Format;
 
-    use super::{
-        SampleMaximum, SampleSummary, chart_data_cells, chart_stack_total, chart_summaries,
-        split_reading, tooltip_row,
-    };
-
-    struct Probe;
-
-    impl Render for Probe {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .debug_selector(|| "probe-tooltip".into())
-                .w(px(252.0))
-                .p(px(10.0))
-                .text_size(px(12.0))
-                .child(tooltip_row(
-                    0x00f2_cc0c,
-                    "rustc",
-                    "44.4 W known subtotal · 5 measured · 3 unavailable",
-                ))
-        }
-    }
-
-    #[gpui::test]
-    fn a_long_reading_keeps_the_series_name_and_stays_inside_the_tooltip(cx: &mut TestAppContext) {
-        // Goal: coverage text under a series never squeezes its name out or spills past the
-        // tooltip, as it did when the whole reading shared the name's line. Method: lay out a
-        // 252 pixel tooltip with a long reading and measure the name, detail and tooltip.
-        let (_, cx) = cx.add_window_view(|_, _| Probe);
-        let tooltip = cx.debug_bounds("probe-tooltip").unwrap();
-        let name = cx.debug_bounds("tooltip-row-name").unwrap();
-        let detail = cx.debug_bounds("tooltip-row-detail").unwrap();
-
-        assert!(name.size.width >= px(60.0), "{name:?}");
-        assert!(detail.right() <= tooltip.right(), "{detail:?} {tooltip:?}");
-        assert!(detail.top() >= name.bottom());
-    }
+    use super::{SampleMaximum, SampleSummary, chart_data_cells, chart_summaries};
 
     /// A reading of no run, read at `second`.
     fn place_at(second: u64) -> Peak {
@@ -1220,7 +781,7 @@ mod tests {
     /// A panel of one line, its second sample said to reach 95 at wall second 9,000.
     fn reaching_panel(stack: bool) -> crate::data::Panel {
         let mut panel: crate::data::Panel = serde_json::from_value(serde_json::json!({
-            "id": "cpu", "title": "CPU", "unit": "%", "kind": "line", "stack": stack,
+            "id": "cpu", "title": "CPU", "unit": "%", "stack": stack,
             "lines": [{"name": "All cores", "color": "#5794f2", "values": [10.0, 20.0]}]}))
         .unwrap();
         panel.lines[0].extremes = Some(vec![
@@ -1247,11 +808,11 @@ mod tests {
         panel.lines[0].losses.push((0, partial));
 
         let summaries = chart_summaries(&panel, panel.window);
-        let cells = chart_data_cells(&panel, &panel.lines[0], String::new(), &summaries[0]);
+        let cells = chart_data_cells((&panel, 0, Format::Percent), String::new(), &summaries[0]);
 
-        assert_eq!(cells[2], "0% subtotal");
-        assert_eq!(cells[3], "0% subtotal");
-        assert_eq!(cells[5], "1 / 1 · 1 partial");
+        assert_eq!(cells[2], "0% partial");
+        assert_eq!(cells[3], "0% partial");
+        assert_eq!(cells[5], "1 of 1, 1 partial");
     }
 
     #[test]
@@ -1267,29 +828,11 @@ mod tests {
         panel.lines[0].losses.push((0, partial));
 
         let summaries = chart_summaries(&panel, panel.window);
-        let cells = chart_data_cells(&panel, &panel.lines[0], String::new(), &summaries[0]);
+        let cells = chart_data_cells((&panel, 0, Format::Percent), String::new(), &summaries[0]);
 
-        assert_eq!(cells[2], "10% subtotal");
+        assert_eq!(cells[2], "10% partial");
         assert_eq!(cells[3], "20%");
-        assert_eq!(cells[5], "2 / 3 · 1 partial");
-    }
-
-    #[test]
-    fn the_stack_maximum_keeps_a_partial_contribution_at_its_peak() {
-        // Goal: a stack's Total row cannot turn a subtotal into a complete maximum.
-        // Method: lose one contributor on the bottom line when the stack reaches 95%.
-        let mut panel = stacked_panel();
-        let partial = recording_files::read::Evidence {
-            measured: 1,
-            missing: 1,
-            ..Default::default()
-        };
-        panel.lines[0].losses.push((1, partial));
-
-        let maximum = chart_stack_total(&panel, REACHING_VIEW).unwrap();
-        let cells = super::chart_data_total_cells(&panel, maximum);
-
-        assert_eq!(cells[3], "95% subtotal");
+        assert_eq!(cells[5], "2 of 3, 1 partial");
     }
 
     #[test]
@@ -1300,12 +843,9 @@ mod tests {
         let panel = reaching_panel(false);
         let summaries = chart_summaries(&panel, REACHING_VIEW);
 
-        let cells = chart_data_cells(&panel, &panel.lines[0], String::new(), &summaries[0]);
+        let cells = chart_data_cells((&panel, 0, Format::Percent), String::new(), &summaries[0]);
 
-        assert_eq!(
-            cells[3],
-            crate::live_chart_view::line_reading(&panel, Some(95.0), &panel.unit)
-        );
+        assert_eq!(cells[3], "95%");
         assert_eq!(cells[4], crate::chart_axes::clock(9_000, true));
     }
 
@@ -1338,6 +878,24 @@ mod tests {
         assert_eq!(maxima.map(read_at), [Some(9_000), Some(9_000)]);
         assert_eq!(held[0].map(|place| place.wall_second), Some(9_000));
         assert_eq!(held[1], Some(name));
+    }
+
+    #[test]
+    fn an_app_s_highest_that_nobody_looked_up_is_not_called_missing() {
+        // Goal: an App with readings never says it has none because its highest was not found.
+        // Method: a line of an App without a highest, once with readings and once with none.
+        let mut read = reaching_panel(false);
+        read.lines[0].owner = Some(crate::data::OwnerData::default());
+        let mut unread = read.clone();
+        unread.lines[0].values.fill(None);
+
+        let [awaited, missing] = [&read, &unread].map(|panel| {
+            let summaries = chart_summaries(panel, REACHING_VIEW);
+            chart_data_cells((panel, 0, Format::Percent), String::new(), &summaries[0])
+        });
+
+        assert_eq!(awaited[3], "Not looked up");
+        assert_eq!(missing[3], "No reading");
     }
 
     #[test]
@@ -1447,7 +1005,7 @@ mod tests {
     /// naming its reading.
     fn clocked_panel(first: u64, values: &[Option<f32>]) -> crate::data::Panel {
         let mut panel: crate::data::Panel = serde_json::from_value(serde_json::json!({
-            "id": "cpu", "title": "CPU", "unit": "%", "kind": "line",
+            "id": "cpu", "title": "CPU", "unit": "%",
             "lines": [{"name": "All cores", "color": "#5794f2", "values": values}]}))
         .unwrap();
         let window = TimeWindow { first, span: 900 };
@@ -1465,119 +1023,6 @@ mod tests {
         );
         panel.places = Some(seconds.map(place_at).collect());
         panel
-    }
-
-    #[test]
-    fn a_spike_has_a_completed_weighted_mean_and_an_independent_peak() {
-        // 1,005..1,020 is one aligned span on this plot. The next span is still open.
-        let mut values = [Some(20.0); 21];
-        values[11..14].fill(Some(100.0));
-        let panel = clocked_panel(121, &values);
-        let line = &panel.lines[0];
-        let inspection = crate::live_chart_view::chart_inspection(&panel, None);
-        let trends = super::Trends::new(&panel, inspection, &[], px(270.0), 1020).unwrap();
-
-        let summaries = chart_summaries(&panel, panel.window);
-        let peak = summaries[0].maximum.unwrap();
-        assert_eq!(peak.value.to_bits(), 100.0_f64.to_bits());
-        assert_eq!(peak.place, Some(place_at(1011)));
-        let last = trends.mean(line, None).unwrap();
-        assert_eq!(last.first, 1005);
-        assert_eq!(last.seconds, 15);
-        assert_eq!(last.value.to_bits(), 36.0_f32.to_bits());
-        assert_eq!(trends.mean(line, Some(1011)), Some(last));
-        assert_eq!(trends.mean(line, Some(1020)), None);
-        // A rounded window can extend past the last tick of a growing summary.
-        let growing = super::Trends::new(&panel, inspection, &[], px(270.0), 1018).unwrap();
-        assert_eq!(growing.mean(line, Some(1011)), None);
-    }
-
-    #[test]
-    fn interval_details_leave_room_for_the_pointer_and_every_series() {
-        // Nine Apps fit vertically but not beside the pointer. The disk chart has
-        // sixteen series, which fit across a wide window but need more height.
-        let fits =
-            |width, height, rows| super::interval_fits(gpui::size(px(width), px(height)), rows);
-        assert!(!fits(600.0, 600.0, 9));
-        assert!(!fits(1200.0, 500.0, 16));
-        assert!(fits(1200.0, 700.0, 9));
-        assert!(fits(1200.0, 1000.0, 16));
-    }
-
-    #[test]
-    fn hovering_beside_a_spike_gives_its_first_second_and_the_mean_of_just_that_span() {
-        // Put a higher value outside the span and visit the low second after a three-tick peak.
-        let mut values = [Some(20.0); 21];
-        values[4] = Some(110.0);
-        values[11..14].fill(Some(100.0));
-        let panel = clocked_panel(121, &values);
-        let interval = super::Interval::at(&panel, &[], px(270.0), 1020, 1014).unwrap();
-        let stats = interval.statistics(&panel.lines[0]).unwrap();
-        assert_eq!(stats.mean.to_bits(), 36.0_f32.to_bits());
-        assert_eq!(stats.peak.to_bits(), 100.0_f32.to_bits());
-        assert_eq!(stats.second, 1011);
-        assert!(super::Interval::at(&panel, &[], px(270.0), 1018, 1014).is_none());
-        assert!(super::Interval::at(&panel, &[], px(270.0), 1020, 1004).is_none());
-    }
-
-    #[test]
-    fn hovering_never_calls_an_average_or_a_fragment_an_exact_peak() {
-        // Alter one tick away from the pointer. A measured zero still has a peak of zero.
-        let mut panel = clocked_panel(121, &[Some(0.0); 21]);
-        let statistics = |panel: &crate::data::Panel| {
-            super::Interval::at(panel, &[], px(270.0), 1020, 1014)?.statistics(&panel.lines[0])
-        };
-        assert_eq!(
-            statistics(&panel).unwrap().peak.to_bits(),
-            0.0_f32.to_bits()
-        );
-        let mut combined = vec![false; 21];
-        combined[11] = true;
-        panel.lines[0].combined = Some(combined.into());
-        assert!(statistics(&panel).is_none());
-        panel.lines[0].combined = None;
-        panel.lines[0].values[11] = None;
-        assert!(statistics(&panel).is_none());
-        panel.lines[0].values[11] = Some(0.0);
-        panel.places = None;
-        assert!(statistics(&panel).is_none());
-    }
-
-    #[test]
-    fn idle_time_qualifies_the_mean_and_lost_evidence_withholds_it() {
-        // A monitored idle tick has no frequency. A subtotal cannot establish a peak.
-        let mut panel = clocked_panel(121, &[Some(10.0); 21]);
-        panel.lines[0].values[10] = None;
-        panel.lines[0].idle.push(10);
-        let interval = super::Interval::at(&panel, &[], px(270.0), 1020, 1014).unwrap();
-        let statistics = interval.statistics(&panel.lines[0]).unwrap();
-        assert!(statistics.active_only);
-        assert_eq!(statistics.mean.to_bits(), 10.0_f32.to_bits());
-        let lost = recording_files::read::Evidence {
-            missing: 1,
-            ..Default::default()
-        };
-        panel.lines[0].losses.push((12, lost));
-        let interval = super::Interval::at(&panel, &[], px(270.0), 1020, 1014).unwrap();
-        assert!(interval.statistics(&panel.lines[0]).is_none());
-    }
-
-    #[test]
-    fn a_gap_or_change_of_run_cannot_complete_a_mean() {
-        // Break the span once with a hole and once with a different recording run.
-        for change_run in [false, true] {
-            let mut panel = clocked_panel(121, &[Some(20.0); 21]);
-            if change_run {
-                let mut segments = vec![0; 21];
-                segments[11..].fill(1);
-                panel.segments = Some(segments);
-            } else {
-                panel.lines[0].values[11] = None;
-            }
-            let inspection = crate::live_chart_view::chart_inspection(&panel, None);
-            let trends = super::Trends::new(&panel, inspection, &[], px(270.0), 1020).unwrap();
-            assert_eq!(trends.mean(&panel.lines[0], None), None);
-        }
     }
 
     #[test]
@@ -1703,148 +1148,5 @@ mod tests {
 
         assert_eq!(highest(&summaries[0]), Some(95.0));
         assert_eq!(read_at(summaries[0].maximum), Some(1_005));
-    }
-
-    /// A stack of two lines a second apart, the second naming the stack's reach at its second
-    /// point.
-    fn stacked_panel() -> crate::data::Panel {
-        let mut panel = reaching_panel(true);
-        let mut top = panel.lines[0].clone();
-        top.name = "Top".into();
-        top.values = vec![Some(5.0), Some(1.0)];
-        panel.lines[0].extremes = None;
-        panel.lines.push(top);
-
-        panel
-    }
-
-    #[test]
-    fn a_stacks_total_is_the_highest_it_reached_at_one_reading() {
-        // Goal: a memory or power spike is a spike of the whole stack, which no line's row can
-        // give.
-        // Method: a stack whose top line names a reach past what its lines add up to, and read the
-        // total.
-        let total = chart_stack_total(&stacked_panel(), REACHING_VIEW);
-
-        assert_eq!(total.map(|total| total.value), Some(95.0));
-        assert_eq!(read_at(total), Some(9_000));
-    }
-
-    #[test]
-    fn a_stacks_total_adds_up_its_lines_where_they_read_past_what_it_names() {
-        // Goal: a stretch's reach leaves out the reading a chart draws, so the higher of the two is
-        // what the stack reached.
-        // Method: a stack whose lines add up past the reach it names, and read the total.
-        let mut panel = stacked_panel();
-        panel.lines[0].values = vec![Some(100.0), Some(20.0)];
-
-        let total = chart_stack_total(&panel, REACHING_VIEW);
-
-        assert_eq!(total.map(|total| total.value), Some(105.0));
-    }
-
-    #[test]
-    fn a_stacks_total_adds_up_one_reading_and_never_separate_maxima() {
-        // Goal: lines that peak at different moments never stacked that high, so the total is the
-        // highest any one reading added up to.
-        // Method: two lines that peak at different readings, and read the total.
-        let mut panel = stacked_panel();
-        panel.lines[0].values = vec![Some(10.0), Some(20.0)];
-        panel.lines[1].values = vec![Some(15.0), Some(1.0)];
-        panel.lines[1].extremes = Some(vec![None, None]);
-
-        let total = chart_stack_total(&panel, REACHING_VIEW);
-
-        assert_eq!(total.map(|total| total.value), Some(25.0));
-    }
-
-    #[test]
-    fn a_stacks_total_adds_up_no_reading_a_line_of_it_missed() {
-        // Goal: a sum that left a line out would read a total the stack never read.
-        // Method: a stack whose larger sum lacks one of its lines, and read the total.
-        let mut panel = stacked_panel();
-        panel.lines[0].values = vec![None, Some(20.0)];
-        panel.lines[1].values = vec![Some(50.0), Some(1.0)];
-        panel.lines[1].extremes = Some(vec![None, None]);
-
-        let total = chart_stack_total(&panel, REACHING_VIEW);
-
-        assert_eq!(total.map(|total| total.value), Some(21.0));
-    }
-
-    #[test]
-    fn a_guide_line_adds_nothing_to_its_stacks_total() {
-        // Goal: installed memory is drawn over the stack and is no layer of it, so it is no part of
-        // what the stack reached.
-        // Method: a stack with a far higher line taken out of it, and read the total.
-        let mut panel = stacked_panel();
-        let mut guide = panel.lines[0].clone();
-        guide.name = "Guide".into();
-        guide.stack = Some(false);
-        guide.values = vec![Some(1000.0), Some(1000.0)];
-        panel.lines.push(guide);
-
-        let total = chart_stack_total(&panel, REACHING_VIEW);
-
-        assert_eq!(total.map(|total| total.value), Some(95.0));
-    }
-
-    #[test]
-    fn a_stacks_total_keeps_to_the_window() {
-        // Goal: the total says what the chart in view reached, as each line's row does.
-        // Method: readings off the plot, a hair before the window and in it, the first two adding
-        // up to more, and read the total.
-        let mut panel = clocked_panel(1002, &[Some(90.0), Some(2.0), Some(3.0)]);
-        let mut top = panel.lines[0].clone();
-        top.name = "Top".into();
-        top.values = vec![Some(90.0), Some(50.0), Some(1.0)];
-        top.extremes = Some(vec![None, None, None]);
-        panel.lines.push(top);
-        panel.stack = Some(true);
-
-        let total = chart_stack_total(&panel, panel.window);
-
-        assert_eq!(total.map(|total| total.value), Some(4.0));
-        assert_eq!(read_at(total), Some(1002));
-    }
-
-    #[test]
-    fn a_chart_without_a_stack_or_a_named_reach_has_no_total() {
-        // Goal: only a stack that says how far it reached has a total to give.
-        // Method: a chart of lines on their own, and a stack that names no reach.
-        let mut stack = stacked_panel();
-        stack.lines[1].extremes = None;
-
-        assert_eq!(
-            chart_stack_total(&reaching_panel(false), REACHING_VIEW),
-            None
-        );
-        assert_eq!(chart_stack_total(&stack, REACHING_VIEW), None);
-    }
-
-    #[test]
-    fn splits_a_reading_from_the_coverage_that_qualifies_it() {
-        // Goal: the tooltip puts a long coverage note under the series, not beside it.
-        // Method: split each reading form the charts produce.
-        assert_eq!(
-            split_reading("44.4 W known subtotal · 5 measured · 3 unavailable"),
-            (
-                "44.4 W",
-                Some("known subtotal · 5 measured · 3 unavailable")
-            )
-        );
-        assert_eq!(
-            split_reading("2.5 MiB/s · known subtotal · 5 measured · 1 unavailable"),
-            (
-                "2.5 MiB/s",
-                Some("known subtotal · 5 measured · 1 unavailable")
-            )
-        );
-        assert_eq!(
-            split_reading("3 W · coverage unavailable"),
-            ("3 W", Some("coverage unavailable"))
-        );
-        assert_eq!(split_reading("Unavailable"), ("Unavailable", None));
-        assert_eq!(split_reading("12.5 W"), ("12.5 W", None));
     }
 }

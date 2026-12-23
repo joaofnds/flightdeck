@@ -14,7 +14,9 @@ use crate::live_plot::{Frame, Look};
 
 #[path = "live_plot_glide_layer.rs"]
 mod layer;
-pub(crate) use layer::{NativeLayer, window_view};
+pub(crate) use layer::NativeLayer;
+#[cfg(feature = "automation")]
+pub(crate) use layer::window_view;
 
 /// How many times a second a moving chart steps at most. Each step has macOS put the window
 /// together again, whose cost grows with the steps: about 4% of a core at 20, and 6% at 30.
@@ -256,7 +258,7 @@ impl Turn {
             crate::chart_axes::time_ticks(self.time, f32::from(width))
         };
         let scene = Scene {
-            labels: crate::chart_axes::TimeLook::of(subject.panel).labels(&ticks, f32::from(width)),
+            labels: crate::chart_axes::time_labels(&ticks, f32::from(width)),
             subject: Subject {
                 grid: &ticks,
                 ..*subject
@@ -297,6 +299,7 @@ impl gpui::Global for Covers {}
 pub(crate) struct Cover(Rc<Cell<u32>>);
 
 impl Cover {
+    #[cfg(any(test, feature = "automation"))]
     pub(crate) fn raise(cx: &mut App) -> Self {
         let count = Rc::clone(&cx.default_global::<Covers>().0);
         count.set(count.get() + 1);

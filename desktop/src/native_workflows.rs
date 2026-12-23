@@ -7,7 +7,6 @@ use gpui::{Context, Entity};
 
 use crate::live_dashboard::{Clock, LiveDashboard};
 use crate::live_request::Request;
-use crate::native_input::TextInput;
 
 gpui::actions!(
     flightdeck_native,
@@ -49,17 +48,8 @@ fn create_dashboard_with(
     cx: &mut gpui::App,
     build: impl FnOnce(&mut Context<LiveDashboard>) -> LiveDashboard,
 ) -> Entity<LiveDashboard> {
-    let search = gpui::AppContext::new(cx, |cx| {
-        TextInput::new(crate::live_app_views::APP_SEARCH_FIELD, cx)
-    });
     let entity = gpui::AppContext::new(cx, |cx| {
         let mut dashboard = build(cx);
-        dashboard.settings.animate_fans = crate::live_launch::animate_fans(cx);
-        cx.observe(&search, |dashboard, search, cx| {
-            dashboard.app_search_changed(&search, cx);
-        })
-        .detach();
-        dashboard.app_list.search = Some(search);
         dashboard.board_find_begin(cx);
         dashboard
     });
@@ -136,7 +126,6 @@ type PromptPoll = Box<dyn FnMut() -> Poll<Result<Option<Vec<PathBuf>>, String>>>
 
 #[derive(Default)]
 pub struct NativeControls {
-    pub alternative_page: u16,
     prompt: Option<PromptPoll>,
     opening: Option<Opening>,
     pub notice: Option<String>,
@@ -198,7 +187,7 @@ impl LiveDashboard {
                 .role(gpui::Role::Status)
                 .accessibility_id("flightdeck.native-notice")
                 .aria_label(notice.clone())
-                .px(gpui::px(24.0))
+                .px(gpui::px(12.0))
                 .py(gpui::px(4.0))
                 .text_color(gpui::rgb(crate::charts::MUTED))
                 .child(notice.clone())
@@ -210,7 +199,7 @@ impl LiveDashboard {
                 .role(gpui::Role::Status)
                 .accessibility_id("flightdeck.collector-status")
                 .aria_label(status.clone())
-                .px(gpui::px(24.0))
+                .px(gpui::px(12.0))
                 .py(gpui::px(4.0))
                 .flex()
                 .gap(gpui::px(12.0))
@@ -218,7 +207,7 @@ impl LiveDashboard {
                 .child(gpui::div().flex_1().min_w_0().child(status));
             if retry {
                 collector = collector.child(
-                    crate::live_controls::control("Retry recording")
+                    crate::live_controls::action("Retry recording")
                         .accessibility_id("flightdeck.retry-collector")
                         .on_click(cx.listener(|_, _, _, cx| {
                             crate::live_launch::retry_collector(cx);

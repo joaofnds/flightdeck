@@ -1,7 +1,7 @@
 # Flightdeck desktop
 
 The Rust/GPUI desktop client draws every page from the recording's files through the
-`recording_files` crate. Its visual reference is the approved web prototype v30. The UI has its own Cargo workspace
+`recording_files` crate. The UI has its own Cargo workspace
 and lockfile; the recording backend is a local path dependency.
 The [architecture guide](../docs/architecture.md) maps the processes and reading
 paths, explains window restoration and links each responsibility to its source.
@@ -12,8 +12,8 @@ just dev
 
 `just dev` builds the helpers and the app, packages them, checks the bundle and opens it,
 with the tools `mise.toml` pins, as the [build instructions](../CONTRIBUTING.md#native-desktop-app)
-describe. The bundle contains the app, its helpers `collector` and `recording_build`, and
-artwork. Packaging fails if a helper is missing. The bundle can move outside the checkout.
+describe. The bundle contains the app and its helpers `collector` and
+`recording_build`. Packaging fails if a helper is missing. The bundle can move outside the checkout.
 
 Every launch records through one recording process, the collector, which the app starts as
 `collector --files PATH --until-input-ends`, so the process also ends when the app does. A
@@ -65,8 +65,8 @@ whose socket path is longer than macOS allows. Remove the folder once the app ha
 just desktop-automation
 target/debug/flightctl --start /tmp/fd --command help
 target/debug/flightctl --socket /tmp/fd/control.sock \
-  --command 'navigate battery' --command state \
-  --command 'screenshot /tmp/fd/battery.png' --command quit
+  --command 'navigate power-dashboard' --command state \
+  --command 'screenshot /tmp/fd/power.png' --command quit
 ```
 
 Starting the binary by hand, `flightdeck --files FILES --preferences FOLDER --control SOCKET`, does
@@ -76,14 +76,10 @@ the same.
 health and retry availability as shown in the window, the
 viewport, the scroll position, Settings state and animation counters. Under `plot_axes`, each
 drawn plot reports its fixed `left` and `right` edges in window points and the last painted
-`limits` of each value axis as `[minimum, maximum]`. Under `incident`,
-`sequence` identifies the latest selection, `active` and `pending` describe the worker and
-`status` gives its display text. `replaced` counts pending selections superseded before
-they ran. `discarded_pages` counts pages completed for obsolete requests.
+`limits` of each value axis as `[minimum, maximum]`.
 
 After navigation, wait until `files_work.published` matches the requested route and
-`files_work.pending` is false before reading the new page. This includes the chart check
-after process group coverage arrives. Check `error` if the page fails to load.
+`files_work.pending` is false before reading the new page. Check `error` if the page fails to load.
 `worker_reads` counts page jobs started and `watch_joins` counts waits for stopped
 file watchers. Both counters cover the whole app process. The app checks that both
 operations run off the main thread.
@@ -100,26 +96,20 @@ app puts no item in the menu bar until `menu-bar` puts it there and answers whet
 the bar and the titles of its menu. `menu-bar click` clicks the item as a left click does, and
 `menu-bar pick TITLE` picks an item of its menu, such as `menu-bar pick Quit Flightdeck`. Each
 reaches the app through the item's own button and menu, and one that shows the window answers
-once macOS reports it shown. `rows` lists the page's rows, which
-`reveal ROW_KEY` scrolls to the top. `page` answers what the page shows as data, so reading a
-chart, a ranking or a card takes no screenshot: the range and the second the window shows,
-then every row in the window's order, each with its `key`, its `kind` and what its view draws.
-A row's `charts` give each chart's reading and each line's reading at the shown second, its
-`readings` give a card's labelled readings, and its `rankings` give each ranking card's Apps
-in the card's order. A row of the process group table gives the group's name, its instances,
-null where macOS refuses its processes and gives only their coalition's totals,
-and each column's reading. The open App picker answers its search, the line beside it and its
-headings in one row, then a row for each App it lists, with the App's key under `app`. The open
-Process group picker answers its `choices`. While a chart's Data table is open, `table` gives
-its chart, headings and rows. A row's `cells` distinguish the selected value, sample mean and
-peak. Its `detail` gives the latest reading and its age in Live, describes what a sample
-represents and gives the completed time-weighted means when available. `highest_second` gives
-the peak's wall second. `highest_tick` also names its `run` (16 bytes), `part` and `tick` so two
-readings in the same `second` can be told apart. Both are null without an identified peak.
-`chart PANEL_ID` answers every point the chart of that `id` draws across the range: the seconds
-it stands for and each line's reading there, in the order of `lines`. A chart of states answers
-each of its cells the same way. It refuses a chart no row of the page draws, such as one inside
-a folded section.
+once macOS reports it shown.
+
+`page` answers what the page shows as data, so reading a graph, the table or a card takes no
+screenshot: the range and the second the window shows, then the dashboard under `board`. Its
+`modules` say where each module stands, its `charts` give each graph's reading, lines and facts at
+the shown second, and its `apps` the table of Apps, with the row of each App, program and process
+the table lists. The other modules answer under names of their own, which the sections on them
+below give, each null where the page has no such module. While a graph's Data table is open, `table`
+gives its chart, headings and rows. A row's `highest_second` gives the wall second of the line's
+highest reading. `highest_tick` also names its `run` (16 bytes), `part` and `tick` so two readings
+in the same `second` can be told apart. Both are null without an identified highest reading.
+`chart PANEL_ID` answers every point the graph of that `id` draws across the range: the seconds
+it stands for and each line's reading there, in the order of `lines`. A graph of states answers
+each of its cells the same way. It refuses a graph the page does not place.
 
 `reduce-motion on` stops live chart motion in the driven app. `reduce-motion off` restores
 the macOS preference. Neither command changes system settings. In `state`, `reduce_motion`
@@ -131,36 +121,27 @@ chart leaves the list. `gliding` gives the points left to travel now for each li
 macOS layer carries, which requests no animation frame. The window draws every step itself
 while the pointer is over a chart or something lies over the page.
 A named action does what a press on its control does and takes no coordinates. While Settings
-or the process search stands in the page's place the window draws none of the page's rows, so
-`page` lists none, `chart` refuses, and an action on the page refuses and names the command
-that leaves. `picker app` and `picker process-group` open a picker of the Apps page, and refuse
-on a page that shows no such picker, and `picker none` closes whichever is open. Over the open
-App picker, `search-apps TEXT` leaves the search field holding the text,
-`sort-apps COLUMN` presses a heading, so a second press on the column the Apps are sorted by
-turns the order around, and `open-app APP_KEY` presses the row of the App with that key. On
-a dashboard the three work the table of Apps the page shows, whose columns are `app`, `cpu`,
-`memory`, `disk`, `power` and `processes`. There `open-app` opens the App into its programs,
-or into its processes where it is one program, and closes it, `open-program PROGRAM_KEY`
-does so for the row of a program whose key `page` gives under `program`, `search-apps` fills
-the table's Find field, and `list apps` and `list programs` press the table's two lists.
+or the process search stands in the page's place the window draws none of the page, so `chart`
+refuses, and an action on the page refuses and names the command that leaves. The table of Apps
+takes `sort-apps COLUMN`, which presses a heading, so a second press on the column the Apps are
+sorted by turns the order around. The columns are `app`, `cpu`, `memory`, `disk`, `power` and
+`processes`. `open-app APP_KEY` opens the App with that key into its programs, or into its
+processes where it is one program, and closes it, `open-program PROGRAM_KEY` does so for the row of
+a program whose key `page` gives under `program`, `search-apps TEXT` leaves the table's Find field
+holding the text, and `list apps` and `list programs` press the table's two lists.
 `single-out APP_KEY` presses the App's name, so the graphs by App color it alone, a second
 one on the same App or `single-out none` shows them all again, and `page` gives its key
-under `singled`. On a dashboard `page` answers one row, with each chart's reading, lines and
-facts under `charts`, and the table's list, order, search and rows under `apps`, where
-`depth` counts the rows opened over a row and `process` gives the key of a process.
-`pick-process-group GROUP_KEY` shows the histories of the group with the key its row answers
-under `group`, and `pick-process-group all` shows every group again.
-`open-ranked-app APP_KEY` presses the row of the App with that key in a ranking card the page
-shows, which opens that App on Apps at the second the ranking read.
-`process find` presses Find process on Apps, or Processes on a dashboard's table, and
+under `singled`. In the table's report `depth` counts the rows opened over a row and `process`
+gives the key of a process.
+`process find` presses Processes on the table, and
 `process of PROCESS_KEY` presses the table's row of a process, which opens the search at its
-card. While the process search is open `page` answers under `process` the stretch it
+card. While the search is open `page` answers under `process` the stretch it
 searches, its text, the controls it shows, then its notice, the results it lists or the card
 of the process picked from them. `process search TEXT` leaves the search field holding the
 text, `process open PROCESS_KEY` presses the result with the key it answers under `process`,
 and `process` with a word of `controls` presses that control: `apps` goes back to the page
-behind, `results` to the results, `whole-range` searches past the held second, `all-groups`
-past the picked group, and `retry` reads again.
+behind, `results` to the results, `whole-range` searches past the held second, and `retry`
+reads again.
 
 With a second held, `page` reports the process card's `process.detail.memory`.
 `resident` and `footprint` give the displayed readings. `resident_bytes` and
@@ -180,17 +161,16 @@ For a single process sample, `process.detail.transfer` reports disk writes,
 the number of matched connections and measured bytes left unattributed in
 each direction. Unavailable totals stay unavailable. The reply never includes
 peers or connection intervals. The [six-hour replay](../docs/sensitive-detail.md#c7-six-hour-transfer-replay)
-opens a day of history and holds the highest Send reading in the Network
-throughput table before opening process search.
+opens a day of history and holds the highest reading of what the Mac sent in the Network graph's
+Data table before opening the process search.
 
-`section SECTION open|closed` unfolds or folds the section with that id, which its row answers
-under `section`. `line PANEL_ID hidden|shown LINE_NAME` hides or shows a line of a chart.
-`table PANEL_ID` opens a chart's Data table and `table none` closes it, and over the open table
-`hold-highest ROW_NAME` holds the second the row's highest reading was read at.
+`table PANEL_ID` opens a graph's Data table, as a press on the graph's title does, and `table none`
+closes it. Over the open table `hold-highest ROW_NAME` holds the second the row's highest reading
+was read at.
 `hover PANEL_ID SECOND` moves the pointer over that second of the chart. As Live advances,
 the next reading to pass under the pointer becomes the hovered one. Use `hold SECOND` to
 keep a particular reading. `hover none` takes the pointer out of the window. The window draws
-only the charts in view, so it refuses a chart below them and names the row for `reveal`.
+only the charts in view, so it refuses a chart below them, which `scroll X Y DELTA_Y` brings up.
 `hold SECOND` holds a second as a click on a chart does, and
 `drag-range PANEL_ID FROM_SECOND TO_SECOND` shows the stretch between two seconds as Shift-dragging
 over the chart does. Each refuses a second outside the range the charts show.
@@ -198,51 +178,19 @@ over the chart does. Each refuses a second outside the range the charts show.
 On a summary chart, narrow the range to an hour or less to step by single seconds.
 `page` answers the preview under `step_second`. `step hold` holds that second, as
 Enter does, and `step end` leaves it, as Escape does.
-`range MINUTES` shows that many minutes, `range less|more` presses a step of the picker's custom
-range, and `range reset` returns to the last 15 minutes, or to fewer where the recording is
-younger or keeps less. `page` answers under `range_resets` whether another range is shown, beside
-the minutes shown under `range_minutes`.
+`range MINUTES` shows that many minutes, and `page` answers them under `range_minutes`.
 
-Drag across a line chart with one-second readings to compare two points. The clock stops
-following Live while you drag. Each visible line shows the earlier reading, the later one
-and the change between them. A change in a percentage is in percentage points (pp).
-Missing or incomplete readings leave the change unavailable. Drag either edge to adjust
-the selection. On a focused line chart, hold Shift and use the left or right arrow
-to start or extend a comparison. **Clear** or Escape resumes Live if it was following
-when you started.
-Choose **Zoom** for a selection of at least five seconds. Shift-drag zooms directly, as
-does dragging on a summary chart, a state timeline or the CPU heatmap.
+Drag across a line chart, or a chart of states, to zoom to the stretch dragged over. A week is the
+longest range, and the recording's retention period where that is shorter. The default retention is
+one day. Choosing a range leaves retention unchanged.
 
-The picker offers 6 hours, 1 day and 7 days when the recording keeps that much
-history. The default retention is one day. Custom ranges stop at a week or the
-retention period, whichever is shorter. Choosing a range leaves retention unchanged.
-
-For private checks, `range extended` in a controlled window or a
-`flightctl --recording` session adds a 30-day choice and raises the custom limit
-to 90 days, still subject to retention. This applies only to that session.
-
-Open the picker to move half a window Earlier or Later, go back a full
-Previous interval, or zoom around the selected reading. To pin an instant, enter
-local time as `YYYY-MM-DD HH:MM:SS` and press Return or Go. For a repeated hour
-the picker asks for the UTC offset, for example `2026-10-25 02:30:00 +0200` in
-Madrid. Escape dismisses the picker. Use the latest-reading button to follow Live.
-
-- `range menu` opens the picker or reads its current error if already open.
-  `range input YYYY-MM-DD HH:MM:SS [±HHMM]` replaces and focuses the field.
-  Send `key enter` to submit it.
-- `range at UNIX_SECOND` pins an instant, including either occurrence of a repeated local time.
-- `range previous` moves back one full interval. `range pan SIGNED_SECONDS` moves the
-  interval and the pin together, stopping at either end.
-- `range zoom-in` halves the duration and `range zoom-out` doubles it. Both keep the
-  pinned reading. `live` follows the newest tick again at the chosen width.
-
-On a dashboard the picker's field takes words instead: a length such as `2h` or
+`range menu` opens the list of ranges, whose field takes words: a length such as `2h` or
 `past 30 minutes`, two times such as `14:00 - 15:30`, one time, `yesterday` or `all`. `range
-input WORDS` types them once `range menu` has opened the list. `range back|forward` returns to the
-ranges shown before, `range earlier|later` moves the range by half its length, and `range
-narrower|wider` halves or doubles it, as Command-Z, Shift-Command-Z, the arrow keys, plus and
-minus do. `page` answers under `range_moves` which of them lead anywhere, and the others are
-refused.
+input WORDS` types them once `range menu` has opened the list, and `key enter` submits them.
+`range back|forward` returns to the ranges shown before, `range earlier|later` moves the range by
+half its length, and `range narrower|wider` halves or doubles it, as Command-Z, Shift-Command-Z,
+the arrow keys, plus and minus do. `page` answers under `range_moves` which of them lead anywhere,
+and the others are refused. `live` follows the newest tick again at the chosen width.
 
 The strip above the dashboard draws the processor's use over the whole recording, or over its
 newest seven days where it is kept for longer, and marks the range the charts show. `strip pick
@@ -290,16 +238,13 @@ Temperature sensors lists what every sensor read at that second, the hottest fir
 characters macOS names it by, since those do not say where in the Mac it sits. One that could not be
 read shows a dash. `page` answers them under `sensors`, or null where the page has no such module.
 
-Use the long chart to locate an interval. Zoom to an hour or less for exact App
-and process group peaks or coverage of a whole group over the interval. Pinning
-a reading still gives that tick's detail on a longer chart.
+Use the long chart to locate an interval, and zoom to an hour or less for a process's exact peak.
+Holding a second still gives that tick's readings on a longer chart.
 
 `settings` opens Settings, which `navigate ROUTE` leaves, and while it is open `page` answers
-under `settings` whether the fans move, whether the control that resets that shows, and the
-period the recording keeps its readings for, with the line Settings draws of the last cleanup
+under `settings` the period the recording keeps its readings for, with the line Settings draws of the last cleanup
 under `cleanup` and the two it draws of the live recording of this run under `progress`.
-`animate-fans on|off` leaves the switch on or off
-and `animate-fans reset` presses the control that resets it. `retention less|more` presses the
+`retention less|more` presses the
 control before or after the period's amount, and `retention minutes|hours|days` states the period
 in that unit. A window opened with `--files` keeps what is set in it only where `--preferences
 FOLDER` names a folder for it, while a period is saved to the recording the window shows.
@@ -310,8 +255,7 @@ not open as a recording. `state` answers the recording's notice too, under `reco
 `open-recording PATH` opens the recording in the folder at `PATH`, as File > Open Recording does
 once the user picks that folder. `PATH` is the rest of the line, so it may hold spaces, and it
 must be absolute. Where the folder does not open, the reply's error is the notice the window
-then shows. An action refuses a control the page does not show, such as a heading of a closed
-picker.
+then shows. An action refuses a control the page does not show.
 `hovers` reports the latest 64 chart hovers, oldest
 first, each with its page, its second and `complete_ms`, the time the app measured from
 handling the pointer move to the page holding that second's complete readings. It is null
@@ -319,11 +263,10 @@ for a hover that ended, or whose read failed, before then. `count` counts every 
 launch. The socket answers at the window's own pace, so its round trip cannot time a hover.
 Pointer commands take window coordinates in points. `scroll-x X Y DELTA_X` sends a
 horizontal wheel delta to inspect tables wider than their viewport. A screenshot renders
-GPUI's frame offscreen at its scale factor, so it leaves out the fan animation, which is a
-surface of its own, and the window draws the charts itself for it. The socket screenshot waits
+GPUI's frame offscreen at its scale factor, and the window draws the charts itself for it, since a
+gliding chart is a surface of its own. The socket screenshot waits
 up to five seconds for the readings and reports in `settled` whether they arrived.
-`capture PATH` saves the shown window as it stands on the screen, with the fans and the gliding
-charts, at once and without waiting for readings. It refuses a hidden window. Builds without the feature refuse `--control`.
+`capture PATH` saves the shown window as it stands on the screen, with the gliding charts, at once and without waiting for readings. It refuses a hidden window. Builds without the feature refuse `--control`.
 
 A driven window records the live Mac, whose readings differ on every run. Where a check must
 name the readings it expects, write a recording that states them and open it by command.
@@ -353,11 +296,11 @@ TEXT
 cargo run --locked -p recording_files --bin recording_write -- \
   --readings /tmp/stated.txt --output /tmp/stated-recording
 target/debug/flightctl --socket /tmp/fd/control.sock \
-  --command 'open-recording /tmp/stated-recording' --command 'chart live-cpu'
+  --command 'open-recording /tmp/stated-recording' --command 'chart board-cores'
 ```
 
 A CPU's busy share is read from its four tick readings together, and a level's from every CPU
-`cpus` counts, so the chart above reads 45% for all cores, 30% for Performance and 60% for Super.
+`cpus` counts, so the chart above reads 30% for the Performance core and 60% for the Super one.
 The first second of a run has no share, since a share is a change from the second before.
 
 A check that only reads a saved recording needs no app. `flightctl --recording PATH`
@@ -371,7 +314,7 @@ and `retention`:
 
 ```sh
 target/debug/flightctl --recording /tmp/stated-recording \
-  --command 'navigate cpu' --command 'hold 1700000001' --command page
+  --command 'navigate everything' --command 'hold 1700000001' --command page
 ```
 
 A build without the feature, as the bundle's is, refuses `--read`.
@@ -552,8 +495,7 @@ and no reading is missed. Its item in the menu bar brings the window back, as do
 app again, and a right click or Control-click on the item opens a menu with Quit. Quit asks the
 recording process to stop, so it seals what it holds, and kills it and the programs it started if
 it has not exited within five seconds. A launch with `--files` quits with its last window, unless
-a control socket drives it, since `show` then opens the window again. The Self-monitoring page
-shows the CPU and memory footprint the recording process spent over time.
+a control socket drives it, since `show` then opens the window again.
 
 The app runs as a launch agent, which a release registers at any open and which never starts at
 login. A test build's
@@ -600,38 +542,18 @@ it needs to hold all of it. The strip under the bar holds the whole recording: d
 pick a range, drag the marked range or its ends to move or resize it, and press beside it to bring
 it there. An App keeps one color in every chart, legend and row, and pressing its row lists the
 programs it runs under it. The table can list every program instead, and finds either by part of its
-name. Other pages leads to Overview, CPU, Apps, Memory, GPU, Storage, Energy, Network, Battery,
-Computer and Self-monitoring.
+name. A press on a graph's title opens its Data table, which
+gives each line's mean and highest over the range. Each App's highest needs a range of an hour or
+less.
 
-Click a chart to pause at a second; use the arrow keys to step between seconds,
-and Go to latest reading to follow the live Mac again. Page
-through App and process results, and
-select an App to inspect its observed histories and process instances. Executable
-rows group the loaded process page. Selecting a captured name loads its CPU,
-resident memory, footprint, process power, disk, wakeup, page-in and thread histories
-above the App totals. Those histories include captured members outside the loaded page.
-In the files view, the picker reports how many recorded process samples supplied an
-attributable CPU change and how many could not. The counts cover the displayed interval
-or the exact reading under inspection. A process the collector never noticed is absent
-from both counts. All process groups
-is the default and shows those eight histories with the seven highest mean-CPU names
-over the context plus Other. It includes captured members outside the loaded page
-and clears the named selection and instance filter. Executable and process-instance
-tables include wakeups per second, page-ins per second and current thread counts.
-Missing or empty names retain
-the filter and explain why named history is unavailable. Computer
-reads current host inventory on entry and Refresh. Self-monitoring charts the CPU and memory
-footprint the recording process spent. The schematic is below Overview.
+Click a chart to pause at a second, use the arrow keys to step between seconds,
+and Go to latest reading to follow the live Mac again.
 
-In the files view, choose **Apps → Find process** to search the displayed interval by
-executable name or exact PID. Selecting a named group first limits the search to that group.
-Use **Every process** if the job is missing from the current table. For charts longer than
-an hour, pin a time to search that reading or zoom to an hour or less to search an interval.
-**Whole range** restores the plotted interval when it fits within an hour. On a dashboard,
-open an App in the table into its programs and a program into its processes, each with the
-readings of the table's columns, and press a process for its card. **Processes** there
-searches every process, those too short for a sample too. Over a range longer than an hour
-it covers the newest hour and says so. The interval stays fixed while you search. The list
+Open an App in the table into its programs and a program into its processes, each with the
+readings of the table's columns, and press a process for its card. **Processes** searches every
+process by executable name or exact PID, those too short for a sample too. Over a range longer
+than an hour it covers the newest hour and says so. With a second held it covers that second, and
+**Whole range** goes back to the range. The interval stays fixed while you search. The list
 shows up to 128 matches. Narrow the search to find a job beyond the limit. The boot and
 kernel ID distinguish processes that reused a PID. A recorded start or executable change can
 identify a short job even if it ended before the next sample.
@@ -656,21 +578,15 @@ include work outside the selected range. It never contributes to **Unplaced**, r
 totals. **Unavailable** means there is no trustworthy value to show. Ordinary recordings
 hold no lifetime evidence, so their cards leave it out. **Back to results** reads the
 interval again. **Back to** the page behind, or Escape, returns to the charts. Search and
-inspection share the group reader's background worker.
+inspection share one background worker.
 
-Live charts keep scrolling under the pointer. The cursor stays with the pointer and the
-page shows the observation passing beneath it, including
-Memory quantities, CPU and App details, Storage/Battery summaries, the schematic
-and Copy. Leaving the plot
-restores the live or paused selection. A click on a plot, or Return on a second
-the arrow keys reached, pins that reading instead: every page with a time selection
-then shows it and marks it with a band on each chart. A hover still shows the hovered
-second across the page, and leaving the plot returns to the pinned one rather than the
-live selection, until Go to latest reading, the range's reset or another recording lets
-it go. Missing readings stay unavailable. Charts retain their time range and position
-during inspection. When a named group needs new CPU sample counts, the page keeps the
-previous readings and marks them “Updating…” until the counts and charts agree.
-“Update failed” means the previous selection is still on display.
+Live charts keep scrolling under the pointer. The cursor stays with the pointer and every module
+shows the reading passing beneath it. Leaving the plot restores the live or paused selection. A
+click on a plot, or Return on a second the arrow keys reached, holds that reading instead: every
+page then shows it and marks it on each chart. A hover still shows the hovered second across the
+page, and leaving the plot returns to the held one, until Go to latest reading or another
+recording lets it go. Missing readings stay unavailable. Charts retain their time range and
+position during inspection.
 
 Open recording uses the native folder picker. The page reads the new recording before
 switching to its newest second. A failed open leaves the current recording, range and
@@ -682,126 +598,34 @@ Native menus support closing the window and quitting.
 Rendering uses GPUI's Metal backend, canvas paths and a virtualized list of panel rows. A
 250 ms main-thread timer ticks the page and the recording process, with an 8 ms poll while the
 page settles after a hide, a show or a hover (`src/collector_lifecycle_application.rs`). The page
-reads chart data on the main thread when the selection changes, when a watch wakes
-or at each tick without a watch. A worker reads CPU sample counts for a named group.
-The page checks the chart again when those counts arrive, since the collector may
-have appended a reading in the meantime (`src/live_files_chart.rs`, `src/live_files_watch.rs`). A page reaches
+reads chart data when the selection changes, when a watch wakes or at each tick without a watch
+(`src/live_files_chart.rs`, `src/live_files_watch.rs`). A page reaches
 back up to a week from its newest second, subject to retention. A chart prefers the coarsest
 level whose span is no wider than the time one pixel covers. It moves to a coarser
 level when needed to fit the chart's 4,096 points
 (`../recording_files/src/level.rs`). A window macOS hides lets go of what its charts read, and the
 frame that shows it again draws the files as read at the show. A held second keeps the charts'
 window and shows the held second's reading from the files over them. A chart breaks its line
-where a reading is missing, such as at a missed tick. On CPU active frequency and Mean I/O time,
-each point averages only seconds with activity. An interval with no active reading leaves a gap
-in both the line and the shading. So does a pause longer than 15 seconds. Hovering over an idle
-second shows Unavailable even when nearby readings contribute to the same average.
+where a reading is missing, such as at a missed tick. On Clock and Disk response, each point
+averages only seconds with activity. An interval with no active reading leaves a gap in the line.
+So does a pause longer than 15 seconds.
 The [architecture guide](../docs/architecture.md#hiding-and-restoring-a-window)
 describes hiding and restoring a window; the
 [performance report](../docs/window-resume-performance.md) records profiles, measurements and
 their limits.
 
-Storage shows physical-device throughput, operations, mean I/O time and errors,
-with bounded device cards and explicit partial or unavailable scans. Mirrored
-writes retain positive inspected values. Disk I/O by App plots eight leaders plus
-Other over the captured fifteen-minute context, beside rankings for the selected
-observation. Both use jointly measured process read and write deltas, separately
-from device throughput. Byte counts remain exact; small rates use kB/s or B/s.
-Battery shows charge, signed power flow,
-observed charging states and the selected controller details. Resource summaries,
-device cards and Copy follow graph hover, including missing observations.
+An App macOS gives only coalition totals for, such as `WindowServer`, has CPU, disk
+and power from those totals and no memory. The table shows a dash where nothing was read and a zero
+where zero was. The recording has no network or GPU readings by App.
 
-The live CPU view includes selected logical-CPU intervals, 20-segment meters and
-up to an hour of history for every logical CPU. The heatmap preserves actual
-predecessor intervals, gaps and exact observations. Its labels identify logical
-scheduler CPUs. Memory shows active, wired and compressed composition against a
-dashed installed-capacity guide, all twelve selected VM/swap quantities, categorical
-pressure and swap traffic. Page-ins, page-outs, compression and decompression use
-captured page rates. Energy includes available SoC temperature and indexed
-fan histories, preserving stopped zero readings and missing channels.
-On Energy, expand **SMC temperatures at the selected time** to compare individual
-keys, hottest first. The list is read each second, as the chip peaks are. A recording
-made by Flightdeck 0.6.23 or earlier refreshed it every ten seconds and shows its
-sample age.
-In `flightctl`, use `navigate energy`, `hold SECOND` and `page`. The
-`smc-temperature-summary` row reports the age in nanoseconds and whether the list
-is complete. The `smc-temperatures` rows include keys that could not be measured.
-
-Overview ranks the top ten captured Apps by CPU, resident memory, process power and
-jointly measured disk I/O. Its App resource histories follow those rankings, pairing
-CPU, resident memory, disk and process-power charts at viewport widths from 640 points
-and stacking them below. All four retain their captured context during exact inspection;
-missing intervals and individual source failures stay explicit. Per-App network and GPU
-histories are not captured. Cooling and battery context follows the inspected timestamp.
-
-Above the Overview timelines, the selected second lists memory pressure, thermal
-state and thermal pressure. **Changed** marks a transition recorded at that tick.
-A gap leaves the first reading after it unmarked. Thermal state is the verdict macOS
-reports to apps. The separate thermal pressure timeline includes Trapping and Sleeping.
-A band can show the worst pressure in a longer interval while its caption reports the
-selected second. In `flightctl`, use `navigate overview`, `hold SECOND` and `page`.
-The `overview-status` row lists each reading and its `changed` flag under `states`.
-
-CPU, Memory, Energy and Storage repeat the corresponding ranking on their own pages,
-beside their captured App histories. The CPU plot uses 100% for one core; process
-power remains separate from system and GPU power. Energy's Process power summary
-uses the same App history and inspected timestamp as its plot.
-CPU and Disk App histories include independent dashed machine references. All CPU
-sums the recorded logical CPUs' busy percentages; All disk I/O requires complete
-whole-device read and write rates. Both follow exact observation identities and
-stay outside captured App totals. Missing machine intervals remain unavailable.
-Bars show each value relative to the leading App; help explains the measured quantity.
-Rankings scan all captured Apps through bounded pages, retaining ten entries per
-metric. Zero, partially measured totals, overflow and incomplete membership remain
-explicit. Hover inspection loads rankings for the exact observation or shows its
-loading/error state. Selecting a rank opens that App at the displayed observation.
-
-App tables include measured executable subtotals with explicit unavailable
-and overflow states. An App macOS gives only coalition totals for, such as `WindowServer`,
-reads **Refused** under its members, instances, memory and threads, and has no memory,
-thread or page-in histories. An App with other processes that macOS does give, such as
-`cfprefsd`, shows its memory and threads at the shown second as subtotals, since they miss the
-refused coalition, and its CPU, disk, power and wakeups unmarked, since they hold its totals.
-Its memory and thread histories carry no mark. Selected named process groups and selected App
-histories include CPU, resident memory, footprint, process power and disk rates. Disk charts
-show Read and Write in both
-the headline and accessible value, with separate measured-coverage counts;
-missing observations remain gaps and small nonzero rates retain useful units.
-The schematic shows the selected Battery charge and signed power independently;
-missing Battery readings remain unavailable. Invalid Battery input reports its
-diagnostic while preserving valid CPU, GPU, installed-memory and fan readings.
-The schematic draws the shared chassis and rotor assets still by default, with
-anchored callouts and an illustrative airflow tint. Settings in the sidebar, the app menu,
-or Command-comma offers **Animate fans**. The choice saves immediately for normal app
-windows, including saved recordings. Timed runs and automation windows keep a session-only choice.
-Changed settings show a reset arrow beside their name. Its tooltip says **Reset to default**;
-click it to reset and save that setting, leaving other preferences alone. Animate fans defaults to Off.
-An independent Metal surface animates two full-color rotors and outgoing particles,
-targeting 30 frames per second without requesting dashboard frames. Each side follows its displayed
-RPM; zero or missing RPM stops that side. Motion pauses outside Overview, when clipped out,
-under chart or time overlays, when the window is inactive or hidden, and with macOS Reduce
-Motion enabled. A renderer failure leaves the still figure and shows an error.
 The macOS text backend is enabled and checked
 at startup; the earlier blank-text builds are unsuitable performance baselines.
-Overview defers the schematic until its first real snapshot, avoiding artwork
-initialization while the charts are still loading.
 
 Live controls expose accessibility roles, labels, stable identifiers and chart-step
 actions through the macOS adapter. VoiceOver, native input and pixel verification
 still require an interactive check; API integration alone does not establish parity.
-Saved queries, every diagnostic detail and exact web chart smoothing remain outside
-this implementation; what is known about drawing dense readings readably, and the drawings
-already ruled out, is in [docs/chart-research.md](../docs/chart-research.md). Missing sensors stay
-unavailable. Live Overview uses three chart columns from 1100 points wide, two from 640, and
-one below 640.
-Memory starts with composition and pressure, followed by Swap and paging; that
-three-card band uses the same three/two/one breakpoints, keeping equal column
-widths in its incomplete row. Named-process histories also use three/two/one
-columns; selected-App totals use two from 640 and one below. Incomplete Apps rows
-retain their declared column widths. Other live chart rows use two columns from
-640 and one below it. Header controls wrap
-inside narrow content. Overview includes categorical memory-pressure history.
-Captured and live pages have different panel/data workloads and must be measured separately.
+What is known about drawing dense readings readably, and the drawings already ruled out, is in
+[docs/chart-research.md](../docs/chart-research.md).
 
 ## Measurement contract
 
@@ -810,20 +634,14 @@ use one collector, the same recording and page, equal warmup/history length and 
 same update cadence. Record actual window dimensions,
 display scale, hardware, binary hashes, background activity and duration. Allow a
 warmup before measuring idle. Alternate the implementation order on repeat runs.
-Record Animate fans, macOS Reduce Motion, schematic visibility and observed animation
-activity. Match these conditions unless animation is the variable being compared.
-Ordinary windows load the saved choice; timed and automation windows start with it off.
+Record macOS Reduce Motion and whether charts glided. Match both unless motion is the
+variable being compared.
 Compare process CPU as a percentage of one core, physical footprint separately
 from RSS, and wakeup deltas. Do not apply the collector's 5% budget to the UI.
 
 Historical cross-framework
 measurements remain in [EVALUATION.md](EVALUATION.md); their Swift helper and paired
 runner are available only in Git history before the client retirement.
-
-The rotor is held as two images, the left fan's and its mirror for the right one.
-Their CPU pixels occupy 346,112 bytes, plus chassis pixels and GPU atlas storage.
-Generation is timed on first schematic paint. This cost belongs in the
-application's memory and startup results.
 
 [First measurements and their limits](PERFORMANCE.md) include the raw process
 observations, render summaries and binary hashes.
@@ -836,8 +654,3 @@ and the shared backend. Idle results alone can establish
 feasibility or expose an idle cost; they cannot prove one framework universally
 faster. The existing stack research explicitly records that its Swift choice was
 a product-fit/maintenance judgment, without comparative runtime measurements.
-
-Design provenance: `backlog/evidence/TASK-20/native_dashboard_v30.html`, SHA-256
-`902254bcd038294d0afeef763cdab1d07bdedbfa9a5cf22ccd35e4ca708ac97e`.
-The resources in this directory are copies of the existing captured reference,
-and remain fixed inputs for the captured reference.

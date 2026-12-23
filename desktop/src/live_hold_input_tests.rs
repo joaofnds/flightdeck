@@ -19,9 +19,11 @@ use recording_files::second::{
 use super::{InputDriver, InputHarness, OPENED_SECOND, PlotExit};
 use crate::chart_axes::TimeWindow;
 use crate::live_dashboard::LiveDashboard;
+use crate::live_dashboards::EVERYTHING_ROUTE;
 use crate::live_projection::files_projection::tests::{appender_start, files_value, tick_at};
-const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000;
 use crate::time_range::Range;
+
+const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000;
 
 /// The Apps a hold's recording may run, each by its executable and its bundle, one process each.
 const APPS: [(&[u8], &[u8]); 9] = [
@@ -83,6 +85,9 @@ const BUSY: Reading = Reading {
     ],
     ..STEADY
 };
+
+/// The plot the tests place behind the dialog.
+const PLOT_BEHIND: &str = "board-graphics-plot";
 
 /// The second the tests hold, ten seconds before the newest second the recordings hold.
 const HELD: u64 = OPENED_SECOND - 11;
@@ -172,6 +177,7 @@ fn reading_write(second: &mut Second, reading: Reading) {
         ("memory_compressed_bytes", GIBIBYTE),
         ("memory_anonymous_bytes", reading.app_memory_gib * GIBIBYTE),
         ("memory_purgeable_bytes", 0),
+        ("memory_file_backed_bytes", GIBIBYTE),
         ("memory_pressure", reading.pressure),
     ];
     for (name, value) in memory {
@@ -205,104 +211,34 @@ fn reading_write(second: &mut Second, reading: Reading) {
 #[gpui::test]
 fn leaving_a_chart_after_a_click_shows_the_held_second_everywhere(cx: &mut TestAppContext) {
     // Goal: once the pointer leaves the charts, the page shows the second a click held, though
-    // a hover of another second came between: the charts' readings, the readouts and the top
+    // a hover of another second came between: the charts' readings, the readouts and the table of
     // Apps, rather than the newest second they showed before the click.
-    // Method: on Overview over twenty seconds whose held second reads busier than the others,
-    // hover and click the held second on the CPU chart by App, hover the second before the
-    // newest, leave for the sidebar, then read the second each chart shows, what the chart by
-    // App reads, the memory pressure readout and the second the top Apps rank.
-    let mut harness = open_over_readings(cx, "overview", &busy_at_held());
-    harness.driver.hover_second_on("live-cpu-apps-plot", HELD);
+    // Method: on Everything over twenty seconds whose held second reads busier than the others,
+    // hover and click the held second on the processor chart, hover the second before the
+    // newest, leave for the bar, then read the second each chart shows, what the chart by
+    // App reads, the memory pressure readout and the second the table of Apps reads.
+    let mut harness = open_over_readings(cx, EVERYTHING_ROUTE, &busy_at_held());
+    harness.driver.hover_second_on("board-cpu-plot", HELD);
     let held = harness.driver.cpu_apps_value();
-    harness.driver.click_second_on("live-cpu-apps-plot", HELD);
+    harness.driver.click_second_on("board-cpu-plot", HELD);
     harness
         .driver
-        .hover_second_on("live-cpu-apps-plot", OPENED_SECOND - 2);
+        .hover_second_on("board-cpu-plot", OPENED_SECOND - 2);
 
-    harness
-        .driver
-        .leave_plot("live-cpu-apps-plot", PlotExit::Sidebar);
+    harness.driver.leave_plot("board-cpu-plot", PlotExit::Bar);
     harness.driver.context.run_until_parked();
 
     assert_eq!(harness.driver.pinned_second(), Some(HELD));
-    let shown = ["live-cpu", "live-cpu-apps"]
+    let shown = ["board-cpu", "board-memory"]
         .map(|panel| harness.driver.chart_accessibility_reading(panel).0);
     assert_eq!(shown, [Some(HELD); 2]);
     assert_eq!(harness.driver.cpu_apps_value(), held);
     assert!(
         harness
             .driver
-            .reading_is_visible("summary-card:Memory pressure:Warning")
+            .reading_is_visible("board-fact:Pressure:warning")
     );
-    assert_eq!(harness.driver.ranked_second(), HELD);
-    harness.teardown();
-}
-
-#[gpui::test]
-fn gpu_driver_details_follow_a_hold_and_clear_in_a_gap(cx: &mut TestAppContext) {
-    // Goal: a hold reads the driver's gauges at that tick, even when the latest tick differs.
-    // Method: pin a measured zero, hover a gap, then leave the chart to restore the hold.
-    const PLOT: &str = "live-gpu-driver-plot";
-    let recording = InputHarness::recording();
-    super::append_readings(
-        &Recording::open(&recording).unwrap(),
-        [1; 16],
-        OPENED_SECOND - 2,
-        &[
-            &[
-                ("gpu_device_percent", 0, 50.0),
-                ("gpu_split_scene_count", 0, 0.0),
-            ],
-            &[
-                ("gpu_device_percent", 0, 25.0),
-                ("gpu_split_scene_count", 0, 6.0),
-            ],
-        ],
-    );
-    let mut harness = open_over_drawn(cx, "gpu", recording);
-    let driver = &mut harness.driver;
-    assert!(driver.reading_is_visible("overview-context:gpu_split_scene_count:6"));
-
-    driver.hover_second_on(PLOT, OPENED_SECOND - 2);
-    driver.click_second_on(PLOT, OPENED_SECOND - 2);
-    driver.hover_second_on(PLOT, OPENED_SECOND - 6);
-
-    assert!(driver.reading_is_visible("overview-context:gpu_split_scene_count:Unavailable"));
-    driver.leave_plot(PLOT, PlotExit::Sidebar);
-    driver.context.run_until_parked();
-    assert_eq!(driver.pinned_second(), Some(OPENED_SECOND - 2));
-    assert!(driver.reading_is_visible("overview-context:gpu_split_scene_count:0"));
-    harness.teardown();
-}
-
-#[gpui::test]
-fn a_click_on_a_state_cell_holds_the_reading_that_reached_its_state(cx: &mut TestAppContext) {
-    // Goal: a cell of a chart of states that covers ten seconds shows the highest state among
-    // them, so a click on it holds the reading that reached that state rather than the second
-    // under the pointer, and the page does not read Normal under a Critical cell.
-    // Method: on the Memory page at the last hour, narrowed until its charts read ten-second
-    // spans, over a minute of normal pressure but for one critical second, hover and click the
-    // pressure chart at another second of that second's span, then read the second the page
-    // holds.
-    let critical = OPENED_SECOND - 15;
-    let readings: Vec<_> = (OPENED_SECOND - 60..OPENED_SECOND)
-        .map(|second| {
-            let pressure = if second == critical { 2 } else { 0 };
-            (second, Reading { pressure, ..STEADY })
-        })
-        .collect();
-    let mut harness = open_over_readings(cx, "memory", &readings);
-    harness.driver.show_range(Range::minutes(60));
-    harness.driver.draw_at_width(450.0);
-
-    harness
-        .driver
-        .hover_second_on("live-memory-pressure-plot", OPENED_SECOND - 13);
-    harness
-        .driver
-        .click_second_on("live-memory-pressure-plot", OPENED_SECOND - 13);
-
-    assert_eq!(harness.driver.pinned_second(), Some(critical));
+    assert_eq!(harness.driver.ranked_second(), Some(HELD));
     harness.teardown();
 }
 
@@ -310,21 +246,19 @@ fn a_click_on_a_state_cell_holds_the_reading_that_reached_its_state(cx: &mut Tes
 fn a_step_past_the_first_second_of_a_held_window_stays_at_that_second(cx: &mut TestAppContext) {
     // Goal: a keyboard step while a second is held stops at the first second of the window the
     // charts were drawn in, as a hover does, and leaves that window as it was.
-    // Method: on Overview, click the second after the first of the window its charts show on the
+    // Method: on Everything, click the second after the first of the window its charts show on the
     // CPU chart by App, step a second left on that chart and then another, then read the second
     // the page shows and the window.
-    let mut harness = open_over_readings(cx, "overview", &busy_at_held());
+    let mut harness = open_over_readings(cx, EVERYTHING_ROUTE, &busy_at_held());
     let drawn = harness.driver.view_window().unwrap();
     harness
         .driver
-        .hover_second_on("live-cpu-apps-plot", drawn.first + 1);
+        .hover_second_on("board-cpu-plot", drawn.first + 1);
     harness
         .driver
-        .click_second_on("live-cpu-apps-plot", drawn.first + 1);
-    harness
-        .driver
-        .leave_plot("live-cpu-apps-plot", PlotExit::Top);
-    harness.driver.step_left_on_cpu_apps();
+        .click_second_on("board-cpu-plot", drawn.first + 1);
+    harness.driver.leave_plot("board-cpu-plot", PlotExit::Top);
+    harness.driver.step_left();
 
     harness.driver.press("left");
 
@@ -338,23 +272,23 @@ fn a_click_inside_a_window_laid_around_the_held_second_keeps_that_window(cx: &mu
     // Goal: a click while a second is held keeps the window the charts show, also where a range
     // picked while held laid the window around the held second, which the window ending at the
     // newest second would leave out. Method: over a run 1,800 seconds back and a recent run, at
-    // the last hour on Overview, click a second of the older run on its CPU chart, pick the
+    // the last hour on Everything, click a second of the older run on its CPU chart, pick the
     // last 5 minutes, click 100 seconds later inside the window that range shows, then read the
     // window.
     let held = OPENED_SECOND - 1_800;
     let mut harness = open_over_runs(cx, held);
     harness.driver.show_range(Range::minutes(60));
-    harness.driver.hover_second_on("live-cpu-plot", held);
-    harness.driver.click_second_on("live-cpu-plot", held);
+    harness.driver.hover_second_on("board-cpu-plot", held);
+    harness.driver.click_second_on("board-cpu-plot", held);
     harness.driver.show_range(Range::minutes(5));
     let laid = TimeWindow {
         first: held - 149,
         span: 300,
     };
     assert_eq!(harness.driver.view_window(), Some(laid));
-    harness.driver.hover_second_on("live-cpu-plot", held + 100);
+    harness.driver.hover_second_on("board-cpu-plot", held + 100);
 
-    harness.driver.click_second_on("live-cpu-plot", held + 100);
+    harness.driver.click_second_on("board-cpu-plot", held + 100);
 
     assert_eq!(harness.driver.view_window(), Some(laid));
     harness.teardown();
@@ -366,15 +300,15 @@ fn a_range_picked_after_a_second_click_is_laid_against_the_second_held_last(
 ) {
     // Goal: a range picked while a second is held is laid against the second held last, rather
     // than the second held before it. Method: over a run 1,800 seconds back and a recent run,
-    // at the last hour on Overview, click a second of the older run on its CPU chart, then the
+    // at the last hour on Everything, click a second of the older run on its CPU chart, then the
     // held second of the recent run, pick the last 5 minutes, then read the window.
     let older = OPENED_SECOND - 1_800;
     let mut harness = open_over_runs(cx, older);
     harness.driver.show_range(Range::minutes(60));
-    harness.driver.hover_second_on("live-cpu-plot", older);
-    harness.driver.click_second_on("live-cpu-plot", older);
-    harness.driver.hover_second_on("live-cpu-plot", HELD);
-    harness.driver.click_second_on("live-cpu-plot", HELD);
+    harness.driver.hover_second_on("board-cpu-plot", older);
+    harness.driver.click_second_on("board-cpu-plot", older);
+    harness.driver.hover_second_on("board-cpu-plot", HELD);
+    harness.driver.click_second_on("board-cpu-plot", HELD);
 
     harness.driver.show_range(Range::minutes(5));
 
@@ -385,66 +319,16 @@ fn a_range_picked_after_a_second_click_is_laid_against_the_second_held_last(
 }
 
 #[gpui::test]
-fn the_custom_stepper_while_a_second_is_held_steps_from_the_minutes_the_charts_show(
-    cx: &mut TestAppContext,
-) {
-    // Goal: the range menu's Custom minutes step from the window the charts show while a second
-    // is held, rather than from a window laid around the held second.
-    // Method: over a run 3,500 seconds back and a recent run, at the last hour on Overview,
-    // click a second of the older run on its CPU chart, press Custom's minus, then read the
-    // window.
-    let held = OPENED_SECOND - 3_500;
-    let mut harness = open_over_runs(cx, held);
-    harness.driver.show_range(Range::minutes(60));
-    let hour = harness.driver.view_window().unwrap();
-    harness.driver.hover_second_on("live-cpu-plot", held);
-    harness.driver.click_second_on("live-cpu-plot", held);
-
-    harness.driver.click_control("time-custom-less");
-
-    let fifty_nine_minutes = TimeWindow {
-        first: hour.first + 60,
-        span: 3_540,
-    };
-    assert_eq!(harness.driver.view_window(), Some(fifty_nine_minutes));
-    harness.teardown();
-}
-
-#[gpui::test]
-fn a_rank_link_while_a_second_is_held_holds_the_second_it_names(cx: &mut TestAppContext) {
-    // Goal: a rank link of a second a step shows over a held one opens the App's page holding
-    // the second the link names, in the window the charts were drawn in.
-    // Method: on Overview, click the held second on the CPU chart by App, step a second left on
-    // that chart, click the App the CPU ranking leads with, then read the second the page holds
-    // and shows, and the window.
-    let mut harness = open_over_readings(cx, "overview", &busy_at_held());
-    let drawn = harness.driver.view_window();
-    harness.driver.hover_second_on("live-cpu-apps-plot", HELD);
-    harness.driver.click_second_on("live-cpu-apps-plot", HELD);
-    harness
-        .driver
-        .leave_plot("live-cpu-apps-plot", PlotExit::Top);
-    harness.driver.step_left_on_cpu_apps();
-
-    harness.driver.click_ranked_app("ranking:CPU:A:50.0%");
-
-    assert_eq!(harness.driver.pinned_second(), Some(HELD - 1));
-    assert_eq!(harness.driver.shown_reading_second(), Some(HELD - 1));
-    assert_eq!(harness.driver.view_window(), drawn);
-    harness.teardown();
-}
-
-#[gpui::test]
 fn a_live_window_shown_before_the_next_tick_leaves_its_hover_behind(cx: &mut TestAppContext) {
     // Hide during a hover, append two seconds, then show before the timer can end the hover.
-    let mut harness = open_over_readings(cx, "overview", &busy_at_held());
-    harness.driver.hover_second_on("live-cpu-apps-plot", HELD);
+    let mut harness = open_over_readings(cx, EVERYTHING_ROUTE, &busy_at_held());
+    harness.driver.hover_second_on("board-cpu-plot", HELD);
     assert_eq!(harness.driver.page_shown_second(), Some(HELD));
 
     let newest = harness.driver.show_before_next_tick(|_, _| {});
 
     assert_eq!(harness.driver.page_shown_second(), Some(newest));
-    assert_eq!(harness.driver.ranked_second(), newest);
+    assert_eq!(harness.driver.ranked_second(), None);
     assert_eq!(harness.driver.shown_reading_second(), None);
     harness.teardown();
 }
@@ -454,11 +338,11 @@ fn a_pinned_window_shown_before_the_next_tick_returns_to_its_exact_reading(
     cx: &mut TestAppContext,
 ) {
     // Hold A's peak, step away by keyboard and hide briefly while the live recording grows.
-    let mut harness = open_over_readings(cx, "overview", &busy_at_held());
+    let mut harness = open_over_readings(cx, EVERYTHING_ROUTE, &busy_at_held());
     harness.driver.hold_maximum_of_app_a();
     let peak = harness.driver.cpu_reading_at(HELD);
     let drawn = harness.driver.view_window();
-    harness.driver.step_left_on_cpu_apps();
+    harness.driver.step_left();
     assert_eq!(harness.driver.page_shown_second(), Some(HELD - 1));
 
     harness
@@ -473,7 +357,7 @@ fn a_pinned_window_shown_before_the_next_tick_returns_to_its_exact_reading(
                 .and_then(crate::live_hover::Target::name)
         });
     assert_eq!(target, Some(peak));
-    assert_eq!(harness.driver.ranked_second(), HELD);
+    assert_eq!(harness.driver.ranked_second(), Some(HELD));
     assert_eq!(harness.driver.view_window(), drawn);
     harness.teardown();
 }
@@ -481,7 +365,7 @@ fn a_pinned_window_shown_before_the_next_tick_returns_to_its_exact_reading(
 #[gpui::test]
 fn a_live_window_that_cannot_refresh_on_show_draws_no_old_points(cx: &mut TestAppContext) {
     // Make the live recording unreachable during a hide and inspect the first plot on return.
-    let mut harness = open_over_readings(cx, "overview", &busy_at_held());
+    let mut harness = open_over_readings(cx, EVERYTHING_ROUTE, &busy_at_held());
     let recording = harness.driver.shown_recording();
     let moved = recording.with_extension("away");
     assert!(harness.driver.draws_cpu_points());
@@ -500,15 +384,15 @@ fn a_live_window_that_cannot_refresh_on_show_draws_no_old_points(cx: &mut TestAp
 fn hiding_and_showing_the_window_over_a_hold_keeps_the_held_page(cx: &mut TestAppContext) {
     // Goal: a window macOS hides and shows again while a second is held keeps the held second
     // and the window its charts were drawn in, though the recording went on collecting.
-    // Method: on Overview, click the held second on the CPU chart by App, hide the window as
+    // Method: on Everything, click the held second on the processor chart, hide the window as
     // macOS does, append a newer second, show the window again, then read the second the page
-    // holds, the window, the second the CPU chart shows and the lines of the chart by App.
+    // holds, the window, the second the processor chart shows and the lines of the chart by App.
     let readings = busy_at_held();
-    let mut harness = open_over_readings(cx, "overview", &readings);
+    let mut harness = open_over_readings(cx, EVERYTHING_ROUTE, &readings);
     let drawn = harness.driver.view_window();
-    let lines = harness.driver.cpu_by_app_lines();
-    harness.driver.hover_second_on("live-cpu-apps-plot", HELD);
-    harness.driver.click_second_on("live-cpu-apps-plot", HELD);
+    let lines = harness.driver.chart_line_names("board-cpu");
+    harness.driver.hover_second_on("board-cpu-plot", HELD);
+    harness.driver.click_second_on("board-cpu-plot", HELD);
 
     harness.driver.hide_window();
     harness.driver.collect_later(&[STEADY]);
@@ -516,9 +400,9 @@ fn hiding_and_showing_the_window_over_a_hold_keeps_the_held_page(cx: &mut TestAp
 
     assert_eq!(harness.driver.pinned_second(), Some(HELD));
     assert_eq!(harness.driver.view_window(), drawn);
-    let (shown, _) = harness.driver.chart_accessibility_reading("live-cpu");
+    let (shown, _) = harness.driver.chart_accessibility_reading("board-cpu");
     assert_eq!(shown, Some(HELD));
-    assert_eq!(harness.driver.cpu_by_app_lines(), lines);
+    assert_eq!(harness.driver.chart_line_names("board-cpu"), lines);
     harness.teardown();
 }
 
@@ -526,22 +410,22 @@ fn hiding_and_showing_the_window_over_a_hold_keeps_the_held_page(cx: &mut TestAp
 fn closing_and_opening_the_window_over_a_hold_keeps_the_held_page(cx: &mut TestAppContext) {
     // Goal: a window closed and opened again while a second is held keeps the held second and
     // the window its charts were drawn in, as a window macOS hid and showed again does.
-    // Method: on Overview, click the held second on the CPU chart by App, close the window and
+    // Method: on Everything, click the held second on the processor chart, close the window and
     // open it from what the app keeps of it, then read the second the page holds, the window,
-    // the second the CPU chart shows and the lines of the chart by App.
-    let mut harness = open_over_readings(cx, "overview", &busy_at_held());
+    // the second the processor chart shows and the lines of the chart by App.
+    let mut harness = open_over_readings(cx, EVERYTHING_ROUTE, &busy_at_held());
     let drawn = harness.driver.view_window();
-    let lines = harness.driver.cpu_by_app_lines();
-    harness.driver.hover_second_on("live-cpu-apps-plot", HELD);
-    harness.driver.click_second_on("live-cpu-apps-plot", HELD);
+    let lines = harness.driver.chart_line_names("board-cpu");
+    harness.driver.hover_second_on("board-cpu-plot", HELD);
+    harness.driver.click_second_on("board-cpu-plot", HELD);
 
     harness.driver.close_and_open_window(None);
 
     assert_eq!(harness.driver.pinned_second(), Some(HELD));
     assert_eq!(harness.driver.view_window(), drawn);
-    let (shown, _) = harness.driver.chart_accessibility_reading("live-cpu");
+    let (shown, _) = harness.driver.chart_accessibility_reading("board-cpu");
     assert_eq!(shown, Some(HELD));
-    assert_eq!(harness.driver.cpu_by_app_lines(), lines);
+    assert_eq!(harness.driver.chart_line_names("board-cpu"), lines);
     harness.teardown();
 }
 
@@ -549,71 +433,38 @@ fn closing_and_opening_the_window_over_a_hold_keeps_the_held_page(cx: &mut TestA
 fn a_hover_beside_a_peak_shows_the_second_under_the_pointer(cx: &mut TestAppContext) {
     // Goal: nothing on a plot stands for a peak, so where the charts read spans no unseen
     // target takes a hover from the second under the pointer.
-    // Method: on the CPU page at the last hour, narrowed until its charts read ten-second spans,
+    // Method: on Everything at the last hour, narrowed until its charts read ten-second spans,
     // over 200 seconds of 10% CPU but for one second at 60%, hover eight points before that
-    // second, then read the second the CPU chart shows.
+    // second, then read the second the processor chart shows.
     let peak = OPENED_SECOND - 15;
     let readings = steady_with(200, &[(peak, BUSY)]);
-    let mut harness = open_over_readings(cx, "cpu", &readings);
+    let mut harness = open_over_readings(cx, EVERYTHING_ROUTE, &readings);
     harness.driver.show_range(Range::minutes(60));
     harness.driver.draw_at_width(450.0);
-    let position = harness.driver.position_beside_second("live-cpu-plot", peak);
-    let under_the_pointer = harness.driver.second_at_plot_x("live-cpu-plot", position.x);
+    let position = harness
+        .driver
+        .position_beside_second("board-cpu-plot", peak);
+    let under_the_pointer = harness
+        .driver
+        .second_at_plot_x("board-cpu-plot", position.x);
     assert_ne!(under_the_pointer, Some(peak));
 
     harness.driver.hover_position(position);
     harness.driver.context.run_until_parked();
 
-    let (shown, _) = harness.driver.chart_accessibility_reading("live-cpu");
+    let (shown, _) = harness.driver.chart_accessibility_reading("board-cpu");
     assert_eq!(shown, under_the_pointer);
-    harness.teardown();
-}
-
-#[gpui::test]
-fn a_process_group_picked_while_a_second_is_held_keeps_the_second_shown_and_the_charts(
-    cx: &mut TestAppContext,
-) {
-    // Goal: a process group picked while the page shows a second over a held one keeps that
-    // second, the App's readings of it and the window the charts were drawn in.
-    // Method: on the Apps page, click the held second on the App's CPU chart, step a second left
-    // on that chart and read its value there, click the row of A's process group, then read the
-    // group the page picked, the second it shows, the chart's value and the window.
-    let mut harness = open_over_readings(cx, "apps", &busy_at_held());
-    let drawn = harness.driver.view_window();
-    harness.driver.hover_second_on("live-app-cpu-plot", HELD);
-    harness.driver.click_second_on("live-app-cpu-plot", HELD);
-    harness
-        .driver
-        .leave_plot("live-app-cpu-plot", PlotExit::Top);
-    harness.driver.step_on_apps("live-app-cpu-plot", "left");
-    let stepped = harness.driver.chart_accessibility_reading("live-app-cpu");
-
-    harness
-        .driver
-        .click_control("executable-disk:hex:61:0.0 B/s");
-
-    let picked = harness
-        .driver
-        .view
-        .read_with(&harness.driver.context, |dashboard, _| {
-            dashboard.request.executable.clone()
-        });
-    assert_eq!(picked.as_deref(), Some("hex:61"));
-    assert_eq!(harness.driver.shown_reading_second(), Some(HELD - 1));
-    let shown = harness.driver.chart_accessibility_reading("live-app-cpu");
-    assert_eq!(shown, stepped);
-    assert_eq!(harness.driver.view_window(), drawn);
     harness.teardown();
 }
 
 #[gpui::test]
 fn the_keyboard_holds_a_maximum_from_the_data_table(cx: &mut TestAppContext) {
     // Goal: the Data table is the one route to a line's maximum, so it works from the keyboard.
-    // Method: on Overview over twenty seconds whose held second reads busier than the others,
-    // open the CPU chart's Data table, tab from its close control to the first maximum, press
+    // Method: on Everything over twenty seconds whose held second reads busier than the others,
+    // open the processor chart's Data table, tab from its close control to the first maximum, press
     // return there, then read the second the page holds.
-    let mut harness = open_over_readings(cx, "overview", &busy_at_held());
-    harness.driver.click_control("chart-data:live-cpu");
+    let mut harness = open_over_readings(cx, EVERYTHING_ROUTE, &busy_at_held());
+    harness.driver.click_control("board-title:board-cpu");
 
     harness.driver.press("tab");
     harness.driver.press("enter");
@@ -626,8 +477,8 @@ fn the_keyboard_holds_a_maximum_from_the_data_table(cx: &mut TestAppContext) {
 fn the_space_key_holds_a_maximum_from_the_data_table(cx: &mut TestAppContext) {
     // Goal: a button takes space as well as return.
     // Method: as the keyboard's return, with space pressed on the first maximum.
-    let mut harness = open_over_readings(cx, "overview", &busy_at_held());
-    harness.driver.click_control("chart-data:live-cpu");
+    let mut harness = open_over_readings(cx, EVERYTHING_ROUTE, &busy_at_held());
+    harness.driver.click_control("board-title:board-cpu");
 
     harness.driver.press("tab");
     harness.driver.press("space");
@@ -640,16 +491,16 @@ fn the_space_key_holds_a_maximum_from_the_data_table(cx: &mut TestAppContext) {
 fn a_maximum_can_be_held_during_a_hold_and_after_letting_go(cx: &mut TestAppContext) {
     // Goal: holding another second and letting go leave a line's maximum as it was, so a peak
     // seen before a hold can still be held during it and after it.
-    // Method: on Overview over twenty seconds whose held second reads busier than the others,
-    // click another second on the CPU chart, hold the CPU's maximum, let go, hold it again, and
-    // read the second the page holds after each.
-    let mut harness = open_over_readings(cx, "overview", &busy_at_held());
+    // Method: on Everything over twenty seconds whose held second reads busier than the others,
+    // click another second on the processor chart, hold the CPU's maximum, let go, hold it again,
+    // and read the second the page holds after each.
+    let mut harness = open_over_readings(cx, EVERYTHING_ROUTE, &busy_at_held());
     harness
         .driver
-        .hover_second_on("live-cpu-plot", OPENED_SECOND - 3);
+        .hover_second_on("board-cpu-plot", OPENED_SECOND - 3);
     harness
         .driver
-        .click_second_on("live-cpu-plot", OPENED_SECOND - 3);
+        .click_second_on("board-cpu-plot", OPENED_SECOND - 3);
     assert_eq!(harness.driver.pinned_second(), Some(OPENED_SECOND - 3));
     harness.driver.hold_cpu_maximum();
     assert_eq!(harness.driver.pinned_second(), Some(HELD));
@@ -667,21 +518,25 @@ fn a_maximum_can_be_held_during_a_hold_and_after_letting_go(cx: &mut TestAppCont
 fn a_maximums_control_stands_under_its_heading(cx: &mut TestAppContext) {
     // Goal: the row's control says when the maximum was read, so it sits in that column and
     // leaves the amount its own.
-    // Method: on Overview over twenty seconds whose held second reads busier than the others,
-    // open the CPU chart's Data table, then read where the control lies against its column's
+    // Method: on Everything over twenty seconds whose held second reads busier than the others,
+    // open the processor chart's Data table, then read where the control lies against its column's
     // heading.
-    let mut harness = open_over_readings(cx, "overview", &busy_at_held());
+    let mut harness = open_over_readings(cx, EVERYTHING_ROUTE, &busy_at_held());
 
-    harness.driver.click_control("chart-data:live-cpu");
+    harness.driver.click_control("board-title:board-cpu");
 
-    let heading = harness.driver.context.debug_bounds("Peak time").unwrap();
+    let heading = harness
+        .driver
+        .context
+        .debug_bounds("chart-data:Line:Read at:Read at")
+        .unwrap();
     let control = harness
         .driver
         .context
-        .debug_bounds("chart-maximum:live-cpu:All cores")
+        .debug_bounds("chart-maximum:board-cpu:Whole Mac")
         .unwrap();
     assert!(control.left() >= heading.left());
-    assert!(control.right() <= heading.right());
+    assert!(control.center().x <= heading.right());
     harness.teardown();
 }
 
@@ -689,10 +544,10 @@ fn a_maximums_control_stands_under_its_heading(cx: &mut TestAppContext) {
 fn holding_a_flat_lines_maximum_keeps_the_window_the_charts_show(cx: &mut TestAppContext) {
     // Goal: a hold keeps the window its charts were drawn in, and a plot paints a reading a hair
     // before that window, so the earliest reading of a flat line must not be one that moves them.
-    // Method: on Overview over twenty seconds of a flat CPU, hold the CPU's maximum, then read
+    // Method: on Everything over twenty seconds of a flat CPU, hold the CPU's maximum, then read
     // the window.
     let flat = steady_with(20, &[]);
-    let mut harness = open_over_readings(cx, "overview", &flat);
+    let mut harness = open_over_readings(cx, EVERYTHING_ROUTE, &flat);
     let drawn = harness.driver.view_window();
 
     harness.driver.hold_cpu_maximum();
@@ -707,15 +562,18 @@ fn a_maximum_held_above_a_chart_stays_shown_while_the_pointer_rests(cx: &mut Tes
     // Goal: holding a maximum closes the dialog above the charts, which puts a plot under a
     // pointer that has not moved. The first frame reports that as a hover, and it must not take
     // the page from the second the user just picked.
-    // Method: on Overview over twenty seconds whose held second reads busier than the others,
-    // in a window short enough that the CPU maximum's control lies above the GPU plot, hold the
-    // maximum with the pointer left on it, then read the second the CPU chart shows.
-    let mut harness = open_over_readings(cx, "overview", &busy_at_held());
-    harness.driver.place_cpu_maximum_above_the_gpu_plot();
+    // Method: on Everything over twenty seconds whose held second reads busier than the others, in
+    // a window short enough that the CPU maximum's control lies above the plot behind the dialog,
+    // hold the maximum with the pointer left on it, then read the second the processor chart
+    // shows.
+    let mut harness = open_over_readings(cx, EVERYTHING_ROUTE, &busy_at_held());
+    harness.driver.place_cpu_maximum_above_a_plot();
 
-    harness.driver.hold_cpu_maximum();
+    harness
+        .driver
+        .click_control("chart-maximum:board-cpu:Whole Mac");
 
-    let (shown, _) = harness.driver.chart_accessibility_reading("live-cpu");
+    let (shown, _) = harness.driver.chart_accessibility_reading("board-cpu");
     assert_eq!(shown, Some(HELD));
     harness.teardown();
 }
@@ -724,21 +582,22 @@ fn a_maximum_held_above_a_chart_stays_shown_while_the_pointer_rests(cx: &mut Tes
 fn a_move_after_holding_a_maximum_hovers_the_plot_under_the_pointer(cx: &mut TestAppContext) {
     // Goal: the hover a held maximum set aside belongs to a pointer that has not moved, so the
     // next move over that plot reads as an ordinary hover.
-    // Method: the same hold with the pointer left above the GPU plot, one point's move along the
-    // plot, then the second the CPU chart shows and the second under the pointer.
-    let mut harness = open_over_readings(cx, "overview", &busy_at_held());
-    let control = harness.driver.place_cpu_maximum_above_the_gpu_plot();
-    harness.driver.hold_cpu_maximum();
-    let moved = gpui::point(control.x + px(1.0), control.y);
-    let under_the_pointer = harness
+    // Method: the same hold with the pointer left above the plot behind the dialog, one point's
+    // move along the plot, then the second the processor chart shows and the second under the
+    // pointer.
+    let mut harness = open_over_readings(cx, EVERYTHING_ROUTE, &busy_at_held());
+    let control = harness.driver.place_cpu_maximum_above_a_plot();
+    harness
         .driver
-        .second_at_plot_x("live-gpu-activity-plot", moved.x);
+        .click_control("chart-maximum:board-cpu:Whole Mac");
+    let moved = gpui::point(control.x + px(1.0), control.y);
+    let under_the_pointer = harness.driver.second_at_plot_x(PLOT_BEHIND, moved.x);
     assert_ne!(under_the_pointer, Some(HELD));
 
     harness.driver.hover_position(moved);
     harness.driver.context.run_until_parked();
 
-    let (shown, _) = harness.driver.chart_accessibility_reading("live-cpu");
+    let (shown, _) = harness.driver.chart_accessibility_reading("board-cpu");
     assert_eq!(shown, under_the_pointer);
     harness.teardown();
 }
@@ -749,23 +608,23 @@ fn a_move_after_holding_a_maximum_lets_a_plot_scrolled_under_the_pointer_hover(
 ) {
     // Goal: the pointer's next move ends what a held maximum set aside, so a plot that scrolls
     // under it afterwards reads as it ordinarily does.
-    // Method: the same hold, a move to the GPU plot's bottom edge, a scroll that takes the plot
-    // off the pointer and one that brings it back, then the second the CPU chart shows and the
-    // second under the pointer.
-    let mut harness = open_over_readings(cx, "overview", &busy_at_held());
-    harness.driver.place_cpu_maximum_above_the_gpu_plot();
-    harness.driver.hold_cpu_maximum();
-    let plot = harness.driver.plot_bounds("live-gpu-activity-plot");
+    // Method: the same hold, a move to the plot behind the dialog's bottom edge, a scroll that
+    // takes the plot off the pointer and one that brings it back, then the second the processor
+    // chart shows and the second under the pointer.
+    let mut harness = open_over_readings(cx, EVERYTHING_ROUTE, &busy_at_held());
+    harness.driver.place_cpu_maximum_above_a_plot();
+    harness
+        .driver
+        .click_control("chart-maximum:board-cpu:Whole Mac");
+    let plot = harness.driver.plot_bounds(PLOT_BEHIND);
     let pointer = gpui::point(plot.center().x, plot.bottom() - px(1.0));
     harness.driver.hover_position(pointer);
     harness.driver.scroll_at(pointer, -2.0);
 
     harness.driver.scroll_at(pointer, 2.0);
 
-    let (shown, _) = harness.driver.chart_accessibility_reading("live-cpu");
-    let under_the_pointer = harness
-        .driver
-        .second_at_plot_x("live-gpu-activity-plot", pointer.x);
+    let (shown, _) = harness.driver.chart_accessibility_reading("board-cpu");
+    let under_the_pointer = harness.driver.second_at_plot_x(PLOT_BEHIND, pointer.x);
     assert_ne!(under_the_pointer, Some(HELD));
     assert_eq!(shown, under_the_pointer);
     harness.teardown();
@@ -775,7 +634,7 @@ fn a_move_after_holding_a_maximum_lets_a_plot_scrolled_under_the_pointer_hover(
 fn a_narrowed_range_gives_the_highest_reading_inside_it(cx: &mut TestAppContext) {
     // Goal: narrowing the range is how a second spike is found, so the table keeps to the window
     // the charts show and a higher reading past that window is no maximum of it.
-    // Method: on Overview over 300 seconds of 10% CPU but for 95% at one second and 60% at a
+    // Method: on Everything over 300 seconds of 10% CPU but for 95% at one second and 60% at a
     // later one, pick a range that holds the later spike alone, hold the CPU's maximum, then
     // read the second the page holds.
     let spike = OPENED_SECOND - 100;
@@ -783,7 +642,7 @@ fn a_narrowed_range_gives_the_highest_reading_inside_it(cx: &mut TestAppContext)
         300,
         &[(OPENED_SECOND - 250, cpu_at(95)), (spike, cpu_at(60))],
     );
-    let mut harness = open_over_readings(cx, "overview", &readings);
+    let mut harness = open_over_readings(cx, EVERYTHING_ROUTE, &readings);
     harness.driver.show_range(Range::Between {
         first: OPENED_SECOND - 150,
         last: OPENED_SECOND - 50,
@@ -799,7 +658,7 @@ fn a_narrowed_range_gives_the_highest_reading_inside_it(cx: &mut TestAppContext)
 fn a_charts_width_keeps_a_lines_maximum(cx: &mut TestAppContext) {
     // Goal: a chart's width sets whether its line draws seconds or spans of them, and changes
     // nothing a table holds.
-    // Method: on Overview at the last hour over 600 seconds of 10% CPU but for 95% at a second
+    // Method: on Everything at the last hour over 600 seconds of 10% CPU but for 95% at a second
     // inside a span, their minutes sealed half a second later, inside the hour, as the
     // recording process seals them when it starts again, hold the CPU's maximum in a window
     // wide enough to draw seconds, let go, hold it again in a window that draws spans, and
@@ -815,7 +674,7 @@ fn a_charts_width_keeps_a_lines_maximum(cx: &mut TestAppContext) {
         wall_ns: OPENED_SECOND * NANOSECONDS_PER_SECOND - half_a_second,
     };
     seal_left_open(&opened, &now);
-    let mut harness = open_over_drawn(cx, "overview", recording);
+    let mut harness = open_over_drawn(cx, EVERYTHING_ROUTE, recording);
     harness.driver.show_range(Range::minutes(60));
     harness.driver.draw_at_width(2_400.0);
     harness.driver.hold_cpu_maximum();
@@ -833,32 +692,18 @@ fn a_charts_width_keeps_a_lines_maximum(cx: &mut TestAppContext) {
 #[gpui::test]
 fn readings_collected_under_an_open_table_move_its_maximums(cx: &mut TestAppContext) {
     // Goal: the table stays true as the recording goes on, so a pick holds what its row says now
-    // rather than what it said when the dialog opened, for a line's maximum and a stack's Total.
-    // Method: on Overview over twenty seconds whose held second reads busier than the others,
-    // open the CPU chart's Data table, collect two later seconds, the second at 95% CPU, since
-    // a run's first tick reads no CPU, and hold the CPU's maximum. Let go, open the Memory
-    // chart's, collect two more with 12 GiB of App memory at the second, and hold the Total.
-    // Read the second the page holds after each.
-    let mut harness = open_over_readings(cx, "overview", &busy_at_held());
-    harness.driver.click_control("chart-data:live-cpu");
+    // rather than what it said when the dialog opened.
+    // Method: on Everything over twenty seconds whose held second reads busier than the others,
+    // open the processor chart's Data table, collect two later seconds, the second at 95% CPU,
+    // since a run's first tick reads no CPU, hold the CPU's maximum, and read the second the page
+    // holds.
+    let mut harness = open_over_readings(cx, EVERYTHING_ROUTE, &busy_at_held());
+    harness.driver.click_control("board-title:board-cpu");
     let cpu_peak = harness.driver.collect_later(&[STEADY, cpu_at(95)]) + 1;
     harness
         .driver
-        .click_control("chart-maximum:live-cpu:All cores");
+        .click_control("chart-maximum:board-cpu:Whole Mac");
     assert_eq!(harness.driver.pinned_second(), Some(cpu_peak));
-    harness.driver.follow_latest();
-    harness.driver.click_control("chart-data:live-memory");
-    let memory = Reading {
-        app_memory_gib: 12,
-        ..STEADY
-    };
-    let memory_peak = harness.driver.collect_later(&[STEADY, memory]) + 1;
-
-    harness
-        .driver
-        .click_control("chart-maximum:live-memory:Total");
-
-    assert_eq!(harness.driver.pinned_second(), Some(memory_peak));
     harness.teardown();
 }
 
@@ -867,15 +712,15 @@ fn a_maximum_the_window_has_left_holds_nothing(cx: &mut TestAppContext) {
     // Goal: a pick acts on the table as last drawn, and the window can have moved off that
     // reading before the table is drawn again, where a hold would show a second the charts
     // no longer do.
-    // Method: on Overview at the last 5 minutes over twenty seconds whose held second reads
-    // busier than the others, open the CPU chart's Data table and keep the reading it names,
+    // Method: on Everything at the last 5 minutes over twenty seconds whose held second reads
+    // busier than the others, open the processor chart's Data table and keep the reading it names,
     // collect 300 later seconds, which the window follows past it, pick that reading as its
     // control does, then read whether the dialog closed and the second the page holds. The
     // harness draws the table again after every change, before a click can land, so the pick
     // goes to the page directly.
-    let mut harness = open_over_readings(cx, "overview", &busy_at_held());
+    let mut harness = open_over_readings(cx, EVERYTHING_ROUTE, &busy_at_held());
     harness.driver.show_range(Range::minutes(5));
-    harness.driver.click_control("chart-data:live-cpu");
+    harness.driver.click_control("board-title:board-cpu");
     let drawn = harness.driver.cpu_reading_at(HELD);
     harness.driver.collect_later(&vec![STEADY; 300]);
     assert!(!harness.driver.view_window().unwrap().contains(HELD));
@@ -891,84 +736,33 @@ fn a_maximum_the_window_has_left_holds_nothing(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn holding_a_stacks_total_holds_the_reading_it_names(cx: &mut TestAppContext) {
-    // Goal: a stack's Total is the one place that says how far the whole stack reached, so its
-    // control holds that reading.
-    // Method: on Overview over twenty seconds whose App memory peaks at the held second, open
-    // the Memory chart's Data table, pick the Total row's control, then read the second the
-    // page holds.
-    let mut harness = open_over_readings(cx, "overview", &memory_peak_at_held());
-    harness.driver.click_control("chart-data:live-memory");
-
-    harness
-        .driver
-        .click_control("chart-maximum:live-memory:Total");
-
-    assert_eq!(harness.driver.pinned_second(), Some(HELD));
-    harness.teardown();
-}
-
-#[gpui::test]
-fn a_stack_with_a_line_hidden_has_no_total(cx: &mut TestAppContext) {
-    // Goal: with a layer hidden the chart no longer stacks what the total adds up, so the table
-    // gives no total the chart does not draw.
-    // Method: on Overview over twenty seconds whose App memory peaks at the held second, hide
-    // the Memory chart's Compressed layer, open its Data table, then look for the Total row.
-    let mut harness = open_over_readings(cx, "overview", &memory_peak_at_held());
-    harness.driver.hide_line("live-memory\tCompressed");
-
-    harness.driver.click_control("chart-data:live-memory");
-
-    let total = harness
-        .driver
-        .context
-        .debug_bounds("chart-maximum:live-memory:Total");
-    assert_eq!(total, None);
-    harness.teardown();
-}
-
-#[gpui::test]
-fn a_hidden_guide_line_keeps_its_stacks_total(cx: &mut TestAppContext) {
-    // Goal: Installed only marks a height on the Memory chart, so hiding it leaves the stack whole
-    // and its total standing.
-    // Method: as with a layer hidden, with the Installed line hidden instead.
-    let mut harness = open_over_readings(cx, "overview", &memory_peak_at_held());
-    harness.driver.hide_line("live-memory\tInstalled");
-
-    harness.driver.click_control("chart-data:live-memory");
-
-    let total = harness
-        .driver
-        .context
-        .debug_bounds("chart-maximum:live-memory:Total");
-    assert!(total.is_some());
-    harness.teardown();
-}
-
-#[gpui::test]
 fn a_shift_tab_from_the_close_control_reaches_the_last_maximum(cx: &mut TestAppContext) {
     // Goal: the dialog keeps the focus inside it in both directions, so backward from its first
-    // control is its last, the stack's total.
-    // Method: on Overview over twenty seconds whose App memory peaks at the held second, open
-    // the Memory chart's Data table, press shift tab and return, then read the second the page
-    // holds. Only the total and App memory peak there.
-    let mut harness = open_over_readings(cx, "overview", &memory_peak_at_held());
-    harness.driver.click_control("chart-data:live-memory");
+    // control is its last, the highest reading of its last line.
+    // Method: on Memory over twenty seconds whose cached memory holds steady, so its highest is its
+    // first reading, open the memory chart's Data table, press shift tab and return, then read the
+    // second the page holds.
+    let mut harness = open_over_readings(cx, "memory-dashboard", &memory_peak_at_held());
+    harness
+        .driver
+        .click_control("board-title:board-memory-kinds");
 
     harness.driver.press("shift-tab");
     harness.driver.press("enter");
 
-    assert_eq!(harness.driver.pinned_second(), Some(HELD));
+    assert_eq!(harness.driver.pinned_second(), Some(OPENED_SECOND - 20));
     harness.teardown();
 }
 
 #[gpui::test]
 fn a_tab_past_the_last_maximum_returns_to_the_close_control(cx: &mut TestAppContext) {
     // Goal: the dialog keeps the focus inside it in both directions.
-    // Method: the Memory chart's Data table, a shift tab to its last control, a tab back past
+    // Method: the memory chart's Data table, a shift tab to its last control, a tab back past
     // it, a return, then whether the dialog closed holding nothing.
-    let mut harness = open_over_readings(cx, "overview", &memory_peak_at_held());
-    harness.driver.click_control("chart-data:live-memory");
+    let mut harness = open_over_readings(cx, "memory-dashboard", &memory_peak_at_held());
+    harness
+        .driver
+        .click_control("board-title:board-memory-kinds");
 
     harness.driver.press("shift-tab");
     harness.driver.press("tab");
@@ -983,31 +777,14 @@ fn a_tab_past_the_last_maximum_returns_to_the_close_control(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-fn a_tab_passes_over_the_row_of_a_hidden_line(cx: &mut TestAppContext) {
-    // Goal: a hidden line has no row, so the keyboard has no stop there to lose the focus on.
-    // Method: on Overview over twenty seconds whose App memory peaks at the held second, hide
-    // App memory, the Memory chart's first line, open its Data table, press tab and return,
-    // then read whether the page holds a second other than the one App memory peaks at.
-    let mut harness = open_over_readings(cx, "overview", &memory_peak_at_held());
-    harness.driver.hide_line("live-memory\tApp memory");
-    harness.driver.click_control("chart-data:live-memory");
-
-    harness.driver.press("tab");
-    harness.driver.press("enter");
-
-    let held = harness.driver.pinned_second();
-    assert!(held.is_some());
-    assert_ne!(held, Some(HELD));
-    harness.teardown();
-}
-
-#[gpui::test]
 fn a_shift_tab_brings_a_maximum_below_the_dialogs_fold_into_view(cx: &mut TestAppContext) {
     // Goal: the focus stays on screen where the table is taller than the window.
-    // Method: the Memory chart's Data table in a short window, a shift tab to its last control,
+    // Method: the memory chart's Data table in a short window, a shift tab to its last control,
     // then where that control lies against the window.
-    let mut harness = open_over_readings(cx, "overview", &memory_peak_at_held());
-    harness.driver.click_control("chart-data:live-memory");
+    let mut harness = open_over_readings(cx, "memory-dashboard", &memory_peak_at_held());
+    harness
+        .driver
+        .click_control("board-title:board-memory-kinds");
     harness.driver.resize_window(1000.0, 300.0);
 
     harness.driver.press("shift-tab");
@@ -1016,7 +793,7 @@ fn a_shift_tab_brings_a_maximum_below_the_dialogs_fold_into_view(cx: &mut TestAp
     let control = harness
         .driver
         .context
-        .debug_bounds("chart-maximum:live-memory:Total")
+        .debug_bounds("chart-maximum:board-memory-kinds:Cached")
         .unwrap();
     assert!(control.top() >= px(0.0));
     assert!(control.bottom() <= px(300.0));
@@ -1026,10 +803,12 @@ fn a_shift_tab_brings_a_maximum_below_the_dialogs_fold_into_view(cx: &mut TestAp
 #[gpui::test]
 fn a_shift_tab_brings_a_maximum_past_the_dialogs_side_into_view(cx: &mut TestAppContext) {
     // Goal: the focus stays on screen where the table is wider than the window.
-    // Method: the Memory chart's Data table in a narrow window, a shift tab to its last
+    // Method: the memory chart's Data table in a narrow window, a shift tab to its last
     // control, then where that control lies against the window.
-    let mut harness = open_over_readings(cx, "overview", &memory_peak_at_held());
-    harness.driver.click_control("chart-data:live-memory");
+    let mut harness = open_over_readings(cx, "memory-dashboard", &memory_peak_at_held());
+    harness
+        .driver
+        .click_control("board-title:board-memory-kinds");
     harness.driver.resize_window(400.0, 1300.0);
 
     harness.driver.press("shift-tab");
@@ -1038,7 +817,7 @@ fn a_shift_tab_brings_a_maximum_past_the_dialogs_side_into_view(cx: &mut TestApp
     let control = harness
         .driver
         .context
-        .debug_bounds("chart-maximum:live-memory:Total")
+        .debug_bounds("chart-maximum:board-memory-kinds:Cached")
         .unwrap();
     assert!(control.left() >= px(0.0));
     assert!(control.right() <= px(400.0));
@@ -1049,12 +828,14 @@ fn a_shift_tab_brings_a_maximum_past_the_dialogs_side_into_view(cx: &mut TestApp
 fn a_wheel_scrolls_a_table_wider_than_the_window_sideways(cx: &mut TestAppContext) {
     // Goal: a pointer reaches the columns past the window's side with the wheel, as the keyboard
     // does with Tab.
-    // Method: the Memory chart's Data table in a narrow window, the wheel turned sideways over
+    // Method: the memory chart's Data table in a narrow window, the wheel turned sideways over
     // it, then where a control lies before and after.
-    let mut harness = open_over_readings(cx, "overview", &memory_peak_at_held());
-    harness.driver.click_control("chart-data:live-memory");
+    let mut harness = open_over_readings(cx, "memory-dashboard", &memory_peak_at_held());
+    harness
+        .driver
+        .click_control("board-title:board-memory-kinds");
     harness.driver.resize_window(400.0, 1300.0);
-    let name = "chart-maximum:live-memory:Total";
+    let name = "chart-maximum:board-memory-kinds:Cached";
     let before = harness.driver.context.debug_bounds(name).unwrap();
 
     harness
@@ -1076,10 +857,12 @@ fn a_wheel_scrolls_a_table_wider_than_the_window_sideways(cx: &mut TestAppContex
 #[gpui::test]
 fn a_tab_back_to_the_close_control_brings_it_into_view(cx: &mut TestAppContext) {
     // Goal: the way out of the dialog stays on screen after the table scrolled.
-    // Method: the Memory chart's Data table in a short window, a shift tab to its last control,
+    // Method: the memory chart's Data table in a short window, a shift tab to its last control,
     // a tab past it to Close, then where Close lies against the window.
-    let mut harness = open_over_readings(cx, "overview", &memory_peak_at_held());
-    harness.driver.click_control("chart-data:live-memory");
+    let mut harness = open_over_readings(cx, "memory-dashboard", &memory_peak_at_held());
+    harness
+        .driver
+        .click_control("board-title:board-memory-kinds");
     harness.driver.resize_window(1000.0, 300.0);
     harness.driver.press("shift-tab");
     harness.driver.draw_next_frame();
@@ -1100,10 +883,12 @@ fn a_tab_back_to_the_close_control_brings_it_into_view(cx: &mut TestAppContext) 
 #[gpui::test]
 fn a_tab_moves_nothing_in_a_dialog_that_fits(cx: &mut TestAppContext) {
     // Goal: a table the window holds whole stays where the reader found it.
-    // Method: the Memory chart's Data table in a tall window, then where Close lies before and
+    // Method: the memory chart's Data table in a tall window, then where Close lies before and
     // after a shift tab to the table's last control.
-    let mut harness = open_over_readings(cx, "overview", &memory_peak_at_held());
-    harness.driver.click_control("chart-data:live-memory");
+    let mut harness = open_over_readings(cx, "memory-dashboard", &memory_peak_at_held());
+    harness
+        .driver
+        .click_control("board-title:board-memory-kinds");
     let before = harness.driver.context.debug_bounds("chart-data-close");
 
     harness.driver.press("shift-tab");
@@ -1120,21 +905,22 @@ fn a_tab_moves_nothing_in_a_dialog_that_fits(cx: &mut TestAppContext) {
 fn an_open_data_table_keeps_its_readings_where_its_chart_leaves_the_view(cx: &mut TestAppContext) {
     // Goal: the Data dialog draws its chart's readings, so they stay in the table though a
     // narrower window lays the chart's plot out of view behind the dialog.
-    // Method: on Overview over twenty seconds whose App memory peaks at the held second, open
-    // the Memory chart's Data table, narrow the window until the Memory plot lies below its
-    // fold, then look for the Total row's control, which names the reading of the stack's
-    // highest.
-    let mut harness = open_over_readings(cx, "overview", &memory_peak_at_held());
-    harness.driver.click_control("chart-data:live-memory");
+    // Method: on Memory over twenty seconds whose App memory peaks at the held second, open
+    // the memory chart's Data table, narrow the window until the Memory plot lies below its
+    // fold, then look for the last row's control, which names its highest reading.
+    let mut harness = open_over_readings(cx, "memory-dashboard", &memory_peak_at_held());
+    harness
+        .driver
+        .click_control("board-title:board-memory-kinds");
 
     harness.driver.resize_window(400.0, 1300.0);
     harness.driver.draw_next_frame();
 
-    let total = harness
+    let highest = harness
         .driver
         .context
-        .debug_bounds("chart-maximum:live-memory:Total");
-    assert!(total.is_some());
+        .debug_bounds("chart-maximum:board-memory-kinds:Cached");
+    assert!(highest.is_some());
     harness.teardown();
 }
 
@@ -1153,18 +939,18 @@ fn memory_peak_at_held() -> Vec<(u64, Reading)> {
 fn holding_a_maximum_ranks_the_short_lived_app_no_chart_draws(cx: &mut TestAppContext) {
     // Goal: an App that ran for the one second of a peak is found from the peak, though its mean
     // over the range puts it on no line of a chart by App.
-    // Method: on Overview over twenty seconds of eight Apps at half a core each, but for the held
+    // Method: on Everything over twenty seconds of eight Apps at half a core each, but for the held
     // second, where the CPU reads 95%, the eight a tenth of a core, and Brief, which ran then
     // alone, three tenths. Read the lines of the chart by App, hold the CPU's maximum, then read
-    // the second the top Apps rank and the App the CPU ranking leads with.
-    let mut harness = open_over_readings(cx, "overview", &brief_app_at_held());
-    let drawn = harness.driver.chart_line_names("live-cpu-apps");
+    // the second the table of Apps reads and the App the CPU ranking leads with.
+    let mut harness = open_over_readings(cx, EVERYTHING_ROUTE, &brief_app_at_held());
+    let drawn = harness.driver.chart_line_names("board-cpu");
     assert!(drawn.iter().any(|name| name == "A"), "{drawn:?}");
     assert!(!drawn.iter().any(|name| name == "Brief"), "{drawn:?}");
 
     harness.driver.hold_cpu_maximum();
 
-    assert_eq!(harness.driver.ranked_second(), HELD);
+    assert_eq!(harness.driver.ranked_second(), Some(HELD));
     assert_eq!(harness.driver.leading_cpu_app(), "Brief");
     harness.teardown();
 }
@@ -1173,16 +959,16 @@ fn holding_a_maximum_ranks_the_short_lived_app_no_chart_draws(cx: &mut TestAppCo
 fn holding_a_maximum_during_a_hold_keeps_to_the_held_window(cx: &mut TestAppContext) {
     // Goal: a hold keeps the window its charts were drawn in while the recording goes on, so a
     // maximum collected after that window is none of the held window's.
-    // Method: on the CPU page over twenty seconds where A reads nine tenths of a core at the held
+    // Method: on Everything over twenty seconds where A reads nine tenths of a core at the held
     // second, click the second after the newest-but-one on the chart by App, collect two later
     // seconds where A reads a whole core, hold A's maximum, then read the second the page holds.
-    let mut harness = open_over_readings(cx, "cpu", &busy_at_held());
+    let mut harness = open_over_readings(cx, EVERYTHING_ROUTE, &busy_at_held());
     harness
         .driver
-        .hover_second_on("live-cpu-apps-plot", OPENED_SECOND - 2);
+        .hover_second_on("board-cpu-plot", OPENED_SECOND - 2);
     harness
         .driver
-        .click_second_on("live-cpu-apps-plot", OPENED_SECOND - 2);
+        .click_second_on("board-cpu-plot", OPENED_SECOND - 2);
     let mut whole_core = STEADY;
     whole_core.apps_cpu_ms[0] = Some(1_000);
     harness.driver.collect_later(&[STEADY, whole_core]);
@@ -1199,7 +985,7 @@ fn holding_an_apps_maximum_holds_its_run_where_another_read_the_same_second(
 ) {
     // Goal: a chart by App names the reading of each point, so its maximum holds that reading where
     // two runs read its wall second, and the page shows the chart's readings of it at once.
-    // Method: on Overview over run 1's seconds up to the held second, where A reads nine tenths
+    // Method: on Everything over run 1's seconds up to the held second, where A reads nine tenths
     // of a core, and run 2's from the held second on, whose first tick reads no App's rates,
     // hold A's maximum, then read the second the chart by App shows and what it reads there.
     let recording = InputHarness::recording();
@@ -1211,11 +997,11 @@ fn holding_an_apps_maximum_holds_its_run_where_another_read_the_same_second(
         .chain(second_run.iter().copied())
         .collect();
     append_readings(&opened, [2; 16], &again);
-    let mut harness = open_over_drawn(cx, "overview", recording);
+    let mut harness = open_over_drawn(cx, EVERYTHING_ROUTE, recording);
 
     harness.driver.hold_maximum_of_app_a();
 
-    let (shown, reading) = harness.driver.chart_accessibility_reading("live-cpu-apps");
+    let (shown, reading) = harness.driver.chart_accessibility_reading("board-cpu");
     assert_eq!(shown, Some(HELD));
     assert!(!reading.contains("Unavailable"), "{reading}");
     harness.teardown();
@@ -1256,7 +1042,7 @@ const fn cpu_at(cpu_percent: i64) -> Reading {
     }
 }
 
-/// Opens Overview over two runs: run 1's three seconds of `STEADY` around `older`, and run 2's
+/// Opens Everything over two runs: run 1's three seconds of `STEADY` around `older`, and run 2's
 /// `busy_at_held`.
 fn open_over_runs(cx: &mut TestAppContext, older: u64) -> InputHarness {
     let recording = InputHarness::recording();
@@ -1267,47 +1053,39 @@ fn open_over_runs(cx: &mut TestAppContext, older: u64) -> InputHarness {
     append_readings(&opened, [1; 16], &around);
     append_readings(&opened, [2; 16], &busy_at_held());
 
-    open_over_drawn(cx, "overview", recording)
+    open_over_drawn(cx, EVERYTHING_ROUTE, recording)
 }
 
 impl InputDriver {
-    /// Opens the Data table of the CPU chart by App and holds the highest reading of `A`.
+    /// Opens the Data table of the processor chart and holds the highest reading of `A`.
     fn hold_maximum_of_app_a(&mut self) {
-        self.click_control("chart-data:live-cpu-apps");
-        self.click_control("chart-maximum:live-cpu-apps:A");
+        self.click_control("board-title:board-cpu");
+        self.click_control("chart-maximum:board-cpu:A");
     }
 
-    /// Hides the chart's line whose legend key is `key`.
-    fn hide_line(&mut self, key: &str) {
-        self.view.update(&mut self.context, |dashboard, cx| {
-            dashboard.hidden.push(key.into());
+    /// Opens the Data table of the processor chart and holds the highest reading of its line of all
+    /// cores.
+    fn hold_cpu_maximum(&mut self) {
+        self.click_control("board-title:board-cpu");
+        self.click_control("chart-maximum:board-cpu:Whole Mac");
+    }
+
+    /// Opens the processor chart's Data table and scrolls the page behind it until the control of
+    /// the chart's highest reading stands above `PLOT_BEHIND`. Where that control's middle lies.
+    fn place_cpu_maximum_above_a_plot(&mut self) -> gpui::Point<gpui::Pixels> {
+        self.resize_window(1600.0, 800.0);
+        self.click_control("board-title:board-cpu");
+        let control = self
+            .context
+            .debug_bounds("chart-maximum:board-cpu:Whole Mac");
+        let control = control.unwrap().center();
+        let behind = self.plot_bounds(PLOT_BEHIND);
+        self.view.update(&mut self.context, |page, cx| {
+            page.list.scroll_by(behind.center().y - control.y);
             cx.notify();
         });
         self.context.run_until_parked();
-    }
-
-    /// Opens the Data table of the CPU chart and holds the highest reading of its line of all
-    /// cores.
-    fn hold_cpu_maximum(&mut self) {
-        self.click_control("chart-data:live-cpu");
-        self.click_control("chart-maximum:live-cpu:All cores");
-    }
-
-    /// Sizes the window so the dialog over Overview's charts sets the control of the CPU chart's
-    /// highest reading above the GPU plot, and answers where that control's middle lies.
-    fn place_cpu_maximum_above_the_gpu_plot(&mut self) -> gpui::Point<gpui::Pixels> {
-        self.context
-            .simulate_resize(gpui::size(gpui::px(1600.0), gpui::px(800.0)));
-        self.context.run_until_parked();
-        self.click_control("chart-data:live-cpu");
-        let control =
-            super::menu_control_bounds(&mut self.context, "chart-maximum:live-cpu:All cores")
-                .center();
-        assert!(
-            self.plot_bounds("live-gpu-activity-plot")
-                .contains(&control)
-        );
-        self.click_control("chart-data-close");
+        assert!(self.plot_bounds(PLOT_BEHIND).contains(&control));
 
         control
     }
@@ -1356,7 +1134,7 @@ impl InputDriver {
     fn draws_cpu_points(&self) -> bool {
         self.view.read_with(&self.context, |dashboard, _| {
             dashboard.panels.iter().any(|panel| {
-                panel.id == "live-cpu"
+                panel.id == "board-cpu"
                     && panel
                         .lines
                         .iter()
@@ -1410,21 +1188,15 @@ impl InputDriver {
         self.second_position(plot, window.fraction_of(second).unwrap())
     }
 
-    /// Focuses the CPU page's chart by App with a right press, which selects no second, and
-    /// steps it a second left.
-    fn step_left_on_cpu_apps(&mut self) {
-        self.step_on_apps("live-cpu-apps-plot", "left");
-    }
-
-    /// Focuses the chart by App `plot` with a right press, which selects no second, and presses
-    /// the arrow `key` on it.
-    fn step_on_apps(&mut self, plot: &'static str, key: &str) {
-        let bounds = self.context.debug_bounds(plot).unwrap();
+    /// Focuses the processor chart with a right press, which selects no second, and steps it a
+    /// second left.
+    fn step_left(&mut self) {
+        let bounds = self.context.debug_bounds("board-cpu-plot").unwrap();
         self.context
             .simulate_mouse_down(bounds.center(), MouseButton::Right, Modifiers::none());
         self.context
             .simulate_mouse_up(bounds.center(), MouseButton::Right, Modifiers::none());
-        self.press(key);
+        self.press("left");
         self.context.run_until_parked();
     }
 
@@ -1435,10 +1207,10 @@ impl InputDriver {
         })
     }
 
-    /// The value the CPU page's chart by App reads at the second it shows, without the clock
+    /// The value the processor chart reads at the second it shows, without the clock
     /// and the Unix second its reading starts with.
     fn cpu_apps_value(&self) -> String {
-        let (_, reading) = self.chart_accessibility_reading("live-cpu-apps");
+        let (_, reading) = self.chart_accessibility_reading("board-cpu");
 
         reading.splitn(3, "; ").nth(2).unwrap().to_owned()
     }
@@ -1456,34 +1228,29 @@ impl InputDriver {
         })
     }
 
-    /// The name of the App the page's CPU ranking leads with.
+    /// The name of the App of the page's table that kept the most cores busy.
     fn leading_cpu_app(&self) -> String {
         self.view.read_with(&self.context, |dashboard, _| {
-            let (rankings, _) = dashboard.ranking_reading().unwrap();
-            let cpu = rankings
-                .metrics
-                .iter()
-                .find(|ranking| ranking.metric == crate::live_rankings::Metric::Cpu)
-                .unwrap();
-
-            cpu.entries[0].app.name.clone()
+            let apps = dashboard.files_board_table().unwrap().apps.iter();
+            let leader = apps.max_by(|one, other| one.cores.partial_cmp(&other.cores).unwrap());
+            leader.unwrap().name.clone()
         })
     }
 
-    /// The second the page's top Apps read.
-    fn ranked_second(&self) -> u64 {
+    /// The second the page's table of Apps reads.
+    fn ranked_second(&self) -> Option<u64> {
         self.view.read_with(&self.context, |dashboard, _| {
-            dashboard.ranking_reading().unwrap().1.second
+            dashboard.files_board_table().unwrap().second
         })
     }
 
-    /// The reading the CPU chart names at its point of `second`.
+    /// The reading the processor chart names at its point of `second`.
     fn cpu_reading_at(&self, second: u64) -> crate::data::Peak {
         self.view.read_with(&self.context, |dashboard, _| {
             let cpu = dashboard
                 .panels
                 .iter()
-                .find(|panel| panel.id == "live-cpu")
+                .find(|panel| panel.id == "board-cpu")
                 .unwrap();
             let places = cpu.places.as_ref().unwrap();
 

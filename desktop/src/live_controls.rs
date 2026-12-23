@@ -2,22 +2,32 @@
 
 use gpui::{SharedString, Window, div, prelude::*, px, rgb};
 
-/// A button named `label`, which the keyboard reaches by Tab.
-pub fn control(label: &str) -> gpui::Stateful<gpui::Div> {
+use crate::live_board::{MODULE_RADIUS, ink};
+
+/// A surface as the modules of a dashboard have.
+pub(crate) fn surface() -> gpui::Div {
+    div().rounded(px(MODULE_RADIUS)).bg(rgb(ink::MODULE))
+}
+
+/// A button on the page itself, named `label`, which the keyboard reaches by Tab.
+pub(crate) fn action(label: &str) -> gpui::Stateful<gpui::Div> {
     div()
         .id(SharedString::from(label.to_owned()))
         .debug_selector(|| label.to_owned())
         .role(gpui::Role::Button)
         .aria_label(label.to_owned())
-        .px(px(9.0))
-        .py(px(7.0))
-        .rounded(px(5.0))
-        .bg(rgb(0x22_25_2b))
+        .h(px(28.0))
+        .px(px(10.0))
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .rounded(px(6.0))
+        .bg(rgb(ink::RAISED))
         .cursor_pointer()
         .focusable()
         .tab_stop(true)
         .focus(crate::charts::focus_ring)
-        .hover(|style| style.bg(rgb(0x2c_2f_35)))
+        .hover(|style| style.bg(rgb(ink::SELECTED)))
         .child(label.to_owned())
 }
 

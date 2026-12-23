@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use super::{Inspection, LiveDashboard, detail::note};
 use crate::control::headless::descriptor_row;
 use crate::descriptor_trial::Trial;
-use crate::live_controls::control;
+use crate::live_controls::action;
 
 const PAGE: usize = 8;
 
@@ -260,7 +260,7 @@ impl Page {
         cx: &mut Context<LiveDashboard>,
     ) -> impl IntoElement + use<> {
         let offered = Arc::downgrade(&self.offered);
-        control(label).on_click(cx.listener(move |dashboard, _, _, cx| {
+        action(label).on_click(cx.listener(move |dashboard, _, _, cx| {
             dashboard.process_change(cx, |panel| {
                 if let Some(page) = panel.descriptors()
                     && offered.ptr_eq(&Arc::downgrade(&page.offered))
@@ -347,7 +347,7 @@ impl Inspection {
 #[cfg(test)]
 impl LiveDashboard {
     pub(crate) fn descriptor_shown(&self, expected: &str) -> bool {
-        self.incident
+        self.process_reads
             .borrow()
             .inspection
             .as_deref()

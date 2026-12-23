@@ -4,28 +4,29 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, Bounds, Context, Div, IntoElement, Pixels, SharedString, div, point, prelude::*,
-    px, rgb, size,
+    AnyElement, Bounds, Context, Div, IntoElement, KeyDownEvent, Pixels, SharedString, Stateful,
+    Window, div, point, prelude::*, px, rgb, size,
 };
 use num_traits::ToPrimitive;
 use serde_json::Value;
 
 use super::edit_view::REMOVE_ROOM;
 use super::{ChartLook, chart_cursor, chart_line_value};
+use crate::chart_axes::clock;
 use crate::charts;
 use crate::charts::board::BoardForm;
 use crate::charts::facts::line_mean;
+use crate::charts::trend::span_highest;
 use crate::data::Panel;
 use crate::live_board::{
     FACTS_HEIGHT, Frame, KEY_BESIDE_WIDTH, KEY_ROW, Key, Keyed, MODULE_PADDING, MODULE_RADIUS,
     Module, TIME_HEIGHT, frame, ink, module_bounds, name_width_max, names_readable, tall,
 };
 use crate::live_board_format::Format;
-use crate::live_dashboard::{LOADING, LiveDashboard, Row};
+use crate::live_dashboard::{LOADING, LiveDashboard};
 use crate::live_dashboards::Shipped;
 use crate::live_graphs::{Drawing, Graph, NamedReading};
 use crate::live_plot::Look;
-use crate::live_presentation::clock;
 use crate::live_projection::{AppKeyed, BOARD_PANELS_MAX};
 use crate::time_range::Range;
 
@@ -37,6 +38,7 @@ const LABEL_LINE: f32 = 16.0;
 const LABEL_GAP: f32 = 8.0;
 const TOOLTIP_WIDTH: f32 = 216.0;
 const HEADING_GAP: f32 = 8.0;
+const TITLE_PADDING: f32 = 5.0;
 const KEY_ROW_GAP: f32 = 8.0;
 const SWATCH_GAP: f32 = 5.0;
 const SWATCH_WIDTH: f32 = 8.0;
@@ -93,9 +95,7 @@ impl LiveDashboard {
     /// Notes how far the page is scrolled and how much of it shows before its list draws the
     /// board, since the list cannot be asked while it draws.
     pub(crate) fn board_measure_scroll(&mut self) {
-        let top = self.list.logical_scroll_top();
-        let board = matches!(self.rows.get(top.item_ix), Some(Row::Board));
-        self.board.scrolled = if board { top.offset_in_item } else { px(0.0) };
+        self.board.scrolled = self.list.logical_scroll_top().offset_in_item;
         self.board.view = self.list.viewport_bounds().size.height;
     }
 
@@ -274,7 +274,6 @@ impl LiveDashboard {
             index,
             cursor,
             inspection,
-            hidden,
             time,
         } = self.chart_look(panel);
         let format = self.board_format(&panel.id);
@@ -282,14 +281,13 @@ impl LiveDashboard {
         let frame = frame(module, (keyed(panel), format), text.facts.is_some());
 
         let mut shown =
-            crate::live_plot::Shown::new(Rc::clone(panel), inspection, Rc::clone(&hidden), time);
-        shown.board_width = Some(frame.plot.size.width);
+            crate::live_plot::Shown::new(Rc::clone(panel), inspection, frame.plot.size.width, time);
         if self.simple_shown() || self.board_tall(&panel.id) {
             shown.look = Look::Tall;
         }
         shown.edge = self.plots.left_edge(&shown, cx);
         let (plot, measured) = self.plots.plot(shown, cx);
-        let scale = self.plots.scales(&panel.id, cx).get("left").copied();
+        let scale = self.plots.scale(&panel.id, cx);
         let area = plot_area(frame.plot);
         let chart = div()
             .absolute()
@@ -298,14 +296,8 @@ impl LiveDashboard {
             .w(area.size.width)
             .h(area.size.height)
             .child(plot)
-            .child(chart_cursor(
-                cursor,
-                self.chart_hover.clone(),
-                false,
-                // A second line across a chart this short would hide its layers.
-                None,
-            ))
-            .children(self.board_tooltip((panel, measured.get()), index, cursor));
+            .child(chart_cursor(cursor, self.chart_hover.clone()))
+            .children(self.board_tooltip((panel, measured.get()), (index, cursor), cx));
         // A chart being arranged is not read, so neither the pointer nor the keyboard stops at it.
         let chart = if self.edit().is_some() {
             chart.into_any_element()
@@ -313,7 +305,7 @@ impl LiveDashboard {
             self.chart_events(chart, measured, panel, cx)
                 .into_any_element()
         };
-        let heading = self.board_chart_heading(panel, &text, (&frame, module.width));
+        let heading = self.board_chart_heading(panel, &text, (&frame, module.width), cx);
         let facts = text.facts.as_deref().filter(|facts| !facts.is_empty());
         let facts = facts.map(board_facts);
 
@@ -334,19 +326,57 @@ impl LiveDashboard {
         parts
     }
 
-    /// The heading of a chart's module `width` wide, clear of the button that removes the module.
+    /// The heading of a chart's module `width` wide. Its title opens the chart's Data table, except
+    /// while the modules are arranged, when a button that removes the module stands at its end.
     fn board_chart_heading(
         &self,
-        panel: &Panel,
+        panel: &Rc<Panel>,
         text: &ChartText,
         (frame, width): (&Frame, Pixels),
+        cx: &Context<Self>,
     ) -> Div {
         if self.edit().is_none() {
-            return board_heading(panel, text, (frame, width));
+            let heading = heading_row().child(Self::board_title(panel, cx));
+            return board_heading(heading, (panel, text), (frame, width));
         }
-        board_heading(panel, text, (frame, width - px(REMOVE_ROOM)))
+
+        let heading = module_heading(&panel.title)
             .right(px(REMOVE_ROOM))
-            .overflow_hidden()
+            .overflow_hidden();
+        board_heading(heading, (panel, text), (frame, width - px(REMOVE_ROOM)))
+    }
+
+    /// The title of `panel`, which opens its Data table.
+    fn board_title(panel: &Rc<Panel>, cx: &Context<Self>) -> Stateful<Div> {
+        let open = |panel: &Rc<Panel>| {
+            let panel = Rc::clone(panel);
+            move |page: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                page.open_chart_inspector(&panel, window, cx);
+            }
+        };
+        let (pressed, keyed) = (open(panel), open(panel));
+        let name = format!("board-title:{}", panel.id);
+        heading_title(&panel.title)
+            .id(SharedString::from(name.clone()))
+            .debug_selector(move || name)
+            .role(gpui::Role::Button)
+            .aria_label(format!("Data of {}", panel.title))
+            .px(px(TITLE_PADDING))
+            .mx(px(-TITLE_PADDING))
+            .rounded(px(5.0))
+            .cursor_pointer()
+            .focusable()
+            .tab_stop(true)
+            .focus(charts::focus_ring)
+            .hover(|style| style.bg(rgb(ink::SELECTED)))
+            .on_click(cx.listener(move |page, _, window, cx| pressed(page, window, cx)))
+            .on_key_down(cx.listener(move |page, event: &KeyDownEvent, window, cx| {
+                if ["enter", "space"].contains(&event.keystroke.key.as_str()) {
+                    keyed(page, window, cx);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            }))
     }
 
     /// Whether the recording holds nothing of what `panel` draws, once the files were read. A Mac
@@ -364,7 +394,7 @@ impl LiveDashboard {
     /// What `line` of `panel` reads beside the plot: its point at `index`, the newest second where
     /// the page follows it and a point is the mean of many, or the mean of a range that names no
     /// moment.
-    pub(super) fn board_value(
+    pub(crate) fn board_value(
         &self,
         panel: &Panel,
         line: usize,
@@ -376,7 +406,7 @@ impl LiveDashboard {
         let name = &panel.lines.get(line)?.name;
         match self.files_board_now(&panel.id, name) {
             Some(now) => now.values.last().copied().flatten(),
-            None => chart_line_value(panel, line, index),
+            None => self.chart_line_shown(panel, line, index).0,
         }
     }
 
@@ -460,8 +490,7 @@ impl LiveDashboard {
             return format.reading(value);
         }
 
-        let board = panel.board.as_ref();
-        let reading = match board.and_then(|board| board.all) {
+        let reading = match panel.board.all {
             Some(all) => {
                 let all = format.limit(all, true);
                 format!("{} of {all}", format.short(value))
@@ -478,6 +507,7 @@ impl LiveDashboard {
     /// The names of a chart's lines in one row under its heading.
     fn board_key_row(
         &self,
+        chart: &str,
         (keys, keyed): (&[KeyText], Keyed),
         width: Pixels,
         cx: &Context<Self>,
@@ -517,7 +547,7 @@ impl LiveDashboard {
             .text_size(px(11.0))
             .children(keys.iter().map(|key| {
                 if readings {
-                    key_with_reading(key, (shape, name_max)).into_any_element()
+                    key_with_reading(chart, key, (shape, name_max)).into_any_element()
                 } else {
                     let inline = key_inline(key, (shape, name_max));
                     self.board_single_press(inline, key_press(key), cx)
@@ -534,10 +564,9 @@ impl LiveDashboard {
     ) -> Option<Div> {
         let rows = |wide: Pixels| {
             keys.iter().map(move |key| {
-                let selector = format!("board-key-reading:{chart}:{}:{}", key.name, key.reading);
                 let named =
                     named_reading((&key.name, key.color, Swatch::Area), key.reading.clone())
-                        .debug_selector(move || selector)
+                        .debug_selector(|| key_selector(chart, key))
                         .w(wide)
                         .h(px(KEY_ROW));
                 self.board_single_press(named, key_press(key), cx)
@@ -545,7 +574,7 @@ impl LiveDashboard {
         };
         match frame.key {
             Key::None | Key::Heading => None,
-            Key::Row => Some(self.board_key_row((keys, keyed), width, cx)),
+            Key::Row => Some(self.board_key_row(chart, (keys, keyed), width, cx)),
             Key::Below { columns } => {
                 let gap = 16.0;
                 let gaps = gap * f32::from(columns - 1);
@@ -643,8 +672,8 @@ impl LiveDashboard {
     fn board_tooltip(
         &self,
         (panel, bounds): (&Panel, Bounds<Pixels>),
-        index: Option<usize>,
-        fraction: Option<f32>,
+        (index, fraction): (Option<usize>, Option<f32>),
+        cx: &gpui::App,
     ) -> Option<Div> {
         if self.reading_target_source().map(SharedString::as_ref) != Some(panel.id.as_str()) {
             return None;
@@ -671,7 +700,7 @@ impl LiveDashboard {
                     .child(clock(second, true)),
             )
             .children(rows.map(|(line, series)| {
-                let value = chart_line_value(panel, line, index);
+                let value = self.chart_line_shown(panel, line, index).0;
                 let reading = match line_state(panel, line, value) {
                     Some(state) => state,
                     None => format.reading(value),
@@ -683,24 +712,62 @@ impl LiveDashboard {
                 )
                 .debug_selector(move || selector)
                 .h(px(20.0))
+            }))
+            .children(self.board_tooltip_highest(panel, second, cx).map(|text| {
+                let selector = format!("chart-tooltip-highest:{}:{text}", panel.id);
+                div()
+                    .debug_selector(move || selector)
+                    .pt(px(4.0))
+                    .text_size(px(11.0))
+                    .text_color(rgb(ink::LABEL))
+                    .child(text)
             }));
 
         self.tooltip_overlay(fraction?, tooltip).into()
     }
 
-    /// What each module shows, for a command that reads the page.
+    /// The highest reading the drawn point around `second` averages, and when it was read, where
+    /// the chart has one line to say it of: its only line, or the whole its layers add up to. The
+    /// lines of a chart of many each reached theirs at another second.
+    fn board_tooltip_highest(&self, panel: &Panel, second: u64, cx: &gpui::App) -> Option<String> {
+        let line = match keyed(panel) {
+            Keyed::Alone => 0,
+            Keyed::Stacked(layers) => layers,
+            _ => return None,
+        };
+        if self.files_read_spans() {
+            return None;
+        }
+
+        let width = self.plots.last_width(&panel.id, cx)?;
+        let newest = self.files_newest_second()?;
+        let (value, read_at) = span_highest((panel, line), width, (newest, second))?;
+        let reading = self.board_format(&panel.id).reading(Some(value));
+        Some(format!(
+            "Highest here {reading} at {}",
+            clock(read_at, true)
+        ))
+    }
+
+    /// The charts that have a module on the page, in the order they were read.
     #[cfg(feature = "automation")]
-    pub(crate) fn board_report(&self) -> Value {
+    pub(crate) fn board_panels_shown(&self) -> Vec<&Rc<Panel>> {
         let modules = self.board_modules();
-        let shown = |panel: &Rc<Panel>| {
+        let shown = |panel: &&Rc<Panel>| {
             let mut modules = modules.iter();
             modules.any(|(module, _)| matches!(module, Module::Chart(id) if *id == panel.id))
         };
+        let panels = self.panels.iter().take(BOARD_PANELS_MAX);
+
+        panels.filter(shown).collect()
+    }
+
+    /// What each module shows, for a command that reads the page.
+    #[cfg(feature = "automation")]
+    pub(crate) fn board_report(&self) -> Value {
         let charts = self
-            .panels
-            .iter()
-            .take(BOARD_PANELS_MAX)
-            .filter(|panel| shown(panel))
+            .board_panels_shown()
+            .into_iter()
             .map(|panel| {
                 let text = self.board_chart_text(panel, self.chart_inspection_index(panel));
                 let keys = text
@@ -736,18 +803,15 @@ impl LiveDashboard {
 }
 
 /// The state line `line` of `panel` is in, in macOS's own word, none on a chart of lines.
-fn line_state(panel: &Panel, line: usize, state: Option<f32>) -> Option<String> {
-    let row = panel.board.as_ref()?.form.states().get(line)?;
+pub(super) fn line_state(panel: &Panel, line: usize, state: Option<f32>) -> Option<String> {
+    let row = panel.board.form.states().get(line)?;
     let shown = row.shown(state);
     Some(shown.map_or("No reading", |(word, _)| word).into())
 }
 
 /// The color that stands for line `line` of `panel`, that of its state on a chart of states.
-fn line_color(panel: &Panel, line: usize, state: Option<f32>) -> u32 {
-    let row = panel
-        .board
-        .as_ref()
-        .and_then(|board| board.form.states().get(line));
+pub(super) fn line_color(panel: &Panel, line: usize, state: Option<f32>) -> u32 {
+    let row = panel.board.form.states().get(line);
     match row {
         Some(row) => row.shown(state).map_or(ink::NO_APP, |(_, color)| color),
         None if keyed(panel) == Keyed::Cores => {
@@ -760,11 +824,11 @@ fn line_color(panel: &Panel, line: usize, state: Option<f32>) -> u32 {
 /// How many lines `panel` names, and how it draws them. A stack's last line is the whole its
 /// layers add up to, which the heading reads.
 pub(super) fn keyed(panel: &Panel) -> Keyed {
-    let mirrored = panel.board.as_ref().is_some_and(|board| board.mirrored);
-    match panel.board.as_ref().map(|board| &board.form) {
-        Some(BoardForm::States(_)) => return Keyed::States,
-        Some(BoardForm::Cores(_)) => return Keyed::Cores,
-        Some(BoardForm::Lines) | None => {}
+    let mirrored = panel.board.mirrored;
+    match &panel.board.form {
+        BoardForm::States(_) => return Keyed::States,
+        BoardForm::Cores(_) => return Keyed::Cores,
+        BoardForm::Lines => {}
     }
     match panel.lines.len() {
         0 | 1 => Keyed::Alone,
@@ -815,8 +879,13 @@ pub(super) fn plot_area(plot: Bounds<Pixels>) -> Bounds<Pixels> {
     )
 }
 
-fn board_heading(panel: &Panel, text: &ChartText, (frame, room): (&Frame, Pixels)) -> Div {
-    let heading = module_heading(&panel.title).children(text.reading.clone().map(|reading| {
+/// `heading`, which the title of `panel` starts, and what the chart reads after it.
+fn board_heading(
+    heading: Div,
+    (panel, text): (&Panel, &ChartText),
+    (frame, room): (&Frame, Pixels),
+) -> Div {
+    let heading = heading.children(text.reading.clone().map(|reading| {
         let selector = format!("board-reading:{}:{reading}", panel.id);
         div()
             .debug_selector(move || selector)
@@ -830,7 +899,7 @@ fn board_heading(panel: &Panel, text: &ChartText, (frame, room): (&Frame, Pixels
         let keys = text
             .keys
             .iter()
-            .map(|key| key_with_reading(key, (Swatch::Line, frame.plot.size.width)));
+            .map(|key| key_with_reading(&panel.id, key, (Swatch::Line, frame.plot.size.width)));
         return heading.child(trailing.gap(px(8.0)).children(keys));
     }
 
@@ -862,6 +931,11 @@ fn text_width(text: &str, glyph: f32) -> f32 {
 
 /// A module's heading, which its title starts.
 pub(crate) fn module_heading(title: &str) -> Div {
+    heading_row().child(heading_title(title))
+}
+
+/// The row at the top of a module that its heading stands in.
+fn heading_row() -> Div {
     div()
         .absolute()
         .left(px(MODULE_PADDING))
@@ -872,13 +946,14 @@ pub(crate) fn module_heading(title: &str) -> Div {
         .items_center()
         .gap(px(HEADING_GAP))
         .whitespace_nowrap()
-        .child(
-            div()
-                .flex_shrink_0()
-                .text_size(px(13.0))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(title.to_owned()),
-        )
+}
+
+fn heading_title(title: &str) -> Div {
+    div()
+        .flex_shrink_0()
+        .text_size(px(13.0))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .child(title.to_owned())
 }
 
 /// How long each point of `panel` on a plot `width` wide stands for, so a reading averaged over
@@ -910,6 +985,11 @@ fn swatch_of(keyed: Keyed) -> Swatch {
             Swatch::Area
         }
     }
+}
+
+/// The swatch of what `color` fills, as in a table.
+pub(super) fn swatch_area(color: u32) -> Div {
+    swatch(color, Swatch::Area)
 }
 
 fn swatch(color: u32, shape: Swatch) -> Div {
@@ -956,12 +1036,19 @@ fn key_press(key: &KeyText) -> (String, Option<AppKeyed>) {
     (format!("board-key-{}", key.name), key.app.clone())
 }
 
-fn key_with_reading(key: &KeyText, look: (Swatch, Pixels)) -> Div {
+/// What a test finds the reading of `key` in the key of `chart` by.
+fn key_selector(chart: &str, key: &KeyText) -> String {
+    format!("board-key-reading:{chart}:{}:{}", key.name, key.reading)
+}
+
+fn key_with_reading(chart: &str, key: &KeyText, look: (Swatch, Pixels)) -> Div {
     let reading = div()
         .flex_shrink_0()
         .text_color(rgb(ink::VALUE))
         .child(key.reading.clone());
-    key_inline(key, look).child(reading)
+    key_inline(key, look)
+        .debug_selector(|| key_selector(chart, key))
+        .child(reading)
 }
 
 /// A name with its color at the left of a row and its reading at the right.
@@ -1010,8 +1097,7 @@ fn board_facts(facts: &[(String, String)]) -> Div {
 
 /// The performance levels the rows of `panel` stand in, none where they are not of cores.
 fn core_levels(panel: &Panel) -> &[charts::cores::CoreLevel] {
-    let board = panel.board.as_ref();
-    board.map_or(&[], |board| board.form.core_levels())
+    panel.board.form.core_levels()
 }
 
 /// The names of the rows of `panel`, at the left of each, and what each names.
@@ -1069,7 +1155,7 @@ fn board_limits(
     scale: charts::Scale,
     (plot, module_width): (Bounds<Pixels>, Pixels),
 ) -> Div {
-    let mirrored = panel.board.as_ref().is_some_and(|board| board.mirrored);
+    let mirrored = panel.board.mirrored;
     let outermost = |value: f32| {
         let last = scale.maximum - scale.step / 2.0;
         value > last || (mirrored && value < scale.minimum + scale.step / 2.0)

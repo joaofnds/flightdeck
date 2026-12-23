@@ -9,7 +9,7 @@ use super::tests::{HOUR_SECONDS, MORNING, wall_second, window_from_files_on};
 use super::{FilesChart, Level, Points, TooFine};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::close_dashboard_window;
-use crate::live_projection::EVERYTHING_ROUTE;
+use crate::live_dashboards::EVERYTHING_ROUTE;
 use crate::live_projection::files_projection::tests::{appender_start, recording_path};
 use crate::time_range::Range;
 
@@ -129,13 +129,11 @@ fn a_range_past_one_read_s_memory_stays_coarser_for_a_while() {
     // Method: note a day refused at minutes, then ask for the level of that day, of a week and of
     // an hour, and of the day again ten minutes later.
     let mut chart = FilesChart::new(std::path::PathBuf::new());
-    chart.route = EVERYTHING_ROUTE;
-    chart.read_pixels = 684;
+    chart.read_width = 684;
     let day = 24 * HOUR_SECONDS;
     assert_eq!(chart.range_level(day, MORNING), Level::Minute);
 
     chart.too_fine = Some(TooFine {
-        route: EVERYTHING_ROUTE,
         seconds: day,
         level: Level::Minute,
         retried_from: MORNING + 600,

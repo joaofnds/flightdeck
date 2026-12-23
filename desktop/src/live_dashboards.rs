@@ -7,7 +7,6 @@ use serde_json::Value;
 use crate::live_board::{Column, Module, Place, Placed, Sort};
 use crate::live_board_table::BoardState;
 use crate::live_graphs::shipped;
-use crate::live_projection::EVERYTHING_ROUTE;
 use crate::live_simple::{Part, SIMPLE_ROUTE};
 
 /// A dashboard as Flightdeck ships it. All of them place the graphs of one set, so an App keeps
@@ -21,6 +20,8 @@ pub(crate) struct Shipped {
     modules: Option<&'static str>,
 }
 
+/// The page of the dashboard of the whole Mac, which the window opens at.
+pub(crate) const EVERYTHING_ROUTE: &str = "everything";
 /// The page of the dashboard about Apps.
 pub(crate) const APPS_ROUTE: &str = "apps-dashboard";
 

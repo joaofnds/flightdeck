@@ -38,7 +38,7 @@ The [exit reader](../collector/src/tracker.rs#L1235) can obtain final counters. 
 
 ### I2 · Blocking · The saved data can answer a question the viewer cannot
 
-In a separate run, two instances of one executable used 199.5 ms and 20.6 ms of CPU by the parent’s measurement. The production [whole-minute decoder](../recording_files/src/minute/whole.rs#L36) recovered separate process identities with **196.6 ms and 18.4 ms** of usable deltas. The [group query](../recording_files/src/read/decoder.rs#L59) returned **one executable totaling 215.0 ms**. The [desktop table](../desktop/src/live_files_executables.rs#L83) combines members by executable key.
+In a separate run, two instances of one executable used 199.5 ms and 20.6 ms of CPU by the parent’s measurement. The production [whole-minute decoder](../recording_files/src/minute/whole.rs#L36) recovered separate process identities with **196.6 ms and 18.4 ms** of usable deltas. The [group query](../recording_files/src/read/decoder.rs#L59) returned **one executable totaling 215.0 ms**. The [desktop table](https://github.com/joaofnds/flightdeck/blob/ab072fd549bc973bd838aa2511a62bbdf9ed3dcf/desktop/src/live_files_executables.rs#L83) combines members by executable key.
 
 This is direct evidence for incremental work. The existing [process columns](../recording_files/src/minute/encode.rs#L1510) supported a working per-instance read without changing a file. Add a bounded query from a selected App or executable to individual lifetimes and their contributions. Verify it separates two overlapping instances, follows an exit and distinguishes a later reuse of the same PID. This establishes recoverability for the two instances. The cost of scanning hours of raw rows remains unmeasured.
 

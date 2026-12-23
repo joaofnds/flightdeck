@@ -72,7 +72,7 @@ impl Render for Page {
 
 fn shown((first, span): (u64, u64), newest: f32) -> Shown {
     let mut panel: Panel = serde_json::from_value(serde_json::json!({
-        "id": "live-memory", "kind": "line", "title": "Memory", "unit": "W",
+        "id": "live-memory", "title": "Memory", "unit": "W",
         "lines": [{"name": "Busy", "color": "#5794f2", "values": [20.0, newest]}]
     }))
     .unwrap();
@@ -93,7 +93,7 @@ fn shown((first, span): (u64, u64), newest: f32) -> Shown {
         upper: 1,
     };
 
-    Shown::new(Rc::new(panel), inspection, Rc::default(), Some(time))
+    Shown::new(Rc::new(panel), inspection, px(600.0), Some(time))
 }
 
 /// Opens the page, lays its chart out and brings the next reading, which starts a slide.
@@ -218,8 +218,8 @@ fn a_layer_shows_a_new_high_whole_from_its_first_step(cx: &mut gpui::TestAppCont
     });
 
     assert_eq!(record.borrow().len(), 2);
-    let scales = cx.read_entity(&page, |page, cx| page.plots.scales("live-memory", cx));
-    assert!(scales["left"].maximum >= 900.0, "{scales:?}");
+    let scale = cx.read_entity(&page, |page, cx| page.plots.scale("live-memory", cx));
+    assert!(scale.unwrap().maximum >= 900.0, "{scale:?}");
 }
 
 #[gpui::test]

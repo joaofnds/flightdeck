@@ -8,8 +8,8 @@ use super::*;
 /// A second that is a multiple of every span, so a span starts on it.
 const FIRST: u64 = 3600;
 
-/// A chart 720 pixels wide over fifteen minutes, the Overview's default range, which draws a
-/// point for every five seconds.
+/// A chart 720 pixels wide over fifteen minutes, which draws a point for every five
+/// seconds.
 const FIFTEEN_MINUTES: Card = Card {
     first: FIRST,
     range_seconds: 900,
@@ -22,7 +22,7 @@ fn an_empty_stack_on_a_clock_draws_no_values() {
     // Goal: a stacked chart stays empty while a resized window has no points in range.
     // Method: prepare a clocked App chart with no readings and the empty view's index zero.
     let mut panel: Panel = serde_json::from_value(serde_json::json!({
-        "id": "apps", "title": "Apps", "unit": "%", "kind": "line", "stack": true,
+        "id": "apps", "title": "Apps", "unit": "%", "stack": true,
         "positions": [], "lines": [{"name": "Other", "color": "#5794f2", "values": []}]
     }))
     .unwrap();
@@ -38,7 +38,7 @@ fn an_empty_stack_on_a_clock_draws_no_values() {
     };
     let mut drawn = Vec::new();
 
-    prepare_lines(&panel, bounds, inspection, &[], |_, values, geometry| {
+    prepare_lines(&panel, bounds, inspection, |_, values, geometry| {
         drawn.extend_from_slice(values);
         paint_line_runs_curves(values, geometry, |_| panic!("an empty chart has no curves"));
     });
@@ -495,14 +495,14 @@ impl Card {
             })
             .collect();
         let mut panel: Panel = serde_json::from_value(serde_json::json!({
-            "id": "apps", "title": "Apps", "unit": "%", "kind": "line", "stack": true,
+            "id": "apps", "title": "Apps", "unit": "%", "stack": true,
             "positions": positions, "lines": lines}))
         .unwrap();
         panel.window = Some(TimeWindow {
             first: self.first,
             span: u64::from(self.range_seconds),
         });
-        panel.maximum = Some(100.0);
+        panel.board.top_min = 100.0;
         let newest_index = positions.len() - 1;
         let inspection = Inspection {
             lower: 0,
@@ -512,7 +512,7 @@ impl Card {
         let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(self.width), px(100.0)));
 
         let mut drawn = Vec::new();
-        prepare_lines(&panel, bounds, inspection, &[], |_, values, geometry| {
+        prepare_lines(&panel, bounds, inspection, |_, values, geometry| {
             let points = run_curves(values, 0..values.len(), geometry)
                 .into_iter()
                 .flat_map(|curve| curve.points)

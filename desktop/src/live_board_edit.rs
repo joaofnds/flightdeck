@@ -141,7 +141,6 @@ impl LiveDashboard {
         }
         self.end_reading_preview(cx);
         self.drag = None;
-        self.interval = None;
         let graphs = self.board.dashboard.graphs.iter();
         let charts = graphs.map(|graph| Module::Chart(graph.id.clone().into()));
         let modules = [

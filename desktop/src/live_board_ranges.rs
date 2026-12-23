@@ -21,14 +21,14 @@ const CHOICES: [(&str, &str, u64); 7] = [
 
 impl LiveDashboard {
     /// Opens the list with its field ready for words, or closes it.
-    pub(super) fn board_ranges_toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn board_ranges_toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.toggle_time_menu(cx);
         if let Some(navigation) = &self.native.navigation {
             window.focus(&navigation.field.focus_handle(cx), cx);
         }
     }
 
-    pub(super) fn board_ranges(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+    pub(crate) fn board_ranges(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         if !self.native.time_menu_open {
             return None;
         }

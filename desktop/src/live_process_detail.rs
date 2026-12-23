@@ -15,9 +15,9 @@ use recording_files::read::incident::search::{Group, Matches, Member};
 use super::{ConnectionPage, Detail, HeldSample, Inspection, LiveDashboard, Transfer};
 use crate::chart_axes::{clock, date_with_zone};
 use crate::charts::{BLUE, FOCUS_RING, ORANGE};
-use crate::live_board::{MODULE_RADIUS, PAGE_PADDING, ink};
+use crate::live_board::{PAGE_PADDING, ink};
+use crate::live_controls::{action, surface};
 use crate::live_dashboards::Shipped;
-use crate::live_projection::app_name;
 use num_traits::ToPrimitive;
 
 #[cfg(feature = "automation")]
@@ -51,32 +51,8 @@ enum Body<'panel> {
 }
 
 impl LiveDashboard {
-    pub(crate) fn find_process_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        div().ml_auto().pl(px(8.0)).flex_shrink_0().when_else(
-            self.find_process_shown(),
-            |bar| {
-                bar.child(
-                    action("Find process").on_click(cx.listener(|page, _, window, cx| {
-                        page.find_processes(window, cx);
-                    })),
-                )
-            },
-            |bar| {
-                bar.when(
-                    self.view_window()
-                        .is_some_and(|window| window.span > crate::time_range::LOADED_SECONDS),
-                    |bar| bar.child(note("Pin a time or zoom to 1 hour to find a process.")),
-                )
-            },
-        )
-    }
-
-    pub(crate) fn find_process_shown(&self) -> bool {
-        self.process_stretch().is_some()
-    }
-
     pub(crate) fn process_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let reads = self.incident.borrow();
+        let reads = self.process_reads.borrow();
         let panel = reads.inspection.as_ref()?;
         let behind = Shipped::of(&self.request.route).map_or("Apps", |page| page.title);
         let header = div()
@@ -101,7 +77,7 @@ impl LiveDashboard {
                     .min_w_0()
                     .truncate()
                     .text_color(rgb(ink::VALUE))
-                    .child(panel.searched()),
+                    .child("All, with those that ended"),
             )
             .child(note(panel.interval()))
             .child(panel.filters(cx).ml_auto());
@@ -175,15 +151,6 @@ impl LiveDashboard {
         });
     }
 
-    /// Searches every process group and no longer one alone, as Every process does.
-    pub(crate) fn process_all_groups(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.process_search_focus(window, cx);
-        self.process_change(cx, |panel| {
-            panel.group = None;
-            panel.reset();
-        });
-    }
-
     /// Shows the process of the result at `index`, as a press on its row does.
     pub(crate) fn process_open(
         &mut self,
@@ -198,7 +165,7 @@ impl LiveDashboard {
     /// Whether the search still lists `results`, which a press on a control of an older list
     /// must not act on.
     fn process_results_listed(&self, results: &std::rc::Weak<Matches>) -> bool {
-        let reads = self.incident.borrow();
+        let reads = self.process_reads.borrow();
         let listed = reads
             .inspection
             .as_ref()
@@ -212,7 +179,7 @@ impl LiveDashboard {
 
     /// Focuses the search field, as every press on a control of the search does.
     fn process_search_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let reads = self.incident.borrow();
+        let reads = self.process_reads.borrow();
         if let Some(panel) = &reads.inspection {
             window.focus(&panel.field.focus_handle(cx), cx);
         }
@@ -223,12 +190,12 @@ impl LiveDashboard {
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut Inspection),
     ) {
-        let mut reads = self.incident.borrow_mut();
+        let mut reads = self.process_reads.borrow_mut();
         let Some(panel) = &mut reads.inspection else {
             return;
         };
         change(panel);
-        reads.stop_inspection_work();
+        reads.stop_work();
         cx.notify();
     }
 }
@@ -272,12 +239,6 @@ impl Inspection {
                     cx.listener(|page, _, window, cx| page.process_whole_range(window, cx)),
                 ));
         }
-        if self.group.is_some() {
-            filters =
-                filters.child(action("Every process").on_click(
-                    cx.listener(|page, _, window, cx| page.process_all_groups(window, cx)),
-                ));
-        }
 
         filters.child(self.field.clone())
     }
@@ -285,22 +246,6 @@ impl Inspection {
     /// Whether the page shows Back to results, which it does over a process it read.
     fn results_back_shown(&self) -> bool {
         self.selected.is_some() && self.error.is_none()
-    }
-
-    /// Whose processes the search covers, in the words beside its title.
-    fn searched(&self) -> String {
-        match &self.group {
-            Some(group) => {
-                let program = group_name(group);
-                match group.kind {
-                    KeyKind::Bundle => {
-                        format!("{program} in {}", app_name(group.kind, &group.app))
-                    }
-                    _ => program,
-                }
-            }
-            None => "All, with those that ended".into(),
-        }
     }
 
     /// What the page shows under the search's controls.
@@ -383,7 +328,7 @@ impl Inspection {
             .min_h_0()
             .overflow_y_scroll()
             .children(rows);
-        module()
+        surface()
             .flex_1()
             .min_h_0()
             .flex()
@@ -474,33 +419,6 @@ fn result_cells([program, app, pid, kernel_id]: [String; 4]) -> Div {
         )
 }
 
-/// A surface as the modules of a dashboard have.
-fn module() -> Div {
-    div().rounded(px(MODULE_RADIUS)).bg(rgb(ink::MODULE))
-}
-
-/// A button on the page itself, named `label`.
-fn action(label: &str) -> gpui::Stateful<Div> {
-    div()
-        .id(gpui::SharedString::from(label.to_owned()))
-        .debug_selector(|| label.to_owned())
-        .role(gpui::Role::Button)
-        .aria_label(label.to_owned())
-        .h(px(28.0))
-        .px(px(10.0))
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .rounded(px(6.0))
-        .bg(rgb(ink::RAISED))
-        .cursor_pointer()
-        .focusable()
-        .tab_stop(true)
-        .focus(crate::charts::focus_ring)
-        .hover(|style| style.bg(rgb(ink::SELECTED)))
-        .child(label.to_owned())
-}
-
 fn group_name(group: &Group) -> String {
     executable_name(&group.executable)
 }
@@ -544,7 +462,7 @@ fn process_detail(
         member.boot, member.identity.unique_id
     );
     let owner = owner_name(&member.group);
-    module()
+    surface()
         .flex()
         .flex_col()
         .p(px(16.0))
@@ -562,9 +480,14 @@ fn process_detail(
         .child(note(process_detail_identity(member)))
 }
 
+fn process_memory(bytes: Option<u64>) -> String {
+    let bytes = bytes.and_then(|bytes| bytes.to_f64());
+    bytes.map_or_else(|| "Unavailable".into(), crate::live_board::binary_bytes)
+}
+
 impl HeldSample {
     fn memory(&self) -> [String; 2] {
-        [self.resident_bytes, self.footprint_bytes].map(crate::live_app_views::memory)
+        [self.resident_bytes, self.footprint_bytes].map(process_memory)
     }
 
     fn memory_view(&self) -> Div {
@@ -695,7 +618,7 @@ impl Transfer {
         // It must neither keep peers alive nor affect a new result.
         let offered = Arc::downgrade(&self.page);
         move |page, cx| {
-            let mut reads = page.incident.borrow_mut();
+            let mut reads = page.process_reads.borrow_mut();
             let Some(current) = reads
                 .inspection
                 .as_mut()
@@ -774,7 +697,7 @@ impl Inspection {
 #[cfg(all(test, feature = "automation"))]
 impl LiveDashboard {
     pub(crate) fn test_reveal_button(&self) -> impl Fn(&mut Self, &mut Context<Self>) + use<> {
-        let reads = self.incident.borrow();
+        let reads = self.process_reads.borrow();
         let Some(transfer) = reads
             .inspection
             .as_deref()
@@ -814,7 +737,7 @@ impl LiveDashboard {
     }
 
     pub(crate) fn connection_shown(&self, index: usize, peer: &str, summary: &str) -> bool {
-        self.incident
+        self.process_reads
             .borrow()
             .inspection
             .as_deref()

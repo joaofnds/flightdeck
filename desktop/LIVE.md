@@ -7,10 +7,12 @@ Current build and launch commands are in [README.md](README.md).
 ## Current app
 
 The client opens live and sealed recordings through the shared reader. It supports
-exact observation selection, paged process/App data, logical-CPU histories,
-Memory quantities and pressure, Energy/SoC/fan histories, GPU, Network, Storage,
-Battery, Computer and Self-monitoring.
+exact observation selection, and draws Simple, Everything and the four dashboards the
+README describes.
 The [README](README.md) gives the self-contained bundle build and launch commands.
+
+The checks and measurements from here to the native acceptance checklist name pages an
+earlier version had, such as Overview and Battery.
 
 Current checks use real encoded sealed recordings and GPUI's in-process TestPlatform.
 The latter dispatches rendered chart input, installed actions and Cmd-O, including
@@ -233,14 +235,14 @@ or alternate input tool substitutes for that denied access.
 
 1. From the repository root, run `open 'target/Flightdeck.app'`.
    The default source is `~/Library/Application Support/Flightdeck/recording`.
-   Check readable labels, all twelve destinations and populated charts at the normal
-   and a narrower window size. Inspect CPU history, all Memory rows, pressure, fan
-   gaps, Storage devices, Battery details and unavailable sources against the selected observation.
+   Check readable labels, Simple, Everything and the four other dashboards, and populated
+   charts at the normal and a narrower window size. Inspect the cores, what memory holds,
+   the states, fan gaps, What happened, This Mac and unavailable sources against the selected
+   observation.
 2. Use File → Open Recording and Cmd-O. Cancel once, open a sealed recording, then
    try an invalid folder. Confirm cancellation/failure preserves the old recording.
-3. Hover a plot on Overview, Memory, CPU, Apps, Storage and Battery. Check that the
-   cursor stays within its plot and the header, headline, legends, quantities,
-   device membership, details, schematic and Copy agree on the hovered observation.
+3. Hover a plot on each dashboard. Check that the cursor stays within its plot and the
+   header, headings, legends, facts and table agree on the hovered observation.
    Move directly to another plot, then into its title, legend, gutters and outside
    the window; the cursor must disappear outside plots. Scroll or resize while
    hovering and inspect an absent second: unrelated live readings must not replace
@@ -249,7 +251,7 @@ or alternate input tool substitutes for that denied access.
 4. Enter an exact Unix second and a local time. Exercise IME composition, selection
    and replacement. Copy a reading, raw row and App/process detail; inspect the
    system clipboard for exact identities, counter strings and nulls.
-5. Use Tab/Shift-Tab and VoiceOver through navigation, time input, charts, CPU rows
+5. Use Tab/Shift-Tab and VoiceOver through navigation, time input, charts, table rows
    and observation choices. Check labels, focus and actions without pointer input.
 6. With an isolated owned recording, close the last window and confirm the Dock icon
    leaves, the menu bar item stays and the collector keeps advancing. Click the item

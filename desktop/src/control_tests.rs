@@ -46,7 +46,7 @@ measured_command_case!(
 );
 measured_command_case!(
     profile_navigate_answers_that_measurements_are_off,
-    "profile-navigate cpu"
+    "profile-navigate power-dashboard"
 );
 measured_command_case!(
     profile_range_answers_that_measurements_are_off,
@@ -69,7 +69,7 @@ fn a_move_names_only_the_hover_it_started(cx: &mut TestAppContext) {
     let driver = &mut harness.driver;
     driver.draw_readings_to(10_000);
     driver.draw_frame();
-    let bounds = crate::charts::plot_bounds(driver.context.debug_bounds("live-cpu-plot").unwrap());
+    let bounds = crate::charts::plot_bounds(driver.context.debug_bounds("board-cpu-plot").unwrap());
     driver
         .context
         .simulate_mouse_move(bounds.center(), None, gpui::Modifiers::none());
@@ -386,58 +386,9 @@ fn profile_scroll_refuses_opposite_wheels_that_cancel_before_paint(cx: &mut Test
 }
 
 #[gpui::test]
-fn profile_scroll_waits_for_the_chart_a_held_wheel_brings_into_view(cx: &mut TestAppContext) {
-    // Goal: a chart first seen after releasing the wheel must draw its readings before the
-    // sample ends. Method: wheel down a short Overview after a rebuild and count all three
-    // frames, the rebuilt rows, the scroll and the newly read charts.
-    let mut harness = ControlHarness::scrollable(cx);
-    let driver = &mut harness.driver;
-    driver
-        .context
-        .simulate_resize(gpui::size(gpui::px(1320.0), gpui::px(500.0)));
-    driver.draw_frame();
-    assert!(driver.context.debug_bounds("live-power-plot").is_none());
-    driver
-        .view
-        .update(&mut driver.context, |page, _| page.rebuild());
-
-    let reply = driver.profile_scroll("profile-scroll 600 300 300");
-
-    let reply: serde_json::Value = serde_json::from_str(&reply).unwrap();
-    assert_eq!(reply["result"]["sample"]["frames"], 3);
-    assert!(driver.context.debug_bounds("live-power-plot").is_some());
-    harness.teardown();
-}
-
-#[gpui::test]
-fn profile_scroll_counts_the_frame_that_releases_the_wheel_before_the_scrolled_frame(
-    cx: &mut TestAppContext,
-) {
-    // Goal: a wheel held while the list draws its new rows is timed from dispatch through the
-    // frame that shows the scroll. Method: rebuild Overview before sending a small scroll, then
-    // count the frames in the reply and check where the wheel left the list.
-    let mut harness = ControlHarness::scrollable(cx);
-    let driver = &mut harness.driver;
-    driver.draw_frame();
-    driver
-        .view
-        .update(&mut driver.context, |page, _| page.rebuild());
-
-    let reply = driver.profile_scroll("profile-scroll 600 300 24");
-
-    let reply: serde_json::Value = serde_json::from_str(&reply).unwrap();
-    assert_eq!(reply["result"]["sample"]["frames"], 2);
-    let top = driver
-        .view
-        .read_with(&driver.context, |page, _| page.list.logical_scroll_top());
-    assert_eq!(top.offset_in_item, gpui::px(24.0));
-    harness.teardown();
-}
-
-#[gpui::test]
 fn profile_scroll_measures_an_immediate_wheel_to_its_first_frame(cx: &mut TestAppContext) {
     // Goal: a wheel that needs no hold or new readings takes one frame. Method: draw
-    // Overview and scroll a short distance with its rows unchanged.
+    // Everything and scroll a short distance with its rows unchanged.
     let mut harness = ControlHarness::scrollable(cx);
     let driver = &mut harness.driver;
     driver.draw_frame();
@@ -450,18 +401,15 @@ fn profile_scroll_measures_an_immediate_wheel_to_its_first_frame(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn profile_scroll_refuses_a_held_wheel_clamped_at_the_bottom(cx: &mut TestAppContext) {
-    // Goal: a wheel held at the end of the list answers that it moved nothing at the first
-    // poll. Method: draw the end of Overview, rebuild its rows and wheel farther down.
+fn profile_scroll_refuses_a_wheel_at_the_bottom(cx: &mut TestAppContext) {
+    // Goal: a wheel at the end of the page answers that it moved nothing at the first poll.
+    // Method: draw the end of Everything and wheel farther down.
     let mut harness = ControlHarness::scrollable(cx);
     let driver = &mut harness.driver;
     driver
         .view
         .read_with(&driver.context, |page, _| page.list.scroll_to_end());
     driver.draw_frame();
-    driver
-        .view
-        .update(&mut driver.context, |page, _| page.rebuild());
 
     let reply = driver.profile_scroll("profile-scroll 600 300 24");
 
@@ -534,268 +482,122 @@ fn range_picks_a_day_as_the_picker_does(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn page_answers_each_row_with_the_readings_the_window_shows(cx: &mut TestAppContext) {
-    // Goal: the socket answers what a page shows as data, each row in the window's order with the
-    // readings its view draws, so reading a chart takes no screenshot. Method: record two seconds
-    // whose second tick reads CPU 0 busy 10% and CPU 1 busy 20% and no temperature, send page,
-    // and read Overview's first two rows.
+fn page_answers_each_graph_with_the_readings_the_window_shows(cx: &mut TestAppContext) {
+    // Goal: the socket answers what a page shows as data, so reading a chart takes no screenshot.
+    // Method: record two seconds whose second tick reads CPU 0 busy 10% and CPU 1 busy 20% and no
+    // process, send page, and read where Everything stands and its processor graph.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_readings_to(10_000);
 
     let page = harness.driver.page();
 
-    assert_eq!(page["route"], "overview");
+    assert_eq!(page["route"], "everything");
     assert_eq!(page["shown_second"], 10_000);
-    let summary = &page["rows"][0];
-    assert_eq!(summary["key"], "summary");
-    assert_eq!(summary["kind"], "summary");
+    let graph = harness.driver.graph("board-cpu");
+    assert_eq!(graph["title"], "Processor");
+    assert_eq!(graph["reading"], "0.3 of 2 cores now");
     assert_eq!(
-        summary["cards"][0],
-        json!({"label": "CPU", "reading": "Unavailable", "note": "1 missing"})
-    );
-    let charts = &page["rows"][1];
-    assert_eq!(charts["key"], "charts-live-cpu");
-    assert_eq!(charts["kind"], "charts");
-    let chart = &charts["charts"][0];
-    assert_eq!(chart["id"], "live-cpu");
-    assert_eq!(chart["title"], "CPU activity");
-    assert_eq!(chart["reading"], "15%");
-    assert_eq!(
-        chart["lines"],
+        graph["facts"],
         json!([
-            {"name": "All cores", "reading": "15%", "hidden": false},
-            {"name": "Performance", "reading": "10%", "hidden": false},
-            {"name": "Super", "reading": "20%", "hidden": false},
+            {"label": "Load", "reading": "–"},
+            {"label": "Super", "reading": "20%"},
+            {"label": "Performance", "reading": "10%"},
         ])
     );
     harness.teardown();
 }
 
-#[gpui::test]
-fn page_shows_the_gpu_driver_s_three_utilizations_apart_from_busy(cx: &mut TestAppContext) {
-    // Goal: distinguish the driver readings from the GPU's active time.
-    // Method: record three different percentages and read both charts on the GPU page.
-    let mut harness = ControlHarness::setup(cx);
-    harness.driver.draw_every_reading_to(10_000);
-    harness.driver.page_row("gpu", "charts");
-
-    let activity = harness.driver.chart_card("live-gpu-activity");
-    let driver = harness.driver.chart_card("live-gpu-driver");
-
-    assert_eq!(activity["lines"][0]["name"], "Busy");
-    assert_eq!(
-        driver["lines"],
-        json!([
-            {"name": "Device", "reading": "42%", "hidden": false},
-            {"name": "Renderer", "reading": "27%", "hidden": false},
-            {"name": "Tiler", "reading": "18%", "hidden": false},
-        ])
-    );
-    harness.teardown();
-}
-
-macro_rules! page_readings_case {
-    ($name:ident, $route:expr, $kind:expr, $readings:expr) => {
+macro_rules! graph_readings_case {
+    ($name:ident, $route:expr, $graph:expr, $reading:expr, $lines:expr) => {
         #[gpui::test]
         fn $name(cx: &mut TestAppContext) {
-            // Goal: a card of labelled readings answers each label with its reading at the shown
-            // second, so no reading of a page takes the screen to read.
-            // Method: record three seconds of every reading, open the route, send page, and read
-            // the labelled readings of the route's first row of the kind.
+            // Goal: a graph answers the reading beside its title and that of each line at the
+            // shown second, so no reading of a page takes the screen to read.
+            // Method: record three seconds of every reading, open the dashboard, send page, and
+            // read the graph.
             let mut harness = ControlHarness::setup(cx);
             harness.driver.draw_every_reading_to(10_000);
+            harness.driver.result(concat!("navigate ", $route));
 
-            let row = harness.driver.page_row($route, $kind);
+            let graph = harness.driver.graph($graph);
 
-            assert_eq!(row["readings"], $readings);
+            assert_eq!(graph["reading"], $reading);
+            assert_eq!(graph["lines"], $lines);
+            assert_eq!(graph["notice"], json!(null));
             harness.teardown();
         }
     };
 }
 
-page_readings_case!(
-    page_answers_overview_s_cooling_and_battery_readings,
-    "overview",
-    "overview-status",
+graph_readings_case!(
+    page_answers_a_graph_of_one_reading,
+    "everything",
+    "board-fans",
+    json!("1,201 rpm"),
+    json!([])
+);
+graph_readings_case!(
+    page_answers_a_graph_of_two_temperatures,
+    "everything",
+    "board-temperature",
+    json!(null),
     json!([
-        {"label": "SoC temperature", "reading": "44.2 °C"},
-        {"label": "Fan channel 0", "reading": "1,000 rpm"},
-        {"label": "Fan channel 1", "reading": "1,400 rpm"},
-        {"label": "Battery charge", "reading": "75.0%"},
+        {"name": "Processor", "reading": "62°"},
+        {"name": "Graphics", "reading": "52°"},
     ])
 );
-page_readings_case!(
-    page_answers_the_cpu_sensor_s_temperature,
-    "cpu",
-    "temperature",
-    json!([{"label": "CPU core sensor", "reading": "61.5 °C"}])
-);
-page_readings_case!(
-    page_answers_the_gpu_sensor_s_temperature,
-    "gpu",
-    "temperature",
-    json!([{"label": "GPU sensor", "reading": "52.2 °C"}])
-);
-page_readings_case!(
-    page_answers_the_gpu_driver_details_with_the_reported_counts_and_raw_values,
-    "gpu",
-    "gpu-driver-details",
+graph_readings_case!(
+    page_answers_a_graph_of_the_kinds_of_memory,
+    "memory-dashboard",
+    "board-memory-kinds",
+    json!(null),
     json!([
-        {"label": "Driver memory in use", "reading": "32 MiB"},
-        {"label": "Tiled scene memory", "reading": "2 MiB"},
-        {"label": "Allocated PB size (raw)", "reading": "4096"},
-        {"label": "Split scenes", "reading": "Unavailable"},
-        {"label": "Recoveries", "reading": "0"},
-        {"label": "Last recovery time (raw)", "reading": "16777217"},
+        {"name": "Apps", "reading": "7.5"},
+        {"name": "Locked", "reading": "2.8"},
+        {"name": "Compressed", "reading": "1.4"},
+        {"name": "Cached", "reading": "–"},
     ])
 );
-page_readings_case!(
-    page_answers_the_mac_s_uptime,
-    "cpu",
-    "system-context",
-    json!([{"label": "Uptime", "reading": "Unavailable"}])
-);
-page_readings_case!(
-    page_answers_the_memory_quantities,
-    "memory",
-    "memory-quantities",
+graph_readings_case!(
+    page_answers_a_graph_of_states,
+    "power-dashboard",
+    "board-states",
+    json!(null),
     json!([
-        {"label": "App memory", "reading": "7.5 GiB"},
-        {"label": "Wired", "reading": "2.8 GiB"},
-        {"label": "Compressed", "reading": "1.4 GiB"},
-        {"label": "Cached", "reading": "Unavailable"},
-        {"label": "Free", "reading": "Unavailable"},
-        {"label": "Memory pressure", "reading": "Critical"},
+        {"name": "Memory pressure", "reading": "Critical"},
+        {"name": "Heat pressure", "reading": "Trapping"},
+        {"name": "Fans", "reading": "Running"},
+        {"name": "Battery", "reading": "Charging"},
     ])
 );
-page_readings_case!(
-    page_answers_each_fan_s_speed,
-    "energy",
-    "energy-cooling",
+graph_readings_case!(
+    page_answers_a_graph_by_app,
+    "apps-dashboard",
+    "board-disk",
+    json!("18 MB/s"),
     json!([
-        {"label": "Fan channel 0", "reading": "1,000 rpm"},
-        {"label": "Fan channel 1", "reading": "1,400 rpm"},
-    ])
-);
-page_readings_case!(
-    page_answers_the_battery_s_details,
-    "battery",
-    "battery-state",
-    json!([
-        {"label": "Health", "reading": "Unavailable"},
-        {"label": "Cycles", "reading": "Unavailable"},
-        {"label": "Adapter rating", "reading": "Unavailable"},
+        {"name": "Alpha", "reading": "12 MB/s"},
+        {"name": "Every", "reading": "6.0 MB/s"},
+        {"name": "Other apps", "reading": "0 KB/s"},
+        {"name": "No app", "reading": "0 KB/s"},
     ])
 );
 
 #[gpui::test]
-fn energy_shows_every_smc_temperature_hottest_first(cx: &mut TestAppContext) {
-    // Goal: a long sensor list reaches the window in full, hottest first.
-    // Method: record 257 keys in the opposite order and reveal the last row by its page key.
-    let mut harness = ControlHarness::setup(cx);
-    let driver = &mut harness.driver;
-    driver.draw_smc_temperatures();
-
-    let summary = driver.page_row("energy", "smc-temperature-summary");
-    let rows = driver.rows("smc-temperatures");
-
-    assert_eq!(
-        summary["note"],
-        "257 of 257 measured · Hottest first · Sample age 1.5 s"
-    );
-    assert_eq!(summary["age_ns"], 1_500_000_000);
-    assert_eq!(summary["complete"], true);
-    let readings: Vec<_> = rows
-        .iter()
-        .flat_map(|row| row["readings"].as_array().unwrap())
-        .collect();
-    assert_eq!(readings.len(), 257);
-    assert_eq!(readings[0]["label"], "T256");
-    assert_eq!(readings[0]["reading"], "84.0 °C");
-    let last = rows.last().unwrap()["key"].as_str().unwrap();
-    driver.result(&format!("reveal {last}"));
-    assert!(driver.context.debug_bounds("smc:T000:20.0 °C").is_some());
-    harness.teardown();
-}
-
-#[gpui::test]
-fn held_smc_temperatures_report_partial_coverage_inside_a_long_range(cx: &mut TestAppContext) {
-    // Goal: a summary chart still inspects the exact second and names unread sensors.
-    // Method: switch to a day and hold a partial survey two seconds before the full one.
-    let mut harness = ControlHarness::setup(cx);
-    let driver = &mut harness.driver;
-    driver.draw_smc_temperatures();
-    driver.result("navigate energy");
-    driver.result("range 1440");
-
-    driver.result("hold 172797");
-    let summary = &driver.rows("smc-temperature-summary")[0];
-    let rows = driver.rows("smc-temperatures");
-
-    assert_eq!(summary["complete"], false);
-    assert_eq!(
-        summary["note"],
-        "Partial sensor list · 1 of 2 measured · Hottest first"
-    );
-    assert_eq!(
-        rows[0]["readings"],
-        json!([
-            {"label":"TA01", "reading":"54.5 °C", "celsius":54.5},
-            {"label":"0x544200FF", "reading":"Unavailable", "celsius":null},
-        ])
-    );
-    harness.teardown();
-}
-
-#[gpui::test]
-fn pausing_at_the_latest_second_keeps_the_sensor_rows(cx: &mut TestAppContext) {
+fn holding_the_latest_second_keeps_the_sensors(cx: &mut TestAppContext) {
     // Goal: a selection change that reads identical data keeps every temperature on screen.
-    // Method: pause at the newest tick on a day chart with a long list already displayed.
+    // Method: hold the newest tick on a day of charts with a long list already displayed.
     let mut harness = ControlHarness::setup(cx);
     let driver = &mut harness.driver;
     driver.draw_smc_temperatures();
-    driver.result("navigate energy");
+    driver.result("navigate power-dashboard");
     driver.result("range 1440");
-    let before = driver.rows("smc-temperatures");
-    assert!(!before.is_empty());
+    let before = driver.page()["board"]["sensors"]["sensors"].clone();
+    assert_eq!(before.as_array().unwrap().len(), 257);
 
     driver.result("hold 172799");
 
-    assert_eq!(driver.rows("smc-temperatures"), before);
-    harness.teardown();
-}
-
-#[gpui::test]
-fn a_hold_without_smc_temperatures_clears_the_live_list(cx: &mut TestAppContext) {
-    // Goal: a missing sample cannot inherit the last visible temperatures.
-    // Method: start at a full sample and step back to a tick with no survey.
-    let mut harness = ControlHarness::setup(cx);
-    let driver = &mut harness.driver;
-    driver.draw_smc_temperatures();
-    driver.result("navigate energy");
-    assert!(!driver.rows("smc-temperatures").is_empty());
-
-    driver.result("hold 172798");
-
-    assert!(driver.rows("smc-temperatures").is_empty());
-    assert_eq!(
-        driver.rows("smc-temperature-summary")[0]["age_ns"],
-        json!(null)
-    );
-    harness.teardown();
-}
-
-#[gpui::test]
-fn energy_marks_smc_temperatures_unavailable_without_a_sample(cx: &mut TestAppContext) {
-    // Goal: a recording with only peak temperatures cannot supply individual sensors.
-    // Method: open Energy on a file with the peaks and ask for the temperature section.
-    let mut harness = ControlHarness::setup(cx);
-    harness.driver.draw_every_reading_to(10_000);
-
-    let row = harness.driver.page_row("energy", "smc-temperature-summary");
-
-    assert_eq!(row["note"], "Unavailable at the selected time");
-    assert!(harness.driver.rows("smc-temperatures").is_empty());
+    assert_eq!(driver.page()["board"]["sensors"]["sensors"], before);
     harness.teardown();
 }
 
@@ -808,7 +610,7 @@ fn a_dashboard_lists_the_sensors_at_the_second_it_shows(cx: &mut TestAppContext)
     let driver = &mut harness.driver;
     driver.draw_smc_temperatures();
     driver.result("navigate power-dashboard");
-    let sensors = |driver: &mut ControlDriver| driver.page()["rows"][0]["sensors"].clone();
+    let sensors = |driver: &mut ControlDriver| driver.page()["board"]["sensors"].clone();
 
     let full = sensors(driver);
     assert_eq!(full["sensors"].as_array().unwrap().len(), 257);
@@ -843,412 +645,117 @@ fn a_dashboard_lists_the_sensors_at_the_second_it_shows(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn page_answers_the_charts_a_card_row_draws(cx: &mut TestAppContext) {
-    // Goal: a row that sets charts beside a card answers those charts too, so the state a
-    // timeline shows is read with the card's readings.
-    // Method: record three seconds of every reading, whose memory pressure is critical, send
-    // page, and read the charts of Overview's status row.
-    let mut harness = ControlHarness::setup(cx);
-    harness.driver.draw_every_reading_to(10_000);
-
-    let row = harness.driver.page_row("overview", "overview-status");
-
-    assert_eq!(row["charts"][0]["id"], "live-memory-pressure");
-    assert_eq!(row["charts"][0]["reading"], "Critical");
-    assert_eq!(row["charts"][1]["id"], "live-thermal");
-    harness.teardown();
-}
-
-#[gpui::test]
-fn pressure_at_a_held_second_can_differ_from_the_worst_in_its_span(cx: &mut TestAppContext) {
-    // Goal: the timeline and the change list describe the same second.
-    // Method: hold the nominal tick of a minute that also contains Sleeping.
+fn this_mac_at_a_held_second_can_differ_from_the_worst_in_its_span(cx: &mut TestAppContext) {
+    // Goal: what This Mac says at a held second is that second's own, though a chart over a long
+    // range draws the worst of ten.
+    // Method: over a day, hold the nominal tick just before a warning, then the tick of it.
     let mut harness = ControlHarness::setup(cx);
     let driver = &mut harness.driver;
     driver.draw_state_changes();
     driver.result("range 1440");
+    let pressure = |driver: &mut ControlDriver| {
+        let facts = driver.page()["board"]["this_mac"].clone();
+        let mut facts = facts.as_array().unwrap().iter();
+        let fact = facts
+            .find(|fact| fact["name"] == "Memory pressure")
+            .unwrap();
+        fact["reading"].clone()
+    };
+
     driver.result("hold 172796");
-
-    let rows = driver.rows("overview-status");
-    let chart = &rows[0]["charts"][1];
-
-    assert_eq!(rows[0]["states"][2]["reading"], "Nominal");
-    assert_eq!(chart["reading"], "Nominal");
-    assert_eq!(chart["lines"][0]["reading"], "Nominal");
-    harness.teardown();
-}
-
-#[gpui::test]
-fn energy_explains_a_missing_foundation_reading(cx: &mut TestAppContext) {
-    // Goal: thermal pressure does not stand in for Foundation's missing verdict.
-    // Method: inspect Energy on a tick with thermal pressure alone.
-    let mut harness = ControlHarness::setup(cx);
-    harness.driver.draw_every_reading_to(10_000);
-
-    let row = harness.driver.page_row("energy", "summary");
-    let thermal = &row["cards"][3];
-
-    assert_eq!(thermal["label"], "Thermal state");
-    assert_eq!(thermal["reading"], "Unavailable");
-    assert_eq!(thermal["note"], "1 missing");
-    harness.teardown();
-}
-
-#[gpui::test]
-fn overview_marks_only_the_changes_recorded_at_the_held_second(cx: &mut TestAppContext) {
-    // Goal: a change belongs to its tick even when the previous tick is outside the read.
-    // Method: hold a simultaneous change, a steady tick and a return to zero in reverse order.
-    let mut harness = ControlHarness::setup(cx);
-    let driver = &mut harness.driver;
-    driver.draw_state_changes();
-
-    driver.result("hold 172799");
-    let cooled = driver.rows("overview-status");
-    driver.result("hold 172798");
-    let steady = driver.rows("overview-status");
+    let before = pressure(driver);
     driver.result("hold 172797");
-    let hot = driver.rows("overview-status");
+    let during = pressure(driver);
 
-    assert_eq!(
-        hot[0]["states"],
-        json!([
-            {"label":"Memory pressure","reading":"Warning","changed":true},
-            {"label":"Thermal state","reading":"Fair","changed":true},
-            {"label":"Thermal pressure","reading":"Sleeping","changed":true}
-        ])
-    );
-    assert_eq!(hot[0]["charts"][1]["reading"], "Sleeping");
-    assert_eq!(
-        steady[0]["states"],
-        json!([
-            {"label":"Memory pressure","reading":"Warning","changed":false},
-            {"label":"Thermal state","reading":"Fair","changed":false},
-            {"label":"Thermal pressure","reading":"Sleeping","changed":false}
-        ])
-    );
-    assert_eq!(
-        cooled[0]["states"],
-        json!([
-            {"label":"Memory pressure","reading":"Normal","changed":true},
-            {"label":"Thermal state","reading":"Fair","changed":false},
-            {"label":"Thermal pressure","reading":"Sleeping","changed":false}
-        ])
-    );
+    assert_eq!((before, during), (json!("normal"), json!("warning")));
     harness.teardown();
 }
 
 #[gpui::test]
-fn page_answers_the_apps_a_ranking_card_lists(cx: &mut TestAppContext) {
-    // Goal: a ranking card answers each App it lists with its reading, in the card's order.
-    // Method: record three seconds in which Alpha uses twice the CPU time of Every, 1.2% of a
-    // core against 0.6%, send page, and read Overview's CPU ranking.
+fn page_answers_the_table_of_apps(cx: &mut TestAppContext) {
+    // Goal: the table answers each App with its readings, in the order the window lists them.
+    // Method: record three seconds in which Alpha's every reading is twice Every's, open the Disk
+    // and network dashboard, send page, and read how the table is sorted and its rows.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
+    harness.driver.result("navigate disk-dashboard");
 
-    let row = harness.driver.page_row("overview", "overview-rankings");
+    let table = harness.driver.page()["board"]["apps"].clone();
 
-    let ranking = &row["rankings"][0];
-    assert_eq!(ranking["measure"], "CPU");
-    assert_eq!(ranking["notice"], json!(null));
-    let entries: Vec<_> = ranking["entries"]
+    assert_eq!(table["lists"], "Apps");
+    assert_eq!(table["sorted_by"], "Disk/s");
+    let listed: Vec<_> = table["rows"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|entry| (entry["app"].clone(), entry["reading"].clone()))
+        .map(|row| {
+            (
+                row["name"].clone(),
+                row["Memory"].clone(),
+                row["Disk/s"].clone(),
+            )
+        })
         .collect();
     assert_eq!(
-        entries,
+        listed,
         [
-            (json!("Alpha"), json!("1.2%")),
-            (json!("Every"), json!("0.6%"))
+            (json!("Alpha"), json!("4 MB"), json!("10 MB")),
+            (json!("Every"), json!("2 MB"), json!("5.0 MB")),
         ]
     );
     harness.teardown();
 }
 
 #[gpui::test]
-fn page_answers_the_share_in_use_of_each_resource(cx: &mut TestAppContext) {
-    // Goal: the utilization panel answers each resource's share in use and macOS's verdicts.
-    // Method: record three seconds whose Performance CPUs are 25% busy and Super CPUs 70%,
-    // with 12.5 of 34.4 GB of memory and 0.7 of 2.1 GB of swap in use, send page, and read
-    // Overview's analysis row.
-    let mut harness = ControlHarness::setup(cx);
-    harness.driver.draw_every_reading_to(10_000);
-
-    let row = harness.driver.page_row("overview", "overview-analysis");
-
-    assert_eq!(
-        row["utilization"],
-        json!([
-            {"name": "Performance cores", "reading": "25%"},
-            {"name": "Super cores", "reading": "70%"},
-            {"name": "GPU", "reading": "12%"},
-            {"name": "Memory", "reading": "36%"},
-            {"name": "Swap", "reading": "33%"},
-        ])
-    );
-    assert_eq!(row["memory_pressure"], "Critical");
-    assert_eq!(row["thermal_state"], "Unavailable");
-    harness.teardown();
-}
-
-#[gpui::test]
-fn page_answers_the_chart_and_the_ranking_of_an_attribution_row(cx: &mut TestAppContext) {
-    // Goal: a row that sets a chart by App beside its ranking answers both.
-    // Method: record three seconds of two Apps, open CPU, send page, and read its CPU by app
-    // row.
-    let mut harness = ControlHarness::setup(cx);
-    harness.driver.draw_every_reading_to(10_000);
-
-    let row = harness.driver.page_row("cpu", "app-attribution");
-
-    assert_eq!(row["charts"][0]["id"], "live-cpu-apps");
-    assert_eq!(row["charts"][0]["notice"], json!(null));
-    assert_eq!(row["rankings"][0]["measure"], "CPU");
-    assert_eq!(row["rankings"][0]["entries"][0]["app"], "Alpha");
-    harness.teardown();
-}
-
-#[gpui::test]
-fn page_answers_the_ranking_of_the_memory_by_app_row(cx: &mut TestAppContext) {
-    // Goal: Memory's row of memory by App answers the ranking card it shows.
-    // Method: record three seconds of two Apps, open Memory, send page, and read the row's
-    // ranking.
-    let mut harness = ControlHarness::setup(cx);
-    harness.driver.draw_every_reading_to(10_000);
-
-    let row = harness.driver.page_row("memory", "memory-attribution");
-
-    assert_eq!(row["rankings"][0]["measure"], "Memory");
-    assert_eq!(row["rankings"].as_array().map(Vec::len), Some(1));
-    harness.teardown();
-}
-
-#[gpui::test]
-fn page_answers_each_logical_cpu_at_the_shown_second(cx: &mut TestAppContext) {
-    // Goal: the CPU page's cores answer each logical CPU's busy share and the core level it
-    // belongs to, and its heatmap answers how many CPUs it draws.
+fn page_answers_how_busy_each_kind_of_core_is(cx: &mut TestAppContext) {
+    // Goal: the graph of every core answers how busy each kind is at the shown second.
     // Method: record three seconds of twelve Performance CPUs 25% busy and six Super CPUs 70%
-    // busy, open CPU, send page, and read its top row.
+    // busy, send page, and read the graph.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
 
-    let row = harness.driver.page_row("cpu", "cpu-top");
+    let cores = harness.driver.graph("board-cores");
 
-    assert_eq!(row["charts"][0]["id"], "live-cpu");
-    assert_eq!(row["cores"]["notice"], json!(null));
-    assert_eq!(
-        row["cores"]["groups"],
-        json!([
-            {"title": "Performance cores · 12", "cpus": 12},
-            {"title": "Super cores · 6", "cpus": 6},
-        ])
-    );
-    assert_eq!(row["cores"]["cpus"].as_array().unwrap().len(), 18);
-    assert_eq!(
-        row["cores"]["cpus"][0],
-        json!({"cpu": 0, "busy_percent": 25.0})
-    );
-    assert_eq!(
-        row["cores"]["cpus"][17],
-        json!({"cpu": 17, "busy_percent": 70.0})
-    );
-    assert_eq!(row["history"]["notice"], json!(null));
-    assert_eq!(row["history"]["cpus"], 18);
+    assert_eq!(cores["reading"], "Super 70%, Performance 25%");
     harness.teardown();
 }
 
 #[gpui::test]
-fn page_answers_the_callouts_of_the_hardware_figure(cx: &mut TestAppContext) {
-    // Goal: the MacBook figure answers each callout it writes beside a component, and macOS's
-    // thermal state above them.
-    // Method: record three seconds whose fan 0 turns at 1,000.5 rpm and whose CPU sensor reads
-    // 61.5 °C, with 12.5 billion bytes in use on a 32 GiB Mac. Read Overview's hardware row.
+fn a_held_app_keeps_small_memory_readings_distinct_from_zero(cx: &mut TestAppContext) {
+    // Hold the middle second, when Alpha's one process has four million bytes of memory, which
+    // hundredths of a gigabyte would show as zero.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
-
-    let row = harness.driver.page_row("overview", "hardware");
-
-    assert_eq!(row["thermal_state"], "Unavailable");
-    assert_eq!(
-        row["callouts"][0],
-        json!({"title": "FAN 0", "reading": "1,000 rpm", "note": "Running"})
-    );
-    assert_eq!(row["callouts"][2]["title"], "CPU");
-    assert_eq!(row["callouts"][2]["reading"], "61.5 °C");
-    assert_eq!(
-        row["callouts"][4],
-        json!({"title": "MEMORY", "reading": "11.6 GiB in use", "note": "32 GiB installed"})
-    );
-    assert_eq!(row["failures"], json!([]));
-    let reference = harness.driver.page_row("computer", "disclosure");
-    assert_eq!(reference["section"], "computer-reference");
-    harness.teardown();
-}
-
-#[gpui::test]
-fn page_answers_the_app_the_apps_page_shows(cx: &mut TestAppContext) {
-    // Goal: the App picker's row answers the App the page shows, the line beside the picker,
-    // that the picker is closed and that Find process shows beside it.
-    // Method: record three seconds of two Apps, open Apps, which shows the busier Alpha, send
-    // page, and read the picker's row.
-    let mut harness = ControlHarness::setup(cx);
-    harness.driver.draw_every_reading_to(10_000);
-
-    let row = harness.driver.page_row("apps", "app-selector");
-
-    assert_eq!(row["label"], "Alpha");
-    assert_eq!(row["open"], false);
-    assert_eq!(row["find_process"], true);
-    let context = row["context"].as_str().unwrap();
-    assert!(context.starts_with("1 process group at "), "{context}");
-    harness.teardown();
-}
-
-#[gpui::test]
-fn page_answers_the_headings_of_the_process_group_table(cx: &mut TestAppContext) {
-    // Goal: the process group table's heading row answers each column's heading in order.
-    // Method: record three seconds of two Apps, open Apps, send page, and read the heading row.
-    let mut harness = ControlHarness::setup(cx);
-    harness.driver.draw_every_reading_to(10_000);
-
-    let row = harness.driver.page_row("apps", "executable-columns");
-
-    assert_eq!(
-        row["headings"],
-        json!([
-            "Process group",
-            "Instances",
-            "CPU",
-            "Resident",
-            "Footprint",
-            "Disk I/O",
-            "Power",
-            "Wakeups/s",
-            "Threads",
-        ])
-    );
-    harness.teardown();
-}
-
-#[gpui::test]
-fn page_answers_each_process_group_of_the_app(cx: &mut TestAppContext) {
-    // Goal: a row of the process group table answers the group's name, how many processes it
-    // stands for, whether the histories show it and each column's reading.
-    // Method: record three seconds in which Alpha runs one process, alpha, whose every reading
-    // of the third second is six million, so it reads and writes six megabytes each, open Apps,
-    // send page, and read the table's first row.
-    let mut harness = ControlHarness::setup(cx);
-    harness.driver.draw_every_reading_to(10_000);
-
-    let row = harness.driver.page_row("apps", "executable");
-
-    assert_eq!(row["name"], "alpha");
-    assert_eq!(row["instances"], 1);
-    assert_eq!(row["selected"], false);
-    assert_eq!(
-        row["readings"],
-        json!([
-            {"label": "CPU", "reading": "1.2%"},
-            {"label": "Resident", "reading": "5.7 MiB"},
-            {"label": "Footprint", "reading": "5.7 MiB"},
-            {"label": "Disk I/O", "reading": "12.0 MB/s"},
-            {"label": "Power", "reading": "6 mW"},
-            {"label": "Wakeups/s", "reading": "6,000,000.0"},
-            {"label": "Threads", "reading": "6,000,000"},
-        ])
-    );
-    harness.teardown();
-}
-
-#[gpui::test]
-fn a_held_process_group_keeps_small_memory_readings_distinct_from_zero(cx: &mut TestAppContext) {
-    // Hold the middle second, when Alpha's one process has four million bytes in both
-    // memory columns. Writing either in hundredths of a GiB would show zero.
-    let mut harness = ControlHarness::setup(cx);
-    harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("navigate apps");
-
     harness.driver.result("hold 9999");
-    let groups = harness.driver.rows("executable");
 
-    assert_eq!(groups[0]["name"], "alpha");
-    assert_eq!(groups[0]["readings"][1]["reading"], "3.8 MiB");
-    assert_eq!(groups[0]["readings"][2]["reading"], "3.8 MiB");
+    let table = harness.driver.page()["board"]["apps"].clone();
+    assert_eq!(table["rows"][0]["name"], "Alpha");
+    assert_eq!(table["rows"][0]["Memory"], "4 MB");
     harness.teardown();
 }
 
 #[gpui::test]
-fn page_answers_the_process_group_the_histories_show(cx: &mut TestAppContext) {
-    // Goal: the Process group picker's row answers the group the histories show, the line
-    // beside the picker and that the picker is closed.
-    // Method: record three seconds of two Apps, open Apps, where no group is picked, send page,
-    // and read the picker's row.
+fn page_answers_what_this_mac_is_and_reads(cx: &mut TestAppContext) {
+    // Goal: This Mac answers each fact with its reading, one it lacks as missing and never as
+    // zero, and a dashboard without the module answers none.
+    // Method: record three seconds of every reading, whose facts name no chip, and read the
+    // module on Everything and then on the Memory dashboard.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
+    let facts = harness.driver.page()["board"]["this_mac"].clone();
 
-    let row = harness.driver.page_row("apps", "process-group-bar");
+    harness.driver.result("navigate memory-dashboard");
 
-    assert_eq!(row["selected"], "All process groups");
-    assert_eq!(row["state"], "Process histories · grouped by name, not PID");
-    assert_eq!(row["open"], false);
-    harness.teardown();
-}
-
-#[gpui::test]
-fn page_answers_the_note_on_process_grouping(cx: &mut TestAppContext) {
-    // Goal: the control under the process group table answers its label and the note it shows,
-    // which says how much of the App the groups cover.
-    // Method: record three seconds in which Alpha runs one process, open Apps, send page, and
-    // read the control's row.
-    let mut harness = ControlHarness::setup(cx);
-    harness.driver.draw_every_reading_to(10_000);
-
-    let row = harness.driver.page_row("apps", "process-grouping-about");
-
-    assert_eq!(row["label"], "About process grouping and snapshot coverage");
-    assert_eq!(
-        row["help"],
-        "Process groups gather the selected App's processes by executable name, so a row may \
-         stand for several processes and is not a PID. * marks a subtotal when readings are \
-         incomplete. At this second the recording holds 1 process of the App, of which the table \
-         covers 1."
-    );
-    harness.teardown();
-}
-
-#[gpui::test]
-fn page_answers_the_mac_the_computer_page_describes(cx: &mut TestAppContext) {
-    // Goal: the Computer page's card answers the Mac it describes and each specification.
-    // Method: record two seconds whose facts name no model, chip or memory. Ask both pages
-    // about the hardware and check that Computer still shows each unavailable specification.
-    let mut harness = ControlHarness::setup(cx);
-    harness.driver.draw_readings_to(10_000);
-
-    harness.driver.page_row("overview", "summary");
-    let overview = harness.driver.page();
-    assert!(
-        overview["rows"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|row| row["kind"] != "hardware" && row["title"] != "MacBook")
-    );
-    let row = harness.driver.page_row("computer", "inventory");
-    assert_eq!(harness.driver.page()["rows"].as_array().unwrap().len(), 1);
-
-    assert_eq!(row["title"], "This Mac");
-    assert_eq!(row["note"], "Current hardware inventory");
-    assert_eq!(
-        row["readings"],
-        json!([
-            {"label": "Model identifier", "reading": "Unavailable"},
-            {"label": "Chip", "reading": "Unavailable"},
-            {"label": "CPU", "reading": "Unavailable"},
-            {"label": "GPU", "reading": "Unavailable"},
-            {"label": "Memory", "reading": "Unavailable"},
-        ])
-    );
+    let facts = facts.as_array().unwrap();
+    for fact in [
+        json!({"name": "Model", "reading": "Mac17,8"}),
+        json!({"name": "Chip", "reading": "No reading"}),
+        json!({"name": "Swap", "reading": "0.7 of 2.0 GB"}),
+        json!({"name": "Battery", "reading": "75%, charging"}),
+    ] {
+        assert!(facts.contains(&fact), "{fact} is not among {facts:?}");
+    }
+    assert_eq!(harness.driver.page()["board"]["this_mac"], json!(null));
     harness.teardown();
 }
 
@@ -1257,25 +764,36 @@ fn chart_answers_every_point_a_chart_draws_across_its_range(cx: &mut TestAppCont
     // Goal: one command answers each point a chart draws, with the seconds it stands for and
     // each line's reading there, so the shape of a line is read without the screen.
     // Method: record three seconds whose twelve Performance CPUs are 25% busy and six Super
-    // CPUs 70%, which is 40% of all eighteen, the first of them a run's first tick, which has
-    // no rate, and send chart with the CPU chart's name.
+    // CPUs 70%, 7.2 cores' work of the eighteen, the first of them a run's first tick, which has
+    // no rate, and send chart with the processor chart's name.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
 
-    let chart = harness.driver.result("chart live-cpu");
+    let chart = harness.driver.result("chart board-cpu");
 
-    assert_eq!(chart["title"], "CPU activity");
-    assert_eq!(chart["lines"], json!(["All cores", "Performance", "Super"]));
+    assert_eq!(chart["title"], "Processor");
+    assert_eq!(
+        chart["lines"],
+        json!(["Alpha", "Every", "Other apps", "No app", "Whole Mac"])
+    );
     assert_eq!(
         chart["points"],
         json!([
             {
                 "first_second": 9_998,
                 "last_second": 9_998,
-                "readings": ["Unavailable", "Unavailable", "Unavailable"],
+                "readings": ["No reading", "No reading", "No reading", "No reading", "No reading"],
             },
-            {"first_second": 9_999, "last_second": 9_999, "readings": ["40%", "25%", "70%"]},
-            {"first_second": 10_000, "last_second": 10_000, "readings": ["40%", "25%", "70%"]},
+            {
+                "first_second": 9_999,
+                "last_second": 9_999,
+                "readings": ["<0.1 cores", "<0.1 cores", "0 cores", "7.2 cores", "7.2 cores"],
+            },
+            {
+                "first_second": 10_000,
+                "last_second": 10_000,
+                "readings": ["<0.1 cores", "<0.1 cores", "0 cores", "7.2 cores", "7.2 cores"],
+            },
         ])
     );
     harness.teardown();
@@ -1285,21 +803,24 @@ fn chart_answers_every_point_a_chart_draws_across_its_range(cx: &mut TestAppCont
 fn chart_answers_each_cell_of_a_chart_of_states(cx: &mut TestAppContext) {
     // Goal: the chart command answers a chart of states by the state each second shows, as it
     // answers a line chart by its readings.
-    // Method: record three seconds whose memory pressure is critical, send chart with the
-    // memory pressure chart's name, and read the newest three cells of the range.
+    // Method: record three seconds whose memory pressure is critical, open Heat and
+    // power, send chart with the name of its states, and read the newest three cells of the range.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
 
-    let chart = harness.driver.result("chart live-memory-pressure");
+    harness.driver.result("navigate power-dashboard");
+    let states = ["Critical", "Trapping", "Running", "Charging"];
 
-    assert_eq!(chart["kind"], "timeline");
+    let chart = harness.driver.result("chart board-states");
+
+    assert_eq!(chart["form"], "states");
     let cells = chart["points"].as_array().unwrap();
     assert_eq!(
         cells[cells.len() - 3..],
         [
-            json!({"first_second": 9_998, "last_second": 9_998, "readings": ["Critical"]}),
-            json!({"first_second": 9_999, "last_second": 9_999, "readings": ["Critical"]}),
-            json!({"first_second": 10_000, "last_second": 10_000, "readings": ["Critical"]}),
+            json!({"first_second": 9_998, "last_second": 9_998, "readings": states}),
+            json!({"first_second": 9_999, "last_second": 9_999, "readings": states}),
+            json!({"first_second": 10_000, "last_second": 10_000, "readings": states}),
         ]
     );
     harness.teardown();
@@ -1309,15 +830,16 @@ fn chart_answers_each_cell_of_a_chart_of_states(cx: &mut TestAppContext) {
 fn chart_refuses_a_chart_the_page_does_not_show(cx: &mut TestAppContext) {
     // Goal: asking for a chart the page lacks fails by name, so a misspelt chart is not read
     // as an empty one.
-    // Method: record three seconds, stay on Overview, and send chart with a name no chart has.
+    // Method: record three seconds, stay on Everything, and send chart with a name no chart
+    // has.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
 
-    let reply = harness.driver.send("chart live-nothing").unwrap();
+    let reply = harness.driver.send("chart board-nothing").unwrap();
 
     assert_eq!(
         reply,
-        r#"{"ok":false,"error":"the page shows no chart live-nothing"}"#
+        r#"{"ok":false,"error":"the page shows no chart board-nothing"}"#
     );
     harness.teardown();
 }
@@ -1343,9 +865,9 @@ macro_rules! range_word_cases {
 
 range_word_cases! {
     range_refuses_no_minutes: 0 => None;
-    range_takes_a_minute: 1 => Some(crate::time_range::Range::minutes(1));
+    range_takes_a_minute: 1 => Some(60);
     range_takes_the_longest_a_recording_keeps:
-        RANGE_MINUTES_MAX => Some(crate::time_range::Range::minutes(RANGE_MINUTES_MAX));
+        RANGE_MINUTES_MAX => Some(RANGE_MINUTES_MAX * 60);
     range_refuses_a_minute_past_the_longest_a_recording_keeps: RANGE_MINUTES_MAX + 1 => None;
 }
 
@@ -1368,117 +890,6 @@ fn the_window_s_wait_for_commands_ends_once_the_socket_lets_go_of_them(cx: &mut 
     cx.run_until_parked();
 
     assert!(ended.get());
-}
-
-#[gpui::test]
-fn picker_opens_the_app_picker(cx: &mut TestAppContext) {
-    // Goal: picker app opens the App picker, as a press on it does, over a row for each App of
-    // the shown second.
-    // Method: record three seconds of two Apps, open Apps, send picker app, and read from page
-    // that the picker is open and how many Apps it lists.
-    let mut harness = ControlHarness::setup(cx);
-    harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("navigate apps");
-
-    harness.driver.result("picker app");
-
-    assert_eq!(harness.driver.rows("app-selector")[0]["open"], true);
-    assert_eq!(harness.driver.rows("app").len(), 2);
-    harness.teardown();
-}
-
-#[gpui::test]
-fn page_answers_the_search_and_headings_of_the_open_app_picker(cx: &mut TestAppContext) {
-    // Goal: the open App picker's heading row answers its search, the line beside it and each
-    // heading, the one the Apps are sorted by with its arrow.
-    // Method: record three seconds of two Apps, open Apps and its picker, send page, and read
-    // the heading row.
-    let mut harness = ControlHarness::setup(cx);
-    harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("navigate apps");
-    harness.driver.result("picker app");
-
-    let row = &harness.driver.rows("app-columns")[0];
-
-    assert_eq!(row["search"], "");
-    assert_eq!(row["count"], "2 Apps");
-    assert_eq!(
-        row["headings"],
-        json!([
-            "App",
-            "Members",
-            "CPU % \u{2193}",
-            "Resident",
-            "Footprint",
-            "Power",
-            "Energy",
-            "Disk I/O",
-        ])
-    );
-    harness.teardown();
-}
-
-#[gpui::test]
-fn page_answers_each_app_the_open_picker_lists(cx: &mut TestAppContext) {
-    // Goal: each row of the open App picker answers its App's key and name, whether the page
-    // shows it, whether Return opens it, and each column's reading, the busiest App first.
-    // Method: record three seconds of two Apps, Alpha twice as busy, open Apps and its picker,
-    // send page, and read the App rows.
-    let mut harness = ControlHarness::setup(cx);
-    harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("navigate apps");
-    harness.driver.result("picker app");
-
-    let rows = harness.driver.rows("app");
-
-    assert_eq!(rows[0]["name"], "Alpha");
-    assert_eq!(rows[0]["selected"], true);
-    assert_eq!(rows[0]["highlighted"], true);
-    assert_eq!(
-        rows[0]["readings"][1],
-        json!({"label": "CPU %", "reading": "1.2%"})
-    );
-    assert_eq!(rows[1]["name"], "Every");
-    assert_eq!(rows[1]["selected"], false);
-    assert_eq!(rows[1]["highlighted"], false);
-    assert_eq!(
-        rows[1]["readings"][1],
-        json!({"label": "CPU %", "reading": "0.6%"})
-    );
-    harness.teardown();
-}
-
-#[gpui::test]
-fn picker_closes_the_open_picker(cx: &mut TestAppContext) {
-    // Goal: picker none closes the picker that is open, so the page lists no App to choose.
-    // Method: record three seconds of two Apps, open Apps and its picker, send picker none, and
-    // read from page that the picker is closed and lists no App.
-    let mut harness = ControlHarness::setup(cx);
-    harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("navigate apps");
-    harness.driver.result("picker app");
-
-    harness.driver.result("picker none");
-
-    assert_eq!(harness.driver.rows("app-selector")[0]["open"], false);
-    assert_eq!(harness.driver.rows("app").len(), 0);
-    harness.teardown();
-}
-
-#[gpui::test]
-fn picker_refuses_a_picker_no_page_has(cx: &mut TestAppContext) {
-    // Goal: picker refuses a word that names no picker, and says which words do.
-    // Method: send picker with such a word and read the reply.
-    let mut harness = ControlHarness::setup(cx);
-    harness.driver.draw_every_reading_to(10_000);
-
-    let reply = harness.driver.send("picker range");
-
-    assert_eq!(
-        reply.as_deref(),
-        Some(r#"{"ok":false,"error":"picker must be app, process-group or none, not range"}"#)
-    );
-    harness.teardown();
 }
 
 macro_rules! menu_bar_refusal_cases {
@@ -1505,331 +916,145 @@ menu_bar_refusal_cases! {
 }
 
 #[gpui::test]
-fn picker_opens_the_process_group_picker_over_its_choices(cx: &mut TestAppContext) {
-    // Goal: picker process-group opens the Process group picker, and page then answers the
-    // choices it lists, every group first and then each group of the App.
-    // Method: record three seconds of two Apps, open Apps, which shows Alpha and its one group,
-    // send picker process-group, and read the picker's row from page.
+fn sort_apps_sorts_the_table_by_a_column(cx: &mut TestAppContext) {
+    // Goal: sort-apps sorts the table as a press on the column's heading does, so a second press
+    // on the column it is sorted by lists the least first.
+    // Method: record three seconds of two Apps, Alpha twice as busy, which Everything lists by CPU
+    // with the busiest first, send sort-apps cpu, and read the order.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("navigate apps");
-
-    harness.driver.result("picker process-group");
-
-    let row = &harness.driver.rows("process-group-bar")[0];
-    assert_eq!(row["open"], true);
-    assert_eq!(row["choices"], json!(["All process groups", "alpha"]));
-    harness.teardown();
-}
-
-#[gpui::test]
-fn sort_apps_sorts_the_open_picker_by_a_column(cx: &mut TestAppContext) {
-    // Goal: sort-apps sorts the open picker's Apps as a press on the column's heading does, so
-    // a second press on the column they are sorted by lists the least first.
-    // Method: record three seconds of two Apps, Alpha twice as busy, open Apps and its picker,
-    // which lists the busiest first, send sort-apps cpu, and read the headings and Apps.
-    let mut harness = ControlHarness::setup(cx);
-    harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("navigate apps");
-    harness.driver.result("picker app");
 
     harness.driver.result("sort-apps cpu");
 
-    assert_eq!(
-        harness.driver.rows("app-columns")[0]["headings"][2],
-        "CPU % \u{2191}"
-    );
-    let rows = harness.driver.rows("app");
-    assert_eq!(rows[0]["name"], "Every");
-    assert_eq!(rows[1]["name"], "Alpha");
+    let table = harness.driver.page()["board"]["apps"].clone();
+    assert_eq!(table["sorted_by"], "CPU");
+    assert_eq!(table["ascending"], true);
+    assert_eq!(table["rows"][0]["name"], "Every");
+    assert_eq!(table["rows"][1]["name"], "Alpha");
     harness.teardown();
 }
 
 #[gpui::test]
-fn sort_apps_refuses_while_the_app_picker_is_closed(cx: &mut TestAppContext) {
-    // Goal: sort-apps refuses while the page shows no heading to press, and says how to show
-    // them.
-    // Method: record three seconds of two Apps, open Apps, whose picker starts closed, send
-    // sort-apps, and read the reply.
+fn sort_apps_refuses_a_page_without_the_table(cx: &mut TestAppContext) {
+    // Goal: sort-apps refuses while the page shows no heading to press.
+    // Method: open Simple, which has no table, send sort-apps, and read the reply.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("navigate apps");
+    harness.driver.result("navigate simple");
 
     let reply = harness.driver.send("sort-apps cpu");
 
     assert_eq!(
         reply.as_deref(),
-        Some(r#"{"ok":false,"error":"the App picker is closed; open it with picker app"}"#)
+        Some(r#"{"ok":false,"error":"the page shown has no table of Apps"}"#)
     );
     harness.teardown();
 }
 
 #[gpui::test]
 fn search_apps_lists_only_the_apps_its_text_names(cx: &mut TestAppContext) {
-    // Goal: search-apps types its text into the open picker's search field, so the picker lists
-    // only the Apps whose name contains it and says how many match.
-    // Method: record three seconds of Alpha and Every, open Apps and its picker, send
-    // search-apps with part of Every's name, and read the search, its count and the Apps.
+    // Goal: search-apps types its text into the table's search field, so it lists only the Apps
+    // whose name contains it.
+    // Method: record three seconds of Alpha and Every, send search-apps with part of Every's name,
+    // and read the search and the Apps.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("navigate apps");
-    harness.driver.result("picker app");
 
     harness.driver.result("search-apps ver");
 
-    let columns = &harness.driver.rows("app-columns")[0];
-    assert_eq!(columns["search"], "ver");
-    assert_eq!(columns["count"], "1 App matches");
-    let rows = harness.driver.rows("app");
+    let table = harness.driver.page()["board"]["apps"].clone();
+    assert_eq!(table["find"], "ver");
+    let rows = table["rows"].as_array().unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["name"], "Every");
     harness.teardown();
 }
 
 #[gpui::test]
-fn open_app_shows_the_app_the_picker_lists_under_a_key(cx: &mut TestAppContext) {
-    // Goal: open-app shows the App with its key and closes the picker, as a press on the App's
-    // row does.
-    // Method: record three seconds of Alpha and Every, open Apps, which shows Alpha, and its
-    // picker, send open-app with the key Every's row answers, and read the picker's row.
+fn open_app_refuses_an_app_the_table_does_not_list(cx: &mut TestAppContext) {
+    // Goal: open-app refuses a key no row of the table has, since no press reaches such an App.
+    // Method: record three seconds of two Apps, send open-app with a key of neither, and read the
+    // reply.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("navigate apps");
-    harness.driver.result("picker app");
-    let every = harness.driver.rows("app")[1]["app"].clone();
-
-    harness
-        .driver
-        .result(&format!("open-app {}", every.as_str().unwrap()));
-
-    let selector = &harness.driver.rows("app-selector")[0];
-    assert_eq!(selector["label"], "Every");
-    assert_eq!(selector["open"], false);
-    harness.teardown();
-}
-
-#[gpui::test]
-fn open_app_refuses_an_app_the_picker_does_not_list(cx: &mut TestAppContext) {
-    // Goal: open-app refuses a key no row of the open picker has, since no press reaches such
-    // an App.
-    // Method: record three seconds of two Apps, open Apps and its picker, send open-app with a
-    // key of neither, and read the reply.
-    let mut harness = ControlHarness::setup(cx);
-    harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("navigate apps");
-    harness.driver.result("picker app");
 
     let reply = harness.driver.send("open-app bundle:00");
 
     assert_eq!(
         reply.as_deref(),
-        Some(r#"{"ok":false,"error":"the App picker lists no App bundle:00"}"#)
+        Some(r#"{"ok":false,"error":"the board lists no App bundle:00"}"#)
     );
     harness.teardown();
 }
 
 #[gpui::test]
-fn pick_process_group_shows_the_histories_of_one_group(cx: &mut TestAppContext) {
-    // Goal: pick-process-group shows the histories of the group with its key, as a press on the
-    // group's choice does, and its word all shows every group again.
-    // Method: record three seconds of two Apps, open Apps, which shows every group of Alpha,
-    // send pick-process-group with the key the group's row answers and then with all, and read
-    // what the picker names after each.
+fn chart_refuses_a_chart_only_another_dashboard_shows(cx: &mut TestAppContext) {
+    // Goal: chart refuses a chart Flightdeck knows and the page does not show, so it answers only
+    // what a person at the window can read.
+    // Method: record three seconds of every reading, stay on Everything, and send chart with a
+    // graph only the Memory dashboard shows.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("navigate apps");
-    let group = harness.driver.rows("executable")[0]["group"].clone();
 
-    harness
-        .driver
-        .result(&format!("pick-process-group {}", group.as_str().unwrap()));
-    let picked = harness.driver.rows("process-group-bar")[0]["selected"].clone();
-    harness.driver.result("pick-process-group all");
-    let every = harness.driver.rows("process-group-bar")[0]["selected"].clone();
-
-    assert_eq!(picked, "alpha");
-    assert_eq!(every, "All process groups");
-    harness.teardown();
-}
-
-#[gpui::test]
-fn pick_process_group_refuses_a_group_the_page_does_not_list(cx: &mut TestAppContext) {
-    // Goal: pick-process-group refuses a key no group of the shown App has, since the picker
-    // offers no such choice.
-    // Method: record three seconds of two Apps, open Apps, send pick-process-group with a key
-    // of no group, and read the reply.
-    let mut harness = ControlHarness::setup(cx);
-    harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("navigate apps");
-
-    let reply = harness.driver.send("pick-process-group no such group");
+    let reply = harness.driver.send("chart board-memory-kinds");
 
     assert_eq!(
         reply.as_deref(),
-        Some(r#"{"ok":false,"error":"the page lists no process group no such group"}"#)
-    );
-    harness.teardown();
-}
-
-#[gpui::test]
-fn section_folds_and_unfolds_a_section_of_the_page(cx: &mut TestAppContext) {
-    // Goal: section closes a section and opens it again, as presses on its heading do, so its
-    // rows leave the page and come back.
-    // Method: record three seconds of every reading, open Memory, whose quantities start
-    // unfolded, send section closed and then open, and count the quantities' rows after each.
-    let mut harness = ControlHarness::setup(cx);
-    harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("navigate memory");
-
-    harness.driver.result("section memory-quantities closed");
-    let folded = harness.driver.rows("memory-quantities").len();
-    let expanded = harness.driver.rows("disclosure")[0]["expanded"].clone();
-    harness.driver.result("section memory-quantities open");
-    let unfolded = harness.driver.rows("memory-quantities").len();
-
-    assert_eq!(folded, 0);
-    assert_eq!(expanded, false);
-    assert_eq!(unfolded, 1);
-    harness.teardown();
-}
-
-#[gpui::test]
-fn section_refuses_a_section_the_page_does_not_show(cx: &mut TestAppContext) {
-    // Goal: section refuses a section whose heading the page does not show, since no press
-    // reaches it.
-    // Method: record three seconds of every reading, open Memory, send section with a section
-    // of the Computer page, and read the reply.
-    let mut harness = ControlHarness::setup(cx);
-    harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("navigate memory");
-
-    let reply = harness.driver.send("section computer-reference closed");
-
-    assert_eq!(
-        reply.as_deref(),
-        Some(r#"{"ok":false,"error":"the page shows no section computer-reference"}"#)
-    );
-    harness.teardown();
-}
-
-#[gpui::test]
-fn line_hides_and_shows_a_line_of_a_chart(cx: &mut TestAppContext) {
-    // Goal: line hides a line of a chart and shows it again, as presses on its legend entry do.
-    // Method: record three seconds of every reading, open CPU, send line hidden and then shown
-    // with the first line of the CPU chart, and read from page whether the line is hidden after
-    // each.
-    let mut harness = ControlHarness::setup(cx);
-    harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("navigate cpu");
-    let name = harness.driver.chart_card("live-cpu")["lines"][0]["name"].clone();
-    let name = name.as_str().unwrap();
-
-    harness
-        .driver
-        .result(&format!("line live-cpu hidden {name}"));
-    let hidden = harness.driver.chart_card("live-cpu")["lines"][0]["hidden"].clone();
-    harness
-        .driver
-        .result(&format!("line live-cpu shown {name}"));
-    let shown = harness.driver.chart_card("live-cpu")["lines"][0]["hidden"].clone();
-
-    assert_eq!(hidden, true);
-    assert_eq!(shown, false);
-    harness.teardown();
-}
-
-#[gpui::test]
-fn line_refuses_a_line_the_chart_does_not_draw(cx: &mut TestAppContext) {
-    // Goal: line refuses a name no line of the chart has, since its legend has no such entry.
-    // Method: record three seconds of every reading, open CPU, send line with such a name, and
-    // read the reply.
-    let mut harness = ControlHarness::setup(cx);
-    harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("navigate cpu");
-
-    let reply = harness.driver.send("line live-cpu hidden No such line");
-
-    assert_eq!(
-        reply.as_deref(),
-        Some(r#"{"ok":false,"error":"the chart live-cpu draws no line No such line"}"#)
-    );
-    harness.teardown();
-}
-
-#[gpui::test]
-fn chart_refuses_a_chart_of_a_folded_section(cx: &mut TestAppContext) {
-    // Goal: chart refuses a chart the page holds and does not draw, as inside a folded section,
-    // so it answers only what a person at the window can read.
-    // Method: record three seconds of every reading, open Energy, fold the section that holds
-    // the power breakdown, send chart with that chart's id, and read the reply.
-    let mut harness = ControlHarness::setup(cx);
-    harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("navigate energy");
-    harness.driver.result("section energy-context open");
-    harness.driver.result("chart live-power-breakdown");
-    harness.driver.result("section energy-context closed");
-
-    let reply = harness.driver.send("chart live-power-breakdown");
-
-    assert_eq!(
-        reply.as_deref(),
-        Some(r#"{"ok":false,"error":"the page shows no chart live-power-breakdown"}"#)
+        Some(r#"{"ok":false,"error":"the page shows no chart board-memory-kinds"}"#)
     );
     harness.teardown();
 }
 
 #[gpui::test]
 fn table_opens_the_data_table_of_a_chart(cx: &mut TestAppContext) {
-    // Goal: table opens a chart's Data table, as a press on the chart's Data button does, and
-    // page then answers the table: its chart, its headings and a row for each line, with the
-    // second its highest reading was read at.
-    // Method: record three seconds of every reading, whose CPU chart reads the same at the last
-    // two, so the earlier of them is its highest, open CPU, send table with the chart's id, and
-    // read the table from page.
+    // Goal: table opens a chart's Data table, as a press on the chart's title does, and page then
+    // answers it: its chart, its headings and a row for each line, with the second its highest
+    // reading was read at.
+    // Method: record three seconds of every reading, whose processor reads the same at the last
+    // two, so the earlier of them is its highest, send table with the chart's id, and read the
+    // table from page.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("navigate cpu");
 
-    harness.driver.result("table live-cpu");
+    harness.driver.result("table board-cpu");
 
     let table = harness.driver.page()["table"].clone();
-    assert_eq!(table["chart"], "live-cpu");
-    assert_eq!(table["headings"][3], "Peak");
-    assert_eq!(table["rows"].as_array().unwrap().len(), 3);
-    assert_eq!(table["rows"][0]["cells"][3], "40%");
-    assert_eq!(table["rows"][0]["highest_second"], 9_999);
-    assert_eq!(table["rows"][0]["highest_tick"]["second"], 9_999);
-    let detail = table["rows"][0]["detail"].as_str().unwrap();
-    assert!(detail.contains("Latest 40%"), "{detail}");
+    assert_eq!(table["chart"], "board-cpu");
+    assert_eq!(table["headings"][3], "Highest");
+    let whole = &table["rows"][4];
+    assert_eq!(whole["cells"][0], "Whole Mac");
+    assert_eq!(whole["cells"][3], "7.2 cores");
+    assert_eq!(whole["highest_second"], 9_999);
+    assert_eq!(whole["highest_tick"]["second"], 9_999);
     harness.teardown();
 }
 
 #[gpui::test]
-fn the_network_table_describes_the_range_shown(cx: &mut TestAppContext) {
-    // Open the table over a day so the default fifteen minutes would mislabel its peaks.
+fn the_data_table_says_zero_for_other_apps_where_every_app_is_drawn(cx: &mut TestAppContext) {
+    // Goal: a zero never reads as a missing reading.
+    // Method: record two Apps, both drawn by name, and read the row of the others.
     let mut harness = ControlHarness::setup(cx);
-    let driver = &mut harness.driver;
-    driver.draw_every_reading_to(172_799);
-    driver.result("range 1440");
+    harness.driver.draw_every_reading_to(10_000);
 
-    driver.result("table live-network");
+    harness.driver.result("table board-cpu");
 
-    let page = driver.page();
-    assert_eq!(page["range_minutes"], 1440);
-    let help = page["table"]["help"].as_str().unwrap();
-    assert!(help.contains("the range shown"), "{help}");
+    let table = harness.driver.page()["table"].clone();
+    assert_eq!(
+        table["rows"][2]["cells"],
+        json!(["Other apps", "0 cores", "0 cores", "0 cores", "", "2 of 3"])
+    );
     harness.teardown();
 }
 
 #[gpui::test]
 fn table_closes_the_open_data_table(cx: &mut TestAppContext) {
     // Goal: table none closes the open Data table, as a press on its Close button does.
-    // Method: record three seconds of every reading, open CPU and the CPU chart's Data table,
+    // Method: record three seconds of every reading, open the processor chart's
+    // Data table,
     // send table none, and read from page that no table is open.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("navigate cpu");
-    harness.driver.result("table live-cpu");
+    harness.driver.result("table board-cpu");
 
     harness.driver.result("table none");
 
@@ -1840,15 +1065,15 @@ fn table_closes_the_open_data_table(cx: &mut TestAppContext) {
 #[gpui::test]
 fn hold_highest_holds_the_highest_reading_of_a_row_of_the_data_table(cx: &mut TestAppContext) {
     // Goal: hold-highest holds the second a row's highest reading was read at and closes the
-    // table, as a press on the row's Peak time does.
-    // Method: record three seconds of every reading, open CPU and the CPU chart's Data table,
-    // send hold-highest with the name of its first row, and read the held second and the table
+    // table, as a press on the time in the row does.
+    // Method: record three seconds of every reading, open the processor chart's
+    // Data table,
+    // send hold-highest with the name of its last row, and read the held second and the table
     // from page.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("navigate cpu");
-    harness.driver.result("table live-cpu");
-    let name = harness.driver.page()["table"]["rows"][0]["cells"][0].clone();
+    harness.driver.result("table board-cpu");
+    let name = harness.driver.page()["table"]["rows"][4]["cells"][0].clone();
 
     harness
         .driver
@@ -1863,11 +1088,10 @@ fn hold_highest_holds_the_highest_reading_of_a_row_of_the_data_table(cx: &mut Te
 #[gpui::test]
 fn hold_highest_refuses_while_no_data_table_is_open(cx: &mut TestAppContext) {
     // Goal: hold-highest refuses while the page shows no Data table, and says how to open one.
-    // Method: record three seconds of every reading, open CPU, send hold-highest, and read the
+    // Method: record three seconds of every reading, send hold-highest, and read the
     // reply.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("navigate cpu");
 
     let reply = harness.driver.send("hold-highest Total");
 
@@ -1880,7 +1104,7 @@ fn hold_highest_refuses_while_no_data_table_is_open(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn settings_opens_settings_and_page_answers_what_it_shows(cx: &mut TestAppContext) {
-    // Goal: settings opens Settings, as a press on its item of the sidebar does, and page then
+    // Goal: settings opens Settings, as a press on its button in the bar does, and page then
     // answers each setting the page shows, which it leaves null while Settings is closed.
     // Method: open a window over a recording that keeps the default period, read that page
     // answers no settings, send settings, and read the settings from page.
@@ -1891,10 +1115,6 @@ fn settings_opens_settings_and_page_answers_what_it_shows(cx: &mut TestAppContex
 
     let settings = harness.driver.page()["settings"].clone();
     assert_eq!(closed, json!(null));
-    assert_eq!(
-        settings["animate_fans"],
-        json!({"reading": "Off", "resets": false, "notice": null})
-    );
     assert_eq!(
         settings["retention"],
         json!({
@@ -1911,15 +1131,17 @@ fn settings_opens_settings_and_page_answers_what_it_shows(cx: &mut TestAppContex
 
 #[gpui::test]
 fn state_reports_the_plot_edges_and_value_limits(cx: &mut TestAppContext) {
-    // Locate the CPU plot on a live page and read its fixed percentage axis.
+    // Locate the graphics plot over a minute, whose highest reading is 12.5%, and read the axis
+    // over its highest reading.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("navigate cpu");
+
+    harness.driver.result("range 1");
 
     let state = harness.driver.result("state");
 
-    let plot = &state["plot_axes"]["live-cpu"];
-    assert_eq!(plot["limits"]["left"], json!([0.0, 100.0]));
+    let plot = &state["plot_axes"]["board-graphics"];
+    assert_eq!(plot["limits"], json!([0.0, 20.0]));
     assert!(plot["left"].as_f64().unwrap() < plot["right"].as_f64().unwrap());
     harness.teardown();
 }
@@ -1928,95 +1150,15 @@ fn state_reports_the_plot_edges_and_value_limits(cx: &mut TestAppContext) {
 fn reduced_motion_leaves_the_readings_available(cx: &mut TestAppContext) {
     // Compare the same chart with animation suppressed and with the system preference restored.
     let mut harness = ControlHarness::setup(cx);
-    let chart = harness.driver.result("chart live-cpu");
+    let chart = harness.driver.result("chart board-cpu");
 
     harness.driver.result("reduce-motion on");
 
     let state = harness.driver.result("state");
     assert_eq!(state["reduce_motion"], true);
     assert_eq!(state["sliding_seconds"], serde_json::json!({}));
-    assert_eq!(harness.driver.result("chart live-cpu"), chart);
+    assert_eq!(harness.driver.result("chart board-cpu"), chart);
     harness.driver.result("reduce-motion off");
-    harness.teardown();
-}
-
-#[gpui::test]
-fn animate_fans_turns_the_setting_on(cx: &mut TestAppContext) {
-    // Goal: animate-fans on leaves the Animate fans switch on, as a press on the switch does,
-    // so the control that resets it shows, with the notice of a window that keeps no preferences.
-    // Method: open Settings in a window that keeps no preferences, send animate-fans on twice,
-    // since the command names a state and a second press would turn the switch off again, and
-    // read the setting from page.
-    let mut harness = ControlHarness::setup(cx);
-    harness.driver.result("settings");
-
-    harness.driver.result("animate-fans on");
-    harness.driver.result("animate-fans on");
-
-    assert_eq!(
-        harness.driver.page()["settings"]["animate_fans"],
-        json!({
-            "reading": "On",
-            "resets": true,
-            "notice": "Preferences are unavailable. This change applies to this session only.",
-        })
-    );
-    harness.teardown();
-}
-
-#[gpui::test]
-fn animate_fans_resets_the_setting(cx: &mut TestAppContext) {
-    // Goal: animate-fans reset puts the setting back to its default, as a press on the control
-    // that resets it does, after which the page shows no such control.
-    // Method: open Settings, turn the fans on, send animate-fans reset, and read the setting
-    // from page.
-    let mut harness = ControlHarness::setup(cx);
-    harness.driver.result("settings");
-    harness.driver.result("animate-fans on");
-
-    harness.driver.result("animate-fans reset");
-
-    let fans = harness.driver.page()["settings"]["animate_fans"].clone();
-    assert_eq!(fans["reading"], "Off");
-    assert_eq!(fans["resets"], false);
-    harness.teardown();
-}
-
-#[gpui::test]
-fn animate_fans_refuses_a_reset_the_page_does_not_offer(cx: &mut TestAppContext) {
-    // Goal: animate-fans reset refuses while the setting is at its default, since the page
-    // shows the control that resets it only away from the default.
-    // Method: open Settings, whose fans start at their default, send animate-fans reset, and
-    // read the reply.
-    let mut harness = ControlHarness::setup(cx);
-    harness.driver.result("settings");
-
-    let reply = harness.driver.send("animate-fans reset");
-
-    assert_eq!(
-        reply.as_deref(),
-        Some(
-            r#"{"ok":false,"error":"Animate fans is at its default, so the page shows no reset"}"#
-        )
-    );
-    harness.teardown();
-}
-
-#[gpui::test]
-fn animate_fans_refuses_while_settings_is_closed(cx: &mut TestAppContext) {
-    // Goal: animate-fans refuses while the window shows a page other than Settings, and says
-    // how to open it.
-    // Method: open a window on Overview, send animate-fans on, and read the reply and that the
-    // fans stay still.
-    let mut harness = ControlHarness::setup(cx);
-
-    let reply = harness.driver.send("animate-fans on");
-
-    assert_eq!(
-        reply.as_deref(),
-        Some(r#"{"ok":false,"error":"Settings is closed; open it with settings"}"#)
-    );
-    assert_eq!(harness.driver.result("state")["animate_fans"], false);
     harness.teardown();
 }
 
@@ -2032,7 +1174,7 @@ fn retention_keeps_readings_for_longer(cx: &mut TestAppContext) {
 
     harness.driver.result("retention more");
 
-    harness.driver.result("navigate overview");
+    harness.driver.result("navigate everything");
     harness.driver.result("settings");
     let retention = harness.driver.page()["settings"]["retention"].clone();
     assert_eq!(retention["period"], "2 days");
@@ -2107,7 +1249,7 @@ fn retention_refuses_a_press_the_page_has_no_control_for(cx: &mut TestAppContext
 fn retention_refuses_while_settings_is_closed(cx: &mut TestAppContext) {
     // Goal: retention refuses while the window shows a page other than Settings, and leaves the
     // recording's period as it was.
-    // Method: open a window on Overview, send retention more, read the reply, then open
+    // Method: open a window on Everything, send retention more, read the reply, then open
     // Settings and read the period from page.
     let mut harness = ControlHarness::setup(cx);
 
@@ -2159,32 +1301,32 @@ fn retention_refuses_the_period_of_an_opened_recording(cx: &mut TestAppContext) 
 fn hover_shows_the_readings_of_a_second_of_a_chart(cx: &mut TestAppContext) {
     // Goal: hover shows the readings of a second on every chart, as the pointer over that second
     // of the chart does, without holding it.
-    // Method: record three seconds of every reading, whose CPU chart has no reading at the first,
-    // open CPU, send hover with the chart's id and the first second, and read the second and the
+    // Method: record three seconds of every reading, whose processor chart has no reading at the
+    // first, send hover with the chart's id and the first second, and read the second and the
     // chart's reading from page.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("navigate cpu");
 
-    harness.driver.result("hover live-cpu 9998");
+    harness.driver.result("hover board-cpu 9998");
 
     let page = harness.driver.page();
     assert_eq!(page["hover_second"], 9_998);
     assert_eq!(page["held_second"], json!(null));
-    let chart = harness.driver.chart_card("live-cpu");
-    assert_eq!(chart["lines"][0]["reading"], "Unavailable");
+    assert_eq!(harness.driver.graph("board-cpu")["reading"], "No reading");
     harness.teardown();
 }
 
 #[gpui::test]
-fn hover_reaches_the_pressure_timeline(cx: &mut TestAppContext) {
+fn hover_reaches_a_chart_of_states(cx: &mut TestAppContext) {
+    // Goal: a chart of states takes a hover as a chart of lines does.
+    // Method: record three seconds of every reading, open Heat and power, and hover its states.
     let mut harness = ControlHarness::setup(cx);
     let driver = &mut harness.driver;
     driver.draw_every_reading_to(10_000);
-    driver.result("reveal overview-status");
+    driver.result("navigate power-dashboard");
     driver.draw_frame();
 
-    driver.result("hover live-memory-pressure 9999");
+    driver.result("hover board-states 9999");
 
     assert_eq!(driver.page()["hover_second"], 9_999);
     harness.teardown();
@@ -2196,7 +1338,6 @@ fn hover_uses_the_axis_drawn_before_the_latest_read(cx: &mut TestAppContext) {
     let mut harness = ControlHarness::setup(cx);
     let driver = &mut harness.driver;
     driver.draw_every_reading_to(10_000);
-    driver.result("navigate cpu");
     driver.draw_frame();
     let recording = Recording::open(&driver.recording).unwrap();
     append_every_reading_of_apps(&recording, [2; 16], 10_001, 2);
@@ -2210,12 +1351,12 @@ fn hover_uses_the_axis_drawn_before_the_latest_read(cx: &mut TestAppContext) {
             assert_eq!(page.view_window().unwrap().first, before.first + 3);
         });
         let unseen =
-            super::actions::execute(&["hover", "live-cpu", "10003"], &driver.view, window, cx);
+            super::actions::execute(&["hover", "board-cpu", "10003"], &driver.view, window, cx);
         assert_eq!(
             unseen.unwrap_err(),
-            "the chart live-cpu has not drawn second 10003 yet"
+            "the chart board-cpu has not drawn second 10003 yet"
         );
-        super::actions::execute(&["hover", "live-cpu", "9999"], &driver.view, window, cx).unwrap();
+        super::actions::execute(&["hover", "board-cpu", "9999"], &driver.view, window, cx).unwrap();
         assert_eq!(driver.view.read(cx).reading_target().unwrap().second, 9_999);
     });
     harness.teardown();
@@ -2225,31 +1366,29 @@ fn hover_uses_the_axis_drawn_before_the_latest_read(cx: &mut TestAppContext) {
 fn hover_leaves_the_chart(cx: &mut TestAppContext) {
     // Goal: hover none ends the hover, as the pointer leaving the chart does, so the page shows
     // the newest second's readings again.
-    // Method: record three seconds of every reading, open CPU, hover the CPU chart's first
-    // second, send hover none, and read the second and the chart's reading from page.
+    // Method: record three seconds of every reading, hover the processor chart's first second,
+    // send hover none, and read the second and the chart's reading from page.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("navigate cpu");
-    harness.driver.result("hover live-cpu 9998");
+    harness.driver.result("hover board-cpu 9998");
 
     harness.driver.result("hover none");
 
     assert_eq!(harness.driver.page()["hover_second"], json!(null));
-    let chart = harness.driver.chart_card("live-cpu");
-    assert_eq!(chart["lines"][0]["reading"], "40%");
+    let graph = harness.driver.graph("board-cpu");
+    assert_eq!(graph["reading"], "7.2 of 18 cores now");
     harness.teardown();
 }
 
 #[gpui::test]
 fn hover_refuses_a_second_the_chart_does_not_show(cx: &mut TestAppContext) {
     // Goal: hover refuses a second outside the range the charts show, and names that range.
-    // Method: record three seconds of every reading, open CPU, whose charts show the fifteen
+    // Method: record three seconds of every reading, whose charts show the fifteen
     // minutes up to second 10,000, send hover with a later second, and read the reply.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("navigate cpu");
 
-    let reply = harness.driver.send("hover live-cpu 10001");
+    let reply = harness.driver.send("hover board-cpu 10001");
 
     assert_eq!(
         reply.as_deref(),
@@ -2259,39 +1398,43 @@ fn hover_refuses_a_second_the_chart_does_not_show(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn hover_refuses_a_chart_the_window_does_not_draw(cx: &mut TestAppContext) {
-    // Goal: hover refuses a chart the page has below what the window draws, since the pointer
-    // reaches no plot there, and says how to bring its row into view.
-    // Method: record three seconds of every reading, make the window too short to draw the last
-    // row of Overview, send hover with that row's chart, and read the reply.
+fn hover_refuses_a_chart_below_what_the_window_shows(cx: &mut TestAppContext) {
+    // Goal: hover refuses a chart below what the window shows, since the pointer reaches no plot
+    // there, and says how to reach it.
+    // Method: record three seconds of every reading, make the window too short for the last graphs
+    // of Everything, send hover with one of them, and read the reply.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("resize 900 400");
+    harness
+        .driver
+        .context
+        .simulate_resize(gpui::size(gpui::px(1200.0), gpui::px(400.0)));
 
-    let reply = harness.driver.send("hover live-correlation 9999");
+    let reply = harness.driver.send("hover board-swap 9999");
 
     assert_eq!(
         reply.as_deref(),
         Some(
-            "{\"ok\":false,\"error\":\"the window does not draw the chart live-correlation; \
-             bring it into view with reveal overview-analysis\"}"
+            r#"{"ok":false,"error":"the window does not draw the chart board-swap; scroll to it"}"#
         )
     );
     harness.teardown();
 }
 
 #[gpui::test]
-fn hover_reaches_a_chart_brought_into_view(cx: &mut TestAppContext) {
-    // Goal: hover reaches a chart once reveal has brought its row into the window.
-    // Method: record three seconds of every reading, make the window too short to draw the last
-    // row of Overview, reveal that row, send hover with its chart, and read the hovered second
-    // from page.
+fn hover_reaches_a_chart_scrolled_into_view(cx: &mut TestAppContext) {
+    // Goal: hover reaches a chart once the page is scrolled to it.
+    // Method: record three seconds of every reading, make the window too short for the last graphs
+    // of Everything, scroll down to them, send hover with one, and read the hovered second.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("resize 900 400");
-    harness.driver.result("reveal overview-analysis");
+    harness
+        .driver
+        .context
+        .simulate_resize(gpui::size(gpui::px(1200.0), gpui::px(400.0)));
+    harness.driver.result("scroll 600 300 800");
 
-    harness.driver.result("hover live-correlation 9999");
+    harness.driver.result("hover board-swap 9999");
 
     assert_eq!(harness.driver.page()["hover_second"], 9_999);
     harness.teardown();
@@ -2299,18 +1442,17 @@ fn hover_reaches_a_chart_brought_into_view(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn hover_refuses_a_chart_the_page_does_not_show(cx: &mut TestAppContext) {
-    // Goal: hover refuses a chart no row of the page draws.
-    // Method: record three seconds of every reading, open CPU, send hover with the id of a
-    // chart of the Memory page, and read the reply.
+    // Goal: hover refuses a chart the page does not show.
+    // Method: record three seconds of every reading, stay on Everything, send hover with the id
+    // of a graph of the Memory dashboard, and read the reply.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("navigate cpu");
 
-    let reply = harness.driver.send("hover live-memory-quantities 9999");
+    let reply = harness.driver.send("hover board-memory-kinds 9999");
 
     assert_eq!(
         reply.as_deref(),
-        Some(r#"{"ok":false,"error":"the page shows no chart live-memory-quantities"}"#)
+        Some(r#"{"ok":false,"error":"the page shows no chart board-memory-kinds"}"#)
     );
     harness.teardown();
 }
@@ -2319,19 +1461,17 @@ fn hover_refuses_a_chart_the_page_does_not_show(cx: &mut TestAppContext) {
 fn hold_holds_a_second_on_every_page(cx: &mut TestAppContext) {
     // Goal: hold holds a second, as a click on that second of a chart does, so every page shows
     // its readings until the latest reading lets go.
-    // Method: record three seconds of every reading, whose CPU chart has no reading at the first,
-    // open CPU, send hold with the first second, open Overview, and read the held second and
-    // the CPU chart's reading from page.
+    // Method: record three seconds of every reading, whose processor chart has no reading at the
+    // first, send hold with the first second, open Heat and power, and read the held second and
+    // the processor chart's reading from page.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("navigate cpu");
 
     harness.driver.result("hold 9998");
 
-    harness.driver.result("navigate overview");
+    harness.driver.result("navigate power-dashboard");
     assert_eq!(harness.driver.page()["held_second"], 9_998);
-    let chart = harness.driver.chart_card("live-cpu");
-    assert_eq!(chart["lines"][0]["reading"], "Unavailable");
+    assert_eq!(harness.driver.graph("board-cpu")["reading"], "No reading");
     harness.teardown();
 }
 
@@ -2356,13 +1496,12 @@ fn hold_refuses_a_second_the_charts_do_not_show(cx: &mut TestAppContext) {
 fn drag_range_shows_the_stretch_dragged_over_a_chart(cx: &mut TestAppContext) {
     // Goal: drag-range shows the seconds between two seconds of a chart, as a drag from one to
     // the other over the chart does.
-    // Method: record three seconds of every reading, open CPU, send drag-range with the CPU
-    // chart's id and two seconds a hundred apart, and read the range's seconds from page.
+    // Method: record three seconds of every reading, send drag-range with the processor chart's
+    // id and two seconds a hundred apart, and read the range's seconds from page.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("navigate cpu");
 
-    harness.driver.result("drag-range live-cpu 9800 9900");
+    harness.driver.result("drag-range board-cpu 9800 9900");
 
     let page = harness.driver.page();
     assert_eq!(page["first_second"], 9_800);
@@ -2374,13 +1513,12 @@ fn drag_range_shows_the_stretch_dragged_over_a_chart(cx: &mut TestAppContext) {
 fn drag_range_refuses_a_stretch_too_short_to_show(cx: &mut TestAppContext) {
     // Goal: drag-range refuses a stretch shorter than the shortest range, which a drag over a
     // chart leaves as it was, and says how short a range may be.
-    // Method: record three seconds of every reading, open CPU, send drag-range over four
+    // Method: record three seconds of every reading, send drag-range over four
     // seconds, and read the reply.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("navigate cpu");
 
-    let reply = harness.driver.send("drag-range live-cpu 9800 9803");
+    let reply = harness.driver.send("drag-range board-cpu 9800 9803");
 
     assert_eq!(
         reply.as_deref(),
@@ -2393,23 +1531,22 @@ fn drag_range_refuses_a_stretch_too_short_to_show(cx: &mut TestAppContext) {
 fn step_shows_the_second_beside_the_one_shown(cx: &mut TestAppContext) {
     // Goal: step back shows the second before the one the charts show, as a Left arrow on a
     // chart does, and step forward the one after it.
-    // Method: record three seconds of every reading, whose CPU chart has no reading at the first,
-    // open CPU, send step back twice and step forward once, and read the stepped second and the
+    // Method: record three seconds of every reading, whose processor chart has no reading at the
+    // first, send step back twice and step forward once, and read the stepped second and the
     // chart's reading from page after each.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("navigate cpu");
 
     harness.driver.result("step back");
     harness.driver.result("step back");
     let back = harness.driver.page();
-    let back_reading = harness.driver.chart_card("live-cpu")["lines"][0]["reading"].clone();
+    let back_reading = harness.driver.graph("board-cpu")["reading"].clone();
     harness.driver.result("step forward");
     let forward = harness.driver.page();
 
     assert_eq!(back["step_second"], 9_998);
     assert!(back["hover_second"].is_null());
-    assert_eq!(back_reading, "Unavailable");
+    assert_eq!(back_reading, "No reading");
     assert_eq!(forward["step_second"], 9_999);
     harness.teardown();
 }
@@ -2417,11 +1554,10 @@ fn step_shows_the_second_beside_the_one_shown(cx: &mut TestAppContext) {
 #[gpui::test]
 fn step_hold_holds_the_second_a_step_shows(cx: &mut TestAppContext) {
     // Goal: step hold holds the second a step shows, as Enter on a chart does.
-    // Method: record three seconds of every reading, open CPU, step back once, send step hold,
+    // Method: record three seconds of every reading, step back once, send step hold,
     // and read the held second and the stepped second from page.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("navigate cpu");
     harness.driver.result("step back");
 
     harness.driver.result("step hold");
@@ -2436,11 +1572,10 @@ fn step_hold_holds_the_second_a_step_shows(cx: &mut TestAppContext) {
 fn step_end_leaves_the_second_a_step_shows(cx: &mut TestAppContext) {
     // Goal: step end leaves the second a step shows, as Escape on a chart does, so the page
     // shows the newest second again and holds none.
-    // Method: record three seconds of every reading, open CPU, step back twice to the second
-    // the CPU chart has no reading at, send step end, and read page.
+    // Method: record three seconds of every reading, step back twice to the second the processor
+    // chart has no reading at, send step end, and read page.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("navigate cpu");
     harness.driver.result("step back");
     harness.driver.result("step back");
 
@@ -2449,8 +1584,8 @@ fn step_end_leaves_the_second_a_step_shows(cx: &mut TestAppContext) {
     let page = harness.driver.page();
     assert!(page["step_second"].is_null());
     assert!(page["held_second"].is_null());
-    let chart = harness.driver.chart_card("live-cpu");
-    assert_eq!(chart["lines"][0]["reading"], "40%");
+    let graph = harness.driver.graph("board-cpu");
+    assert_eq!(graph["reading"], "7.2 of 18 cores now");
     harness.teardown();
 }
 
@@ -2458,11 +1593,10 @@ fn step_end_leaves_the_second_a_step_shows(cx: &mut TestAppContext) {
 fn step_refuses_to_hold_or_end_a_step_the_charts_do_not_show(cx: &mut TestAppContext) {
     // Goal: step hold and step end refuse while the charts show no step, as Enter and Escape
     // on a chart then do nothing.
-    // Method: record three seconds of every reading, open CPU, and read the reply to each
+    // Method: record three seconds of every reading, and read the reply to each
     // command sent with no step before it.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("navigate cpu");
 
     let hold = harness.driver.send("step hold");
     let end = harness.driver.send("step end");
@@ -2475,13 +1609,20 @@ fn step_refuses_to_hold_or_end_a_step_the_charts_do_not_show(cx: &mut TestAppCon
 
 #[gpui::test]
 fn step_refuses_a_window_that_draws_no_chart(cx: &mut TestAppContext) {
-    // Goal: step back refuses while the window draws no chart to step along, as Computer
-    // draws none.
-    // Method: record three seconds of every reading, open Computer, send step back, and read
-    // the reply.
+    // Goal: step back refuses while the window draws no chart to step along.
+    // Method: record three seconds of every reading, show a dashboard of the table of Apps alone,
+    // send step back, and read the reply.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("navigate computer");
+    let apps_alone = json!({
+        "graphs": [],
+        "modules": [{"show": "apps", "column": 0, "row": 0, "columns": 12, "rows": 12}],
+    });
+    let described = harness.driver.recording.with_extension("json");
+    std::fs::write(&described, apps_alone.to_string()).unwrap();
+    harness
+        .driver
+        .result(&format!("dashboard {}", described.display()));
 
     let reply = harness.driver.send("step back");
 
@@ -2513,145 +1654,64 @@ fn step_refuses_a_word_that_names_no_step(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn both_ends_of_a_day_leave_room_to_resume_live(cx: &mut TestAppContext) {
-    // At a narrow width, show an interval crossing local midnight and locate Live.
+fn a_narrow_window_over_a_day_leaves_room_to_resume_live(cx: &mut TestAppContext) {
+    // Goal: the way back to the newest second stays in reach however narrow the window is.
+    // Method: hold a second of a day in a window at its narrowest, and look for the control.
     let mut harness = ControlHarness::setup(cx);
     let driver = &mut harness.driver;
     driver.draw_every_reading_to(179_999);
     driver.result("range 1440");
-    driver.result("range at 179998");
+    driver.result("hold 179998");
+
     driver
         .context
         .simulate_resize(gpui::size(gpui::px(560.0), gpui::px(600.0)));
-    driver.context.run_until_parked();
-    let latest = driver.context.debug_bounds("source-follow:Live").unwrap();
-    assert!(latest.right() <= gpui::px(560.0), "{latest:?}");
+
+    let follow = driver.context.debug_bounds("board-follow").unwrap();
+    assert!(follow.right() <= gpui::px(560.0), "{follow:?}");
     harness.teardown();
 }
 
 #[gpui::test]
-fn short_summary_navigation_stops_at_the_newest_recorded_second(cx: &mut TestAppContext) {
-    // The last ten-second span ends seven seconds after the last tick.
+fn a_typed_time_past_the_newest_second_is_still_to_come(cx: &mut TestAppContext) {
+    // Goal: a chart of ten-second spans offers no second after the last tick, though its last span
+    // ends seven seconds after it.
+    // Method: over the last hour, type the second after the last tick, then the oldest one kept.
     let mut harness = ControlHarness::setup(cx);
     let driver = &mut harness.driver;
     driver.draw_every_reading_to(172_802);
-    driver.result("navigate apps");
     driver.result("range 60");
-    driver
-        .context
-        .simulate_resize(gpui::size(gpui::px(650.0), gpui::px(3600.0)));
-    driver.context.run_until_parked();
-    driver.view.update(&mut driver.context, |_, cx| cx.notify());
-    driver.context.run_until_parked();
-    assert!(
-        driver
-            .view
-            .read_with(&driver.context, |page, _| page.files_read_spans())
-    );
-    assert!(
-        driver
-            .send("range at 172803")
-            .unwrap()
-            .contains("outside the retained range")
-    );
-    driver.result("range zoom-in");
-    assert_eq!(driver.page()["held_second"], 172_802);
-    driver.result("range at 86403");
+    driver.type_time(172_803);
+    assert_eq!(driver.time_error(), "That time is still to come.");
+    assert_eq!(driver.page()["held_second"], json!(null));
+
+    driver.type_time(86_403);
+
     assert_eq!(driver.page()["held_second"], 86_403);
     harness.teardown();
 }
 
 #[gpui::test]
-fn a_long_chart_offers_process_search_only_for_a_pinned_reading(cx: &mut TestAppContext) {
-    // The incident reader can search an hour or one reading inside a longer chart.
+fn a_day_ends_at_the_last_tick_inside_a_partial_minute(cx: &mut TestAppContext) {
+    // Goal: a long range follows the newest second itself, not the end of its minute.
+    // Method: record a day that ends three seconds into its last minute, and show it all.
     let mut harness = ControlHarness::setup(cx);
     let driver = &mut harness.driver;
     driver.draw_every_reading_to(172_802);
-    driver.result("navigate apps");
-    driver.result("range 360");
-    assert!(
-        driver
-            .send("process find")
-            .unwrap()
-            .contains("no Find process control")
-    );
-    driver.result("range at 172801");
-    driver.result("process find");
-    let search = &driver.page()["process"];
-    assert_eq!(search["controls"], json!(["apps"]));
-    assert_eq!(search["caption"], "2 processes");
-    harness.teardown();
-}
 
-#[gpui::test]
-fn extended_ranges_stop_at_the_last_tick_inside_a_partial_minute(cx: &mut TestAppContext) {
-    // The day ends three seconds into the last minute. Its other 57 seconds are future time.
-    let mut harness = ControlHarness::setup(cx);
-    let driver = &mut harness.driver;
-    driver.draw_every_reading_to(172_802);
     driver.result("range 1440");
+
     assert_eq!(driver.page()["last_second"], 172_802);
-    assert!(
-        driver
-            .send("range at 172803")
-            .unwrap()
-            .contains("outside the retained range")
-    );
-    driver.result("range zoom-in");
-    assert_eq!(driver.page()["held_second"], 172_802);
+    assert_eq!(driver.page()["first_second"], 86_403);
     harness.teardown();
 }
 
 #[gpui::test]
-fn extended_ranges_reset_to_a_short_recording(cx: &mut TestAppContext) {
-    // The usual fifteen minutes cannot reach past five minutes of retention.
-    let mut harness = ControlHarness::setup(cx);
-    let driver = &mut harness.driver;
-    driver.keep_seconds(300);
-    driver.draw_every_reading_to(172_799);
-    driver.result("range 1");
-    driver.result("range reset");
-    assert_eq!(driver.page()["range_minutes"], 5);
-    assert_eq!(driver.page()["first_second"], 172_500);
-    harness.teardown();
-}
-
-#[gpui::test]
-fn extended_ranges_cover_ninety_sparse_days(cx: &mut TestAppContext) {
-    // Two distant runs leave a gap between the oldest day and the newest.
-    let mut harness = ControlHarness::setup(cx);
-    let driver = &mut harness.driver;
-    driver.keep_seconds(90 * 86_400);
-    {
-        let recording = Recording::open(&driver.recording).unwrap();
-        append_every_reading_of_apps(&recording, [2; 16], 9_504_000, 2);
-    }
-    driver.draw_every_reading_to(17_279_999);
-    driver.result("range 43200");
-    assert_eq!(driver.page()["range_minutes"], 10_080);
-
-    driver.result("range extended");
-    for minutes in [360, 1440, 10_080, 43_200, 129_600] {
-        driver.result(&format!("range {minutes}"));
-        let page = driver.page();
-        assert_eq!(page["error"], json!(null));
-        assert_eq!(page["range_minutes"], minutes);
-    }
-    driver.result("navigate cpu");
-    driver.result("drag-range live-cpu 9504000 9590399");
-    assert_eq!(driver.page()["first_second"], 9_504_000);
-    assert_eq!(driver.page()["last_second"], 9_590_399);
-    driver.result("range at 9504002");
-    assert_eq!(driver.page()["shown_second"], 9_504_002);
-    driver.result("table live-cpu-apps");
-    assert_eq!(driver.page()["error"], json!(null));
-    assert_eq!(driver.page()["table"]["chart"], "live-cpu-apps");
-    harness.teardown();
-}
-
-#[gpui::test]
-fn extended_ranges_keep_a_six_hour_interval_across_pages(cx: &mut TestAppContext) {
-    // The only reading on the previous chart lies well before its last hour.
+fn a_range_in_the_past_stays_across_dashboards(cx: &mut TestAppContext) {
+    // Goal: another dashboard shows the stretch the user moved to, readings before its last hour
+    // included.
+    // Method: record a run that ends well before the newest, move six hours back to it, open Heat
+    // and power, and read the stretch and the first point of its processor chart.
     let mut harness = ControlHarness::setup(cx);
     let driver = &mut harness.driver;
     {
@@ -2660,28 +1720,18 @@ fn extended_ranges_keep_a_six_hour_interval_across_pages(cx: &mut TestAppContext
     }
     driver.draw_every_reading_to(172_799);
     driver.result("range 360");
-    driver.result("range previous");
-    driver.result("navigate cpu");
-    let chart = driver.result("chart live-cpu");
-    assert_eq!(chart["points"][0]["first_second"], 130_800);
-    assert_eq!(driver.page()["held_second"], 151_199);
-    harness.teardown();
-}
+    driver.result("range earlier");
+    driver.result("range earlier");
+    let moved = driver.page();
 
-#[gpui::test]
-fn extended_ranges_allow_a_group_without_requesting_six_hours_of_detail(cx: &mut TestAppContext) {
-    // A group on the overview can be narrowed to one exact reading for inspection.
-    let mut harness = ControlHarness::setup(cx);
-    let driver = &mut harness.driver;
-    driver.draw_every_reading_to(172_799);
-    driver.result("range 360");
-    driver.result("navigate apps");
-    let group = driver.rows("executable")[0]["group"].clone();
-    driver.result(&format!("pick-process-group {}", group.as_str().unwrap()));
-    assert_eq!(driver.page()["error"], json!(null));
-    assert_eq!(driver.rows("process-group-bar")[0]["selected"], "alpha");
-    driver.result("range at 172799");
-    assert_eq!(driver.page()["shown_second"], 172_799);
+    driver.result("navigate power-dashboard");
+
+    let page = driver.page();
+    assert_eq!(page["first_second"], 129_600);
+    assert_eq!(page["first_second"], moved["first_second"]);
+    assert_eq!(page["last_second"], moved["last_second"]);
+    let chart = driver.result("chart board-cpu");
+    assert_eq!(chart["points"][0]["first_second"], 130_800);
     harness.teardown();
 }
 
@@ -2702,10 +1752,11 @@ fn a_week_request_stops_at_the_recordings_day(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn extended_ranges_dismiss_the_picker_and_refuse_hidden_or_oversized_input(
-    cx: &mut TestAppContext,
-) {
-    // Open by clicking the picker, then dismiss it both ways before leaving for Computer.
+fn the_list_of_ranges_closes_and_refuses_hidden_or_oversized_input(cx: &mut TestAppContext) {
+    // Goal: the list closes by Escape and by a second press, takes no line longer than its field,
+    // and stands on no page without it.
+    // Method: open the list by its control, send an oversized line, close it each way, then ask
+    // for it over the process search and over Settings.
     let mut harness = ControlHarness::setup(cx);
     let driver = &mut harness.driver;
     driver.draw_every_reading_to(172_799);
@@ -2715,7 +1766,7 @@ fn extended_ranges_dismiss_the_picker_and_refuse_hidden_or_oversized_input(
             .context
             .simulate_click(trigger, gpui::Modifiers::none());
         driver.context.run_until_parked();
-        assert!(driver.context.debug_bounds("time-local").is_some());
+        assert!(driver.context.debug_bounds("board-ranges").is_some());
         let long = format!("range input {}", "9".repeat(129));
         assert!(driver.send(&long).unwrap().contains("too long"));
         if dismiss == "escape" {
@@ -2726,73 +1777,25 @@ fn extended_ranges_dismiss_the_picker_and_refuse_hidden_or_oversized_input(
                 .simulate_click(trigger, gpui::Modifiers::none());
         }
         driver.context.run_until_parked();
-        assert!(driver.context.debug_bounds("time-local").is_none());
+        assert!(driver.context.debug_bounds("board-ranges").is_none());
     }
-    driver.result("navigate computer");
-    assert!(
-        driver
-            .send("range menu")
-            .unwrap()
-            .contains("no time picker")
-    );
-    driver.result("settings");
-    assert!(
-        driver
-            .send("range menu")
-            .unwrap()
-            .contains("no time picker")
-    );
+    for covering in ["process find", "settings"] {
+        driver.result(covering);
+        let refused = driver.send("range menu").unwrap();
+        assert!(refused.contains("no time picker"), "{refused}");
+    }
     harness.teardown();
 }
 
 #[gpui::test]
-fn extended_ranges_move_and_zoom_through_the_picker(cx: &mut TestAppContext) {
-    // Click through the window, keeping the previous interval's last second while zooming.
+fn a_refused_time_keeps_the_hold_and_the_field(cx: &mut TestAppContext) {
+    // Goal: a time that names no second says so and changes nothing, and the user corrects it in
+    // the same field.
+    // Method: hold a second, type three wrong times and then a right one, each ended by Return.
     let mut harness = ControlHarness::setup(cx);
     let driver = &mut harness.driver;
     driver.draw_every_reading_to(172_799);
-    let click = |driver: &mut ControlDriver, selector: &'static str| {
-        let bounds = driver
-            .context
-            .debug_bounds(selector)
-            .unwrap_or_else(|| panic!("{selector}"));
-        driver
-            .context
-            .simulate_click(bounds.center(), gpui::Modifiers::none());
-        driver.context.run_until_parked();
-    };
-    click(driver, "time-range");
-    assert!(driver.context.debug_bounds("Previous interval").is_some());
-    assert!(driver.context.debug_bounds("time-local").is_some());
-    click(driver, "time-range-360m");
-    click(driver, "time-range");
-    click(driver, "Previous interval");
-    assert_eq!(driver.page()["held_second"], 151_199);
-    click(driver, "time-range");
-    click(driver, "Zoom in");
-    assert_eq!(driver.page()["range_minutes"], 180);
-    assert_eq!(driver.page()["held_second"], 151_199);
-    click(driver, "time-range");
-    click(driver, "Earlier");
-    assert_eq!(driver.page()["held_second"], 145_799);
-    click(driver, "time-range");
-    click(driver, "Later");
-    assert_eq!(driver.page()["held_second"], 151_199);
-    click(driver, "time-range");
-    click(driver, "Zoom out");
-    assert_eq!(driver.page()["range_minutes"], 360);
-    harness.teardown();
-}
-
-#[gpui::test]
-fn extended_ranges_refuse_invalid_dates_then_accept_return_in_the_same_field(
-    cx: &mut TestAppContext,
-) {
-    // Keep the hold on a rejected jump. Submit the correction without opening the picker again.
-    let mut harness = ControlHarness::setup(cx);
-    let driver = &mut harness.driver;
-    driver.draw_every_reading_to(172_799);
-    driver.result("range at 151199");
+    driver.type_time(151_199);
     driver.result("range menu");
     for invalid in [
         "1970-02-31 00:01:02",
@@ -2805,22 +1808,20 @@ fn extended_ranges_refuse_invalid_dates_then_accept_return_in_the_same_field(
         assert_eq!(driver.page()["held_second"], 151_199);
     }
 
-    let time = crate::live_time_navigation::local_text(120_000).unwrap();
-    driver.result(&format!("range input {time}"));
+    driver.result(&format!("range input {}", clock_words(120_000)));
     driver.result("key enter");
 
     assert_eq!(driver.page()["held_second"], 120_000);
-    assert!(driver.context.debug_bounds("time-local").is_none());
-    driver.result("range menu");
-    driver.result("key escape");
-    assert!(driver.context.debug_bounds("time-local").is_none());
+    assert!(driver.context.debug_bounds("board-ranges").is_none());
     harness.teardown();
 }
 
 #[gpui::test]
-fn extended_ranges_find_an_older_app_across_midnight_and_return_to_live(cx: &mut TestAppContext) {
-    // Alpha led just before midnight and is absent six hours later. Jump from Live,
-    // keep the exact second through Apps and zoom, then follow the new run again.
+fn a_typed_time_finds_an_older_app_across_midnight_and_live_returns(cx: &mut TestAppContext) {
+    // Goal: a time from yesterday shows what ran then, on every dashboard, until the user goes
+    // back to the newest second.
+    // Method: record Alpha just before midnight and not six hours later, type its last second,
+    // read the table on two dashboards and zoomed in, then follow the newest second again.
     let mut harness = ControlHarness::setup(cx);
     let driver = &mut harness.driver;
     {
@@ -2828,22 +1829,20 @@ fn extended_ranges_find_an_older_app_across_midnight_and_return_to_live(cx: &mut
         append_every_reading_of_apps(&recording, [2; 16], 172_797, 2);
     }
     driver.draw_every_reading_of_apps_to(194_399, 1);
-    driver.result("range at 172799");
-    assert_eq!(driver.page()["held_second"], 172_799);
-    let ranking = driver.page_row("overview", "overview-rankings");
-    assert_eq!(ranking["rankings"][0]["entries"][0]["app"], "Alpha");
-    let app = driver.page_row("apps", "app-selector");
-    assert_eq!(app["label"], "Alpha");
-    assert_eq!(driver.page()["shown_second"], 172_799);
 
-    driver.result("range zoom-in");
+    driver.type_time(172_799);
+
+    assert_eq!(driver.page()["held_second"], 172_799);
+    assert_eq!(driver.page()["board"]["apps"]["rows"][0]["name"], "Alpha");
+    driver.result("navigate memory-dashboard");
+    assert_eq!(driver.page()["board"]["apps"]["rows"][0]["name"], "Alpha");
+    assert_eq!(driver.page()["shown_second"], 172_799);
+    driver.result("range narrower");
     let zoomed = driver.page();
-    assert_eq!(
-        zoomed["last_second"].as_u64().unwrap() - zoomed["first_second"].as_u64().unwrap(),
-        449
-    );
-    assert_eq!(zoomed["held_second"], 172_799);
-    driver.result("range zoom-out");
+    let first = zoomed["first_second"].as_u64().unwrap();
+    let last = zoomed["last_second"].as_u64().unwrap();
+    assert_eq!(last - first + 1, 450);
+    assert!((first..=last).contains(&172_799));
     driver.result("live");
     let latest = driver.page();
     assert_eq!(latest["held_second"], json!(null));
@@ -2852,297 +1851,37 @@ fn extended_ranges_find_an_older_app_across_midnight_and_return_to_live(cx: &mut
 }
 
 #[gpui::test]
-fn a_jump_finds_a_retained_reading_after_the_clock_moves_ahead(cx: &mut TestAppContext) {
-    // Find Alpha in the earlier run after the clock jumps past the retention period.
-    // Jump to its last reading, switch pages and zoom without losing it.
-    let mut harness = ControlHarness::after_clock_jump(cx);
-    let driver = &mut harness.driver;
-
-    driver.result("range at 172799");
-    let app = driver.page_row("apps", "app-selector");
-
-    assert_eq!(app["label"], "Alpha");
-    let page = driver.page();
-    assert_eq!(page["shown_second"], 172_799);
-    assert_eq!(page["held_second"], 172_799);
-    assert_eq!(page["range_minutes"], 15);
-
-    driver.result("range zoom-in");
-
-    let zoomed = driver.page();
-    assert_eq!(zoomed["held_second"], 172_799);
-    assert_eq!(zoomed["first_second"], 172_799);
-    assert_eq!(zoomed["last_second"], 173_248);
-    harness.teardown();
-}
-
-#[gpui::test]
-fn a_pan_between_retained_readings_moves_the_hold_and_the_range(cx: &mut TestAppContext) {
-    // Pan back one tick in the run before the clock jump and return to it.
-    // Both chart edges must move with the held reading.
-    let mut harness = ControlHarness::after_clock_jump(cx);
-    let driver = &mut harness.driver;
-    driver.result("range at 172799");
-
-    driver.result("range pan -1");
-    let earlier = driver.page();
-    driver.result("range pan 1");
-    let returned = driver.page();
-
-    assert_eq!(earlier["held_second"], 172_798);
-    assert_eq!(earlier["first_second"], 172_798);
-    assert_eq!(earlier["last_second"], 173_697);
-    assert_eq!(returned["held_second"], 172_799);
-    assert_eq!(returned["first_second"], 172_799);
-    assert_eq!(returned["last_second"], 173_698);
-    harness.teardown();
-}
-
-#[gpui::test]
-fn the_previous_interval_finds_a_retained_tick_before_the_clock_jump(cx: &mut TestAppContext) {
-    // Two runs end fifteen minutes apart. Step back from the second run
-    // and check that the first run's last tick holds the previous interval.
-    let mut harness = ControlHarness::after_clock_jump(cx);
-    let driver = &mut harness.driver;
-    driver.result("range at 172799");
-
-    driver.result("range previous");
-
-    let page = driver.page();
-    assert_eq!(page["held_second"], 171_899);
-    assert_eq!(page["first_second"], 171_899);
-    assert_eq!(page["last_second"], 172_798);
-    harness.teardown();
-}
-
-#[gpui::test]
-fn a_pan_into_the_clock_jump_leaves_the_last_retained_reading_in_place(cx: &mut TestAppContext) {
-    // The second after the earlier run was never read. Pan to it and check
-    // that a refusal leaves both the hold and the window in place.
-    let mut harness = ControlHarness::after_clock_jump(cx);
-    let driver = &mut harness.driver;
-    driver.result("range at 172799");
-
-    let reply = driver.send("range pan 1");
-
-    assert_eq!(reply, Some(failure("second outside the retained range")));
-    let page = driver.page();
-    assert_eq!(page["held_second"], 172_799);
-    assert_eq!(page["first_second"], 172_799);
-    assert_eq!(page["last_second"], 173_698);
-    harness.teardown();
-}
-
-#[gpui::test]
-fn the_picker_opens_the_second_exactly_one_retention_period_old(cx: &mut TestAppContext) {
-    // Keep the tick before a minute's sleep at the inclusive retention cutoff.
-    // Click Go and check the held reading and the width of the one-minute chart.
-    let mut harness = ControlHarness::at_retention_cutoff(cx);
-    let driver = &mut harness.driver;
-    driver.result("range menu");
-    let time = crate::live_time_navigation::local_text(9_940).unwrap();
-    driver.result(&format!("range input {time}"));
-    let go = driver.context.debug_bounds("Go").unwrap();
-
-    driver
-        .context
-        .simulate_click(go.center(), gpui::Modifiers::none());
-    driver.context.run_until_parked();
-
-    let page = driver.page();
-    assert_eq!(page["held_second"], 9_940);
-    assert_eq!(page["first_second"], 9_940);
-    assert_eq!(page["last_second"], 9_999);
-    assert!(driver.context.debug_bounds("time-local").is_none());
-    let sensor = driver.page_row("cpu", "temperature");
-    assert_eq!(sensor["readings"][0]["reading"], "50.0 °C");
-    harness.teardown();
-}
-
-#[gpui::test]
-fn a_pan_returns_to_the_tick_exactly_one_retention_period_old(cx: &mut TestAppContext) {
-    // Step forward from the cutoff into the ordinary minute, then back.
-    // The full minute and the held reading must return together.
-    let mut harness = ControlHarness::at_retention_cutoff(cx);
-    let driver = &mut harness.driver;
-    driver.result("range at 9940");
-
-    driver.result("range pan 1");
-    let later = driver.page();
-    driver.result("range pan -1");
-    let returned = driver.page();
-
-    assert_eq!(later["held_second"], 9_941);
-    assert_eq!(later["first_second"], 9_941);
-    assert_eq!(later["last_second"], 10_000);
-    assert_eq!(returned["held_second"], 9_940);
-    assert_eq!(returned["first_second"], 9_940);
-    assert_eq!(returned["last_second"], 9_999);
-    harness.teardown();
-}
-
-#[gpui::test]
-fn a_jump_refuses_an_expired_tick_beside_a_retained_one(cx: &mut TestAppContext) {
-    // Both ticks are still on disk. Jump one second before the cutoff
-    // and check that the view stays on the retained tick.
-    let mut harness = ControlHarness::at_retention_cutoff(cx);
-    let driver = &mut harness.driver;
-    driver.result("range at 9940");
-
-    let reply = driver.send("range at 9939");
-
-    assert_eq!(reply, Some(failure("second outside the retained range")));
-    assert_eq!(driver.page()["held_second"], 9_940);
-    harness.teardown();
-}
-
-#[gpui::test]
-fn closing_the_picker_cancels_the_jump_before_the_recording_answers(cx: &mut TestAppContext) {
-    // A dismissed picker leaves the view alone. Submit the cutoff and press
-    // Escape before letting the worker finish.
-    let mut harness = ControlHarness::at_retention_cutoff(cx);
-    let driver = &mut harness.driver;
-    driver.submit_time(9_940);
-
-    driver.context.update(|window, cx| {
-        window.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx);
-    });
-    driver.context.run_until_parked();
-
-    assert!(driver.context.debug_bounds("time-local").is_none());
-    assert!(driver.page()["held_second"].is_null());
-    harness.teardown();
-}
-
-#[gpui::test]
-fn a_jump_keeps_a_newer_pin_chosen_before_the_recording_answers(cx: &mut TestAppContext) {
-    // Supersede the cutoff lookup with a pin on the chart before the worker
-    // can publish. The view must still show the newer pin after the reply.
-    let mut harness = ControlHarness::at_retention_cutoff(cx);
-    let driver = &mut harness.driver;
-    driver.submit_time(9_940);
-
-    driver.view.update(&mut driver.context, |page, cx| {
-        page.pin_second(10_000, cx);
-    });
-    driver.context.run_until_parked();
-
-    assert_eq!(driver.page()["held_second"], 10_000);
-    harness.teardown();
-}
-
-#[gpui::test]
-fn extended_ranges_stop_at_the_oldest_retained_second(cx: &mut TestAppContext) {
-    // Step a six-hour chart back exactly one width, then pan to the oldest
-    // retained second. A jump before the boundary must leave the view alone.
+fn a_range_stops_at_the_oldest_second_kept(cx: &mut TestAppContext) {
+    // Goal: no move and no typed time leads before the oldest second the recording keeps.
+    // Method: over a recording that keeps a day, move six hours earlier until it leads nowhere,
+    // then type the second before the oldest.
     let mut harness = ControlHarness::setup(cx);
     let driver = &mut harness.driver;
     driver.draw_every_reading_to(172_799);
     driver.result("range 360");
-    driver.result("range previous");
-    let previous = driver.page();
-    assert_eq!(previous["first_second"], 129_600);
-    assert_eq!(previous["last_second"], 151_199);
-    driver.result("range pan -43200");
+    for _ in 0..6 {
+        driver.result("range earlier");
+    }
     assert_eq!(driver.page()["first_second"], 86_400);
-    let reply = driver.send("range at 86399").unwrap();
-    assert!(reply.contains("outside the retained range"), "{reply}");
+    let refused = driver.send("range earlier").unwrap();
+    assert!(refused.contains("earlier leads nowhere"), "{refused}");
+
+    driver.type_time(86_399);
+
+    let error = driver.time_error();
+    assert!(error.starts_with("The recording starts at"), "{error}");
     assert_eq!(driver.page()["first_second"], 86_400);
-    driver.result("range pan 1");
-    assert_eq!(driver.page()["first_second"], 86_401);
-    harness.teardown();
-}
-
-#[gpui::test]
-fn range_reset_goes_back_to_the_last_fifteen_minutes(cx: &mut TestAppContext) {
-    // Goal: range reset shows the last fifteen minutes again, as the control beside the picker
-    // does while the page shows another range, and page says whether that control shows.
-    // Method: record three seconds of every reading, read the range from page, send range 5 and
-    // then range reset, and read the range from page after each.
-    let mut harness = ControlHarness::setup(cx);
-    harness.driver.draw_every_reading_to(10_000);
-    let first = harness.driver.page();
-
-    harness.driver.result("range 5");
-    let picked = harness.driver.page();
-    harness.driver.result("range reset");
-    let reset = harness.driver.page();
-
-    assert_eq!(first["range_resets"], false);
-    assert_eq!(picked["range_resets"], true);
-    assert_eq!(picked["range_minutes"], 5);
-    assert_eq!(reset["range_resets"], false);
-    assert_eq!(reset["range"], first["range"]);
-    assert_eq!(reset["range_minutes"], 15);
-    harness.teardown();
-}
-
-#[gpui::test]
-fn range_more_and_less_step_the_minutes_the_picker_reads(cx: &mut TestAppContext) {
-    // Goal: range more and range less show a minute more and a minute less than the picker's
-    // custom range reads, as its two step controls do.
-    // Method: record three seconds of every reading, send range 5, then range more once and
-    // range less twice, and read the minutes from page after each direction.
-    let mut harness = ControlHarness::setup(cx);
-    harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("range 5");
-
-    harness.driver.result("range more");
-    let more = harness.driver.page();
-    harness.driver.result("range less");
-    harness.driver.result("range less");
-    let less = harness.driver.page();
-
-    assert_eq!(more["range_minutes"], 6);
-    assert_eq!(less["range_minutes"], 4);
-    harness.teardown();
-}
-
-#[gpui::test]
-fn range_less_stops_at_one_minute(cx: &mut TestAppContext) {
-    // Goal: range less never shows less than one minute, where the picker's step control stops.
-    // Method: record three seconds of every reading, send range 1 and then range less, and read
-    // the minutes from page.
-    let mut harness = ControlHarness::setup(cx);
-    harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("range 1");
-
-    harness.driver.result("range less");
-
-    assert_eq!(harness.driver.page()["range_minutes"], 1);
-    harness.teardown();
-}
-
-#[gpui::test]
-fn range_reset_refuses_a_page_that_shows_the_last_fifteen_minutes(cx: &mut TestAppContext) {
-    // Goal: range reset refuses while the page shows the last fifteen minutes, when the
-    // control that resets the range does not show.
-    // Method: record three seconds of every reading, send range reset before any other range,
-    // and read the reply.
-    let mut harness = ControlHarness::setup(cx);
-    harness.driver.draw_every_reading_to(10_000);
-
-    let reply = harness.driver.send("range reset");
-
-    assert_eq!(
-        reply.as_deref(),
-        Some(
-            "{\"ok\":false,\"error\":\"the page shows the last 15 minutes, with no control to \
-             reset\"}"
-        )
-    );
     harness.teardown();
 }
 
 #[gpui::test]
 fn process_find_lists_the_processes_of_the_range(cx: &mut TestAppContext) {
-    // Goal: process find opens the process search, as Find process on Apps does, and page
+    // Goal: process find opens the process search, as Processes on the table does, and page
     // answers what the search shows: what it covers, its controls and the processes it lists.
-    // Method: record three seconds of every reading, whose two Apps run one process each, open
-    // Apps, send process find, and read the search from page.
+    // Method: record three seconds of every reading, whose two Apps run one process each, send
+    // process find, and read the search from page.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("navigate apps");
     let before = harness.driver.page();
 
     harness.driver.result("process find");
@@ -3150,7 +1889,6 @@ fn process_find_lists_the_processes_of_the_range(cx: &mut TestAppContext) {
     let search = harness.driver.page()["process"].clone();
     assert!(before["process"].is_null());
     assert_eq!(search["search"], "");
-    assert_eq!(search["searched"], "All, with those that ended");
     assert_eq!(search["controls"], json!(["apps"]));
     assert_eq!(search["caption"], "2 processes");
     assert_eq!(
@@ -3185,7 +1923,6 @@ fn process_open_shows_the_counters_of_a_listed_process(cx: &mut TestAppContext) 
     // card from page, send process results, and read the list.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("navigate apps");
     harness.driver.result("process find");
 
     harness
@@ -3236,7 +1973,7 @@ fn process_open_shows_the_counters_of_a_listed_process(cx: &mut TestAppContext) 
 #[gpui::test]
 fn a_six_hour_replay_selects_the_old_owner_and_keeps_the_copy_separate(cx: &mut TestAppContext) {
     // Find the send peak from the newest tick, where PID 101 is a replacement.
-    // Follow the peak into Apps and return to the newest tick after reading each card.
+    // Follow the peak to the processes and return to the newest tick after reading each card.
     let mut harness = ControlHarness::setup(cx);
     let driver = &mut harness.driver;
     driver.load_overnight("overnight-transfer");
@@ -3245,9 +1982,8 @@ fn a_six_hour_replay_selects_the_old_owner_and_keeps_the_copy_separate(cx: &mut 
     assert!(newest["held_second"].is_null());
 
     driver.result("range 1440");
-    driver.result("table live-network");
-    driver.result("hold-highest Send");
-    driver.result("navigate apps");
+    driver.result("table board-network");
+    driver.result("hold-highest Out");
     assert_eq!(driver.page()["held_second"], 10_000);
     driver.result("process find");
     let search = driver.page()["process"].clone();
@@ -3642,7 +2378,6 @@ fn an_endpoint_reply_waiting_for_delivery_cannot_cross_a_same_tick_regrant(
             page.process_press("open", "00000000000000000000000000000001:1001", window, cx)
                 .unwrap();
             page.tick(cx);
-            assert_eq!(page.incident_report()["active"], true);
         });
     });
     assert!(cx.dispatcher.tick(true));
@@ -3740,14 +2475,14 @@ fn a_held_process_shows_only_its_own_memory_even_on_the_first_tick(cx: &mut Test
     assert_eq!(
         first,
         json!({
-            "resident": "128 MiB", "resident_bytes": 134_217_728,
-            "footprint": "96 MiB", "footprint_bytes": 100_663_297,
+            "resident": "128 MB", "resident_bytes": 134_217_728,
+            "footprint": "96 MB", "footprint_bytes": 100_663_297,
         })
     );
     assert!(
         driver
             .context
-            .debug_bounds("process-memory:128 MiB:96 MiB")
+            .debug_bounds("process-memory:128 MB:96 MB")
             .is_some()
     );
 
@@ -3757,14 +2492,14 @@ fn a_held_process_shows_only_its_own_memory_even_on_the_first_tick(cx: &mut Test
     assert_eq!(
         other,
         json!({
-            "resident": "0 B", "resident_bytes": 0,
+            "resident": "0 KB", "resident_bytes": 0,
             "footprint": "Unavailable", "footprint_bytes": null,
         })
     );
     assert!(
         driver
             .context
-            .debug_bounds("process-memory:0 B:Unavailable")
+            .debug_bounds("process-memory:0 KB:Unavailable")
             .is_some()
     );
     harness.teardown();
@@ -3880,7 +2615,6 @@ fn process_search_lists_the_processes_that_match_a_name(cx: &mut TestAppContext)
     // page.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("navigate apps");
     harness.driver.result("process find");
 
     harness.driver.result("process search alpha");
@@ -3893,14 +2627,13 @@ fn process_search_lists_the_processes_that_match_a_name(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn process_apps_leaves_the_search_for_the_apps_page(cx: &mut TestAppContext) {
-    // Goal: process apps leaves the process search, as Back to Apps does, so the page shows
-    // Apps again.
+fn process_apps_leaves_the_search_for_the_dashboard(cx: &mut TestAppContext) {
+    // Goal: process apps leaves the process search, as Back does, so the page shows the
+    // dashboard again.
     // Method: record three seconds of every reading, open the process search, send process
     // apps, and read from page that it shows no search.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("navigate apps");
     harness.driver.result("process find");
 
     harness.driver.result("process apps");
@@ -3911,17 +2644,18 @@ fn process_apps_leaves_the_search_for_the_apps_page(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn process_refuses_a_control_the_page_does_not_show(cx: &mut TestAppContext) {
-    // Goal: process refuses a control the page does not show: Find process away from Apps,
+    // Goal: process refuses a control the page does not show: Processes away from the table,
     // any control of the search while it is closed, a control the open search does not show,
     // and a result it does not list.
-    // Method: record three seconds of every reading, send process find on Overview and
-    // process apps on Apps, open the search, send process retry and process open with a key
+    // Method: record three seconds of every reading, send process find on Simple and
+    // process apps on Everything, open the search, send process retry and process open with a key
     // of no result, and read each reply.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
 
+    harness.driver.result("navigate simple");
     let find = harness.driver.send("process find");
-    harness.driver.result("navigate apps");
+    harness.driver.result("navigate everything");
     let closed = harness.driver.send("process apps");
     harness.driver.result("process find");
     let retry = harness.driver.send("process retry");
@@ -3929,7 +2663,7 @@ fn process_refuses_a_control_the_page_does_not_show(cx: &mut TestAppContext) {
 
     assert_eq!(
         find.as_deref(),
-        Some(r#"{"ok":false,"error":"the page shows no Find process control"}"#)
+        Some(r#"{"ok":false,"error":"the page shown has no table of Apps"}"#)
     );
     assert_eq!(
         closed.as_deref(),
@@ -3958,7 +2692,6 @@ fn process_whole_range_searches_past_the_held_second(cx: &mut TestAppContext) {
     // before and after.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("navigate apps");
     harness.driver.result("hold 9999");
     harness.driver.result("process find");
     let held = harness.driver.page()["process"].clone();
@@ -3979,35 +2712,6 @@ fn process_whole_range_searches_past_the_held_second(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn process_all_groups_searches_past_the_picked_group(cx: &mut TestAppContext) {
-    // Goal: the search opened over a picked process group covers that group alone, and
-    // process all-groups has it cover every App, as Every process does.
-    // Method: record three seconds of two Apps, open Apps, which shows Alpha, pick its one
-    // group, open the process search, send process all-groups, and read what the search
-    // covers and lists from page before and after.
-    let mut harness = ControlHarness::setup(cx);
-    harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("navigate apps");
-    let group = harness.driver.rows("executable")[0]["group"].clone();
-    harness
-        .driver
-        .result(&format!("pick-process-group {}", group.as_str().unwrap()));
-    harness.driver.result("process find");
-    let picked = harness.driver.page()["process"].clone();
-
-    harness.driver.result("process all-groups");
-
-    let every = harness.driver.page()["process"].clone();
-    assert_eq!(picked["searched"], "alpha in Alpha");
-    assert_eq!(picked["controls"], json!(["apps", "all-groups"]));
-    assert_eq!(picked["caption"], "1 process");
-    assert_eq!(every["searched"], "All, with those that ended");
-    assert_eq!(every["controls"], json!(["apps"]));
-    assert_eq!(every["caption"], "2 processes");
-    harness.teardown();
-}
-
-#[gpui::test]
 fn a_dashboard_leads_from_an_app_to_the_card_of_one_of_its_processes(cx: &mut TestAppContext) {
     // Goal: the table on a dashboard opens an App into its programs and a program into its
     // processes, and a process leads to its card and back to the dashboard.
@@ -4018,7 +2722,7 @@ fn a_dashboard_leads_from_an_app_to_the_card_of_one_of_its_processes(cx: &mut Te
     driver.draw_every_reading_to(10_000);
     driver.result("navigate everything");
     let row = |driver: &mut ControlDriver, name: &str| {
-        let rows = driver.page()["rows"][0]["apps"]["rows"].clone();
+        let rows = driver.page()["board"]["apps"]["rows"].clone();
         let mut rows = rows.as_array().unwrap().iter();
         rows.find(|row| row["name"] == name).unwrap().clone()
     };
@@ -4067,103 +2771,46 @@ fn a_dashboard_of_a_long_range_searches_its_newest_hour(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn open_ranked_app_opens_an_app_a_ranking_card_lists(cx: &mut TestAppContext) {
-    // Goal: open-ranked-app presses the row of the App with its key in a ranking card, so the
-    // window shows that App on Apps.
-    // Method: record three seconds of two Apps, whose Overview ranks the busier Alpha first
-    // and Every second, read Every's key from the first ranking card, send open-ranked-app
-    // with it, and read the App the Apps page shows from page.
-    let mut harness = ControlHarness::setup(cx);
-    harness.driver.draw_every_reading_to(10_000);
-    let row = harness.driver.page_row("overview", "overview-rankings");
-    let every = row["rankings"][0]["entries"][1].clone();
-
-    harness.driver.result(&format!(
-        "open-ranked-app {}",
-        every["key"].as_str().unwrap()
-    ));
-
-    let page = harness.driver.page();
-    assert_eq!(every["app"], "Every");
-    assert_eq!(page["route"], "apps");
-    assert_eq!(harness.driver.rows("app-selector")[0]["label"], "Every");
-    harness.teardown();
-}
-
-#[gpui::test]
-fn open_ranked_app_refuses_an_app_the_page_does_not_rank(cx: &mut TestAppContext) {
-    // Goal: open-ranked-app refuses an App no ranking card of the page lists, as on a page
-    // with no ranking card.
-    // Method: record three seconds of two Apps, read Alpha's key from Overview's first
-    // ranking card, open Battery, which ranks no App, send open-ranked-app with the key, and
-    // read the reply.
-    let mut harness = ControlHarness::setup(cx);
-    harness.driver.draw_every_reading_to(10_000);
-    let row = harness.driver.page_row("overview", "overview-rankings");
-    let key = row["rankings"][0]["entries"][0]["key"].clone();
-    harness.driver.result("navigate battery");
-
-    let reply = harness
-        .driver
-        .send(&format!("open-ranked-app {}", key.as_str().unwrap()));
-
-    assert_eq!(
-        reply,
-        Some(format!(
-            "{{\"ok\":false,\"error\":\"the page ranks no App {}\"}}",
-            key.as_str().unwrap()
-        ))
-    );
-    harness.teardown();
-}
-
-#[gpui::test]
-fn page_lists_no_row_while_settings_stands_in_the_page_s_place(cx: &mut TestAppContext) {
-    // Goal: page lists only the rows the window draws, so none while Settings stands in the
+fn page_answers_no_module_while_settings_stands_in_the_page_s_place(cx: &mut TestAppContext) {
+    // Goal: page answers only what the window draws, so no module while Settings stands in the
     // page's place.
-    // Method: record three seconds of every reading, count Overview's rows, open Settings, and
-    // count the rows again.
+    // Method: open Settings over Everything, and read the modules from page before and after.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
     let before = harness.driver.page();
+
     harness.driver.result("settings");
 
-    let covered = harness.driver.page();
-
-    assert!(!before["rows"].as_array().unwrap().is_empty());
-    assert_eq!(covered["rows"], json!([]));
+    assert!(before["board"].is_object());
+    assert_eq!(harness.driver.page()["board"], json!(null));
     harness.teardown();
 }
 
 #[gpui::test]
-fn page_lists_no_row_while_the_process_search_stands_in_the_page_s_place(cx: &mut TestAppContext) {
-    // Goal: page lists only the rows the window draws, so none while the process search stands
+fn page_answers_no_module_while_the_process_search_stands_in_its_place(cx: &mut TestAppContext) {
+    // Goal: page answers only what the window draws, so no module while the process search stands
     // in the page's place.
-    // Method: record three seconds of every reading, open Apps, send process find, and read
-    // the rows from page.
+    // Method: open the search over Everything, and read the modules from page.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("navigate apps");
+
     harness.driver.result("process find");
 
-    let covered = harness.driver.page();
-
-    assert_eq!(covered["rows"], json!([]));
+    assert_eq!(harness.driver.page()["board"], json!(null));
     harness.teardown();
 }
 
 #[gpui::test]
-fn section_refuses_while_settings_stands_in_the_page_s_place(cx: &mut TestAppContext) {
+fn sort_apps_refuses_while_settings_stands_in_the_page_s_place(cx: &mut TestAppContext) {
     // Goal: an action on a control of the page refuses while Settings stands in the page's
     // place, since the window draws no control for a press to reach.
-    // Method: record three seconds of every reading, open Memory and then Settings, send
-    // section with a section of Memory, and read the reply and whether the section folded.
+    // Method: record three seconds of every reading, open Settings, send sort-apps with the
+    // column the table is sorted by, and read the reply and whether the order turned.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("navigate memory");
     harness.driver.result("settings");
 
-    let reply = harness.driver.send("section memory-quantities closed");
+    let reply = harness.driver.send("sort-apps cpu");
 
     assert_eq!(
         reply.as_deref(),
@@ -4172,23 +2819,22 @@ fn section_refuses_while_settings_stands_in_the_page_s_place(cx: &mut TestAppCon
             r#"leave it with navigate"}"#
         ))
     );
-    harness.driver.result("navigate memory");
-    assert_eq!(harness.driver.rows("memory-quantities").len(), 1);
+    harness.driver.result("navigate everything");
+    assert_eq!(harness.driver.page()["board"]["apps"]["ascending"], false);
     harness.teardown();
 }
 
 #[gpui::test]
-fn picker_refuses_while_the_process_search_stands_in_the_page_s_place(cx: &mut TestAppContext) {
-    // Goal: an action on a control of the page refuses while the process search stands in the
-    // page's place.
-    // Method: record three seconds of every reading, open Apps, send process find and then
-    // picker app, and read the reply.
+fn chart_refuses_while_the_process_search_stands_in_the_page_s_place(cx: &mut TestAppContext) {
+    // Goal: chart answers only a chart the window draws, so none while the process search stands
+    // in the page's place.
+    // Method: open the search over Everything, send chart with its processor chart, and read the
+    // reply.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("navigate apps");
     harness.driver.result("process find");
 
-    let reply = harness.driver.send("picker app");
+    let reply = harness.driver.send("chart board-cpu");
 
     assert_eq!(
         reply.as_deref(),
@@ -4196,52 +2842,6 @@ fn picker_refuses_while_the_process_search_stands_in_the_page_s_place(cx: &mut T
             r#"{"ok":false,"error":"the window shows the process search in the page's place; "#,
             r#"leave it with process apps"}"#
         ))
-    );
-    harness.teardown();
-}
-
-#[gpui::test]
-fn chart_refuses_while_settings_stands_in_the_page_s_place(cx: &mut TestAppContext) {
-    // Goal: chart answers only a chart the window draws, so none while Settings stands in the
-    // page's place.
-    // Method: record three seconds of every reading, open CPU and then Settings, send chart
-    // with the CPU chart, and read the reply.
-    let mut harness = ControlHarness::setup(cx);
-    harness.driver.draw_every_reading_to(10_000);
-    harness.driver.result("navigate cpu");
-    harness.driver.result("settings");
-
-    let reply = harness.driver.send("chart live-cpu");
-
-    assert_eq!(
-        reply.as_deref(),
-        Some(concat!(
-            r#"{"ok":false,"error":"the window shows Settings in the page's place; "#,
-            r#"leave it with navigate"}"#
-        ))
-    );
-    harness.teardown();
-}
-
-#[gpui::test]
-fn picker_refuses_a_picker_the_page_does_not_show(cx: &mut TestAppContext) {
-    // Goal: picker refuses to open a picker whose control the page does not show, since no
-    // press reaches it.
-    // Method: record three seconds of every reading, stay on Overview, which shows neither
-    // picker, send picker with each, and read the replies.
-    let mut harness = ControlHarness::setup(cx);
-    harness.driver.draw_every_reading_to(10_000);
-
-    let app = harness.driver.send("picker app");
-    let group = harness.driver.send("picker process-group");
-
-    assert_eq!(
-        app.as_deref(),
-        Some(r#"{"ok":false,"error":"the page shows no picker app"}"#)
-    );
-    assert_eq!(
-        group.as_deref(),
-        Some(r#"{"ok":false,"error":"the page shows no picker process-group"}"#)
     );
     harness.teardown();
 }
@@ -4368,8 +2968,8 @@ fn open_recording_refuses_while_the_open_panel_is_open(cx: &mut TestAppContext) 
 fn a_window_over_a_stated_recording_shows_the_readings_stated(cx: &mut TestAppContext) {
     // Goal: a check names the readings it expects of a driven window, since the window shows
     // what a text stated to the recording's writer and nothing the live Mac read.
-    // Method: state three seconds of a slower and a faster CPU, busy 10 and 40 of their 100
-    // ticks and then 20 and 60, write the recording, open it by command and read the CPU chart.
+    // Method: state three seconds of a slower and a faster CPU, busy 10 and 40 of their 100 ticks
+    // and then 20 and 60, write the recording, open it by command and read the graph of the cores.
     let mut harness = ControlHarness::setup(cx);
     let stated = recording_path("control-stated");
     let cpu_stated = |cpu: u32, busy: u32| {
@@ -4392,15 +2992,15 @@ fn a_window_over_a_stated_recording_shows_the_readings_stated(cx: &mut TestAppCo
         .driver
         .result(&format!("open-recording {}", stated.display()));
 
-    let chart = harness.driver.result("chart live-cpu");
-    assert_eq!(chart["lines"], json!(["All cores", "Performance", "Super"]));
+    let chart = harness.driver.result("chart board-cores");
+    assert_eq!(chart["lines"], json!(["Super 1", "Performance 0"]));
     assert_eq!(
         chart["points"],
         json!([
             {"first_second": 6_000, "last_second": 6_000,
-             "readings": ["Unavailable", "Unavailable", "Unavailable"]},
-            {"first_second": 6_001, "last_second": 6_001, "readings": ["25%", "10%", "40%"]},
-            {"first_second": 6_002, "last_second": 6_002, "readings": ["40%", "20%", "60%"]},
+             "readings": ["No reading", "No reading"]},
+            {"first_second": 6_001, "last_second": 6_001, "readings": ["40%", "10%"]},
+            {"first_second": 6_002, "last_second": 6_002, "readings": ["60%", "20%"]},
         ])
     );
     harness.teardown();
@@ -4412,7 +3012,7 @@ fn a_window_over_a_stated_recording_ranks_the_apps_stated(cx: &mut TestAppContex
     // window ranks the processes a text stated to the recording's writer.
     // Method: state three seconds of a process in an App whose path holds a space, at half a
     // core, and of one outside any App, at a quarter, write the recording, open it by command
-    // and read the CPU ranking of Overview.
+    // and read the table of Everything.
     let mut harness = ControlHarness::setup(cx);
     let stated = recording_path("control-stated-apps");
     let text = [6_000, 6_001, 6_002]
@@ -4430,19 +3030,19 @@ fn a_window_over_a_stated_recording_ranks_the_apps_stated(cx: &mut TestAppContex
         .driver
         .result(&format!("open-recording {}", stated.display()));
 
-    let rankings = harness.driver.page_row("overview", "overview-rankings");
-    let ranked: Vec<_> = rankings["rankings"][0]["entries"]
+    let table = harness.driver.page()["board"]["apps"].clone();
+    let listed: Vec<_> = table["rows"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|entry| (entry["app"].clone(), entry["reading"].clone()))
+        .map(|row| (row["name"].clone(), row["CPU"].clone()))
         .collect();
-    assert_eq!(rankings["rankings"][0]["measure"], "CPU");
+    assert_eq!(table["sorted_by"], "CPU");
     assert_eq!(
-        ranked,
+        listed,
         [
-            (json!("Alpha Two"), json!("50.0%")),
-            (json!("beta"), json!("25.0%"))
+            (json!("Alpha Two"), json!("0.5")),
+            (json!("beta"), json!("0.2"))
         ]
     );
     harness.teardown();
@@ -4504,7 +3104,7 @@ fn part_picks_what_the_simple_page_speaks_of(cx: &mut TestAppContext) {
     driver.result("part memory");
 
     assert!(refused.contains("not fans"), "{refused}");
-    let simple = driver.rows("board")[0]["simple"].clone();
+    let simple = driver.page()["board"]["simple"].clone();
     let picked: Vec<_> = simple["parts"]
         .as_array()
         .unwrap()
@@ -4594,54 +3194,7 @@ struct ControlHarness {
 }
 
 impl ControlHarness {
-    /// Two runs with Alpha fifteen minutes apart, then one without it after
-    /// the wall clock moves ahead by more than the retention period.
-    fn after_clock_jump(cx: &mut TestAppContext) -> Self {
-        let mut harness = Self::setup(cx);
-        {
-            let recording = Recording::open(&harness.driver.recording).unwrap();
-            append_every_reading_of_apps(&recording, [3; 16], 171_897, 2);
-            append_every_reading_of_apps(&recording, [2; 16], 172_797, 2);
-        }
-        harness.driver.draw_every_reading_of_apps_to(17_279_999, 1);
-        harness
-    }
-
-    /// Two consecutive ticks, then a minute to wake. The second tick is
-    /// exactly sixty seconds old on both the retention clock and the wall.
-    fn at_retention_cutoff(cx: &mut TestAppContext) -> Self {
-        use recording_files::directory::Directory;
-        use recording_files::retention::{Clock, ClockReading, RetentionPeriod};
-
-        let mut harness = Self::setup(cx);
-        let path = harness.driver.recording.with_extension("cutoff");
-        let text = "cpus 1 1
-                    second 9939
-                    reading cpu_celsius 40
-                    second 9940
-                    reading cpu_celsius 50
-                    wake 10000
-                    reading cpu_celsius 70";
-        recording_files::stated::write(text, &path).unwrap();
-        let root = Directory::open(&path).unwrap();
-        RetentionPeriod::from_seconds(60)
-            .unwrap()
-            .write(&root)
-            .unwrap();
-        let wake = ClockReading {
-            boot: 1,
-            continuous_ns: 62_000_000_000,
-            wall_ns: 10_000_000_000_000,
-        };
-        Clock::lost(&wake, 62).write(&root).unwrap();
-        harness
-            .driver
-            .result(&format!("open-recording {}", path.display()));
-
-        harness
-    }
-
-    /// Enable profiling and fill Overview so a wheel over its charts reaches the list.
+    /// Enable profiling and fill Everything so a wheel over its charts reaches the list.
     fn scrollable(cx: &mut TestAppContext) -> Self {
         let mut harness = Self::setup(cx);
         harness.driver.send("profile-resume");
@@ -4649,7 +3202,7 @@ impl ControlHarness {
         harness
     }
 
-    /// Opens a window on Overview over the files of a recording that holds nothing yet, its
+    /// Opens a window on Everything over the files of a recording that holds nothing yet, its
     /// clock at wall second 10,001, that takes its commands from the driver, as a window
     /// launched with a control socket takes them from the socket.
     fn setup(cx: &mut TestAppContext) -> Self {
@@ -4665,7 +3218,7 @@ impl ControlHarness {
         let window = cx.update(|cx| {
             cx.open_window(WindowOptions::default(), |_, cx| {
                 crate::native_workflows::create_dashboard_from_files(
-                    "overview".into(),
+                    "everything".into(),
                     None,
                     files,
                     clock,
@@ -4713,14 +3266,17 @@ struct ControlDriver {
 }
 
 impl ControlDriver {
-    /// Submit the time without advancing the worker that checks it.
-    fn submit_time(&mut self, second: u64) {
+    /// Types the local time of `second` in the field of the list of ranges and presses Return.
+    fn type_time(&mut self, second: u64) {
         self.result("range menu");
-        let time = crate::live_time_navigation::local_text(second).unwrap();
-        self.result(&format!("range input {time}"));
-        self.context.update(|window, cx| {
-            window.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx);
-        });
+        self.result(&format!("range input {}", clock_words(second)));
+        self.result("key enter");
+    }
+
+    /// What the list of ranges says is wrong with the time typed last.
+    fn time_error(&mut self) -> String {
+        let error = self.result("range menu")["error"].clone();
+        error.as_str().unwrap().to_owned()
     }
 
     fn load_overnight(&mut self, label: &str) -> PathBuf {
@@ -4735,7 +3291,6 @@ impl ControlDriver {
 
     fn open_overnight(&mut self, label: &str, second: u64) -> PathBuf {
         let files = self.load_overnight(label);
-        self.result("navigate apps");
         self.result(&format!("inspect {second}"));
         self.result("process find");
         files
@@ -4792,7 +3347,6 @@ impl ControlDriver {
     }
 
     fn open_held_process(&mut self, second: u64, key: &str) {
-        self.result("navigate apps");
         self.result(&format!("hold {second}"));
         self.result("process find");
         self.result(&format!("process open {key}"));
@@ -4960,14 +3514,6 @@ impl ControlDriver {
         self.context.run_until_parked();
     }
 
-    fn keep_seconds(&self, seconds: u64) {
-        let directory = recording_files::directory::Directory::open(&self.recording).unwrap();
-        recording_files::retention::RetentionPeriod::from_seconds(seconds)
-            .unwrap()
-            .write(&directory)
-            .unwrap();
-    }
-
     /// Appends three seconds up to `last_second` that hold every reading of the live Mac, and
     /// a process each of Every.app and Alpha.app, Alpha's every reading growing twice as fast,
     /// to the window's recording, moves its clock a second past them and has the window read
@@ -5044,37 +3590,14 @@ impl ControlDriver {
         reply["result"].clone()
     }
 
-    /// The first row of `kind` the page of `route` shows, as the socket's page command answers
-    /// it once the window has opened the route.
-    fn page_row(&mut self, route: &str, kind: &str) -> serde_json::Value {
-        let navigated = self.send(&format!("navigate {route}")).unwrap();
-        assert!(navigated.starts_with(r#"{"ok":true"#), "{navigated}");
-        let page = self.page();
-        let rows = page["rows"].as_array().unwrap();
-
-        match rows.iter().find(|row| row["kind"] == kind) {
-            Some(row) => row.clone(),
-            None => panic!("{route} shows no {kind} row: {page}"),
-        }
-    }
-
-    /// Each row of `kind` the page shows now, as the socket's page command answers it.
-    fn rows(&mut self, kind: &str) -> Vec<serde_json::Value> {
+    /// The graph `id` as the page shows it now.
+    fn graph(&mut self, id: &str) -> serde_json::Value {
         let page = self.page();
 
-        let rows = page["rows"].as_array().unwrap().iter();
-        rows.filter(|row| row["kind"] == kind).cloned().collect()
-    }
-
-    /// The card of the chart `id` as the page shows it now, from the row that draws it.
-    fn chart_card(&mut self, id: &str) -> serde_json::Value {
-        let page = self.page();
-
-        let rows = page["rows"].as_array().unwrap().iter();
-        let mut charts = rows.filter_map(|row| row["charts"].as_array()).flatten();
-        match charts.find(|chart| chart["id"] == id) {
-            Some(chart) => chart.clone(),
-            None => panic!("the page shows no chart {id}: {page}"),
+        let mut graphs = page["board"]["charts"].as_array().unwrap().iter();
+        match graphs.find(|graph| graph["id"] == id) {
+            Some(graph) => graph.clone(),
+            None => panic!("the page shows no graph {id}: {page}"),
         }
     }
 
@@ -5129,4 +3652,18 @@ fn a_quit_leaves_a_socket_another_app_made_at_the_path(cx: &mut TestAppContext) 
 
     assert!(path.exists());
     drop(taken);
+}
+
+/// The local time of `second` in the words the field of the list of ranges takes.
+fn clock_words(second: u64) -> String {
+    let parts = crate::chart_axes::local_parts(second).unwrap();
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+        parts.tm_year + 1900,
+        parts.tm_mon + 1,
+        parts.tm_mday,
+        parts.tm_hour,
+        parts.tm_min,
+        parts.tm_sec
+    )
 }

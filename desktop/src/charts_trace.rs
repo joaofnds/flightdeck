@@ -1,102 +1,45 @@
 //! A single outline supplies both the stroke and the fill. Work is proportional to visible
 //! bends, with a fixed limit on the cuts between any two observations.
-use super::{CurveLook, CurvePaths, RunPoint, built_path, curve_fill};
-use gpui::{Bounds, Path, PathBuilder, Pixels, Point, point, px};
-
-pub(super) const DASH: f32 = 6.0;
-pub(super) const GAP: f32 = 4.0;
+use super::{CurveLook, CurvePaths, RunPoint, alpha};
+use gpui::{Bounds, Path, Pixels, Point, point, px};
 
 pub(super) fn curve_paths(
     look: CurveLook,
     points: &[RunPoint],
     plot: Bounds<Pixels>,
-    dash_phase: Pixels,
 ) -> CurvePaths {
     if let [point] = points {
         return CurvePaths {
-            dash_phases: std::rc::Rc::default(),
             dot: Some(point.top),
             stroke: None,
             area: None,
         };
     }
-    let Outline {
-        points: outline,
-        phases,
-    } = outline(look, points, plot.right(), dash_phase);
-
-    let stroke = if look.dashed {
-        // GPUI starts with a full dash. Begin the pattern offscreen by
-        // the distance already travelled in the current dash and gap.
-        let width = px(look.width);
-        let mut dashed = PathBuilder::stroke(width).dash_array(&[px(DASH), px(GAP)]);
-        dashed.move_to(outline[0].top - point(dash_phase, Pixels::ZERO));
-        if dash_phase > Pixels::ZERO {
-            dashed.line_to(outline[0].top);
-        }
-        for sample in &outline[1..] {
-            dashed.line_to(sample.top);
-        }
-        built_path(dashed)
-    } else {
-        stroke(&outline, look.width / 2.0)
-    };
-    let area = if look.dashed || look.opacity <= 0.0 {
+    let outline = outline(look, points, plot.right());
+    let area = if look.opacity <= 0.0 {
         None
     } else {
-        fill_between(&outline).map(|path| {
-            let fill = curve_fill(look, plot, path.bounds);
-            (path, fill)
-        })
+        fill_between(&outline).map(|path| (path, alpha(look.tint, look.opacity)))
     };
 
     CurvePaths {
-        dash_phases: phases.into(),
         dot: None,
-        stroke,
+        stroke: stroke(&outline, look.width / 2.0),
         area,
     }
 }
 
-/// The line and base of one curve, cut finely enough to look smooth, with how far into the
-/// dash pattern a dashed line is at each of its readings.
-pub(super) struct Outline {
-    pub points: Vec<RunPoint>,
-    phases: Vec<Pixels>,
-}
-
-/// The outline through `points` on a plot whose right edge is at `right`.
-pub(super) fn outline(
-    look: CurveLook,
-    points: &[RunPoint],
-    right: Pixels,
-    dash_phase: Pixels,
-) -> Outline {
+/// The line and base of the curve through `points`, cut finely enough to look smooth, on a plot
+/// whose right edge is at `right`.
+pub(super) fn outline(look: CurveLook, points: &[RunPoint], right: Pixels) -> Vec<RunPoint> {
     assert!(points.len() > 1);
     let mut outline = Vec::with_capacity(points.len() * 2);
-    let mut phases = Vec::new();
-    if look.dashed {
-        phases.reserve_exact(points.len());
-        phases.push(dash_phase);
-    }
     outline.push(points[0]);
     for index in 1..points.len() {
-        let start = outline.len() - 1;
         outline_extend(&mut outline, points, index, look.layered, right);
-        if look.dashed {
-            let mut distance = f32::from(phases[index - 1]);
-            for pair in outline[start..].windows(2) {
-                let step = pair[1].top - pair[0].top;
-                distance += f32::from(step.x).hypot(f32::from(step.y));
-            }
-            phases.push(px(distance % (DASH + GAP)));
-        }
     }
 
-    Outline {
-        points: outline,
-        phases,
-    }
+    outline
 }
 
 /// The slope shared by two adjacent intervals. The harmonic mean is at most twice the
@@ -287,7 +230,7 @@ fn stroke_strip(
 }
 
 /// Cut through a sign change at zero so neither half of a charge or discharge is
-/// double-painted. Start the gradient at the first piece that actually has height.
+/// double-painted.
 fn fill_between(outline: &[RunPoint]) -> Option<Path<Pixels>> {
     let mut area = None;
     for pair in outline.windows(2) {

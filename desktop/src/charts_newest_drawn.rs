@@ -137,7 +137,7 @@ fn a_drawn_point_of_a_chart_without_a_clock_stood_for_no_span() {
 /// on `clock` where it has one.
 fn draw_a_cpu_point_at(value: f32, clock: Option<ReadingClock>) {
     let panel: Panel = serde_json::from_value(serde_json::json!({
-        "id": "live-cpu", "title": "CPU", "unit": "%", "kind": "line",
+        "id": "live-cpu", "title": "CPU", "unit": "%",
         "lines": [{"name": "CPU", "color": "#5794f2", "values": [10.0, value]}],
     }))
     .unwrap();

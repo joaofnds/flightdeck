@@ -8,17 +8,17 @@ use num_traits::ToPrimitive;
 
 use super::board_view::plot_area;
 use super::{ChartLook, chart_line_value};
+use crate::chart_axes::clock;
 use crate::charts;
 use crate::charts::facts::{LineFacts, line_facts};
 use crate::data::Panel;
 use crate::live_board::{Module, Placed, frame, ink, module_bounds, modules};
+use crate::live_board_bar::HEIGHT as BAR_HEIGHT;
 use crate::live_board_ids as id;
 use crate::live_chart_view::board_view::keyed;
 use crate::live_dashboard::{LiveDashboard, STRIP_HEIGHT};
 use crate::live_plot::{Look, Shown};
-use crate::live_presentation::clock;
 use crate::live_simple::{self, Heard, Part, Readings, SIMPLE_ROUTE, Spoken, When, format_of};
-use crate::live_views::chrome::board_bar::HEIGHT as BAR_HEIGHT;
 
 #[path = "live_simple_flow_view.rs"]
 pub(crate) mod flow_view;
@@ -197,13 +197,12 @@ impl LiveDashboard {
         let ChartLook {
             cursor,
             inspection,
-            hidden,
             time,
             ..
         } = self.chart_look(panel);
-        let mut shown = Shown::new(std::rc::Rc::clone(panel), inspection, hidden, time);
+        let width = bounds.size.width;
+        let mut shown = Shown::new(std::rc::Rc::clone(panel), inspection, width, time);
         shown.look = Look::Mini;
-        shown.board_width = Some(bounds.size.width);
         shown.edge = self.plots.left_edge(&shown, cx);
         let (plot, _) = self.plots.plot(shown, cx);
         let area = plot_area(bounds);
@@ -295,7 +294,7 @@ impl LiveDashboard {
         let when = self.simple_when()?;
         let panel = self.board_panel(part.chart())?;
         let all = matches!(part, Part::Processor | Part::Memory)
-            .then(|| panel.board.as_ref()?.all)
+            .then_some(panel.board.all)
             .flatten();
         let verdict = match part {
             Part::Memory => Some("pressure"),

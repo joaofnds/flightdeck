@@ -33,11 +33,12 @@ fn draw(values: &[Option<f32>], look: &serde_json::Value) -> Pixels4 {
         .unwrap()
         .extend(look.as_object().unwrap().clone());
     let mut panel: Panel = serde_json::from_value(serde_json::json!({
-        "id": "live-cpu", "kind": "line", "title": "CPU", "unit": "%",
-        "minimum": 0.0, "maximum": 100.0, "lines": [line],
+        "id": "live-cpu", "title": "CPU", "unit": "%",
+        "lines": [line],
     }))
     .unwrap();
     panel.window = Some(window);
+    panel.board.top_min = 100.0;
     panel.positions = Some(
         (0..values.len())
             .map(|second| (crate::charts::number(second) + 0.5) / 60.0)
@@ -49,7 +50,7 @@ fn draw(values: &[Option<f32>], look: &serde_json::Value) -> Pixels4 {
         upper: values.len() - 1,
     };
     let edge = LeftEdge::default();
-    let scales = crate::charts::scales(&panel, inspection, &[], &edge, None);
+    let scale = crate::charts::readings_scale(&panel, inspection);
     let canvas = Canvas {
         plot: size(px(120.0), px(100.0)),
         lead: px(4.0),
@@ -64,9 +65,8 @@ fn draw(values: &[Option<f32>], look: &serde_json::Value) -> Pixels4 {
     let subject = Subject {
         panel: &panel,
         inspection,
-        hidden: &[],
         edge: &edge,
-        scales: &scales,
+        scale,
         grid: &[],
     };
 
@@ -92,7 +92,7 @@ fn read(image: &CGImage, lead: usize) -> Pixels4 {
 const EMPTY: [u8; 4] = [0; 4];
 
 #[test]
-fn a_steady_line_stands_at_its_height_over_a_fading_area() {
+fn a_steady_line_stands_at_its_height_over_an_even_area() {
     // Goal: the picture places a value where the window's drawing does. Method: draw a steady 50
     // on a scale of 0 to 100, then read above the line, on it and below it.
     let picture = draw(&[Some(50.0); 60], &serde_json::json!({"fill": 0.4}));
@@ -101,7 +101,7 @@ fn a_steady_line_stands_at_its_height_over_a_fading_area() {
     assert_eq!(picture.at(60, 50), [0xc0, 0x80, 0x40, 0xff]);
     let below = picture.at(60, 60)[3];
     let lower = picture.at(60, 90)[3];
-    assert!(below > lower, "{below} fades to {lower}");
+    assert_eq!(below, lower);
     assert!(lower > 0);
 }
 
@@ -129,16 +129,6 @@ fn a_zero_draws_a_line_along_the_bottom() {
 }
 
 #[test]
-fn a_dashed_line_shows_its_gaps() {
-    // Goal: a dashed line keeps its pattern of six points on and four off. Method: draw one
-    // steady dashed line and count the points of ten in a row that it covers.
-    let picture = draw(&[Some(50.0); 60], &serde_json::json!({"dashed": true}));
-
-    let covered = (50..60).filter(|&x| picture.at(x, 50)[3] > 127).count();
-    assert_eq!(covered, 6);
-}
-
-#[test]
 fn a_time_label_stands_centered_on_its_second() {
     // Goal: a label reads under the grid line of its second. Method: draw one label halfway
     // along a plot 120 points wide with 4 points of lead, then find the columns with ink.
@@ -154,12 +144,7 @@ fn a_time_label_stands_centered_on_its_second() {
         pixels: space,
     };
 
-    let image = labels_picture(
-        (&[(0.5, "16:40:30".into())], TimeLook::PAGE),
-        canvas,
-        &spaces,
-    )
-    .unwrap();
+    let image = labels_picture(&[(0.5, "16:40:30".into())], canvas, &spaces).unwrap();
 
     let margin = f32::from(LABELS_MARGIN).to_usize().unwrap();
     let height = CGImage::height(Some(&image)) / 2;

@@ -1,16 +1,18 @@
-//! The board's window bar: the pages at the left and time at the right, in place of the sidebar
-//! and header the older pages have, so the modules get the whole window.
+//! The window's bar: the dashboards at the left and time at the right, so the modules get the
+//! rest of the window.
+use std::rc::Rc;
 use std::time::SystemTime;
 
 use gpui::{
-    Context, Div, IntoElement, MouseButton, SharedString, Stateful, div, prelude::*, px, rgb,
+    Context, Div, IntoElement, MouseButton, SharedString, Stateful, canvas, div, prelude::*, px,
+    rgb,
 };
 
-use super::{Icon, icon, move_window};
 use crate::charts;
 use crate::live_board::ink;
 use crate::live_dashboard::{Ending, LiveDashboard, Move};
 use crate::live_dashboards::DASHBOARDS;
+use crate::live_icons::{Icon, icon};
 use crate::live_simple::SIMPLE_ROUTE;
 use crate::time_range::Range;
 
@@ -27,8 +29,6 @@ const CLOSE_WIDTH: f32 = 1180.0;
 const CLOSER_WIDTH: f32 = 1100.0;
 /// The longest range whose ends read to the second.
 const SECONDS_SPAN_MAX: u64 = 600;
-/// The older page the bar's last tab opens, whose sidebar leads to the others.
-const OTHER_PAGES_ROUTE: &str = "overview";
 
 impl LiveDashboard {
     pub(crate) fn board_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -49,9 +49,7 @@ impl LiveDashboard {
 
     fn board_tabs(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let dashboards = DASHBOARDS.iter().map(|page| (page.title, page.route));
-        let pages = std::iter::once(("Simple", SIMPLE_ROUTE))
-            .chain(dashboards)
-            .chain(std::iter::once(("Other pages", OTHER_PAGES_ROUTE)));
+        let pages = std::iter::once(("Simple", SIMPLE_ROUTE)).chain(dashboards);
         let padding = match self.viewport_size.width {
             width if width < px(CLOSER_WIDTH) => 5.0,
             width if width < px(CLOSE_WIDTH) => 6.0,
@@ -197,18 +195,16 @@ impl LiveDashboard {
 
     /// Whether the charts follow the newest second, which a press starts or stops.
     fn board_follow(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let (status, _) = self.source_status_at(std::time::SystemTime::now());
+        let status = self.status_at(SystemTime::now());
         let paused = self.displayed_pause();
         let label = if paused {
             "Go to latest reading"
         } else {
             "Pause"
         };
-        let dot = if self.source_pill_dot() == charts::GREEN {
-            ink::LIVE
-        } else {
-            ink::LABEL
-        };
+        // A page that follows the newest second and holds no reading of it is not live yet.
+        let live = !paused && self.files_anchor().is_some();
+        let dot = if live { ink::LIVE } else { ink::LABEL };
         control("board-follow", label)
             .when(self.viewport_size.width >= px(CLOSER_WIDTH), |button| {
                 button.min_w(px(FOLLOW_WIDTH_MIN))
@@ -225,6 +221,39 @@ impl LiveDashboard {
                     .ml_auto()
                     .child(icon(if paused { Icon::Follow } else { Icon::Pause })),
             )
+    }
+
+    /// The control that opens the list of ranges.
+    fn time_picker(&self) -> gpui::Stateful<Div> {
+        let trigger = Rc::clone(&self.native.time_picker_bounds);
+        div()
+            .id("time-range")
+            .debug_selector(|| "time-range".into())
+            .role(gpui::Role::Button)
+            .aria_label("Time range and inspection")
+            .aria_expanded(self.native.time_menu_open)
+            .relative()
+            .child(
+                canvas(move |bounds, _, _| trigger.set(bounds), |_, (), _, _| {})
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+            )
+            .flex()
+            .items_center()
+            .focusable()
+            .tab_stop(true)
+    }
+
+    pub(crate) fn toggle_time_menu(&mut self, cx: &mut Context<Self>) {
+        if self.native.time_menu_open {
+            self.native.close_time_menu();
+        } else {
+            self.native.time_menu_open = true;
+            self.prepare_time_navigation(cx);
+        }
+        cx.notify();
     }
 
     /// The range the charts show, or the one a drag on the strip would leave them showing.
@@ -262,6 +291,15 @@ impl LiveDashboard {
             today,
             seconds,
         ))
+    }
+}
+
+/// Moves the window by a press on its bar, or zooms it by a double one, as macOS does.
+fn move_window(event: &gpui::MouseDownEvent, window: &mut gpui::Window, _: &mut gpui::App) {
+    if event.click_count == 2 {
+        window.titlebar_double_click();
+    } else {
+        window.start_window_move();
     }
 }
 

@@ -41,7 +41,7 @@ fn write_executable(path: &std::path::Path, bytes: &[u8]) {
 }
 
 #[test]
-fn complete_bundle_keeps_the_built_executables_and_resources() {
+fn complete_bundle_keeps_the_built_executables() {
     // Goal: distribution uses these build inputs and retains executable permissions.
     // Method: assemble isolated named files and validate the resulting packaged artifact.
     let fixture = Fixture::new();
@@ -121,7 +121,7 @@ fn a_link_to_another_build_cannot_redirect_helper_writes() {
 fn packaging_refuses_redirected_application_directories() {
     // Goal: a link inside the bundle cannot redirect replacement into a neighboring bundle.
     // Method: substitute a link to the original directory before rebuilding.
-    for name in ["MacOS", "Resources"] {
+    for name in ["MacOS", "Helpers"] {
         let fixture = Fixture::new();
         create_from(&fixture.inputs).unwrap();
         let contents = fixture.inputs.output.join("Contents");
@@ -165,13 +165,12 @@ fn an_interrupted_helper_copy_is_replaced_on_retry() {
 
 #[test]
 fn an_existing_link_cannot_redirect_a_bundle_write() {
-    // Goal: neither a resource nor a partial copy should overwrite another file.
+    // Goal: no write in place should overwrite another file.
     // Method: hard link a neighbor at each in-place write destination.
     for path in [
         "Helpers/collector.staged",
         "MacOS/flightdeck.staged",
         "Info.plist",
-        "Resources/schematic_rotor.png",
     ] {
         let fixture = Fixture::new();
         let other = fixture.root.join("neighbor");
@@ -226,20 +225,6 @@ fn a_concurrent_packager_cannot_replace_the_bundle() {
 
     assert!(competing.is_err());
     create_from(&fixture.inputs).unwrap();
-}
-
-#[test]
-fn packaged_check_rejects_a_corrupted_resource() {
-    // Goal: the artifact's own validation catches an incomplete or stale resource copy.
-    // Method: replace packaged artwork after assembly without changing the build inputs.
-    let fixture = Fixture::new();
-    create_from(&fixture.inputs).unwrap();
-    let contents = fixture.inputs.output.join("Contents");
-    std::fs::write(contents.join("Resources/schematic_rotor.png"), b"corrupt").unwrap();
-
-    let result = validate_bundle(&contents.join("MacOS/flightdeck"), None);
-
-    assert!(result.is_err());
 }
 
 #[test]

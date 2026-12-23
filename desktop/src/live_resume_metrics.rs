@@ -1,4 +1,4 @@
-//! Opt-in measurements from a window shown or Overview opened to its fresh CPU frame, for the
+//! Opt-in measurements from a window shown or Everything opened to its fresh CPU frame, for the
 //! automation build.
 use std::time::{Duration, Instant};
 
@@ -52,12 +52,8 @@ enum FreshCause {
     Switch,
     /// The held second's reading the files read, as after a pick on a chart.
     Hold,
-    /// The readings of every chart a scroll brought into view.
-    Scroll,
-    /// The list has to draw its rebuilt rows before it can take the wheel.
-    WheelHeld,
-    /// Where the list stood when the rebuilt rows were drawn, before applying the wheel.
-    WheelReleased(ListOffset),
+    /// The readings of every chart a scroll brought into view, from where the list stood before.
+    Scroll(ListOffset),
 }
 
 impl FreshCause {
@@ -67,10 +63,7 @@ impl FreshCause {
     fn fresh_at_files_frame(self) -> bool {
         matches!(
             self,
-            FreshCause::Scroll
-                | FreshCause::WheelReleased(_)
-                | FreshCause::Navigation
-                | FreshCause::Switch
+            FreshCause::Scroll(_) | FreshCause::Navigation | FreshCause::Switch
         )
     }
 }
@@ -103,15 +96,6 @@ impl ResumeMetrics {
         self.frame_pending = false;
         self.result = None;
         self.count += 1;
-    }
-
-    pub(crate) fn wheel_released(&mut self, from: ListOffset) {
-        if let Some(started) = &mut self.started
-            && matches!(started.fresh_cause, FreshCause::WheelHeld)
-        {
-            started.fresh_cause = FreshCause::WheelReleased(from);
-            started.render_ms = None;
-        }
     }
 
     fn begin_read(checkpoint: &Checkpoint) -> std::io::Result<Started> {
@@ -248,17 +232,13 @@ impl LiveDashboard {
     pub(crate) fn resume_scroll_start(&self) -> std::io::Result<Started> {
         ResumeMetrics::begin_read(&Checkpoint {
             renders: self.renders,
-            fresh_cause: FreshCause::Scroll,
+            fresh_cause: FreshCause::Scroll(self.list.logical_scroll_top()),
         })
     }
 
-    /// Keeps the sample only where the wheel moved the list or was held for the next frame.
-    pub(crate) fn resume_begin_scroll(&mut self, mut started: Started) -> u64 {
+    /// Counts the epoch of a wheel the list took, from the counters read before it.
+    pub(crate) fn resume_begin_scroll(&mut self, started: Started) -> u64 {
         let before = self.resume_metrics.count();
-        if self.wheel_hold.distance() != gpui::px(0.0) {
-            started.fresh_cause = FreshCause::WheelHeld;
-        }
-
         self.resume_metrics.begin_started(started);
         before
     }
@@ -283,16 +263,8 @@ impl LiveDashboard {
             return;
         }
 
-        // Opposite wheel inputs can cancel before paint. Zero distance schedules
-        // no release callback, so the first frame settles the refusal itself.
-        if matches!(started.fresh_cause, FreshCause::WheelHeld)
-            && self.wheel_hold.distance() == gpui::px(0.0)
-        {
-            self.resume_metrics.started = None;
-            return;
-        }
         started.render_ms = Some(started.clock.elapsed().as_secs_f64() * 1000.0);
-        if self.incident_loading() || !self.resume_frame_ready() {
+        if !self.resume_frame_ready() {
             return;
         }
 
@@ -319,15 +291,15 @@ impl LiveDashboard {
         if started.render_ms.is_none() {
             return;
         }
-        // GPUI clamps scroll_by at the bottom during layout, after the wheel was released.
-        if let FreshCause::WheelReleased(from) = started.fresh_cause {
+        // GPUI clamps a scroll at the page's end during layout.
+        if let FreshCause::Scroll(from) = started.fresh_cause {
             let top = self.list.logical_scroll_top();
             if from.item_ix == top.item_ix && from.offset_in_item == top.offset_in_item {
                 self.resume_metrics.started = None;
                 return;
             }
         }
-        if self.incident_loading() || !started.fresh_cause.fresh_at_files_frame() {
+        if !started.fresh_cause.fresh_at_files_frame() {
             return;
         }
         if matches!(started.fresh_cause, FreshCause::Switch) && !self.files_range_read() {
@@ -351,9 +323,7 @@ impl LiveDashboard {
             hold_failure: self
                 .held_reading()
                 .and_then(|reading| reading.failure.clone()),
-            files_failure: self
-                .files_read_failure()
-                .or_else(|| self.incident_failure()),
+            files_failure: self.files_read_failure(),
         };
         if let Err(error) = self.resume_metrics.finish(&frame) {
             eprintln!("Resume measurement finish: {error}");
@@ -366,11 +336,7 @@ impl LiveDashboard {
         };
         match started.fresh_cause {
             // These epochs end as a frame ends, in `measure_files_frame_drawn`.
-            FreshCause::Navigation
-            | FreshCause::Switch
-            | FreshCause::Scroll
-            | FreshCause::WheelHeld
-            | FreshCause::WheelReleased(_) => false,
+            FreshCause::Navigation | FreshCause::Switch | FreshCause::Scroll(_) => false,
             FreshCause::Hold => self.held_reading().is_some_and(|reading| reading.complete),
             // The page reads the files in the first frame after a show.
             FreshCause::Reading => self.files_chart_read_since_hidden(),
@@ -407,7 +373,7 @@ mod tests {
             epoch: metrics.count(),
             renders: 1,
             second: Some(100),
-            route: "overview".into(),
+            route: "everything".into(),
             hold_failure: None,
             files_failure: None,
         });
@@ -436,7 +402,7 @@ mod tests {
                 epoch: first,
                 renders: 1,
                 second: Some(100),
-                route: "overview".into(),
+                route: "everything".into(),
                 hold_failure: None,
                 files_failure: None,
             })
@@ -465,7 +431,7 @@ mod tests {
                 epoch: metrics.count(),
                 renders: 1,
                 second: Some(100),
-                route: "cpu".into(),
+                route: "apps-dashboard".into(),
                 hold_failure: Some("the second's minute is gone".into()),
                 files_failure: None,
             })

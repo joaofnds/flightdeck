@@ -35,27 +35,21 @@ macro_rules! hidden_window_cases {
 }
 
 hidden_window_cases! {
-    a_hidden_overview_reads_no_file, "overview";
-    a_hidden_cpu_page_reads_no_file, "cpu";
-    a_hidden_memory_page_reads_no_file, "memory";
-    a_hidden_gpu_page_reads_no_file, "gpu";
-    a_hidden_storage_page_reads_no_file, "storage";
-    a_hidden_energy_page_reads_no_file, "energy";
-    a_hidden_network_page_reads_no_file, "network";
-    a_hidden_battery_page_reads_no_file, "battery";
-    a_hidden_apps_page_reads_no_file, "apps";
-    a_hidden_computer_page_reads_no_file, "computer";
-    a_hidden_self_page_reads_no_file, "self";
+    a_hidden_everything_reads_no_file, "everything";
+    a_hidden_apps_dashboard_reads_no_file, "apps-dashboard";
+    a_hidden_memory_dashboard_reads_no_file, "memory-dashboard";
+    a_hidden_disk_dashboard_reads_no_file, "disk-dashboard";
+    a_hidden_power_dashboard_reads_no_file, "power-dashboard";
 }
 
 macro_rules! scrolled_into_view_cases {
     ($($name:ident, $route:literal;)*) => {$(
         #[gpui::test]
         fn $name(cx: &mut TestAppContext) {
-            // Goal: on every page the files draw with a chart out of view in a short window, all
-            // but Computer, which draws no chart, and Self, whose two fit, a chart out of view
-            // reads the files once it scrolls into view, so each chart reads while it is on
-            // screen and only then (TASK-224 AC #5; decision.md decision 6).
+            // Goal: on every dashboard with a chart below its first rows, which Apps has not, a
+            // chart out of view reads the files once it scrolls into view, so each chart reads
+            // while it is on screen and only then
+            // (TASK-224 AC #5; decision.md decision 6).
             // Method: draw the page of a morning run holding every reading a page draws in a
             // window too short to show every chart, scroll it a row at a time to its end, letting
             // the window draw each scroll as a scroll wheel does, and compare the charts the files
@@ -79,15 +73,10 @@ macro_rules! scrolled_into_view_cases {
 }
 
 scrolled_into_view_cases! {
-    an_overview_chart_reads_when_it_scrolls_into_view, "overview";
-    a_cpu_page_chart_reads_when_it_scrolls_into_view, "cpu";
-    a_memory_page_chart_reads_when_it_scrolls_into_view, "memory";
-    a_gpu_page_chart_reads_when_it_scrolls_into_view, "gpu";
-    a_storage_page_chart_reads_when_it_scrolls_into_view, "storage";
-    an_energy_page_chart_reads_when_it_scrolls_into_view, "energy";
-    a_network_page_chart_reads_when_it_scrolls_into_view, "network";
-    a_battery_page_chart_reads_when_it_scrolls_into_view, "battery";
-    an_apps_page_chart_reads_when_it_scrolls_into_view, "apps";
+    a_chart_of_everything_reads_when_it_scrolls_into_view, "everything";
+    a_chart_of_memory_dashboard_reads_when_it_scrolls_into_view, "memory-dashboard";
+    a_chart_of_disk_dashboard_reads_when_it_scrolls_into_view, "disk-dashboard";
+    a_chart_of_power_dashboard_reads_when_it_scrolls_into_view, "power-dashboard";
 }
 
 macro_rules! measured_plot_cases {
@@ -105,29 +94,23 @@ macro_rules! measured_plot_cases {
             let (page, mut context) = window_from_files_on(cx, $route, recording, clock_second);
 
             let read_for = page.read_with(&context, |page, _| {
-                page.files_chart.as_ref().map(|chart| chart.read_pixels)
+                page.files_chart.as_ref().map(|chart| chart.read_width)
             });
 
             let widest = widest_plot_drawn(&page, &mut context).map(f32::from);
-            let scale = context.update(|window, _| window.scale_factor());
             assert!(widest.is_some_and(|widest| widest > 0.0));
-            assert_eq!(read_for, widest.and_then(|widest| (widest * scale).round().to_u32()));
+            assert_eq!(read_for, widest.and_then(|widest| widest.round().to_u32()));
             close_dashboard_window(&mut context, &page);
         }
     )*};
 }
 
 measured_plot_cases! {
-    an_overview_reads_for_its_widest_plot, "overview";
-    a_cpu_page_reads_for_its_widest_plot, "cpu";
-    a_memory_page_reads_for_its_widest_plot, "memory";
-    a_gpu_page_reads_for_its_widest_plot, "gpu";
-    a_storage_page_reads_for_its_widest_plot, "storage";
-    an_energy_page_reads_for_its_widest_plot, "energy";
-    a_network_page_reads_for_its_widest_plot, "network";
-    a_battery_page_reads_for_its_widest_plot, "battery";
-    an_apps_page_reads_for_its_widest_plot, "apps";
-    a_self_page_reads_for_its_widest_plot, "self";
+    everything_reads_for_its_widest_plot, "everything";
+    apps_dashboard_reads_for_its_widest_plot, "apps-dashboard";
+    memory_dashboard_reads_for_its_widest_plot, "memory-dashboard";
+    disk_dashboard_reads_for_its_widest_plot, "disk-dashboard";
+    power_dashboard_reads_for_its_widest_plot, "power-dashboard";
 }
 
 /// A recording of one run of three seconds from `MORNING`, each holding every reading a page
@@ -149,10 +132,10 @@ fn charts_drawn(page: &Entity<LiveDashboard>, context: &VisualTestContext) -> BT
     })
 }
 
-/// Every chart of `page`, by id.
+/// Every chart the dashboard of `page` places, by id.
 fn every_chart(page: &Entity<LiveDashboard>, context: &VisualTestContext) -> BTreeSet<String> {
     page.read_with(context, |page, _| {
-        page.panels.iter().map(|panel| panel.id.clone()).collect()
+        page.files_chart_shown().unwrap().placed.clone()
     })
 }
 
@@ -169,20 +152,14 @@ fn widest_plot_drawn(
     plots.reduce(gpui::Pixels::max)
 }
 
-/// The charts of `page` that drew from the files at any row of a scroll a row at a time from
-/// its first row to its last, each scroll drawn as the window draws it.
 fn charts_drawn_scrolling_to_the_end(
     page: &Entity<LiveDashboard>,
     context: &mut VisualTestContext,
 ) -> BTreeSet<String> {
-    let rows = page.read_with(context, |page, _| page.rows.len());
-    let mut drawn = BTreeSet::new();
-    for row in 0..rows {
+    let mut drawn = charts_drawn(page, context);
+    for _ in 0..SCROLLS_MAX {
         page.update(context, |page, cx| {
-            page.list.scroll_to(gpui::ListOffset {
-                item_ix: row,
-                offset_in_item: gpui::px(0.0),
-            });
+            page.list.scroll_by(gpui::px(SHORT_POINTS / 2.0));
             cx.notify();
         });
         context.run_until_parked();
@@ -190,3 +167,6 @@ fn charts_drawn_scrolling_to_the_end(
     }
     drawn
 }
+
+/// How many times half the short window's height goes into the tallest dashboard.
+const SCROLLS_MAX: u32 = 20;

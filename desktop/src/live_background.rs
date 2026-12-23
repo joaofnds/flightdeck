@@ -15,7 +15,6 @@ mod tests;
 
 /// What a live window needs to open again after the user closed it.
 pub(super) struct Reopening {
-    pub hardware: bool,
     /// The files the window draws from.
     pub files: PathBuf,
     /// Whether the app takes the control socket's commands, so the window opened again reads
@@ -139,7 +138,6 @@ fn reopen(cx: &mut App) -> Result<(), String> {
         named_page: None,
         named_range: None,
         seconds: None,
-        hardware: reopening.hardware,
         files: reopening.files.clone(),
     };
     super::open_window(

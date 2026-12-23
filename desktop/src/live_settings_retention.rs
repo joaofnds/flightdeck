@@ -11,8 +11,10 @@ use recording_files::directory::Directory;
 use recording_files::lifecycle::{Cleanup, root_open};
 use recording_files::retention::RetentionPeriod;
 
-use crate::charts::{self, BLUE, MUTED, ORANGE, PANEL, TEXT};
+use crate::charts::{self, ORANGE};
+use crate::live_board::ink;
 use crate::live_dashboard::LiveDashboard;
+use crate::live_settings::settings_section;
 use crate::live_source_mode::SourceMode;
 
 /// What the page shows of the period, and what a read or a save refused.
@@ -288,26 +290,8 @@ impl LiveDashboard {
     }
 
     pub(crate) fn settings_view_retention(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .w_full()
-            .max_w(px(760.0))
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .child(
-                div()
-                    .text_size(px(16.0))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("Recording"),
-            )
-            .child(
-                div()
-                    .rounded(px(7.0))
-                    .bg(rgb(PANEL))
-                    .border_1()
-                    .border_color(charts::alpha(TEXT, 0.12))
-                    .child(self.settings_view_retention_row(cx)),
-            )
+        settings_section("Recording")
+            .child(self.settings_view_retention_row(cx))
             .children(
                 self.settings_retention_notice()
                     .map(settings_view_retention_notice),
@@ -333,7 +317,6 @@ impl LiveDashboard {
         };
 
         div()
-            .p(px(12.0))
             .flex()
             .flex_wrap()
             .items_center()
@@ -344,19 +327,14 @@ impl LiveDashboard {
                     .flex_basis(px(240.0))
                     .min_w(px(0.0))
                     .max_w_full()
-                    .child(
-                        div()
-                            .min_h(px(24.0))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Keep readings for"),
-                    )
+                    .child(div().text_size(px(13.0)).child("Keep readings for"))
                     .child(
                         div()
                             .debug_selector(|| "retention-description".into())
                             .mt(px(4.0))
-                            .text_size(px(13.0))
-                            .line_height(px(20.0))
-                            .text_color(rgb(MUTED))
+                            .text_size(px(12.0))
+                            .line_height(px(18.0))
+                            .text_color(rgb(ink::LABEL))
                             .child(description),
                     ),
             )
@@ -380,7 +358,7 @@ impl LiveDashboard {
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(px(8.0))
+            .gap(px(4.0))
             .child(
                 settings_retention_control("retention-decrease", "Keep readings for less")
                     .child("−")
@@ -407,10 +385,7 @@ impl LiveDashboard {
         settings_retention_control(unit.selector(), unit.label())
             .aria_selected(selected)
             .when(selected, |control| {
-                control
-                    .bg(rgb(BLUE))
-                    .text_color(rgb(PANEL))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                control.bg(rgb(ink::SELECTED)).text_color(rgb(ink::TEXT))
             })
             .child(unit.label())
             .on_click(cx.listener(move |this, _, _, cx| this.keep_readings_in(unit, cx)))
@@ -473,16 +448,17 @@ fn settings_retention_control(id: &'static str, label: &'static str) -> Stateful
         .tab_stop(true)
         .focus(charts::focus_ring)
         .cursor_pointer()
-        .min_w(px(44.0))
-        .min_h(px(44.0))
-        .px(px(8.0))
-        .rounded(px(5.0))
+        .min_w(px(28.0))
+        .h(px(28.0))
+        .px(px(10.0))
+        .rounded(px(6.0))
         .flex()
         .items_center()
         .justify_center()
-        .border_1()
-        .border_color(charts::alpha(TEXT, 0.24))
-        .hover(|style| style.border_color(rgb(TEXT)))
+        .bg(rgb(ink::RAISED))
+        .text_size(px(12.0))
+        .text_color(rgb(ink::LABEL))
+        .hover(|style| style.bg(rgb(ink::SELECTED)).text_color(rgb(ink::TEXT)))
 }
 
 fn settings_view_retention_notice(notice: String) -> impl IntoElement {
@@ -491,7 +467,7 @@ fn settings_view_retention_notice(notice: String) -> impl IntoElement {
         .debug_selector(|| "retention-notice".into())
         .role(gpui::Role::Status)
         .aria_label(notice.clone())
-        .text_size(px(13.0))
+        .text_size(px(12.0))
         .text_color(rgb(ORANGE))
         .child(notice)
 }
@@ -504,8 +480,8 @@ fn settings_view_retention_cleanup(pass: &Cleanup) -> impl IntoElement + use<> {
         .debug_selector(|| detail.clone())
         .role(gpui::Role::Status)
         .aria_label(detail.clone())
-        .text_size(px(14.0))
-        .text_color(rgb(MUTED))
+        .text_size(px(12.0))
+        .text_color(rgb(ink::LABEL))
         .child(detail)
 }
 

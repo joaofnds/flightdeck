@@ -14,12 +14,6 @@ pub fn thermal_state_text(point: &Value) -> &'static str {
     }
 }
 
-/// The thermal pressure the collector read at a reading, by macOS's name, or "Unavailable".
-#[must_use]
-pub fn thermal_pressure_text(point: &Value) -> &'static str {
-    thermal_pressure_level_text(point["thermal_pressure"].as_u64())
-}
-
 /// macOS's name for the thermal pressure `level`, or "Unavailable" where the collector read none.
 #[must_use]
 pub fn thermal_pressure_level_text(level: Option<u64>) -> &'static str {

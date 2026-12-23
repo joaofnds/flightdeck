@@ -4,10 +4,8 @@ use crate::live_dashboard::LiveDashboard;
 
 #[path = "live_hover_controller.rs"]
 pub(crate) mod controller;
-#[path = "live_hover_layout.rs"]
-pub(crate) mod layout;
-#[path = "live_hover_rows.rs"]
-mod rows;
+#[path = "live_hover_geometry.rs"]
+mod geometry;
 #[path = "live_hover_timings.rs"]
 pub(crate) mod timings;
 
@@ -42,8 +40,6 @@ pub struct Preview {
     pub base_request: crate::live_request::Request,
     pub complete: bool,
     pub failure: Option<String>,
-    pub layout: Option<layout::Layout>,
-    pub header_height: Option<gpui::Pixels>,
     pub retarget_geometry: bool,
     /// When the app began handling what put the pointer over the target, while the hover's
     /// timing runs.
@@ -93,8 +89,6 @@ impl Preview {
             base_request: request.clone(),
             complete: false,
             failure: None,
-            layout: None,
-            header_height: None,
             retarget_geometry: false,
             hover_start: None,
         }
@@ -112,10 +106,5 @@ impl LiveDashboard {
 
     pub(crate) fn reading_origin(&self) -> Option<Origin> {
         self.shown_preview().map(|preview| preview.origin)
-    }
-
-    /// The process groups of the App the page shows, as the files list them at the shown second.
-    pub(crate) fn reading_executables(&self) -> &[crate::live_executables::Executable] {
-        self.files_executables().unwrap_or_default()
     }
 }

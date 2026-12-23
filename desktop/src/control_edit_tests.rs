@@ -16,9 +16,7 @@ fn wide(cx: &mut TestAppContext) -> ControlHarness {
 
 fn place(driver: &mut ControlDriver, id: &str) -> Value {
     let page = driver.page();
-    let rows = page["rows"].as_array().unwrap();
-    let board = rows.iter().find(|row| row["kind"] == "board").unwrap();
-    let modules = board["modules"].as_array().unwrap();
+    let modules = page["board"]["modules"].as_array().unwrap();
     let module = modules.iter().find(|module| module["show"] == id);
     module.cloned().unwrap_or_default()
 }
@@ -105,7 +103,7 @@ fn edit_refuses_before_it_begins(cx: &mut TestAppContext) {
 #[gpui::test]
 fn edit_refuses_a_page_nobody_arranges(cx: &mut TestAppContext) {
     let mut harness = wide(cx);
-    harness.driver.result("navigate cpu");
+    harness.driver.result("navigate simple");
 
     let reply = harness.driver.send("edit begin");
 

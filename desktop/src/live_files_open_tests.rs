@@ -8,30 +8,30 @@ use recording_files::names::{FileName, name_parse};
 use recording_files::retention::{Clock, ClockReading, RetentionPeriod};
 use recording_files::second::{MachineValue, Second, Series};
 
-use super::computer_tests::{OTHER_MAC, THIS_MAC, append_ticks};
 use super::hold_tests::{chart_windows, minute_file, process_started, show_every_chart};
 use super::hover_tests::hover;
-use super::tests::navigate;
+use super::recordings::{OTHER_MAC, THIS_MAC, append_ticks};
 use super::tests::{
     MORNING, SECOND_NS, append_at, append_readouts, append_run_readouts, hold_second,
-    minute_tick_at, recording_each_minute_sealed, window_from_files_on,
+    minute_tick_at, recording_each_minute_sealed, temperature_shown, window_from_files_on,
 };
 use super::watch::tests::{WAIT, signal_channel};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::{close_dashboard_window, menu_control_bounds};
+use crate::live_dashboards::EVERYTHING_ROUTE;
 use crate::live_projection::files_projection::tests::{appender_start, listing, recording_path};
 use crate::live_source_mode::SourceMode;
 
 #[gpui::test]
 fn an_opened_recording_draws_the_page_from_its_own_files(cx: &mut TestAppContext) {
     // Goal: in a window given `--files`, File > Open Recording draws the page from the files
-    // of the recording opened (TASK-224.8 observation 4).
+    // of the recording opened.
     // Method: append three seconds at 50 degrees to one recording and three at 70 to another.
-    // Open the CPU page over the first, open the second, tick the page, and read the temperature
+    // Open Heat and power over the first, open the second, tick the page, and read the temperature
     // its readouts give.
     let shown = recording_at("files-open-shown", 50.0);
     let opened = recording_at("files-open-opened", 70.0);
-    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 3);
+    let (page, mut context) = window_from_files_on(cx, "power-dashboard", shown, MORNING + 3);
 
     open(&page, &mut context, opened);
 
@@ -44,11 +44,10 @@ fn an_opened_recording_s_chart_and_hovered_second_show_readings_only_it_holds(
     cx: &mut TestAppContext,
 ) {
     // Goal: after an open, a chart draws the opened recording's readings and a hover reads its
-    // seconds, so no line or hovered value shows the recording shown before (TASK-224.8
-    // observation 4, review S8).
+    // seconds, so no line or hovered value shows the recording shown before.
     // Method: append three seconds at 50, 51 and 52 degrees to one recording and three at 70, 71
-    // and 72 to another. Open the CPU page over the first in a window that draws every chart,
-    // open the second, and read the values the temperature chart's CPU line draws. Rest the
+    // and 72 to another. Open Heat and power over the first in a window that draws every chart,
+    // open the second, and read the values the temperature chart's Processor line draws. Rest the
     // pointer on the middle second, and read the temperature the readouts give.
     let shown = recording_path("files-open-drawn-shown");
     let readings = [(50.0, 0), (51.0, 0), (52.0, 0)];
@@ -56,7 +55,7 @@ fn an_opened_recording_s_chart_and_hovered_second_show_readings_only_it_holds(
     let opened = recording_path("files-open-drawn-opened");
     let readings = [(70.0, 0), (71.0, 0), (72.0, 0)];
     append_readouts(&Recording::open(&opened).unwrap(), MORNING, readings);
-    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 3);
+    let (page, mut context) = window_from_files_on(cx, "power-dashboard", shown, MORNING + 3);
     show_every_chart(&mut context);
     open(&page, &mut context, opened);
     let drawn = temperatures_drawn(&page, &context);
@@ -71,16 +70,16 @@ fn an_opened_recording_s_chart_and_hovered_second_show_readings_only_it_holds(
 #[gpui::test]
 fn an_opened_recording_nothing_writes_to_is_left_as_it_was(cx: &mut TestAppContext) {
     // Goal: opening a recording reads it and writes nothing to it, so a recording copied from
-    // another Mac stays as it came (TASK-224.8 observation 4).
+    // another Mac stays as it came.
     // Method: append three seconds to a recording and remove its lock file, which a copy need not
     // hold, so that opening it as its process does would make one. List the recording and every
-    // file and directory in it with its length and when it last changed. Open the CPU page over
+    // file and directory in it with its length and when it last changed. Open Everything over
     // another recording, open the first, tick the page, and list the first again.
     let shown = recording_at("files-open-unchanged-shown", 50.0);
     let opened = recording_at("files-open-unchanged-opened", 70.0);
     std::fs::remove_file(opened.join("lock")).unwrap();
     let before = listing(&opened);
-    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 3);
+    let (page, mut context) = window_from_files_on(cx, EVERYTHING_ROUTE, shown, MORNING + 3);
 
     open(&page, &mut context, opened.clone());
 
@@ -94,7 +93,7 @@ fn the_open_publishes_the_newest_readout_and_plot_before_the_next_tick(cx: &mut 
     // can repair a new source label over the previous recording's chart.
     let shown = recording_at("files-open-first-shown", 50.0);
     let opened = recording_at("files-open-first-opened", 70.0);
-    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 3);
+    let (page, mut context) = window_from_files_on(cx, "power-dashboard", shown, MORNING + 3);
     show_every_chart(&mut context);
     hold_second(&page, &mut context, MORNING);
 
@@ -102,16 +101,12 @@ fn the_open_publishes_the_newest_readout_and_plot_before_the_next_tick(cx: &mut 
         page.begin_recording(opened, cx).detach();
         assert_eq!(page.source(), SourceMode::Live);
         assert_eq!(page.shown_second(), Some(MORNING));
-        assert_eq!(page.shown_summary()["cpu_celsius"].as_f64(), Some(50.0));
+        assert_eq!(temperature_shown(page), Some(50.0));
     });
     context.run_until_parked();
 
     let published = page.read_with(&context, |page, _| {
-        (
-            page.source(),
-            page.shown_second(),
-            page.shown_summary()["cpu_celsius"].as_f64(),
-        )
+        (page.source(), page.shown_second(), temperature_shown(page))
     });
 
     assert_eq!(
@@ -128,12 +123,13 @@ fn returning_to_the_same_page_does_not_revive_a_cancelled_open(cx: &mut TestAppC
     // alone must not replace the live recording with an obsolete answer.
     let shown = recording_at("files-open-navigation-shown", 50.0);
     let opened = recording_at("files-open-navigation-opened", 70.0);
-    let (page, mut context) = window_from_files_on(cx, "cpu", shown.clone(), MORNING + 3);
+    let (page, mut context) =
+        window_from_files_on(cx, "power-dashboard", shown.clone(), MORNING + 3);
 
     page.update(&mut context, |page, cx| {
         page.begin_recording(opened, cx).detach();
-        page.navigate("memory", cx);
-        page.navigate("cpu", cx);
+        page.navigate("memory-dashboard", cx);
+        page.navigate("power-dashboard", cx);
         assert!(page.native.busy());
     });
     context.run_until_parked();
@@ -152,7 +148,7 @@ fn a_pin_picked_during_an_open_keeps_its_exact_reading(cx: &mut TestAppContext) 
     // current chart before the open can publish its different readings.
     let shown = recording_at("files-open-pin-shown", 50.0);
     let opened = recording_at("files-open-pin-opened", 70.0);
-    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 3);
+    let (page, mut context) = window_from_files_on(cx, "power-dashboard", shown, MORNING + 3);
     let target = crate::live_hover::Target::of_name(recording_files::read::ReadingName {
         wall_second: MORNING + 1,
         run: [1; 16],
@@ -179,7 +175,7 @@ fn pause_during_an_open_keeps_the_current_recording_and_its_hold(cx: &mut TestAp
     // Press Pause on the live source before the other recording can replace it.
     let shown = recording_at("files-open-pause-shown", 50.0);
     let opened = recording_at("files-open-pause-opened", 70.0);
-    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 3);
+    let (page, mut context) = window_from_files_on(cx, "power-dashboard", shown, MORNING + 3);
 
     page.update(&mut context, |page, cx| {
         page.begin_recording(opened, cx).detach();
@@ -201,7 +197,7 @@ fn a_range_picked_during_an_open_keeps_its_recording(cx: &mut TestAppContext) {
     // The pending answer carries an older range and must leave this one alone.
     let shown = recording_at("files-open-range-shown", 50.0);
     let opened = recording_at("files-open-range-opened", 70.0);
-    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 3);
+    let (page, mut context) = window_from_files_on(cx, "power-dashboard", shown, MORNING + 3);
 
     page.update(&mut context, |page, cx| {
         page.begin_recording(opened, cx).detach();
@@ -223,7 +219,8 @@ fn closing_before_an_open_finishes_keeps_the_live_recording(cx: &mut TestAppCont
     // the answer while the closing window's owner still holds the page.
     let shown = recording_at("files-open-closing-shown", 50.0);
     let opened = recording_at("files-open-closing-opened", 70.0);
-    let (page, mut context) = window_from_files_on(cx, "cpu", shown.clone(), MORNING + 3);
+    let (page, mut context) =
+        window_from_files_on(cx, EVERYTHING_ROUTE, shown.clone(), MORNING + 3);
 
     let state = page.update(&mut context, |page, cx| {
         page.begin_recording(opened, cx).detach();
@@ -240,7 +237,7 @@ fn closing_before_an_open_finishes_keeps_the_live_recording(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-fn an_unreadable_day_keeps_the_exact_hold_and_its_links(cx: &mut TestAppContext) {
+fn an_unreadable_day_keeps_the_exact_hold_and_its_table(cx: &mut TestAppContext) {
     // Refuse the requested page after the root check succeeds. Two runs read
     // the same second so a hold reconstructed from just its time would differ.
     let shown = recording_at("files-open-day-shown", 50.0);
@@ -253,8 +250,11 @@ fn an_unreadable_day_keeps_the_exact_hold_and_its_links(cx: &mut TestAppContext)
     let opened = recording_each_minute_sealed("files-open-day-unreadable", 2);
     let minute = minute_file(&opened, [1; 16], MORNING);
     let day = minute.parent().unwrap();
-    let (page, mut context) = window_from_files_on(cx, "cpu", shown.clone(), MORNING + 3);
+    let (page, mut context) =
+        window_from_files_on(cx, "power-dashboard", shown.clone(), MORNING + 3);
     show_every_chart(&mut context);
+    page.update(&mut context, LiveDashboard::tick);
+    context.run_until_parked();
     let target = crate::live_hover::Target::of_name(recording_files::read::ReadingName {
         wall_second: MORNING,
         run: [1; 16],
@@ -272,7 +272,8 @@ fn an_unreadable_day_keeps_the_exact_hold_and_its_links(cx: &mut TestAppContext)
         assert_eq!(page.files_shown_recording(), Some(shown.as_path()));
         assert_eq!(page.source(), SourceMode::Live);
         assert_eq!(page.reading_target(), Some(&target));
-        assert_eq!(page.files_top_apps().unwrap().unwrap().1, target);
+        let table = page.files_board_table().unwrap();
+        assert_eq!(table.second, Some(target.second));
         assert!(
             page.native
                 .notice
@@ -280,7 +281,7 @@ fn an_unreadable_day_keeps_the_exact_hold_and_its_links(cx: &mut TestAppContext)
                 .unwrap()
                 .starts_with("Recording unchanged")
         );
-        assert_eq!(page.shown_summary()["cpu_celsius"].as_f64(), Some(50.0));
+        assert_eq!(temperature_shown(page), Some(50.0));
     };
     page.update(&mut context, |page, cx| {
         page.begin_recording(opened.clone(), cx).detach();
@@ -306,15 +307,15 @@ fn an_unreadable_day_keeps_the_exact_hold_and_its_links(cx: &mut TestAppContext)
 #[gpui::test]
 fn a_folder_that_holds_no_recording_leaves_the_page_as_it_was(cx: &mut TestAppContext) {
     // Goal: opening a folder that holds no recording, as the Downloads folder, leaves the page
-    // drawing the recording it drew and says why (TASK-224.8 observation 4).
-    // Method: open the CPU page over a recording of three seconds at 50 degrees, open a folder
+    // drawing the recording it drew and says why.
+    // Method: open Heat and power over a recording of three seconds at 50 degrees, open a folder
     // holding a file, tick the page, and read the temperature its readouts give, where its
     // readings come from and its notice.
     let shown = recording_at("files-open-refused-shown", 50.0);
     let folder = recording_path("files-open-refused-folder");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("notes.txt"), b"notes").unwrap();
-    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 3);
+    let (page, mut context) = window_from_files_on(cx, "power-dashboard", shown, MORNING + 3);
 
     open(&page, &mut context, folder);
 
@@ -344,7 +345,7 @@ fn settings_says_why_a_folder_that_holds_no_recording_did_not_open(cx: &mut Test
     let folder = recording_path("files-open-settings-folder");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("notes.txt"), b"notes").unwrap();
-    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 3);
+    let (page, mut context) = window_from_files_on(cx, EVERYTHING_ROUTE, shown, MORNING + 3);
     page.update(&mut context, LiveDashboard::open_settings);
     context.run_until_parked();
     let before = context.debug_bounds("native-notice");
@@ -357,110 +358,53 @@ fn settings_says_why_a_folder_that_holds_no_recording_did_not_open(cx: &mut Test
 }
 
 #[gpui::test]
-fn the_computer_page_of_an_opened_recording_shows_the_mac_that_recorded_it(
-    cx: &mut TestAppContext,
-) {
-    // Goal: the Computer page stays open when a recording opens, and shows the facts of the Mac
-    // that recorded it rather than those of the recording it drew (TASK-224.8 observation 4).
+fn the_facts_of_an_opened_recording_are_those_of_the_mac_that_recorded_it(cx: &mut TestAppContext) {
+    // Goal: when a recording opens, the module of the Mac's facts shows those of the Mac that
+    // recorded it, and its title stops naming this Mac.
     // Method: append three seconds through a run of this Mac to one recording, and three through
-    // a run of another Mac to a second. Open the Computer page over the first, open the second,
-    // tick the page, and read its page and the model its card shows.
-    let shown = recording_path("files-open-computer-shown");
+    // a run of another Mac to a second. Open Everything over the first, open the second, and
+    // read the module's title and the model it gives before and after.
+    let shown = recording_path("files-open-facts-shown");
     append_ticks(
         &Recording::open(&shown).unwrap(),
         [1; 16],
         &THIS_MAC,
         MORNING,
     );
-    let opened = recording_path("files-open-computer-opened");
+    let opened = recording_path("files-open-facts-opened");
     append_ticks(
         &Recording::open(&opened).unwrap(),
         [2; 16],
         &OTHER_MAC,
         MORNING,
     );
-    let (page, mut context) = window_from_files_on(cx, "computer", shown, MORNING + 3);
+    let (page, mut context) = window_from_files_on(cx, EVERYTHING_ROUTE, shown, MORNING + 3);
+    show_every_chart(&mut context);
+    let before = facts_shown(&page, &mut context);
 
     open(&page, &mut context, opened);
 
-    let route = page.read_with(&context, |page, _| page.request.route.clone());
-    let other_model = context
-        .debug_bounds("computer-spec:Model identifier:Mac16,6")
-        .is_some();
-    assert_eq!((route.as_str(), other_model), ("computer", true));
-    close_dashboard_window(&mut context, &page);
-}
-
-#[gpui::test]
-fn the_computer_page_of_an_opened_recording_says_its_facts_are_saved(cx: &mut TestAppContext) {
-    // Goal: the Computer page of an opened recording shows the facts of the Mac that recorded it,
-    // read from its files rather than from this Mac, so its description and the window bar stop
-    // naming this Mac and live information (TASK-224.8 observation 4).
-    // Method: open the Computer page over one recording and read its labels, then open a second
-    // recording and read them again.
-    let shown = recording_path("files-open-computer-labels-shown");
-    append_ticks(
-        &Recording::open(&shown).unwrap(),
-        [1; 16],
-        &THIS_MAC,
-        MORNING,
-    );
-    let opened = recording_path("files-open-computer-labels-opened");
-    append_ticks(
-        &Recording::open(&opened).unwrap(),
-        [2; 16],
-        &OTHER_MAC,
-        MORNING,
-    );
-    let (page, mut context) = window_from_files_on(cx, "computer", shown, MORNING + 3);
-    let before = computer_labels_shown(&mut context);
-
-    open(&page, &mut context, opened);
-
-    let after = computer_labels_shown(&mut context);
+    let after = facts_shown(&page, &mut context);
     assert_eq!(
         (before, after),
-        ([true, true, false, false], [false, false, true, true])
+        (
+            ("This Mac", [true, false]),
+            ("The Mac that recorded", [false, true])
+        )
     );
     close_dashboard_window(&mut context, &page);
 }
 
-#[gpui::test]
-fn the_model_card_of_an_opened_recording_of_another_mac_does_not_name_this_mac(
-    cx: &mut TestAppContext,
-) {
-    // Goal: the model card of a Mac Flightdeck knows no name for heads its facts with the Mac they
-    // come from, so over an opened recording it names the Mac that recorded it rather than this
-    // Mac (TASK-224.8 observation 4).
-    // Method: open the Computer page over a recording of this Mac, open a recording of another
-    // Mac, and look for each heading of the model card.
-    let shown = recording_path("files-open-model-card-shown");
-    append_ticks(
-        &Recording::open(&shown).unwrap(),
-        [1; 16],
-        &THIS_MAC,
-        MORNING,
-    );
-    let opened = recording_path("files-open-model-card-opened");
-    append_ticks(
-        &Recording::open(&opened).unwrap(),
-        [2; 16],
-        &OTHER_MAC,
-        MORNING,
-    );
-    let (page, mut context) = window_from_files_on(cx, "computer", shown, MORNING + 3);
-
-    open(&page, &mut context, opened);
-
-    let headings = [
-        "computer-model:This Mac",
-        "computer-generation:Current hardware inventory",
-        "computer-model:The Mac that recorded",
-        "computer-generation:Saved hardware inventory",
-    ]
-    .map(|selector| context.debug_bounds(selector).is_some());
-    assert_eq!(headings, [false, false, true, true]);
-    close_dashboard_window(&mut context, &page);
+/// The title of the module of the Mac's facts, and whether it gives the model of this Mac and
+/// that of the other one.
+fn facts_shown(
+    page: &Entity<LiveDashboard>,
+    context: &mut VisualTestContext,
+) -> (&'static str, [bool; 2]) {
+    let title = page.read_with(context, |page, _| page.this_mac_title());
+    let models = ["board-fact:Model:Mac17,8", "board-fact:Model:Mac16,6"]
+        .map(|selector| context.debug_bounds(selector).is_some());
+    (title, models)
 }
 
 #[gpui::test]
@@ -468,10 +412,10 @@ fn a_page_of_an_opened_recording_says_its_readings_are_recorded(cx: &mut TestApp
     // Goal: the readings of an opened recording are saved ones, so the page names them recorded,
     // as a window that opened a saved recording through its worker does, rather than judging
     // them against the clock as the live Mac's.
-    // Method: open the CPU page over one recording, open a second, and read the page's status.
+    // Method: open Everything over one recording, open a second, and read the page's status.
     let shown = recording_at("files-open-status-shown", 50.0);
     let opened = recording_at("files-open-status-opened", 70.0);
-    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 3);
+    let (page, mut context) = window_from_files_on(cx, EVERYTHING_ROUTE, shown, MORNING + 3);
 
     open(&page, &mut context, opened);
 
@@ -481,48 +425,22 @@ fn a_page_of_an_opened_recording_says_its_readings_are_recorded(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn a_window_that_opened_a_recording_names_it_recorded_in_its_title_and_follow_control(
-    cx: &mut TestAppContext,
-) {
-    // Goal: once File > Open Recording commits, the window's title and its follow control name
-    // the recording a saved one, so the user cannot take its readings for the live Mac's.
-    // Method: open the CPU page over one recording, open a second, and read the window's source,
-    // its title and its follow control's label.
+fn a_window_that_opened_a_recording_names_it_recorded_in_its_title(cx: &mut TestAppContext) {
+    // Goal: once File > Open Recording commits, the window's title names the
+    // recording a saved one, so the user cannot take its readings for the live Mac's.
+    // Method: open Everything over one recording, open a second, and read the window's source
+    // and its title.
     let shown = recording_at("files-open-title-shown", 50.0);
     let opened = recording_at("files-open-title-opened", 70.0);
-    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 3);
+    let (page, mut context) = window_from_files_on(cx, EVERYTHING_ROUTE, shown, MORNING + 3);
 
     open(&page, &mut context, opened);
 
     let source = page.read_with(&context, |page, _| page.source());
     assert_eq!(
-        (source, source.title(), source.following_label(true)),
-        (SourceMode::Recorded, "Flightdeck · Recorded", "Latest")
+        (source, source.title()),
+        (SourceMode::Recorded, "Flightdeck · Recorded")
     );
-    close_dashboard_window(&mut context, &page);
-}
-
-#[gpui::test]
-fn the_self_page_of_a_window_showing_an_opened_recording_says_its_diagnostics_are_saved(
-    cx: &mut TestAppContext,
-) {
-    // Goal: the files draw the Self page, so while the window shows a recording the user opened
-    // it shows what that recording's process spent, and its window bar says so (TASK-224 AC #11).
-    // Method: open the CPU page over one recording, open a second, then open the Self page and
-    // read the note its window bar gives.
-    let shown = recording_at("files-open-self-saved-shown", 50.0);
-    let opened = recording_at("files-open-self-saved-opened", 70.0);
-    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 3);
-    open(&page, &mut context, opened);
-
-    navigate(&page, &mut context, "self");
-
-    let notes = [
-        "source-sidebar:Live Flightdeck diagnostics",
-        "source-sidebar:Saved Flightdeck diagnostics",
-    ]
-    .map(|selector| context.debug_bounds(selector).is_some());
-    assert_eq!(notes, [false, true]);
     close_dashboard_window(&mut context, &page);
 }
 
@@ -532,7 +450,7 @@ fn a_second_held_on_an_opened_recording_stays_while_the_recording_goes_on_collec
 ) {
     // Goal: picking a second on a chart of an opened recording holds it, as on the live one, so
     // the page shows that second's readings and the charts keep the range they showed while the
-    // recording goes on collecting (GLOSSARY Hold; TASK-224.8 observation 4).
+    // recording goes on collecting (GLOSSARY Hold).
     // Method: hold the middle of the opened recording's three seconds, append a fourth second
     // to it through another run, tick the page, and read the temperature and the windows.
     let (page, mut context, opened) = window_on_opened_seconds(cx, "files-open-hold-collecting");
@@ -559,13 +477,13 @@ fn a_second_held_on_an_opened_recording_stays_while_the_recording_goes_on_collec
 #[gpui::test]
 fn a_second_held_on_an_opened_recording_shows_its_readings_on_every_page(cx: &mut TestAppContext) {
     // Goal: a second held on a chart of an opened recording holds every page, as on the live
-    // one (GLOSSARY Hold; TASK-224.8 observation 4).
-    // Method: hold the middle of the opened recording's three seconds on the CPU page, open the
-    // Overview, tick it, and read its temperature.
+    // one (GLOSSARY Hold).
+    // Method: hold the middle of the opened recording's three seconds on Heat and power, open Heat
+    // and power, tick it, and read its temperature.
     let (page, mut context, _) = window_on_opened_seconds(cx, "files-open-hold-pages");
     hold_second(&page, &mut context, MORNING + 1);
 
-    page.update(&mut context, |page, cx| page.navigate("overview", cx));
+    page.update(&mut context, |page, cx| page.navigate(EVERYTHING_ROUTE, cx));
     page.update(&mut context, LiveDashboard::tick);
     context.run_until_parked();
 
@@ -573,7 +491,7 @@ fn a_second_held_on_an_opened_recording_shows_its_readings_on_every_page(cx: &mu
     close_dashboard_window(&mut context, &page);
 }
 
-/// The CPU page of a window over a recording reading 50 degrees, which then opens a recording
+/// The Heat and power of a window over a recording reading 50 degrees, which then opens a recording
 /// named `name` whose three seconds from `MORNING` read 70, 71 and 72 degrees, and the path of
 /// the opened recording.
 fn window_on_opened_seconds(
@@ -587,7 +505,7 @@ fn window_on_opened_seconds(
         MORNING,
         [(70.0, 0), (71.0, 0), (72.0, 0)],
     );
-    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 3);
+    let (page, mut context) = window_from_files_on(cx, "power-dashboard", shown, MORNING + 3);
     open(&page, &mut context, opened.clone());
     (page, context, opened)
 }
@@ -619,14 +537,14 @@ fn a_window_that_showed_an_opened_recording_opens_again_on_the_live_recording(
 ) {
     // Goal: a window closed while it showed a recording the user opened opens again on the live
     // recording it opened over, following its newest second, as a window that opened a saved
-    // recording always has, rather than holding a second of the opened one over the live one
-    // (TASK-224.8 observation 4).
-    // Method: open the CPU page over one recording, open a second, hold its middle second, and
+    // recording always has, rather than holding a second of the opened one over the live one.
+    // Method: open Everything over one recording, open a second, hold its middle second, and
     // read what the window keeps for opening again: its recording, its held second and its
     // hold.
     let shown = recording_at("files-open-again-shown", 50.0);
     let opened = recording_at("files-open-again-opened", 70.0);
-    let (page, mut context) = window_from_files_on(cx, "cpu", shown.clone(), MORNING + 3);
+    let (page, mut context) =
+        window_from_files_on(cx, EVERYTHING_ROUTE, shown.clone(), MORNING + 3);
     open(&page, &mut context, opened);
     hold_second(&page, &mut context, MORNING + 1);
 
@@ -652,7 +570,11 @@ fn a_window_over_a_saved_recording_alone_keeps_it_as_it_closes(cx: &mut TestAppC
     let window = cx
         .update(|cx| {
             cx.open_window(gpui::WindowOptions::default(), |_, cx| {
-                crate::native_workflows::create_dashboard_from_saved("cpu".into(), opened, cx)
+                crate::native_workflows::create_dashboard_from_saved(
+                    EVERYTHING_ROUTE.into(),
+                    opened,
+                    cx,
+                )
             })
         })
         .unwrap();
@@ -675,13 +597,13 @@ fn an_opened_recording_older_than_the_range_draws_the_range_that_ends_at_its_new
 ) {
     // Goal: a recording opened a day after it stopped draws the range that ends at its newest
     // reading, as the charts end at the newest reading of any recording, rather than a range
-    // that ends at the clock and holds nothing (TASK-224.8 observation 4).
-    // Method: append three seconds at 70 degrees from `MORNING` to a recording. Open the CPU
-    // page over another recording with the clock a day later, open the first, and read the
+    // that ends at the clock and holds nothing.
+    // Method: append three seconds at 70 degrees from `MORNING` to a recording. Open Heat and power
+    // over another recording with the clock a day later, open the first, and read the
     // temperature the readouts give and the newest second the page follows.
     let shown = recording_at("files-open-older-shown", 50.0);
     let opened = recording_at("files-open-older-opened", 70.0);
-    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 86_400);
+    let (page, mut context) = window_from_files_on(cx, "power-dashboard", shown, MORNING + 86_400);
 
     open(&page, &mut context, opened);
 
@@ -700,12 +622,12 @@ fn a_hover_over_an_opened_recording_older_than_the_range_opens_none_of_its_chart
     // Goal: a sealed minute file never changes, so a hover over a recording opened long after it
     // stopped opens none of the files its charts already read, as a hover over the live one opens
     // none, rather than read every minute of the range again at each move of the pointer.
-    // Method: make a recording of ten sealed minutes, open the CPU page over another recording
+    // Method: make a recording of ten sealed minutes, open Everything over another recording
     // with the clock a day later, and open the first. Hover one second, then another, and count
     // the files the charts' reader opened for the second hover.
     let shown = recording_at("files-open-hover-shown", 50.0);
     let opened = recording_each_minute_sealed("files-open-hover-opened", 10);
-    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 86_400);
+    let (page, mut context) = window_from_files_on(cx, EVERYTHING_ROUTE, shown, MORNING + 86_400);
     open(&page, &mut context, opened);
     hover(&page, &mut context, MORNING + 60);
     let read = charts_files_read(&page, &context);
@@ -721,11 +643,11 @@ fn an_open_keeps_the_count_of_seconds_drawn_since_the_app_started(cx: &mut TestA
     // Goal: the seconds drawn, the plots' width and the charts in view belong to the window
     // rather than to the recording it shows, so an open keeps them, and a timed run that counts
     // the seconds the charts drew misses none across it.
-    // Method: open the CPU page over one recording and draw it, and read the count of seconds
+    // Method: open Everything over one recording and draw it, and read the count of seconds
     // drawn the page reports. Open another recording, and read the count again.
     let shown = recording_at("files-open-count-shown", 50.0);
     let opened = recording_at("files-open-count-opened", 70.0);
-    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 3);
+    let (page, mut context) = window_from_files_on(cx, EVERYTHING_ROUTE, shown, MORNING + 3);
     let drawn_before = seconds_drawn(&page, &context);
 
     open(&page, &mut context, opened);
@@ -744,9 +666,9 @@ fn an_open_keeps_the_count_of_seconds_drawn_since_the_app_started(cx: &mut TestA
 fn an_opened_recording_still_written_draws_each_second_appended_to_it(cx: &mut TestAppContext) {
     // Goal: a recording opened while its process still writes it is followed as the live one is,
     // its watch waking the page for each second appended, so the page draws the second as it
-    // lands (TASK-224.8 observation 4).
+    // lands.
     // Method: append three seconds from `MORNING` to a second recording and keep its run open.
-    // Open the CPU page over another recording, give it a wake, and tick it, which begins a watch
+    // Open Everything over another recording, give it a wake, and tick it, which begins a watch
     // on that recording. Open the second, which ticks the page again. Then append the next second,
     // wait for the wake, run it as the app does, and read the newest second the page follows.
     let shown = recording_at("files-open-written-shown", 50.0);
@@ -755,7 +677,7 @@ fn an_opened_recording_still_written_draws_each_second_appended_to_it(cx: &mut T
     for tick in 0..3 {
         append_at(&mut appender, MORNING + tick, tick);
     }
-    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 10);
+    let (page, mut context) = window_from_files_on(cx, EVERYTHING_ROUTE, shown, MORNING + 10);
     let (signal, signaled) = signal_channel();
     page.update(&mut context, |page, _| page.files_chart_wake_with(signal));
     page.update(&mut context, LiveDashboard::tick);
@@ -778,8 +700,7 @@ fn a_data_table_open_as_a_recording_opens_gives_the_opened_recording_s_readings(
     cx: &mut TestAppContext,
 ) {
     // Goal: the Data table sums up the readings of the chart it is open on, so a recording opened
-    // while it is open replaces the readings of the recording shown before (TASK-224.8
-    // observation 4).
+    // while it is open replaces the readings of the recording shown before.
     // Method: append three seconds at 50 degrees to one recording, and 70, 90 and 70 degrees to
     // another. Open the CPU temperature chart's Data table over the first, open the second, and
     // look for each recording's highest reading.
@@ -790,67 +711,22 @@ fn a_data_table_open_as_a_recording_opens_gives_the_opened_recording_s_readings(
         MORNING,
         [(70.0, 0), (90.0, 0), (70.0, 0)],
     );
-    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 3);
+    let (page, mut context) = window_from_files_on(cx, "power-dashboard", shown, MORNING + 3);
     show_every_chart(&mut context);
     let data = context
-        .debug_bounds("chart-data:live-cpu-temperature")
+        .debug_bounds("board-title:board-temperature")
         .unwrap();
     context.simulate_click(data.center(), Modifiers::none());
     context.run_until_parked();
 
     open(&page, &mut context, opened);
 
-    let highest = ["50 °C", "90 °C"].map(|cell| context.debug_bounds(cell).is_some());
+    let highest = [
+        "chart-data:Processor:Highest:50 °C",
+        "chart-data:Processor:Highest:90 °C",
+    ]
+    .map(|cell| context.debug_bounds(cell).is_some());
     assert_eq!(highest, [false, true]);
-    close_dashboard_window(&mut context, &page);
-}
-
-#[gpui::test]
-fn the_ordinary_picker_reaches_a_week_even_when_the_recording_keeps_a_month(
-    cx: &mut TestAppContext,
-) {
-    // Choose the longest public preset and verify the chart reaches the full week.
-    let path = recording_at("files-week-picker", 50.0);
-    RetentionPeriod::from_seconds(30 * 86_400)
-        .unwrap()
-        .write(&Directory::open(&path).unwrap())
-        .unwrap();
-    let (page, mut context) = window_from_files_on(cx, "cpu", path, MORNING + 3);
-    let week = menu_control_bounds(&mut context, "time-range-10080m");
-    assert!(context.debug_bounds("time-range-43200m").is_none());
-
-    context.simulate_click(week.center(), Modifiers::none());
-    context.run_until_parked();
-
-    assert_eq!(
-        page.read_with(&context, |page, _| page.range_custom_minutes()),
-        10_080
-    );
-    close_dashboard_window(&mut context, &page);
-}
-
-#[cfg(feature = "automation")]
-#[gpui::test]
-fn extended_ranges_offer_the_retained_presets_in_the_picker(cx: &mut TestAppContext) {
-    // A month of retention enables all four longer choices in the controlled window.
-    let path = recording_at("files-long-picker", 50.0);
-    RetentionPeriod::from_seconds(30 * 86_400)
-        .unwrap()
-        .write(&Directory::open(&path).unwrap())
-        .unwrap();
-    let (page, mut context) = window_from_files_on(cx, "cpu", path, MORNING + 3);
-    page.update(&mut context, |page, cx| page.extend_ranges(cx).unwrap());
-    context.run_until_parked();
-    let six_hours = menu_control_bounds(&mut context, "time-range-360m");
-    for selector in ["time-range-1440m", "time-range-10080m", "time-range-43200m"] {
-        assert!(context.debug_bounds(selector).is_some());
-    }
-    context.simulate_click(six_hours.center(), Modifiers::none());
-    context.run_until_parked();
-    assert_eq!(
-        page.read_with(&context, |page, _| page.range_custom_minutes()),
-        360
-    );
     close_dashboard_window(&mut context, &page);
 }
 
@@ -858,15 +734,13 @@ fn extended_ranges_offer_the_retained_presets_in_the_picker(cx: &mut TestAppCont
 fn extended_ranges_distinguish_repeated_times_and_leave_the_gap_empty(cx: &mut TestAppContext) {
     // Both readings are 02:30 in Madrid on 25 October 2026. A wall clock
     // label alone would merge the two. The intervening minutes have no data.
-    use crate::time_range::Navigation;
-
     let path = recording_path("files-repeated-hour");
     let recording = Recording::open(&path).unwrap();
     let first = 1_792_888_200;
     let second = first + 3600;
     append_readouts(&recording, first, [(50.0, 0)]);
     append_run_readouts(&recording, [2; 16], second, [(70.0, 0)]);
-    let (page, mut context) = window_from_files_on(cx, "cpu", path, second + 1);
+    let (page, mut context) = window_from_files_on(cx, "power-dashboard", path, second + 1);
     page.update(&mut context, |page, cx| {
         page.set_range(crate::time_range::Range::minutes(360), cx);
     });
@@ -877,7 +751,7 @@ fn extended_ranges_distinguish_repeated_times_and_leave_the_gap_empty(cx: &mut T
         (second, Some(70.0)),
     ] {
         page.update(&mut context, |page, cx| {
-            page.navigate_range(Navigation::At(time), cx).unwrap();
+            page.pin_second(time, cx);
         });
         context.run_until_parked();
         assert_eq!(celsius_shown(&page, &context), value);
@@ -888,9 +762,10 @@ fn extended_ranges_distinguish_repeated_times_and_leave_the_gap_empty(cx: &mut T
 #[gpui::test]
 fn extended_ranges_keep_sleep_empty_and_follow_the_latest_tick_after_wake(cx: &mut TestAppContext) {
     // Keep a two-hour sleep empty in a single run. End the last pair on an hour
-    // boundary so even the coarsest chart includes the whole span after wake.
+    // boundary so even the coarsest chart includes the whole span after wake. A held second reads
+    // the mean of the span it lies in, so the seconds asleep beside a reading read that mean.
     use super::tests::HOUR_SECONDS;
-    use crate::time_range::{Navigation, Range};
+    use crate::time_range::Range;
 
     let path = recording_path("files-sleep-wake");
     let first = MORNING - 4;
@@ -910,7 +785,7 @@ fn extended_ranges_keep_sleep_empty_and_follow_the_latest_tick_after_wake(cx: &m
          reading cpu_celsius 71"
     );
     assert_eq!(recording_files::stated::write(&text, &path), Ok(4));
-    let (page, mut context) = window_from_files_on(cx, "cpu", path, latest + 1);
+    let (page, mut context) = window_from_files_on(cx, "power-dashboard", path, latest + 1);
     show_every_chart(&mut context);
 
     page.update(&mut context, |page, cx| {
@@ -925,7 +800,7 @@ fn extended_ranges_keep_sleep_empty_and_follow_the_latest_tick_after_wake(cx: &m
 
     let held = [before, before + 1, asleep, wake - 1, wake].map(|second| {
         page.update(&mut context, |page, cx| {
-            page.navigate_range(Navigation::At(second), cx).unwrap();
+            page.pin_second(second, cx);
         });
         context.run_until_parked();
         let shown = page.read_with(&context, |page, _| page.shown_second());
@@ -934,11 +809,11 @@ fn extended_ranges_keep_sleep_empty_and_follow_the_latest_tick_after_wake(cx: &m
     assert_eq!(
         held,
         [
-            (Some(before), Some(51.0)),
-            (Some(before + 1), None),
+            (Some(before), Some(50.5)),
+            (Some(before + 1), Some(50.5)),
             (Some(asleep), None),
-            (Some(wake - 1), None),
-            (Some(wake), Some(70.0)),
+            (Some(wake - 1), Some(70.5)),
+            (Some(wake), Some(70.5)),
         ]
     );
 
@@ -948,7 +823,7 @@ fn extended_ranges_keep_sleep_empty_and_follow_the_latest_tick_after_wake(cx: &m
     page.read_with(&context, |page, _| {
         assert!(!page.holds_second());
         assert_eq!(page.shown_second(), Some(latest));
-        assert_eq!(page.range_custom_minutes(), 360);
+        assert_eq!(page.range, Range::minutes(360));
     });
     assert_eq!(celsius_shown(&page, &context), Some(71.0));
     close_dashboard_window(&mut context, &page);
@@ -956,55 +831,46 @@ fn extended_ranges_keep_sleep_empty_and_follow_the_latest_tick_after_wake(cx: &m
 
 #[gpui::test]
 fn extended_ranges_release_a_held_reading_when_its_minute_expires(cx: &mut TestAppContext) {
-    // Advance the retention clock across the first sealed minute without an append.
+    // Advance the retention clock across the first sealed minute without an append. The chart keeps
+    // the minute's mean until the recorder deletes its file, and the tables let go at once.
     let path = recording_path("files-day-expiry");
     let recording = Recording::open(&path).unwrap();
     append_each_minute(&recording, [50.0, 60.0, 70.0]);
     process_started(&recording, MORNING + 4 * 60);
     let boundary = stamp_of(&minute_file(&path, [1; 16], MORNING + 60));
     retention_saved(&path, 86_400, boundary + 86_400 - 60);
-    let (page, mut context) = window_from_files_on(cx, "cpu", path.clone(), MORNING + 121);
+    let (page, mut context) =
+        window_from_files_on(cx, "power-dashboard", path.clone(), MORNING + 121);
     page.update(&mut context, |page, cx| {
         page.set_range(crate::time_range::Range::minutes(1440), cx);
     });
     context.run_until_parked();
     hold_second(&page, &mut context, MORNING);
-    assert_eq!(celsius_shown(&page, &context), Some(50.0));
+    assert_eq!(second_read(&page, &context), Some(MORNING));
 
     retention_saved(&path, 86_400, boundary + 86_400);
     page.update(&mut context, LiveDashboard::files_chart_wake);
     context.run_until_parked();
-    assert_eq!(celsius_shown(&page, &context), None);
+    assert_eq!(second_read(&page, &context), None);
     close_dashboard_window(&mut context, &page);
 }
 
 #[gpui::test]
-fn an_opened_recording_offers_the_ranges_its_own_period_reaches(cx: &mut TestAppContext) {
-    // Goal: the range picker over an opened recording offers the ranges the opened recording's
-    // own period reaches, not those of the recording the window showed before (TASK-224 AC #4
-    // and #10).
-    // Method: open a recording that keeps ten minutes in a window whose files keep a day, open
-    // the range picker, and look for each quick choice up to an hour.
-    let shown = recording_at("files-open-period-shown", 50.0);
-    let opened = recording_at("files-open-period-opened", 70.0);
-    RetentionPeriod::from_seconds(10 * 60)
-        .unwrap()
-        .write(&Directory::open(&opened).unwrap())
-        .unwrap();
-    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 3);
+fn an_opened_recording_offers_the_ranges_it_reaches(cx: &mut TestAppContext) {
+    // Goal: the list of ranges over an opened recording offers those the opened recording
+    // reaches, not those of the recording the window showed before.
+    // Method: open a recording of ten minutes in a window over one of three seconds, open the
+    // list, and look for each choice up to half an hour.
+    let shown = recording_at("files-open-ranges-shown", 50.0);
+    let opened = recording_each_minute_sealed("files-open-ranges-opened", 10);
+    let (page, mut context) = window_from_files_on(cx, EVERYTHING_ROUTE, shown, MORNING + 600);
     open(&page, &mut context, opened);
 
-    menu_control_bounds(&mut context, "time-range-5m");
+    menu_control_bounds(&mut context, "board-range:all");
 
-    let offered = [
-        "time-range-5m",
-        "time-range-10m",
-        "time-range-15m",
-        "time-range-30m",
-        "time-range-60m",
-    ]
-    .map(|selector| context.debug_bounds(selector).is_some());
-    assert_eq!(offered, [true, true, false, false, false]);
+    let offered = ["board-range:5m", "board-range:15m", "board-range:30m"]
+        .map(|selector| context.debug_bounds(selector).is_some());
+    assert_eq!(offered, [true, false, false]);
     close_dashboard_window(&mut context, &page);
 }
 
@@ -1012,8 +878,7 @@ fn an_opened_recording_offers_the_ranges_its_own_period_reaches(cx: &mut TestApp
 fn an_opened_recording_draws_the_minutes_its_own_period_and_clock_keep(cx: &mut TestAppContext) {
     // Goal: an opened recording keeps what its own period keeps by its own clock as saved, not by
     // this Mac's clock, so a recording opened a day after it stopped still draws what it keeps,
-    // and a minute its clock has aged past its period draws nothing before retention deletes it
-    // (TASK-224 AC #10; docs/recording-format.md, Retention).
+    // and a minute its clock has aged past its period draws nothing before retention deletes it.
     // Method: record one run with a reading at the start of each of three minutes from
     // `MORNING`, at 50, 60 and 70 degrees, and seal its minutes. Save a period of three minutes
     // and a clock three minutes past the stamp of the second minute's file, open the recording in
@@ -1026,7 +891,7 @@ fn an_opened_recording_draws_the_minutes_its_own_period_and_clock_keep(cx: &mut 
     let second_minute_stamp = stamp_of(&minute_file(&opened, [1; 16], MORNING + 60));
     retention_saved(&opened, 3 * 60, second_minute_stamp + 3 * 60);
     let shown = recording_at("files-open-own-clock-shown", 50.0);
-    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 86_400);
+    let (page, mut context) = window_from_files_on(cx, "power-dashboard", shown, MORNING + 86_400);
     show_every_chart(&mut context);
 
     open(&page, &mut context, opened);
@@ -1041,7 +906,7 @@ fn returning_from_settings_uses_the_shorter_period_before_a_watch_wake(cx: &mut 
     // Method: shorten three minutes to two, then return to the same page without ticking.
     let path = recording_at("files-settings-period", 50.0);
     retention_saved(&path, 3 * 60, 2 + 2 * 60);
-    let (page, mut context) = window_from_files_on(cx, "cpu", path, MORNING + 3);
+    let (page, mut context) = window_from_files_on(cx, "power-dashboard", path, MORNING + 3);
     show_every_chart(&mut context);
     hold_second(&page, &mut context, MORNING);
     assert_eq!(celsius_shown(&page, &context), Some(50.0));
@@ -1054,18 +919,16 @@ fn returning_from_settings_uses_the_shorter_period_before_a_watch_wake(cx: &mut 
     assert!(context.debug_bounds("retention:2:Minutes").is_some());
     // Read the first frame's inputs before the watcher or a worker can run.
     let first = page.update(&mut context, |page, cx| {
-        page.navigate("cpu", cx);
-        let value = page.shown_summary()["cpu_celsius"].as_f64();
-        let visible = page.panels.iter().any(|panel| {
-            panel.id == "live-cpu-temperature"
+        page.navigate("power-dashboard", cx);
+        page.panels.iter().any(|panel| {
+            panel.id == "board-temperature"
                 && panel
                     .lines
                     .iter()
                     .any(|line| line.values.contains(&Some(50.0)))
-        });
-        (value, visible)
+        })
     });
-    assert_eq!(first, (None, false));
+    assert!(!first);
     context.run_until_parked();
 
     assert_eq!(celsius_shown(&page, &context), None);
@@ -1087,7 +950,7 @@ fn a_held_page_follows_a_replacement_with_the_same_minute_name(cx: &mut TestAppC
     process_started(&replacement, MORNING + 4 * 60);
     let minute = minute_file(&repaired, [1; 16], MORNING);
     assert_eq!(minute.file_name(), original.file_name());
-    let (page, mut context) = window_from_files_on(cx, "cpu", path, MORNING + 121);
+    let (page, mut context) = window_from_files_on(cx, "power-dashboard", path, MORNING + 121);
     show_every_chart(&mut context);
     let (signal, signaled) = signal_channel();
     page.update(&mut context, |page, _| page.files_chart_wake_with(signal));
@@ -1114,7 +977,8 @@ fn a_shorter_period_wakes_a_held_page_without_an_append(cx: &mut TestAppContext)
     process_started(&recording, MORNING + 4 * 60);
     let stamp = stamp_of(&minute_file(&path, [1; 16], MORNING + 60));
     retention_saved(&path, 6 * 60, stamp + 3 * 60);
-    let (page, mut context) = window_from_files_on(cx, "cpu", path.clone(), MORNING + 121);
+    let (page, mut context) =
+        window_from_files_on(cx, "power-dashboard", path.clone(), MORNING + 121);
     show_every_chart(&mut context);
     let (signal, signaled) = signal_channel();
     page.update(&mut context, |page, _| page.files_chart_wake_with(signal));
@@ -1214,36 +1078,34 @@ fn seconds_drawn(page: &Entity<LiveDashboard>, context: &VisualTestContext) -> u
     })
 }
 
-/// The temperatures the CPU line of the temperature chart of `page` draws, oldest first.
+/// The temperatures the Processor line of the temperature chart of `page` draws, oldest first.
 fn temperatures_drawn(page: &Entity<LiveDashboard>, context: &VisualTestContext) -> Vec<f32> {
     page.read_with(context, |page, _| {
         let chart = page
             .panels
             .iter()
-            .find(|panel| panel.id == "live-cpu-temperature")
+            .find(|panel| panel.id == "board-temperature")
             .unwrap();
-        let line = chart.lines.iter().find(|line| line.name == "CPU").unwrap();
+        let line = chart
+            .lines
+            .iter()
+            .find(|line| line.name == "Processor")
+            .unwrap();
         line.values.iter().flatten().copied().collect()
     })
 }
 
 /// The temperature the readouts of `page` give.
 fn celsius_shown(page: &Entity<LiveDashboard>, context: &VisualTestContext) -> Option<f64> {
-    page.read_with(context, |page, _| {
-        page.shown_summary()["cpu_celsius"].as_f64()
-    })
+    page.read_with(context, |page, _| temperature_shown(page))
 }
 
-/// Whether the Computer page in `context` gives the window bar note and the description of the
-/// live Mac, then those of a saved recording.
-fn computer_labels_shown(context: &mut VisualTestContext) -> [bool; 4] {
-    [
-        "source-sidebar:Live system information",
-        "page-subtitle:Hardware and system information for this Mac.",
-        "source-sidebar:Saved system information",
-        "page-subtitle:Hardware and system information for the Mac that recorded the readings.",
-    ]
-    .map(|selector| context.debug_bounds(selector).is_some())
+/// The second whose reading the tables of `page` show, none where the files hold none of it.
+fn second_read(page: &Entity<LiveDashboard>, context: &VisualTestContext) -> Option<u64> {
+    page.read_with(context, |page, _| {
+        let shown = page.files_chart.as_ref().unwrap().shown();
+        shown.map(|name| name.wall_second)
+    })
 }
 
 /// Opens the recording at `recording` in `page`, as File > Open Recording does once the user

@@ -66,10 +66,7 @@ impl LiveDashboard {
     #[cfg(feature = "automation")]
     pub(crate) fn board_singled_report(&self) -> serde_json::Value {
         let app = self.board_singled();
-        let key = app.map(|(kind, key)| super::page_app_key(*kind, key));
-        key.map_or(serde_json::Value::Null, |key| {
-            crate::control::page::app_key_word(&key).into()
-        })
+        app.map(crate::control::page::app_key_word).into()
     }
 
     /// What says which App the graphs color, and ends that.

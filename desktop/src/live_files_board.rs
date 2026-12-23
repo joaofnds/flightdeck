@@ -25,9 +25,6 @@ pub(super) use stack::StackObservations;
 pub use table::{BoardApp, BoardTable, Opened, TABLE_MEASURES, TableListed};
 pub(super) use table::{TableRead, table_ranks_at};
 
-/// The page that draws every module of the Mac on one board.
-pub const EVERYTHING_ROUTE: &str = "everything";
-
 /// The colors the Apps of a board share, the first for the App that leads its first chart.
 const COLORS: [&str; 10] = [
     "#5b9bff", "#ffb552", "#4fd0e0", "#e79be8", "#a9cc62", "#ff8b61", "#b58cff", "#e6d56a",
@@ -45,7 +42,10 @@ const SHARE_MIN: f64 = 0.008;
 const LEAD_MIN: f64 = 1.25;
 
 /// The whole-Mac lines those of `graphs` that split what the Mac read end at.
-pub(super) fn board_total_lines(graphs: &Graphs, shown: Shown<'_>) -> impl Iterator<Item = Line> {
+pub(in super::super) fn board_total_lines(
+    graphs: &Graphs,
+    shown: Shown<'_>,
+) -> impl Iterator<Item = Line> {
     let splits = graphs.splits();
     let drawn = splits.filter(move |(graph, _)| shown.shows(&graph.id));
     drawn.filter_map(|(_, split)| Some(split.whole.as_ref()?.line))
@@ -53,7 +53,8 @@ pub(super) fn board_total_lines(graphs: &Graphs, shown: Shown<'_>) -> impl Itera
 
 /// The measures the board ranks its Apps under, whichever graphs are in view, since its table
 /// shows them all.
-pub(super) fn board_app_measures() -> Vec<usize> {
+#[must_use]
+pub fn app_measures() -> Vec<usize> {
     TABLE_MEASURES.map(measure_index).into()
 }
 
@@ -261,7 +262,7 @@ pub(super) fn board_apps_beside(
 /// before its first reading. The charts and the table share one ranking, which costs more than
 /// either of them.
 pub fn board_ranked(points: &Points, shown: &Range<u64>) -> Result<Option<BoardRanks>, ReadError> {
-    let measures = board_app_measures();
+    let measures = app_measures();
     let read = points.app_measures();
     if !measures.iter().all(|measure| read.contains(measure)) {
         return Ok(None);

@@ -14,7 +14,7 @@ fn reports_a_hover_with_its_page_its_second_and_its_time() {
 
     assert_eq!(
         timings.report(),
-        json!({"count":1,"latest":[{"hover_id":1,"route":"cpu","second":999,"complete_ms":1.5}]})
+        json!({"count":1,"latest":[{"hover_id":1,"route":"simple","second":999,"complete_ms":1.5}]})
     );
 }
 
@@ -28,7 +28,8 @@ fn reports_a_hover_that_ended_before_its_readings_without_a_time() {
 
     assert_eq!(
         timings.report(),
-        json!({"count":1,"latest":[{"hover_id":1,"route":"cpu","second":999,"complete_ms":null}]})
+        json!({"count":1,
+            "latest":[{"hover_id":1,"route":"simple","second":999,"complete_ms":null}]})
     );
 }
 
@@ -99,7 +100,7 @@ impl TimedHover {
 fn timing(second: u64, complete: Option<Duration>) -> HoverTiming {
     HoverTiming {
         id: 1,
-        route: "cpu".into(),
+        route: "simple".into(),
         second,
         complete,
     }

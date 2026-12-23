@@ -4,26 +4,25 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    Bounds, Context, IntoElement, Render, SharedString, Window, canvas, div, fill, point,
-    prelude::*, px, rgb, size,
+    Bounds, Context, IntoElement, SharedString, Window, canvas, div, fill, point, prelude::*, px,
+    size,
 };
 
-use crate::charts::{self, GRID, Inspection, MUTED, PANEL};
+use crate::chart_axes::clock;
+use crate::charts::{self, Inspection};
 use crate::data::Panel;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_hover::Origin;
-use crate::live_presentation::clock;
 use crate::live_projection::BOARD_PANELS_MAX;
 
-/// What a chart shows: the reading it inspects and that reading's index, the lines its
-/// legend hides and the window of the range it spans.
+/// What a chart shows: the reading it inspects and that reading's index, and the window of the
+/// range it spans.
 #[derive(Clone)]
 pub(crate) struct ChartLook {
     pub(crate) index: Option<usize>,
     /// Where the cursor stands across the chart, none where it draws none.
     pub(crate) cursor: Option<f32>,
     pub(crate) inspection: Inspection,
-    pub(crate) hidden: Rc<Vec<String>>,
     pub(crate) time: Option<charts::TimeWindow>,
 }
 
@@ -31,7 +30,8 @@ pub(crate) struct ChartLook {
 /// and replaced its panel before GPUI installs the next frame's listeners.
 struct PaintedPlot {
     panel: Rc<Panel>,
-    request: crate::live_request::Request,
+    route: String,
+    second: Option<u64>,
     range: crate::time_range::Range,
     recording: Option<std::path::PathBuf>,
     window: Option<charts::TimeWindow>,
@@ -41,13 +41,8 @@ impl PaintedPlot {
     fn of(page: &LiveDashboard, panel: &Rc<Panel>) -> Self {
         Self {
             panel: Rc::clone(panel),
-            // Apps keeps drawing the prior group until coverage for the pick arrives.
-            request: crate::live_request::Request {
-                executable: page.displayed_group().cloned(),
-                route: page.request.route.clone(),
-                app: page.request.app.clone(),
-                second: page.request.second,
-            },
+            route: page.request.route.clone(),
+            second: page.request.second,
             range: page.displayed_range(),
             recording: page.files_shown_recording().map(ToOwned::to_owned),
             window: page.view_window(),
@@ -55,7 +50,8 @@ impl PaintedPlot {
     }
 
     fn same_page(&self, page: &LiveDashboard) -> bool {
-        self.request == page.request
+        self.route == page.request.route
+            && self.second == page.request.second
             && self.range == page.laid_range()
             && self.recording.as_deref() == page.files_shown_recording()
     }
@@ -67,24 +63,14 @@ impl PaintedPlot {
         position: gpui::Point<gpui::Pixels>,
     ) -> Option<crate::live_hover::Target> {
         let window = page.view_window()?;
-        let at_pointer = |panel: &Panel, axis| {
-            chart_hover_state(panel, bounds, position).or_else(|| {
-                chart_hover_second(axis, bounds, position).map(crate::live_hover::Target::of_second)
-            })
-        };
-        let target = at_pointer(&self.panel, self.window)?;
-        if window.contains(target.second) {
-            return Some(target);
+        let target = chart_hover_second(self.window, bounds, position)?;
+        if window.contains(target) {
+            return Some(crate::live_hover::Target::of_second(target));
         }
 
         // At the left edge the painted second can already have rolled off.
         // Retarget the same position on the axis that can still show a tooltip.
-        let current = page
-            .panels
-            .iter()
-            .take(BOARD_PANELS_MAX)
-            .find(|panel| panel.id == self.panel.id)?;
-        at_pointer(current, Some(window))
+        chart_hover_second(Some(window), bounds, position).map(crate::live_hover::Target::of_second)
     }
 }
 
@@ -106,101 +92,14 @@ pub(crate) mod edit_view;
 pub(crate) mod happened_view;
 #[path = "live_chart_inspector.rs"]
 pub(crate) mod inspector;
-#[path = "live_chart_interval.rs"]
-mod interval;
 #[path = "live_sensors_view.rs"]
 pub(crate) mod sensors_view;
 #[path = "live_simple_view.rs"]
 pub(crate) mod simple_view;
 #[path = "live_this_mac_view.rs"]
 pub(crate) mod this_mac_view;
-#[path = "live_timeline_view.rs"]
-pub(crate) mod timeline;
 
 impl LiveDashboard {
-    pub fn live_chart(&self, panel: &Rc<Panel>, cx: &mut Context<Self>) -> impl IntoElement {
-        let ChartLook {
-            index,
-            cursor,
-            inspection,
-            hidden,
-            time,
-        } = self.chart_look(panel);
-        let mut shown =
-            crate::live_plot::Shown::new(Rc::clone(panel), inspection, Rc::clone(&hidden), time);
-        shown.edge = self.plots.left_edge(&shown, cx);
-        let (plot, measured) = self.plots.plot(shown, cx);
-        let scales = self.plots.scales(&panel.id, cx);
-        let scale = scales["left"];
-        let trailing = trailing_axes(panel, &hidden, &scales);
-        assert!(
-            panel.kind != "timeline",
-            "a timeline draws through live_timeline"
-        );
-        let height = PLOT_HEIGHT;
-        let interval = self.chart_interval(&panel.id);
-        let pointer = self.chart_pointer.filter(|_| {
-            self.reading_target_source().map(SharedString::as_ref) == Some(panel.id.as_str())
-        });
-        let crosshair = chart_cursor(cursor, self.chart_hover.clone(), false, pointer);
-        let chart = self
-            .chart_events(
-                div()
-                    .relative()
-                    .h(px(height))
-                    .child(plot)
-                    .when(interval.is_none(), |chart| {
-                        chart
-                            .child(crosshair)
-                            .children(self.chart_tooltip(panel, index, cursor, cx))
-                    }),
-                measured,
-                panel,
-                cx,
-            )
-            .into_any_element();
-        let axes = PlotAxes {
-            leading: charts::axis_labels(scale, charts::axis_unit(panel, "left")),
-            trailing,
-            height,
-        };
-        let reading = self.chart_headline(panel, index);
-        let gutter = self.chart_gutter(&panel.id);
-
-        div()
-            .debug_selector(|| format!("chart-card:{}", panel.id))
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .rounded(px(12.0))
-            .border_1()
-            .border_color(rgb(charts::LINE))
-            .bg(rgb(PANEL))
-            .px(px(12.0))
-            .py(px(8.0))
-            .child(Self::chart_heading(panel, interval, cx))
-            .child(chart_plot_row(&panel.id, reading, axes, chart, gutter))
-            .child(div().h(px(crate::chart_axes::TIME_ROW_HEIGHT)))
-            .child(match interval {
-                Some(ends) => self.interval_readings(panel, ends, cx).into_any_element(),
-                None => self.chart_legends(panel, index, cx).into_any_element(),
-            })
-            .children(panel.caption.clone().map(timeline::timeline_caption_text))
-    }
-
-    // Reserve room by column so a tick gaining a digit never moves a whole time axis.
-    // The CPU activity plot only shares a column with the core labels when stacked.
-    fn chart_gutter(&self, id: &str) -> gpui::Pixels {
-        let cores = px(crate::live_cpu_history::view::LABEL_COLUMN);
-        match (self.request.route.as_str(), id) {
-            ("cpu", "live-cpu") if self.viewport_size.width >= px(1100.0) => px(48.0),
-            ("cpu", "live-cpu" | crate::live_projection::LOAD_AVERAGE_ID) => cores,
-            ("cpu", _) if self.reading_chart_columns() == 1 => cores,
-            ("apps", _) => px(92.0),
-            _ => px(80.0),
-        }
-    }
-
     /// What `panel`'s chart shows as the page draws it now, which its plot and its axes take.
     pub(crate) fn chart_look(&self, panel: &Panel) -> ChartLook {
         let index = self.chart_inspection_index(panel);
@@ -208,20 +107,15 @@ impl LiveDashboard {
             index,
             cursor: self.chart_cursor_fraction(panel),
             inspection: chart_inspection(panel, index),
-            hidden: self.chart_hidden(panel),
-            time: self.chart_time_window(),
+            time: self.view_window(),
         }
-    }
-
-    fn chart_time_window(&self) -> Option<charts::TimeWindow> {
-        self.view_window()
     }
 
     /// Where the cursor stands across `panel`: at the hovered second, or else at the pinned one,
     /// on the point the files' seconds put there, whatever else the page holds.
     fn chart_cursor_fraction(&self, panel: &Panel) -> Option<f32> {
         let second = match &self.chart_hover {
-            _ if self.group_updating() => self.reading_target()?.second,
+            _ if self.page_updating() => self.reading_target()?.second,
             Some(hover) => hover.second,
             None => self.pinned_second()?,
         };
@@ -238,13 +132,48 @@ impl LiveDashboard {
         self.view_window()?.fraction_of(second)
     }
 
-    /// The reading `panel`'s card names beside its plot, at its point `index`.
-    pub(crate) fn chart_headline(&self, panel: &Panel, index: Option<usize>) -> String {
-        if is_process_disk(panel) {
-            return self.chart_disk_headline(panel, index);
-        }
+    /// What `line` of `panel` read at the second the page shows, and whether some of what adds up
+    /// to it was not read. A peak names one exact tick, which its line then reads even where the
+    /// chart draws a mean around it, and so does a second no point stands for.
+    pub(crate) fn chart_line_shown(
+        &self,
+        panel: &Panel,
+        line: usize,
+        index: Option<usize>,
+    ) -> (Option<f32>, bool) {
+        let partial = chart_line_incomplete(panel, line, index);
+        let drawn = (chart_line_value(panel, line, index), partial);
+        let Some(series) = panel.lines.get(line) else {
+            return drawn;
+        };
+        let Some(name) = self
+            .reading_target()
+            .and_then(crate::live_hover::Target::name)
+        else {
+            if index.is_none()
+                && let Some(apart) = self.files_board_apart(&panel.id)
+            {
+                let mut lines = apart.lines.iter();
+                let Some(line) = lines.position(|line| line.name == series.name) else {
+                    return (None, false);
+                };
+                let newest = apart.lines[line].values.len().checked_sub(1);
+                let partial = chart_line_incomplete(apart, line, newest);
+                return (chart_line_value(apart, line, newest), partial);
+            }
+            return drawn;
+        };
 
-        self.chart_reading(panel, index)
+        if let Some(owner) = series.owner
+            && (self.files_read_spans() || chart_line_combined(panel, line, index))
+        {
+            let selected = owner.selected.filter(|peak| peak.place == name);
+            return selected.map_or((None, false), |peak| (Some(peak.value), peak.partial));
+        }
+        match series.machine {
+            Some(source) if self.files_read_spans() => (self.files_inspected_value(source), false),
+            _ => drawn,
+        }
     }
 
     pub(crate) fn chart_inspection_index(&self, panel: &Panel) -> Option<usize> {
@@ -254,11 +183,11 @@ impl LiveDashboard {
         let Some(target) = self.reading_target() else {
             return panel.selected_index;
         };
-        // A named peak and the GPU driver's details describe an exact tick.
-        // Keep their legends on that tick while the cursor follows the span.
-        if (target.name().is_some() || self.request.route == "gpu")
+        // A named peak describes an exact tick, which no point of a chart of spans stands for,
+        // so its readings stay on that tick while the cursor follows the span.
+        if target.name().is_some()
             && self.files_read_spans()
-            && panel.kind != "timeline"
+            && panel.board.form.states().is_empty()
             && !panel.lines.iter().any(|line| line.owner.is_some())
         {
             return None;
@@ -266,8 +195,8 @@ impl LiveDashboard {
         self.chart_files_index(panel, target.second, target.name())
     }
 
-    /// The point of `panel`, a chart the files drew, that shows wall second `second`: a state
-    /// chart's cell that holds it, since such a chart lays its readings out as cells, and another
+    /// The point of `panel`, a chart the files drew, that shows wall second `second`: a chart of
+    /// states' cell that holds it, since such a chart lays its readings out as cells, and another
     /// chart's point of the reading `name` names, or else whose reading or span holds it.
     fn chart_files_index(
         &self,
@@ -275,237 +204,10 @@ impl LiveDashboard {
         second: u64,
         name: Option<recording_files::read::ReadingName>,
     ) -> Option<usize> {
-        if panel.kind == "timeline" {
-            return state_cell(panel, panel.window?.fraction_of(second)?);
+        if panel.board.form.states().is_empty() {
+            return self.files_point_index(second, name);
         }
-        self.files_point_index(second, name)
-    }
-
-    /// One timeline cell can contain several readings. Inspect the selected tick,
-    /// even when the band draws a worse pressure elsewhere in that cell.
-    fn chart_state(&self, panel: &Panel) -> Option<&'static str> {
-        match panel.id.as_str() {
-            "live-battery-charging" => Some(
-                match self.shown_summary()["battery"]["charging"].as_bool() {
-                    Some(true) => "Charging",
-                    Some(false) => "Not charging",
-                    None => "Unavailable",
-                },
-            ),
-            "live-memory-pressure" => Some(crate::live_views::pressure(
-                &self.shown_summary()["pressure"],
-            )),
-            crate::live_projection::THERMAL_PRESSURE_ID => Some(
-                crate::live_thermal_pressure::thermal_pressure_text(self.shown_summary()),
-            ),
-            _ => None,
-        }
-    }
-
-    fn chart_reading(&self, panel: &Panel, index: Option<usize>) -> String {
-        if is_process_disk(panel) {
-            if panel.id == APP_DISK_PANEL {
-                return self.chart_line_reading(panel, 0, index);
-            }
-            return format!(
-                "Read {}; Write {}",
-                self.chart_line_reading(panel, 0, index),
-                self.chart_line_reading(panel, 1, index)
-            );
-        }
-
-        if panel.board.is_some() {
-            return self.board_chart_reading(panel, index);
-        }
-        if let Some(state) = self.chart_state(panel) {
-            return state.into();
-        }
-        if panel.id == crate::live_app_charts::RESIDENT_PANEL_ID {
-            // Read the same individual values as the legend. Shared pages
-            // make a sum across Apps misleading.
-            let named = self
-                .reading_target()
-                .and_then(crate::live_hover::Target::name);
-            let visible = (0..panel.lines.len()).filter(|&line| {
-                (index.is_some() || named.is_some()) && self.chart_series_visible(panel, line)
-            });
-            let readings = self.chart_named_readings(panel, index, visible);
-            return if readings.is_empty() {
-                "Unavailable".into()
-            } else {
-                readings
-            };
-        }
-        if is_app_chart(&panel.id) {
-            return app_chart_reading(panel, index);
-        }
-
-        chart_reading(panel, index, |line| self.chart_value(panel, line, index))
-    }
-
-    /// What `line` of `panel` reads at the reading the page shows: its point at `index`, or what
-    /// the reading itself read where the chart draws no point of it, as a held maximum may.
-    fn chart_value(&self, panel: &Panel, line: usize, index: Option<usize>) -> Option<f32> {
-        if index.is_some() {
-            return chart_line_value(panel, line, index);
-        }
-        if let Some(source) = panel.lines.get(line)?.machine
-            && let Some(target) = self.reading_target()
-            && (target.name().is_some() || self.request.route == "gpu" && self.files_read_spans())
-        {
-            return self.files_inspected_value(source);
-        }
-        let summary = self.shown_summary();
-        match crate::live_projection::reading_value(self.charts_route(), &panel.id, line, summary) {
-            Ok(value) => value,
-            Err(error) => {
-                eprintln!("Reading of a chart: {error}");
-                None
-            }
-        }
-    }
-
-    pub(crate) fn chart_line_reading(
-        &self,
-        panel: &Panel,
-        line: usize,
-        index: Option<usize>,
-    ) -> String {
-        if let Some(state) = self.chart_state(panel) {
-            return state.into();
-        }
-        if let Some(series) = panel.lines.get(line)
-            && let Some(name) = self
-                .reading_target()
-                .and_then(crate::live_hover::Target::name)
-        {
-            if let Some(source) = series.machine
-                && self.files_read_spans()
-            {
-                let unit = series.unit.as_deref().unwrap_or(&panel.unit);
-                return line_reading(panel, self.files_inspected_value(source), unit);
-            }
-            if let Some(owner) = series.owner
-                && (self.files_read_spans() || chart_line_combined(panel, line, index))
-            {
-                let Some(selected) = owner.selected.filter(|peak| peak.place == name) else {
-                    return "Unavailable".into();
-                };
-                let unit = series.unit.as_deref().unwrap_or(&panel.unit);
-                let reading = line_reading(panel, Some(selected.value), unit);
-                return if selected.partial {
-                    format!("{reading} subtotal")
-                } else {
-                    reading
-                };
-            }
-        }
-        self.chart_sample_reading(panel, line, index)
-    }
-
-    /// The sample itself, even when the legend is inspecting an exact tick inside it.
-    pub(crate) fn chart_sample_reading(
-        &self,
-        panel: &Panel,
-        line: usize,
-        index: Option<usize>,
-    ) -> String {
-        let value = self.chart_value(panel, line, index);
-        let unit = panel
-            .lines
-            .get(line)
-            .and_then(|line| line.unit.as_deref())
-            .unwrap_or(&panel.unit);
-        let mut reading = line_reading(panel, value, unit);
-        if value.is_some() && chart_line_combined(panel, line, index) {
-            reading.push_str(" combined");
-        }
-        if !is_process_disk(panel) {
-            if value.is_some() && chart_line_incomplete(panel, line, index) {
-                return format!("{reading} subtotal");
-            }
-            return reading;
-        }
-
-        if value.is_none() {
-            return reading;
-        }
-
-        let Some(coverage) = self.chart_disk_coverage(panel, line, index) else {
-            return format!("{reading} · coverage unavailable");
-        };
-
-        if !coverage.partial() {
-            return reading;
-        }
-        match coverage {
-            DiskCoverage::Counted {
-                measured,
-                unavailable,
-            } => {
-                format!(
-                    "{reading} · known subtotal · {measured} measured · {unavailable} unavailable"
-                )
-            }
-            DiskCoverage::Uncounted { .. } => format!("{reading} · known subtotal"),
-        }
-    }
-
-    fn chart_disk_headline(&self, panel: &Panel, index: Option<usize>) -> String {
-        if panel.id == APP_DISK_PANEL {
-            return self.chart_disk_headline_line(panel, 0, index);
-        }
-        format!(
-            "Read {} · Write {}",
-            self.chart_disk_headline_line(panel, 0, index),
-            self.chart_disk_headline_line(panel, 1, index)
-        )
-    }
-
-    fn chart_disk_headline_line(&self, panel: &Panel, line: usize, index: Option<usize>) -> String {
-        let value = chart_line_value(panel, line, index);
-        let mut reading = line_reading(panel, value, &panel.unit);
-        if value.is_none() {
-            return reading;
-        }
-        if chart_line_combined(panel, line, index) {
-            reading.push_str(" combined");
-        }
-
-        let Some(coverage) = self.chart_disk_coverage(panel, line, index) else {
-            return format!("{reading} · coverage unavailable");
-        };
-
-        if coverage.partial() {
-            return format!("{reading} *");
-        }
-
-        reading
-    }
-
-    /// Which processes behind `line` of the disk chart `panel` the readings of its point `index`
-    /// knew the bytes of, from the files that drew the chart. None where they drew none.
-    fn chart_disk_coverage(
-        &self,
-        panel: &Panel,
-        line: usize,
-        index: Option<usize>,
-    ) -> Option<DiskCoverage> {
-        assert!(line < 2);
-        if panel.id == APP_DISK_PANEL {
-            assert_eq!(line, 0);
-        }
-        if !self.files_drew(panel) {
-            return None;
-        }
-        let coverage = self.files_disk_coverage(&panel.id, line, index?)?;
-        // A repeated wall second can count the same process on several ticks.
-        if chart_line_combined(panel, line, index) {
-            return Some(DiskCoverage::Uncounted {
-                partial: coverage.partial(),
-            });
-        }
-        Some(coverage)
+        state_cell(panel, panel.window?.fraction_of(second)?)
     }
 
     fn chart_events(
@@ -517,24 +219,11 @@ impl LiveDashboard {
     ) -> impl IntoElement {
         let hover = self.chart_hover_target(panel, measured, cx);
         let chart = self.chart_accessibility(chart, panel, cx);
-        let source = Rc::clone(panel);
         chart
             .focusable()
             .tab_stop(true)
             .focus(crate::charts::focus_ring)
-            .on_key_down(
-                cx.listener(move |page, event: &gpui::KeyDownEvent, window, cx| {
-                    let stroke = &event.keystroke;
-                    if stroke.modifiers.shift && matches!(stroke.key.as_str(), "left" | "right") {
-                        let step = if stroke.key == "left" { -1 } else { 1 };
-                        page.extend_interval(&source.id, step, cx);
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    } else {
-                        page.chart_keyboard(event, window, cx);
-                    }
-                }),
-            )
+            .on_key_down(cx.listener(Self::chart_keyboard))
             .child(hover)
     }
 
@@ -608,7 +297,7 @@ impl LiveDashboard {
                 }
 
                 if *hovered {
-                    if this.chart_interval(&source).is_some() || !this.pointer_inside_window() {
+                    if !this.pointer_inside_window() {
                         return;
                     }
                 } else {
@@ -647,10 +336,6 @@ impl LiveDashboard {
         }
 
         self.drag_move(source, measured.get(), position.x, cx);
-        if self.chart_interval(source).is_some() {
-            return;
-        }
-
         if self.chart_pointer != Some(position) {
             self.chart_pointer = Some(position);
             cx.notify();
@@ -699,7 +384,6 @@ impl LiveDashboard {
             .aria_label(format!("{} history inspection", panel.title))
             .aria_description(
                 "Left and right inspect adjacent seconds. Enter selects the one shown. \
-                 Shift with left or right compares seconds on detailed line charts. \
                  Unavailable readings are gaps.",
             )
             .when_some(second.and_then(|value| value.to_f64()), |chart, value| {
@@ -733,44 +417,15 @@ impl LiveDashboard {
     pub(crate) fn chart_accessibility_reading(&self, panel: &Panel) -> (Option<u64>, String) {
         let second = self.shown_second();
         let index = self.chart_inspection_index(panel);
-        let mut reading = format!(
+        let reading = format!(
             "{}; {}",
             second.map_or_else(
                 || "Waiting".into(),
                 |second| format!("{}; Unix second {second}", clock(second, true))
             ),
-            self.chart_reading(panel, index)
+            self.board_chart_reading(panel, index)
         );
-        if crate::live_app_charts::Metric::from_panel(&panel.id).is_some() {
-            let dashed =
-                (0..panel.lines.len()).filter(|line| panel.lines[*line].dashed == Some(true));
-            let totals = self.chart_named_readings(panel, index, dashed);
-            if !totals.is_empty() {
-                reading.push_str("; ");
-                reading.push_str(&totals);
-            }
-        }
-
         (second, reading)
-    }
-
-    fn chart_named_readings(
-        &self,
-        panel: &Panel,
-        index: Option<usize>,
-        lines: impl Iterator<Item = usize>,
-    ) -> String {
-        let mut readings = String::new();
-        for line in lines {
-            if !readings.is_empty() {
-                readings.push_str("; ");
-            }
-            readings.push_str(&panel.lines[line].name);
-            readings.push_str(": ");
-            readings.push_str(&self.chart_line_reading(panel, line, index));
-        }
-
-        readings
     }
 
     fn chart_keyboard(
@@ -822,13 +477,6 @@ impl LiveDashboard {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.picker == Some(crate::live_dashboard::Picker::App) && self.app_list_keyboard(event)
-        {
-            cx.stop_propagation();
-            cx.notify();
-            return;
-        }
-
         if self
             .inspection_focus
             .as_ref()
@@ -905,313 +553,6 @@ impl LiveDashboard {
 
         Some(preview.target.second)
     }
-
-    fn chart_heading(
-        panel: &Rc<Panel>,
-        interval: Option<[u64; 2]>,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let help = panel.help.clone().unwrap_or_else(|| {
-            "Unavailable readings remain gaps. Drag to compare readings, Shift-drag to zoom, \
-            or click to pin a second across pages."
-                .into()
-        });
-        let inspector_panel = Rc::clone(panel);
-        let keyboard_panel = Rc::clone(panel);
-        let data = chart_head_button(format!("data-{}", panel.id), "Data")
-            .debug_selector(|| format!("chart-data:{}", panel.id))
-            .aria_label(format!("Data for {}", panel.title))
-            .w(px(44.0))
-            .border_1()
-            .border_color(charts::alpha(charts::TEXT, 0.12))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.open_chart_inspector(&inspector_panel, window, cx);
-            }))
-            .on_key_down(
-                cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
-                    if ["enter", "space"].contains(&event.keystroke.key.as_str()) {
-                        this.open_chart_inspector(&keyboard_panel, window, cx);
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    }
-                }),
-            );
-        let about = chart_head_button(format!("about-{}", panel.id), "ⓘ")
-            .px(px(8.0))
-            .tooltip(move |_, cx| cx.new(|cx| ChartHelp::new(help.clone(), cx)).into());
-
-        div()
-            .flex()
-            .items_center()
-            .gap(px(4.0))
-            .min_h(px(44.0))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(px(14.0))
-                    .line_height(px(21.0))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .when(interval.is_some(), gpui::Styled::truncate)
-                    .child(panel.title.clone()),
-            )
-            .when(interval.is_none(), |row| row.child(data).child(about))
-            .when_some(interval, |row, ends| row.child(interval::time(ends)))
-    }
-
-    fn chart_hidden(&self, panel: &Panel) -> Rc<Vec<String>> {
-        Rc::new(
-            panel
-                .lines
-                .iter()
-                .take(16)
-                .enumerate()
-                .filter(|(index, _)| self.hidden.contains(&chart_legend_key(panel, *index)))
-                .map(|(_, line)| line.name.clone())
-                .collect(),
-        )
-    }
-
-    fn chart_legends(
-        &self,
-        panel: &Panel,
-        index: Option<usize>,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let mut legends = chart_legend_frame();
-        for (line_index, line) in panel.lines.iter().take(16).enumerate() {
-            let key = chart_legend_key(panel, line_index);
-            let reading = self.chart_line_reading(panel, line_index, index);
-            let show = panel.lines.len() <= LEGEND_VALUE_LINES_MAX
-                || chart_line_incomplete(panel, line_index, index)
-                || chart_line_combined(panel, line_index, index);
-            let shown = show.then_some(reading.as_str());
-            let label = Self::chart_legends_label(panel, line_index, shown);
-            legends = legends.child(
-                div()
-                    .id(SharedString::from(key.clone()))
-                    .debug_selector(|| format!("chart-legend:{}:{}:{reading}", panel.id, line.name))
-                    .accessibility_id(format!("flightdeck.legend.{}.{}", panel.id, line.name))
-                    .role(gpui::Role::Switch)
-                    .aria_label(format!("{}: {}", panel.title, line.name))
-                    .aria_description(reading.clone())
-                    .aria_toggled(if self.hidden.contains(&key) {
-                        gpui::Toggled::False
-                    } else {
-                        gpui::Toggled::True
-                    })
-                    .cursor_pointer()
-                    .focusable()
-                    .tab_stop(true)
-                    .focus(crate::charts::focus_ring)
-                    .w(px(LEGEND_SLOT_WIDTH))
-                    .py(px(LEGEND_ENTRY_PADDING))
-                    .opacity(if self.hidden.contains(&key) {
-                        0.35
-                    } else {
-                        1.0
-                    })
-                    .child(label)
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.toggle_chart_legend(&key, cx)),
-                    ),
-            );
-        }
-        let empty = chart_legend_slots(&panel.id, panel.lines.len()) - panel.lines.len();
-        legends.children(chart_legend_empty(&panel.id, empty))
-    }
-
-    pub(crate) fn toggle_chart_legend(&mut self, key: &str, cx: &mut Context<Self>) {
-        if let Some(index) = self.hidden.iter().position(|value| value == key) {
-            self.hidden.remove(index);
-        } else {
-            self.hidden.push(key.into());
-        }
-        cx.notify();
-    }
-
-    fn chart_legends_label(panel: &Panel, index: usize, reading: Option<&str>) -> gpui::AnyElement {
-        let line = &panel.lines[index];
-        let tint = charts::color(&line.color);
-        let swatch = if line.dashed == Some(true) {
-            div().w(px(12.0)).h(px(3.0)).bg(rgb(tint))
-        } else {
-            div().w(px(12.0)).h(px(4.0)).rounded(px(2.0)).bg(rgb(tint))
-        };
-
-        div()
-            .when(
-                panel.id == crate::live_app_charts::RESIDENT_PANEL_ID,
-                |label| label.debug_selector(|| line.name.clone()),
-            )
-            .flex()
-            .items_center()
-            .gap(px(8.0))
-            .child(swatch.flex_shrink_0())
-            .child(div().flex_1().min_w_0().truncate().child(line.name.clone()))
-            .when_some(reading, |label, reading| {
-                label.child(
-                    div()
-                        .min_w_0()
-                        .max_w(gpui::relative(LEGEND_READING_SHARE))
-                        .truncate()
-                        .text_color(rgb(MUTED))
-                        .child(reading.to_owned()),
-                )
-            })
-            .into_any_element()
-    }
-}
-
-/// The key the page keeps a hidden line of `panel`, line `index`, under.
-pub(crate) fn chart_legend_key(panel: &Panel, index: usize) -> String {
-    let line = &panel.lines[index];
-    let identity = line.legend_id.as_ref().unwrap_or(&line.name);
-    format!("{}\t{identity}", panel.id)
-}
-
-/// A button of a chart card's heading, as tall as the heading and set in the muted small type.
-pub(crate) fn chart_head_button(id: String, label: &'static str) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(SharedString::from(id))
-        .role(gpui::Role::Button)
-        .aria_label(label)
-        .flex()
-        .items_center()
-        .justify_center()
-        .h(px(44.0))
-        .flex_shrink_0()
-        .rounded(px(5.0))
-        .text_size(px(11.0))
-        .line_height(px(16.5))
-        .text_color(rgb(MUTED))
-        .cursor_pointer()
-        .focusable()
-        .tab_stop(true)
-        .focus(crate::charts::focus_ring)
-        .hover(|style| style.bg(rgb(0x2c_2f_35)))
-        .child(label)
-}
-
-/// How wide each place of a chart's legend is, which holds a line's swatch, its name and its
-/// reading, so the legend wraps where its places do whatever names and readings fill them. A
-/// reading takes at most `LEGEND_READING_SHARE` of the place and the name the rest, and either
-/// is cut short where it is longer.
-const LEGEND_SLOT_WIDTH: f32 = 160.0;
-const LEGEND_READING_SHARE: f32 = 0.6;
-/// The height of a legend's line of text, and the room above and below it in its place.
-const LEGEND_LINE_HEIGHT: f32 = 20.0;
-const LEGEND_ENTRY_PADDING: f32 = 2.0;
-
-/// The most lines a chart of Apps draws: one in each App color, which the leading Apps and
-/// Other take, and the whole machine's line.
-const APP_LEGEND_SLOTS: usize = crate::live_projection::APP_COLORS.len() + 1;
-
-/// Reserve one legend row until the recording tells us how many channels to show.
-const FAN_LEGEND_SLOTS: usize = 2;
-
-/// How tall a chart's plot is.
-pub(crate) const PLOT_HEIGHT: f32 = 192.0;
-
-/// The places the legend of the chart `id` keeps when it draws `lines`. A chart of Apps keeps
-/// one for each line it can draw, since its readings name its Apps, the fan chart a row, and any
-/// other chart one for each of its lines.
-fn chart_legend_slots(id: &str, lines: usize) -> usize {
-    if id == crate::live_projection::FANS_ID {
-        return lines.max(FAN_LEGEND_SLOTS);
-    }
-    if is_app_chart(id) {
-        return lines.max(APP_LEGEND_SLOTS);
-    }
-
-    lines
-}
-
-/// A chart's legend, which wraps its places onto as many rows as they need.
-fn chart_legend_frame() -> gpui::Div {
-    div()
-        .flex()
-        .flex_wrap()
-        .gap_x(px(12.0))
-        .mt(px(2.0))
-        .text_size(px(12.0))
-        .line_height(px(LEGEND_LINE_HEIGHT))
-}
-
-/// The `empty` places after the lines of the chart `id`'s legend, each as large as a line's, so
-/// the legend is as tall as the lines its readings can draw.
-fn chart_legend_empty(id: &str, empty: usize) -> impl Iterator<Item = gpui::Div> + '_ {
-    assert!(empty <= APP_LEGEND_SLOTS);
-    (0..empty).map(move |slot| {
-        div()
-            .debug_selector(move || format!("chart-legend-empty:{id}:{slot}"))
-            .w(px(LEGEND_SLOT_WIDTH))
-            .h(px(LEGEND_LINE_HEIGHT + LEGEND_ENTRY_PADDING * 2.0))
-    })
-}
-
-/// The chart a card stands for while it has no readings to draw.
-pub(crate) struct AbsentChart {
-    pub(crate) id: &'static str,
-    pub(crate) title: &'static str,
-}
-
-/// The card of `chart` while it has no readings to draw, as tall as the chart, with `notice`
-/// saying why in place of the plot.
-pub(crate) fn absent_chart(chart: &AbsentChart, notice: String) -> gpui::Div {
-    let AbsentChart { id, title } = *chart;
-    div()
-        .flex_1()
-        .min_w_0()
-        .rounded(px(12.0))
-        .border_1()
-        .border_color(rgb(charts::LINE))
-        .bg(rgb(PANEL))
-        .px(px(12.0))
-        .py(px(8.0))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .min_h(px(44.0))
-                .text_size(px(14.0))
-                .line_height(px(21.0))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(title),
-        )
-        .child(plot_notice(notice).h(px(PLOT_HEIGHT)))
-        .child(div().h(px(crate::chart_axes::TIME_ROW_HEIGHT)))
-        .child(chart_legend_frame().children(chart_legend_empty(id, chart_legend_slots(id, 0))))
-}
-
-/// `notice` centred in a plot's place, which says why the plot has nothing to draw.
-pub(crate) fn plot_notice(notice: String) -> gpui::Div {
-    let selector = notice.clone();
-    div()
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(px(11.0))
-        .text_color(rgb(MUTED))
-        .child(div().debug_selector(move || selector).child(notice))
-}
-
-/// The most lines a chart's legend shows each line's reading for. Past it the legend names
-/// the lines alone, as the prototype's does, and the inspector holds the readings.
-const LEGEND_VALUE_LINES_MAX: usize = 4;
-
-pub(crate) struct ChartHelp {
-    text: String,
-    _cover: crate::live_plot_glide::Cover,
-}
-
-impl ChartHelp {
-    pub(crate) fn new(text: String, cx: &mut gpui::App) -> Self {
-        Self {
-            text,
-            _cover: crate::live_plot_glide::Cover::raise(cx),
-        }
-    }
 }
 
 fn chart_hover_second(
@@ -1238,76 +579,10 @@ fn chart_hover_fraction(
     Some(f32::from(position.x - rect.origin.x) / f32::from(rect.size.width))
 }
 
-/// The selected App's disk chart, one line of the bytes read and written together as the
-/// prototype draws it. A process group's disk chart keeps read and written apart.
-pub(crate) const APP_DISK_PANEL: &str = "live-app-disk";
-
-/// Which processes behind a point of a disk chart the readings knew the bytes of.
-pub(crate) enum DiskCoverage {
-    /// How many processes the readings knew the bytes of, and how many they did not.
-    Counted { measured: u64, unavailable: u64 },
-    /// Whether the readings missed the bytes of some process, where they keep no count of the
-    /// processes, as over a span of seconds, whose sums count each process once a second. Only
-    /// the files keep no such count.
-    Uncounted { partial: bool },
-}
-
-impl DiskCoverage {
-    /// Whether the point's bytes are a subtotal, the readings having missed some process's.
-    fn partial(&self) -> bool {
-        match self {
-            Self::Counted { unavailable, .. } => *unavailable > 0,
-            Self::Uncounted { partial } => *partial,
-        }
-    }
-}
-
-fn is_process_disk(panel: &Panel) -> bool {
-    matches!(
-        panel.id.as_str(),
-        APP_DISK_PANEL | crate::live_process_history::DISK_PANEL
-    )
-}
-
-/// Whether the chart `id` draws Apps, each on a line of its own beside Other.
-fn is_app_chart(id: &str) -> bool {
-    crate::live_app_charts::Metric::from_panel(id).is_some()
-        || id == crate::live_app_charts::RESIDENT_PANEL_ID
-}
-
-/// What every App of the chart by App `panel` reads added up at `index`: its lines but the
-/// dashed total of the whole Mac.
-fn app_chart_reading(panel: &Panel, index: Option<usize>) -> String {
-    let apps = (0..panel.lines.len()).filter(|line| panel.lines[*line].dashed != Some(true));
-    let mut total = None;
-    let mut incomplete = false;
-    let mut combined = false;
-    for line in apps {
-        combined |= chart_line_combined(panel, line, index);
-        incomplete |= chart_line_incomplete(panel, line, index);
-        if let Some(value) = chart_line_value(panel, line, index) {
-            total = Some(total.unwrap_or(0.0) + value);
-        }
-    }
-
-    total.map_or_else(
-        || "Unavailable".into(),
-        |total| {
-            let total = crate::live_projection::quantity_text(total, &panel.unit);
-            let scope = if incomplete { "subtotal" } else { "all Apps" };
-            let span = if combined { " combined" } else { "" };
-            format!("{total} {scope}{span}")
-        },
-    )
-}
-
-/// The cursor over a chart. A state timeline draws it dashed and always, as the prototype does,
-/// and a line chart draws it solid while the pointer is over it or a second is pinned.
+/// The cursor over a chart, while the pointer is over one or a second is pinned.
 fn chart_cursor(
     fraction: Option<f32>,
     hover: Option<Rc<crate::live_dashboard::ChartHover>>,
-    dashed: bool,
-    pointer: Option<gpui::Point<gpui::Pixels>>,
 ) -> impl IntoElement {
     canvas(
         |_, _, _| (),
@@ -1321,33 +596,10 @@ fn chart_cursor(
                 .and_then(|hover| hover.fraction.get())
                 .unwrap_or(fraction);
             let x = rect.origin.x + rect.size.width * fraction;
-            if !dashed {
-                if let Some(position) = pointer.filter(|position| rect.contains(position)) {
-                    window.paint_quad(fill(
-                        Bounds::new(
-                            point(rect.origin.x, position.y),
-                            size(rect.size.width, px(1.0)),
-                        ),
-                        charts::cursor_color(),
-                    ));
-                }
-                window.paint_quad(fill(
-                    Bounds::new(point(x, rect.origin.y), size(px(1.0), rect.size.height)),
-                    charts::cursor_color(),
-                ));
-                return;
-            }
-            let dash = px(3.0);
-            let mut top = rect.origin.y;
-            let bottom = rect.origin.y + rect.size.height;
-            while top < bottom {
-                let length = dash.min(bottom - top);
-                window.paint_quad(fill(
-                    Bounds::new(point(x, top), size(px(1.0), length)),
-                    charts::alpha(charts::TEXT, 0.7),
-                ));
-                top += dash * 2.0;
-            }
+            window.paint_quad(fill(
+                Bounds::new(point(x, rect.origin.y), size(px(1.0), rect.size.height)),
+                charts::cursor_color(),
+            ));
         },
     )
     .absolute()
@@ -1386,63 +638,6 @@ fn drag_input(
     )
 }
 
-impl Render for ChartHelp {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let text = self.text.clone();
-        div()
-            .debug_selector(move || text.clone())
-            .w(px(320.0))
-            .p(px(12.0))
-            .rounded(px(6.0))
-            .bg(rgb(PANEL))
-            .border_1()
-            .border_color(rgb(GRID))
-            .text_size(px(12.0))
-            .text_color(rgb(crate::charts::TEXT))
-            .font_family("Helvetica Neue")
-            .child(self.text.clone())
-    }
-}
-
-fn chart_reading(
-    panel: &Panel,
-    index: Option<usize>,
-    line_value: impl Fn(usize) -> Option<f32>,
-) -> String {
-    let value = if panel.id == "live-power-breakdown" {
-        line_value(0)
-            .zip(line_value(1))
-            .map(|(remainder, gpu)| remainder + gpu)
-    } else {
-        line_value(0)
-    };
-    if let Some(states) = &panel.states {
-        return states
-            .iter()
-            .enumerate()
-            .find(|(index, _)| value == Some(charts::number(*index)))
-            .map_or_else(|| "Unavailable".to_owned(), |(_, state)| state.clone());
-    }
-
-    let unit = if panel.id == "live-memory" {
-        "GiB app memory"
-    } else {
-        &panel.unit
-    };
-    let mut reading = line_reading(panel, value, unit);
-    if value.is_some() {
-        if chart_line_combined(panel, 0, index) {
-            reading.push_str(" combined");
-        }
-        if chart_line_incomplete(panel, 0, index)
-            || (panel.id == "live-power-breakdown" && chart_line_incomplete(panel, 1, index))
-        {
-            reading.push_str(" subtotal");
-        }
-    }
-    reading
-}
-
 fn chart_line_combined(panel: &Panel, line: usize, index: Option<usize>) -> bool {
     let (Some(line), Some(index)) = (panel.lines.get(line), index) else {
         return false;
@@ -1464,86 +659,6 @@ fn chart_line_value(panel: &Panel, line: usize, index: Option<usize>) -> Option<
         .lines
         .get(line)
         .and_then(|line| index.and_then(|index| line.values.get(index).copied().flatten()))
-}
-
-/// The value axes beside a plot `height` tall: the left axis, then any right-hand axes in
-/// order outward.
-struct PlotAxes {
-    leading: crate::chart_axes::AxisLabels,
-    trailing: Vec<crate::chart_axes::AxisLabels>,
-    height: f32,
-}
-
-/// The labels of each right-hand axis that a visible line reads on.
-fn trailing_axes(
-    panel: &Panel,
-    hidden: &[String],
-    scales: &charts::Scales,
-) -> Vec<crate::chart_axes::AxisLabels> {
-    let mut axes = Vec::new();
-    for axis in ["right1", "right2"] {
-        let visible = panel.lines.iter().any(|line| {
-            if hidden.contains(&line.name) {
-                return false;
-            }
-            line.axis.as_deref() == Some(axis)
-        });
-        if visible {
-            let scale = scales[axis];
-            axes.push(charts::axis_labels(scale, charts::axis_unit(panel, axis)));
-        }
-    }
-    axes
-}
-
-/// The value axes beside the plot. The headline reading left the card for the legend, as in
-/// the prototype, and the row's selectors keep naming the reading the plot shows.
-fn chart_plot_row(
-    id: &str,
-    reading: String,
-    mut axes: PlotAxes,
-    chart: gpui::AnyElement,
-    gutter: gpui::Pixels,
-) -> impl IntoElement {
-    axes.leading.width = gutter;
-    for labels in &mut axes.trailing {
-        labels.width = px(60.0);
-    }
-
-    let selector = format!("chart-reading:{id}:{reading}");
-    let height = px(axes.height);
-    div().debug_selector(|| selector).child(
-        div()
-            .debug_selector(|| reading)
-            .flex()
-            .child(charts::axis_column(
-                axes.leading,
-                height,
-                charts::AxisSide::Leading,
-            ))
-            .child(div().flex_1().min_w_0().child(chart))
-            .children(
-                axes.trailing
-                    .into_iter()
-                    .map(|labels| charts::axis_column(labels, height, charts::AxisSide::Trailing)),
-            ),
-    )
-}
-
-/// The target of the cell of a chart of states the pointer at `position` is on, which is the
-/// reading that reached the state the cell shows rather than the second under the pointer.
-fn chart_hover_state(
-    panel: &Panel,
-    bounds: Bounds<gpui::Pixels>,
-    position: gpui::Point<gpui::Pixels>,
-) -> Option<crate::live_hover::Target> {
-    // Every chart of a board reads the second under the pointer.
-    if panel.kind != "timeline" || panel.board.is_some() {
-        return None;
-    }
-    let reach = state_reach(panel, chart_hover_fraction(bounds, position)?)?;
-
-    Some(crate::live_hover::Target::of_peak(&reach.peak))
 }
 
 /// Inspects the hovered reading, else the selected second, else the newest reading.
@@ -1570,38 +685,6 @@ fn chart_inspection(panel: &Panel, index: Option<usize>) -> Inspection {
     }
 }
 
-fn line_reading(panel: &Panel, value: Option<f32>, unit: &str) -> String {
-    if let Some(states) = &panel.states {
-        if panel.kind == "timeline" {
-            // A timeline stores each state as its index among the panel's states.
-            let state = value
-                .and_then(|value| value.to_usize())
-                .and_then(|index| states.get(index));
-            return state.map_or_else(|| "Unavailable".into(), Clone::clone);
-        }
-    }
-    value.map_or_else(
-        || "Unavailable".into(),
-        |value| crate::live_projection::quantity_text(value, unit),
-    )
-}
-
-/// How far the cell at `fraction` across the plot of the chart of states `panel` reached, where a
-/// reading other than the one its point draws read the state the cell shows. A range moves the
-/// cells' positions and keeps every cell, so a cell is found by where it lies.
-fn state_reach(panel: &Panel, fraction: f32) -> Option<crate::data::LineReach> {
-    let cell = state_cell(panel, fraction)?;
-
-    panel
-        .lines
-        .first()?
-        .extremes
-        .as_ref()?
-        .get(cell)
-        .copied()
-        .flatten()
-}
-
 /// The cell of a chart of states whose position lies nearest `fraction`.
 fn state_cell(panel: &Panel, fraction: f32) -> Option<usize> {
     let positions = panel.positions.as_deref()?;
@@ -1621,68 +704,17 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn a_pointer_on_a_chart_of_states_takes_the_cell_nearest_it() {
-        // Goal: hovering a cell of a chart of states reads that cell rather than the next one.
-        // Method: a chart of three cells, and a pointer on each side of the middle between two.
-        let panel: Panel = serde_json::from_value(json!({
-            "id": "pressure", "title": "Pressure", "unit": "", "kind": "timeline", "lines": [],
-            "positions": [0.0, 0.5, 1.0]}))
-        .unwrap();
+    fn a_second_on_a_chart_of_states_takes_the_cell_nearest_it() {
+        // Goal: a second on a chart of states reads the cell it stands in and not the next one.
+        // Method: place three cells and find the one nearest to a place between the last two.
+        let panel = json!({
+            "id": "states", "title": "States", "unit": "", "lines": [],
+            "positions": [0.1, 0.5, 0.9]
+        });
+        let panel: Panel = serde_json::from_value(panel).unwrap();
 
         assert_eq!(state_cell(&panel, 0.6), Some(1));
         assert_eq!(state_cell(&panel, 0.9), Some(2));
-    }
-
-    #[test]
-    fn a_cell_whose_state_the_files_read_hovers_the_reading_that_read_it() {
-        // Goal: a hover of a cell of a chart of states names the reading that read the cell's
-        // state, which the files name by its run, part and tick (TASK-224.7 scenario 6).
-        // Method: a chart of states of two cells, each state read by a reading of the files, and
-        // hover each cell.
-        let mut panel: Panel = serde_json::from_value(json!({
-            "id": "pressure", "title": "Pressure", "unit": "", "kind": "timeline",
-            "lines": [{"name": "Pressure", "color": "#5794f2", "values": [1.0, 2.0]}],
-            "positions": [0.0, 1.0]}))
-        .unwrap();
-        let first = recording_files::read::ReadingName {
-            wall_second: 9_000,
-            run: [1; 16],
-            part: 0,
-            tick: 0,
-        };
-        let name = recording_files::read::ReadingName {
-            wall_second: 9_001,
-            run: [1; 16],
-            part: 0,
-            tick: 1,
-        };
-        panel.lines[0].extremes = Some(vec![
-            Some(crate::data::LineReach {
-                high: 1.0,
-                peak: first,
-            }),
-            Some(crate::data::LineReach {
-                high: 2.0,
-                peak: name,
-            }),
-        ]);
-        let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(400.0), px(200.0)));
-        let plot = charts::plot_bounds(bounds);
-        let at_edge = |x| point(x, plot.center().y);
-
-        let hovered = [plot.left(), plot.right() - px(1.0)]
-            .map(|x| chart_hover_state(&panel, bounds, at_edge(x)));
-
-        let seconds = hovered
-            .each_ref()
-            .map(|target| target.as_ref().map(|target| target.second));
-        assert_eq!(seconds, [Some(9_000), Some(9_001)]);
-        assert_eq!(
-            hovered[1]
-                .as_ref()
-                .and_then(crate::live_hover::Target::name),
-            Some(name)
-        );
     }
 
     #[test]
@@ -1691,7 +723,7 @@ mod tests {
         // Method: place readings on both sides of the plot and read the inspected index range.
         let panel = json!({
             "selectedIndex": 1, "positions": [-0.5, 0.2, 0.6, 1.2], "segments": [0, 0, 0, 0],
-            "id": "p", "title": "P", "unit": "%", "kind": "line",
+            "id": "p", "title": "P", "unit": "%",
             "lines": [{"name": "a", "color": "#fff", "values": [1.0, 2.0, 3.0, 4.0]}],
         });
         let mut panel: Panel = serde_json::from_value(panel).unwrap();
@@ -1713,7 +745,7 @@ mod tests {
         // chart with no lines and read the inspected index range.
         let panel = json!({
             "positions": [-0.5, 0.2, 0.6, 1.2], "segments": [0, 0, 0, 0],
-            "id": "p", "title": "P", "unit": "rpm", "kind": "line", "lines": [],
+            "id": "p", "title": "P", "unit": "rpm", "lines": [],
         });
         let mut panel: Panel = serde_json::from_value(panel).unwrap();
         panel.window = Some(crate::chart_axes::TimeWindow { first: 0, span: 60 });
@@ -1724,25 +756,5 @@ mod tests {
             (inspection.lower, inspection.selected, inspection.upper),
             (1, 2, 2)
         );
-    }
-
-    fn panel() -> Panel {
-        serde_json::from_value(json!({"id":"live-cpu","title":"CPU","kind":"line",
-            "unit":"%","lines":[],"positions":[0.998,0.999,0.9991],
-            "selectedIndex":2}))
-        .unwrap()
-    }
-
-    #[test]
-    fn every_chart_reads_small_rates_in_the_unit_that_keeps_their_digits() {
-        // Goal: a slow network rate reads as the prototype prints it rather than as 0.0 MB/s.
-        // Method: read sub-unit values through a network panel and a CPU panel.
-        let network: Panel = serde_json::from_value(json!({"id":"live-network",
-            "title":"Network","kind":"line","unit":"MB/s","lines":[]}))
-        .unwrap();
-        assert_eq!(line_reading(&network, Some(0.0143), "MB/s"), "14.3 kB/s");
-        assert_eq!(line_reading(&network, Some(2.5), "MB/s"), "2.5 MB/s");
-        assert_eq!(line_reading(&network, None, "MB/s"), "Unavailable");
-        assert_eq!(line_reading(&panel(), Some(42.0), "%"), "42%");
     }
 }

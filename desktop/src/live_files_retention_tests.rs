@@ -28,7 +28,7 @@ fn settings_in_a_window_the_files_draw_shows_the_period_their_recording_holds(
     // Method: save a period of two hours to a recording, open a window the recording's files
     // draw, open Settings and read the period it shows.
     let recording = recording_holding("files-retention-shown", 2 * HOUR_SECONDS);
-    let (page, mut context) = window_from_files_on(cx, "cpu", recording, MORNING + 3);
+    let (page, mut context) = window_from_files_on(cx, "everything", recording, MORNING + 3);
 
     page.update(&mut context, |page, cx| {
         page.open_settings(cx);
@@ -49,7 +49,7 @@ fn settings_in_a_window_the_files_draw_before_their_recording_exists_shows_a_day
     // Method: open a window the files of a recording that does not exist draw, open Settings, and
     // look for a day and for the notice of a period that did not read.
     let recording = recording_path("files-retention-absent");
-    let (page, mut context) = window_from_files_on(cx, "cpu", recording, MORNING + 3);
+    let (page, mut context) = window_from_files_on(cx, "everything", recording, MORNING + 3);
 
     open_settings(&page, &mut context);
 
@@ -67,7 +67,8 @@ fn a_period_chosen_in_a_window_the_files_draw_is_saved_to_their_recording(cx: &m
     // the amount through a click, and read the recording's period.
     let recording = recording_path("files-retention-saved");
     Recording::open(&recording).unwrap();
-    let (page, mut context) = window_from_files_on(cx, "cpu", recording.clone(), MORNING + 3);
+    let (page, mut context) =
+        window_from_files_on(cx, "everything", recording.clone(), MORNING + 3);
     open_settings(&page, &mut context);
 
     click(&mut context, "retention-increase");
@@ -87,7 +88,7 @@ fn settings_over_an_opened_recording_shows_its_period_and_offers_no_change(
     // recording draw, open Settings, and look for the period and for each control.
     let shown = recording_holding("files-retention-opened-shown", DAY_SECONDS);
     let opened = recording_holding("files-retention-opened", 2 * HOUR_SECONDS);
-    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 3);
+    let (page, mut context) = window_from_files_on(cx, "everything", shown, MORNING + 3);
     open(&page, &mut context, opened);
 
     open_settings(&page, &mut context);
@@ -118,7 +119,7 @@ fn settings_over_an_opened_recording_whose_period_does_not_read_says_so_and_show
     let shown = recording_holding("files-retention-unread-shown", DAY_SECONDS);
     let opened = recording_holding("files-retention-unread-opened", 2 * HOUR_SECONDS);
     std::fs::write(opened.join("period"), b"abc").unwrap();
-    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 3);
+    let (page, mut context) = window_from_files_on(cx, "everything", shown, MORNING + 3);
     open(&page, &mut context, opened);
 
     open_settings(&page, &mut context);
@@ -143,7 +144,7 @@ fn settings_open_while_a_recording_opens_shows_the_period_the_opened_recording_h
     // recording that holds two hours, and look for each period.
     let shown = recording_holding("files-retention-reread-shown", DAY_SECONDS);
     let opened = recording_holding("files-retention-reread-opened", 2 * HOUR_SECONDS);
-    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 3);
+    let (page, mut context) = window_from_files_on(cx, "everything", shown, MORNING + 3);
     open_settings(&page, &mut context);
 
     open(&page, &mut context, opened);
@@ -166,7 +167,7 @@ fn a_click_on_controls_drawn_before_an_open_changes_nothing_in_the_opened_record
     // recording that holds two hours and click where the control was. Read both periods.
     let shown = recording_holding("files-retention-stale-shown", DAY_SECONDS);
     let opened = recording_holding("files-retention-stale-opened", 2 * HOUR_SECONDS);
-    let (page, mut context) = window_from_files_on(cx, "cpu", shown.clone(), MORNING + 3);
+    let (page, mut context) = window_from_files_on(cx, "everything", shown.clone(), MORNING + 3);
     open_settings(&page, &mut context);
     let increase = context.debug_bounds("retention-increase").unwrap();
 

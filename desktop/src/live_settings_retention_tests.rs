@@ -67,8 +67,8 @@ impl RetentionRoot {
     }
 
     fn page(&self, cx: &mut TestAppContext) -> InputHarness {
-        let mut harness = InputHarness::open_over(cx, "energy", self.path.clone());
-        harness.driver.click_control("navigation:settings");
+        let mut harness = InputHarness::open_over(cx, "power-dashboard", self.path.clone());
+        harness.driver.click_control("board-settings");
 
         harness
     }
@@ -94,10 +94,10 @@ fn opening_settings_shows_the_period_the_recording_holds(cx: &mut TestAppContext
     let root = RetentionRoot::holding(5_400);
     let mut harness = root.page(cx);
     assert!(harness.driver.reading_is_visible("retention:90:Minutes"));
-    harness.driver.click_control("navigation:overview");
+    harness.driver.click_control("board-tab-power-dashboard");
     root.save(2 * 3_600);
 
-    harness.driver.click_control("navigation:settings");
+    harness.driver.click_control("board-settings");
 
     assert!(harness.driver.reading_is_visible("retention:2:Hours"));
     harness.teardown();
@@ -186,8 +186,8 @@ fn changing_the_unit_states_the_same_period(cx: &mut TestAppContext) {
     let mut harness = root.page(cx);
 
     harness.driver.click_control("retention-unit:Hours");
-    harness.driver.click_control("navigation:overview");
-    harness.driver.click_control("navigation:settings");
+    harness.driver.click_control("board-tab-power-dashboard");
+    harness.driver.click_control("board-settings");
 
     assert!(harness.driver.reading_is_visible("retention:24:Hours"));
     assert_eq!(root.period_seconds(), DAY_SECONDS);
@@ -269,8 +269,8 @@ fn opening_settings_again_clears_the_notice_of_a_refused_save(cx: &mut TestAppCo
     harness.driver.click_control("retention-increase");
     root.allow_saves();
 
-    harness.driver.click_control("navigation:overview");
-    harness.driver.click_control("navigation:settings");
+    harness.driver.click_control("board-tab-power-dashboard");
+    harness.driver.click_control("board-settings");
 
     assert!(!harness.driver.reading_is_visible("retention-notice"));
     harness.teardown();
@@ -289,8 +289,8 @@ fn a_period_no_unit_states_reads_as_the_next_whole_minute(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-fn the_steppers_and_the_units_are_large_enough_to_touch(cx: &mut TestAppContext) {
-    // Goal: a control of the section can be hit by touch as well as by a pointer.
+fn the_steppers_and_the_units_are_large_enough_to_press(cx: &mut TestAppContext) {
+    // Goal: a control of the section is no smaller than the 24 points a pointer needs.
     // Method: measure one of each kind of control, which the section builds the same way.
     let root = RetentionRoot::new();
     let mut harness = root.page(cx);
@@ -306,21 +306,21 @@ fn the_steppers_and_the_units_are_large_enough_to_touch(cx: &mut TestAppContext)
         .debug_bounds("retention-unit:Minutes")
         .unwrap();
 
-    assert!(stepper.size.width >= px(44.0));
-    assert!(stepper.size.height >= px(44.0));
-    assert!(unit.size.width >= px(44.0));
-    assert!(unit.size.height >= px(44.0));
+    assert!(stepper.size.width >= px(24.0));
+    assert!(stepper.size.height >= px(24.0));
+    assert!(unit.size.width >= px(24.0));
+    assert!(unit.size.height >= px(24.0));
     harness.teardown();
 }
 
 #[gpui::test]
 fn the_amount_can_be_raised_from_the_keyboard(cx: &mut TestAppContext) {
     // Goal: every control of the section works without a pointer.
-    // Method: tab past the fan switch and the decrease button, and press Enter.
+    // Method: tab past the decrease button and press Enter.
     let root = RetentionRoot::new();
     let mut harness = root.page(cx);
 
-    harness.driver.press("tab tab tab enter");
+    harness.driver.press("tab tab enter");
     harness.driver.release_settings_key("enter");
 
     assert!(harness.driver.reading_is_visible("retention:2:Days"));

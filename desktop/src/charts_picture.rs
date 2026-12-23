@@ -10,16 +10,16 @@ use objc2_app_kit::{
 };
 use objc2_core_foundation::{CFRetained, CGFloat, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
-    CGBitmapContextCreate, CGBitmapContextCreateImage, CGColorSpace, CGContext, CGGradient,
-    CGGradientDrawingOptions, CGImage, CGImageAlphaInfo, CGImageByteOrderInfo, CGLineJoin,
+    CGBitmapContextCreate, CGBitmapContextCreateImage, CGColorSpace, CGContext, CGImage,
+    CGImageAlphaInfo, CGImageByteOrderInfo, CGLineJoin,
 };
 use objc2_foundation::{NSDictionary, NSString};
 
-use super::trace::{self, Outline};
+use super::trace;
 use super::{
-    Curve, CurveLook, CurveReading, DOT_RADIUS, Inspection, LeftEdge, Panel, Scales, Shade, alpha,
+    Curve, CurveLook, CurveReading, DOT_RADIUS, Inspection, LeftEdge, Panel, RunPoint, Scale, alpha,
 };
-use crate::chart_axes::TimeLook;
+use crate::chart_axes::{TIME_LABEL_COLOR, TIME_LABEL_SIZE};
 
 /// The widest and tallest a picture gets, in pixels, which is Metal's own limit for a layer.
 const PICTURE_PIXELS_MAX: usize = 16_384;
@@ -40,9 +40,8 @@ pub(crate) struct Spaces {
 pub(crate) struct Subject<'a> {
     pub panel: &'a Panel,
     pub inspection: Inspection,
-    pub hidden: &'a [String],
     pub edge: &'a LeftEdge,
-    pub scales: &'a Scales,
+    pub scale: Scale,
     /// The time grid's lines, each as its share of the plot's width.
     pub grid: &'a [(f32, u64)],
 }
@@ -89,9 +88,13 @@ pub(crate) fn picture(
     let context = &*context;
     CGContext::set_line_join(Some(context), CGLineJoin::Round);
 
-    let ink = super::GridInk::of(subject.panel).time;
-    grid(context, subject.grid, ink, canvas);
-    curves(context, subject, canvas, spaces);
+    grid(
+        context,
+        subject.grid,
+        gpui::rgb(super::board::GRID_TIME),
+        canvas,
+    );
+    curves(context, subject, canvas);
 
     CGBitmapContextCreateImage(Some(context))
 }
@@ -99,7 +102,7 @@ pub(crate) fn picture(
 /// Draws each label centered in its share of the plot's width, in one row `LABEL_LINE` tall that
 /// reaches `LABELS_MARGIN` past `canvas` on both sides.
 pub(crate) fn labels_picture(
-    (labels, look): (&[(f32, String)], TimeLook),
+    labels: &[(f32, String)],
     canvas: Canvas,
     spaces: &Spaces,
 ) -> Option<CFRetained<CGImage>> {
@@ -126,17 +129,17 @@ pub(crate) fn labels_picture(
     NSGraphicsContext::setCurrentContext(Some(&drawing));
     for (share, text) in labels.iter().take(64) {
         let center = LABELS_MARGIN + canvas.lead + canvas.plot.width * *share;
-        label((text, look), center, canvas.scale);
+        label(text, center, canvas.scale);
     }
     NSGraphicsContext::restoreGraphicsState_class();
 
     CGBitmapContextCreateImage(Some(context))
 }
 
-fn label((text, look): (&str, TimeLook), center: Pixels, scale: f32) {
-    let size = CGFloat::from(look.size);
+fn label(text: &str, center: Pixels, scale: f32) {
+    let size = CGFloat::from(TIME_LABEL_SIZE);
     let font = NSFont::systemFontOfSize(size);
-    let [red, green, blue, opacity] = components(gpui::rgb(look.color).into());
+    let [red, green, blue, opacity] = components(gpui::rgb(TIME_LABEL_COLOR).into());
     let ink = NSColor::colorWithSRGBRed_green_blue_alpha(red, green, blue, opacity);
     // SAFETY: AppKit exports both names for the life of the process.
     let names = unsafe { [NSFontAttributeName, NSForegroundColorAttributeName] };
@@ -206,8 +209,8 @@ fn grid(context: &CGContext, ticks: &[(f32, u64)], ink: gpui::Rgba, canvas: Canv
 /// where they lie on the plot.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Content {
-    curves: Vec<(CurveLook, Pixels, Vec<CurveReading>)>,
-    scales: Scales,
+    curves: Vec<(CurveLook, Vec<CurveReading>)>,
+    scale: Scale,
     ticks: Vec<u64>,
 }
 
@@ -218,11 +221,11 @@ impl Content {
         let mut timed = true;
         each_curve(subject, canvas.bounds(), |look, curve| {
             timed = timed && curve.readings.len() == curve.points.len();
-            curves.push((look, curve.dash_phase, curve.readings));
+            curves.push((look, curve.readings));
         });
         timed.then(|| Self {
             curves,
-            scales: subject.scales.clone(),
+            scale: subject.scale,
             ticks: subject.grid.iter().map(|&(_, second)| second).collect(),
         })
     }
@@ -237,8 +240,7 @@ fn each_curve(
         subject.panel,
         bounds,
         subject.inspection,
-        subject.hidden,
-        subject.scales,
+        subject.scale,
         |line, values, geometry| {
             let look = CurveLook::of(line, subject.panel);
             subject
@@ -250,16 +252,16 @@ fn each_curve(
     );
 }
 
-fn curves(context: &CGContext, subject: &Subject<'_>, canvas: Canvas, spaces: &Spaces) {
+fn curves(context: &CGContext, subject: &Subject<'_>, canvas: Canvas) {
     let bounds = canvas.bounds();
     each_curve(subject, bounds, |look, curve| {
         match curve.points.as_slice() {
             [] => {}
             [point] => dot(context, look, point.top),
             points => {
-                let outline = trace::outline(look, points, bounds.right(), curve.dash_phase);
-                area(context, look, &outline, bounds, spaces);
-                stroke(context, look, &outline, curve.dash_phase);
+                let outline = trace::outline(look, points, bounds.right());
+                area(context, look, &outline);
+                stroke(context, look, &outline);
             }
         }
     });
@@ -277,75 +279,27 @@ fn dot(context: &CGContext, look: CurveLook, center: Point<Pixels>) {
     );
 }
 
-/// The area fades down the whole plot, as `curve_fill` fades the window's own, or keeps one color.
-fn area(
-    context: &CGContext,
-    look: CurveLook,
-    outline: &Outline,
-    bounds: Bounds<Pixels>,
-    spaces: &Spaces,
-) {
-    if look.dashed || look.opacity <= 0.0 {
+fn area(context: &CGContext, look: CurveLook, outline: &[RunPoint]) {
+    if look.opacity <= 0.0 {
         return;
     }
 
-    trail(context, outline.points.iter().map(|sample| sample.top));
-    for sample in outline.points.iter().rev() {
+    trail(context, outline.iter().map(|sample| sample.top));
+    for sample in outline.iter().rev() {
         line_to(context, sample.bottom);
     }
     CGContext::close_path(Some(context));
-    let [top, bottom] = match look.shade {
-        Shade::Flat => {
-            // Core Graphics works out a gradient for every pixel, even between equal colors.
-            fill_color(context, alpha(look.tint, look.opacity).into());
-            CGContext::fill_path(Some(context));
-            return;
-        }
-        Shade::FadingDown => [look.opacity, 0.0],
-        Shade::FadingUp => [0.0, look.opacity],
-    };
-    let stops = [top, bottom].map(|opacity| components(alpha(look.tint, opacity).into()));
-    // SAFETY: The array holds four components for each of the two colors the count names, and
-    // null locations spread them evenly.
-    let gradient = unsafe {
-        CGGradient::with_color_components(
-            Some(&spaces.colors),
-            stops.as_flattened().as_ptr(),
-            std::ptr::null(),
-            stops.len(),
-        )
-    };
-
-    CGContext::save_g_state(Some(context));
-    CGContext::clip(Some(context));
-    CGContext::draw_linear_gradient(
-        Some(context),
-        gradient.as_deref(),
-        place(bounds.origin),
-        place(bounds.bottom_left()),
-        CGGradientDrawingOptions::empty(),
-    );
-    CGContext::restore_g_state(Some(context));
+    fill_color(context, alpha(look.tint, look.opacity).into());
+    CGContext::fill_path(Some(context));
 }
 
-fn stroke(context: &CGContext, look: CurveLook, outline: &Outline, dash_phase: Pixels) {
+fn stroke(context: &CGContext, look: CurveLook, outline: &[RunPoint]) {
     let color = components(gpui::rgb(look.ink).into());
     // SAFETY: The stroke's color space has three components, and an opacity follows them.
     unsafe { CGContext::set_stroke_color(Some(context), color.as_ptr()) };
     CGContext::set_line_width(Some(context), CGFloat::from(look.width));
-    let pattern = [trace::DASH, trace::GAP].map(CGFloat::from);
-    let count = if look.dashed { pattern.len() } else { 0 };
-    // SAFETY: The count names no more lengths than the pattern holds.
-    unsafe {
-        CGContext::set_line_dash(
-            Some(context),
-            CGFloat::from(f32::from(dash_phase)),
-            pattern.as_ptr(),
-            count,
-        );
-    }
 
-    trail(context, outline.points.iter().map(|sample| sample.top));
+    trail(context, outline.iter().map(|sample| sample.top));
     CGContext::stroke_path(Some(context));
 }
 

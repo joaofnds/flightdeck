@@ -81,7 +81,7 @@ Version program associations at the observation where evidence changes. Pin live
 
 ### B5. Keep exact selections and missing data honest · 5–10 days (A04, A05, P03, P04, P10)
 
-**Reproduced.** Two equal-duration ticks in one run and part shared a wall second. One spent 100% of a core and the other 0%. [Both named rankings](../recording_files/src/read.rs#L411) returned **50%**, open and sealed. This is documented aggregation exposed as an [individual reading](../desktop/src/live_files_rankings.rs#L23). Keep a full run, part and tick key for inspection. Label combined intervals explicitly.
+**Reproduced.** Two equal-duration ticks in one run and part shared a wall second. One spent 100% of a core and the other 0%. [Both named rankings](../recording_files/src/read.rs#L411) returned **50%**, open and sealed. This is documented aggregation exposed as an [individual reading](https://github.com/joaofnds/flightdeck/blob/ab072fd549bc973bd838aa2511a62bbdf9ed3dcf/desktop/src/live_files_rankings.rs#L23). Keep a full run, part and tick key for inspection. Label combined intervals explicitly.
 
 All process energy withheld produced an unknown ranked value but **0 W** through the [Other calculation](../recording_files/src/read/apps/points.rs#L131) used by the [Process power card](../desktop/src/live_files_apps.rs#L383). A measured zero produced the same total. An empty set of network deltas with elapsed time returned [0 B/s](../recording_files/src/lines.rs#L552).
 

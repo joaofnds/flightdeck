@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::ops::Range;
 use std::sync::Arc;
@@ -6,12 +7,13 @@ use recording_files::apps::KeyKind;
 use recording_files::level::Level;
 use serde_json::{Value, json};
 
-use super::super::tests::{MORNING, app_chosen, wall_second};
+use super::super::tests::{MORNING, newest_chosen, wall_second};
 use super::super::{FilesChart, Laid};
 use super::Ranked;
 use crate::data::Panel;
+#[cfg(feature = "automation")]
+use crate::live_dashboards::EVERYTHING_ROUTE;
 use crate::live_graphs::Dashboard;
-use crate::live_projection::EVERYTHING_ROUTE;
 use crate::live_projection::files_projection::tests::recording_path;
 use crate::time_range;
 
@@ -62,10 +64,7 @@ impl Board {
     fn read(&mut self, length: u64) {
         let laid = Laid::Newest(time_range::Range::Last(length));
         let now = wall_second(self.end);
-        let read = self
-            .chart
-            .read(EVERYTHING_ROUTE, laid, now, &app_chosen(None));
-        read.unwrap();
+        self.chart.read(laid, now, &newest_chosen()).unwrap();
     }
 
     fn panel(&self, id: &str) -> &Panel {
@@ -307,7 +306,7 @@ fn a_range_of_seconds_asks_for_the_graphs_out_of_view_too() {
     ];
     let mut board = Board::open("owners-view", 30, &graphs, |_| ALPHA.into());
     let shown = std::iter::once("faults".to_owned()).collect();
-    board.chart.window.drew(EVERYTHING_ROUTE, shown);
+    board.chart.window.shown = Some(shown);
 
     board.read(20);
 
@@ -326,7 +325,7 @@ fn a_graph_left_off_the_page_asks_nothing() {
     let mut board = Board::open("owners-unplaced", 30, &graphs, |_| ALPHA.into());
     board.chart.placed.remove("calls");
     let shown = std::iter::once("faults".to_owned()).collect();
-    board.chart.window.drew(EVERYTHING_ROUTE, shown);
+    board.chart.window.shown = Some(shown);
 
     board.read(20);
 
@@ -343,7 +342,7 @@ fn a_graph_added_after_a_read_of_every_graph_is_read_for() {
     board.read(20);
 
     let shown = std::iter::once("faults".to_owned()).collect();
-    board.chart.window.drew(EVERYTHING_ROUTE, shown);
+    board.chart.window.shown = Some(shown);
 
     assert!(!board.chart.read_for_layout());
 }
@@ -369,18 +368,18 @@ fn a_range_of_another_length_forgets_whom_the_last_one_drew() {
 #[test]
 fn a_page_left_while_its_graphs_wait_asks_for_no_further_read() {
     // Goal: moving on from a board before it ranked anyone leaves no page that reads for ever.
-    // Method: read a graph of its own question once in a window, and then another page.
+    // Method: read a graph of its own question once in a window, and then a dashboard
+    // without it.
     let graph = json!({"id": "faults", "title": "Faults", "reading": "faults", "by": "app"});
     let mut board = Board::open("owners-left", 30, &[graph], |_| ALPHA.into());
     board.chart.wake_with(Arc::new(|| {}));
     board.read(20);
     assert!(board.chart.owners.awaited);
 
-    let laid = Laid::Newest(time_range::Range::Last(20));
-    let now = wall_second(board.end);
-    let read = board.chart.read("cpu", laid, now, &app_chosen(None));
+    board.chart.placed.clear();
+    board.chart.window.shown = Some(BTreeSet::new());
+    board.read(20);
 
-    assert_eq!(read, Ok(true));
     assert!(!board.chart.owners.awaited);
 }
 

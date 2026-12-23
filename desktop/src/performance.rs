@@ -9,7 +9,6 @@ pub struct Options {
     pub preferences: Option<std::path::PathBuf>,
     /// The page `--page` named, which opens over the page the user left open.
     pub named_page: Option<String>,
-    pub hardware: bool,
     /// The minutes `--minutes` named, if any.
     pub named_minutes: Option<u16>,
     pub seconds: Option<u32>,
@@ -40,7 +39,6 @@ impl Options {
             files: None,
             preferences: None,
             named_page: None,
-            hardware: false,
             named_minutes: None,
             seconds: None,
             control: None,
@@ -153,7 +151,6 @@ impl Options {
             "--page" => {
                 self.named_page = Some(value("--page needs a route")?.clone());
             }
-            "--hardware" => self.hardware = true,
             "--control" => {
                 self.control = Some(value("--control needs a socket path")?.into());
             }
@@ -240,7 +237,7 @@ fn path_resolved(path: &std::path::Path) -> Result<std::path::PathBuf, String> {
 /// Prints the flags and ends the process, as `--help` asks.
 fn parse_argument_help() -> ! {
     println!(
-        "flightdeck [--files PATH] [--page ROUTE] [--minutes 15|60] [--hardware]\n\
+        "flightdeck [--files PATH] [--page ROUTE] [--minutes 15|60]\n\
          [--preferences FOLDER] (with --files)\n\
          [--seconds 1..1800] (with --files)\n\
          [--control SOCKET] (with --files; automation builds: hidden window, socket commands)"
@@ -275,7 +272,8 @@ mod tests {
         // something, which runs in place.
         // Method: parse no arguments, then one.
         let bare = Options::parse_arguments(&[]).unwrap();
-        let named = Options::parse_arguments(&["--page".to_owned(), "cpu".to_owned()]).unwrap();
+        let named = Options::parse_arguments(&["--page".to_owned(), "memory-dashboard".to_owned()])
+            .unwrap();
 
         assert!(bare.bare);
         assert!(!named.bare);
@@ -305,12 +303,11 @@ mod tests {
     }
 
     agent_refused_with! {
-        an_agent_with_a_page_is_refused: ["--agent-register", "--page", "cpu"];
+        an_agent_with_a_page_is_refused: ["--agent-register", "--page", "memory-dashboard"];
         an_agent_with_minutes_is_refused: ["--agent", "--minutes", "15"];
-        an_agent_with_the_hardware_view_is_refused: ["--agent", "--hardware"];
         an_agent_with_a_timed_run_is_refused: ["--agent", "--seconds", "5"];
         an_agent_with_files_and_a_page_is_refused:
-            ["--agent", "--files", "/scratch/f", "--page", "cpu"];
+            ["--agent", "--files", "/scratch/f", "--page", "memory-dashboard"];
         an_unregistering_with_files_is_refused: ["--agent-unregister", "--files", "/scratch/f"];
     }
 
@@ -573,7 +570,7 @@ mod tests {
             "--seconds",
             "1800",
             "--page",
-            "overview",
+            "everything",
             "--files",
             "/scratch/f",
         ]

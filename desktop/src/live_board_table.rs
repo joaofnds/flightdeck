@@ -11,6 +11,7 @@ use num_traits::ToPrimitive;
 #[cfg(feature = "automation")]
 use serde_json::{Value, json};
 
+use crate::chart_axes::clock;
 use crate::charts;
 use crate::live_board::{COLUMNS_MEASURED, Column, MODULE_RADIUS, Module, Sort, ink};
 use crate::live_chart_view::board_view::{board_notice, module_heading};
@@ -18,10 +19,9 @@ use crate::live_chart_view::edit_view::REMOVE_ROOM;
 use crate::live_dashboard::{LiveDashboard, Wanted};
 use crate::live_dashboards::{DASHBOARDS, Left, Shipped};
 use crate::live_graphs::{Dashboard, shipped};
-use crate::live_presentation::clock;
+use crate::live_icons::{Icon, icon};
 use crate::live_projection::{AppKeyed, BoardApp, BoardTable, Opened, TableListed};
 use crate::live_simple::flow::tint;
-use crate::live_views::chrome::{Icon, icon};
 use crate::native_input::{Field, TextInput};
 
 #[path = "live_board_table_rows.rs"]
@@ -712,14 +712,6 @@ pub(crate) fn rows_fade() -> Div {
         ))
 }
 
-#[cfg(feature = "automation")]
-impl BoardApp {
-    /// The App's key as the pages name it.
-    pub(crate) fn page_key(&self) -> crate::live_request::AppKey {
-        crate::live_dashboard::page_app_key(self.key.0, &self.key.1)
-    }
-}
-
 fn biggest(table: &BoardTable, column: Column) -> f64 {
     let owners = table.programs.as_ref().unwrap_or(&table.apps).iter();
     owners
@@ -736,20 +728,17 @@ fn program_word(opens: &Opened) -> Option<String> {
     };
     let executable = crate::live_request::app_key_bytes_hex(executable);
     Some(match app {
-        Some((kind, key)) => {
-            let app = crate::live_dashboard::page_app_key(*kind, key);
-            format!("{}/{executable}", crate::control::page::app_key_word(&app))
-        }
+        Some(app) => format!("{}/{executable}", crate::control::page::app_key_word(app)),
         None => executable,
     })
 }
 
 #[cfg(feature = "automation")]
 fn table_row_report(row: &TableRow, table: &BoardTable, opened: &[Opened]) -> Value {
-    let app = row.app(table).map(BoardApp::page_key);
+    let app = row.app(table);
     let opens = row.opens(table);
     let mut said = json!({
-        "app": app.map(|key| crate::control::page::app_key_word(&key)),
+        "app": app.map(|app| crate::control::page::app_key_word(&app.key)),
         "depth": row.depth,
         "opened": opens.as_ref().map(|opens| opened.contains(opens)),
         "program": opens.as_ref().and_then(program_word),

@@ -8,7 +8,7 @@ use recording_files::level::Level;
 use recording_files::read::{Points, Question};
 
 use super::{FilesChart, FilesError, Laid, LiveDashboard, Page, coarser};
-use crate::live_projection::{AppKeyed, BoardAsked, EVERYTHING_ROUTE, Shown, board_rankings};
+use crate::live_projection::{AppKeyed, BoardAsked, Shown, board_rankings};
 
 /// The least spans a range's owners are ranked over, where it has as many seconds.
 const RANKED_SPANS_MIN: u64 = 10;
@@ -111,9 +111,6 @@ impl FilesChart {
     /// What a read of the charts at `level` asks for the graphs that ask for themselves, and for
     /// the table beside its Apps.
     pub(super) fn board_questions(&self, level: Level) -> Vec<Question> {
-        if self.route != EVERYTHING_ROUTE {
-            return Vec::new();
-        }
         let shown = self.board_owners_shown(level);
         let mut questions = self.table_listed.questions();
         let graphs = self.owners.asked.questions(&self.graphs, shown);

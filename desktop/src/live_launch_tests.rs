@@ -67,10 +67,14 @@ fn options_of(arguments: &[&str]) -> Options {
 fn opens_the_window_on_the_page_the_launch_named() {
     // Goal: a page named with --page reaches the window, so it opens over the page kept.
     // Method: read the start of a launch that names a page and of one that names none.
-    let named = Options::parse_arguments(&["--page".to_owned(), "cpu".to_owned()]).unwrap();
+    let named =
+        Options::parse_arguments(&["--page".to_owned(), "memory-dashboard".to_owned()]).unwrap();
     let unnamed = Options::parse_arguments(&[]).unwrap();
 
-    assert_eq!(Some("cpu".to_owned()), start(&named, unused()).named_page);
+    assert_eq!(
+        Some("memory-dashboard".to_owned()),
+        start(&named, unused()).named_page
+    );
     assert_eq!(None, start(&unnamed, unused()).named_page);
 }
 
@@ -90,7 +94,7 @@ fn opens_the_window_at_the_range_the_launch_named() {
 #[test]
 fn a_launch_that_names_recording_files_hands_them_to_its_window() {
     // Goal: the files `--files` names reach the start of the window, which hands them to its
-    // page. The page's own tests show it draws Overview's CPU chart from them (TASK-224 AC #2).
+    // page. The page's own tests show it draws the processor graph from them (TASK-224 AC #2).
     // Method: read the start of a launch that names files.
     let named = options_of(&["--files", "/tmp/files"]);
 

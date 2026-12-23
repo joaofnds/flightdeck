@@ -18,19 +18,10 @@ pub struct Panel {
     pub id: String,
     pub title: String,
     pub unit: String,
-    pub kind: String,
     pub lines: Vec<Line>,
-    pub minimum: Option<f32>,
-    pub maximum: Option<f32>,
     pub stack: Option<bool>,
     pub fill: Option<f32>,
-    pub caption: Option<String>,
     pub help: Option<String>,
-    pub source: Option<String>,
-    pub quantities: Option<Vec<Vec<String>>>,
-    pub states: Option<Vec<String>>,
-    pub table_headings: Option<Vec<String>>,
-    pub table_rows: Option<Vec<Vec<String>>>,
     /// The wall-clock seconds the positions span, which puts each reading at its own second. A
     /// panel with none draws each reading on its own.
     #[serde(skip)]
@@ -39,15 +30,12 @@ pub struct Panel {
     /// with none holds a maximum by its second alone.
     #[serde(skip)]
     pub places: Option<Arc<[Peak]>>,
-    /// The stack's highest reading in the cut spans.
-    #[serde(skip)]
-    pub edge_total: Option<NamedReading<f64>>,
     /// Where the panel's readings are thinned, before which they stand further apart.
     #[serde(skip)]
     pub thinning: Option<Thinning>,
-    /// How the panel draws on a board, none on a page of its own.
+    /// How the panel draws.
     #[serde(skip)]
-    pub board: Option<crate::charts::board::BoardPlot>,
+    pub board: crate::charts::board::BoardPlot,
     /// The seconds between two of the panel's readings where none is missed: a tick for the
     /// readings of each tick, longer for reports the collector writes every few ticks, each of
     /// which names the second this app read it, the end of the seconds it covers. Thinned
@@ -63,8 +51,6 @@ pub struct Thinning {
     pub detail_first: u64,
     pub seconds: u64,
 }
-
-impl Thinning {}
 
 /// The highest reading each value of a line stands for, where it names it.
 pub type LineExtremes = Vec<Option<LineReach>>;
@@ -111,12 +97,6 @@ pub struct Line {
     pub values: Vec<Option<f32>>,
     pub stack: Option<bool>,
     pub negative: Option<bool>,
-    pub dashed: Option<bool>,
-    pub axis: Option<String>,
-    /// The name of the line whose values this one restates in another unit, so the two axes
-    /// mark the same heights.
-    pub follows: Option<String>,
-    pub unit: Option<String>,
     pub fill: Option<f32>,
     /// The lowest and highest reading each of `values` stands for, on the chart's own scale, where
     /// a value stands for more than itself. A stacked line's reach is the whole stack beneath it at

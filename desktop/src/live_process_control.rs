@@ -14,10 +14,10 @@ use super::{
 
 impl LiveDashboard {
     /// What the process search shows, null while the page shows none: the stretch it searches,
-    /// the text and the Apps it searches for, the controls it shows by the word that presses
+    /// the text it searches for, the controls it shows by the word that presses
     /// each, then its notice, or the results it lists, or the process picked from them.
     pub(crate) fn process_report(&self) -> Value {
-        let reads = self.incident.borrow();
+        let reads = self.process_reads.borrow();
         let Some(panel) = &reads.inspection else {
             return Value::Null;
         };
@@ -26,7 +26,6 @@ impl LiveDashboard {
             "interval": panel.interval(),
             "newest_hour_alone": panel.newest_alone,
             "search": panel.text,
-            "searched": panel.searched(),
             "controls": panel.report_controls(),
             "notice": null,
             "caption": null,
@@ -81,7 +80,6 @@ impl LiveDashboard {
     /// Presses the control `press` names, one the search shows.
     fn process_press_control(&mut self, press: &str, window: &mut Window, cx: &mut Context<Self>) {
         match press {
-            "all-groups" => self.process_all_groups(window, cx),
             "apps" => self.process_back(window, cx),
             "results" => self.process_results_back(window, cx),
             "retry" => self.process_retry(cx),
@@ -93,14 +91,14 @@ impl LiveDashboard {
     /// The controls the search shows, by the word that presses each, none while the page shows
     /// no search.
     fn process_press_controls(&self) -> Option<Vec<&'static str>> {
-        let reads = self.incident.borrow();
+        let reads = self.process_reads.borrow();
 
         Some(reads.inspection.as_ref()?.report_controls())
     }
 
     /// The index of the result the search lists under `key`, as page answers it.
     fn process_press_listed(&self, key: &str) -> Option<usize> {
-        let reads = self.incident.borrow();
+        let reads = self.process_reads.borrow();
         let panel = reads.inspection.as_ref()?;
         let Body::Results(matches) = panel.body() else {
             return None;
@@ -112,7 +110,7 @@ impl LiveDashboard {
     /// Leaves the search field holding `text`, as typing it there does.
     fn process_press_search(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let field = {
-            let reads = self.incident.borrow();
+            let reads = self.process_reads.borrow();
             reads.inspection.as_ref().map(|panel| panel.field.clone())
         };
         if let Some(field) = field {
@@ -129,7 +127,6 @@ impl Inspection {
             ("apps", true),
             ("results", self.results_back_shown()),
             ("whole-range", self.whole_range_available()),
-            ("all-groups", self.group.is_some()),
             ("retry", matches!(body, Body::Failed(_))),
         ];
 

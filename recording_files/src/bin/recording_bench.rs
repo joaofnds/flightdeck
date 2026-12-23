@@ -129,7 +129,7 @@ fn reads_counted() -> [u64; 2] {
     ]
 }
 
-/// The lines the Overview's charts draw (`overview` in `desktop/src/live_projection.rs`): CPU
+/// The lines of a page of whole-Mac charts, eighteen as a dashboard asks for at once: CPU
 /// activity, GPU activity, memory in use with the used memory its compressed line reaches,
 /// system power, disk and network throughput, memory pressure, the fans and the chip's
 /// temperature of the correlation chart, and the thermal state.
