@@ -362,7 +362,10 @@ mod tests {
         finish_observation();
         let calls = CALLS.load(Ordering::SeqCst);
 
-        eprintln!("warm_rust_allocator_calls_all_threads={calls}");
+        // The reporter's thread may still write its last line, which would split one written in
+        // parts.
+        let line = format!("warm_rust_allocator_calls_all_threads={calls}\n");
+        std::io::stderr().write_all(line.as_bytes()).unwrap();
         assert_eq!(0, calls);
         diagnostics::exit(0);
     }
