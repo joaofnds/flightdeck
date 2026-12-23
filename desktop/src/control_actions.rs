@@ -2,6 +2,7 @@
 //! calls, so a test or an agent opens a picker or sorts a table without finding the control on
 //! the screen.
 
+use std::io::Read;
 use std::rc::Rc;
 
 use gpui::{App, Bounds, Entity, Pixels, Point, Window, point, px};
@@ -25,6 +26,9 @@ use crate::live_settings::ANIMATE_FANS_DEFAULT;
 use crate::live_settings_retention::RetentionUnit;
 use crate::live_tables::PROCESS_GROUP_CHOICES_MAX;
 use crate::time_range::SHORTEST_SECONDS;
+
+/// The longest description of a dashboard read, many times what one of every graph takes.
+const DASHBOARD_BYTES_MAX: u64 = 64 << 10;
 
 /// Carries out the action `words` name, or the pointer input they name where they name no action.
 /// Refuses an action on the page while Settings or the process search stands in its place, since
@@ -84,6 +88,34 @@ pub(super) fn open_recording(
 
         Ok(dashboard.begin_recording(path.to_owned(), cx))
     })
+}
+
+/// Shows the dashboard the file at the path `line` names after the command's word describes, or
+/// answers why it can't. The path is absolute and the rest of the line, as `open_recording`'s is.
+pub(super) fn show_dashboard(
+    line: &str,
+    dashboard: &Entity<LiveDashboard>,
+    cx: &mut App,
+) -> Result<Value, String> {
+    let path = line.trim().strip_prefix("dashboard").unwrap_or("");
+    let path = std::path::Path::new(path.trim());
+    if !path.is_absolute() {
+        return Err("dashboard needs an absolute path".into());
+    }
+
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(DASHBOARD_BYTES_MAX + 1).read_to_string(&mut text))
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    if u64::try_from(text.len()).is_ok_and(|bytes| bytes > DASHBOARD_BYTES_MAX) {
+        return Err(format!(
+            "a dashboard's description has at most {DASHBOARD_BYTES_MAX} bytes"
+        ));
+    }
+
+    let described = crate::live_graphs::Dashboard::beside_shipped(&text)?;
+    dashboard.update(cx, |dashboard, cx| dashboard.board_show(described, cx));
+    Ok(Value::Null)
 }
 
 /// Carries out the action on a control of the page that `words` name.

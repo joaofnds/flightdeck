@@ -531,7 +531,10 @@ async fn respond_executed(
         result
     } else {
         cx.update(|window, cx| {
-            let result = execute(words, dashboard, window, cx);
+            let result = match words {
+                ["dashboard", ..] => actions::show_dashboard(line, dashboard, cx),
+                _ => execute(words, dashboard, window, cx),
+            };
             draw(dashboard, window, cx);
             result
         })
@@ -1082,6 +1085,7 @@ const HELP: &[&str] = &[
     "hovers",
     "show",
     "close",
+    "dashboard PATH",
     "minimize",
     "navigate ROUTE",
     "inspect SECOND",

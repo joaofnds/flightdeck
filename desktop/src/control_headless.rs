@@ -24,6 +24,9 @@ mod descriptors;
 pub(crate) use descriptors::descriptor_row;
 
 #[cfg(test)]
+#[path = "control_dashboard_tests.rs"]
+mod dashboard_tests;
+#[cfg(test)]
 #[path = "control_headless_tests.rs"]
 mod tests;
 
@@ -36,6 +39,7 @@ const ANSWER_POLLS_MAX: u32 = 200;
 /// process, and a command added to the window is refused here until this list names it.
 const COMMANDS: &[&str] = &[
     "chart",
+    "dashboard",
     "drag-range",
     "help",
     "hold",
@@ -49,6 +53,7 @@ const COMMANDS: &[&str] = &[
     "open-app",
     "open-ranked-app",
     "page",
+    "part",
     "pick-process-group",
     "picker",
     "process",

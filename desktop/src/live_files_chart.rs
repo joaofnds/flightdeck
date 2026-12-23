@@ -401,6 +401,14 @@ impl LiveDashboard {
         }
     }
 
+    /// Makes the next draw read the files, whatever the charts were last read for.
+    #[cfg(feature = "automation")]
+    pub(crate) fn files_chart_unread(&mut self) {
+        if let Some(chart) = &mut self.files_chart {
+            chart.opening_wake = true;
+        }
+    }
+
     /// Queue the latest controls. Wake the window to show pending selections.
     /// The worker requests another frame only when the answer changed.
     pub(crate) fn files_chart_read(&mut self, cx: &mut Context<Self>) -> bool {
@@ -1049,13 +1057,15 @@ impl LiveDashboard {
 
     /// The charts the files drew for the page shown, none where they draw none of its charts.
     /// Charts drawn for another page are none too, since `switch_route` draws the new page before
-    /// the files are read for it, and they wait for that read. So are charts whose last read
-    /// failed, since it left them read in part, and they wait for a read that succeeds.
+    /// the files are read for it, and they wait for that read. So are charts of another
+    /// dashboard, and charts whose last read failed, since it left them read in part.
     fn files_chart_shown(&self) -> Option<&FilesChart> {
         let route = self.files_page_route()?;
-        self.files_chart
-            .as_ref()
-            .filter(|chart| chart.route == route && chart.last_read == LastRead::Succeeded)
+        self.files_chart.as_ref().filter(|chart| {
+            chart.route == route
+                && Arc::ptr_eq(&chart.dashboard, &self.board.dashboard)
+                && chart.last_read == LastRead::Succeeded
+        })
     }
 
     /// Whether the files' last read for the page shown failed, so the page shows nothing it read

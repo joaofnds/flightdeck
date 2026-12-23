@@ -1,6 +1,7 @@
 //! The board, which draws each module where the layout places it and leaves out those scrolled out
 //! of view, so a tall board costs what its visible part costs.
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
     AnyElement, Bounds, Context, Div, IntoElement, Pixels, SharedString, div, point, prelude::*,
@@ -64,6 +65,20 @@ impl LiveDashboard {
             && !self.inspecting_processes()
     }
 
+    /// Shows `dashboard` in place of the one the page shows. Its charts wait for a read, as those
+    /// of a page just turned to do.
+    #[cfg(feature = "automation")]
+    pub(crate) fn board_show(
+        &mut self,
+        dashboard: crate::live_graphs::Dashboard,
+        cx: &mut Context<Self>,
+    ) {
+        self.board.dashboard = Arc::new(dashboard);
+        self.files_chart_unread();
+        self.submit();
+        cx.notify();
+    }
+
     /// Notes how far the page is scrolled before its list draws the board, since the list cannot
     /// be asked while it draws.
     pub(crate) fn board_measure_scroll(&mut self) {
@@ -88,10 +103,7 @@ impl LiveDashboard {
             .relative()
             .w_full()
             .h(board_height(&modules))
-            .font_features(gpui::FontFeatures(std::sync::Arc::new(vec![(
-                "tnum".into(),
-                1,
-            )])))
+            .font_features(gpui::FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
             .text_size(px(12.0))
             .line_height(px(LABEL_LINE))
             .text_color(rgb(ink::TEXT))
@@ -562,6 +574,10 @@ pub(crate) fn module_heading(title: &str) -> Div {
 /// How long each point of `panel` on a plot `width` wide stands for, so a reading averaged over
 /// half a minute is not taken for the second it is drawn at.
 fn averages_text(panel: &Panel, width: Pixels) -> Option<String> {
+    if panel.lines.is_empty() {
+        return None;
+    }
+
     let seconds = charts::point_seconds(panel, width)?;
     Some(match seconds {
         1 => "every second".into(),
@@ -805,6 +821,8 @@ pub(crate) fn board_notice(text: &str, area: Bounds<Pixels>) -> Div {
         .flex()
         .items_center()
         .justify_center()
+        .text_center()
         .text_color(rgb(ink::VALUE))
-        .child(text.to_owned())
+        // Only a child narrower than its text wraps it.
+        .child(div().max_w_full().child(text.to_owned()))
 }

@@ -475,7 +475,7 @@ pub(super) fn open_job(
         Arc::new(Selection {
             reach_limit: chart.window.reach_limit,
             route,
-            dashboard: Arc::clone(&chart.dashboard),
+            dashboard: Arc::clone(&previous.dashboard),
             inspected: None,
             laid: Laid::Newest(range),
             app: None,

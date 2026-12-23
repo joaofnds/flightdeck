@@ -22,7 +22,7 @@ usage user_ns 500000000
 ";
 
 /// What the pages answer `line` with, a command they carry out.
-fn result(pages: &mut Pages, line: &str) -> Value {
+pub(super) fn result(pages: &mut Pages, line: &str) -> Value {
     let reply: Value = serde_json::from_str(&pages.answer(line)).unwrap();
     assert_eq!(reply["ok"], true, "{reply}");
 
@@ -215,6 +215,7 @@ page_command_cases! {
     answer_takes_table: ["navigate cpu"], "table live-cpu";
     answer_takes_line: [], "line live-cpu hidden Super";
     answer_takes_resize: [], "resize 1200 800";
+    answer_takes_part: ["navigate simple"], "part memory";
     answer_takes_picker: ["navigate apps"], "picker app";
     answer_takes_sort_apps: ["navigate apps", "picker app"], "sort-apps cpu";
     answer_takes_search_apps: ["navigate apps", "picker app"], "search-apps alpha";

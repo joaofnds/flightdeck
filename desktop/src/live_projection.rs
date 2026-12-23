@@ -28,7 +28,7 @@ pub const CORRELATION_ID: &str = "live-correlation";
 pub const OVERVIEW_PANELS_MAX: usize = 9;
 pub const ROUTE_PANELS_MAX: usize = 7;
 /// The charts of a board, few enough that the lookups of a chart by its id stay short.
-pub const BOARD_PANELS_MAX: usize = 16;
+pub const BOARD_PANELS_MAX: usize = crate::live_graphs::DASHBOARD_GRAPHS_MAX;
 const _: () = assert!(OVERVIEW_PRIMARY_PANELS < OVERVIEW_PANELS_MAX);
 const GIBIBYTE: f32 = 1_073_741_824.0;
 /// The most fans a chart of fan speeds draws, every fan a Mac's files may hold.

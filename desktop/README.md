@@ -333,6 +333,53 @@ target/debug/flightctl --recording /tmp/stated-recording \
 
 A build without the feature, as the bundle's is, refuses `--read`.
 
+### A dashboard from a description
+
+The Everything page draws what [src/live_board.json](src/live_board.json) describes.
+`dashboard PATH` shows another description there until the window closes, so a graph can be tried
+without a build. It works in a running app and over a saved recording:
+
+```sh
+cat > /tmp/mine.json <<'TEXT'
+{
+  "graphs": [
+    {"id": "waits", "title": "Disk waits", "lines": [
+      {"reading": "storage.read_mean_ms", "name": "Read"},
+      {"reading": "storage.write_mean_ms", "name": "Written"}]},
+    {"id": "wrong", "title": "Page errors", "reading": "page_errors"}
+  ],
+  "modules": [
+    {"show": "board-cpu", "column": 0, "row": 0, "columns": 7, "rows": 12},
+    {"show": "apps", "column": 7, "row": 0, "columns": 5, "rows": 18},
+    {"show": "waits", "column": 0, "row": 12, "columns": 4, "rows": 6},
+    {"show": "wrong", "column": 4, "row": 12, "columns": 3, "rows": 6}
+  ]
+}
+TEXT
+target/debug/flightctl --recording /tmp/stated-recording \
+  --command 'navigate everything' --command 'dashboard /tmp/mine.json' --command page
+```
+
+A module names what it shows, a graph's id or `apps` for the table, and where it stands on a grid of
+12 columns. A description may place the graphs Flightdeck ships by their ids, and gives its own ones
+other ids. A graph draws one of these:
+
+- One `reading` of the whole Mac, or up to three `lines` of one unit. `"mirrored": true` draws the
+  second of two below zero.
+- One `reading` of processes `"by": "app"`, stacked up to the `whole` Mac's reading, with at most
+  `apart` Apps on layers of their own.
+
+`facts` lists up to four readings of the whole Mac for the row under a graph, and `help` says what the
+graph shows. The names of the whole Mac's readings are those `line_of` takes in
+[src/live_files_projection.rs](src/live_files_projection.rs), where `storage.` and `battery.` start
+those of the disks and the battery and a number ends those the Mac has several of, such as
+`load_average.0`. Those of processes are `MEASURES` in
+[summary.rs](../recording_files/src/summary.rs). A reading's unit comes with it.
+
+A graph whose description is wrong says why in its place, and its `refused` in `page` says the same.
+A description that cannot be laid out, such as one where two modules overlap, is refused whole and
+leaves the page as it was.
+
 ### Controlled descriptor replay
 
 With `just desktop-automation`, check a single held process after it exits.

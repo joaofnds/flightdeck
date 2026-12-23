@@ -11,8 +11,10 @@ use serde_json::Value;
 use crate::live_board::{COLUMNS, Module, Place, Placed, tall};
 use crate::live_graph_readings::{MacReading, Units, measure_units};
 
-/// The most graphs a dashboard describes.
-pub(crate) const GRAPHS_MAX: usize = 16;
+/// The most graphs one description gives.
+const GRAPHS_MAX: usize = 16;
+/// The most graphs a dashboard has, those Flightdeck ships and its own.
+pub(crate) const DASHBOARD_GRAPHS_MAX: usize = 2 * GRAPHS_MAX;
 /// The most lines a graph draws, since a person can't follow more that cross.
 const LINES_MAX: usize = 3;
 /// The most facts the row under a graph has room for.
@@ -88,16 +90,29 @@ pub(crate) fn shipped() -> &'static Arc<Dashboard> {
 }
 
 impl Dashboard {
+    /// The dashboard `text` describes, which may place the graphs Flightdeck ships by their ids
+    /// alone. It keeps those it doesn't place, since the Simple page shows them.
+    #[cfg(feature = "automation")]
+    pub(crate) fn beside_shipped(text: &str) -> Result<Self, String> {
+        Self::beside(shipped().graphs.clone(), text)
+    }
+
     /// The dashboard `text` describes. A graph whose description is wrong says so in its place,
     /// and only a description that cannot be laid out is refused whole.
-    pub(crate) fn described(text: &str) -> Result<Self, String> {
+    fn described(text: &str) -> Result<Self, String> {
+        Self::beside(Vec::new(), text)
+    }
+
+    fn beside(mut graphs: Vec<Graph>, text: &str) -> Result<Self, String> {
         let described: DashboardDescribed =
             serde_json::from_str(text).map_err(|error| error.to_string())?;
         if described.graphs.len() > GRAPHS_MAX {
-            return Err(format!("A dashboard has at most {GRAPHS_MAX} graphs."));
+            return Err(format!(
+                "A dashboard describes at most {GRAPHS_MAX} graphs."
+            ));
         }
 
-        let mut graphs: Vec<Graph> = Vec::with_capacity(described.graphs.len());
+        assert!(graphs.len() + described.graphs.len() <= DASHBOARD_GRAPHS_MAX);
         for graph in &described.graphs {
             let graph = Graph::described(graph)?;
             if graph.id == TABLE || graphs.iter().any(|other| other.id == graph.id) {
@@ -196,6 +211,7 @@ impl Graph {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DashboardDescribed {
+    #[serde(default)]
     graphs: Vec<Value>,
     modules: Vec<ModuleDescribed>,
 }
