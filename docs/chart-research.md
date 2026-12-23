@@ -515,7 +515,11 @@ things follow, the last two by inference:
    - A chart by App is a stack of opaque layers with the whole Mac's reading as its top line. What
      no App accounts for is a layer of its own, so the stack never leaves part of the Mac out
      unsaid. The Apps' sum and the Mac's reading come from counters read a moment apart. Where the
-     Apps add up to more, the top line follows them.
+     Apps add up to more, the top line follows them, as the owner agreed on 2026-12-23, and so do
+     the Data table's highest reading and a second it holds. A range over an hour looks no second
+     up for the table, so there it gives the Mac's own highest, and none where the graph drew
+     higher. On a busy Mac the Apps' memory is above the Mac's most of the time, since a footprint
+     counts what macOS compressed or moved to swap, and the Mac's reading only what is in RAM.
    - One App can be singled out by a press on its name. Every chart by App then draws it as the lowest
      layer with all the others in gray over it, and its heading reads that App instead of the Mac.
      Only its own place at the bottom shows an App's shape, since a layer over others takes theirs.

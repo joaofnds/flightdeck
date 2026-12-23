@@ -236,13 +236,12 @@ impl OwnersDrawn {
         let mut panel = panels_panel(&self.specification, domain, &stack, coordinates)?;
         stack.owners().mark_combined(&mut panel, lines);
         for (line, reading) in panel.lines.iter_mut().zip(lines) {
+            line.owner = Some(crate::data::OwnerData::default());
             if self
                 .points
                 .iter()
-                .any(|(index, _)| measure(*index).name == reading.key)
+                .all(|(index, _)| measure(*index).name != reading.key)
             {
-                line.owner = Some(crate::data::OwnerData::default());
-            } else {
                 let key = line_of(reading.resource, &reading.key, reading.channel);
                 line.machine = key.map(|key| (key, reading.divisor));
             }

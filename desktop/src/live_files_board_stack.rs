@@ -19,7 +19,7 @@ use crate::charts::board::{BoardPlot, Limit};
 use crate::live_graphs::{Graph, Split};
 
 /// The key of the layer the whole Mac's reading leaves once every owner is taken from it.
-const NO_OWNER_KEY: &str = "no_owner";
+pub(in super::super) const NO_OWNER_KEY: &str = "no_owner";
 const OTHERS_COLOR: &str = "#6d7380";
 const NO_OWNER_COLOR: &str = "#454a55";
 const TOTAL_COLOR: &str = "#e9edf3";
@@ -196,20 +196,22 @@ pub(in super::super) struct StackObservations<'drawn> {
     everyone: bool,
 }
 
-/// The sum of the layers at one point and what the stack ends at, in the chart's unit.
+/// The sum of the layers at one point or in one tick, and what the stack ends at, in the chart's
+/// unit.
 #[derive(Clone, Copy)]
-struct StackPoint {
-    owners: Option<f32>,
-    total: Option<f32>,
+pub(in super::super) struct StackPoint {
+    pub(in super::super) owners: Option<f32>,
+    pub(in super::super) total: Option<f32>,
 }
 
 impl StackPoint {
     /// The Mac's reading comes from another counter read a moment apart, so the layers can pass it.
-    fn whole(self) -> Option<f32> {
-        Some(self.total?.max(self.owners?))
+    pub(in super::super) fn whole(self) -> Option<f32> {
+        let total = self.total?;
+        Some(self.owners.map_or(total, |owners| total.max(owners)))
     }
 
-    fn no_owner(self) -> Option<f32> {
+    pub(in super::super) fn no_owner(self) -> Option<f32> {
         Some((self.total? - self.owners?).max(0.0))
     }
 }
@@ -267,8 +269,7 @@ impl Observations for StackObservations<'_> {
 
         let (value, evidence) = self.owners.value(reading, index)?;
         if reading.stack == Some(false) {
-            let whole = point.whole().or(point.total);
-            return Ok((whole.map(|whole| whole * reading.divisor), evidence));
+            return Ok((point.whole().map(|whole| whole * reading.divisor), evidence));
         }
         // One that was not running used nothing, which the second's own reading shows.
         Ok((value.or_else(|| point.owners.map(|_| 0.0)), evidence))

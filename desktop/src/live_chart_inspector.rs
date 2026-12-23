@@ -8,7 +8,7 @@ use gpui::{
 use num_traits::ToPrimitive;
 
 use crate::chart_axes::{TimeWindow, clock};
-use crate::data::{LineExtremes, NamedReading, Panel, Peak};
+use crate::data::{Line, LineExtremes, NamedReading, Panel, Peak};
 use crate::live_board::{MODULE_RADIUS, ink};
 use crate::live_board_format::Format;
 use crate::live_controls::action;
@@ -608,6 +608,7 @@ fn chart_summaries(panel: &Panel, view: Option<TimeWindow>) -> Vec<SampleSummary
             assert!(line.values.len() <= crate::data::LIVE_SAMPLE_LIMIT);
             let mut sum = 0.0_f64;
             let mut maximum = None;
+            let mut drawn_highest = f64::NEG_INFINITY;
             let mut available = 0_u32;
             let mut partial = 0_u32;
             let mut total = 0_usize;
@@ -627,6 +628,7 @@ fn chart_summaries(panel: &Panel, view: Option<TimeWindow>) -> Vec<SampleSummary
                 }
                 if let Some(value) = value {
                     sum += f64::from(value);
+                    drawn_highest = drawn_highest.max(f64::from(value));
                     available += 1;
                     partial += u32::from(incomplete);
                 }
@@ -636,10 +638,7 @@ fn chart_summaries(panel: &Panel, view: Option<TimeWindow>) -> Vec<SampleSummary
                 let reading = chart_data_highest(panel, extremes, index, own, view, incomplete);
                 maximum = chart_data_higher(maximum, reading);
             }
-            maximum = match &line.owner {
-                Some(owner) => chart_data_named(None, owner.peak.as_ref(), view),
-                None => chart_data_named(maximum, line.edge_peak.as_ref(), view),
-            };
+            maximum = chart_summaries_highest(line, maximum, drawn_highest, view);
             // No App stands behind an empty Other apps to name a peak, and its zero is measured.
             if maximum.is_none() && available > 0 && sum == 0.0 {
                 maximum = Some(SampleMaximum {
@@ -663,6 +662,26 @@ fn chart_summaries(panel: &Panel, view: Option<TimeWindow>) -> Vec<SampleSummary
             }
         })
         .collect()
+}
+
+/// The highest reading of `line`, whose own readings reach `maximum` and which the chart drew as
+/// high as `drawn_highest`. A line by App answers with the reading looked up second by second.
+fn chart_summaries_highest(
+    line: &Line,
+    maximum: Option<SampleMaximum>,
+    drawn_highest: f64,
+    view: Option<TimeWindow>,
+) -> Option<SampleMaximum> {
+    let Some(owner) = &line.owner else {
+        return chart_data_named(maximum, line.edge_peak.as_ref(), view);
+    };
+    if owner.peak.is_some() || line.machine.is_none() {
+        return chart_data_named(None, owner.peak.as_ref(), view);
+    }
+
+    // The Mac's own highest is not the line's where the Apps' sum, which it follows, drew higher.
+    chart_data_named(maximum, line.edge_peak.as_ref(), view)
+        .filter(|maximum| maximum.value >= drawn_highest)
 }
 
 /// Whether the plot of `panel` paints its reading at `index`. A chart with no clock paints them

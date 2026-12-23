@@ -23,6 +23,9 @@ mod descriptors;
 pub(crate) use descriptors::descriptor_row;
 
 #[cfg(test)]
+#[path = "control_apps_over_mac_tests.rs"]
+mod apps_over_mac_tests;
+#[cfg(test)]
 #[path = "control_dashboard_tests.rs"]
 mod dashboard_tests;
 #[cfg(test)]

@@ -4,9 +4,14 @@ use std::ops::Range;
 
 use num_traits::ToPrimitive;
 use recording_files::level::Level;
+use recording_files::lines::Line;
 use recording_files::read::{High, OwnerReading, ReadingName};
 
-use super::{OwnerLine, Owners, OwnersDrawn, Panel, Points, ReadError, measure, owner_line};
+use super::board::{NO_OWNER_KEY, StackPoint};
+use super::{
+    OwnerLine, OwnerPoints, Owners, OwnersDrawn, Panel, Points, ReadError, Reading, measure,
+    owner_line,
+};
 use crate::data::{NamedReading, OwnerData};
 
 #[derive(Clone, Copy, Default)]
@@ -77,14 +82,17 @@ impl OwnersDrawn {
         assert_eq!(exact.level(), Level::Second);
         for &(index, _) in &self.points {
             let mut readings = vec![Readings::default(); self.rows()];
-            self.observe_tick(exact, index, name, &mut readings)?;
+            let everyone = self.observe_tick(exact, index, name, &mut readings)?;
+            let read = (0..exact.count()).find(|&index| exact.place(index).name() == *name);
+            if let Some(read) = read {
+                self.observe_stack((exact, read), everyone, &mut readings);
+            }
 
             for (line, reading) in panel.lines.iter_mut().zip(&self.specification.lines) {
-                if reading.key == measure(index).name
+                if let Some((row, divisor)) = self.row_of(reading, measure(index).name)
                     && let Some(data) = &mut line.owner
                 {
-                    let row = &readings[self.row(owner_line(reading))];
-                    data.selected = row.on_chart(reading.divisor).latest;
+                    data.selected = readings[row].on_chart(divisor).latest;
                 }
             }
         }
@@ -99,9 +107,10 @@ impl OwnersDrawn {
         }
 
         let measures: Vec<_> = self.points.iter().map(|(measure, _)| *measure).collect();
+        let mac: Vec<_> = self.mac().map(|(_, line)| line).into_iter().collect();
         Some(match &self.owners {
-            Owners::Apps => Points::with_apps(&[], &measures),
-            Owners::Asked(question) => Points::new(&[]).asking(question.clone()),
+            Owners::Apps => Points::with_apps(&mac, &measures),
+            Owners::Asked(question) => Points::new(&mac).asking(question.clone()),
         })
     }
 
@@ -134,49 +143,95 @@ impl OwnersDrawn {
                     continue;
                 }
 
-                let Some(place) = owners.index_at(name.wall_second) else {
-                    continue;
+                let repeated = |place| {
+                    owners.ticks(place) > 1
+                        || (index > 0 && exact.wall_second(index - 1) == name.wall_second)
+                        || (index + 1 < exact.count()
+                            && exact.wall_second(index + 1) == name.wall_second)
                 };
-                let repeated = owners.ticks(place) > 1
-                    || (index > 0 && exact.wall_second(index - 1) == name.wall_second)
-                    || (index + 1 < exact.count()
-                        && exact.wall_second(index + 1) == name.wall_second);
-                if repeated {
-                    self.observe_tick(exact, measure, &name, &mut readings)?;
-                    continue;
-                }
-
-                let lines = (0..self.keys.len()).map(OwnerLine::Drawn);
-                for line in lines.chain([OwnerLine::Other, OwnerLine::Everyone]) {
-                    if let Some(value) = owners.value(place, line) {
-                        let partial = owners.evidence(place, line).incomplete();
-                        readings[self.row(line)].observe(&name, value, partial);
+                let everyone = match owners.index_at(name.wall_second) {
+                    None => None,
+                    Some(place) if repeated(place) => {
+                        self.observe_tick(exact, measure, &name, &mut readings)?
                     }
-                }
+                    Some(place) => self.observe_point((owners, place), &name, &mut readings),
+                };
+                self.observe_stack((exact, index), everyone, &mut readings);
             }
 
             for (line, reading) in panel.lines.iter_mut().zip(&self.specification.lines) {
-                if reading.key != key {
-                    continue;
+                if let Some((row, divisor)) = self.row_of(reading, key) {
+                    line.owner = Some(readings[row].on_chart(divisor));
                 }
-
-                let row = &readings[self.row(owner_line(reading))];
-                line.owner = Some(row.on_chart(reading.divisor));
             }
         }
 
         Ok(())
     }
 
+    /// Observes what each line of the owners read at the point `place`, which stands for the tick
+    /// `name` alone, and answers what everyone together read.
+    fn observe_point(
+        &self,
+        (owners, place): (&OwnerPoints, usize),
+        name: &ReadingName,
+        readings: &mut [Readings],
+    ) -> Option<f64> {
+        let lines = (0..self.keys.len()).map(OwnerLine::Drawn);
+        for line in lines.chain([OwnerLine::Other, OwnerLine::Everyone]) {
+            if let Some(value) = owners.value(place, line) {
+                let partial = owners.evidence(place, line).incomplete();
+                readings[self.row(line)].observe(name, value, partial);
+            }
+        }
+        owners.value(place, OwnerLine::Everyone)
+    }
+
+    /// Observes what a stack that ends at the whole Mac's reading drew of the tick at `index` of
+    /// `exact`, in which everyone together read `everyone`.
+    fn observe_stack(
+        &self,
+        (exact, index): (&Points, usize),
+        everyone: Option<f64>,
+        readings: &mut [Readings],
+    ) {
+        let Some((total, line)) = self.mac() else {
+            return;
+        };
+        let on_chart = |value: Option<f64>, divisor| Some(value?.to_f32()? / divisor);
+        let point = StackPoint {
+            owners: on_chart(everyone, self.specification.lines[0].divisor),
+            total: on_chart(exact.value(index, line), total.divisor),
+        };
+
+        let name = exact.place(index).name();
+        let partial = exact.evidence(index, line).incomplete();
+        if let Some(whole) = point.whole() {
+            readings[self.row_whole()].observe(&name, whole.into(), partial);
+        }
+        if let Some(no_owner) = point.no_owner() {
+            readings[self.row_no_owner()].observe(&name, no_owner.into(), false);
+        }
+    }
+
+    /// The line of the whole Mac's own reading the stack ends at, none where it ends at what
+    /// everyone read.
+    fn mac(&self) -> Option<(&Reading, Line)> {
+        let total = self.specification.lines.last()?;
+        let owners = |(index, _): &(usize, OwnerPoints)| measure(*index).name == total.key;
+        (!self.points.iter().any(owners)).then(|| (total, total.file_line(&total.key)))
+    }
+
     /// A wall second can repeat even within one run. Only that tick's
-    /// members contribute to its subtotal, including those in Other.
+    /// members contribute to its subtotal, including those in Other. Answers what
+    /// everyone together read.
     fn observe_tick(
         &self,
         exact: &Points,
         measure: usize,
         name: &ReadingName,
         readings: &mut [Readings],
-    ) -> Result<(), ReadError> {
+    ) -> Result<Option<f64>, ReadError> {
         let ranked = self.owners.ranked_of(exact, measure, *name)?;
         let mut others = Together::default();
         let mut everyone = Together::default();
@@ -196,18 +251,42 @@ impl OwnersDrawn {
             }
         }
 
+        let read = everyone.value;
         for (line, together) in [(OwnerLine::Other, others), (OwnerLine::Everyone, everyone)] {
             if let Some(value) = together.value {
                 readings[self.row(line)].observe(name, value, together.partial);
             }
         }
 
-        Ok(())
+        Ok(read)
     }
 
-    /// The rows of the chart's owners: each it draws, then the others and everyone.
+    /// The rows of the chart: each owner it draws, then the others, everyone, the whole Mac and
+    /// what no owner accounts for.
     fn rows(&self) -> usize {
+        self.keys.len() + 4
+    }
+
+    fn row_whole(&self) -> usize {
         self.keys.len() + 2
+    }
+
+    fn row_no_owner(&self) -> usize {
+        self.keys.len() + 3
+    }
+
+    /// The row the line `reading` reads where its owners' lines are keyed `key`, and what turns
+    /// the row's readings into the chart's unit.
+    fn row_of(&self, reading: &Reading, key: &str) -> Option<(usize, f32)> {
+        if reading.key == key {
+            Some((self.row(owner_line(reading)), reading.divisor))
+        } else if reading.key == NO_OWNER_KEY {
+            Some((self.row_no_owner(), 1.0))
+        } else if reading.stack == Some(false) {
+            Some((self.row_whole(), 1.0))
+        } else {
+            None
+        }
     }
 
     fn row(&self, line: OwnerLine) -> usize {

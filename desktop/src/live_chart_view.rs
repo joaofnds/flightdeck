@@ -168,7 +168,13 @@ impl LiveDashboard {
             && (self.files_read_spans() || chart_line_combined(panel, line, index))
         {
             let selected = owner.selected.filter(|peak| peak.place == name);
-            return selected.map_or((None, false), |peak| (Some(peak.value), peak.partial));
+            if let Some(selected) = selected {
+                return (Some(selected.value), selected.partial);
+            }
+            // A span keeps the Mac's own highest after the second that read it is deleted.
+            if series.machine.is_none() {
+                return (None, false);
+            }
         }
         match series.machine {
             Some(source) if self.files_read_spans() => (self.files_inspected_value(source), false),
