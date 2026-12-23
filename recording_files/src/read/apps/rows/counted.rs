@@ -1,6 +1,4 @@
 //! Which owner each process and coalition of a file counts for, by what a question asks.
-use std::collections::BTreeMap;
-
 use model::programs::AppKey;
 
 use super::super::owners_asked_group_key;
@@ -30,32 +28,32 @@ impl RowOwners {
     ) -> Self {
         assert_eq!(grouping.process_group.len(), tables.processes.len());
         assert_eq!(grouping.coalition_group.len(), tables.coalitions.len());
-        let counted = new_counted(question, grouping, tables);
-        let (processes, coalitions) = &counted;
-        let mut keys_of: BTreeMap<Counted, (KeyKind, Vec<u8>)> = BTreeMap::new();
-        for &owner in processes.iter().chain(coalitions).flatten() {
-            keys_of.entry(owner).or_insert_with(|| {
+        let (processes, coalitions) = new_counted(question, grouping, tables);
+        let mut numbers = Numbers::new(grouping);
+        let mut keyed = Vec::new();
+        for &owner in processes.iter().chain(&coalitions).flatten() {
+            // Any number marks it as met until its key has one.
+            if numbers.of(owner).replace(0).is_none() {
                 let key = new_key(question, owner, grouping, tables);
-                if question.leaves_out(&key) {
-                    return (KeyKind::Ungrouped, Vec::new());
-                }
-                key
-            });
-        }
-        let mut keys: Vec<_> = keys_of.values().cloned().collect();
-        keys.sort_unstable();
-        keys.dedup();
-        let numbers: BTreeMap<Counted, u32> = (keys_of.into_iter())
-            .map(|(owner, key)| {
-                let Ok(number) = keys.binary_search(&key) else {
-                    unreachable!("the list holds the key of every owner");
+                let key = if question.leaves_out(&key) {
+                    (KeyKind::Ungrouped, Vec::new())
+                } else {
+                    key
                 };
-                (owner, u32_from_usize(number))
-            })
-            .collect();
-        let numbered = |owners: &[Option<Counted>]| {
-            (owners.iter())
-                .map(|owner| owner.map(|owner| numbers[&owner]))
+                keyed.push((key, owner));
+            }
+        }
+        keyed.sort_unstable();
+        let mut keys: Vec<(KeyKind, Vec<u8>)> = Vec::new();
+        for (key, owner) in keyed {
+            if keys.last() != Some(&key) {
+                keys.push(key);
+            }
+            *numbers.of(owner) = Some(u32_from_usize(keys.len().strict_sub(1)));
+        }
+        let mut numbered = |owners: Vec<Option<Counted>>| {
+            (owners.into_iter())
+                .map(|owner| *numbers.of(owner?))
                 .collect()
         };
         Self {
@@ -63,6 +61,29 @@ impl RowOwners {
             processes: numbered(processes),
             coalitions: numbered(coalitions),
             keys,
+        }
+    }
+}
+
+/// The number of each owner a file's tables name, none before it has one. A minute of builds
+/// starts thousands of processes, too many to look each up in a map every second.
+struct Numbers {
+    groups: Vec<Option<u32>>,
+    processes: Vec<Option<u32>>,
+}
+
+impl Numbers {
+    fn new(grouping: &AppGrouping) -> Self {
+        Self {
+            groups: vec![None; grouping.groups.len()],
+            processes: vec![None; grouping.process_group.len()],
+        }
+    }
+
+    fn of(&mut self, owner: Counted) -> &mut Option<u32> {
+        match owner {
+            Counted::Group(group) => &mut self.groups[usize_from_u32(group)],
+            Counted::Process(process) => &mut self.processes[usize_from_u32(process)],
         }
     }
 }
