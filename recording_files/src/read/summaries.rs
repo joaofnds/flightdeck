@@ -19,15 +19,15 @@ use crate::Refusal;
 use crate::convert::{u64_from_usize, usize_from_u32};
 use crate::directory::Directory;
 use crate::level::Level;
-use crate::lines::Line;
 use crate::lines::counts::{self, Count};
+use crate::lines::{Line, LineCode};
 
 use crate::machine::Kind;
 use crate::minute::ids;
 use crate::minute::members::SelectedStatuses;
 use crate::names::FileName;
 use crate::period::{Period, PeriodFile, Source};
-use crate::summary::{Name, Named, Reading, SeriesSummary, Summarized};
+use crate::summary::{Name, Named, Reading, SeriesSummary};
 use crate::{ReadAt, ReadError};
 
 mod rows;
@@ -1143,7 +1143,7 @@ impl FileDecoder {
             spans,
             (seconds, Level::TenSeconds.span_seconds()),
             |_| run,
-            |summarized, each| minute.summaries_each(file, summarized, each),
+            |line, each| minute.summaries_each(file, line, each),
         )?;
         spans.counts_take(minute.column(file, counts::MINUTE_COUNTS)?, 10)?;
         let mut read = Vec::new();
@@ -1201,7 +1201,7 @@ fn period_lines_take(
         spans,
         (seconds, level.span_seconds()),
         |name_run| runs[usize_from_u32(name_run)],
-        |summarized, each| reader.summaries_each(file, level, summarized, each),
+        |line, each| reader.summaries_each(file, level, line, each),
     )?;
     let step = period.levels()[1].span_seconds();
     spans.counts_take(reader.column(file, counts::PERIOD_COUNTS)?, step)
@@ -1241,15 +1241,15 @@ fn summaries_take(
     (seconds, span_seconds): (Range<u64>, u64),
     run_of: impl Fn(u32) -> [u8; 16],
     mut summaries_each: impl FnMut(
-        Summarized,
+        LineCode,
         &mut dyn FnMut(u32, usize, &SeriesSummary),
     ) -> Result<(), ReadError>,
 ) -> Result<(), ReadError> {
     for (code, positions) in summaries_take_lines_by_code(&spans.lines) {
-        let Some(summarized) = Summarized::line(code) else {
+        let Some(line) = LineCode::of(code) else {
             unreachable!("this build knows every line it draws");
         };
-        summaries_each(summarized, &mut |instance, span, summary| {
+        summaries_each(line, &mut |instance, span, summary| {
             let span_start = seconds
                 .start
                 .strict_add(span_seconds.strict_mul(u64_from_usize(span)));

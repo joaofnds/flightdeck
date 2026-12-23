@@ -1,8 +1,8 @@
 use super::{
-    CpuLevel, GpuStatistic, LINE_CODES_COUNT, Line, LoadWindow, SecondReadings, line_each,
-    line_readings, line_reads_labels, line_value,
+    CpuLevel, GpuStatistic, LINE_CODES_COUNT, Line, LineCode, LoadWindow, SecondReadings,
+    line_each, line_readings, line_reads_labels, line_value,
 };
-use crate::machine::{CORE_STATE_STRIDE, Kind, code};
+use crate::machine::{CORE_STATE_STRIDE, FANS_MAX, Kind, code};
 use crate::second::{Label, MachineValue, Series, Tick};
 
 /// A tick of its run that follows the tick before it.
@@ -1173,4 +1173,26 @@ fn the_line_codes_number_line_codes_count() {
     let codes = (0..=u16::MAX).filter(|&code| Line::of(code, 0).is_some());
 
     assert_eq!(codes.count(), LINE_CODES_COUNT);
+}
+
+#[test]
+fn a_line_s_code_has_the_instances_its_line_names() {
+    // Goal: a summary column of a line is checked against the instances the line has.
+    // Method: the instances at each edge of a line of each fan, of a line of each performance
+    // level and of a line of one series.
+    let of = |line: Line| LineCode::of(line.code()).unwrap();
+    let fans = of(Line::FanSpeed(0));
+    let levels = of(Line::CpuLevelBusy(CpuLevel::Fastest));
+    let busy = of(Line::CpuBusy);
+
+    assert_eq!([fans.has(FANS_MAX - 1), fans.has(FANS_MAX)], [true, false]);
+    assert_eq!([levels.has(1), levels.has(2)], [true, false]);
+    assert_eq!([busy.has(0), busy.has(1)], [true, false]);
+}
+
+#[test]
+fn a_code_this_build_does_not_know_names_no_line() {
+    // Goal: a column of a line this build does not know is not read.
+    // Method: an unknown code, parsed.
+    assert_eq!(LineCode::of(u16::MAX), None);
 }

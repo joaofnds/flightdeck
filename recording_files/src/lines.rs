@@ -129,6 +129,30 @@ pub enum Line {
     RecordingFootprint,
 }
 
+/// The code of a line this build knows. A column of a code it does not know is left out where its
+/// id is read, and nothing after checks the code again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct LineCode(u16);
+
+impl LineCode {
+    /// The code `code`, none where this build knows no such line.
+    #[must_use]
+    pub fn of(code: u16) -> Option<Self> {
+        Line::of(code, 0).map(|_| Self(code))
+    }
+
+    #[must_use]
+    pub fn code(self) -> u16 {
+        self.0
+    }
+
+    /// Whether its line has instance `instance`.
+    #[must_use]
+    pub fn has(self, instance: u32) -> bool {
+        Line::of(self.0, instance).is_some()
+    }
+}
+
 /// An individual field from the GPU driver's performance statistics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum GpuStatistic {

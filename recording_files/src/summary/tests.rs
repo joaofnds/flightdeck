@@ -1,8 +1,5 @@
-use super::{AppSecond, AppSummary, Name, Named, Reading, SeriesSummary, Summarized};
-use crate::bounds::MACHINE_SERIES_MAX;
-use crate::convert::usize_from_u32;
-use crate::lines::{LINE_INSTANCES_MAX, Line};
-use crate::machine::{CPUS_MAX, FANS_MAX, Kind, code, machine_reading};
+use super::{AppSecond, AppSummary, Name, Named, Reading, SeriesSummary};
+use crate::machine::Kind;
 
 fn name(offset: u32, run: u32) -> Name {
     Name {
@@ -155,39 +152,4 @@ not_finite_cases! {
     a_float_that_is_not_a_number_is_neither_first_nor_highest: f64::NAN;
     an_infinite_float_is_neither_first_nor_highest: f64::INFINITY;
     a_negative_infinite_float_is_neither_first_nor_highest: f64::NEG_INFINITY;
-}
-
-#[test]
-fn a_line_has_the_instances_its_line_names_and_a_reading_those_below_its_count() {
-    // Goal: a whole-Mac summary column of a line or of a reading is read with its kind and
-    // checked against the instances it has.
-    // Method: the shape and the instances at each edge of a line of each fan, of a line of each
-    // performance level, of a line of one series and of the user ticks of each CPU.
-    let fans = Summarized::line(Line::FanSpeed(0).code()).unwrap();
-    let levels =
-        Summarized::line(Line::CpuLevelBusy(crate::lines::CpuLevel::Fastest).code()).unwrap();
-    let busy = Summarized::line(Line::CpuBusy.code()).unwrap();
-    let user = Summarized::reading(code("cpu_user_ticks")).unwrap();
-
-    let lines_max = usize_from_u32(LINE_INSTANCES_MAX);
-    let user_kind = machine_reading(code("cpu_user_ticks")).unwrap().kind;
-    assert_eq!(fans.shape(), (Kind::Float, lines_max));
-    assert_eq!(busy.shape(), (Kind::Float, lines_max));
-    assert_eq!(
-        user.shape(),
-        (user_kind, usize_from_u32(CPUS_MAX).min(MACHINE_SERIES_MAX))
-    );
-    assert_eq!([fans.has(FANS_MAX - 1), fans.has(FANS_MAX)], [true, false]);
-    assert_eq!([levels.has(1), levels.has(2)], [true, false]);
-    assert_eq!([busy.has(0), busy.has(1)], [true, false]);
-    assert_eq!([user.has(CPUS_MAX - 1), user.has(CPUS_MAX)], [true, false]);
-}
-
-#[test]
-fn a_code_this_build_does_not_know_names_nothing_summarized() {
-    // Goal: a column of a reading or a line this build does not know is not read.
-    // Method: an unknown reading code and an unknown line code, each parsed.
-    let unknown = [Summarized::reading(u16::MAX), Summarized::line(u16::MAX)];
-
-    assert_eq!(unknown, [None, None]);
 }

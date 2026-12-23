@@ -134,7 +134,6 @@ fn minute_group(id: u64) -> String {
         Column::GroupSummary { measure } => {
             format!("summaries: group {}", measure_name(measure))
         }
-        Column::MachineSummary { .. } => "summaries: whole Mac".to_owned(),
         Column::LineSummary { .. } => "summaries: whole-Mac lines".to_owned(),
         Column::Members => "summaries: member statuses".to_owned(),
         Column::LineCounts => "summaries: line counts".to_owned(),
@@ -179,12 +178,8 @@ fn period_group(entry: &Entry) -> String {
     let Some(level) = period_ids::level_of(entry.id) else {
         return format!("unknown group {}", entry.id >> 56);
     };
-    if let Some((summarized, _)) = period_ids::machine_of(level, entry.id) {
-        return if summarized.is_line() {
-            format!("{level:?}: whole-Mac lines")
-        } else {
-            format!("{level:?}: whole Mac")
-        };
+    if period_ids::line_of(level, entry.id).is_some() {
+        return format!("{level:?}: whole-Mac lines");
     }
     let Some((groups, measure, part)) = period_ids::owner_of(level, entry.id) else {
         return format!("{level:?}: unknown column");

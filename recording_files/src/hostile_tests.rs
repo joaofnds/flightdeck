@@ -4,6 +4,7 @@
 use model::programs::Program;
 
 use crate::level::Level;
+use crate::lines::{Line, LineCode};
 use crate::minute::{MinuteEncoder, MinuteFile, SPANS, SpanTotals, ids};
 use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader};
 use crate::period::{DayBuilder, HourBuilder, Period, PeriodName};
@@ -11,14 +12,13 @@ use crate::second::{
     Attribution, MachineValue, PROCESS_READINGS, ProcessIdentity, SYSTEM_NS, Second, SecondProcess,
     Series, Tick, USER_NS, Usage,
 };
-use crate::summary::Summarized;
 use crate::test_files::{columns_of, columns_written, minute_with_header, period_with_header};
 use crate::varint::Writer;
 
 /// Wall hour 483,000, the first hour of wall day 20,125.
 const DAY: u64 = 20_125;
 const HOUR: u64 = DAY * 24;
-const CPU_USER: u16 = 30;
+const FAN_RPM: u16 = 55;
 
 fn programs(_entry: u32) -> Program<'static> {
     Program {
@@ -71,10 +71,10 @@ fn open_file(
         };
         second.machine.push(MachineValue {
             series: Series {
-                reading: CPU_USER,
+                reading: FAN_RPM,
                 instance: 0,
             },
-            value: 10,
+            value: 1_000_f64.to_bits().cast_signed(),
         });
         second.processes.extend(processes.iter().copied());
         writer.append(&second, programs, &mut bytes).unwrap();
@@ -293,14 +293,14 @@ fn a_day_leaves_out_an_hour_whose_totals_would_overflow_it() {
 }
 
 #[test]
-fn a_reading_with_more_instances_than_a_file_holds_is_refused() {
-    // Goal: a summary column naming more instances of one whole-Mac reading than a file may
+fn a_line_with_more_instances_than_a_file_holds_is_refused() {
+    // Goal: a summary column naming more instances of one whole-Mac line than a file may
     // hold is refused, rather than filling memory far past any valid file's (review SE4).
-    // Method: repeat a valid minute's CPU summary of instance 0 for 20,000 instances, past
-    // MACHINE_SERIES_MAX, CRCs made to match, and read the reading's summaries.
+    // Method: repeat a valid minute's summary of fan 0 for 20,000 instances, past
+    // LINE_INSTANCES_MAX, CRCs made to match, and read the line's summaries.
     let valid = minute_file(1, 4);
     let (mut columns, fields) = columns_of(&valid, crate::minute::MINUTE_MAGIC);
-    let id = ids::machine_summary(CPU_USER);
+    let id = ids::line_summary(Line::FanSpeed(0).code());
     let column = columns.iter_mut().find(|column| column.id == id).unwrap();
     assert_eq!(column.bytes[0], 0, "instance 0 is one byte");
     let spans = column.bytes[1..].to_vec();
@@ -317,7 +317,10 @@ fn a_reading_with_more_instances_than_a_file_holds_is_refused() {
     let crafted = columns_written(&(columns, fields), crate::minute::MINUTE_MAGIC).unwrap();
     let mut file = MinuteFile::read(crafted.as_slice()).unwrap();
 
-    let summaries = file.summaries(crafted.as_slice(), Summarized::reading(CPU_USER).unwrap());
+    let summaries = file.summaries(
+        crafted.as_slice(),
+        LineCode::of(Line::FanSpeed(0).code()).unwrap(),
+    );
 
     assert!(summaries.is_err());
 }

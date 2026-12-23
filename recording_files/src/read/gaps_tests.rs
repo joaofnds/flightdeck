@@ -762,16 +762,16 @@ fn a_truncated_hour_recovers_all_minutes() {
 fn a_bad_suffix_of_an_hour_column_recovers_each_minute_once() {
     // Goal: a refused hour cannot double count an earlier, readable prefix.
     // Method: append a byte to one column, recompute its checksum and check both minutes.
+    use crate::lines::LineCode;
     use crate::period::{Period, ids as period_ids};
-    use crate::summary::Summarized;
     let scratch = Scratch::new("read-hour-column-past-values");
     let start = MORNING + 58 * MINUTE;
     let path = recorded_from(&scratch.0, start, 150);
     let file = file_named(&path, |name| matches!(name, FileName::Hour { .. }));
     let magic = Period::Hour.magic();
     let (mut columns, fields) = columns_of(&std::fs::read(&file).unwrap(), magic);
-    let busy = Summarized::line(Line::CpuBusy.code()).unwrap();
-    let id = period_ids::machine(Level::Minute, busy, 0);
+    let busy = LineCode::of(Line::CpuBusy.code()).unwrap();
+    let id = period_ids::line(Level::Minute, busy, 0);
     columns
         .iter_mut()
         .find(|column| column.id == id)

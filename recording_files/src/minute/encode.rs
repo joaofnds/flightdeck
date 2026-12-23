@@ -26,7 +26,6 @@ use crate::convert::{
     u16_from_usize, u32_from_usize, u64_from_usize, usize_from_u32, usize_from_u64,
 };
 use crate::facts::facts_decode;
-use crate::machine::{Kind, machine_reading};
 use crate::open_file::{
     DecodedCoalition, DecodedEvent, DecodedFile, DecodedProcess, FileCoalition, FileProcess,
     OpenFileReader, OpenHeader, OpenTables, Rows, Visit,
@@ -37,8 +36,8 @@ use crate::second::{
     PROCESS_GAUGE_FIRST, PROCESS_READINGS, Series, Tick,
 };
 use crate::summary::{
-    APP_SUMMARY_VALUES_MAX, AppSecond, AppSummary, MEASURES, Name, Named, Reading,
-    SERIES_SUMMARY_VALUES_MAX, SeriesSummary, app_summary_encode, series_summary_encode,
+    APP_SUMMARY_VALUES_MAX, AppSecond, AppSummary, MEASURES, Name, SERIES_SUMMARY_VALUES_MAX,
+    SeriesSummary, app_summary_encode, series_summary_encode,
 };
 use crate::varint::{VARINT_BYTES_MAX, Writer};
 use group_seconds::{GroupSecondsStaging, group_seconds_segments};
@@ -611,12 +610,10 @@ impl MinuteEncoder {
         let mut plan = self.encode_passes_stage_first(tables, rows)?;
         self.lines
             .summarize(tables, levels, &self.series, &self.machine)?;
-        let readings = summary_readings(&self.series);
         let column_count = FIXED_COLUMNS
             .strict_add(usize::from(!rows.network.rows.is_empty()))
             .strict_add(usize::from(coalitions_named(tables)))
             .strict_add(self.series.len())
-            .strict_add(readings)
             .strict_add(self.lines.columns_count());
         let spans = span_totals(tables)?;
         self.writer.begin(column_count, |fields| {
@@ -625,7 +622,6 @@ impl MinuteEncoder {
         self.encode_passes_columns_app_tables(tables, out)?;
         self.encode_passes_columns_app_summaries(tables, rows, out)?;
         self.encode_passes_columns_members(tables, out)?;
-        self.encode_passes_columns_machine_summaries(tables, out)?;
         self.encode_passes_columns_line_summaries(out)?;
         column_streamed!(self.writer, out, ids::LINE_COUNTS, FORM_NAMES, |segments| {
             self.lines.counts.segments(segments)
@@ -793,20 +789,6 @@ fn second_of(second: Option<usize>) -> usize {
         Some(second) => second,
         None => unreachable!("a pass hands out a row only inside a second"),
     }
-}
-
-/// The count of readings of `series` whose kind this build knows, which take a summary column
-/// each.
-fn summary_readings(series: &[Series]) -> usize {
-    let mut readings = 0_usize;
-    let mut last = None;
-    for one in series {
-        if last != Some(one.reading) && machine_reading(one.reading).is_some() {
-            readings = readings.strict_add(1);
-        }
-        last = Some(one.reading);
-    }
-    readings
 }
 
 /// Which staging pass a pass is: the first stages what the minute's other passes keep, the
@@ -1232,51 +1214,6 @@ impl MinuteEncoder {
             }
             Ok(())
         });
-        Ok(())
-    }
-
-    /// One column a whole-Mac reading of its summaries: for each of its instances, the
-    /// instance and its six spans.
-    fn encode_passes_columns_machine_summaries(
-        &mut self,
-        tables: &OpenTables,
-        out: &mut impl WriteAt,
-    ) -> io::Result<()> {
-        let (writer, series, machine) = (&mut self.writer, &self.series, &self.machine);
-        let mut start = 0_usize;
-        let mut staged = 0_usize;
-        while start < series.len() {
-            let code = series[start].reading;
-            let end = start.strict_add(
-                series[start..]
-                    .iter()
-                    .take_while(|one| one.reading == code)
-                    .count(),
-            );
-            let staged_end = staged.strict_add(
-                machine[staged..]
-                    .iter()
-                    .take_while(|value| value.series() < end)
-                    .count(),
-            );
-            if let Some(reading) = machine_reading(code) {
-                let values = &machine[staged..staged_end];
-                let id = ids::machine_summary(code);
-                let instances = &series[start..end];
-                column_streamed!(writer, out, id, FORM_SIGNED, |segments| {
-                    machine_summaries_segments(
-                        tables,
-                        reading.kind,
-                        start,
-                        instances,
-                        values,
-                        segments,
-                    )
-                });
-            }
-            start = end;
-            staged = staged_end;
-        }
         Ok(())
     }
 
@@ -1949,53 +1886,6 @@ fn app_summaries_segments(spans: &[AppSpans], segments: &mut impl Segments) -> i
                 Ok(written)
             },
         )?;
-    }
-    Ok(())
-}
-
-/// The summaries of the instances of one whole-Mac reading of kind `kind`, the series
-/// `instances` from place `first` of the list, from their staged `values`: each instance, then
-/// its six spans.
-fn machine_summaries_segments(
-    tables: &OpenTables,
-    kind: Kind,
-    first: usize,
-    instances: &[Series],
-    values: &[MachineStaged],
-    segments: &mut impl Segments,
-) -> io::Result<()> {
-    let mut staged = 0_usize;
-    for (index, one) in (first..).zip(instances) {
-        let end = staged.strict_add(
-            values[staged..]
-                .iter()
-                .take_while(|value| value.series() == index)
-                .count(),
-        );
-        let mut spans = [SeriesSummary::default(); SPANS];
-        for value in &values[staged..end] {
-            let tick = tables.ticks[value.second()];
-            let offset = minute_offset(tick.wall_ns);
-            let elapsed = match kind {
-                Kind::Counter => tick.elapsed_ns.unwrap_or(0),
-                Kind::Gauge | Kind::Float => 1,
-            };
-            let named = Named {
-                reading: Reading {
-                    value: value.value,
-                    elapsed,
-                },
-                name: Name {
-                    offset,
-                    run: 0,
-                    part: tables.part,
-                    tick: tick.tick,
-                },
-            };
-            spans[usize_from_u32(offset / 10)].add(kind, named);
-        }
-        instance_spans_segment(one.instance, &spans, segments)?;
-        staged = end;
     }
     Ok(())
 }

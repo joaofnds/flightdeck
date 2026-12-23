@@ -14,7 +14,7 @@ use crate::column::ColumnFile;
 use crate::compression::{Compressor, Decompressor};
 use crate::crc::crc32c;
 use crate::frames::FramesWriter;
-use crate::lines::{CpuLevel, Line};
+use crate::lines::{CpuLevel, Line, LineCode};
 use crate::minute::{MINUTE_MAGIC, MinuteEncoder, MinuteFile};
 use crate::names::{day_of_date, minute_temp_name, period_temp_name, temporary_parse};
 use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader, OpenTables};
@@ -24,7 +24,7 @@ use crate::second::{
     ProcessIdentity, RESIDENT_BYTES, Second, SecondCoalition, SecondEvent, SecondProcess, Tick,
     USER_NS, Usage,
 };
-use crate::summary::{MEASURES, Summarized};
+use crate::summary::MEASURES;
 use crate::test_files::{
     FACTS_TWO_LEVELS, columns_of, columns_written, minute_with_header, period_with_header,
 };
@@ -543,15 +543,12 @@ fn minute_readers(bytes: &[u8]) {
     if minute.decode_whole(bytes, &mut whole).is_ok() {
         decoded_valid(&whole);
     }
-    let summarized: Vec<Summarized> = minute.summarized().collect();
-    for summarized in [Summarized::reading(30).unwrap()]
-        .into_iter()
-        .chain(summarized)
-    {
-        if let Ok(summaries) = minute.summaries(bytes, summarized) {
-            assert!(summaries.len() <= crate::bounds::MACHINE_SERIES_MAX);
+    let lines: Vec<LineCode> = minute.line_codes().collect();
+    for line in [LineCode::of(1).unwrap()].into_iter().chain(lines) {
+        if let Ok(summaries) = minute.summaries(bytes, line) {
+            assert!(summaries.len() <= crate::lines::LINES_MAX);
             for (instance, summaries) in &summaries {
-                summaries_valid(summarized, *instance, summaries);
+                summaries_valid(line, *instance, summaries);
             }
         }
     }
@@ -629,20 +626,13 @@ fn group_seconds_handed(
     Some(handed)
 }
 
-/// Checks that summaries a reader hands back of `summarized` are of an instance it has, and that
-/// each reading they keep is one every reader takes, so a line's value is a finite float.
-fn summaries_valid(
-    summarized: Summarized,
-    instance: u32,
-    summaries: &[crate::summary::SeriesSummary],
-) {
-    assert!(summarized.has(instance));
-    let (kind, _) = summarized.shape();
+/// Checks that summaries a reader hands back of `line` are of an instance it has, and that each
+/// reading they keep is a finite float, which every reader takes.
+fn summaries_valid(line: LineCode, instance: u32, summaries: &[crate::summary::SeriesSummary]) {
+    assert!(line.has(instance));
     for summary in summaries {
         for named in [summary.first, summary.high].into_iter().flatten() {
-            if kind == crate::machine::Kind::Float {
-                assert!(f64::from_bits(named.reading.value.cast_unsigned()).is_finite());
-            }
+            assert!(named.reading.line_value().is_finite());
         }
     }
 }
@@ -671,16 +661,13 @@ fn minute_read_path(minute: &mut MinuteFile, bytes: &[u8]) {
             assert!(file.tables.label_text.is_empty());
         }
     }
-    let summarized: Vec<Summarized> = minute.summarized().collect();
-    for summarized in [Summarized::reading(30).unwrap()]
-        .into_iter()
-        .chain(summarized)
-    {
+    let lines: Vec<LineCode> = minute.line_codes().collect();
+    for line in [LineCode::of(1).unwrap()].into_iter().chain(lines) {
         let mut handed = Vec::new();
-        let each = minute.summaries_each(bytes, summarized, |instance, span, summary| {
+        let each = minute.summaries_each(bytes, line, |instance, span, summary| {
             handed.push((instance, span, *summary));
         });
-        let whole = minute.summaries(bytes, summarized).map(|summaries| {
+        let whole = minute.summaries(bytes, line).map(|summaries| {
             summaries
                 .into_iter()
                 .flat_map(|(instance, spans)| {
@@ -707,29 +694,26 @@ fn period_read_path(reader: &mut PeriodFile, bytes: &[u8]) {
         return;
     };
     for &level in period.levels() {
-        let held: Vec<Summarized> = reader.summarized(level).collect();
-        let read = [
-            Summarized::reading(30).unwrap(),
-            Summarized::reading(2).unwrap(),
-        ];
-        for summarized in read.into_iter().chain(held) {
-            period_summaries_each_valid(reader, bytes, (level, summarized), runs.len());
+        let held: Vec<LineCode> = reader.line_codes(level).collect();
+        let read = [LineCode::of(1).unwrap(), LineCode::of(50).unwrap()];
+        for line in read.into_iter().chain(held) {
+            period_summaries_each_valid(reader, bytes, (level, line), runs.len());
         }
     }
 }
 
-/// Checks that the summaries of `summarized` at `level` that `reader` hands one at a time, of a
+/// Checks that the summaries of `line` at `level` that `reader` hands one at a time, of a
 /// period of `runs` runs, fall in its spans and runs and are what the decoder of a whole column
 /// gives, and that a refused column hands none.
 fn period_summaries_each_valid(
     reader: &mut PeriodFile,
     bytes: &[u8],
-    (level, summarized): (crate::level::Level, Summarized),
+    (level, line): (crate::level::Level, LineCode),
     runs: usize,
 ) {
     let period = reader.period();
     let mut handed = Vec::new();
-    let each = reader.summaries_each(bytes, level, summarized, |instance, span, summary| {
+    let each = reader.summaries_each(bytes, level, line, |instance, span, summary| {
         handed.push((instance, span, *summary));
     });
     if each.is_ok() {
@@ -740,7 +724,7 @@ fn period_summaries_each_valid(
             }
         }
     }
-    let whole = reader.summaries(bytes, level, summarized).map(|summaries| {
+    let whole = reader.summaries(bytes, level, line).map(|summaries| {
         summaries
             .into_iter()
             .flat_map(|(instance, spans)| {
@@ -779,16 +763,13 @@ fn period_readers(period: Period, bytes: &[u8]) {
     tables_read(&mut file, bytes);
     for &level in period.levels() {
         let spans = period.spans(level);
-        let held: Vec<Summarized> = file.summarized(level).collect();
-        let read = [
-            Summarized::reading(30).unwrap(),
-            Summarized::reading(2).unwrap(),
-        ];
-        for summarized in read.into_iter().chain(held) {
-            if let Ok(summaries) = file.summaries(bytes, level, summarized) {
+        let held: Vec<LineCode> = file.line_codes(level).collect();
+        let read = [LineCode::of(1).unwrap(), LineCode::of(50).unwrap()];
+        for line in read.into_iter().chain(held) {
+            if let Ok(summaries) = file.summaries(bytes, level, line) {
                 for (instance, summaries) in &summaries {
                     assert_eq!(summaries.len(), spans);
-                    summaries_valid(summarized, *instance, summaries);
+                    summaries_valid(line, *instance, summaries);
                     for summary in summaries {
                         for named in [summary.first, summary.high].into_iter().flatten() {
                             name_in_period(period, named.name, runs);
@@ -953,15 +934,15 @@ fn period_column_reader(period: Period, bytes: &[u8], id: u64) {
             };
             let section = (id >> 48) & 0xFF;
             if section == 1 {
-                let (summarized, _) = ids::machine_of(level, id).unwrap();
-                if let Ok(summaries) = file.summaries(bytes, level, summarized) {
+                let (line, _) = ids::line_of(level, id).unwrap();
+                if let Ok(summaries) = file.summaries(bytes, level, line) {
                     for summary in summaries.iter().flat_map(|(_, spans)| spans) {
                         for named in [summary.first, summary.high].into_iter().flatten() {
                             name_in_period(period, named.name, runs);
                         }
                     }
                 }
-                period_summaries_each_valid(&mut file, bytes, (level, summarized), runs);
+                period_summaries_each_valid(&mut file, bytes, (level, line), runs);
                 return;
             }
             let measure = (usize::try_from((id >> 8) & 0xFF).unwrap(), section == 3);
@@ -1291,20 +1272,19 @@ fn the_files_the_damage_starts_from_hold_lines_of_one_instance_and_of_many() {
     .map(|line| line.code())
     .collect();
 
-    let line_codes = |summarized: &mut dyn Iterator<Item = Summarized>| {
-        summarized
-            .filter(|summarized| summarized.is_line())
-            .map(Summarized::code)
+    let line_codes = |lines: &mut dyn Iterator<Item = LineCode>| {
+        lines
+            .map(LineCode::code)
             .collect::<std::collections::BTreeSet<u16>>()
     };
     let mut held = vec![(
         "minute".to_owned(),
-        line_codes(&mut MinuteFile::read(minute.as_slice()).unwrap().summarized()),
+        line_codes(&mut MinuteFile::read(minute.as_slice()).unwrap().line_codes()),
     )];
     for (period, bytes) in [(Period::Hour, &hour), (Period::Day, &day)] {
         let file = PeriodFile::read(bytes.as_slice(), period).unwrap();
         for &level in period.levels() {
-            let codes = line_codes(&mut file.summarized(level));
+            let codes = line_codes(&mut file.line_codes(level));
             held.push((format!("{period:?} {level:?}"), codes));
         }
     }

@@ -12,19 +12,20 @@ use std::ops::{Range, RangeTo};
 use crate::apps::KeyKind;
 use crate::bounds::{
     COLUMN_BYTES_MAX, COLUMN_VALUES_MAX, DAY_INPUTS_MAX, DAY_SUM_MAX, FRAME_RAW_BYTES_MAX,
-    FRAME_ROW_VALUES_MAX, HOUR_INPUTS_MAX, HOUR_SUM_MAX, MACHINE_SERIES_MAX, NAME_BYTES_MAX,
-    OWNERS_MAX,
+    FRAME_ROW_VALUES_MAX, HOUR_INPUTS_MAX, HOUR_SUM_MAX, NAME_BYTES_MAX, OWNERS_MAX,
 };
 use crate::column::{ColumnFile, Entry, FORM_SIGNED, FramesIds};
 use crate::compression::Decompressor;
 use crate::convert::{u64_from_usize, usize_from_u64};
 use crate::frames::{Buffers, FrameIndex};
 use crate::level::Level;
+use crate::lines::{LINE_INSTANCES_MAX, LineCode};
+use crate::machine::Kind;
 use crate::minute::SpanTotals;
 use crate::read_at::ReadAt;
 use crate::summary::{
-    AppSummary, Name, Named, SERIES_SUMMARY_VALUES_MAX, SeriesSummary, Summarized,
-    series_summary_check, series_summary_decode,
+    AppSummary, Name, Named, SERIES_SUMMARY_VALUES_MAX, SeriesSummary, series_summary_check,
+    series_summary_decode,
 };
 use crate::varint::{Cursor, VARINT_BYTES_MAX, Writer};
 use crate::{ReadError, Refusal};
@@ -230,13 +231,13 @@ pub(crate) const TABLE_IDS: [u64; 5] = [
 pub(crate) const OWNER_GROUPS: [bool; 2] = [false, true];
 
 /// The ids of an hour or a day file's columns: the run table and the App and process group
-/// tables, then each level, the coarsest first: its whole-Mac readings, then its whole-Mac
-/// lines, each in chunks of instances, then for each App measure its ranking, frames index and
-/// frames, then the same for process groups.
+/// tables, then each level, the coarsest first: its whole-Mac lines, each in chunks of
+/// instances, then for each App measure its ranking, frames index and frames, then the same for
+/// process groups.
 pub mod ids {
     use super::Part;
     use crate::level::Level;
-    use crate::summary::Summarized;
+    use crate::lines::LineCode;
 
     pub const RUNS: u64 = 1 << 56;
     pub const APPS: u64 = 2 << 56;
@@ -266,37 +267,28 @@ pub mod ids {
             .find(|&level| id & (0xFF << 56) == block(level))
     }
 
-    /// The column of chunk `chunk` of the instances of whole-Mac reading or line `summarized`
-    /// at `level`, the chunks of one next to each other, and every reading's before every
-    /// line's.
+    /// The column of chunk `chunk` of the instances of whole-Mac line `line` at `level`, the
+    /// chunks of one next to each other.
     #[must_use]
-    pub fn machine(level: Level, summarized: Summarized, chunk: u16) -> u64 {
-        machine_prefix(level)
-            | (u64::from(summarized.is_line()) << 32)
-            | (u64::from(summarized.code()) << 16)
-            | u64::from(chunk)
+    pub fn line(level: Level, line: LineCode, chunk: u16) -> u64 {
+        line_prefix(level) | (u64::from(line.code()) << 16) | u64::from(chunk)
     }
 
     /// The bits every whole-Mac column at `level` shares.
-    fn machine_prefix(level: Level) -> u64 {
-        block(level) | (1 << 48)
+    fn line_prefix(level: Level) -> u64 {
+        block(level) | (1 << 48) | (1 << 32)
     }
 
-    /// The reading or line and the chunk of a whole-Mac column at `level`, none for another
-    /// column or for a reading or line this build does not know.
+    /// The line and the chunk of a whole-Mac column at `level`, none for another column or for a
+    /// line this build does not know.
     #[must_use]
-    pub fn machine_of(level: Level, id: u64) -> Option<(Summarized, u16)> {
-        if id & !0x1_FFFF_FFFF != machine_prefix(level) {
+    pub fn line_of(level: Level, id: u64) -> Option<(LineCode, u16)> {
+        if id & !0xFFFF_FFFF != line_prefix(level) {
             return None;
         }
         let code = u16::try_from((id >> 16) & 0xFFFF).ok()?;
         let chunk = u16::try_from(id & 0xFFFF).ok()?;
-        let summarized = if id & (1 << 32) == 0 {
-            Summarized::reading(code)
-        } else {
-            Summarized::line(code)
-        };
-        Some((summarized?, chunk))
+        Some((LineCode::of(code)?, chunk))
     }
 
     /// The column of `part` of `measure` of the Apps, or of the process groups.
@@ -503,19 +495,20 @@ fn totals_nested(period: Period, totals: &[Vec<SpanTotals>]) -> Result<(), Refus
     Ok(())
 }
 
-/// The instances of a whole-Mac reading one column of a period holds, so the column of a reading
-/// with many, such as each core's frequency states, stays within a column's bounds.
-pub const MACHINE_CHUNK_INSTANCES: usize = 256;
-/// The most chunk columns one reading takes.
-const MACHINE_CHUNKS_MAX: u16 = 64;
+/// The instances of a whole-Mac line one column of a period holds, so the column of a line with
+/// many, one of each CPU, stays within a column's bounds.
+pub const LINE_CHUNK_INSTANCES: usize = 256;
+/// The most chunk columns one line takes.
+const LINE_CHUNKS_MAX: u16 = 4;
 
-const _: () = assert!(MACHINE_SERIES_MAX <= MACHINE_CHUNK_INSTANCES * 64);
-const _: () = assert!(MACHINE_CHUNKS_MAX == 64);
+const _: () = assert!(LINE_INSTANCES_MAX == 1_024);
+const _: () = assert!(LINE_CHUNKS_MAX == 4);
+const _: () = assert!(LINE_CHUNK_INSTANCES * 4 == 1_024);
 const _: () = assert!(
-    MACHINE_CHUNK_INSTANCES * (1 + ROW_SPANS_MAX * SERIES_SUMMARY_VALUES_MAX) <= COLUMN_VALUES_MAX
+    LINE_CHUNK_INSTANCES * (1 + ROW_SPANS_MAX * SERIES_SUMMARY_VALUES_MAX) <= COLUMN_VALUES_MAX
 );
 const _: () = assert!(
-    MACHINE_CHUNK_INSTANCES * (1 + ROW_SPANS_MAX * SERIES_SUMMARY_VALUES_MAX) * VARINT_BYTES_MAX
+    LINE_CHUNK_INSTANCES * (1 + ROW_SPANS_MAX * SERIES_SUMMARY_VALUES_MAX) * VARINT_BYTES_MAX
         <= COLUMN_BYTES_MAX
 );
 
@@ -855,63 +848,58 @@ impl PeriodFile {
         Ok(table.groups)
     }
 
-    /// The whole-Mac readings and lines the file summarizes at `level` that this build knows, in
-    /// the order of their columns.
-    pub fn summarized(&self, level: Level) -> impl Iterator<Item = Summarized> + '_ {
+    /// The whole-Mac lines the file summarizes at `level` that this build knows, in the order of
+    /// their columns.
+    pub fn line_codes(&self, level: Level) -> impl Iterator<Item = LineCode> + '_ {
         self.columns
             .entries()
             .iter()
-            .filter_map(move |entry| ids::machine_of(level, entry.id))
+            .filter_map(move |entry| ids::line_of(level, entry.id))
             .filter(|&(_, chunk)| chunk == 0)
-            .map(|(summarized, _)| summarized)
+            .map(|(line, _)| line)
     }
 
-    /// The summaries of each instance of whole-Mac reading or line `summarized` at `level`.
+    /// The summaries of each instance of whole-Mac line `line` at `level`.
     pub fn summaries(
         &mut self,
         source: &(impl ReadAt + ?Sized),
         level: Level,
-        summarized: Summarized,
+        line: LineCode,
     ) -> Result<Vec<(u32, Vec<SeriesSummary>)>, ReadError> {
         let spans = self.period.spans(level);
         let mut summaries: Vec<(u32, Vec<SeriesSummary>)> = Vec::new();
-        self.machine_chunks_decode(
-            source,
-            (level, summarized),
-            &mut |instance, span, summary| {
-                if span == 0 {
-                    summaries.push((instance, Vec::with_capacity(spans)));
-                }
-                if let Some(last) = summaries.last_mut() {
-                    last.1.push(*summary);
-                }
-            },
-        )?;
+        self.line_chunks_decode(source, (level, line), &mut |instance, span, summary| {
+            if span == 0 {
+                summaries.push((instance, Vec::with_capacity(spans)));
+            }
+            if let Some(last) = summaries.last_mut() {
+                last.1.push(*summary);
+            }
+        })?;
         Ok(summaries)
     }
 
-    /// Hands `each` the summary of each instance of whole-Mac reading or line `summarized` at
-    /// `level` over each span, once the whole column has passed its checks.
+    /// Hands `each` the summary of each instance of whole-Mac line `line` at `level` over each
+    /// span, once the whole column has passed its checks.
     pub fn summaries_each(
         &mut self,
         source: &(impl ReadAt + ?Sized),
         level: Level,
-        summarized: Summarized,
+        line: LineCode,
         mut each: impl FnMut(u32, usize, &SeriesSummary),
     ) -> Result<(), ReadError> {
-        self.machine_chunks_decode(source, (level, summarized), &mut |_, _, _| {})?;
-        self.machine_chunks_decode(source, (level, summarized), &mut each)
+        self.line_chunks_decode(source, (level, line), &mut |_, _, _| {})?;
+        self.line_chunks_decode(source, (level, line), &mut each)
     }
 
-    /// Decodes each chunk column of whole-Mac reading or line `summarized` at `level` in turn and
-    /// hands `each` each instance's summary over each span, the instances increasing across the
-    /// chunks. One the file holds no column of hands nothing, since none of the period's inputs
-    /// held it: a minute holds a reading only where one of its seconds read it, and a line only
-    /// where one drew it.
-    fn machine_chunks_decode(
+    /// Decodes each chunk column of whole-Mac line `line` at `level` in turn and hands `each` each
+    /// instance's summary over each span, the instances increasing across the chunks. One the file
+    /// holds no column of hands nothing, since none of the period's inputs held it: a minute holds
+    /// a line only where one of its seconds drew it.
+    fn line_chunks_decode(
         &mut self,
         source: &(impl ReadAt + ?Sized),
-        (level, summarized): (Level, Summarized),
+        (level, line): (Level, LineCode),
         each: &mut impl FnMut(u32, usize, &SeriesSummary),
     ) -> Result<(), ReadError> {
         let shape = Shape {
@@ -919,14 +907,14 @@ impl PeriodFile {
             level,
             runs: self.header.runs,
         };
-        let mut instances = Instances::default();
-        for chunk in 0..MACHINE_CHUNKS_MAX {
-            let id = ids::machine(level, summarized, chunk);
+        let mut last = None;
+        for chunk in 0..LINE_CHUNKS_MAX {
+            let id = ids::line(level, line, chunk);
             if self.columns.entry(id).is_none() {
                 return Ok(());
             }
             let (entry, bytes) = self.column(source, id)?;
-            machine_decode(bytes, &entry, (summarized, shape), &mut instances, each)?;
+            line_decode(bytes, &entry, (line, shape), &mut last, each)?;
         }
         Ok(())
     }
@@ -1310,44 +1298,34 @@ fn name_check(name: Name, span: usize, shape: Shape) -> Result<(), Refusal> {
     }
 }
 
-/// The instances the chunks of one whole-Mac reading named so far: the last, and how many.
-#[derive(Default)]
-struct Instances {
-    last: Option<u32>,
-    count: usize,
-}
-
-/// Decodes one chunk column of whole-Mac summaries of `summarized`: each instance, increasing
-/// from those of the chunks before it, and its spans.
-fn machine_decode(
+/// Decodes one chunk column of the summaries of `line`: each instance, increasing from `last`, the
+/// last of the chunks before it, and its spans.
+fn line_decode(
     bytes: &[u8],
     entry: &Entry,
-    (summarized, shape): (Summarized, Shape),
-    instances: &mut Instances,
+    (line, shape): (LineCode, Shape),
+    last: &mut Option<u32>,
     each: &mut impl FnMut(u32, usize, &SeriesSummary),
 ) -> Result<(), Refusal> {
-    let (kind, instances_max) = summarized.shape();
     let spans = shape.spans();
     let mut cursor = Cursor::new(bytes);
     let mut read = 0_usize;
-    for _instance in 0..MACHINE_CHUNK_INSTANCES {
+    for _instance in 0..LINE_CHUNK_INSTANCES {
         if cursor.is_empty() {
             break;
         }
         let instance = cursor.unsigned_u32()?;
-        let increasing = instances.last.is_none_or(|last| instance > last);
-        if !increasing || !summarized.has(instance) || instances.count >= instances_max {
+        if last.is_some_and(|last| instance <= last) || !line.has(instance) {
             return Err(Refusal);
         }
-        instances.last = Some(instance);
-        instances.count = instances.count.strict_add(1);
+        *last = Some(instance);
         read = read.strict_add(1);
         for span in 0..spans {
             let (summary, values) = series_summary_decode(&mut cursor)?;
             for named in [summary.first, summary.high].into_iter().flatten() {
                 name_check(named.name, span, shape)?;
             }
-            series_summary_check(kind, &summary)?;
+            series_summary_check(Kind::Float, &summary)?;
             each(instance, span, &summary);
             read = read.strict_add(values);
         }

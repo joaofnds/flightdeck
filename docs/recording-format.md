@@ -520,25 +520,25 @@ columns one page reads next to each other, so a reader merges them into one read
   sums, known members and unknown members each added, which is exact since each member of an App is
   in exactly one of its groups. A reader sums them, and the file keeps no column of each App's
   seconds.
-- The six ten-second summaries, under Summaries: one column for each whole-Mac reading a second
-  of the minute read, holding every instance of it, since a page draws a reading's instances
-  together, such as every CPU; one column for each line a page reads of the whole Mac that a
-  second of the minute held, holding every instance of it, such as each CPU's busy share; and one
-  column for each App measure and each process group measure. A reader takes a reading or a line
-  with no column as one the minute never read, not as damage.
+- The six ten-second summaries, under Summaries: one column for each line a page reads of the
+  whole Mac that a second of the minute held, holding every instance of it, since a page draws a
+  line's instances together, such as each CPU's busy share; and one column for each App measure
+  and each process group measure. A reader takes a line with no column as one the minute never
+  read, not as damage.
 
 **Column order.** The App and process group tables come first, then every App measure's summaries,
-then every process group measure's and the member statuses. Next come the whole-Mac
-summaries, the readings' before the lines', and the line counts. Then come the seconds,
+then every process group measure's and the member statuses. Next come the whole-Mac lines'
+summaries and the line counts. Then come the seconds,
 each process group's seconds, the identity tables, the whole-Mac
 readings, the per-process and per-coalition columns and the events. A page of an hour or
 more reads the current hour's minute files for their tables and summaries. It also checks
 the tick column against the source ranges and uses exact readings when a summary fails.
 
 *Measured* on 2026-12-07 on minute files the collector wrote on this Mac, of 18 CPUs and 36
-interfaces: 891 columns, 702 of them whole-Mac readings and 145 summaries, 75 of the readings, 50
-of the lines and 20 of the App and process group measures, in a header of 28.7 KB
-(recording-research.md, The lines' summaries, read with `recording_sizes`).
+interfaces: 816 columns, 702 of them whole-Mac readings and 70 summaries, 50 of the lines and 20
+of the App and process group measures. The files measured also summarized each of 75 readings,
+which made their header 28.7 KB (recording-research.md, The lines' summaries, read with
+`recording_sizes`).
 
 **Reading one series** is one read of the first 64 KiB, which holds the prefix and a directory of
 this size, a second read only where the header is longer, then one read of the columns a page
@@ -660,11 +660,10 @@ table.
    ranges, then the line counts shared by both levels.
 2. Each level, the coarsest first. A chart of a day reads an hour file's minute columns,
    which lie nearest its header.
-   1. the columns of each whole-Mac reading, holding its instances' summaries over the level's
-      spans, since a page draws a reading's instances together, such as every CPU, then the columns
-      of each line a page reads of the whole Mac the same way. Each column holds a chunk of 256
-      instances, so a reading or a line of more instances takes a column for each chunk, next to
-      each other;
+   1. the columns of each line a page reads of the whole Mac, holding its instances' summaries
+      over the level's spans, since a page draws a line's instances together, such as every CPU.
+      Each column holds a chunk of 256 instances, so a line of more takes a column for each
+      chunk, next to each other;
    2. for each App measure, in the order CPU, memory, disk, power, then the other measures, its
       ranking, its frames index, its frames and its member counts.
    3. The same for process groups.
@@ -763,10 +762,10 @@ on the recording volume. A copy that changes inodes can still be read from its m
 An hour build reads at most 120 minute files of the hour, and a day build at most 48 hour files of
 the day. An input that fails its checks, belongs to another period, comes past the bound, or names
 runs past the run table's room, is left out and counted, so a page can say so. So is a column of a
-kept input that fails its checks. A whole-Mac reading an input holds no column of is not left out,
-since an input holds a reading's column only where it read the reading: a minute holds none where
-no second of it read the reading, such as a minute in which the battery held no fresh reading,
-and the period merges the inputs that hold it. The recording
+kept input that fails its checks. A whole-Mac line an input holds no column of is not left out,
+since an input holds a line's column only where it drew the line: a minute holds none where
+no second of it read what the line is made of, such as a minute in which the battery held no fresh
+reading, and the period merges the inputs that hold it. The recording
 process lists every input of the period, keeps the first up to the bound in the order of their
 places, then their runs and parts, the newer of two hour files of one hour first, and passes the
 builder the count it left out, which the file's header adds to its own (`--inputs-past-bound`).
@@ -830,9 +829,10 @@ union passes 32,768 only where an hour starts that many distinct programs.
 
 A summary is written once, when its file is sealed. It covers a wall ten seconds or a wall minute.
 
-**A summary is of the reading a chart draws.** A gauge is its value. A counter is its rate, its
-change over the second's elapsed time. A quantity made of several counters, such as a CPU's busy
-share from its four tick counts, is its own summary series, a line. `recording_files/src/lines.rs`
+**A summary is of the line a chart draws, never of a reading it draws from.** A line of one gauge is
+its value. A line of one counter is its rate, its change over the second's elapsed time. A quantity
+made of several counters, such as a CPU's busy share from its four tick counts, is a line too.
+`recording_files/src/lines.rs`
 lists every line a page reads of the whole Mac, each with a code it keeps for good, and computes
 each line's value of a second in one function, `line_value`. The seal summarizes each line with that
 function and a page reads each second with it, so a line's summary and its seconds cannot disagree.
@@ -840,22 +840,23 @@ A second that holds a series twice, which only a hand or a fault writes, gives b
 since the series' column in a minute file, the seal's lines and a read of an open file all keep the
 first.
 A test fails on a chart key that maps to no line or App measure
-(`desktop/src/live_files_projection_tests.rs`).
+(`desktop/src/live_files_projection_tests.rs`). Files written by 0.7.3 and before also hold a summary
+of each reading, in columns this build does not know and leaves unread. A chart that comes to draw
+such a reading needs a line of its own, whose summaries start with the files written from then on.
 
 **Integers until a read, floats where a line computes one.** A summary of a reading keeps integers
 in each counter's own unit, a change and an elapsed time in nanoseconds. Two rates compare exactly
 by cross-multiplying in 128 bits. Sums of integers merge to the same value in any order, across
-runs and up into an hour. A float reading (watts, degrees) keeps the bits it was read with. A line
+runs and up into an hour. A line
 keeps the f64 its function computes, as its IEEE bits, and two of them compare by total order. A
 whole-Mac summary keeps only a first and a highest, never a sum, so a line's summaries merge to the
 same value in any order too. A reader makes the f64 it draws from the kept bits, so a summary's
 highest and a hold of the reading it kept give the same value.
 
-**For each whole-Mac series and each line, including each CPU and each core:**
-- the first reading: the earliest second of the span that has the reading, by the tie-break order
-  above. For a counter that is the earliest second with an elapsed time, since a second without
-  one has no rate. For a line it is the earliest second its function gives a value for, so a
-  CPU's busy share starts at a run's second tick. A span with no such second has no first reading;
+**For each whole-Mac line, including each CPU's:**
+- the first reading: the earliest second of the span its function gives a value for, by the
+  tie-break order above, so a line of a counter, which has no rate without an elapsed time, starts
+  at a run's second tick. A span with no such second has no first reading;
 - the highest reading, the earliest by that order where two are equal;
 - the name of the highest reading: its wall second's offset in the file's minute or hour, its
   run, part and tick number.
@@ -1157,7 +1158,7 @@ It checks, before any value is used:
   the architecture and each performance level's name, is UTF-8, as the collector writes them, so a
   page never shows a name no Mac gave;
 - every float in a summary against NaN and infinity. The seal leaves such a reading out of its
-  span's summaries, as it does a counter's second without elapsed time, so a valid file holds none;
+  span's summaries, so a valid file holds none;
 - a frames index's rows against their column: each row's lengths within their bounds, and the rows
   filling the column exactly, their decompressed lengths and value counts adding to its entry's;
   then each row read against its own CRC32C;
@@ -1647,6 +1648,10 @@ about 4.5 KB.
 | Ten-second summaries in the minute files | 0.12 GB | 0.12 GB | 0.12 GB |
 | Hour files | 0.14 GB | 0.14 GB | 0.14 GB |
 | Total | 1.06 GB | 1.65 GB | 3.40 GB |
+
+The table also predates 2026-12-23, when the files stopped summarizing the readings no page draws.
+*Measured* over 24 hours of this Mac at about 1,285 processes, those summaries took 57 MB and their
+directory entries about 5 MB, *computed*, 3% of the 2.00 GB (`recording_sizes`).
 
 The table predates each App's seconds in the minute files. *Measured* on minute files the
 collector wrote beside other work, they take about 10% of a minute file, 73 MB a day, and on

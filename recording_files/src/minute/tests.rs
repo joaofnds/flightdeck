@@ -7,7 +7,7 @@ use super::{MinuteEncoder, MinuteFile, SPANS, minute_offset};
 use crate::allocator_count::allocator_calls_in;
 use crate::bounds::FIRST_READ_BYTES;
 use crate::facts::facts_decode;
-use crate::lines::{Line, SecondReadings, line_each, line_value};
+use crate::lines::{Line, LineCode, SecondReadings, line_each, line_value};
 use crate::machine::{Kind, code};
 use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader, OpenTables};
 use crate::second::{
@@ -15,7 +15,7 @@ use crate::second::{
     ProcessIdentity, ProgramUnavailable, RESIDENT_BYTES, Second, SecondCoalition, SecondEvent,
     SecondProcess, Series, THREADS, Tick, USER_NS, Usage,
 };
-use crate::summary::{AppSecond, MEASURES, Name, Named, Reading, SeriesSummary, Summarized};
+use crate::summary::{AppSecond, MEASURES, Name, Named, Reading, SeriesSummary};
 use crate::test_files::{FACTS_TWO_LEVELS, ReadsCounted, columns_of, span_summary};
 
 mod network;
@@ -28,6 +28,8 @@ const CPU_USER: Series = Series {
     reading: 30,
     instance: 3,
 };
+/// The system's power, a float reading.
+const POWER: u16 = 2;
 
 static NAMES: LazyLock<Vec<String>> =
     LazyLock::new(|| (0..64).map(|entry| format!("tool-{entry}")).collect());
@@ -386,39 +388,6 @@ fn a_changed_temperature_key_survives_sealing_without_becoming_a_summary() {
         let winner = rows.find(|row| row.series == series).unwrap();
         assert_eq!(winner.value, i64::from(key));
     }
-    assert!(Summarized::reading(series.reading).is_none());
-}
-
-#[test]
-fn a_series_highest_names_its_second_and_tick() {
-    // Goal: a ten-second summary keeps the exact reading of its highest and names it, so a hold
-    // reaches it (glossary, Peak).
-    // Method: seal a minute whose CPU 3 spikes at second 13 and read span 1's summary.
-    let open = open_minute(60, 3);
-    let bytes = sealed(&open);
-    let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
-
-    let summaries = minute
-        .summaries(
-            bytes.as_slice(),
-            Summarized::reading(CPU_USER.reading).unwrap(),
-        )
-        .unwrap();
-
-    let (instance, spans) = summaries[0];
-    let high = spans[1].high.unwrap();
-    assert_eq!(instance, CPU_USER.instance);
-    assert_eq!(high.reading.value, 913);
-    assert_eq!(
-        high.name,
-        Name {
-            offset: 13,
-            run: 0,
-            part: 4,
-            tick: 53
-        }
-    );
-    assert_eq!(spans[0].first.unwrap().name.offset, 1);
 }
 
 #[test]
@@ -622,22 +591,6 @@ fn past_first_read(minute: &MinuteFile, wanted: impl Fn(u64) -> bool) -> usize {
         .count()
 }
 
-#[test]
-fn a_whole_mac_reading_the_minute_never_held_has_no_summaries() {
-    // Goal: a reading this build knows that no second of the minute read is a gap to a page,
-    // not damage (commit c7281434).
-    // Method: seal a minute whose only whole-Mac reading is CPU 3, and read the power reading's
-    // summaries.
-    let open = open_minute(60, 3);
-    let bytes = sealed(&open);
-    let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
-    assert!(crate::machine::machine_reading(POWER).is_some());
-
-    let summaries = minute.summaries(bytes.as_slice(), Summarized::reading(POWER).unwrap());
-
-    assert_eq!(summaries, Ok(Vec::new()));
-}
-
 /// `open_minute(60, 3)` whose seconds read the full second's whole-Mac readings in place of CPU
 /// 3's, each integer times its offset's place in a week of seven and each float one and a half
 /// times it, and whose CPU 0 is busier at second 13.
@@ -727,7 +680,7 @@ fn line_summaries_read(bytes: &[u8]) -> Vec<(Line, [SeriesSummary; SPANS])> {
     let mut summaries = Vec::new();
     for code in codes {
         for (instance, spans) in minute
-            .summaries(bytes, Summarized::line(code).unwrap())
+            .summaries(bytes, LineCode::of(code).unwrap())
             .unwrap()
         {
             summaries.push((Line::of(code, instance).unwrap(), spans));
@@ -769,7 +722,7 @@ fn a_line_s_highest_names_its_second_and_tick() {
 
     let summaries = minute.summaries(
         bytes.as_slice(),
-        Summarized::line(Line::CpuBusy.code()).unwrap(),
+        LineCode::of(Line::CpuBusy.code()).unwrap(),
     );
 
     let high = summaries.unwrap()[0].1[1].high.unwrap();
@@ -825,18 +778,15 @@ fn a_line_reads_the_clocks_of_a_label_table_out_of_series_order() {
 
 #[test]
 fn a_line_no_second_of_the_minute_drew_has_no_summaries() {
-    // Goal: a line whose readings no second of the minute read is a gap to a page, not damage,
-    // as a whole-Mac reading's summaries are.
+    // Goal: a line whose readings no second of the minute read is a gap to a page, not damage
+    // (commit c7281434).
     // Method: seal a minute whose only whole-Mac reading is CPU 3's user ticks, which draw no
     // line, and read the power line's summaries.
     let open = open_minute(60, 3);
     let bytes = sealed(&open);
     let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
 
-    let summaries = minute.summaries(
-        bytes.as_slice(),
-        Summarized::line(Line::Power.code()).unwrap(),
-    );
+    let summaries = minute.summaries(bytes.as_slice(), LineCode::of(Line::Power.code()).unwrap());
 
     assert_eq!(summaries, Ok(Vec::new()));
 }
@@ -850,13 +800,12 @@ fn a_line_this_build_does_not_know_reads_as_missing() {
     use super::ids;
     use crate::test_files::{columns_of, columns_written};
     let valid = sealed(&open_minute_of_lines());
-    let held: Vec<Summarized> = MinuteFile::read(valid.as_slice())
+    let held: Vec<LineCode> = MinuteFile::read(valid.as_slice())
         .unwrap()
-        .summarized()
+        .line_codes()
         .collect();
     let renamed = *held.last().unwrap();
-    assert!(renamed.is_line());
-    assert_eq!(Summarized::line(u16::MAX), None);
+    assert_eq!(LineCode::of(u16::MAX), None);
     let (mut columns, fields) = columns_of(&valid, super::MINUTE_MAGIC);
     let id = ids::line_summary(renamed.code());
     let column = columns.iter_mut().find(|column| column.id == id).unwrap();
@@ -864,7 +813,7 @@ fn a_line_this_build_does_not_know_reads_as_missing() {
     let bytes = columns_written(&(columns, fields), super::MINUTE_MAGIC).unwrap();
 
     let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
-    let summarized: Vec<Summarized> = minute.summarized().collect();
+    let summarized: Vec<LineCode> = minute.line_codes().collect();
     let summaries = minute.summaries(bytes.as_slice(), renamed);
 
     assert_eq!(summarized, held[..held.len() - 1]);
@@ -1434,39 +1383,33 @@ fn a_minute_naming_more_whole_mac_series_than_a_file_holds_is_refused() {
     assert_eq!(sealed.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
 }
 
-/// The power reading, whose summaries keep a float's bits.
-const POWER: u16 = 2;
-
-/// `bytes`, a sealed minute, with CPU 3's summaries moved to the power reading's one instance
-/// and the highest of span 1 set to `bits`, every CRC made to match.
-fn with_power_high(bytes: &[u8], bits: i64) -> Vec<u8> {
+/// `bytes`, a sealed minute of lines, with the highest of the power line's span 1 changed by
+/// `change`, every CRC made to match.
+fn with_power_high(bytes: &[u8], change: impl Fn(&mut Named)) -> Vec<u8> {
     use super::ids;
     use crate::summary::{series_summary_decode, series_summary_encode};
     use crate::test_files::{columns_of, columns_written};
     use crate::varint::{Cursor, Writer};
 
     let (mut columns, fields) = columns_of(bytes, super::MINUTE_MAGIC);
-    let cpu = ids::machine_summary(CPU_USER.reading);
-    let column = columns.iter_mut().find(|column| column.id == cpu).unwrap();
+    let power = ids::line_summary(Line::Power.code());
+    let column = columns.iter_mut().find(|column| column.id == power);
+    let column = column.unwrap();
     let mut cursor = Cursor::new(&column.bytes);
-    assert_eq!(cursor.unsigned().unwrap(), u64::from(CPU_USER.instance));
+    let instance = cursor.unsigned().unwrap();
     let mut spans: Vec<_> = (0..SPANS)
         .map(|_| series_summary_decode(&mut cursor).unwrap().0)
         .collect();
-    let mut high = spans[1].high.unwrap();
-    high.reading.value = bits;
-    spans[1].high = Some(high);
+    change(spans[1].high.as_mut().unwrap());
     let mut raw = vec![0; 4_096];
     let mut writer = Writer::new(&mut raw);
-    writer.unsigned(0).unwrap();
+    writer.unsigned(instance).unwrap();
     for span in &spans {
         series_summary_encode(span, &mut writer).unwrap();
     }
     let length = writer.length();
     raw.truncate(length);
     column.bytes = raw;
-    column.id = ids::machine_summary(POWER);
-    columns.sort_by_key(|column| column.id);
     columns_written(&(columns, fields), super::MINUTE_MAGIC).unwrap()
 }
 
@@ -1479,10 +1422,12 @@ macro_rules! float_summary_cases {
                 // reads one whose float is finite.
                 // Method: write a minute whose power summary keeps the float as its highest,
                 // and read the power summaries.
-                let bytes = with_power_high(&sealed(&open_minute(60, 3)), $value);
+                let bytes = with_power_high(&sealed(&open_minute_of_lines()), |high| {
+                    high.reading.value = $value;
+                });
                 let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
 
-                let power = Summarized::reading(POWER).unwrap();
+                let power = LineCode::of(Line::Power.code()).unwrap();
                 let summaries = minute.summaries(bytes.as_slice(), power);
 
                 assert_eq!(summaries.is_ok(), $read);
@@ -1507,7 +1452,7 @@ fn a_minute_s_summaries_and_app_tables_lie_before_its_seconds() {
     // after its header, without reading past the seconds it does not draw.
     // Method: seal a minute and compare where each column lies with where its seconds start.
     use super::ids;
-    let bytes = sealed(&open_minute(60, 3));
+    let bytes = sealed(&open_minute_of_lines());
     let minute = MinuteFile::read(bytes.as_slice()).unwrap();
     let start = |id: u64| minute.columns.entry(id).unwrap().offset;
 
@@ -1517,7 +1462,7 @@ fn a_minute_s_summaries_and_app_tables_lie_before_its_seconds() {
         ids::GROUPS,
         ids::app_summary(0),
         ids::group_summary(0),
-        ids::machine_summary(CPU_USER.reading),
+        ids::line_summary(Line::CpuBusy.code()),
     ];
 
     for id in summaries {
@@ -1529,39 +1474,15 @@ fn a_minute_s_summaries_and_app_tables_lie_before_its_seconds() {
 fn a_kept_reading_named_in_another_span_is_refused() {
     // Goal: a summary whose highest names a second outside its own ten-second span is refused,
     // so a hold of the peak never lands outside the span the chart drew it in (review SP2).
-    // Method: move the highest of CPU 3's span 1 to second 5, in span 0, CRCs made to match.
-    use super::ids;
-    use crate::summary::{series_summary_decode, series_summary_encode};
-    use crate::test_files::{columns_of, columns_written};
-    use crate::varint::{Cursor, Writer};
-    let valid = sealed(&open_minute(60, 3));
-    let (mut columns, fields) = columns_of(&valid, super::MINUTE_MAGIC);
-    let cpu = ids::machine_summary(CPU_USER.reading);
-    let column = columns.iter_mut().find(|column| column.id == cpu).unwrap();
-    let mut cursor = Cursor::new(&column.bytes);
-    let instance = cursor.unsigned().unwrap();
-    let mut spans: Vec<_> = (0..SPANS)
-        .map(|_| series_summary_decode(&mut cursor).unwrap().0)
-        .collect();
-    let mut high = spans[1].high.unwrap();
-    high.name.offset = 5;
-    spans[1].high = Some(high);
-    let mut raw = vec![0; 4_096];
-    let mut writer = Writer::new(&mut raw);
-    writer.unsigned(instance).unwrap();
-    for span in &spans {
-        series_summary_encode(span, &mut writer).unwrap();
-    }
-    let length = writer.length();
-    raw.truncate(length);
-    column.bytes = raw;
-    let bytes = columns_written(&(columns, fields), super::MINUTE_MAGIC).unwrap();
+    // Method: move the highest of the power line's span 1 to second 5, in span 0, CRCs made to
+    // match.
+    let bytes = with_power_high(&sealed(&open_minute_of_lines()), |high| {
+        high.name.offset = 5;
+    });
     let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
 
-    let summaries = minute.summaries(
-        bytes.as_slice(),
-        Summarized::reading(CPU_USER.reading).unwrap(),
-    );
+    let power = LineCode::of(Line::Power.code()).unwrap();
+    let summaries = minute.summaries(bytes.as_slice(), power);
 
     assert!(summaries.is_err());
 }
@@ -1953,11 +1874,11 @@ fn processes_and_events_out_of_order_read_back() {
 /// The length and CRC32C of each chunked seal, including the member
 /// and machine coverage columns. The adjacent test compares both seal paths.
 const SEALED: [(&str, usize, u32); 5] = [
-    ("sixty seconds of twelve processes", 10_906, 828_021_982),
-    ("withheld readings", 5_934, 1_098_803_375),
-    ("400 whole-Mac series a second", 38_899, 1_739_918_572),
-    ("sixty seconds of 2,000 processes", 476_041, 3_330_421_451),
-    ("1,200 Apps", 132_013, 281_842_489),
+    ("sixty seconds of twelve processes", 10_770, 97_177_121),
+    ("withheld readings", 5_855, 4_103_414_347),
+    ("400 whole-Mac series a second", 32_511, 802_780_349),
+    ("sixty seconds of 2,000 processes", 475_905, 2_827_971_485),
+    ("1,200 Apps", 131_934, 1_541_617_274),
 ];
 
 #[test]
@@ -2142,8 +2063,8 @@ fn each_column_id_names_the_column_it_was_made_for() {
     assert_eq!(ids::column_of(42 << 56), None);
 }
 
-/// The id and column of every summary: of each App and each group under each measure, of a
-/// whole-Mac reading and of a line.
+/// The id and column of every summary: of each App and each group under each measure, and of a
+/// whole-Mac line.
 fn each_column_id_names_the_column_it_was_made_for_summaries() -> Vec<(u64, super::ids::Column)> {
     use super::ids::{self, Column};
     let mut made = Vec::new();
@@ -2155,12 +2076,7 @@ fn each_column_id_names_the_column_it_was_made_for_summaries() -> Vec<(u64, supe
         ));
     }
 
-    let reading = CPU_USER.reading;
     let code = Line::Power.code();
-    made.push((
-        ids::machine_summary(reading),
-        Column::MachineSummary { reading },
-    ));
     made.push((ids::line_summary(code), Column::LineSummary { code }));
 
     made

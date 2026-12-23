@@ -8,7 +8,7 @@ use crate::allocator_count::allocator_calls_in;
 use crate::apps::KeyKind;
 use crate::bounds::OWNERS_MAX;
 use crate::level::Level;
-use crate::lines::{Line, SecondReadings, line_each, line_value};
+use crate::lines::{Line, LineCode, SecondReadings, line_each, line_value};
 use crate::machine::code;
 use crate::minute::MinuteEncoder;
 use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader};
@@ -18,7 +18,7 @@ use crate::second::{
     Absence, Attribution, MachineValue, PROCESS_READINGS, ProcessIdentity, RESIDENT_BYTES, Second,
     SecondProcess, Series, Tick, USER_NS, Usage,
 };
-use crate::summary::{Name, Named, Reading, SeriesSummary, Summarized};
+use crate::summary::{Name, Named, Reading, SeriesSummary};
 use crate::test_files::{
     CountingSource, FACTS_NONE, FACTS_TWO_LEVELS, columns_of, columns_written, span_summary,
 };
@@ -26,10 +26,6 @@ use crate::test_files::{
 /// Wall hour 483,000, the first hour of wall day 20,125.
 const DAY: u64 = 20_125;
 const HOUR: u64 = DAY * 24;
-const CPU_USER: Series = Series {
-    reading: 30,
-    instance: 0,
-};
 
 static NAMES: LazyLock<Vec<String>> = LazyLock::new(|| {
     (0..40_000)
@@ -141,11 +137,6 @@ fn minute_file_reading(
             elapsed_ns: Some(1_000_000_000),
             sources: 0,
         };
-        let spike = if offset == 45 { 50 } else { 0 };
-        second.machine.push(MachineValue {
-            series: CPU_USER,
-            value: 10 + spike,
-        });
         second_change(offset, &mut second);
         second.processes.extend(processes(offset));
         writer.append(&second, programs, &mut open).unwrap();
@@ -189,13 +180,12 @@ fn minutes(hour: u64) -> Vec<Vec<u8>> {
     ]
 }
 
-/// Three minutes of hour `hour`, each second reading in place of CPU 0 every reading a line reads,
+/// Three minutes of hour `hour`, each second reading every reading a line reads,
 /// the full second of `lines::tests`, under facts of its two levels, so the hour holds every line
 /// a chart draws.
 fn minutes_of_every_line(hour: u64) -> Vec<Vec<u8>> {
     let every_line = |_, second: &mut Second| {
         let (machine, labels) = crate::lines::tests::full_second();
-        second.machine.clear();
         second.machine.extend(machine);
         second.labels.extend(labels);
     };
@@ -405,36 +395,6 @@ fn two_runs_in_one_wall_minute_merge_into_its_summaries() {
 }
 
 #[test]
-fn a_whole_mac_series_first_reading_names_the_earlier_run_s_first_second() {
-    // Goal: an hour's minute summary of a whole-Mac series keeps the first reading of the
-    // minute across the runs that split it, with the second and the run that read it, so a
-    // hold on the span's start reaches it (AC #2, review SP12 and T3).
-    // Method: build the hour from two runs that split minute 4 and read CPU 0's minute 4.
-    let (bytes, _) = hour_built(HOUR, &minutes(HOUR));
-    let mut hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
-
-    let summaries = hour
-        .summaries(
-            bytes.as_slice(),
-            Level::Minute,
-            Summarized::reading(CPU_USER.reading).unwrap(),
-        )
-        .unwrap();
-
-    let first = summaries[0].1[4].first.unwrap();
-    assert_eq!(first.reading.value, 10);
-    assert_eq!(
-        first.name,
-        Name {
-            offset: 4 * 60,
-            run: 0,
-            part: 0,
-            tick: 1_000
-        }
-    );
-}
-
-#[test]
 fn a_process_group_s_summary_adds_the_runs_that_split_its_minute() {
     // Goal: a process group's minute summary covers every run that read the minute, as an
     // App's does (AC #2, review SP12).
@@ -493,119 +453,19 @@ fn withheld_time_adds_across_the_runs_that_split_a_minute() {
     assert_eq!(summary.sum, 58 * 1_000_000);
 }
 
-#[test]
-fn a_whole_mac_series_keeps_its_hour_s_highest_and_its_run() {
-    // Goal: an hour's ten-second summary of a whole-Mac series keeps the exact highest and
-    // names its second and run, so a hold reaches it.
-    // Method: build the hour and read CPU 0's span holding second 4:45.
-    let (bytes, _) = hour_built(HOUR, &minutes(HOUR));
-    let mut hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
-
-    let summaries = hour
-        .summaries(
-            bytes.as_slice(),
-            Level::TenSeconds,
-            Summarized::reading(CPU_USER.reading).unwrap(),
-        )
-        .unwrap();
-
-    let high = summaries[0].1[4 * 6 + 4].high.unwrap();
-    assert_eq!(high.reading.value, 60);
-    assert_eq!(high.name.run, 1);
-    assert_eq!(high.name.offset, 4 * 60 + 45);
-    assert!(summaries[0].1[3 * 6].high.is_none());
-}
-
-/// The second CPU core's instance of `CPU_USER`.
-const CPU_USER_CORE_1: Series = Series {
-    reading: 30,
-    instance: 1,
-};
 /// The ten-second span from 4:40 to 4:50 of an hour.
 const SPLIT_SPAN: usize = 4 * 6 + 4;
 
 /// Run 1 reads minute 4 of `HOUR` up to 4:44 and run 2 from 4:44, so both read `SPLIT_SPAN`.
-/// Each second holds tool 0 at a millisecond of CPU, 51 at 4:45, CPU 0 at 10, 60 at 4:45, and
-/// CPU 1 at 20, 90 at 4:47, except that run 2's first second holds no tool, since an App has no
-/// rate at the first tick after a restart.
+/// Each second holds tool 0 at a millisecond of CPU, 51 at 4:45, except that run 2's first second
+/// holds no tool, since an App has no rate at the first tick after a restart.
 fn minutes_splitting_a_span() -> [Vec<u8>; 2] {
     let tool_0 = |offset: u64| vec![tool(0, if offset == 45 { 51 } else { 1 }, 1)];
-    let core_1 = |offset: u64, second: &mut Second| {
-        second.machine.push(MachineValue {
-            series: CPU_USER_CORE_1,
-            value: if offset == 47 { 90 } else { 20 },
-        });
-    };
     let restarted_tool_0 = |offset: u64| if offset == 44 { vec![] } else { tool_0(offset) };
     [
-        minute_file_reading((1, 0, HOUR * 60 + 4, &FACTS_NONE), 0..44, tool_0, core_1),
-        minute_file_reading(
-            (2, 0, HOUR * 60 + 4, &FACTS_NONE),
-            44..60,
-            restarted_tool_0,
-            core_1,
-        ),
+        minute_file_of((1, HOUR * 60 + 4), 0..44, tool_0),
+        minute_file_of((2, HOUR * 60 + 4), 44..60, restarted_tool_0),
     ]
-}
-
-#[test]
-fn a_whole_mac_series_first_reading_names_the_earlier_run_of_a_split_ten_seconds() {
-    // Goal: a whole-Mac series' ten-second summary covers every run that read the span, so its
-    // first reading is the earlier run's (AC #2).
-    // Method: build the hour from two runs that split the span 4:40 to 4:50 and read CPU 0's
-    // first reading of it.
-    let (bytes, _) = hour_built(HOUR, &minutes_splitting_a_span());
-    let mut hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
-
-    let summaries = hour
-        .summaries(
-            bytes.as_slice(),
-            Level::TenSeconds,
-            Summarized::reading(CPU_USER.reading).unwrap(),
-        )
-        .unwrap();
-
-    let first = summaries[0].1[SPLIT_SPAN].first.unwrap();
-    assert_eq!(first.reading.value, 10);
-    assert_eq!(
-        first.name,
-        Name {
-            offset: 4 * 60 + 40,
-            run: 0,
-            part: 0,
-            tick: 1_040
-        }
-    );
-}
-
-#[test]
-fn a_whole_mac_series_highest_names_the_later_run_of_a_split_ten_seconds() {
-    // Goal: a whole-Mac series' ten-second summary keeps the highest of every run that read
-    // the span, with the run and second that read it (AC #2).
-    // Method: build the hour from two runs that split the span 4:40 to 4:50, the later one
-    // reading CPU 0's highest at 4:45, and read CPU 0's highest of the span.
-    let (bytes, _) = hour_built(HOUR, &minutes_splitting_a_span());
-    let mut hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
-
-    let summaries = hour
-        .summaries(
-            bytes.as_slice(),
-            Level::TenSeconds,
-            Summarized::reading(CPU_USER.reading).unwrap(),
-        )
-        .unwrap();
-
-    let high = summaries[0].1[SPLIT_SPAN].high.unwrap();
-    assert_eq!(high.reading.value, 60);
-    assert_eq!(
-        high.name,
-        Name {
-            offset: 4 * 60 + 45,
-            run: 1,
-            part: 0,
-            tick: 1_045
-        }
-    );
 }
 
 /// The two runs of `minutes_splitting_a_span`, fan 0 spinning at 1,000 rpm but for 2,500 at
@@ -641,7 +501,7 @@ fn a_line_s_ten_seconds_keep_the_earlier_run_s_first_and_the_later_run_s_highest
         .summaries(
             bytes.as_slice(),
             Level::TenSeconds,
-            Summarized::line(Line::FanSpeed(0).code()).unwrap(),
+            LineCode::of(Line::FanSpeed(0).code()).unwrap(),
         )
         .unwrap();
 
@@ -700,41 +560,6 @@ fn an_app_s_summary_adds_the_runs_that_split_its_ten_seconds() {
             run: 1,
             part: 0,
             tick: 1_045
-        }
-    );
-}
-
-#[test]
-fn each_core_of_a_whole_mac_series_keeps_its_own_summary() {
-    // Goal: a series read once per core keeps a summary for each core, so one core's first
-    // reading and highest are neither lost nor taken for another's (AC #2).
-    // Method: build the hour from two runs that split the span 4:40 to 4:50, CPU 1 reading its
-    // highest at 4:47 in the later run, and read CPU 1's summary of the span.
-    let (bytes, _) = hour_built(HOUR, &minutes_splitting_a_span());
-    let mut hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
-
-    let summaries = hour
-        .summaries(
-            bytes.as_slice(),
-            Level::TenSeconds,
-            Summarized::reading(CPU_USER.reading).unwrap(),
-        )
-        .unwrap();
-
-    let (instance, core_1) = &summaries[1];
-    let first = core_1[SPLIT_SPAN].first.unwrap();
-    let high = core_1[SPLIT_SPAN].high.unwrap();
-    assert_eq!(*instance, 1);
-    assert_eq!(first.reading.value, 20);
-    assert_eq!(first.name.offset, 4 * 60 + 40);
-    assert_eq!(high.reading.value, 90);
-    assert_eq!(
-        high.name,
-        Name {
-            offset: 4 * 60 + 47,
-            run: 1,
-            part: 0,
-            tick: 1_047
         }
     );
 }
@@ -841,7 +666,7 @@ fn a_day_keeps_a_line_s_first_and_highest_of_each_hour() {
         .summaries(
             bytes.as_slice(),
             Level::Hour,
-            Summarized::line(Line::FanSpeed(0).code()).unwrap(),
+            LineCode::of(Line::FanSpeed(0).code()).unwrap(),
         )
         .unwrap();
     let span = summaries[0].1[0];
@@ -1019,10 +844,7 @@ fn line_spans_read(
     bytes: &[u8],
 ) -> BTreeMap<(u16, u32), Vec<SeriesSummary>> {
     let mut file = PeriodFile::read(bytes, period).unwrap();
-    let lines: Vec<Summarized> = file
-        .summarized(level)
-        .filter(|summarized| summarized.is_line())
-        .collect();
+    let lines: Vec<LineCode> = file.line_codes(level).collect();
     let mut spans = BTreeMap::new();
     for line in lines {
         let code = line.code();
@@ -1080,22 +902,18 @@ fn line_spans_computed(
         .collect()
 }
 
-/// The battery's charge, a whole-Mac reading a minute file holds none of where every read of the
-/// battery failed.
-const BATTERY_CHARGE: Series = Series {
-    reading: 60,
-    instance: 0,
-};
-
-/// Minute `minute` of `hour`, read by run 1 from 0 to 59 s with one tool, holding the battery's
-/// charge of 80 at second 20 where `battery` says so.
-fn minute_of_battery(hour: u64, minute: u64, battery: bool) -> Vec<u8> {
+/// Minute `minute` of `hour`, read by run 1 from 0 to 59 s with one tool, holding a system power of
+/// 80 W at second 20 where `power` says so.
+fn minute_of_power(hour: u64, minute: u64, power: bool) -> Vec<u8> {
     let reading = |offset, second: &mut Second| {
         second
             .machine
-            .extend((battery && offset == 20).then_some(MachineValue {
-                series: BATTERY_CHARGE,
-                value: 80,
+            .extend((power && offset == 20).then_some(MachineValue {
+                series: Series {
+                    reading: code("power_watts"),
+                    instance: 0,
+                },
+                value: 80_f64.to_bits().cast_signed(),
             }));
     };
     minute_file_reading(
@@ -1107,57 +925,57 @@ fn minute_of_battery(hour: u64, minute: u64, battery: bool) -> Vec<u8> {
 }
 
 #[test]
-fn an_hour_of_a_minute_that_never_read_a_reading_counts_no_column_left_out() {
-    // Goal: a minute that holds none of a reading another minute of its hour holds, as a battery
+fn an_hour_of_a_minute_that_never_drew_a_line_counts_no_column_left_out() {
+    // Goal: a minute that holds none of a line another minute of its hour holds, as a sensor
     // whose reads failed leaves, is whole: the hour leaves nothing out, counts nothing
     // and keeps the other minute's reading.
-    // Method: build an hour from a minute holding the battery's charge and one without it.
+    // Method: build an hour from a minute holding the system's power and one without it.
     let minutes = [
-        minute_of_battery(HOUR, 4, true),
-        minute_of_battery(HOUR, 5, false),
+        minute_of_power(HOUR, 4, true),
+        minute_of_power(HOUR, 5, false),
     ];
 
     let (bytes, left_out) = hour_built(HOUR, &minutes);
 
     let mut hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
-    let charge = hour
+    let watts = hour
         .summaries(
             bytes.as_slice(),
             Level::Minute,
-            Summarized::reading(BATTERY_CHARGE.reading).unwrap(),
+            LineCode::of(Line::Power.code()).unwrap(),
         )
         .unwrap();
     assert_eq!(left_out, LeftOut::default());
-    assert_eq!(charge.len(), 1);
-    assert_eq!(charge[0].1[4].first.unwrap().reading.value, 80);
-    assert!(charge[0].1[5].first.is_none());
+    assert_eq!(watts.len(), 1);
+    assert_eq!(watts[0].1[4].first.unwrap().reading, Reading::line(80.0));
+    assert!(watts[0].1[5].first.is_none());
 }
 
 #[test]
-fn a_day_of_an_hour_that_never_read_a_reading_counts_no_column_left_out() {
-    // Goal: an hour that holds none of a reading another hour of its day holds is whole: the
+fn a_day_of_an_hour_that_never_drew_a_line_counts_no_column_left_out() {
+    // Goal: an hour that holds none of a line another hour of its day holds is whole: the
     // day leaves nothing out, counts nothing and keeps the other hour's reading.
-    // Method: build hour 0 from a minute holding the battery's charge, hour 1 from one without
+    // Method: build hour 0 from a minute holding the system's power, hour 1 from one without
     // it, and the day from both.
     let hours = [
-        hour_built(HOUR, &[minute_of_battery(HOUR, 4, true)]).0,
-        hour_built(HOUR + 1, &[minute_of_battery(HOUR + 1, 4, false)]).0,
+        hour_built(HOUR, &[minute_of_power(HOUR, 4, true)]).0,
+        hour_built(HOUR + 1, &[minute_of_power(HOUR + 1, 4, false)]).0,
     ];
 
     let (bytes, left_out) = day_built(&hours);
 
     let mut day = PeriodFile::read(bytes.as_slice(), Period::Day).unwrap();
-    let charge = day
+    let watts = day
         .summaries(
             bytes.as_slice(),
             Level::Hour,
-            Summarized::reading(BATTERY_CHARGE.reading).unwrap(),
+            LineCode::of(Line::Power.code()).unwrap(),
         )
         .unwrap();
     assert_eq!(left_out, LeftOut::default());
-    assert_eq!(charge.len(), 1);
-    assert_eq!(charge[0].1[0].first.unwrap().reading.value, 80);
-    assert!(charge[0].1[1].first.is_none());
+    assert_eq!(watts.len(), 1);
+    assert_eq!(watts[0].1[0].first.unwrap().reading, Reading::line(80.0));
+    assert!(watts[0].1[1].first.is_none());
 }
 
 #[test]
@@ -1409,11 +1227,7 @@ fn an_hour_and_a_day_hold_every_line_a_chart_draws_at_every_level() {
     for (period, bytes) in [(Period::Hour, &hour), (Period::Day, &day)] {
         let file = PeriodFile::read(bytes.as_slice(), period).unwrap();
         for &level in period.levels() {
-            let codes: BTreeSet<u16> = file
-                .summarized(level)
-                .filter(|summarized| summarized.is_line())
-                .map(Summarized::code)
-                .collect();
+            let codes: BTreeSet<u16> = file.line_codes(level).map(LineCode::code).collect();
             held.push(((period, level), codes));
         }
     }

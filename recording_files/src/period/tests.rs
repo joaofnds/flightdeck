@@ -389,11 +389,7 @@ fn each_owner_column_id_names_its_level_measure_and_part() {
     assert_eq!(
         ids::owner_of(
             Level::Hour,
-            ids::machine(
-                Level::Hour,
-                crate::summary::Summarized::reading(30).unwrap(),
-                0
-            )
+            ids::line(Level::Hour, crate::lines::LineCode::of(1).unwrap(), 0)
         ),
         None
     );

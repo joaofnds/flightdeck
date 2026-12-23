@@ -101,13 +101,7 @@ pub mod ids {
         (3 << 56) | TEN_SECONDS | u64_from_usize(measure)
     }
 
-    #[must_use]
-    pub fn machine_summary(reading: u16) -> u64 {
-        (4 << 56) | TEN_SECONDS | u64::from(reading)
-    }
-
-    /// The summary column of line `code` of `crate::lines`, which lies after every whole-Mac
-    /// reading's.
+    /// The summary column of line `code` of `crate::lines`.
     #[must_use]
     pub fn line_summary(code: u16) -> u64 {
         (4 << 56) | TEN_SECONDS | (1 << 16) | u64::from(code)
@@ -139,7 +133,6 @@ pub mod ids {
         LineCounts,
         AppSummary { measure: usize },
         GroupSummary { measure: usize },
-        MachineSummary { reading: u16 },
         LineSummary { code: u16 },
         Seconds,
         GroupSeconds(usize),
@@ -210,10 +203,6 @@ pub mod ids {
         }
 
         let code = u16::try_from(id & 0xFFFF).ok()?;
-        if machine_summary(code) == id {
-            return Some(Column::MachineSummary { reading: code });
-        }
-
         (line_summary(code) == id).then_some(Column::LineSummary { code })
     }
 
