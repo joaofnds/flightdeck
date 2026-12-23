@@ -13,6 +13,7 @@ use crate::data::Panel;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_hover::Origin;
 use crate::live_presentation::clock;
+use crate::live_projection::BOARD_PANELS_MAX;
 
 /// What a chart shows: the reading it inspects and that reading's index, the lines its
 /// legend hides and the window of the range it spans.
@@ -81,7 +82,7 @@ impl PaintedPlot {
         let current = page
             .panels
             .iter()
-            .take(16)
+            .take(BOARD_PANELS_MAX)
             .find(|panel| panel.id == self.panel.id)?;
         at_pointer(current, Some(window))
     }
@@ -667,7 +668,7 @@ impl LiveDashboard {
     fn chart_anchor_matches(&self, panel: &Rc<Panel>) -> bool {
         self.panels
             .iter()
-            .take(16)
+            .take(BOARD_PANELS_MAX)
             .any(|anchor| Rc::ptr_eq(anchor, panel))
     }
 
