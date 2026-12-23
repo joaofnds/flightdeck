@@ -680,8 +680,10 @@ fn chart_summaries_highest(
     }
 
     // The Mac's own highest is not the line's where the Apps' sum, which it follows, drew higher.
+    // The chart rounds its readings to an `f32`, which can put the very same one above it.
+    let rounded = drawn_highest * (1.0 - 4.0 * f64::from(f32::EPSILON));
     chart_data_named(maximum, line.edge_peak.as_ref(), view)
-        .filter(|maximum| maximum.value >= drawn_highest)
+        .filter(|maximum| maximum.value >= rounded)
 }
 
 /// Whether the plot of `panel` paints its reading at `index`. A chart with no clock paints them
@@ -925,6 +927,27 @@ mod tests {
 
         assert_eq!(awaited[3], "Not looked up");
         assert_eq!(missing[3], "No reading");
+    }
+
+    #[test]
+    fn the_mac_s_highest_stands_where_the_graph_only_rounds_it_up() {
+        // Goal: the table gives the Mac's own highest while the Apps' are not looked up yet, though
+        // the graph keeps its readings in fewer digits, some of which round up.
+        // Method: draw 16.2 as the reading that reached 16.2, then a reading truly above it.
+        let mut same = reaching_panel(false);
+        let line = &mut same.lines[0];
+        line.owner = Some(crate::data::OwnerData::default());
+        line.machine = Some((recording_files::lines::Line::CpuBusySum, 1.0));
+        line.values[1] = Some(16.2);
+        line.extremes.as_mut().unwrap()[1].as_mut().unwrap().high = 16.2;
+        let mut above = same.clone();
+        above.lines[0].values[1] = Some(16.3);
+
+        let summaries = [&same, &above].map(|panel| chart_summaries(panel, REACHING_VIEW));
+
+        assert!(f64::from(16.2_f32) > 16.2);
+        assert_eq!(highest(&summaries[0][0]), Some(16.2));
+        assert_eq!(highest(&summaries[1][0]), None);
     }
 
     #[test]
