@@ -142,6 +142,19 @@
     {"id": "board-graphics-memory", "title": "Graphics memory", "group": "Graphics", "reading": "gpu_memory_in_use_bytes"},
     {"id": "board-graphics-power", "title": "Graphics power", "group": "Graphics", "reading": "gpu_watts"},
     {
+      "id": "board-states",
+      "title": "States",
+      "group": "Heat and power",
+      "help": "What macOS says of memory and heat, whether the fans turn, and what the battery does. A stretch without a reading stays empty.",
+      "states": true,
+      "lines": [
+        {"reading": "pressure", "name": "Memory pressure"},
+        {"reading": "thermal_pressure", "name": "Heat pressure"},
+        {"reading": "fan_mean_rpm", "name": "Fans"},
+        {"reading": "battery.power_watts", "name": "Battery"}
+      ]
+    },
+    {
       "id": "board-battery-power",
       "title": "Battery power",
       "group": "Heat and power",

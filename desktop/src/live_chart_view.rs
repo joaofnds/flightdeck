@@ -1529,7 +1529,8 @@ fn chart_hover_state(
     bounds: Bounds<gpui::Pixels>,
     position: gpui::Point<gpui::Pixels>,
 ) -> Option<crate::live_hover::Target> {
-    if panel.kind != "timeline" {
+    // Every chart of a board reads the second under the pointer.
+    if panel.kind != "timeline" || panel.board.is_some() {
         return None;
     }
     let reach = state_reach(panel, chart_hover_fraction(bounds, position)?)?;

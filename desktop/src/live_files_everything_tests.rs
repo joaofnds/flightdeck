@@ -108,6 +108,37 @@ fn a_board_s_processor_chart_accounts_for_the_whole_mac() {
 }
 
 #[test]
+fn a_graph_of_states_leaves_a_missed_tick_and_a_missing_reading_empty() {
+    // Goal: a second nobody read never looks calm. Method: record a memory pressure that rises
+    // and falls around a missed tick, on a Mac that says nothing of its battery.
+    let path = recording_path("board-states");
+    let mut appender = appender_start(&Recording::open(&path).unwrap(), [1; 16]);
+    for (tick, pressure) in [(1, 0.0), (2, 1.0), (4, 2.0), (5, 0.0)] {
+        let mut second = Second::new();
+        tick_at(&mut second, MORNING + tick, tick);
+        second
+            .machine
+            .push(files_value("memory_pressure", 0, pressure));
+        assert_eq!(appender.append(&second, two_apps), Outcome::Written);
+    }
+    appender.close();
+    let mut chart = FilesChart::new(path);
+    let laid = Laid::Newest(Range::Last(5));
+    let now = wall_second(MORNING + 6);
+
+    chart
+        .read(EVERYTHING_ROUTE, laid, now, &app_chosen(None))
+        .unwrap();
+
+    let states = panel(&chart, "board-states");
+    assert_eq!(
+        values(states, "Memory pressure"),
+        [Some(0.0), Some(1.0), None, Some(2.0), Some(0.0)]
+    );
+    assert_eq!(values(states, "Battery"), [None; 5]);
+}
+
+#[test]
 fn the_first_second_of_a_run_has_no_rate_and_not_a_zero() {
     // Goal: a rate takes two ticks, so the second a collector starts in never looks idle, while
     // the memory held then is read. Method: chart the recording from its first tick.

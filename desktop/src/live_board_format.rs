@@ -82,7 +82,7 @@ impl Format {
         }
     }
 
-    /// Whether the readings name states, which no line can draw.
+    /// Whether the readings name states, which only a chart of states draws.
     pub(crate) const fn names_states(self) -> bool {
         matches!(
             self,

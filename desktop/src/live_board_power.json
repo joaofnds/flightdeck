@@ -5,10 +5,11 @@
     {"show": "board-cpu", "column": 0, "row": 8, "columns": 6, "rows": 12},
     {"show": "board-clock", "column": 6, "row": 8, "columns": 6, "rows": 6},
     {"show": "board-fans", "column": 6, "row": 14, "columns": 6, "rows": 6},
-    {"show": "board-graphics-power", "column": 0, "row": 20, "columns": 3, "rows": 5},
-    {"show": "board-battery-power", "column": 3, "row": 20, "columns": 3, "rows": 5},
+    {"show": "board-states", "column": 0, "row": 20, "columns": 6, "rows": 5},
     {"show": "board-battery", "column": 6, "row": 20, "columns": 3, "rows": 5},
     {"show": "board-flightdeck-cpu", "column": 9, "row": 20, "columns": 3, "rows": 5},
-    {"show": "apps", "column": 0, "row": 25, "columns": 12, "rows": 10}
+    {"show": "apps", "column": 0, "row": 25, "columns": 6, "rows": 10},
+    {"show": "board-graphics-power", "column": 6, "row": 25, "columns": 6, "rows": 5},
+    {"show": "board-battery-power", "column": 6, "row": 30, "columns": 6, "rows": 5}
   ]
 }

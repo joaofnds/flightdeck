@@ -401,7 +401,8 @@ Flightdeck ships by their ids, and gives its own ones other ids. A graph draws o
 
 - One `reading` of the whole Mac, or up to three `lines` of one unit. `"mirrored": true` draws the
   second of two below zero. `"stacked": true` stands up to four on each other, the first lowest, for
-  the parts of one whole.
+  the parts of one whole. `"states": true` gives each of up to five its own row, filled by the
+  state it was in, and takes the memory and thermal pressure, the fans and the battery's power.
 - One `reading` of processes `by` `app`, `program` or `process`, stacked, with at most `apart` of
   them on layers of their own, eight where the description gives no number. The stack ends at the
   sum of what they read, or at the reading of the Mac that `whole` names. `named` keeps the

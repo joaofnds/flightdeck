@@ -172,6 +172,8 @@ pub(crate) enum Keyed {
     Layered,
     Mirrored,
     Crossing(usize),
+    /// A row for each, named at its left.
+    States,
 }
 
 /// How a chart's module divides its room.
@@ -192,6 +194,8 @@ const PLOT_TOP_KEYED: f32 = 54.0;
 const PLOT_LEFT: f32 = 56.0;
 /// A rate's limit, such as "400 MB/s", is the widest.
 const PLOT_LEFT_RATE: f32 = 66.0;
+/// The widest name of a row of states.
+const PLOT_LEFT_STATES: f32 = 120.0;
 pub(crate) const MODULE_PADDING: f32 = 12.0;
 const KEY_HEADING_LINES_MAX: usize = 2;
 /// Two names and their readings have no room beside the title of a narrower module.
@@ -206,7 +210,7 @@ pub(crate) fn frame(
 ) -> Frame {
     let tall = module.height >= px(KEY_HEIGHT_MIN);
     let key = match keyed {
-        Keyed::Alone => Key::None,
+        Keyed::Alone | Keyed::States => Key::None,
         Keyed::Crossing(lines)
             if lines <= KEY_HEADING_LINES_MAX
                 && module.width >= px(KEY_HEADING_MODULE_WIDTH_MIN) =>
@@ -227,10 +231,10 @@ pub(crate) fn frame(
     } else {
         PLOT_TOP
     };
-    let left = if format == Format::Rate {
-        PLOT_LEFT_RATE
-    } else {
-        PLOT_LEFT
+    let left = match format {
+        _ if keyed == Keyed::States => PLOT_LEFT_STATES,
+        Format::Rate => PLOT_LEFT_RATE,
+        _ => PLOT_LEFT,
     };
     let right = if key == Key::Beside {
         KEY_BESIDE_WIDTH + 2.0 * MODULE_PADDING

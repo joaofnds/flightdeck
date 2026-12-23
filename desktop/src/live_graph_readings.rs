@@ -3,6 +3,7 @@
 use recording_files::lines::{GpuStatistic, Line};
 use recording_files::summary::measure;
 
+use crate::charts::states::StateRow;
 use crate::live_board_format::Format;
 use crate::live_projection::files_projection::line_of;
 
@@ -73,6 +74,17 @@ impl MacReading {
     /// Whether the reading goes below zero, as the battery's power does while it discharges.
     pub(crate) fn signed(&self) -> bool {
         self.line == Line::BatteryPower
+    }
+
+    /// What a row of a graph of states shows of the reading, none for one that names no states.
+    pub(crate) fn state_row(&self) -> Option<StateRow> {
+        match self.line {
+            Line::MemoryPressure => Some(StateRow::MemoryPressure),
+            Line::ThermalPressure => Some(StateRow::HeatPressure),
+            Line::FanMean | Line::FanSpeed(_) => Some(StateRow::Fans),
+            Line::BatteryPower => Some(StateRow::Battery),
+            _ => None,
+        }
     }
 
     /// The performance level the reading is of, whose name the Mac gives it.

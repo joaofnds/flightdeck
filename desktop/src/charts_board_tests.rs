@@ -11,6 +11,7 @@ fn plot(limits: &[Limit], top_min: f32) -> BoardPlot {
         top_min,
         all: None,
         mirrored: false,
+        states: Vec::new(),
     }
 }
 

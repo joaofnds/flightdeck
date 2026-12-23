@@ -43,7 +43,7 @@ fn every_graph_flightdeck_ships_draws() {
             graph.drawing
         );
     }
-    assert_eq!(shipped().graphs.len(), 33);
+    assert_eq!(shipped().graphs.len(), 34);
 }
 
 #[test]
@@ -229,7 +229,7 @@ fn a_reading_the_table_never_ranks_asks_for_itself() {
 fn a_state_is_not_a_line() {
     assert_refused(
         &json!({"id": "a", "title": "A", "reading": "pressure"}),
-        "A is a state, which no line can draw.",
+        "A is a state, which only a graph of states draws.",
     );
 }
 
@@ -301,6 +301,36 @@ fn a_graph_both_mirrored_and_stacked_is_refused() {
     graph["mirrored"] = true.into();
 
     assert_refused(&graph, "A graph is mirrored or stacked, not both.");
+}
+
+#[test]
+fn a_graph_of_states_takes_only_readings_that_name_them() {
+    // Goal: a row is filled by a state, so a reading that has none is refused by name.
+    // Method: describe the memory pressure, then beside it a reading in degrees.
+    let graph = |readings: &[&str]| {
+        let lines = readings.iter().map(|reading| json!({"reading": reading}));
+        json!({"id": "a", "title": "A", "states": true, "lines": lines.collect::<Vec<_>>()})
+    };
+
+    let drawn = drawing(&graph(&["pressure"]));
+
+    assert!(matches!(drawn, Drawing::States(rows) if rows.len() == 1));
+    assert_refused(
+        &graph(&["pressure", "cpu_celsius"]),
+        "cpu_celsius names no states.",
+    );
+    assert_refused(
+        &graph(&["pressure", "pressure"]),
+        "pressure repeats a line.",
+    );
+}
+
+#[test]
+fn a_graph_of_states_is_no_stack() {
+    let mut graph = memory_graph(2, "states");
+    graph["stacked"] = true.into();
+
+    assert_refused(&graph, "A graph of states is neither mirrored nor stacked.");
 }
 
 #[test]

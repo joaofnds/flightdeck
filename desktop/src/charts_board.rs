@@ -2,6 +2,7 @@
 //! lines between the layers of a stack. A board shows many charts at once, so each draws less
 //! than a chart that has a page to itself.
 use super::Scale;
+use super::states::StateRow;
 
 pub(crate) const GRID: u32 = 0x002b_2e34;
 pub(crate) const GRID_TIME: u32 = 0x0024_262b;
@@ -44,6 +45,8 @@ pub struct BoardPlot {
     pub all: Option<f32>,
     /// Whether the chart draws one direction below zero, at the same scale as the one above.
     pub mirrored: bool,
+    /// What each line's row shows on a chart of states, none on one that draws lines.
+    pub states: Vec<StateRow>,
 }
 
 /// Where a chart ends, and the step between its labels.

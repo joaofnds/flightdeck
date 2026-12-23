@@ -13,6 +13,9 @@ pub(crate) mod board;
 #[path = "charts_facts.rs"]
 pub(crate) mod facts;
 
+#[path = "charts_states.rs"]
+pub(crate) mod states;
+
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -124,7 +127,7 @@ pub fn plot_without_cursor(
                     return;
                 }
             }
-            if let Some(time) = time.filter(|_| framed && panel.kind != "timeline") {
+            if let Some(time) = time.filter(|_| framed && draws_time_axis(&panel)) {
                 paint_time_axis((&panel, time), (chart, moving), window, cx);
             }
             let clip = plot_clip(&panel, chart, frame);
@@ -147,6 +150,11 @@ pub fn plot_without_cursor(
     )
     .w_full()
     .h_full()
+}
+
+/// A chart of states on a page of its own shares the times under the chart above it.
+fn draws_time_axis(panel: &Panel) -> bool {
+    panel.kind != "timeline" || panel.board.is_some()
 }
 
 /// The times beneath `chart` and their lines across it, both carried with `moving`.
@@ -1800,6 +1808,10 @@ fn paint_timeline(
     hidden: &[String],
     (window, cx): (&mut Window, &mut gpui::App),
 ) {
+    if let Some(board) = &panel.board {
+        states::paint_states(panel, &board.states, (bounds, view), (window, cx));
+        return;
+    }
     let Some(line) = panel.lines.first() else {
         return;
     };

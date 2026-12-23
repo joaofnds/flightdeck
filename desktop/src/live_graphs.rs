@@ -22,6 +22,8 @@ pub(crate) const DASHBOARD_GRAPHS_MAX: usize = 3 * GRAPHS_MAX;
 const LINES_MAX: usize = 3;
 /// The most lines a stack of them has, whose layers never cross.
 const LAYERS_MAX: usize = 4;
+/// The most rows a graph of states has, which stay tall enough to read in a short module.
+const STATES_MAX: usize = 5;
 /// The most facts the row under a graph has room for.
 const FACTS_MAX: usize = 4;
 /// The most owners a graph draws apart.
@@ -62,6 +64,8 @@ pub(crate) enum Drawing {
         stand: Stand,
     },
     Split(Split),
+    /// A row for each reading, filled by the state it is in.
+    States(Vec<NamedReading>),
     /// Why the graph draws nothing, as it says in its place.
     Refused(String),
 }
@@ -83,6 +87,13 @@ pub(crate) struct NamedReading {
     /// None where the Mac names it, as it does its performance levels.
     pub(crate) name: Option<String>,
     pub(crate) reading: MacReading,
+}
+
+impl NamedReading {
+    /// Whether `other` draws the same reading, or one a reader could not tell from it by name.
+    fn repeats(&self, other: &Self) -> bool {
+        other.reading.line == self.reading.line || (self.name.is_some() && other.name == self.name)
+    }
 }
 
 /// A process reading split among those it is of, stacked.
@@ -268,7 +279,7 @@ impl Graphs {
     pub(crate) fn splits(&self) -> impl Iterator<Item = (&Graph, &Split)> {
         self.iter().filter_map(|graph| match &graph.drawing {
             Drawing::Split(split) => Some((graph, split)),
-            Drawing::Lines { .. } | Drawing::Refused(_) => None,
+            Drawing::Lines { .. } | Drawing::States(_) | Drawing::Refused(_) => None,
         })
     }
 
@@ -325,7 +336,7 @@ impl Graph {
         match &self.drawing {
             Drawing::Lines { lines, .. } => lines[0].reading.units,
             Drawing::Split(split) => split.units,
-            Drawing::Refused(_) => Units::NONE,
+            Drawing::States(_) | Drawing::Refused(_) => Units::NONE,
         }
     }
 }
@@ -397,6 +408,9 @@ struct GraphDescribed {
     mirrored: bool,
     #[serde(default)]
     stacked: bool,
+    /// Whether each line is a row of the states it was in.
+    #[serde(default)]
+    states: bool,
     #[serde(default)]
     facts: Vec<LineDescribed>,
 }
@@ -435,9 +449,32 @@ impl GraphDescribed {
         }
     }
 
+    fn states_drawn(&self, lines: Vec<NamedReading>) -> Result<Drawing, String> {
+        if self.mirrored || self.stacked {
+            return Err("A graph of states is neither mirrored nor stacked.".into());
+        }
+        if lines.len() > STATES_MAX {
+            return Err(format!("A graph of states has at most {STATES_MAX} rows."));
+        }
+        for (index, line) in lines.iter().enumerate() {
+            let named = self.lines.get(index);
+            let name = named.map_or(self.title.as_str(), |line| line.reading.as_str());
+            if line.reading.state_row().is_none() {
+                return Err(format!("{name} names no states."));
+            }
+            if lines[..index].iter().any(|other| line.repeats(other)) {
+                return Err(format!("{name} repeats a line."));
+            }
+        }
+        Ok(Drawing::States(lines))
+    }
+
     fn lines_drawn(&self, lines: Vec<NamedReading>) -> Result<Drawing, String> {
         if self.apart.is_some() || self.whole.is_some() || self.named.is_some() {
             return Err("Only a graph with a by has a whole, a named or an apart.".into());
+        }
+        if self.states {
+            return self.states_drawn(lines);
         }
         let stand = self.stand()?;
         let lines_max = if stand == Stand::Stacked {
@@ -453,16 +490,14 @@ impl GraphDescribed {
             let named = &self.lines.get(index);
             let name = named.map_or(self.title.as_str(), |line| line.reading.as_str());
             if line.reading.units.format.names_states() {
-                return Err(format!("{name} is a state, which no line can draw."));
+                return Err(format!(
+                    "{name} is a state, which only a graph of states draws."
+                ));
             }
             if line.reading.units.format != format {
                 return Err(format!("{name} has another unit than the line before it."));
             }
-            let twice = |other: &NamedReading| {
-                other.reading.line == line.reading.line
-                    || (line.name.is_some() && other.name == line.name)
-            };
-            if lines[..index].iter().any(twice) {
+            if lines[..index].iter().any(|other| line.repeats(other)) {
                 return Err(format!("{name} repeats a line."));
             }
         }
@@ -514,6 +549,9 @@ impl GraphDescribed {
         }
         if self.stacked {
             return Err("A graph with a by is stacked already.".into());
+        }
+        if self.states {
+            return Err("A graph with a by draws no states.".into());
         }
         Ok(Split {
             measure,

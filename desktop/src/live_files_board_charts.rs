@@ -44,6 +44,7 @@ pub(super) fn board_specifications(graphs: &Graphs, mac: Mac<'_>) -> Vec<Specifi
     let graphs = graphs.iter();
     let drawn = graphs.filter_map(|graph| match &graph.drawing {
         Drawing::Lines { lines, stand } => Some(lines_drawn(graph, (lines, *stand), mac)),
+        Drawing::States(rows) => Some(states_drawn(graph, rows, mac)),
         Drawing::Refused(_) => Some(Specification {
             board: Some(plot(graph.units())),
             ..graph_specification(graph, Vec::new())
@@ -94,6 +95,23 @@ fn lines_drawn(
             ..plot(units)
         }),
         ..graph_specification(graph, drawn)
+    }
+}
+
+fn states_drawn(graph: &Graph, rows: &[NamedReading], mac: Mac<'_>) -> Specification {
+    let lines = rows.iter().map(|row| line_drawn(row, PLAIN[0], mac.levels));
+    let states = rows.iter().map(|row| {
+        let Some(state) = row.reading.state_row() else {
+            unreachable!("a graph of states has a reading without any");
+        };
+        state
+    });
+    Specification {
+        board: Some(BoardPlot {
+            states: states.collect(),
+            ..plot(Units::NONE)
+        }),
+        ..graph_specification(graph, lines.collect())
     }
 }
 
@@ -162,6 +180,7 @@ pub(super) fn plot(units: Units) -> BoardPlot {
         top_min: units.top_min,
         all: None,
         mirrored: false,
+        states: Vec::new(),
     }
 }
 

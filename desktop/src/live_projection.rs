@@ -170,6 +170,13 @@ fn panels_panel<O: Observations + ?Sized>(
     if specification.id == "live-battery-charging" {
         resource_projection::charging_cells(&mut panel, domain, points, coordinates)?;
     }
+    if let Some(board) = specification
+        .board
+        .as_ref()
+        .filter(|board| !board.states.is_empty())
+    {
+        states_cells(&mut panel, &board.states, (domain, points, coordinates))?;
+    }
 
     Ok(panel)
 }
@@ -1242,6 +1249,26 @@ fn timeline_cells<O: Observations + ?Sized>(
     timeline_cells_fill(&mut panel.lines[0], &cells, |line, index| {
         timeline_cells_state(line, index, &state)
     });
+    timeline_cells_place(panel, &cells, coordinates)
+}
+
+/// The cells of a board's chart of states, each of whose lines `rows` names in turn.
+fn states_cells<O: Observations + ?Sized>(
+    panel: &mut Panel,
+    rows: &[crate::charts::states::StateRow],
+    (domain, points, coordinates): (&Domain, &O, &Coordinates),
+) -> Result<(), String> {
+    assert_eq!(rows.len(), panel.lines.len());
+    let cells = timeline_cells_laid_out(domain, points, coordinates)?;
+    for (row, line) in rows.iter().zip(&mut panel.lines) {
+        let state = |value: Option<f32>| value.and_then(|value| row.state(value));
+        timeline_cells_fill(line, &cells, |line, index| {
+            if row.ranks() {
+                return timeline_cells_state(line, index, state);
+            }
+            (state(line.values[index]), None)
+        });
+    }
     timeline_cells_place(panel, &cells, coordinates)
 }
 

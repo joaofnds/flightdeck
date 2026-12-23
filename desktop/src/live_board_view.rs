@@ -282,7 +282,7 @@ impl LiveDashboard {
         }
         shown.edge = self.plots.left_edge(&shown, cx);
         let (plot, measured) = self.plots.plot(shown, cx);
-        let scale = self.plots.scales(&panel.id, cx)["left"];
+        let scale = self.plots.scales(&panel.id, cx).get("left").copied();
         let area = plot_area(frame.plot);
         let chart = div()
             .absolute()
@@ -311,7 +311,9 @@ impl LiveDashboard {
         let facts = facts.map(board_facts);
 
         let mut parts = vec![heading.into_any_element(), chart];
-        if !panel.lines.is_empty() {
+        if keyed(panel) == Keyed::States {
+            parts.push(board_rows(panel, frame.plot).into_any_element());
+        } else if let Some(scale) = scale.filter(|_| !panel.lines.is_empty()) {
             let limits = board_limits((panel, format), scale, (frame.plot, module.width));
             parts.push(limits.into_any_element());
         }
@@ -383,19 +385,26 @@ impl LiveDashboard {
                 Some(self.board_whole(panel, value(0)))
             }
             Keyed::Stacked(layers) => Some(self.board_whole(panel, value(layers))),
-            Keyed::Layered | Keyed::Mirrored | Keyed::Crossing(_) => None,
+            Keyed::Layered | Keyed::Mirrored | Keyed::Crossing(_) | Keyed::States => None,
         };
         let named = match keyed {
             Keyed::Alone => 0,
             Keyed::Stacked(layers) => layers,
-            Keyed::Layered | Keyed::Mirrored | Keyed::Crossing(_) => panel.lines.len(),
+            // A state has no mean over a range that names no second.
+            Keyed::States if self.board_averages() => 0,
+            Keyed::Layered | Keyed::Mirrored | Keyed::Crossing(_) | Keyed::States => {
+                panel.lines.len()
+            }
         };
         let keys = panel.lines.iter().take(named).enumerate();
         let mut keys: Vec<_> = keys
             .map(|(line, series)| KeyText {
                 name: series.name.clone(),
-                color: charts::color(&series.color),
-                reading: format.short(value(line)),
+                color: line_color(panel, line, value(line)),
+                reading: match line_state(panel, line, value(line)) {
+                    Some(state) => state,
+                    None => format.short(value(line)),
+                },
                 app: self.board_app_at(&panel.id, line).cloned(),
             })
             .collect();
@@ -613,10 +622,14 @@ impl LiveDashboard {
                     .child(clock(second, true)),
             )
             .children(rows.map(|(line, series)| {
-                let reading = format.reading(chart_line_value(panel, line, index));
+                let value = chart_line_value(panel, line, index);
+                let reading = match line_state(panel, line, value) {
+                    Some(state) => state,
+                    None => format.reading(value),
+                };
                 let selector = format!("chart-tooltip-row:{}:{}:{reading}", panel.id, series.name);
                 named_reading(
-                    (&series.name, charts::color(&series.color), swatch),
+                    (&series.name, line_color(panel, line, value), swatch),
                     reading,
                 )
                 .debug_selector(move || selector)
@@ -670,11 +683,35 @@ impl LiveDashboard {
     }
 }
 
+/// The state line `line` of `panel` is in, in macOS's own word, none on a chart of lines.
+fn line_state(panel: &Panel, line: usize, state: Option<f32>) -> Option<String> {
+    let row = panel.board.as_ref()?.states.get(line)?;
+    let shown = row.shown(state);
+    Some(shown.map_or("No reading", |(word, _)| word).into())
+}
+
+/// The color that stands for line `line` of `panel`, that of its state on a chart of states.
+fn line_color(panel: &Panel, line: usize, state: Option<f32>) -> u32 {
+    let row = panel
+        .board
+        .as_ref()
+        .and_then(|board| board.states.get(line));
+    match row {
+        Some(row) => row.shown(state).map_or(ink::NO_APP, |(_, color)| color),
+        None => charts::color(&panel.lines[line].color),
+    }
+}
+
 /// How many lines `panel` names, and how it draws them. A stack's last line is the whole its
 /// layers add up to, which the heading reads.
 pub(super) fn keyed(panel: &Panel) -> Keyed {
     let mirrored = panel.board.as_ref().is_some_and(|board| board.mirrored);
+    let states = panel
+        .board
+        .as_ref()
+        .is_some_and(|board| !board.states.is_empty());
     match panel.lines.len() {
+        _ if states => Keyed::States,
         0 | 1 => Keyed::Alone,
         _ if mirrored => Keyed::Mirrored,
         lines if panel.lines[lines - 1].stack == Some(false) => Keyed::Stacked(lines - 1),
@@ -792,7 +829,7 @@ pub(crate) fn module_heading(title: &str) -> Div {
 /// How long each point of `panel` on a plot `width` wide stands for, so a reading averaged over
 /// half a minute is not taken for the second it is drawn at.
 fn averages_text(panel: &Panel, width: Pixels) -> Option<String> {
-    if panel.lines.is_empty() {
+    if panel.lines.is_empty() || keyed(panel) == Keyed::States {
         return None;
     }
 
@@ -814,7 +851,7 @@ enum Swatch {
 fn swatch_of(keyed: Keyed) -> Swatch {
     match keyed {
         Keyed::Crossing(_) | Keyed::Alone => Swatch::Line,
-        Keyed::Stacked(_) | Keyed::Layered | Keyed::Mirrored => Swatch::Area,
+        Keyed::Stacked(_) | Keyed::Layered | Keyed::Mirrored | Keyed::States => Swatch::Area,
     }
 }
 
@@ -911,6 +948,26 @@ fn board_facts(facts: &[(String, String)]) -> Div {
                 .gap(px(4.0))
                 .child(div().text_color(rgb(ink::LABEL)).child(label.clone()))
                 .child(div().text_color(rgb(ink::VALUE)).child(reading.clone()))
+        }))
+}
+
+/// The names of a chart of states' rows, at the left of each.
+fn board_rows(panel: &Panel, plot: Bounds<Pixels>) -> Div {
+    let count = panel.lines.len();
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .text_size(px(11.0))
+        .text_color(rgb(ink::LABEL))
+        .children(panel.lines.iter().enumerate().map(|(row, line)| {
+            let bounds = charts::states::row_bounds(plot, row, count);
+            div()
+                .absolute()
+                .left(px(MODULE_PADDING))
+                .top(bounds.center().y - px(LABEL_LINE / 2.0))
+                .child(line.name.clone())
         }))
 }
 
