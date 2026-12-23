@@ -28,6 +28,7 @@ mod live_controls;
 mod live_cpu;
 mod live_cpu_history;
 mod live_dashboard;
+mod live_dashboards;
 mod live_executables;
 mod live_graph_readings;
 mod live_graphs;

@@ -1,0 +1,13 @@
+{
+  "modules": [
+    {"show": "board-memory", "column": 0, "row": 0, "columns": 7, "rows": 9},
+    {"show": "apps", "column": 7, "row": 0, "columns": 5, "rows": 21},
+    {"show": "board-memory-kinds", "column": 0, "row": 9, "columns": 7, "rows": 7},
+    {"show": "board-swap", "column": 0, "row": 16, "columns": 3, "rows": 5},
+    {"show": "board-page-ins", "column": 3, "row": 16, "columns": 4, "rows": 5},
+    {"show": "board-graphics-memory", "column": 0, "row": 21, "columns": 6, "rows": 6},
+    {"show": "board-threads", "column": 6, "row": 21, "columns": 6, "rows": 6},
+    {"show": "board-compression", "column": 0, "row": 27, "columns": 6, "rows": 6},
+    {"show": "board-swapping", "column": 6, "row": 27, "columns": 6, "rows": 6}
+  ]
+}

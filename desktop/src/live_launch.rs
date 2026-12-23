@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use gpui::{App, WindowOptions, px, size};
 
 use crate::live_dashboard::LiveDashboard;
-use crate::live_projection::EVERYTHING_ROUTE;
+use crate::live_dashboards::DASHBOARDS;
 use crate::live_routes::ROUTES;
 use crate::performance::Options;
 use crate::time_range::Range;
@@ -269,8 +269,10 @@ fn create_dashboard(
         }
         dashboard.range_apply(range, cx);
         dashboard.native.notice = preferences::unread(cx);
-        if let Some(kept) = preferences::dashboard(EVERYTHING_ROUTE, cx) {
-            dashboard.edit_restore(kept);
+        for shipped in &DASHBOARDS {
+            if let Some(kept) = preferences::dashboard(shipped.route, cx) {
+                dashboard.edit_restore(shipped.route, kept);
+            }
         }
     });
     if let Err(error) = collection::start_timer(&entity, cx) {

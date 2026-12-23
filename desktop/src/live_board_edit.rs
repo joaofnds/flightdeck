@@ -12,8 +12,8 @@ mod motion;
 
 use crate::live_board::{FLOW_WIDTH, Module, Place, Placed};
 use crate::live_board_arrange::{Grip, Size, Step, added, least, removed, stepped};
+use crate::live_dashboards::{Shipped, place_shipped};
 use crate::live_graphs::{arrangement, shipped};
-use crate::live_projection::EVERYTHING_ROUTE;
 use motion::{Glide, Held};
 
 /// The changes undo goes back through.
@@ -21,7 +21,7 @@ const STEPS_MAX: usize = 100;
 /// The room beside the page for the graphs to add, and the gap at its right.
 pub(crate) const DRAWER_WIDTH: f32 = 292.0;
 pub(crate) const DRAWER_MARGIN: f32 = 12.0;
-/// What a graph the shipped dashboard gives no place takes.
+/// What a graph no shipped dashboard gives a place takes.
 const ADDED: Size = Size {
     columns: 4,
     rows: 6,
@@ -105,7 +105,7 @@ impl LiveDashboard {
 
     /// Whether the page shown is one the user can arrange.
     pub(crate) fn edit_offered(&self) -> bool {
-        self.request.route == EVERYTHING_ROUTE && self.board_shown()
+        !self.simple_shown() && self.board_shown()
     }
 
     pub(crate) fn edit(&self) -> Option<&Edit> {
@@ -120,19 +120,19 @@ impl LiveDashboard {
         self.viewport_size.width - px(DRAWER_WIDTH + DRAWER_MARGIN)
     }
 
-    /// Shows the arrangement the app `kept`. One that can't be read leaves the shipped one, and
-    /// stays kept as it is until the user edits.
-    pub(crate) fn edit_restore(&mut self, kept: Value) {
-        match self.board.dashboard.graphs.arranged(&kept) {
-            Ok(modules) => self.board.dashboard.modules = modules,
-            Err(error) => {
-                self.native.notice = Some(format!(
-                    "Your arrangement of the Everything page could not be read, so it shows the \
-                     first one. {error}"
-                ));
-            }
+    /// Gives the dashboard of the page `route` the arrangement the app `kept`, and says so in the
+    /// window where it can't be read.
+    pub(crate) fn edit_restore(&mut self, route: &str, kept: Value) {
+        let Some(dashboard) = Shipped::of(route) else {
+            unreachable!("only the page of a dashboard keeps an arrangement");
+        };
+        if let Err(error) = self.board.restore(dashboard, kept) {
+            self.native.notice = Some(format!(
+                "Your arrangement of the {} page could not be read, so it shows the first one. \
+                 {error}",
+                dashboard.title
+            ));
         }
-        self.board.kept = Some(kept);
     }
 
     pub(crate) fn edit_begin(&mut self, cx: &mut Context<Self>) {
@@ -234,7 +234,7 @@ impl LiveDashboard {
     /// Puts back the arrangement Flightdeck ships.
     pub(crate) fn edit_reset(&mut self, cx: &mut Context<Self>) {
         if self.edit().is_some() {
-            self.edit_arrange(shipped().modules.clone(), cx);
+            self.edit_arrange(self.board.shipped.modules().to_vec(), cx);
         }
     }
 
@@ -249,13 +249,11 @@ impl LiveDashboard {
             return;
         }
         if self.edit_place(module).is_none() {
-            let mut places = shipped().modules.iter();
-            let size = places
-                .find(|(other, _)| other == module)
-                .map_or(ADDED, |(_, place)| Size {
-                    columns: place.columns,
-                    rows: place.rows,
-                });
+            let place = place_shipped(module, self.board.shipped);
+            let size = place.map_or(ADDED, |place| Size {
+                columns: place.columns,
+                rows: place.rows,
+            });
             let Some(modules) = added(&self.board.dashboard.modules, module.clone(), size) else {
                 self.edited().notice = Some("The dashboard has no room for more.".into());
                 cx.notify();
@@ -373,8 +371,8 @@ impl LiveDashboard {
         if !Arc::ptr_eq(&dashboard.graphs, &shipped().graphs) {
             return;
         }
-        self.board.kept =
-            (dashboard.modules != shipped().modules).then(|| arrangement(&dashboard.modules));
+        let differs = dashboard.modules != self.board.shipped.modules();
+        self.board.kept = differs.then(|| arrangement(&dashboard.modules));
     }
 
     fn edited(&mut self) -> &mut Edit {

@@ -1,0 +1,14 @@
+{
+  "modules": [
+    {"show": "board-disk", "column": 0, "row": 0, "columns": 6, "rows": 8},
+    {"show": "board-network", "column": 6, "row": 0, "columns": 6, "rows": 8},
+    {"show": "board-disk-directions", "column": 0, "row": 8, "columns": 6, "rows": 6},
+    {"show": "board-packets", "column": 6, "row": 8, "columns": 6, "rows": 6},
+    {"show": "board-operations", "column": 0, "row": 14, "columns": 4, "rows": 6},
+    {"show": "board-disk-response", "column": 4, "row": 14, "columns": 4, "rows": 6},
+    {"show": "board-open-files", "column": 8, "row": 14, "columns": 4, "rows": 6},
+    {"show": "apps", "column": 0, "row": 20, "columns": 7, "rows": 10},
+    {"show": "board-disk-errors", "column": 7, "row": 20, "columns": 5, "rows": 5},
+    {"show": "board-network-errors", "column": 7, "row": 25, "columns": 5, "rows": 5}
+  ]
+}

@@ -15,7 +15,7 @@ use crate::live_graph_readings::{MacReading, Units, measure_units};
 use crate::live_projection::TABLE_MEASURES;
 
 /// The most graphs one description gives.
-const GRAPHS_MAX: usize = 16;
+const GRAPHS_MAX: usize = 24;
 /// The most graphs a dashboard has, those of the two descriptions Flightdeck ships and its own.
 pub(crate) const DASHBOARD_GRAPHS_MAX: usize = 3 * GRAPHS_MAX;
 /// The most lines a graph draws, since a person can't follow more that cross.

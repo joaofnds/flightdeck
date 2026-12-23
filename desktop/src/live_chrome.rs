@@ -562,6 +562,7 @@ enum Icon {
     Later,
     Latest,
     Pause,
+    Settings,
     ZoomOut,
 }
 
@@ -646,6 +647,7 @@ fn icon(shape: Icon) -> AnyElement {
                         path.line_to(at(x, 18.0));
                     }
                 }
+                Icon::Settings => icon_settings(&mut path, at, unit),
                 Icon::ZoomOut => icon_zoom_out(&mut path, at, unit),
                 Icon::Latest => icon_latest(&mut path, at, unit),
             }
@@ -689,6 +691,19 @@ fn icon_calendar(path: &mut PathBuilder, at: impl Fn(f32, f32) -> Point<Pixels>)
     ] {
         path.move_to(at(start.0, start.1));
         path.line_to(at(end.0, end.1));
+    }
+}
+
+/// Two sliders, the knob of the upper at its right and of the lower at its left.
+fn icon_settings(path: &mut PathBuilder, at: impl Fn(f32, f32) -> Point<Pixels>, unit: Pixels) {
+    let radii = point(unit * 2.5, unit * 2.5);
+    for (row, knob) in [(8.0, 15.5), (16.0, 8.5)] {
+        path.move_to(at(3.5, row));
+        path.line_to(at(knob - 2.5, row));
+        path.arc_to(radii, px(0.0), false, true, at(knob + 2.5, row));
+        path.arc_to(radii, px(0.0), false, true, at(knob - 2.5, row));
+        path.move_to(at(knob + 2.5, row));
+        path.line_to(at(20.5, row));
     }
 }
 

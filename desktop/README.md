@@ -53,13 +53,12 @@ per line on that Unix socket with one JSON line. `flightctl` sends them, and wai
 five seconds for the socket of an app that is still starting. `show` puts the window on the
 screen for whoever wants to watch the commands at work.
 `just desktop-automation` builds the app, `flightctl` and the helpers the app starts beside it.
-`flightctl --start FOLDER` starts the app with a hidden window, recording into
-`FOLDER/recording`, taking commands on `FOLDER/control.sock` and writing its output to
-`FOLDER/flightdeck.log`. It keeps the page, the range, the window's place and the arranged dashboard
-in `FOLDER/preferences.json`, so a second start in the same folder opens as the first was left. It
-answers the socket and the app's pid, then the replies to any
-commands given with it, and leaves the app running, so later runs drive it through
-`--socket` until `quit`. It refuses a folder whose app still takes commands, and a folder
+`flightctl --start FOLDER` starts the app with a hidden window, recording into `FOLDER/recording`,
+taking commands on `FOLDER/control.sock` and writing its output to `FOLDER/flightdeck.log`. It keeps
+the page, the range, the window's place and the arranged dashboards in `FOLDER/preferences.json`, so
+a second start in the same folder opens as the first was left. It answers the socket and the app's
+pid, then the replies to any commands given with it, and leaves the app running, so later runs drive
+it through `--socket` until `quit`. It refuses a folder whose app still takes commands, and a folder
 whose socket path is longer than macOS allows. Remove the folder once the app has quit:
 
 ```sh
@@ -229,7 +228,7 @@ Madrid. Escape dismisses the picker. Use the latest-reading button to follow Liv
 - `range zoom-in` halves the duration and `range zoom-out` doubles it. Both keep the
   pinned reading. `live` follows the newest tick again at the chosen width.
 
-On the Everything dashboard the picker's field takes words instead: a length such as `2h` or
+On a dashboard the picker's field takes words instead: a length such as `2h` or
 `past 30 minutes`, two times such as `14:00 - 15:30`, one time, `yesterday` or `all`. `range
 input WORDS` types them once `range menu` has opened the list. `range back|forward` returns to the
 ranges shown before, `range earlier|later` moves the range by half its length, and `range
@@ -245,8 +244,8 @@ presses beside it, each with the presses a pointer would make. One that would ta
 another part is refused. `page` answers under `strip` the seconds the strip covers, how often it is
 read again and where it stands in the window.
 
-`edit begin` edits the Everything dashboard as its Edit button does, in a window at least 1000
-points wide, and `edit done` or `edit cancel` ends it. `edit add ID` adds a graph or `apps`,
+`edit begin` edits the dashboard shown as its Edit button does, in a window at least 1000 points
+wide, and `edit done` or `edit cancel` ends it. `edit add ID` adds a graph or `apps`,
 the table, and `edit remove ID` takes one off. `edit drag ID COLUMN ROW` drags a module to a
 place and `edit size ID COLUMNS ROWS` drags its corner, each with the presses a pointer would
 make, and answers where the module came to stand, which the others can keep from where it was
@@ -354,7 +353,11 @@ A build without the feature, as the bundle's is, refuses `--read`.
 The Everything page draws what [src/live_board.json](src/live_board.json) describes.
 [src/live_board_more.json](src/live_board_more.json) describes the graphs Flightdeck ships that the
 page leaves out, which a description can place by their ids. One no module shows asks the recording
-for nothing.
+for nothing. The pages Memory, Disk and network, and Heat and power, whose routes are
+`memory-dashboard`, `disk-dashboard` and `power-dashboard`, place those same graphs as
+[src/live_board_memory.json](src/live_board_memory.json),
+[src/live_board_disk.json](src/live_board_disk.json) and
+[src/live_board_power.json](src/live_board_power.json) describe.
 `dashboard PATH` shows another description there until the window closes, so a graph can be tried
 without a build. It works in a running app and over a saved recording:
 
@@ -553,16 +556,17 @@ shaders during startup instead of requiring Xcode's separate Metal compiler comp
 Startup measurements include that cost; steady-state measurements begin after warmup. No
 toolchain or hooks are installed.
 
-Live mode opens on Simple, which shows one part of the Mac at a time and says first which App
-was behind most of it. Everything, beside it, is a board of charts and a table of Apps that
-all answer for one moment. Point at any chart and every module reads that second. Drag across
-one and all of them show that range, each reading beside a chart and each App in the table
-its average over it. While a recording is younger than 15 minutes, the default range is as
-many whole minutes as it needs to hold all of it. The strip under the bar holds the whole
-recording: drag across it to pick a range, drag the marked range or its ends to move or
-resize it, and press beside it to bring it there. An App keeps one color in every chart,
-legend and row, and pressing its row opens it on Apps. Other pages leads to Overview, CPU,
-Apps, Memory, GPU, Storage, Energy, Network, Battery, Computer and Self-monitoring.
+Live mode opens on Simple, which shows one part of the Mac at a time and says first which App was
+behind most of it. Everything, beside it, is a board of charts and a table of Apps that all answer
+for one moment. Memory, Disk and network, and Heat and power are boards of their own, and each keeps
+its own arrangement. Point at any chart and every module reads that second. Drag across one and all
+of them show that range, each reading beside a chart and each App in the table its average over it.
+While a recording is younger than 15 minutes, the default range is as many whole minutes as it needs
+to hold all of it. The strip under the bar holds the whole recording: drag across it to pick a
+range, drag the marked range or its ends to move or resize it, and press beside it to bring it
+there. An App keeps one color in every chart, legend and row, and pressing its row opens it on Apps.
+Other pages leads to Overview, CPU, Apps, Memory, GPU, Storage, Energy, Network, Battery, Computer
+and Self-monitoring.
 
 Click a chart to pause at a second; use the arrow keys to step between seconds,
 and Go to latest reading to follow the live Mac again. Page

@@ -21,11 +21,11 @@ use crate::live_board::{
 };
 use crate::live_board_format::Format;
 use crate::live_dashboard::{LOADING, LiveDashboard, Row};
+use crate::live_dashboards::Shipped;
 use crate::live_graphs::{Drawing, Graph, NamedReading};
 use crate::live_plot::Look;
 use crate::live_presentation::clock;
-use crate::live_projection::{BOARD_PANELS_MAX, EVERYTHING_ROUTE};
-use crate::live_simple::SIMPLE_ROUTE;
+use crate::live_projection::BOARD_PANELS_MAX;
 use crate::time_range::Range;
 
 /// How far past the window's edge a module is drawn, so one scrolled in is never blank.
@@ -35,15 +35,15 @@ const EMPTY_HEIGHT: f32 = 320.0;
 const LABEL_LINE: f32 = 16.0;
 const LABEL_GAP: f32 = 8.0;
 const TOOLTIP_WIDTH: f32 = 216.0;
-/// A module narrower than this, less the button that removes it, has room for its title and
-/// reading alone.
-const AVERAGES_WIDTH_MIN: f32 = 200.0;
+const HEADING_GAP: f32 = 8.0;
 const KEY_ROW_GAP: f32 = 8.0;
 const SWATCH_GAP: f32 = 5.0;
 const SWATCH_WIDTH: f32 = 8.0;
 const SWATCH_LINE_WIDTH: f32 = 10.0;
 /// The widest a character of a key's name stands on average.
 const KEY_GLYPH_WIDTH: f32 = 6.2;
+/// The widest one of a module's title or reading does.
+const HEADING_GLYPH_WIDTH: f32 = 7.5;
 /// The most lines a board's chart draws.
 const LINES_MAX: usize = 16;
 /// What macOS calls the performance levels of the newest Macs, the fastest first.
@@ -67,7 +67,7 @@ struct KeyText {
 
 impl LiveDashboard {
     pub(crate) fn board_shown(&self) -> bool {
-        matches!(self.request.route.as_str(), SIMPLE_ROUTE | EVERYTHING_ROUTE)
+        Shipped::of(&self.request.route).is_some()
             && !self.settings.open
             && !self.inspecting_processes()
     }
@@ -568,8 +568,8 @@ impl LiveDashboard {
 pub(super) fn keyed(panel: &Panel) -> Keyed {
     let mirrored = panel.board.as_ref().is_some_and(|board| board.mirrored);
     match panel.lines.len() {
-        _ if mirrored => Keyed::Mirrored,
         0 | 1 => Keyed::Alone,
+        _ if mirrored => Keyed::Mirrored,
         lines if panel.lines[lines - 1].stack == Some(false) => Keyed::Stacked(lines - 1),
         lines => Keyed::Crossing(lines),
     }
@@ -635,12 +635,29 @@ fn board_heading(panel: &Panel, text: &ChartText, (frame, room): (&Frame, Pixels
     }
 
     let averages = averages_text(panel, frame.plot.size.width);
-    let averages = averages.filter(|_| room >= px(AVERAGES_WIDTH_MIN));
+    let averages = averages.filter(|averages| averages_fit(panel, text, (averages, room)));
     heading.child(
         trailing
             .text_color(rgb(ink::LABEL))
             .children(averages.map(|text| div().child(text))),
     )
+}
+
+/// Whether `averages` stands beside the title and the reading of `panel` in a module `width` wide.
+/// It gives way where it does not, since the reading says more.
+fn averages_fit(panel: &Panel, text: &ChartText, (averages, width): (&str, Pixels)) -> bool {
+    let reading = text.reading.as_deref().unwrap_or_default();
+    let taken = text_width(&panel.title, HEADING_GLYPH_WIDTH)
+        + text_width(reading, HEADING_GLYPH_WIDTH)
+        + text_width(averages, KEY_GLYPH_WIDTH);
+    let gaps = 2.0 * HEADING_GAP + 2.0 * MODULE_PADDING;
+    taken + gaps <= f32::from(width)
+}
+
+/// About how wide `text` stands in characters `glyph` wide.
+fn text_width(text: &str, glyph: f32) -> f32 {
+    let characters = text.chars().count().to_f32().unwrap_or(f32::MAX);
+    characters * glyph
 }
 
 /// A module's heading, which its title starts.
@@ -653,7 +670,7 @@ pub(crate) fn module_heading(title: &str) -> Div {
         .h(px(24.0))
         .flex()
         .items_center()
-        .gap(px(8.0))
+        .gap(px(HEADING_GAP))
         .whitespace_nowrap()
         .child(
             div()
@@ -767,10 +784,7 @@ fn board_key_row((keys, keyed): (&[KeyText], Keyed), width: Pixels) -> Div {
         Swatch::Area => SWATCH_WIDTH,
         Swatch::Line => SWATCH_LINE_WIDTH,
     };
-    let text = |text: &str| {
-        let characters = text.chars().count().to_f32().unwrap_or(f32::MAX);
-        characters * KEY_GLYPH_WIDTH
-    };
+    let text = |text: &str| text_width(text, KEY_GLYPH_WIDTH);
     let names: Vec<f32> = keys.iter().map(|key| text(&key.name)).collect();
     let taken: f32 = keys
         .iter()

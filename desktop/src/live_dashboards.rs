@@ -1,0 +1,181 @@
+//! The dashboards Flightdeck ships, each on a page of its own, and how the user arranged each.
+use std::collections::BTreeMap;
+use std::sync::LazyLock;
+
+use serde_json::Value;
+
+use crate::live_board::{Column, Module, Place, Placed, Sort};
+use crate::live_board_table::BoardState;
+use crate::live_graphs::shipped;
+use crate::live_projection::EVERYTHING_ROUTE;
+use crate::live_simple::SIMPLE_ROUTE;
+
+/// A dashboard as Flightdeck ships it. All of them place the graphs of one set, so an App keeps
+/// one color on every page and turning to another reads again only what the last left out.
+pub(crate) struct Shipped {
+    pub(crate) route: &'static str,
+    pub(crate) title: &'static str,
+    /// The reading its table of Apps is sorted by before the user sorts it.
+    sort: Column,
+    /// Where its modules stand, none for the one whose description has the graphs too.
+    modules: Option<&'static str>,
+}
+
+/// The dashboards in the order of their tabs.
+pub(crate) const DASHBOARDS: [Shipped; 4] = [
+    Shipped {
+        route: EVERYTHING_ROUTE,
+        title: "Everything",
+        sort: Column::Processor,
+        modules: None,
+    },
+    Shipped {
+        route: "memory-dashboard",
+        title: "Memory",
+        sort: Column::Memory,
+        modules: Some(include_str!("live_board_memory.json")),
+    },
+    Shipped {
+        route: "disk-dashboard",
+        title: "Disk and network",
+        sort: Column::Disk,
+        modules: Some(include_str!("live_board_disk.json")),
+    },
+    Shipped {
+        route: "power-dashboard",
+        title: "Heat and power",
+        sort: Column::Power,
+        modules: Some(include_str!("live_board_power.json")),
+    },
+];
+
+impl Shipped {
+    /// The dashboard of the page `route`, none for a page that has none. The Simple page has that
+    /// of Everything, whose graphs it shows one at a time.
+    pub(crate) fn of(route: &str) -> Option<&'static Self> {
+        let route = if route == SIMPLE_ROUTE {
+            EVERYTHING_ROUTE
+        } else {
+            route
+        };
+        DASHBOARDS.iter().find(|dashboard| dashboard.route == route)
+    }
+
+    /// Where its modules stand.
+    pub(crate) fn modules(&self) -> &'static [Placed] {
+        static PLACED: LazyLock<BTreeMap<&str, Vec<Placed>>> = LazyLock::new(|| {
+            let placed = DASHBOARDS.iter().filter_map(|dashboard| {
+                let modules = serde_json::from_str(dashboard.modules?)
+                    .map_err(|error| error.to_string())
+                    .and_then(|modules: Value| shipped().graphs.arranged(&modules));
+                match modules {
+                    Ok(modules) => Some((dashboard.route, modules)),
+                    Err(error) => unreachable!("{} is described wrong: {error}", dashboard.title),
+                }
+            });
+            placed.collect()
+        });
+        PLACED
+            .get(self.route)
+            .map_or(&shipped().modules, Vec::as_slice)
+    }
+}
+
+/// The place `module` takes where a dashboard first shows it, that of `first` before any other's,
+/// none where no dashboard places it.
+pub(crate) fn place_shipped(module: &Module, first: &'static Shipped) -> Option<Place> {
+    let mut dashboards = std::iter::once(first).chain(&DASHBOARDS);
+    dashboards.find_map(|dashboard| {
+        let mut modules = dashboard.modules().iter();
+        let (_, place) = modules.find(|(other, _)| other == module)?;
+        Some(*place)
+    })
+}
+
+/// How a dashboard the page does not show was left.
+#[derive(Clone)]
+pub(crate) struct Left {
+    modules: Vec<Placed>,
+    kept: Option<Value>,
+    sort: Sort,
+}
+
+impl Left {
+    fn first(dashboard: &Shipped) -> Self {
+        Self {
+            modules: dashboard.modules().to_vec(),
+            kept: None,
+            sort: Sort {
+                column: dashboard.sort,
+                reversed: false,
+            },
+        }
+    }
+}
+
+impl BoardState {
+    /// Shows the dashboard of the page `route` as it was left, and leaves the one shown. A page
+    /// without a dashboard changes nothing.
+    pub(crate) fn turn_to(&mut self, route: &str) {
+        let Some(next) = Shipped::of(route) else {
+            return;
+        };
+        // The tab of the Simple page stands before those of the dashboards.
+        let tab = DASHBOARDS.iter().position(|page| page.route == route);
+        self.tabs.scroll_to_item(tab.map_or(0, |index| index + 1));
+        if next.route == self.shipped.route {
+            return;
+        }
+
+        let left = self.left.remove(next.route);
+        let left = left.unwrap_or_else(|| Left::first(next));
+        let shown = Left {
+            modules: std::mem::replace(&mut self.dashboard.modules, left.modules),
+            kept: std::mem::replace(&mut self.kept, left.kept),
+            sort: std::mem::replace(&mut self.sort, left.sort),
+        };
+        self.left.insert(self.shipped.route, shown);
+        self.shipped = next;
+    }
+
+    /// Gives `dashboard` the arrangement `kept` of it. One that can't be read leaves the shipped
+    /// one and says why, and stays kept as it is until the user edits.
+    pub(crate) fn restore(
+        &mut self,
+        dashboard: &'static Shipped,
+        kept: Value,
+    ) -> Result<(), String> {
+        let arranged = self.dashboard.graphs.arranged(&kept);
+        let (modules, read) = match arranged {
+            Ok(modules) => (modules, Ok(())),
+            Err(error) => (dashboard.modules().to_vec(), Err(error)),
+        };
+        if dashboard.route == self.shipped.route {
+            self.dashboard.modules = modules;
+            self.kept = Some(kept);
+        } else {
+            let left = self.left.entry(dashboard.route);
+            let left = left.or_insert_with(|| Left::first(dashboard));
+            left.modules = modules;
+            left.kept = Some(kept);
+        }
+        read
+    }
+
+    /// What the app keeps of each dashboard, none for one as Flightdeck ships it.
+    pub(crate) fn kept_each(&self) -> impl Iterator<Item = (&'static str, Option<&Value>)> {
+        DASHBOARDS.iter().map(|dashboard| {
+            let kept = if dashboard.route == self.shipped.route {
+                self.kept.as_ref()
+            } else {
+                let left = self.left.get(dashboard.route);
+                left.and_then(|left| left.kept.as_ref())
+            };
+            (dashboard.route, kept)
+        })
+    }
+}
+
+#[cfg(test)]
+#[path = "live_dashboards_tests.rs"]
+mod tests;

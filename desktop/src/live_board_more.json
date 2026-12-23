@@ -121,6 +121,16 @@
       "mirrored": true
     },
     {
+      "id": "board-disk-errors",
+      "title": "Disk errors",
+      "group": "Disk and network",
+      "lines": [
+        {"reading": "storage.read_errors_per_second", "name": "Read"},
+        {"reading": "storage.write_errors_per_second", "name": "Written"}
+      ],
+      "mirrored": true
+    },
+    {
       "id": "board-open-files",
       "title": "Open files",
       "group": "Disk and network",
@@ -135,6 +145,13 @@
       "group": "Heat and power",
       "help": "What goes into the battery, above zero, or comes out of it, below.",
       "reading": "battery.power_watts"
+    },
+    {
+      "id": "board-flightdeck-cpu",
+      "title": "Flightdeck recorder",
+      "group": "Processor",
+      "help": "How much of one core Flightdeck's own recording used.",
+      "reading": "recording_cpu_percent"
     }
   ],
   "modules": []

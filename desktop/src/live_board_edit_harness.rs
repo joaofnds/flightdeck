@@ -55,10 +55,11 @@ impl Board {
         })
     }
 
-    /// Gives the window an arrangement kept before, as its launch does.
+    /// Gives the dashboard shown an arrangement kept before, as the window's launch does.
     pub(super) fn restore(&mut self, kept: serde_json::Value) {
         self.page.update(&mut self.context, |page, cx| {
-            page.edit_restore(kept);
+            let route = page.request.route.clone();
+            page.edit_restore(&route, kept);
             cx.notify();
         });
         self.context.run_until_parked();

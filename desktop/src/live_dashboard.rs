@@ -187,6 +187,8 @@ pub(crate) struct WindowState {
     dashboard: crate::live_graphs::Dashboard,
     /// What the app keeps of where the dashboard's modules stand.
     kept: Option<serde_json::Value>,
+    /// How the dashboards of the other pages were left.
+    left: std::collections::BTreeMap<&'static str, crate::live_dashboards::Left>,
     views: board_time::ViewHistory,
     range: crate::time_range::Range,
     pinning: Pinning,
@@ -360,6 +362,7 @@ pub enum Row {
 impl LiveDashboard {
     fn new_idle(request: Request, seconds: Option<u32>) -> Self {
         let mut dashboard = Self::new_idle_unbuilt(request, seconds);
+        dashboard.board.turn_to(&dashboard.request.route);
         dashboard.rebuild();
         dashboard
     }
@@ -422,9 +425,10 @@ impl LiveDashboard {
         self.edit_finish(Ending::Done);
         WindowState {
             request: self.request.clone(),
+            // Copies, since what this page keeps is saved after it hands over its state.
             dashboard: self.board.dashboard.clone(),
-            // A copy, since what this page keeps is saved after it hands over its state.
             kept: self.board.kept.clone(),
+            left: self.board.left.clone(),
             views: std::mem::take(&mut self.views),
             range: self.range,
             pinning: self.pinning,
@@ -442,6 +446,7 @@ impl LiveDashboard {
         dashboard.pointer = crate::live_hover::controller::PointerPlace::OutsideWindow;
         dashboard.board.dashboard = state.dashboard;
         dashboard.board.kept = state.kept;
+        dashboard.board.left = state.left;
         dashboard.files_restore(state.files);
         dashboard.incident = state.incident;
         dashboard.range = state.range;
@@ -572,10 +577,10 @@ impl LiveDashboard {
         self.cpu_inspection = None;
     }
 
-    /// The page whose charts this one shows. The Simple page shows those of Everything, one at a
-    /// time, so the two share what they read.
+    /// The page whose charts this one shows. Every page of a dashboard shows those of Everything,
+    /// so they share what they read.
     pub(crate) fn charts_route(&self) -> &str {
-        if self.request.route == crate::live_simple::SIMPLE_ROUTE {
+        if crate::live_dashboards::Shipped::of(&self.request.route).is_some() {
             crate::live_projection::EVERYTHING_ROUTE
         } else {
             &self.request.route
@@ -628,6 +633,7 @@ impl LiveDashboard {
         self.chart_inspector = None;
         self.edit_finish(Ending::Done);
         self.request.route = route.into();
+        self.board.turn_to(route);
         self.expanded = None;
         self.panels.clear();
         self.rows.clear();

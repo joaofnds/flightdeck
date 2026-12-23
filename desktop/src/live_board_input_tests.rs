@@ -207,3 +207,36 @@ fn pressing_an_app_opens_its_page_and_pressing_a_heading_sorts(cx: &mut TestAppC
     assert!(app.is_some());
     board.close();
 }
+
+#[gpui::test]
+fn a_tab_turns_to_its_dashboard(cx: &mut TestAppContext) {
+    // Goal: every dashboard is one press away.
+    // Method: press the tab of Memory on Everything, which has no graph of what memory holds.
+    let mut board = Board::open(cx, "board-tab");
+    assert!(!board.shows("board-memory-kinds-plot"));
+
+    board.press("board-tab-memory-dashboard");
+
+    assert!(board.shows("board-memory-kinds-plot"));
+    board.close();
+}
+
+#[gpui::test]
+fn a_narrow_window_shows_the_whole_tab_of_its_page(cx: &mut TestAppContext) {
+    // Goal: the bar never cuts the name of the page the user is on.
+    // Method: turn to the last dashboard in a narrow window as the menu does, and compare its tab
+    // with what stands beside it.
+    let mut board = Board::open(cx, "board-tab-narrow");
+    let narrow = gpui::size(gpui::px(900.0), gpui::px(900.0));
+    board.context.simulate_resize(narrow);
+
+    board.page.update(&mut board.context, |page, cx| {
+        page.navigate("power-dashboard", cx);
+    });
+    board.context.run_until_parked();
+
+    let tab = board.context.debug_bounds("board-tab-power-dashboard");
+    let back = board.context.debug_bounds("board-back").unwrap();
+    assert!(tab.unwrap().right() <= back.left());
+    board.close();
+}

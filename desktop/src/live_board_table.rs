@@ -1,4 +1,5 @@
 //! The board's table of Apps, each with the color the charts give it.
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -15,6 +16,7 @@ use crate::live_board::{COLUMNS_MEASURED, Column, Sort, ink};
 use crate::live_chart_view::board_view::{board_notice, module_heading};
 use crate::live_chart_view::edit_view::REMOVE_ROOM;
 use crate::live_dashboard::LiveDashboard;
+use crate::live_dashboards::{DASHBOARDS, Left, Shipped};
 use crate::live_graphs::{Dashboard, shipped};
 use crate::live_presentation::clock;
 use crate::live_projection::{BoardApp, BoardTable};
@@ -40,6 +42,10 @@ pub(crate) struct BoardState {
     /// What the app keeps of where the modules stand, none for the arrangement Flightdeck ships.
     /// It holds an arrangement that could not be read as it was found, until the user edits.
     pub(crate) kept: Option<serde_json::Value>,
+    /// The dashboard shown as Flightdeck ships it.
+    pub(crate) shipped: &'static Shipped,
+    /// How the dashboards of the other pages were left, by their routes.
+    pub(crate) left: BTreeMap<&'static str, Left>,
     /// The edit the user makes of the dashboard, while they make one.
     pub(crate) edit: Option<Box<crate::live_dashboard::Edit>>,
     pub(crate) sort: Sort,
@@ -50,6 +56,8 @@ pub(crate) struct BoardState {
     /// How tall the part of the board in view is, as the frame before drew it.
     pub(crate) view: Pixels,
     table: gpui::UniformListScrollHandle,
+    /// Where the tabs of the pages are scrolled to in a window too narrow for them all.
+    pub(crate) tabs: gpui::ScrollHandle,
     pub(crate) strip: crate::live_dashboard::StripState,
 }
 
@@ -58,12 +66,15 @@ impl Default for BoardState {
         Self {
             dashboard: shipped().clone(),
             kept: None,
+            shipped: &DASHBOARDS[0],
+            left: BTreeMap::new(),
             edit: None,
             sort: Sort::default(),
             part: crate::live_simple::Part::default(),
             scrolled: Pixels::default(),
             view: Pixels::default(),
             table: gpui::UniformListScrollHandle::default(),
+            tabs: gpui::ScrollHandle::new(),
             strip: crate::live_dashboard::StripState::default(),
         }
     }

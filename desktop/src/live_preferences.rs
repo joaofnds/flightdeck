@@ -15,7 +15,6 @@ use gpui::{
 use serde::{Deserialize, Serialize};
 
 use crate::live_dashboard::LiveDashboard;
-use crate::live_projection::EVERYTHING_ROUTE;
 use crate::live_routes::ROUTES;
 use crate::performance::DEFAULT_PAGE;
 use crate::time_range::Range;
@@ -257,9 +256,9 @@ pub(super) fn remember(dashboard: &LiveDashboard, cx: &mut App) {
     store
         .current
         .remember_view(&dashboard.request.route, dashboard.range, &dashboard.hidden);
-    store
-        .current
-        .remember_dashboard(EVERYTHING_ROUTE, dashboard.board.kept.as_ref());
+    for (route, kept) in dashboard.board.kept_each() {
+        store.current.remember_dashboard(route, kept);
+    }
     store.save();
 }
 

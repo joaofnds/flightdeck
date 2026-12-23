@@ -1,13 +1,15 @@
 //! The board's window bar: the pages at the left and time at the right, in place of the sidebar
 //! and header the older pages have, so the modules get the whole window.
-use gpui::{Context, Div, IntoElement, MouseButton, Stateful, div, prelude::*, px, rgb};
+use gpui::{
+    Context, Div, IntoElement, MouseButton, SharedString, Stateful, div, prelude::*, px, rgb,
+};
 
 use super::{Icon, icon, move_window};
 use crate::charts;
 use crate::live_board::ink;
 use crate::live_dashboard::{Ending, LiveDashboard, Move};
+use crate::live_dashboards::DASHBOARDS;
 use crate::live_presentation::clock;
-use crate::live_projection::EVERYTHING_ROUTE;
 use crate::live_simple::SIMPLE_ROUTE;
 use crate::time_range::Range;
 
@@ -17,6 +19,11 @@ const CONTROL_HEIGHT: f32 = 28.0;
 const WINDOW_BUTTONS_WIDTH: f32 = 84.0;
 const RANGE_WIDTH_MIN: f32 = 236.0;
 const FOLLOW_WIDTH_MIN: f32 = 92.0;
+/// The window's width under which the tabs stand closer, the range gives its name alone and
+/// Settings its icon, so the tabs still fit beside the time.
+const CLOSE_WIDTH: f32 = 1180.0;
+/// The window's width under which they stand closer still.
+const CLOSER_WIDTH: f32 = 1100.0;
 /// The longest range whose ends read to the second.
 const SECONDS_SPAN_MAX: u64 = 600;
 /// The older page the bar's last tab opens, whose sidebar leads to the others.
@@ -33,16 +40,49 @@ impl LiveDashboard {
             .items_center()
             .text_color(rgb(ink::VALUE))
             .child(window_handle().w(px(WINDOW_BUTTONS_WIDTH)))
-            .child(board_tabs(&self.request.route, cx))
+            .child(self.board_tabs(cx))
             .child(window_handle().flex_1())
             .child(self.board_time(cx))
     }
 
+    fn board_tabs(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let dashboards = DASHBOARDS.iter().map(|page| (page.title, page.route));
+        let pages = std::iter::once(("Simple", SIMPLE_ROUTE))
+            .chain(dashboards)
+            .chain(std::iter::once(("Other pages", OTHER_PAGES_ROUTE)));
+        let padding = match self.viewport_size.width {
+            width if width < px(CLOSER_WIDTH) => 5.0,
+            width if width < px(CLOSE_WIDTH) => 6.0,
+            _ => 10.0,
+        };
+        div()
+            .id("board-tabs")
+            .min_w_0()
+            .overflow_x_scroll()
+            .track_scroll(&self.board.tabs)
+            .flex()
+            .gap(px(2.0))
+            .children(pages.map(|(label, route)| {
+                let tab = tab(route, label).px(px(padding));
+                if route == self.request.route {
+                    return tab
+                        .aria_selected(true)
+                        .bg(rgb(ink::MODULE))
+                        .text_color(rgb(ink::TEXT))
+                        .font_weight(gpui::FontWeight::SEMIBOLD);
+                }
+                tab.text_color(rgb(ink::LABEL))
+                    .on_click(cx.listener(move |page, _, _, cx| page.navigate(route, cx)))
+            }))
+    }
+
     fn board_time(&self, cx: &mut Context<Self>) -> Div {
+        let wide = self.viewport_size.width >= px(CLOSE_WIDTH);
+        let ends = self.board_range_ends().filter(|_| wide);
         let picker = self
             .time_picker()
             .h(px(CONTROL_HEIGHT))
-            .min_w(px(RANGE_WIDTH_MIN))
+            .when(wide, |picker| picker.min_w(px(RANGE_WIDTH_MIN)))
             .px(px(10.0))
             .gap(px(10.0))
             .rounded(px(6.0))
@@ -55,10 +95,7 @@ impl LiveDashboard {
                     .text_color(rgb(ink::TEXT))
                     .child(self.board_range_label()),
             )
-            .children(
-                self.board_range_ends()
-                    .map(|ends| div().ml_auto().text_color(rgb(ink::LABEL)).child(ends)),
-            );
+            .children(ends.map(|ends| div().ml_auto().text_color(rgb(ink::LABEL)).child(ends)));
         let ranges = self.board_ranges(cx);
         let follow = self.board_follow(cx);
 
@@ -68,7 +105,10 @@ impl LiveDashboard {
             .items_center()
             .gap(px(4.0))
             .child(self.board_move(Move::Back, cx))
-            .child(self.board_move(Move::Forward, cx))
+            // It stands beside back, so in a narrow window its absence alone says it leads nowhere.
+            .when(wide || self.time_move_leads(Move::Forward), |time| {
+                time.child(self.board_move(Move::Forward, cx))
+            })
             .child(self.board_move(Move::Earlier, cx))
             .child(div().relative().child(picker).children(ranges))
             .child(self.board_move(Move::Later, cx))
@@ -78,9 +118,13 @@ impl LiveDashboard {
             .child(div().w(px(1.0)).h(px(18.0)).mx(px(6.0)).bg(rgb(ink::EDGE)))
             .child(
                 control("board-settings", "Settings")
-                    .px(px(10.0))
+                    .px(px(if wide { 10.0 } else { 6.0 }))
                     .on_click(cx.listener(|page, _, _, cx| page.open_settings(cx)))
-                    .child("Settings"),
+                    .child(if wide {
+                        "Settings".into_any_element()
+                    } else {
+                        icon(Icon::Settings)
+                    }),
             )
     }
 
@@ -153,7 +197,9 @@ impl LiveDashboard {
             ink::LABEL
         };
         control("board-follow", label)
-            .min_w(px(FOLLOW_WIDTH_MIN))
+            .when(self.viewport_size.width >= px(CLOSER_WIDTH), |button| {
+                button.min_w(px(FOLLOW_WIDTH_MIN))
+            })
             .px(px(10.0))
             .gap(px(7.0))
             .when(paused, |button| button.bg(rgb(ink::SELECTED)))
@@ -202,51 +248,29 @@ impl LiveDashboard {
     }
 }
 
-fn board_tabs(shown: &str, cx: &mut Context<LiveDashboard>) -> Div {
-    let boards = [
-        ("board-tab-simple", "Simple", SIMPLE_ROUTE),
-        ("board-tab-everything", "Everything", EVERYTHING_ROUTE),
-        ("board-tab-other", "Other pages", OTHER_PAGES_ROUTE),
-    ];
-    div()
-        .flex()
-        .gap(px(2.0))
-        .children(boards.map(|(id, label, route)| {
-            let tab = tab(id, label);
-            if route == shown {
-                return tab
-                    .aria_selected(true)
-                    .bg(rgb(ink::MODULE))
-                    .text_color(rgb(ink::TEXT))
-                    .font_weight(gpui::FontWeight::SEMIBOLD);
-            }
-            tab.text_color(rgb(ink::LABEL))
-                .on_click(cx.listener(move |page, _, _, cx| page.navigate(route, cx)))
-        }))
-}
-
 /// A stretch of the bar that moves the window.
 fn window_handle() -> Div {
     div().h_full().on_mouse_down(MouseButton::Left, move_window)
 }
 
-fn tab(id: &'static str, label: &'static str) -> Stateful<Div> {
-    control(id, label)
-        .px(px(10.0))
+fn tab(route: &str, label: &'static str) -> Stateful<Div> {
+    control(format!("board-tab-{route}"), label)
+        .flex_shrink_0()
         .text_size(px(13.0))
         .whitespace_nowrap()
         .child(label)
 }
 
-fn control(id: &'static str, label: &'static str) -> Stateful<Div> {
+fn control(id: impl Into<SharedString>, label: &'static str) -> Stateful<Div> {
     control_still(id, label).hover(|style| style.bg(rgb(ink::RAISED)))
 }
 
 /// A control whose look under the pointer is its caller's to give.
-fn control_still(id: &'static str, label: &'static str) -> Stateful<Div> {
+fn control_still(id: impl Into<SharedString>, label: &'static str) -> Stateful<Div> {
+    let id = id.into();
     div()
-        .id(id)
-        .debug_selector(move || id.into())
+        .id(id.clone())
+        .debug_selector(move || id.to_string())
         .role(gpui::Role::Button)
         .aria_label(label)
         .h(px(CONTROL_HEIGHT))

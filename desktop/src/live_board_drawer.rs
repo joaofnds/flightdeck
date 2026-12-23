@@ -8,7 +8,7 @@ use gpui::{
 use crate::charts;
 use crate::live_board::{Module, ink};
 use crate::live_dashboard::{DRAWER_MARGIN, DRAWER_WIDTH, LiveDashboard};
-use crate::live_graphs::{Drawing, Graphs, module_id, shipped};
+use crate::live_graphs::{Drawing, Graphs, module_id};
 
 const PADDING: f32 = 12.0;
 const TILE_GAP: f32 = 6.0;
@@ -165,7 +165,7 @@ impl LiveDashboard {
     }
 
     fn edit_reset_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let differs = self.board.dashboard.modules != shipped().modules;
+        let differs = self.board.dashboard.modules != self.board.shipped.modules();
         let button = div()
             .id("edit-reset")
             .debug_selector(|| "edit-reset".into())
