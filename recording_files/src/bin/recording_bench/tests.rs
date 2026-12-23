@@ -16,7 +16,7 @@ use recording_files::second::{
 };
 
 use super::{
-    AGO_DAYS, ColdCopy, Flags, NEWEST_HOUR, OVERVIEW_LINES, OVERVIEW_PIXELS, Run, date,
+    AGO_DAYS, ColdCopy, Flags, NEWEST_HOUR, NOW_MINUTE, OVERVIEW_LINES, OVERVIEW_PIXELS, Run, date,
     facts_m5_pro, generate, lines_read, lines_recording_copied, lines_shares, minute_bytes,
     minute_parts_write, read, second_fill, window_files_read,
 };
@@ -281,6 +281,32 @@ fn a_read_of_a_window_days_back_draws_its_lines_without_a_gap() {
 }
 
 #[test]
+fn a_read_of_ended_hours_and_days_takes_their_hour_and_day_files() {
+    // Goal: `read --range day` and `week` time the files a chart of a real recording reads, and a
+    // reader takes an hour or day file only where it names the minute files beside it, so a
+    // generated one that does not would be timed drawing gaps or reading every minute. Method:
+    // generate eight ended days of ten processes and count the files the lines of a day and of a
+    // week read. Both end now, so they read the current hour's 59 minute files and its open file.
+    // The day takes the hour files of the 23 hours before that, and the week, which starts within
+    // a day, the day files of six whole days and the one it cuts, and today's 13 hour files.
+    let directory = scratch::directory().join("recording_bench-periods");
+    generate(&directory, 10, 25, 8).unwrap();
+    let to = (NOW_MINUTE + 1) * 60;
+
+    let files = [86_400, 7 * 86_400].map(|seconds| {
+        lines_read(
+            &directory.join("recording"),
+            to - seconds..to,
+            OVERVIEW_PIXELS,
+        )
+        .map(|read| read.files)
+        .map_err(|error| error.to_string())
+    });
+
+    assert_eq!(files, [Ok(60 + 23), Ok(60 + 7 + 13)]);
+}
+
+#[test]
 fn both_reads_of_a_minute_s_seconds_count_a_coalition_named_for_an_app() {
     // Goal: a run of `--app-seconds yes` and one of `no` are compared by the App totals each
     // prints, so both must count a coalition whose totals count for an App. Method: seal a minute
@@ -385,6 +411,32 @@ fn a_cold_copy_beside_the_recording_holds_its_files_of_the_range_s_days_private_
         (path, copied),
         (parent.join("recording.cold"), entries.to_vec())
     );
+}
+
+#[test]
+fn a_cold_copy_reads_the_hour_and_day_files_its_recording_does() {
+    // Goal: a cold run times the files a chart reads. A copied minute file has an inode of its
+    // own, and a reader takes an hour or day file only where it names the inodes beside it, so a
+    // copy that kept the old ones would be timed reading every minute. Method: copy the last two
+    // days of a generated recording, and compare the files a day at the minute level and two days
+    // at the ten-minute level read of the recording with those they read of its copy.
+    let recording = scratch::directory()
+        .join("recording_bench-cold-periods")
+        .join("recording");
+    generate(recording.parent().unwrap(), 10, 25, 3).unwrap();
+    let to = (NOW_MINUTE + 1) * 60;
+    let files = |root: &Path| {
+        [(86_400, OVERVIEW_PIXELS), (2 * 86_400, OVERVIEW_PIXELS / 2)].map(|(seconds, pixels)| {
+            lines_read(root, to - seconds..to, pixels)
+                .map(|read| read.files)
+                .map_err(|error| error.to_string())
+        })
+    };
+
+    let copy = lines_recording_copied(&recording, &(to - 2 * 86_400..to)).unwrap();
+
+    assert_eq!(files(copy.path()), files(&recording));
+    copy.removed().unwrap();
 }
 
 #[test]

@@ -2,10 +2,10 @@
 //! and warm (docs/recording-research.md, The recording's files measured). A generated recording
 //! holds one hour of distinct minute files, the hour file built from them, written under each
 //! hour's own name, and the day file built from 24 of those, written under each day's own name,
-//! so its sizes and read times are those of real files while its readings repeat. Each older day
-//! directory also holds an empty file under each name a day of minute files takes, so listing it
-//! costs what listing a real day does, but for the window `read --ago-days` reads, which holds
-//! its real minute files and hour files.
+//! so its sizes and read times are those of real files while its readings repeat. Each hour and
+//! day file names the minute files beside it, as a reader requires before it takes one, and a
+//! minute no read opens is an empty file under its name, so listing a day costs what listing a
+//! real one does. The window `read --ago-days` reads holds its real minute files and hour files.
 //!
 //! `recording_bench ranked --directory NEW --end-second SECOND`
 //! `recording_bench generate --directory PATH [--processes N] [--changing PERCENT] [--days N]`
@@ -45,7 +45,7 @@ use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
 use std::ops::Range;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
@@ -54,7 +54,7 @@ use model::programs::Program;
 use recording_files::ReadAt;
 use recording_files::apps::{AppGrouping, KeyKind, slice as apps_slice};
 use recording_files::bounds::FACTS_BYTES_MAX;
-use recording_files::column::{ColumnFile, open_checked};
+use recording_files::column::open_checked;
 use recording_files::facts::{self, Facts, facts_encode};
 use recording_files::level::{Level, PLOT_PIXELS_MAX, level_for};
 use recording_files::lines::{CpuLevel, Line};
@@ -76,14 +76,18 @@ use recording_files::second::{
     THREADS, Tick, USER_NS, Usage,
 };
 use recording_files::summary::{AppSecond, MEASURES};
-use recording_files::varint::{Cursor, Writer};
+use recording_files::varint::Cursor;
 
+#[path = "recording_bench/placed.rs"]
+mod placed;
 #[path = "recording_bench/ranked.rs"]
 mod ranked;
 
 #[cfg(test)]
 #[path = "recording_bench/tests.rs"]
 mod tests;
+
+use placed::{Unplaced, minute_inode, placed};
 
 /// `F_NOCACHE` of macOS's `sys/fcntl.h`: the descriptor's reads and writes bypass the unified
 /// buffer cache, so a read of a file written this way comes from the disk.
@@ -362,8 +366,15 @@ fn generate(directory: &Path, processes: u64, changing: u64, days: u64) -> io::R
         .collect::<io::Result<_>>()?;
     let stamp = NEWEST_HOUR * 3_600;
     minutes_write(&recording, &minutes)?;
+    let windows = window_minutes(days);
+    windows_write(&recording, &windows, (processes, changing, &names))?;
     open_write(&recording, processes, changing, &names)?;
-    let sources: Vec<&[u8]> = minutes.iter().flatten().map(Vec::as_slice).collect();
+    let unplaced: Vec<Unplaced<'_>> = minutes
+        .iter()
+        .flatten()
+        .map(|bytes| Unplaced(bytes))
+        .collect();
+    let sources: Vec<&Unplaced<'_>> = unplaced.iter().collect();
     let mut hour_template = Vec::new();
     let mut hour_builder = HourBuilder::hour();
     let hour_started = Instant::now();
@@ -377,33 +388,12 @@ fn generate(directory: &Path, processes: u64, changing: u64, days: u64) -> io::R
     )?;
     let hour_ms = hour_started.elapsed().as_secs_f64() * 1_000.0;
     let today = NEWEST_HOUR / 24;
-    let day_hours: Vec<Vec<u8>> = (0..24)
-        .map(|hour| restarted(&hour_template, Period::Hour, (today - 1) * 24 + hour))
-        .collect::<io::Result<_>>()?;
-    let day_sources: Vec<&[u8]> = day_hours.iter().map(Vec::as_slice).collect();
-    let mut day_template = Vec::new();
-    let day_started = Instant::now();
-    DayBuilder::day().build(
-        &day_sources,
-        PeriodName {
-            start: today - 1,
-            stamp: (today - 1) * 86_400,
-        },
-        &mut day_template,
-    )?;
-    let day_ms = day_started.elapsed().as_secs_f64() * 1_000.0;
+    let (day_template, day_ms) = day_template(&recording, &hour_template, today - 1)?;
     hours_write(&recording, &hour_template, (today - 1) * 24..NEWEST_HOUR)?;
-    let windows = window_minutes(days);
     // A window older than yesterday reads its ended hours from hour files at the ten-second level.
     let window_hours = window_hours(&windows).filter(|&hour| hour < (today - 1) * 24);
     hours_write(&recording, &hour_template, window_hours)?;
-    for day in today - days..today {
-        let bytes = restarted(&day_template, Period::Day, day)?;
-        let directory = day_directory(&recording, day)?;
-        uncached_write(&directory.join(format!("day-{}.day", day * 86_400)), &bytes)?;
-        names_fill(&directory, (day, day + 1 < today), &windows)?;
-    }
-    windows_write(&recording, &windows, (processes, changing, &names))?;
+    days_write(&recording, &day_template, today - days..today, &windows)?;
     let minute_bytes_mean = minutes.iter().flatten().map(Vec::len).sum::<usize>() / minutes.len();
     let day_bytes = minute_bytes_mean * 1_440 + hour_template.len() * 24 + day_template.len();
     writeln!(
@@ -416,6 +406,42 @@ fn generate(directory: &Path, processes: u64, changing: u64, days: u64) -> io::R
         f64::from(u32::try_from(day_bytes / 1_000_000).unwrap_or(u32::MAX)) / 1_000.0,
         started.elapsed().as_secs_f64()
     )
+}
+
+/// The day file of wall day `day`, built from 24 copies of `hour_template`, and the milliseconds
+/// its build took.
+fn day_template(recording: &Path, hour_template: &[u8], day: u64) -> io::Result<(Vec<u8>, f64)> {
+    let hours: Vec<Vec<u8>> = (day * 24..(day + 1) * 24)
+        .map(|hour| period_placed(recording, hour_template, Period::Hour, hour))
+        .collect::<io::Result<_>>()?;
+    let sources: Vec<&[u8]> = hours.iter().map(Vec::as_slice).collect();
+    let name = PeriodName {
+        start: day,
+        stamp: day * 86_400,
+    };
+    let mut template = Vec::new();
+    let started = Instant::now();
+    DayBuilder::day().build(&sources, name, &mut template)?;
+    Ok((template, started.elapsed().as_secs_f64() * 1_000.0))
+}
+
+/// Writes the day file of each wall day of `days`, `template` placed at the day, and the names of
+/// the hour files of each but the last, yesterday, which holds its real ones.
+fn days_write(
+    recording: &Path,
+    template: &[u8],
+    days: Range<u64>,
+    windows: &[Range<u64>],
+) -> io::Result<()> {
+    for day in days.clone() {
+        let bytes = period_placed(recording, template, Period::Day, day)?;
+        let directory = day_directory(recording, day)?;
+        uncached_write(&directory.join(format!("day-{}.day", day * 86_400)), &bytes)?;
+        if day + 1 < days.end {
+            hour_names_fill(&directory, day, windows)?;
+        }
+    }
+    Ok(())
 }
 
 /// Writes the current hour's minute files so far, each minute's parts.
@@ -458,14 +484,14 @@ fn window_minutes(days: u64) -> Vec<Range<u64>> {
         .collect()
 }
 
-/// Writes the hour file of each wall hour of `hours`, `template` restarted at the hour.
+/// Writes the hour file of each wall hour of `hours`, `template` placed at the hour.
 fn hours_write(
     recording: &Path,
     template: &[u8],
     hours: impl Iterator<Item = u64>,
 ) -> io::Result<()> {
     for hour in hours {
-        let bytes = restarted(template, Period::Hour, hour)?;
+        let bytes = period_placed(recording, template, Period::Hour, hour)?;
         let name = format!("{:02}Z-{}.hour", hour % 24, hour * 3_600);
         uncached_write(&day_directory(recording, hour / 24)?.join(name), &bytes)?;
     }
@@ -495,26 +521,26 @@ fn windows_write(
     Ok(())
 }
 
-/// Fills day `day`'s directory with an empty file under each name its minute files take, but for
-/// the minutes of `windows`, which hold real ones, and where `hours`, under its hour files' names,
-/// but for the hours of `windows`, which hold real ones, as a real day's directory holds them, so
-/// listing it costs what listing a real day does. Yesterday's directory holds its real hour
-/// files, so it takes the minute names alone.
-fn names_fill(
-    directory: &Path,
-    (day, hours): (u64, bool),
-    windows: &[Range<u64>],
-) -> io::Result<()> {
+/// `template`, an hour or day file, placed at wall hour or day `start` of the recording, beside a
+/// file for each minute it names.
+fn period_placed(
+    recording: &Path,
+    template: &[u8],
+    period: Period,
+    start: u64,
+) -> io::Result<Vec<u8>> {
+    day_directory(recording, start * period.seconds() / 86_400)?; // floors to the day it lies in
+    placed(template, (period, start), |minute| {
+        minute_inode(&recording.join(minute))
+    })
+}
+
+/// Fills day `day`'s directory with an empty file under the name of each of its hour files but
+/// those of the hours of `windows`, which it holds, so listing it costs what listing a real day
+/// does.
+fn hour_names_fill(directory: &Path, day: u64, windows: &[Range<u64>]) -> io::Result<()> {
     for hour in 0..24 {
-        for minute in 0..60 {
-            let wall_minute = day * 1_440 + hour * 60 + minute;
-            if windows.iter().any(|window| window.contains(&wall_minute)) {
-                continue;
-            }
-            let name = format!("{hour:02}-{minute:02}Z-{}-0-1.minute", "cd".repeat(16));
-            File::create(directory.join(name))?;
-        }
-        if hours && !window_hours(windows).any(|window_hour| window_hour == day * 24 + hour) {
+        if !window_hours(windows).any(|window_hour| window_hour == day * 24 + hour) {
             File::create(directory.join(format!("{hour:02}Z-1.hour")))?;
         }
     }
@@ -1068,46 +1094,6 @@ fn facts_m5_pro() -> io::Result<Vec<u8>> {
 /// The error of a generated file that does not read back as one.
 fn invalid<E>(_: E) -> io::Error {
     io::Error::from(io::ErrorKind::InvalidData)
-}
-
-/// `template`, an hour or day file, starting at `start` instead and retained at its first
-/// second: its fields written again and its columns' stored bytes as they were, each entry's
-/// offset moved by the header's new length.
-fn restarted(template: &[u8], period: Period, start: u64) -> io::Result<Vec<u8>> {
-    let mut file = ColumnFile::new();
-    file.read(template, period.magic()).map_err(invalid)?;
-    let mut cursor = Cursor::new(file.fields());
-    cursor.unsigned().map_err(invalid)?;
-    cursor.unsigned().map_err(invalid)?;
-    let rest = cursor.take(cursor.remaining()).map_err(invalid)?;
-    let mut fields = vec![0_u8; 32];
-    let mut writer = Writer::new(&mut fields);
-    writer.unsigned(start).map_err(invalid)?;
-    writer.unsigned(start * period.seconds()).map_err(invalid)?;
-    let length = writer.length();
-    fields.truncate(length);
-    fields.extend_from_slice(rest);
-    let old_start = file.entries().first().map_or(0, |entry| entry.offset);
-    let header_length = 4 + fields.len() + file.entries().len() * 32;
-    let new_start = u32::try_from(64 + header_length).map_err(io::Error::other)?;
-    let mut header = u32::try_from(fields.len())
-        .unwrap_or(0)
-        .to_le_bytes()
-        .to_vec();
-    header.extend_from_slice(&fields);
-    for entry in file.entries() {
-        let mut moved = *entry;
-        moved.offset = entry.offset - old_start + new_start;
-        header.extend_from_slice(&moved.encode());
-    }
-    let mut prefix = vec![0_u8; 64];
-    prefix[0..8].copy_from_slice(&period.magic());
-    prefix[8..12].copy_from_slice(&recording_files::column::CONTAINER_VERSION.to_le_bytes());
-    prefix[12..16].copy_from_slice(&u32::try_from(header.len()).unwrap_or(0).to_le_bytes());
-    prefix[16..20].copy_from_slice(&recording_files::crc32c(&header).to_le_bytes());
-    prefix.extend_from_slice(&header);
-    prefix.extend_from_slice(&template[usize::try_from(old_start).unwrap_or(0)..]);
-    Ok(prefix)
 }
 
 /// The files a read takes: the day files of the ended days the range reaches, the hour files
@@ -2001,18 +1987,55 @@ fn lines_recording_copied(recording: &Path, seconds: &Range<u64>) -> io::Result<
         };
         let target = copy.path().join(&directory);
         DirBuilder::new().mode(0o700).create(&target)?;
+        let mut files = Vec::new();
         for entry in listing {
             let entry = entry?;
-            let named = entry
+            let name = entry
                 .file_name()
                 .to_str()
-                .is_some_and(|name| name_parse(&directory, name).is_ok());
-            if named && entry.file_type()?.is_file() {
-                uncached_write(&target.join(entry.file_name()), &fs::read(entry.path())?)?;
+                .and_then(|name| name_parse(&directory, name).ok());
+            if let Some(name) = name
+                && entry.file_type()?.is_file()
+            {
+                files.push((name, entry.path()));
             }
+        }
+        // An hour or day file names its minute files' inodes, so it follows them into the copy.
+        files.sort_by_key(|(name, _)| matches!(name, FileName::Hour { .. } | FileName::Day { .. }));
+        for (name, path) in &files {
+            let bytes = lines_recording_copied_bytes(copy.path(), name, fs::read(path)?)?;
+            let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+            uncached_write(&target.join(name), &bytes)?;
         }
     }
     Ok(copy)
+}
+
+/// The bytes a copy at `copy` holds of the file `name`, whose bytes are `bytes`: of an hour or
+/// day file, with the inodes the copies of its minute files have, and of any other its own. An
+/// hour or day file that fails its checks stays as it is, since a reader refuses it in the
+/// recording and in the copy alike.
+fn lines_recording_copied_bytes(
+    copy: &Path,
+    name: &FileName,
+    bytes: Vec<u8>,
+) -> io::Result<Vec<u8>> {
+    let period = match *name {
+        FileName::Hour { wall_hour, .. } => (Period::Hour, wall_hour),
+        FileName::Day { wall_day, .. } => (Period::Day, wall_day),
+        FileName::Minute { .. } | FileName::Open { .. } => return Ok(bytes),
+    };
+    let copied = placed(&bytes, period, |minute| {
+        match fs::symlink_metadata(copy.join(minute)) {
+            Ok(metadata) => Ok(Some(metadata.ino())),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    });
+    match copied {
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => Ok(bytes),
+        copied => copied,
+    }
 }
 
 /// The shares of wall seconds `seconds` that `threads` threads reading at `level` each take, in
