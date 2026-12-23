@@ -38,8 +38,9 @@ pub const MACHINE_SERIES_MAX: usize = 16_384;
 /// The most instance labels, such as an interface's name, a file holds, and their text.
 pub const LABELS_MAX: usize = 16_384;
 pub const LABEL_TEXT_BYTES_MAX: usize = 1024 * 1024;
-/// Allow one process and coalition row per event beside 12,000 live rows.
-pub const SECOND_EVENTS_MAX: usize = 16_384;
+/// The busiest measured tick had 20,459 events. This leaves room for one process and
+/// coalition row per event beside 12,000 live rows while their sum still fits a u16.
+pub const SECOND_EVENTS_MAX: usize = 20_736;
 pub const SECOND_PROCESSES_MAX: usize = 12_000 + SECOND_EVENTS_MAX;
 pub const SECOND_COALITIONS_MAX: usize = 12_000 + SECOND_EVENTS_MAX;
 pub const SECOND_MEMBERS_MAX: usize = SECOND_PROCESSES_MAX + SECOND_COALITIONS_MAX;

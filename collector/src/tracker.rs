@@ -269,11 +269,8 @@ impl Counts {
     }
 }
 
-/// The most process events a tick holds. A burst past it drops the rest and counts them by
-/// kind, since a burst is a condition the collector runs under and no fault. The busiest
-/// bursts docs/recording-research.md measured forked 1,745 times a second, each fork a start
-/// and an exit and most an exec, so 16,384 holds about three seconds of them.
-pub const EVENTS_PER_TICK_MAX: usize = 16_384;
+/// Admit as many events as the recording can keep. Count any excess by kind.
+pub const EVENTS_PER_TICK_MAX: usize = recording_files::bounds::SECOND_EVENTS_MAX;
 
 const _: () = assert!(EVENTS_PER_TICK_MAX > 0);
 
@@ -2479,7 +2476,7 @@ pub(crate) mod tests {
         assert_eq!(216, envelope);
         assert_eq!(88, metadata);
         assert_eq!(
-            2_883_584,
+            3_649_536,
             (envelope - event + metadata) * EVENTS_PER_TICK_MAX
         );
     }

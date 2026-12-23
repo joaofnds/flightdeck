@@ -2393,9 +2393,9 @@ fn a_seal_refuses_a_decoded_tick_with_one_event_too_many() {
     // Both ticks fit separately. Reassign the final event without changing the table.
     let mut open = open_minute_with(2, 1, |offset, second| {
         let numbers = if offset == 0 {
-            1..=16_384
+            1..=20_736
         } else {
-            16_385..=16_385
+            20_737..=20_737
         };
         for number in numbers {
             second.events.push(SecondEvent {
@@ -2407,8 +2407,8 @@ fn a_seal_refuses_a_decoded_tick_with_one_event_too_many() {
             });
         }
     });
-    open.seconds[0].events.end = 16_385;
-    open.seconds[1].events.start = 16_385;
+    open.seconds[0].events.end = 20_737;
+    open.seconds[1].events.start = 20_737;
 
     assert_seal_refused(&open);
 }
@@ -2417,8 +2417,8 @@ fn a_seal_refuses_a_decoded_tick_with_one_event_too_many() {
 fn a_seal_refuses_a_decoded_tick_with_one_coalition_too_many() {
     // Combine two ticks of distinct coalitions without changing any coalition's readings.
     let mut open = two_ticks_of_coalitions();
-    open.seconds[0].coalitions.end = 28_385;
-    open.seconds[1].coalitions.start = 28_385;
+    open.seconds[0].coalitions.end = 32_737;
+    open.seconds[1].coalitions.start = 32_737;
 
     assert_seal_refused(&open);
 }
@@ -2434,12 +2434,12 @@ fn assert_seal_refused(open: &DecodedFile) {
 #[test]
 fn a_sealed_tick_past_the_reader_process_limit_is_refused() {
     // Exceed the tick limit by one row. Move every process to tick one.
-    let open = open_minute_with(2, 14_193, |offset, second| {
+    let open = open_minute_with(2, 16_369, |offset, second| {
         if offset == 1 {
             second.processes.pop().unwrap();
             for row in &mut second.processes {
-                row.identity.unique_id += 14_193;
-                row.identity.pid += 14_193;
+                row.identity.unique_id += 16_369;
+                row.identity.pid += 16_369;
             }
         }
     });
@@ -2459,9 +2459,9 @@ fn two_ticks_of_coalitions() -> DecodedFile {
     open_minute_with(2, 1, |offset, second| {
         second.coalitions.clear();
         let owners = if offset == 0 {
-            1..=14_193
+            1..=16_369
         } else {
-            14_194..=28_385
+            16_370..=32_737
         };
         for coalition in owners {
             second.coalitions.push(SecondCoalition {
@@ -2481,8 +2481,8 @@ fn assert_crowded_tick_refused(open: &DecodedFile, presence: u64) {
         .find(|column| column.id == presence)
         .unwrap();
     // Each owner has one row. Change only which tick it belongs to.
-    assert_eq!(column.count, 2 * 28_385);
-    column.bytes = [1, 0].repeat(28_385);
+    assert_eq!(column.count, 2 * 32_737);
+    column.bytes = [1, 0].repeat(32_737);
     let bytes = crate::test_files::columns_written(&columns, super::MINUTE_MAGIC).unwrap();
     let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
 
@@ -2503,8 +2503,8 @@ fn a_sealed_tick_past_the_reader_event_limit_is_refused() {
         .find(|column| column.id == super::ids::EVENTS)
         .unwrap();
     // Signed varints for tick change, number change, process change, exec, coalition, notice.
-    events.bytes = [0, 2, 0, 4, 0, 0].repeat(16_385);
-    events.count = 6 * 16_385;
+    events.bytes = [0, 2, 0, 4, 0, 0].repeat(20_737);
+    events.count = 6 * 20_737;
     let bytes = crate::test_files::columns_written(&columns, super::MINUTE_MAGIC).unwrap();
     let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
 

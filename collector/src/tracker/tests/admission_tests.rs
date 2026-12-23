@@ -2,6 +2,70 @@ use super as tests;
 use super::super::*;
 
 #[test]
+fn each_observed_burst_fits_between_drains_without_growing_the_list() {
+    // Replay the seven saturated ticks of December 22 and 23 with synthetic pids.
+    // Each triple includes both the recorded and dropped starts, execs and exits.
+    let bursts = [
+        (8_155, 156, 8_156),
+        (9_084, 1_067, 9_089),
+        (9_665, 1_120, 9_674),
+        (9_601, 1_163, 9_594),
+        (7_970, 925, 7_969),
+        (7_742, 948, 7_729),
+        (9_298, 203, 9_299),
+    ];
+    let mut tracker = tests::tracker_with_event_capacity(EVENTS_PER_TICK_MAX);
+    let before = tracker.counts();
+    let mut retained = 0;
+
+    let allocations = crate::allocator_count::allocator_calls_in(|| {
+        for (starts, execs, exits) in bursts {
+            tracker.set_event_room(EVENTS_PER_TICK_MAX);
+            for pid in 1..=starts {
+                admit(
+                    &mut tracker,
+                    Event::Start {
+                        pid,
+                        coalition: None,
+                    },
+                );
+            }
+            for pid in 1..=execs {
+                admit(&mut tracker, Event::Exec { pid });
+            }
+            for pid in 1..=exits {
+                let exit = Event::Exit {
+                    pid,
+                    last: Err(Unreadable::Gone),
+                    noticed: Noticed::OnExit,
+                };
+                admit(&mut tracker, exit);
+            }
+            retained += tracker.drain_observations().count();
+        }
+    });
+
+    assert_eq!(0, allocations);
+    assert_eq!(128_607, retained);
+    assert_eq!(Counts::default(), tracker.counts().since(&before));
+}
+
+fn admit(tracker: &mut Tracker, event: Event) {
+    record(
+        &mut tracker.events,
+        tracker.event_room,
+        &mut tracker.counts,
+        &mut tracker.event_scratch,
+        EventKind::of(&event),
+        |observation| {
+            *observation = event.into();
+            Ok(())
+        },
+    )
+    .unwrap();
+}
+
+#[test]
 fn skips_payload_for_an_already_exited_process_when_its_start_fills_the_tick() {
     // Goal: a rejected registration-time Exit retires lifecycle state without acquisition.
     // Method: observe an unreaped owned child with room for its Start alone.

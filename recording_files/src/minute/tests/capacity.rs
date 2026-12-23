@@ -102,14 +102,12 @@ fn the_widest_exits_fit_a_whole_part_without_allocating_during_append_or_seal() 
     programs(0);
 
     let calls = allocator_calls_in(|| {
-        for index in 0..EVENTS_MAX / SECOND_EVENTS_MAX {
+        for (tick, start) in (0_u64..).zip((0..EVENTS_MAX).step_by(SECOND_EVENTS_MAX)) {
             second.clear();
-            second.tick.wall_ns = MINUTE_NS + u64::try_from(index).unwrap() * 1_000_000_000;
-            second.tick.tick = (1 << 63) + u64::try_from(index).unwrap();
-            let start = index * SECOND_EVENTS_MAX;
-            second
-                .events
-                .extend((start..start + SECOND_EVENTS_MAX).map(exit_at));
+            second.tick.wall_ns = MINUTE_NS + tick * 1_000_000_000;
+            second.tick.tick = (1 << 63) + tick;
+            let end = (start + SECOND_EVENTS_MAX).min(EVENTS_MAX);
+            second.events.extend((start..end).map(exit_at));
             assert!(matches!(
                 writer.append(&second, programs, &mut open).unwrap(),
                 Appended::Written

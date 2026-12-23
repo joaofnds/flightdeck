@@ -1068,8 +1068,8 @@ The writer, reader and sealer apply the same limits to each tick.
 | Process rows in a minute file, over all its seconds | 131,072 | A new part before passing it. |
 | Coalition rows in a minute file, the same | 131,072 | The same. |
 | Processes or coalitions in a file's tables | 131,072 | Held by the rows' bound. |
-| Process or coalition rows in a second | 28,384 each | Count the rows left out. |
-| Process events in a second | 16,384 | Count dropped starts, execs and exits separately. |
+| Process or coalition rows in a second | 32,736 each | Count the rows left out. |
+| Process events in a second | 20,736 | Count dropped starts, execs and exits separately. |
 | Process events in a minute file | 131,072 | A new part before passing it. |
 | Programs in a minute file | 16,384, and 4 MiB of names | A new part before passing it.* |
 | Apps and process groups in a minute file | 16,384 each | Held by the programs' bound. |
@@ -1093,12 +1093,17 @@ The writer, reader and sealer apply the same limits to each tick.
 \* A single second that names more programs than a fresh file holds leaves its further programs
 out. Their processes count as ungrouped, and their coalitions count for no App.
 
-A tick holds at most 12,000 live processes on this Mac (`kern.maxproc`) and 16,384 events, 28,384
+A tick holds at most 12,000 live processes on this Mac (`kern.maxproc`) and 20,736 events, 32,736
 rows, so one second always fits a new file. On a Mac whose `kern.maxproc` is higher, a second keeps
-28,384 process rows and 28,384 coalition rows, and counts the rest in `process_rows_left_out` and
+32,736 process rows and 32,736 coalition rows, and counts the rest in `process_rows_left_out` and
 `coalition_rows_left_out`. *Computed:* 1,000 processes fill 60,000 process rows a
 minute, and 1,000 forks a second, each seen in one or two seconds, add about 90,000, so a minute
 under that load opens a new part about every 50 seconds.
+
+Use the collector, builder and reader from the same release. A reader from 0.6.23 refuses a
+sealed tick above the earlier limits of 16,384 events or 28,384 rows of either kind. Its
+recovery treats such a tick in an open file as the end of the valid prefix. Do not start it
+on a recording written with the higher limits.
 
 ## Every read checks its bytes and bounds
 
@@ -1141,7 +1146,7 @@ It checks, before any value is used:
   count against the second count;
 - each process group's seconds against the file: one group's segment for each group of the group
   table and the column consumed exactly where a read decodes every group, each set bit of a bitmap
-  under the second count, each second's members at least one and at most 56,768, a second's
+  under the second count, each second's members at least one and at most 65,472, a second's
   bounds of processes and coalitions together, and each sum within the minute's sum bound;
 - each coalition's member status against the measures it is a member of;
 - every index against its table: process, program, coalition, interface, disk, state, App, process
@@ -1238,8 +1243,8 @@ builder process for at most one pending hour file, then for at most one pending 
 for each to exit, then runs retention. The checkpoint worker has its own schedule.
 - **Why 61.** A part holds at least one second, since a new file takes any second (Bounds and what
   the writer does at each), so at most 60 parts close between two passes, whatever the load: 6 a
-  minute from the rows of `kern.maxproc` processes, 10 from the process table at the tracker's
-  16,384 events a second, and 60 where each second fills the program table. Sealing one more than
+  minute from the rows of `kern.maxproc` processes, 10 from the event table at the tracker's
+  20,736 events a second, and 60 where each second fills the program table. Sealing one more than
   that keeps up at any load and drains a backlog, such as one a full disk left, by one a minute.
   A pass's work goes with the rows it seals, not the parts, so one-second parts cost what a minute
   of rows costs, and their syncs.
@@ -1764,7 +1769,7 @@ the whole minute:
 | Processes a second | Peak footprint |
 |---|---|
 | 1,000, about this Mac's load | 18.8 MB |
-| 28,384, the most a tick reads | 48.1 MB |
+| 28,384, the limit at measurement | 48.1 MB |
 
 Before the indexes and gauges were left untouched the same runs took 37.5 MB and 65.0 MB. With a
 seal taking a chunk of a part, sealing minutes of 28,384 processes in the parts the collector

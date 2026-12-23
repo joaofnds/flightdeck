@@ -32,11 +32,11 @@ fn restart_keeps_a_full_event_batch_and_the_tick_after_it() {
         .decode_whole(&minute, &mut decoded)
         .unwrap();
     assert_eq!(decoded.seconds.len(), 3);
-    assert_eq!(decoded.seconds[1].processes.len(), 28_384);
-    assert_eq!(decoded.seconds[1].coalitions.len(), 28_384);
-    assert_eq!(decoded.seconds[1].events, 1..16_385);
-    assert_eq!(decoded.seconds[2].events, 16_385..16_386);
-    assert_eq!(decoded.events.len(), 16_386);
+    assert_eq!(decoded.seconds[1].processes.len(), 32_736);
+    assert_eq!(decoded.seconds[1].coalitions.len(), 32_736);
+    assert_eq!(decoded.seconds[1].events, 1..20_737);
+    assert_eq!(decoded.seconds[2].events, 20_737..20_738);
+    assert_eq!(decoded.events.len(), 20_738);
     for (index, event) in decoded.events.iter().enumerate() {
         assert_eq!(event.number, u64::try_from(index).unwrap() + 1);
     }
@@ -47,7 +47,7 @@ fn restart_keeps_a_full_event_batch_and_the_tick_after_it() {
 fn write_burst(mut process: Process, mac: &mut Mac) {
     let mut second = Second::new();
     let mut number = 0;
-    for (tick, rows, count) in [(1, 1, 1), (2, 28_384, 16_384), (3, 1, 1)] {
+    for (tick, rows, count) in [(1, 1, 1), (2, 32_736, 20_736), (3, 1, 1)] {
         second_at(&mut second, mac, tick, rows);
         for owner in 1..=rows {
             second.coalitions.push(SecondCoalition {

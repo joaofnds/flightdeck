@@ -232,7 +232,7 @@ next tick, count from zero where the process started after the tick before, so a
 short compilers reach their App's rates
 ([recording-format.md](recording-format.md), What one second holds).
 
-A tick holds at most 16,384 process events (`EVENTS_PER_TICK_MAX` in
+A tick holds at most 20,736 process events (`EVENTS_PER_TICK_MAX` in
 `collector/src/tracker.rs`), the most a second of the recording holds. A tick drops the events
 past that bound and counts them by kind, so a reader knows what is missing. One admission point
 checks capacity before optional start and exit payload acquisition and dictionary insertion.
@@ -409,14 +409,14 @@ unsealed.
 
 ## Cost and budget
 
-The recorder and its helpers together get at most 5% of one core over any five awake minutes
-and 6% over any awake minute, at rest and at 1,000 forks a second. The
-[rolling checks](implementation-plan.md#recording-cpu) include startup and shutdown.
+The [recording CPU budget](implementation-plan.md#recording-cpu) follows the number of process
+events in each rolling awake minute. Count the recorder and its helpers together, including
+startup and shutdown. Check the first normal minute after a burst. The controlled R7
+preflight has separate limits at rest and at 1,000 forks a second.
 Each process's peak physical footprint in normal use must stay within 64 MiB. The
 [memory limits](implementation-plan.md#recorder-and-builder-memory) cover capacity, damaged
 history and the return to normal use in the same process. The run's
-report compares the collector's own CPU over the reported ticks with the sustained 5%
-target (`BUDGET_SHARE_OF_A_CORE` in `collector/src/run_report.rs`). It reports builder CPU
+report gives the collector's own CPU over the reported ticks. It reports builder CPU
 separately. Neither figure establishes compliance with the rolling limits. Source meters
 measure thread CPU. Measure elapsed driver-call latency separately. Older dated research
 describes older workloads and builds, including builds without today's source and identity

@@ -47,7 +47,7 @@ The controls below are available in the release. The examples describe particula
 
 **For v1, measure daily use on one release.** The [startup and retention evidence](https://github.com/joaofnds/boards/issues/359#issuecomment-7903850417) awaits owner review on [#374](https://github.com/joaofnds/boards/issues/374) and [#353](https://github.com/joaofnds/boards/issues/353). Once both are complete, confirm the release and [check compatibility](#o2-daily-use). The [one-day replay](#one-day-retention) checks which readings survive expiry. [O1 and O2](#installed-observations) need elapsed time to establish daily writes, missed awake ticks, memory growth and continued Live updates.
 
-**Keep the other limits visible.** [R7](#switch-decision) needs a suitable load Mac. [O3](#o3-ranked-history) needs ranked history timings. [C5](#phase-5-coverage) needs separate QUIC and UDP counters on the same flow before per-process traffic can ship. Keep the event limit unchanged. The ten-minute investigation needs neither a month of history nor sensitive detail.
+**Keep the other limits visible.** [R7](#switch-decision) needs a suitable load Mac. [O3](#o3-ranked-history) needs ranked history timings. [C5](#phase-5-coverage) needs separate QUIC and UDP counters on the same flow before per-process traffic can ship. Check [capture during bursts](#recording-cpu) separately from CPU cost. The ten-minute investigation needs neither a month of history nor sensitive detail.
 
 ### Where to find the evidence
 
@@ -132,7 +132,18 @@ Exercise both a completed write before the request and a final write between the
 
 Count user and system CPU time for the recorder and all its helpers together, once each, from launch through exit. Include startup, recovery, work left by a previous run, sealing and shutdown. Charge work when it runs, even if a parent collects the child's counters later. Sleep pauses the clock.
 
-Check every rolling window, including windows that cross minute boundaries. Allow at most 15 CPU seconds in 300 awake seconds and 3.6 CPU seconds in 60 awake seconds. The shorter limit gives a restart some room to catch up. The longer limit keeps the sustained cost at 5%.
+**Everyday recording and the C4 file and socket check.** Check every rolling 60 awake seconds, including windows across minute boundaries. Count process starts, execs and exits, including reported drops. Use independent event counts when the workload supplies them. A single process can contribute several events.
+
+| Events in the window | CPU share of one core | CPU time in the window |
+| --- | --- | --- |
+| 0 to 80,000 | Under 5% | Under 3 s |
+| 80,001 to 200,000 | Under 7.5% | Under 4.5 s |
+| 200,001 to 300,000 | Under 10% | Under 6 s |
+| More than 300,000 | Report separately | No ceiling |
+
+Apply the lower tier as soon as the count falls into it. Include a full normal minute after a burst and require less than 5% in that first normal minute. Run C4 for at least five awake minutes with both streams enabled. Missing measurements leave the check open. A full event list dropping even one event fails capture at any load. Never thin the sample to meet a CPU limit. Check starts missed before discovery separately.
+
+**Controlled R7 switch preflight.** For the separate rest and 1,000 forks/s trials, allow at most 15 CPU seconds in 300 awake seconds and 3.6 CPU seconds in 60 awake seconds. Check every rolling window. The shorter limit gives a restart some room to catch up. The longer limit keeps the sustained cost at 5%.
 
 Record the CPU cycles of the same windows beside their percentages, from `ri_cycles` of `proc_pid_rusage`. Percent of a core depends on which cores macOS picks, so the [same work read 3.76% from launchd and 2.69% from a shell](architecture-verdict.md#the-43-and-the-216-are-nearly-the-same-work) for about the same cycles. Compare two builds by cycles. Cycles have no limit of their own.
 
@@ -445,7 +456,7 @@ Each job had nine measured changes and one missing baseline. Ordinary history re
 
 **Process events.** At tick 265 the tracker ran out of room. A replay of 16,723 attempts in one tick reproduced the 169 dropped starts and 170 dropped exits. The same attempts across two drains lost none. All admitted events survived sealing. The original counts cannot tell us how many distinct jobs ran or why the attempts accumulated.
 
-The [writer, reader and recovery](recording-format.md#bounds-and-what-the-writer-does-at-each) share one limit of 16,384 events per tick. The [capacity test](../recording_files/src/lifecycle/tests/capacity.rs) checks that a full tick and its successor survive a restart.
+The [tracker, writer, reader and recovery](recording-format.md#bounds-and-what-the-writer-does-at-each) share one limit of 20,736 events per tick. The [admission test](../collector/src/tracker/tests/admission_tests.rs) replays the counts of seven ticks that overflowed at 16,384, the largest with 20,459 events. The [capacity test](../recording_files/src/lifecycle/tests/capacity.rs) checks that a full tick and its successor survive a restart.
 
 **Outstanding R7 evidence.** On a suitable test Mac, use one pinned candidate for [B1–B8](architecture-audit.md#blocking-the-default-switch) and the full [measurement contract](#measurement-contract). Include the isolated agent on AC and battery, sleep and wake, the controlled build hour and actual presentation on ranked Overview and Apps. Check [discovery](process-discovery.md#c2-a-build-with-known-descendants) against independently counted starts. If the event list fills, distinguish repeat observations and long intervals between drains from distinct jobs before reconsidering capacity.
 

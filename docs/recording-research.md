@@ -10,9 +10,9 @@ described at the end.
 
 - The whole machine is read at most once a second. The measurements go down to
   100 ms to show the headroom, and a later mode may read one process tree at 100 ms.
-- The 2026-10-15 budget gave collection and persistence together 5% of one core over each
-  minute. On 2026-12-15 the [recording budget](implementation-plan.md#recording-cpu) changed
-  to 5% over any five awake minutes and 6% over any awake minute. Completeness
+- The [recording budget](implementation-plan.md#recording-cpu) for everyday use depends on
+  process events per awake minute. It returns to under 5% of a core in the first normal
+  minute after a burst. The controlled R7 trials retain their separate limits. Completeness
   comes first, then benchmarks that run on CI, then optimizing against them ("let's try
   to keep it under 5% for now and aim for completeness", 2026-10-13).
 - The collector runs without root. Root is planned as an option the user turns on in
@@ -671,9 +671,9 @@ reached 5.10% in the fifth minute and 5.92% over a rolling minute. The final
 run started after the project build finished. The two runs cannot isolate
 the effect of moving the query on CPU cost.
 
-The encoder reserves 131,072 entries of 64 bytes and 28,384 owner indices
+The encoder reserves 131,072 entries of 64 bytes and 32,736 owner indices
 of four bytes each at startup, including in an ordinary run that could need
-to recover a trial. A tick reserves up to 28,384 readings. These are capacity
+to recover a trial. A tick reserves up to 32,736 readings. These are capacity
 figures. Only a trial opens the statistics socket and holds its two snapshots.
 The [capacity test](../recording_files/src/minute/tests/capacity.rs) filled a
 part with maximum-width byte counts, sealed it and checked every reading.

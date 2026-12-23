@@ -4,9 +4,7 @@
 //! memory macOS gives untouched, so a run touches the pages of what it reads and allocates nothing
 //! after.
 use model::apps::{Creation, ProgramRead, Unavailable, derive_app_attribution};
-use recording_files::bounds::{
-    LABEL_TEXT_BYTES_MAX, MACHINE_VALUES_PER_SECOND_MAX, SECOND_EVENTS_MAX,
-};
+use recording_files::bounds::{LABEL_TEXT_BYTES_MAX, MACHINE_VALUES_PER_SECOND_MAX};
 use recording_files::facts::{Facts, Level, facts_encode};
 use recording_files::machine::{
     CORE_STATE_STRIDE, DISKS_MAX, DisksScan, INTERFACES_MAX, STATES_MAX, code, detail,
@@ -46,8 +44,6 @@ const INTERFACE_COUNTERS: usize = 7;
 const DISK_COUNTERS: usize = 8;
 
 const _: () = assert!(STATES_MAX <= CORE_STATE_STRIDE);
-// A second holds every event a tick drains.
-const _: () = assert!(EVENTS_PER_TICK_MAX <= SECOND_EVENTS_MAX);
 const _: () = assert!(EVENTS_PER_TICK_MAX < (1 << u16::BITS) - 1);
 
 /// The room a run's tables take: the CPUs and cores the collector reads, the coalitions it may

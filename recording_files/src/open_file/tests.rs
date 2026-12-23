@@ -463,7 +463,7 @@ fn the_writer_stops_at_the_first_event_over_the_tick_limit() {
     let mut bytes = Vec::new();
     writer.begin(&header(), &mut bytes).unwrap();
     writer
-        .append(&event_batch(16_385), programs, &mut bytes)
+        .append(&event_batch(20_737), programs, &mut bytes)
         .unwrap();
 }
 
@@ -477,7 +477,7 @@ fn an_open_tick_past_the_reader_event_limit_leaves_only_the_whole_prefix() {
     second_at(&mut first, 0, 1);
     writer.append(&first, programs, &mut bytes).unwrap();
     let prefix = writer.whole_length();
-    writer.write_fixture_tick(&event_batch(16_385), &mut bytes);
+    writer.write_fixture_tick(&event_batch(20_737), &mut bytes);
 
     let (file, recovered) = read(&bytes);
 
