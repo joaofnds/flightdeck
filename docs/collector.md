@@ -407,10 +407,12 @@ unsealed.
 
 ## Cost and budget
 
-The [recording CPU budget](implementation-plan.md#recording-cpu) follows the number of process
-events in each rolling awake minute. Count the recorder and its helpers together, including
-startup and shutdown. Check the first normal minute after a burst. The controlled R7
-preflight has separate limits at rest and at 1,000 forks a second.
+The [recording CPU budget](implementation-plan.md#recording-cpu) requires less than 5% of
+one core in every rolling 60 awake seconds, including windows that overlap a burst. Count
+the recorder and its helpers together, including startup and shutdown. Check each burst
+separately against the limit for its event count, including dropped events. Report the first
+full minute after the burst separately. The controlled R7 preflight has separate limits at
+rest and at 1,000 forks a second.
 Each process's peak physical footprint in normal use must stay within 64 MiB. The
 [memory limits](implementation-plan.md#recorder-and-builder-memory) cover capacity, damaged
 history and the return to normal use in the same process. The run's
