@@ -579,6 +579,11 @@ fn the_others_glide_to_the_places_a_change_gives_them(cx: &mut TestAppContext) {
     // Method: size the processor module down a row and read where the memory module under it is
     // drawn at once, then after the glide.
     let mut board = Board::editing(cx, "edit-glide");
+    // The Mac that runs this can have its motion reduced, as GitHub's do.
+    board.page.update(&mut board.context, |page, _| {
+        let moving = crate::hardware_motion::HardwareState::new(|| false);
+        page.hardware_state = std::rc::Rc::new(moving);
+    });
     board.focus("board-cpu");
     let top = |board: &mut Board| {
         let bounds = board.context().debug_bounds("edit-module:board-memory");
