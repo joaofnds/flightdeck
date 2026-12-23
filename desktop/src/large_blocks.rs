@@ -11,9 +11,10 @@ static ALLOCATOR: LargeBlocks = LargeBlocks;
 struct LargeBlocks;
 
 /// Mapping costs two system calls and the clearing of each page, so small blocks stay with the
-/// system. Of blocks up to 256 KB the heap kept 29 MB in 138 MB of pages after a tour of the
-/// ranges, since one live block holds the pages around it.
-const MAPPED_BYTES_MIN: usize = 32 * 1024;
+/// system, though one live block holds the pages around it. After a tour of the ranges the system
+/// held 131 MB of pages for its blocks at a limit of 32 KB, and 66 MB at 8 KB. A block just over
+/// 8 KB leaves half of its page unused.
+const MAPPED_BYTES_MIN: usize = 8 * 1024;
 /// Every mapping starts on a page, and Intel Macs have the smaller pages.
 const MAPPED_ALIGNMENT_MAX: usize = 4_096;
 /// The larger page of the two, so a block ends on a page on every Mac.
