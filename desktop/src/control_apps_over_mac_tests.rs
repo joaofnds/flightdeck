@@ -18,6 +18,8 @@ use crate::live_projection::files_projection::tests::{
 /// The second in which the Mac itself was busiest, at 1.2 of its two cores.
 const MAC_BUSIEST: u64 = 6_100;
 
+const GIBIBYTE: u64 = 1 << 30;
+
 /// The pages of three minutes in which the Mac kept 0.9 cores busy and Alpha half of one, but for
 /// `over`, in which Alpha's own counters read 1.5.
 fn pages_with_alpha_over(name: &str, over: &Range<u64>) -> Pages {
@@ -50,6 +52,26 @@ fn cpu_stated(cpu: u8, busy: u8) -> String {
         "reading cpu_user_ticks.{cpu} {busy}\nreading cpu_system_ticks.{cpu} 0\n\
          reading cpu_nice_ticks.{cpu} 0\nreading cpu_idle_ticks.{cpu} {idle}\n"
     )
+}
+
+/// The pages of three minutes in which the Mac had 2 GB in use, and 3 GB at `MAC_BUSIEST`, while
+/// macOS charged Alpha for 5 GB, with what it had compressed or moved to swap.
+fn pages_with_alpha_charged(name: &str) -> Pages {
+    let seconds = (6_000..6_180).map(|second| {
+        let wired = if second == MAC_BUSIEST { 2 } else { 1 } * GIBIBYTE;
+        let charged = 5 * GIBIBYTE;
+        format!(
+            "second {second}\nreading memory_anonymous_bytes {GIBIBYTE}\n\
+             reading memory_purgeable_bytes 0\nreading memory_wired_bytes {wired}\n\
+             reading memory_compressed_bytes 0\n\
+             process 100 alpha /Applications/Alpha.app\nusage footprint_bytes {charged}\n"
+        )
+    });
+    let recording = recording_path(name);
+    let stated: String = seconds.collect();
+    assert_eq!(recording_files::stated::write(&stated, &recording), Ok(180));
+
+    Pages::open(&recording).unwrap()
 }
 
 /// What the row `name` of the open Data table gives as its highest reading, and its second.
@@ -131,10 +153,19 @@ fn graph_at_alphas_highest(pages: &mut Pages, range: &str) -> Value {
     result(pages, "hold-highest Alpha");
     let page = result(pages, "page");
     result(pages, "table none");
-    let charts = page["board"]["charts"].as_array().unwrap();
-    let graph = charts.iter().find(|chart| chart["id"] == "board-cpu");
 
-    graph.unwrap().clone()
+    graph(&page, "board-cpu")
+}
+
+/// The graph `id` of `page`.
+fn graph(page: &Value, id: &str) -> Value {
+    let charts = page["board"]["charts"].as_array().unwrap();
+
+    charts
+        .iter()
+        .find(|chart| chart["id"] == id)
+        .unwrap()
+        .clone()
 }
 
 /// What the line `name` of `graph` reads.
@@ -245,4 +276,42 @@ fn a_highest_the_graph_passes_is_not_given() {
         highest(&page, "Whole Mac"),
         (json!("Not looked up"), Value::Null)
     );
+}
+
+#[test]
+fn memory_reads_what_the_mac_has_in_use_where_the_apps_are_charged_for_more() {
+    // Goal: the memory graph's total never passes the memory in RAM, though macOS charges the Apps
+    // for what it compressed or moved to swap.
+    // Method: charge Alpha for more than the Mac has in use, and read the heading and the table's
+    // highest over seconds, over an hour's minutes, and over two hours, which look no second up.
+    let mut pages = pages_with_alpha_charged("over-memory");
+    result(&mut pages, "table board-memory");
+
+    let read = ["range 15", "range 60", "range 120"].map(|range| {
+        result(&mut pages, range);
+        let page = result(&mut pages, "page");
+        let memory = graph(&page, "board-memory");
+        (memory["reading"].clone(), highest(&page, "Whole Mac"))
+    });
+
+    let expected = (json!("2.0 GB"), (json!("3.0 GB"), json!(MAC_BUSIEST)));
+    assert_eq!(read, [expected.clone(), expected.clone(), expected]);
+}
+
+#[test]
+fn a_held_second_of_memory_reads_what_the_mac_had_in_use() {
+    // Goal: holding the memory graph's highest shows the total the table gave, and the App's own
+    // charge beside it.
+    // Method: hold the Mac's highest over an hour's minutes, in which Alpha is charged for more.
+    let mut pages = pages_with_alpha_charged("over-memory-held");
+    result(&mut pages, "range 60");
+    result(&mut pages, "table board-memory");
+
+    result(&mut pages, "hold-highest Whole Mac");
+
+    let memory = graph(&result(&mut pages, "page"), "board-memory");
+    let whole = memory["reading"].as_str().unwrap();
+    assert!(whole.starts_with("3.0 GB"), "{whole}");
+    assert_eq!(line_reading(&memory, "Alpha"), "5.0");
+    assert_eq!(line_reading(&memory, "No app"), "0");
 }

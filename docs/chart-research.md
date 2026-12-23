@@ -518,8 +518,12 @@ things follow, the last two by inference:
      Apps add up to more, the top line follows them, as the owner agreed on 2026-12-23, and so do
      the Data table's highest reading and a second it holds. A range over an hour looks no second
      up for the table, so there it gives the Mac's own highest, and none where the graph drew
-     higher. On a busy Mac the Apps' memory is above the Mac's most of the time, since a footprint
-     counts what macOS compressed or moved to swap, and the Mac's reading only what is in RAM.
+     higher.
+   - Memory is the exception, as the owner agreed on 2026-12-24. Its top line stays at what the Mac
+     has in use, and the layers pass it. The two measure different things there, since a footprint
+     counts what macOS compressed or moved to swap, and the Mac's reading only what is in RAM. The
+     Apps' sum was above the Mac's in 879 of 900 seconds of a busy quarter hour, and following it
+     the heading read 77 of 48 GB.
    - One App can be singled out by a press on its name. Every chart by App then draws it as the lowest
      layer with all the others in gray over it, and its heading reads that App instead of the Mac.
      Only its own place at the bottom shows an App's shape, since a layer over others takes theirs.

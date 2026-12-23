@@ -196,19 +196,44 @@ pub(in super::super) struct StackObservations<'drawn> {
     everyone: bool,
 }
 
+/// What the top line of a stack reads where its layers add up to more than the whole Mac's
+/// reading.
+#[derive(Clone, Copy)]
+pub(in super::super) enum Passed {
+    /// The layers' sum. Both measure the same thing, by counters read a moment apart.
+    ByCounters,
+    /// The Mac's reading. macOS charges a process for memory it compressed or moved to swap, and
+    /// the Mac's reading counts what is in RAM, which the layers' sum would put past what the Mac
+    /// has.
+    ByCharges,
+}
+
+impl Passed {
+    /// How the layers can pass the line `total` a stack ends at.
+    pub(in super::super) fn of(total: &Reading) -> Self {
+        match total.file_line(&total.key) {
+            Line::MemoryUsed => Self::ByCharges,
+            _ => Self::ByCounters,
+        }
+    }
+}
+
 /// The sum of the layers at one point or in one tick, and what the stack ends at, in the chart's
 /// unit.
 #[derive(Clone, Copy)]
 pub(in super::super) struct StackPoint {
     pub(in super::super) owners: Option<f32>,
     pub(in super::super) total: Option<f32>,
+    pub(in super::super) passed: Passed,
 }
 
 impl StackPoint {
-    /// The Mac's reading comes from another counter read a moment apart, so the layers can pass it.
     pub(in super::super) fn whole(self) -> Option<f32> {
         let total = self.total?;
-        Some(self.owners.map_or(total, |owners| total.max(owners)))
+        Some(match (self.passed, self.owners) {
+            (Passed::ByCounters, Some(owners)) => total.max(owners),
+            (Passed::ByCounters, None) | (Passed::ByCharges, _) => total,
+        })
     }
 
     pub(in super::super) fn no_owner(self) -> Option<f32> {
@@ -225,6 +250,11 @@ impl<'drawn> StackObservations<'drawn> {
             unreachable!("a stack draws the line it ends at");
         };
         let everyone = layers.iter().any(|layer| layer.key == total.key);
+        let passed = if everyone {
+            Passed::ByCounters
+        } else {
+            Passed::of(total)
+        };
         let mut points = Vec::with_capacity(owners.count());
         for index in 0..owners.count() {
             let mut sum = owners.holds(index).then_some(0.0);
@@ -238,6 +268,7 @@ impl<'drawn> StackObservations<'drawn> {
                 owners: sum,
                 // Where nobody the graph asks about ran, everyone together used nothing.
                 total: read.or(sum.filter(|_| everyone)),
+                passed,
             });
         }
         Ok(Self {

@@ -7,7 +7,7 @@ use recording_files::level::Level;
 use recording_files::lines::Line;
 use recording_files::read::{High, OwnerReading, RankedOwner, RankedOwners, ReadingName};
 
-use super::board::{NO_OWNER_KEY, StackPoint};
+use super::board::{NO_OWNER_KEY, Passed, StackPoint};
 use super::{
     OwnerLine, OwnerPoints, Owners, OwnersDrawn, Panel, Points, ReadError, Reading, measure,
     owner_line,
@@ -207,6 +207,7 @@ impl OwnersDrawn {
         let point = StackPoint {
             owners: on_chart(everyone, self.specification.lines[0].divisor),
             total: on_chart(exact.value(index, line), total.divisor),
+            passed: Passed::of(total),
         };
 
         let name = exact.place(index).name();

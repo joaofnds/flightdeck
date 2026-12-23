@@ -99,7 +99,7 @@
       "id": "board-memory",
       "title": "Memory",
       "group": "Memory",
-      "help": "The memory macOS charges each App for, as Activity Monitor shows it.",
+      "help": "The memory macOS charges each App for, as Activity Monitor shows it. That counts what it compressed or moved to swap, so the Apps can pass the line of what the Mac has in use.",
       "reading": "footprint_bytes",
       "by": "app",
       "apart": 3,
