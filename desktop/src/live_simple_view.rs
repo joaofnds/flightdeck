@@ -107,7 +107,10 @@ impl LiveDashboard {
         );
         let chart = panel
             .filter(|_| plot.height >= px(MINI_HEIGHT_MIN))
-            .map(|panel| self.simple_part_chart(panel, plot, cx));
+            .map(|panel| {
+                let corner = point(px(PART_PADDING), px(PART_HEADING));
+                self.mini_chart(panel, gpui::Bounds::new(corner, plot), cx)
+            });
 
         div()
             .id(name)
@@ -160,10 +163,11 @@ impl LiveDashboard {
         value.map_or_else(|| "–".into(), |value| format.reading(Some(value)))
     }
 
-    fn simple_part_chart(
+    /// The lines of `panel` alone, too small to read a value from, with its plot at `bounds`.
+    pub(super) fn mini_chart(
         &self,
         panel: &std::rc::Rc<Panel>,
-        room: Size<Pixels>,
+        bounds: gpui::Bounds<Pixels>,
         cx: &mut Context<Self>,
     ) -> Div {
         let ChartLook {
@@ -175,18 +179,17 @@ impl LiveDashboard {
         } = self.chart_look(panel);
         let mut shown = Shown::new(std::rc::Rc::clone(panel), inspection, hidden, time);
         shown.look = Look::Mini;
-        shown.board_width = Some(room.width);
+        shown.board_width = Some(bounds.size.width);
         shown.edge = self.plots.left_edge(&shown, cx);
         let (plot, _) = self.plots.plot(shown, cx);
-        let bounds = gpui::Bounds::new(point(px(PART_PADDING), px(PART_HEADING)), room);
         let area = plot_area(bounds);
         let cursor = cursor.map(|fraction| {
             div()
                 .absolute()
-                .left(px(PART_PADDING) + room.width * fraction)
-                .top(px(PART_HEADING))
+                .left(bounds.left() + bounds.size.width * fraction)
+                .top(bounds.top())
                 .w(px(1.0))
-                .h(room.height)
+                .h(bounds.size.height)
                 .bg(charts::cursor_color())
         });
 
