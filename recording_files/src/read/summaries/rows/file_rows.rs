@@ -126,6 +126,10 @@ impl FileRows {
     ) -> Result<(), ReadError> {
         for (question, mut spans) in asked.unsaved().zip(std::mem::take(&mut self.questions)) {
             let (keys, places) = spans.keys_kept(question);
+            let together = question
+                .ranks_biggest()
+                .then(|| keys.binary_search(&others()).ok())
+                .flatten();
             for (ranking, spans) in Question::rankings(question).zip(spans.rankings) {
                 for (span, refused) in spans.refused {
                     let evidence = Evidence {
@@ -142,7 +146,14 @@ impl FileRows {
                     continue;
                 }
                 let summaries = (spans.summaries.into_iter())
-                    .map(|((owner, span), summary)| (places[usize_from_u32(owner)], span, summary))
+                    .map(|((owner, span), mut summary)| {
+                        let place = places[usize_from_u32(owner)];
+                        if together == Some(usize_from_u32(place)) {
+                            // Theirs overlaps, so the sum of it can pass what the span holds.
+                            summary.withheld = 0;
+                        }
+                        (place, span, summary)
+                    })
                     .collect();
                 let owners = FileOwners::spans(ranking, keys.clone(), spans.totals, summaries)?;
                 let packed = owners.packed(None, self.named())?;

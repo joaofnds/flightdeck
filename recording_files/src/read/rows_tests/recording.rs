@@ -148,13 +148,17 @@ pub(super) fn sealed(scratch: &Scratch) -> (PathBuf, (Process, Mac)) {
 }
 
 /// The sealed recording of a Mac that also starts `CROWD` processes every second, each of which
-/// faults one page and exits before the next.
+/// exits before the next. One of two faulted a page, and macOS gives no faults of the other.
 pub(super) fn sealed_crowded(scratch: &Scratch) -> (PathBuf, (Process, Mac)) {
     seal(recorded_beside(scratch, |second, (run, tick)| {
         let before = (u64::from(run) * RUN_SECONDS + tick) * u64::from(CROWD);
         for number in before..before + u64::from(CROWD) {
             let mut readings = [0; PROCESS_READINGS];
             readings[FAULTS] = 1;
+            let mut usage = Usage::read(readings);
+            if number % 2 == 0 {
+                usage.withhold(FAULTS, Absence::Gone);
+            }
             second.processes.push(SecondProcess {
                 identity: ProcessIdentity {
                     pid: 10_000 + i32::try_from(number).unwrap(),
@@ -163,7 +167,7 @@ pub(super) fn sealed_crowded(scratch: &Scratch) -> (PathBuf, (Process, Mac)) {
                     start_awake_ns: 0,
                 },
                 program: TOOL,
-                usage: Usage::read(readings),
+                usage,
                 attribution: Attribution::App,
             });
         }

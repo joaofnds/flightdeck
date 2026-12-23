@@ -75,3 +75,22 @@ fn thousands_of_short_processes_count_as_one() {
     assert!(count(&biggest, &every.biggest()) < 20);
     assert!(row_owners_bytes(&biggest.owners) * 20 < row_owners_bytes(&everyone.owners));
 }
+
+#[test]
+fn seconds_withheld_from_many_at_once_are_not_added_up() {
+    // Goal: a busy Mac gives no reading of many short processes in one second, and those seconds
+    // overlap, so counting the processes as one never takes more time from them than passed.
+    // Method: rank the recording of thousands of such processes, once of everyone and once of the
+    // biggest, and compare what they read together.
+    let scratch = Scratch::new("rows-withheld");
+    let (path, _process) = sealed_crowded(&scratch);
+    let every = Question::new(By::Process, &[faults()]);
+    let whole = |question: &Question, level| -> i64 {
+        let sums = sums(&path, (level, LAST_HOUR), question);
+        sums.values().sum()
+    };
+
+    for level in [Level::TenSeconds, Level::Minute, Level::Hour] {
+        assert_eq!(whole(&every.clone().biggest(), level), whole(&every, level));
+    }
+}
