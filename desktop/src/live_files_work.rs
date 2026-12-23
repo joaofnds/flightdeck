@@ -11,6 +11,7 @@ use super::{
     LiveDashboard, Page, Panel, Presence, ProgramsAsked, Reader, ReadingName, Signal,
     incident::GroupControls,
 };
+use crate::live_graphs::Dashboard;
 
 /// A failed read rests this many times as long as it took, up to a minute, so an error that lasts
 /// keeps the worker busy about a fiftieth of the time, however often the files change. A read
@@ -72,6 +73,7 @@ impl Failed {
 pub(super) struct Selection {
     pub(super) reach_limit: u64,
     pub(super) route: &'static str,
+    dashboard: Arc<Dashboard>,
     pub(super) inspected: Option<String>,
     pub(super) laid: Laid,
     app: Option<AppKey>,
@@ -211,6 +213,7 @@ impl LiveDashboard {
                     chart.window.reach_limit
                 }),
             route,
+            dashboard: Arc::clone(&self.board.dashboard),
             inspected: self.inspected_chart().map(str::to_owned),
             laid: self
                 .held_window()
@@ -472,6 +475,7 @@ pub(super) fn open_job(
         Arc::new(Selection {
             reach_limit: chart.window.reach_limit,
             route,
+            dashboard: Arc::clone(&chart.dashboard),
             inspected: None,
             laid: Laid::Newest(range),
             app: None,
@@ -511,6 +515,7 @@ impl Job {
             next.cores.cpus = chart.cores.cpus;
         }
         next.route = selection.route;
+        next.dashboard = Arc::clone(&selection.dashboard);
         next.too_fine = chart.too_fine;
         next.board_newest.clone_from(&chart.board_newest);
         next.inspected.clone_from(&selection.inspected);

@@ -1,7 +1,7 @@
 //! The stacked charts by App of a board and its table of Apps. The charts share one color for each
 //! App, so a color means the same App in every chart and in the table. Each chart stands on the
 //! whole Mac's own reading, and what no App accounts for draws as a layer of its own.
-use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 use num_traits::ToPrimitive;
@@ -9,15 +9,16 @@ use recording_files::ReadError;
 use recording_files::apps::KeyKind;
 use recording_files::lines::Line;
 use recording_files::read::{Evidence, OwnerReading, Points, RankedOwners, ReadingName};
+use recording_files::summary::MEASURES;
 
 use super::super::super::{GIBIBYTE, LineReach, Observations, Reading, Specification, reading};
-use super::super::{files_whole_spans, line_of};
+use super::super::board_charts::{graph_specification, mac_line, plot};
+use super::super::files_whole_spans;
 use super::{
-    AppKeyed, OwnerObservations, OwnersDrawn, Shown, WholeMacTotal, app_name, measure_index,
-    owner_line_name,
+    AppKeyed, OwnerObservations, OwnersDrawn, Shown, app_name, measure_index, owner_line_name,
 };
 use crate::charts::board::{BoardPlot, Limit};
-use crate::live_board_ids as id;
+use crate::live_graphs::{Dashboard, Graph, Split};
 
 /// The page that draws every module of the Mac on one board.
 pub const EVERYTHING_ROUTE: &str = "everything";
@@ -41,118 +42,29 @@ const SHARE_MIN: f64 = 0.008;
 /// alike don't trade places every second.
 const LEAD_MIN: f64 = 1.25;
 
-struct BoardChart {
-    id: &'static str,
-    title: &'static str,
-    unit: &'static str,
-    /// What one of `unit` is in the measure's own unit per second, or for a gauge in its own unit.
-    divisor: f32,
-    /// The measure's name in `MEASURES`.
-    measure: &'static str,
-    total: WholeMacTotal,
-    top_min: f32,
-    ends_only: bool,
-    /// The most Apps the chart draws on layers of their own.
-    drawn_max: usize,
-    help: &'static str,
+/// The measures the table of Apps lists, in the order of its columns.
+const TABLE_MEASURES: [&str; 4] = ["cpu_ns", "footprint_bytes", "disk_bytes", "energy_nj"];
+
+/// The whole-Mac lines the graphs by App of `dashboard` stand on.
+pub(super) fn board_total_lines(
+    dashboard: &Dashboard,
+    shown: Shown<'_>,
+) -> impl Iterator<Item = Line> {
+    let splits = dashboard.splits();
+    let drawn = splits.filter(move |(graph, _)| shown.shows(&graph.id));
+    drawn.map(|(_, split)| split.whole.line)
 }
 
-const CHARTS: [BoardChart; 4] = [
-    BoardChart {
-        id: id::CPU,
-        title: "Processor",
-        unit: "cores",
-        // Nanoseconds of CPU time per second, of which 1e9 keep one core busy.
-        divisor: 1e9,
-        measure: "cpu_ns",
-        total: WholeMacTotal {
-            name: WHOLE_MAC,
-            resource: None,
-            key: "cpu_percent_one_core",
-            divisor: 100.0,
-        },
-        top_min: 1.0,
-        ends_only: false,
-        drawn_max: 5,
-        help: "How many cores' worth of CPU time each App's processes used.",
-    },
-    BoardChart {
-        id: id::MEMORY,
-        title: "Memory",
-        unit: "GB",
-        divisor: GIBIBYTE,
-        measure: "footprint_bytes",
-        total: WholeMacTotal {
-            name: WHOLE_MAC,
-            resource: None,
-            key: "memory_used_bytes",
-            divisor: GIBIBYTE,
-        },
-        top_min: 1.0,
-        ends_only: true,
-        drawn_max: 3,
-        help: "The memory macOS charges each App for, as Activity Monitor shows it.",
-    },
-    BoardChart {
-        id: id::DISK,
-        title: "Disk",
-        unit: "MB/s",
-        divisor: 1e6,
-        measure: "disk_bytes",
-        total: WholeMacTotal {
-            name: WHOLE_MAC,
-            resource: Some("storage"),
-            key: "read_write_bps",
-            divisor: 1e6,
-        },
-        top_min: 10.0,
-        ends_only: true,
-        drawn_max: 2,
-        help: "The bytes each App's processes read from and wrote to disk.",
-    },
-    BoardChart {
-        id: id::POWER,
-        title: "Power",
-        unit: "W",
-        // Nanojoules per second.
-        divisor: 1e9,
-        measure: "energy_nj",
-        total: WholeMacTotal {
-            name: WHOLE_MAC,
-            resource: None,
-            key: "power_watts",
-            divisor: 1.0,
-        },
-        top_min: 10.0,
-        ends_only: true,
-        drawn_max: 2,
-        help: "The power each App's processes drew. No app is what the display, the memory and \
-            the rest of the Mac drew.",
-    },
-];
-
-/// The whole-Mac lines the board's charts by App stand on.
-pub(super) fn board_total_lines(shown: Shown<'_>) -> impl Iterator<Item = Line> {
-    let charts = CHARTS.iter().filter(move |chart| shown.shows(chart.id));
-    charts.map(|chart| {
-        let total = &chart.total;
-        let Some(line) = line_of(total.resource, total.key, None) else {
-            unreachable!("the files hold no {} line", total.key);
-        };
-        line
-    })
-}
-
-/// The measures the board ranks its Apps under, whichever charts are in view, since its table
+/// The measures the board ranks its Apps under, whichever graphs are in view, since its table
 /// shows them all.
-pub(super) fn board_app_measures() -> Vec<usize> {
-    CHARTS.iter().map(BoardChart::measure_index).collect()
-}
-
-/// The measure the Apps of the chart `id` rank under, none for a chart not by App.
-pub fn board_measure(id: &str) -> Option<usize> {
-    let chart = CHARTS.iter().find(|chart| chart.id == id)?;
-    Some(chart.measure_index())
+pub(super) fn board_app_measures(dashboard: &Dashboard) -> Vec<usize> {
+    let mut measures: Vec<usize> = TABLE_MEASURES.map(measure_index).into();
+    for (_, split) in dashboard.splits() {
+        if !measures.contains(&split.measure) {
+            measures.push(split.measure);
+        }
+    }
+    measures
 }
 
 /// The App of `ranked` that read most, none where none read anything.
@@ -164,11 +76,11 @@ pub fn board_leader(ranked: &RankedOwners) -> Option<AppKeyed> {
     (ranked.reading(app).sum > 0).then(|| (app.kind, app.key.clone()))
 }
 
-/// The colors a board's Apps hold and the order each chart last drew its Apps in.
+/// The colors a board's Apps hold and the order each graph last drew its Apps in, by its id.
 #[derive(Clone, Default)]
 pub(super) struct BoardColors {
     apps: Vec<AppKeyed>,
-    orders: [Vec<AppKeyed>; CHARTS.len()],
+    orders: BTreeMap<String, Vec<AppKeyed>>,
 }
 
 impl BoardColors {
@@ -200,48 +112,44 @@ impl BoardColors {
 
 /// The Apps of a board ranked under each of its measures, over one stretch of seconds.
 pub struct BoardRanks {
-    by_chart: Vec<RankedOwners>,
+    by_measure: BTreeMap<usize, RankedOwners>,
 }
 
 impl BoardRanks {
-    fn over(points: &Points, seconds: &Range<u64>) -> Result<Self, ReadError> {
-        let spans = files_whole_spans(points, seconds);
-        Self::each(|measure| points.ranked_apps_in(measure, spans.clone()))
+    /// The App that reads most under `measure`, none where none read anything.
+    pub fn leader(&self, measure: usize) -> Option<AppKeyed> {
+        board_leader(&self.by_measure[&measure])
     }
 
-    fn at(points: &Points, name: ReadingName) -> Result<Self, ReadError> {
-        Self::each(|measure| points.ranked_apps_of(measure, name))
-    }
-
-    /// The App that reads most under the measure of the chart `id`, none where none read anything.
-    pub fn leader(&self, id: &str) -> Option<AppKeyed> {
-        let index = CHARTS.iter().position(|chart| chart.id == id)?;
-        board_leader(&self.by_chart[index])
-    }
-
-    fn each(ranked: impl Fn(usize) -> Result<RankedOwners, ReadError>) -> Result<Self, ReadError> {
-        let by_chart = CHARTS
-            .iter()
-            .map(|chart| ranked(chart.measure_index()))
-            .collect::<Result<_, _>>()?;
-        Ok(Self { by_chart })
+    fn each(
+        measures: Vec<usize>,
+        ranked: impl Fn(usize) -> Result<RankedOwners, ReadError>,
+    ) -> Result<Self, ReadError> {
+        let mut by_measure = BTreeMap::new();
+        for measure in measures {
+            by_measure.insert(measure, ranked(measure)?);
+        }
+        Ok(Self { by_measure })
     }
 }
 
-/// The board's charts by App of `points`, whose Apps rank as `ranks` over the range shown.
+/// The graphs by App of `dashboard`, of `points`, whose Apps rank as `ranks` over the range shown.
 pub(super) fn board_apps(
+    dashboard: &Dashboard,
     points: &Points,
     ranks: Option<&BoardRanks>,
     visible: Shown<'_>,
     colors: &mut BoardColors,
 ) -> Result<Vec<OwnersDrawn>, ReadError> {
     let mut wanted: Vec<AppKeyed> = Vec::with_capacity(COLORS.len());
-    for (index, chart) in CHARTS.iter().enumerate() {
+    let mut orders = BTreeMap::new();
+    for (graph, split) in dashboard.splits() {
+        let before = colors.orders.get(&graph.id);
         let mut leaders = ranks.map_or_else(Vec::new, |ranks| {
             leaders(
-                &ranks.by_chart[index],
-                &colors.orders[index],
-                chart.drawn_max,
+                &ranks.by_measure[&split.measure],
+                before.map_or(&[], Vec::as_slice),
+                split.apart,
             )
         });
         // An App past the last color draws among the others, since two Apps of one color would
@@ -256,38 +164,43 @@ pub(super) fn board_apps(
             }
             room
         });
-        colors.orders[index] = leaders;
+        orders.insert(graph.id.clone(), leaders);
     }
+    colors.orders = orders;
     colors.assign(&wanted);
-    board_apps_beside(points, visible, colors)
+    board_apps_beside(dashboard, points, visible, colors)
 }
 
-/// The board's charts by App of `points`, seconds apart from those the charts drew, with the Apps
-/// and the colors `colors` last gave the charts.
+/// The graphs by App of `dashboard`, of `points`, seconds apart from those the graphs drew, with
+/// the Apps and the colors `colors` last gave them.
 pub(super) fn board_apps_beside(
+    dashboard: &Dashboard,
     points: &Points,
     visible: Shown<'_>,
     colors: &BoardColors,
 ) -> Result<Vec<OwnersDrawn>, ReadError> {
-    CHARTS
-        .iter()
-        .zip(&colors.orders)
-        .map(|(chart, apps)| board_apps_chart(chart, apps, points, visible, colors))
+    dashboard
+        .splits()
+        .map(|split| board_apps_chart(split, points, visible, colors))
         .collect()
 }
 
 /// The Apps of `points` ranked over wall seconds `shown`, none where the read took no Apps, as
 /// before its first reading. The charts and the table share one ranking, which costs more than
 /// either of them.
-pub fn board_ranked(points: &Points, shown: &Range<u64>) -> Result<Option<BoardRanks>, ReadError> {
-    let measures = points.app_measures();
-    if !board_app_measures()
-        .iter()
-        .all(|measure| measures.contains(measure))
-    {
+pub fn board_ranked(
+    dashboard: &Dashboard,
+    points: &Points,
+    shown: &Range<u64>,
+) -> Result<Option<BoardRanks>, ReadError> {
+    let measures = board_app_measures(dashboard);
+    let read = points.app_measures();
+    if !measures.iter().all(|measure| read.contains(measure)) {
         return Ok(None);
     }
-    BoardRanks::over(points, shown).map(Some)
+    let spans = files_whole_spans(points, shown);
+    let ranked = |measure| points.ranked_apps_in(measure, spans.clone());
+    BoardRanks::each(measures, ranked).map(Some)
 }
 
 /// The at most `count` Apps that draw layers of their own, the biggest first. An App of `before`,
@@ -336,12 +249,14 @@ fn leaders(ranked: &RankedOwners, before: &[AppKeyed], count: usize) -> Vec<AppK
 }
 
 fn board_apps_chart(
-    chart: &'static BoardChart,
-    apps: &[AppKeyed],
+    (graph, split): (&Graph, &Split),
     points: &Points,
     visible: Shown<'_>,
     colors: &BoardColors,
 ) -> Result<OwnersDrawn, ReadError> {
+    let apps = colors.orders.get(&graph.id).map_or(&[][..], Vec::as_slice);
+    let measure = MEASURES[split.measure].name;
+    let divisor = split.units.divisor;
     let mut names = vec![
         OTHER_APPS.to_owned(),
         NO_APP.to_owned(),
@@ -357,76 +272,58 @@ fn board_apps_chart(
         };
         names.push(name.clone());
         lines.push(Reading {
-            name: Cow::Owned(name),
             channel: Some(index),
-            ..reading(chart.measure, "", color, chart.divisor)
+            ..reading(measure, name, color, divisor)
         });
     }
-    lines.push(reading(
-        chart.measure,
-        OTHER_APPS,
-        OTHER_APPS_COLOR,
-        chart.divisor,
-    ));
+    lines.push(reading(measure, OTHER_APPS, OTHER_APPS_COLOR, divisor));
     lines.push(reading(NO_APP_KEY, NO_APP, NO_APP_COLOR, 1.0));
     lines.push(Reading {
-        resource: chart.total.resource,
         stack: Some(false),
-        ..reading(
-            chart.total.key,
-            chart.total.name,
-            WHOLE_MAC_COLOR,
-            chart.total.divisor,
-        )
+        ..mac_line(&split.whole, WHOLE_MAC, WHOLE_MAC_COLOR)
     });
 
-    let measure = chart.measure_index();
-    let series = if visible.shows(chart.id) && points.app_measures().contains(&measure) {
-        vec![(measure, points.app_points(measure, apps)?)]
+    let read = visible.shows(&graph.id) && points.app_measures().contains(&split.measure);
+    let series = if read {
+        vec![(split.measure, points.app_points(split.measure, apps)?)]
     } else {
         Vec::new()
     };
+    let specification = Specification {
+        unit: split.units.format.unit(),
+        stack: true,
+        fill: 1.0,
+        board: Some(split_plot((graph, split), points)),
+        ..graph_specification(graph, lines)
+    };
     Ok(OwnersDrawn {
-        specification: Specification {
-            stack: true,
-            fill: 1.0,
-            help: chart.help,
-            board: Some(chart.plot(points)),
-            ..super::super::super::specification(chart.id, chart.title, chart.unit, lines)
-        },
         keys: apps.to_vec(),
         points: series,
-        help: chart.help.to_owned(),
+        help: specification.help.clone().into_owned(),
+        specification,
         owner: None,
     })
 }
 
-impl BoardChart {
-    fn measure_index(&self) -> usize {
-        measure_index(self.measure)
-    }
-
-    /// The Mac that recorded `points` sets where its processor and memory charts end.
-    fn plot(&self, points: &Points) -> BoardPlot {
-        let limits = match self.id {
-            id::CPU => {
-                let newest = points.count().checked_sub(1);
-                let cores = newest.and_then(|newest| super::super::cpu_count(points, newest));
-                cores.map_or_else(Vec::new, core_limits)
-            }
-            id::MEMORY => {
-                let installed = points.facts().and_then(|facts| facts.memory_bytes);
-                installed.map_or_else(Vec::new, memory_limits)
-            }
-            _ => Vec::new(),
-        };
-        BoardPlot {
-            all: limits.last().map(|limit| limit.top),
-            limits,
-            top_min: self.top_min,
-            mirrored: false,
-            ends_only: self.ends_only,
+/// The Mac that recorded `points` sets where a graph of all its processor work or its memory
+/// ends.
+fn split_plot((graph, split): (&Graph, &Split), points: &Points) -> BoardPlot {
+    let limits = match split.whole.line {
+        Line::CpuBusySum => {
+            let newest = points.count().checked_sub(1);
+            let cores = newest.and_then(|newest| super::super::cpu_count(points, newest));
+            cores.map_or_else(Vec::new, core_limits)
         }
+        Line::MemoryUsed => {
+            let installed = points.facts().and_then(|facts| facts.memory_bytes);
+            installed.map_or_else(Vec::new, memory_limits)
+        }
+        _ => return plot(split.units, graph),
+    };
+    BoardPlot {
+        all: limits.last().map(|limit| limit.top),
+        limits,
+        ..plot(split.units, graph)
     }
 }
 
@@ -579,7 +476,11 @@ impl BoardTable {
         colors: &BoardColors,
     ) -> Result<Self, ReadError> {
         let apps = match name {
-            Some(name) => table_apps(&BoardRanks::at(points, name)?, colors),
+            Some(name) => {
+                let measures = TABLE_MEASURES.map(measure_index).into();
+                let ranked = |measure| points.ranked_apps_of(measure, name);
+                table_apps(&BoardRanks::each(measures, ranked)?, colors)
+            }
             None => Vec::new(),
         };
         Ok(Self {
@@ -590,8 +491,9 @@ impl BoardTable {
 }
 
 fn table_apps(ranks: &BoardRanks, colors: &BoardColors) -> Vec<BoardApp> {
-    let mut apps = std::collections::BTreeMap::<AppKeyed, BoardApp>::new();
-    for (chart, ranked) in CHARTS.iter().zip(&ranks.by_chart) {
+    let mut apps = BTreeMap::<AppKeyed, BoardApp>::new();
+    for measure in TABLE_MEASURES {
+        let ranked = &ranks.by_measure[&measure_index(measure)];
         let seconds = ranked.seconds().to_f64().filter(|seconds| *seconds > 0.0);
         let owners = ranked.ranked().iter();
         for owner in owners.filter(|owner| owner.kind != KeyKind::Ungrouped) {
@@ -607,13 +509,13 @@ fn table_apps(ranks: &BoardRanks, colors: &BoardColors) -> Vec<BoardApp> {
                 processes: None,
             });
             let reading = ranked.reading(owner);
-            match chart.id {
-                id::CPU => app.cores = reading.value.map(|value| value / 1e9),
-                id::MEMORY => {
+            match measure {
+                "cpu_ns" => app.cores = reading.value.map(|value| value / 1e9),
+                "footprint_bytes" => {
                     app.memory_bytes = seconds.and_then(|seconds| mean(&reading, seconds));
                     app.processes = seconds.and_then(|seconds| processes(&reading, seconds));
                 }
-                id::DISK => app.disk_bytes = reading.value,
+                "disk_bytes" => app.disk_bytes = reading.value,
                 _ => app.watts = reading.value.map(|value| value / 1e9),
             }
         }

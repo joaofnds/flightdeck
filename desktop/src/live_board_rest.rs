@@ -52,12 +52,12 @@ impl FilesChart {
 
         let apps = self
             .app_colors
-            .board_apps_beside(&self.seconds, self.read_charts())
+            .board_apps_beside(&self.dashboard, &self.seconds, self.read_charts())
             .map_err(FilesError::Read)?;
         let second = newest.wall_second..newest.wall_second + 1;
         let charts = self.read_charts();
         let panels = page_panels(
-            EVERYTHING_ROUTE,
+            self.page_of(),
             &self.seconds,
             &apps,
             second,

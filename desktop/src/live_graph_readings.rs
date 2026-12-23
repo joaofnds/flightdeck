@@ -1,0 +1,187 @@
+//! What a description calls each reading, and the unit a graph gives it. A description names
+//! readings alone, so one reading has one unit in every graph.
+use recording_files::lines::{GpuStatistic, Line};
+use recording_files::summary::measure;
+
+use crate::live_board_format::Format;
+use crate::live_projection::files_projection::line_of;
+
+const GIBIBYTE: f32 = 1_073_741_824.0;
+/// A full battery, so that its charge is always read against one.
+const CHARGE_TOP_MIN: f32 = 100.0;
+/// A tenth of a megabyte a second, since most of what a Mac sends is less than a disk moves.
+const NETWORK_TOP_MIN: f32 = 0.1;
+
+/// How a graph gives a reading.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Units {
+    pub(crate) format: Format,
+    /// What one of the format's unit is in the reading's own.
+    pub(crate) divisor: f32,
+    /// The lowest the graph's axis may end.
+    pub(crate) top_min: f32,
+}
+
+impl Units {
+    /// Those of a graph that draws nothing.
+    pub(crate) const NONE: Self = Self::of(Format::Count, 1.0);
+
+    const fn of(format: Format, divisor: f32) -> Self {
+        Self {
+            format,
+            divisor,
+            top_min: format.top_min(),
+        }
+    }
+}
+
+/// A reading of the whole Mac.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct MacReading {
+    pub(crate) resource: Option<&'static str>,
+    pub(crate) key: String,
+    pub(crate) channel: Option<usize>,
+    pub(crate) line: Line,
+    pub(crate) units: Units,
+}
+
+impl MacReading {
+    /// The reading a description calls `name`, such as `network_rx_bps`, `storage.read_bps` or
+    /// `load_average.0`: its key, after the device it is of and before its number among several.
+    /// None where no reading has that name.
+    pub(crate) fn named(name: &str) -> Option<Self> {
+        let (resource, name) = match name.split_once('.') {
+            Some(("storage", name)) => (Some("storage"), name),
+            Some(("battery", name)) => (Some("battery"), name),
+            _ => (None, name),
+        };
+        let numbered = name.rsplit_once('.');
+        let (key, channel) = match numbered.map(|(key, number)| (key, number.parse::<usize>())) {
+            Some((key, Ok(channel))) => (key, Some(channel)),
+            _ => (name, None),
+        };
+        let line = line_of(resource, key, channel)?;
+        Some(Self {
+            resource,
+            key: key.to_owned(),
+            channel,
+            line,
+            units: line_units(line),
+        })
+    }
+
+    /// Whether the reading goes below zero, as the battery's power does while it discharges.
+    pub(crate) fn signed(&self) -> bool {
+        self.line == Line::BatteryPower
+    }
+
+    /// The performance level the reading is of, whose name the Mac gives it.
+    pub(crate) fn level(&self) -> Option<usize> {
+        match self.line {
+            Line::CpuLevelBusy(_) | Line::CpuLevelFrequency(_) => self.channel,
+            _ => None,
+        }
+    }
+}
+
+fn line_units(line: Line) -> Units {
+    match line {
+        Line::CpuBusy
+        | Line::CpuLevelBusy(_)
+        | Line::LogicalCpuBusy(_)
+        | Line::OpenFilesShare
+        | Line::GpuActive
+        | Line::BatteryHealth
+        | Line::RecordingCpu => Units::of(Format::Percent, 1.0),
+        Line::BatteryCharge => Units {
+            top_min: CHARGE_TOP_MIN,
+            ..Units::of(Format::Percent, 1.0)
+        },
+        Line::CpuBusySum => Units::of(Format::Cores, 100.0),
+        Line::CpuLevelFrequency(_) => Units::of(Format::Clock, 1.0),
+        Line::LoadAverage(_) => Units::of(Format::Load, 1.0),
+        Line::CpuCelsius | Line::GpuCelsius | Line::SocCelsius => Units::of(Format::Degrees, 1.0),
+        Line::GpuPower
+        | Line::Power
+        | Line::PowerRemainder
+        | Line::BatteryPower
+        | Line::BatteryAdapter => Units::of(Format::Watts, 1.0),
+        Line::GpuMemoryInUse
+        | Line::GpuMemoryAllocated
+        | Line::MemoryApp
+        | Line::MemoryWired
+        | Line::MemoryCompressed
+        | Line::MemoryTotal
+        | Line::MemoryUsed
+        | Line::MemoryFree
+        | Line::MemoryFileBacked
+        | Line::MemoryPurgeable
+        | Line::RecordingFootprint => Units::of(Format::Gigabytes, GIBIBYTE),
+        Line::SwapUsed | Line::SwapTotal => Units::of(Format::Swap, GIBIBYTE),
+        Line::SwapIn
+        | Line::SwapOut
+        | Line::DiskRead
+        | Line::DiskWritten
+        | Line::DiskReadWritten => Units::of(Format::Rate, 1e6),
+        Line::NetworkReceived | Line::NetworkSent => Units {
+            top_min: NETWORK_TOP_MIN,
+            ..Units::of(Format::Rate, 1e6)
+        },
+        Line::Pageins
+        | Line::Compressions
+        | Line::Decompressions
+        | Line::NetworkReceivedPackets
+        | Line::NetworkSentPackets
+        | Line::NetworkReceiveErrors
+        | Line::NetworkSendErrors
+        | Line::DiskReads
+        | Line::DiskWrites
+        | Line::DiskReadErrors
+        | Line::DiskWriteErrors => Units::of(Format::Events, 1.0),
+        Line::FanSpeed(_) | Line::FanMean => Units::of(Format::Fans, 1.0),
+        Line::DiskReadLatency | Line::DiskWriteLatency => Units::of(Format::Milliseconds, 1.0),
+        Line::LogicalCpus | Line::OpenFiles | Line::BatteryCycles => Units::of(Format::Count, 1.0),
+        Line::MemoryPressure => Units::of(Format::MemoryPressure, 1.0),
+        Line::ThermalPressure => Units::of(Format::ThermalPressure, 1.0),
+        Line::BatteryCharging => Units::of(Format::Charging, 1.0),
+        Line::GpuDriver(statistic) => driver_units(statistic),
+    }
+}
+
+fn driver_units(statistic: GpuStatistic) -> Units {
+    match statistic {
+        GpuStatistic::DevicePercent
+        | GpuStatistic::RendererPercent
+        | GpuStatistic::TilerPercent => Units::of(Format::Percent, 1.0),
+        GpuStatistic::DriverInUseBytes | GpuStatistic::TiledSceneBytes => {
+            Units::of(Format::Gigabytes, GIBIBYTE)
+        }
+        GpuStatistic::RecoveryCount
+        | GpuStatistic::LastRecoveryTime
+        | GpuStatistic::AllocatedPBSize
+        | GpuStatistic::SplitSceneCount => Units::of(Format::Count, 1.0),
+    }
+}
+
+/// How a graph gives the process reading of number `index`, whose counters it gives as what they
+/// grew by in a second.
+pub(crate) fn measure_units(index: usize) -> Units {
+    match measure(index).name {
+        // Nanoseconds of CPU time per second, of which 1e9 keep one core busy.
+        "cpu_ns" | "user_ns" | "system_ns" => Units::of(Format::Cores, 1e9),
+        "resident_bytes" | "footprint_bytes" => Units::of(Format::Gigabytes, GIBIBYTE),
+        "disk_bytes" | "disk_read_bytes" | "disk_written_bytes" => Units::of(Format::Rate, 1e6),
+        // Nanojoules per second.
+        "energy_nj" => Units::of(Format::Watts, 1e9),
+        "threads" => Units::of(Format::Count, 1.0),
+        "idle_wakeups" | "interrupt_wakeups" | "pageins" | "faults" | "context_switches"
+        | "mach_syscalls" | "unix_syscalls" | "instructions" | "super_instructions" | "cycles" => {
+            Units::of(Format::Events, 1.0)
+        }
+        name => unreachable!("no graph has a unit for {name}"),
+    }
+}
+
+#[cfg(test)]
+#[path = "live_graph_readings_tests.rs"]
+mod tests;

@@ -27,8 +27,11 @@ use crate::live_cpu::CPUActivity;
 use crate::live_cpu_history::files::CoreRead;
 use crate::live_cpu_history::{CONTEXT_SECONDS, CPUHistory};
 use crate::live_executables::Executable;
+use crate::live_graphs::{Dashboard, shipped};
 use crate::live_hover::{Preview, Target};
-use crate::live_projection::files_projection::{AppColors, GPU_DRIVER_DETAILS, files_whole_spans};
+use crate::live_projection::files_projection::{
+    AppColors, GPU_DRIVER_DETAILS, PageOf, files_whole_spans,
+};
 use crate::live_projection::{
     APP_LIST_ROUTE, BesideLines, BoardTable, COMPUTER_ROUTE, ChosenGroups, EVERYTHING_ROUTE,
     FILES_ROUTES, OVERVIEW_PLOT_PIXELS, OwnersDrawn, Shown, app_measures_join, board_ranked,
@@ -1244,6 +1247,8 @@ pub(super) struct Page {
     reader: work::Cache,
     /// The page whose lines `points` holds and whose charts `panels` are.
     route: &'static str,
+    /// What the page's board draws.
+    dashboard: Arc<Dashboard>,
     /// How far back the files keep readings, as their retention period read before `points`,
     /// none before the first read and where the recording had no directory.
     retention_seconds: Option<u64>,
@@ -1521,9 +1526,13 @@ impl Page {
             spare: None,
             reader: work::Cache::default(),
             route: "overview",
+            dashboard: Arc::clone(shipped()),
             retention_seconds: None,
             kept_from: None,
-            points: Arc::new(Points::new(&page_lines("overview", Shown::Every))),
+            points: Arc::new(Points::new(&page_lines(
+                ("overview", shipped()),
+                Shown::Every,
+            ))),
             fan_count: 0,
             read_pixels: OVERVIEW_PLOT_PIXELS,
             too_fine: None,
@@ -1773,7 +1782,7 @@ impl FilesChart {
     ) -> Result<bool, FilesError> {
         let edges = self.draw_panels_edges(laid, &seconds)?;
         let mut panels = page_panels(
-            route,
+            (route, &self.dashboard),
             &self.points,
             apps,
             seconds.clone(),
@@ -1852,7 +1861,7 @@ impl FilesChart {
         let whole = files_whole_spans(&self.points, &view);
         let leading = view.start..whole.start.min(view.end);
         let trailing = whole.end..view.end;
-        let lines = page_lines(self.route, Shown::Drawn(&BTreeSet::from([id.clone()])));
+        let lines = page_lines(self.page_of(), Shown::Drawn(&BTreeSet::from([id.clone()])));
         let mut edges = Vec::new();
         let page = &mut self.page;
         for edge in [leading, trailing] {
@@ -2043,10 +2052,10 @@ impl FilesChart {
     fn read_board(&mut self, shown: &std::ops::Range<u64>) -> Result<AppsRead, ReadError> {
         let page = &mut self.page;
         let visible = page.read_shown.as_ref().map_or(Shown::Every, Shown::Drawn);
-        let ranks = board_ranked(&page.points, shown)?;
-        let drawn = page
-            .app_colors
-            .board_apps(&page.points, ranks.as_ref(), visible)?;
+        let ranks = board_ranked(&page.dashboard, &page.points, shown)?;
+        let drawn =
+            page.app_colors
+                .board_apps(&page.dashboard, &page.points, ranks.as_ref(), visible)?;
         let programs = match &ranks {
             Some(ranks) => page.programs_over(ranks, shown)?,
             None => None,
@@ -2078,15 +2087,18 @@ impl FilesChart {
         let (app_measures, app_alone) = if self.route == APP_LIST_ROUTE {
             match groups.app {
                 Some(app) if level == Level::Second && self.read_executable.is_none() => {
-                    (readout_app_measures(self.route), Some(app))
+                    (readout_app_measures(self.page_of()), Some(app))
                 }
-                Some(app) => (page_app_measures(self.route, self.read_charts()), Some(app)),
+                Some(app) => (
+                    page_app_measures(self.page_of(), self.read_charts()),
+                    Some(app),
+                ),
                 None => (Vec::new(), None),
             }
         } else {
-            let mut app_measures = page_app_measures(self.route, charts);
+            let mut app_measures = page_app_measures(self.page_of(), charts);
             if level == Level::Second {
-                app_measures_join(&mut app_measures, &readout_app_measures(self.route));
+                app_measures_join(&mut app_measures, &readout_app_measures(self.page_of()));
             }
             (app_measures, None)
         };
@@ -2301,7 +2313,7 @@ impl FilesChart {
             lines: &[],
             states: false,
             temperatures: false,
-            app_measures: &readout_app_measures(APP_LIST_ROUTE),
+            app_measures: &readout_app_measures((APP_LIST_ROUTE, &self.dashboard)),
             app_alone: None,
             groups: None,
         });
@@ -2420,7 +2432,7 @@ impl FilesChart {
     /// groups of App `groups_of` the readouts read.
     fn seconds_wanted(&self, groups_of: Option<&(KeyKind, Vec<u8>)>) -> Points {
         let mut lines = self.seconds_lines_read();
-        let mut app_measures = readout_app_measures(self.route);
+        let mut app_measures = readout_app_measures(self.page_of());
         if self.points.level() != Level::Second {
             lines_join(&mut lines, self.points.lines().to_vec());
             app_measures_join(&mut app_measures, self.points.app_measures());
@@ -2448,6 +2460,9 @@ impl FilesChart {
             return Vec::new();
         }
         let mut lines = readout_lines();
+        if self.route == EVERYTHING_ROUTE {
+            lines_join(&mut lines, self.dashboard.fact_lines().collect());
+        }
         if self.route == "gpu" {
             lines.extend(GPU_DRIVER_DETAILS.map(|(_, _, line)| line));
         }
@@ -2473,6 +2488,10 @@ impl FilesChart {
 }
 
 impl Page {
+    fn page_of(&self) -> PageOf<'_> {
+        (self.route, &self.dashboard)
+    }
+
     /// Whether a watch follows the files, so its wake reads them as they change.
     fn watch_follows(&self) -> bool {
         self.watch
@@ -2697,13 +2716,16 @@ impl Page {
                 apps_watts: None,
                 states: None,
             };
-            return readout_summary_of(&beside, |line| self.readouts_named_high(line));
+            let mut summary = readout_summary_of(&beside, |line| self.readouts_named_high(line));
+            self.facts_put(&mut summary, |line| self.readouts_named_high(line));
+            return summary;
         };
 
         let power = rankings
             .filter(|_| self.route == "energy")
             .and_then(|apps| apps.power.as_ref());
         let mut summary = readout_summary(seconds, shown, power);
+        self.facts_put(&mut summary, |line| seconds.value(shown, line));
         if self.route == "gpu" {
             for (key, _, line) in GPU_DRIVER_DETAILS {
                 let value = seconds.unsigned_value(shown, line);
@@ -2711,6 +2733,18 @@ impl Page {
             }
         }
         summary
+    }
+
+    /// Puts what the rows under a board's graphs say in `summary`, in the order of each graph's
+    /// facts under its id.
+    fn facts_put(&self, summary: &mut Value, value: impl Fn(Line) -> Option<f64>) {
+        if self.route != EVERYTHING_ROUTE {
+            return;
+        }
+        for graph in &self.dashboard.graphs {
+            let facts = graph.facts.iter().map(|fact| value(fact.reading.line));
+            summary["facts"][&graph.id] = facts.collect();
+        }
     }
 
     /// The facts the Computer page shows, keyed as the summary of a second keys them: those of the
@@ -2752,7 +2786,7 @@ impl FilesChart {
     /// Summary ranges also need the channels behind the fan mean. A missing speed at
     /// the selected second must leave a gap in its row, not remove the row.
     fn range_lines(&self, level: Level, charts: Shown<'_>) -> Vec<Line> {
-        let mut lines = page_lines(self.route, charts);
+        let mut lines = page_lines(self.page_of(), charts);
         if level == Level::Second {
             lines_join(&mut lines, self.seconds_lines_read());
         } else if matches!(self.route, "overview" | "energy") {

@@ -10,8 +10,9 @@ use recording_files::read::{Points, RankedOwners, ReadingName};
 
 use super::{Page, points_holding};
 use crate::live_dashboard::LiveDashboard;
+use crate::live_graphs::shipped;
 use crate::live_projection::files_projection::files_whole_spans;
-use crate::live_projection::{BoardRanks, app_display_name, app_name, board_leader, board_measure};
+use crate::live_projection::{BoardRanks, app_display_name, app_name, board_leader};
 use crate::live_simple::flow::MAIN_PROGRAM;
 
 /// The chart whose leading App a page splits, and the second it speaks of, none for the range.
@@ -41,10 +42,10 @@ pub(super) struct BoardPrograms {
 
 impl ProgramsAsked {
     fn measure(&self) -> usize {
-        let Some(measure) = board_measure(self.chart) else {
+        let Some(split) = shipped().split(self.chart) else {
             unreachable!("only a chart by App is split");
         };
-        measure
+        split.measure
     }
 
     /// The same chart over the range.
@@ -107,7 +108,7 @@ impl LiveDashboard {
             return None;
         }
         let chart = self.board.part.chart();
-        board_measure(chart)?;
+        shipped().split(chart)?;
         let hold = self.hold.as_ref();
         let second = self.pinned_second().map(|second| {
             let name = hold.and_then(|hold| hold.reading.target.name());
@@ -161,7 +162,7 @@ impl Page {
             return Ok(None);
         };
         let measure = asked.measure();
-        let app = ranks.leader(asked.chart);
+        let app = ranks.leader(measure);
         let taken = self.points.grouped_app() == app.as_ref()
             && self.points.group_measures().contains(&measure);
         let Some(app) = app.clone().filter(|_| taken) else {

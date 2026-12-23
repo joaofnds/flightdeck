@@ -16,8 +16,9 @@ use super::super::{
     APP_COLORS, APP_STATISTICS_HELP, Coordinates, Domain, GIBIBYTE, LineReach, Observations, Panel,
     Reading, Specification, empty_panel, panels_panel, reading,
 };
-use super::{FilesPoints, Shown, files_whole_spans, line_of};
+use super::{FilesPoints, PageOf, Shown, files_whole_spans, line_of};
 use crate::live_app_charts::{RESIDENT_PANEL_ID, RESIDENT_TITLE};
+use crate::live_graphs::Dashboard;
 
 #[path = "live_files_board.rs"]
 mod board;
@@ -26,9 +27,7 @@ mod groups;
 #[path = "live_files_peaks.rs"]
 mod peaks;
 
-pub use board::{
-    BoardApp, BoardRanks, BoardTable, EVERYTHING_ROUTE, board_leader, board_measure, board_ranked,
-};
+pub use board::{BoardApp, BoardRanks, BoardTable, EVERYTHING_ROUTE, board_leader, board_ranked};
 pub use groups::{ChosenGroups, page_app_groups, page_group_measures};
 
 /// The most Apps a chart by App draws on lines of their own. The others draw together as Other.
@@ -201,8 +200,8 @@ impl AppTotal {
     /// The chart with the App's one line.
     fn specification(&self) -> Specification {
         Specification {
-            id: self.id,
-            title: self.title,
+            id: self.id.into(),
+            title: self.title.into(),
             unit: self.unit,
             lines: vec![Reading {
                 channel: Some(0),
@@ -211,7 +210,7 @@ impl AppTotal {
             maximum: None,
             stack: false,
             fill: 0.1,
-            help: self.help,
+            help: self.help.into(),
             caption: None,
             board: None,
         }
@@ -328,8 +327,11 @@ impl AppChart {
 
 /// The whole-Mac lines the charts by App of page `route` draw dashed where the `shown` charts
 /// hold them, which the page's read of the files reads.
-pub fn page_total_lines(route: &str, shown: Shown<'_>) -> impl Iterator<Item = Line> {
-    let board = (route == EVERYTHING_ROUTE).then(|| board::board_total_lines(shown));
+pub fn page_total_lines(
+    (route, dashboard): PageOf<'_>,
+    shown: Shown<'_>,
+) -> impl Iterator<Item = Line> {
+    let board = (route == EVERYTHING_ROUTE).then(|| board::board_total_lines(dashboard, shown));
     let charts = AppChart::of(route).filter(move |chart| shown.shows(chart.id));
     let totals = charts.filter_map(|chart| {
         let total = chart.total.as_ref()?;
@@ -344,13 +346,13 @@ pub fn page_total_lines(route: &str, shown: Shown<'_>) -> impl Iterator<Item = L
 /// The measures of `MEASURES` whose Apps the page `route` ranks for the `shown` charts, none
 /// where it shows no chart by App. On the Apps page they are those of its totals charts.
 #[must_use]
-pub fn page_app_measures(route: &str, shown: Shown<'_>) -> Vec<usize> {
+pub fn page_app_measures((route, dashboard): PageOf<'_>, shown: Shown<'_>) -> Vec<usize> {
     if route == APP_LIST_ROUTE {
         let totals = APP_TOTALS.iter().filter(|total| shown.shows(total.id));
         return totals.map(|total| measure_index(total.measure)).collect();
     }
     if route == EVERYTHING_ROUTE {
-        return board::board_app_measures();
+        return board::board_app_measures(dashboard);
     }
     AppChart::of(route)
         .filter(|chart| shown.shows(chart.id))
@@ -376,12 +378,12 @@ pub const APP_LIST_MEASURES: [&str; 5] = [
 /// rank, and on the Energy page the energy its Process power card adds up, which is its chart's.
 /// On the Apps page they are those its App list lists.
 #[must_use]
-pub fn readout_app_measures(route: &str) -> Vec<usize> {
+pub fn readout_app_measures((route, dashboard): PageOf<'_>) -> Vec<usize> {
     if route == APP_LIST_ROUTE {
         return APP_LIST_MEASURES.map(measure_index).into();
     }
     if route == EVERYTHING_ROUTE {
-        return board::board_app_measures();
+        return board::board_app_measures(dashboard);
     }
     AppChart::of(route).map(AppChart::measure_index).collect()
 }
@@ -460,20 +462,22 @@ impl AppColors {
     /// The board's charts by App of `points`, whose Apps rank as `ranks`.
     pub fn board_apps(
         &mut self,
+        dashboard: &Dashboard,
         points: &Points,
         ranks: Option<&BoardRanks>,
         visible: Shown<'_>,
     ) -> Result<Vec<OwnersDrawn>, ReadError> {
-        board::board_apps(points, ranks, visible, &mut self.board)
+        board::board_apps(dashboard, points, ranks, visible, &mut self.board)
     }
 
     /// The Apps the board's charts drew last, at the seconds of `points`.
     pub fn board_apps_beside(
         &self,
+        dashboard: &Dashboard,
         points: &Points,
         visible: Shown<'_>,
     ) -> Result<Vec<OwnersDrawn>, ReadError> {
-        board::board_apps_beside(points, visible, &self.board)
+        board::board_apps_beside(dashboard, points, visible, &self.board)
     }
 
     /// The Apps' means as `ranks` holds them, in the colors the board's charts give them.
@@ -655,14 +659,14 @@ impl OwnersDrawn {
         Self {
             keys: Vec::new(),
             specification: Specification {
-                id: chart.id,
-                title,
+                id: chart.id.into(),
+                title: title.into(),
                 unit: chart.unit,
                 lines,
                 maximum: None,
                 stack,
                 fill: if stack { 1.0 } else { 0.0 },
-                help: chart.help,
+                help: chart.help.into(),
                 caption: None,
                 board: None,
             },
@@ -689,7 +693,7 @@ impl OwnersDrawn {
         coordinates: &Coordinates,
         shown: Shown<'_>,
     ) -> Result<Panel, String> {
-        if self.points.is_empty() || !shown.shows(self.specification.id) {
+        if self.points.is_empty() || !shown.shows(&self.specification.id) {
             return self.empty_panel();
         }
 
@@ -718,7 +722,7 @@ impl OwnersDrawn {
             if MEASURES.iter().any(|measure| measure.name == reading.key) {
                 line.owner = Some(crate::data::OwnerData::default());
             } else {
-                let key = line_of(reading.resource, reading.key, reading.channel);
+                let key = line_of(reading.resource, &reading.key, reading.channel);
                 line.machine = key.map(|key| (key, reading.divisor));
             }
         }
@@ -872,7 +876,10 @@ impl Observations for OwnerObservations<'_> {
 fn readout_measures_prepare_series_only_for_visible_charts() {
     // Goal: a Top apps readout needs no chart series of its own.
     // Method: request all four Overview readouts, with only the CPU chart on screen.
-    let points = Points::with_apps(&[], &readout_app_measures("overview"));
+    let points = Points::with_apps(
+        &[],
+        &readout_app_measures(("overview", crate::live_graphs::shipped())),
+    );
     let visible = ["live-cpu-apps".to_owned()].into_iter().collect();
 
     let charts = page_apps(
@@ -887,7 +894,7 @@ fn readout_measures_prepare_series_only_for_visible_charts() {
     let prepared: Vec<_> = charts
         .iter()
         .filter(|chart| !chart.points.is_empty())
-        .map(|chart| chart.specification.id)
+        .map(|chart| chart.specification.id.as_ref())
         .collect();
     assert_eq!(prepared, ["live-cpu-apps"]);
 }

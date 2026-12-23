@@ -14,14 +14,15 @@ use crate::charts;
 use crate::charts::facts::line_mean;
 use crate::data::Panel;
 use crate::live_board::{
-    FACTS_HEIGHT, Format, Frame, KEY_BESIDE_WIDTH, KEY_ROW, Key, Keyed, MODULE_PADDING, Module,
+    FACTS_HEIGHT, Frame, KEY_BESIDE_WIDTH, KEY_ROW, Key, Keyed, MODULE_PADDING, Module,
     TIME_HEIGHT, board_height, frame, ink, module_bounds, name_width_max,
 };
-use crate::live_board_ids as id;
+use crate::live_board_format::Format;
 use crate::live_dashboard::{LiveDashboard, Row};
+use crate::live_graphs::{Drawing, Graph, NamedReading};
 use crate::live_plot::Look;
 use crate::live_presentation::clock;
-use crate::live_projection::EVERYTHING_ROUTE;
+use crate::live_projection::{BOARD_PANELS_MAX, EVERYTHING_ROUTE};
 use crate::live_simple::SIMPLE_ROUTE;
 use crate::time_range::Range;
 
@@ -37,6 +38,8 @@ const SWATCH_WIDTH: f32 = 8.0;
 const KEY_GLYPH_WIDTH: f32 = 6.2;
 /// The most lines a board's chart draws.
 const LINES_MAX: usize = 16;
+/// What macOS calls the performance levels of the newest Macs, the fastest first.
+const LEVELS: [&str; 2] = ["Super", "Performance"];
 
 /// What a chart's module says beside its plot.
 struct ChartText {
@@ -76,7 +79,7 @@ impl LiveDashboard {
         let bottom = self.board.scrolled + self.viewport_size.height + px(VIEW_MARGIN);
         let visible = modules
             .iter()
-            .map(|(module, place)| (*module, module_bounds(*place, width)))
+            .map(|(module, place)| (module.clone(), module_bounds(*place, width)))
             .filter(|(_, bounds)| bounds.bottom() > top && bounds.top() < bottom);
 
         div()
@@ -102,15 +105,15 @@ impl LiveDashboard {
         bounds: Bounds<Pixels>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let name = match module {
-            Module::Chart(id) => id,
-            Module::Apps => "board-apps",
-            Module::Parts => "simple-parts-module",
-            Module::Answer => "simple-answer",
-            Module::Flow => "simple-flow",
+        let name = match &module {
+            Module::Chart(id) => id.clone(),
+            Module::Apps => "board-apps".into(),
+            Module::Parts => "simple-parts-module".into(),
+            Module::Answer => "simple-answer".into(),
+            Module::Flow => "simple-flow".into(),
         };
         let shell = div()
-            .id(name)
+            .id(name.clone())
             .debug_selector(move || format!("board-module:{name}"))
             .absolute()
             .left(bounds.left())
@@ -136,7 +139,7 @@ impl LiveDashboard {
             Module::Parts | Module::Answer => unreachable!("neither has a panel of its own"),
             Module::Apps => shell.child(self.board_table(bounds.size.width, cx)),
             Module::Flow => shell.child(self.simple_flow(bounds.size, cx)),
-            Module::Chart(id) => match self.board_panel(id) {
+            Module::Chart(id) => match self.board_panel(&id) {
                 Some(panel) => shell.children(self.board_chart(panel, bounds.size, cx)),
                 None => shell,
             },
@@ -147,8 +150,28 @@ impl LiveDashboard {
     pub(super) fn board_panel(&self, id: &str) -> Option<&Rc<Panel>> {
         self.panels
             .iter()
-            .take(LINES_MAX)
+            .take(BOARD_PANELS_MAX)
             .find(|panel| panel.id == id)
+    }
+
+    /// How the graph `id` gives its readings.
+    pub(super) fn board_format(&self, id: &str) -> Format {
+        self.board_graph(id).units().format
+    }
+
+    fn board_graph(&self, id: &str) -> &Graph {
+        let Some(graph) = self.board.dashboard.graph(id) else {
+            unreachable!("a board draws no graph {id}");
+        };
+        graph
+    }
+
+    /// Why the graph `id` draws nothing, none where it draws.
+    fn board_refusal(&self, id: &str) -> Option<&str> {
+        match &self.board_graph(id).drawing {
+            Drawing::Refused(reason) => Some(reason),
+            Drawing::Lines { .. } | Drawing::Split(_) => None,
+        }
     }
 
     fn board_chart(
@@ -164,7 +187,7 @@ impl LiveDashboard {
             hidden,
             time,
         } = self.chart_look(panel);
-        let format = Format::of(&panel.id);
+        let format = self.board_format(&panel.id);
         let text = self.board_chart_text(panel, index);
         let frame = frame(module, (keyed(panel), format), text.facts.is_some());
 
@@ -202,18 +225,19 @@ impl LiveDashboard {
         let facts = text.facts.as_deref().filter(|facts| !facts.is_empty());
         let facts = facts.map(board_facts);
 
-        let mut parts = vec![
-            heading.into_any_element(),
-            chart.into_any_element(),
-            board_limits(panel, scale, (frame.plot, module.width)).into_any_element(),
-        ];
+        let mut parts = vec![heading.into_any_element(), chart.into_any_element()];
+        if !panel.lines.is_empty() {
+            let limits = board_limits((panel, format), scale, (frame.plot, module.width));
+            parts.push(limits.into_any_element());
+        }
         parts.extend(
             board_key(&panel.id, (&text.keys, keyed(panel)), &frame, module.width)
                 .map(IntoElement::into_any_element),
         );
         parts.extend(facts.map(IntoElement::into_any_element));
-        if self.board_unread(panel) {
-            parts.push(board_notice("No readings", frame.plot).into_any_element());
+        let unread = self.board_unread(panel).then_some("No readings");
+        if let Some(notice) = self.board_refusal(&panel.id).or(unread) {
+            parts.push(board_notice(notice, frame.plot).into_any_element());
         }
         parts
     }
@@ -223,6 +247,7 @@ impl LiveDashboard {
     fn board_unread(&self, panel: &Panel) -> bool {
         self.files_summary().is_some()
             && self.files_drew(panel)
+            && !panel.lines.is_empty()
             && panel
                 .lines
                 .iter()
@@ -249,10 +274,11 @@ impl LiveDashboard {
     }
 
     fn board_chart_text(&self, panel: &Panel, index: Option<usize>) -> ChartText {
-        let format = Format::of(&panel.id);
+        let format = self.board_format(&panel.id);
         let keyed = keyed(panel);
         let value = |line| self.board_value(panel, line, index);
         let reading = match keyed {
+            _ if panel.lines.is_empty() => None,
             Keyed::Alone => Some(format.reading(value(0))),
             Keyed::Stacked(layers) => Some(self.board_whole(panel, value(layers))),
             Keyed::Mirrored | Keyed::Crossing(_) => None,
@@ -277,7 +303,7 @@ impl LiveDashboard {
         ChartText {
             reading,
             keys,
-            facts: board_chart_facts(&panel.id, self.shown_summary())
+            facts: board_chart_facts(self.board_graph(&panel.id), self.shown_summary())
                 .filter(|_| !self.simple_shown())
                 // macOS says them of a moment.
                 .map(|facts| {
@@ -292,22 +318,21 @@ impl LiveDashboard {
 
     /// The whole Mac's reading, against all the Mac has where that has an end.
     fn board_whole(&self, panel: &Panel, value: Option<f32>) -> String {
-        let format = Format::of(&panel.id);
+        let format = self.board_format(&panel.id);
         if value.is_none() {
             return format.reading(value);
         }
 
-        // The highest limit of these charts is everything the Mac has.
-        let limits = panel.board.as_ref().map(|board| board.limits.as_slice());
-        let all = limits.and_then(|limits| limits.last());
-        let reading = match all {
+        let board = panel.board.as_ref();
+        let reading = match board.and_then(|board| board.all) {
             Some(all) => {
-                let all = format.limit(all.top, true);
+                let all = format.limit(all, true);
                 format!("{} of {all}", format.short(value))
             }
             None => format.reading(value),
         };
-        if panel.id == id::CPU {
+        // Only the largest graph has room to say when.
+        if board.is_some_and(|board| !board.ends_only) {
             return format!("{reading} {}", self.board_when());
         }
         reading
@@ -366,7 +391,7 @@ impl LiveDashboard {
         }
 
         let second = self.reading_target()?.second;
-        let format = Format::of(&panel.id);
+        let format = self.board_format(&panel.id);
         // The rows stand as the layers do, the whole over the layers it is made of.
         let rows = panel.lines.iter().take(LINES_MAX).enumerate().rev();
         let swatch = swatch_of(keyed(panel));
@@ -405,7 +430,7 @@ impl LiveDashboard {
         let charts = self
             .panels
             .iter()
-            .take(LINES_MAX)
+            .take(BOARD_PANELS_MAX)
             .map(|panel| {
                 let text = self.board_chart_text(panel, self.chart_inspection_index(panel));
                 let keys = text
@@ -422,6 +447,7 @@ impl LiveDashboard {
                     "lines": keys.collect::<Vec<_>>(),
                     "facts": facts.collect::<Vec<_>>(),
                     "unread": self.board_unread(panel),
+                    "refused": self.board_refusal(&panel.id),
                 })
             })
             .collect::<Vec<_>>();
@@ -445,47 +471,31 @@ pub(super) fn keyed(panel: &Panel) -> Keyed {
     }
 }
 
-fn gigabytes(bytes: &Value) -> Option<f64> {
-    Some(bytes.as_f64()? / 1_073_741_824.0)
+/// What the row under `graph` says of the second `summary` summarizes, none for a graph without
+/// one.
+fn board_chart_facts(graph: &Graph, summary: &Value) -> Option<Vec<(String, String)>> {
+    if graph.facts.is_empty() {
+        return None;
+    }
+    let read = &summary["facts"][&graph.id];
+    let facts = graph.facts.iter().enumerate().map(|(index, fact)| {
+        let units = fact.reading.units;
+        let value = read[index].as_f64();
+        let value = value.and_then(|value| (value / f64::from(units.divisor)).to_f32());
+        (fact_name(fact, summary), units.format.fact(value))
+    });
+    Some(facts.collect())
 }
 
-/// None for a chart without a row of them.
-fn board_chart_facts(chart: &str, summary: &Value) -> Option<Vec<(String, String)>> {
-    let short = |value: &Value| value.as_f64().and_then(|value| value.to_f32());
-    match chart {
-        id::CPU => {
-            let load = Format::Load.short(short(&summary["load_average"][0]));
-            let mut facts = vec![("Load".to_owned(), load)];
-            for (index, fallback) in ["Super", "Performance"].into_iter().enumerate() {
-                let name = summary["performance_levels"][index]["name"].as_str();
-                let busy = Format::Percent.short(short(&summary["cpu_level_percent"][index]));
-                facts.push((name.unwrap_or(fallback).to_owned(), busy));
-            }
-            Some(facts)
+/// The name `fact` has, or that of the performance level it reads, before the Mac gives one too.
+fn fact_name(fact: &NamedReading, summary: &Value) -> String {
+    match (&fact.name, fact.reading.level()) {
+        (Some(name), _) => name.clone(),
+        (None, Some(level)) => {
+            let name = summary["performance_levels"][level]["name"].as_str();
+            name.unwrap_or(LEVELS[level]).to_owned()
         }
-        id::MEMORY => {
-            let amount = |key: &str| {
-                let value = gigabytes(&summary[key]).and_then(|value| value.to_f32());
-                if value == Some(0.0) {
-                    return "none".to_owned();
-                }
-                value.map_or_else(
-                    || "–".to_owned(),
-                    |value| Format::Gigabytes.reading(Some(value)),
-                )
-            };
-            let pressure = match summary["pressure"].as_u64() {
-                Some(_) => crate::live_views::pressure(&summary["pressure"]).to_lowercase(),
-                None => "–".into(),
-            };
-            Some(vec![
-                ("Cached".into(), amount("memory_file_backed_bytes")),
-                ("Compressed".into(), amount("memory_compressed_bytes")),
-                ("Swap".into(), amount("swap_used_bytes")),
-                ("Pressure".into(), pressure),
-            ])
-        }
-        _ => None,
+        (None, None) => unreachable!("a fact the Mac doesn't name has a name"),
     }
 }
 
@@ -756,11 +766,10 @@ fn board_facts(facts: &[(String, String)]) -> Div {
 
 /// The limits of the value axis, against the plot's left edge.
 fn board_limits(
-    panel: &Panel,
+    (panel, format): (&Panel, Format),
     scale: charts::Scale,
     (plot, module_width): (Bounds<Pixels>, Pixels),
 ) -> Div {
-    let format = Format::of(&panel.id);
     let mirrored = panel.board.as_ref().is_some_and(|board| board.mirrored);
     let outermost = |value: f32| {
         let last = scale.maximum - scale.step / 2.0;

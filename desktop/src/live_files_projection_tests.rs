@@ -17,9 +17,10 @@ use recording_files::second::{
     Second, SecondProcess, Series, Tick, Usage,
 };
 
-use super::{OVERVIEW_PLOT_PIXELS, Shown, line_of, newest_end, page_lines, page_panels};
+use super::{OVERVIEW_PLOT_PIXELS, PageOf, Shown, line_of, newest_end, page_lines, page_panels};
 use crate::chart_axes::TimeWindow;
 use crate::data::{Panel, Peak, Thinning};
+use crate::live_graphs::shipped;
 use crate::live_projection::{FANS_ID, Specification, SummaryPoints, empty_panels, specifications};
 use crate::live_routes::ROUTES;
 use recording_files::lines::Line;
@@ -43,7 +44,7 @@ fn the_overview_s_cpu_chart_draws_each_second_the_files_hold_and_breaks_at_a_res
     append_run(&recording, [2; 16], MORNING + 5);
     let newest = MORNING + 7;
     let minutes = newest + 1 - 960..newest + 1;
-    let mut points = Points::new(&page_lines("overview", Shown::Every));
+    let mut points = Points::new(&page_lines(page("overview"), Shown::Every));
     Reader::new()
         .read(&path, minutes.clone(), OVERVIEW_PLOT_PIXELS, &mut points)
         .unwrap();
@@ -122,7 +123,7 @@ fn a_frequency_line_distinguishes_idle_cores_from_missing_clocks_in_the_visible_
         assert_eq!(outcome, Outcome::Written);
     }
     appender.close();
-    let mut points = Points::new(&page_lines("cpu", Shown::Every));
+    let mut points = Points::new(&page_lines(page("cpu"), Shown::Every));
     Reader::new()
         .read(
             &path,
@@ -133,7 +134,7 @@ fn a_frequency_line_distinguishes_idle_cores_from_missing_clocks_in_the_visible_
         .unwrap();
 
     let panels = page_panels(
-        "cpu",
+        page("cpu"),
         &points,
         &[],
         MORNING + 1..MORNING + 5,
@@ -168,7 +169,7 @@ fn the_chart_draws_every_second_of_its_range() {
     append_run(&recording, [2; 16], MORNING);
     let newest = MORNING + 2;
     let hour = newest + 1 - 3600..newest + 1;
-    let mut points = Points::new(&page_lines("overview", Shown::Every));
+    let mut points = Points::new(&page_lines(page("overview"), Shown::Every));
     Reader::new()
         .read(&path, hour.clone(), OVERVIEW_PLOT_PIXELS, &mut points)
         .unwrap();
@@ -197,7 +198,7 @@ fn the_chart_leaves_out_the_points_before_its_first_second() {
     append_run(&recording, [1; 16], MORNING - 1200);
     append_run(&recording, [2; 16], MORNING);
     let newest = MORNING + 2;
-    let mut points = Points::new(&page_lines("overview", Shown::Every));
+    let mut points = Points::new(&page_lines(page("overview"), Shown::Every));
     Reader::new()
         .read(
             &path,
@@ -230,7 +231,7 @@ fn a_day_draws_a_point_for_each_minute_the_files_hold() {
     append_run(&recording, [2; 16], MORNING + 59);
     let end = MORNING + 120;
     let day = end - 86_400..end;
-    let mut points = Points::new(&page_lines("overview", Shown::Every));
+    let mut points = Points::new(&page_lines(page("overview"), Shown::Every));
     Reader::new()
         .read(&path, day.clone(), OVERVIEW_PLOT_PIXELS, &mut points)
         .unwrap();
@@ -289,7 +290,7 @@ fn a_chart_of_minutes_that_follows_the_newest_second_ends_with_the_newest_minute
     let recording = Recording::open(&path).unwrap();
     append_run(&recording, [1; 16], MORNING);
     let end = MORNING + 120;
-    let mut points = Points::new(&page_lines("overview", Shown::Every));
+    let mut points = Points::new(&page_lines(page("overview"), Shown::Every));
     Reader::new()
         .read(&path, end - 86_400..end, OVERVIEW_PLOT_PIXELS, &mut points)
         .unwrap();
@@ -307,7 +308,7 @@ fn a_range_the_files_hold_no_second_of_draws_the_chart_with_no_readings() {
     let path = recording_path("files-empty");
     let _recording = Recording::open(&path).unwrap();
     let minutes = MORNING + 1 - 960..MORNING + 1;
-    let mut points = Points::new(&page_lines("overview", Shown::Every));
+    let mut points = Points::new(&page_lines(page("overview"), Shown::Every));
     Reader::new()
         .read(&path, minutes.clone(), OVERVIEW_PLOT_PIXELS, &mut points)
         .unwrap();
@@ -340,13 +341,13 @@ macro_rules! page_cases {
             let recording = Recording::open(&path).unwrap();
             append_every_reading(&recording, [1; 16], MORNING);
             let minutes = MORNING + 3 - 960..MORNING + 3;
-            let mut points = Points::new(&page_lines($route, Shown::Every));
+            let mut points = Points::new(&page_lines(page($route), Shown::Every));
             Reader::new()
                 .read(&path, minutes.clone(), OVERVIEW_PLOT_PIXELS, &mut points)
                 .unwrap();
 
             let panels =
-                page_panels($route, &points, &[], minutes, Shown::Every, None, None).unwrap();
+                page_panels(page($route), &points, &[], minutes, Shown::Every, None, None).unwrap();
 
             let drawn: Vec<_> = panels
                 .iter()
@@ -399,12 +400,21 @@ fn the_energy_page_draws_a_line_for_each_fan_the_files_read() {
         [&[1_000.5, 1_400.5], &[1_000.5], &[1_000.5, 1_400.5]],
     );
     let minutes = MORNING + 3 - 960..MORNING + 3;
-    let mut points = Points::new(&page_lines("energy", Shown::Every));
+    let mut points = Points::new(&page_lines(page("energy"), Shown::Every));
     Reader::new()
         .read(&path, minutes.clone(), OVERVIEW_PLOT_PIXELS, &mut points)
         .unwrap();
 
-    let panels = page_panels("energy", &points, &[], minutes, Shown::Every, None, None).unwrap();
+    let panels = page_panels(
+        page("energy"),
+        &points,
+        &[],
+        minutes,
+        Shown::Every,
+        None,
+        None,
+    )
+    .unwrap();
 
     let fans = panels.iter().find(|panel| panel.id == FANS_ID).unwrap();
     let names: Vec<_> = fans.lines.iter().map(|line| line.name.as_str()).collect();
@@ -447,7 +457,7 @@ fn a_pressure_loss_follows_its_minute_past_a_leading_gap() {
     }
     appender.close();
     let day = MORNING - 60..MORNING - 60 + 86_400;
-    let mut points = Points::new(&page_lines("overview", Shown::Every));
+    let mut points = Points::new(&page_lines(page("overview"), Shown::Every));
     Reader::new()
         .read(&path, day.clone(), OVERVIEW_PLOT_PIXELS, &mut points)
         .unwrap();
@@ -476,7 +486,7 @@ fn a_chart_of_states_over_a_day_draws_a_cell_for_each_minute() {
     append_states(&recording, MORNING, [0, 0, 0]);
     let end = MORNING + 120;
     let day = end - 86_400..end;
-    let mut points = Points::new(&page_lines("overview", Shown::Every));
+    let mut points = Points::new(&page_lines(page("overview"), Shown::Every));
     Reader::new()
         .read(&path, day.clone(), OVERVIEW_PLOT_PIXELS, &mut points)
         .unwrap();
@@ -497,7 +507,16 @@ fn cpu_panel(points: &Points, seconds: Range<u64>) -> Rc<Panel> {
 
 /// The Overview's chart `id` drawn from `points` over wall seconds `seconds`.
 fn chart(points: &Points, seconds: Range<u64>, id: &str) -> Rc<Panel> {
-    let panels = page_panels("overview", points, &[], seconds, Shown::Every, None, None).unwrap();
+    let panels = page_panels(
+        page("overview"),
+        points,
+        &[],
+        seconds,
+        Shown::Every,
+        None,
+        None,
+    )
+    .unwrap();
     let chart = panels.into_iter().find(|panel| panel.id == id);
     chart.unwrap()
 }
@@ -753,6 +772,11 @@ fn ran(values: [f32; 2]) -> Vec<Option<f32>> {
     run.iter().chain(&run).copied().collect()
 }
 
+/// Page `route`, whose board draws what Flightdeck ships.
+fn page(route: &str) -> PageOf<'_> {
+    (route, shipped())
+}
+
 /// The route whose charts are an App's, which draw the measures the files keep for each App.
 const APP_ROUTE: &str = "apps";
 
@@ -768,7 +792,7 @@ fn every_key_a_page_draws_is_a_line_the_files_summarize() {
     let unmapped: Vec<_> = charts
         .iter()
         .flat_map(|chart| &chart.lines)
-        .flat_map(|line| [Some(line.key), line.reach].map(|key| (line, key)))
+        .flat_map(|line| [Some(line.key.as_ref()), line.reach].map(|key| (line, key)))
         .filter_map(|(line, key)| Some((line.resource, key?, line.channel)))
         .filter(|&(resource, key, channel)| {
             line_of(resource, key, channel)
@@ -941,7 +965,7 @@ fn a_minute_of_states_shows_the_worst_state_its_seconds_reached() {
     append_states(&recording, MORNING, [0, 2, 0]);
     let end = MORNING + 120;
     let day = end - 86_400..end;
-    let mut points = Points::new(&page_lines("overview", Shown::Every));
+    let mut points = Points::new(&page_lines(page("overview"), Shown::Every));
     Reader::new()
         .read(&path, day.clone(), OVERVIEW_PLOT_PIXELS, &mut points)
         .unwrap();

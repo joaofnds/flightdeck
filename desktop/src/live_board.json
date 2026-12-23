@@ -1,0 +1,127 @@
+{
+  "graphs": [
+    {
+      "id": "board-network",
+      "title": "Network",
+      "lines": [
+        {"reading": "network_rx_bps", "name": "In"},
+        {"reading": "network_tx_bps", "name": "Out"}
+      ],
+      "mirrored": true
+    },
+    {"id": "board-graphics", "title": "Graphics", "reading": "gpu_active_percent"},
+    {
+      "id": "board-temperature",
+      "title": "Temperature",
+      "lines": [
+        {"reading": "cpu_celsius", "name": "Processor"},
+        {"reading": "gpu_celsius", "name": "Graphics"}
+      ]
+    },
+    {
+      "id": "board-clock",
+      "title": "Clock",
+      "lines": [{"reading": "cpu_level_ghz.0"}, {"reading": "cpu_level_ghz.1"}]
+    },
+    {"id": "board-fans", "title": "Fans", "reading": "fan_mean_rpm"},
+    {
+      "id": "board-load",
+      "title": "Load average",
+      "lines": [
+        {"reading": "load_average.0", "name": "1 min"},
+        {"reading": "load_average.1", "name": "5 min"},
+        {"reading": "load_average.2", "name": "15 min"}
+      ]
+    },
+    {
+      "id": "board-operations",
+      "title": "Disk operations",
+      "lines": [
+        {"reading": "storage.read_ops_per_second", "name": "Read"},
+        {"reading": "storage.write_ops_per_second", "name": "Written"}
+      ],
+      "mirrored": true
+    },
+    {
+      "id": "board-battery",
+      "title": "Battery",
+      "lines": [{"reading": "battery.charge_percent", "name": "Charge"}]
+    },
+    {"id": "board-swap", "title": "Swap", "reading": "swap_used_bytes"},
+    {"id": "board-page-ins", "title": "Page-ins", "reading": "memory_pageins_per_second"},
+    {
+      "id": "board-packets",
+      "title": "Packets",
+      "lines": [
+        {"reading": "network_rx_packets_per_second", "name": "In"},
+        {"reading": "network_tx_packets_per_second", "name": "Out"}
+      ],
+      "mirrored": true
+    },
+    {
+      "id": "board-cpu",
+      "title": "Processor",
+      "help": "How many cores' worth of CPU time each App's processes used.",
+      "reading": "cpu_ns",
+      "by": "app",
+      "apart": 5,
+      "whole": "cpu_percent_one_core",
+      "facts": [
+        {"reading": "load_average.0", "name": "Load"},
+        {"reading": "cpu_level_percent.0"},
+        {"reading": "cpu_level_percent.1"}
+      ]
+    },
+    {
+      "id": "board-memory",
+      "title": "Memory",
+      "help": "The memory macOS charges each App for, as Activity Monitor shows it.",
+      "reading": "footprint_bytes",
+      "by": "app",
+      "apart": 3,
+      "whole": "memory_used_bytes",
+      "facts": [
+        {"reading": "memory_file_backed_bytes", "name": "Cached"},
+        {"reading": "memory_compressed_bytes", "name": "Compressed"},
+        {"reading": "swap_used_bytes", "name": "Swap"},
+        {"reading": "pressure", "name": "Pressure"}
+      ]
+    },
+    {
+      "id": "board-disk",
+      "title": "Disk",
+      "help": "The bytes each App's processes read from and wrote to disk.",
+      "reading": "disk_bytes",
+      "by": "app",
+      "apart": 2,
+      "whole": "storage.read_write_bps"
+    },
+    {
+      "id": "board-power",
+      "title": "Power",
+      "help": "The power each App's processes drew. No app is what the display, the memory and the rest of the Mac drew.",
+      "reading": "energy_nj",
+      "by": "app",
+      "apart": 2,
+      "whole": "power_watts"
+    }
+  ],
+  "modules": [
+    {"show": "board-cpu", "column": 0, "row": 0, "columns": 7, "rows": 12},
+    {"show": "apps", "column": 7, "row": 0, "columns": 5, "rows": 18},
+    {"show": "board-memory", "column": 0, "row": 12, "columns": 4, "rows": 6},
+    {"show": "board-power", "column": 4, "row": 12, "columns": 3, "rows": 6},
+    {"show": "board-disk", "column": 0, "row": 18, "columns": 3, "rows": 5},
+    {"show": "board-network", "column": 3, "row": 18, "columns": 3, "rows": 5},
+    {"show": "board-graphics", "column": 6, "row": 18, "columns": 3, "rows": 5},
+    {"show": "board-temperature", "column": 9, "row": 18, "columns": 3, "rows": 5},
+    {"show": "board-clock", "column": 0, "row": 23, "columns": 3, "rows": 5},
+    {"show": "board-fans", "column": 3, "row": 23, "columns": 3, "rows": 5},
+    {"show": "board-load", "column": 6, "row": 23, "columns": 3, "rows": 5},
+    {"show": "board-operations", "column": 9, "row": 23, "columns": 3, "rows": 5},
+    {"show": "board-battery", "column": 0, "row": 28, "columns": 3, "rows": 5},
+    {"show": "board-swap", "column": 3, "row": 28, "columns": 3, "rows": 5},
+    {"show": "board-page-ins", "column": 6, "row": 28, "columns": 3, "rows": 5},
+    {"show": "board-packets", "column": 9, "row": 28, "columns": 3, "rows": 5}
+  ]
+}

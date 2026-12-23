@@ -46,8 +46,8 @@ impl Readings {
 }
 
 impl OwnersDrawn {
-    pub(crate) fn id(&self) -> &'static str {
-        self.specification.id
+    pub(crate) fn id(&self) -> &str {
+        &self.specification.id
     }
 
     /// The page already read this tick for its readouts. Match its owners to

@@ -1,0 +1,395 @@
+//! What a dashboard shows, as its description gives it: the reading each graph draws and where
+//! each module stands. The one Flightdeck ships is described the same way as any other.
+use std::sync::{Arc, LazyLock};
+
+use gpui::SharedString;
+use recording_files::lines::Line;
+use recording_files::summary::{MEASURES, measure_named};
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::live_board::{COLUMNS, Module, Place, Placed, tall};
+use crate::live_graph_readings::{MacReading, Units, measure_units};
+
+/// The most graphs a dashboard describes.
+pub(crate) const GRAPHS_MAX: usize = 16;
+/// The most lines a graph draws, since a person can't follow more that cross.
+const LINES_MAX: usize = 3;
+/// The most facts the row under a graph has room for.
+const FACTS_MAX: usize = 4;
+/// The most owners a graph draws apart.
+const APART_MAX: usize = 8;
+const ROWS_MAX: u16 = 24;
+/// The last row a module may end on, so a page has an end.
+const ROW_LAST: u16 = 240;
+/// The module a description places as it does a graph: the table of Apps.
+const TABLE: &str = "apps";
+
+/// The graphs a dashboard has and where its modules stand.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Dashboard {
+    pub(crate) graphs: Vec<Graph>,
+    pub(crate) modules: Vec<Placed>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Graph {
+    pub(crate) id: String,
+    pub(crate) title: String,
+    pub(crate) help: Option<String>,
+    /// The readings of the row under the graph.
+    pub(crate) facts: Vec<NamedReading>,
+    /// Whether its plot is tall enough to label more of its axis than the ends.
+    pub(crate) tall: bool,
+    pub(crate) drawing: Drawing,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Drawing {
+    /// Lines of the whole Mac, the first the one to read first. A mirrored graph draws the
+    /// second below zero.
+    Lines {
+        lines: Vec<NamedReading>,
+        mirrored: bool,
+    },
+    Split(Split),
+    /// Why the graph draws nothing, as it says in its place.
+    Refused(String),
+}
+
+/// A reading of the whole Mac on a line or in a row of facts.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct NamedReading {
+    /// None where the Mac names it, as it does its performance levels.
+    pub(crate) name: Option<String>,
+    pub(crate) reading: MacReading,
+}
+
+/// A process reading split among the Apps, stacked up to what the whole Mac read.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Split {
+    pub(crate) measure: usize,
+    pub(crate) units: Units,
+    /// The most Apps drawn on layers of their own.
+    pub(crate) apart: usize,
+    pub(crate) whole: MacReading,
+}
+
+/// The dashboard Flightdeck ships.
+pub(crate) fn shipped() -> &'static Arc<Dashboard> {
+    static SHIPPED: LazyLock<Arc<Dashboard>> =
+        LazyLock::new(
+            || match Dashboard::described(include_str!("live_board.json")) {
+                Ok(dashboard) => Arc::new(dashboard),
+                Err(error) => unreachable!("the shipped dashboard is described wrong: {error}"),
+            },
+        );
+    &SHIPPED
+}
+
+impl Dashboard {
+    /// The dashboard `text` describes. A graph whose description is wrong says so in its place,
+    /// and only a description that cannot be laid out is refused whole.
+    pub(crate) fn described(text: &str) -> Result<Self, String> {
+        let described: DashboardDescribed =
+            serde_json::from_str(text).map_err(|error| error.to_string())?;
+        if described.graphs.len() > GRAPHS_MAX {
+            return Err(format!("A dashboard has at most {GRAPHS_MAX} graphs."));
+        }
+
+        let mut graphs: Vec<Graph> = Vec::with_capacity(described.graphs.len());
+        for graph in &described.graphs {
+            let graph = Graph::described(graph)?;
+            if graph.id == TABLE || graphs.iter().any(|other| other.id == graph.id) {
+                return Err(format!("Two things to show are called {}.", graph.id));
+            }
+            graphs.push(graph);
+        }
+        let mut modules: Vec<Placed> = Vec::with_capacity(described.modules.len());
+        for module in described.modules {
+            let place = module.place()?;
+            let shows = module.shows(&graphs)?;
+            if modules.iter().any(|(other, _)| *other == shows) {
+                return Err(format!("{} has two places.", module.show));
+            }
+            if modules.iter().any(|(_, other)| other.overlaps(place)) {
+                return Err(format!("{} covers another module.", module.show));
+            }
+            if let Some(graph) = graphs.iter_mut().find(|graph| graph.id == module.show) {
+                graph.tall = tall(place);
+            }
+            modules.push((shows, place));
+        }
+        Ok(Self { graphs, modules })
+    }
+
+    pub(crate) fn graph(&self, id: &str) -> Option<&Graph> {
+        self.graphs.iter().find(|graph| graph.id == id)
+    }
+
+    /// The graphs by App, in the order that gives their Apps colors.
+    pub(crate) fn splits(&self) -> impl Iterator<Item = (&Graph, &Split)> {
+        self.graphs.iter().filter_map(|graph| match &graph.drawing {
+            Drawing::Split(split) => Some((graph, split)),
+            Drawing::Lines { .. } | Drawing::Refused(_) => None,
+        })
+    }
+
+    /// The split the graph `id` draws, none for one not by App.
+    pub(crate) fn split(&self, id: &str) -> Option<&Split> {
+        let mut splits = self.splits();
+        let (_, split) = splits.find(|(graph, _)| graph.id == id)?;
+        Some(split)
+    }
+
+    /// The lines the rows of facts read.
+    pub(crate) fn fact_lines(&self) -> impl Iterator<Item = Line> {
+        let facts = self.graphs.iter().flat_map(|graph| &graph.facts);
+        facts.map(|fact| fact.reading.line)
+    }
+}
+
+impl Graph {
+    fn described(value: &Value) -> Result<Self, String> {
+        let Some(id) = value["id"].as_str().filter(|id| !id.is_empty()) else {
+            return Err("A graph has no id.".into());
+        };
+        let refused = |reason: String| Self {
+            id: id.to_owned(),
+            title: value["title"].as_str().unwrap_or(id).to_owned(),
+            help: None,
+            facts: Vec::new(),
+            tall: false,
+            drawing: Drawing::Refused(reason),
+        };
+        let described = match GraphDescribed::deserialize(value) {
+            Ok(described) => described,
+            Err(error) => return Ok(refused(error.to_string())),
+        };
+
+        let drawn = described.drawing().and_then(|drawing| {
+            let facts = described.facts()?;
+            Ok((drawing, facts))
+        });
+        Ok(match drawn {
+            Ok((drawing, facts)) => Self {
+                id: described.id,
+                title: described.title,
+                help: described.help,
+                facts,
+                tall: false,
+                drawing,
+            },
+            Err(reason) => refused(reason),
+        })
+    }
+
+    pub(crate) fn units(&self) -> Units {
+        match &self.drawing {
+            Drawing::Lines { lines, .. } => lines[0].reading.units,
+            Drawing::Split(split) => split.units,
+            Drawing::Refused(_) => Units::NONE,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DashboardDescribed {
+    graphs: Vec<Value>,
+    modules: Vec<ModuleDescribed>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModuleDescribed {
+    /// The id of a graph, or `apps` for the table of Apps.
+    show: String,
+    column: u16,
+    row: u16,
+    columns: u16,
+    rows: u16,
+}
+
+impl ModuleDescribed {
+    fn place(&self) -> Result<Place, String> {
+        let place = Place {
+            column: self.column,
+            row: self.row,
+            columns: self.columns,
+            rows: self.rows,
+        };
+        let across = u32::from(place.column) + u32::from(place.columns);
+        let down = u32::from(place.row) + u32::from(place.rows);
+        if place.columns == 0 || across > u32::from(COLUMNS) {
+            return Err(format!("{} does not fit the {COLUMNS} columns.", self.show));
+        }
+        if place.rows == 0 || place.rows > ROWS_MAX || down > u32::from(ROW_LAST) {
+            return Err(format!(
+                "{} takes no rows, more than {ROWS_MAX}, or ends past row {ROW_LAST}.",
+                self.show
+            ));
+        }
+        Ok(place)
+    }
+
+    fn shows(&self, graphs: &[Graph]) -> Result<Module, String> {
+        if self.show == TABLE {
+            return Ok(Module::Apps);
+        }
+        if graphs.iter().any(|graph| graph.id == self.show) {
+            return Ok(Module::Chart(SharedString::from(self.show.clone())));
+        }
+        Err(format!("No graph is called {}.", self.show))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GraphDescribed {
+    id: String,
+    title: String,
+    help: Option<String>,
+    /// The one reading the graph draws, of the whole Mac or, where `by` splits it, of processes.
+    reading: Option<String>,
+    by: Option<By>,
+    apart: Option<usize>,
+    whole: Option<String>,
+    #[serde(default)]
+    lines: Vec<LineDescribed>,
+    #[serde(default)]
+    mirrored: bool,
+    #[serde(default)]
+    facts: Vec<LineDescribed>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum By {
+    App,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LineDescribed {
+    reading: String,
+    name: Option<String>,
+}
+
+impl GraphDescribed {
+    fn drawing(&self) -> Result<Drawing, String> {
+        match (&self.reading, self.by, self.lines.as_slice()) {
+            (Some(reading), Some(By::App), []) => self.split(reading).map(Drawing::Split),
+            (Some(reading), None, []) => {
+                let lines = vec![NamedReading {
+                    name: Some(self.title.clone()),
+                    reading: mac_reading(reading)?,
+                }];
+                self.lines_drawn(lines)
+            }
+            (None, None, [_, ..]) => {
+                let lines = self.lines.iter().map(LineDescribed::named);
+                self.lines_drawn(lines.collect::<Result<_, _>>()?)
+            }
+            _ => Err("A graph has either one reading or its lines.".into()),
+        }
+    }
+
+    fn lines_drawn(&self, lines: Vec<NamedReading>) -> Result<Drawing, String> {
+        if self.apart.is_some() || self.whole.is_some() {
+            return Err("Only a graph split by App has a whole and Apps apart.".into());
+        }
+        if lines.len() > LINES_MAX {
+            return Err(format!("A graph draws at most {LINES_MAX} lines."));
+        }
+        let format = lines[0].reading.units.format;
+        for (index, line) in lines.iter().enumerate() {
+            let named = &self.lines.get(index);
+            let name = named.map_or(self.title.as_str(), |line| line.reading.as_str());
+            if line.reading.units.format.names_states() {
+                return Err(format!("{name} is a state, which no line can draw."));
+            }
+            if line.reading.units.format != format {
+                return Err(format!("{name} has another unit than the line before it."));
+            }
+            let twice = |other: &NamedReading| {
+                other.reading.line == line.reading.line
+                    || (line.name.is_some() && other.name == line.name)
+            };
+            if lines[..index].iter().any(twice) {
+                return Err(format!("{name} repeats a line."));
+            }
+        }
+        let signed = lines.iter().any(|line| line.reading.signed());
+        if self.mirrored && (lines.len() != 2 || signed) {
+            return Err("A mirrored graph has two lines, neither below zero.".into());
+        }
+        Ok(Drawing::Lines {
+            lines,
+            mirrored: self.mirrored,
+        })
+    }
+
+    fn split(&self, reading: &str) -> Result<Split, String> {
+        let Some(measure) = measure_named(reading).filter(|measure| *measure < MEASURES.len())
+        else {
+            return Err(format!("No reading by App is called {reading}."));
+        };
+        let units = measure_units(measure);
+        let Some(whole) = self.whole.as_deref() else {
+            return Err("A graph by App names the reading of the whole Mac it adds up to.".into());
+        };
+        let whole = mac_reading(whole)?;
+        if whole.units.format != units.format {
+            return Err(format!(
+                "{reading} and the whole Mac's reading differ in unit."
+            ));
+        }
+        let apart = self.apart.unwrap_or(APART_MAX);
+        if apart == 0 || apart > APART_MAX {
+            return Err(format!("A graph draws 1 to {APART_MAX} Apps apart."));
+        }
+        if self.mirrored {
+            return Err("A graph by App is not mirrored.".into());
+        }
+        Ok(Split {
+            measure,
+            units,
+            apart,
+            whole,
+        })
+    }
+
+    fn facts(&self) -> Result<Vec<NamedReading>, String> {
+        if self.facts.len() > FACTS_MAX {
+            return Err(format!("A graph has at most {FACTS_MAX} facts."));
+        }
+        self.facts.iter().map(LineDescribed::named).collect()
+    }
+}
+
+impl LineDescribed {
+    fn named(&self) -> Result<NamedReading, String> {
+        let reading = mac_reading(&self.reading)?;
+        let name = match &self.name {
+            Some(name) => Some(name.clone()),
+            None if reading.level().is_some() => None,
+            None => Some(self.reading.clone()),
+        };
+        Ok(NamedReading { name, reading })
+    }
+}
+
+fn mac_reading(name: &str) -> Result<MacReading, String> {
+    MacReading::named(name).ok_or_else(|| {
+        if measure_named(name).is_some() {
+            format!("{name} is a reading of processes, which a graph splits by App.")
+        } else {
+            format!("No reading is called {name}.")
+        }
+    })
+}
+
+#[cfg(test)]
+#[path = "live_graphs_tests.rs"]
+mod tests;

@@ -130,7 +130,9 @@ mod the_layout {
         let under = |part: Part| {
             let placed = modules(size(px(1200.0), px(800.0)), part);
             let chart = placed[2].1;
-            let flow = placed.get(3).map(|(module, place)| (*module, place.row));
+            let flow = placed
+                .get(3)
+                .map(|(module, place)| (module.clone(), place.row));
             (chart.row + chart.rows, flow)
         };
 
@@ -144,11 +146,11 @@ mod the_layout {
         // Method: read the list's columns at three widths, and that both sides fill the board.
         let columns = |width| {
             let placed = modules(size(px(width), px(800.0)), Part::Memory);
-            let [(_, list), (_, answer), (chart, plot), (_, flow)] = placed[..] else {
+            let [(_, list), (_, answer), (chart, plot), (_, flow)] = &placed[..] else {
                 panic!("the page has four modules, not {}", placed.len());
             };
             assert_eq!(flow.columns, plot.columns);
-            assert_eq!(chart, Module::Chart(id::MEMORY));
+            assert_eq!(*chart, Module::Chart(id::MEMORY.into()));
             assert_eq!(list.columns + answer.columns, COLUMNS);
             assert_eq!(list.columns + plot.columns, COLUMNS);
             list.columns

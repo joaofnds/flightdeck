@@ -9,12 +9,13 @@ use gpui::{
 
 use super::super::board_view::{board_notice, module_heading};
 use crate::charts;
-use crate::live_board::{Format, MODULE_PADDING, Sort, ink};
+use crate::live_board::{MODULE_PADDING, Sort, ink};
 #[cfg(feature = "automation")]
 use crate::live_board::{Module, module_bounds};
+use crate::live_board_format::Format;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_simple::flow::{self, Band, Inner, Share};
-use crate::live_simple::{Heard, flow_note};
+use crate::live_simple::{Heard, flow_note, format_of};
 
 const TOP: f32 = 42.0;
 /// The bar each end of a band closes with, in the band's full color.
@@ -93,7 +94,7 @@ impl LiveDashboard {
         let bands = flow::bands(shares, &inner, (f32::from(room), part.calm()));
         let splits = bands.iter().any(|band| !band.inner.is_empty());
         let reaches = Reaches::of(module.width, splits);
-        let format = Format::of(part.chart());
+        let format = format_of(part);
         let programs = bands.iter().flat_map(|band| &band.inner);
         // The bands of a split App's programs leave where its reading ends.
         let gap = if splits { px(SPLIT_GAP) } else { px(0.0) };
@@ -153,7 +154,7 @@ impl LiveDashboard {
         let height = module_bounds(*place, self.viewport_size.width).size.height;
         let room = f32::from(height) - TOP - MODULE_PADDING;
         let (shares, inner) = self.simple_flow_shares(&lines, room);
-        let format = Format::of(part.chart());
+        let format = format_of(part);
         let said = |share: &Share| {
             serde_json::json!({
                 "name": share.name,

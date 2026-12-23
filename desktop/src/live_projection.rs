@@ -14,11 +14,10 @@ pub(crate) mod files_projection;
 pub use files_projection::{
     APP_LIST_MEASURES, APP_LIST_ROUTE, AppsPower, BesideLines, BoardApp, BoardRanks, BoardTable,
     COMPUTER_ROUTE, ChosenGroups, EVERYTHING_ROUTE, FILES_ROUTES, OVERVIEW_PLOT_PIXELS,
-    OwnersDrawn, Shown, app_display_name, app_measures_join, app_name, board_leader, board_measure,
-    board_ranked, files_point_index, files_point_seconds, measure_index, newest_end,
-    page_app_groups, page_app_measures, page_app_totals, page_apps, page_group_measures,
-    page_lines, page_panels, readout_app_measures, readout_lines, readout_summary,
-    readout_summary_of,
+    OwnersDrawn, Shown, app_display_name, app_measures_join, app_name, board_leader, board_ranked,
+    files_point_index, files_point_seconds, measure_index, newest_end, page_app_groups,
+    page_app_measures, page_app_totals, page_apps, page_group_measures, page_lines, page_panels,
+    readout_app_measures, readout_lines, readout_summary, readout_summary_of,
 };
 #[path = "live_resource_projection.rs"]
 mod resource_projection;
@@ -227,14 +226,14 @@ struct Coordinates {
 }
 
 struct Specification {
-    id: &'static str,
-    title: &'static str,
+    id: Cow<'static, str>,
+    title: Cow<'static, str>,
     unit: &'static str,
     lines: Vec<Reading>,
     maximum: Option<f32>,
     stack: bool,
     fill: f32,
-    help: &'static str,
+    help: Cow<'static, str>,
     /// The line of text under the legend, as the prototype gives the battery's power flow.
     caption: Option<&'static str>,
     /// How the chart draws on a board, none on a page of its own.
@@ -242,7 +241,7 @@ struct Specification {
 }
 
 struct Reading {
-    key: &'static str,
+    key: Cow<'static, str>,
     name: Cow<'static, str>,
     color: &'static str,
     divisor: f32,
@@ -577,8 +576,8 @@ fn panel<O: Observations + ?Sized>(
     let maximum = panel_maximum(specification, &lines);
 
     Ok(Panel {
-        id: specification.id.to_owned(),
-        title: specification.title.to_owned(),
+        id: specification.id.clone().into_owned(),
+        title: specification.title.clone().into_owned(),
         unit: specification.unit.to_owned(),
         kind: "line".to_owned(),
         lines,
@@ -695,37 +694,42 @@ fn panel_reading_value(reading: &Reading, point: &Value) -> Result<Option<f32>, 
 
     let source = reading.resource.map_or(point, |resource| &point[resource]);
     let value = match reading.channel {
-        Some(channel) => &source[reading.key][channel],
-        None => &source[reading.key],
+        Some(channel) => &source[reading.key.as_ref()][channel],
+        None => &source[reading.key.as_ref()],
     };
 
     resource_projection::value(reading, value)
 }
 
 fn specification(
-    id: &'static str,
-    title: &'static str,
+    id: impl Into<Cow<'static, str>>,
+    title: impl Into<Cow<'static, str>>,
     unit: &'static str,
     lines: Vec<Reading>,
 ) -> Specification {
     Specification {
-        id,
-        title,
+        id: id.into(),
+        title: title.into(),
         unit,
         lines,
         maximum: None,
         stack: false,
         fill: 0.18,
-        help: "Recorded readings over the range shown. Unavailable intervals remain gaps.",
+        help: "Recorded readings over the range shown. Unavailable intervals remain gaps.".into(),
         caption: None,
         board: None,
     }
 }
 
-fn reading(key: &'static str, name: &'static str, color: &'static str, divisor: f32) -> Reading {
+fn reading(
+    key: impl Into<Cow<'static, str>>,
+    name: impl Into<Cow<'static, str>>,
+    color: &'static str,
+    divisor: f32,
+) -> Reading {
     Reading {
-        key,
-        name: Cow::Borrowed(name),
+        key: key.into(),
+        name: name.into(),
         color,
         divisor,
         negative: false,
@@ -758,7 +762,8 @@ fn cpu(
     let mut specification = specification("live-cpu", "CPU activity", "%", lines);
     specification.maximum = Some(100.0);
     specification.help = "Busy scheduler ticks divided by total ticks across logical CPUs. \
-        Each level averages its own CPUs, as macOS groups them.";
+        Each level averages its own CPUs, as macOS groups them."
+        .into();
     specification
 }
 
@@ -780,7 +785,8 @@ fn cpu_temperature() -> Specification {
     );
     specification.maximum = Some(125.0);
     specification.help = "The highest temperature the CPU core sensors report at each tick. \
-        A second without a reading leaves a gap.";
+        A second without a reading leaves a gap."
+        .into();
     specification
 }
 
@@ -799,7 +805,8 @@ fn frequency(levels: Option<&[PerformanceLevel; 2]>) -> Specification {
         weighting each clock state macOS reports by the time the cores spent in it. The clock \
         of each state comes from the power manager's own tables. macOS changes clock states as \
         the work changes. Each point averages active readings only. A whole interval with \
-        no active reading leaves a gap. A missed tick breaks the line.";
+        no active reading leaves a gap. A missed tick breaks the line."
+        .into();
     specification
 }
 
@@ -823,7 +830,8 @@ fn load_average() -> Specification {
     specification.fill = 0.0;
     specification.help = "Work running or waiting for a CPU, averaged by macOS over 1, 5 and \
         15 minutes. Above the dashed core count, work waits for a core. The collector reads it \
-        each tick, so a second it did not collect has no reading.";
+        each tick, so a second it did not collect has no reading."
+        .into();
     specification
 }
 
@@ -844,7 +852,8 @@ fn open_files() -> Specification {
     );
     specification.help = "File entries open across the system and their share of the \
         kernel's limit. The collector reads them each tick, so a second it did not collect \
-        has no reading.";
+        has no reading."
+        .into();
     specification
 }
 
@@ -953,7 +962,8 @@ fn gpu_memory() -> Specification {
     );
     specification.help = "The unified memory the GPU driver reports. In use is the memory \
         GPU work holds now, and allocated is what the driver has set aside for it. The GPU \
-        shares RAM with the CPU, so this memory also counts in the Mac's memory in use.";
+        shares RAM with the CPU, so this memory also counts in the Mac's memory in use."
+        .into();
     specification
 }
 
@@ -1004,7 +1014,8 @@ fn gpu_driver() -> Specification {
     specification.maximum = Some(100.0);
     specification.help = "The GPU driver reports utilization for the device, renderer and \
         tiler. These percentages can overlap. Busy on the GPU activity chart measures \
-        active time independently through IOReport.";
+        active time independently through IOReport."
+        .into();
     specification
 }
 
@@ -1022,7 +1033,8 @@ fn gpu_temperature() -> Specification {
     );
     specification.maximum = Some(125.0);
     specification.help = "The highest temperature the GPU sensors report at each tick. \
-        A second without a reading leaves a gap.";
+        A second without a reading leaves a gap."
+        .into();
     specification
 }
 
@@ -1079,7 +1091,8 @@ fn soc_temperature() -> Specification {
         vec![reading("soc_celsius", "SoC sensor", "#f2495c", 1.0)],
     );
     specification.help = "The highest temperature the SoC sensors report at each tick. \
-        A second without a reading leaves a gap.";
+        A second without a reading leaves a gap."
+        .into();
     specification
 }
 
@@ -1122,7 +1135,8 @@ fn power_breakdown() -> Specification {
     specification.help = "SoC and rest of system is system power minus GPU power, \
         not independently measured CPU power. The remainder requires both readings; \
         GPU retains its own availability. The sources have different measurement scopes, \
-        so a negative remainder is preserved. The headline sums both available components.";
+        so a negative remainder is preserved. The headline sums both available components."
+        .into();
 
     specification
 }
@@ -1170,7 +1184,8 @@ fn fan_specification(channel_count: usize) -> Result<Specification, String> {
     let mut specification = specification(FANS_ID, "Fan speed", "rpm", lines);
     specification.help = "SMC channels retain their numeric indices, without physical-side \
         attribution. Zero means measured stopped; unavailable channels remain gaps. \
-        Channel count can change between observations.";
+        Channel count can change between observations."
+        .into();
 
     Ok(specification)
 }
@@ -1320,7 +1335,7 @@ fn pressure_state(value: Option<f32>) -> Option<f32> {
 
 fn overview(levels: Option<&[PerformanceLevel; 2]>) -> Vec<Specification> {
     let mut network = network_throughput();
-    network.title = "Network throughput";
+    network.title = "Network throughput".into();
     let mut result = vec![
         cpu(levels, cpu_level_name),
         gpu_activity(),
@@ -1370,7 +1385,8 @@ fn correlation() -> Specification {
     specification.help = "CPU and GPU activity, whole-machine power, SoC temperature and the \
         mean speed of the measured fans at the same recorded times. Power and temperature \
         have their own axes. Reading them together helps investigate a workload, and does not \
-        show that one reading caused another.";
+        show that one reading caused another."
+        .into();
 
     specification
 }
@@ -1469,7 +1485,8 @@ fn memory_paging() -> Specification {
     specification.help = "Page-ins count memory pages brought in from disk, including app \
         code, and are not limited to swap. Compression and decompression count pages per \
         second too. Pages are not converted to bytes. \
-        Unavailable counter intervals remain gaps.";
+        Unavailable counter intervals remain gaps."
+        .into();
 
     specification
 }
@@ -1500,7 +1517,7 @@ fn memory_swap_flow() -> Specification {
             swap_out,
         ],
     );
-    specification.help = "Bytes read from and written to swap on disk each second.";
+    specification.help = "Bytes read from and written to swap on disk each second.".into();
 
     specification
 }
@@ -1569,7 +1586,7 @@ fn app_specifications() -> Vec<Specification> {
         "MB/s",
         vec![reading("disk_io_bps", "Disk I/O", "#fade2a", 1_000_000.0)],
     );
-    disk.help = APP_DISK_HELP;
+    disk.help = APP_DISK_HELP.into();
     vec![
         specification(
             "live-app-cpu",

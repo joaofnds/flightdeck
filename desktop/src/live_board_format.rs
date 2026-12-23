@@ -1,0 +1,263 @@
+//! How a board says a reading in as few characters as it can, and where the axis of a chart of such
+//! readings may end.
+use num_traits::ToPrimitive;
+
+use crate::charts::board::Limit;
+use crate::live_thermal_pressure::thermal_pressure_level_text;
+use crate::live_views::pressure_level_text;
+
+/// How a chart's readings read, each given in the chart's own unit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Format {
+    Cores,
+    Gigabytes,
+    Swap,
+    /// Bytes a second, given in megabytes.
+    Rate,
+    Watts,
+    Percent,
+    Degrees,
+    Clock,
+    Fans,
+    Load,
+    /// Events a second.
+    Events,
+    Milliseconds,
+    Count,
+    MemoryPressure,
+    ThermalPressure,
+    Charging,
+}
+
+impl Format {
+    /// The unit the chart's data table gives each reading in.
+    pub(crate) const fn unit(self) -> &'static str {
+        match self {
+            Self::Cores => "cores",
+            Self::Gigabytes | Self::Swap => "GB",
+            Self::Rate => "MB/s",
+            Self::Watts => "W",
+            Self::Percent => "%",
+            Self::Degrees => "°",
+            Self::Clock => "GHz",
+            Self::Fans => "rpm",
+            Self::Events => "/s",
+            Self::Milliseconds => "ms",
+            Self::Load
+            | Self::Count
+            | Self::MemoryPressure
+            | Self::ThermalPressure
+            | Self::Charging => "",
+        }
+    }
+
+    /// The limits a chart of these readings prefers over a round one, lowest first.
+    pub(crate) const fn limits(self) -> &'static [Limit] {
+        const PERCENT: &[Limit] = &[
+            Limit::of(10.0, 5.0),
+            Limit::of(20.0, 10.0),
+            Limit::of(40.0, 20.0),
+            Limit::of(100.0, 50.0),
+        ];
+        const DEGREES: &[Limit] = &[Limit::of(120.0, 40.0)];
+        const CLOCK: &[Limit] = &[Limit::of(5.0, 2.5)];
+        const FANS: &[Limit] = &[Limit::of(4000.0, 2000.0), Limit::of(8000.0, 4000.0)];
+        match self {
+            Self::Percent => PERCENT,
+            Self::Degrees => DEGREES,
+            Self::Clock => CLOCK,
+            Self::Fans => FANS,
+            _ => &[],
+        }
+    }
+
+    /// The lowest a chart of these readings may end, so an idle Mac's small changes don't fill
+    /// it.
+    pub(crate) const fn top_min(self) -> f32 {
+        match self {
+            Self::Cores | Self::Gigabytes | Self::Swap | Self::Milliseconds => 1.0,
+            Self::Rate | Self::Watts | Self::Load | Self::Count => 10.0,
+            Self::Events => 100.0,
+            _ => 0.0,
+        }
+    }
+
+    /// Whether the readings name states, which no line can draw.
+    pub(crate) const fn names_states(self) -> bool {
+        matches!(
+            self,
+            Self::MemoryPressure | Self::ThermalPressure | Self::Charging
+        )
+    }
+
+    /// The reading with its unit, as a module's heading and a tooltip give it.
+    pub(crate) fn reading(self, value: Option<f32>) -> String {
+        let Some(value) = value else {
+            return "No reading".into();
+        };
+        match self {
+            Self::Cores => with_cores(&cores(value)),
+            Self::Swap if value == 0.0 => "None used".into(),
+            Self::Gigabytes | Self::Swap => format!("{} GB", number(value)),
+            Self::Rate => rate(value),
+            Self::Watts => format!("{} W", number(value)),
+            Self::Percent => format!("{}%", number(value)),
+            Self::Degrees => format!("{} °C", whole(value)),
+            Self::Clock => format!("{value:.1} GHz"),
+            Self::Fans if value == 0.0 => "Off".into(),
+            Self::Fans => format!("{} rpm", whole(value)),
+            Self::Load => format!("{value:.1}"),
+            Self::Events => format!("{}/s", count(value)),
+            Self::Milliseconds => format!("{} ms", number(value)),
+            Self::Count => count(value),
+            Self::MemoryPressure => pressure_level_text(value.to_u64()).to_lowercase(),
+            Self::ThermalPressure => thermal_pressure_level_text(value.to_u64()).to_lowercase(),
+            Self::Charging if value == 0.0 => "no".into(),
+            Self::Charging => "yes".into(),
+        }
+    }
+
+    /// The reading as the row under a chart gives it.
+    pub(crate) fn fact(self, value: Option<f32>) -> String {
+        match (self, value) {
+            (_, None) => "–".into(),
+            (Self::Gigabytes | Self::Swap, Some(0.0)) => "none".into(),
+            _ => self.reading(value),
+        }
+    }
+
+    /// The reading as short as a key can give it, without the unit where the chart's axis has it.
+    pub(crate) fn short(self, value: Option<f32>) -> String {
+        let Some(value) = value else {
+            return "–".into();
+        };
+        match self {
+            Self::Cores => cores(value),
+            Self::Gigabytes => number(value),
+            Self::Degrees => format!("{}°", whole(value)),
+            Self::Clock => format!("{value:.1}"),
+            _ => self.reading(Some(value)),
+        }
+    }
+
+    /// A limit of the chart's axis. Only the outermost one carries the unit.
+    pub(crate) fn limit(self, value: f32, outermost: bool) -> String {
+        let value = value.abs();
+        if !outermost || value == 0.0 {
+            return trimmed(value);
+        }
+        match self {
+            Self::Cores => with_cores(&trimmed(value)),
+            Self::Gigabytes | Self::Swap => format!("{} GB", trimmed(value)),
+            Self::Rate => rate(value),
+            Self::Watts => format!("{} W", trimmed(value)),
+            Self::Percent => format!("{}%", trimmed(value)),
+            Self::Degrees => format!("{}°", trimmed(value)),
+            Self::Clock => format!("{} GHz", trimmed(value)),
+            Self::Fans | Self::Load => trimmed(value),
+            Self::Events => format!("{}/s", count(value)),
+            Self::Milliseconds => format!("{} ms", trimmed(value)),
+            Self::Count => count(value),
+            Self::MemoryPressure | Self::ThermalPressure | Self::Charging => {
+                unreachable!("no axis measures a state")
+            }
+        }
+    }
+}
+
+/// `value` to one decimal under ten and whole above it. A small reading is not a zero, so it
+/// says so.
+pub(crate) fn number(value: f32) -> String {
+    if value == 0.0 {
+        return "0".into();
+    }
+    if value.abs() < 0.05 {
+        return "<0.1".into();
+    }
+    if value.abs() < 9.95 {
+        return format!("{value:.1}");
+    }
+    whole(value)
+}
+
+/// Cores keep their decimal past ten, since a tenth of a core is a program's work.
+fn cores(value: f32) -> String {
+    if value < 9.95 {
+        return number(value);
+    }
+    let text = format!("{value:.1}");
+    text.strip_suffix(".0").map_or(text.clone(), str::to_owned)
+}
+
+fn with_cores(count: &str) -> String {
+    let unit = if count == "1" { "core" } else { "cores" };
+    format!("{count} {unit}")
+}
+
+/// An axis's limit, which is round, so it shows the decimal it has and no other.
+fn trimmed(value: f32) -> String {
+    if value >= 1000.0 {
+        return whole(value);
+    }
+    let text = format!("{value:.2}");
+    text.trim_end_matches('0').trim_end_matches('.').into()
+}
+
+pub(crate) fn whole(value: f32) -> String {
+    let Some(rounded) = value.round().to_i64() else {
+        return "–".into();
+    };
+    let digits = rounded.unsigned_abs().to_string();
+    let mut text = String::with_capacity(digits.len() + digits.len() / 3 + 1);
+    if rounded < 0 {
+        text.push('−');
+    }
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
+}
+
+fn count(value: f32) -> String {
+    if value > 0.0 && value < 0.5 {
+        return "<1".into();
+    }
+    if value < 9950.0 {
+        return whole(value);
+    }
+    if value < 999_500.0 {
+        return format!("{}k", whole(value / 1000.0));
+    }
+    let (value, suffix) = if value < 999.5e6 {
+        (value / 1e6, "M")
+    } else {
+        (value / 1e9, "G")
+    };
+    let text = format!("{value:.1}");
+    format!("{}{suffix}", text.strip_suffix(".0").unwrap_or(&text))
+}
+
+fn rate(megabytes: f32) -> String {
+    format!("{}/s", decimal_bytes(megabytes))
+}
+
+/// Bytes counted in powers of ten, as disks and networks are, given in megabytes.
+pub(crate) fn decimal_bytes(megabytes: f32) -> String {
+    if megabytes == 0.0 {
+        return "0 KB".into();
+    }
+    if megabytes < 0.95 {
+        return format!("{} KB", whole((megabytes * 1000.0).max(1.0)));
+    }
+    if megabytes < 1000.0 {
+        return format!("{} MB", number(megabytes));
+    }
+    format!("{} GB", number(megabytes / 1000.0))
+}
+
+#[cfg(test)]
+#[path = "live_board_format_tests.rs"]
+mod tests;

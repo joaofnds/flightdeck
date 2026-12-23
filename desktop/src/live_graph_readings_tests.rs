@@ -1,0 +1,85 @@
+use recording_files::lines::{CpuLevel, LINE_CODES_COUNT, Line, LoadWindow};
+use recording_files::summary::{MEASURES_ALL, measure};
+
+use super::{MacReading, measure_units};
+use crate::live_board_format::Format;
+
+/// What a reading of each number would be called where only the files name it.
+fn named(name: &str) -> Option<Line> {
+    MacReading::named(name).map(|reading| reading.line)
+}
+
+#[test]
+fn a_reading_is_named_by_its_key() {
+    // Goal: a description reaches a whole-Mac reading by its key alone.
+    // Method: name one no device holds.
+    assert_eq!(named("network_rx_bps"), Some(Line::NetworkReceived));
+}
+
+#[test]
+fn a_reading_of_a_device_is_named_after_it() {
+    // Goal: two devices can each have a reading of one key.
+    // Method: name one of the disks and one of the battery.
+    assert_eq!(named("storage.read_bps"), Some(Line::DiskRead));
+    assert_eq!(named("battery.power_watts"), Some(Line::BatteryPower));
+}
+
+#[test]
+fn one_of_several_readings_is_named_by_its_number() {
+    // Goal: a description picks one load average, level or fan.
+    // Method: name one of each.
+    assert_eq!(
+        named("load_average.1"),
+        Some(Line::LoadAverage(LoadWindow::Five))
+    );
+    assert_eq!(
+        named("cpu_level_ghz.0"),
+        Some(Line::CpuLevelFrequency(CpuLevel::Fastest))
+    );
+    assert_eq!(named("fan_rpm.3"), Some(Line::FanSpeed(3)));
+}
+
+#[test]
+fn a_name_that_only_looks_like_one_names_nothing() {
+    // Goal: a wrong name is never taken for another reading.
+    // Method: name a reading with no key, no such number, a number too many, and a wrong device.
+    for name in [
+        "",
+        "storage",
+        "load_average",
+        "load_average.3",
+        "network_rx_bps.0",
+        "battery.read_bps",
+        "storage.read_bps.0",
+    ] {
+        assert_eq!(named(name), None, "{name}");
+    }
+}
+
+#[test]
+fn every_reading_has_a_unit_a_graph_can_give() {
+    // Goal: no reading a description can name stops the app for want of a unit.
+    // Method: ask for the unit of every whole-Mac line and every process reading.
+    let codes = 0..=u16::MAX;
+    let lines: Vec<_> = codes.filter_map(|code| Line::of(code, 0)).collect();
+    assert_eq!(lines.len(), LINE_CODES_COUNT);
+
+    for line in lines {
+        assert!(super::line_units(line).divisor > 0.0, "{line:?}");
+    }
+    for index in 0..MEASURES_ALL {
+        let units = measure_units(index);
+        assert!(units.divisor > 0.0, "{}", measure(index).name);
+        assert!(!units.format.names_states(), "{}", measure(index).name);
+    }
+}
+
+#[test]
+fn a_battery_reads_against_a_full_one() {
+    // Goal: a battery at 9% never fills its graph.
+    // Method: compare where the axis of its charge may end with that of any other share.
+    let charge = MacReading::named("battery.charge_percent").unwrap();
+
+    assert!((charge.units.top_min - 100.0).abs() < f32::EPSILON);
+    assert_eq!(charge.units.format, Format::Percent);
+}

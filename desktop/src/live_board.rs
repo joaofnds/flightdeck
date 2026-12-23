@@ -1,9 +1,9 @@
-//! The board's layout, colors and number formats. A board shows the whole Mac on one page, so
-//! its modules stand close together, and each says its reading in as few characters as it can.
-use gpui::{Bounds, Pixels, point, px, size};
+//! The board's layout and colors, and the columns of its table. A board shows the whole Mac on
+//! one page, so its modules stand close together.
+use gpui::{Bounds, Pixels, SharedString, point, px, size};
 use num_traits::ToPrimitive;
 
-use crate::live_board_ids as id;
+use crate::live_board_format::{Format, decimal_bytes, number, whole};
 use crate::live_projection::BoardApp;
 
 /// The colors of a board. Color names an App or a direction, so the board itself takes none.
@@ -32,10 +32,10 @@ const FLOW_WIDTH: f32 = 1000.0;
 const FLOW_TABLE_ROWS: u16 = 12;
 
 /// What one module shows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Module {
     /// The chart of that id.
-    Chart(&'static str),
+    Chart(SharedString),
     Apps,
     /// The Simple page's list of the Mac's parts.
     Parts,
@@ -65,34 +65,29 @@ pub(crate) const fn place(column: u16, row: u16, columns: u16, rows: u16) -> Pla
     }
 }
 
-const EVERYTHING: [Placed; 16] = [
-    (Module::Chart(id::CPU), place(0, 0, 7, 12)),
-    (Module::Apps, place(7, 0, 5, 18)),
-    (Module::Chart(id::MEMORY), place(0, 12, 4, 6)),
-    (Module::Chart(id::POWER), place(4, 12, 3, 6)),
-    (Module::Chart(id::DISK), place(0, 18, 3, 5)),
-    (Module::Chart(id::NETWORK), place(3, 18, 3, 5)),
-    (Module::Chart(id::GRAPHICS), place(6, 18, 3, 5)),
-    (Module::Chart(id::TEMPERATURE), place(9, 18, 3, 5)),
-    (Module::Chart(id::CLOCK), place(0, 23, 3, 5)),
-    (Module::Chart(id::FANS), place(3, 23, 3, 5)),
-    (Module::Chart(id::LOAD), place(6, 23, 3, 5)),
-    (Module::Chart(id::OPERATIONS), place(9, 23, 3, 5)),
-    (Module::Chart(id::BATTERY), place(0, 28, 3, 5)),
-    (Module::Chart(id::SWAP), place(3, 28, 3, 5)),
-    (Module::Chart(id::PAGE_INS), place(6, 28, 3, 5)),
-    (Module::Chart(id::PACKETS), place(9, 28, 3, 5)),
-];
+impl Place {
+    pub(crate) fn overlaps(self, other: Self) -> bool {
+        self.column < other.column + other.columns
+            && other.column < self.column + self.columns
+            && self.row < other.row + other.rows
+            && other.row < self.row + self.rows
+    }
+}
 
-/// The board's modules in a window `width` wide.
-pub(crate) fn modules(width: Pixels) -> Vec<Placed> {
+/// Whether a module at `place` has room to name its lines apart from its heading.
+pub(crate) fn tall(place: Place) -> bool {
+    f32::from(place.rows) * ROW_PITCH - GAP >= KEY_HEIGHT_MIN
+}
+
+/// The `wide` board's modules in a window `width` wide.
+pub(crate) fn modules(wide: &[Placed], width: Pixels) -> Vec<Placed> {
     if width >= px(FLOW_WIDTH) {
-        return EVERYTHING.into();
+        return wide.to_vec();
     }
 
-    let mut placed = Vec::with_capacity(EVERYTHING.len());
+    let mut placed = Vec::with_capacity(wide.len());
     let (mut column, mut row, mut tallest) = (0, 0, 0);
-    for (module, wide) in EVERYTHING {
+    for (module, wide) in wide {
         let columns = if wide.columns > COLUMNS / 3 {
             COLUMNS
         } else {
@@ -106,7 +101,7 @@ pub(crate) fn modules(width: Pixels) -> Vec<Placed> {
             row += tallest;
             (column, tallest) = (0, 0);
         }
-        placed.push((module, place(column, row, columns, rows)));
+        placed.push((module.clone(), place(column, row, columns, rows)));
         column += columns;
         tallest = tallest.max(rows);
     }
@@ -261,181 +256,6 @@ pub(crate) fn name_width_max(widths: &[f32], room: f32) -> f32 {
         left -= width;
     }
     room
-}
-
-/// How a chart's readings read, each given in the chart's own unit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Format {
-    Cores,
-    Gigabytes,
-    Swap,
-    /// Bytes a second, given in megabytes.
-    Rate,
-    Watts,
-    Percent,
-    Degrees,
-    Clock,
-    Fans,
-    Load,
-    /// Events a second.
-    Events,
-}
-
-impl Format {
-    pub(crate) fn of(chart: &str) -> Self {
-        match chart {
-            id::CPU => Self::Cores,
-            id::MEMORY => Self::Gigabytes,
-            id::SWAP => Self::Swap,
-            id::DISK | id::NETWORK => Self::Rate,
-            id::POWER => Self::Watts,
-            id::GRAPHICS | id::BATTERY => Self::Percent,
-            id::TEMPERATURE => Self::Degrees,
-            id::CLOCK => Self::Clock,
-            id::FANS => Self::Fans,
-            id::LOAD => Self::Load,
-            id::OPERATIONS | id::PACKETS | id::PAGE_INS => Self::Events,
-            _ => unreachable!("a board draws no chart {chart}"),
-        }
-    }
-
-    /// The reading with its unit, as a module's heading and a tooltip give it.
-    pub(crate) fn reading(self, value: Option<f32>) -> String {
-        let Some(value) = value else {
-            return "No reading".into();
-        };
-        match self {
-            Self::Cores => with_cores(&cores(value)),
-            Self::Swap if value == 0.0 => "None used".into(),
-            Self::Gigabytes | Self::Swap => format!("{} GB", number(value)),
-            Self::Rate => rate(value),
-            Self::Watts => format!("{} W", number(value)),
-            Self::Percent => format!("{}%", number(value)),
-            Self::Degrees => format!("{} °C", whole(value)),
-            Self::Clock => format!("{value:.1} GHz"),
-            Self::Fans if value == 0.0 => "Off".into(),
-            Self::Fans => format!("{} rpm", whole(value)),
-            Self::Load => format!("{value:.1}"),
-            Self::Events => format!("{}/s", count(value)),
-        }
-    }
-
-    /// The reading as short as a key can give it, without the unit where the chart's axis has it.
-    pub(crate) fn short(self, value: Option<f32>) -> String {
-        let Some(value) = value else {
-            return "–".into();
-        };
-        match self {
-            Self::Cores => cores(value),
-            Self::Gigabytes => number(value),
-            Self::Degrees => format!("{}°", whole(value)),
-            Self::Clock => format!("{value:.1}"),
-            _ => self.reading(Some(value)),
-        }
-    }
-
-    /// A limit of the chart's axis. Only the outermost one carries the unit.
-    pub(crate) fn limit(self, value: f32, outermost: bool) -> String {
-        let value = value.abs();
-        if !outermost || value == 0.0 {
-            return trimmed(value);
-        }
-        match self {
-            Self::Cores => with_cores(&trimmed(value)),
-            Self::Gigabytes | Self::Swap => format!("{} GB", trimmed(value)),
-            Self::Rate => rate(value),
-            Self::Watts => format!("{} W", trimmed(value)),
-            Self::Percent => format!("{}%", trimmed(value)),
-            Self::Degrees => format!("{}°", trimmed(value)),
-            Self::Clock => format!("{} GHz", trimmed(value)),
-            Self::Fans | Self::Load => trimmed(value),
-            Self::Events => format!("{}/s", count(value)),
-        }
-    }
-}
-
-/// `value` to one decimal under ten and whole above it. A small reading is not a zero, so it
-/// says so.
-fn number(value: f32) -> String {
-    if value == 0.0 {
-        return "0".into();
-    }
-    if value.abs() < 0.05 {
-        return "<0.1".into();
-    }
-    if value.abs() < 9.95 {
-        return format!("{value:.1}");
-    }
-    whole(value)
-}
-
-/// Cores keep their decimal past ten, since a tenth of a core is a program's work.
-fn cores(value: f32) -> String {
-    if value < 9.95 {
-        return number(value);
-    }
-    let text = format!("{value:.1}");
-    text.strip_suffix(".0").map_or(text.clone(), str::to_owned)
-}
-
-fn with_cores(count: &str) -> String {
-    let unit = if count == "1" { "core" } else { "cores" };
-    format!("{count} {unit}")
-}
-
-/// An axis's limit, which is round, so it shows the decimal it has and no other.
-fn trimmed(value: f32) -> String {
-    if value >= 1000.0 {
-        return whole(value);
-    }
-    let text = format!("{value:.2}");
-    text.trim_end_matches('0').trim_end_matches('.').into()
-}
-
-fn whole(value: f32) -> String {
-    let Some(rounded) = value.round().to_i64() else {
-        return "–".into();
-    };
-    let digits = rounded.unsigned_abs().to_string();
-    let mut text = String::with_capacity(digits.len() + digits.len() / 3 + 1);
-    if rounded < 0 {
-        text.push('−');
-    }
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            text.push(',');
-        }
-        text.push(digit);
-    }
-    text
-}
-
-fn count(value: f32) -> String {
-    if value > 0.0 && value < 0.5 {
-        return "<1".into();
-    }
-    if value < 9950.0 {
-        return whole(value);
-    }
-    format!("{}k", whole(value / 1000.0))
-}
-
-fn rate(megabytes: f32) -> String {
-    format!("{}/s", decimal_bytes(megabytes))
-}
-
-/// Bytes counted in powers of ten, as disks and networks are, given in megabytes.
-pub(crate) fn decimal_bytes(megabytes: f32) -> String {
-    if megabytes == 0.0 {
-        return "0 KB".into();
-    }
-    if megabytes < 0.95 {
-        return format!("{} KB", whole((megabytes * 1000.0).max(1.0)));
-    }
-    if megabytes < 1000.0 {
-        return format!("{} MB", number(megabytes));
-    }
-    format!("{} GB", number(megabytes / 1000.0))
 }
 
 /// Bytes counted in powers of two, as memory is.

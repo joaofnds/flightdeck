@@ -18,7 +18,8 @@ pub(super) fn battery() -> Vec<Specification> {
     );
     charge.maximum = Some(100.0);
     charge.help = "Charge as a share of reported full capacity. The recorded controller reading \
-        is held for at most 60 seconds in the same run and boot. Missing readings remain gaps.";
+        is held for at most 60 seconds in the same run and boot. Missing readings remain gaps."
+        .into();
     let mut flow = specification(
         "live-battery-flow",
         "Battery power flow",
@@ -31,7 +32,8 @@ pub(super) fn battery() -> Vec<Specification> {
         })],
     );
     flow.help = "Positive is power into the battery; negative is discharge. Derived from \
-        controller current and voltage. Adapter rating is separate from measured battery flow.";
+        controller current and voltage. Adapter rating is separate from measured battery flow."
+        .into();
     flow.caption = Some("Positive is charging; negative is discharge.");
     let charging = specification(
         "live-battery-charging",
@@ -150,7 +152,8 @@ pub(super) fn throughput() -> Specification {
     );
     result.help = "Bytes transferred by physical block devices per second. Writes are mirrored \
         below zero; inspected values remain positive. Disk images are excluded. Totals require \
-        complete matching devices and valid counter pairs for every device.";
+        complete matching devices and valid counter pairs for every device."
+        .into();
     result
 }
 
@@ -187,7 +190,7 @@ fn storage_pair(pair: &StoragePair) -> Specification {
     });
     write.negative = pair.mirrored;
     let mut result = specification(pair.id, pair.title, pair.unit, vec![read, write]);
-    result.help = pair.help;
+    result.help = pair.help.into();
     result
 }
 

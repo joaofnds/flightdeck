@@ -1,0 +1,218 @@
+use serde_json::{Value, json};
+
+use super::{Dashboard, Drawing, Graph, shipped};
+use crate::live_board::{Module, place};
+use crate::live_board_ids as id;
+
+/// A dashboard of `graphs`, the first at its top left.
+fn described(graphs: &[Value]) -> Dashboard {
+    let text = json!({
+        "graphs": graphs,
+        "modules": [{"show": graphs[0]["id"], "column": 0, "row": 0, "columns": 6, "rows": 5}],
+    });
+    Dashboard::described(&text.to_string()).unwrap()
+}
+
+fn drawing(graph: &Value) -> Drawing {
+    described(std::slice::from_ref(graph))
+        .graphs
+        .remove(0)
+        .drawing
+}
+
+#[track_caller]
+fn assert_refused(graph: &Value, reason: &str) {
+    assert_eq!(drawing(graph), Drawing::Refused(reason.into()));
+}
+
+fn names(graph: &Graph) -> Vec<Option<&str>> {
+    let Drawing::Lines { lines, .. } = &graph.drawing else {
+        panic!("{} draws no lines of the whole Mac", graph.id);
+    };
+    lines.iter().map(|line| line.name.as_deref()).collect()
+}
+
+#[test]
+fn every_graph_flightdeck_ships_draws() {
+    // Goal: a slip in the shipped description never reaches the user as an empty graph.
+    // Method: read what each of its graphs draws.
+    for graph in &shipped().graphs {
+        assert!(
+            !matches!(graph.drawing, Drawing::Refused(_)),
+            "{}: {:?}",
+            graph.id,
+            graph.drawing
+        );
+    }
+    assert_eq!(shipped().graphs.len(), 15);
+}
+
+#[test]
+fn every_graph_flightdeck_ships_has_a_place() {
+    // Goal: no shipped graph is described and then forgotten.
+    // Method: compare the graphs with the modules, one of which is the table of Apps.
+    let shipped = shipped();
+    let placed: Vec<_> = shipped.modules.iter().map(|(module, _)| module).collect();
+
+    for graph in &shipped.graphs {
+        assert!(placed.contains(&&Module::Chart(graph.id.clone().into())));
+    }
+    assert!(placed.contains(&&Module::Apps));
+    assert_eq!(placed.len(), shipped.graphs.len() + 1);
+}
+
+#[test]
+fn only_the_processor_graph_is_tall_enough_to_label_its_steps() {
+    // Goal: a graph's place alone says how much of its axis it labels.
+    // Method: list the shipped graphs whose modules are tall.
+    let tall = shipped().graphs.iter().filter(|graph| graph.tall);
+
+    assert_eq!(tall.map(|graph| &graph.id).collect::<Vec<_>>(), [id::CPU]);
+}
+
+#[test]
+fn a_graph_of_one_reading_names_its_line_after_itself() {
+    // Goal: one reading takes a title and a name and nothing else.
+    // Method: describe one.
+    let graph = json!({"id": "a", "title": "Free memory", "reading": "memory_free_bytes"});
+
+    assert_eq!(names(&described(&[graph]).graphs[0]), [Some("Free memory")]);
+}
+
+#[test]
+fn the_mac_names_its_own_performance_levels() {
+    // Goal: a description made on one Mac names the levels of another as that Mac does.
+    // Method: describe a line of each level without a name.
+    let graph = json!({
+        "id": "a",
+        "title": "Clock",
+        "lines": [{"reading": "cpu_level_ghz.0"}, {"reading": "cpu_level_ghz.1"}],
+    });
+
+    assert_eq!(names(&described(&[graph]).graphs[0]), [None, None]);
+}
+
+#[test]
+fn a_graph_of_no_known_reading_leaves_the_others_drawn() {
+    // Goal: a wrong name costs its own graph and no other.
+    // Method: describe a graph of a reading nobody records beside one that is right.
+    let dashboard = described(&[
+        json!({"id": "a", "title": "Page errors", "reading": "page_errors"}),
+        json!({"id": "b", "title": "Swap", "reading": "swap_used_bytes"}),
+    ]);
+
+    assert_eq!(
+        dashboard.graphs[0].drawing,
+        Drawing::Refused("No reading is called page_errors.".into())
+    );
+    assert_eq!(dashboard.graphs[0].title, "Page errors");
+    assert_eq!(names(&dashboard.graphs[1]), [Some("Swap")]);
+}
+
+#[test]
+fn a_graph_of_no_known_process_reading_says_so() {
+    assert_refused(
+        &json!({"id": "a", "title": "A", "reading": "page_errors", "by": "app"}),
+        "No reading by App is called page_errors.",
+    );
+}
+
+#[test]
+fn a_process_reading_without_a_split_says_what_it_lacks() {
+    assert_refused(
+        &json!({"id": "a", "title": "A", "reading": "cpu_ns"}),
+        "cpu_ns is a reading of processes, which a graph splits by App.",
+    );
+}
+
+#[test]
+fn a_state_is_not_a_line() {
+    assert_refused(
+        &json!({"id": "a", "title": "A", "reading": "pressure"}),
+        "A is a state, which no line can draw.",
+    );
+}
+
+#[test]
+fn lines_of_two_units_share_no_graph() {
+    assert_refused(
+        &json!({
+            "id": "a",
+            "title": "A",
+            "lines": [{"reading": "cpu_celsius"}, {"reading": "fan_mean_rpm"}],
+        }),
+        "fan_mean_rpm has another unit than the line before it.",
+    );
+}
+
+#[test]
+fn a_line_drawn_twice_says_which() {
+    assert_refused(
+        &json!({
+            "id": "a",
+            "title": "A",
+            "lines": [{"reading": "cpu_celsius"}, {"reading": "cpu_celsius", "name": "Again"}],
+        }),
+        "cpu_celsius repeats a line.",
+    );
+}
+
+#[test]
+fn a_misspelled_word_says_so_on_its_graph() {
+    // Goal: a slip in a word of the description is named, and is not passed over in silence.
+    // Method: misspell `apart`.
+    let graph = json!({"id": "a", "title": "A", "reading": "cpu_ns", "by": "app", "aprat": 3});
+
+    let Drawing::Refused(reason) = drawing(&graph) else {
+        panic!("the graph draws");
+    };
+    assert!(reason.starts_with("unknown field `aprat`"), "{reason}");
+}
+
+/// The refusal of a dashboard of two graphs of swap, `a` and `b`, whose modules are `modules`.
+fn layout_refusal(modules: &Value) -> String {
+    let graph = |id| json!({"id": id, "title": "Swap", "reading": "swap_used_bytes"});
+    let text = json!({"graphs": [graph("a"), graph("b")], "modules": modules});
+    Dashboard::described(&text.to_string()).unwrap_err()
+}
+
+#[test]
+fn a_module_stands_where_its_description_puts_it() {
+    // Goal: the description alone lays the page out.
+    // Method: place one graph and read its module back.
+    let graph = json!({"id": "a", "title": "Swap", "reading": "swap_used_bytes"});
+
+    let dashboard = described(&[graph]);
+
+    assert_eq!(
+        dashboard.modules,
+        [(Module::Chart("a".into()), place(0, 0, 6, 5))]
+    );
+}
+
+#[test]
+fn a_module_past_the_last_column_is_refused() {
+    assert_eq!(
+        layout_refusal(&json!([{"show": "a", "column": 8, "row": 0, "columns": 5, "rows": 5}])),
+        "a does not fit the 12 columns."
+    );
+}
+
+#[test]
+fn a_module_over_another_is_refused() {
+    assert_eq!(
+        layout_refusal(&json!([
+            {"show": "a", "column": 0, "row": 0, "columns": 6, "rows": 5},
+            {"show": "b", "column": 5, "row": 4, "columns": 6, "rows": 5},
+        ])),
+        "b covers another module."
+    );
+}
+
+#[test]
+fn a_module_that_shows_nothing_described_is_refused() {
+    assert_eq!(
+        layout_refusal(&json!([{"show": "c", "column": 0, "row": 0, "columns": 6, "rows": 5}])),
+        "No graph is called c."
+    );
+}

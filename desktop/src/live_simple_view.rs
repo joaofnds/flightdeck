@@ -9,13 +9,13 @@ use super::{ChartLook, chart_line_value};
 use crate::charts;
 use crate::charts::facts::{LineFacts, line_facts};
 use crate::data::Panel;
-use crate::live_board::{Format, Module, Placed, frame, ink, module_bounds, modules};
+use crate::live_board::{Module, Placed, frame, ink, module_bounds, modules};
 use crate::live_board_ids as id;
 use crate::live_chart_view::board_view::keyed;
 use crate::live_dashboard::{LiveDashboard, STRIP_HEIGHT};
 use crate::live_plot::{Look, Shown};
 use crate::live_presentation::clock;
-use crate::live_simple::{self, Heard, Part, Readings, SIMPLE_ROUTE, Spoken, When};
+use crate::live_simple::{self, Heard, Part, Readings, SIMPLE_ROUTE, Spoken, When, format_of};
 use crate::live_views::chrome::board_bar::HEIGHT as BAR_HEIGHT;
 
 #[path = "live_simple_flow_view.rs"]
@@ -45,7 +45,7 @@ impl LiveDashboard {
     pub(super) fn board_modules(&self) -> Vec<Placed> {
         let viewport = self.viewport_size;
         if !self.simple_shown() {
-            return modules(viewport.width);
+            return modules(&self.board.dashboard.modules, viewport.width);
         }
         let bars = BAR_HEIGHT + STRIP_HEIGHT;
         let room = size(viewport.width, viewport.height - px(bars));
@@ -144,7 +144,7 @@ impl LiveDashboard {
         if self.files_summary().is_none() {
             return String::new();
         }
-        let format = Format::of(&panel.id);
+        let format = format_of(part);
         let index = self.chart_inspection_index(panel);
         let value = match part {
             // What came in and what went out, which the chart draws apart.
@@ -353,7 +353,7 @@ impl LiveDashboard {
             unreachable!("the Simple page always has a chart");
         };
         let module = module_bounds(*place, self.viewport_size.width).size;
-        frame(module, (keyed(panel), Format::of(&panel.id)), false)
+        frame(module, (keyed(panel), self.board_format(&panel.id)), false)
             .plot
             .size
             .width

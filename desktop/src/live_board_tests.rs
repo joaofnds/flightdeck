@@ -4,6 +4,7 @@ use recording_files::apps::KeyKind;
 use super::{
     Column, Format, Key, Keyed, Module, Sort, board_height, frame, module_bounds, modules,
 };
+use crate::live_graphs::shipped;
 use crate::live_projection::BoardApp;
 
 fn app(name: &str, cores: Option<f64>) -> BoardApp {
@@ -20,7 +21,7 @@ fn app(name: &str, cores: Option<f64>) -> BoardApp {
 }
 
 fn assert_fits(width: Pixels) {
-    let placed = modules(width);
+    let placed = modules(&shipped().modules, width);
     let bounds: Vec<_> = placed
         .iter()
         .map(|(_, place)| module_bounds(*place, width))
@@ -48,7 +49,7 @@ fn a_narrow_board_keeps_every_module_apart_and_inside_the_window() {
     // Goal: a small window reflows the modules instead of squeezing them.
     // Method: place the board in a window just under that width.
     assert_fits(px(999.0));
-    let placed = modules(px(999.0));
+    let placed = modules(&shipped().modules, px(999.0));
 
     assert_eq!(placed.len(), 16);
     assert!(placed.iter().all(|(_, place)| place.columns >= 6));
@@ -58,7 +59,7 @@ fn a_narrow_board_keeps_every_module_apart_and_inside_the_window() {
 fn the_first_screen_shows_the_processor_the_apps_memory_and_power() {
     // Goal: at the window's first size nothing has to be scrolled to for the main readings.
     // Method: list the modules whose bottom lies within the 854 pixels under the bar.
-    let first: Vec<_> = modules(px(1320.0))
+    let first: Vec<_> = modules(&shipped().modules, px(1320.0))
         .into_iter()
         .filter(|(_, place)| module_bounds(*place, px(1320.0)).bottom() <= px(854.0))
         .map(|(module, _)| module)
@@ -73,7 +74,7 @@ fn the_first_screen_shows_the_processor_the_apps_memory_and_power() {
         "board-graphics",
         "board-temperature",
     ] {
-        assert!(first.contains(&Module::Chart(id)), "{id}");
+        assert!(first.contains(&Module::Chart(id.into())), "{id}");
     }
     assert!(first.contains(&Module::Apps));
 }
@@ -82,7 +83,7 @@ fn the_first_screen_shows_the_processor_the_apps_memory_and_power() {
 fn every_chart_keeps_room_for_its_plot() {
     // Goal: a key and facts never take a plot's last room.
     // Method: frame a stacked chart of seven lines in the smallest module that shows facts.
-    let place = modules(px(1000.0))[2].1;
+    let place = modules(&shipped().modules, px(1000.0))[2].1;
     let module = module_bounds(place, px(1000.0));
 
     let frame = frame(module.size, (Keyed::Stacked(7), Format::Gigabytes), true);

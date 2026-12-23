@@ -4,8 +4,10 @@ use gpui::Pixels;
 use num_traits::ToPrimitive;
 
 use crate::charts::facts::{LineFacts, seconds_f32, share};
-use crate::live_board::{COLUMNS, Column, Format, Module, Placed, ROW_PITCH, decimal_bytes, place};
+use crate::live_board::{COLUMNS, Column, Module, Placed, ROW_PITCH, place};
+use crate::live_board_format::{Format, decimal_bytes};
 use crate::live_board_ids as id;
+use crate::live_graphs::shipped;
 use crate::live_presentation::clock;
 
 #[path = "live_simple_flow.rs"]
@@ -126,7 +128,7 @@ pub(crate) fn modules(size: gpui::Size<Pixels>, part: Part) -> Vec<Placed> {
         (Module::Parts, place(0, 0, list, rows)),
         (Module::Answer, place(list, 0, beside, ROWS_ANSWER)),
         (
-            Module::Chart(part.chart()),
+            Module::Chart(part.chart().into()),
             place(list, ROWS_ANSWER, beside, chart),
         ),
     ];
@@ -630,8 +632,11 @@ fn unread(readings: &Readings) -> Spoken {
     }
 }
 
-fn format_of(part: Part) -> Format {
-    Format::of(part.chart())
+pub(crate) fn format_of(part: Part) -> Format {
+    let Some(graph) = shipped().graph(part.chart()) else {
+        unreachable!("each part has a graph");
+    };
+    graph.units().format
 }
 
 /// "at 09:06", with the day where it is not that of the range's end.

@@ -1,0 +1,42 @@
+use super::Format;
+
+#[test]
+fn a_count_in_the_millions_or_billions_stays_short() {
+    // Goal: what a processor counts, such as instructions, reads in as few characters as disk
+    // operations do.
+    // Method: read a value on either side of each step from one suffix to the next.
+    let count = |value| Format::Events.reading(Some(value));
+
+    assert_eq!(count(999_400.0), "999k/s");
+    assert_eq!(count(999_600.0), "1M/s");
+    assert_eq!(count(3_240_000.0), "3.2M/s");
+    assert_eq!(count(999.6e6), "1G/s");
+    assert_eq!(count(12.3e9), "12.3G/s");
+}
+
+#[test]
+fn an_axis_in_the_billions_ends_at_a_short_limit() {
+    // Goal: a graph of a large count labels its axis as short as its readings.
+    // Method: label a round limit of each size, with and without a decimal.
+    assert_eq!(Format::Events.limit(15e9, true), "15G/s");
+    assert_eq!(Format::Events.limit(1.5e6, true), "1.5M/s");
+}
+
+#[test]
+fn a_fact_names_a_state_as_macos_does() {
+    // Goal: the row under a graph says a state in macOS's words, never as its number.
+    // Method: read each state's lowest level and one above it.
+    assert_eq!(Format::MemoryPressure.fact(Some(0.0)), "normal");
+    assert_eq!(Format::MemoryPressure.fact(Some(1.0)), "warning");
+    assert_eq!(Format::ThermalPressure.fact(Some(0.0)), "nominal");
+    assert_eq!(Format::ThermalPressure.fact(Some(2.0)), "heavy");
+    assert_eq!(Format::Charging.fact(Some(1.0)), "yes");
+}
+
+#[test]
+fn a_fact_tells_memory_not_used_from_memory_not_read() {
+    // Goal: no swap in use never reads as a swap nobody read.
+    // Method: read a zero and a missing reading.
+    assert_eq!(Format::Swap.fact(Some(0.0)), "none");
+    assert_eq!(Format::Swap.fact(None), "–");
+}

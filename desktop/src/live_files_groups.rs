@@ -326,14 +326,14 @@ impl GroupChart {
         Ok(OwnersDrawn {
             keys: groups.drawn.clone(),
             specification: Specification {
-                id: (groups.chart_id)(self),
-                title: self.title,
+                id: (groups.chart_id)(self).into(),
+                title: self.title.into(),
                 unit: self.unit,
                 lines,
                 maximum: None,
                 stack: self.stacked,
                 fill: if self.stacked { 0.45 } else { 0.1 },
-                help: groups.help,
+                help: groups.help.into(),
                 caption: None,
                 board: None,
             },

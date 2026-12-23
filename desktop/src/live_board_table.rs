@@ -1,6 +1,7 @@
 //! The board's table of Apps, each with the color the charts give it.
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
     AnyElement, Bounds, Context, Div, IntoElement, Pixels, ScrollWheelEvent, div, point,
@@ -14,6 +15,7 @@ use crate::charts;
 use crate::live_board::{COLUMNS_MEASURED, Column, Sort, ink};
 use crate::live_chart_view::board_view::{board_notice, module_heading};
 use crate::live_dashboard::LiveDashboard;
+use crate::live_graphs::{Dashboard, shipped};
 use crate::live_presentation::clock;
 use crate::live_projection::{BoardApp, BoardTable};
 
@@ -27,8 +29,9 @@ const WIDE: f32 = 780.0;
 const WIDE_COLUMN_EXTRA: f32 = 24.0;
 
 /// What the user chose of the board, and where its parts are scrolled to.
-#[derive(Default)]
 pub(crate) struct BoardState {
+    /// The graphs the board has and where they stand.
+    pub(crate) dashboard: Arc<Dashboard>,
     pub(crate) sort: Sort,
     /// The part of the Mac the Simple page shows.
     pub(crate) part: crate::live_simple::Part,
@@ -36,6 +39,19 @@ pub(crate) struct BoardState {
     pub(crate) scrolled: Pixels,
     table: gpui::UniformListScrollHandle,
     pub(crate) strip: crate::live_dashboard::StripState,
+}
+
+impl Default for BoardState {
+    fn default() -> Self {
+        Self {
+            dashboard: Arc::clone(shipped()),
+            sort: Sort::default(),
+            part: crate::live_simple::Part::default(),
+            scrolled: Pixels::default(),
+            table: gpui::UniformListScrollHandle::default(),
+            strip: crate::live_dashboard::StripState::default(),
+        }
+    }
 }
 
 /// How wide the parts of a table's row are.
