@@ -933,7 +933,9 @@ fn status_at_newest(newest: u64, now: SystemTime) -> String {
 
 #[path = "live_files_chart.rs"]
 mod files_chart;
-pub(crate) use files_chart::{Clock, page_app_key};
+pub(crate) use files_chart::Clock;
+#[cfg(feature = "automation")]
+pub(crate) use files_chart::page_app_key;
 
 #[path = "live_board_time.rs"]
 mod board_time;

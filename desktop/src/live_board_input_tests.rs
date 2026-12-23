@@ -180,17 +180,9 @@ fn a_range_picked_around_a_picked_second_keeps_it(cx: &mut TestAppContext) {
     board.close();
 }
 
-/// The names of the rows of the board's table, those of an App's programs after a dash.
 fn table_names(board: &Board) -> Vec<String> {
-    let report = board
-        .page
-        .read_with(&board.context, |page, _| page.board_table_report());
-    let rows = report["rows"].as_array().unwrap().iter();
-    rows.map(|row| {
-        let dash = if row["part"] == true { "- " } else { "" };
-        format!("{dash}{}", row["name"].as_str().unwrap_or("Loading"))
-    })
-    .collect()
+    let page = &board.page;
+    page.read_with(&board.context, |page, _| page.board_table_names())
 }
 
 #[gpui::test]

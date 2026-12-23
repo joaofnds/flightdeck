@@ -518,6 +518,25 @@ impl LiveDashboard {
         cx.notify();
     }
 
+    /// The names of the table's rows, those of an App's programs after a dash.
+    #[cfg(test)]
+    pub(crate) fn board_table_names(&self) -> Vec<String> {
+        let Some(table) = self.files_board_table() else {
+            return Vec::new();
+        };
+        let listed = self.board_table_listed();
+        let names = listed.iter().map(|row| {
+            let name = row.owner(table).map_or("Loading", |owner| &owner.name);
+            match row {
+                TableRow::App { .. } | TableRow::Program(_) => name.to_owned(),
+                TableRow::Part { .. } | TableRow::Rest { .. } | TableRow::Awaited { .. } => {
+                    format!("- {name}")
+                }
+            }
+        });
+        names.collect()
+    }
+
     #[cfg(feature = "automation")]
     pub(crate) fn board_table_report(&self) -> Value {
         let sort = self.board.sort;
@@ -555,6 +574,7 @@ fn board_table_fade() -> Div {
         ))
 }
 
+#[cfg(feature = "automation")]
 impl BoardApp {
     /// The App's key as the pages name it.
     pub(crate) fn page_key(&self) -> crate::live_request::AppKey {
