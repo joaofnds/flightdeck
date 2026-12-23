@@ -41,7 +41,7 @@ const SHARE_MIN: f64 = 0.008;
 const LEAD_MIN: f64 = 1.25;
 
 /// The measures the table of Apps lists, in the order of its columns.
-const TABLE_MEASURES: [&str; 4] = ["cpu_ns", "footprint_bytes", "disk_bytes", "energy_nj"];
+pub const TABLE_MEASURES: [&str; 4] = ["cpu_ns", "footprint_bytes", "disk_bytes", "energy_nj"];
 
 /// The whole-Mac lines those of `graphs` that split what the Mac read end at.
 pub(super) fn board_total_lines(graphs: &Graphs, shown: Shown<'_>) -> impl Iterator<Item = Line> {
@@ -52,14 +52,8 @@ pub(super) fn board_total_lines(graphs: &Graphs, shown: Shown<'_>) -> impl Itera
 
 /// The measures the board ranks its Apps under, whichever graphs are in view, since its table
 /// shows them all.
-pub(super) fn board_app_measures(graphs: &Graphs) -> Vec<usize> {
-    let mut measures: Vec<usize> = TABLE_MEASURES.map(measure_index).into();
-    for (_, split) in graphs.splits() {
-        if split.question().is_none() && !measures.contains(&split.measure) {
-            measures.push(split.measure);
-        }
-    }
-    measures
+pub(super) fn board_app_measures() -> Vec<usize> {
+    TABLE_MEASURES.map(measure_index).into()
 }
 
 /// The App of `ranked` that read most, none where none read anything.
@@ -233,12 +227,8 @@ pub(super) fn board_apps_beside(
 /// The Apps of `points` ranked over wall seconds `shown`, none where the read took no Apps, as
 /// before its first reading. The charts and the table share one ranking, which costs more than
 /// either of them.
-pub fn board_ranked(
-    graphs: &Graphs,
-    points: &Points,
-    shown: &Range<u64>,
-) -> Result<Option<BoardRanks>, ReadError> {
-    let measures = board_app_measures(graphs);
+pub fn board_ranked(points: &Points, shown: &Range<u64>) -> Result<Option<BoardRanks>, ReadError> {
+    let measures = board_app_measures();
     let read = points.app_measures();
     if !measures.iter().all(|measure| read.contains(measure)) {
         return Ok(None);

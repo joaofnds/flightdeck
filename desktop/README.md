@@ -336,6 +336,9 @@ A build without the feature, as the bundle's is, refuses `--read`.
 ### A dashboard from a description
 
 The Everything page draws what [src/live_board.json](src/live_board.json) describes.
+[src/live_board_more.json](src/live_board_more.json) describes the graphs Flightdeck ships that the
+page leaves out, which a description can place by their ids. One no module shows asks the recording
+for nothing.
 `dashboard PATH` shows another description there until the window closes, so a graph can be tried
 without a build. It works in a running app and over a saved recording:
 
@@ -382,8 +385,9 @@ those of the disks and the battery and a number ends those the Mac has several o
 `load_average.0`. Those of processes are `MEASURES` and
 `ROW_MEASURES` in [summary.rs](../recording_files/src/summary.rs). A reading's unit comes with it.
 
-A graph `by` `program` or `process`, one that is `named`, and one of a reading in `ROW_MEASURES` each
-ask the recording for themselves, after the others have drawn. `page` says `awaited` on such a graph
+A graph of processes asks the recording for itself, after the others have drawn, unless it is one
+`by` `app`, not `named`, of a reading the table has a column for, which are the `TABLE_MEASURES` of
+[src/live_files_board.rs](src/live_files_board.rs). `page` says `awaited` on such a graph
 until then, and on one no read has drawn, as one out of view. One that waits half a second says
 `Loading`.
 

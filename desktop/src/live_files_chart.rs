@@ -1269,6 +1269,8 @@ pub(super) struct Page {
     route: &'static str,
     /// What the page's board draws.
     graphs: Arc<Graphs>,
+    /// Those of `graphs` that stand on the board, in view or not.
+    placed: BTreeSet<String>,
     /// How far back the files keep readings, as their retention period read before `points`,
     /// none before the first read and where the recording had no directory.
     retention_seconds: Option<u64>,
@@ -1551,6 +1553,7 @@ impl Page {
             reader: work::Cache::default(),
             route: "overview",
             graphs: Arc::clone(&shipped().graphs),
+            placed: shipped().placed(),
             retention_seconds: None,
             kept_from: None,
             points: Arc::new(Points::new(&page_lines(
@@ -2085,7 +2088,7 @@ impl FilesChart {
     fn read_board(&mut self, shown: &std::ops::Range<u64>) -> Result<AppsRead, ReadError> {
         let page = &mut self.page;
         let visible = page.read_shown.as_ref().map_or(Shown::Every, Shown::Drawn);
-        let ranks = board_ranked(&page.graphs, &page.points, shown)?;
+        let ranks = board_ranked(&page.points, shown)?;
         let leaders = BoardLeaders {
             ranks: ranks.as_ref(),
             asked: &page.owners.asked,
@@ -2867,10 +2870,11 @@ impl FilesChart {
     /// Whether the last read read for every chart and the plot width the last frame drew.
     fn read_for_layout(&self) -> bool {
         let charts_read = match self.window.drawn_of(self.route) {
-            Some(drawn) => self
-                .read_shown
-                .as_ref()
-                .is_none_or(|read| drawn.is_subset(read)),
+            Some(drawn) => match &self.read_shown {
+                Some(read) => drawn.is_subset(read),
+                // A read of every chart asked for the owners of those on the page alone.
+                None => self.owners.asked.answers(&self.graphs, Shown::Drawn(drawn)),
+            },
             None => self.read_shown.as_ref().is_none_or(BTreeSet::is_empty),
         };
         charts_read && self.read_pixels == self.window.plot_pixels

@@ -30,8 +30,8 @@ mod groups;
 mod peaks;
 
 pub use board::{
-    BoardApp, BoardAsked, BoardLeaders, BoardRanks, BoardTable, EVERYTHING_ROUTE, board_leader,
-    board_ranked, board_rankings,
+    BoardApp, BoardAsked, BoardLeaders, BoardRanks, BoardTable, EVERYTHING_ROUTE, TABLE_MEASURES,
+    board_leader, board_ranked, board_rankings,
 };
 pub use groups::{ChosenGroups, page_app_groups, page_group_measures};
 
@@ -352,13 +352,13 @@ pub fn page_total_lines(
 /// The measures of `MEASURES` whose Apps the page `route` ranks for the `shown` charts, none
 /// where it shows no chart by App. On the Apps page they are those of its totals charts.
 #[must_use]
-pub fn page_app_measures((route, graphs): PageOf<'_>, shown: Shown<'_>) -> Vec<usize> {
+pub fn page_app_measures((route, _): PageOf<'_>, shown: Shown<'_>) -> Vec<usize> {
     if route == APP_LIST_ROUTE {
         let totals = APP_TOTALS.iter().filter(|total| shown.shows(total.id));
         return totals.map(|total| measure_index(total.measure)).collect();
     }
     if route == EVERYTHING_ROUTE {
-        return board::board_app_measures(graphs);
+        return board::board_app_measures();
     }
     AppChart::of(route)
         .filter(|chart| shown.shows(chart.id))
@@ -384,12 +384,12 @@ pub const APP_LIST_MEASURES: [&str; 5] = [
 /// rank, and on the Energy page the energy its Process power card adds up, which is its chart's.
 /// On the Apps page they are those its App list lists.
 #[must_use]
-pub fn readout_app_measures((route, graphs): PageOf<'_>) -> Vec<usize> {
+pub fn readout_app_measures((route, _): PageOf<'_>) -> Vec<usize> {
     if route == APP_LIST_ROUTE {
         return APP_LIST_MEASURES.map(measure_index).into();
     }
     if route == EVERYTHING_ROUTE {
-        return board::board_app_measures(graphs);
+        return board::board_app_measures();
     }
     AppChart::of(route).map(AppChart::measure_index).collect()
 }

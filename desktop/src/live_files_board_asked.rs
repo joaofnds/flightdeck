@@ -87,7 +87,7 @@ impl BoardAsked {
 
     /// Whom a graph draws apart, the biggest first, and what it asks to draw them, none before they
     /// were ranked.
-    pub(super) fn of(&self, split: (&Graph, &Split)) -> Option<(&[AppKeyed], &Question)> {
+    pub fn of(&self, split: (&Graph, &Split)) -> Option<(&[AppKeyed], &Question)> {
         let asked = self.graph(split)?;
         Some((&asked.leaders, &asked.question))
     }

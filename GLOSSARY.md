@@ -113,6 +113,9 @@ between them began with every counter at zero, so its first reading, or its fina
 exited first, is its change. An App's rates come only from two ticks in a row of one collector
 run, so the first tick after a missed tick or a collector restart has none.
 
+**Idle wakeup**: a process making the chip run again while all of it rested, which costs battery. A
+busy Mac's chip seldom rests, so it has few.
+
 **Lifetime CPU time** is the user and system CPU time a process accumulated from its start
 through exit. It includes the work already counted in changes between ticks.
 

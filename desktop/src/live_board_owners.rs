@@ -64,9 +64,12 @@ impl LiveDashboard {
     /// or for the one that tells whom it draws.
     pub(crate) fn board_awaits(&self, id: &str) -> bool {
         self.files_chart_shown().is_some_and(|chart| {
-            let split = chart.graphs.split(id);
-            let ranks = split.is_some_and(|split| split.question().is_some());
-            !chart.read_charts().shows(id) || (ranks && chart.owners.awaited)
+            let mut splits = chart.graphs.splits();
+            let split = splits.find(|(graph, _)| graph.id == id);
+            let asks = split.filter(|(_, split)| split.question().is_some());
+            let ranked = |split| chart.owners.asked.of(split).is_some();
+            !chart.read_charts().shows(id)
+                || asks.is_some_and(|split| chart.owners.awaited || !ranked(split))
         })
     }
 
@@ -79,12 +82,16 @@ impl LiveDashboard {
 
 impl FilesChart {
     /// The graphs whose owners a read of the charts at `level` takes. Seconds are kept for one
-    /// set of questions, so once one of these graphs is in view a read of seconds takes them all,
-    /// and scrolling among them reads no second again. Of a long range it takes those in view.
+    /// set of questions, so once one of these graphs is in view a read of seconds takes all that
+    /// stand on the page, and scrolling among them reads no second again. Of a long range it takes
+    /// those in view.
     fn board_owners_shown(&self, level: Level) -> Shown<'_> {
-        let shown = self.read_charts();
+        let Some(drawn) = &self.read_shown else {
+            return Shown::Drawn(&self.placed);
+        };
+        let shown = Shown::Drawn(drawn);
         if level == Level::Second && !board_rankings(&self.graphs, shown).is_empty() {
-            return Shown::Every;
+            return Shown::DrawnAndPlaced(drawn, &self.placed);
         }
         shown
     }

@@ -50,6 +50,7 @@ impl Board {
         let text = json!({"graphs": graphs, "modules": []}).to_string();
         let mut chart = FilesChart::new(path);
         chart.graphs = Dashboard::described(&text).unwrap().graphs;
+        chart.placed = chart.graphs.iter().map(|graph| graph.id.clone()).collect();
         Self {
             chart,
             end: MORNING + length,
@@ -311,6 +312,39 @@ fn a_range_of_seconds_asks_for_the_graphs_out_of_view_too() {
 
     assert_eq!(board.chart.board_questions(Level::Second).len(), 2);
     assert_eq!(board.chart.board_questions(Level::TenSeconds).len(), 1);
+}
+
+#[test]
+fn a_graph_left_off_the_page_asks_nothing() {
+    // Goal: a graph the user may add costs nothing until they do.
+    // Method: place one of two graphs, and read with it in view.
+    let graphs = [
+        json!({"id": "faults", "title": "Faults", "reading": "faults", "by": "app"}),
+        json!({"id": "calls", "title": "Calls", "reading": "unix_syscalls", "by": "app"}),
+    ];
+    let mut board = Board::open("owners-unplaced", 30, &graphs, |_| ALPHA.into());
+    board.chart.placed.remove("calls");
+    let shown = std::iter::once("faults".to_owned()).collect();
+    board.chart.window.drew(EVERYTHING_ROUTE, shown);
+
+    board.read(20);
+
+    assert_eq!(board.chart.board_questions(Level::Second).len(), 1);
+}
+
+#[test]
+fn a_graph_added_after_a_read_of_every_graph_is_read_for() {
+    // Goal: a graph added over a recording that no longer grows draws, though no tick reads it.
+    // Method: read before a frame shows what is in view, and then draw a graph that had no place.
+    let graph = json!({"id": "faults", "title": "Faults", "reading": "faults", "by": "app"});
+    let mut board = Board::open("owners-added", 30, &[graph], |_| ALPHA.into());
+    board.chart.placed.clear();
+    board.read(20);
+
+    let shown = std::iter::once("faults".to_owned()).collect();
+    board.chart.window.drew(EVERYTHING_ROUTE, shown);
+
+    assert!(!board.chart.read_for_layout());
 }
 
 #[test]

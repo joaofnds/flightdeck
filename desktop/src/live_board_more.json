@@ -1,0 +1,127 @@
+{
+  "graphs": [
+    {
+      "id": "board-programs",
+      "title": "Processor by program",
+      "help": "How many cores' worth of CPU time the processes of each program used.",
+      "reading": "cpu_ns",
+      "by": "program",
+      "apart": 6,
+      "whole": "cpu_percent_one_core"
+    },
+    {
+      "id": "board-kernel",
+      "title": "Kernel time",
+      "help": "The CPU time macOS spent on work each App's processes asked it for, in cores.",
+      "reading": "system_ns",
+      "by": "app",
+      "apart": 5
+    },
+    {
+      "id": "board-wakeups",
+      "title": "Idle wakeups",
+      "help": "How often each App's processes woke the chip while all of it rested, so a busy Mac has few.",
+      "reading": "idle_wakeups",
+      "by": "app",
+      "apart": 5
+    },
+    {
+      "id": "board-threads",
+      "title": "Threads",
+      "help": "The threads each App's processes have.",
+      "reading": "threads",
+      "by": "app",
+      "apart": 5
+    },
+    {
+      "id": "board-memory-kinds",
+      "title": "What memory holds",
+      "help": "The memory apps asked for, the memory macOS keeps in place, and what it compressed.",
+      "lines": [
+        {"reading": "memory_app_bytes", "name": "App"},
+        {"reading": "memory_wired_bytes", "name": "Wired"},
+        {"reading": "memory_compressed_bytes", "name": "Compressed"}
+      ]
+    },
+    {
+      "id": "board-memory-programs",
+      "title": "Memory by program",
+      "help": "The memory macOS charges the processes of each program for.",
+      "reading": "footprint_bytes",
+      "by": "program",
+      "apart": 6,
+      "whole": "memory_used_bytes"
+    },
+    {
+      "id": "board-compression",
+      "title": "Compression",
+      "help": "The memory pages macOS compressed and those it brought back.",
+      "lines": [
+        {"reading": "memory_compressions_per_second", "name": "Compressed"},
+        {"reading": "memory_decompressions_per_second", "name": "Brought back"}
+      ],
+      "mirrored": true
+    },
+    {
+      "id": "board-swapping",
+      "title": "Swapping",
+      "help": "What macOS moved back from swap and out to it.",
+      "lines": [
+        {"reading": "swap_in_bytes_per_second", "name": "In"},
+        {"reading": "swap_out_bytes_per_second", "name": "Out"}
+      ],
+      "mirrored": true
+    },
+    {
+      "id": "board-faults",
+      "title": "Page faults",
+      "help": "How often each App's processes reached for memory that was not ready for them.",
+      "reading": "faults",
+      "by": "app",
+      "apart": 5
+    },
+    {
+      "id": "board-disk-directions",
+      "title": "Disk reads and writes",
+      "lines": [
+        {"reading": "storage.read_bps", "name": "Read"},
+        {"reading": "storage.write_bps", "name": "Written"}
+      ],
+      "mirrored": true
+    },
+    {
+      "id": "board-disk-response",
+      "title": "Disk response",
+      "help": "How long the disk took to finish a read or a write, on average.",
+      "lines": [
+        {"reading": "storage.read_mean_ms", "name": "Read"},
+        {"reading": "storage.write_mean_ms", "name": "Write"}
+      ]
+    },
+    {
+      "id": "board-network-errors",
+      "title": "Network errors",
+      "help": "The packets that arrived or left damaged.",
+      "lines": [
+        {"reading": "network_rx_errors_per_second", "name": "In"},
+        {"reading": "network_tx_errors_per_second", "name": "Out"}
+      ],
+      "mirrored": true
+    },
+    {
+      "id": "board-open-files",
+      "title": "Open files",
+      "help": "The files, connections and other things all processes hold open.",
+      "reading": "open_files"
+    },
+    {"id": "board-graphics-memory", "title": "Graphics memory", "reading": "gpu_memory_in_use_bytes"},
+    {"id": "board-graphics-power", "title": "Graphics power", "reading": "gpu_watts"},
+    {
+      "id": "board-battery-power",
+      "title": "Battery power",
+      "help": "What goes into the battery, above zero, or comes out of it, below.",
+      "reading": "battery.power_watts"
+    }
+  ],
+  "modules": []
+}

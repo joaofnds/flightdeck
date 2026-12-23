@@ -1,5 +1,6 @@
 //! At most one page being decoded and one request to read again. The current
 //! controls are the pending request, so repeated wakes never queue snapshots.
+use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime};
@@ -92,6 +93,7 @@ pub(super) struct Selection {
     pub(super) reach_limit: u64,
     pub(super) route: &'static str,
     graphs: Arc<Graphs>,
+    placed: BTreeSet<String>,
     pub(super) inspected: Option<String>,
     pub(super) laid: Laid,
     app: Option<AppKey>,
@@ -232,6 +234,7 @@ impl LiveDashboard {
                 }),
             route,
             graphs: Arc::clone(&self.board.dashboard.graphs),
+            placed: self.board.dashboard.placed(),
             inspected: self.inspected_chart().map(str::to_owned),
             laid: self
                 .held_window()
@@ -497,6 +500,7 @@ pub(super) fn open_job(
             reach_limit: chart.window.reach_limit,
             route,
             graphs: Arc::clone(&previous.graphs),
+            placed: previous.placed.clone(),
             inspected: None,
             laid: Laid::Newest(range),
             app: None,
@@ -538,6 +542,7 @@ impl Job {
         }
         next.route = selection.route;
         next.graphs = Arc::clone(&selection.graphs);
+        next.placed.clone_from(&selection.placed);
         next.too_fine = chart.too_fine;
         next.board_newest.clone_from(&chart.board_newest);
         next.inspected.clone_from(&selection.inspected);

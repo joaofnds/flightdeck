@@ -1,21 +1,23 @@
 //! What a dashboard shows, as its description gives it: the reading each graph draws and where
 //! each module stands. The one Flightdeck ships is described the same way as any other.
+use std::collections::BTreeSet;
 use std::sync::{Arc, LazyLock};
 
 use gpui::SharedString;
 use recording_files::lines::Line;
 use recording_files::read::{By, Question};
-use recording_files::summary::{MEASURES, measure_named};
+use recording_files::summary::{measure, measure_named};
 use serde::Deserialize;
 use serde_json::Value;
 
 use crate::live_board::{COLUMNS, Module, Place, Placed};
 use crate::live_graph_readings::{MacReading, Units, measure_units};
+use crate::live_projection::TABLE_MEASURES;
 
 /// The most graphs one description gives.
 const GRAPHS_MAX: usize = 16;
-/// The most graphs a dashboard has, those Flightdeck ships and its own.
-pub(crate) const DASHBOARD_GRAPHS_MAX: usize = 2 * GRAPHS_MAX;
+/// The most graphs a dashboard has, those of the two descriptions Flightdeck ships and its own.
+pub(crate) const DASHBOARD_GRAPHS_MAX: usize = 3 * GRAPHS_MAX;
 /// The most lines a graph draws, since a person can't follow more that cross.
 const LINES_MAX: usize = 3;
 /// The most facts the row under a graph has room for.
@@ -90,7 +92,8 @@ impl Split {
     /// What the graph asks of the recording for itself, none where the table of Apps ranks what it
     /// draws already.
     pub(crate) fn question(&self) -> Option<Question> {
-        if self.by == By::App && self.named.is_none() && self.measure < MEASURES.len() {
+        let ranked = TABLE_MEASURES.contains(&measure(self.measure).name);
+        if self.by == By::App && self.named.is_none() && ranked {
             return None;
         }
 
@@ -102,19 +105,29 @@ impl Split {
     }
 }
 
-/// The dashboard Flightdeck ships.
+/// The dashboard Flightdeck ships, with the graphs it places and those it has for the user to add.
 pub(crate) fn shipped() -> &'static Dashboard {
-    static SHIPPED: LazyLock<Dashboard> =
-        LazyLock::new(
-            || match Dashboard::described(include_str!("live_board.json")) {
-                Ok(dashboard) => dashboard,
-                Err(error) => unreachable!("the shipped dashboard is described wrong: {error}"),
-            },
-        );
+    static SHIPPED: LazyLock<Dashboard> = LazyLock::new(|| match Dashboard::shipped() {
+        Ok(dashboard) => dashboard,
+        Err(error) => unreachable!("the shipped dashboard is described wrong: {error}"),
+    });
     &SHIPPED
 }
 
 impl Dashboard {
+    fn shipped() -> Result<Self, String> {
+        let placed = Self::described(include_str!("live_board.json"))?;
+        let more = Self::beside(
+            placed.graphs.0.clone(),
+            include_str!("live_board_more.json"),
+        )?;
+        assert!(more.modules.is_empty());
+        Ok(Self {
+            graphs: more.graphs,
+            modules: placed.modules,
+        })
+    }
+
     /// The dashboard `text` describes, which may place the graphs Flightdeck ships by their ids
     /// alone. It keeps those it doesn't place, since the Simple page shows them.
     #[cfg(feature = "automation")]
@@ -126,6 +139,15 @@ impl Dashboard {
     /// and only a description that cannot be laid out is refused whole.
     pub(crate) fn described(text: &str) -> Result<Self, String> {
         Self::beside(Vec::new(), text)
+    }
+
+    /// The ids of the graphs that have a module.
+    pub(crate) fn placed(&self) -> BTreeSet<String> {
+        let charts = self.modules.iter().filter_map(|(module, _)| match module {
+            Module::Chart(id) => Some(id.to_string()),
+            Module::Apps | Module::Parts | Module::Answer | Module::Flow => None,
+        });
+        charts.collect()
     }
 
     fn beside(mut graphs: Vec<Graph>, text: &str) -> Result<Self, String> {

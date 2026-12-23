@@ -451,10 +451,16 @@ impl LiveDashboard {
     /// What each module shows, for a command that reads the page.
     #[cfg(feature = "automation")]
     pub(crate) fn board_report(&self) -> Value {
+        let modules = self.board_modules();
+        let shown = |panel: &Rc<Panel>| {
+            let mut modules = modules.iter();
+            modules.any(|(module, _)| matches!(module, Module::Chart(id) if *id == panel.id))
+        };
         let charts = self
             .panels
             .iter()
             .take(BOARD_PANELS_MAX)
+            .filter(|panel| shown(panel))
             .map(|panel| {
                 let text = self.board_chart_text(panel, self.chart_inspection_index(panel));
                 let keys = text

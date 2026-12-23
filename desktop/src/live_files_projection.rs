@@ -29,10 +29,10 @@ pub(crate) mod tests;
 
 pub use apps::{
     APP_LIST_MEASURES, APP_LIST_ROUTE, AppColors, AppsPower, BoardApp, BoardAsked, BoardLeaders,
-    BoardRanks, BoardTable, ChosenGroups, EVERYTHING_ROUTE, OwnersDrawn, app_display_name,
-    app_measures_join, app_name, board_leader, board_ranked, board_rankings, measure_index,
-    page_app_groups, page_app_measures, page_app_totals, page_apps, page_group_measures,
-    page_total_lines, readout_app_measures,
+    BoardRanks, BoardTable, ChosenGroups, EVERYTHING_ROUTE, OwnersDrawn, TABLE_MEASURES,
+    app_display_name, app_measures_join, app_name, board_leader, board_ranked, board_rankings,
+    measure_index, page_app_groups, page_app_measures, page_app_totals, page_apps,
+    page_group_measures, page_total_lines, readout_app_measures,
 };
 
 /// The Overview's plots' width at the default window, in a Retina display's device pixels
@@ -87,6 +87,8 @@ pub enum Shown<'a> {
     Every,
     /// The charts of these ids, those a frame drew.
     Drawn(&'a BTreeSet<String>),
+    /// Those a frame drew and those that stand on the page out of view.
+    DrawnAndPlaced(&'a BTreeSet<String>, &'a BTreeSet<String>),
 }
 
 impl Shown<'_> {
@@ -94,6 +96,7 @@ impl Shown<'_> {
         match self {
             Self::Every => true,
             Self::Drawn(ids) => ids.contains(id),
+            Self::DrawnAndPlaced(drawn, placed) => drawn.contains(id) || placed.contains(id),
         }
     }
 }

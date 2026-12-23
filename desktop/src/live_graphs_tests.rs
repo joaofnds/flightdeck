@@ -43,21 +43,17 @@ fn every_graph_flightdeck_ships_draws() {
             graph.drawing
         );
     }
-    assert_eq!(shipped().graphs.len(), 15);
+    assert_eq!(shipped().graphs.len(), 31);
 }
 
 #[test]
-fn every_graph_flightdeck_ships_has_a_place() {
-    // Goal: no shipped graph is described and then forgotten.
-    // Method: compare the graphs with the modules, one of which is the table of Apps.
+fn the_graphs_flightdeck_places_and_the_table_fill_its_dashboard() {
+    // Goal: the page opens as it was designed, with the graphs beyond it left for the user to add.
+    // Method: count its modules, one of which is the table of Apps.
     let shipped = shipped();
-    let placed: Vec<_> = shipped.modules.iter().map(|(module, _)| module).collect();
 
-    for graph in shipped.graphs.iter() {
-        assert!(placed.contains(&&Module::Chart(graph.id.clone().into())));
-    }
-    assert!(placed.contains(&&Module::Apps));
-    assert_eq!(placed.len(), shipped.graphs.len() + 1);
+    assert_eq!(shipped.placed().len(), 15);
+    assert_eq!(shipped.modules.len(), 16);
 }
 
 #[test]
@@ -170,21 +166,22 @@ fn a_line_of_the_whole_mac_is_of_no_name() {
 
 #[test]
 fn a_graph_of_what_the_table_ranks_asks_nothing_of_its_own() {
-    // Goal: the graphs Flightdeck ships cost no read beside the one the table of Apps takes.
-    // Method: list the shipped graphs that ask for themselves.
+    // Goal: the dashboard Flightdeck ships costs no read beside the one the table of Apps takes.
+    // Method: list the graphs it places that ask for themselves.
+    let placed = shipped().placed();
     let asking = shipped()
         .graphs
         .splits()
-        .filter(|(_, split)| split.question().is_some());
+        .filter(|(graph, split)| placed.contains(&graph.id) && split.question().is_some());
 
     assert_eq!(asking.count(), 0);
 }
 
 #[test]
 fn a_reading_the_table_never_ranks_asks_for_itself() {
-    // Goal: a graph by App of a reading no file sums ahead of time draws too.
-    // Method: describe the first such reading.
-    let graph = json!({"id": "a", "title": "A", "reading": "user_ns", "by": "app"});
+    // Goal: a graph by App of a reading the table has no column for adds nothing to the ranking
+    // the table takes every second. Method: describe one the files sum ahead of time.
+    let graph = json!({"id": "a", "title": "A", "reading": "threads", "by": "app"});
 
     let dashboard = described(&[graph]);
 
