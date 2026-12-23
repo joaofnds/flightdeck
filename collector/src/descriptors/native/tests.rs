@@ -1,15 +1,48 @@
 use super::*;
 use crate::allocator_count::allocator_calls_in;
 use crate::descriptors::tests::child::spawn_with_streams_only;
+use crate::test_process::OwnedChild;
 use std::net::TcpListener;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
-use std::os::unix::process::CommandExt;
-use std::process::{Command, Stdio};
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::process::{Command, ExitStatus, Stdio};
 use std::time::Duration;
 
 unsafe extern "C" {
     fn fcntl(descriptor: i32, command: i32, ...) -> i32;
+    fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
+    fn kill(pid: i32, signal: i32) -> i32;
+}
+
+// The loader opens and closes files even after spawn returns. Hold the three
+// streams still from the first instruction of the script through the last scan.
+fn stopped_child(command: &mut Command) -> OwnedChild {
+    const WNOHANG: i32 = 1;
+    const WUNTRACED: i32 = 2;
+    const SIGSTOP: i32 = 17;
+    let child = spawn_with_streams_only(command.env_clear().args(["-c", "kill -STOP $$"]));
+    let pid = i32::try_from(child.child.id()).unwrap();
+    let mut status = 0;
+    for _attempt in 0..5000 {
+        // SAFETY: status is writable and only this test waits for its own child.
+        let result = unsafe { waitpid(pid, &raw mut status, WNOHANG | WUNTRACED) };
+        if result == pid {
+            assert_eq!(ExitStatus::from_raw(status).stopped_signal(), Some(SIGSTOP));
+            return child;
+        }
+        assert_eq!(result, 0);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    panic!("child never stopped");
+}
+
+fn resume_and_wait(mut child: OwnedChild) {
+    const SIGCONT: i32 = 19;
+    let pid = i32::try_from(child.child.id()).unwrap();
+    // SAFETY: the stopped child has not been reaped. Its PID cannot be reused.
+    assert_eq!(unsafe { kill(pid, SIGCONT) }, 0);
+    assert!(child.wait(Duration::from_secs(5)).success());
 }
 
 #[test]
@@ -17,7 +50,7 @@ fn a_scanned_child_holds_only_the_streams_its_test_gave_it() {
     // Goal: a descriptor that reaches a child by chance, as another test's pipe does, never shows
     // in a scan. Method: copy the child's standard error to a free number before it starts, then
     // list what it holds.
-    let mut command = Command::new("/bin/cat");
+    let mut command = Command::new("/bin/sh");
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -33,7 +66,7 @@ fn a_scanned_child_holds_only_the_streams_its_test_gave_it() {
             Ok(())
         });
     }
-    let mut child = spawn_with_streams_only(&mut command);
+    let child = stopped_child(&mut command);
     let pid = i32::try_from(child.child.id()).unwrap();
     let choices = Choices {
         files: true,
@@ -49,8 +82,7 @@ fn a_scanned_child_holds_only_the_streams_its_test_gave_it() {
 
     assert_eq!(coverage.missed, 0);
     assert_eq!(numbers, [1, 2]);
-    drop(child.child.stdin.take());
-    assert!(child.wait(Duration::from_secs(5)).success());
+    resume_and_wait(child);
 }
 
 #[test]
@@ -59,8 +91,8 @@ fn a_child_lists_its_file_and_listener_under_separate_choices() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let null = std::fs::metadata("/dev/null").unwrap();
-    let mut child = spawn_with_streams_only(
-        Command::new("/bin/cat")
+    let child = stopped_child(
+        Command::new("/bin/sh")
             .stdin(Stdio::piped())
             .stdout(Stdio::from(OwnedFd::from(listener)))
             .stderr(Stdio::null()),
@@ -116,8 +148,7 @@ fn a_child_lists_its_file_and_listener_under_separate_choices() {
         assert_eq!(file_seen, files);
         assert_eq!(listener_seen, network);
     }
-    drop(child.child.stdin.take());
-    assert!(child.wait(Duration::from_secs(5)).success());
+    resume_and_wait(child);
 }
 
 #[test]
@@ -133,8 +164,8 @@ fn connected_sockets_keep_their_own_addresses_and_ports() {
     let destination = other.local_addr().unwrap();
     datagram.connect(destination).unwrap();
     let datagram_address = datagram.local_addr().unwrap();
-    let mut child = spawn_with_streams_only(
-        Command::new("/bin/cat")
+    let child = stopped_child(
+        Command::new("/bin/sh")
             .stdin(Stdio::piped())
             .stdout(Stdio::from(OwnedFd::from(stream)))
             .stderr(Stdio::from(OwnedFd::from(datagram))),
@@ -178,8 +209,7 @@ fn connected_sockets_keep_their_own_addresses_and_ports() {
         .unwrap();
     assert_eq!(coverage.missed, 0);
     assert_eq!(seen, [true; 2]);
-    drop(child.child.stdin.take());
-    assert!(child.wait(Duration::from_secs(5)).success());
+    resume_and_wait(child);
 }
 
 #[test]
