@@ -3,6 +3,7 @@
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::unix::fs::MetadataExt;
+use std::sync::Arc;
 
 use super::{Error, Source};
 use crate::convert::u64_from_usize;
@@ -11,6 +12,11 @@ use crate::directory::{Directory, Listing, file_sync};
 use crate::lifecycle::{RecordingLock, acl, owned_private};
 use crate::names::Name;
 use crate::retention::RetentionPeriod;
+
+mod permission;
+use permission::Locked;
+pub(super) use permission::Permission;
+pub use permission::Withdrawal;
 
 // A descriptor slot holds one immutable list and a replaceable file of observations.
 pub(super) const SLOTS: usize = 128;
@@ -50,7 +56,7 @@ const PENDING: &str = "pending";
 
 pub(super) struct Storage {
     directory: Directory,
-    _lock: RecordingLock,
+    lock: Arc<Locked>,
     pub(super) identity: [u8; 17],
     listing: Listing,
     pub(super) layout: Layout,
@@ -108,7 +114,12 @@ impl Storage {
         identity[9..].copy_from_slice(&metadata.ino().to_le_bytes());
         Ok(Self {
             directory,
-            _lock: RecordingLock::new(lock),
+            lock: Arc::new(Locked {
+                _lock: RecordingLock::new(lock),
+                parent: parent.duplicate()?,
+                withdrawn: std::sync::atomic::AtomicBool::new(false),
+                source,
+            }),
             identity,
             listing: Listing::new(),
             layout,
@@ -117,8 +128,12 @@ impl Storage {
     }
 
     fn private(&self, file: &File) -> Result<(), Error> {
+        Self::private_in(&self.directory, file)
+    }
+
+    fn private_in(directory: &Directory, file: &File) -> Result<(), Error> {
         let metadata = file.metadata()?;
-        if metadata.uid() != self.directory.file().metadata()?.uid()
+        if metadata.uid() != directory.file().metadata()?.uid()
             || metadata.mode() & 0o777 != 0o600
             || metadata.nlink() != 1
             || acl::acl_carried(file)?
@@ -197,8 +212,16 @@ impl Storage {
         let Some(period) = RetentionPeriod::from_seconds(word(&bytes[65..73])) else {
             return Ok(None);
         };
+        let grant = wide(&bytes[17..33]);
+        if self.layout == Layout::Minutes
+            && self
+                .permission()?
+                .is_none_or(|(_, allowed)| allowed != grant)
+        {
+            return Ok(None);
+        }
         Ok(Some(Access {
-            grant: wide(&bytes[17..33]),
+            grant,
             boot: wide(&bytes[33..49]),
             granted_ns: word(&bytes[74..82]),
             last_ns: word(&bytes[49..57]),
@@ -206,6 +229,16 @@ impl Storage {
             period,
             stopped: bytes[73] == 1,
         }))
+    }
+
+    pub(super) fn erase(&mut self) -> Result<(), Error> {
+        let withdrawn = self.withdraw();
+        let saved = self.save(None);
+        let cleaned = self.clean(None);
+        withdrawn
+            .and(saved)
+            .and(cleaned)
+            .map_err(|_| Error::PendingDeletion)
     }
 
     pub fn save(&self, access: Option<&Access>) -> Result<(), Error> {
@@ -329,7 +362,13 @@ impl Storage {
             return Err(Error::Full);
         }
         self.prepare(state, time, data)?;
-        if let Err(error) = check() {
+        let checked = check().and_then(|()| {
+            if self.layout == Layout::Minutes && self.saved()? != Some(*state) {
+                return Err(Error::Denied);
+            }
+            Ok(())
+        });
+        if let Err(error) = checked {
             self.remove(&Name::text(PENDING))
                 .map_err(|_| Error::PendingDeletion)?;
             self.directory.sync()?;
@@ -371,6 +410,10 @@ impl Storage {
 
     fn room_for(&mut self, replacing: Option<u64>, size: usize) -> Result<bool, Error> {
         let mut blocks = self.directory.file().metadata()?.blocks();
+        if self.layout == Layout::Minutes {
+            let (permission, _) = self.permission()?.ok_or(Error::Denied)?;
+            blocks = blocks.saturating_add(permission.metadata()?.blocks());
+        }
         let mut rows = 0_usize;
         let mut names = Vec::new();
         let listed =

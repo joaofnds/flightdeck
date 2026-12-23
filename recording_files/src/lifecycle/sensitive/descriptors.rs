@@ -6,6 +6,7 @@ use std::path::Path;
 use std::sync::{Arc, Weak};
 
 pub use super::Source;
+pub use super::storage::Withdrawal;
 use super::{Archive, ClockReading, Error, RetentionPeriod};
 use crate::directory::Directory;
 use crate::read::Place;
@@ -25,15 +26,22 @@ pub struct Store {
 /// Keep this with the acquisition session, including while its scans await a flush.
 pub struct Enrollment(Weak<()>);
 
-/// Keep only the access marker open. Holding a page must never block revocation.
-pub struct Witness(File);
+/// Holding a page must never keep the writer lock alive.
+pub struct Witness {
+    access: File,
+    permission: Option<super::storage::Permission>,
+}
 
 impl Witness {
     #[must_use]
     pub fn valid(&self) -> bool {
-        self.0
+        self.access
             .metadata()
             .is_ok_and(|metadata| metadata.nlink() == 1)
+            && self
+                .permission
+                .as_ref()
+                .is_none_or(|permission| permission.valid() == Ok(true))
     }
 }
 
@@ -153,7 +161,8 @@ impl Store {
 
     #[must_use]
     pub fn recording(&self) -> bool {
-        self.archive.access.is_some_and(|access| !access.stopped)
+        !self.archive.storage.withdrawn()
+            && self.archive.access.is_some_and(|access| !access.stopped)
     }
 
     /// The caller handing an enrolled store to a worker must also expire
@@ -163,6 +172,9 @@ impl Store {
     }
 
     pub fn enroll(&self) -> Result<Enrollment, Error> {
+        if self.archive.storage.withdrawn() {
+            return Err(Error::Denied);
+        }
         if self.archive.access.ok_or(Error::Denied)?.stopped {
             return Err(Error::Stopped);
         }
@@ -173,12 +185,13 @@ impl Store {
     /// Ask after lookup. Every replacement of the access record cancels earlier witnesses.
     pub fn witness(&self) -> Result<Witness, Error> {
         let state = self.archive.access.ok_or(Error::Denied)?;
-        let marker = self.archive.storage.marker()?;
+        let access = self.archive.storage.marker()?;
+        let permission = self.archive.storage.permission_witness(state.grant)?;
         if self.archive.storage.saved()? != Some(state) {
             return Err(Error::Denied);
         }
 
-        Ok(Witness(marker))
+        Ok(Witness { access, permission })
     }
 
     pub fn stop(&mut self, now: &ClockReading) -> Result<(), Error> {
@@ -275,7 +288,7 @@ impl Store {
             &identity,
             sampled_ns,
         )?;
-        report.show(self.source, &bytes, take)?;
+        report.show(self.source, &bytes, take, || true)?;
 
         Ok(report)
     }
@@ -306,12 +319,19 @@ impl Report {
         source: Source,
         mut input: &[u8],
         mut take: impl FnMut(i32, Detail<'_>),
+        allowed: impl Fn() -> bool,
     ) -> Result<(), Error> {
         self.validate(source, input)?;
 
         for _ in 0..self.count {
             let (number, detail) = rows::next(&mut input).ok_or(Error::Damaged)?;
+            if !allowed() {
+                return Err(Error::Denied);
+            }
             take(number, detail);
+            if !allowed() {
+                return Err(Error::Denied);
+            }
         }
 
         Ok(())

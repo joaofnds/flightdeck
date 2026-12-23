@@ -34,8 +34,8 @@ pub struct Trial {
     pub history: History,
     pub processes: Vec<String>,
     pub clock: fn() -> io::Result<ClockReading>,
-    pub files: Result<u128, &'static str>,
-    pub network: Result<u128, &'static str>,
+    pub files: Result<(), &'static str>,
+    pub network: Result<(), &'static str>,
 }
 
 #[derive(Default)]
@@ -219,12 +219,11 @@ fn capture<const N: usize>(
     let mut network = Err("Off");
     let mut stores = Vec::with_capacity(N);
     for source in sources {
-        let permission = grant()?;
-        let store = Store::start_minutes(&root, source, permission, &start)
+        let store = Store::allow_minutes(&root, source, &start)
             .map_err(|error| io::Error::other(format!("starting storage failed: {error:?}")))?;
         match source {
-            Source::Files => files = Ok(permission),
-            Source::Network => network = Ok(permission),
+            Source::Files => files = Ok(()),
+            Source::Network => network = Ok(()),
         }
         stores.push(store);
     }
@@ -498,10 +497,10 @@ fn capture_failure(error: &SaveError) -> &'static str {
     }
 }
 
-fn grant() -> io::Result<u128> {
+fn run_identity() -> io::Result<[u8; 16]> {
     let mut bytes = [0; 16];
     File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-    Ok(u128::from_ne_bytes(bytes))
+    Ok(bytes)
 }
 
 fn capture_appender(recording: &Recording, start: &ClockReading) -> io::Result<Appender> {
@@ -513,7 +512,7 @@ fn capture_appender(recording: &Recording, start: &ClockReading) -> io::Result<A
     let length = facts_encode(&facts, &mut bytes).map_err(|_| io::ErrorKind::InvalidData)?;
     let run = Run {
         boot: start.boot,
-        identity: grant()?.to_ne_bytes(),
+        identity: run_identity()?,
         shared: Shared::new(),
     };
     let start = AppenderStart {

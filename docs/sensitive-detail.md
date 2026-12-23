@@ -143,6 +143,21 @@ save a controlled child's observations in two private archives, reopen them
 and read the child's held process card. The ordinary collector and the
 installed app still leave both choices off.
 
+The controlled recorder persists two [permissions](../recording_files/src/lifecycle/sensitive/storage/permission.rs)
+beside the private archives. Files and local sockets share one choice.
+Internet sockets use the other. Each opt-in records a fresh grant in an
+owner-only file bound to that source, user and recording directory. Reopening
+also requires the archive's access record to agree, the same boot and a
+clock that has not gone backwards. Stopping preserves authorized history
+without restarting capture.
+
+Withdrawal closes admission and removes the selected permission before
+waiting for the writer. Once that removal is synced, an exit before the
+writer acknowledges deletion leaves the source off. Reopening the source
+finishes cleanup. An unavailable or damaged permission cannot authorize
+a reveal. A failed cleanup still needs a retry. The other source keeps its
+own history and permission.
+
 Each successful append supplies the boot, run, part, tick and wall time.
 The [selector](../collector/src/descriptors/selection.rs) takes candidates
 from that tick's process rows. It excludes invalid PIDs, unknown kernel IDs
@@ -444,7 +459,8 @@ directories. The single-endpoint fixture admits 128 individual observations.
 The minute archive allows 768 batches per choice. Each batch can hold
 8 MiB decoded and 512 KiB compressed. The archive checks allocated blocks
 before writing and reserves 1 MiB of each 64 MiB allowance for cleanup.
-Only the test driver supplies grants and clock readings.
+The single-observation fixtures use test grants and clocks. The controlled
+desktop restores minute archives from the saved choices.
 
 | What the trial changed | What survived |
 | --- | --- |

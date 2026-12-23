@@ -904,3 +904,80 @@ fn every_list_can_change_until_the_pending_queue_is_full() {
     assert_eq!(pending.data.bytes.len(), SLOTS * PROCESSES);
     assert_eq!(&pending.data.bytes[..PROCESSES], &[61; PROCESSES]);
 }
+
+#[test]
+fn a_withdrawal_survives_exit_while_the_writer_is_blocked() {
+    // Exit the child without running destructors. The first minute is on disk
+    // and both the next save and deletion are queued behind a stalled writer.
+    const CHILD: &str = "FLIGHTDECK_TEST_WITHDRAW_BEFORE_EXIT";
+    const TEST: &str =
+        "descriptors::trial::queue::tests::a_withdrawal_survives_exit_while_the_writer_is_blocked";
+    if std::env::var_os(CHILD).is_some() {
+        exit_during_save();
+    }
+    let root = scratch::directory().join("interrupted");
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command
+        .current_dir(scratch::directory())
+        .env(CHILD, "1")
+        .args(["--exact", TEST]);
+
+    let mut child = OwnedChild::spawn(&mut command);
+    assert_eq!(child.wait(WAIT).code(), Some(71));
+
+    let paths = root.join("trial-paths");
+    assert_eq!(std::fs::read_dir(&paths).unwrap().count(), 2);
+    let restored = Store::restore_minutes(&root, Source::Files, &at(9), RetentionPeriod::DEFAULT);
+    assert!(matches!(restored, Err(Error::Denied)));
+    assert_eq!(std::fs::read_dir(&paths).unwrap().count(), 0);
+    let peers =
+        Store::restore_minutes(&root, Source::Network, &at(9), RetentionPeriod::DEFAULT).unwrap();
+    assert!(peers.recording());
+}
+
+fn exit_during_save() -> ! {
+    let path = std::path::Path::new("interrupted");
+    std::fs::DirBuilder::new().mode(0o700).create(path).unwrap();
+    let control = Arc::new(Control::new(Choices {
+        files: true,
+        network: true,
+    }));
+    let _peers = Store::allow_minutes(path, Source::Network, &at(1)).unwrap();
+    let mut files = file_writer(
+        path,
+        Arc::clone(&control),
+        Arc::new(AtomicU64::new(at(8).continuous_ns)),
+    );
+    offer_large(&mut files, 2);
+    files.start_save(&at(8)).unwrap();
+    files.finish_save().unwrap();
+    let _blocked = files.pause();
+    offer_large(&mut files, 3);
+    files.start_save(&at(8)).unwrap();
+    control.revoke(Source::Files);
+    assert_eq!(
+        files.revoke_within(Duration::ZERO),
+        Err(Error::PendingDeletion)
+    );
+    std::process::exit(71)
+}
+
+#[test]
+fn only_the_scanner_can_own_withdrawal_during_a_trial() {
+    // Retaining the handle outside the scanner would bypass its stop signal.
+    let root = scratch::directory().join("held-withdrawal");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&root)
+        .unwrap();
+    let mut store = Store::allow_minutes(&root, Source::Files, &at(1)).unwrap();
+    let held = store.withdrawal().unwrap();
+    let mut child = OwnedChild::spawn(std::process::Command::new("/bin/cat").stdin(Stdio::piped()));
+
+    let result = Trial::new([store], &mut [&mut child.child]);
+
+    assert!(result.is_err());
+    assert_eq!(held.withdraw(), Err(Error::Denied));
+    drop(child.child.stdin.take());
+    assert!(child.wait(WAIT).success());
+}

@@ -779,3 +779,5 @@ fn expiry_during_staging_preserves_the_unexpired_suffix() {
         .unwrap();
     assert_eq!(found.interval, LAST);
 }
+
+mod permissions;

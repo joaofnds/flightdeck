@@ -2,6 +2,7 @@
 //! channel. The scanner tries exactly one slot and never waits on the worker.
 use super::{Destination, Error, Gap, History, SaveError, Snapshot, Source};
 use crate::descriptors::{BYTES, Control, SECOND_NS, SECONDS, erase, trial_time};
+use recording_files::lifecycle::sensitive::descriptors::Withdrawal;
 use recording_files::retention::ClockReading;
 use std::io;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -24,6 +25,7 @@ type Reply = Result<(), SaveError>;
 
 pub(super) struct Writer {
     pub(super) source: Source,
+    withdrawal: Withdrawal,
     queue: Arc<Queue>,
     commands: SyncSender<Command>,
     replies: Receiver<Reply>,
@@ -295,13 +297,17 @@ impl Writer {
     }
 
     pub(super) fn start(
-        destination: Destination,
+        mut destination: Destination,
         control: Arc<Control>,
         saves: Arc<Saves>,
         began: u64,
         clock: impl Fn() -> Option<u64> + Send + Sync + 'static,
     ) -> io::Result<Self> {
         let source = destination.store.source();
+        let withdrawal = destination
+            .store
+            .withdrawal()
+            .map_err(|_| io::ErrorKind::InvalidInput)?;
         let period = destination
             .store
             .retention()
@@ -335,6 +341,7 @@ impl Writer {
             })?;
         Ok(Self {
             source,
+            withdrawal,
             queue,
             commands,
             replies,
@@ -410,13 +417,20 @@ impl Writer {
     }
 
     pub(super) fn revoke(&mut self) -> Result<(), Error> {
+        self.revoke_within(WAIT)
+    }
+
+    fn revoke_within(&mut self, timeout: Duration) -> Result<(), Error> {
+        // A crash while the writer is busy must leave no permission to reopen.
+        // Even a failed sync must not prevent the attempt to delete the rows.
+        let withdrawn = self.withdrawal.withdraw();
         self.expire_queued(u64::MAX);
         let (reply, result) = sync_channel(1);
         self.commands
             .try_send(Command::Revoke(reply))
             .map_err(|_| Error::PendingDeletion)?;
         result
-            .recv_timeout(WAIT)
+            .recv_timeout(timeout)
             .map_err(|_| Error::PendingDeletion)??;
         if self.saving
             && let Err(error) = self.finish_save()
@@ -424,7 +438,7 @@ impl Writer {
             // Acknowledged deletion supersedes the pending save.
             crate::diagnostics::error(format_args!("revoked descriptor save: {error:?}"));
         }
-        Ok(())
+        withdrawn
     }
 
     pub(super) fn stop(&self, now: &ClockReading) -> Result<Receiver<Result<(), Error>>, Error> {

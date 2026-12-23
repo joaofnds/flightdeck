@@ -11,7 +11,6 @@ use gpui::{TestAppContext, WindowOptions};
 use recording_files::ReadError;
 use recording_files::lifecycle::sensitive::descriptors::{Source, Store};
 use recording_files::read::recording_check;
-use recording_files::retention::RetentionPeriod;
 use serde_json::json;
 
 use super::{
@@ -253,7 +252,7 @@ fn trial_history(
     history["second_withdrawn"] = trial_counts(pages)?;
     drop(session);
 
-    // Give a fresh desktop the same grants, including the one just withdrawn.
+    // A fresh desktop must restore only the surviving permission from disk.
     let mut reopened = trial_pages(trial)?;
     trial_inspect(&mut reopened, *before, first)?;
     history["reopened"]["first_before"] = trial_counts(&mut reopened)?;
@@ -265,14 +264,7 @@ fn trial_history(
 }
 
 fn trial_history_withdraw(trial: &Trial, source: Source) -> Result<(), String> {
-    let grant = match source {
-        Source::Files => trial.files?,
-        Source::Network => trial.network?,
-    };
-    let now = (trial.clock)().map_err(|_| "cannot read trial clock")?;
-
-    Store::open_minutes(&trial.root, source, grant, &now, RetentionPeriod::DEFAULT)
-        .and_then(|mut store| store.revoke())
+    Store::revoke_minutes(&trial.root, source)
         .map_err(|_| format!("cannot withdraw trial access to {source:?}"))
 }
 

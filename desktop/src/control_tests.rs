@@ -4689,8 +4689,8 @@ impl ControlDriver {
                 })
             },
             processes: Vec::new(),
-            files: Ok(1),
-            network: Ok(2),
+            files: Ok(()),
+            network: Ok(()),
         });
         self.context
             .update(|_, cx| cx.set_global(super::headless::DescriptorAccess(Arc::clone(&trial))));

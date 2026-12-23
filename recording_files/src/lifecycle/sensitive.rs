@@ -58,8 +58,6 @@ struct Ticket {
 }
 
 impl Archive {
-    // The caller supplies the independently confirmed grant on each restart.
-    // A grant number alone cannot authorize a callback from an earlier session.
     fn open(
         parent: &crate::directory::Directory,
         source: Source,
@@ -69,6 +67,15 @@ impl Archive {
         period: RetentionPeriod,
     ) -> Result<Self, Error> {
         let storage = Storage::open(parent, source, layout)?;
+        Self::recover(storage, grant, now, period)
+    }
+
+    fn recover(
+        storage: Storage,
+        grant: Option<u128>,
+        now: &ClockReading,
+        period: RetentionPeriod,
+    ) -> Result<Self, Error> {
         let mut archive = Self {
             storage,
             access: None,
@@ -76,6 +83,13 @@ impl Archive {
             next_cleanup: now.continuous_ns,
         };
         let saved = archive.storage.saved()?;
+        // A caller holding an obsolete ID has no authority over a new choice.
+        if archive.storage.layout == Layout::Minutes
+            && let (Some(state), Some(request)) = (saved, grant)
+            && state.grant != request
+        {
+            return Err(Error::Denied);
+        }
         let verified = grant.filter(|id| *id != 0 && now.boot != 0);
         if let Some(state) = saved
             && Some(state.grant) == verified
@@ -102,10 +116,14 @@ impl Archive {
         now: &ClockReading,
     ) -> Result<Self, Error> {
         let period = RetentionPeriod::DEFAULT;
-        let mut archive = Self::open(parent, source, layout, None, now, period)?;
         if grant == 0 || now.boot == 0 {
             return Err(Error::Denied);
         }
+        let storage = Storage::open(parent, source, layout)?;
+        if layout == Layout::Minutes && storage.saved()?.is_some() {
+            return Err(Error::Busy);
+        }
+        let mut archive = Self::recover(storage, None, now, period)?;
         archive.publish(Access {
             grant,
             boot: now.boot,
@@ -115,15 +133,19 @@ impl Archive {
             period,
             stopped: false,
         })?;
+        if layout == Layout::Minutes
+            && let Err(error) = archive.storage.allow(grant)
+        {
+            archive.revoke()?;
+            return Err(error);
+        }
         Ok(archive)
     }
 
     fn revoke(&mut self) -> Result<(), Error> {
         self.session = Arc::new(());
         self.access = None;
-        let saved = self.storage.save(None);
-        let cleaned = self.storage.clean(None);
-        saved.and(cleaned).map_err(|_| Error::PendingDeletion)
+        self.storage.erase()
     }
 
     fn publish(&mut self, state: Access) -> Result<(), Error> {

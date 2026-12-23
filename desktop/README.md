@@ -440,8 +440,8 @@ Check `withdrawn` on that card and `second_withdrawn` on the second child's
 later card. The revoked source should report only `Denied`. The other source
 should keep its original counts.
 
-The trial then closes the desktop session and reopens the recording with
-the original grants. Under `reopened`, `first_before` and `second_after`
+The trial then closes the desktop session and reloads the surviving
+permission from disk. Under `reopened`, `first_before` and `second_after`
 should match `withdrawn` and `second_withdrawn` respectively.
 
 To check the exact rows on those cards, use the debug automation build.

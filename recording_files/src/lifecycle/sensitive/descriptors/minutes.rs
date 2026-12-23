@@ -6,7 +6,9 @@ use std::sync::Arc;
 use super::{
     Coverage, Detail, Enrollment, Error, Layout, Place, ProcessIdentity, Report, Source, Store,
 };
-use crate::lifecycle::sensitive::storage::{Access, Storage};
+use crate::directory::Directory;
+use crate::lifecycle::sensitive::Archive;
+use crate::lifecycle::sensitive::storage::{Access, Storage, Withdrawal};
 use crate::open_file::Rows;
 use crate::retention::{ClockReading, NANOSECONDS_PER_SECOND, RetentionPeriod};
 
@@ -81,6 +83,46 @@ pub struct Reading {
 }
 
 impl Store {
+    /// Explicit opt-in only. A replacement gets a fresh grant even at the same instant.
+    pub fn allow_minutes(parent: &Path, source: Source, now: &ClockReading) -> Result<Self, Error> {
+        use std::io::Read;
+        let directory = Directory::open(parent)?;
+        let mut bytes = [0; 16];
+        std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+        let grant = u128::from_ne_bytes(bytes);
+        let archive = Archive::start(&directory, source, Layout::Minutes, grant, now)?;
+        Ok(Self { archive, source })
+    }
+
+    /// Restore the user's choice under the same lock as archive recovery.
+    /// A missing choice still requires cleanup of any interrupted deletion.
+    pub fn restore_minutes(
+        parent: &Path,
+        source: Source,
+        now: &ClockReading,
+        period: RetentionPeriod,
+    ) -> Result<Self, Error> {
+        let directory = Directory::open(parent)?;
+        let storage = Storage::open(&directory, source, Layout::Minutes)?;
+        let grant = storage.permission()?.map(|(_, grant)| grant);
+        let archive = Archive::recover(storage, grant, now, period)?;
+        archive.access.ok_or(Error::Denied)?;
+        Ok(Self { archive, source })
+    }
+
+    /// Withdraw while recording is stopped. A damaged history must never
+    /// prevent removal of the permission itself.
+    pub fn revoke_minutes(parent: &Path, source: Source) -> Result<(), Error> {
+        let directory = Directory::open(parent)?;
+        let mut storage = Storage::open(&directory, source, Layout::Minutes)?;
+        storage.erase()
+    }
+
+    /// Invalidate permission before queuing deletion with the writer.
+    pub fn withdrawal(&mut self) -> Result<Withdrawal, Error> {
+        self.archive.storage.withdrawal()
+    }
+
     pub fn start_minutes(
         parent: &Path,
         source: Source,
@@ -243,7 +285,7 @@ impl Store {
             return Err(Error::Denied);
         }
 
-        report.show(self.source, &rows, take)?;
+        report.show(self.source, &rows, take, || !storage.withdrawn())?;
         Ok(Reading {
             interval,
             count: report.count,

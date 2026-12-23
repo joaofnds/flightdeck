@@ -51,7 +51,7 @@ impl Snapshot {
         time: u64,
         reveal: Option<Reveal>,
     ) -> Self {
-        let grant = match source {
+        let capture = match source {
             Source::Files => trial.files,
             Source::Network => trial.network,
         };
@@ -64,44 +64,40 @@ impl Snapshot {
             clock: trial.clock,
             lines: RefCell::default(),
         };
-        let grant = match grant {
-            Ok(grant) => grant,
-            Err(status) => {
-                snapshot.reading = Err(status);
-                return snapshot;
-            }
-        };
+        if let Err(status) = capture {
+            snapshot.reading = Err(status);
+            return snapshot;
+        }
         let Ok(now) = (trial.clock)() else {
             return snapshot;
         };
         let selected = reveal.filter(|choice| choice.source == source);
         let mut index = 0;
-        let result =
-            Store::open_minutes(&trial.root, source, grant, &now, RetentionPeriod::DEFAULT)
-                .and_then(|mut store| {
-                    let report =
-                        store.lookup_interval(&now, place, identity, time, |number, detail| {
-                            match detail {
-                                Detail::Internet {
-                                    transport: 6,
-                                    state: Some(1),
-                                    ..
-                                } => snapshot.listeners += 1,
-                                Detail::Local { .. } => snapshot.local_sockets += 1,
-                                _ => {}
-                            }
-                            if let Some(choice) = selected
-                                && index >= choice.first
-                                && snapshot.lines.get_mut().len() < PAGE
-                            {
-                                snapshot.first = choice.first;
-                                snapshot.lines.get_mut().push(line(number, detail));
-                            }
-                            index += 1;
-                        })?;
-                    snapshot.witness = Some(store.witness()?);
-                    Ok(report)
-                });
+        let result = Store::restore_minutes(&trial.root, source, &now, RetentionPeriod::DEFAULT)
+            .and_then(|mut store| {
+                let report =
+                    store.lookup_interval(&now, place, identity, time, |number, detail| {
+                        match detail {
+                            Detail::Internet {
+                                transport: 6,
+                                state: Some(1),
+                                ..
+                            } => snapshot.listeners += 1,
+                            Detail::Local { .. } => snapshot.local_sockets += 1,
+                            _ => {}
+                        }
+                        if let Some(choice) = selected
+                            && index >= choice.first
+                            && snapshot.lines.get_mut().len() < PAGE
+                        {
+                            snapshot.first = choice.first;
+                            snapshot.lines.get_mut().push(line(number, detail));
+                        }
+                        index += 1;
+                    })?;
+                snapshot.witness = Some(store.witness()?);
+                Ok(report)
+            });
         snapshot.finish(result)
     }
 
