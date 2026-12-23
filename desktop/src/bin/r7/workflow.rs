@@ -125,7 +125,7 @@ fn peak_tick(page: &Value, peak: u64) -> io::Result<&Value> {
             && tick["part"] == 50
             && tick["tick"] == peak
             && tick["run"] == json!(([171_u8; 16])),
-        "unexpected CPU peak",
+        &format!("expected the generated 90% All cores peak at {peak}, found {row}"),
     )?;
     Ok(tick)
 }
@@ -474,6 +474,21 @@ mod tests {
         let ended = hover_time(&history, 3, "apps", 18).unwrap_err();
         assert_eq!(ended.to_string(), "hover 3 ended early or its read failed");
         assert!(hover_time(&history, 2, "apps", 18).is_err());
+    }
+
+    #[test]
+    fn a_busier_second_of_this_mac_is_named_as_the_peak_found() {
+        // The Mac's own readings follow the generated ones. Let one of them pass the 90% peak.
+        let page = json!({"table":{"rows":[{
+            "cells":["All cores", "35%", "22%", "97%"], "highest_second":1700,
+            "highest_tick":{"second":1700, "part":0, "tick":41, "run":([7_u8; 16])}
+        }]}});
+
+        let error = peak_tick(&page, 1000).unwrap_err().to_string();
+
+        assert!(error.contains("90% All cores peak at 1000"), "{error}");
+        assert!(error.contains(r#""97%""#), "{error}");
+        assert!(error.contains(r#""highest_second":1700"#), "{error}");
     }
 
     #[test]
