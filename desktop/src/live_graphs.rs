@@ -4,6 +4,7 @@ use std::sync::{Arc, LazyLock};
 
 use gpui::SharedString;
 use recording_files::lines::Line;
+use recording_files::read::{By, Question};
 use recording_files::summary::{MEASURES, measure_named};
 use serde::Deserialize;
 use serde_json::Value;
@@ -67,14 +68,35 @@ pub(crate) struct NamedReading {
     pub(crate) reading: MacReading,
 }
 
-/// A process reading split among the Apps, stacked up to what the whole Mac read.
+/// A process reading split among those it is of, stacked.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Split {
     pub(crate) measure: usize,
     pub(crate) units: Units,
-    /// The most Apps drawn on layers of their own.
+    /// What the layers are: Apps, programs or single processes.
+    pub(crate) by: By,
+    /// What the name of a process's App or program holds, none where every process counts.
+    pub(crate) named: Option<String>,
+    /// The most drawn on layers of their own.
     pub(crate) apart: usize,
-    pub(crate) whole: MacReading,
+    /// What the whole Mac read, which the stack ends at, none where it ends at its layers' sum.
+    pub(crate) whole: Option<MacReading>,
+}
+
+impl Split {
+    /// What the graph asks of the recording for itself, none where the table of Apps ranks what it
+    /// draws already.
+    pub(crate) fn question(&self) -> Option<Question> {
+        if self.by == By::App && self.named.is_none() && self.measure < MEASURES.len() {
+            return None;
+        }
+
+        let every = Question::new(self.by, &[self.measure]);
+        Some(match &self.named {
+            Some(text) => every.named(text),
+            None => every,
+        })
+    }
 }
 
 /// The dashboard Flightdeck ships.
@@ -99,7 +121,7 @@ impl Dashboard {
 
     /// The dashboard `text` describes. A graph whose description is wrong says so in its place,
     /// and only a description that cannot be laid out is refused whole.
-    fn described(text: &str) -> Result<Self, String> {
+    pub(crate) fn described(text: &str) -> Result<Self, String> {
         Self::beside(Vec::new(), text)
     }
 
@@ -142,7 +164,7 @@ impl Dashboard {
         self.graphs.iter().find(|graph| graph.id == id)
     }
 
-    /// The graphs by App, in the order that gives their Apps colors.
+    /// The graphs split among Apps, programs or processes, in the order that gives Apps colors.
     pub(crate) fn splits(&self) -> impl Iterator<Item = (&Graph, &Split)> {
         self.graphs.iter().filter_map(|graph| match &graph.drawing {
             Drawing::Split(split) => Some((graph, split)),
@@ -150,7 +172,7 @@ impl Dashboard {
         })
     }
 
-    /// The split the graph `id` draws, none for one not by App.
+    /// The split the graph `id` draws, none for one of the whole Mac.
     pub(crate) fn split(&self, id: &str) -> Option<&Split> {
         let mut splits = self.splits();
         let (_, split) = splits.find(|(graph, _)| graph.id == id)?;
@@ -268,7 +290,8 @@ struct GraphDescribed {
     help: Option<String>,
     /// The one reading the graph draws, of the whole Mac or, where `by` splits it, of processes.
     reading: Option<String>,
-    by: Option<By>,
+    by: Option<ByDescribed>,
+    named: Option<String>,
     apart: Option<usize>,
     whole: Option<String>,
     #[serde(default)]
@@ -281,8 +304,10 @@ struct GraphDescribed {
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum By {
+enum ByDescribed {
     App,
+    Program,
+    Process,
 }
 
 #[derive(Deserialize)]
@@ -295,7 +320,7 @@ struct LineDescribed {
 impl GraphDescribed {
     fn drawing(&self) -> Result<Drawing, String> {
         match (&self.reading, self.by, self.lines.as_slice()) {
-            (Some(reading), Some(By::App), []) => self.split(reading).map(Drawing::Split),
+            (Some(reading), Some(by), []) => self.split(reading, by).map(Drawing::Split),
             (Some(reading), None, []) => {
                 let lines = vec![NamedReading {
                     name: Some(self.title.clone()),
@@ -312,8 +337,8 @@ impl GraphDescribed {
     }
 
     fn lines_drawn(&self, lines: Vec<NamedReading>) -> Result<Drawing, String> {
-        if self.apart.is_some() || self.whole.is_some() {
-            return Err("Only a graph split by App has a whole and Apps apart.".into());
+        if self.apart.is_some() || self.whole.is_some() || self.named.is_some() {
+            return Err("Only a graph with a by has a whole, a named or an apart.".into());
         }
         if lines.len() > LINES_MAX {
             return Err(format!("A graph draws at most {LINES_MAX} lines."));
@@ -346,31 +371,42 @@ impl GraphDescribed {
         })
     }
 
-    fn split(&self, reading: &str) -> Result<Split, String> {
-        let Some(measure) = measure_named(reading).filter(|measure| *measure < MEASURES.len())
-        else {
-            return Err(format!("No reading by App is called {reading}."));
+    fn split(&self, reading: &str, by: ByDescribed) -> Result<Split, String> {
+        let Some(measure) = measure_named(reading) else {
+            return Err(format!("No reading of processes is called {reading}."));
         };
         let units = measure_units(measure);
-        let Some(whole) = self.whole.as_deref() else {
-            return Err("A graph by App names the reading of the whole Mac it adds up to.".into());
-        };
-        let whole = mac_reading(whole)?;
-        if whole.units.format != units.format {
+        let whole = self.whole.as_deref().map(mac_reading).transpose()?;
+        if whole
+            .as_ref()
+            .is_some_and(|whole| whole.units.format != units.format)
+        {
             return Err(format!(
                 "{reading} and the whole Mac's reading differ in unit."
             ));
         }
+        if self.named.is_some() && whole.is_some() {
+            return Err("A graph of some processes does not add up to the whole Mac.".into());
+        }
+        if self.named.as_deref() == Some("") {
+            return Err("named holds no text.".into());
+        }
         let apart = self.apart.unwrap_or(APART_MAX);
         if apart == 0 || apart > APART_MAX {
-            return Err(format!("A graph draws 1 to {APART_MAX} Apps apart."));
+            return Err(format!("A graph draws 1 to {APART_MAX} layers apart."));
         }
         if self.mirrored {
-            return Err("A graph by App is not mirrored.".into());
+            return Err("A graph with a by is not mirrored.".into());
         }
         Ok(Split {
             measure,
             units,
+            by: match by {
+                ByDescribed::App => By::App,
+                ByDescribed::Program => By::Executable,
+                ByDescribed::Process => By::Process,
+            },
+            named: self.named.clone(),
             apart,
             whole,
         })
@@ -399,7 +435,7 @@ impl LineDescribed {
 fn mac_reading(name: &str) -> Result<MacReading, String> {
     MacReading::named(name).ok_or_else(|| {
         if measure_named(name).is_some() {
-            format!("{name} is a reading of processes, which a graph splits by App.")
+            format!("{name} is a reading of processes, which needs a by.")
         } else {
             format!("No reading is called {name}.")
         }

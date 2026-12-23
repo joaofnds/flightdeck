@@ -9,8 +9,10 @@ use recording_files::ReadError;
 use recording_files::apps::KeyKind;
 use recording_files::lines::Line;
 use recording_files::machine::Kind;
-use recording_files::read::{Evidence, OwnerLine, OwnerPoints, Points, RankedOwners};
-use recording_files::summary::MEASURES;
+use recording_files::read::{
+    Evidence, OwnerLine, OwnerPoints, Points, Question, RankedOwners, ReadingName,
+};
+use recording_files::summary::{MEASURES, measure};
 
 use super::super::{
     APP_COLORS, APP_STATISTICS_HELP, Coordinates, Domain, GIBIBYTE, LineReach, Observations, Panel,
@@ -27,7 +29,10 @@ mod groups;
 #[path = "live_files_peaks.rs"]
 mod peaks;
 
-pub use board::{BoardApp, BoardRanks, BoardTable, EVERYTHING_ROUTE, board_leader, board_ranked};
+pub use board::{
+    BoardApp, BoardAsked, BoardLeaders, BoardRanks, BoardTable, EVERYTHING_ROUTE, board_leader,
+    board_ranked, board_rankings,
+};
 pub use groups::{ChosenGroups, page_app_groups, page_group_measures};
 
 /// The most Apps a chart by App draws on lines of their own. The others draw together as Other.
@@ -238,6 +243,7 @@ pub fn page_app_totals(
         };
         totals.push(OwnersDrawn {
             specification: total.specification(),
+            owners: Owners::Apps,
             keys: app.cloned().into_iter().collect(),
             points,
             help: format!(
@@ -434,15 +440,57 @@ pub fn measure_index(name: &str) -> usize {
     index
 }
 
+/// Which of the owners a page's points rank a chart draws.
+enum Owners {
+    /// The Apps, or the one App they read alone.
+    Apps,
+    /// The process groups of the App whose groups they rank.
+    Groups,
+    /// Those the chart asks for itself.
+    Asked(Question),
+}
+
+impl Owners {
+    /// What `drawn` and the others of `points` read under `measure`.
+    fn points(
+        &self,
+        points: &Points,
+        measure: usize,
+        drawn: &[AppKeyed],
+    ) -> Result<OwnerPoints, ReadError> {
+        match self {
+            Self::Apps => points.app_points(measure, drawn),
+            Self::Groups => points.group_points(measure, drawn),
+            Self::Asked(question) => points.owner_points(question, measure, drawn),
+        }
+    }
+
+    /// The owners of the reading `name` of `points` under `measure`.
+    fn ranked_of(
+        &self,
+        points: &Points,
+        measure: usize,
+        name: ReadingName,
+    ) -> Result<RankedOwners, ReadError> {
+        match self {
+            Self::Apps => points.ranked_apps_of(measure, name),
+            Self::Groups => points.ranked_groups_of(measure, name),
+            Self::Asked(question) => points.ranked_of(question, measure, name),
+        }
+    }
+}
+
 /// What a page's chart by owner, by App or by process group, draws: its lines, the points of the
-/// owners under each measure it draws, and its help. An owner's line is keyed by its measure's name
-/// in `MEASURES`, on the channel of its place among the owners drawn, or on none for Other.
+/// owners under each measure it draws, and its help. An owner's line is keyed by its measure's
+/// name, on the channel of its place among the owners drawn, or on none for Other and for everyone
+/// together, which stands on no line below it.
 pub struct OwnersDrawn {
     specification: Specification,
+    owners: Owners,
     /// Owner keys in channel order, shared by the trend and exact lookup.
     keys: Vec<(KeyKind, Vec<u8>)>,
-    /// Each measure's place in `MEASURES` and its owners' points, none where the read took no
-    /// owner, as for a chart out of view.
+    /// Each measure's number in `recording_files::summary::measure` and its owners' points, none
+    /// where the read took no owner, as for a chart out of view.
     points: Vec<(usize, OwnerPoints)>,
     help: String,
     /// The name of the one owner the chart draws, which titles the chart and names its line, as
@@ -459,25 +507,25 @@ pub struct AppColors {
 }
 
 impl AppColors {
-    /// The board's charts by App of `points`, whose Apps rank as `ranks`.
+    /// The board's stacked charts of `points`, whose biggest are `leaders`.
     pub fn board_apps(
         &mut self,
         dashboard: &Dashboard,
         points: &Points,
-        ranks: Option<&BoardRanks>,
+        leaders: BoardLeaders<'_>,
         visible: Shown<'_>,
     ) -> Result<Vec<OwnersDrawn>, ReadError> {
-        board::board_apps(dashboard, points, ranks, visible, &mut self.board)
+        board::board_apps(dashboard, points, leaders, visible, &mut self.board)
     }
 
-    /// The Apps the board's charts drew last, at the seconds of `points`.
+    /// Those the board's stacked charts drew last, at the seconds of `points`.
     pub fn board_apps_beside(
         &self,
         dashboard: &Dashboard,
         points: &Points,
-        visible: Shown<'_>,
+        shown: (Shown<'_>, &BoardAsked),
     ) -> Result<Vec<OwnersDrawn>, ReadError> {
-        board::board_apps_beside(dashboard, points, visible, &self.board)
+        board::board_apps_beside(dashboard, points, shown, &self.board)
     }
 
     /// The Apps' means as `ranks` holds them, in the colors the board's charts give them.
@@ -490,7 +538,7 @@ impl AppColors {
         &self,
         points: &Points,
         second: u64,
-        name: Option<recording_files::read::ReadingName>,
+        name: Option<ReadingName>,
     ) -> Result<BoardTable, ReadError> {
         BoardTable::at(points, (second, name), &self.board)
     }
@@ -657,6 +705,7 @@ impl OwnersDrawn {
         // Shared pages can appear in several Apps at the same time.
         let stack = chart.id != RESIDENT_PANEL_ID;
         Self {
+            owners: Owners::Apps,
             keys: Vec::new(),
             specification: Specification {
                 id: chart.id.into(),
@@ -719,7 +768,11 @@ impl OwnersDrawn {
             panel
         };
         for (line, reading) in panel.lines.iter_mut().zip(lines) {
-            if MEASURES.iter().any(|measure| measure.name == reading.key) {
+            if self
+                .points
+                .iter()
+                .any(|(index, _)| measure(*index).name == reading.key)
+            {
                 line.owner = Some(crate::data::OwnerData::default());
             } else {
                 let key = line_of(reading.resource, &reading.key, reading.channel);
@@ -801,6 +854,15 @@ struct OwnerObservations<'drawn> {
     places: Vec<Vec<Option<usize>>>,
 }
 
+/// Whose readings a line keyed by a measure's name draws.
+fn owner_line(reading: &Reading) -> OwnerLine {
+    match reading.channel {
+        Some(place) => OwnerLine::Drawn(place),
+        None if reading.stack == Some(false) => OwnerLine::Everyone,
+        None => OwnerLine::Other,
+    }
+}
+
 impl OwnerObservations<'_> {
     /// Whether the files hold a reading of the Apps at the page's point `index`.
     fn holds(&self, index: usize) -> bool {
@@ -813,7 +875,8 @@ impl OwnerObservations<'_> {
     /// An owner point can combine ticks even at the finest level when the wall clock repeats.
     /// The whole Mac's dashed total still reads the individual tick there.
     fn mark_combined(&self, panel: &mut Panel, readings: &[Reading]) {
-        for ((measure, points), places) in self.points.iter().zip(&self.places) {
+        for ((index, points), places) in self.points.iter().zip(&self.places) {
+            let key = measure(*index).name;
             let mut combined = None;
             for (index, place) in places.iter().enumerate() {
                 if place.is_some_and(|place| points.ticks(place) > 1) {
@@ -823,7 +886,7 @@ impl OwnerObservations<'_> {
             if let Some(combined) = combined {
                 let combined: Arc<[bool]> = combined.into();
                 for (line, reading) in panel.lines.iter_mut().zip(readings) {
-                    if reading.key == MEASURES[*measure].name {
+                    if reading.key == key {
                         line.combined = Some(Arc::clone(&combined));
                     }
                 }
@@ -845,7 +908,7 @@ impl Observations for OwnerObservations<'_> {
         let owners = self
             .points
             .iter()
-            .position(|(measure, _)| MEASURES[*measure].name == reading.key);
+            .position(|(index, _)| measure(*index).name == reading.key);
         let Some(owners) = owners else {
             // The whole Mac's total, a line of the page's own points.
             return self.drawn.value(reading, index);
@@ -854,7 +917,7 @@ impl Observations for OwnerObservations<'_> {
             return Ok((None, Evidence::default()));
         };
 
-        let line = reading.channel.map_or(OwnerLine::Other, OwnerLine::Drawn);
+        let line = owner_line(reading);
         // An owner's mean is finite and narrows as a line's value does.
         let points = &self.points[owners].1;
         let value = points.value(place, line).and_then(|value| value.to_f32());

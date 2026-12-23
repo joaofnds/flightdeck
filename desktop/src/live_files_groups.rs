@@ -10,7 +10,7 @@ use recording_files::read::Points;
 
 use super::super::super::{GIBIBYTE, Reading, Specification, reading};
 use super::super::{Shown, files_whole_spans};
-use super::{OwnersDrawn, app_display_name, measure_index, owner_line_name};
+use super::{Owners, OwnersDrawn, app_display_name, measure_index, owner_line_name};
 
 /// The process groups of the chosen App whose charts the Apps page draws, as its executable filter
 /// names them.
@@ -324,6 +324,7 @@ impl GroupChart {
         }
 
         Ok(OwnersDrawn {
+            owners: Owners::Groups,
             keys: groups.drawn.clone(),
             specification: Specification {
                 id: (groups.chart_id)(self).into(),

@@ -18,6 +18,9 @@ use crate::live_graphs::Dashboard;
 /// that fails at once, as before the recorder makes the files, still repeats at every tick.
 const FAILED_REST_FACTOR: u32 = 50;
 const FAILED_REST_MAX: Duration = Duration::from_secs(60);
+/// How long a read goes on before the page says so. Most end sooner, and a word that shows for a
+/// moment flickers.
+const LONG_READ: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
 pub(super) struct Queue {
@@ -31,6 +34,8 @@ pub(super) struct Queue {
 struct Active {
     selection: Arc<Selection>,
     started: Instant,
+    /// Whether the window's last tick found it going on for `LONG_READ`.
+    long: bool,
 }
 
 /// The selection the last read failed for, which is not read again before `rests_until`.
@@ -47,6 +52,19 @@ impl Queue {
 
     pub(super) fn active(&self) -> bool {
         self.active.is_some()
+    }
+
+    pub(super) fn long(&self) -> bool {
+        self.active.as_ref().is_some_and(|active| active.long)
+    }
+
+    /// At a tick of the window at `now`, whether the read that goes on became long since the last.
+    pub(super) fn long_begins(&mut self, now: Instant) -> bool {
+        let Some(active) = &mut self.active else {
+            return false;
+        };
+        let long = now.duration_since(active.started) >= LONG_READ;
+        !std::mem::replace(&mut active.long, long) && long
     }
 
     fn rests(&self, selection: &Selection, now: Instant) -> bool {
@@ -334,6 +352,7 @@ impl LiveDashboard {
         chart.work.active = Some(Active {
             selection: Arc::clone(&selection),
             started,
+            long: false,
         });
         let owner = Arc::downgrade(&chart.work.owner);
         let executor = cx.background_executor().clone();
@@ -368,7 +387,9 @@ impl LiveDashboard {
         else {
             return;
         };
-        let again = std::mem::take(&mut chart.work).refresh || chart.opening_wake;
+        let again = std::mem::take(&mut chart.work).refresh
+            || chart.opening_wake
+            || (finished.read.is_ok() && finished.page.owners.awaited);
         if finished.read.is_err() {
             let now = cx.background_executor().now();
             chart.work.failed = Some(Failed::new(selection, active.started, now));
@@ -508,6 +529,7 @@ impl Job {
         let mut next = Page::new(chart.recording.clone());
         next.reader = chart.reader.lend();
         next.seconds_reader = chart.seconds_reader.lend();
+        next.owners_reader = chart.owners_reader.lend();
         next.watch = chart.watch.take();
         if selection.route == chart.route {
             next.spare = chart.spare.take();
@@ -522,6 +544,7 @@ impl Job {
         next.panels_seconds.clone_from(&chart.panels_seconds);
         next.newest_wall_ns = chart.newest_wall_ns;
         next.app_colors.clone_from(&chart.app_colors);
+        next.owners.clone_from(&chart.owners);
         next.board.programs.clone_from(&chart.board.programs);
         next.programs_asked.clone_from(&selection.programs);
         if rests {
@@ -553,6 +576,7 @@ impl Job {
         let mut chart = FilesChart::with_page(*self.page);
         chart.reader.owner = Some(self.owner.clone());
         chart.seconds_reader.owner = Some(self.owner.clone());
+        chart.owners_reader.owner = Some(self.owner.clone());
         chart.cores.reader.owner = Some(self.owner);
         chart.window.signal = self.signal;
         chart.window.reach_limit = self.selection.reach_limit;
@@ -631,6 +655,7 @@ impl Finished {
 
         chart.reader = self.page.reader;
         chart.seconds_reader = self.page.seconds_reader;
+        chart.owners_reader = self.page.owners_reader;
         chart.cores.reader = self.page.cores.reader;
         chart.watch = self.page.watch;
         chart.opening_wake = true;

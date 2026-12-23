@@ -4,9 +4,9 @@ use std::ops::Range;
 
 use num_traits::ToPrimitive;
 use recording_files::level::Level;
-use recording_files::read::{High, ReadingName};
+use recording_files::read::{High, OwnerReading, ReadingName};
 
-use super::{MEASURES, OwnerLine, OwnersDrawn, Panel, Points, ReadError};
+use super::{OwnerLine, Owners, OwnersDrawn, Panel, Points, ReadError, measure, owner_line};
 use crate::data::{NamedReading, OwnerData};
 
 #[derive(Clone, Copy, Default)]
@@ -45,6 +45,22 @@ impl Readings {
     }
 }
 
+/// What several owners read in one tick, none where none of them had a value.
+#[derive(Default)]
+struct Together {
+    value: Option<f64>,
+    partial: bool,
+}
+
+impl Together {
+    fn add(&mut self, reading: &OwnerReading) {
+        self.partial |= reading.evidence.incomplete();
+        if let Some(value) = reading.value {
+            *self.value.get_or_insert(0.0) += value;
+        }
+    }
+}
+
 impl OwnersDrawn {
     pub(crate) fn id(&self) -> &str {
         &self.specification.id
@@ -59,15 +75,15 @@ impl OwnersDrawn {
         name: &ReadingName,
     ) -> Result<(), ReadError> {
         assert_eq!(exact.level(), Level::Second);
-        for (measure, _) in &self.points {
-            let mut readings = vec![Readings::default(); self.keys.len() + 1];
-            self.observe_tick(exact, *measure, name, &mut readings)?;
+        for &(index, _) in &self.points {
+            let mut readings = vec![Readings::default(); self.rows()];
+            self.observe_tick(exact, index, name, &mut readings)?;
 
             for (line, reading) in panel.lines.iter_mut().zip(&self.specification.lines) {
-                if reading.key == MEASURES[*measure].name
+                if reading.key == measure(index).name
                     && let Some(data) = &mut line.owner
                 {
-                    let row = &readings[reading.channel.unwrap_or(self.keys.len())];
+                    let row = &readings[self.row(owner_line(reading))];
                     data.selected = row.on_chart(reading.divisor).latest;
                 }
             }
@@ -83,12 +99,18 @@ impl OwnersDrawn {
         }
 
         let measures: Vec<_> = self.points.iter().map(|(measure, _)| *measure).collect();
-        Some(if self.owner.is_some() {
-            Points::with_app_alone(&[], self.keys[0].clone(), &measures)
-        } else if let Some(app) = points.grouped_app() {
-            Points::new(&[]).with_groups(app.clone(), &measures)
-        } else {
-            Points::with_apps(&[], &measures)
+        Some(match &self.owners {
+            Owners::Apps if self.owner.is_some() => {
+                Points::with_app_alone(&[], self.keys[0].clone(), &measures)
+            }
+            Owners::Apps => Points::with_apps(&[], &measures),
+            Owners::Groups => {
+                let Some(app) = points.grouped_app() else {
+                    unreachable!("the points rank the groups the chart draws");
+                };
+                Points::new(&[]).with_groups(app.clone(), &measures)
+            }
+            Owners::Asked(question) => Points::new(&[]).asking(question.clone()),
         })
     }
 
@@ -105,17 +127,16 @@ impl OwnersDrawn {
 
         let exact = lookup.unwrap_or(plotted);
         assert_eq!(exact.level(), Level::Second);
-        let groups = self.owner.is_none() && exact.grouped_app().is_some();
-        for (measure, drawn) in &self.points {
-            let looked_up = match lookup {
-                Some(points) if groups => Some(points.group_points(*measure, &self.keys)?),
-                Some(points) => Some(points.app_points(*measure, &self.keys)?),
-                None => None,
-            };
+        for (index, drawn) in &self.points {
+            let looked_up = lookup
+                .map(|points| self.owners.points(points, *index, &self.keys))
+                .transpose()?;
             let owners = looked_up.as_ref().unwrap_or(drawn);
-            // The final slot collects Other. Exact points are ordered by
-            // ReadingName, so a tie retains the first tick of the first run.
-            let mut readings = vec![Readings::default(); self.keys.len() + 1];
+            let key = measure(*index).name;
+            let measure = *index;
+            // Exact points are ordered by ReadingName, so a tie retains the first
+            // tick of the first run.
+            let mut readings = vec![Readings::default(); self.rows()];
             for index in 0..exact.count() {
                 let name = exact.place(index).name();
                 if !seconds.contains(&name.wall_second) {
@@ -130,28 +151,25 @@ impl OwnersDrawn {
                     || (index + 1 < exact.count()
                         && exact.wall_second(index + 1) == name.wall_second);
                 if repeated {
-                    self.observe_tick(exact, *measure, &name, &mut readings)?;
+                    self.observe_tick(exact, measure, &name, &mut readings)?;
                     continue;
                 }
 
-                for (index, row) in readings.iter_mut().enumerate() {
-                    let channel = if index == self.keys.len() {
-                        OwnerLine::Other
-                    } else {
-                        OwnerLine::Drawn(index)
-                    };
-                    if let Some(value) = owners.value(place, channel) {
-                        row.observe(&name, value, owners.evidence(place, channel).incomplete());
+                let lines = (0..self.keys.len()).map(OwnerLine::Drawn);
+                for line in lines.chain([OwnerLine::Other, OwnerLine::Everyone]) {
+                    if let Some(value) = owners.value(place, line) {
+                        let partial = owners.evidence(place, line).incomplete();
+                        readings[self.row(line)].observe(&name, value, partial);
                     }
                 }
             }
 
             for (line, reading) in panel.lines.iter_mut().zip(&self.specification.lines) {
-                if reading.key != MEASURES[*measure].name {
+                if reading.key != key {
                     continue;
                 }
 
-                let row = &readings[reading.channel.unwrap_or(self.keys.len())];
+                let row = &readings[self.row(owner_line(reading))];
                 line.owner = Some(row.on_chart(reading.divisor));
             }
         }
@@ -168,35 +186,44 @@ impl OwnersDrawn {
         name: &ReadingName,
         readings: &mut [Readings],
     ) -> Result<(), ReadError> {
-        let ranked = if self.owner.is_none() && exact.grouped_app().is_some() {
-            exact.ranked_groups_of(measure, *name)?
-        } else {
-            exact.ranked_apps_of(measure, *name)?
-        };
-        let mut total = None;
-        let mut partial = false;
+        let ranked = self.owners.ranked_of(exact, measure, *name)?;
+        let mut others = Together::default();
+        let mut everyone = Together::default();
         for owner in ranked.ranked() {
             let key = self
                 .keys
                 .iter()
                 .position(|(kind, key)| *kind == owner.kind && *key == owner.key);
             let reading = ranked.reading(owner);
-            if let Some(index) = key {
-                if let Some(value) = reading.value {
+            everyone.add(&reading);
+            match (key, reading.value) {
+                (Some(index), Some(value)) => {
                     readings[index].observe(name, value, reading.evidence.incomplete());
                 }
-            } else {
-                partial |= reading.evidence.incomplete();
-                if let Some(value) = reading.value {
-                    *total.get_or_insert(0.0) += value;
-                }
+                (Some(_), None) => {}
+                (None, _) => others.add(&reading),
             }
         }
 
-        if let Some(value) = total {
-            readings[self.keys.len()].observe(name, value, partial);
+        for (line, together) in [(OwnerLine::Other, others), (OwnerLine::Everyone, everyone)] {
+            if let Some(value) = together.value {
+                readings[self.row(line)].observe(name, value, together.partial);
+            }
         }
 
         Ok(())
+    }
+
+    /// The rows of the chart's owners: each it draws, then the others and everyone.
+    fn rows(&self) -> usize {
+        self.keys.len() + 2
+    }
+
+    fn row(&self, line: OwnerLine) -> usize {
+        match line {
+            OwnerLine::Drawn(place) => place,
+            OwnerLine::Other => self.keys.len(),
+            OwnerLine::Everyone => self.keys.len() + 1,
+        }
     }
 }

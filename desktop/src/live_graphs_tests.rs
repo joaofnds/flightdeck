@@ -113,7 +113,7 @@ fn a_graph_of_no_known_reading_leaves_the_others_drawn() {
 fn a_graph_of_no_known_process_reading_says_so() {
     assert_refused(
         &json!({"id": "a", "title": "A", "reading": "page_errors", "by": "app"}),
-        "No reading by App is called page_errors.",
+        "No reading of processes is called page_errors.",
     );
 }
 
@@ -121,8 +121,74 @@ fn a_graph_of_no_known_process_reading_says_so() {
 fn a_process_reading_without_a_split_says_what_it_lacks() {
     assert_refused(
         &json!({"id": "a", "title": "A", "reading": "cpu_ns"}),
-        "cpu_ns is a reading of processes, which a graph splits by App.",
+        "cpu_ns is a reading of processes, which needs a by.",
     );
+}
+
+#[test]
+fn a_graph_of_some_processes_ends_at_no_reading_of_the_whole_mac() {
+    assert_refused(
+        &json!({
+            "id": "a", "title": "A", "reading": "cpu_ns", "by": "app", "named": "claude",
+            "whole": "cpu_percent_one_core",
+        }),
+        "A graph of some processes does not add up to the whole Mac.",
+    );
+}
+
+#[test]
+fn an_empty_name_is_refused() {
+    assert_refused(
+        &json!({"id": "a", "title": "A", "reading": "cpu_ns", "by": "process", "named": ""}),
+        "named holds no text.",
+    );
+}
+
+#[test]
+fn no_layer_apart_is_refused() {
+    assert_refused(
+        &json!({"id": "a", "title": "A", "reading": "cpu_ns", "by": "app", "apart": 0}),
+        "A graph draws 1 to 8 layers apart.",
+    );
+}
+
+#[test]
+fn more_layers_apart_than_colors_are_refused() {
+    assert_refused(
+        &json!({"id": "a", "title": "A", "reading": "cpu_ns", "by": "app", "apart": 9}),
+        "A graph draws 1 to 8 layers apart.",
+    );
+}
+
+#[test]
+fn a_line_of_the_whole_mac_is_of_no_name() {
+    assert_refused(
+        &json!({"id": "a", "title": "A", "reading": "swap_used_bytes", "named": "claude"}),
+        "Only a graph with a by has a whole, a named or an apart.",
+    );
+}
+
+#[test]
+fn a_graph_of_what_the_table_ranks_asks_nothing_of_its_own() {
+    // Goal: the graphs Flightdeck ships cost no read beside the one the table of Apps takes.
+    // Method: list the shipped graphs that ask for themselves.
+    let asking = shipped()
+        .splits()
+        .filter(|(_, split)| split.question().is_some());
+
+    assert_eq!(asking.count(), 0);
+}
+
+#[test]
+fn a_reading_the_table_never_ranks_asks_for_itself() {
+    // Goal: a graph by App of a reading no file sums ahead of time draws too.
+    // Method: describe the first such reading.
+    let graph = json!({"id": "a", "title": "A", "reading": "user_ns", "by": "app"});
+
+    let dashboard = described(&[graph]);
+
+    let (_, split) = dashboard.splits().next().unwrap();
+    assert!(split.question().is_some());
 }
 
 #[test]

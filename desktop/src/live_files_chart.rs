@@ -15,7 +15,7 @@ use recording_files::apps::KeyKind;
 use recording_files::level::{Level, level_for};
 use recording_files::lines::Line;
 use recording_files::read::{
-    Points, Reader, ReadingName, Temperatures, recording_check, retained_window,
+    Points, Question, Reader, ReadingName, Temperatures, recording_check, retained_window,
 };
 use serde_json::Value;
 
@@ -33,17 +33,18 @@ use crate::live_projection::files_projection::{
     AppColors, GPU_DRIVER_DETAILS, PageOf, files_whole_spans,
 };
 use crate::live_projection::{
-    APP_LIST_ROUTE, BesideLines, BoardTable, COMPUTER_ROUTE, ChosenGroups, EVERYTHING_ROUTE,
-    FILES_ROUTES, OVERVIEW_PLOT_PIXELS, OwnersDrawn, Shown, app_measures_join, board_ranked,
-    files_point_index, files_point_seconds, newest_end, page_app_groups, page_app_measures,
-    page_app_totals, page_apps, page_group_measures, page_lines, page_panels, readout_app_measures,
-    readout_lines, readout_summary, readout_summary_of,
+    APP_LIST_ROUTE, BesideLines, BoardLeaders, BoardTable, COMPUTER_ROUTE, ChosenGroups,
+    EVERYTHING_ROUTE, FILES_ROUTES, OVERVIEW_PLOT_PIXELS, OwnersDrawn, Shown, app_measures_join,
+    board_ranked, files_point_index, files_point_seconds, newest_end, page_app_groups,
+    page_app_measures, page_app_totals, page_apps, page_group_measures, page_lines, page_panels,
+    readout_app_measures, readout_lines, readout_summary, readout_summary_of,
 };
 use crate::live_rankings::TopApps;
 use crate::live_request::{AppKey, Request};
 use crate::live_source_mode::SourceMode;
 use crate::time_range::{Anchor, Range};
 use app_list::{AppList, second_app_list};
+use board_owners::BoardOwners;
 use board_rest::BoardRest;
 use cores::{CoresDrawn, FilesCores};
 use executables::{readout_group_measures, second_executables};
@@ -123,6 +124,8 @@ mod apps_tests;
 #[cfg(test)]
 #[path = "live_board_input_tests.rs"]
 mod board_input_tests;
+#[path = "live_board_owners.rs"]
+mod board_owners;
 #[path = "live_board_programs.rs"]
 pub(crate) mod board_programs;
 #[path = "live_board_rest.rs"]
@@ -361,6 +364,12 @@ impl LiveDashboard {
             }
             return;
         }
+        let now = cx.background_executor().now();
+        if let Some(chart) = &mut self.files_chart
+            && chart.work.long_begins(now)
+        {
+            cx.notify();
+        }
         let chosen = Chosen::of(&self.request, self.preview.as_ref(), self.hold.as_ref());
         // The worker borrows the watch until it replies, so a read slower than this tick would
         // otherwise be asked for again by each, without end. The preview already requested a
@@ -400,11 +409,13 @@ impl LiveDashboard {
         }
     }
 
-    /// Makes the next draw read the files, whatever the charts were last read for.
+    /// Makes the next draw read the files, whatever the charts were last read for, and draw them
+    /// even where they answer as before, since the page kept none of its charts.
     #[cfg(feature = "automation")]
     pub(crate) fn files_chart_unread(&mut self) {
         if let Some(chart) = &mut self.files_chart {
             chart.opening_wake = true;
+            chart.panels = Vec::new();
         }
     }
 
@@ -1318,6 +1329,10 @@ pub(super) struct Page {
     seconds: Points,
     /// Overview and each resource page share their App colors for this recording.
     app_colors: AppColors,
+    /// Whom the board's graphs that ask for themselves draw apart.
+    owners: BoardOwners,
+    /// Ranks them, apart from the charts' own reader, which keeps finer spans.
+    owners_reader: work::Cache,
     /// The wall seconds the charts of the last read show, empty before it.
     panels_seconds: std::ops::Range<u64>,
     /// What the readouts read of the second the page chose or else the newest second the last read
@@ -1560,6 +1575,8 @@ impl Page {
             latest_name: None,
             latest_values: Vec::new(),
             app_colors: AppColors::default(),
+            owners: BoardOwners::default(),
+            owners_reader: work::Cache::default(),
             panels_seconds: 0..0,
             seconds_reader: work::Cache::default(),
             seconds: Points::new(&readout_lines()),
@@ -1624,6 +1641,7 @@ impl FilesChart {
         }
         self.reader.discard_open_parts();
         self.seconds_reader.discard_open_parts();
+        self.owners_reader.discard_open_parts();
         self.cores.reader.discard_open_parts();
         let mut next = Self::new(recording);
         next.window.reach_limit = self.window.reach_limit;
@@ -2036,6 +2054,8 @@ impl FilesChart {
         groups: &GroupsRead<'_>,
     ) -> Result<(std::ops::Range<u64>, Option<AppsRead>), FilesError> {
         if self.route != EVERYTHING_ROUTE {
+            // Nothing of another page waits, and a page that waits is read again at once.
+            self.owners.awaited = false;
             return Ok((self.read_range(laid, now_second, groups)?, None));
         }
 
@@ -2044,7 +2064,11 @@ impl FilesChart {
             app: led.as_ref(),
             ..*groups
         };
+        self.board_owners_begin(laid, now_second);
         let mut seconds = self.read_range(laid, now_second, &groups)?;
+        if self.board_owners_follow(&seconds)? {
+            seconds = self.read_range(laid, now_second, &groups)?;
+        }
         let mut read = self.read_board(&seconds).map_err(FilesError::Read)?;
         let leader = read
             .leader
@@ -2062,9 +2086,13 @@ impl FilesChart {
         let page = &mut self.page;
         let visible = page.read_shown.as_ref().map_or(Shown::Every, Shown::Drawn);
         let ranks = board_ranked(&page.dashboard, &page.points, shown)?;
-        let drawn =
-            page.app_colors
-                .board_apps(&page.dashboard, &page.points, ranks.as_ref(), visible)?;
+        let leaders = BoardLeaders {
+            ranks: ranks.as_ref(),
+            asked: &page.owners.asked,
+        };
+        let drawn = page
+            .app_colors
+            .board_apps(&page.dashboard, &page.points, leaders, visible)?;
         let programs = match &ranks {
             Some(ranks) => page.programs_over(ranks, shown)?,
             None => None,
@@ -2118,8 +2146,9 @@ impl FilesChart {
             app_measures: &app_measures,
             app_alone,
             groups: groups_asked(groups.app, &group_measures),
+            questions: self.board_questions(level),
         };
-        points_of(&asked)
+        points_of(asked)
     }
 
     /// Reads the files of the charts' range `seconds` up to `now_second` at the level the range
@@ -2318,13 +2347,14 @@ impl FilesChart {
 
     /// Reads every App for the list alone. The charts take only one App over their range.
     fn read_app_seconds(&mut self, listed: std::ops::Range<u64>) -> Result<(), FilesError> {
-        let wanted = points_of(&PointsAsked {
+        let wanted = points_of(PointsAsked {
             lines: &[],
             states: false,
             temperatures: false,
             app_measures: &readout_app_measures((APP_LIST_ROUTE, &self.dashboard)),
             app_alone: None,
             groups: None,
+            questions: Vec::new(),
         });
         points_holding(&mut self.page.seconds, wanted);
         self.page
@@ -2451,13 +2481,19 @@ impl FilesChart {
             // Group charts can separate disk reads from writes and show page-ins.
             app_measures_join(&mut group_measures, self.points.group_measures());
         }
-        points_of(&PointsAsked {
+        let level = self.points.level();
+        points_of(PointsAsked {
             lines: &lines,
             states: matches!(self.route, "overview" | "energy"),
             temperatures: self.route == "energy",
             app_measures: &app_measures,
             app_alone: None,
             groups: groups_asked(groups_of, &group_measures),
+            questions: if level == Level::Second {
+                Vec::new()
+            } else {
+                self.board_questions(level)
+            },
         })
     }
 
@@ -2942,7 +2978,7 @@ struct GroupsRead<'a> {
 
 /// What a read asks points to hold: the lines, the measures of `MEASURES` it ranks the Apps
 /// under, the one App it reads alone under them, none where it reads every App, and the process
-/// groups it ranks, none where it ranks none.
+/// groups it ranks, none where it ranks none, and what a board's graphs ask for themselves.
 struct PointsAsked<'a> {
     lines: &'a [Line],
     states: bool,
@@ -2950,6 +2986,7 @@ struct PointsAsked<'a> {
     app_measures: &'a [usize],
     app_alone: Option<&'a (KeyKind, Vec<u8>)>,
     groups: Option<GroupsAsked<'a>>,
+    questions: Vec<Question>,
 }
 
 /// The process groups of App `app` a read asks for under `measures`, none where it names no App or
@@ -2971,7 +3008,7 @@ fn points_holding(points: &mut Points, wanted: Points) {
 }
 
 /// Points that hold what `asked` asks for.
-fn points_of(asked: &PointsAsked<'_>) -> Points {
+fn points_of(asked: PointsAsked<'_>) -> Points {
     let points = if asked.app_measures.is_empty() {
         Points::new(asked.lines)
     } else if let Some(app) = asked.app_alone {
@@ -2989,10 +3026,11 @@ fn points_of(asked: &PointsAsked<'_>) -> Points {
     } else {
         points
     };
-    match &asked.groups {
+    let points = match &asked.groups {
         Some(groups) => points.with_groups(groups.app.clone(), groups.measures),
         None => points,
-    }
+    };
+    asked.questions.into_iter().fold(points, Points::asking)
 }
 
 /// The seconds the readouts and the bars read: the charts' `points` where those are

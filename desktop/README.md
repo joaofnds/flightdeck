@@ -346,13 +346,16 @@ cat > /tmp/mine.json <<'TEXT'
     {"id": "waits", "title": "Disk waits", "lines": [
       {"reading": "storage.read_mean_ms", "name": "Read"},
       {"reading": "storage.write_mean_ms", "name": "Written"}]},
+    {"id": "memory", "title": "claude memory", "reading": "footprint_bytes", "by": "process",
+      "named": "claude"},
     {"id": "wrong", "title": "Page errors", "reading": "page_errors"}
   ],
   "modules": [
     {"show": "board-cpu", "column": 0, "row": 0, "columns": 7, "rows": 12},
     {"show": "apps", "column": 7, "row": 0, "columns": 5, "rows": 18},
     {"show": "waits", "column": 0, "row": 12, "columns": 4, "rows": 6},
-    {"show": "wrong", "column": 4, "row": 12, "columns": 3, "rows": 6}
+    {"show": "memory", "column": 4, "row": 12, "columns": 3, "rows": 6},
+    {"show": "wrong", "column": 0, "row": 18, "columns": 4, "rows": 6}
   ]
 }
 TEXT
@@ -366,17 +369,26 @@ other ids. A graph draws one of these:
 
 - One `reading` of the whole Mac, or up to three `lines` of one unit. `"mirrored": true` draws the
   second of two below zero.
-- One `reading` of processes `"by": "app"`, stacked up to the `whole` Mac's reading, with at most
-  `apart` Apps on layers of their own.
+- One `reading` of processes `by` `app`, `program` or `process`, stacked, with at most `apart` of
+  them on layers of their own, eight where the description gives no number. The stack ends at the
+  sum of what they read, or at the reading of the Mac that `whole` names. `named` keeps the
+  processes whose App or program shows a name that holds its text, in any case, and takes no
+  `whole`.
 
 `facts` lists up to four readings of the whole Mac for the row under a graph, and `help` says what the
 graph shows. The names of the whole Mac's readings are those `line_of` takes in
 [src/live_files_projection.rs](src/live_files_projection.rs), where `storage.` and `battery.` start
 those of the disks and the battery and a number ends those the Mac has several of, such as
-`load_average.0`. Those of processes are `MEASURES` in
-[summary.rs](../recording_files/src/summary.rs). A reading's unit comes with it.
+`load_average.0`. Those of processes are `MEASURES` and
+`ROW_MEASURES` in [summary.rs](../recording_files/src/summary.rs). A reading's unit comes with it.
 
-A graph whose description is wrong says why in its place, and its `refused` in `page` says the same.
+A graph `by` `program` or `process`, one that is `named`, and one of a reading in `ROW_MEASURES` each
+ask the recording for themselves, after the others have drawn. `page` says `awaited` on such a graph
+until then, and on one no read has drawn, as one out of view. One that waits half a second says
+`Loading`.
+
+A graph whose description is wrong says why in its place. `page` gives the words that stand in a
+graph's plot as its `notice`.
 A description that cannot be laid out, such as one where two modules overlap, is refused whole and
 leaves the page as it was.
 

@@ -19,7 +19,7 @@ use crate::live_board::{
     TIME_HEIGHT, board_height, frame, ink, module_bounds, name_width_max,
 };
 use crate::live_board_format::Format;
-use crate::live_dashboard::{LiveDashboard, Row};
+use crate::live_dashboard::{LOADING, LiveDashboard, Row};
 use crate::live_graphs::{Drawing, Graph, NamedReading};
 use crate::live_plot::Look;
 use crate::live_presentation::clock;
@@ -178,12 +178,16 @@ impl LiveDashboard {
         graph
     }
 
-    /// Why the graph `id` draws nothing, none where it draws.
-    fn board_refusal(&self, id: &str) -> Option<&str> {
-        match &self.board_graph(id).drawing {
-            Drawing::Refused(reason) => Some(reason),
-            Drawing::Lines { .. } | Drawing::Split(_) => None,
+    /// What stands in the plot of `panel` in place of lines, none where they need no word.
+    fn board_chart_notice(&self, panel: &Panel) -> Option<&str> {
+        if let Drawing::Refused(reason) = &self.board_graph(&panel.id).drawing {
+            return Some(reason);
         }
+        if self.board_awaits(&panel.id) {
+            return self.board_waits_long().then_some(LOADING);
+        }
+
+        self.board_unread(panel).then_some("No readings")
     }
 
     fn board_chart(
@@ -247,8 +251,7 @@ impl LiveDashboard {
                 .map(IntoElement::into_any_element),
         );
         parts.extend(facts.map(IntoElement::into_any_element));
-        let unread = self.board_unread(panel).then_some("No readings");
-        if let Some(notice) = self.board_refusal(&panel.id).or(unread) {
+        if let Some(notice) = self.board_chart_notice(panel) {
             parts.push(board_notice(notice, frame.plot).into_any_element());
         }
         parts
@@ -290,7 +293,7 @@ impl LiveDashboard {
         let keyed = keyed(panel);
         let value = |line| self.board_value(panel, line, index);
         let reading = match keyed {
-            _ if panel.lines.is_empty() => None,
+            _ if panel.lines.is_empty() || self.board_awaits(&panel.id) => None,
             Keyed::Alone => Some(format.reading(value(0))),
             Keyed::Stacked(layers) => Some(self.board_whole(panel, value(layers))),
             Keyed::Mirrored | Keyed::Crossing(_) => None,
@@ -458,8 +461,8 @@ impl LiveDashboard {
                     "reading": text.reading,
                     "lines": keys.collect::<Vec<_>>(),
                     "facts": facts.collect::<Vec<_>>(),
-                    "unread": self.board_unread(panel),
-                    "refused": self.board_refusal(&panel.id),
+                    "awaited": self.board_awaits(&panel.id),
+                    "notice": self.board_chart_notice(panel),
                 })
             })
             .collect::<Vec<_>>();

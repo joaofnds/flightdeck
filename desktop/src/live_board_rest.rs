@@ -52,7 +52,11 @@ impl FilesChart {
 
         let apps = self
             .app_colors
-            .board_apps_beside(&self.dashboard, &self.seconds, self.read_charts())
+            .board_apps_beside(
+                &self.dashboard,
+                &self.seconds,
+                (self.read_charts(), &self.owners.asked),
+            )
             .map_err(FilesError::Read)?;
         let second = newest.wall_second..newest.wall_second + 1;
         let charts = self.read_charts();
@@ -121,6 +125,7 @@ impl FilesChart {
             && self.last_read == LastRead::Succeeded
             && self.read_since_hidden
             && !self.opening_wake
+            && !self.owners.awaited
             && self.read_for_layout()
             && selection.route == self.route
             && selection.laid == rest.laid

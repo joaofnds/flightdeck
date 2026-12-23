@@ -1,0 +1,636 @@
+use std::fmt::Write as _;
+use std::ops::Range;
+use std::sync::Arc;
+
+use recording_files::level::Level;
+use serde_json::{Value, json};
+
+use super::super::tests::{MORNING, app_chosen, wall_second};
+use super::super::{FilesChart, Laid};
+use super::Ranked;
+use crate::data::Panel;
+use crate::live_graphs::Dashboard;
+use crate::live_projection::EVERYTHING_ROUTE;
+use crate::live_projection::files_projection::tests::recording_path;
+use crate::time_range;
+
+/// An App of two programs, and one of a single program.
+const ALPHA: &str = "process 101 alpha /Applications/Alpha.app
+usage faults 20
+usage footprint_bytes 3221225472
+process 102 helper /Applications/Alpha.app
+usage faults 10
+usage footprint_bytes 1073741824
+";
+const BETA: &str = "process 201 beta /Applications/Beta.app
+usage faults 6
+usage footprint_bytes 2147483648
+";
+
+/// The board of a stated recording that begins at `MORNING`, and of a dashboard of its own.
+struct Board {
+    chart: FilesChart,
+    /// The second after the recording's last.
+    end: u64,
+}
+
+impl Board {
+    /// `graphs` over a recording named `name` of `length` seconds, each with the processes
+    /// `processes` states in it by its place in the recording.
+    fn open(name: &str, length: u64, graphs: &[Value], processes: impl Fn(u64) -> String) -> Self {
+        let mut stated = String::new();
+        for second in 0..length {
+            writeln!(stated, "second {}", MORNING + second).unwrap();
+            stated.push_str(&processes(second));
+        }
+        let path = recording_path(name);
+        let written = recording_files::stated::write(&stated, &path);
+        assert_eq!(written, Ok(length));
+
+        let text = json!({"graphs": graphs, "modules": []}).to_string();
+        let mut chart = FilesChart::new(path);
+        chart.dashboard = Arc::new(Dashboard::described(&text).unwrap());
+        Self {
+            chart,
+            end: MORNING + length,
+        }
+    }
+
+    /// Reads the last `length` seconds.
+    fn read(&mut self, length: u64) {
+        let laid = Laid::Newest(time_range::Range::Last(length));
+        let now = wall_second(self.end);
+        let read = self
+            .chart
+            .read(EVERYTHING_ROUTE, laid, now, &app_chosen(None));
+        read.unwrap();
+    }
+
+    fn panel(&self, id: &str) -> &Panel {
+        let mut panels = self.chart.panels.iter();
+        panels.find(|panel| panel.id == id).unwrap()
+    }
+
+    /// The color of the lowest layer of the graph `id`, which draws `name`.
+    fn color(&self, id: &str, name: &str) -> &str {
+        let lowest = &self.panel(id).lines[0];
+        assert_eq!(lowest.name, name);
+        &lowest.color
+    }
+
+    /// The layers of the graph `id` from the lowest up and the line they end at, each with what
+    /// its first point reads, which every other point has to read too.
+    fn firsts(&self, id: &str) -> Vec<(&str, Option<f32>)> {
+        let lines = self.panel(id).lines.iter().map(|line| {
+            let first = line.values.first().copied().flatten();
+            assert!(line.values.iter().all(|value| *value == first), "{line:?}");
+            (line.name.as_str(), first)
+        });
+        lines.collect()
+    }
+
+    /// `firsts` of a graph whose every point holds a reading.
+    fn steady(&self, id: &str) -> Vec<(&str, f32)> {
+        let firsts = self.firsts(id).into_iter();
+        firsts.map(|(name, first)| (name, first.unwrap())).collect()
+    }
+}
+
+#[test]
+fn a_short_range_that_starts_within_ten_seconds_ranks_its_own_seconds() {
+    // Goal: zooming into a few seconds shows who read most in them, wherever they start.
+    // Method: read the last five of eight seconds that begin on a whole hour.
+    let graph = json!({"id": "faults", "title": "Faults", "reading": "faults", "by": "app"});
+    let mut board = Board::open("owners-short", 8, &[graph], |_| [ALPHA, BETA].concat());
+
+    board.read(5);
+
+    let layers = [
+        ("Alpha", 30.0),
+        ("Beta", 6.0),
+        ("Other apps", 0.0),
+        ("All apps", 36.0),
+    ];
+    assert_eq!(board.steady("faults"), layers);
+}
+
+#[test]
+fn a_graph_of_a_name_draws_each_process_that_bears_it() {
+    // Goal: two processes of one program draw apart, and the graph ends at what they hold together.
+    // Method: read the memory of the processes of an App of two, beside another App's.
+    let graph = json!({
+        "id": "memory", "title": "Memory", "reading": "footprint_bytes", "by": "process",
+        "named": "Alpha",
+    });
+    let mut board = Board::open("owners-named", 30, &[graph], |_| [ALPHA, BETA].concat());
+
+    board.read(20);
+
+    let layers = [
+        ("alpha 101", 3.0),
+        ("helper 102", 1.0),
+        ("Other processes", 0.0),
+        ("All processes", 4.0),
+    ];
+    assert_eq!(board.steady("memory"), layers);
+}
+
+#[test]
+fn the_programs_of_an_app_draw_apart() {
+    // Goal: a graph by program tells the programs of one App from each other.
+    // Method: read the faults of an App of two programs and of one of a single program.
+    let graph = json!({"id": "faults", "title": "Faults", "reading": "faults", "by": "program"});
+    let mut board = Board::open("owners-program", 30, &[graph], |_| [ALPHA, BETA].concat());
+
+    board.read(20);
+
+    let layers = [
+        ("alpha", 20.0),
+        ("helper", 10.0),
+        ("beta", 6.0),
+        ("Other programs", 0.0),
+        ("All programs", 36.0),
+    ];
+    assert_eq!(board.steady("faults"), layers);
+}
+
+#[test]
+fn those_past_the_layers_apart_draw_together() {
+    // Goal: a graph of a few layers still accounts for everyone.
+    // Method: draw one of the two Apps apart.
+    let graph = json!({
+        "id": "faults", "title": "Faults", "reading": "faults", "by": "app", "apart": 1,
+    });
+    let mut board = Board::open("owners-apart", 30, &[graph], |_| [ALPHA, BETA].concat());
+
+    board.read(20);
+
+    let layers = [("Alpha", 30.0), ("Other apps", 6.0), ("All apps", 36.0)];
+    assert_eq!(board.steady("faults"), layers);
+}
+
+#[test]
+fn a_name_nobody_bears_reads_zero() {
+    // Goal: a program that is not running used nothing, which differs from a missing reading.
+    // Method: ask for a name no process has.
+    let graph = json!({
+        "id": "faults", "title": "Faults", "reading": "faults", "by": "process", "named": "gamma",
+    });
+    let mut board = Board::open("owners-nobody", 30, &[graph], |_| ALPHA.into());
+
+    board.read(20);
+
+    let layers = [("Other processes", 0.0), ("All processes", 0.0)];
+    assert_eq!(board.steady("faults"), layers);
+}
+
+#[test]
+fn a_long_range_draws_whom_it_reads_most_of() {
+    // Goal: a range drawn from ten-second means names the same Apps as one drawn by the second.
+    // Method: draw just over half an hour, past which a board reads no single second.
+    let graph = json!({"id": "faults", "title": "Faults", "reading": "faults", "by": "app"});
+    let mut board = Board::open("owners-long", 1_900, &[graph], |_| [ALPHA, BETA].concat());
+
+    board.read(1_810);
+
+    assert_eq!(board.chart.points.level(), Level::TenSeconds);
+    let layers = [
+        ("Alpha", 30.0),
+        ("Beta", 6.0),
+        ("Other apps", 0.0),
+        ("All apps", 36.0),
+    ];
+    assert_eq!(board.steady("faults"), layers);
+}
+
+#[test]
+fn the_one_layer_apart_follows_who_reads_most() {
+    // Goal: a graph that follows the newest second never keeps an App that stopped reading most.
+    // Method: read while the first App leads and again once the second has led for the range.
+    let graph = json!({
+        "id": "faults", "title": "Faults", "reading": "faults", "by": "app", "apart": 1,
+    });
+    let quiet = "process 101 alpha /Applications/Alpha.app\nusage faults 1\n";
+    let mut board = Board::open("owners-follow", 80, &[graph], |second| {
+        let first = if second < 50 { ALPHA } else { quiet };
+        [first, BETA].concat()
+    });
+    board.end = MORNING + 40;
+    board.read(20);
+    assert_eq!(board.steady("faults")[0], ("Alpha", 30.0));
+
+    board.end = MORNING + 80;
+    board.read(20);
+
+    let layers = [("Beta", 6.0), ("Other apps", 1.0), ("All apps", 7.0)];
+    assert_eq!(board.steady("faults"), layers);
+}
+
+#[test]
+fn a_window_draws_its_other_graphs_before_it_ranks_anyone() {
+    // Goal: ranking everyone over a long range holds up no graph that doesn't need it.
+    // Method: read a graph of its own question beside one of the table's Apps in a window, which
+    // reads again once it published, and compare what the two reads drew.
+    let graphs = [
+        json!({"id": "memory", "title": "Memory", "reading": "footprint_bytes", "by": "app"}),
+        json!({"id": "faults", "title": "Faults", "reading": "faults", "by": "app"}),
+    ];
+    let mut board = Board::open("owners-window", 30, &graphs, |_| ALPHA.into());
+    board.chart.wake_with(Arc::new(|| {}));
+
+    board.read(20);
+
+    let memory = [("Alpha", 4.0), ("Other apps", 0.0), ("All apps", 4.0)];
+    assert_eq!(board.steady("memory"), memory);
+    assert!(board.chart.owners.awaited);
+    let unread = [("Other apps", None), ("All apps", None)];
+    assert_eq!(board.firsts("faults"), unread);
+
+    board.read(20);
+
+    let faults = [("Alpha", 30.0), ("Other apps", 0.0), ("All apps", 30.0)];
+    assert_eq!(board.steady("faults"), faults);
+    assert!(!board.chart.owners.awaited);
+}
+
+#[test]
+fn an_app_has_its_color_in_every_graph_and_a_program_has_another() {
+    // Goal: a color on a board names one App, whichever way a graph asks for it.
+    // Method: draw an App in a graph the table of Apps ranks and in one that asks for itself, and
+    // its first program in a third.
+    let graphs = [
+        json!({"id": "memory", "title": "Memory", "reading": "footprint_bytes", "by": "app"}),
+        json!({"id": "faults", "title": "Faults", "reading": "faults", "by": "app"}),
+        json!({"id": "programs", "title": "Programs", "reading": "faults", "by": "program"}),
+    ];
+    let mut board = Board::open("owners-colors", 30, &graphs, |_| ALPHA.into());
+
+    board.read(20);
+
+    let app = board.color("memory", "Alpha");
+    assert_eq!(board.color("faults", "Alpha"), app);
+    assert_ne!(board.color("programs", "alpha"), app);
+}
+
+#[test]
+fn two_apps_that_trade_places_ask_nothing_new() {
+    // Goal: a new order alone reads no file again.
+    // Method: read while one App leads and again once the other has, and compare what is asked.
+    let graph = json!({"id": "faults", "title": "Faults", "reading": "faults", "by": "app"});
+    let quiet = "process 101 alpha /Applications/Alpha.app\nusage faults 1\n";
+    let mut board = Board::open("owners-traded", 80, &[graph], |second| {
+        let first = if second < 50 { ALPHA } else { quiet };
+        [first, BETA].concat()
+    });
+    board.end = MORNING + 40;
+    board.read(20);
+    let asked = board.chart.board_questions(Level::Second);
+    assert_eq!(board.steady("faults")[0].0, "Alpha");
+
+    board.end = MORNING + 80;
+    board.read(20);
+
+    assert_eq!(board.steady("faults")[0].0, "Beta");
+    assert_eq!(board.chart.board_questions(Level::Second), asked);
+}
+
+#[test]
+fn a_range_of_seconds_asks_for_the_graphs_out_of_view_too() {
+    // Goal: scrolling among the graphs of a short range reads no second again, while a long range
+    // reads only for those in view.
+    // Method: read with one of two graphs in view.
+    let graphs = [
+        json!({"id": "faults", "title": "Faults", "reading": "faults", "by": "app"}),
+        json!({"id": "calls", "title": "Calls", "reading": "unix_syscalls", "by": "app"}),
+    ];
+    let mut board = Board::open("owners-view", 30, &graphs, |_| ALPHA.into());
+    let shown = std::iter::once("faults".to_owned()).collect();
+    board.chart.window.drew(EVERYTHING_ROUTE, shown);
+
+    board.read(20);
+
+    assert_eq!(board.chart.board_questions(Level::Second).len(), 2);
+    assert_eq!(board.chart.board_questions(Level::TenSeconds).len(), 1);
+}
+
+#[test]
+fn a_range_of_another_length_forgets_whom_the_last_one_drew() {
+    // Goal: widening the range holds up no graph either, and names nobody by the shorter range.
+    // Method: rank twenty seconds in a window, and then read half an hour.
+    let graph = json!({"id": "faults", "title": "Faults", "reading": "faults", "by": "app"});
+    let mut board = Board::open("owners-widened", 1_900, &[graph], |_| ALPHA.into());
+    board.chart.wake_with(Arc::new(|| {}));
+    board.read(20);
+    board.read(20);
+    assert!(!board.chart.owners.awaited);
+
+    board.read(1_800);
+
+    assert!(board.chart.owners.awaited);
+    let unread = [("Other apps", None), ("All apps", None)];
+    assert_eq!(board.firsts("faults"), unread);
+}
+
+#[test]
+fn a_page_left_while_its_graphs_wait_asks_for_no_further_read() {
+    // Goal: moving on from a board before it ranked anyone leaves no page that reads for ever.
+    // Method: read a graph of its own question once in a window, and then another page.
+    let graph = json!({"id": "faults", "title": "Faults", "reading": "faults", "by": "app"});
+    let mut board = Board::open("owners-left", 30, &[graph], |_| ALPHA.into());
+    board.chart.wake_with(Arc::new(|| {}));
+    board.read(20);
+    assert!(board.chart.owners.awaited);
+
+    let laid = Laid::Newest(time_range::Range::Last(20));
+    let now = wall_second(board.end);
+    let read = board.chart.read("cpu", laid, now, &app_chosen(None));
+
+    assert_eq!(read, Ok(true));
+    assert!(!board.chart.owners.awaited);
+}
+
+/// What ranks the owners of the wall seconds `seconds`, as its level and its own seconds.
+fn ranked(seconds: Range<u64>) -> (Level, Range<u64>) {
+    let ranked = Ranked::of(&seconds);
+    (ranked.level, ranked.seconds)
+}
+
+#[test]
+fn a_range_of_under_a_hundred_seconds_ranks_each_of_them() {
+    assert_eq!(ranked(6_003..6_102), (Level::Second, 6_003..6_102));
+}
+
+#[test]
+fn a_range_of_a_hundred_seconds_ranks_the_tens_that_start_in_it() {
+    assert_eq!(ranked(6_003..6_103), (Level::TenSeconds, 6_010..6_110));
+}
+
+#[test]
+fn a_day_ranks_its_hours_and_its_newest_minute() {
+    let day = 86_400 + 1_805..2 * 86_400 + 1_805;
+    let hours = 86_400 + 3_600..2 * 86_400 + 1_860;
+    assert_eq!(ranked(day), (Level::Hour, hours));
+}
+
+#[test]
+fn a_recording_a_minute_longer_keeps_whom_it_drew() {
+    // Goal: a new recording's range grows each minute without emptying its graphs.
+    // Method: compare what ranks ten minutes with what ranks eleven, whose spans are longer.
+    let (ten, eleven) = (Ranked::of(&(6_000..6_540)), Ranked::of(&(6_000..6_600)));
+
+    assert!(ten.level < eleven.level);
+    assert!(ten.as_long_as(&eleven));
+}
+
+#[test]
+fn an_hour_says_little_of_a_day() {
+    let hour = Ranked::of(&(82_800..86_400));
+    let day = Ranked::of(&(0..86_400));
+
+    assert!(!hour.as_long_as(&day));
+}
+
+/// A dashboard of the user's own reaches a window by command alone.
+#[cfg(feature = "automation")]
+mod in_a_window {
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    use gpui::{Entity, TestAppContext, VisualTestContext};
+    use recording_files::lifecycle::{Appender, Recording};
+
+    use super::super::super::everything_tests::append_tick;
+    use super::super::super::tests::{HOUR_SECONDS, set_mode, window_from_files_on};
+    use super::*;
+    use crate::live_dashboard::LiveDashboard;
+    use crate::live_dashboard::input_tests::close_dashboard_window;
+    use crate::live_projection::files_projection::tests::appender_start;
+
+    /// Far more tasks than a page runs before it rests.
+    const TASKS_MAX: usize = 1_000;
+
+    /// The memory of each program, `rows` high.
+    fn own_dashboard(rows: u32) -> Dashboard {
+        let text = json!({
+            "graphs": [{
+                "id": "own", "title": "Memory", "reading": "footprint_bytes", "by": "program",
+            }],
+            "modules": [{"show": "own", "column": 0, "row": 0, "columns": 12, "rows": rows}],
+        });
+        Dashboard::described(&text.to_string()).unwrap()
+    }
+
+    /// A live board over an hour, whose charts rest between their points, that shows the memory of
+    /// each program and nothing else.
+    struct Hour {
+        path: PathBuf,
+        appender: Appender,
+        page: Entity<LiveDashboard>,
+        context: VisualTestContext,
+    }
+
+    impl Hour {
+        fn open(cx: &mut TestAppContext, name: &str) -> Self {
+            let path = recording_path(name);
+            let recording = Recording::open(&path).unwrap();
+            let mut appender = appender_start(&recording, [1; 16]);
+            for tick in 0..=60 {
+                append_tick(&mut appender, tick, false);
+            }
+            let clock = MORNING + 61;
+            let (page, mut context) =
+                window_from_files_on(cx, EVERYTHING_ROUTE, path.clone(), clock);
+            let dashboard = own_dashboard(5);
+            page.update(&mut context, |page, cx| {
+                page.files_chart_wake_with(Arc::new(|| {}));
+                page.set_range(time_range::Range::Last(HOUR_SECONDS), cx);
+                page.board_show(dashboard, cx);
+            });
+            Self {
+                path,
+                appender,
+                page,
+                context,
+            }
+        }
+
+        /// What the graph says once it waits, with the page's tasks run up to there.
+        fn waits(&self) -> Value {
+            let executor = self.context.executor();
+            let mut states = (0..TASKS_MAX).map(|_| {
+                assert!(executor.tick(), "the graph never waited");
+                self.graph()
+            });
+            states.find(|graph| graph["awaited"] == true).unwrap()
+        }
+
+        /// Each word the graph says while the page's tasks run to the end.
+        fn notices(&self) -> Vec<Value> {
+            let executor = self.context.executor();
+            let steps = (0..TASKS_MAX).take_while(|_| executor.tick());
+            steps.map(|_| self.graph()["notice"].clone()).collect()
+        }
+
+        /// Moves the clock on by `passed` and ticks the window, while what it reads goes on.
+        fn time_passes(&mut self, passed: Duration) {
+            let scheduler = self.context.dispatcher.scheduler();
+            scheduler.clock().advance(passed);
+            self.page
+                .update(&mut self.context, LiveDashboard::files_chart_tick);
+        }
+
+        /// How many frames the window drew.
+        fn frames(&self) -> u64 {
+            self.page.read_with(&self.context, |page, _| page.renders)
+        }
+
+        /// What the graph says.
+        fn graph(&self) -> Value {
+            let report = self
+                .page
+                .read_with(&self.context, |page, _| page.board_report());
+            report["charts"][0].clone()
+        }
+
+        fn close(mut self) {
+            self.appender.close();
+            close_dashboard_window(&mut self.context, &self.page);
+        }
+    }
+
+    #[gpui::test]
+    fn a_graph_of_a_long_range_draws_without_waiting_for_the_next_point(cx: &mut TestAppContext) {
+        // Goal: a graph that waited for the others draws at once, and not up to a minute later,
+        // when a long range next gains a point.
+        // Method: read the page once it has nothing left to do.
+        let hour = Hour::open(cx, "owners-rest");
+
+        hour.context.run_until_parked();
+
+        let graph = hour.graph();
+        assert_eq!(graph["awaited"], false);
+        assert_eq!(graph["reading"], "1.0 GB");
+        hour.close();
+    }
+
+    #[gpui::test]
+    fn a_dashboard_that_only_lays_its_graphs_out_anew_draws_them(cx: &mut TestAppContext) {
+        // Goal: a taller graph never empties the page, though it reads what it read before.
+        // Method: show the graph a row higher once it has drawn.
+        let mut hour = Hour::open(cx, "owners-laid-out");
+        hour.context.run_until_parked();
+
+        hour.page.update(&mut hour.context, |page, cx| {
+            page.board_show(own_dashboard(6), cx);
+        });
+        hour.context.run_until_parked();
+
+        assert_eq!(hour.graph()["reading"], "1.0 GB");
+        hour.close();
+    }
+
+    #[gpui::test]
+    fn a_graph_no_read_covers_yet_does_not_say_it_has_no_readings(cx: &mut TestAppContext) {
+        // Goal: a graph just added, or scrolled into view, never claims the recording holds
+        // nothing of it before a read asked.
+        // Method: run the page's tasks one at a time to the end and keep each word it says.
+        let hour = Hour::open(cx, "owners-uncovered");
+
+        let notices = hour.notices();
+
+        assert!(notices.iter().all(Value::is_null), "{notices:?}");
+        hour.close();
+    }
+
+    #[gpui::test]
+    fn a_graph_read_before_it_draws_does_not_say_it_has_no_readings(cx: &mut TestAppContext) {
+        // Goal: a short range, which reads every graph and draws those in view, never claims the
+        // recording holds nothing of a graph it is yet to draw.
+        // Method: show another graph over a minute, and run the page's tasks one at a time to the
+        // end.
+        let mut hour = Hour::open(cx, "owners-undrawn");
+        hour.page.update(&mut hour.context, |page, cx| {
+            page.set_range(time_range::Range::Last(60), cx);
+        });
+        hour.context.run_until_parked();
+        let text = json!({
+            "graphs": [{"id": "busy", "title": "Busy", "reading": "cpu_percent"}],
+            "modules": [{"show": "busy", "column": 0, "row": 0, "columns": 12, "rows": 5}],
+        });
+        let dashboard = Dashboard::described(&text.to_string()).unwrap();
+
+        hour.page.update(&mut hour.context, |page, cx| {
+            page.board_show(dashboard, cx);
+        });
+        let notices = hour.notices();
+
+        assert!(notices.iter().all(Value::is_null), "{notices:?}");
+        assert_ne!(hour.graph()["reading"], Value::Null);
+        hour.close();
+    }
+
+    #[gpui::test]
+    fn a_graph_that_waits_does_not_say_it_has_no_readings(cx: &mut TestAppContext) {
+        // Goal: a graph about to draw never claims the recording holds nothing of it.
+        // Method: run the page's tasks one at a time until the graph waits.
+        let hour = Hour::open(cx, "owners-waits");
+
+        let waits = hour.waits();
+
+        assert_eq!(waits["notice"], Value::Null);
+        assert_eq!(waits["reading"], Value::Null);
+        hour.close();
+    }
+
+    #[gpui::test]
+    fn a_graph_that_waits_long_says_so(cx: &mut TestAppContext) {
+        // Goal: a graph of a week, which takes seconds to rank, never looks broken meanwhile.
+        // Method: let time pass for a graph that waits, and tick the window.
+        let mut hour = Hour::open(cx, "owners-long-wait");
+        hour.waits();
+        let frames = hour.frames();
+
+        hour.time_passes(Duration::from_millis(500));
+
+        assert_eq!(hour.graph()["notice"], "Loading");
+        // The word stands from then on, so no later tick draws the window for it.
+        hour.time_passes(Duration::from_millis(250));
+        assert_eq!(hour.frames(), frames + 1);
+        hour.close();
+    }
+
+    #[gpui::test]
+    fn a_graph_that_waits_briefly_says_nothing(cx: &mut TestAppContext) {
+        // Goal: a word never flickers in a graph each time the user picks another range.
+        // Method: tick the window just before the wait is long.
+        let mut hour = Hour::open(cx, "owners-brief-wait");
+        hour.waits();
+
+        hour.time_passes(Duration::from_millis(499));
+
+        assert_eq!(hour.graph()["awaited"], true);
+        assert_eq!(hour.graph()["notice"], Value::Null);
+        hour.close();
+    }
+
+    #[gpui::test]
+    fn graphs_that_cannot_be_ranked_wait_for_the_next_tick(cx: &mut TestAppContext) {
+        // Goal: a recording whose files fail to read never keeps a core busy.
+        // Method: show as much as the recording holds, which a failed read no longer knows, take
+        // away the permission to list it once the graph waits, and run the page's tasks.
+        let mut hour = Hour::open(cx, "owners-fail");
+        hour.page.update(&mut hour.context, |page, cx| {
+            page.set_range(time_range::Range::History, cx);
+        });
+        hour.waits();
+
+        set_mode(&hour.path, 0o300);
+        let rests = (0..TASKS_MAX).any(|_| !hour.context.executor().tick());
+        set_mode(&hour.path, 0o700);
+
+        let failed = |page: &LiveDashboard, _: &_| page.files_read_failed();
+        assert!(hour.page.read_with(&hour.context, failed));
+        assert!(rests);
+        hour.close();
+    }
+}

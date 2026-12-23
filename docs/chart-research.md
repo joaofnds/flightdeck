@@ -516,6 +516,14 @@ things follow, the last two by inference:
      no App accounts for is a layer of its own, so the stack never leaves part of the Mac out
      unsaid. The Apps' sum and the Mac's reading come from counters read a moment apart. Where the
      Apps add up to more, the top line follows them.
+   - A graph a description adds may split programs or single processes. They take pale tints of
+     the Apps' colors, since a full color on a board names an App. Grays were tried first and
+     could not be told apart in the legend. The owner has not judged the tints yet.
+   - A graph that names no reading of the whole Mac ends at the sum of what its processes read,
+     with no layer for the rest.
+   - A graph that asks the recording who read most draws after the others, which don't wait for it.
+     Its plot stays empty for half a second and then says "Loading", since a word on every change
+     of range would flicker.
    - An axis ends at a round limit, or at everything the Mac has, and a short chart labels its
      ends alone.
    - An axis fits the points the chart draws, not every reading in view as in Decision 1. Over half

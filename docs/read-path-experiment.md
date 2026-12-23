@@ -8,7 +8,7 @@
 - **Peak memory fell by 27%**, from 616 to 448 MiB. That still misses the 416 MiB limit.
 - **A 67-line change to today's reader gave the same speed.**
 
-The query is now [built into today's reader](#the-library-answers-any-of-these-questions-and-no-page-asks-them-yet), and the redesigned pages will ask it. That added about 1,900 lines without tests, where I had predicted the code would shrink. The measurements before that section are the prototype's.
+The query is now [built into today's reader](#the-library-answers-any-of-these-questions), and [a dashboard's description asks it](#a-dashboard-draws-any-reading-from-its-description). The reader's part added about 1,900 lines without tests and the dashboards' part about 1,700, where I had predicted the code would shrink. The measurements before those sections are the prototype's.
 
 ## Every value matched today's
 
@@ -49,7 +49,7 @@ I drew four charts in the running app from a small data file, without rebuilding
 
 The verdict's three readings that touched 25, 26 and 29 files are readings of the whole Mac, which this query doesn't handle. Of the 2,488 lines they added, 1,057 are tests and 666 are the read path.
 
-## The library answers any of these questions, and no page asks them yet
+## The library answers any of these questions
 
 The query went into today's reader rather than beside it, so one copy of the rules for gaps, retention and restarts serves both, and none of today's reader goes. [`recording_query`](../recording_files/src/bin/recording_query.rs) prints its answers.
 
@@ -67,6 +67,26 @@ These run on [six threads](../recording_files/src/read.rs), where the prototype 
 **The busiest processes need a longer span than a chart draws.** At the chart's own spans the answer passes the reader's 32 MiB and is refused. A graph of them has to rank over longer spans first, then ask for the ones it draws.
 
 The generated week's page faults are all zero, which halves the time a read of them takes, so the prototype's page fault chart was a light case. An uncached disk and a week of real data are still untested.
+
+## A dashboard draws any reading from its description
+
+A graph can now split any of the 18 readings by App, program or process, without code of its own. It asks twice: over longer spans for who read most, then for the few it draws. The dashboard's other graphs draw first and don't wait.
+
+This is a dashboard with three such graphs added, page faults by App, the memory of each process whose name holds "claude" and the busiest processes, on the generated week:
+
+| Range | The other graphs drew after | All three drew after |
+| --- | --- | --- |
+| 15 minutes | 0.02 s | 0.07 s |
+| 1 hour | 0.09 s | 0.23 s |
+| 6 hours | 0.08 s | 0.43 s |
+| 24 hours | 0.31 s | 1.5 to 1.7 s |
+| 7 days | 0.32 s | 9.2 to 9.6 s |
+
+The week's nine seconds are the first look alone. Shown again it took 0.9 s, and following it reads only the newest files. Hour and day files keep sums of ten readings only, so the first look decodes every minute file twice. Keeping sums of the other ten there would shorten it, for larger files. I haven't tried that.
+
+- **Memory stayed under the 416 MiB limit.** The most over every range was 396 MiB with the three graphs and 358 without them.
+- **The dashboards that ship cost what they did.** Their values are the same, and following the live Mac takes the same CPU within the noise.
+- **The three graphs cost most at one minute**, where everyone is ranked again each second. They added about 0.5% of a core on a quiet Mac, and 1.8% while 200 processes a second started.
 
 ## A slow chart read was asked for again before it ended
 

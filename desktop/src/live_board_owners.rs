@@ -1,0 +1,188 @@
+//! Whom the graphs of a board draw apart, for those that split what the table of Apps doesn't rank.
+//! They are ranked over spans longer than the graphs' own, since a range has far fewer of them.
+use std::io;
+use std::ops::Range;
+
+use recording_files::ReadError;
+use recording_files::level::Level;
+use recording_files::read::{Points, Question};
+
+use super::{FilesChart, FilesError, Laid, LiveDashboard, coarser};
+use crate::live_projection::{BoardAsked, EVERYTHING_ROUTE, Shown, board_rankings};
+
+/// The least spans a range's owners are ranked over, where it has as many seconds.
+const RANKED_SPANS_MIN: u64 = 10;
+/// The longest the owners of a range stay as they are while it follows the newest second.
+const RANKED_SECONDS_MAX: u64 = 60;
+
+#[derive(Clone, Default)]
+pub(super) struct BoardOwners {
+    pub(super) asked: BoardAsked,
+    /// What ranked them, or is to where they are awaited, none before a read of the range.
+    ranked: Option<Ranked>,
+    /// Whether the board shows its other graphs while these wait for a read of their own.
+    pub(super) awaited: bool,
+}
+
+/// The spans of a range that rank its owners, those that start within `seconds`. The one the
+/// range's start cuts is left out, and the newest counts though it has not ended.
+#[derive(Clone, PartialEq)]
+struct Ranked {
+    level: Level,
+    seconds: Range<u64>,
+}
+
+impl Ranked {
+    fn of(seconds: &Range<u64>) -> Self {
+        let length = seconds.end - seconds.start;
+        let fits = |level: &Level| level.span_seconds() * RANKED_SPANS_MIN <= length;
+        let level = Level::ALL.into_iter().rfind(fits);
+        Self::at(level.unwrap_or(Level::Second), seconds)
+    }
+
+    fn at(level: Level, seconds: &Range<u64>) -> Self {
+        let width = level.span_seconds();
+        // No span starts between the range's end and this one, so another end only ranks again.
+        let end = seconds.end.next_multiple_of(width.min(RANKED_SECONDS_MAX));
+        Self {
+            level,
+            seconds: seconds.start.next_multiple_of(width).min(end)..end,
+        }
+    }
+
+    /// Whether both rank ranges of about one length, whose ends cut different parts of a span, or
+    /// one of which a new recording made a minute longer.
+    fn as_long_as(&self, other: &Self) -> bool {
+        let length = |ranked: &Self| ranked.seconds.end - ranked.seconds.start;
+        let span_seconds = self.level.max(other.level).span_seconds();
+        length(self).abs_diff(length(other)) < 2 * span_seconds + RANKED_SECONDS_MAX
+    }
+}
+
+impl LiveDashboard {
+    /// Whether the graph `id` waits for a read that draws it, as one just scrolled into view does,
+    /// or for the one that tells whom it draws.
+    pub(crate) fn board_awaits(&self, id: &str) -> bool {
+        self.files_chart_shown().is_some_and(|chart| {
+            let split = chart.dashboard.split(id);
+            let ranks = split.is_some_and(|split| split.question().is_some());
+            !chart.read_charts().shows(id) || (ranks && chart.owners.awaited)
+        })
+    }
+
+    /// Whether the graphs that wait have waited long enough to say so.
+    pub(crate) fn board_waits_long(&self) -> bool {
+        let chart = self.files_chart_shown();
+        chart.is_some_and(|chart| chart.work.long())
+    }
+}
+
+impl FilesChart {
+    /// The graphs whose owners a read of the charts at `level` takes. Seconds are kept for one
+    /// set of questions, so once one of these graphs is in view a read of seconds takes them all,
+    /// and scrolling among them reads no second again. Of a long range it takes those in view.
+    fn board_owners_shown(&self, level: Level) -> Shown<'_> {
+        let shown = self.read_charts();
+        if level == Level::Second && !board_rankings(&self.dashboard, shown).is_empty() {
+            return Shown::Every;
+        }
+        shown
+    }
+
+    /// What a read of the charts at `level` asks for the graphs that ask for themselves.
+    pub(super) fn board_questions(&self, level: Level) -> Vec<Question> {
+        if self.route != EVERYTHING_ROUTE {
+            return Vec::new();
+        }
+        let shown = self.board_owners_shown(level);
+        self.owners.asked.questions(&self.dashboard, shown)
+    }
+
+    /// Forgets the owners ranked over a range of another length than the one to be read, `laid` as
+    /// the page lays it up to `now_second`, since they say little of it.
+    pub(super) fn board_owners_begin(&mut self, laid: Laid, now_second: u64) {
+        let next = Ranked::of(&match laid {
+            Laid::Held(window) => window.first..window.first + window.span,
+            Laid::Newest(range) => self.range_seconds(range, now_second),
+        });
+        let ranked = self.owners.ranked.as_ref();
+        if !ranked.is_some_and(|ranked| ranked.as_long_as(&next)) {
+            self.owners = BoardOwners::default();
+        }
+    }
+
+    /// Follows the owners of the graphs over the wall seconds `seconds` the charts were just read
+    /// for. Whether the graphs now ask something else, so the charts are to be read again. In a
+    /// window the board shows its other graphs before it ranks anyone, since ranking everyone over
+    /// a long range takes a while.
+    pub(super) fn board_owners_follow(&mut self, seconds: &Range<u64>) -> Result<bool, FilesError> {
+        let next = Ranked::of(seconds);
+        let level = self.points.level();
+        let shown = self.board_owners_shown(level);
+        let answered = self.owners.asked.answers(&self.dashboard, shown);
+        if answered && self.owners.ranked.as_ref() == Some(&next) {
+            self.owners.awaited = false;
+            return Ok(false);
+        }
+        if !answered && !self.owners.awaited && self.window.signal.is_some() {
+            self.owners.ranked = Some(next);
+            self.owners.awaited = true;
+            return Ok(false);
+        }
+
+        let before = self.board_questions(level);
+        let asked = self.board_owners_rank(seconds)?;
+        self.owners = BoardOwners {
+            asked,
+            ranked: Some(next),
+            awaited: false,
+        };
+        Ok(self.board_questions(level) != before)
+    }
+
+    /// Whom the graphs draw apart over `seconds`, ranked over longer spans where those that suit
+    /// the range hold more owners than one read may.
+    fn board_owners_rank(&mut self, seconds: &Range<u64>) -> Result<BoardAsked, FilesError> {
+        let questions = {
+            let shown = self.board_owners_shown(self.points.level());
+            board_rankings(&self.dashboard, shown)
+        };
+        if questions.is_empty() {
+            return Ok(BoardAsked::default());
+        }
+
+        let mut ranked = Ranked::of(seconds);
+        for _ in Level::ALL {
+            let mut points = Points::new(&[]);
+            for question in &questions {
+                points = points.asking(question.clone());
+            }
+            let page = &mut self.page;
+            let read = page.owners_reader.get().read_at(
+                &page.recording,
+                ranked.seconds.clone(),
+                ranked.level,
+                &mut points,
+            );
+            let refused = match read {
+                Ok(()) => {
+                    let shown = self.board_owners_shown(self.points.level());
+                    let asked = &self.owners.asked;
+                    let asked = asked.ranked(&self.dashboard, shown, &points);
+                    return asked.map_err(FilesError::Read);
+                }
+                Err(error) => error,
+            };
+            let too_large = ReadError::Unreadable(io::ErrorKind::OutOfMemory);
+            let Some(level) = coarser(ranked.level).filter(|_| refused == too_large) else {
+                return Err(FilesError::Read(refused));
+            };
+            ranked = Ranked::at(level, seconds);
+        }
+        unreachable!("no level is coarser than the last");
+    }
+}
+
+#[cfg(test)]
+#[path = "live_board_owners_tests.rs"]
+mod tests;

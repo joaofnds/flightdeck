@@ -1027,7 +1027,9 @@ remain gaps, and an existing ID never names a different measurement.
   readings asked. Above the second level it finds those minutes through the sources the hour or
   day file lists. The answers have a 32 MiB allowance, and passing it fails the read with a memory
   error. Every process of a generated Mac with 1,000 passed it at the spans a chart of an hour, six
-  hours or a day draws, and answered over longer spans.
+  hours or a day draws, and answered over longer spans. So a graph that splits everyone asks twice:
+  over longer spans for who read most (`Question::biggest`), and then for the few it draws, with
+  the rest as one (`Question::apart`).
 - **An open file read again.** Each chart reader keeps up to two decoded open files. This
   covers both runs during a restart. The reader visits cached runs first and reuses the least
   recently used decoder for another file. Eviction costs a full read the next time that file

@@ -8,11 +8,19 @@ use super::tests::result;
 use crate::control::failure;
 use crate::live_projection::files_projection::tests::recording_path;
 
-/// Two seconds of the graphics' heat and of swap.
+/// Two seconds, the second one of the graphics' heat, of swap and of two processes of one program.
 const STATED: &str = "second 6000
+process 101 claude
+usage footprint_bytes 1073741824
 second 6001
 reading gpu_celsius 61
 reading swap_used_bytes 2147483648
+process 101 claude
+usage footprint_bytes 3221225472
+process 102 claude
+usage footprint_bytes 1073741824
+process 201 Mail
+usage footprint_bytes 1073741824
 ";
 
 /// The Everything page of `STATED`, read from a recording and a folder of descriptions, both
@@ -50,14 +58,19 @@ impl Described {
         assert_eq!(shown, r#"{"ok":true,"result":null}"#);
     }
 
-    /// What the graph `id` says, with its reading and why it draws nothing.
+    /// What the graph `id` says: its reading and what stands in its plot in place of lines.
     fn graph(&mut self, id: &str) -> (Value, Value) {
+        let graph = self.report(id);
+        (graph["reading"].clone(), graph["notice"].clone())
+    }
+
+    fn report(&mut self, id: &str) -> Value {
         let page = result(&mut self.pages, "page");
         let rows = page["rows"].as_array().unwrap();
         let board = rows.iter().find(|row| row["kind"] == "board").unwrap();
         let charts = board["charts"].as_array().unwrap();
         let graph = charts.iter().find(|chart| chart["id"] == id).unwrap();
-        (graph["reading"].clone(), graph["refused"].clone())
+        graph.clone()
     }
 }
 
@@ -70,6 +83,46 @@ fn a_dashboard_draws_a_graph_only_its_description_names() {
     described.show(&[json!({"id": "own", "title": "Graphics heat", "reading": "gpu_celsius"})]);
 
     assert_eq!(described.graph("own"), (json!("61 °C"), Value::Null));
+}
+
+/// The memory of each process called claude.
+fn claude_memory() -> Value {
+    json!({
+        "id": "claude", "title": "Memory of each claude", "reading": "footprint_bytes",
+        "by": "process", "named": "claude",
+    })
+}
+
+#[test]
+fn a_dashboard_draws_the_memory_of_each_process_of_a_name() {
+    // Goal: a graph nobody coded splits a reading among the processes its description names.
+    // Method: show the memory of each claude process beside another program's.
+    let mut described = Described::open("dashboard-processes");
+
+    described.show(&[claude_memory()]);
+
+    let graph = described.report("claude");
+    assert_eq!(graph["reading"], "4.0 GB");
+    assert_eq!(
+        graph["lines"],
+        json!([
+            {"name": "claude 101", "reading": "3.0"},
+            {"name": "claude 102", "reading": "1.0"},
+            {"name": "Other processes", "reading": "0"},
+        ])
+    );
+}
+
+#[test]
+fn a_held_second_reads_the_processes_of_that_second() {
+    // Goal: a graph split by its description reads a held second as the others do.
+    // Method: hold the second before the other claude process started.
+    let mut described = Described::open("dashboard-held");
+    described.show(&[claude_memory()]);
+
+    result(&mut described.pages, "hold 6000");
+
+    assert_eq!(described.graph("claude"), (json!("1.0 GB"), Value::Null));
 }
 
 #[test]
@@ -130,6 +183,20 @@ fn the_next_dashboard_draws_its_own_graph_of_the_same_id() {
     described.show(&[json!({"id": "own", "title": "Swap", "reading": "swap_used_bytes"})]);
 
     assert_eq!(described.graph("own"), (json!("2.0 GB"), Value::Null));
+}
+
+#[test]
+fn the_next_dashboard_splits_another_reading_under_the_same_id() {
+    // Goal: whom a graph draws never outlives its description.
+    // Method: show the memory of the claude processes and then, under one id, of every process.
+    let mut described = Described::open("dashboard-next-split");
+    described.show(&[claude_memory()]);
+    let mut every = claude_memory();
+    every.as_object_mut().unwrap().remove("named");
+
+    described.show(&[every]);
+
+    assert_eq!(described.graph("claude"), (json!("5.0 GB"), Value::Null));
 }
 
 #[test]

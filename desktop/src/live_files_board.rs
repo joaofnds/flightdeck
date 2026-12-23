@@ -1,6 +1,5 @@
-//! The stacked charts by App of a board and its table of Apps. The charts share one color for each
-//! App, so a color means the same App in every chart and in the table. Each chart stands on the
-//! whole Mac's own reading, and what no App accounts for draws as a layer of its own.
+//! The Apps of a board, in its stacked graphs and its table. The graphs share one color for each
+//! App, so a color means the same App in every graph and in the table.
 use std::collections::BTreeMap;
 use std::ops::Range;
 
@@ -8,33 +7,32 @@ use num_traits::ToPrimitive;
 use recording_files::ReadError;
 use recording_files::apps::KeyKind;
 use recording_files::lines::Line;
-use recording_files::read::{Evidence, OwnerReading, Points, RankedOwners, ReadingName};
-use recording_files::summary::MEASURES;
+use recording_files::read::{By, OwnerReading, Points, RankedOwners, ReadingName};
 
-use super::super::super::{GIBIBYTE, LineReach, Observations, Reading, Specification, reading};
-use super::super::board_charts::{graph_specification, mac_line, plot};
 use super::super::files_whole_spans;
-use super::{
-    AppKeyed, OwnerObservations, OwnersDrawn, Shown, app_name, measure_index, owner_line_name,
-};
-use crate::charts::board::{BoardPlot, Limit};
+use super::{AppKeyed, OwnersDrawn, Shown, app_name, measure_index};
 use crate::live_graphs::{Dashboard, Graph, Split};
+
+#[path = "live_files_board_asked.rs"]
+mod asked;
+#[path = "live_files_board_stack.rs"]
+mod stack;
+
+pub use asked::{BoardAsked, board_rankings};
+pub(super) use stack::StackObservations;
 
 /// The page that draws every module of the Mac on one board.
 pub const EVERYTHING_ROUTE: &str = "everything";
 
-pub(crate) const OTHER_APPS: &str = "Other apps";
-pub(crate) const NO_APP: &str = "No app";
-pub(crate) const WHOLE_MAC: &str = "Whole Mac";
-/// The key of the layer the whole Mac's reading leaves once every App is taken from it.
-const NO_APP_KEY: &str = "no_app";
-const OTHER_APPS_COLOR: &str = "#6d7380";
-const NO_APP_COLOR: &str = "#454a55";
-const WHOLE_MAC_COLOR: &str = "#e9edf3";
 /// The colors the Apps of a board share, the first for the App that leads its first chart.
 const COLORS: [&str; 10] = [
     "#5b9bff", "#ffb552", "#4fd0e0", "#e79be8", "#a9cc62", "#ff8b61", "#b58cff", "#e6d56a",
     "#79dcae", "#c9a27a",
+];
+/// The colors of a graph's programs or processes, paler than the Apps' own, since a full color on
+/// a board names an App.
+const PART_COLORS: [&str; 8] = [
+    "#adcdff", "#ffdaa8", "#a7e8f0", "#f3cdf4", "#d4e6b0", "#ffc5b0", "#dac6ff", "#f2eab4",
 ];
 /// The least share of a chart an App draws a layer for. A thinner one could not be seen.
 const SHARE_MIN: f64 = 0.008;
@@ -45,14 +43,14 @@ const LEAD_MIN: f64 = 1.25;
 /// The measures the table of Apps lists, in the order of its columns.
 const TABLE_MEASURES: [&str; 4] = ["cpu_ns", "footprint_bytes", "disk_bytes", "energy_nj"];
 
-/// The whole-Mac lines the graphs by App of `dashboard` stand on.
+/// The whole-Mac lines the graphs of `dashboard` that split what the Mac read end at.
 pub(super) fn board_total_lines(
     dashboard: &Dashboard,
     shown: Shown<'_>,
 ) -> impl Iterator<Item = Line> {
     let splits = dashboard.splits();
     let drawn = splits.filter(move |(graph, _)| shown.shows(&graph.id));
-    drawn.map(|(_, split)| split.whole.line)
+    drawn.filter_map(|(_, split)| Some(split.whole.as_ref()?.line))
 }
 
 /// The measures the board ranks its Apps under, whichever graphs are in view, since its table
@@ -60,7 +58,7 @@ pub(super) fn board_total_lines(
 pub(super) fn board_app_measures(dashboard: &Dashboard) -> Vec<usize> {
     let mut measures: Vec<usize> = TABLE_MEASURES.map(measure_index).into();
     for (_, split) in dashboard.splits() {
-        if !measures.contains(&split.measure) {
+        if split.question().is_none() && !measures.contains(&split.measure) {
             measures.push(split.measure);
         }
     }
@@ -76,37 +74,59 @@ pub fn board_leader(ranked: &RankedOwners) -> Option<AppKeyed> {
     (ranked.reading(app).sum > 0).then(|| (app.kind, app.key.clone()))
 }
 
-/// The colors a board's Apps hold and the order each graph last drew its Apps in, by its id.
+/// The colors a board's Apps hold, those the programs or processes of each graph hold, and the
+/// order each graph last drew its owners in, both by the graph's id.
 #[derive(Clone, Default)]
 pub(super) struct BoardColors {
     apps: Vec<AppKeyed>,
+    parts: BTreeMap<String, Vec<AppKeyed>>,
     orders: BTreeMap<String, Vec<AppKeyed>>,
 }
 
 impl BoardColors {
     fn color(&self, app: (KeyKind, &[u8])) -> Option<&'static str> {
-        let holds = |owner: &AppKeyed| (owner.0, owner.1.as_slice()) == app;
-        let slot = self.apps.iter().position(holds)?;
-        Some(COLORS[slot])
+        color_held(&self.apps, &COLORS, app)
     }
 
-    /// Gives each of `wanted` a color, keeping those that hold one. An App without a chart to
-    /// draw on keeps its color until another App needs it.
-    fn assign(&mut self, wanted: &[AppKeyed]) {
-        assert!(wanted.len() <= COLORS.len());
-        for app in wanted {
-            if self.apps.contains(app) {
-                continue;
-            }
-            if self.apps.len() < COLORS.len() {
-                self.apps.push(app.clone());
-                continue;
-            }
-            let Some(free) = self.apps.iter().position(|owner| !wanted.contains(owner)) else {
-                unreachable!("the Apps wanted are no more than the colors");
-            };
-            self.apps[free] = app.clone();
+    /// The color of `owner` in a graph, one of the board's own where the graph splits Apps.
+    fn color_in(
+        &self,
+        (graph, split): (&Graph, &Split),
+        owner: (KeyKind, &[u8]),
+    ) -> Option<&'static str> {
+        if split.by == By::App {
+            return self.color(owner);
         }
+        color_held(self.parts.get(&graph.id)?, &PART_COLORS, owner)
+    }
+}
+
+fn color_held(
+    owners: &[AppKeyed],
+    colors: &[&'static str],
+    owner: (KeyKind, &[u8]),
+) -> Option<&'static str> {
+    let holds = |held: &AppKeyed| (held.0, held.1.as_slice()) == owner;
+    let slot = owners.iter().position(holds)?;
+    Some(colors[slot])
+}
+
+/// Gives each of `wanted` a place among the `count` colors `owners` hold, keeping those that have
+/// one. An owner no chart draws keeps its color until another needs it.
+fn colors_assign(owners: &mut Vec<AppKeyed>, wanted: &[AppKeyed], count: usize) {
+    assert!(wanted.len() <= count);
+    for owner in wanted {
+        if owners.contains(owner) {
+            continue;
+        }
+        if owners.len() < count {
+            owners.push(owner.clone());
+            continue;
+        }
+        let Some(free) = owners.iter().position(|held| !wanted.contains(held)) else {
+            unreachable!("the owners wanted are no more than the colors");
+        };
+        owners[free] = owner.clone();
     }
 }
 
@@ -133,56 +153,85 @@ impl BoardRanks {
     }
 }
 
-/// The graphs by App of `dashboard`, of `points`, whose Apps rank as `ranks` over the range shown.
+/// Who leads the graphs of a board over the range shown: the Apps its table ranks too, none before
+/// a read took them, and those the other graphs ask for themselves.
+#[derive(Clone, Copy)]
+pub struct BoardLeaders<'a> {
+    pub ranks: Option<&'a BoardRanks>,
+    pub asked: &'a BoardAsked,
+}
+
+/// The graphs of `dashboard` that split what processes read, of `points`, whose biggest are
+/// `leaders`.
 pub(super) fn board_apps(
     dashboard: &Dashboard,
     points: &Points,
-    ranks: Option<&BoardRanks>,
+    by: BoardLeaders<'_>,
     visible: Shown<'_>,
     colors: &mut BoardColors,
 ) -> Result<Vec<OwnersDrawn>, ReadError> {
     let mut wanted: Vec<AppKeyed> = Vec::with_capacity(COLORS.len());
     let mut orders = BTreeMap::new();
+    let mut parts = BTreeMap::new();
     for (graph, split) in dashboard.splits() {
         let before = colors.orders.get(&graph.id);
-        let mut leaders = ranks.map_or_else(Vec::new, |ranks| {
-            leaders(
-                &ranks.by_measure[&split.measure],
-                before.map_or(&[], Vec::as_slice),
-                split.apart,
-            )
-        });
-        // An App past the last color draws among the others, since two Apps of one color would
-        // look like one.
-        leaders.retain(|app| {
-            if wanted.contains(app) {
-                return true;
-            }
-            let room = wanted.len() < COLORS.len();
-            if room {
-                wanted.push(app.clone());
-            }
-            room
-        });
-        orders.insert(graph.id.clone(), leaders);
+        let before = before.map_or(&[][..], Vec::as_slice);
+        let mut order = by.order((graph, split), before);
+        if split.by == By::App {
+            order.retain(|app| board_apps_room(&mut wanted, app));
+        } else {
+            let mut held = colors.parts.remove(&graph.id).unwrap_or_default();
+            colors_assign(&mut held, &order, PART_COLORS.len());
+            parts.insert(graph.id.clone(), held);
+        }
+        orders.insert(graph.id.clone(), order);
     }
     colors.orders = orders;
-    colors.assign(&wanted);
-    board_apps_beside(dashboard, points, visible, colors)
+    colors.parts = parts;
+    colors_assign(&mut colors.apps, &wanted, COLORS.len());
+    board_apps_beside(dashboard, points, (visible, by.asked), colors)
 }
 
-/// The graphs by App of `dashboard`, of `points`, seconds apart from those the graphs drew, with
-/// the Apps and the colors `colors` last gave them.
+/// Whether `app` may draw a layer of its own beside the Apps `wanted` hold, which then holds it.
+/// One past the last color draws among the others, since two Apps of one color would look like one.
+fn board_apps_room(wanted: &mut Vec<AppKeyed>, app: &AppKeyed) -> bool {
+    if wanted.contains(app) {
+        return true;
+    }
+    let room = wanted.len() < COLORS.len();
+    if room {
+        wanted.push(app.clone());
+    }
+    room
+}
+
+impl BoardLeaders<'_> {
+    /// Those a graph draws apart, the biggest first, which drew those of `before` last.
+    fn order(&self, (graph, split): (&Graph, &Split), before: &[AppKeyed]) -> Vec<AppKeyed> {
+        if split.question().is_some() {
+            let asked = self.asked.of((graph, split));
+            return asked.map_or_else(Vec::new, |(leaders, _)| leaders.to_vec());
+        }
+        self.ranks.map_or_else(Vec::new, |ranks| {
+            leaders(&ranks.by_measure[&split.measure], before, split.apart)
+        })
+    }
+}
+
+/// The graphs of `dashboard` that split what processes read, of `points`, seconds apart from those
+/// the graphs drew, with the owners and the colors `colors` last gave them. `asked` holds what the
+/// graphs asked for themselves.
 pub(super) fn board_apps_beside(
     dashboard: &Dashboard,
     points: &Points,
-    visible: Shown<'_>,
+    (visible, asked): (Shown<'_>, &BoardAsked),
     colors: &BoardColors,
 ) -> Result<Vec<OwnersDrawn>, ReadError> {
-    dashboard
-        .splits()
-        .map(|split| board_apps_chart(split, points, visible, colors))
-        .collect()
+    let charts = dashboard.splits().map(|split| {
+        let visible = visible.shows(&split.0.id);
+        stack::board_stack(split, (points, visible), asked, colors)
+    });
+    charts.collect()
 }
 
 /// The Apps of `points` ranked over wall seconds `shown`, none where the read took no Apps, as
@@ -203,7 +252,7 @@ pub fn board_ranked(
     BoardRanks::each(measures, ranked).map(Some)
 }
 
-/// The at most `count` Apps that draw layers of their own, the biggest first. An App of `before`,
+/// The at most `count` owners that draw layers of their own, the biggest first. One of `before`,
 /// the last order, keeps its place until another passes it by `LEAD_MIN`.
 fn leaders(ranked: &RankedOwners, before: &[AppKeyed], count: usize) -> Vec<AppKeyed> {
     let mut all = 0.0;
@@ -246,194 +295,6 @@ fn leaders(ranked: &RankedOwners, before: &[AppKeyed], count: usize) -> Vec<AppK
         }
     }
     apps.into_iter().map(|(app, _)| app).collect()
-}
-
-fn board_apps_chart(
-    (graph, split): (&Graph, &Split),
-    points: &Points,
-    visible: Shown<'_>,
-    colors: &BoardColors,
-) -> Result<OwnersDrawn, ReadError> {
-    let apps = colors.orders.get(&graph.id).map_or(&[][..], Vec::as_slice);
-    let measure = MEASURES[split.measure].name;
-    let divisor = split.units.divisor;
-    let mut names = vec![
-        OTHER_APPS.to_owned(),
-        NO_APP.to_owned(),
-        WHOLE_MAC.to_owned(),
-    ];
-    let mut lines = Vec::with_capacity(apps.len() + names.len());
-    for (index, (kind, key)) in apps.iter().enumerate() {
-        let name = owner_line_name(app_name(*kind, key), names.len(), |name| {
-            names.iter().any(|taken| taken == name)
-        });
-        let Some(color) = colors.color((*kind, key)) else {
-            unreachable!("every App drawn holds a color");
-        };
-        names.push(name.clone());
-        lines.push(Reading {
-            channel: Some(index),
-            ..reading(measure, name, color, divisor)
-        });
-    }
-    lines.push(reading(measure, OTHER_APPS, OTHER_APPS_COLOR, divisor));
-    lines.push(reading(NO_APP_KEY, NO_APP, NO_APP_COLOR, 1.0));
-    lines.push(Reading {
-        stack: Some(false),
-        ..mac_line(&split.whole, WHOLE_MAC, WHOLE_MAC_COLOR)
-    });
-
-    let read = visible.shows(&graph.id) && points.app_measures().contains(&split.measure);
-    let series = if read {
-        vec![(split.measure, points.app_points(split.measure, apps)?)]
-    } else {
-        Vec::new()
-    };
-    let specification = Specification {
-        unit: split.units.format.unit(),
-        stack: true,
-        fill: 1.0,
-        board: Some(split_plot((graph, split), points)),
-        ..graph_specification(graph, lines)
-    };
-    Ok(OwnersDrawn {
-        keys: apps.to_vec(),
-        points: series,
-        help: specification.help.clone().into_owned(),
-        specification,
-        owner: None,
-    })
-}
-
-/// The Mac that recorded `points` sets where a graph of all its processor work or its memory
-/// ends.
-fn split_plot((graph, split): (&Graph, &Split), points: &Points) -> BoardPlot {
-    let limits = match split.whole.line {
-        Line::CpuBusySum => {
-            let newest = points.count().checked_sub(1);
-            let cores = newest.and_then(|newest| super::super::cpu_count(points, newest));
-            cores.map_or_else(Vec::new, core_limits)
-        }
-        Line::MemoryUsed => {
-            let installed = points.facts().and_then(|facts| facts.memory_bytes);
-            installed.map_or_else(Vec::new, memory_limits)
-        }
-        _ => return plot(split.units, graph),
-    };
-    BoardPlot {
-        all: limits.last().map(|limit| limit.top),
-        limits,
-        ..plot(split.units, graph)
-    }
-}
-
-/// Where a processor chart may end: a few cores, or every one of the Mac's.
-fn core_limits(cores: u64) -> Vec<Limit> {
-    let Some(all) = cores.to_f32().filter(|cores| *cores > 0.0) else {
-        return Vec::new();
-    };
-    let parts = [3_u8, 4, 2]
-        .into_iter()
-        .find(|parts| cores.is_multiple_of(u64::from(*parts)))
-        .unwrap_or(1);
-    let mut limits: Vec<Limit> = [(3.0, 1.0), (6.0, 2.0), (12.0, 4.0), (24.0, 8.0)]
-        .into_iter()
-        .map(|(top, step)| Limit::of(top, step))
-        .filter(|limit| limit.top < all)
-        .collect();
-    limits.push(Limit::of(all, all / f32::from(parts)));
-    limits
-}
-
-fn memory_limits(installed_bytes: u64) -> Vec<Limit> {
-    let Some(installed) = installed_bytes.to_f32().filter(|bytes| *bytes > 0.0) else {
-        return Vec::new();
-    };
-    let top = installed / GIBIBYTE;
-    vec![Limit::of(top, top / 2.0)]
-}
-
-/// The points of a stack that stands on the whole Mac's own reading.
-pub(super) struct StackObservations<'drawn> {
-    owners: OwnerObservations<'drawn>,
-    points: Vec<StackPoint>,
-}
-
-/// The sum of the Apps at one point and the whole Mac's reading, in the chart's unit.
-#[derive(Clone, Copy)]
-struct StackPoint {
-    owners: Option<f32>,
-    total: Option<f32>,
-}
-
-impl StackPoint {
-    /// The two come from different counters read a moment apart, so the Apps can pass the Mac.
-    fn whole(self) -> Option<f32> {
-        Some(self.total?.max(self.owners?))
-    }
-
-    fn no_app(self) -> Option<f32> {
-        Some((self.total? - self.owners?).max(0.0))
-    }
-}
-
-impl<'drawn> StackObservations<'drawn> {
-    pub(super) fn of(owners: OwnerObservations<'drawn>, lines: &[Reading]) -> Result<Self, String> {
-        let Some((total, layers)) = lines.split_last() else {
-            unreachable!("a stack draws the whole Mac's line");
-        };
-        let mut points = Vec::with_capacity(owners.count());
-        for index in 0..owners.count() {
-            let mut sum = owners.holds(index).then_some(0.0);
-            for layer in layers.iter().filter(|layer| layer.key != NO_APP_KEY) {
-                let value = owners.value(layer, index)?.0.unwrap_or(0.0) / layer.divisor;
-                sum = sum.map(|sum| sum + value);
-            }
-            let total = owners
-                .value(total, index)?
-                .0
-                .map(|value| value / total.divisor);
-            points.push(StackPoint { owners: sum, total });
-        }
-        Ok(Self { owners, points })
-    }
-
-    pub(super) fn owners(&self) -> &OwnerObservations<'drawn> {
-        &self.owners
-    }
-}
-
-impl Observations for StackObservations<'_> {
-    fn count(&self) -> usize {
-        self.owners.count()
-    }
-
-    fn wall_ns(&self, index: usize) -> Result<u64, String> {
-        self.owners.wall_ns(index)
-    }
-
-    fn value(&self, reading: &Reading, index: usize) -> Result<(Option<f32>, Evidence), String> {
-        let point = self.points[index];
-        if reading.key == NO_APP_KEY {
-            return Ok((point.no_app(), Evidence::default()));
-        }
-
-        let (value, evidence) = self.owners.value(reading, index)?;
-        if reading.stack == Some(false) {
-            let whole = point.whole().or(point.total);
-            return Ok((whole.map(|whole| whole * reading.divisor), evidence));
-        }
-        // An App that was not running used nothing, which the second's own reading shows.
-        Ok((value.or_else(|| point.owners.map(|_| 0.0)), evidence))
-    }
-
-    fn reach(&self, reading: &Reading, index: usize) -> Result<Option<LineReach>, String> {
-        if reading.stack == Some(false) {
-            self.owners.drawn.reach(reading, index)
-        } else {
-            Ok(None)
-        }
-    }
 }
 
 /// The Apps of a board's table: their means over the range shown, or their readings at the
