@@ -166,7 +166,10 @@ pub(crate) enum Key {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Keyed {
     Alone,
+    /// By App, under the line it ends at.
     Stacked(usize),
+    /// By the parts of one whole of the Mac, which no reading gives.
+    Layered,
     Mirrored,
     Crossing(usize),
 }
@@ -217,7 +220,7 @@ pub(crate) fn frame(
                 .to_u16()
                 .map_or(1, |columns| columns.clamp(1, 4)),
         },
-        Keyed::Stacked(_) | Keyed::Mirrored | Keyed::Crossing(_) => Key::Row,
+        Keyed::Stacked(_) | Keyed::Layered | Keyed::Mirrored | Keyed::Crossing(_) => Key::Row,
     };
     let top = if key == Key::Row {
         PLOT_TOP_KEYED

@@ -20,6 +20,8 @@ const GRAPHS_MAX: usize = 24;
 pub(crate) const DASHBOARD_GRAPHS_MAX: usize = 3 * GRAPHS_MAX;
 /// The most lines a graph draws, since a person can't follow more that cross.
 const LINES_MAX: usize = 3;
+/// The most lines a stack of them has, whose layers never cross.
+const LAYERS_MAX: usize = 4;
 /// The most facts the row under a graph has room for.
 const FACTS_MAX: usize = 4;
 /// The most owners a graph draws apart.
@@ -53,15 +55,24 @@ pub(crate) struct Graph {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Drawing {
-    /// Lines of the whole Mac, the first the one to read first. A mirrored graph draws the
-    /// second below zero.
     Lines {
         lines: Vec<NamedReading>,
-        mirrored: bool,
+        stand: Stand,
     },
     Split(Split),
     /// Why the graph draws nothing, as it says in its place.
     Refused(String),
+}
+
+/// How a graph's lines of the whole Mac stand to each other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stand {
+    /// Each from zero, the first the one to read first.
+    Apart,
+    /// The first of two above zero and the second below it.
+    Mirrored,
+    /// Each on the one before it, as the parts of one whole.
+    Stacked,
 }
 
 /// A reading of the whole Mac on a line or in a row of facts.
@@ -377,6 +388,8 @@ struct GraphDescribed {
     #[serde(default)]
     mirrored: bool,
     #[serde(default)]
+    stacked: bool,
+    #[serde(default)]
     facts: Vec<LineDescribed>,
 }
 
@@ -418,8 +431,14 @@ impl GraphDescribed {
         if self.apart.is_some() || self.whole.is_some() || self.named.is_some() {
             return Err("Only a graph with a by has a whole, a named or an apart.".into());
         }
-        if lines.len() > LINES_MAX {
-            return Err(format!("A graph draws at most {LINES_MAX} lines."));
+        let stand = self.stand()?;
+        let lines_max = if stand == Stand::Stacked {
+            LAYERS_MAX
+        } else {
+            LINES_MAX
+        };
+        if lines.len() > lines_max {
+            return Err(format!("A graph draws at most {lines_max} lines."));
         }
         let format = lines[0].reading.units.format;
         for (index, line) in lines.iter().enumerate() {
@@ -440,13 +459,22 @@ impl GraphDescribed {
             }
         }
         let signed = lines.iter().any(|line| line.reading.signed());
-        if self.mirrored && (lines.len() != 2 || signed) {
+        if stand == Stand::Mirrored && (lines.len() != 2 || signed) {
             return Err("A mirrored graph has two lines, neither below zero.".into());
         }
-        Ok(Drawing::Lines {
-            lines,
-            mirrored: self.mirrored,
-        })
+        if stand == Stand::Stacked && (lines.len() < 2 || signed) {
+            return Err("A stacked graph has several lines, none below zero.".into());
+        }
+        Ok(Drawing::Lines { lines, stand })
+    }
+
+    fn stand(&self) -> Result<Stand, String> {
+        match (self.mirrored, self.stacked) {
+            (false, false) => Ok(Stand::Apart),
+            (true, false) => Ok(Stand::Mirrored),
+            (false, true) => Ok(Stand::Stacked),
+            (true, true) => Err("A graph is mirrored or stacked, not both.".into()),
+        }
     }
 
     fn split(&self, reading: &str, by: ByDescribed) -> Result<Split, String> {
@@ -475,6 +503,9 @@ impl GraphDescribed {
         }
         if self.mirrored {
             return Err("A graph with a by is not mirrored.".into());
+        }
+        if self.stacked {
+            return Err("A graph with a by is stacked already.".into());
         }
         Ok(Split {
             measure,

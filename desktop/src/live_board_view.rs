@@ -378,12 +378,12 @@ impl LiveDashboard {
             _ if panel.lines.is_empty() || self.board_awaits(&panel.id) => None,
             Keyed::Alone => Some(format.reading(value(0))),
             Keyed::Stacked(layers) => Some(self.board_whole(panel, value(layers))),
-            Keyed::Mirrored | Keyed::Crossing(_) => None,
+            Keyed::Layered | Keyed::Mirrored | Keyed::Crossing(_) => None,
         };
         let named = match keyed {
             Keyed::Alone => 0,
             Keyed::Stacked(layers) => layers,
-            Keyed::Mirrored | Keyed::Crossing(_) => panel.lines.len(),
+            Keyed::Layered | Keyed::Mirrored | Keyed::Crossing(_) => panel.lines.len(),
         };
         let keys = panel.lines.iter().take(named).enumerate();
         let mut keys: Vec<_> = keys
@@ -571,6 +571,7 @@ pub(super) fn keyed(panel: &Panel) -> Keyed {
         0 | 1 => Keyed::Alone,
         _ if mirrored => Keyed::Mirrored,
         lines if panel.lines[lines - 1].stack == Some(false) => Keyed::Stacked(lines - 1),
+        _ if panel.stack == Some(true) => Keyed::Layered,
         lines => Keyed::Crossing(lines),
     }
 }
@@ -706,7 +707,7 @@ enum Swatch {
 fn swatch_of(keyed: Keyed) -> Swatch {
     match keyed {
         Keyed::Crossing(_) | Keyed::Alone => Swatch::Line,
-        Keyed::Stacked(_) | Keyed::Mirrored => Swatch::Area,
+        Keyed::Stacked(_) | Keyed::Layered | Keyed::Mirrored => Swatch::Area,
     }
 }
 

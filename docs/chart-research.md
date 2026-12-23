@@ -512,6 +512,9 @@ things follow, the last two by inference:
    - Color names an App or a direction and nothing else. A chart of the Mac's parts is white and
      gray. The owner could not follow charts without names beside their colors, so every stack
      names its layers.
+   - The parts of one whole of the Mac, such as what memory holds, stack as the approved prototype
+     drew them. As lines, locked and compressed memory lay almost on each other, a look the owner
+     had rejected. The third layer alone is amber, so that it shows between two grays.
    - A chart by App is a stack of opaque layers with the whole Mac's reading as its top line. What
      no App accounts for is a layer of its own, so the stack never leaves part of the Mac out
      unsaid. The Apps' sum and the Mac's reading come from counters read a moment apart. Where the

@@ -390,7 +390,8 @@ A module names what it shows, a graph's id or `apps` for the table, and where it
 other ids. A graph draws one of these:
 
 - One `reading` of the whole Mac, or up to three `lines` of one unit. `"mirrored": true` draws the
-  second of two below zero.
+  second of two below zero. `"stacked": true` stands up to four on each other, the first lowest, for
+  the parts of one whole.
 - One `reading` of processes `by` `app`, `program` or `process`, stacked, with at most `apart` of
   them on layers of their own, eight where the description gives no number. The stack ends at the
   sum of what they read, or at the reading of the Mac that `whole` names. `named` keeps the

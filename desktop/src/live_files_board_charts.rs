@@ -1,32 +1,49 @@
 //! The board's graphs of the whole Mac, which its graphs by App stand beside.
 use recording_files::lines::Line;
 
+use num_traits::ToPrimitive;
+
 use super::super::{
-    PerformanceLevel, Reading, Specification, level_line_name, reading, specification,
+    GIBIBYTE, PerformanceLevel, Reading, Specification, level_line_name, reading, specification,
 };
-use crate::charts::board::BoardPlot;
+use crate::charts::board::{BoardPlot, Limit};
 use crate::live_graph_readings::{MacReading, Units};
-use crate::live_graphs::{Drawing, Graph, Graphs, NamedReading};
+use crate::live_graphs::{Drawing, Graph, Graphs, NamedReading, Stand};
 
 /// The colors of a graph's lines, the first the one to read first. Color on a board names an App,
 /// so a graph of the Mac's parts takes none.
 const PLAIN: [&str; 3] = ["#eef0f4", "#9aa1af", "#666d7b"];
 /// The colors of what comes in and what goes out.
 const DIRECTIONS: [&str; 2] = ["#dcc79a", "#94876b"];
+/// The colors of a stack's layers from its lowest up, as its parts come in a description. The
+/// third is warm, so that a thin layer between two grays is still found.
+const LAYERS: [&str; 4] = ["#c5cad4", "#8e95a3", "#e0b56a", "#4f5663"];
 const PROCESSOR_HEAT: &str = "#ff9d5c";
 /// The opacity under a line that stands alone, and under each side of a mirrored graph.
 const FILL_ALONE: f32 = 0.13;
 const FILL_MIRRORED: f32 = 0.55;
 
+/// What the recording says of the Mac that made it, each none before a file says it.
+#[derive(Clone, Copy)]
+pub(super) struct Mac<'facts> {
+    pub(super) levels: Option<&'facts [PerformanceLevel; 2]>,
+    pub(super) memory_bytes: Option<u64>,
+}
+
+impl Mac<'_> {
+    /// Before the first file is read.
+    pub(super) const UNKNOWN: Self = Self {
+        levels: None,
+        memory_bytes: None,
+    };
+}
+
 /// Those of `graphs` that draw lines of the whole Mac, and those that draw nothing for
 /// what their descriptions say.
-pub(super) fn board_specifications(
-    graphs: &Graphs,
-    levels: Option<&[PerformanceLevel; 2]>,
-) -> Vec<Specification> {
+pub(super) fn board_specifications(graphs: &Graphs, mac: Mac<'_>) -> Vec<Specification> {
     let graphs = graphs.iter();
     let drawn = graphs.filter_map(|graph| match &graph.drawing {
-        Drawing::Lines { lines, mirrored } => Some(lines_drawn(graph, (lines, *mirrored), levels)),
+        Drawing::Lines { lines, stand } => Some(lines_drawn(graph, (lines, *stand), mac)),
         Drawing::Refused(_) => Some(Specification {
             board: Some(plot(graph.units())),
             ..graph_specification(graph, Vec::new())
@@ -38,13 +55,13 @@ pub(super) fn board_specifications(
 
 fn lines_drawn(
     graph: &Graph,
-    (lines, mirrored): (&[NamedReading], bool),
-    levels: Option<&[PerformanceLevel; 2]>,
+    (lines, stand): (&[NamedReading], Stand),
+    mac: Mac<'_>,
 ) -> Specification {
-    let colors = if mirrored {
-        &DIRECTIONS[..]
-    } else {
-        &PLAIN[..]
+    let colors = match stand {
+        Stand::Apart => &PLAIN[..],
+        Stand::Mirrored => &DIRECTIONS[..],
+        Stand::Stacked => &LAYERS[..],
     };
     assert!(lines.len() <= colors.len());
     let mut drawn: Vec<Reading> = lines
@@ -52,29 +69,56 @@ fn lines_drawn(
         .zip(colors)
         .enumerate()
         .map(|(index, (line, color))| Reading {
-            negative: mirrored && index > 0,
-            ..line_drawn(line, color, levels)
+            negative: stand == Stand::Mirrored && index > 0,
+            ..line_drawn(line, color, mac.levels)
         })
         .collect();
     let units = lines[0].reading.units;
     // The line to read first draws last, over the others.
-    if !mirrored {
+    if stand == Stand::Apart {
         drawn.reverse();
     }
     Specification {
         unit: units.format.unit(),
-        fill: match drawn.len() {
-            _ if mirrored => FILL_MIRRORED,
-            1 => FILL_ALONE,
+        stack: stand == Stand::Stacked,
+        fill: match (stand, drawn.len()) {
+            (Stand::Mirrored, _) => FILL_MIRRORED,
+            (Stand::Stacked, _) => 1.0,
+            (Stand::Apart, 1) => FILL_ALONE,
             // A fill would hide one line behind another where they cross.
-            _ => 0.0,
+            (Stand::Apart, _) => 0.0,
         },
         board: Some(BoardPlot {
-            mirrored: mirrored || lines.iter().any(|line| line.reading.signed()),
+            mirrored: stand == Stand::Mirrored || lines.iter().any(|line| line.reading.signed()),
+            limits: lines_limits((lines, stand), mac),
             ..plot(units)
         }),
         ..graph_specification(graph, drawn)
     }
+}
+
+/// Where the axis of a graph of `lines` may end. What memory holds adds up to nearly all of it,
+/// so that stack ends where the memory installed does.
+fn lines_limits((lines, stand): (&[NamedReading], Stand), mac: Mac<'_>) -> Vec<Limit> {
+    let of_memory = lines.iter().all(|line| {
+        matches!(
+            line.reading.line,
+            Line::MemoryApp | Line::MemoryWired | Line::MemoryCompressed | Line::MemoryFileBacked
+        )
+    });
+    match mac.memory_bytes {
+        Some(installed) if of_memory && stand == Stand::Stacked => memory_limits(installed),
+        _ => lines[0].reading.units.format.limits().to_vec(),
+    }
+}
+
+/// Where a graph of all the Mac's memory ends.
+pub(super) fn memory_limits(installed_bytes: u64) -> Vec<Limit> {
+    let Some(installed) = installed_bytes.to_f32().filter(|bytes| *bytes > 0.0) else {
+        return Vec::new();
+    };
+    let top = installed / GIBIBYTE;
+    vec![Limit::of(top, top / 2.0)]
 }
 
 fn line_drawn(
@@ -120,3 +164,7 @@ pub(super) fn plot(units: Units) -> BoardPlot {
         mirrored: false,
     }
 }
+
+#[cfg(test)]
+#[path = "live_files_board_charts_tests.rs"]
+mod tests;

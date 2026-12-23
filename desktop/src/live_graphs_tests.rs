@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use super::{Dashboard, Drawing, Graph, arrangement, shipped};
+use super::{Dashboard, Drawing, Graph, Stand, arrangement, shipped};
 use crate::live_board::{Module, place, tall};
 use crate::live_board_ids as id;
 
@@ -255,6 +255,52 @@ fn a_line_drawn_twice_says_which() {
         }),
         "cpu_celsius repeats a line.",
     );
+}
+
+/// A graph of `count` readings of memory with `word` true.
+fn memory_graph(count: usize, word: &str) -> Value {
+    let readings = [
+        "memory_app_bytes",
+        "memory_wired_bytes",
+        "memory_compressed_bytes",
+        "memory_file_backed_bytes",
+        "memory_free_bytes",
+    ];
+    let lines = readings[..count].iter();
+    let lines: Vec<_> = lines.map(|reading| json!({"reading": reading})).collect();
+    json!({"id": "a", "title": "A", "lines": lines, word: true})
+}
+
+#[test]
+fn a_stack_draws_one_line_more_than_lines_that_cross() {
+    // Goal: the four parts of memory share a graph, where four crossing lines would not be read.
+    // Method: describe four stacked, then five.
+    let Drawing::Lines { lines, stand } = drawing(&memory_graph(4, "stacked")) else {
+        panic!("the stack does not draw");
+    };
+
+    assert_eq!(lines.len(), 4);
+    assert_eq!(stand, Stand::Stacked);
+    assert_refused(
+        &memory_graph(5, "stacked"),
+        "A graph draws at most 4 lines.",
+    );
+}
+
+#[test]
+fn a_stack_of_one_line_is_refused() {
+    assert_refused(
+        &memory_graph(1, "stacked"),
+        "A stacked graph has several lines, none below zero.",
+    );
+}
+
+#[test]
+fn a_graph_both_mirrored_and_stacked_is_refused() {
+    let mut graph = memory_graph(2, "stacked");
+    graph["mirrored"] = true.into();
+
+    assert_refused(&graph, "A graph is mirrored or stacked, not both.");
 }
 
 #[test]

@@ -124,7 +124,7 @@ pub fn page_lines((route, graphs): PageOf<'_>, shown: Shown<'_>) -> Vec<Line> {
     // The Energy page reads every fan the files can hold, since its fan chart draws those they
     // read.
     let page = (route, graphs);
-    let specifications = page_specifications(page, None, FILES_FANS_MAX);
+    let specifications = page_specifications(page, board_charts::Mac::UNKNOWN, FILES_FANS_MAX);
     for specification in specifications.iter().filter(|chart| shown.shows(&chart.id)) {
         for reading in &specification.lines {
             for key in [Some(reading.key.as_ref()), reading.reach]
@@ -440,7 +440,11 @@ pub fn page_panels(
             fan_count = fan_count.max(files_fan_count(edge));
         }
     }
-    let specifications = page_specifications((route, graphs), levels.as_ref(), fan_count);
+    let mac = board_charts::Mac {
+        levels: levels.as_ref(),
+        memory_bytes: points.facts().and_then(|facts| facts.memory_bytes),
+    };
+    let specifications = page_specifications((route, graphs), mac, fan_count);
 
     let mut panels = files_panels(&specifications, owners, points, &seconds, shown)?;
     if let Some((id, edges)) = inspected
@@ -496,21 +500,21 @@ fn page_panels_edge_peak(
 /// The charts of page `route`, the Energy page's fan chart drawing `fan_count` fans.
 fn page_specifications(
     (route, graphs): PageOf<'_>,
-    levels: Option<&[PerformanceLevel; 2]>,
+    mac: board_charts::Mac<'_>,
     fan_count: usize,
 ) -> Vec<super::Specification> {
     match route {
         // The Apps page draws no chart of the whole Mac.
         APP_LIST_ROUTE => Vec::new(),
         SELF_ROUTE => self_specifications(),
-        EVERYTHING_ROUTE => board_charts::board_specifications(graphs, levels),
+        EVERYTHING_ROUTE => board_charts::board_specifications(graphs, mac),
         "energy" => match super::energy_specifications(fan_count) {
             Ok(specifications) => specifications,
             Err(error) => {
                 unreachable!("the fan chart draws the {FILES_FANS_MAX} fans files hold: {error}")
             }
         },
-        _ => super::route_specifications(route, levels),
+        _ => super::route_specifications(route, mac.levels),
     }
 }
 

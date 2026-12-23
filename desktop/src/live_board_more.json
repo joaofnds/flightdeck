@@ -41,11 +41,13 @@
       "id": "board-memory-kinds",
       "title": "What memory holds",
       "group": "Memory",
-      "help": "The memory apps asked for, the memory macOS keeps in place, and what it compressed.",
+      "help": "What fills the memory installed. Locked memory is what macOS keeps in place, and cached memory is files it gives up when an app needs the room. The rest is free.",
+      "stacked": true,
       "lines": [
-        {"reading": "memory_app_bytes", "name": "App"},
-        {"reading": "memory_wired_bytes", "name": "Wired"},
-        {"reading": "memory_compressed_bytes", "name": "Compressed"}
+        {"reading": "memory_app_bytes", "name": "Apps"},
+        {"reading": "memory_wired_bytes", "name": "Locked"},
+        {"reading": "memory_compressed_bytes", "name": "Compressed"},
+        {"reading": "memory_file_backed_bytes", "name": "Cached"}
       ]
     },
     {

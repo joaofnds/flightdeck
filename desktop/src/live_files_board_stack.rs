@@ -8,10 +8,8 @@ use recording_files::lines::Line;
 use recording_files::read::{By, Evidence, OwnerProcess, Points};
 use recording_files::summary::measure;
 
-use super::super::super::super::{
-    GIBIBYTE, LineReach, Observations, Reading, Specification, reading,
-};
-use super::super::super::board_charts::{graph_specification, mac_line, plot};
+use super::super::super::super::{LineReach, Observations, Reading, Specification, reading};
+use super::super::super::board_charts::{graph_specification, mac_line, memory_limits, plot};
 use super::super::super::cpu_count;
 use super::super::{
     AppKeyed, OwnerObservations, Owners, OwnersDrawn, app_display_name, app_name, owner_line_name,
@@ -188,14 +186,6 @@ fn core_limits(cores: u64) -> Vec<Limit> {
         .collect();
     limits.push(Limit::of(all, all / f32::from(parts)));
     limits
-}
-
-fn memory_limits(installed_bytes: u64) -> Vec<Limit> {
-    let Some(installed) = installed_bytes.to_f32().filter(|bytes| *bytes > 0.0) else {
-        return Vec::new();
-    };
-    let top = installed / GIBIBYTE;
-    vec![Limit::of(top, top / 2.0)]
 }
 
 /// The points of a stack and of the line it ends at.
