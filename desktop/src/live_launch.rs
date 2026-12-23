@@ -5,6 +5,7 @@ use gpui::{App, WindowOptions, px, size};
 
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboards::DASHBOARDS;
+use crate::live_plot::MacMotion;
 use crate::live_routes::ROUTES;
 use crate::performance::Options;
 use crate::time_range::Range;
@@ -82,6 +83,11 @@ fn run_install(installed: Installed, cx: &mut App) {
         reopening,
     } = installed;
     cx.set_global(app_nap::AppNapExemption::begin());
+    cx.set_global(MacMotion {
+        reduced: || {
+            objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+        },
+    });
     collection::install(collector, cx);
     if let Some(preferences_path) = preferences_path {
         preferences::install(preferences_path, cx);

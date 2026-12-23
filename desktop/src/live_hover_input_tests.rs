@@ -51,6 +51,22 @@ fn reduced_motion_updates_a_stationary_hover_without_a_slide(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn a_mac_that_asks_for_no_motion_slides_no_chart(cx: &mut TestAppContext) {
+    // Goal: the app follows the Mac's Reduce Motion setting. Method: let the Mac ask for no motion,
+    // point at a chart, and read which second is under the pointer as soon as the next one comes.
+    let mut harness = InputHarness::setup_route(cx, "everything");
+    let driver = &mut harness.driver;
+    let mac = crate::live_plot::MacMotion { reduced: || true };
+    driver.context.update(|_, cx| cx.set_global(mac));
+    driver.hover_previous_second_on("board-cpu-plot");
+
+    driver.collect_later_readings(&[&[("soc_celsius", 0, 70.0)]]);
+
+    assert_eq!(driver.page_shown_second(), Some(OPENED_SECOND - 1));
+    harness.teardown();
+}
+
+#[gpui::test]
 fn entering_the_departing_edge_shows_the_oldest_available_second(cx: &mut TestAppContext) {
     // The last part of the outgoing second is still visible to the left
     // of the new axis. Move onto it immediately after the tick.

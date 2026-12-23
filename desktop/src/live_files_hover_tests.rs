@@ -260,11 +260,10 @@ fn watched(
     let recording = Recording::open(&path).unwrap();
     append_readouts(&recording, MORNING, [(50.0, 0), (55.0, 1), (60.0, 2)]);
     // Deliver wakes explicitly at the point in the frame each test needs.
-    let (page, mut context) =
+    let (page, context) =
         super::tests::window_from_files_after(cx, EVERYTHING_ROUTE, path, MORNING + 4, |page| {
             page.files_chart_wake_with(std::sync::Arc::new(|| {}));
         });
-    context.update(|_, cx| cx.set_reduce_motion(false));
     (recording, page, context)
 }
 

@@ -33,9 +33,17 @@ enum Motion {
 
 /// Whether macOS or the app's own setting asks for no motion.
 pub(crate) fn motion_reduced(cx: &gpui::App) -> bool {
-    cx.reduce_motion()
-        || objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+    let mac = cx.try_global::<MacMotion>();
+    cx.reduce_motion() || mac.is_some_and(|mac| (mac.reduced)())
 }
+
+/// Reads whether macOS asks for no motion. The launch installs it, so a page drawn without a
+/// launch, as in a test, moves the same on every Mac.
+pub(crate) struct MacMotion {
+    pub(crate) reduced: fn() -> bool,
+}
+
+impl gpui::Global for MacMotion {}
 
 impl Motion {
     fn between(
